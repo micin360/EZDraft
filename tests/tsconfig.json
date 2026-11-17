@@ -1,0 +1,12 @@
+{
+  // Type check of the tests (npm test). Separate from the app's tsconfig, so the app build
+  // (`npm run build`, which only checks src/) is not affected by Node types used in the tests.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["node", "vite/client"],
+    "noEmit": true
+  },
+  "include": ["./**/*.ts"]
+}
