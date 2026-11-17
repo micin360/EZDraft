@@ -1,0 +1,512 @@
+/**
+ * Shooting Schedule view (stripboard): scene bank on the left, shooting days on the right.
+ * Strips are dragged between the bank and the days and within a day; banners (lunch, company move,
+ * note) can be inserted; every day shows its summary (pages in 1/8, screen time, locations, cast).
+ */
+import { BannerKind, Project, ShootingDay, StripItem } from './types';
+import type { SceneInfo } from './scenes';
+import {
+  addBanner,
+  addDay,
+  BANK,
+  BANNER_LABELS,
+  bankScenes,
+  daySummary,
+  formatEighths,
+  moveStrip,
+  parseEighths,
+  removeDay,
+  SceneFacts,
+  sceneFacts,
+  stripCodes,
+  stripTone,
+} from './schedule';
+import { enableMultiSort } from './multisort';
+import { MenuItem, showContextMenu } from './contextmenu';
+import { ask } from './fileio';
+
+export interface StripboardHost {
+  project(): Project;
+  scenes(): SceneInfo[];
+  change(): void;
+  openScene(sceneId: string): void;
+  readOnly(): boolean;
+  /** Opens the PDF export dialog (optionally with just this day ticked). */
+  exportPdf(dayId?: string): void;
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function btn(cls: string, text: string, label?: string): HTMLButtonElement {
+  const b = h('button', cls, text);
+  b.type = 'button';
+  if (label) {
+    b.setAttribute('aria-label', label);
+    b.title = label;
+  }
+  return b;
+}
+
+const plural = (n: number, one: string, few: string, many: string) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
+
+const TONE_LABELS: [string, string][] = [
+  ['int-day', 'INT · den'],
+  ['ext-day', 'EXT · den'],
+  ['int-night', 'INT · noc'],
+  ['ext-night', 'EXT · noc'],
+  ['twilight', 'úsvit / soumrak'],
+  ['game', 'GAMEPLAY'],
+  ['cine', 'CINEMATIC'],
+];
+
+export class Stripboard {
+  private visible = false;
+  private query = '';
+  private pending = false;
+  private dnd: { isDragging(): boolean };
+  private bankEl!: HTMLElement;
+  private daysEl!: HTMLElement;
+  private facts = new Map<string, SceneFacts>();
+
+  constructor(
+    private root: HTMLElement,
+    private host: StripboardHost,
+  ) {
+    root.classList.add('sched');
+    this.dnd = enableMultiSort(root, {
+      item: '.strip',
+      list: '.strip-list',
+      zone: '.sched-zone',
+      ignore: 'input, button, textarea, select',
+      scrollers: () => [this.daysEl, this.bankEl].filter(Boolean),
+      accepts: (item, list) => !this.host.readOnly() && !(item.classList.contains('banner') && list.dataset.list === BANK),
+      onDrop: (item, _from, to, index) => {
+        if (moveStrip(this.schedule, item.dataset.id!, to.dataset.list!, index)) this.host.change();
+        this.render();
+      },
+    });
+    // Re-render postponed while someone typed in a field of the board.
+    root.addEventListener('focusout', () =>
+      setTimeout(() => {
+        if (this.pending && !this.root.contains(document.activeElement)) this.render();
+      }, 0),
+    );
+  }
+
+  private get schedule() {
+    return this.host.project().schedule;
+  }
+
+  setVisible(v: boolean) {
+    this.visible = v;
+    if (v) this.render();
+  }
+
+  /** Script / data changed elsewhere. */
+  refresh() {
+    if (!this.visible) return;
+    if (this.dnd.isDragging() || this.root.contains(document.activeElement)) {
+      this.pending = true;
+      return;
+    }
+    this.render();
+  }
+
+  // ------------------------------------------------------------------ data helpers
+
+  private sceneById(): Map<string, SceneInfo> {
+    return new Map(this.host.scenes().map((s) => [s.id, s]));
+  }
+
+  private factsOf(scene: SceneInfo, override?: number): SceneFacts {
+    const p = this.host.project();
+    return sceneFacts(scene, p.blocks, p.pageSize, p.bible, override);
+  }
+
+  private changed(rerender = true) {
+    this.host.change();
+    if (rerender) this.render();
+  }
+
+  // ------------------------------------------------------------------ render
+
+  private render() {
+    this.pending = false;
+    const ro = this.host.readOnly();
+    const scenes = this.host.scenes();
+    const byId = this.sceneById();
+    const sched = this.schedule;
+    this.facts.clear();
+    for (const s of scenes) this.facts.set(s.id, this.factsOf(s));
+
+    // Keep scroll positions across re-renders.
+    const bankScroll = this.bankEl?.scrollTop ?? 0;
+    const daysScroll = this.daysEl?.scrollTop ?? 0;
+
+    // --- top bar
+    const top = h('div', 'sched-top');
+    const bank = bankScenes(scenes, sched);
+    const planned = scenes.length - bank.length;
+    let total = 0;
+    for (const d of sched.days) for (const it of d.items) if (it.sceneId && byId.has(it.sceneId)) total += it.pageCountEighths ?? this.facts.get(it.sceneId)!.eighths;
+    top.append(
+      h('strong', 'sched-title', 'Natáčecí plán'),
+      h('span', 'muted small', `${plural(sched.days.length, 'den', 'dny', 'dnů')} · naplánováno ${planned} z ${plural(scenes.length, 'scény', 'scén', 'scén')} · ${formatEighths(total)} str.`),
+      h('span', 'spacer'),
+    );
+    const legend = h('span', 'sched-legend');
+    for (const [tone, label] of TONE_LABELS) {
+      legend.append(h('span', `sched-legend-item tone-${tone}`, label));
+    }
+    top.append(legend);
+    const pdf = btn('btn', 'Export PDF', 'Exportovat natáčecí plán do PDF (call sheety nebo přehled)');
+    pdf.addEventListener('click', () => this.host.exportPdf());
+    top.append(pdf);
+    if (!ro) {
+      const add = btn('btn primary', '+ Natáčecí den');
+      add.addEventListener('click', () => {
+        const d = addDay(sched);
+        this.changed();
+        requestAnimationFrame(() => this.root.querySelector(`[data-day="${d.id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+      });
+      top.append(add);
+    }
+
+    // --- bank
+    const bankZone = h('aside', 'sched-bank sched-zone');
+    const bh = h('div', 'sched-bank-head');
+    bh.append(h('strong', '', `Banka scén (${bank.length})`));
+    const search = h('input', 'bible-input sched-search');
+    search.type = 'search';
+    search.placeholder = 'Hledat scénu, lokaci, postavu…';
+    search.value = this.query;
+    search.setAttribute('aria-label', 'Hledat v bance scén');
+    search.addEventListener('input', () => {
+      this.query = search.value;
+      this.filterBank();
+    });
+    bh.append(search);
+    this.bankEl = h('div', 'strip-list sched-bank-list');
+    this.bankEl.dataset.list = BANK;
+    this.bankEl.dataset.empty = scenes.length ? 'Všechny scény jsou naplánované. Sem je můžete vrátit.' : 'Scénář zatím nemá žádné scény.';
+    for (const s of bank) this.bankEl.append(this.sceneStrip(s, null));
+    bankZone.append(bh, this.bankEl);
+
+    // --- days
+    this.daysEl = h('div', 'sched-days');
+    if (!sched.days.length) {
+      this.daysEl.append(h('p', 'sched-empty', ro ? 'Natáčecí plán je prázdný.' : 'Zatím žádné natáčecí dny. Přidejte den tlačítkem „+ Natáčecí den“ a přetáhněte do něj scény z banky.'));
+    }
+    sched.days.forEach((d, i) => this.daysEl.append(this.dayEl(d, i, byId)));
+
+    const body = h('div', 'sched-body');
+    body.append(bankZone, this.daysEl);
+    this.root.replaceChildren(top, body);
+    this.root.classList.toggle('read-only', ro);
+    this.bankEl.scrollTop = bankScroll;
+    this.daysEl.scrollTop = daysScroll;
+    this.filterBank();
+  }
+
+  private filterBank() {
+    const q = this.query.trim().toLocaleLowerCase('cs');
+    for (const el of Array.from(this.bankEl.children) as HTMLElement[]) {
+      el.hidden = !!q && !(el.dataset.search ?? '').includes(q);
+    }
+  }
+
+  private dayEl(d: ShootingDay, i: number, byId: Map<string, SceneInfo>): HTMLElement {
+    const ro = this.host.readOnly();
+    const sched = this.schedule;
+    const sec = h('section', 'sched-day sched-zone');
+    sec.dataset.day = d.id;
+
+    // Header
+    const head = h('div', 'sched-day-head');
+    head.append(h('strong', 'sched-day-num', `Den ${i + 1}`));
+    const date = h('input', 'bible-input sched-date');
+    date.type = 'date';
+    date.value = d.date;
+    date.disabled = ro;
+    date.setAttribute('aria-label', `Datum dne ${i + 1}`);
+    const wd = h('span', 'muted small sched-weekday', weekday(d.date));
+    date.addEventListener('change', () => {
+      d.date = date.value;
+      wd.textContent = weekday(d.date);
+      this.changed(false);
+    });
+    const title = h('input', 'bible-input sched-day-title');
+    title.value = d.title;
+    title.placeholder = 'Poznámka ke dni (hlavní lokace, štáb…)';
+    title.disabled = ro;
+    title.addEventListener('change', () => {
+      d.title = title.value.trim();
+      this.changed(false);
+    });
+    const call = h('input', 'bible-input sched-call');
+    call.type = 'time';
+    call.value = d.callTime;
+    call.disabled = ro;
+    call.title = 'Sraz štábu (Call Time)';
+    call.setAttribute('aria-label', `Sraz štábu – den ${i + 1}`);
+    call.addEventListener('change', () => {
+      d.callTime = call.value;
+      this.changed(false);
+    });
+    const notes = h('input', 'bible-input sched-day-title');
+    notes.value = d.notes;
+    notes.placeholder = 'Poznámky / počasí (pro call sheet)';
+    notes.disabled = ro;
+    notes.addEventListener('change', () => {
+      d.notes = notes.value.trim();
+      this.changed(false);
+    });
+    head.append(date, h('span', 'muted small', 'Sraz'), call, wd, title, notes);
+    const pdf = btn('btn small-btn', 'PDF', `Call sheet dne ${i + 1} do PDF`);
+    pdf.addEventListener('click', () => this.host.exportPdf(d.id));
+    head.append(pdf);
+    if (!ro) {
+      const lunch = btn('btn small-btn', '+ Oběd', 'Přidat pauzu na oběd na konec dne');
+      lunch.addEventListener('click', () => {
+        addBanner(d, 'lunch');
+        this.changed();
+      });
+      const more = btn('btn small-btn', '+ Banner ▾', 'Přidat oddělovač');
+      more.addEventListener('click', () => {
+        const r = more.getBoundingClientRect();
+        const add = (kind: BannerKind): MenuItem => ({
+          label: BANNER_LABELS[kind],
+          action: () => {
+            addBanner(d, kind);
+            this.changed();
+          },
+        });
+        showContextMenu(r.left, r.bottom + 4, [add('lunch'), add('move'), add('note'), add('end')]);
+      });
+      const up = btn('btn small-btn', '▲', 'Posunout den dříve');
+      up.disabled = i === 0;
+      up.addEventListener('click', () => {
+        sched.days.splice(i - 1, 0, ...sched.days.splice(i, 1));
+        this.changed();
+      });
+      const down = btn('btn small-btn', '▼', 'Posunout den později');
+      down.disabled = i === sched.days.length - 1;
+      down.addEventListener('click', () => {
+        sched.days.splice(i + 1, 0, ...sched.days.splice(i, 1));
+        this.changed();
+      });
+      const del = btn('btn small-btn danger', '×', `Smazat den ${i + 1}`);
+      del.addEventListener('click', async () => {
+        const n = d.items.filter((x) => x.sceneId).length;
+        if (n && !(await ask(`Smazat den ${i + 1}? ${plural(n, 'scéna se vrátí', 'scény se vrátí', 'scén se vrátí')} do banky.`))) return;
+        removeDay(sched, d.id);
+        this.changed();
+      });
+      head.append(lunch, more, up, down, del);
+    }
+
+    // Summary
+    const sum = daySummary(d, (it) => {
+      const s = it.sceneId ? byId.get(it.sceneId) : undefined;
+      if (!s) return null;
+      const f = this.facts.get(s.id)!;
+      return it.pageCountEighths ? { ...f, eighths: it.pageCountEighths } : f;
+    });
+    const stats = h('div', 'sched-day-stats');
+    const stat = (k: string, v: string, title?: string) => {
+      const s = h('span', 'sched-stat');
+      s.append(h('b', '', v), document.createTextNode(` ${k}`));
+      if (title) s.title = title;
+      stats.append(s);
+    };
+    stat('str.', formatEighths(sum.eighths), 'Součet délek scén v osminách stránky');
+    stat('stopáže', `≈ ${sum.time}`, 'Odhad: 1 strana = 1 minuta');
+    stat(sum.scenes === 1 ? 'scéna' : sum.scenes >= 2 && sum.scenes <= 4 ? 'scény' : 'scén', String(sum.scenes));
+    stat(sum.locations.length >= 1 && sum.locations.length <= 4 ? 'lokace' : 'lokací', String(sum.locations.length), sum.locations.join(', '));
+    stat(sum.cast.length === 1 ? 'postava' : sum.cast.length >= 2 && sum.cast.length <= 4 ? 'postavy' : 'postav', String(sum.cast.length), sum.cast.join(', '));
+    const details = h('div', 'sched-day-details');
+    if (sum.locations.length) details.append(h('span', 'sched-detail', `Lokace: ${sum.locations.join(', ')}`));
+    if (sum.cast.length) details.append(h('span', 'sched-detail', `Účinkují: ${sum.cast.join(', ')}`));
+
+    // Strips
+    const list = h('div', 'strip-list sched-day-list');
+    list.dataset.list = d.id;
+    list.dataset.empty = ro ? 'Prázdný den.' : 'Přetáhněte sem scény z banky.';
+    for (const it of d.items) {
+      if (it.isBanner) list.append(this.bannerStrip(d, it));
+      else {
+        const s = it.sceneId ? byId.get(it.sceneId) : undefined;
+        list.append(s ? this.sceneStrip(s, it) : this.missingStrip(d, it));
+      }
+    }
+
+    const end = h('div', 'sched-day-end');
+    end.textContent = `Konec dne ${i + 1} · ${formatEighths(sum.eighths)} str. · ≈ ${sum.time}`;
+
+    sec.append(head, stats);
+    if (details.childElementCount) sec.append(details);
+    sec.append(list, end);
+    return sec;
+  }
+
+  /** Scene strip; `item` is null in the bank. */
+  private sceneStrip(s: SceneInfo, item: StripItem | null): HTMLElement {
+    const f = this.facts.get(s.id)!;
+    const eighths = item?.pageCountEighths ?? f.eighths;
+    const el = h('div', `strip tone-${stripTone(s.heading)}`);
+    el.dataset.id = item ? item.id : s.id;
+    el.dataset.search = [s.label, s.heading, f.location, ...f.cast, s.synopsis].join(' ').toLocaleLowerCase('cs');
+    el.title = [s.heading, s.synopsis || s.preview].filter(Boolean).join('\n') + '\n\nDvojklik = otevřít ve scénáři, pravé tlačítko = další akce';
+    const { ie, dn } = stripCodes(s.heading);
+    const pages = h('span', 'strip-pages' + (item?.pageCountEighths ? ' manual' : ''), formatEighths(eighths));
+    if (item?.pageCountEighths) pages.title = `Ručně nastavená délka (ze scénáře ${formatEighths(f.eighths)})`;
+    el.append(
+      h('span', 'strip-num', s.label),
+      h('span', 'strip-ie', ie),
+      h('span', 'strip-set', f.location || s.heading),
+      h('span', 'strip-dn', dn),
+      pages,
+      h('span', 'strip-cast', f.cast.join(', ')),
+    );
+    el.addEventListener('dblclick', () => this.host.openScene(s.id));
+    el.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      this.stripMenu(ev.clientX, ev.clientY, s, item, pages, f);
+    });
+    return el;
+  }
+
+  private stripMenu(x: number, y: number, s: SceneInfo, item: StripItem | null, pages: HTMLElement, f: SceneFacts) {
+    const ro = this.host.readOnly();
+    const sched = this.schedule;
+    const items: MenuItem[] = [{ label: 'Otevřít ve scénáři', action: () => this.host.openScene(s.id) }];
+    if (!ro) {
+      const dayItems: MenuItem[] = sched.days.map((d, i) => ({
+        label: `Den ${i + 1}${d.date ? ` – ${formatDate(d.date)}` : ''}${d.title ? ` (${d.title})` : ''}`,
+        disabled: !!item && d.items.includes(item),
+        action: () => {
+          moveStrip(sched, item ? item.id : s.id, d.id, d.items.length);
+          this.changed();
+        },
+      }));
+      items.push({ separator: true, label: '' });
+      items.push({ label: 'Přesunout do dne', submenu: dayItems.length ? dayItems : [{ label: 'Zatím žádné dny', disabled: true }] });
+      if (item) {
+        items.push({
+          label: 'Vrátit do banky',
+          action: () => {
+            moveStrip(sched, item.id, BANK, 0);
+            this.changed();
+          },
+        });
+        items.push({ separator: true, label: '' });
+        items.push({ label: 'Nastavit délku ručně…', hint: formatEighths(item.pageCountEighths ?? f.eighths), action: () => this.editPages(pages, item, f) });
+        if (item.pageCountEighths)
+          items.push({
+            label: `Délka podle scénáře (${formatEighths(f.eighths)})`,
+            action: () => {
+              delete item.pageCountEighths;
+              this.changed();
+            },
+          });
+      }
+    }
+    showContextMenu(x, y, items);
+  }
+
+  /** Inline editing of a strip length ("1 3/8", "3/8", "2"). */
+  private editPages(cell: HTMLElement, item: StripItem, f: SceneFacts) {
+    const input = h('input', 'strip-pages-input');
+    input.value = formatEighths(item.pageCountEighths ?? f.eighths);
+    input.setAttribute('aria-label', 'Délka scény ve stránkách (např. 1 3/8)');
+    input.title = 'Délka v osminách stránky, např. 1 3/8, 5/8 nebo 2. Prázdné = podle scénáře.';
+    cell.replaceChildren(input);
+    input.focus();
+    input.select();
+    let done = false;
+    const commit = (save: boolean) => {
+      if (done) return;
+      done = true;
+      if (save) {
+        const t = input.value.trim();
+        const v = t ? parseEighths(t) : null;
+        if (!t || v === f.eighths) delete item.pageCountEighths;
+        else if (v && v > 0) item.pageCountEighths = v;
+        this.host.change();
+      }
+      input.blur();
+      this.render();
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commit(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        commit(false);
+      }
+    });
+    input.addEventListener('blur', () => commit(true));
+  }
+
+  private bannerStrip(d: ShootingDay, it: StripItem): HTMLElement {
+    const ro = this.host.readOnly();
+    const kind = it.bannerKind ?? 'note';
+    const el = h('div', `strip banner banner-${kind}`);
+    el.dataset.id = it.id;
+    el.append(h('span', 'banner-kind', BANNER_LABELS[kind]));
+    const label = h('input', 'banner-label');
+    label.value = it.label ?? '';
+    label.placeholder = kind === 'lunch' ? 'čas, např. 12:30–13:15' : kind === 'move' ? 'kam / jak dlouho' : kind === 'end' ? 'např. konec natáčení, rezerva' : 'text poznámky';
+    label.disabled = ro;
+    label.setAttribute('aria-label', `Text oddělovače ${BANNER_LABELS[kind]}`);
+    label.addEventListener('change', () => {
+      it.label = label.value.trim();
+      this.changed(false);
+    });
+    el.append(label);
+    if (!ro) {
+      const x = btn('banner-del', '×', `Odebrat ${BANNER_LABELS[kind]}`);
+      x.addEventListener('click', () => {
+        d.items = d.items.filter((y) => y !== it);
+        this.changed();
+      });
+      el.append(x);
+    }
+    return el;
+  }
+
+  /** A strip whose scene was deleted from the script. */
+  private missingStrip(d: ShootingDay, it: StripItem): HTMLElement {
+    const el = h('div', 'strip missing');
+    el.dataset.id = it.id;
+    el.append(h('span', 'strip-set', 'Scéna byla ze scénáře smazána'));
+    if (!this.host.readOnly()) {
+      const x = btn('banner-del', '×', 'Odebrat z plánu');
+      x.addEventListener('click', () => {
+        d.items = d.items.filter((y) => y !== it);
+        this.changed();
+      });
+      el.append(x);
+    }
+    return el;
+  }
+}
+
+function formatDate(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso + 'T12:00:00');
+  return isNaN(+d) ? iso : d.toLocaleDateString('cs-CZ', { day: 'numeric', month: 'numeric' });
+}
+
+function weekday(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso + 'T12:00:00');
+  return isNaN(+d) ? '' : d.toLocaleDateString('cs-CZ', { weekday: 'long' });
+}

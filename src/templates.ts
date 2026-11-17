@@ -1,0 +1,71 @@
+/** Starting points offered by the Projects Hub. */
+import { Block, ElementType, emptyBoard, newProject, Project, uid } from './types';
+import { sampleBlocks } from './sample';
+
+export type TemplateId = 'film' | 'game' | 'sample';
+
+export const TEMPLATES: { id: TemplateId; name: string; description: string }[] = [
+  { id: 'film', name: 'Film / seriál', description: 'Prázdný scénář s první scénou.' },
+  { id: 'game', name: 'Videohra', description: 'Záhlaví GAMEPLAY. a CINEMATIC., Beat Board s linkami Příběh, Gameplay a Postavy.' },
+  { id: 'sample', name: 'Ukázka', description: 'Krátký vzorový scénář na vyzkoušení.' },
+];
+
+const b = (type: ElementType, text: string): Block => ({ id: uid(), type, text });
+
+export function templateProject(id: TemplateId, title: string): Project {
+  let p: Project;
+  switch (id) {
+    case 'game':
+      p = newProject([
+        b('scene', 'CINEMATIC. ÚVOD - NOC'),
+        b('action', ''),
+        b('scene', 'GAMEPLAY. PRVNÍ ÚROVEŇ - DEN'),
+        b('action', ''),
+      ]);
+      p.beatBoard = emptyBoard('game');
+      break;
+    case 'sample':
+      p = newProject(sampleBlocks());
+      break;
+    default:
+      p = newProject([b('scene', '')]);
+  }
+  p.meta.title = title.trim() || (id === 'sample' ? 'Ukázkový scénář' : '');
+  return p;
+}
+
+// ------------------------------------------------------------------ recent local files (desktop)
+
+export interface RecentFile {
+  path: string;
+  name: string;
+  at: number;
+}
+
+const RECENT_KEY = 'aidraft.recent';
+
+export function recentFiles(): RecentFile[] {
+  try {
+    const list = JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]') as RecentFile[];
+    return Array.isArray(list) ? list.filter((r) => r && r.path) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function addRecent(path: string, name: string) {
+  const list = [{ path, name, at: Date.now() }, ...recentFiles().filter((r) => r.path !== path)].slice(0, 8);
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(list));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function removeRecent(path: string) {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(recentFiles().filter((r) => r.path !== path)));
+  } catch {
+    /* ignore */
+  }
+}

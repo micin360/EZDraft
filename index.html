@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="cs">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>AIDraft</title>
+  </head>
+  <body data-page-size="a4" data-view="editor">
+    <div id="app">
+      <header id="toolbar">
+        <div class="group">
+          <button class="btn" data-action="hub" aria-label="Projekty – úvodní stránka">⌂ Projekty</button>
+          <button class="btn" data-action="sidebar" data-keep-focus aria-label="Panel scén (Ctrl+\)">☰</button>
+          <button class="btn" id="btn-file" data-action="fileMenu" aria-haspopup="menu" aria-label="Soubor (Nový, Otevřít, Uložit jako, Přejmenovat, Export)">Soubor ▾</button>
+        </div>
+        <span class="sep"></span>
+        <div class="group" role="group" aria-label="Pohled">
+          <button class="btn" id="btn-view-editor" data-action="viewEditor" aria-pressed="true">Editor</button>
+          <button class="btn" id="btn-view-board" data-action="viewBoard" aria-pressed="false">Nástěnka</button>
+          <button class="btn" id="btn-view-beats" data-action="viewBeats" aria-pressed="false">Beat Board</button>
+          <button class="btn" id="btn-view-bible" data-action="viewBible" aria-pressed="false" aria-label="Project Bible – postavy, lokace, rekvizity">Bible</button>
+          <button class="btn" id="btn-view-schedule" data-action="viewSchedule" aria-pressed="false" aria-label="Natáčecí plán a stripboard">Natáčení</button>
+          <button class="btn" id="btn-view-budget" data-action="viewBudget" aria-pressed="false" aria-label="Rozpočet produkce">Rozpočet</button>
+        </div>
+        <span class="sep"></span>
+        <div class="group" id="el-buttons" role="group" aria-label="Typ elementu"></div>
+        <span class="spacer"></span>
+        <div class="group">
+          <button class="btn" data-action="undo" data-keep-focus aria-label="Zpět (Ctrl+Z)">↶</button>
+          <button class="btn" data-action="redo" data-keep-focus aria-label="Znovu (Ctrl+Shift+Z)">↷</button>
+          <button class="btn" data-action="zoomOut" data-keep-focus aria-label="Oddálit">−</button>
+          <span id="zoom-label" class="zoom-label">100 %</span>
+          <button class="btn" data-action="zoomIn" data-keep-focus aria-label="Přiblížit">+</button>
+        </div>
+        <span class="sep"></span>
+        <div class="group">
+          <button class="btn" id="btn-notes" data-action="notes" data-keep-focus aria-pressed="false" aria-label="ScriptNotes (Ctrl+Shift+M přidá poznámku)">
+            ScriptNotes <span class="badge" id="notes-count" hidden>0</span>
+          </button>
+          <button class="btn" id="btn-breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" aria-label="Rozpis scény – postavy, lokace a rekvizity scény">
+            Rozpis scény
+          </button>
+          <button class="btn" id="btn-rev" data-action="revisions" aria-pressed="false" aria-label="Revizní režim (barevné revize)">
+            <span class="rev-dot" id="rev-dot"></span> <span id="rev-label">Revize</span>
+          </button>
+          <button class="btn" id="btn-lock" data-action="lockScenes" aria-pressed="false" aria-label="Zamknout čísla scén (Script Lock)">
+            <span id="lock-icon">🔓</span> Čísla scén
+          </button>
+          <button class="btn" data-action="stats">Statistiky</button>
+          <button class="btn primary" data-action="print" aria-label="Export do PDF / tisk (Ctrl+P)">PDF</button>
+        </div>
+        <span class="sep"></span>
+        <div class="group">
+          <span id="presence" class="presence" aria-label="Kdo je právě v dokumentu" hidden></span>
+          <span id="account"></span>
+        </div>
+      </header>
+
+      <div id="main">
+        <aside id="sidebar" aria-label="Scény"></aside>
+        <section class="views">
+          <div id="editor-view" class="scroll">
+            <div id="paper-wrap">
+              <div
+                id="script"
+                class="script screenplay"
+                contenteditable="true"
+                spellcheck="true"
+                autocapitalize="sentences"
+                role="textbox"
+                aria-multiline="true"
+                aria-label="Text scénáře"
+              ></div>
+            </div>
+          </div>
+          <div id="board-view" class="scroll" hidden></div>
+          <div id="beat-view" hidden></div>
+          <div id="bible-view" hidden></div>
+          <div id="schedule-view" hidden></div>
+          <div id="budget-view" hidden></div>
+        </section>
+        <aside id="notes-panel" aria-label="ScriptNotes" hidden></aside>
+        <aside id="breakdown-panel" class="side-panel" aria-label="Rozpis scény" hidden></aside>
+      </div>
+
+      <footer id="statusbar">
+        <span id="doc-name" class="doc-name">Bez názvu</span>
+        <span id="save-status" class="save-status" hidden></span>
+        <span id="sync-status" class="save-status" hidden></span>
+        <span id="cloud-status" class="cloud-status" hidden></span>
+        <span class="st"><span class="st-k">Element</span> <b id="st-type">Scéna</b></span>
+        <span class="st"><span class="st-k">Stran</span> <b id="st-pages">1</b></span>
+        <span class="st"><span class="st-k">Scén</span> <b id="st-scenes">0</b></span>
+        <span class="st"><span class="st-k">Slov</span> <b id="st-words">0</b></span>
+        <span class="st"><span class="st-k">Stopáž</span> <b id="st-time">0 min</b></span>
+        <span class="hint">Tab = typ · Enter = další · Ctrl/⌘+1–6 = element</span>
+      </footer>
+    </div>
+
+    <dialog id="dlg-title">
+      <form id="form-title" method="dialog">
+        <h2>Titulní strana a dokument</h2>
+        <label>Název <input name="title" autocomplete="off" /></label>
+        <label>Označení (Credit) <input name="credit" placeholder="Scénář" autocomplete="off" /></label>
+        <label>Autor <input name="author" autocomplete="off" /></label>
+        <label>Předloha (Source) <input name="source" placeholder="podle románu…" autocomplete="off" /></label>
+        <label>Verze / datum <input name="draftDate" autocomplete="off" /></label>
+        <label>Kontakt <textarea name="contact" rows="3"></textarea></label>
+        <label
+          >Formát stránky
+          <select name="pageSize">
+            <option value="a4">A4</option>
+            <option value="letter">US Letter</option>
+          </select>
+        </label>
+        <div class="dlg-actions">
+          <button class="btn" value="cancel">Zrušit</button>
+          <button class="btn primary" value="save">Uložit</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-stats">
+      <form method="dialog">
+        <h2>Statistiky scénáře</h2>
+        <div id="stats-summary" class="stats-summary"></div>
+        <h3>Postavy</h3>
+        <p id="stats-empty" class="muted">Ve scénáři zatím nejsou žádné postavy.</p>
+        <div class="table-wrap">
+          <table class="stats-table">
+            <thead>
+              <tr><th>Postava</th><th>Replik</th><th>Slov v dialogu</th><th>Scén</th></tr>
+            </thead>
+            <tbody id="stats-rows"></tbody>
+          </table>
+        </div>
+        <p class="muted small">Stopáž je odhad podle pravidla 1 strana = 1 minuta.</p>
+        <div class="dlg-actions"><button class="btn primary" value="close">Zavřít</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-print">
+      <form id="form-print" method="dialog">
+        <h2>Tisk / export do PDF</h2>
+        <label class="check"><input type="checkbox" name="titlePage" /> Titulní strana</label>
+        <label class="check"><input type="checkbox" name="sceneNumbers" /> Čísla scén na obou okrajích</label>
+        <fieldset>
+          <legend>Revize</legend>
+          <label class="check"><input type="radio" name="revisions" value="stripe" /> Barevný pruh na okraji revidovaných stránek</label>
+          <label class="check"><input type="radio" name="revisions" value="page" /> Celé stránky v barvě revize</label>
+          <label class="check"><input type="radio" name="revisions" value="off" /> Nezobrazovat revize</label>
+          <label class="check"><input type="checkbox" name="onlyRevised" /> Tisknout jen stránky změněné v aktuální revizi</label>
+        </fieldset>
+        <fieldset>
+          <legend>ScriptNotes</legend>
+          <label class="check"><input type="radio" name="notes" value="hide" /> Skrýt poznámky</label>
+          <label class="check"><input type="radio" name="notes" value="appendix" /> Přiložit přehled poznámek pro režiséra / dramaturga</label>
+          <label class="check"><input type="radio" name="notes" value="only" /> Vytisknout jen přehled poznámek</label>
+        </fieldset>
+        <div class="dlg-actions">
+          <button class="btn" value="cancel">Zrušit</button>
+          <button class="btn primary" value="print">Tisk / PDF</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-sched-print">
+      <form id="form-sched-print" method="dialog">
+        <h2>Export natáčecího plánu do PDF</h2>
+        <fieldset>
+          <legend>Výstup</legend>
+          <label class="check"><input type="radio" name="mode" value="days" /> Denní call sheety – každý den na samostatných stránkách</label>
+          <label class="check"><input type="radio" name="mode" value="overview" /> Přehled celého plánu (Stripboard Overview)</label>
+        </fieldset>
+        <fieldset>
+          <legend>Natáčecí dny</legend>
+          <label class="check"><input type="checkbox" id="sched-print-all" /> <b>Všechny dny</b></label>
+          <div id="sched-print-days" class="sched-print-days"></div>
+        </fieldset>
+        <fieldset class="sched-print-paper">
+          <legend>Papír</legend>
+          <label
+            >Formát
+            <select name="paper">
+              <option value="a4">A4</option>
+              <option value="letter">US Letter</option>
+            </select>
+          </label>
+          <label
+            >Orientace
+            <select name="orientation">
+              <option value="portrait">Na výšku</option>
+              <option value="landscape">Na šířku</option>
+            </select>
+          </label>
+        </fieldset>
+        <label class="check"><input type="checkbox" name="colors" /> Barevné označení INT/EXT a den/noc (jinak černobíle)</label>
+        <label class="check"><input type="checkbox" name="unscheduled" /> Přidat nenaplánované scény (jen u přehledu)</label>
+        <p class="muted small">V systémovém dialogu tisku zvolte „Uložit jako PDF“ (nebo „Microsoft Print to PDF“).</p>
+        <div class="dlg-actions">
+          <button class="btn" value="cancel">Zrušit</button>
+          <button class="btn primary" value="print">Tisk / PDF</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="print-root" aria-hidden="true"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

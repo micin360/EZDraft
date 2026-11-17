@@ -1,0 +1,152 @@
+/** Transport = how Yjs updates and presence travel between collaborators. */
+
+export interface Cursor {
+  blockId: string;
+  start: number;
+  end: number;
+}
+
+export interface PresenceInfo {
+  uid: string;
+  name: string;
+  photo: string | null;
+  color: string;
+  cursor: Cursor | null;
+  /** 'editor' | 'board' | 'beats' – what the collaborator is looking at */
+  view: string;
+}
+
+export interface Peer extends PresenceInfo {
+  /** Connection id (one person can be connected twice) */
+  id: string;
+  at: number;
+}
+
+export interface TransportHandlers {
+  update(u: Uint8Array): void;
+  peers(p: Peer[]): void;
+  status(s: 'online' | 'offline' | 'error', message?: string): void;
+}
+
+export interface Transport {
+  /** Connects and delivers the existing document state through handlers.update before resolving. */
+  start(h: TransportHandlers, currentState: () => Uint8Array): Promise<void>;
+  send(update: Uint8Array): void;
+  presence(p: PresenceInfo): void;
+  stop(): Promise<void>;
+  /** Outbox transports: local updates go to the sync queue, which delivers them with sendBatch. */
+  readonly queued?: boolean;
+  sendBatch?(items: { id: string; update: Uint8Array }[]): Promise<void>;
+}
+
+export const PEER_COLORS = ['#e5484d', '#3e8ef7', '#30a46c', '#d6409f', '#f5a524', '#8e4ec6', '#12a594', '#e5734d'];
+
+export function colorFor(id: string): string {
+  let h = 0;
+  for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
+  return PEER_COLORS[h % PEER_COLORS.length];
+}
+
+export const clientId = (() => {
+  const a = new Uint8Array(8);
+  crypto.getRandomValues(a);
+  return Array.from(a, (b) => b.toString(16).padStart(2, '0')).join('');
+})();
+
+const toB64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+const fromB64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+type Msg =
+  | { t: 'hello'; from: string }
+  | { t: 'state'; from: string; to: string; u: string }
+  | { t: 'update'; from: string; u: string }
+  | { t: 'presence'; from: string; p: PresenceInfo; at: number }
+  | { t: 'bye'; from: string };
+
+/**
+ * Collaboration between windows of the same browser (BroadcastChannel). Used to try out and test
+ * real-time editing, presence and cursors without a cloud project: open the app twice with
+ * ?collab=<room> (the first window hosts its document).
+ */
+export class LocalTransport implements Transport {
+  private ch: BroadcastChannel;
+  private h: TransportHandlers | null = null;
+  private peers = new Map<string, Peer>();
+  private me: PresenceInfo | null = null;
+  private timer = 0;
+
+  constructor(room: string) {
+    this.ch = new BroadcastChannel(`aidraft-collab-${room}`);
+  }
+
+  async start(h: TransportHandlers, currentState: () => Uint8Array) {
+    this.h = h;
+    let gotState = false;
+    let connecting = true;
+    this.ch.onmessage = (e: MessageEvent<Msg>) => {
+      const m = e.data;
+      if (m.from === clientId) return;
+      switch (m.t) {
+        case 'hello':
+          this.post({ t: 'state', from: clientId, to: m.from, u: toB64(currentState()) });
+          if (this.me) this.post({ t: 'presence', from: clientId, p: this.me, at: Date.now() });
+          break;
+        case 'state':
+          // A full state is only accepted while connecting; later ones could come from another
+          // independent copy of the room and would duplicate the document.
+          if (m.to === clientId && connecting) {
+            gotState = true;
+            h.update(fromB64(m.u));
+          }
+          break;
+        case 'update':
+          h.update(fromB64(m.u));
+          break;
+        case 'presence':
+          this.peers.set(m.from, { ...m.p, id: m.from, at: Date.now() });
+          this.emitPeers();
+          break;
+        case 'bye':
+          this.peers.delete(m.from);
+          this.emitPeers();
+          break;
+      }
+    };
+    this.post({ t: 'hello', from: clientId });
+    // Give other windows a moment to answer with their document.
+    await new Promise((r) => setTimeout(r, 400));
+    connecting = false;
+    void gotState;
+    this.timer = window.setInterval(() => {
+      if (this.me) this.post({ t: 'presence', from: clientId, p: this.me, at: Date.now() });
+      const now = Date.now();
+      let changed = false;
+      for (const [id, p] of this.peers) if (now - p.at > 8000) changed = this.peers.delete(id) || changed;
+      if (changed) this.emitPeers();
+    }, 2000);
+    h.status('online');
+  }
+
+  send(update: Uint8Array) {
+    this.post({ t: 'update', from: clientId, u: toB64(update) });
+  }
+
+  presence(p: PresenceInfo) {
+    this.me = p;
+    this.post({ t: 'presence', from: clientId, p, at: Date.now() });
+  }
+
+  async stop() {
+    clearInterval(this.timer);
+    this.post({ t: 'bye', from: clientId });
+    this.ch.close();
+  }
+
+  private post(m: Msg) {
+    this.ch.postMessage(m);
+  }
+
+  private emitPeers() {
+    this.h?.peers([...this.peers.values()]);
+  }
+}

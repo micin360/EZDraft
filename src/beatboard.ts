@@ -1,0 +1,1158 @@
+/**
+ * Beat Board – story structure in two views of the same data:
+ *
+ *  - Časová osa (timeline): acts as bands on top, story lines (lanes) as rows, beats as blocks
+ *    with a start and a length; the script's scenes run along the bottom. Drag a beat to move it
+ *    (also to another lane), drag its edges to change its length, drag an act's edge to resize the
+ *    act; double-click a lane to add a beat; Ctrl+wheel zooms.
+ *  - Akty (structure board): one column per act, beat cards in story order; drag cards within and
+ *    between acts, "+ Beat" at the bottom of a column.
+ *
+ * Both views share the inspector (title, text, lane, time, colour, scene link incl. "create the
+ * scene in the script", image, discussion), structure templates and undo. Pointer Events throughout,
+ * so mouse, pen and touch work the same.
+ */
+import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, emptyBoard, LANE_COLORS, PageSize, StoryAct, StoryLane } from './types';
+import type { SceneInfo } from './scenes';
+import { renderThread } from './thread';
+import { MenuItem, showContextMenu } from './contextmenu';
+import { enableMultiSort } from './multisort';
+import { pickImages } from './images';
+import { ask, notify } from './fileio';
+import {
+  actIndexAt,
+  actRanges,
+  addAct,
+  addLane,
+  applyTemplate,
+  beatsByAct,
+  dropIntoAct,
+  fmtMin,
+  newBeat,
+  removeAct,
+  removeLane,
+  resizeAct,
+  scriptTimeline,
+  STRUCTURE_TEMPLATES,
+  totalLength,
+} from './story';
+
+export interface BeatBoardEvents {
+  change(): void;
+  openScene(sceneId: string): void;
+  exportTeam(): void;
+  toggleSplit(): void;
+  /** Inserts a scene for the beat into the script; returns the new scene's id. */
+  createScene(beat: Beat): string | null;
+}
+
+export interface BeatBoardContext {
+  scenes: SceneInfo[];
+  blocks: Block[];
+  pageSize: PageSize;
+}
+
+const HEAD_W = 150;
+/** Height of a beat block on the timeline (px). */
+const BEAT_H = 42;
+const MIN_ZOOM = 2;
+const MAX_ZOOM = 80;
+const SNAP = 0.5;
+const UNDO_LIMIT = 100;
+const BEAT_COLORS = ['#f5c451', '#f0a35e', '#e5484d', '#e66fb3', '#b18cf0', '#3e8ef7', '#2ec4b6', '#46a758', '#9a9ca8', '#2b2d33'];
+
+type Selection = { kind: 'beat' | 'act' | 'lane'; id: string } | null;
+
+/** `sl` = horizontal scroll at the start of the drag (the timeline auto-scrolls near its edges). */
+type Drag =
+  | { kind: 'move'; id: string; sx: number; sy: number; sl: number; start: number; lane: string; moved: boolean }
+  | { kind: 'resize-r' | 'resize-l'; id: string; sx: number; sl: number; start: number; length: number; moved: boolean }
+  | { kind: 'act'; index: number; sx: number; sl: number; length: number; moved: boolean };
+
+function inkFor(hex: string): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return '#16161a';
+  const n = parseInt(m[1], 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.36 ? '#16161a' : '#ffffff';
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function btn(cls: string, text: string, label?: string): HTMLButtonElement {
+  const b = h('button', cls, text);
+  b.type = 'button';
+  if (label) {
+    b.setAttribute('aria-label', label);
+    b.title = label;
+  }
+  return b;
+}
+
+const snap = (t: number, step = SNAP) => Math.round(t / step) * step;
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+
+export class BeatBoard {
+  private data: BeatBoardData = emptyBoard();
+  private ctx: BeatBoardContext = { scenes: [], blocks: [], pageSize: 'a4' };
+  private toolbar: HTMLElement;
+  private timelineHost: HTMLElement;
+  private actsHost: HTMLElement;
+  private inspector: HTMLElement;
+  private sel: Selection = null;
+  private laneFilter = '';
+  private drag: Drag | null = null;
+  /** Lane heights during a drag (lanes only grow while dragging). */
+  private dragLaneH = new Map<string, number>();
+  private undoStack: string[] = [];
+  private redoStack: string[] = [];
+  private visible = false;
+  private readOnly = false;
+  private pendingExternal = false;
+  private scroll: HTMLElement | null = null;
+  private actsDnd: { isDragging(): boolean };
+
+  constructor(
+    private host: HTMLElement,
+    private ev: BeatBoardEvents,
+  ) {
+    host.classList.add('bb');
+    this.toolbar = h('div', 'bb-toolbar');
+    const body = h('div', 'bb-body');
+    const main = h('div', 'bb-main');
+    this.timelineHost = h('div', 'tl');
+    this.actsHost = h('div', 'ab');
+    main.append(this.timelineHost, this.actsHost);
+    this.inspector = h('aside', 'bb-inspector');
+    this.inspector.setAttribute('aria-label', 'Vlastnosti');
+    body.append(main, this.inspector);
+    host.replaceChildren(this.toolbar, body);
+    host.tabIndex = -1;
+
+    this.timelineHost.addEventListener('pointerdown', (e) => this.onTimelineDown(e));
+    this.timelineHost.addEventListener('dblclick', (e) => this.onTimelineDblClick(e));
+    host.addEventListener('keydown', (e) => this.onKey(e));
+
+    this.actsDnd = enableMultiSort(this.actsHost, {
+      item: '.ab-card',
+      list: '.ab-list',
+      zone: '.ab-col',
+      ignore: 'button, input, textarea',
+      scrollers: () => [...this.actsHost.querySelectorAll<HTMLElement>('.ab-cols, .ab-list')],
+      accepts: () => !this.readOnly,
+      onDrop: (item, _from, to, index) => {
+        const ai = Number(to.dataset.act);
+        const group = beatsByAct(this.data, (b) => this.laneVisible(b))[ai];
+        this.record();
+        dropIntoAct(this.data, item.dataset.id!, ai, index, group?.beats ?? []);
+        this.changed();
+      },
+    });
+  }
+
+  // ------------------------------------------------------------------ public API
+
+  load(data: BeatBoardData) {
+    this.data = data;
+    this.sel = null;
+    this.undoStack = [];
+    this.redoStack = [];
+    this.render();
+  }
+
+  setContext(ctx: BeatBoardContext) {
+    this.ctx = ctx;
+    if (this.visible && !this.drag && !this.actsDnd.isDragging()) this.renderMain();
+  }
+
+  setVisible(v: boolean) {
+    this.visible = v;
+    if (v) this.render();
+  }
+
+  /** Viewers of a shared project: look around, but no changes. */
+  setReadOnly(ro: boolean) {
+    this.readOnly = ro;
+    this.host.classList.toggle('read-only', ro);
+    if (this.visible) this.render();
+  }
+
+  /** The data was replaced by collaborators' changes. */
+  refreshExternal() {
+    if (this.drag || this.actsDnd.isDragging()) {
+      this.pendingExternal = true;
+      return;
+    }
+    this.pendingExternal = false;
+    if (this.sel && !this.selected()) this.sel = null;
+    if (!this.visible) return;
+    this.renderMain();
+    if (!this.inspector.contains(document.activeElement)) this.renderInspector();
+  }
+
+  setSplit(on: boolean) {
+    this.toolbar.querySelector('.bb-split')?.setAttribute('aria-pressed', String(on));
+  }
+
+  undo() {
+    const s = this.undoStack.pop();
+    if (!s) return;
+    this.redoStack.push(this.snapshot());
+    this.restore(s);
+  }
+
+  redo() {
+    const s = this.redoStack.pop();
+    if (!s) return;
+    this.undoStack.push(this.snapshot());
+    this.restore(s);
+  }
+
+  // ------------------------------------------------------------------ data helpers
+
+  private snapshot() {
+    const { acts, lanes, beats } = this.data;
+    return JSON.stringify({ acts, lanes, beats });
+  }
+
+  private restore(s: string) {
+    const { acts, lanes, beats } = JSON.parse(s) as Pick<BeatBoardData, 'acts' | 'lanes' | 'beats'>;
+    Object.assign(this.data, { acts, lanes, beats });
+    if (this.sel && !this.selected()) this.sel = null;
+    this.ev.change();
+    this.render();
+  }
+
+  /** Call before every change (undo point). */
+  private record() {
+    this.undoStack.push(this.snapshot());
+    if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
+    this.redoStack = [];
+  }
+
+  /** The inspector is rendered first: it changes the width the timeline fits into. */
+  private changed(inspector = true) {
+    this.ev.change();
+    if (inspector) this.renderInspector();
+    this.renderMain();
+  }
+
+  private beat(id: string) {
+    return this.data.beats.find((b) => b.id === id);
+  }
+  private lane(id: string) {
+    return this.data.lanes.find((l) => l.id === id);
+  }
+  private selected(): Beat | StoryAct | StoryLane | undefined {
+    const s = this.sel;
+    if (!s) return undefined;
+    return s.kind === 'beat' ? this.beat(s.id) : s.kind === 'act' ? this.data.acts.find((a) => a.id === s.id) : this.lane(s.id);
+  }
+  private colorOf(b: Beat) {
+    return b.color || this.lane(b.laneId)?.color || LANE_COLORS[0];
+  }
+  private laneVisible(b: Beat) {
+    return !this.laneFilter || b.laneId === this.laneFilter;
+  }
+  private get mode(): BeatBoardMode {
+    return this.data.view.mode;
+  }
+  private select(s: Selection) {
+    this.sel = s;
+    this.renderInspector();
+    this.renderMain();
+  }
+
+  // ------------------------------------------------------------------ render
+
+  private render() {
+    this.renderToolbar();
+    this.renderInspector();
+    this.renderMain();
+  }
+
+  private renderMain() {
+    this.timelineHost.hidden = this.mode !== 'timeline';
+    this.actsHost.hidden = this.mode !== 'acts';
+    if (this.mode === 'timeline') this.renderTimeline();
+    else this.renderActs();
+  }
+
+  private renderToolbar() {
+    const t = this.toolbar;
+    t.replaceChildren();
+    const seg = h('div', 'group bb-seg');
+    seg.setAttribute('role', 'group');
+    for (const [m, label] of [
+      ['timeline', 'Časová osa'],
+      ['acts', 'Akty'],
+    ] as [BeatBoardMode, string][]) {
+      const b = btn('btn', label);
+      b.setAttribute('aria-pressed', String(this.mode === m));
+      b.addEventListener('click', () => {
+        this.data.view.mode = m;
+        this.render();
+      });
+      seg.append(b);
+    }
+    t.append(seg);
+
+    const add = h('div', 'group bb-add-group');
+    const addBeat = btn('btn primary', '+ Beat', 'Přidat beat');
+    addBeat.addEventListener('click', () => this.addBeatQuick());
+    const addLaneBtn = btn('btn', '+ Linka', 'Přidat dějovou linku (postava, B-linka, gameplay …)');
+    addLaneBtn.addEventListener('click', () => {
+      this.record();
+      const l = addLane(this.data);
+      this.sel = { kind: 'lane', id: l.id };
+      this.changed();
+      this.focusInspector();
+    });
+    const addActBtn = btn('btn', '+ Akt', 'Přidat akt na konec');
+    addActBtn.addEventListener('click', () => {
+      this.record();
+      const a = addAct(this.data);
+      this.sel = { kind: 'act', id: a.id };
+      this.changed();
+      this.focusInspector();
+    });
+    const tpl = btn('btn', 'Struktura ▾', 'Šablony struktury (tři akty, Save the Cat, Hrdinova cesta, videohra)');
+    tpl.addEventListener('click', () => {
+      const r = tpl.getBoundingClientRect();
+      showContextMenu(
+        r.left,
+        r.bottom + 4,
+        STRUCTURE_TEMPLATES.map(
+          (x): MenuItem => ({
+            label: x.name,
+            hint: `${x.acts.length} akty`,
+            action: () => void this.useTemplate(x.id),
+          }),
+        ),
+      );
+    });
+    add.append(addBeat, addLaneBtn, addActBtn, tpl);
+    t.append(add);
+
+    if (this.mode === 'acts') {
+      const f = h('select', 'bb-field bb-lane-filter');
+      f.setAttribute('aria-label', 'Zobrazit linku');
+      f.append(new Option('Všechny linky', ''), ...this.data.lanes.map((l) => new Option(l.name || 'Linka', l.id, false, l.id === this.laneFilter)));
+      f.addEventListener('change', () => {
+        this.laneFilter = f.value;
+        this.renderMain();
+      });
+      t.append(f);
+    }
+    t.append(h('span', 'spacer'));
+    if (this.mode === 'timeline') {
+      const z = h('div', 'group');
+      const out = btn('btn', '−', 'Oddálit (Ctrl+kolečko)');
+      out.addEventListener('click', () => this.zoomBy(1 / 1.3));
+      const inn = btn('btn', '+', 'Přiblížit (Ctrl+kolečko)');
+      inn.addEventListener('click', () => this.zoomBy(1.3));
+      const fit = btn('btn', 'Vše', 'Celý příběh na šířku okna');
+      fit.addEventListener('click', () => {
+        this.data.view.zoom = 0;
+        this.renderMain();
+      });
+      z.append(out, inn, fit);
+      t.append(z);
+    }
+    const team = h('div', 'group');
+    const split = btn('btn bb-split', 'Scénář vedle', 'Zobrazit scénář vedle Beat Boardu');
+    split.addEventListener('click', () => this.ev.toggleSplit());
+    const exp = btn('btn', 'Export pro tým', 'Uložit podklady s komentáři pro tým (.md)');
+    exp.addEventListener('click', () => this.ev.exportTeam());
+    team.append(split, exp);
+    t.append(team);
+  }
+
+  // ------------------------------------------------------------------ timeline view
+
+  private zoom(): number {
+    const z = this.data.view.zoom;
+    if (z) return z;
+    const w = (this.timelineHost.clientWidth || this.host.clientWidth || 900) - HEAD_W - 40;
+    return clamp(w / Math.max(1, totalLength(this.data)), MIN_ZOOM, MAX_ZOOM);
+  }
+
+  private zoomBy(f: number, anchorX?: number) {
+    const sc = this.scroll;
+    const z0 = this.zoom();
+    const z1 = clamp(z0 * f, MIN_ZOOM, MAX_ZOOM);
+    const ax = anchorX ?? (sc ? sc.clientWidth / 2 : 0);
+    const t = sc ? (sc.scrollLeft + ax - HEAD_W) / z0 : 0;
+    this.data.view.zoom = z1;
+    this.renderMain();
+    if (this.scroll) this.scroll.scrollLeft = Math.max(0, t * z1 + HEAD_W - ax);
+  }
+
+  private renderTimeline() {
+    const z = this.zoom();
+    const total = totalLength(this.data);
+    const width = total * z + 40;
+    const prev = this.scroll;
+    const keep = prev ? { l: prev.scrollLeft, t: prev.scrollTop } : null;
+    const ro = this.readOnly;
+
+    const sc = h('div', 'tl-scroll');
+    sc.addEventListener(
+      'wheel',
+      (e) => {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        const r = sc.getBoundingClientRect();
+        this.zoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX - r.left);
+      },
+      { passive: false },
+    );
+    const canvas = h('div', 'tl-canvas');
+    canvas.style.width = `${HEAD_W + width}px`;
+    const ranges = actRanges(this.data);
+
+    // Ruler
+    const steps = [0.5, 1, 2, 5, 10, 15, 30, 60];
+    const step = steps.find((s) => s * z >= 56) ?? 60;
+    const top = h('div', 'tl-top');
+    const ruler = this.row('tl-ruler', h('span', 'tl-head-label', 'min'));
+    const rt = ruler.querySelector<HTMLElement>('.tl-track')!;
+    for (let t = 0; t <= total + 0.001; t += step) {
+      const tick = h('span', 'tl-tick', fmtMin(t));
+      tick.style.left = `${t * z}px`;
+      rt.append(tick);
+    }
+    // Acts
+    const actsRow = this.row('tl-acts', h('span', 'tl-head-label', 'Akty'));
+    const at = actsRow.querySelector<HTMLElement>('.tl-track')!;
+    for (const r of ranges) {
+      const a = h('div', 'tl-act' + (this.sel?.kind === 'act' && this.sel.id === r.act.id ? ' selected' : ''));
+      a.dataset.act = String(r.index);
+      a.style.left = `${r.start * z}px`;
+      a.style.width = `${r.act.length * z}px`;
+      a.style.setProperty('--c', r.act.color);
+      a.append(h('span', 'tl-act-name', r.act.name || `Akt ${r.index + 1}`), h('span', 'tl-act-time', `${fmtMin(r.start)}–${fmtMin(r.end)}`));
+      a.title = `${r.act.name} · ${fmtMin(r.act.length)} min – kliknutím upravíte, tažením za pravý okraj změníte délku`;
+      if (!ro) {
+        const edge = h('span', 'tl-act-edge');
+        edge.dataset.act = String(r.index);
+        a.append(edge);
+      }
+      at.append(a);
+    }
+    top.append(ruler, actsRow);
+    canvas.append(top);
+
+    const actLines = (track: HTMLElement) => {
+      for (const r of ranges.slice(1)) {
+        const l = h('span', 'tl-actline');
+        l.style.left = `${r.start * z}px`;
+        track.append(l);
+      }
+    };
+
+    // Lanes
+    for (const lane of this.data.lanes) {
+      const head = h('button', 'tl-lane-head' + (this.sel?.kind === 'lane' && this.sel.id === lane.id ? ' selected' : ''));
+      head.type = 'button';
+      head.dataset.laneHead = lane.id;
+      head.style.setProperty('--c', lane.color);
+      head.append(h('span', 'tl-lane-dot'), h('span', 'tl-lane-name', lane.name || 'Linka'));
+      head.title = 'Kliknutím upravíte linku';
+      const row = this.row('tl-lane', head);
+      row.dataset.lane = lane.id;
+      const track = row.querySelector<HTMLElement>('.tl-track')!;
+      actLines(track);
+      // Overlapping beats are stacked in sub-rows (the lane grows), so none hides another.
+      const ends: number[] = [];
+      const laneBeats = this.data.beats.filter((x) => x.laneId === lane.id).sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : 1));
+      for (const b of laneBeats) {
+        const end = b.start + Math.max(b.length, 16 / z);
+        let r = ends.findIndex((e) => e <= b.start + 1e-6);
+        if (r === -1) r = ends.push(end) - 1;
+        else ends[r] = end;
+        const el = this.beatEl(b, z);
+        el.style.top = `${8 + r * (BEAT_H + 4)}px`;
+        track.append(el);
+      }
+      // While dragging, lanes never shrink – otherwise the rows below would jump under the pointer.
+      let laneH = 16 + Math.max(1, ends.length) * (BEAT_H + 4) - 4;
+      if (this.drag) laneH = Math.max(laneH, this.dragLaneH.get(lane.id) ?? 0);
+      this.dragLaneH.set(lane.id, laneH);
+      track.style.minHeight = `${laneH}px`;
+      canvas.append(row);
+    }
+    if (!ro) {
+      const addRow = this.row('tl-addlane', btn('btn small-btn', '+ Linka', 'Přidat linku'));
+      addRow.querySelector('button')!.addEventListener('click', () => {
+        this.record();
+        const l = addLane(this.data);
+        this.sel = { kind: 'lane', id: l.id };
+        this.changed();
+        this.focusInspector();
+      });
+      canvas.append(addRow);
+    }
+
+    // The script along the timeline
+    const scriptRow = this.row('tl-script', h('span', 'tl-head-label', 'Scénář'));
+    const st = scriptRow.querySelector<HTMLElement>('.tl-track')!;
+    actLines(st);
+    const linked = new Set(this.data.beats.map((b) => b.sceneId).filter(Boolean));
+    for (const span of scriptTimeline(this.ctx.blocks, this.ctx.scenes, this.ctx.pageSize, total)) {
+      const s = h('button', 'tl-scene' + (linked.has(span.scene.id) ? ' linked' : ''));
+      s.type = 'button';
+      s.dataset.scene = span.scene.id;
+      s.style.left = `${span.start * z}px`;
+      s.style.width = `${Math.max(2, span.length * z - 2)}px`;
+      s.textContent = span.length * z > 34 ? `${span.scene.label} ${span.scene.location}` : span.scene.label;
+      s.title = `${span.scene.label}. ${span.scene.heading}\nve scénáři ${fmtMin(span.realStart)}–${fmtMin(span.realStart + span.realLength)} min (1 strana = 1 min)${linked.has(span.scene.id) ? '\npropojeno s beatem' : ''}`;
+      s.addEventListener('click', () => this.ev.openScene(span.scene.id));
+      st.append(s);
+    }
+    canvas.append(scriptRow);
+
+    sc.append(canvas);
+    if (!this.data.beats.length) {
+      sc.append(
+        h(
+          'div',
+          'tl-hint',
+          ro
+            ? 'Beat Board je prázdný.'
+            : 'Dvojklikem do řádku linky přidáte beat. Beaty přetahujte v čase i mezi linkami, délku měňte tažením za okraj. Struktura ▾ nabízí šablony (tři akty, Save the Cat, Hrdinova cesta, videohra).',
+        ),
+      );
+    }
+    this.timelineHost.replaceChildren(sc);
+    this.scroll = sc;
+    if (keep) {
+      sc.scrollLeft = keep.l;
+      sc.scrollTop = keep.t;
+    }
+  }
+
+  /** Timeline row: sticky head + track. */
+  private row(cls: string, head: HTMLElement): HTMLElement {
+    const r = h('div', `tl-row ${cls}`);
+    const hd = h('div', 'tl-head');
+    hd.append(head);
+    const track = h('div', 'tl-track');
+    r.append(hd, track);
+    return r;
+  }
+
+  private beatEl(b: Beat, z: number): HTMLElement {
+    const c = this.colorOf(b);
+    const el = h('div', 'tl-beat' + (this.sel?.kind === 'beat' && this.sel.id === b.id ? ' selected' : ''));
+    el.dataset.beat = b.id;
+    el.style.left = `${b.start * z}px`;
+    el.style.width = `${Math.max(14, b.length * z)}px`;
+    el.style.background = c;
+    el.style.color = inkFor(c);
+    const title = h('span', 'tl-beat-title', b.title || 'Beat');
+    el.append(title);
+    const meta: string[] = [];
+    const scene = b.sceneId ? this.ctx.scenes.find((s) => s.id === b.sceneId) : undefined;
+    if (scene) meta.push(`Sc. ${scene.label}`);
+    if (b.comments.length) meta.push(`💬 ${b.comments.length}`);
+    if (b.image) meta.push('🖼');
+    if (meta.length) el.append(h('span', 'tl-beat-meta', meta.join('  ')));
+    el.title = `${b.title || 'Beat'} · ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${b.text ? `\n${b.text}` : ''}`;
+    if (!this.readOnly) el.append(h('span', 'tl-h tl-h-l'), h('span', 'tl-h tl-h-r'));
+    return el;
+  }
+
+  private timeAt(clientX: number): number {
+    const sc = this.scroll!;
+    const r = sc.getBoundingClientRect();
+    return (clientX - r.left + sc.scrollLeft - HEAD_W) / this.zoom();
+  }
+
+  private laneAt(x: number, y: number): string | null {
+    const el = document.elementFromPoint(x, y) as HTMLElement | null;
+    return el?.closest<HTMLElement>('.tl-lane')?.dataset.lane ?? null;
+  }
+
+  private onTimelineDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    const t = e.target as HTMLElement;
+    const laneHead = t.closest<HTMLElement>('[data-lane-head]');
+    if (laneHead) {
+      this.select({ kind: 'lane', id: laneHead.dataset.laneHead! });
+      return;
+    }
+    const edge = t.closest<HTMLElement>('.tl-act-edge');
+    const act = t.closest<HTMLElement>('.tl-act');
+    const beatEl = t.closest<HTMLElement>('.tl-beat');
+    if (!edge && !act && !beatEl) {
+      if (t.closest('.tl-track') && !t.closest('.tl-scene')) this.select(null);
+      return;
+    }
+    const sl = this.scroll?.scrollLeft ?? 0;
+    if (edge && !this.readOnly) {
+      e.preventDefault();
+      const i = Number(edge.dataset.act);
+      this.drag = { kind: 'act', index: i, sx: e.clientX, sl, length: this.data.acts[i].length, moved: false };
+    } else if (act) {
+      this.select({ kind: 'act', id: this.data.acts[Number(act.dataset.act)].id });
+      return;
+    } else if (beatEl) {
+      const b = this.beat(beatEl.dataset.beat!);
+      if (!b) return;
+      if (this.sel?.kind !== 'beat' || this.sel.id !== b.id) this.select({ kind: 'beat', id: b.id });
+      if (this.readOnly) return;
+      e.preventDefault();
+      if (t.classList.contains('tl-h-r')) this.drag = { kind: 'resize-r', id: b.id, sx: e.clientX, sl, start: b.start, length: b.length, moved: false };
+      else if (t.classList.contains('tl-h-l')) this.drag = { kind: 'resize-l', id: b.id, sx: e.clientX, sl, start: b.start, length: b.length, moved: false };
+      else this.drag = { kind: 'move', id: b.id, sx: e.clientX, sy: e.clientY, sl, start: b.start, lane: b.laneId, moved: false };
+    }
+    let last: PointerEvent | null = null;
+    const move = (ev: PointerEvent) => {
+      last = ev;
+      this.onDragMove(ev);
+    };
+    // Auto-scroll when the pointer is near the left / right edge of the timeline.
+    const timer = window.setInterval(() => {
+      const sc = this.scroll;
+      if (!last || !sc || !this.drag?.moved) return;
+      const r = sc.getBoundingClientRect();
+      const left = r.left + HEAD_W + 40;
+      const right = r.right - 40;
+      const v = last.clientX < left ? -Math.ceil((left - last.clientX) / 3) : last.clientX > right ? Math.ceil((last.clientX - right) / 3) : 0;
+      if (!v) return;
+      const before = sc.scrollLeft;
+      sc.scrollLeft += Math.max(-24, Math.min(24, v));
+      if (sc.scrollLeft !== before) this.onDragMove(last);
+    }, 30);
+    const up = () => {
+      clearInterval(timer);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      const d = this.drag;
+      this.drag = null;
+      this.dragLaneH.clear();
+      document.body.classList.remove('is-sorting');
+      if (d?.moved) this.changed();
+      if (this.pendingExternal) this.refreshExternal();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  }
+
+  private onDragMove(e: PointerEvent) {
+    const d = this.drag;
+    if (!d) return;
+    const z = this.zoom();
+    const dx = (e.clientX - d.sx + ((this.scroll?.scrollLeft ?? 0) - d.sl)) / z;
+    const step = e.altKey ? 0.1 : SNAP;
+    if (!d.moved) {
+      if (Math.abs(e.clientX - d.sx) < 4 && (d.kind !== 'move' || Math.abs(e.clientY - d.sy) < 4)) return;
+      d.moved = true;
+      this.record();
+      document.body.classList.add('is-sorting');
+    }
+    const total = totalLength(this.data);
+    if (d.kind === 'act') {
+      resizeAct(this.data, d.index, snap(d.length + dx, step));
+      this.renderTimeline();
+      return;
+    }
+    const b = this.beat(d.id);
+    if (!b) return;
+    if (d.kind === 'move') {
+      b.start = clamp(snap(d.start + dx, step), 0, Math.max(0, total - 0.5));
+      const lane = this.laneAt(e.clientX, e.clientY);
+      if (lane) b.laneId = lane;
+    } else if (d.kind === 'resize-r') {
+      b.length = Math.max(0.5, snap(d.length + dx, step));
+    } else {
+      const start = clamp(snap(d.start + dx, step), 0, d.start + d.length - 0.5);
+      b.length = d.start + d.length - start;
+      b.start = start;
+    }
+    this.renderTimeline();
+  }
+
+  private onTimelineDblClick(e: MouseEvent) {
+    if (this.readOnly) return;
+    const t = e.target as HTMLElement;
+    if (t.closest('.tl-beat, .tl-scene, .tl-head, button')) return;
+    const row = t.closest<HTMLElement>('.tl-lane');
+    if (!row) return;
+    this.record();
+    const total = totalLength(this.data);
+    const b = newBeat(this.data, row.dataset.lane!, clamp(snap(this.timeAt(e.clientX) - 1), 0, Math.max(0, total - 1)));
+    this.sel = { kind: 'beat', id: b.id };
+    this.changed();
+    this.focusInspector();
+  }
+
+  // ------------------------------------------------------------------ acts view
+
+  private renderActs() {
+    const ro = this.readOnly;
+    const keep = [...this.actsHost.querySelectorAll<HTMLElement>('.ab-list')].map((l) => l.scrollTop);
+    const keepX = this.actsHost.querySelector<HTMLElement>('.ab-cols')?.scrollLeft ?? 0;
+    const cols = h('div', 'ab-cols');
+    const groups = beatsByAct(this.data, (b) => this.laneVisible(b));
+    for (const g of groups) {
+      const col = h('section', 'ab-col');
+      col.style.setProperty('--c', g.act.color);
+      const head = h('button', 'ab-col-head' + (this.sel?.kind === 'act' && this.sel.id === g.act.id ? ' selected' : ''));
+      head.type = 'button';
+      head.append(h('strong', '', g.act.name || `Akt ${g.index + 1}`), h('span', 'muted small', `${fmtMin(g.start)}–${fmtMin(g.end)} min · ${g.beats.length} ${g.beats.length === 1 ? 'beat' : g.beats.length >= 2 && g.beats.length <= 4 ? 'beaty' : 'beatů'}`));
+      head.addEventListener('click', () => this.select({ kind: 'act', id: g.act.id }));
+      const list = h('div', 'ab-list');
+      list.dataset.act = String(g.index);
+      list.dataset.empty = ro ? 'Žádné beaty.' : 'Přetáhněte sem beat nebo přidejte nový.';
+      for (const b of g.beats) list.append(this.cardEl(b));
+      col.append(head, list);
+      if (!ro) {
+        const add = btn('btn small-btn ab-add', '+ Beat', `Přidat beat do: ${g.act.name}`);
+        add.addEventListener('click', () => {
+          this.record();
+          const last = g.beats[g.beats.length - 1];
+          const start = last ? Math.min(last.start + 1, g.end - 0.5) : g.start + 0.5;
+          const lane = this.laneFilter || (this.sel?.kind === 'lane' ? this.sel.id : '') || this.data.lanes[0].id;
+          const b = newBeat(this.data, lane, start);
+          this.sel = { kind: 'beat', id: b.id };
+          this.changed();
+          this.focusInspector();
+        });
+        col.append(add);
+      }
+      cols.append(col);
+    }
+    this.actsHost.replaceChildren(cols);
+    cols.scrollLeft = keepX;
+    this.actsHost.querySelectorAll<HTMLElement>('.ab-list').forEach((l, i) => (l.scrollTop = keep[i] ?? 0));
+  }
+
+  private cardEl(b: Beat): HTMLElement {
+    const c = this.colorOf(b);
+    const lane = this.lane(b.laneId);
+    const card = h('article', 'ab-card' + (this.sel?.kind === 'beat' && this.sel.id === b.id ? ' selected' : ''));
+    card.dataset.id = b.id;
+    card.style.setProperty('--c', c);
+    if (b.image) {
+      const img = h('img', 'ab-img');
+      img.src = b.image;
+      img.alt = '';
+      img.draggable = false;
+      card.append(img);
+    }
+    card.append(h('strong', 'ab-title', b.title || 'Beat'));
+    if (b.text) card.append(h('p', 'ab-text', b.text));
+    const foot = h('div', 'ab-foot');
+    const chip = h('span', 'ab-lane', lane?.name || 'Linka');
+    chip.style.setProperty('--c', lane?.color ?? c);
+    foot.append(chip, h('span', 'muted small', `${fmtMin(b.start)} min`));
+    const scene = b.sceneId ? this.ctx.scenes.find((s) => s.id === b.sceneId) : undefined;
+    if (scene) foot.append(h('span', 'ab-scene', `Sc. ${scene.label}`));
+    if (b.comments.length) foot.append(h('span', 'muted small', `💬 ${b.comments.length}`));
+    card.append(foot);
+    card.addEventListener('click', () => this.select({ kind: 'beat', id: b.id }));
+    card.addEventListener('dblclick', () => this.focusInspector());
+    return card;
+  }
+
+  // ------------------------------------------------------------------ actions
+
+  private addBeatQuick() {
+    if (this.readOnly) return;
+    this.record();
+    const lane = (this.sel?.kind === 'lane' && this.sel.id) || (this.sel?.kind === 'beat' && this.beat(this.sel.id)?.laneId) || this.laneFilter || this.data.lanes[0].id;
+    let start: number;
+    if (this.mode === 'timeline' && this.scroll) {
+      start = snap(this.timeAt(this.scroll.getBoundingClientRect().left + HEAD_W + (this.scroll.clientWidth - HEAD_W) / 2));
+    } else if (this.sel?.kind === 'act') {
+      start = (actRanges(this.data).find((r) => r.act.id === this.sel!.id)?.start ?? 0) + 0.5;
+    } else {
+      const last = [...this.data.beats].sort((a, b) => b.start - a.start)[0];
+      start = last ? last.start + 1 : 0.5;
+    }
+    const b = newBeat(this.data, lane, clamp(start, 0, Math.max(0, totalLength(this.data) - 1)));
+    this.sel = { kind: 'beat', id: b.id };
+    this.changed();
+    this.focusInspector();
+  }
+
+  private async useTemplate(id: string) {
+    const tpl = STRUCTURE_TEMPLATES.find((x) => x.id === id);
+    if (!tpl || this.readOnly) return;
+    const msg = this.data.beats.length
+      ? `Použít šablonu „${tpl.name}“?\n\nAkty se nahradí strukturou šablony a její beaty se přidají do linky „Struktura“. Vaše beaty zůstanou na svých místech.`
+      : `Použít šablonu „${tpl.name}“? Akty se nahradí a beaty šablony se přidají do linky „Struktura“.`;
+    if (!(await ask(msg))) return;
+    this.record();
+    applyTemplate(this.data, tpl);
+    this.data.view.zoom = 0;
+    this.sel = null;
+    this.changed();
+  }
+
+  private deleteSelectedBeat() {
+    if (this.sel?.kind !== 'beat' || this.readOnly) return;
+    this.record();
+    const id = this.sel.id;
+    this.data.beats = this.data.beats.filter((b) => b.id !== id);
+    this.sel = null;
+    this.changed();
+  }
+
+  private onKey(e: KeyboardEvent) {
+    const t = e.target as HTMLElement;
+    if (t.closest('input, textarea, select, [contenteditable="true"]')) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey) this.redo();
+      else this.undo();
+      return;
+    }
+    if (mod && e.key.toLowerCase() === 'y') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.redo();
+      return;
+    }
+    if (e.key === 'Escape' && this.sel) {
+      this.select(null);
+      return;
+    }
+    if (this.sel?.kind !== 'beat' || this.readOnly) return;
+    const b = this.beat(this.sel.id);
+    if (!b) return;
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      this.deleteSelectedBeat();
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      this.record();
+      const d = (e.shiftKey ? 5 : SNAP) * (e.key === 'ArrowLeft' ? -1 : 1);
+      b.start = clamp(b.start + d, 0, Math.max(0, totalLength(this.data) - 0.5));
+      this.changed();
+    } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && this.mode === 'timeline') {
+      e.preventDefault();
+      const i = this.data.lanes.findIndex((l) => l.id === b.laneId) + (e.key === 'ArrowUp' ? -1 : 1);
+      if (i < 0 || i >= this.data.lanes.length) return;
+      this.record();
+      b.laneId = this.data.lanes[i].id;
+      this.changed();
+    }
+  }
+
+  // ------------------------------------------------------------------ inspector
+
+  private focusInspector() {
+    setTimeout(() => {
+      const f = this.inspector.querySelector<HTMLInputElement>('input.bb-title-input');
+      f?.focus();
+      f?.select();
+    }, 0);
+  }
+
+  private renderInspector() {
+    const ins = this.inspector;
+    const item = this.selected();
+    this.host.classList.toggle('has-inspector', !!item);
+    if (!item || !this.sel) {
+      ins.replaceChildren();
+      return;
+    }
+    const close = btn('bb-ins-close', '×', 'Zavřít');
+    close.addEventListener('click', () => this.select(null));
+    if (this.sel.kind === 'beat') this.beatInspector(item as Beat, close);
+    else if (this.sel.kind === 'act') this.actInspector(item as StoryAct, close);
+    else this.laneInspector(item as StoryLane, close);
+  }
+
+  private field(label: string, control: HTMLElement): HTMLElement {
+    const l = h('label', 'bb-row');
+    l.append(h('span', 'bb-label-text', label), control);
+    return l;
+  }
+
+  /** Text field bound to a property; one undo point per editing session. */
+  private textInput(value: string, onValue: (v: string) => void, area = false, cls = ''): HTMLInputElement | HTMLTextAreaElement {
+    const f = area ? h('textarea', 'bb-field bb-area') : h('input', 'bb-field ' + cls);
+    f.value = value;
+    f.disabled = this.readOnly;
+    let recorded = false;
+    f.addEventListener('focus', () => (recorded = false));
+    f.addEventListener('input', () => {
+      if (!recorded) {
+        this.record();
+        recorded = true;
+      }
+      onValue(f.value);
+      this.ev.change();
+      this.renderMain();
+    });
+    return f;
+  }
+
+  private numInput(value: number, min: number, onValue: (v: number) => void): HTMLInputElement {
+    const f = h('input', 'bb-field');
+    f.type = 'number';
+    f.step = '0.5';
+    f.min = String(min);
+    f.value = String(Math.round(value * 100) / 100);
+    f.disabled = this.readOnly;
+    f.addEventListener('change', () => {
+      const v = parseFloat(f.value.replace(',', '.'));
+      if (!Number.isFinite(v)) return;
+      this.record();
+      onValue(Math.max(min, v));
+      this.changed();
+    });
+    return f;
+  }
+
+  private swatches(current: string, colors: string[], onPick: (c: string) => void, inherit?: string): HTMLElement {
+    const wrap = h('div', 'bb-swatches');
+    const opts = inherit !== undefined ? ['', ...colors] : colors;
+    for (const c of opts) {
+      const s = btn('bb-swatch', '', c ? `Barva ${c}` : 'Barva linky');
+      s.style.background = c || inherit || '#888';
+      if (!c) s.classList.add('inherit');
+      s.setAttribute('aria-pressed', String(c === current));
+      s.disabled = this.readOnly;
+      s.addEventListener('click', () => {
+        this.record();
+        onPick(c);
+        this.changed();
+      });
+      wrap.append(s);
+    }
+    return wrap;
+  }
+
+  private beatInspector(b: Beat, close: HTMLElement) {
+    const ins = this.inspector;
+    const ro = this.readOnly;
+    const parts: HTMLElement[] = [close, h('h3', '', 'Beat')];
+    parts.push(this.field('Název', this.textInput(b.title, (v) => (b.title = v), false, 'bb-title-input')));
+    parts.push(this.field('Popis', this.textInput(b.text, (v) => (b.text = v), true)));
+
+    const lane = h('select', 'bb-field');
+    for (const l of this.data.lanes) lane.append(new Option(l.name || 'Linka', l.id, false, l.id === b.laneId));
+    lane.disabled = ro;
+    lane.addEventListener('change', () => {
+      this.record();
+      b.laneId = lane.value;
+      this.changed();
+    });
+    parts.push(this.field('Linka', lane));
+
+    const time = h('div', 'bb-time');
+    time.append(
+      this.field('Začátek (min)', this.numInput(b.start, 0, (v) => (b.start = Math.min(v, Math.max(0, totalLength(this.data) - 0.5))))),
+      this.field('Délka (min)', this.numInput(b.length, 0.5, (v) => (b.length = v))),
+    );
+    parts.push(time);
+    const act = actRanges(this.data)[actIndexAt(this.data, b.start)];
+    if (act) parts.push(h('p', 'muted small bb-inact', `V aktu: ${act.act.name || 'Akt'}`));
+
+    const colorRow = h('div', 'bb-row');
+    colorRow.append(h('span', 'bb-label-text', 'Barva'), this.swatches(b.color, BEAT_COLORS, (c) => (b.color = c), this.lane(b.laneId)?.color ?? ''));
+    parts.push(colorRow);
+
+    // Scene link
+    const sceneRow = h('div', 'bb-row');
+    sceneRow.append(h('span', 'bb-label-text', 'Scéna ve scénáři'));
+    const sel = h('select', 'bb-field');
+    sel.append(new Option('— nepropojeno —', ''));
+    for (const s of this.ctx.scenes) sel.append(new Option(`${s.label}. ${s.heading}`, s.id, false, s.id === b.sceneId));
+    if (b.sceneId && !this.ctx.scenes.some((s) => s.id === b.sceneId)) sel.append(new Option('(scéna byla smazána)', b.sceneId, false, true));
+    sel.disabled = ro;
+    sel.addEventListener('change', () => {
+      this.record();
+      if (sel.value) b.sceneId = sel.value;
+      else delete b.sceneId;
+      this.changed();
+    });
+    sceneRow.append(sel);
+    const sceneBtns = h('div', 'bb-actions');
+    if (b.sceneId && this.ctx.scenes.some((s) => s.id === b.sceneId)) {
+      const open = btn('btn small-btn', 'Otevřít scénu');
+      open.addEventListener('click', () => this.ev.openScene(b.sceneId!));
+      sceneBtns.append(open);
+    } else if (!ro) {
+      const create = btn('btn small-btn', 'Vytvořit scénu ve scénáři', 'Vloží do scénáře novou scénu se synopsí z beatu – na místo podle pořadí beatů');
+      create.addEventListener('click', () => {
+        const id = this.ev.createScene(b);
+        if (!id) return;
+        this.record();
+        b.sceneId = id;
+        this.changed();
+        this.ev.openScene(id);
+      });
+      sceneBtns.append(create);
+    }
+    if (sceneBtns.childElementCount) sceneRow.append(sceneBtns);
+    parts.push(sceneRow);
+
+    // Image
+    const imgRow = h('div', 'bb-row');
+    imgRow.append(h('span', 'bb-label-text', 'Obrázek'));
+    if (b.image) {
+      const img = h('img', 'bb-ins-img');
+      img.src = b.image;
+      img.alt = '';
+      imgRow.append(img);
+    }
+    if (!ro) {
+      const acts = h('div', 'bb-actions');
+      const pick = btn('btn small-btn', b.image ? 'Změnit obrázek' : '+ Obrázek');
+      pick.addEventListener('click', async () => {
+        try {
+          const [src] = await pickImages(900, false);
+          if (!src) return;
+          this.record();
+          b.image = src;
+          this.changed();
+        } catch (err) {
+          void notify(`Obrázek se nepodařilo načíst.\n${err instanceof Error ? err.message : String(err)}`);
+        }
+      });
+      acts.append(pick);
+      if (b.image) {
+        const rm = btn('btn small-btn', 'Odebrat');
+        rm.addEventListener('click', () => {
+          this.record();
+          delete b.image;
+          this.changed();
+        });
+        acts.append(rm);
+      }
+      imgRow.append(acts);
+    }
+    parts.push(imgRow);
+
+    parts.push(h('h4', '', `Diskuse${b.comments.length ? ` (${b.comments.length})` : ''}`));
+    const thread = h('div');
+    renderThread(thread, {
+      comments: b.comments,
+      onChange: () => {
+        this.ev.change();
+        this.renderMain();
+        this.renderInspector();
+      },
+      placeholder: 'Komentář pro tým…',
+    });
+    parts.push(thread);
+
+    if (!ro) {
+      const del = btn('btn danger', 'Smazat beat');
+      del.addEventListener('click', () => this.deleteSelectedBeat());
+      const actions = h('div', 'bb-actions bb-ins-foot');
+      actions.append(del);
+      parts.push(actions);
+    }
+    ins.replaceChildren(...parts);
+  }
+
+  private actInspector(a: StoryAct, close: HTMLElement) {
+    const ro = this.readOnly;
+    const i = this.data.acts.indexOf(a);
+    const r = actRanges(this.data)[i];
+    const n = this.data.beats.filter((b) => actIndexAt(this.data, b.start) === i).length;
+    const parts: HTMLElement[] = [close, h('h3', '', 'Akt')];
+    parts.push(this.field('Název', this.textInput(a.name, (v) => (a.name = v), false, 'bb-title-input')));
+    parts.push(this.field('Délka (min)', this.numInput(a.length, 1, (v) => resizeAct(this.data, i, v))));
+    parts.push(h('p', 'muted small', `${fmtMin(r.start)}–${fmtMin(r.end)} min · ${n} ${n === 1 ? 'beat' : n >= 2 && n <= 4 ? 'beaty' : 'beatů'}. Pozdější beaty se při změně délky posunou s aktem.`));
+    const colorRow = h('div', 'bb-row');
+    colorRow.append(h('span', 'bb-label-text', 'Barva'), this.swatches(a.color, ACT_COLORS, (c) => (a.color = c)));
+    parts.push(colorRow);
+    if (!ro) {
+      const actions = h('div', 'bb-actions bb-ins-foot');
+      const after = btn('btn small-btn', '+ Akt za tímto');
+      after.addEventListener('click', () => {
+        this.record();
+        const na = addAct(this.data, i);
+        this.sel = { kind: 'act', id: na.id };
+        this.changed();
+        this.focusInspector();
+      });
+      actions.append(after);
+      if (this.data.acts.length > 1) {
+        const del = btn('btn small-btn danger', 'Smazat akt');
+        del.addEventListener('click', async () => {
+          if (n && !(await ask(`Smazat „${a.name}“? Jeho beaty zůstanou a přesunou se na začátek místa, kde akt byl.`))) return;
+          this.record();
+          removeAct(this.data, i);
+          this.sel = null;
+          this.changed();
+        });
+        actions.append(del);
+      }
+      parts.push(actions);
+    }
+    this.inspector.replaceChildren(...parts);
+  }
+
+  private laneInspector(l: StoryLane, close: HTMLElement) {
+    const ro = this.readOnly;
+    const i = this.data.lanes.indexOf(l);
+    const count = this.data.beats.filter((b) => b.laneId === l.id).length;
+    const parts: HTMLElement[] = [close, h('h3', '', 'Dějová linka')];
+    parts.push(this.field('Název', this.textInput(l.name, (v) => (l.name = v), false, 'bb-title-input')));
+    const colorRow = h('div', 'bb-row');
+    colorRow.append(h('span', 'bb-label-text', 'Barva'), this.swatches(l.color, LANE_COLORS, (c) => (l.color = c)));
+    parts.push(colorRow);
+    parts.push(h('p', 'muted small', `${count} ${count === 1 ? 'beat' : count >= 2 && count <= 4 ? 'beaty' : 'beatů'}. Linkou může být dějová linka, oblouk postavy, herní mechanika nebo větev příběhu.`));
+    if (!ro) {
+      const actions = h('div', 'bb-actions bb-ins-foot');
+      const up = btn('btn small-btn', '▲ Výš');
+      up.disabled = i === 0;
+      up.addEventListener('click', () => {
+        this.record();
+        this.data.lanes.splice(i - 1, 0, ...this.data.lanes.splice(i, 1));
+        this.changed();
+      });
+      const down = btn('btn small-btn', '▼ Níž');
+      down.disabled = i === this.data.lanes.length - 1;
+      down.addEventListener('click', () => {
+        this.record();
+        this.data.lanes.splice(i + 1, 0, ...this.data.lanes.splice(i, 1));
+        this.changed();
+      });
+      actions.append(up, down);
+      if (this.data.lanes.length > 1) {
+        const del = btn('btn small-btn danger', 'Smazat linku');
+        del.addEventListener('click', () => {
+          const others = this.data.lanes.filter((x) => x.id !== l.id);
+          const drop = (moveTo: string | null) => {
+            this.record();
+            removeLane(this.data, l.id, moveTo);
+            this.sel = null;
+            this.changed();
+          };
+          if (!count) return drop(null);
+          const r = del.getBoundingClientRect();
+          showContextMenu(r.left, r.bottom + 4, [
+            ...others.map((o): MenuItem => ({ label: `Přesunout beaty do „${o.name || 'Linka'}“ a smazat`, action: () => drop(o.id) })),
+            { separator: true, label: '' },
+            { label: `Smazat linku i s ${count} beaty`, danger: true, action: () => drop(null) },
+          ]);
+        });
+        actions.append(del);
+      }
+      parts.push(actions);
+    }
+    this.inspector.replaceChildren(...parts);
+  }
+}

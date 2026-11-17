@@ -1,0 +1,565 @@
+/**
+ * ScriptNotes – flag any text in the script with a tagged note.
+ *
+ *  - notes are anchored to element ids + character offsets + the flagged text, so they follow
+ *    the line through edits, saves and new drafts (re-anchored by searching the quoted text)
+ *  - flagged text is highlighted with the CSS Custom Highlight API (no DOM changes inside the
+ *    contenteditable), and coloured flags are drawn in the page margin
+ *  - the side panel lists all notes, filters by tag / draft / resolved, and holds team replies
+ *  - tags (name + colour) can be added, renamed, recoloured and removed
+ */
+import { NoteTag, Project, ScriptNote, uid } from './types';
+import type { ScriptEditor } from './editor';
+import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
+import { renderThread } from './thread';
+import { ask, notify } from './fileio';
+
+export interface ScriptNotesHost {
+  editor: ScriptEditor;
+  paperWrap: HTMLElement;
+  panel: HTMLElement;
+  project(): Project;
+  /** Note data changed (marks the document dirty). */
+  change(): void;
+  /** Show / hide the side panel in the layout. */
+  showPanel(open: boolean): void;
+  /** Number of open (unresolved) notes, for the toolbar badge. */
+  count(n: number): void;
+}
+
+type HighlightCtor = new (...ranges: Range[]) => { add(r: Range): void; priority: number };
+const HL = (globalThis as unknown as { Highlight?: HighlightCtor }).Highlight;
+const registry = (): Map<string, unknown> | null => {
+  const r = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
+  return HL && r ? r : null;
+};
+const safe = (id: string) => id.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+function rgba(hex: string, a: number): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return `rgba(245, 196, 81, ${a})`;
+  const n = parseInt(m[1], 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${a})`;
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function btn(cls: string, text: string, label?: string): HTMLButtonElement {
+  const b = h('button', cls, text);
+  b.type = 'button';
+  if (label) b.setAttribute('aria-label', label);
+  return b;
+}
+
+export class ScriptNotes {
+  private flags: HTMLElement;
+  private styleEl: HTMLStyleElement;
+  private listEl: HTMLElement;
+  private chipsEl: HTMLElement;
+  private searchEl: HTMLInputElement;
+  private resolvedEl: HTMLInputElement;
+  private draftEl: HTMLSelectElement;
+  private countEl: HTMLElement;
+  private noteDlg: HTMLDialogElement;
+  private tagDlg: HTMLDialogElement;
+  private active: string | null = null;
+  private filter = new Set<string>();
+  private expanded = new Set<string>();
+  private orphans = new Set<string>();
+  private changedText = new Set<string>();
+  private hlNames = new Set<string>();
+  isOpen = false;
+
+  constructor(private host: ScriptNotesHost) {
+    this.flags = h('div', 'sn-flags');
+    host.paperWrap.append(this.flags);
+    this.styleEl = h('style');
+    this.styleEl.id = 'sn-style';
+    document.head.append(this.styleEl);
+
+    const p = host.panel;
+    p.innerHTML = `
+      <div class="sn-head">
+        <strong>ScriptNotes</strong><span class="sn-count"></span><span class="spacer"></span>
+        <button type="button" class="btn primary sn-add">+ Poznámka</button>
+        <button type="button" class="btn sn-tags">Štítky</button>
+        <button type="button" class="btn sn-close" aria-label="Zavřít panel">×</button>
+      </div>
+      <div class="sn-filters">
+        <div class="sn-chips" role="group" aria-label="Filtrovat podle štítku"></div>
+        <input type="search" class="sn-search" placeholder="Hledat v poznámkách…" aria-label="Hledat v poznámkách" />
+        <div class="sn-row">
+          <select class="sn-draft" aria-label="Verze"></select>
+          <label class="sn-check"><input type="checkbox" class="sn-resolved" /> Vyřešené</label>
+        </div>
+      </div>
+      <div class="sn-list"></div>`;
+    this.listEl = p.querySelector('.sn-list')!;
+    this.chipsEl = p.querySelector('.sn-chips')!;
+    this.searchEl = p.querySelector('.sn-search')!;
+    this.resolvedEl = p.querySelector('.sn-resolved')!;
+    this.draftEl = p.querySelector('.sn-draft')!;
+    this.countEl = p.querySelector('.sn-count')!;
+    p.querySelector('.sn-add')!.addEventListener('click', () => this.addFromSelection());
+    p.querySelector('.sn-tags')!.addEventListener('click', () => this.openTagManager());
+    p.querySelector('.sn-close')!.addEventListener('click', () => this.open(false));
+    this.searchEl.addEventListener('input', () => this.renderList());
+    this.resolvedEl.addEventListener('change', () => this.renderList());
+    this.draftEl.addEventListener('change', () => this.renderList());
+    // Keep the editor selection when pressing "+ Poznámka".
+    p.querySelector('.sn-add')!.addEventListener('pointerdown', (e) => e.preventDefault());
+
+    this.noteDlg = this.buildNoteDialog();
+    this.tagDlg = this.buildTagDialog();
+  }
+
+  // ------------------------------------------------------------------ public API
+
+  open(v: boolean) {
+    this.isOpen = v;
+    this.host.showPanel(v);
+    if (v) this.renderList();
+    requestAnimationFrame(() => this.layout());
+  }
+
+  toggle() {
+    this.open(!this.isOpen);
+  }
+
+  /** Re-anchor, repaint highlights and flags, update the panel. Call after the script changed. */
+  refresh() {
+    const p = this.host.project();
+    this.reanchor(p);
+    this.updateStyles(p.noteTags);
+    this.paint(p);
+    this.renderFlags(p);
+    if (this.isOpen) this.renderList();
+    this.host.count(p.notes.filter((n) => !n.resolved).length);
+  }
+
+  /** Repositions the margin flags (zoom / resize). */
+  layout() {
+    this.renderFlags(this.host.project());
+  }
+
+  addFromSelection(given?: { blockId: string; start: number; end: number; quote: string } | null) {
+    const anchor = given ?? this.host.editor.selectionAnchor();
+    if (!anchor) {
+      void notify('Nejdřív klikněte do řádku nebo označte text ve scénáři, ke kterému chcete poznámku připnout.');
+      return;
+    }
+    this.openNoteDialog(null, anchor);
+  }
+
+  // ------------------------------------------------------------------ anchoring & painting
+
+  private tagOf(n: ScriptNote, tags = this.host.project().noteTags): NoteTag {
+    return tags.find((t) => t.id === n.tag) ?? tags[0] ?? { id: 'none', name: 'Poznámka', color: '#f5c451' };
+  }
+
+  private reanchor(p: Project) {
+    this.orphans.clear();
+    this.changedText.clear();
+    for (const n of p.notes) {
+      const el = this.host.editor.blockEl(n.blockId);
+      if (!el) {
+        this.orphans.add(n.id);
+        continue;
+      }
+      const text = el.textContent ?? '';
+      if (text.slice(n.start, n.end) === n.quote) continue;
+      if (n.quote) {
+        let best = -1;
+        let bestD = Infinity;
+        for (let i = text.indexOf(n.quote); i >= 0; i = text.indexOf(n.quote, i + 1)) {
+          const d = Math.abs(i - n.start);
+          if (d < bestD) {
+            bestD = d;
+            best = i;
+          }
+        }
+        if (best >= 0) {
+          n.start = best;
+          n.end = best + n.quote.length;
+          continue;
+        }
+      }
+      // The flagged words were rewritten: keep the note on the line.
+      this.changedText.add(n.id);
+      n.start = 0;
+      n.end = text.length;
+    }
+  }
+
+  private updateStyles(tags: NoteTag[]) {
+    this.styleEl.textContent =
+      tags.map((t) => `::highlight(sn-${safe(t.id)}) { background-color: ${rgba(t.color, 0.3)}; }`).join('\n') +
+      `\n::highlight(sn-active) { background-color: rgba(255, 196, 0, 0.6); }`;
+  }
+
+  private paint(p: Project) {
+    const reg = registry();
+    if (!reg || !HL) return;
+    const per = new Map<string, Range[]>();
+    const active: Range[] = [];
+    for (const n of p.notes) {
+      if (n.resolved || this.orphans.has(n.id)) continue;
+      const r = this.host.editor.rangeFor(n.blockId, n.start, n.end);
+      if (!r || r.collapsed) continue;
+      const name = `sn-${safe(this.tagOf(n, p.noteTags).id)}`;
+      if (!per.has(name)) per.set(name, []);
+      per.get(name)!.push(r);
+      if (n.id === this.active) active.push(r.cloneRange());
+    }
+    for (const name of this.hlNames) if (!per.has(name)) reg.delete(name);
+    reg.delete('sn-active');
+    for (const [name, ranges] of per) reg.set(name, new HL(...ranges));
+    if (active.length) {
+      const a = new HL(...active);
+      a.priority = 1;
+      reg.set('sn-active', a);
+    }
+    this.hlNames = new Set(per.keys());
+  }
+
+  private renderFlags(p: Project) {
+    this.flags.replaceChildren();
+    const wrap = this.host.paperWrap;
+    const script = this.host.editor.root;
+    if (!p.notes.length || !wrap.offsetParent) return;
+    const zoom = parseFloat(getComputedStyle(wrap).getPropertyValue('--zoom')) || 1;
+    const wr = wrap.getBoundingClientRect();
+    // Left page margin: always on screen, even when the paper is wider than the pane (split view).
+    const left = script.offsetLeft + 14;
+    const byBlock = new Map<string, ScriptNote[]>();
+    for (const n of p.notes) {
+      if (n.resolved || this.orphans.has(n.id)) continue;
+      if (!byBlock.has(n.blockId)) byBlock.set(n.blockId, []);
+      byBlock.get(n.blockId)!.push(n);
+    }
+    for (const [blockId, notes] of byBlock) {
+      const r = this.host.editor.rangeFor(blockId, notes[0].start, notes[0].end);
+      const rect = r?.getClientRects()[0] ?? this.host.editor.blockEl(blockId)?.getBoundingClientRect();
+      if (!rect) continue;
+      const top = (rect.top - wr.top) / zoom;
+      notes.forEach((n, i) => {
+        const tag = this.tagOf(n, p.noteTags);
+        const f = btn('sn-flag' + (n.id === this.active ? ' active' : ''), '', `${tag.name}: ${n.text || n.quote}`);
+        f.title = `${tag.name} – ${n.text || n.quote}${n.author ? ` (${n.author})` : ''}`;
+        f.style.top = `${top + 1}px`;
+        f.style.left = `${left + i * 14}px`;
+        f.style.setProperty('--tag', tag.color);
+        f.addEventListener('pointerdown', (e) => e.preventDefault());
+        f.addEventListener('click', () => this.focusNote(n.id, false));
+        this.flags.append(f);
+      });
+    }
+  }
+
+  private focusNote(id: string, jump: boolean) {
+    const p = this.host.project();
+    const n = p.notes.find((x) => x.id === id);
+    if (!n) return;
+    this.active = id;
+    if (!this.isOpen) this.open(true);
+    if (jump && !this.orphans.has(id)) this.host.editor.selectRange(n.blockId, n.start, n.end);
+    this.paint(p);
+    this.renderFlags(p);
+    this.renderList();
+    this.listEl.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
+  }
+
+  // ------------------------------------------------------------------ panel
+
+  private renderList() {
+    const p = this.host.project();
+    const tags = p.noteTags;
+    const open = p.notes.filter((n) => !n.resolved).length;
+    this.countEl.textContent = p.notes.length ? `${open} otevřených / ${p.notes.length}` : '';
+
+    // Tag filter chips
+    this.chipsEl.replaceChildren(
+      ...tags.map((t) => {
+        const c = btn('sn-chip', `${t.name} ${p.notes.filter((n) => this.tagOf(n, tags).id === t.id && !n.resolved).length}`);
+        c.style.setProperty('--tag', t.color);
+        c.setAttribute('aria-pressed', String(this.filter.has(t.id)));
+        c.addEventListener('click', () => {
+          if (this.filter.has(t.id)) this.filter.delete(t.id);
+          else this.filter.add(t.id);
+          this.renderList();
+        });
+        return c;
+      }),
+    );
+
+    // Draft filter
+    const drafts = [...new Set(p.notes.map((n) => n.draft).filter(Boolean))];
+    const key = drafts.join('\u0000');
+    if (this.draftEl.dataset.key !== key) {
+      const cur = this.draftEl.value;
+      this.draftEl.dataset.key = key;
+      this.draftEl.replaceChildren(new Option('Všechny verze', ''), ...drafts.map((d) => new Option(d, d)));
+      this.draftEl.value = drafts.includes(cur) ? cur : '';
+    }
+
+    const q = this.searchEl.value.trim().toLocaleLowerCase('cs');
+    const draft = this.draftEl.value;
+    const order = this.host.editor.blockOrder();
+    const notes = p.notes
+      .filter(
+        (n) =>
+          (!this.filter.size || this.filter.has(this.tagOf(n, tags).id)) &&
+          (this.resolvedEl.checked || !n.resolved) &&
+          (!draft || n.draft === draft) &&
+          (!q || [n.text, n.quote, n.author, ...n.replies.map((r) => r.text)].join(' ').toLocaleLowerCase('cs').includes(q)),
+      )
+      .sort((a, b) => (order.get(a.blockId) ?? 1e9) - (order.get(b.blockId) ?? 1e9) || a.start - b.start);
+
+    if (!notes.length) {
+      const empty = h(
+        'p',
+        'sn-empty',
+        p.notes.length
+          ? 'Žádná poznámka neodpovídá filtru.'
+          : 'Zatím žádné poznámky. Označte text ve scénáři a stiskněte „+ Poznámka“ (Ctrl+Shift+M), nebo klikněte pravým tlačítkem na označený text.',
+      );
+      this.listEl.replaceChildren(empty);
+      return;
+    }
+    this.listEl.replaceChildren(...notes.map((n) => this.renderItem(n, tags)));
+  }
+
+  private renderItem(n: ScriptNote, tags: NoteTag[]): HTMLElement {
+    const tag = this.tagOf(n, tags);
+    const item = h('article', 'sn-item');
+    item.dataset.id = n.id;
+    item.style.setProperty('--tag', tag.color);
+    item.classList.toggle('resolved', n.resolved);
+    item.classList.toggle('active', n.id === this.active);
+
+    const top = h('div', 'sn-item-top');
+    top.append(h('span', 'sn-tag', tag.name));
+    if (n.draft) top.append(h('span', 'sn-badge', n.draft));
+    if (n.resolved) top.append(h('span', 'sn-badge ok', 'Vyřešeno'));
+    if (this.orphans.has(n.id)) top.append(h('span', 'sn-badge warn', 'Řádek smazán'));
+    else if (this.changedText.has(n.id)) top.append(h('span', 'sn-badge warn', 'Text se změnil'));
+    item.append(top);
+    if (n.quote) item.append(h('blockquote', 'sn-quote', n.quote.length > 180 ? n.quote.slice(0, 180) + '…' : n.quote));
+    if (n.text) item.append(h('div', 'sn-text', n.text));
+    item.append(h('div', 'sn-meta', [n.author || 'Anonym', formatDate(n.created)].filter(Boolean).join(' · ')));
+
+    const actions = h('div', 'sn-actions');
+    const disc = btn('btn', `Diskuse (${n.replies.length})`);
+    disc.setAttribute('aria-expanded', String(this.expanded.has(n.id)));
+    disc.addEventListener('click', () => {
+      if (this.expanded.has(n.id)) this.expanded.delete(n.id);
+      else this.expanded.add(n.id);
+      this.renderList();
+    });
+    const edit = btn('btn', 'Upravit');
+    edit.addEventListener('click', () => this.openNoteDialog(n));
+    const res = btn('btn', n.resolved ? 'Znovu otevřít' : 'Vyřešit');
+    res.addEventListener('click', () => {
+      n.resolved = !n.resolved;
+      this.host.change();
+      this.refresh();
+    });
+    const del = btn('btn danger', 'Smazat');
+    del.addEventListener('click', () => void this.deleteNote(n));
+    actions.append(disc, edit, res, del);
+    item.append(actions);
+
+    if (this.expanded.has(n.id)) {
+      const t = h('div', 'sn-thread');
+      renderThread(t, {
+        comments: n.replies,
+        placeholder: 'Odpovědět… (Ctrl+Enter odešle)',
+        onChange: () => {
+          this.host.change();
+          disc.textContent = `Diskuse (${n.replies.length})`;
+        },
+      });
+      item.append(t);
+    }
+
+    item.addEventListener('click', (e) => {
+      if ((e.target as HTMLElement).closest('button, textarea, input, .sn-thread')) return;
+      this.focusNote(n.id, true);
+    });
+    return item;
+  }
+
+  private async deleteNote(n: ScriptNote) {
+    if (!(await ask(`Smazat poznámku „${(n.text || n.quote).slice(0, 80)}“ včetně diskuse?`))) return;
+    const p = this.host.project();
+    p.notes = p.notes.filter((x) => x.id !== n.id);
+    if (this.active === n.id) this.active = null;
+    this.host.change();
+    this.refresh();
+  }
+
+  // ------------------------------------------------------------------ note dialog
+
+  private buildNoteDialog(): HTMLDialogElement {
+    const d = h('dialog', 'sn-dialog');
+    d.innerHTML = `
+      <form method="dialog">
+        <h2 class="sn-dlg-title"></h2>
+        <blockquote class="sn-quote sn-dlg-quote"></blockquote>
+        <div class="sn-dlg-tags" role="radiogroup" aria-label="Štítek"></div>
+        <label>Poznámka <textarea name="text" rows="4" placeholder="Co je potřeba udělat, změnit nebo probrat?"></textarea></label>
+        <label class="sn-dlg-author">Vaše jméno (uvidí ho tým) <input name="author" autocomplete="name" /></label>
+        <div class="dlg-actions">
+          <button class="btn" value="cancel">Zrušit</button>
+          <button class="btn primary" value="save">Uložit</button>
+        </div>
+      </form>`;
+    d.addEventListener('click', (e) => e.target === d && d.close());
+    document.body.append(d);
+    return d;
+  }
+
+  private openNoteDialog(note: ScriptNote | null, anchor?: { blockId: string; start: number; end: number; quote: string }) {
+    const p = this.host.project();
+    const d = this.noteDlg;
+    const form = d.querySelector('form')!;
+    const text = form.elements.namedItem('text') as HTMLTextAreaElement;
+    const author = form.elements.namedItem('author') as HTMLInputElement;
+    const authorRow = d.querySelector<HTMLElement>('.sn-dlg-author')!;
+    let tag = note ? this.tagOf(note).id : (p.noteTags[0]?.id ?? '');
+
+    d.querySelector('.sn-dlg-title')!.textContent = note ? 'Upravit ScriptNote' : 'Nová ScriptNote';
+    const quote = note?.quote ?? anchor?.quote ?? '';
+    const q = d.querySelector<HTMLElement>('.sn-dlg-quote')!;
+    q.textContent = quote || '(celý řádek)';
+    text.value = note?.text ?? '';
+    author.value = getAuthor();
+    authorRow.hidden = !!getAuthor() || !!note;
+
+    const tagsEl = d.querySelector<HTMLElement>('.sn-dlg-tags')!;
+    const drawTags = () =>
+      tagsEl.replaceChildren(
+        ...p.noteTags.map((t) => {
+          const c = btn('sn-chip', t.name);
+          c.style.setProperty('--tag', t.color);
+          c.setAttribute('role', 'radio');
+          c.setAttribute('aria-checked', String(t.id === tag));
+          c.setAttribute('aria-pressed', String(t.id === tag));
+          c.addEventListener('click', () => {
+            tag = t.id;
+            drawTags();
+          });
+          return c;
+        }),
+      );
+    drawTags();
+
+    form.onsubmit = (e) => {
+      const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
+      if (submitter?.value !== 'save') return;
+      if (!authorRow.hidden && author.value.trim()) setAuthor(author.value);
+      if (note) {
+        note.text = text.value.trim();
+        note.tag = tag;
+        this.active = note.id;
+      } else if (anchor) {
+        const n: ScriptNote = {
+          id: uid(),
+          ...anchor,
+          tag,
+          text: text.value.trim(),
+          author: getAuthor(),
+          created: nowIso(),
+          draft: p.meta.draftDate.trim() || 'Koncept',
+          resolved: false,
+          replies: [],
+        };
+        p.notes.push(n);
+        this.active = n.id;
+      }
+      this.host.change();
+      if (!this.isOpen) this.open(true);
+      this.refresh();
+    };
+    d.showModal();
+    text.focus();
+  }
+
+  // ------------------------------------------------------------------ tag manager
+
+  private buildTagDialog(): HTMLDialogElement {
+    const d = h('dialog', 'sn-dialog');
+    d.innerHTML = `
+      <form method="dialog">
+        <h2>Štítky ScriptNotes</h2>
+        <p class="muted small">Barva a název se okamžitě projeví ve scénáři i v panelu.</p>
+        <div class="sn-tag-rows"></div>
+        <button type="button" class="btn sn-tag-add">+ Přidat štítek</button>
+        <div class="dlg-actions"><button class="btn primary" value="close">Hotovo</button></div>
+      </form>`;
+    d.addEventListener('click', (e) => e.target === d && d.close());
+    d.querySelector('.sn-tag-add')!.addEventListener('click', () => {
+      const p = this.host.project();
+      p.noteTags.push({ id: 't' + uid(), name: 'Nový štítek', color: '#9a9ca8' });
+      this.host.change();
+      this.renderTagRows();
+      this.refresh();
+      d.querySelector<HTMLInputElement>('.sn-tag-row:last-child input[type=text]')?.select();
+    });
+    document.body.append(d);
+    return d;
+  }
+
+  private openTagManager() {
+    this.renderTagRows();
+    this.tagDlg.showModal();
+  }
+
+  private renderTagRows() {
+    const p = this.host.project();
+    const rows = this.tagDlg.querySelector<HTMLElement>('.sn-tag-rows')!;
+    rows.replaceChildren(
+      ...p.noteTags.map((t) => {
+        const row = h('div', 'sn-tag-row');
+        const color = h('input');
+        color.type = 'color';
+        color.value = /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : '#9a9ca8';
+        color.setAttribute('aria-label', `Barva štítku ${t.name}`);
+        color.addEventListener('input', () => {
+          t.color = color.value;
+          this.host.change();
+          this.refresh();
+        });
+        const name = h('input');
+        name.type = 'text';
+        name.value = t.name;
+        name.setAttribute('aria-label', 'Název štítku');
+        name.addEventListener('input', () => {
+          t.name = name.value;
+          this.host.change();
+          this.refresh();
+        });
+        const count = p.notes.filter((n) => this.tagOf(n, p.noteTags).id === t.id).length;
+        const del = btn('btn danger', 'Smazat', `Smazat štítek ${t.name}`);
+        del.disabled = p.noteTags.length <= 1;
+        del.addEventListener('click', async () => {
+          const rest = p.noteTags.filter((x) => x.id !== t.id);
+          if (count && !(await ask(`Štítek „${t.name}“ má ${count} poznámek. Přesunou se pod „${rest[0].name}“. Pokračovat?`))) return;
+          for (const n of p.notes) if (this.tagOf(n, p.noteTags).id === t.id) n.tag = rest[0].id;
+          p.noteTags = rest;
+          this.filter.delete(t.id);
+          this.host.change();
+          this.renderTagRows();
+          this.refresh();
+        });
+        row.append(color, name, h('span', 'sn-tag-count', String(count)), del);
+        return row;
+      }),
+    );
+  }
+}

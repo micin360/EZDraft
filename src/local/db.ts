@@ -1,0 +1,89 @@
+/**
+ * Local database (IndexedDB via Dexie) – the local-first layer under the project files.
+ *
+ *  docs        key-value rows:
+ *                y:<pid>        Yjs state of a shared project (works offline, merges on reconnect)
+ *                share:<pid>    cached share info + role (open a shared project offline)
+ *                base:<locKey>  last content synchronised with a file / Drive + its version
+ *                cache:<locKey> latest local content of a Drive project (open it offline)
+ *  sync_queue  outbox of changes not yet delivered to the server (Firestore / Google Drive),
+ *              sent in chronological order by the background sync engine.
+ */
+import Dexie, { type Table } from 'dexie';
+
+export type QueueKind = 'yjs' | 'drive-save';
+
+export interface QueueItem {
+  seq?: number;
+  kind: QueueKind;
+  /** Target: share pid for 'yjs', Drive file id for 'drive-save'. */
+  key: string;
+  /** Yjs update (binary) or full project JSON. */
+  payload: Uint8Array | string;
+  /** Unix ms – ordering and diagnostics. */
+  timestamp: number;
+  attempts: number;
+  lastError?: string;
+}
+
+export interface DocRow {
+  key: string;
+  state?: Uint8Array;
+  content?: string;
+  version?: string;
+  info?: unknown;
+  updatedAt: number;
+}
+
+class LocalDB extends Dexie {
+  sync_queue!: Table<QueueItem, number>;
+  docs!: Table<DocRow, string>;
+
+  constructor() {
+    super('aidraft');
+    this.version(1).stores({
+      sync_queue: '++seq, kind, key, timestamp',
+      docs: 'key',
+    });
+  }
+}
+
+export const db = new LocalDB();
+
+export async function getDoc(key: string): Promise<DocRow | undefined> {
+  try {
+    return await db.docs.get(key);
+  } catch {
+    return undefined;
+  }
+}
+
+export async function putDoc(row: Omit<DocRow, 'updatedAt'> & { updatedAt?: number }) {
+  try {
+    await db.docs.put({ ...row, updatedAt: row.updatedAt ?? Date.now() });
+  } catch {
+    /* storage unavailable – the project file still has everything */
+  }
+}
+
+export async function deleteDocs(...keys: string[]) {
+  try {
+    await db.docs.bulkDelete(keys);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Stable id of this installation (used for idempotent writes). */
+export const deviceId = (() => {
+  try {
+    let id = localStorage.getItem('aidraft.device');
+    if (!id) {
+      id = Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('');
+      localStorage.setItem('aidraft.device', id);
+    }
+    return id;
+  } catch {
+    return 'dev' + Math.random().toString(36).slice(2, 10);
+  }
+})();

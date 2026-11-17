@@ -1,0 +1,258 @@
+/**
+ * Google sign-in + Google Drive access.
+ *
+ *  - Tauri desktop: Google does not allow sign-in inside embedded web views, so the system browser
+ *    is opened (OAuth 2.0 + PKCE) and the redirect comes back to a loopback server on 127.0.0.1
+ *    (tauri-plugin-oauth). The ID token signs in to Firebase (identity for shared projects), the
+ *    access / refresh token gives access to the user's Google Drive.
+ *  - Plain browser (npm run dev): Firebase popup (Drive token valid for ~1 hour, then sign in again).
+ *  - iPadOS: needs an iOS OAuth client + custom URL scheme (not wired yet).
+ *
+ * Drive scope `drive.file`: the app only sees files it created itself (the "AIDraft" folder),
+ * never the rest of the user's Drive. It is a non-sensitive scope (no Google verification needed).
+ */
+import { cloudConfig } from './config';
+import { firebase } from './firebase';
+import { isTauri } from '../fileio';
+
+export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+
+export interface CloudUser {
+  uid: string;
+  name: string;
+  email: string;
+  photo: string | null;
+}
+
+const SIGNED_IN_KEY = 'aidraft.cloud.signedIn';
+const TOKENS_KEY = 'aidraft.google.tokens';
+
+interface Tokens {
+  access: string;
+  /** expiry, ms since epoch */
+  exp: number;
+  refresh?: string;
+}
+
+export class DriveAuthError extends Error {
+  constructor() {
+    super('Pro ukládání na Google Disk je potřeba se znovu přihlásit a povolit přístup k Disku.');
+  }
+}
+
+export const wasSignedIn = (): boolean => {
+  try {
+    return localStorage.getItem(SIGNED_IN_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
+function remember(on: boolean) {
+  try {
+    if (on) localStorage.setItem(SIGNED_IN_KEY, '1');
+    else localStorage.removeItem(SIGNED_IN_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+function loadTokens(): Tokens | null {
+  try {
+    const t = JSON.parse(localStorage.getItem(TOKENS_KEY) ?? 'null') as Tokens | null;
+    return t && t.access ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveTokens(t: Tokens | null) {
+  try {
+    if (t) localStorage.setItem(TOKENS_KEY, JSON.stringify(t));
+    else localStorage.removeItem(TOKENS_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Drive can be used without asking the user again. */
+export function hasDriveAccess(): boolean {
+  const t = loadTokens();
+  return !!t && (!!t.refresh || t.exp > Date.now() + 60_000);
+}
+
+/** A valid Drive access token (refreshed when needed). */
+export async function driveToken(forceRefresh = false): Promise<string> {
+  const t = loadTokens();
+  if (!t) throw new DriveAuthError();
+  if (!forceRefresh && t.exp > Date.now() + 60_000) return t.access;
+  if (!t.refresh || !isTauri()) throw new DriveAuthError();
+  const { fetch } = await import('@tauri-apps/plugin-http');
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: cloudConfig!.desktopClientId,
+      client_secret: cloudConfig!.desktopClientSecret,
+      refresh_token: t.refresh,
+      grant_type: 'refresh_token',
+    }).toString(),
+  });
+  const json = (await res.json()) as { access_token?: string; expires_in?: number; error?: string };
+  if (!json.access_token) {
+    if (json.error === 'invalid_grant') saveTokens(null); // revoked by the user
+    throw new DriveAuthError();
+  }
+  const next: Tokens = { access: json.access_token, exp: Date.now() + (json.expires_in ?? 3600) * 1000, refresh: t.refresh };
+  saveTokens(next);
+  return next.access;
+}
+
+function toUser(u: import('firebase/auth').User): CloudUser {
+  return { uid: u.uid, name: u.displayName || u.email || 'Uživatel', email: u.email ?? '', photo: u.photoURL };
+}
+
+export async function watchUser(cb: (u: CloudUser | null) => void): Promise<() => void> {
+  const fb = await firebase();
+  return fb.A.onAuthStateChanged(fb.auth, (u) => {
+    remember(!!u);
+    cb(u ? toUser(u) : null);
+  });
+}
+
+export async function signIn(): Promise<CloudUser> {
+  const fb = await firebase();
+  let cred: import('firebase/auth').UserCredential;
+  if (isTauri()) {
+    const t = await desktopGoogleTokens();
+    saveTokens({ access: t.access, exp: Date.now() + t.expiresIn * 1000, refresh: t.refresh ?? loadTokens()?.refresh });
+    cred = await fb.A.signInWithCredential(fb.auth, fb.A.GoogleAuthProvider.credential(t.idToken));
+  } else {
+    const provider = new fb.A.GoogleAuthProvider();
+    provider.addScope(DRIVE_SCOPE);
+    provider.setCustomParameters({ prompt: 'select_account' });
+    cred = await fb.A.signInWithPopup(fb.auth, provider);
+    const access = fb.A.GoogleAuthProvider.credentialFromResult(cred)?.accessToken;
+    if (access) saveTokens({ access, exp: Date.now() + 3500 * 1000 });
+  }
+  remember(true);
+  return toUser(cred.user);
+}
+
+export async function signOutUser() {
+  const fb = await firebase();
+  await fb.A.signOut(fb.auth);
+  saveTokens(null);
+  remember(false);
+}
+
+// ------------------------------------------------------------------ desktop OAuth (PKCE + loopback)
+
+const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+function randomString(n: number): string {
+  const a = new Uint8Array(n);
+  crypto.getRandomValues(a);
+  return b64url(a).slice(0, n);
+}
+
+const DONE_PAGE = `<!doctype html><meta charset="utf-8"><title>AIDraft</title>
+<body style="font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0">
+<div style="text-align:center"><h2>Přihlášení dokončeno</h2><p>Můžete tuto kartu zavřít a vrátit se do AIDraftu.</p></div>`;
+
+interface DesktopTokens {
+  idToken: string;
+  access: string;
+  refresh?: string;
+  expiresIn: number;
+}
+
+async function desktopGoogleTokens(): Promise<DesktopTokens> {
+  const cfg = cloudConfig!;
+  if (!cfg.desktopClientId) throw new Error('Chybí VITE_GOOGLE_DESKTOP_CLIENT_ID v .env.local (OAuth klient typu „Desktop app“).');
+  const [{ start, onUrl, cancel }, { openUrl }, { fetch }] = await Promise.all([
+    import('@fabianlars/tauri-plugin-oauth'),
+    import('@tauri-apps/plugin-opener'),
+    import('@tauri-apps/plugin-http'),
+  ]);
+
+  const verifier = randomString(64);
+  const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+  const state = randomString(24);
+  const port = await start({ response: DONE_PAGE });
+  const redirectUri = `http://127.0.0.1:${port}`;
+
+  const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  authUrl.search = new URLSearchParams({
+    client_id: cfg.desktopClientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: `openid email profile ${DRIVE_SCOPE}`,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    state,
+    // offline + consent: Google returns a refresh token, so Drive keeps working after restarts
+    access_type: 'offline',
+    prompt: 'consent select_account',
+  }).toString();
+
+  return new Promise<DesktopTokens>((resolve, reject) => {
+    let unlisten: (() => void) | null = null;
+    const cleanup = () => {
+      clearTimeout(timer);
+      unlisten?.();
+      cancel(port).catch(() => undefined);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error('Přihlášení vypršelo (5 minut). Zkuste to znovu.'));
+    }, 5 * 60 * 1000);
+
+    onUrl(async (url) => {
+      const u = new URL(url);
+      if (u.searchParams.get('state') !== state) return;
+      cleanup();
+      const err = u.searchParams.get('error');
+      const code = u.searchParams.get('code');
+      if (err || !code) return reject(new Error(err === 'access_denied' ? 'Přihlášení bylo zrušeno.' : `Google odmítl přihlášení (${err ?? 'bez kódu'}).`));
+      try {
+        const res = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            client_id: cfg.desktopClientId,
+            client_secret: cfg.desktopClientSecret,
+            code,
+            code_verifier: verifier,
+            grant_type: 'authorization_code',
+            redirect_uri: redirectUri,
+          }).toString(),
+        });
+        const json = (await res.json()) as {
+          id_token?: string;
+          access_token?: string;
+          refresh_token?: string;
+          expires_in?: number;
+          scope?: string;
+          error?: string;
+          error_description?: string;
+        };
+        if (!json.id_token || !json.access_token) throw new Error(json.error_description || json.error || 'Google nevrátil token.');
+        if (!json.scope?.includes(DRIVE_SCOPE)) {
+          throw new Error('Bez povolení přístupu ke Google Disku nejde projekty ukládat. Při přihlášení prosím zaškrtněte přístup k Disku.');
+        }
+        resolve({ idToken: json.id_token, access: json.access_token, refresh: json.refresh_token, expiresIn: json.expires_in ?? 3600 });
+      } catch (e) {
+        reject(e instanceof Error ? e : new Error(String(e)));
+      }
+    })
+      .then((f) => {
+        unlisten = f;
+        return openUrl(authUrl.toString());
+      })
+      .catch((e) => {
+        cleanup();
+        reject(e instanceof Error ? e : new Error(String(e)));
+      });
+  });
+}

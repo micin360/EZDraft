@@ -1,0 +1,349 @@
+/**
+ * Firestore data model
+ *
+ *  projects/{pid}                    { title, owner, ownerName, link: 'off'|'view'|'edit',
+ *                                      visitors: uid[], stateVersion, createdAt, updatedAt }
+ *  projects/{pid}/updates/{auto}     { u: Bytes (Yjs update), by: uid, client, at }
+ *  projects/{pid}/state/{version_i}  { v, i, n, data: Bytes }   compacted snapshot in ≤ 900 kB chunks
+ *  projects/{pid}/presence/{client}  { uid, name, photo, color, cursor, view, at }
+ *
+ * Yjs updates are commutative and idempotent, so every client simply applies all update
+ * documents it sees (in any order). From time to time a writer compacts them into a snapshot.
+ */
+import * as Y from 'yjs';
+import { firebase } from './firebase';
+import type { CloudUser } from './auth';
+import { clientId, Peer, PresenceInfo, Transport, TransportHandlers } from './transport';
+
+export type LinkAccess = 'off' | 'view' | 'edit';
+export type Role = 'owner' | 'editor' | 'viewer';
+
+export interface CloudProjectInfo {
+  id: string;
+  title: string;
+  owner: string;
+  ownerName: string;
+  link: LinkAccess;
+  updatedAt: number;
+}
+
+const CHUNK = 900_000;
+const COMPACT_AFTER = 150;
+const PRESENCE_TTL = 45_000;
+
+const tsToMs = (v: unknown): number =>
+  v && typeof (v as { toMillis?: () => number }).toMillis === 'function' ? (v as { toMillis: () => number }).toMillis() : Number(v) || 0;
+
+// ------------------------------------------------------------------ projects
+
+/** Creates the temporary live copy of a project the owner is sharing (the master copy stays on their Drive). */
+export async function createCloudProject(user: CloudUser, title: string, state: Uint8Array): Promise<string> {
+  const { db, F } = await firebase();
+  const ref = F.doc(F.collection(db, 'projects'));
+  const version = 'v' + Date.now().toString(36);
+  await F.setDoc(ref, {
+    title,
+    owner: user.uid,
+    ownerName: user.name,
+    link: 'off',
+    visitors: [],
+    stateVersion: version,
+    createdAt: F.serverTimestamp(),
+    updatedAt: F.serverTimestamp(),
+  });
+  await writeSnapshot(ref.id, version, state);
+  return ref.id;
+}
+
+async function writeSnapshot(pid: string, version: string, state: Uint8Array) {
+  const { db, F } = await firebase();
+  const n = Math.max(1, Math.ceil(state.length / CHUNK));
+  const batch = F.writeBatch(db);
+  for (let i = 0; i < n; i++) {
+    batch.set(F.doc(db, 'projects', pid, 'state', `${version}_${i}`), {
+      v: version,
+      i,
+      n,
+      data: F.Bytes.fromUint8Array(state.subarray(i * CHUNK, (i + 1) * CHUNK)),
+    });
+  }
+  await batch.commit();
+}
+
+export async function listCloudProjects(user: CloudUser): Promise<CloudProjectInfo[]> {
+  const { db, F } = await firebase();
+  const col = F.collection(db, 'projects');
+  const [own, shared] = await Promise.all([
+    F.getDocs(F.query(col, F.where('owner', '==', user.uid))),
+    F.getDocs(F.query(col, F.where('visitors', 'array-contains', user.uid))),
+  ]);
+  const map = new Map<string, CloudProjectInfo>();
+  for (const d of [...own.docs, ...shared.docs]) {
+    const x = d.data();
+    map.set(d.id, {
+      id: d.id,
+      title: String(x.title ?? 'Bez názvu'),
+      owner: String(x.owner ?? ''),
+      ownerName: String(x.ownerName ?? ''),
+      link: (x.link ?? 'off') as LinkAccess,
+      updatedAt: tsToMs(x.updatedAt),
+    });
+  }
+  return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/** Opens a project (own or via shared link) and returns the user's role. */
+export async function joinCloudProject(user: CloudUser, pid: string): Promise<{ info: CloudProjectInfo; role: Role }> {
+  const { db, F } = await firebase();
+  const ref = F.doc(db, 'projects', pid);
+  let snap;
+  try {
+    snap = await F.getDoc(ref);
+  } catch {
+    throw new Error('K tomuto projektu nemáte přístup (sdílení odkazem je vypnuté), nebo neexistuje.');
+  }
+  if (!snap.exists()) throw new Error('Projekt neexistuje nebo byl smazán.');
+  const x = snap.data();
+  const info: CloudProjectInfo = {
+    id: pid,
+    title: String(x.title ?? 'Bez názvu'),
+    owner: String(x.owner ?? ''),
+    ownerName: String(x.ownerName ?? ''),
+    link: (x.link ?? 'off') as LinkAccess,
+    updatedAt: tsToMs(x.updatedAt),
+  };
+  let role: Role;
+  if (info.owner === user.uid) role = 'owner';
+  else if (info.link === 'edit') role = 'editor';
+  else if (info.link === 'view') role = 'viewer';
+  else throw new Error('Vlastník projektu sdílení odkazem vypnul.');
+  if (role !== 'owner' && !(x.visitors ?? []).includes(user.uid)) {
+    // Remember the project in "my projects" of the visitor.
+    await F.updateDoc(ref, { visitors: F.arrayUnion(user.uid) }).catch(() => undefined);
+  }
+  return { info, role };
+}
+
+/** Ends sharing: deletes the temporary live copy (updates, snapshot, presence, project doc). Owner only. */
+export async function deleteCloudProject(pid: string) {
+  const { db, F } = await firebase();
+  for (const sub of ['updates', 'state', 'presence']) {
+    const docs = (await F.getDocs(F.collection(db, 'projects', pid, sub))).docs;
+    for (let i = 0; i < docs.length; i += 400) {
+      const batch = F.writeBatch(db);
+      for (const d of docs.slice(i, i + 400)) batch.delete(d.ref);
+      await batch.commit();
+    }
+  }
+  await F.deleteDoc(F.doc(db, 'projects', pid));
+}
+
+export async function setLinkAccess(pid: string, link: LinkAccess) {
+  const { db, F } = await firebase();
+  await F.updateDoc(F.doc(db, 'projects', pid), { link, updatedAt: F.serverTimestamp() });
+}
+
+export async function renameCloudProject(pid: string, title: string) {
+  const { db, F } = await firebase();
+  await F.updateDoc(F.doc(db, 'projects', pid), { title, updatedAt: F.serverTimestamp() });
+}
+
+export const shareLink = (pid: string) => `aidraft://project/${pid}`;
+
+export function parseShareLink(text: string): string | null {
+  const t = text.trim();
+  const m = /project\/([A-Za-z0-9]{10,40})/.exec(t) ?? /^([A-Za-z0-9]{10,40})$/.exec(t);
+  return m ? m[1] : null;
+}
+
+// ------------------------------------------------------------------ transport
+
+export class FirestoreTransport implements Transport {
+  private unsubs: (() => void)[] = [];
+  private presenceTimer = 0;
+  private heartbeat = 0;
+  private me: PresenceInfo | null = null;
+  private seen = new Set<string>();
+  private lastPresenceWrite = 0;
+
+  constructor(
+    private pid: string,
+    private user: CloudUser,
+    private canWrite: boolean,
+  ) {}
+
+  async start(h: TransportHandlers, currentState: () => Uint8Array) {
+    try {
+      await this.connect(h, currentState);
+    } catch (e) {
+      // A failed attempt leaves nothing running (the session retries later).
+      for (const u of this.unsubs) u();
+      this.unsubs = [];
+      throw e;
+    }
+  }
+
+  private async connect(h: TransportHandlers, currentState: () => Uint8Array) {
+    const { db, F } = await firebase();
+    // From the server: the project may have been deleted (sharing ended) while we were away.
+    const proj = await F.getDocFromServer(F.doc(db, 'projects', this.pid));
+    if (!proj.exists()) throw new Error('Sdílený projekt neexistuje nebo byl smazán (sdílení skončilo).');
+    const version = String(proj.data()?.stateVersion ?? '');
+
+    // 1. compacted snapshot
+    const chunks = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs
+      .map((d) => d.data())
+      .sort((a, b) => a.i - b.i);
+    if (chunks.length && chunks.length === chunks[0].n) {
+      const parts = chunks.map((c) => (c.data as import('firebase/firestore').Bytes).toUint8Array());
+      const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+      let o = 0;
+      for (const p of parts) {
+        all.set(p, o);
+        o += p.length;
+      }
+      h.update(all);
+    }
+
+    // 2. incremental updates (first snapshot delivers all existing ones)
+    let first = true;
+    await new Promise<void>((resolve, reject) => {
+      const unsub = F.onSnapshot(
+        F.collection(db, 'projects', this.pid, 'updates'),
+        { includeMetadataChanges: false },
+        (snap) => {
+          for (const ch of snap.docChanges()) {
+            if (ch.type !== 'added' || this.seen.has(ch.doc.id)) continue;
+            this.seen.add(ch.doc.id);
+            const d = ch.doc.data();
+            if (d.client === clientId) continue;
+            h.update((d.u as import('firebase/firestore').Bytes).toUint8Array());
+          }
+          h.status(snap.metadata.fromCache ? 'offline' : 'online');
+          if (first) {
+            first = false;
+            resolve();
+            if (this.canWrite && snap.size > COMPACT_AFTER) void this.compact(currentState(), snap.docs.map((d) => d.id));
+          }
+        },
+        (err) => {
+          h.status('error', err.message);
+          if (first) reject(err);
+        },
+      );
+      this.unsubs.push(unsub);
+    });
+
+    // 3. presence
+    this.unsubs.push(
+      F.onSnapshot(F.collection(db, 'projects', this.pid, 'presence'), (snap) => {
+        const now = Date.now();
+        const peers: Peer[] = [];
+        for (const d of snap.docs) {
+          if (d.id === clientId) continue;
+          const x = d.data() as PresenceInfo & { at: number };
+          if (now - (x.at ?? 0) > PRESENCE_TTL) continue;
+          peers.push({ ...x, id: d.id, at: x.at });
+        }
+        h.peers(peers);
+      }),
+    );
+    this.heartbeat = window.setInterval(() => this.me && void this.writePresence(), 15_000);
+    window.addEventListener('beforeunload', this.onUnload);
+  }
+
+  /** Outgoing updates go through the local sync queue (see session.ts), not directly. */
+  readonly queued = true;
+
+  send() {
+    /* delivered by sendBatch from the sync queue */
+  }
+
+  /**
+   * Writes queued updates as ONE transactional batch. Document ids are deterministic
+   * (device + queue sequence), so a retry after an unconfirmed write never duplicates anything.
+   * Resolves only when the server confirmed the batch (times out when offline -> retried later).
+   */
+  async sendBatch(items: { id: string; update: Uint8Array }[]) {
+    if (!this.canWrite || !items.length) return;
+    const { db, F } = await firebase();
+    const batch = F.writeBatch(db);
+    for (const it of items) {
+      this.seen.add(it.id);
+      batch.set(F.doc(db, 'projects', this.pid, 'updates', it.id), {
+        u: F.Bytes.fromUint8Array(it.update),
+        by: this.user.uid,
+        client: clientId,
+        at: F.serverTimestamp(),
+      });
+    }
+    batch.update(F.doc(db, 'projects', this.pid), { updatedAt: F.serverTimestamp() });
+    let timer = 0;
+    try {
+      await Promise.race([
+        batch.commit(),
+        new Promise((_, rej) => {
+          timer = window.setTimeout(() => rej(new Error('network timeout – server did not confirm the write')), 20_000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  presence(p: PresenceInfo) {
+    this.me = p;
+    const wait = Math.max(0, 300 - (Date.now() - this.lastPresenceWrite));
+    clearTimeout(this.presenceTimer);
+    this.presenceTimer = window.setTimeout(() => void this.writePresence(), wait);
+  }
+
+  private async writePresence() {
+    if (!this.me) return;
+    this.lastPresenceWrite = Date.now();
+    const { db, F } = await firebase();
+    await F.setDoc(F.doc(db, 'projects', this.pid, 'presence', clientId), { ...this.me, at: Date.now() }).catch(() => undefined);
+  }
+
+  /** Writes the full state as a new snapshot and deletes the update documents it contains. */
+  private async compact(state: Uint8Array, ids: string[]) {
+    try {
+      const { db, F } = await firebase();
+      const version = 'v' + Date.now().toString(36);
+      await writeSnapshot(this.pid, version, state);
+      await F.updateDoc(F.doc(db, 'projects', this.pid), { stateVersion: version, updatedAt: F.serverTimestamp() });
+      for (let i = 0; i < ids.length; i += 400) {
+        const batch = F.writeBatch(db);
+        for (const id of ids.slice(i, i + 400)) batch.delete(F.doc(db, 'projects', this.pid, 'updates', id));
+        await batch.commit();
+      }
+      // Old snapshot chunks
+      const old = (await F.getDocs(F.collection(db, 'projects', this.pid, 'state'))).docs.filter((d) => d.data().v !== version);
+      if (old.length) {
+        const batch = F.writeBatch(db);
+        for (const d of old.slice(0, 400)) batch.delete(d.ref);
+        await batch.commit();
+      }
+    } catch {
+      /* another writer may be compacting at the same time – harmless */
+    }
+  }
+
+  private onUnload = () => {
+    void this.removePresence();
+  };
+
+  private async removePresence() {
+    const { db, F } = await firebase();
+    await F.deleteDoc(F.doc(db, 'projects', this.pid, 'presence', clientId)).catch(() => undefined);
+  }
+
+  async stop() {
+    for (const u of this.unsubs) u();
+    this.unsubs = [];
+    clearInterval(this.heartbeat);
+    clearTimeout(this.presenceTimer);
+    window.removeEventListener('beforeunload', this.onUnload);
+    await this.removePresence();
+  }
+}

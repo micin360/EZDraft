@@ -1,0 +1,1272 @@
+import './styles.css';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
+import { sceneInsertIndex } from './story';
+import { ScriptEditor } from './editor';
+import { formatRuntime, paginate, Pagination } from './paginate';
+import { characterStats, countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
+import { Sidebar } from './sidebar';
+import { Board } from './board';
+import { parseFountain, toFountain } from './fountain';
+import { ask, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, setWindowTitle, writeText } from './fileio';
+import { printProject } from './print';
+import { sampleBlocks } from './sample';
+import { BeatBoard } from './beatboard';
+import { Stripboard } from './stripboard';
+import { openScheduleExport } from './schedulereport';
+import { BudgetView } from './budgetview';
+import { ScriptNotes } from './scriptnotes';
+import { showContextMenu } from './contextmenu';
+import { teamReport } from './report';
+import { saveTextFile } from './fileio';
+import { Revisions } from './revisions';
+import { lockScenes } from './scenes';
+import { DEFAULT_PRINT, PrintOptions } from './print';
+import { revisionColor } from './types';
+import { CloudController } from './cloud/controller';
+import { ProjectsHub } from './hub';
+import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
+import { OpenedFile } from './fileio';
+import { Location, ProjectStore, projectNameFromFile, sanitizeName } from './store';
+import { MenuItem } from './contextmenu';
+import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
+import { merge3, sameContent } from './local/merge';
+import { BibleView } from './bibleview';
+import { SceneBreakdown } from './breakdown';
+import { syncQueue } from './local/syncqueue';
+
+const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
+  const el = document.querySelector<T>(sel);
+  if (!el) throw new Error(`Missing element ${sel}`);
+  return el;
+};
+
+const AUTOSAVE_KEY = 'aidraft.autosave.v1';
+const ZOOM_KEY = 'aidraft.zoom';
+const SPLIT_KEY = 'aidraft.split';
+
+type View = 'editor' | 'board' | 'beats' | 'bible' | 'schedule' | 'budget';
+
+const state = {
+  project: newProject(),
+  /** Unsaved changes in a project that has no location yet (browser). */
+  dirty: false,
+  view: 'editor' as View,
+  scenes: [] as SceneInfo[],
+  pagination: null as Pagination | null,
+  caretIndex: 0,
+  /** Beat Board shown next to the script. */
+  split: false,
+  /** The last editor change came from local typing (attributed to the current revision). */
+  localEdit: false,
+};
+
+// ------------------------------------------------------------------ components
+
+const editor = new ScriptEditor($('#script'), {
+  change: () => {
+    state.localEdit = true;
+    cloud.localEdit();
+    setDirty(true);
+    scheduleRefresh();
+  },
+  caret: (type, index) => {
+    state.caretIndex = index;
+    updateTypeIndicator(type);
+    sidebar.setActive(sceneAt(index));
+    cloud.caret();
+    breakdown.refresh();
+  },
+});
+
+const sidebar = new Sidebar($('#sidebar'), {
+  select: (id) => {
+    showView('editor');
+    editor.focusBlock(id);
+    if (window.innerWidth < 900) document.body.classList.add('sidebar-hidden');
+  },
+  move: (from, to) => moveScenes(from, to),
+  remove: (index) => void removeScene(index),
+});
+
+const board = new Board($('#board-view'), {
+  remove: (index) => void removeScene(index),
+  open: (id) => {
+    showView('editor');
+    editor.focusBlock(id);
+  },
+  move: (from, to) => moveScenes(from, to),
+  synopsis: (id, text) => {
+    editor.setMeta(id, { synopsis: text });
+    setDirty(true);
+    scheduleRefresh();
+  },
+  color: (id, color) => {
+    editor.setMeta(id, { color });
+    setDirty(true);
+    refresh();
+    board.render(state.scenes, state.project.plotLines);
+  },
+  renamePlotLine: (id, name) => {
+    const pl = state.project.plotLines.find((p) => p.id === id);
+    if (pl) pl.name = name;
+    setDirty(true);
+    scheduleRefresh();
+  },
+});
+
+const beatBoard = new BeatBoard($('#beat-view'), {
+  change: () => {
+    setDirty(true);
+    scheduleAutosave();
+  },
+  openScene: (id) => {
+    if (!state.split) showView('editor');
+    editor.focusBlock(id);
+  },
+  exportTeam: () => void cmdExportTeam(),
+  toggleSplit: () => setSplit(!state.split),
+  // "Vytvořit scénu" from a beat: a new scene heading (synopsis = the beat) at the matching place in the script.
+  createScene: (beat) => {
+    const blocks = editor.getBlocks();
+    const at = sceneInsertIndex(state.project.beatBoard, beat, state.scenes, blocks.length);
+    const id = uid();
+    const synopsis = [beat.title, beat.text].filter(Boolean).join(' – ');
+    const heading: Block = { id, type: 'scene', text: '', ...(synopsis ? { synopsis } : {}) };
+    editor.replaceBlocks([...blocks.slice(0, at), heading, { id: uid(), type: 'action', text: '' }, ...blocks.slice(at)]);
+    refresh();
+    return id;
+  },
+});
+
+const scriptNotes = new ScriptNotes({
+  editor,
+  paperWrap: $('#paper-wrap'),
+  panel: $('#notes-panel'),
+  project: () => state.project,
+  change: () => {
+    setDirty(true);
+    scheduleAutosave();
+  },
+  showPanel: (open) => {
+    $('#notes-panel').hidden = !open;
+    $('#btn-notes').setAttribute('aria-pressed', String(open));
+    if (open && breakdown.isOpen) breakdown.open(false);
+    if (open && state.view !== 'editor' && !(state.view === 'beats' && state.split)) showView('editor');
+  },
+  count: (n) => {
+    const badge = $('#notes-count');
+    badge.textContent = String(n);
+    badge.hidden = n === 0;
+  },
+});
+
+const revisions = new Revisions({
+  editor,
+  paperWrap: $('#paper-wrap'),
+  project: () => state.project,
+  change: () => {
+    setDirty(true);
+    scheduleAutosave();
+    updateRevisionButton();
+  },
+});
+
+const isReadOnly = () => document.body.classList.contains('read-only');
+
+const bibleView = new BibleView($('#bible-view'), {
+  project: () => state.project,
+  scenes: () => state.scenes,
+  change: () => {
+    setDirty(true);
+    scheduleAutosave();
+    breakdown.refresh(true);
+  },
+  openScene: (id) => {
+    showView('editor');
+    editor.focusBlock(id);
+  },
+  readOnly: isReadOnly,
+});
+
+const stripboard = new Stripboard($('#schedule-view'), {
+  project: () => state.project,
+  scenes: () => state.scenes,
+  change: () => {
+    setDirty(true);
+    scheduleAutosave();
+  },
+  openScene: (id) => {
+    showView('editor');
+    editor.focusBlock(id);
+  },
+  readOnly: isReadOnly,
+  exportPdf: (dayId) => {
+    refresh();
+    openScheduleExport(() => ({ project: currentProject(), scenes: state.scenes }), (m) => void notify(m), dayId);
+  },
+});
+
+const budgetView = new BudgetView($('#budget-view'), {
+  project: () => state.project,
+  scenes: () => state.scenes,
+  change: () => {
+    setDirty(true);
+    scheduleAutosave();
+  },
+  readOnly: isReadOnly,
+  openInBible: (id) => {
+    showView('bible');
+    void bibleView.focus(id);
+  },
+  openSchedule: () => showView('schedule'),
+});
+
+const breakdown = new SceneBreakdown($('#breakdown-panel'), {
+  project: () => state.project,
+  scenes: () => state.scenes,
+  currentScene: () => sceneAt(state.caretIndex),
+  change: () => {
+    setDirty(true);
+    scheduleAutosave();
+    bibleView.refresh();
+  },
+  openInBible: (id) => {
+    showView('bible');
+    void bibleView.focus(id);
+  },
+  showPanel: (open) => {
+    $('#breakdown-panel').hidden = !open;
+    $('#btn-breakdown').setAttribute('aria-pressed', String(open));
+    if (open && scriptNotes.isOpen) scriptNotes.open(false);
+    if (open && state.view !== 'editor' && !(state.view === 'beats' && state.split)) showView('editor');
+  },
+  readOnly: isReadOnly,
+});
+
+/** Where the project lives + autosave. */
+const store = new ProjectStore({
+  project: () => currentProject(),
+  changed: () => updateTitle(),
+  setRev: (rev) => {
+    state.project.rev = rev;
+  },
+  applyMerged: (snapshot, merged) => {
+    // Include whatever was typed while the merge was running.
+    const cur = currentProject();
+    const result = sameContent(cur, snapshot) ? merged : merge3(snapshot, cur, merged);
+    applyRemoteProject(result);
+    state.project.rev = result.rev;
+  },
+});
+
+const cloud = new CloudController({
+  editor,
+  paperWrap: $('#paper-wrap'),
+  project: () => state.project,
+  loadShared: (p, title) => {
+    loadProject(normalizeProject(p));
+    store.set({ kind: 'memory' }, title);
+  },
+  applyRemote: (p) => applyRemoteProject(p),
+  setReadOnly: (ro) => {
+    editor.setReadOnly(ro);
+    beatBoard.setReadOnly(ro);
+    document.body.classList.toggle('read-only', ro);
+  },
+  stateChanged: () => updateTitle(),
+  setShare: (share) => {
+    if (share) state.project.share = share;
+    else delete state.project.share;
+    setDirty(true);
+  },
+  openHub: () => hub.show(),
+  saveConflictCopy: async (p) => {
+    // A version that can't be merged automatically is kept as its own project – never lost.
+    const name = `${store.name} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
+    try {
+      const copy = JSON.parse(JSON.stringify(p)) as Project;
+      delete copy.share;
+      if (isTauri()) {
+        const { join } = await import('@tauri-apps/api/path');
+        const { mkdir, writeTextFile } = await import('@tauri-apps/plugin-fs');
+        const dir = await join(await store.localBase(), sanitizeName(name));
+        await mkdir(dir, { recursive: true });
+        await writeTextFile(await join(dir, sanitizeName(name) + '.aidraft.json'), JSON.stringify(copy));
+        void notify(`Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit. Uložil jsem ji jako samostatný projekt „${sanitizeName(name)}“ (Dokumenty › AIDraft).`);
+      } else {
+        downloadText(sanitizeName(name) + '.aidraft.json', JSON.stringify(copy, null, 2));
+      }
+    } catch (e) {
+      void notify(`Konfliktní kopii se nepodařilo uložit.\n${errMsg(e)}`);
+    }
+  },
+});
+
+// Background sync status (outbox + connection) in the status bar.
+syncQueue.subscribe((s) => {
+  const el = $('#sync-status');
+  const text = !s.online
+    ? s.pending
+      ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
+      : '⏸ Offline – pracujete lokálně'
+    : s.pending
+      ? `⏳ Odesílám ${s.pending} ${s.pending === 1 ? 'změnu' : s.pending < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
+      : '';
+  el.textContent = text;
+  el.hidden = !text;
+  el.title = s.lastError ?? '';
+});
+
+const hub = new ProjectsHub({
+  cloud,
+  store,
+  current: () => {
+    if (!state.project.blocks.some((b) => b.text.trim()) && store.loc.kind === 'memory') return null;
+    const where = cloud.isGuest
+      ? `Sdílený projekt (${cloud.info?.ownerName || 'kolega'})`
+      : `${store.loc.kind === 'memory' ? 'Rozepsáno, zatím neuloženo' : store.where}${state.project.share ? ' · 👥 sdíleno živě' : ''}`;
+    return { name: projectName(), where };
+  },
+  continueCurrent: () => {
+    hub.hide();
+    showView(state.view);
+    if (state.view === 'editor') editor.focusStart();
+  },
+  newProject: (t, title, where) => newFromTemplate(t, title, where),
+  openFile: () => cmdOpen(),
+  openLocal: async (p) => {
+    const { join } = await import('@tauri-apps/api/path');
+    await openFromPath(await join(p.dir, p.file));
+  },
+  openDrive: (f) => openFromDrive(f),
+  openShared: async (pid) => {
+    if (!(await beforeSwitch())) return;
+    await cloud.openCloud(pid);
+    if (cloud.isGuest) afterOpen();
+  },
+  trashDrive: (f) => trashDrive(f),
+  openRecent: async (r) => {
+    try {
+      await openFromPath(r.path);
+    } catch (e) {
+      removeRecent(r.path);
+      void notify(`Soubor „${r.name}“ se nepodařilo otevřít (byl přesunut nebo smazán?).\n${errMsg(e)}`);
+    }
+  },
+  recent: () => recentFiles(),
+  forgetRecent: (p) => removeRecent(p),
+  isDesktop: () => isTauri(),
+});
+
+function projectName(): string {
+  return cloud.isGuest ? (cloud.info?.title ?? store.name) : store.name;
+}
+
+/** Window title + status bar (name, where it is saved, save state). */
+function updateTitle() {
+  const name = projectName();
+  const unsaved = state.dirty && store.loc.kind === 'memory' && !cloud.isGuest;
+  void setWindowTitle(`${unsaved ? '• ' : ''}${name} – AIDraft`);
+  $('#doc-name').textContent = name + (unsaved ? ' •' : '');
+  $('#doc-name').title = store.where;
+  const st = $('#save-status');
+  st.textContent = cloud.isGuest ? '' : store.statusText();
+  st.dataset.state = store.error ? 'error' : store.pending ? 'pending' : 'ok';
+  st.hidden = !st.textContent;
+}
+
+/** Collaborators' changes merged into the open document. */
+function applyRemoteProject(p: Project) {
+  const pr = state.project;
+  editor.applyExternal(p.blocks);
+  pr.meta = p.meta;
+  pr.plotLines = p.plotLines;
+  pr.pageSize = p.pageSize;
+  pr.noteTags = p.noteTags;
+  pr.notes = p.notes;
+  pr.revisions = p.revisions;
+  pr.sceneLock = p.sceneLock;
+  // Beat Board content from collaborators; the local view (mode, zoom) stays.
+  pr.beatBoard.acts = p.beatBoard.acts;
+  pr.beatBoard.lanes = p.beatBoard.lanes;
+  pr.beatBoard.beats = p.beatBoard.beats;
+  pr.bible = p.bible;
+  pr.schedule = p.schedule;
+  pr.budget = p.budget;
+  document.body.dataset.pageSize = pr.pageSize;
+  beatBoard.refreshExternal();
+  state.localEdit = false;
+  refresh();
+  updateRevisionButton();
+  updateLockButton();
+  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+}
+
+function updateRevisionButton() {
+  const rs = state.project.revisions;
+  const cur = rs.list.find((r) => r.id === rs.current);
+  $('#rev-label').textContent = cur ? `Revize: ${cur.name}` : 'Revize';
+  $('#rev-dot').style.setProperty('--rev-color', cur ? revisionColor(cur).mark : 'transparent');
+  $('#btn-rev').setAttribute('aria-pressed', String(rs.active));
+}
+
+function updateLockButton() {
+  const locked = state.project.sceneLock.locked;
+  $('#btn-lock').setAttribute('aria-pressed', String(locked));
+  $('#lock-icon').textContent = locked ? '🔒' : '🔓';
+  document.body.classList.toggle('scenes-locked', locked);
+}
+
+async function toggleSceneLock() {
+  const lock = state.project.sceneLock;
+  if (lock.locked) {
+    const ok = await ask('Odemknout čísla scén?\n\nScény se znovu očíslují 1, 2, 3 … a čísla v rozpisech štábu přestanou odpovídat.');
+    if (!ok) return;
+    state.project.sceneLock = { locked: false, numbers: {} };
+  } else {
+    state.project.sceneLock = lockScenes(editor.getBlocks(), lock);
+  }
+  setDirty(true);
+  refresh();
+  updateLockButton();
+  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+}
+
+// ------------------------------------------------------------------ refresh / status
+
+let refreshTimer = 0;
+function scheduleRefresh() {
+  clearTimeout(refreshTimer);
+  refreshTimer = window.setTimeout(refresh, 200);
+}
+
+function refresh() {
+  clearTimeout(refreshTimer);
+  const blocks = editor.getBlocks();
+  state.project.blocks = blocks;
+  if (state.localEdit) revisions.track(blocks);
+  else revisions.accept(blocks);
+  state.localEdit = false;
+  const pag = paginate(blocks, state.project.pageSize);
+  state.pagination = pag;
+  editor.applyPagination(pag);
+  state.scenes = getScenes(blocks, state.project.sceneLock);
+  editor.applySceneLabels(new Map(state.scenes.map((s) => [s.id, s.label])));
+  revisions.paint();
+  sidebar.update(state.scenes, state.project.plotLines, sceneAt(state.caretIndex));
+
+  const words = blocks.reduce((n, b) => n + countWords(b.text), 0);
+  $('#st-pages').textContent = String(pag.pageCount);
+  $('#st-words').textContent = words.toLocaleString('cs-CZ');
+  $('#st-scenes').textContent = String(state.scenes.length);
+  $('#st-time').textContent = formatRuntime(pag.minutes);
+  scriptNotes.refresh();
+  beatBoard.setContext({ scenes: state.scenes, blocks, pageSize: state.project.pageSize });
+  cloud.layout();
+  bibleView.refresh();
+  breakdown.refresh();
+  stripboard.refresh();
+  budgetView.refresh();
+  scheduleAutosave();
+}
+
+function sceneAt(blockIndex: number): number {
+  let found = -1;
+  for (const s of state.scenes) {
+    if (s.start <= blockIndex) found = s.index;
+    else break;
+  }
+  return found;
+}
+
+function updateTypeIndicator(type: ElementType) {
+  $('#st-type').textContent = ELEMENT_LABELS[type];
+  for (const b of Array.from(document.querySelectorAll<HTMLElement>('#el-buttons [data-type]'))) {
+    b.setAttribute('aria-pressed', String(b.dataset.type === type));
+  }
+}
+
+/** Something changed: autosave to the project's location (+ live sharing). */
+function setDirty(d: boolean) {
+  if (d) {
+    cloud.changed();
+    if (!cloud.isGuest) store.changed();
+  }
+  state.dirty = d && store.loc.kind === 'memory';
+  updateTitle();
+}
+
+// ------------------------------------------------------------------ crash-recovery backup
+
+/** A copy of the open project in the app's local storage (in case the app is closed mid-edit). */
+let backupTimer = 0;
+function scheduleAutosave() {
+  clearTimeout(backupTimer);
+  backupTimer = window.setTimeout(() => {
+    try {
+      localStorage.setItem(
+        AUTOSAVE_KEY,
+        JSON.stringify({
+          project: currentProject(),
+          loc: store.loc,
+          name: store.name,
+          dirty: state.dirty,
+          guestPid: cloud.isGuest ? cloud.info?.pid : null,
+          at: Date.now(),
+        }),
+      );
+    } catch {
+      /* storage full or unavailable */
+    }
+  }, 1500);
+}
+
+/**
+ * Startup: reopen the last project. The saved file is the source of truth; the backup is used
+ * when the file can't be read (or the project was never saved).
+ */
+async function restoreLast(): Promise<boolean> {
+  let data: { project: unknown; loc?: Location; name?: string; dirty?: boolean; guestPid?: string | null };
+  try {
+    const raw = localStorage.getItem(AUTOSAVE_KEY);
+    if (!raw) return false;
+    data = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  const loc: Location = data.loc && ['local', 'drive', 'memory'].includes(data.loc.kind) ? data.loc : { kind: 'memory' };
+  const name = data.name || 'Bez názvu';
+  try {
+    if (loc.kind === 'local' && isTauri()) {
+      const { join } = await import('@tauri-apps/api/path');
+      const content = await store.openLocal(await join(loc.dir, loc.file));
+      loadProject(normalizeProject(JSON.parse(content)));
+      return true;
+    }
+    if (loc.kind === 'drive') {
+      const content = await store.openDrive(loc.fileId);
+      loadProject(normalizeProject(JSON.parse(content)));
+      return true;
+    }
+  } catch {
+    /* fall back to the backup below */
+  }
+  try {
+    loadProject(normalizeProject(data.project));
+    store.set(loc, name);
+    if (loc.kind !== 'memory') store.changed(); // write the backup to the file when possible
+    cloud.pendingShared = data.guestPid ?? null;
+    setDirty(!!data.dirty);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ------------------------------------------------------------------ project / files
+
+function currentProject(): Project {
+  return { ...state.project, blocks: editor.getBlocks() };
+}
+
+function loadProject(p: Project) {
+  state.project = p;
+  document.body.dataset.pageSize = p.pageSize;
+  editor.load(p.blocks);
+  beatBoard.load(p.beatBoard);
+  state.localEdit = false;
+  setDirty(false);
+  refresh();
+  updateRevisionButton();
+  updateLockButton();
+  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+}
+
+function serialize(kind: FileKind): string {
+  const p = currentProject();
+  return kind === 'json' ? JSON.stringify(p, null, 2) : toFountain(p.meta, p.blocks);
+}
+
+function suggestName(kind: FileKind): string {
+  return `${sanitizeName(projectName())}.${kind}`;
+}
+
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * Before switching to another project: finish pending saves, leave a live session.
+ * Only a never-saved project (plain browser) can lose changes – ask then.
+ */
+async function beforeSwitch(): Promise<boolean> {
+  if (!(await bibleView.confirmLeave())) return false;
+  if (state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {
+    if (!(await ask('Projekt není uložený. Opravdu ho chcete zavřít?'))) return false;
+  }
+  if (store.pending) await store.save();
+  await cloud.leave();
+  return true;
+}
+
+/** After a project was loaded from somewhere. */
+function afterOpen() {
+  hub.hide();
+  showView(state.view);
+  setDirty(false);
+  scheduleAutosave();
+  // Own shared project: reconnect to its live copy.
+  void cloud.reconnect();
+}
+
+/** Ctrl+N: the Hub has the "new project" card (name, template, where). */
+function cmdNew() {
+  hub.show();
+  requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.hub-new .hub-input')?.focus());
+}
+
+async function newFromTemplate(template: TemplateId, title: string, where: 'local' | 'drive') {
+  if (!(await beforeSwitch())) return;
+  const name = sanitizeName(title || 'Bez názvu');
+  const p = templateProject(template, title);
+  loadProject(p);
+  try {
+    if (where === 'drive') await store.createDrive(name);
+    else if (isTauri()) await store.createLocal(name);
+    else store.set({ kind: 'memory' }, name);
+  } catch (e) {
+    store.set({ kind: 'memory' }, name);
+    void notify(`Projekt se nepodařilo uložit.\n${errMsg(e)}\n\nPracujete s neuloženou verzí – zkuste Soubor → Uložit jako.`);
+  }
+  afterOpen();
+  showView('editor');
+  editor.focusStart();
+}
+
+/** Loads a JSON project or imports a Fountain screenplay (imports get their own project folder). */
+async function loadContent(f: OpenedFile) {
+  const isJson = /\.json$/i.test(f.name) || f.content.trimStart().startsWith('{');
+  if (isJson) {
+    loadProject(normalizeProject(JSON.parse(f.content)));
+    if (!f.path) store.set({ kind: 'memory' }, projectNameFromFile(f.name));
+  } else {
+    const { meta, blocks } = parseFountain(f.content);
+    const p = newProject(blocks);
+    p.meta = { ...p.meta, ...meta };
+    loadProject(p);
+    const name = sanitizeName(meta.title || projectNameFromFile(f.name));
+    if (isTauri()) await store.createLocal(name);
+    else store.set({ kind: 'memory' }, name);
+  }
+  afterOpen();
+}
+
+async function openFromPath(path: string) {
+  if (!(await beforeSwitch())) return;
+  try {
+    const content = await store.openLocal(path);
+    const { basename } = await import('@tauri-apps/api/path');
+    const name = await basename(path);
+    await loadContent({ path, name, content });
+    // Projects in Documents/AIDraft are listed in the Hub anyway; remember the others.
+    if (!path.startsWith(await store.localBase())) addRecent(path, name);
+  } catch (e) {
+    void notify(`Soubor se nepodařilo otevřít.\n${errMsg(e)}`);
+    throw e;
+  }
+}
+
+async function openFromDrive(f: DriveFile) {
+  if (!(await beforeSwitch())) return;
+  try {
+    const content = await store.openDrive(f.id, projectNameFromFile(f.name));
+    loadProject(normalizeProject(JSON.parse(content)));
+    afterOpen();
+  } catch (e) {
+    void notify(`Projekt z Google Disku se nepodařilo otevřít.\n${errMsg(e)}`);
+  }
+}
+
+async function trashDrive(f: DriveFile): Promise<boolean> {
+  if (!(await ask(`Přesunout projekt „${projectNameFromFile(f.name)}“ do koše na Google Disku?\n\nZ koše ho lze 30 dní obnovit.`))) return false;
+  try {
+    const root = await rootFolderId();
+    const parent = f.parents?.[0];
+    await trashDriveProject(f.id, parent && parent !== root ? parent : null);
+    return true;
+  } catch (e) {
+    void notify(`Projekt se nepodařilo smazat.\n${errMsg(e)}`);
+    return false;
+  }
+}
+
+/** Soubor → Otevřít… (a project .json, or a .fountain to import). */
+async function cmdOpen() {
+  try {
+    if (isTauri()) {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      let defaultPath: string | undefined;
+      try {
+        defaultPath = await store.localBase();
+      } catch {
+        /* ignore */
+      }
+      const path = await open({
+        multiple: false,
+        directory: false,
+        defaultPath,
+        filters: [{ name: 'Projekty a scénáře (AIDraft, Fountain)', extensions: ['json', 'fountain', 'txt'] }],
+      });
+      if (!path || typeof path !== 'string') return;
+      await openFromPath(path);
+    } else {
+      if (!(await beforeSwitch())) return;
+      const f = await openScript();
+      if (f) await loadContent(f);
+    }
+  } catch {
+    /* reported */
+  }
+}
+
+/** Ctrl+S – the project is saved automatically; this saves right now. */
+async function cmdSave() {
+  if (cloud.isGuest) return void notify('Tento projekt patří kolegovi a ukládá se v jeho kopii. Vlastní kopii si uložíte přes Soubor → Uložit jako.');
+  if (store.autosaves) {
+    await store.save();
+    return;
+  }
+  await cmdSaveAs('local');
+}
+
+/** Soubor → Uložit jako → lokální disk / Google Disk: the project moves there. */
+async function cmdSaveAs(target: 'local' | 'drive') {
+  if (target === 'drive' && !cloud.hasDrive) {
+    return void notify(cloud.user ? 'Povolte přístup ke Google Disku (účet vpravo nahoře).' : 'Pro ukládání na Google Disk se přihlaste účtem Google (vpravo nahoře).');
+  }
+  try {
+    if (cloud.isGuest) {
+      // Own copy of a colleague's shared project: leave the session, continue with the copy.
+      await cloud.leave();
+      delete state.project.share;
+    } else if (store.pending) await store.save();
+    const ok = target === 'drive' ? await store.saveAsDrive() : await store.saveAsLocal();
+    if (ok) {
+      setDirty(false);
+      scheduleAutosave();
+    }
+  } catch (e) {
+    void notify(`Uložení se nezdařilo.\n${errMsg(e)}`);
+  }
+}
+
+/** Soubor → Přejmenovat projekt… (folder + file). */
+async function cmdRename() {
+  if (cloud.isGuest) return;
+  const old = store.name;
+  const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old);
+  if (!name || sanitizeName(name) === old) return;
+  try {
+    if (store.pending) await store.save();
+    await store.rename(name);
+    // The title page follows the project name when it was empty or the same.
+    if (!state.project.meta.title.trim() || state.project.meta.title.trim() === old) state.project.meta.title = store.name;
+    setDirty(true);
+    scheduleAutosave();
+  } catch (e) {
+    void notify(`Projekt se nepodařilo přejmenovat.\n${errMsg(e)}`);
+  }
+}
+
+/** Small text prompt (window.prompt is not available in every web view). */
+function promptText(title: string, label: string, value: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const d = document.createElement('dialog');
+    d.className = 'prompt-dialog';
+    const form = document.createElement('form');
+    form.method = 'dialog';
+    const h2 = document.createElement('h2');
+    h2.textContent = title;
+    const l = document.createElement('label');
+    l.textContent = label;
+    const input = document.createElement('input');
+    input.value = value;
+    l.append(input);
+    const actions = document.createElement('div');
+    actions.className = 'dlg-actions';
+    const cancel = document.createElement('button');
+    cancel.className = 'btn';
+    cancel.value = 'cancel';
+    cancel.textContent = 'Zrušit';
+    const ok = document.createElement('button');
+    ok.className = 'btn primary';
+    ok.value = 'ok';
+    ok.textContent = 'Přejmenovat';
+    actions.append(cancel, ok);
+    form.append(h2, l, actions);
+    d.append(form);
+    document.body.append(d);
+    let result: string | null = null;
+    form.addEventListener('submit', (e) => {
+      if ((e as SubmitEvent).submitter === ok && input.value.trim()) result = input.value.trim();
+    });
+    d.addEventListener('close', () => {
+      d.remove();
+      resolve(result);
+    });
+    d.showModal();
+    input.select();
+  });
+}
+
+/** Contents of the "Soubor" menu. */
+function fileMenu(): MenuItem[] {
+  const guest = cloud.isGuest;
+  const sep = { separator: true, label: '' };
+  return [
+    { label: 'Nový projekt…', hint: 'Ctrl+N', action: () => cmdNew() },
+    { label: 'Otevřít…', hint: 'Ctrl+O', action: () => void cmdOpen() },
+    { label: 'Projekty', action: () => hub.show() },
+    sep,
+    { label: 'Uložit', hint: 'Ctrl+S', disabled: guest, action: () => void cmdSave() },
+    {
+      label: 'Uložit jako',
+      submenu: [
+        { label: 'Uložit na lokální disk…', action: () => void cmdSaveAs('local') },
+        {
+          label: cloud.hasDrive ? 'Uložit na Google Disk' : 'Uložit na Google Disk (přihlaste se)',
+          disabled: !cloud.configured,
+          action: () => void cmdSaveAs('drive'),
+        },
+      ],
+    },
+    { label: 'Přejmenovat projekt…', hint: 'F2', disabled: guest, action: () => void cmdRename() },
+    sep,
+    ...cloud.shareMenuItems(),
+    sep,
+    {
+      label: 'Exportovat',
+      submenu: [
+        { label: 'PDF / tisk…', hint: 'Ctrl+P', action: () => cmdPrint() },
+        { label: 'Fountain (.fountain)…', action: () => void cmdExportFountain() },
+        { label: 'Podklady pro tým (.md)…', action: () => void cmdExportTeam() },
+      ],
+    },
+    { label: 'Titulní strana a dokument…', action: () => openTitleDialog() },
+  ];
+}
+
+async function cmdExportFountain() {
+  try {
+    const content = serialize('fountain');
+    if (!isTauri()) return downloadText(suggestName('fountain'), content);
+    const path = await pickSavePath(suggestName('fountain'), 'fountain');
+    if (path) await writeText(path, content);
+  } catch (e) {
+    void notify(`Export se nezdařil.\n${errMsg(e)}`);
+  }
+}
+
+const PRINT_KEY = 'aidraft.print';
+
+function loadPrintOptions(): PrintOptions {
+  try {
+    return { ...DEFAULT_PRINT, ...JSON.parse(localStorage.getItem(PRINT_KEY) ?? '{}') };
+  } catch {
+    return { ...DEFAULT_PRINT };
+  }
+}
+
+/** Opens the print options; printing starts from the dialog. */
+function cmdPrint() {
+  const o = loadPrintOptions();
+  const form = $<HTMLFormElement>('#form-print');
+  const el = (n: string) => form.elements.namedItem(n);
+  (el('titlePage') as HTMLInputElement).checked = o.titlePage;
+  (el('sceneNumbers') as HTMLInputElement).checked = o.sceneNumbers;
+  (el('onlyRevised') as HTMLInputElement).checked = o.onlyRevised;
+  (el('revisions') as RadioNodeList).value = o.revisions;
+  (el('notes') as RadioNodeList).value = o.notes;
+  $<HTMLDialogElement>('#dlg-print').showModal();
+}
+
+$<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
+  const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
+  if (submitter?.value !== 'print') return;
+  const form = e.target as HTMLFormElement;
+  const el = (n: string) => form.elements.namedItem(n);
+  const opts: PrintOptions = {
+    titlePage: (el('titlePage') as HTMLInputElement).checked,
+    sceneNumbers: (el('sceneNumbers') as HTMLInputElement).checked,
+    onlyRevised: (el('onlyRevised') as HTMLInputElement).checked,
+    revisions: ((el('revisions') as RadioNodeList).value || 'stripe') as PrintOptions['revisions'],
+    notes: ((el('notes') as RadioNodeList).value || 'hide') as PrintOptions['notes'],
+  };
+  try {
+    localStorage.setItem(PRINT_KEY, JSON.stringify(opts));
+  } catch {
+    /* ignore */
+  }
+  refresh();
+  // Let the dialog close before the system print dialog takes over.
+  setTimeout(() => {
+    printProject(currentProject(), opts, {
+      labels: new Map(state.scenes.map((s) => [s.id, s.label])),
+      scenes: state.scenes,
+      blockOrder: editor.blockOrder(),
+    });
+  }, 50);
+});
+
+function moveScenes(from: number, to: number) {
+  const blocks = editor.getBlocks();
+  const moved = moveScene(blocks, from, to);
+  if (moved === blocks) return;
+  editor.replaceBlocks(moved);
+  refresh();
+  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+}
+
+async function removeScene(index: number) {
+  const blocks = editor.getBlocks();
+  const s = getScenes(blocks)[index];
+  if (!s) return;
+  const ok = await ask(`Smazat scénu ${s.label}: ${s.heading}?\n\nSmaže se záhlaví i celý obsah scény. Vrátit to jde přes Zpět (Ctrl+Z).`);
+  if (!ok) return;
+  editor.replaceBlocks(deleteScene(blocks, index));
+  refresh();
+  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+}
+
+async function cmdExportTeam() {
+  try {
+    refresh();
+    const md = teamReport(currentProject(), state.scenes, editor.blockOrder());
+    const base = suggestName('json').replace(/\.json$/, '');
+    await saveTextFile(`${base} – podklady pro tým.md`, md, { name: 'Markdown (.md)', extensions: ['md'] });
+  } catch (e) {
+    void notify(`Export se nezdařil.\n${errMsg(e)}`);
+  }
+}
+
+// ------------------------------------------------------------------ views & dialogs
+
+function showView(v: View) {
+  state.view = v;
+  const split = v === 'beats' && state.split;
+  document.body.dataset.view = v;
+  $('.views').classList.toggle('split', split);
+  $('#editor-view').hidden = !(v === 'editor' || split);
+  $('#board-view').hidden = v !== 'board';
+  $('#beat-view').hidden = v !== 'beats';
+  $('#bible-view').hidden = v !== 'bible';
+  $('#schedule-view').hidden = v !== 'schedule';
+  $('#btn-view-schedule').setAttribute('aria-pressed', String(v === 'schedule'));
+  $('#budget-view').hidden = v !== 'budget';
+  $('#btn-view-budget').setAttribute('aria-pressed', String(v === 'budget'));
+  $('#btn-view-editor').setAttribute('aria-pressed', String(v === 'editor'));
+  $('#btn-view-board').setAttribute('aria-pressed', String(v === 'board'));
+  $('#btn-view-beats').setAttribute('aria-pressed', String(v === 'beats'));
+  $('#btn-view-bible').setAttribute('aria-pressed', String(v === 'bible'));
+  bibleView.setVisible(v === 'bible');
+  stripboard.setVisible(v === 'schedule');
+  budgetView.setVisible(v === 'budget');
+  if (v !== 'editor' && !split && breakdown.isOpen) breakdown.open(false);
+  editor.hidePopup();
+  if (v !== 'editor' && !split && scriptNotes.isOpen) scriptNotes.open(false);
+  if (v === 'board') {
+    refresh();
+    board.render(state.scenes, state.project.plotLines);
+  }
+  beatBoard.setVisible(v === 'beats');
+  beatBoard.setSplit(state.split);
+  cloud.setView(v);
+  requestAnimationFrame(() => {
+    scriptNotes.layout();
+    cloud.layout();
+  });
+}
+
+function setSplit(on: boolean) {
+  state.split = on;
+  try {
+    localStorage.setItem(SPLIT_KEY, on ? '1' : '0');
+  } catch {
+    /* ignore */
+  }
+  showView('beats');
+}
+
+function openTitleDialog() {
+  const dlg = $<HTMLDialogElement>('#dlg-title');
+  const form = $<HTMLFormElement>('#form-title');
+  const m = state.project.meta;
+  for (const key of Object.keys(m) as (keyof TitleMeta)[]) {
+    const input = form.elements.namedItem(key) as HTMLInputElement | HTMLTextAreaElement | null;
+    if (input) input.value = m[key];
+  }
+  (form.elements.namedItem('pageSize') as HTMLSelectElement).value = state.project.pageSize;
+  dlg.showModal();
+}
+
+$<HTMLFormElement>('#form-title').addEventListener('submit', (e) => {
+  const dlg = $<HTMLDialogElement>('#dlg-title');
+  const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
+  if (submitter?.value !== 'save') return;
+  const form = e.target as HTMLFormElement;
+  const data = new FormData(form);
+  const meta = { ...state.project.meta };
+  for (const key of Object.keys(meta) as (keyof TitleMeta)[]) meta[key] = String(data.get(key) ?? '');
+  state.project.meta = meta;
+  state.project.pageSize = (data.get('pageSize') === 'letter' ? 'letter' : 'a4') as PageSize;
+  document.body.dataset.pageSize = state.project.pageSize;
+  setDirty(true);
+  refresh();
+  dlg.close();
+});
+
+function openStatsDialog() {
+  refresh();
+  const blocks = state.project.blocks;
+  const pag = state.pagination!;
+  const stats = characterStats(blocks);
+  const words = blocks.reduce((n, b) => n + countWords(b.text), 0);
+  const summary: [string, string][] = [
+    ['Stran', String(pag.pageCount)],
+    ['Odhad stopáže', formatRuntime(pag.minutes)],
+    ['Scén', String(state.scenes.length)],
+    ['Slov', words.toLocaleString('cs-CZ')],
+    ['Postav', String(stats.length)],
+    ['Replik', String(stats.reduce((n, s) => n + s.cues, 0))],
+  ];
+  $('#stats-summary').replaceChildren(
+    ...summary.map(([k, v]) => {
+      const d = document.createElement('div');
+      d.className = 'stat';
+      const b = document.createElement('strong');
+      b.textContent = v;
+      const s = document.createElement('span');
+      s.textContent = k;
+      d.append(b, s);
+      return d;
+    }),
+  );
+  const max = Math.max(1, ...stats.map((s) => s.cues));
+  $('#stats-rows').replaceChildren(
+    ...stats.map((s) => {
+      const tr = document.createElement('tr');
+      const name = document.createElement('td');
+      name.textContent = s.name;
+      const cues = document.createElement('td');
+      const bar = document.createElement('span');
+      bar.className = 'bar';
+      bar.style.width = `${(s.cues / max) * 100}%`;
+      cues.append(bar, document.createTextNode(String(s.cues)));
+      const w = document.createElement('td');
+      w.textContent = String(s.words);
+      const sc = document.createElement('td');
+      sc.textContent = String(s.scenes);
+      tr.append(name, cues, w, sc);
+      return tr;
+    }),
+  );
+  $('#stats-empty').hidden = stats.length > 0;
+  $<HTMLDialogElement>('#dlg-stats').showModal();
+}
+
+// ------------------------------------------------------------------ zoom
+
+let zoom = 1;
+function setZoom(z: number) {
+  zoom = Math.min(2, Math.max(0.5, Math.round(z * 10) / 10));
+  $('#paper-wrap').style.setProperty('--zoom', String(zoom));
+  $('#zoom-label').textContent = `${Math.round(zoom * 100)} %`;
+  requestAnimationFrame(() => {
+    scriptNotes.layout();
+    cloud.layout();
+  });
+  try {
+    localStorage.setItem(ZOOM_KEY, String(zoom));
+  } catch {
+    /* ignore */
+  }
+}
+
+// ------------------------------------------------------------------ wiring
+
+/** Buttons that must not steal focus (and the caret) from the editor. */
+function keepFocus(el: HTMLElement) {
+  el.addEventListener('pointerdown', (e) => e.preventDefault());
+  el.addEventListener('mousedown', (e) => e.preventDefault());
+}
+
+const elButtons = $('#el-buttons');
+elButtons.replaceChildren(
+  ...ELEMENT_ORDER.map((t, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn el-btn';
+    b.dataset.type = t;
+    b.textContent = ELEMENT_LABELS[t];
+    b.setAttribute('aria-pressed', 'false');
+    b.setAttribute('aria-label', `${ELEMENT_LABELS[t]} (Ctrl/⌘+${i + 1})`);
+    keepFocus(b);
+    b.addEventListener('click', () => {
+      showView('editor');
+      editor.setTypeAtCaret(t);
+    });
+    return b;
+  }),
+);
+
+const actions: Record<string, () => void> = {
+  fileMenu: () => {
+    const r = $('#btn-file').getBoundingClientRect();
+    showContextMenu(r.left, r.bottom + 4, fileMenu());
+  },
+  exportFountain: () => void cmdExportFountain(),
+  print: cmdPrint,
+  title: openTitleDialog,
+  stats: openStatsDialog,
+  viewEditor: () => showView('editor'),
+  viewBoard: () => showView('board'),
+  viewBeats: () => showView('beats'),
+  viewBible: () => showView('bible'),
+  viewSchedule: () => showView('schedule'),
+  viewBudget: () => showView('budget'),
+  breakdown: () => breakdown.toggle(),
+  notes: () => scriptNotes.toggle(),
+  hub: () => hub.show(),
+  revisions: () =>
+    revisions.openDialog(() => {
+      updateRevisionButton();
+      refresh();
+    }),
+  lockScenes: () => void toggleSceneLock(),
+  sidebar: () => document.body.classList.toggle('sidebar-hidden'),
+  zoomIn: () => setZoom(zoom + 0.1),
+  zoomOut: () => setZoom(zoom - 0.1),
+  // ↶ / ↷ in the toolbar: the Beat Board has its own history (unless the script is shown next to it).
+  undo: () => (state.view === 'beats' && !state.split ? beatBoard.undo() : editor.undo()),
+  redo: () => (state.view === 'beats' && !state.split ? beatBoard.redo() : editor.redo()),
+};
+
+for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]'))) {
+  if (b.dataset.keepFocus !== undefined) keepFocus(b);
+  b.addEventListener('click', () => actions[b.dataset.action!]?.());
+}
+
+for (const dlg of Array.from(document.querySelectorAll<HTMLDialogElement>('dialog'))) {
+  dlg.addEventListener('click', (e) => {
+    if (e.target === dlg) dlg.close(); // tap on backdrop
+  });
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {
+    e.preventDefault();
+    void cmdRename();
+    return;
+  }
+  const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+  if (!mod) return;
+  const map: Record<string, () => void> = {
+    KeyS: () => void (e.shiftKey ? cmdSaveAs('local') : cmdSave()),
+    KeyO: () => void cmdOpen(),
+    KeyN: () => cmdNew(),
+    KeyP: cmdPrint,
+    KeyE: () => showView(state.view === 'editor' ? 'board' : state.view === 'board' ? 'beats' : 'editor'),
+    Backslash: () => document.body.classList.toggle('sidebar-hidden'),
+    Equal: () => setZoom(zoom + 0.1),
+    Minus: () => setZoom(zoom - 0.1),
+  };
+  if (e.shiftKey && e.code === 'KeyM') {
+    // Ctrl/⌘+Shift+M – flag the selected text with a ScriptNote.
+    e.preventDefault();
+    if (state.view === 'editor' || (state.view === 'beats' && state.split)) scriptNotes.addFromSelection();
+    return;
+  }
+  const fn = map[e.code];
+  if (fn) {
+    e.preventDefault();
+    fn();
+  }
+});
+
+// Right-click on selected script text -> ScriptNote. Without a selection the native menu (spelling) stays.
+$('#script').addEventListener('contextmenu', (e) => {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed) return;
+  const anchor = editor.selectionAnchor();
+  if (!anchor) return;
+  e.preventDefault();
+  showContextMenu(e.clientX, e.clientY, [
+    { label: 'Přidat ScriptNote…', action: () => scriptNotes.addFromSelection(anchor) },
+    { label: 'Kopírovat', action: () => document.execCommand('copy') },
+  ]);
+});
+
+$('#editor-view').addEventListener('scroll', () => editor.hidePopup(), { passive: true });
+let layoutTimer = 0;
+window.addEventListener('resize', () => {
+  editor.hidePopup();
+  clearTimeout(layoutTimer);
+  layoutTimer = window.setTimeout(() => {
+    scriptNotes.layout();
+    cloud.layout();
+  }, 120);
+});
+window.addEventListener('beforeunload', (e) => {
+  if ((state.dirty || bibleView.isDirty()) && !isTauri()) e.preventDefault();
+});
+
+if (isTauri()) {
+  void import('@tauri-apps/api/window').then(({ getCurrentWindow }) =>
+    getCurrentWindow().onCloseRequested(async (e) => {
+      // Unsaved edits of a Bible entry: save or discard.
+      if (!(await bibleView.confirmLeave())) {
+        e.preventDefault();
+        return;
+      }
+      // Finish the autosave before closing.
+      if (store.pending && !(await store.save()) && !(await ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) {
+        e.preventDefault();
+        return;
+      }
+      if (state.dirty && !(await ask('Projekt není uložený. Opravdu chcete aplikaci zavřít?'))) e.preventDefault();
+    }),
+  );
+}
+
+// ------------------------------------------------------------------ start
+
+try {
+  setZoom(Number(localStorage.getItem(ZOOM_KEY)) || 1);
+} catch {
+  setZoom(1);
+}
+if (window.innerWidth < 900) document.body.classList.add('sidebar-hidden');
+try {
+  state.split = localStorage.getItem(SPLIT_KEY) === '1';
+} catch {
+  /* ignore */
+}
+
+// The sample is shown until a project is restored / opened (it is not saved anywhere).
+{
+  const p = newProject(sampleBlocks());
+  p.meta.title = 'Ukázkový scénář';
+  loadProject(p);
+  store.set({ kind: 'memory' }, 'Ukázkový scénář');
+}
+showView('editor');
+updateTypeIndicator('scene');
+void (async () => {
+  await restoreLast();
+  setDirty(false);
+  await cloud.init();
+  // Start page (not in the two-window collaboration test mode)
+  if (!new URLSearchParams(location.search).has('collab')) hub.show();
+  else editor.focusStart();
+})();
+
+// Debug handle for development builds only (npm run dev).
+if (import.meta.env.DEV) (window as unknown as { __aidraft: unknown }).__aidraft = { state, editor, cloud, store };

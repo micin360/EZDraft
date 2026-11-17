@@ -1,0 +1,536 @@
+/**
+ * Production Budget view: KPI tiles (total, shooting days, average per day), a bar chart of costs
+ * by category, and an editable table per category. Characters / locations with a day rate in the
+ * Project Bible appear automatically (rate × shooting days from the Shooting Schedule).
+ * Edits update the totals and the chart live; export to CSV (Excel) and PDF.
+ */
+import { BUDGET_CATEGORIES, BUDGET_UNITS, BudgetCategoryId, BudgetItem, BudgetUnit, CURRENCIES, Currency, Project } from './types';
+import type { SceneInfo } from './scenes';
+import { budgetCsv, budgetLines, BudgetLine, BudgetSummary, formatMoney, formatNumber, newItem, parseAmount, shootingDayCount, summarize } from './budget';
+import { PageDoc, PageTable, printPages } from './printpages';
+import { ask, notify, saveTextFile } from './fileio';
+
+export interface BudgetViewHost {
+  project(): Project;
+  scenes(): SceneInfo[];
+  change(): void;
+  readOnly(): boolean;
+  openInBible(entityId: string): void;
+  openSchedule(): void;
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function btn(cls: string, text: string, label?: string): HTMLButtonElement {
+  const b = h('button', cls, text);
+  b.type = 'button';
+  if (label) {
+    b.setAttribute('aria-label', label);
+    b.title = label;
+  }
+  return b;
+}
+
+const pct = (part: number, total: number) => (total ? Math.round((part / total) * 1000) / 10 : 0).toLocaleString('cs-CZ');
+const plural = (n: number, one: string, few: string, many: string) => `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
+
+export class BudgetView {
+  private visible = false;
+  private pending = false;
+  private tip!: HTMLElement;
+
+  constructor(
+    private root: HTMLElement,
+    private host: BudgetViewHost,
+  ) {
+    root.classList.add('budget');
+    root.addEventListener('focusout', () =>
+      setTimeout(() => {
+        if (this.pending && !this.root.contains(document.activeElement)) this.render();
+      }, 0),
+    );
+  }
+
+  private get budget() {
+    return this.host.project().budget;
+  }
+
+  setVisible(v: boolean) {
+    this.visible = v;
+    if (v) this.render();
+  }
+
+  /** Data changed elsewhere (schedule, Bible, sync). Typing in the table is never interrupted. */
+  refresh() {
+    if (!this.visible) return;
+    if (this.root.contains(document.activeElement)) {
+      this.pending = true;
+      this.update();
+      return;
+    }
+    this.render();
+  }
+
+  private compute(): { lines: BudgetLine[]; sum: BudgetSummary } {
+    const p = this.host.project();
+    const lines = budgetLines(p, this.host.scenes());
+    return { lines, sum: summarize(lines, shootingDayCount(p)) };
+  }
+
+  private money(n: number) {
+    return formatMoney(n, this.budget.currency);
+  }
+
+  private changed() {
+    this.host.change();
+    this.update();
+  }
+
+  // ------------------------------------------------------------------ render
+
+  private render() {
+    this.pending = false;
+    const ro = this.host.readOnly();
+    const { lines, sum } = this.compute();
+    const scroll = this.root.querySelector('.budget-scroll')?.scrollTop ?? 0;
+
+    // Top bar
+    const top = h('div', 'budget-top');
+    top.append(h('strong', 'sched-title', 'Rozpočet produkce'), h('span', 'spacer'));
+    const curLabel = h('label', 'budget-cur');
+    curLabel.append('Měna ');
+    const cur = h('select', 'bible-input');
+    for (const c of CURRENCIES) cur.append(new Option(c, c, false, c === this.budget.currency));
+    cur.disabled = ro;
+    cur.addEventListener('change', () => {
+      this.budget.currency = cur.value as Currency;
+      this.host.change();
+      this.render();
+    });
+    curLabel.append(cur);
+    const csv = btn('btn', 'Export CSV / Excel', 'Uložit rozpočet jako CSV (otevře se v Excelu)');
+    csv.addEventListener('click', () => void this.exportCsv());
+    const pdf = btn('btn', 'Export PDF', 'Rozpočet do PDF (systémový tisk → Uložit jako PDF)');
+    pdf.addEventListener('click', () => void this.exportPdf());
+    top.append(curLabel, csv, pdf);
+
+    // KPI tiles
+    const kpis = h('div', 'budget-kpis');
+    const tile = (label: string, key: string, hero = false) => {
+      const t = h('div', 'budget-kpi' + (hero ? ' hero' : ''));
+      t.append(h('span', 'budget-kpi-k', label), h('span', 'budget-kpi-v'));
+      t.querySelector('.budget-kpi-v')!.setAttribute('data-kpi', key);
+      kpis.append(t);
+    };
+    tile('Celkový rozpočet', 'total', true);
+    tile('Natáčecí dny', 'days');
+    tile('Průměr na natáčecí den', 'perDay');
+    tile('Položky', 'count');
+
+    // Chart
+    const chart = h('section', 'budget-card budget-chart');
+    chart.append(h('h3', 'budget-card-title', 'Náklady podle kategorií'));
+    const bars = h('div', 'budget-bars');
+    bars.setAttribute('role', 'img');
+    chart.append(bars);
+    this.tip = h('div', 'budget-tip');
+    this.tip.hidden = true;
+    chart.append(this.tip);
+
+    // Tables
+    const tables = h('div', 'budget-tables');
+    for (const c of BUDGET_CATEGORIES) tables.append(this.categoryEl(c.id, c.name, c.hint, lines.filter((l) => l.category === c.id), ro));
+
+    const note = h('p', 'muted small budget-note');
+    note.textContent =
+      'Postavy a lokace s denní sazbou v Bibli se do rozpočtu přidají samy: sazba × počet natáčecích dnů, ve kterých se objeví. Položky s volbou „× dny“ berou počet všech natáčecích dnů. Vše se přepočítá při každé změně natáčecího plánu.';
+
+    const scrollEl = h('div', 'budget-scroll');
+    const grid = h('div', 'budget-grid');
+    grid.append(kpis, chart);
+    scrollEl.append(grid, tables, note);
+    this.root.replaceChildren(top, scrollEl);
+    this.root.classList.toggle('read-only', ro);
+    scrollEl.scrollTop = scroll;
+    this.paintNumbers(lines, sum);
+  }
+
+  /** Recomputes and patches totals, KPIs and the chart without touching the inputs. */
+  private update() {
+    const { lines, sum } = this.compute();
+    this.paintNumbers(lines, sum);
+  }
+
+  private paintNumbers(lines: BudgetLine[], sum: BudgetSummary) {
+    const set = (sel: string, text: string) => this.root.querySelectorAll(sel).forEach((e) => (e.textContent = text));
+    set('[data-kpi="total"]', this.money(sum.total));
+    set('[data-kpi="days"]', String(sum.shootingDays));
+    set('[data-kpi="perDay"]', sum.shootingDays ? this.money(sum.perDay) : '—');
+    set('[data-kpi="count"]', String(lines.length));
+    for (const l of lines) set(`[data-total="${CSS.escape(l.id)}"]`, this.money(l.total));
+    for (const c of BUDGET_CATEGORIES) set(`[data-subtotal="${c.id}"]`, this.money(sum.byCategory[c.id]));
+    this.paintChart(lines, sum);
+  }
+
+  private paintChart(lines: BudgetLine[], sum: BudgetSummary) {
+    const bars = this.root.querySelector<HTMLElement>('.budget-bars');
+    if (!bars) return;
+    const max = Math.max(...BUDGET_CATEGORIES.map((c) => sum.byCategory[c.id]), 0);
+    bars.setAttribute('aria-label', 'Náklady podle kategorií: ' + BUDGET_CATEGORIES.map((c) => `${c.name} ${this.money(sum.byCategory[c.id])}`).join(', '));
+    bars.replaceChildren(
+      ...BUDGET_CATEGORIES.map((c) => {
+        const v = sum.byCategory[c.id];
+        const row = h('div', 'budget-bar-row');
+        const track = h('div', 'budget-bar-track');
+        const bar = h('div', 'budget-bar');
+        bar.style.width = max ? `${(v / max) * 100}%` : '0';
+        if (!v) bar.classList.add('zero');
+        track.append(bar);
+        row.append(h('span', 'budget-bar-label', c.name), track, h('span', 'budget-bar-value', v ? `${this.money(v)} · ${pct(v, sum.total)} %` : '—'));
+        const n = lines.filter((l) => l.category === c.id).length;
+        row.addEventListener('pointerenter', () => this.showTip(row, `${c.name}`, `${this.money(v)} · ${pct(v, sum.total)} % rozpočtu · ${plural(n, 'položka', 'položky', 'položek')}`));
+        row.addEventListener('pointerleave', () => (this.tip.hidden = true));
+        row.addEventListener('click', () => this.root.querySelector(`[data-cat="${c.id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+        return row;
+      }),
+    );
+    if (!sum.total) bars.append(h('p', 'muted small', 'Zatím žádné náklady. Přidejte položky níže nebo denní sazby postavám a lokacím v Bibli.'));
+  }
+
+  private showTip(row: HTMLElement, title: string, text: string) {
+    const card = row.closest('.budget-card') as HTMLElement;
+    const r = row.getBoundingClientRect();
+    const cr = card.getBoundingClientRect();
+    this.tip.replaceChildren(h('strong', '', title), h('div', '', text));
+    this.tip.hidden = false;
+    this.tip.style.top = `${r.top - cr.top - 6}px`;
+    this.tip.style.left = `${Math.min(r.left - cr.left + 160, cr.width - 260)}px`;
+  }
+
+  // ------------------------------------------------------------------ tables
+
+  private categoryEl(cat: BudgetCategoryId, name: string, hint: string, lines: BudgetLine[], ro: boolean): HTMLElement {
+    const sec = h('section', 'budget-card budget-cat');
+    sec.dataset.cat = cat;
+    const head = h('div', 'budget-cat-head');
+    const titles = h('div');
+    titles.append(h('h3', 'budget-card-title', name), h('span', 'muted small', hint));
+    head.append(titles, h('span', 'spacer'));
+    const subtotal = h('strong', 'budget-subtotal');
+    subtotal.dataset.subtotal = cat;
+    head.append(subtotal);
+    if (!ro) {
+      const add = btn('btn small-btn', '+ Položka', `Přidat položku do kategorie ${name}`);
+      add.addEventListener('click', () => {
+        const it = newItem(cat, cat === 'crew' || cat === 'equipment' ? { unit: 'day', perShootDay: true } : {});
+        this.budget.items.push(it);
+        this.host.change();
+        this.render();
+        requestAnimationFrame(() => this.root.querySelector<HTMLInputElement>(`[data-row="${it.id}"] .budget-desc`)?.focus());
+      });
+      head.append(add);
+    }
+    sec.append(head);
+
+    if (!lines.length) {
+      sec.append(h('p', 'muted small budget-empty', cat === 'cast' ? 'Zatím nic. Herce sem dostanete i denní sazbou postavy v Bibli.' : cat === 'locations' ? 'Zatím nic. Lokace sem dostanete i denní sazbou lokace v Bibli.' : 'Zatím žádné položky.'));
+      return sec;
+    }
+    const table = h('table', 'budget-table');
+    const hr = h('tr');
+    for (const [t, cls] of [
+      ['Položka', 'c-item'],
+      ['Jednotka', 'c-unit'],
+      ['Množství', 'c-qty'],
+      ['Sazba', 'c-rate'],
+      ['Celkem', 'c-sum'],
+      ['', 'c-act'],
+    ])
+      hr.append(h('th', cls, t));
+    table.createTHead().append(hr);
+    const tb = table.createTBody();
+    for (const l of lines) tb.append(l.auto ? this.autoRow(l, ro) : this.itemRow(l, ro));
+    sec.append(table);
+    return sec;
+  }
+
+  private numInput(value: number, label: string, ro: boolean, onValue: (n: number) => void): HTMLInputElement {
+    const inp = h('input', 'bible-input budget-num');
+    inp.inputMode = 'decimal';
+    inp.value = formatNumber(value);
+    inp.disabled = ro;
+    inp.setAttribute('aria-label', label);
+    inp.addEventListener('input', () => {
+      const n = parseAmount(inp.value);
+      inp.classList.toggle('invalid', n === null);
+      if (n !== null) onValue(n);
+    });
+    inp.addEventListener('blur', () => {
+      const n = parseAmount(inp.value);
+      if (n !== null) inp.value = formatNumber(n);
+    });
+    return inp;
+  }
+
+  /** Line from the Bible: name and days are read-only, the rate edits the Bible's day rate. */
+  private autoRow(l: BudgetLine, ro: boolean): HTMLTableRowElement {
+    const a = l.auto!;
+    const tr = h('tr', 'budget-auto');
+    tr.dataset.row = l.id;
+    const item = h('td', 'c-item');
+    const open = btn('budget-link', l.description, 'Otevřít v Bibli');
+    open.addEventListener('click', () => this.host.openInBible(a.entityId));
+    item.append(h('span', 'budget-badge', 'Bible'), open);
+    item.append(h('div', 'muted small', a.days.length ? `${a.kind === 'character' ? 'Natáčí' : 'Natáčí se'} ve dnech ${a.days.join(', ')}` : 'Zatím v žádném natáčecím dni'));
+    const qty = h('td', 'c-qty');
+    const days = btn('budget-link', `${a.days.length} ${a.days.length === 1 ? 'den' : a.days.length >= 2 && a.days.length <= 4 ? 'dny' : 'dnů'}`, 'Počet natáčecích dnů – z natáčecího plánu');
+    days.addEventListener('click', () => this.host.openSchedule());
+    qty.append(days);
+    const rate = h('td', 'c-rate');
+    rate.append(
+      this.numInput(l.rate, `Denní sazba – ${l.description}`, ro, (n) => {
+        const e = this.host.project().bible.entities.find((x) => x.id === a.entityId);
+        if (!e) return;
+        if (n > 0) e.dayRate = n;
+        else delete e.dayRate;
+        e.updatedAt = Date.now();
+        this.changed();
+      }),
+    );
+    const total = h('td', 'c-sum');
+    total.dataset.total = l.id;
+    const act = h('td', 'c-act');
+    if (!ro) {
+      const x = btn('banner-del', '×', `Odebrat denní sazbu – ${l.description}`);
+      x.addEventListener('click', async () => {
+        if (!(await ask(`Odebrat denní sazbu „${l.description}“? Položka zmizí z rozpočtu (v Bibli zůstane).`))) return;
+        const e = this.host.project().bible.entities.find((y) => y.id === a.entityId);
+        if (e) delete e.dayRate;
+        this.host.change();
+        this.render();
+      });
+      act.append(x);
+    }
+    tr.append(item, h('td', 'c-unit', BUDGET_UNITS.day), qty, rate, total, act);
+    return tr;
+  }
+
+  private itemRow(l: BudgetLine, ro: boolean): HTMLTableRowElement {
+    const it = this.budget.items.find((x) => x.id === l.id) as BudgetItem;
+    const tr = h('tr');
+    tr.dataset.row = l.id;
+
+    const item = h('td', 'c-item');
+    const desc = h('input', 'bible-input budget-desc');
+    desc.value = it.description;
+    desc.placeholder = 'Popis položky';
+    desc.disabled = ro;
+    desc.setAttribute('aria-label', 'Popis položky');
+    desc.addEventListener('input', () => {
+      it.description = desc.value;
+      this.host.change();
+    });
+    item.append(desc);
+
+    const unitTd = h('td', 'c-unit');
+    const unit = h('select', 'bible-input');
+    for (const [k, v] of Object.entries(BUDGET_UNITS)) unit.append(new Option(v, k, false, k === it.unit));
+    unit.disabled = ro;
+    unit.setAttribute('aria-label', 'Jednotka');
+    unit.addEventListener('change', () => {
+      it.unit = unit.value as BudgetUnit;
+      if (it.unit !== 'day' && it.perShootDay) {
+        delete it.perShootDay;
+        this.host.change();
+        this.render();
+        return;
+      }
+      this.changed();
+    });
+    unitTd.append(unit);
+
+    const qtyTd = h('td', 'c-qty');
+    const qty = this.numInput(l.quantity, 'Množství', ro || !!it.perShootDay, (n) => {
+      it.quantity = n;
+      this.changed();
+    });
+    qtyTd.append(qty);
+    if (it.unit === 'day') {
+      const lab = h('label', 'budget-perday');
+      const cb = h('input');
+      cb.type = 'checkbox';
+      cb.checked = !!it.perShootDay;
+      cb.disabled = ro;
+      cb.addEventListener('change', () => {
+        if (cb.checked) it.perShootDay = true;
+        else {
+          delete it.perShootDay;
+          it.quantity = shootingDayCount(this.host.project());
+        }
+        this.host.change();
+        this.render();
+      });
+      lab.append(cb, ' × natáčecí dny');
+      lab.title = 'Množství = počet natáčecích dnů v plánu (přepočítá se samo)';
+      qtyTd.append(lab);
+    }
+
+    const rateTd = h('td', 'c-rate');
+    rateTd.append(
+      this.numInput(it.rate, 'Sazba', ro, (n) => {
+        it.rate = n;
+        this.changed();
+      }),
+    );
+    const total = h('td', 'c-sum');
+    total.dataset.total = l.id;
+    const act = h('td', 'c-act');
+    if (!ro) {
+      const x = btn('banner-del', '×', 'Smazat položku');
+      x.addEventListener('click', () => {
+        this.budget.items = this.budget.items.filter((y) => y.id !== it.id);
+        this.host.change();
+        this.render();
+      });
+      act.append(x);
+    }
+    tr.append(item, unitTd, qtyTd, rateTd, total, act);
+    return tr;
+  }
+
+  // ------------------------------------------------------------------ export
+
+  private async exportCsv() {
+    const p = this.host.project();
+    const { lines, sum } = this.compute();
+    const name = `${(p.meta.title || 'Rozpočet').replace(/[\\/:*?"<>|]/g, '')} – rozpočet.csv`;
+    try {
+      await saveTextFile(name, budgetCsv(lines, sum, this.budget.currency, p.meta.title), { name: 'CSV (Excel)', extensions: ['csv'] });
+    } catch (e) {
+      void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  /** Report documents (also used by tests in the browser). */
+  pdfDocs(): PageDoc[] {
+    const p = this.host.project();
+    const { lines, sum } = this.compute();
+    const money = (n: number) => this.money(n);
+    const title = p.meta.title || 'Bez názvu';
+
+    const first = h('header', 'sr-head');
+    const topRow = h('div', 'sr-head-top');
+    const left = h('div');
+    left.append(h('div', 'sr-project', title), h('div', 'sr-kind', 'Rozpočet produkce (Production Budget)'));
+    const right = h('div', 'sr-head-right');
+    const sub = h('div', 'sr-subheading', 'celkový rozpočet');
+    sub.style.textTransform = 'none';
+    right.append(h('div', 'sr-heading', money(sum.total)), sub);
+    topRow.append(left, right);
+    const facts = h('div', 'sr-facts');
+    for (const [k, v] of [
+      ['Celkem', money(sum.total)],
+      ['Natáčecí dny', String(sum.shootingDays)],
+      ['Průměr na den', sum.shootingDays ? money(sum.perDay) : '—'],
+      ['Položky', String(lines.length)],
+      ['Měna', this.budget.currency],
+    ]) {
+      const f = h('div', 'sr-fact');
+      f.append(h('span', 'sr-fact-k', k), h('span', 'sr-fact-v', v));
+      facts.append(f);
+    }
+    first.append(topRow, facts);
+    const cont = () => {
+      const c = h('header', 'sr-head sr-head-cont');
+      c.append(h('span', 'sr-project', title), h('span', '', 'Rozpočet produkce – pokračování'));
+      return c;
+    };
+
+    const row = (cells: [string, string][], cls = '') => {
+      const tr = h('tr', `sr-row ${cls}`);
+      for (const [t, c] of cells) tr.append(h('td', c, t));
+      return tr;
+    };
+    const summary: PageTable = {
+      title: 'Souhrn podle kategorií',
+      columns: [
+        { label: 'Kategorie', cls: 'c-bcat' },
+        { label: 'Položek', cls: 'c-bn' },
+        { label: 'Částka', cls: 'c-bsum' },
+        { label: 'Podíl', cls: 'c-bshare' },
+      ],
+      rows: [
+        ...BUDGET_CATEGORIES.map((c) =>
+          row([
+            [c.name, 'c-bcat'],
+            [String(lines.filter((l) => l.category === c.id).length), 'c-bn'],
+            [money(sum.byCategory[c.id]), 'c-bsum'],
+            [`${pct(sum.byCategory[c.id], sum.total)} %`, 'c-bshare'],
+          ]),
+        ),
+        row(
+          [
+            ['Celkový rozpočet', 'c-bcat'],
+            [String(lines.length), 'c-bn'],
+            [money(sum.total), 'c-bsum'],
+            ['100 %', 'c-bshare'],
+          ],
+          'sr-btotal',
+        ),
+      ],
+    };
+    const blocks: (PageTable | HTMLElement)[] = [summary];
+    for (const c of BUDGET_CATEGORIES) {
+      const ls = lines.filter((l) => l.category === c.id);
+      if (!ls.length) continue;
+      blocks.push({
+        title: `${c.name} – ${money(sum.byCategory[c.id])}`,
+        columns: [
+          { label: 'Položka', cls: 'c-bitem' },
+          { label: 'Jednotka', cls: 'c-bunit' },
+          { label: 'Množství', cls: 'c-bqty' },
+          { label: 'Sazba', cls: 'c-brate' },
+          { label: 'Celkem', cls: 'c-bsum' },
+        ],
+        rows: [
+          ...ls.map((l) => {
+            const src = l.auto ? ` (Bible, dny ${l.auto.days.join(', ') || '—'})` : l.perShootDay ? ' (× natáčecí dny)' : '';
+            return row([
+              [(l.description || 'Bez popisu') + src, 'c-bitem'],
+              [BUDGET_UNITS[l.unit], 'c-bunit'],
+              [formatNumber(l.quantity), 'c-bqty'],
+              [money(l.rate), 'c-brate'],
+              [money(l.total), 'c-bsum'],
+            ]);
+          }),
+          row(
+            [
+              ['Mezisoučet', 'c-bitem'],
+              ['', 'c-bunit'],
+              ['', 'c-bqty'],
+              ['', 'c-brate'],
+              [money(sum.byCategory[c.id]), 'c-bsum'],
+            ],
+            'sr-btotal',
+          ),
+        ],
+      });
+    }
+    return [{ first, cont, blocks }];
+  }
+
+  private async exportPdf() {
+    const p = this.host.project();
+    await printPages(this.pdfDocs(), {
+      paper: p.pageSize === 'letter' ? 'letter' : 'a4',
+      orientation: 'portrait',
+      footer: `${p.meta.title || 'Bez názvu'} · Rozpočet produkce`,
+      created: new Date(),
+    });
+  }
+}

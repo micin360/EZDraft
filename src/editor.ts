@@ -1,0 +1,959 @@
+/**
+ * Screenplay editor built on a single contenteditable root whose children are
+ * `<div class="el" data-type="…" data-id="…">` elements – one per screenplay element.
+ *
+ * All structural edits (Enter, Tab, Backspace/Delete at element boundaries, multi-element
+ * selections, paste, undo/redo) are handled here through `keydown` + `beforeinput`, so the
+ * behaviour is identical in WebView2 (Windows), WKWebView (macOS) and on iPadOS with either a
+ * hardware or a software keyboard.
+ */
+import { Block, ElementType, ELEMENT_ORDER, emptyMeta, uid } from './types';
+import { SuggestPopup, suggestions } from './autocomplete';
+import { parseFountain, toFountain } from './fountain';
+import type { Pagination } from './paginate';
+
+/** Element predicted by Enter at the end of a non-empty element. */
+export const ENTER_NEXT: Record<ElementType, ElementType> = {
+  scene: 'action',
+  action: 'action',
+  character: 'dialogue',
+  parenthetical: 'dialogue',
+  dialogue: 'action',
+  transition: 'scene',
+};
+
+/** Enter in an *empty* element changes its type instead (Dialogue → Action → Character …). */
+const EMPTY_ENTER: Record<ElementType, ElementType> = {
+  action: 'character',
+  character: 'action',
+  dialogue: 'action',
+  parenthetical: 'dialogue',
+  scene: 'action',
+  transition: 'scene',
+};
+
+/** Tab cycle: Action → Character → Parenthetical → Transition → Action. */
+const TAB_NEXT: Record<ElementType, ElementType> = {
+  action: 'character',
+  character: 'parenthetical',
+  parenthetical: 'transition',
+  transition: 'action',
+  scene: 'action',
+  dialogue: 'parenthetical',
+};
+const TAB_PREV: Record<ElementType, ElementType> = {
+  action: 'transition',
+  character: 'action',
+  parenthetical: 'character',
+  transition: 'parenthetical',
+  scene: 'action',
+  dialogue: 'character',
+};
+
+const AUTO_SCENE = /^(?:int|ext|int\.\/ext|ext\.\/int|i\/e|gameplay|cinematic)\.$/i;
+const SUGGEST_TYPES: ElementType[] = ['scene', 'character', 'transition'];
+const UNDO_LIMIT = 300;
+
+interface Caret {
+  index: number;
+  offset: number;
+}
+interface Point {
+  el: HTMLElement;
+  offset: number;
+}
+interface Snapshot {
+  blocks: Block[];
+  caret: Caret | null;
+}
+
+export interface EditorEvents {
+  change(): void;
+  caret(type: ElementType, index: number): void;
+}
+
+const textOf = (el: Element): string => el.textContent ?? '';
+const isEmptyParen = (t: string) => /^\(\s*\)$/.test(t.trim());
+
+export class ScriptEditor {
+  private meta = new Map<string, { synopsis?: string; color?: string }>();
+  private undoStack: Snapshot[] = [];
+  private redoStack: Snapshot[] = [];
+  private burst = false;
+  private burstTimer = 0;
+  private lastCaret: Caret | null = null;
+  private popup: SuggestPopup;
+
+  constructor(readonly root: HTMLElement, private ev: EditorEvents) {
+    this.popup = new SuggestPopup((target, value) => this.acceptSuggestion(target, value));
+    root.addEventListener('keydown', (e) => this.onKeyDown(e));
+    root.addEventListener('beforeinput', (e) => this.onBeforeInput(e));
+    root.addEventListener('input', () => this.onInput());
+    root.addEventListener('paste', (e) => this.onPaste(e));
+    root.addEventListener('copy', (e) => this.onCopy(e, false));
+    root.addEventListener('cut', (e) => this.onCopy(e, true));
+    root.addEventListener('dragstart', (e) => e.preventDefault());
+    root.addEventListener('drop', (e) => e.preventDefault());
+    root.addEventListener('blur', () => this.popup.hide());
+    document.addEventListener('selectionchange', () => this.onSelectionChange());
+  }
+
+  // ------------------------------------------------------------------ public API
+
+  load(blocks: Block[]) {
+    this.meta.clear();
+    for (const b of blocks) if (b.synopsis || b.color) this.meta.set(b.id, { synopsis: b.synopsis, color: b.color });
+    this.render(blocks);
+    this.undoStack = [];
+    this.redoStack = [];
+    this.endBurst();
+    this.popup.hide();
+    this.lastCaret = null;
+  }
+
+  getBlocks(): Block[] {
+    return this.els().map((el) => {
+      if (!el.dataset.id) el.dataset.id = uid();
+      const id = el.dataset.id;
+      const b: Block = { id, type: this.typeOf(el), text: textOf(el) };
+      const m = this.meta.get(id);
+      if (m?.synopsis) b.synopsis = m.synopsis;
+      if (m?.color) b.color = m.color;
+      return b;
+    });
+  }
+
+  /** Replaces the whole document (e.g. after reordering scenes) as one undoable step. */
+  replaceBlocks(blocks: Block[], focusId?: string) {
+    this.record();
+    // New blocks may bring their synopsis / colour (e.g. a scene created from a Beat Board beat).
+    for (const b of blocks) if (b.synopsis || b.color) this.meta.set(b.id, { ...this.meta.get(b.id), ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) });
+    this.render(blocks);
+    if (focusId) this.focusBlock(focusId);
+    this.changed();
+  }
+
+  setMeta(id: string, patch: { synopsis?: string; color?: string }) {
+    const m = { ...this.meta.get(id), ...patch };
+    if (!m.color) delete m.color;
+    this.meta.set(id, m);
+  }
+
+  setTypeAtCaret(type: ElementType) {
+    let c = this.getCaret();
+    if (!c && this.lastCaret) {
+      const el = this.els()[Math.min(this.lastCaret.index, this.els().length - 1)];
+      if (el) {
+        this.focusEl(el, Math.min(this.lastCaret.offset, textOf(el).length));
+        c = this.getCaret();
+      }
+    }
+    if (!c) return;
+    this.record();
+    this.applyType(c.el, type);
+    this.afterEdit();
+  }
+
+  focusBlock(id: string) {
+    const el = this.root.querySelector<HTMLElement>(`.el[data-id="${CSS.escape(id)}"]`);
+    if (!el) return;
+    this.focusEl(el, 0, false);
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  focusStart() {
+    const first = this.els()[0];
+    if (first) this.focusEl(first, textOf(first).length);
+  }
+
+  undo() {
+    this.endBurst();
+    const s = this.undoStack.pop();
+    if (!s) return;
+    this.redoStack.push(this.capture());
+    this.restore(s);
+  }
+
+  redo() {
+    this.endBurst();
+    const s = this.redoStack.pop();
+    if (!s) return;
+    this.undoStack.push(this.capture());
+    this.restore(s);
+  }
+
+  hidePopup() {
+    this.popup.hide();
+  }
+
+  /** Scene numbers shown in the left margin (data-num, see styles.css). */
+  applySceneLabels(labels: Map<string, string>) {
+    for (const el of this.els()) {
+      if (el.dataset.type !== 'scene') {
+        if (el.dataset.num) delete el.dataset.num;
+        continue;
+      }
+      const l = labels.get(el.dataset.id ?? '') ?? '';
+      if (el.dataset.num !== l) el.dataset.num = l;
+    }
+  }
+
+  /** Viewers of a shared project can read and comment but not type. */
+  setReadOnly(ro: boolean) {
+    this.root.contentEditable = ro ? 'false' : 'true';
+    this.root.classList.toggle('read-only', ro);
+    if (ro) this.popup.hide();
+  }
+
+  /**
+   * Applies a document changed elsewhere (a collaborator) without resetting the local caret:
+   * only elements whose type/text differ are touched, and the caret is shifted when text was
+   * inserted or removed before it. Clears the local undo history (it would revert the remote edit).
+   */
+  applyExternal(blocks: Block[]) {
+    const caret = this.getCaret();
+    const caretId = caret?.el.dataset.id ?? null;
+    let caretOffset = caret?.offset ?? 0;
+    const existing = new Map(this.els().map((el) => [el.dataset.id ?? '', el]));
+    const frag: HTMLElement[] = [];
+    for (const b of blocks) {
+      let el = existing.get(b.id);
+      if (el) {
+        existing.delete(b.id);
+        if (el.dataset.type !== b.type) el.dataset.type = b.type;
+        const old = textOf(el);
+        if (old !== b.text) {
+          if (b.id === caretId) {
+            // Shift the caret by the edit if it happened before it.
+            let p = 0;
+            while (p < old.length && p < b.text.length && old[p] === b.text[p]) p++;
+            if (p < caretOffset) caretOffset = Math.max(p, caretOffset + (b.text.length - old.length));
+          }
+          this.setText(el, b.text);
+        }
+      } else {
+        el = this.makeEl(b.type, b.text, b.id);
+      }
+      if (b.synopsis || b.color) this.meta.set(b.id, { synopsis: b.synopsis, color: b.color });
+      frag.push(el);
+    }
+    // Remove deleted elements, then re-order / insert with minimal DOM moves.
+    const root = this.root;
+    for (const el of existing.values()) el.remove();
+    for (const n of Array.from(root.childNodes)) if (!(n instanceof HTMLElement) || !n.classList.contains('el')) n.remove();
+    frag.forEach((el, i) => {
+      if (root.children[i] !== el) root.insertBefore(el, root.children[i] ?? null);
+    });
+    if (!root.children.length) root.appendChild(this.makeEl('scene', ''));
+    if (caretId && document.activeElement === root) {
+      const el = this.blockEl(caretId);
+      if (el) this.setCaret(el, Math.min(caretOffset, textOf(el).length));
+    }
+    this.undoStack = [];
+    this.redoStack = [];
+    this.endBurst();
+  }
+
+  // ------------------------------------------------------------------ anchors (ScriptNotes)
+
+  blockEl(id: string): HTMLElement | null {
+    return this.root.querySelector<HTMLElement>(`.el[data-id="${CSS.escape(id)}"]`);
+  }
+
+  /** Element id -> position in the script. */
+  blockOrder(): Map<string, number> {
+    const m = new Map<string, number>();
+    this.els().forEach((el, i) => el.dataset.id && m.set(el.dataset.id, i));
+    return m;
+  }
+
+  /** The current selection as a note anchor (clamped to one element; a bare caret flags the whole line). */
+  selectionAnchor(): { blockId: string; start: number; end: number; quote: string } | null {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return null;
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    if (!a) return null;
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    const text = textOf(a.el);
+    let start = a.offset;
+    let end = b && b.el === a.el ? b.offset : text.length;
+    if (start === end) {
+      start = 0;
+      end = text.length;
+    }
+    if (!a.el.dataset.id) a.el.dataset.id = uid();
+    return { blockId: a.el.dataset.id, start, end, quote: text.slice(start, end) };
+  }
+
+  /** Raw caret / selection (for collaborators' cursors); a multi-element selection is clamped to its first element. */
+  selectionInfo(): { blockId: string; start: number; end: number } | null {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !this.root.contains(sel.anchorNode)) return null;
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    if (!a || !a.el.dataset.id) return null;
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    const end = b && b.el === a.el ? b.offset : textOf(a.el).length;
+    return { blockId: a.el.dataset.id, start: a.offset, end };
+  }
+
+  /** DOM range for a character span inside an element. */
+  rangeFor(blockId: string, start: number, end: number): Range | null {
+    const el = this.blockEl(blockId);
+    if (!el) return null;
+    const locate = (offset: number): [Node, number] => {
+      let remaining = offset;
+      let last: Node | null = null;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let n: Node | null;
+      while ((n = walker.nextNode())) {
+        const len = (n.nodeValue ?? '').length;
+        if (remaining <= len) return [n, remaining];
+        remaining -= len;
+        last = n;
+      }
+      return last ? [last, (last.nodeValue ?? '').length] : [el, 0];
+    };
+    const r = document.createRange();
+    try {
+      const [sn, so] = locate(start);
+      const [en, eo] = locate(Math.max(start, end));
+      r.setStart(sn, so);
+      r.setEnd(en, eo);
+    } catch {
+      return null;
+    }
+    return r;
+  }
+
+  /** Scrolls to and selects a span (used when jumping to a ScriptNote). */
+  selectRange(blockId: string, start: number, end: number) {
+    const el = this.blockEl(blockId);
+    const r = this.rangeFor(blockId, start, end);
+    if (!el || !r) return;
+    if (document.activeElement !== this.root) this.root.focus({ preventScroll: true });
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(r);
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  /** Marks page starts so CSS can draw page gaps and page numbers. */
+  applyPagination(p: Pagination) {
+    const els = this.els();
+    els.forEach((el, i) => {
+      const br = p.breaks.get(i);
+      if (br) {
+        if (el.dataset.break !== String(br.page)) el.dataset.break = String(br.page);
+        el.style.setProperty('--pad', `calc(var(--line) * ${br.pad})`);
+      } else if (el.dataset.break) {
+        delete el.dataset.break;
+        el.style.removeProperty('--pad');
+      }
+    });
+    this.root.style.setProperty('--tail', `calc(var(--line) * ${Math.max(0, p.linesPerPage - p.lastUsed)})`);
+  }
+
+  // ------------------------------------------------------------------ DOM helpers
+
+  private els(): HTMLElement[] {
+    return Array.from(this.root.children) as HTMLElement[];
+  }
+
+  private typeOf(el: HTMLElement): ElementType {
+    const t = el.dataset.type as ElementType;
+    return ELEMENT_ORDER.includes(t) ? t : 'action';
+  }
+
+  private makeEl(type: ElementType, text: string, id: string = uid()): HTMLElement {
+    const d = document.createElement('div');
+    d.className = 'el';
+    d.dataset.type = type;
+    d.dataset.id = id;
+    this.setText(d, text);
+    return d;
+  }
+
+  private setText(el: HTMLElement, text: string) {
+    el.textContent = text;
+    // A trailing <br> keeps empty elements (and a trailing soft line break) visible and focusable.
+    if (text === '' || text.endsWith('\n')) el.appendChild(document.createElement('br'));
+  }
+
+  private render(blocks: Block[]) {
+    const frag = document.createDocumentFragment();
+    for (const b of blocks) frag.appendChild(this.makeEl(b.type, b.text, b.id));
+    if (!blocks.length) frag.appendChild(this.makeEl('scene', ''));
+    this.root.replaceChildren(frag);
+  }
+
+  private blockOf(node: Node | null): HTMLElement | null {
+    while (node && node.parentNode !== this.root) node = node.parentNode;
+    return node && node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : null;
+  }
+
+  private pointFor(node: Node | null, off: number): Point | null {
+    if (!node) return null;
+    if (node === this.root) {
+      const kids = this.root.children;
+      if (!kids.length) return null;
+      if (off >= kids.length) {
+        const el = kids[kids.length - 1] as HTMLElement;
+        return { el, offset: textOf(el).length };
+      }
+      return { el: kids[off] as HTMLElement, offset: 0 };
+    }
+    if (!this.root.contains(node)) return null;
+    const el = this.blockOf(node);
+    if (!el) return null;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    try {
+      r.setEnd(node, off);
+    } catch {
+      return { el, offset: textOf(el).length };
+    }
+    return { el, offset: r.toString().length };
+  }
+
+  private getCaret(): Point | null {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return null;
+    return this.pointFor(sel.focusNode, sel.focusOffset);
+  }
+
+  private setCaret(el: HTMLElement, offset: number) {
+    const sel = window.getSelection();
+    if (!sel) return;
+    const r = document.createRange();
+    let remaining = offset;
+    let placed = false;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let n: Node | null;
+    while ((n = walker.nextNode())) {
+      const len = (n.nodeValue ?? '').length;
+      if (remaining <= len) {
+        r.setStart(n, remaining);
+        placed = true;
+        break;
+      }
+      remaining -= len;
+    }
+    if (!placed) {
+      const last = el.lastChild;
+      if (last && last.nodeName === 'BR') r.setStartBefore(last);
+      else r.setStart(el, el.childNodes.length);
+    }
+    r.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(r);
+  }
+
+  private focusEl(el: HTMLElement, offset: number, scroll = true) {
+    if (document.activeElement !== this.root) this.root.focus({ preventScroll: true });
+    this.setCaret(el, offset);
+    if (scroll) el.scrollIntoView({ block: 'nearest' });
+  }
+
+  private selectionSpansBlocks(sel: Selection): boolean {
+    if (!sel.rangeCount) return false;
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    return !!a && !!b && a.el !== b.el;
+  }
+
+  // ------------------------------------------------------------------ undo
+
+  private caretPos(): Caret | null {
+    const c = this.getCaret();
+    if (!c) return this.lastCaret;
+    return { index: this.els().indexOf(c.el), offset: c.offset };
+  }
+
+  private capture(): Snapshot {
+    return { blocks: this.getBlocks(), caret: this.caretPos() };
+  }
+
+  private pushUndo(s: Snapshot) {
+    this.undoStack.push(s);
+    if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
+    this.redoStack = [];
+  }
+
+  /** Checkpoint before a structural edit. */
+  private record() {
+    this.endBurst();
+    this.pushUndo(this.capture());
+  }
+
+  /** Checkpoint for plain typing – consecutive keystrokes are grouped. */
+  private typingRecord() {
+    if (!this.burst) {
+      this.pushUndo(this.capture());
+      this.burst = true;
+    }
+    clearTimeout(this.burstTimer);
+    this.burstTimer = window.setTimeout(() => (this.burst = false), 900);
+  }
+
+  private endBurst() {
+    this.burst = false;
+    clearTimeout(this.burstTimer);
+  }
+
+  private restore(s: Snapshot) {
+    this.render(s.blocks);
+    const els = this.els();
+    if (s.caret && els.length) {
+      const el = els[Math.max(0, Math.min(s.caret.index, els.length - 1))];
+      this.focusEl(el, Math.min(s.caret.offset, textOf(el).length));
+    }
+    this.popup.hide();
+    this.changed();
+  }
+
+  // ------------------------------------------------------------------ editing ops
+
+  private changed() {
+    this.ev.change();
+  }
+
+  private afterEdit() {
+    this.changed();
+    this.updateSuggestions();
+  }
+
+  private applyType(el: HTMLElement, type: ElementType) {
+    const old = this.typeOf(el);
+    if (old === type) return;
+    let text = textOf(el);
+    const c = this.getCaret();
+    let caret = c && c.el === el ? c.offset : text.length;
+
+    if (old === 'parenthetical') {
+      const m = text.match(/^\s*\(([\s\S]*)\)\s*$/);
+      if (m) {
+        text = m[1];
+        caret = Math.max(0, Math.min(caret - 1, text.length));
+      }
+    }
+    el.dataset.type = type;
+    if (type === 'parenthetical' && !text.trim().startsWith('(')) {
+      text = `(${text})`;
+      caret += 1;
+    }
+    this.setText(el, text);
+    this.focusEl(el, Math.min(caret, text.length));
+  }
+
+  private cycleType(dir: 1 | -1) {
+    const c = this.getCaret();
+    if (!c) return;
+    const t = this.typeOf(c.el);
+    this.record();
+    this.applyType(c.el, (dir > 0 ? TAB_NEXT : TAB_PREV)[t]);
+    this.afterEdit();
+  }
+
+  private enter() {
+    this.record();
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) this.deleteSelection();
+    const c = this.getCaret();
+    if (!c) return;
+    const { el } = c;
+    const type = this.typeOf(el);
+    const text = textOf(el);
+
+    // Empty element: change its type instead of adding another empty line.
+    if (text.trim() === '' || (type === 'parenthetical' && isEmptyParen(text))) {
+      if (type === 'parenthetical') this.setText(el, '');
+      el.dataset.type = EMPTY_ENTER[type];
+      this.focusEl(el, 0);
+      this.afterEdit();
+      return;
+    }
+
+    // Caret at the very start: insert an empty Action above.
+    if (c.offset === 0) {
+      el.before(this.makeEl('action', ''));
+      this.focusEl(el, 0);
+      this.afterEdit();
+      return;
+    }
+
+    let before = text.slice(0, c.offset);
+    let after = text.slice(c.offset);
+    if (type === 'parenthetical' && after.trim() === ')') {
+      before += after;
+      after = '';
+    }
+    this.setText(el, before);
+    const nextType = after.length ? type : ENTER_NEXT[type];
+    const nb = this.makeEl(nextType, after.replace(/^ +/, ''));
+    el.after(nb);
+    this.focusEl(nb, 0);
+    this.afterEdit();
+  }
+
+  private softBreak() {
+    this.record();
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) this.deleteSelection();
+    this.insertText('\n');
+    this.afterEdit();
+  }
+
+  private insertText(text: string) {
+    const c = this.getCaret();
+    if (!c) return;
+    const t = textOf(c.el);
+    this.setText(c.el, t.slice(0, c.offset) + text + t.slice(c.offset));
+    this.setCaret(c.el, c.offset + text.length);
+  }
+
+  /** Deletes the current (possibly multi-element) selection; leaves a collapsed caret. */
+  private deleteSelection(): boolean {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return false;
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    if (!a || !b) return false;
+    const els = this.els();
+    const ia = els.indexOf(a.el);
+    const ib = els.indexOf(b.el);
+    const head = textOf(a.el).slice(0, a.offset);
+    const tail = textOf(b.el).slice(b.offset);
+    for (let i = ia + 1; i <= ib; i++) els[i].remove();
+    this.setText(a.el, head + tail);
+    this.focusEl(a.el, head.length, false);
+    return true;
+  }
+
+  private mergeBackward(el: HTMLElement) {
+    const prev = el.previousElementSibling as HTMLElement | null;
+    if (!prev) return;
+    this.record();
+    const text = textOf(el);
+    const pt = textOf(prev);
+    if (pt === '') {
+      prev.remove();
+      this.focusEl(el, 0);
+    } else if (text === '') {
+      el.remove();
+      this.focusEl(prev, pt.length);
+    } else {
+      this.setText(prev, pt + text);
+      el.remove();
+      this.focusEl(prev, pt.length);
+    }
+    this.afterEdit();
+  }
+
+  private mergeForward(el: HTMLElement) {
+    const next = el.nextElementSibling as HTMLElement | null;
+    if (!next) return;
+    this.record();
+    const t = textOf(el);
+    if (t === '') {
+      el.remove();
+      this.focusEl(next, 0);
+    } else {
+      this.setText(el, t + textOf(next));
+      next.remove();
+      this.focusEl(el, t.length);
+    }
+    this.afterEdit();
+  }
+
+  /** Repairs anything the browser's native editing may have produced. */
+  private normalize() {
+    const c = this.getCaret();
+    let changed = false;
+    const seen = new Set<string>();
+    for (const node of Array.from(this.root.childNodes)) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const v = node.nodeValue ?? '';
+        if (v) node.replaceWith(this.makeEl('action', v));
+        else node.remove();
+        changed = true;
+        continue;
+      }
+      if (!(node instanceof HTMLElement)) {
+        node.remove();
+        changed = true;
+        continue;
+      }
+      let el = node;
+      if (el.tagName !== 'DIV' || !el.classList.contains('el')) {
+        if (el.tagName === 'BR') {
+          el.remove();
+          changed = true;
+          continue;
+        }
+        const nel = this.makeEl(this.typeOf(el), flattenText(el));
+        el.replaceWith(nel);
+        el = nel;
+        changed = true;
+      }
+      if (!el.dataset.id || seen.has(el.dataset.id)) el.dataset.id = uid();
+      seen.add(el.dataset.id);
+      if (!ELEMENT_ORDER.includes(el.dataset.type as ElementType)) el.dataset.type = 'action';
+      const hasForeign = Array.from(el.childNodes).some((n) => n.nodeType === Node.ELEMENT_NODE && n.nodeName !== 'BR');
+      if (hasForeign) {
+        this.setText(el, flattenText(el));
+        changed = true;
+      } else if (!el.firstChild) {
+        el.appendChild(document.createElement('br'));
+      }
+    }
+    if (!this.root.children.length) {
+      this.root.appendChild(this.makeEl('action', ''));
+      changed = true;
+    }
+    if (changed && c && c.el.isConnected) this.setCaret(c.el, Math.min(c.offset, textOf(c.el).length));
+  }
+
+  // ------------------------------------------------------------------ events
+
+  private onKeyDown(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    if (this.popup.open && this.popup.key(e)) {
+      e.preventDefault();
+      return;
+    }
+    const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
+    // e.code is layout independent: Ctrl+1 works on Czech keyboards where the key produces "+"/"ě".
+    const digit = /^(?:Digit|Numpad)([1-6])$/.exec(e.code);
+    if (mod && digit) {
+      e.preventDefault();
+      this.setTypeAtCaret(ELEMENT_ORDER[Number(digit[1]) - 1]);
+      return;
+    }
+    if (mod && e.code === 'KeyZ') {
+      e.preventDefault();
+      if (e.shiftKey) this.redo();
+      else this.undo();
+      return;
+    }
+    if (mod && e.code === 'KeyY') {
+      e.preventDefault();
+      this.redo();
+      return;
+    }
+    if (e.key === 'Tab' && !mod) {
+      e.preventDefault();
+      this.cycleType(e.shiftKey ? -1 : 1);
+      return;
+    }
+    if (e.key === 'Enter' && !mod) {
+      e.preventDefault();
+      if (e.shiftKey) this.softBreak();
+      else this.enter();
+    }
+  }
+
+  private onBeforeInput(e: InputEvent) {
+    const t = e.inputType;
+    if (t === 'historyUndo') {
+      e.preventDefault();
+      this.undo();
+      return;
+    }
+    if (t === 'historyRedo') {
+      e.preventDefault();
+      this.redo();
+      return;
+    }
+    // Software keyboards (iPad) often send no usable keydown for Enter.
+    if (t === 'insertParagraph') {
+      e.preventDefault();
+      this.enter();
+      return;
+    }
+    if (t === 'insertLineBreak') {
+      e.preventDefault();
+      this.softBreak();
+      return;
+    }
+    if (t.startsWith('format') || t === 'insertFromDrop' || t === 'deleteByDrag') {
+      e.preventDefault();
+      return;
+    }
+
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && this.selectionSpansBlocks(sel)) {
+      e.preventDefault();
+      this.record();
+      this.deleteSelection();
+      const data = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
+      if ((t === 'insertText' || t === 'insertReplacementText') && data) this.insertText(data);
+      this.afterEdit();
+      return;
+    }
+
+    if (sel && sel.isCollapsed) {
+      const c = this.getCaret();
+      if (c) {
+        const text = textOf(c.el);
+        const back = t.startsWith('delete') && t.endsWith('Backward');
+        const fwd = t.startsWith('delete') && t.endsWith('Forward');
+        if (back && this.typeOf(c.el) === 'parenthetical' && isEmptyParen(text)) {
+          // Backspace in "()" removes the parenthetical and returns to dialogue.
+          e.preventDefault();
+          this.record();
+          c.el.dataset.type = 'dialogue';
+          this.setText(c.el, '');
+          this.focusEl(c.el, 0);
+          this.afterEdit();
+          return;
+        }
+        if (back && c.offset === 0) {
+          e.preventDefault();
+          this.mergeBackward(c.el);
+          return;
+        }
+        if (fwd && c.offset >= text.length) {
+          e.preventDefault();
+          this.mergeForward(c.el);
+          return;
+        }
+      }
+    }
+    this.typingRecord();
+  }
+
+  private onInput() {
+    this.normalize();
+    const c = this.getCaret();
+    if (c && this.typeOf(c.el) === 'action' && AUTO_SCENE.test(textOf(c.el).trim())) {
+      c.el.dataset.type = 'scene';
+    }
+    this.changed();
+    this.updateSuggestions();
+  }
+
+  private onPaste(e: ClipboardEvent) {
+    e.preventDefault();
+    const text = (e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n');
+    if (!text) return;
+    this.record();
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) this.deleteSelection();
+
+    const parsed = text.includes('\n') ? parseFountain(text).blocks : [];
+    if (!parsed.length) {
+      this.insertText(text.replace(/\n+/g, ' '));
+      this.afterEdit();
+      return;
+    }
+    const c = this.getCaret();
+    if (!c) return;
+    const type = this.typeOf(c.el);
+    const t = textOf(c.el);
+    const before = t.slice(0, c.offset);
+    const after = t.slice(c.offset);
+    const nodes = parsed.map((b) => this.makeEl(b.type, b.text));
+    c.el.after(...nodes);
+    if (before.trim() === '') c.el.remove();
+    else this.setText(c.el, before);
+    const last = nodes[nodes.length - 1];
+    if (after.trim()) last.after(this.makeEl(type, after));
+    this.focusEl(last, textOf(last).length);
+    this.afterEdit();
+  }
+
+  /** Multi-element copy/cut puts Fountain text on the clipboard, so pasting keeps element types. */
+  private onCopy(e: ClipboardEvent, cut: boolean) {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !this.selectionSpansBlocks(sel) || !e.clipboardData) return;
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    if (!a || !b) return;
+    const els = this.els();
+    const ia = els.indexOf(a.el);
+    const ib = els.indexOf(b.el);
+    const blocks: Block[] = [];
+    for (let i = ia; i <= ib; i++) {
+      let t = textOf(els[i]);
+      if (i === ib) t = t.slice(0, b.offset);
+      if (i === ia) t = t.slice(a.offset);
+      blocks.push({ id: '', type: this.typeOf(els[i]), text: t });
+    }
+    e.preventDefault();
+    e.clipboardData.setData('text/plain', toFountain(emptyMeta(), blocks).trim());
+    if (cut) {
+      this.record();
+      this.deleteSelection();
+      this.afterEdit();
+    }
+  }
+
+  private onSelectionChange() {
+    const c = this.getCaret();
+    if (!c) return;
+    const index = this.els().indexOf(c.el);
+    if (this.lastCaret && this.lastCaret.index !== index) this.endBurst();
+    if (this.popup.open && (this.popup.target !== c.el || c.offset !== textOf(c.el).length)) this.popup.hide();
+    this.lastCaret = { index, offset: c.offset };
+    this.ev.caret(this.typeOf(c.el), index);
+  }
+
+  // ------------------------------------------------------------------ autocomplete
+
+  private updateSuggestions() {
+    const sel = window.getSelection();
+    const c = this.getCaret();
+    if (!c || !sel || !sel.isCollapsed) return this.popup.hide();
+    const type = this.typeOf(c.el);
+    const text = textOf(c.el);
+    if (!SUGGEST_TYPES.includes(type) || c.offset !== text.length || text.includes('\n')) return this.popup.hide();
+    const others = this.els()
+      .filter((e) => e !== c.el)
+      .map((e) => ({ type: this.typeOf(e), text: textOf(e) }));
+    const { items, exact } = suggestions(type, text, others);
+    if (!items.length) return this.popup.hide();
+    // On an empty element the list is only offered (no preselection), so Enter keeps its normal meaning.
+    this.popup.show(c.el, items, exact || text.trim() === '', this.caretRect(c.el));
+  }
+
+  private caretRect(el: HTMLElement): DOMRect {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount) {
+      const rects = sel.getRangeAt(0).getClientRects();
+      if (rects.length) return rects[rects.length - 1];
+    }
+    return el.getBoundingClientRect();
+  }
+
+  private acceptSuggestion(target: HTMLElement, value: string) {
+    if (!target.isConnected) return this.popup.hide();
+    this.record();
+    this.setText(target, value);
+    this.focusEl(target, value.length);
+    this.popup.hide();
+    this.afterEdit();
+  }
+}
+
+/** Text of an element where nested block elements / <br> become line breaks. */
+function flattenText(el: HTMLElement): string {
+  let out = '';
+  const walk = (n: Node) => {
+    for (const ch of Array.from(n.childNodes)) {
+      if (ch.nodeType === Node.TEXT_NODE) out += ch.nodeValue ?? '';
+      else if (ch.nodeName === 'BR') out += '\n';
+      else {
+        const block = /^(DIV|P|LI)$/.test(ch.nodeName);
+        if (block && out && !out.endsWith('\n')) out += '\n';
+        walk(ch);
+      }
+    }
+  };
+  walk(el);
+  return out.replace(/\n$/, '');
+}

@@ -1,0 +1,409 @@
+/**
+ * Where the open project lives and how it is saved – local-first.
+ *
+ * Every project has ONE location and is saved there automatically (autosave a moment after each
+ * change, Ctrl+S immediately):
+ *  - local (default):  Documents/AIDraft/<Name>/<Name>.aidraft.json – written directly (no network)
+ *  - Google Drive:     AIDraft/<Name>/<Name>.aidraft.json – written to the local database first
+ *                      (opens offline), then delivered through the `sync_queue` outbox
+ *  - memory:           not saved anywhere yet (plain browser / a colleague's shared project)
+ *
+ * Versioning & conflicts: every save stamps `rev { updatedAt, version }`. The last content that was
+ * in sync with the file / Drive is kept as "base" together with its version (file mtime / Drive
+ * version). When the file was changed elsewhere in the meantime, the three versions are merged
+ * (merge3, CRDT) instead of one silently overwriting the other.
+ */
+import { normalizeProject, Project } from './types';
+import { isTauri, notify } from './fileio';
+import {
+  createDriveProject,
+  driveFileVersion,
+  PROJECT_EXT,
+  readDriveContent,
+  readDriveProject,
+  renameDriveProject,
+  updateDriveProject,
+} from './cloud/drive';
+import { DriveAuthError } from './cloud/auth';
+import { formatDate } from './identity';
+import { deleteDocs, getDoc, putDoc } from './local/db';
+import { syncQueue } from './local/syncqueue';
+import { merge3 } from './local/merge';
+
+export type Location =
+  | { kind: 'local'; dir: string; file: string }
+  | { kind: 'drive'; fileId: string; folderId: string | null }
+  | { kind: 'memory' };
+
+export interface LocalProject {
+  name: string;
+  dir: string;
+  file: string;
+  modified: number;
+}
+
+export interface StoreHost {
+  project(): Project;
+  /** Name / location / save state changed (window title, status bar, Hub). */
+  changed(): void;
+  /** The saved revision stamp (kept in the open project). */
+  setRev(rev: { updatedAt: number; version: number }): void;
+  /**
+   * The file was changed elsewhere and has been merged: `merged` = result for the `snapshot`
+   * that was being saved. The host merges in whatever was typed since and shows it.
+   */
+  applyMerged(snapshot: Project, merged: Project): void;
+}
+
+const AUTOSAVE_DELAY = 1500;
+
+/** A name usable as a folder / file name on Windows, macOS and Drive. */
+export function sanitizeName(s: string): string {
+  return (
+    s
+      .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/[. ]+$/, '')
+      .trim()
+      .slice(0, 120) || 'Bez názvu'
+  );
+}
+
+export const projectNameFromFile = (file: string) =>
+  file.replace(/\.aidraft\.json$/i, '').replace(/\.(json|fountain|txt)$/i, '') || 'Bez názvu';
+
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const parse = (s: string) => normalizeProject(JSON.parse(s));
+
+async function fsMtime(path: string): Promise<string> {
+  const { stat } = await import('@tauri-apps/plugin-fs');
+  return String((await stat(path)).mtime?.getTime() ?? 0);
+}
+
+export class ProjectStore {
+  loc: Location = { kind: 'memory' };
+  name = 'Bez názvu';
+  private timer = 0;
+  private saving: Promise<boolean> | null = null;
+  private again = false;
+  pending = false;
+  savedAt = 0;
+  error: string | null = null;
+
+  constructor(private host: StoreHost) {
+    // Outbox delivery of Drive saves (latest snapshot per file, with conflict merge).
+    syncQueue.register('drive-save', (items) => this.deliverDrive(items[items.length - 1].key, items[items.length - 1].payload as string));
+  }
+
+  get autosaves(): boolean {
+    return this.loc.kind !== 'memory';
+  }
+
+  /** Key of the location in the local database. */
+  private get locKey(): string | null {
+    if (this.loc.kind === 'local') return `local:${this.loc.dir}/${this.loc.file}`;
+    if (this.loc.kind === 'drive') return `drive:${this.loc.fileId}`;
+    return null;
+  }
+
+  /** Human description of the location (Hub, status bar). */
+  get where(): string {
+    if (this.loc.kind === 'local') return this.loc.dir;
+    if (this.loc.kind === 'drive') return `Google Disk › AIDraft › ${this.name}`;
+    return 'Neuloženo';
+  }
+
+  set(loc: Location, name: string) {
+    clearTimeout(this.timer);
+    this.loc = loc;
+    this.name = name;
+    this.pending = false;
+    this.error = null;
+    this.savedAt = loc.kind === 'memory' ? 0 : Date.now();
+    this.host.changed();
+  }
+
+  /** Something in the project changed – autosave shortly. */
+  changed() {
+    if (!this.autosaves) return;
+    this.pending = true;
+    clearTimeout(this.timer);
+    this.timer = window.setTimeout(() => void this.save(), AUTOSAVE_DELAY);
+    this.host.changed();
+  }
+
+  /** Writes the project to its location now (Drive: to the local database + outbox). */
+  async save(): Promise<boolean> {
+    clearTimeout(this.timer);
+    if (!this.autosaves) return false;
+    if (this.saving) {
+      this.again = true;
+      return this.saving;
+    }
+    this.saving = (async () => {
+      this.host.changed();
+      try {
+        const p = this.host.project();
+        p.rev = { updatedAt: Date.now(), version: (p.rev?.version ?? 0) + 1 };
+        this.host.setRev(p.rev);
+        const loc = this.loc;
+        if (loc.kind === 'local') await this.writeLocal(loc.dir, loc.file, p);
+        else if (loc.kind === 'drive') {
+          const content = JSON.stringify(p);
+          // Local first: the newest content is in the device (opens offline) …
+          await putDoc({ key: `cache:drive:${loc.fileId}`, content });
+          // … and goes to Drive through the outbox (retried until delivered).
+          await syncQueue.enqueue('drive-save', loc.fileId, content, true);
+        }
+        this.pending = false;
+        this.savedAt = Date.now();
+        this.error = null;
+        return true;
+      } catch (e) {
+        this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : errMsg(e);
+        return false;
+      } finally {
+        this.saving = null;
+        this.host.changed();
+      }
+    })();
+    const ok = await this.saving;
+    if (this.again) {
+      this.again = false;
+      return this.save();
+    }
+    return ok;
+  }
+
+  /** Writes a local file; merges first when someone else changed it since we last read / wrote it. */
+  private async writeLocal(dir: string, file: string, p: Project) {
+    const { writeTextFile, readTextFile, exists } = await import('@tauri-apps/plugin-fs');
+    const { join } = await import('@tauri-apps/api/path');
+    const path = await join(dir, file);
+    const key = `base:local:${dir}/${file}`;
+    const base = await getDoc(key);
+    let toWrite = p;
+    if (base?.version && base.content && (await exists(path))) {
+      const now = await fsMtime(path);
+      if (now !== base.version) {
+        const disk = await readTextFile(path);
+        if (disk !== base.content) {
+          toWrite = merge3(parse(base.content), p, parse(disk));
+          this.host.applyMerged(p, toWrite);
+          void notify('Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny – nic se neztratilo.');
+        }
+      }
+    }
+    const content = JSON.stringify(toWrite);
+    await writeTextFile(path, content);
+    await putDoc({ key, content, version: await fsMtime(path) });
+  }
+
+  /** Outbox handler: uploads the newest snapshot of a Drive project, merging remote changes first. */
+  private async deliverDrive(fileId: string, content: string) {
+    const key = `base:drive:${fileId}`;
+    const base = await getDoc(key);
+    let upload = content;
+    const remoteVersion = await driveFileVersion(fileId);
+    if (base?.version && remoteVersion && remoteVersion !== base.version && base.content) {
+      const remote = await readDriveContent(fileId);
+      if (remote !== base.content) {
+        const snapshot = parse(content);
+        const merged = merge3(parse(base.content), snapshot, parse(remote));
+        upload = JSON.stringify(merged);
+        if (this.loc.kind === 'drive' && this.loc.fileId === fileId) {
+          this.host.applyMerged(snapshot, merged);
+          void notify('Projekt na Google Disku mezitím upravilo jiné zařízení. Obě verze byly sloučeny – nic se neztratilo.');
+        }
+      }
+    }
+    const f = await updateDriveProject(fileId, upload);
+    await putDoc({ key, content: upload, version: f.version ?? (await driveFileVersion(fileId)) });
+    await putDoc({ key: `cache:drive:${fileId}`, content: upload });
+  }
+
+  /** Short status text for the status bar. */
+  statusText(): string {
+    if (this.loc.kind === 'memory') return '';
+    if (this.saving) return 'Ukládám…';
+    if (this.error) return `⚠ Neuloženo: ${this.error}`;
+    if (this.pending) return 'Neuložené změny…';
+    const where = this.loc.kind === 'drive' ? 'v zařízení (Google Disk)' : 'v počítači';
+    return `✓ Uloženo ${where} ${this.savedAt ? new Date(this.savedAt).toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' }) : ''}`;
+  }
+
+  // ------------------------------------------------------------------ local disk
+
+  /** Documents/AIDraft (created when needed). */
+  async localBase(): Promise<string> {
+    const { documentDir, join } = await import('@tauri-apps/api/path');
+    return join(await documentDir(), 'AIDraft');
+  }
+
+  private async uniqueDir(parent: string, name: string): Promise<{ dir: string; name: string }> {
+    const { exists, mkdir } = await import('@tauri-apps/plugin-fs');
+    const { join } = await import('@tauri-apps/api/path');
+    if (!(await exists(parent))) await mkdir(parent, { recursive: true });
+    let n = name;
+    for (let i = 2; await exists(await join(parent, n)); i++) n = `${name} (${i})`;
+    return { dir: await join(parent, n), name: n };
+  }
+
+  /** New project folder <parent>/<name>/<name>.aidraft.json, becomes the location. */
+  async createLocal(name: string, parent?: string): Promise<void> {
+    const { mkdir } = await import('@tauri-apps/plugin-fs');
+    const base = parent ?? (await this.localBase());
+    const u = await this.uniqueDir(base, sanitizeName(name));
+    await mkdir(u.dir, { recursive: true });
+    const file = u.name + PROJECT_EXT;
+    await this.writeLocal(u.dir, file, this.host.project());
+    this.set({ kind: 'local', dir: u.dir, file }, u.name);
+  }
+
+  /** Projects in Documents/AIDraft (each folder with <folder>.aidraft.json). */
+  async listLocal(): Promise<LocalProject[]> {
+    if (!isTauri()) return [];
+    const { exists, readDir, stat } = await import('@tauri-apps/plugin-fs');
+    const { join } = await import('@tauri-apps/api/path');
+    const base = await this.localBase();
+    if (!(await exists(base))) return [];
+    const out: LocalProject[] = [];
+    for (const e of await readDir(base)) {
+      if (!e.isDirectory) continue;
+      const dir = await join(base, e.name);
+      const file = e.name + PROJECT_EXT;
+      const path = await join(dir, file);
+      if (!(await exists(path))) continue;
+      let modified = 0;
+      try {
+        modified = (await stat(path)).mtime?.getTime() ?? 0;
+      } catch {
+        /* ignore */
+      }
+      out.push({ name: e.name, dir, file, modified });
+    }
+    return out.sort((a, b) => b.modified - a.modified);
+  }
+
+  /** Opens a project file from disk; returns its raw content and sets the location. */
+  async openLocal(path: string): Promise<string> {
+    const { readTextFile } = await import('@tauri-apps/plugin-fs');
+    const { dirname, basename } = await import('@tauri-apps/api/path');
+    const content = await readTextFile(path);
+    const file = await basename(path);
+    if (/\.(json)$/i.test(file)) {
+      const dir = await dirname(path);
+      await putDoc({ key: `base:local:${dir}/${file}`, content, version: await fsMtime(path) });
+      this.set({ kind: 'local', dir, file }, projectNameFromFile(file));
+    }
+    return content;
+  }
+
+  // ------------------------------------------------------------------ Google Drive
+
+  async createDrive(name: string): Promise<void> {
+    const p = this.host.project();
+    p.rev = { updatedAt: Date.now(), version: (p.rev?.version ?? 0) + 1 };
+    this.host.setRev(p.rev);
+    const content = JSON.stringify(p);
+    const r = await createDriveProject(sanitizeName(name), content);
+    await putDoc({ key: `base:drive:${r.file.id}`, content, version: r.file.version ?? '' });
+    await putDoc({ key: `cache:drive:${r.file.id}`, content });
+    this.set({ kind: 'drive', fileId: r.file.id, folderId: r.folderId }, r.name);
+  }
+
+  /**
+   * Opens a Drive project. Online: from Drive (unsent local changes are kept and merged on
+   * delivery). Offline: from the copy in the local database.
+   */
+  async openDrive(fileId: string, nameHint = ''): Promise<string> {
+    const pendingLocal = (await syncQueue.pendingFor('drive-save', fileId)).pop();
+    try {
+      const r = await readDriveProject(fileId);
+      await putDoc({ key: `base:drive:${fileId}`, content: r.content, version: r.file.version ?? '' });
+      // Changes made on this device that haven't reached Drive yet stay on top.
+      const content = pendingLocal ? (pendingLocal.payload as string) : r.content;
+      await putDoc({ key: `cache:drive:${fileId}`, content });
+      this.set({ kind: 'drive', fileId, folderId: r.folderId }, projectNameFromFile(r.file.name));
+      this.savedAt = Date.parse(r.file.modifiedTime) || Date.now();
+      if (pendingLocal) syncQueue.flushSoon();
+      return content;
+    } catch (e) {
+      const cached = await getDoc(`cache:drive:${fileId}`);
+      if (!cached?.content) throw e;
+      this.set({ kind: 'drive', fileId, folderId: null }, nameHint || projectNameFromFile(this.name));
+      return cached.content;
+    }
+  }
+
+  // ------------------------------------------------------------------ save as / rename
+
+  /** Uložit jako → lokální disk: asks for a parent folder, creates the project folder there. */
+  async saveAsLocal(): Promise<boolean> {
+    if (!isTauri()) {
+      const { downloadText } = await import('./fileio');
+      downloadText(this.name + PROJECT_EXT, JSON.stringify(this.host.project(), null, 2));
+      return true;
+    }
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const base = await this.localBase();
+    const { exists, mkdir } = await import('@tauri-apps/plugin-fs');
+    if (!(await exists(base))) await mkdir(base, { recursive: true });
+    const parent = await open({ directory: true, recursive: true, defaultPath: base, title: 'Kam uložit složku projektu' });
+    if (!parent || typeof parent !== 'string') return false;
+    await this.createLocal(this.name, parent);
+    return true;
+  }
+
+  /** Uložit jako → Google Disk. */
+  async saveAsDrive(): Promise<boolean> {
+    await this.createDrive(this.name);
+    return true;
+  }
+
+  /** Renames the project: its folder (if it is a project folder) and its file. */
+  async rename(newName: string): Promise<void> {
+    const name = sanitizeName(newName);
+    if (name === this.name) return;
+    const loc = this.loc;
+    if (loc.kind === 'local') {
+      const { rename, exists } = await import('@tauri-apps/plugin-fs');
+      const { join, dirname, basename } = await import('@tauri-apps/api/path');
+      const oldBase = await getDoc(`base:local:${loc.dir}/${loc.file}`);
+      const isProjectFolder = (await basename(loc.dir)) === this.name && loc.file === this.name + PROJECT_EXT;
+      if (isProjectFolder) {
+        const newDir = await join(await dirname(loc.dir), name);
+        if (await exists(newDir)) throw new Error(`Složka „${name}“ už existuje.`);
+        await rename(loc.dir, newDir);
+        const newFile = name + PROJECT_EXT;
+        await rename(await join(newDir, loc.file), await join(newDir, newFile));
+        this.loc = { kind: 'local', dir: newDir, file: newFile };
+      } else {
+        // A file outside its own project folder: rename only the file, never the folder around it.
+        const ext = /\.aidraft\.json$/i.test(loc.file) ? PROJECT_EXT : '.json';
+        const newFile = name + ext;
+        const target = await join(loc.dir, newFile);
+        if (await exists(target)) throw new Error(`Soubor „${newFile}“ už existuje.`);
+        await rename(await join(loc.dir, loc.file), target);
+        this.loc = { kind: 'local', dir: loc.dir, file: newFile };
+      }
+      // The sync base follows the file.
+      const nl = this.loc;
+      if (oldBase) await putDoc({ ...oldBase, key: `base:local:${nl.dir}/${nl.file}` });
+      await deleteDocs(`base:local:${loc.dir}/${loc.file}`);
+    } else if (loc.kind === 'drive') {
+      await renameDriveProject(loc.fileId, loc.folderId, name);
+    }
+    this.name = name;
+    this.host.changed();
+  }
+
+  describeModified(ms: number): string {
+    return ms ? formatDate(new Date(ms).toISOString()) : '';
+  }
+
+  /** Not used locally (kept for the location key in diagnostics). */
+  get key(): string | null {
+    return this.locKey;
+  }
+}

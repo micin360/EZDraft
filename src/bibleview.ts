@@ -1,0 +1,601 @@
+/**
+ * Project Bible view: tabs Postavy / Lokace / Rekvizity, real-time search + category filter,
+ * quick editing (name, category, description, aliases, images), scenes the entity appears in,
+ * and suggestions for characters / locations found in the script but missing in the Bible.
+ */
+import { BibleEntity, BibleKind, BIBLE_KINDS, Project } from './types';
+import type { SceneInfo } from './scenes';
+import { BIBLE_CATEGORIES, BIBLE_LABELS, link, linkAllDetected, newEntity, removeEntity, scenesOf, titleCase, unknownInScript } from './bible';
+import { pickImages } from './images';
+import { enableSortable } from './sortable';
+import { formatNumber, parseAmount } from './budget';
+
+/** Person silhouette for the "use as avatar" button (static markup). */
+const AVATAR_ICON =
+  '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="8" r="4.2" fill="currentColor"/><path d="M3.5 21c.6-4.6 4.1-7.4 8.5-7.4s7.9 2.8 8.5 7.4z" fill="currentColor"/></svg>';
+import { ask, notify } from './fileio';
+
+export interface BibleViewHost {
+  project(): Project;
+  scenes(): SceneInfo[];
+  /** Bible data changed (autosave / sync). */
+  change(): void;
+  openScene(sceneId: string): void;
+  readOnly(): boolean;
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function btn(cls: string, text: string, label?: string): HTMLButtonElement {
+  const b = h('button', cls, text);
+  b.type = 'button';
+  if (label) b.setAttribute('aria-label', label);
+  return b;
+}
+
+const initials = (s: string) =>
+  s
+    .split(/\s+/)
+    .map((w) => w[0] ?? '')
+    .join('')
+    .slice(0, 2)
+    .toUpperCase() || '?';
+
+/** Editable copy of an entity – changes reach the project only after „Uložit“. */
+interface Draft {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  aliases: string;
+  images: string[];
+  /** Day rate as typed ("12 500"). */
+  dayRate: string;
+}
+
+type DraftField = Exclude<keyof Draft, 'id'>;
+const DRAFT_FIELDS: DraftField[] = ['name', 'category', 'description', 'aliases', 'images', 'dayRate'];
+
+const toDraft = (e: BibleEntity): Draft => ({
+  id: e.id,
+  name: e.name,
+  category: e.category,
+  description: e.description,
+  aliases: e.aliases.join(', '),
+  images: [...e.images],
+  dayRate: e.dayRate ? formatNumber(e.dayRate) : '',
+});
+
+const sameField = (a: Draft, b: Draft, f: DraftField) => JSON.stringify(a[f]) === JSON.stringify(b[f]);
+
+const KIND_COLOR: Record<BibleKind, string> = { character: '#8e4ec6', location: '#12a594', prop: '#d4a20a' };
+
+export function avatar(e: BibleEntity, cls = 'bible-avatar'): HTMLElement {
+  const a = h('span', cls);
+  a.style.setProperty('--kind', KIND_COLOR[e.kind]);
+  if (e.images[0]) {
+    const img = h('img');
+    img.src = e.images[0];
+    img.alt = '';
+    a.append(img);
+  } else a.textContent = initials(e.name);
+  return a;
+}
+
+export class BibleView {
+  private tab: BibleKind = 'character';
+  private query = '';
+  private category = '';
+  private selected: string | null = null;
+  private tabsEl: HTMLElement;
+  private search: HTMLInputElement;
+  private catSel: HTMLSelectElement;
+  private addBtn: HTMLButtonElement;
+  private suggestEl: HTMLElement;
+  private listEl: HTMLElement;
+  private detailEl: HTMLElement;
+  /** Edited values and the entity as it was when editing started (so a save only writes what changed). */
+  private draft: Draft | null = null;
+  private orig: Draft | null = null;
+  private saveBar: { bar: HTMLElement } | null = null;
+  visible = false;
+
+  constructor(
+    private root: HTMLElement,
+    private host: BibleViewHost,
+  ) {
+    root.classList.add('bible');
+    this.tabsEl = h('div', 'bible-tabs');
+    this.tabsEl.setAttribute('role', 'tablist');
+    const tools = h('div', 'bible-tools');
+    this.search = h('input', 'bible-input bible-search');
+    this.search.type = 'search';
+    this.search.placeholder = 'Hledat (jméno, popis, kategorie, alias)…';
+    this.search.setAttribute('aria-label', 'Hledat v Bibli');
+    this.search.addEventListener('input', () => {
+      this.query = this.search.value;
+      this.renderList();
+    });
+    this.catSel = h('select', 'bible-input');
+    this.catSel.setAttribute('aria-label', 'Filtrovat podle kategorie');
+    this.catSel.addEventListener('change', () => {
+      this.category = this.catSel.value;
+      this.renderList();
+    });
+    this.addBtn = btn('btn primary', '+');
+    this.addBtn.addEventListener('click', () => this.create(''));
+    tools.append(this.search, this.catSel, this.addBtn);
+    this.suggestEl = h('div', 'bible-suggest');
+    const body = h('div', 'bible-body');
+    this.listEl = h('div', 'bible-list');
+    this.listEl.setAttribute('role', 'list');
+    this.detailEl = h('div', 'bible-detail');
+    // Enter in a one-line field or Ctrl/Cmd+S saves the open entity (instead of the global "save project").
+    this.detailEl.addEventListener('keydown', (ev) => {
+      const t = ev.target as HTMLElement;
+      const isSaveKey = (ev.key === 's' || ev.key === 'S') && (ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey;
+      const isEnter = ev.key === 'Enter' && t instanceof HTMLInputElement && !ev.isComposing && !ev.shiftKey;
+      if (!isSaveKey && !isEnter) return;
+      if (!this.isDirty()) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.save();
+    });
+    body.append(this.listEl, this.detailEl);
+    root.replaceChildren(this.tabsEl, tools, this.suggestEl, body);
+  }
+
+  private get bible() {
+    return this.host.project().bible;
+  }
+
+  setVisible(v: boolean) {
+    this.visible = v;
+    if (v) this.render();
+  }
+
+  /** Opens the view on an entity (e.g. from the Scene Breakdown). */
+  async focus(entityId: string) {
+    const e = this.bible.entities.find((x) => x.id === entityId);
+    if (!e) return;
+    if (e.id !== this.selected && !(await this.confirmLeave())) return;
+    this.tab = e.kind;
+    this.selected = e.id;
+    this.query = '';
+    this.search.value = '';
+    this.category = '';
+    this.render();
+  }
+
+  /** Script / data changed elsewhere – refresh without disturbing what is being typed. */
+  refresh() {
+    if (!this.visible) return;
+    this.renderTabs();
+    this.renderCategories();
+    this.renderSuggestions();
+    this.renderList();
+    if (!this.detailEl.contains(document.activeElement) && !this.detailEl.querySelector('[data-sorting="1"]')) this.renderDetail();
+  }
+
+  private render() {
+    this.renderTabs();
+    this.renderCategories();
+    this.renderSuggestions();
+    this.renderList();
+    this.renderDetail();
+  }
+
+  // ------------------------------------------------------------------ draft (explicit save)
+
+  /** True when the open entity has edits that were not saved yet. */
+  isDirty(): boolean {
+    const d = this.draft;
+    const o = this.orig;
+    return !!d && !!o && DRAFT_FIELDS.some((f) => !sameField(d, o, f));
+  }
+
+  private entityOf(d: Draft | null): BibleEntity | undefined {
+    return d ? this.bible.entities.find((x) => x.id === d.id) : undefined;
+  }
+
+  /** Writes the changed fields into the project. Fields a colleague changed meanwhile and we didn't touch stay theirs. */
+  save() {
+    const d = this.draft;
+    const o = this.orig;
+    const e = this.entityOf(d);
+    if (!d || !o || !e || !this.isDirty()) return;
+    const name = d.name.trim();
+    if (!name) {
+      void notify('Jméno nesmí být prázdné.');
+      this.detailEl.querySelector<HTMLInputElement>('input[name="name"]')?.focus();
+      return;
+    }
+    const rate = parseAmount(d.dayRate);
+    if (rate === null) {
+      void notify('Denní sazba musí být číslo, např. 12 500.');
+      this.detailEl.querySelector<HTMLInputElement>('input[name="dayRate"]')?.focus();
+      return;
+    }
+    if (!sameField(d, o, 'name')) e.name = name;
+    if (!sameField(d, o, 'category')) e.category = d.category.trim();
+    if (!sameField(d, o, 'description')) e.description = d.description;
+    if (!sameField(d, o, 'aliases'))
+      e.aliases = [...new Set(d.aliases.split(',').map((x) => x.trim()).filter(Boolean))];
+    if (!sameField(d, o, 'images')) e.images = [...d.images];
+    if (!sameField(d, o, 'dayRate')) {
+      if (rate > 0) e.dayRate = rate;
+      else delete e.dayRate;
+    }
+    e.updatedAt = Date.now();
+    this.draft = this.orig = null;
+    this.host.change();
+    this.render();
+  }
+
+  /** Throws the edits away. */
+  discard() {
+    this.draft = this.orig = null;
+    this.renderDetail();
+  }
+
+  /**
+   * Before switching to another entity / tab / project or closing the app: offer to save the edits
+   * („Uložit“ / „Zahodit“). Returns false only when the save was refused (empty name).
+   */
+  async confirmLeave(): Promise<boolean> {
+    if (!this.isDirty()) {
+      this.draft = this.orig = null;
+      return true;
+    }
+    const e = this.entityOf(this.draft);
+    const save = await ask(`„${e?.name ?? ''}“ má neuložené změny. Uložit je?`, { ok: 'Uložit', cancel: 'Zahodit' });
+    if (save) {
+      this.save();
+      if (this.isDirty()) return false; // save refused (e.g. empty name) – stay
+    }
+    this.draft = this.orig = null;
+    return true;
+  }
+
+  private updateSaveBar() {
+    const bar = this.saveBar;
+    if (!bar) return;
+    // The bar appears only while there is something to save.
+    bar.bar.hidden = !this.isDirty();
+  }
+
+  // ------------------------------------------------------------------ parts
+
+  private renderTabs() {
+    const counts = Object.fromEntries(BIBLE_KINDS.map((k) => [k, this.bible.entities.filter((e) => e.kind === k).length]));
+    this.tabsEl.replaceChildren(
+      ...BIBLE_KINDS.map((k) => {
+        const b = btn('bible-tab', `${BIBLE_LABELS[k].plural} (${counts[k]})`);
+        b.setAttribute('role', 'tab');
+        b.setAttribute('aria-selected', String(this.tab === k));
+        b.style.setProperty('--kind', KIND_COLOR[k]);
+        b.addEventListener('click', async () => {
+          if (this.tab === k || !(await this.confirmLeave())) return;
+          this.tab = k;
+          this.selected = null;
+          this.category = '';
+          this.render();
+        });
+        return b;
+      }),
+    );
+    this.addBtn.textContent = `+ ${BIBLE_LABELS[this.tab].add}`;
+    this.addBtn.disabled = this.host.readOnly();
+  }
+
+  private renderCategories() {
+    const used = this.bible.entities.filter((e) => e.kind === this.tab).map((e) => e.category).filter(Boolean);
+    const all = [...new Set([...BIBLE_CATEGORIES[this.tab], ...used])];
+    if (this.category && !all.includes(this.category)) this.category = '';
+    this.catSel.replaceChildren(new Option('Všechny kategorie', ''), ...all.map((c) => new Option(c, c, false, c === this.category)));
+  }
+
+  private renderSuggestions() {
+    const el = this.suggestEl;
+    el.replaceChildren();
+    if (this.tab === 'prop' || this.host.readOnly()) {
+      el.hidden = true;
+      return;
+    }
+    const kind = this.tab;
+    const unknown = unknownInScript(this.host.scenes(), this.bible, kind);
+    el.hidden = !unknown.length;
+    if (!unknown.length) return;
+    el.append(h('span', 'bible-suggest-text', kind === 'character' ? `Ve scénáři jsou postavy, které v Bibli nejsou (${unknown.length}):` : `Ve scénáři jsou lokace, které v Bibli nejsou (${unknown.length}):`));
+    for (const n of unknown.slice(0, 12)) {
+      const c = btn('bible-chip add', `+ ${n}`, `Přidat ${n} do Bible`);
+      c.addEventListener('click', async () => {
+        if (!(await this.confirmLeave())) return;
+        const e = newEntity(kind, titleCase(n), { aliases: [n] });
+        this.bible.entities.push(e);
+        // Link it to every scene it appears in.
+        for (const s of this.host.scenes()) {
+          const names = kind === 'character' ? s.characters : [s.location];
+          if (names.includes(n)) link(this.bible, s.id, e.id);
+        }
+        this.selected = e.id;
+        this.host.change();
+        this.render();
+      });
+      el.append(c);
+    }
+    const all = btn('btn', 'Přidat všechny a propojit se scénami');
+    all.addEventListener('click', () => {
+      const r = linkAllDetected(this.bible, this.host.scenes(), [kind]);
+      this.host.change();
+      this.render();
+      void notify(`Přidáno do Bible: ${r.created}, propojení se scénami: ${r.linked}.`);
+    });
+    el.append(all);
+  }
+
+  private filtered(): BibleEntity[] {
+    const q = this.query.trim().toLocaleLowerCase('cs');
+    return this.bible.entities
+      .filter((e) => e.kind === this.tab)
+      .filter((e) => !this.category || e.category === this.category)
+      .filter((e) => !q || [e.name, e.description, e.category, ...e.aliases].join(' ').toLocaleLowerCase('cs').includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name, 'cs'));
+  }
+
+  private renderList() {
+    const list = this.filtered();
+    const scenes = this.host.scenes();
+    if (!list.length) {
+      this.listEl.replaceChildren(
+        h(
+          'p',
+          'bible-empty',
+          this.query || this.category
+            ? 'Nic nenalezeno.'
+            : this.tab === 'prop'
+              ? 'Zatím žádné rekvizity. Přidejte je tlačítkem nahoře nebo v Rozpisu scény.'
+              : `Zatím prázdné. Přidejte ${this.tab === 'character' ? 'postavu' : 'lokaci'} tlačítkem nahoře, nebo je převezměte ze scénáře.`,
+        ),
+      );
+      return;
+    }
+    this.listEl.replaceChildren(
+      ...list.map((e) => {
+        const n = scenesOf(e, this.bible, scenes).length;
+        const item = btn('bible-item' + (e.id === this.selected ? ' selected' : ''), '');
+        item.setAttribute('role', 'listitem');
+        const text = h('span', 'bible-item-text');
+        text.append(h('strong', '', e.name || 'Bez jména'), h('span', 'muted small', [e.category, `${n} ${n === 1 ? 'scéna' : n >= 2 && n <= 4 ? 'scény' : 'scén'}`].filter(Boolean).join(' · ')));
+        item.append(avatar(e), text);
+        item.addEventListener('click', async () => {
+          if (e.id === this.selected || !(await this.confirmLeave())) return;
+          this.selected = e.id;
+          this.renderList();
+          this.renderDetail();
+        });
+        return item;
+      }),
+    );
+  }
+
+  private async create(name: string) {
+    if (this.host.readOnly() || !(await this.confirmLeave())) return;
+    const e = newEntity(this.tab, name || BIBLE_LABELS[this.tab].add, this.category ? { category: this.category } : {});
+    this.bible.entities.push(e);
+    this.selected = e.id;
+    this.host.change();
+    this.render();
+    requestAnimationFrame(() => {
+      const input = this.detailEl.querySelector<HTMLInputElement>('input[name="name"]');
+      input?.focus();
+      input?.select();
+    });
+  }
+
+  private renderDetail() {
+    const d = this.detailEl;
+    const e = this.bible.entities.find((x) => x.id === this.selected && x.kind === this.tab);
+    this.saveBar = null;
+    if (!e) {
+      this.draft = this.orig = null;
+      d.replaceChildren(h('p', 'bible-empty', 'Vyberte položku vlevo, nebo vytvořte novou.'));
+      return;
+    }
+    const ro = this.host.readOnly();
+    if (ro || this.draft?.id !== e.id) this.draft = this.orig = null;
+    if (!this.draft) {
+      this.draft = toDraft(e);
+      this.orig = toDraft(e);
+    }
+    const dr = this.draft;
+    const edited = () => this.updateSaveBar();
+
+    const head = h('div', 'bible-detail-head');
+    head.append(avatar({ ...e, name: dr.name, images: dr.images }, 'bible-avatar big'), h('span', 'bible-kind', BIBLE_LABELS[e.kind].one));
+    d.replaceChildren(head);
+
+    const field = (label: string, control: HTMLElement) => {
+      // <label> only around a single form control – a label around buttons would forward clicks to the first one.
+      const isControl = control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement || control instanceof HTMLSelectElement;
+      const l = h(isControl ? 'label' : 'div', 'bible-field');
+      l.append(h('span', '', label), control);
+      d.append(l);
+    };
+
+    const name = h('input', 'bible-input');
+    name.name = 'name';
+    name.value = dr.name;
+    name.disabled = ro;
+    name.addEventListener('input', () => {
+      dr.name = name.value;
+      edited();
+    });
+    field('Jméno', name);
+
+    const cat = h('input', 'bible-input');
+    cat.value = dr.category;
+    cat.disabled = ro;
+    const dl = h('datalist');
+    dl.id = `bible-cats-${e.kind}`;
+    for (const c of BIBLE_CATEGORIES[e.kind]) dl.append(new Option(c));
+    cat.setAttribute('list', dl.id);
+    cat.addEventListener('input', () => {
+      dr.category = cat.value;
+      edited();
+    });
+    field('Kategorie', cat);
+    d.append(dl);
+
+    const desc = h('textarea', 'bible-input');
+    desc.rows = 5;
+    desc.value = dr.description;
+    desc.disabled = ro;
+    desc.placeholder =
+      e.kind === 'character' ? 'Věk, povaha, motivace, oblouk postavy…' : e.kind === 'location' ? 'Jak místo vypadá, atmosféra, kde se točí…' : 'Popis, kde se používá, kdo ji má…';
+    desc.addEventListener('input', () => {
+      dr.description = desc.value;
+      edited();
+    });
+    field('Popis', desc);
+
+    // Day rate for the Production Budget (× shooting days the entity appears in).
+    if (e.kind !== 'prop') {
+      const rate = h('input', 'bible-input');
+      rate.name = 'dayRate';
+      rate.inputMode = 'decimal';
+      rate.value = dr.dayRate;
+      rate.disabled = ro;
+      rate.placeholder = e.kind === 'character' ? 'Honorář herce za natáčecí den' : 'Pronájem lokace za natáčecí den';
+      rate.addEventListener('input', () => {
+        dr.dayRate = rate.value;
+        edited();
+      });
+      field(`Denní sazba (${this.host.project().budget.currency}) – pro rozpočet × natáčecí dny`, rate);
+    }
+
+    if (e.kind !== 'prop') {
+      const al = h('input', 'bible-input');
+      al.value = dr.aliases;
+      al.disabled = ro;
+      al.placeholder = e.kind === 'character' ? 'Jak se postava píše ve scénáři: PETR, PETŘÍK' : 'Jak se lokace píše v záhlaví: KAVÁRNA U MOSTU';
+      al.addEventListener('input', () => {
+        dr.aliases = al.value;
+        edited();
+      });
+      field(e.kind === 'character' ? 'Jména ve scénáři (aliasy)' : 'Názvy v záhlaví scén (aliasy)', al);
+    }
+
+    // Images (first = avatar) – also part of the draft
+    const gal = h('div', 'bible-gallery');
+    dr.images.forEach((src, i) => {
+      const t = h('figure', 'bible-thumb img' + (i === 0 ? ' main' : ''));
+      const img = h('img');
+      img.src = src;
+      img.alt = '';
+      img.draggable = false;
+      t.append(img);
+      if (!ro) {
+        t.title = 'Přetažením změníte pořadí';
+        const av = btn('bible-thumb-btn avatar-btn', '', i === 0 ? 'Avatar' : 'Použít jako avatar');
+        av.innerHTML = AVATAR_ICON;
+        av.title = i === 0 ? 'Avatar (první obrázek)' : 'Použít jako avatar';
+        av.setAttribute('aria-pressed', String(i === 0));
+        av.addEventListener('click', () => {
+          if (i === 0) return;
+          dr.images.unshift(...dr.images.splice(i, 1));
+          this.renderDetail();
+        });
+        const del = btn('bible-thumb-btn del', '×', 'Odebrat obrázek');
+        del.addEventListener('click', () => {
+          dr.images.splice(i, 1);
+          this.renderDetail();
+        });
+        t.append(av, del);
+      }
+      gal.append(t);
+    });
+    if (!ro) {
+      const add = btn('bible-thumb add', '+ Obrázek', 'Přidat obrázky');
+      add.addEventListener('click', async () => {
+        try {
+          const imgs = await pickImages(800);
+          if (!imgs.length || this.draft !== dr) return;
+          dr.images.push(...imgs);
+          this.renderDetail();
+        } catch (err) {
+          void notify(`Obrázek se nepodařilo načíst.\n${err instanceof Error ? err.message : String(err)}`);
+        }
+      });
+      gal.append(add);
+      // Drag & drop reordering (mouse / pen: drag; touch: long-press). The first image is the avatar.
+      if (dr.images.length > 1) {
+        enableSortable(gal, {
+          item: '.bible-thumb.img',
+          ignore: 'button',
+          layout: 'grid',
+          scroller: this.detailEl,
+          onDrop: (from, to) => {
+            dr.images.splice(to, 0, ...dr.images.splice(from, 1));
+            this.renderDetail();
+          },
+        });
+      }
+    }
+    field(e.kind === 'character' ? 'Obrázky (první = avatar)' : 'Obrázky', gal);
+
+    // Save bar: nothing above changes the project until „Uložit“ (Enter in a field / Ctrl+S).
+    if (!ro) {
+      const bar = h('div', 'bible-savebar');
+      const status = h('span', 'bible-save-status', 'Neuložené změny');
+      const cancel = btn('btn', 'Zrušit změny');
+      cancel.addEventListener('click', () => this.discard());
+      const save = btn('btn primary', 'Uložit');
+      save.addEventListener('click', () => this.save());
+      bar.append(status, h('span', 'spacer'), cancel, save);
+      d.append(bar);
+      this.saveBar = { bar };
+      this.updateSaveBar();
+    }
+
+    // Scenes
+    const sc = scenesOf(e, this.bible, this.host.scenes());
+    const sl = h('div', 'bible-scenes');
+    if (!sc.length) sl.append(h('p', 'muted small', 'Zatím v žádné scéně. Přiřadíte ji v Rozpisu scény.'));
+    for (const { scene, linked, detected } of sc) {
+      const row = h('div', 'bible-scene');
+      const open = btn('bible-scene-open', `${scene.label}. ${scene.heading}`);
+      open.addEventListener('click', () => this.host.openScene(scene.id));
+      row.append(open, h('span', 'muted small', linked ? (detected ? 'přiřazeno · ve scénáři' : 'přiřazeno') : 've scénáři'));
+      if (!linked && !ro) {
+        const l = btn('btn small-btn', 'Propojit');
+        l.addEventListener('click', () => {
+          link(this.bible, scene.id, e.id);
+          this.host.change();
+          this.renderDetail();
+        });
+        row.append(l);
+      }
+      sl.append(row);
+    }
+    field(`Scény (${sc.length})`, sl);
+
+    if (!ro) {
+      const del = btn('btn danger', `Smazat ${BIBLE_LABELS[e.kind].one.toLowerCase()}`);
+      del.addEventListener('click', async () => {
+        if (!(await ask(`Smazat „${e.name}“ z Bible? Odeberou se i její přiřazení ke scénám (text scénáře zůstane).`))) return;
+        removeEntity(this.bible, e.id);
+        this.selected = null;
+        this.draft = this.orig = null;
+        this.host.change();
+        this.render();
+      });
+      d.append(del);
+    }
+  }
+}

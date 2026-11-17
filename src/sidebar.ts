@@ -1,0 +1,188 @@
+import { SceneInfo } from './scenes';
+import { PlotLine } from './types';
+import { enableSortable, isSorting } from './sortable';
+import { showContextMenu } from './contextmenu';
+
+export interface SidebarEvents {
+  select(id: string): void;
+  /** Scene indices (see moveScene). */
+  move(from: number, to: number): void;
+  remove(index: number): void;
+}
+
+export class Sidebar {
+  private list: HTMLUListElement;
+  private q: HTMLInputElement;
+  private charSel: HTMLSelectElement;
+  private locSel: HTMLSelectElement;
+  private count: HTMLElement;
+  private scenes: SceneInfo[] = [];
+  private plot: PlotLine[] = [];
+  private visible: SceneInfo[] = [];
+  private activeIndex = -1;
+
+  constructor(host: HTMLElement, private ev: SidebarEvents) {
+    host.innerHTML = `
+      <div class="sb-head"><strong>Scény</strong><span class="sb-count"></span></div>
+      <div class="sb-filters">
+        <input type="search" class="sb-q" placeholder="Hledat ve scénách…" aria-label="Hledat ve scénách" />
+        <div class="sb-row">
+          <select class="sb-char" aria-label="Filtrovat podle postavy"><option value="">Všechny postavy</option></select>
+          <select class="sb-loc" aria-label="Filtrovat podle lokace"><option value="">Všechny lokace</option></select>
+        </div>
+      </div>
+      <ul class="scene-list" aria-label="Seznam scén"></ul>`;
+    this.list = host.querySelector('.scene-list')!;
+    this.q = host.querySelector('.sb-q')!;
+    this.charSel = host.querySelector('.sb-char')!;
+    this.locSel = host.querySelector('.sb-loc')!;
+    this.count = host.querySelector('.sb-count')!;
+
+    this.q.addEventListener('input', () => this.renderList());
+    this.charSel.addEventListener('change', () => this.renderList());
+    this.locSel.addEventListener('change', () => this.renderList());
+
+    this.list.addEventListener('click', (e) => {
+      const t = e.target as HTMLElement;
+      const li = t.closest<HTMLElement>('.scene-item');
+      if (!li) return;
+      const idx = Number(li.dataset.index);
+      const pos = this.visible.findIndex((s) => s.index === idx);
+      if (t.closest('.up')) {
+        if (pos > 0) this.ev.move(idx, this.visible[pos - 1].index);
+      } else if (t.closest('.down')) {
+        if (pos >= 0 && pos < this.visible.length - 1) this.ev.move(idx, this.visible[pos + 1].index);
+      } else if (t.closest('.scene-main')) {
+        this.ev.select(this.scenes[idx].id);
+      }
+    });
+
+    enableSortable(this.list, {
+      item: '.scene-item',
+      handle: '.drag-handle',
+      ignore: '.reorder button',
+      layout: 'list',
+      scroller: this.list,
+      onDrop: (fp, tp) => {
+        const f = this.visible[fp]?.index;
+        const to = this.visible[tp]?.index;
+        if (f !== undefined && to !== undefined && f !== to) this.ev.move(f, to);
+      },
+      onPress: (pos, x, y) => {
+        const s = this.visible[pos];
+        if (s) this.openMenu(s, x, y);
+      },
+    });
+
+    this.list.addEventListener('contextmenu', (e) => {
+      const li = (e.target as HTMLElement).closest<HTMLElement>('.scene-item');
+      if (!li || isSorting(this.list) || (e as PointerEvent).pointerType === 'touch') return;
+      e.preventDefault();
+      const s = this.scenes[Number(li.dataset.index)];
+      if (s) this.openMenu(s, e.clientX, e.clientY);
+    });
+  }
+
+  private openMenu(s: SceneInfo, x: number, y: number) {
+    showContextMenu(x, y, [
+      { label: 'Přejít na scénu', action: () => this.ev.select(s.id) },
+      { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.index) },
+    ]);
+  }
+
+  update(scenes: SceneInfo[], plot: PlotLine[], activeIndex: number) {
+    this.scenes = scenes;
+    this.plot = plot;
+    this.activeIndex = activeIndex;
+    if (isSorting(this.list)) return; // re-rendered after the drop
+    this.fillSelect(this.charSel, 'Všechny postavy', scenes.flatMap((s) => s.characters));
+    this.fillSelect(this.locSel, 'Všechny lokace', scenes.map((s) => s.location));
+    this.renderList();
+  }
+
+  setActive(index: number) {
+    if (index === this.activeIndex) return;
+    this.activeIndex = index;
+    for (const li of Array.from(this.list.children) as HTMLElement[]) {
+      const on = Number(li.dataset.index) === index;
+      li.classList.toggle('active', on);
+      if (on) li.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  private fillSelect(sel: HTMLSelectElement, allLabel: string, values: string[]) {
+    const uniq = [...new Set(values.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'cs'));
+    const key = uniq.join('\u0000');
+    if (sel.dataset.key === key) return;
+    sel.dataset.key = key;
+    const current = sel.value;
+    sel.replaceChildren(new Option(allLabel, ''), ...uniq.map((v) => new Option(v, v)));
+    sel.value = uniq.includes(current) ? current : '';
+  }
+
+  private renderList() {
+    const q = this.q.value.trim().toLocaleUpperCase('cs');
+    const ch = this.charSel.value;
+    const loc = this.locSel.value;
+    this.visible = this.scenes.filter(
+      (s) =>
+        (!ch || s.characters.includes(ch)) &&
+        (!loc || s.location === loc) &&
+        (!q ||
+          s.heading.includes(q) ||
+          s.characters.some((c) => c.includes(q)) ||
+          s.synopsis.toLocaleUpperCase('cs').includes(q)),
+    );
+    const filtered = this.visible.length !== this.scenes.length;
+    this.count.textContent = filtered ? `${this.visible.length} / ${this.scenes.length}` : String(this.scenes.length);
+
+    if (!this.scenes.length) {
+      const li = document.createElement('li');
+      li.className = 'sb-empty';
+      li.textContent = 'Zatím žádné scény. Začněte řádek „INT.“ nebo „EXT.“, případně Ctrl+1.';
+      this.list.replaceChildren(li);
+      return;
+    }
+
+    this.list.replaceChildren(
+      ...this.visible.map((s) => {
+        const li = document.createElement('li');
+        li.className = 'scene-item' + (s.index === this.activeIndex ? ' active' : '');
+        li.dataset.index = String(s.index);
+        const color = this.plot.find((p) => p.id === s.color)?.color;
+        if (color) li.style.setProperty('--c', color);
+
+        const handle = button('drag-handle', '⠿', 'Přetáhnout scénu');
+        const main = document.createElement('button');
+        main.type = 'button';
+        main.className = 'scene-main';
+        const num = span('num', s.label);
+        const heading = span('heading', s.heading);
+        main.append(num, heading);
+        if (s.characters.length) main.append(span('chars', s.characters.join(', ')));
+
+        const reorder = document.createElement('div');
+        reorder.className = 'reorder';
+        reorder.append(button('up', '▲', 'Posunout nahoru'), button('down', '▼', 'Posunout dolů'));
+        li.append(handle, main, reorder);
+        return li;
+      }),
+    );
+  }
+}
+
+function span(cls: string, text: string): HTMLSpanElement {
+  const s = document.createElement('span');
+  s.className = cls;
+  s.textContent = text;
+  return s;
+}
+
+function button(cls: string, text: string, label: string): HTMLButtonElement {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = cls;
+  b.textContent = text;
+  b.setAttribute('aria-label', label);
+  return b;
+}

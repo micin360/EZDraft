@@ -1,0 +1,637 @@
+/**
+ * Google account + live collaboration.
+ *
+ * Storage is handled by ProjectStore (local disk / Google Drive). This controller only adds:
+ *  - Google sign-in (identity + Drive access)
+ *  - sharing: the owner shares the open project -> a temporary live copy is created in Firestore,
+ *    colleagues join via link (view / edit), presence avatars and cursors; the owner's app keeps
+ *    autosaving the merged result to the project's own location. "Ukončit sdílení" deletes the
+ *    live copy from Firebase again.
+ * Without a Firebase configuration everything stays offline.
+ */
+import * as Y from 'yjs';
+import { newProject, Project } from '../types';
+import type { ScriptEditor } from '../editor';
+import { cloudConfig } from './config';
+import { CloudUser, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
+import { CollabSession } from './session';
+import { SyncEngine } from './engine';
+import { clientId, colorFor, LocalTransport, Peer } from './transport';
+import {
+  CloudProjectInfo,
+  createCloudProject,
+  deleteCloudProject,
+  FirestoreTransport,
+  joinCloudProject,
+  LinkAccess,
+  listCloudProjects,
+  parseShareLink,
+  Role,
+  setLinkAccess,
+  shareLink,
+} from './firestore';
+import { CursorLayer, renderAvatars } from './cursors';
+import { db, getDoc, putDoc } from '../local/db';
+import { connectivity } from '../local/connectivity';
+import { sameShared } from '../local/merge';
+import { MenuItem, showContextMenu } from '../contextmenu';
+import { ask, notify } from '../fileio';
+import { getAuthor } from '../identity';
+
+export interface CloudHost {
+  editor: ScriptEditor;
+  paperWrap: HTMLElement;
+  project(): Project;
+  /** A colleague's shared project was opened (it has no location of its own yet). */
+  loadShared(p: Project, title: string): void;
+  /** Merge collaborators' changes into the open document. */
+  applyRemote(p: Project): void;
+  setReadOnly(ro: boolean): void;
+  /** Account / session changed – window title, status bar, Hub. */
+  stateChanged(): void;
+  /** Owner started / ended sharing: store it in the project (it is then autosaved). */
+  setShare(share: { pid: string; owner: string } | null): void;
+  openHub(): void;
+  /** Keeps a version that can't be merged automatically as a separate project. */
+  saveConflictCopy(p: Project): Promise<void>;
+}
+
+export interface SessionInfo {
+  pid: string | null;
+  title: string;
+  role: Role;
+  link: LinkAccess;
+  local: boolean;
+  ownerName: string;
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function btn(cls: string, text: string): HTMLButtonElement {
+  const b = h('button', cls, text);
+  b.type = 'button';
+  return b;
+}
+
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export class CloudController {
+  user: CloudUser | null = null;
+  session: CollabSession | null = null;
+  info: SessionInfo | null = null;
+  private cursors: CursorLayer;
+  private dataTimer = 0;
+  private status: 'online' | 'offline' | 'error' = 'online';
+  private statusMsg = '';
+  private accountEl = document.getElementById('account')!;
+  private presenceEl = document.getElementById('presence')!;
+  private statusEl = document.getElementById('cloud-status')!;
+  private dlg: HTMLDialogElement;
+  private listeners: (() => void)[] = [];
+  private watching = false;
+  /** A colleague's shared project was open before a restart – reconnect after sign-in. */
+  pendingShared: string | null = null;
+
+  constructor(private host: CloudHost) {
+    this.cursors = new CursorLayer(host.editor, host.paperWrap);
+    this.dlg = h('dialog', 'cloud-dialog');
+    this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
+    document.body.append(this.dlg);
+    this.renderAccount();
+    this.renderStatus();
+  }
+
+  async init() {
+    const params = new URLSearchParams(location.search);
+    const room = params.get('collab');
+    if (room) {
+      await this.startLocal(room, params.has('host'));
+      return;
+    }
+    if (cloudConfig && wasSignedIn()) await this.watch();
+  }
+
+  private async watch() {
+    if (this.watching) return;
+    this.watching = true;
+    let first = true;
+    try {
+      await watchUser((u) => {
+        this.user = u;
+        this.renderAccount();
+        this.renderStatus();
+        if (u && first) void this.reconnect();
+        first = false;
+      });
+    } catch (e) {
+      this.setStatus('error', errMsg(e));
+    }
+  }
+
+  /** Reopens the live copy of the open project (owner) or a colleague's project after a restart. */
+  async reconnect() {
+    if (!this.user || this.session) return;
+    const share = this.host.project().share;
+    if (share && share.owner === this.user.uid) await this.openCloud(share.pid, true);
+    else if (this.pendingShared) await this.openCloud(this.pendingShared);
+  }
+
+  // ------------------------------------------------------------------ Hub / app API
+
+  subscribe(fn: () => void) {
+    this.listeners.push(fn);
+  }
+
+  private emit() {
+    for (const fn of this.listeners) fn();
+  }
+
+  get configured(): boolean {
+    return !!cloudConfig;
+  }
+
+  get hasDrive(): boolean {
+    return !!this.user && hasDriveAccess();
+  }
+
+  get active(): boolean {
+    return !!this.session;
+  }
+
+  /** Viewing / editing someone else's shared project (it is saved in their copy, not ours). */
+  get isGuest(): boolean {
+    return !!this.info && !this.info.local && this.info.role !== 'owner';
+  }
+
+  signInInteractive(): Promise<void> {
+    return this.doSignIn();
+  }
+
+  /** Projects colleagues shared with me – from the server, or (offline) the ones kept locally. */
+  async listShared(): Promise<CloudProjectInfo[]> {
+    if (!this.user) return [];
+    const uid = this.user.uid;
+    try {
+      if (!connectivity.online) throw new Error('offline');
+      return (await listCloudProjects(this.user)).filter((p) => p.owner !== uid);
+    } catch {
+      try {
+        const rows = await db.docs.where('key').startsWith('share:').toArray();
+        return rows
+          .map((r) => (r.info as { info: CloudProjectInfo } | undefined)?.info)
+          .filter((p): p is CloudProjectInfo => !!p && p.owner !== uid);
+      } catch {
+        return [];
+      }
+    }
+  }
+
+  /** Every local script edit (synchronous, keeps the shared text in step with the DOM). */
+  localEdit() {
+    this.session?.pushBlocks(this.host.editor.getBlocks());
+  }
+
+  /** Anything in the project changed. */
+  changed() {
+    if (!this.session) return;
+    clearTimeout(this.dataTimer);
+    this.dataTimer = window.setTimeout(() => {
+      this.session?.pushBlocks(this.host.editor.getBlocks());
+      this.session?.pushData(this.host.project());
+    }, 150);
+  }
+
+  caret() {
+    this.session?.setCursor(this.host.editor.selectionInfo());
+  }
+
+  setView(v: string) {
+    this.session?.setView(v);
+  }
+
+  layout() {
+    this.cursors.render();
+  }
+
+  // ------------------------------------------------------------------ sessions
+
+  private me() {
+    const uid = this.user?.uid ?? clientId;
+    return {
+      uid,
+      name: this.user?.name || getAuthor() || 'Host',
+      photo: this.user?.photo ?? null,
+      color: colorFor(uid + clientId),
+    };
+  }
+
+  private events() {
+    return {
+      remote: () => {
+        const s = this.session;
+        if (!s) return;
+        // Local changes not yet pushed go first, so nothing of ours is overwritten.
+        s.pushBlocks(this.host.editor.getBlocks());
+        s.pushData(this.host.project());
+        this.host.applyRemote(s.read(this.host.project()));
+        this.cursors.render();
+      },
+      peers: (p: Peer[]) => {
+        renderAvatars(this.presenceEl, p);
+        this.cursors.set(p);
+      },
+      status: (st: 'online' | 'offline' | 'error', m?: string) => this.setStatus(st, m),
+      gone: () => {
+        const pid = this.info?.pid;
+        const own = this.info?.role === 'owner';
+        void this.leave().then(() => {
+          if (pid) void this.sharedGone(pid, own);
+        });
+      },
+    };
+  }
+
+  async leave() {
+    const s = this.session;
+    if (!s) return;
+    clearTimeout(this.dataTimer);
+    s.pushBlocks(this.host.editor.getBlocks());
+    s.pushData(this.host.project());
+    this.session = null;
+    this.info = null;
+    await s.stop().catch(() => undefined);
+    this.cursors.clear();
+    renderAvatars(this.presenceEl, []);
+    this.host.setReadOnly(false);
+    this.host.stateChanged();
+    this.renderStatus();
+    this.renderAccount();
+  }
+
+  /** Local real-time session between windows of this browser (?collab=room[&host]) – for testing. */
+  async startLocal(room: string, isHost: boolean) {
+    await this.leave();
+    const s = new CollabSession(new LocalTransport(room), 'editor', this.me(), this.events());
+    this.session = s;
+    await s.start(isHost ? this.host.project() : undefined);
+    if (s.isEmpty()) {
+      await this.leave();
+      void notify(`V místnosti „${room}“ zatím nikdo není. Otevřete ji nejdřív v okně s parametrem &host.`);
+      return;
+    }
+    this.info = { pid: null, title: `Místnost ${room}`, role: 'editor', link: 'edit', local: true, ownerName: '' };
+    this.host.loadShared(s.read(this.host.project()), this.info.title);
+    this.host.stateChanged();
+    this.renderStatus();
+  }
+
+  /**
+   * Opens a live shared project – offline-first:
+   *  - with a local copy (IndexedDB) it opens instantly, edits are queued and the connection is
+   *    made in the background (merged on arrival)
+   *  - without one it has to load from the server first
+   * `own`: the owner opening their own shared project (it keeps its location; changes made in the
+   * file outside the session are merged in instead of being overwritten).
+   */
+  async openCloud(pid: string, own = false) {
+    if (!this.user) return void notify('Nejdřív se přihlaste účtem Google.');
+    await this.leave();
+    this.pendingShared = null;
+    try {
+      // Share info: from the server when possible, otherwise the cached copy (offline).
+      const cached = (await getDoc(`share:${pid}`))?.info as { info: CloudProjectInfo; role: Role } | undefined;
+      let info: CloudProjectInfo;
+      let role: Role;
+      try {
+        if (!connectivity.online) throw new Error('offline');
+        ({ info, role } = await joinCloudProject(this.user, pid));
+        await putDoc({ key: `share:${pid}`, info: { info, role } });
+      } catch (e) {
+        if (/neexistuje|smazán|vypnul|přístup/.test(errMsg(e))) throw e;
+        if (!cached) throw new Error('Jste offline a tento sdílený projekt zatím v zařízení uložený není.');
+        ({ info, role } = cached);
+      }
+
+      const s = new CollabSession(new FirestoreTransport(pid, this.user, role !== 'viewer'), role, this.me(), this.events(), pid);
+      this.session = s;
+      this.info = { pid, title: info.title, role, link: info.link, local: false, ownerName: info.ownerName };
+      this.host.setReadOnly(role === 'viewer');
+
+      if (await s.loadPersisted()) {
+        // Instant, works offline.
+        s.markReady();
+        if (own) this.reconcileOwner(s);
+        else this.host.loadShared(s.read(newProject()), info.title);
+        this.setStatus(connectivity.online ? 'online' : 'offline');
+        void s.connectInBackground().then(() => this.renderStatus());
+      } else {
+        if (!connectivity.online) throw new Error('Jste offline a tento sdílený projekt zatím v zařízení uložený není.');
+        await s.start();
+        this.setStatus('online');
+        if (own) {
+          const file = this.host.project();
+          const server = s.read(file);
+          // No common history with this device: never overwrite the file silently.
+          if (!sameShared(file, server)) await this.host.saveConflictCopy(file);
+          this.host.applyRemote(server);
+        } else this.host.loadShared(s.read(newProject()), info.title);
+      }
+      this.host.stateChanged();
+      this.renderStatus();
+      this.renderAccount();
+    } catch (e) {
+      await this.leave();
+      if (/neexistuje|smazán/.test(errMsg(e))) return this.sharedGone(pid, own);
+      void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
+    }
+  }
+
+  /**
+   * Owner: the project file may contain edits made outside the session (offline, signed out …).
+   * When the file is newer than the local shared copy, its differences are replayed as local edits
+   * (and queued); otherwise the shared copy is newer and wins.
+   */
+  private reconcileOwner(s: CollabSession) {
+    const file = this.host.project();
+    const shared = s.read(file);
+    if (!sameShared(file, shared) && (file.rev?.updatedAt ?? 0) > s.persistedAt) {
+      s.pushBlocks(file.blocks);
+      s.pushData(file);
+      this.host.applyRemote(s.read(file));
+    } else {
+      this.host.applyRemote(shared);
+    }
+  }
+
+  /** The shared copy no longer exists on the server. */
+  private async sharedGone(pid: string, own: boolean) {
+    await CollabSession.forget(pid);
+    if (own) {
+      // Sharing ended elsewhere – keep working with the project file.
+      this.host.setShare(null);
+    } else {
+      void notify('Sdílení tohoto projektu skončilo (vlastník ho ukončil). Vaše místní kopie zůstává otevřená – uložit si ji můžete přes Soubor → Uložit jako.');
+    }
+  }
+
+  /** Owner: share the open project (creates the temporary live copy in Firestore). */
+  async startSharing() {
+    if (!this.user) return void notify('Pro sdílení se nejdřív přihlaste účtem Google (tlačítko vpravo nahoře).');
+    if (this.info && !this.info.local) return this.openShare();
+    try {
+      const p = this.host.project();
+      const eng = new SyncEngine();
+      eng.seed(p);
+      const title = p.meta.title.trim() || 'Bez názvu';
+      const pid = await createCloudProject(this.user, title, Y.encodeStateAsUpdate(eng.doc));
+      eng.doc.destroy();
+      this.host.setShare({ pid, owner: this.user.uid });
+      await this.openCloud(pid, true);
+      this.openShare();
+    } catch (e) {
+      void notify(`Sdílení se nepodařilo zapnout.\n${errMsg(e)}`);
+    }
+  }
+
+  /** Owner: end sharing – the live copy is deleted from Firebase, the project stays where it is saved. */
+  async stopSharing() {
+    const info = this.info;
+    if (!info?.pid || info.role !== 'owner') return;
+    const ok = await ask(
+      'Ukončit sdílení?\n\nKolegové ztratí přístup a živá kopie projektu se smaže z Firebase. Projekt (včetně jejich dosavadních úprav) zůstane uložený u vás.',
+    );
+    if (!ok) return;
+    const pid = info.pid;
+    try {
+      await this.leave();
+      this.host.setShare(null);
+      await CollabSession.forget(pid);
+      await deleteCloudProject(pid);
+      if (this.dlg.open) this.dlg.close();
+    } catch (e) {
+      void notify(`Ukončení sdílení se nepodařilo dokončit.\n${errMsg(e)}`);
+    }
+  }
+
+  // ------------------------------------------------------------------ UI
+
+  private setStatus(s: 'online' | 'offline' | 'error', message?: string) {
+    this.status = s;
+    this.statusMsg = message ?? '';
+    this.renderStatus();
+  }
+
+  private renderStatus() {
+    const el = this.statusEl;
+    if (!this.info) {
+      el.hidden = true;
+      return;
+    }
+    const role = this.info.role === 'viewer' ? 'jen pro čtení' : this.info.role === 'owner' ? 'sdílíte' : 'úpravy';
+    const where = this.info.local ? 'Lokální spolupráce' : this.info.role === 'owner' ? 'Sdíleno živě' : `Sdílí ${this.info.ownerName || 'kolega'}`;
+    const st = this.status === 'online' ? 'synchronizováno' : this.status === 'offline' ? 'offline – změny se odešlou po připojení' : `chyba: ${this.statusMsg}`;
+    el.hidden = false;
+    el.textContent = `👥 ${where} · ${role} · ${st}`;
+    el.dataset.state = this.status;
+  }
+
+  /** Items for the "Soubor" menu. */
+  shareMenuItems(): MenuItem[] {
+    const owner = this.info?.role === 'owner' && !this.info.local;
+    const items: MenuItem[] = [];
+    if (this.isGuest) items.push({ label: 'Odpojit se od sdíleného projektu', action: () => void this.leave() });
+    else items.push({ label: owner ? 'Sdílení…' : 'Sdílet s kolegy…', disabled: !this.configured, action: () => void this.startSharing() });
+    if (owner) items.push({ label: 'Ukončit sdílení', danger: true, action: () => void this.stopSharing() });
+    items.push({ label: 'Otevřít sdílený odkaz…', disabled: !this.configured, action: () => this.openSharedPrompt() });
+    return items;
+  }
+
+  private renderAccount() {
+    this.emit();
+    const el = this.accountEl;
+    el.replaceChildren();
+    if (!cloudConfig && !this.info?.local) {
+      const b = btn('btn', '☁ Cloud');
+      b.title = 'Přihlášení přes Google, Google Disk a spolupráce v reálném čase';
+      b.addEventListener('click', () => this.showNotConfigured());
+      el.append(b);
+      return;
+    }
+    if (!this.user) {
+      const b = btn('btn', '☁ Přihlásit se');
+      b.addEventListener('click', () => void this.doSignIn());
+      el.append(b);
+      return;
+    }
+    const b = btn('btn account-btn', '');
+    if (this.user.photo) {
+      const img = h('img', 'account-photo');
+      img.src = this.user.photo;
+      img.alt = '';
+      img.referrerPolicy = 'no-referrer';
+      b.append(img);
+    }
+    b.append(document.createTextNode(this.user.name.split(' ')[0]));
+    if (!hasDriveAccess()) b.append(document.createTextNode(' ⚠'));
+    b.setAttribute('aria-label', `Účet ${this.user.name}`);
+    b.addEventListener('click', () => {
+      const r = b.getBoundingClientRect();
+      const items: MenuItem[] = [];
+      if (!hasDriveAccess()) items.push({ label: '⚠ Povolit přístup ke Google Disku', action: () => void this.doSignIn() });
+      items.push({ label: 'Projekty…', action: () => this.host.openHub() });
+      items.push({ separator: true, label: '' }, ...this.shareMenuItems(), { separator: true, label: '' });
+      items.push({ label: `Odhlásit (${this.user!.email})`, action: () => void this.doSignOut() });
+      showContextMenu(r.left, r.bottom + 4, items);
+    });
+    el.append(b);
+  }
+
+  private async doSignIn() {
+    try {
+      this.user = await signIn();
+      this.renderAccount();
+      await this.watch();
+    } catch (e) {
+      void notify(`Přihlášení se nezdařilo.\n${errMsg(e)}`);
+    }
+  }
+
+  private async doSignOut() {
+    await this.leave();
+    await signOutUser().catch(() => undefined);
+    this.user = null;
+    this.host.stateChanged();
+    this.renderAccount();
+  }
+
+  private open(build: (form: HTMLFormElement) => void) {
+    const form = h('form');
+    form.method = 'dialog';
+    build(form);
+    this.dlg.replaceChildren(form);
+    if (!this.dlg.open) this.dlg.showModal();
+  }
+
+  private showNotConfigured() {
+    this.open((f) => {
+      f.append(
+        h('h2', '', 'Cloud zatím není nastavený'),
+        h('p', '', 'Pro přihlášení přes Google, Google Disk a spolupráci v reálném čase potřebuje AIDraft vlastní projekt Firebase. Postup je v README v části „Cloud a spolupráce“.'),
+      );
+      const actions = h('div', 'dlg-actions');
+      const ok = h('button', 'btn primary', 'Rozumím');
+      ok.value = 'close';
+      actions.append(ok);
+      f.append(actions);
+    });
+  }
+
+  openSharedPrompt() {
+    if (!this.user) return void notify('Pro otevření sdíleného projektu se nejdřív přihlaste účtem Google.');
+    this.open((f) => {
+      f.append(h('h2', '', 'Otevřít sdílený projekt'));
+      const input = h('input');
+      input.placeholder = 'aidraft://project/…';
+      input.setAttribute('aria-label', 'Odkaz na projekt');
+      const label = h('label', '', 'Odkaz, který vám poslal kolega');
+      label.append(input);
+      f.append(label);
+      const actions = h('div', 'dlg-actions');
+      const cancel = h('button', 'btn', 'Zrušit');
+      cancel.value = 'cancel';
+      const go = btn('btn primary', 'Otevřít');
+      go.addEventListener('click', () => {
+        const pid = parseShareLink(input.value);
+        if (!pid) return input.focus();
+        this.dlg.close();
+        void this.openCloud(pid);
+      });
+      actions.append(cancel, go);
+      f.append(actions);
+      setTimeout(() => input.focus());
+    });
+  }
+
+  openShare() {
+    const info = this.info;
+    if (!info || !info.pid) return;
+    this.open((f) => {
+      f.append(h('h2', '', `Sdílet „${info.title}“`));
+      const link = h('input', 'share-link');
+      link.readOnly = true;
+      link.value = shareLink(info.pid!);
+      const copy = btn('btn', 'Kopírovat');
+      copy.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(link.value);
+          copy.textContent = 'Zkopírováno ✓';
+        } catch {
+          link.select();
+          document.execCommand('copy');
+        }
+      });
+      const row = h('div', 'share-row');
+      row.append(link, copy);
+      f.append(row);
+
+      if (info.role === 'owner') {
+        const fs = h('fieldset');
+        fs.append(h('legend', '', 'Kdo má odkaz, může'));
+        const opts: [LinkAccess, string][] = [
+          ['off', 'Nikdo – odkaz je dočasně vypnutý'],
+          ['view', 'Pouze číst (a vidět ostatní)'],
+          ['edit', 'Upravovat'],
+        ];
+        for (const [v, label] of opts) {
+          const l = h('label', 'check');
+          const r = h('input');
+          r.type = 'radio';
+          r.name = 'link';
+          r.value = v;
+          r.checked = info.link === v;
+          r.addEventListener('change', async () => {
+            try {
+              await setLinkAccess(info.pid!, v);
+              info.link = v;
+            } catch (e) {
+              void notify(`Nastavení se nepodařilo uložit.\n${errMsg(e)}`);
+            }
+          });
+          l.append(r, document.createTextNode(' ' + label));
+          fs.append(l);
+        }
+        f.append(fs);
+        f.append(
+          h(
+            'p',
+            'muted small',
+            'Projekt zůstává uložený u vás (v počítači nebo na vašem Google Disku); po dobu sdílení existuje jeho živá kopie ve Firebase. Kolega otevře odkaz přes Soubor → „Otevřít sdílený odkaz…“.',
+          ),
+        );
+      } else {
+        f.append(h('p', 'muted', `Máte právo: ${info.role === 'viewer' ? 'pouze číst' : 'upravovat'}.`));
+      }
+      const people = this.session?.peers ?? [];
+      f.append(h('h3', '', `Právě v dokumentu (${people.length + 1})`));
+      const list = h('div', 'share-people');
+      list.append(h('div', '', `• ${this.me().name} (vy)`));
+      for (const p of people) list.append(h('div', '', `• ${p.name}`));
+      f.append(list);
+      const actions = h('div', 'dlg-actions');
+      if (info.role === 'owner') {
+        const stop = btn('btn danger', 'Ukončit sdílení');
+        stop.addEventListener('click', () => void this.stopSharing());
+        actions.append(stop, h('span', 'spacer'));
+      }
+      const close = h('button', 'btn primary', 'Hotovo');
+      close.value = 'close';
+      actions.append(close);
+      f.append(actions);
+    });
+  }
+}

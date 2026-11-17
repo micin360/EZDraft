@@ -1,0 +1,251 @@
+import { Block, SceneLock } from './types';
+
+/**
+ * Scene heading prefixes. Besides the film standard (INT., EXT., INT./EXT., I/E, EST) AIDraft knows
+ * the video-game prefixes GAMEPLAY. and CINEMATIC.
+ */
+const PREFIX_SRC = String.raw`INT\.?\/EXT|EXT\.?\/INT|INT|EXT|EST|I\/E|GAMEPLAY|CINEMATIC`;
+export const SCENE_RE = new RegExp(`^(?:${PREFIX_SRC})[.\\s]`, 'i');
+export const SCENE_PREFIX_RE = new RegExp(`^((?:${PREFIX_SRC})\\.?)\\s*(.*)$`, 'i');
+/** Prefixes other Fountain apps recognise without a forcing "." */
+export const FOUNTAIN_SCENE_RE = /^(?:INT\.?\/EXT|EXT\.?\/INT|INT|EXT|EST|I\/E)[.\s]/i;
+/** Offered by the autocomplete in an empty / partially typed scene heading. */
+export const SCENE_PREFIXES = ['INT. ', 'EXT. ', 'INT./EXT. ', 'GAMEPLAY. ', 'CINEMATIC. '];
+const PREFIX_RE = SCENE_PREFIX_RE;
+
+export interface HeadingParts {
+  prefix: string;
+  location: string;
+  time: string;
+}
+
+/** Splits "INT. KAVÁRNA - DEN" into prefix / location / time of day. */
+export function parseHeading(text: string): HeadingParts {
+  const t = text.trim().toUpperCase();
+  let prefix = '';
+  let rest = t;
+  if (SCENE_RE.test(t)) {
+    const m = t.match(PREFIX_RE);
+    if (m) {
+      prefix = m[1];
+      rest = m[2];
+    }
+  }
+  const d = rest.match(/^(.*\S)\s+[-–—]\s*([^-–—]*)$/);
+  if (d) return { prefix, location: d[1].trim(), time: d[2].trim() };
+  return { prefix, location: rest.trim(), time: '' };
+}
+
+/** "PETR (V.O.)" -> "PETR" */
+export function characterName(text: string): string {
+  return text
+    .toUpperCase()
+    .replace(/\(.*?\)/g, ' ')
+    .replace(/\^\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// ------------------------------------------------------------------ scene numbers / Script Lock
+
+const LETTERS = /^([A-Z]*)(\d+)([A-Z]*)$/;
+
+function incLetters(s: string): string {
+  if (!s) return 'A';
+  const chars = s.split('');
+  for (let i = chars.length - 1; i >= 0; i--) {
+    if (chars[i] !== 'Z') {
+      chars[i] = String.fromCharCode(chars[i].charCodeAt(0) + 1);
+      return chars.join('');
+    }
+    chars[i] = 'A';
+  }
+  return 'A' + chars.join('');
+}
+
+/** Label for a new scene inserted after `prev` ("5" -> "5A", "5A" -> "5B", "A1" -> "B1"). */
+function labelAfter(prev: string, used: Set<string>): string {
+  const m = LETTERS.exec(prev);
+  if (!m) return labelBefore('1', used);
+  const [, pre, n, suf] = m;
+  let cand: string;
+  if (pre && !suf) {
+    let p = incLetters(pre);
+    cand = p + n;
+    while (used.has(cand)) cand = (p = incLetters(p)) + n;
+  } else {
+    let s = incLetters(suf);
+    cand = n + s;
+    while (used.has(cand)) cand = n + (s = incLetters(s));
+  }
+  return cand;
+}
+
+/** Label for a new scene before the first locked one ("1" -> "A1"). */
+function labelBefore(next: string, used: Set<string>): string {
+  const n = LETTERS.exec(next)?.[2] ?? '1';
+  let p = 'A';
+  while (used.has(p + n)) p = incLetters(p);
+  return p + n;
+}
+
+/**
+ * Scene number for every scene heading. Unlocked: 1, 2, 3 … Locked: frozen numbers are kept,
+ * scenes added later get letter suffixes, numbers of deleted scenes are never reused.
+ */
+export function sceneLabels(blocks: Block[], lock?: SceneLock): Map<string, string> {
+  const heads = blocks.filter((b) => b.type === 'scene');
+  const out = new Map<string, string>();
+  if (!lock?.locked) {
+    heads.forEach((b, i) => out.set(b.id, String(i + 1)));
+    return out;
+  }
+  const used = new Set(Object.values(lock.numbers));
+  let prev: string | null = null;
+  heads.forEach((b, i) => {
+    let label = lock.numbers[b.id];
+    if (!label) {
+      if (prev) label = labelAfter(prev, used);
+      else {
+        const nextFixed = heads.slice(i + 1).map((x) => lock.numbers[x.id]).find(Boolean) ?? '1';
+        label = labelBefore(nextFixed, used);
+      }
+      used.add(label);
+    }
+    out.set(b.id, label);
+    prev = label;
+  });
+  return out;
+}
+
+/** Freezes the current numbering. */
+export function lockScenes(blocks: Block[], lock: SceneLock): SceneLock {
+  const labels = sceneLabels(blocks, lock);
+  return { locked: true, numbers: { ...lock.numbers, ...Object.fromEntries(labels) } };
+}
+
+export interface SceneInfo {
+  /** 0-based position among scenes. */
+  index: number;
+  number: number;
+  /** Displayed scene number ("12", "12A" when the numbering is locked). */
+  label: string;
+  id: string;
+  heading: string;
+  /** Block index range [start, end). */
+  start: number;
+  end: number;
+  location: string;
+  time: string;
+  characters: string[];
+  synopsis: string;
+  color?: string;
+  preview: string;
+}
+
+export function getScenes(blocks: Block[], lock?: SceneLock): SceneInfo[] {
+  const labels = sceneLabels(blocks, lock);
+  const scenes: SceneInfo[] = [];
+  let cur: SceneInfo | null = null;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (b.type === 'scene') {
+      if (cur) cur.end = i;
+      const h = parseHeading(b.text);
+      cur = {
+        index: scenes.length,
+        number: scenes.length + 1,
+        label: labels.get(b.id) ?? String(scenes.length + 1),
+        id: b.id,
+        heading: b.text.trim().toUpperCase() || '(scéna bez záhlaví)',
+        start: i,
+        end: blocks.length,
+        location: h.location,
+        time: h.time,
+        characters: [],
+        synopsis: b.synopsis ?? '',
+        color: b.color,
+        preview: '',
+      };
+      scenes.push(cur);
+    } else if (cur) {
+      if (b.type === 'character') {
+        const n = characterName(b.text);
+        if (n && !cur.characters.includes(n)) cur.characters.push(n);
+      } else if (b.type === 'action' && !cur.preview && b.text.trim()) {
+        cur.preview = b.text.trim().slice(0, 180);
+      }
+    }
+  }
+  return scenes;
+}
+
+/** Moves scene `from` so it ends up at position `to` (both scene indices). */
+export function moveScene(blocks: Block[], from: number, to: number): Block[] {
+  const scenes = getScenes(blocks);
+  if (from === to || from < 0 || to < 0 || from >= scenes.length || to >= scenes.length) return blocks;
+  const preamble = blocks.slice(0, scenes[0].start);
+  const chunks = scenes.map((s) => blocks.slice(s.start, s.end));
+  const [moved] = chunks.splice(from, 1);
+  chunks.splice(to, 0, moved);
+  return [...preamble, ...chunks.flat()];
+}
+
+/** Removes a scene (its heading and everything up to the next heading). */
+export function deleteScene(blocks: Block[], index: number): Block[] {
+  const s = getScenes(blocks)[index];
+  if (!s) return blocks;
+  return [...blocks.slice(0, s.start), ...blocks.slice(s.end)];
+}
+
+export function countWords(s: string): number {
+  const m = s.match(/[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu);
+  return m ? m.length : 0;
+}
+
+export interface CharacterStat {
+  name: string;
+  cues: number;
+  words: number;
+  scenes: number;
+}
+
+export function characterStats(blocks: Block[]): CharacterStat[] {
+  const map = new Map<string, { stat: CharacterStat; sceneSet: Set<number> }>();
+  let speaker: { stat: CharacterStat; sceneSet: Set<number> } | null = null;
+  let sceneIdx = -1;
+  for (const b of blocks) {
+    switch (b.type) {
+      case 'scene':
+        sceneIdx++;
+        speaker = null;
+        break;
+      case 'character': {
+        const name = characterName(b.text);
+        if (!name) {
+          speaker = null;
+          break;
+        }
+        let entry = map.get(name);
+        if (!entry) {
+          entry = { stat: { name, cues: 0, words: 0, scenes: 0 }, sceneSet: new Set() };
+          map.set(name, entry);
+        }
+        entry.stat.cues++;
+        entry.sceneSet.add(sceneIdx);
+        speaker = entry;
+        break;
+      }
+      case 'dialogue':
+        if (speaker) speaker.stat.words += countWords(b.text);
+        break;
+      case 'parenthetical':
+        break;
+      default:
+        speaker = null;
+    }
+  }
+  return [...map.values()]
+    .map(({ stat, sceneSet }) => ({ ...stat, scenes: sceneSet.size }))
+    .sort((a, b) => b.cues - a.cues || a.name.localeCompare(b.name, 'cs'));
+}

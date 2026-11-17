@@ -1,0 +1,34 @@
+{
+  "name": "aidraft",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AIDraft – lehký open-source editor filmových a seriálových scénářů (Tauri v2)",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "tauri": "tauri",
+    "icons": "tauri icon app-icon.png"
+  },
+  "dependencies": {
+    "@fabianlars/tauri-plugin-oauth": "^2.1.0",
+    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/plugin-dialog": "^2.0.0",
+    "@tauri-apps/plugin-fs": "^2.0.0",
+    "@tauri-apps/plugin-http": "^2.9.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "dexie": "^4.4.7",
+    "firebase": "^13.3.0",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0",
+    "@types/node": "^22.0.0",
+    "fake-indexeddb": "^6.2.8",
+    "typescript": "^5.6.0",
+    "vite": "^6.0.0"
+  }
+}

@@ -1,0 +1,76 @@
+rules_version = '2';
+
+// AIDraft – Firestore security rules.
+// Paste into Firebase console → Firestore Database → Rules (or deploy with `firebase deploy --only firestore:rules`).
+//
+// Projects themselves live on each user's Google Drive. Firestore only holds the temporary live
+// copy of a project while its owner shares it; it is deleted when sharing ends.
+//
+// Access model:
+//  - the owner can do everything with their project
+//  - anyone signed in who has the link can read it when link == 'view', or also edit when link == 'edit'
+//  - nobody else can read the project, its updates or snapshots
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function project(pid) {
+      return get(/databases/$(database)/documents/projects/$(pid)).data;
+    }
+    function canRead(pid) {
+      let p = project(pid);
+      return signedIn() && (p.owner == request.auth.uid || p.link in ['view', 'edit']);
+    }
+    function canWrite(pid) {
+      let p = project(pid);
+      return signedIn() && (p.owner == request.auth.uid || p.link == 'edit');
+    }
+
+    match /projects/{pid} {
+      allow get: if signedIn() && (resource.data.owner == request.auth.uid || resource.data.link in ['view', 'edit']);
+      // "My projects": own ones + those opened via a link (visitors)
+      allow list: if signedIn() && (resource.data.owner == request.auth.uid || request.auth.uid in resource.data.visitors);
+
+      allow create: if signedIn()
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.link == 'off';
+
+      allow update: if signedIn() && (
+        // owner: anything (title, link permission, …)
+        resource.data.owner == request.auth.uid
+        // editors: bookkeeping only
+        || (resource.data.link == 'edit'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'updatedAt', 'stateVersion']))
+        // anyone with the link may add themselves to visitors (so the project shows in their list)
+        || (resource.data.link in ['view', 'edit']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visitors'])
+            && request.resource.data.visitors.toSet().difference(resource.data.visitors.toSet()) == [request.auth.uid].toSet())
+      );
+
+      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
+
+      // Yjs updates (append-only log, compacted by writers)
+      match /updates/{u} {
+        allow read: if canRead(pid);
+        allow create: if canWrite(pid) && request.resource.data.by == request.auth.uid;
+        allow delete: if canWrite(pid);
+      }
+
+      // Compacted document snapshot (chunks)
+      match /state/{c} {
+        allow read: if canRead(pid);
+        allow create, update, delete: if canWrite(pid);
+      }
+
+      // Who is in the document + cursors (viewers too)
+      match /presence/{c} {
+        allow read: if canRead(pid);
+        allow create, update: if canRead(pid) && request.resource.data.uid == request.auth.uid;
+        // own presence, or the owner clearing the live copy when sharing ends
+        allow delete: if canRead(pid) && (resource.data.uid == request.auth.uid || project(pid).owner == request.auth.uid);
+      }
+    }
+  }
+}
