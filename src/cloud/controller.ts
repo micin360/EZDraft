@@ -15,7 +15,7 @@ import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { CloudUser, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
 import { CollabSession } from './session';
-import { SyncEngine } from './engine';
+import { SyncEngine, SyncReadError } from './engine';
 import { clientId, colorFor, LocalTransport, Peer } from './transport';
 import {
   CloudProjectInfo,
@@ -80,6 +80,31 @@ function btn(cls: string, text: string): HTMLButtonElement {
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+export type RemoteRead = { ok: true; project: Project } | { ok: false; error: SyncReadError };
+
+/**
+ * Reads collaborators' changes (the session's "remote" event). When the shared data can't be read
+ * (`SyncReadError`), the error is returned instead of thrown: nothing is applied, the session keeps
+ * its last valid synchronised state and keeps running, and the next remote change is read again.
+ * Any other error is rethrown – it is never silently ignored.
+ */
+export function readRemoteChanges(session: { read(base: Project): Project }, base: Project): RemoteRead {
+  try {
+    return { ok: true, project: session.read(base) };
+  } catch (e) {
+    if (e instanceof SyncReadError) return { ok: false, error: e };
+    throw e;
+  }
+}
+
+/** Status bar text while collaborators' changes can't be read. */
+export const REMOTE_READ_FAILED =
+  'změny od kolegů se nepodařilo načíst – pracujete s poslední platnou verzí, další změny se zkusí načíst automaticky';
+
+/** Status bar text after collaborators' changes could not be shown (safe read-only mode). */
+export const REMOTE_APPLY_FAILED =
+  'změny od kolegů se nepodařilo zobrazit – úpravy jsou pozastavené, aby se nepřepsala data kolegů; opusťte sdílený projekt a otevřete ho znovu';
+
 export class CloudController {
   user: CloudUser | null = null;
   session: CollabSession | null = null;
@@ -88,6 +113,30 @@ export class CloudController {
   private dataTimer = 0;
   private status: 'online' | 'offline' | 'error' = 'online';
   private statusMsg = '';
+  /** Technical detail of the status (shown as a tooltip). */
+  private statusDetail = '';
+  /** Why the last read of collaborators' changes failed; null when it succeeded (cleared by the next successful read). */
+  private remoteReadError: string | null = null;
+  /**
+   * Collaborators' changes could not be shown (`host.applyRemote` failed). The engine already counts
+   * them as synchronised but the open document doesn't have them, so sending the local state now
+   * would write old data over the colleagues' changes. Until the session is left, nothing is sent
+   * and the project is read-only. Only `leave()` clears it – not a reconnect.
+   */
+  private remoteApplyFailed = false;
+  private remoteApplyDetail = '';
+  /**
+   * The open document shows this session's shared content. Until it does (while the session is
+   * being opened, or when opening failed) the local state belongs to another project or an older
+   * version and is never sent. Always false for a new session; set only after a successful load.
+   * Incoming changes are not affected (see the `remote` event).
+   */
+  private loaded = false;
+
+  /** Local changes may be sent to the shared document. */
+  private get canSend(): boolean {
+    return this.loaded && !this.remoteApplyFailed;
+  }
   private accountEl = document.getElementById('account')!;
   private presenceEl = document.getElementById('presence')!;
   private statusEl = document.getElementById('cloud-status')!;
@@ -193,17 +242,36 @@ export class CloudController {
 
   /** Every local script edit (synchronous, keeps the shared text in step with the DOM). */
   localEdit() {
+    if (!this.canSend) return;
     this.session?.pushBlocks(this.host.editor.getBlocks());
   }
 
   /** Anything in the project changed. */
   changed() {
-    if (!this.session) return;
+    if (!this.session || !this.canSend) return;
     clearTimeout(this.dataTimer);
     this.dataTimer = window.setTimeout(() => {
+      if (!this.canSend) return;
       this.session?.pushBlocks(this.host.editor.getBlocks());
       this.session?.pushData(this.host.project());
     }, 150);
+  }
+
+  /**
+   * Shows collaborators' changes in the open document. When that fails, the session switches to the
+   * safe read-only mode (see `remoteApplyFailed`) and the error is thrown on – never ignored.
+   */
+  private applyRemote(p: Project) {
+    try {
+      this.host.applyRemote(p);
+    } catch (e) {
+      this.remoteApplyFailed = true;
+      this.remoteApplyDetail = errMsg(e);
+      clearTimeout(this.dataTimer);
+      this.host.setReadOnly(true);
+      this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
+      throw e;
+    }
   }
 
   caret() {
@@ -234,18 +302,43 @@ export class CloudController {
     return {
       remote: () => {
         const s = this.session;
-        if (!s) return;
-        // Local changes not yet pushed go first, so nothing of ours is overwritten.
-        s.pushBlocks(this.host.editor.getBlocks());
-        s.pushData(this.host.project());
-        this.host.applyRemote(s.read(this.host.project()));
+        // Safe read-only mode: nothing is read, applied or sent until the session is opened again.
+        if (!s || this.remoteApplyFailed) return;
+        // Outgoing: local changes not yet pushed go first, so nothing of ours is overwritten – but
+        // only once the open document shows this session (before that it isn't the shared state).
+        if (this.canSend) {
+          s.pushBlocks(this.host.editor.getBlocks());
+          s.pushData(this.host.project());
+        }
+        // Incoming: read and shown also while the session is still being opened.
+        const r = readRemoteChanges(s, this.host.project());
+        if (!r.ok) {
+          // Nothing is applied: the open document stays at the last valid state, the session keeps
+          // running and the next remote change triggers another read.
+          this.remoteReadError = r.error.message;
+          this.setStatus('error', REMOTE_READ_FAILED, r.error.message);
+          return;
+        }
+        this.applyRemote(r.project);
         this.cursors.render();
+        // Only now – after the changes were really shown – the read error is gone.
+        if (this.remoteReadError !== null) {
+          this.remoteReadError = null;
+          this.setStatus('online');
+        }
       },
       peers: (p: Peer[]) => {
         renderAvatars(this.presenceEl, p);
         this.cursors.set(p);
       },
-      status: (st: 'online' | 'offline' | 'error', m?: string) => this.setStatus(st, m),
+      status: (st: 'online' | 'offline' | 'error', m?: string) => {
+        // The safe read-only mode stays visible whatever the connection does.
+        if (this.remoteApplyFailed) this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
+        // A failed read of collaborators' changes stays visible until they are read successfully again
+        // (also after the connection dropped and came back).
+        else if (this.remoteReadError !== null && st === 'online') this.setStatus('error', REMOTE_READ_FAILED, this.remoteReadError);
+        else this.setStatus(st, m);
+      },
       gone: () => {
         const pid = this.info?.pid;
         const own = this.info?.role === 'owner';
@@ -260,10 +353,21 @@ export class CloudController {
     const s = this.session;
     if (!s) return;
     clearTimeout(this.dataTimer);
-    s.pushBlocks(this.host.editor.getBlocks());
-    s.pushData(this.host.project());
+    // Not loaded yet (opening failed) or the safe read-only mode: the local state is another project
+    // or older than the shared one – never send it.
+    if (this.canSend) {
+      s.pushBlocks(this.host.editor.getBlocks());
+      s.pushData(this.host.project());
+    }
     this.session = null;
     this.info = null;
+    this.loaded = false;
+    this.remoteReadError = null;
+    this.remoteApplyFailed = false;
+    this.remoteApplyDetail = '';
+    this.status = 'online';
+    this.statusMsg = '';
+    this.statusDetail = '';
     await s.stop().catch(() => undefined);
     this.cursors.clear();
     renderAvatars(this.presenceEl, []);
@@ -278,6 +382,7 @@ export class CloudController {
     await this.leave();
     const s = new CollabSession(new LocalTransport(room), 'editor', this.me(), this.events());
     this.session = s;
+    this.loaded = false;
     await s.start(isHost ? this.host.project() : undefined);
     if (s.isEmpty()) {
       await this.leave();
@@ -285,7 +390,14 @@ export class CloudController {
       return;
     }
     this.info = { pid: null, title: `Místnost ${room}`, role: 'editor', link: 'edit', local: true, ownerName: '' };
-    this.host.loadShared(s.read(this.host.project()), this.info.title);
+    try {
+      this.host.loadShared(s.read(this.host.project()), this.info.title);
+    } catch (e) {
+      // The room's content could not be shown: leave without sending the local project.
+      await this.leave();
+      throw e;
+    }
+    if (this.session === s) this.loaded = true;
     this.host.stateChanged();
     this.renderStatus();
   }
@@ -319,6 +431,7 @@ export class CloudController {
 
       const s = new CollabSession(new FirestoreTransport(pid, this.user, role !== 'viewer'), role, this.me(), this.events(), pid);
       this.session = s;
+      this.loaded = false;
       this.info = { pid, title: info.title, role, link: info.link, local: false, ownerName: info.ownerName };
       this.host.setReadOnly(role === 'viewer');
 
@@ -338,9 +451,13 @@ export class CloudController {
           const server = s.read(file);
           // No common history with this device: never overwrite the file silently.
           if (!sameShared(file, server)) await this.host.saveConflictCopy(file);
-          this.host.applyRemote(server);
+          // Collaborators' changes may have arrived (and been shown) while the copy was being saved:
+          // show the latest state, never the older `server` read.
+          this.applyRemote(s.read(file));
         } else this.host.loadShared(s.read(newProject()), info.title);
       }
+      // The open document now shows the shared content – only from now on are local edits sent.
+      if (this.session === s) this.loaded = true;
       this.host.stateChanged();
       this.renderStatus();
       this.renderAccount();
@@ -362,9 +479,9 @@ export class CloudController {
     if (!sameShared(file, shared) && (file.rev?.updatedAt ?? 0) > s.persistedAt) {
       s.pushBlocks(file.blocks);
       s.pushData(file);
-      this.host.applyRemote(s.read(file));
+      this.applyRemote(s.read(file));
     } else {
-      this.host.applyRemote(shared);
+      this.applyRemote(shared);
     }
   }
 
@@ -420,9 +537,10 @@ export class CloudController {
 
   // ------------------------------------------------------------------ UI
 
-  private setStatus(s: 'online' | 'offline' | 'error', message?: string) {
+  private setStatus(s: 'online' | 'offline' | 'error', message?: string, detail?: string) {
     this.status = s;
     this.statusMsg = message ?? '';
+    this.statusDetail = detail ?? '';
     this.renderStatus();
   }
 
@@ -437,6 +555,7 @@ export class CloudController {
     const st = this.status === 'online' ? 'synchronizováno' : this.status === 'offline' ? 'offline – změny se odešlou po připojení' : `chyba: ${this.statusMsg}`;
     el.hidden = false;
     el.textContent = `👥 ${where} · ${role} · ${st}`;
+    el.title = this.statusDetail;
     el.dataset.state = this.status;
   }
 

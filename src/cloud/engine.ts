@@ -12,7 +12,7 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import { Block, ElementType, ELEMENT_ORDER, normalizeBoard, Project, ShootingSchedule, StripItem } from '../types';
+import { Block, ElementType, ELEMENT_ORDER, normalizeProject, Project, ShootingSchedule, StripItem } from '../types';
 import { textDiff } from '../revisions';
 
 export const LOCAL_ORIGIN = { local: true };
@@ -30,12 +30,20 @@ function blockToMap(b: Block): Y.Map<unknown> {
   return m;
 }
 
+/** Id of an element of the script array; '' for anything that isn't a proper element (written by a faulty client). */
+function blockId(m: unknown): string {
+  if (!(m instanceof Y.Map)) return '';
+  const id = m.get('id');
+  return typeof id === 'string' ? id : '';
+}
+
 function mapToBlock(m: Y.Map<unknown>): Block {
   const t = m.get('type') as ElementType;
+  const text = m.get('text');
   const b: Block = {
-    id: String(m.get('id') ?? ''),
+    id: blockId(m),
     type: ELEMENT_ORDER.includes(t) ? t : 'action',
-    text: (m.get('text') as Y.Text | undefined)?.toString() ?? '',
+    text: text instanceof Y.Text ? text.toString() : typeof text === 'string' ? text : '',
   };
   const syn = m.get('synopsis');
   const col = m.get('color');
@@ -117,6 +125,21 @@ function readSchedule(days: DayEntry[], strips: (StripItem & { day: string; o?: 
   };
 }
 
+/**
+ * Reading the shared document failed for a reason other than a broken entry (those are skipped).
+ * Thrown instead of being swallowed; the engine keeps its previous synchronised state, so the next
+ * read / push works from consistent data.
+ */
+export class SyncReadError extends Error {
+  constructor(cause: unknown) {
+    super(`Synchronizovaná data se nepodařilo načíst: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = 'SyncReadError';
+    (this as { cause?: unknown }).cause = cause;
+  }
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
 function splitKey(k: string): [string, string] {
   const i = k.indexOf('/');
   return [k.slice(0, i), k.slice(i + 1)];
@@ -128,6 +151,8 @@ export class SyncEngine {
   private shadowOrder = '';
   private shadowIds = new Set<string>();
   private shadowKV = new Map<string, string>();
+  /** Parsed entries by key; an entry is parsed again only when its JSON text changed. */
+  private parsed = new Map<string, { raw: string; value: unknown }>();
 
   get blocks(): Y.Array<Y.Map<unknown>> {
     return this.doc.getArray<Y.Map<unknown>>('blocks');
@@ -153,75 +178,138 @@ export class SyncEngine {
     return this.blocks.length === 0;
   }
 
-  /** Builds the project from the shared document and marks it as synchronised. */
+  /**
+   * Parses the JSON of every entry. Unchanged entries come from the cache (big entries such as
+   * Bible images are not parsed again on every remote update); changed ones are parsed again and
+   * removed keys leave the cache. An entry whose JSON is broken is left out (`undefined`).
+   */
+  private parseEntries(kv: Map<string, string>): Map<string, unknown> {
+    const out = new Map<string, unknown>();
+    for (const [k, raw] of kv) {
+      const hit = this.parsed.get(k);
+      if (hit && hit.raw === raw) {
+        out.set(k, hit.value);
+        continue;
+      }
+      try {
+        const value: unknown = JSON.parse(raw);
+        this.parsed.set(k, { raw, value });
+        out.set(k, value);
+      } catch {
+        // A single broken entry (e.g. written by a faulty or malicious client) is skipped.
+        this.parsed.delete(k);
+      }
+    }
+    for (const k of [...this.parsed.keys()]) if (!kv.has(k)) this.parsed.delete(k);
+    return out;
+  }
+
+  /**
+   * Builds the project from the shared document, validates it like a project file
+   * (`normalizeProject`) and marks it as synchronised.
+   *
+   * Collaborators' data is never trusted: broken JSON entries are skipped, the id of every item is
+   * the key it is stored under, and everything goes through the same validation as a file from disk.
+   * Validation only affects the local copy – it never rewrites or deletes entries in the shared
+   * document (see `shadowKV` below). Unexpected errors throw `SyncReadError` and leave the previous
+   * synchronised state untouched.
+   */
   read(base: Project): Project {
     this.dedupe();
-    const blocks = this.blocks.toArray().map(mapToBlock);
-    this.shadowText = new Map(blocks.map((b) => [b.id, b.text]));
-    this.shadowIds = new Set(blocks.map((b) => b.id));
-    this.shadowOrder = blocks.map((b) => b.id).join('\n');
+    // Elements without an id are left out (an id made up here would differ on every device).
+    const blocks = this.blocks
+      .toArray()
+      .filter((m) => blockId(m))
+      .map(mapToBlock);
 
     const kv = new Map<string, string>();
     const f = this.map('f');
-    for (const [k, v] of f.entries()) kv.set(`f/${k}`, v);
-    for (const col of COLLECTIONS) for (const [k, v] of this.map(col).entries()) kv.set(`${col}/${k}`, v);
-    this.shadowKV = kv;
+    for (const [k, v] of f.entries()) if (typeof v === 'string') kv.set(`f/${k}`, v);
+    for (const col of COLLECTIONS) for (const [k, v] of this.map(col).entries()) if (typeof v === 'string') kv.set(`${col}/${k}`, v);
 
-    const get = <T>(k: string, d: T): T => {
-      const v = kv.get(k);
-      if (v === undefined) return d;
-      try {
-        return JSON.parse(v) as T;
-      } catch {
-        return d;
+    let result: Project;
+    let hasActsOrLanes: boolean;
+    let values: Map<string, unknown>;
+    try {
+      values = this.parseEntries(kv);
+      const get = (k: string, d: unknown): unknown => (values.has(k) ? values.get(k) : d);
+      /** Items of a collection; the id is always the key the item is stored under. */
+      const items = <T>(col: string): T[] => {
+        const out: T[] = [];
+        for (const [k, v] of values) if (k.startsWith(col + '/') && isObj(v)) out.push({ ...v, id: k.slice(col.length + 1) } as T);
+        return out;
+      };
+      const ord = (x: { o?: unknown }) => (typeof x.o === 'number' && Number.isFinite(x.o) ? x.o : 0);
+      const ordered = <T extends { id: string; o?: unknown }>(col: string) =>
+        items<T>(col)
+          .sort((a, b) => ord(a) - ord(b) || (a.id < b.id ? -1 : 1))
+          .map(({ o: _o, ...x }) => x);
+      const acts = ordered<Project['beatBoard']['acts'][number] & { o?: unknown }>('acts');
+      const lanes = ordered<Project['beatBoard']['lanes'][number] & { o?: unknown }>('lanes');
+      hasActsOrLanes = acts.length > 0 || lanes.length > 0;
+      const beats = items<Project['beatBoard']['beats'][number]>('beats').sort(
+        (a, b) => (typeof a.start === 'number' ? a.start : 0) - (typeof b.start === 'number' ? b.start : 0) || (a.id < b.id ? -1 : 1),
+      );
+      const marks: Record<string, unknown> = {};
+      const numbers: Record<string, unknown> = {};
+      for (const [k, v] of values) {
+        if (k.startsWith('revmarks/')) marks[k.slice(9)] = v;
+        else if (k.startsWith('scenenums/')) numbers[k.slice(10)] = v;
       }
-    };
-    const items = <T>(col: string): T[] =>
-      [...kv.entries()].filter(([k]) => k.startsWith(col + '/')).map(([, v]) => JSON.parse(v) as T);
+      const rev = get('f/rev', null);
+      const days = items<DayEntry>('sdays');
+      const strips = items<StripItem & { day: string; o?: number }>('strips').filter((s) => typeof s.day === 'string');
 
-    const ordered = <T extends { id: string; o?: number }>(col: string) =>
-      items<T>(col)
-        .sort((a, b) => (a.o ?? 0) - (b.o ?? 0) || (a.id < b.id ? -1 : 1))
-        .map(({ o: _o, ...x }) => x);
-    const acts = ordered<Project['beatBoard']['acts'][number] & { o?: number }>('acts');
-    const lanes = ordered<Project['beatBoard']['lanes'][number] & { o?: number }>('lanes');
-    const beats = items<Project['beatBoard']['beats'][number]>('beats').sort((a, b) => (a.start ?? 0) - (b.start ?? 0) || (a.id < b.id ? -1 : 1));
-    // Old documents (freeform canvas, no acts / lanes) are converted the same way on every client.
-    const beatBoard = normalizeBoard({ acts: acts.length ? acts : undefined, lanes: lanes.length ? lanes : undefined, beats, view: base.beatBoard.view });
-    const marks: Project['revisions']['marks'] = {};
-    for (const [k, v] of kv) if (k.startsWith('revmarks/')) marks[k.slice(9)] = JSON.parse(v);
-    const numbers: Record<string, string> = {};
-    for (const [k, v] of kv) if (k.startsWith('scenenums/')) numbers[k.slice(10)] = JSON.parse(v);
-    const rev = get<Omit<Project['revisions'], 'marks'>>('f/rev', { active: false, current: null, list: [] });
+      // Raw project in the same shape as a project file -> the same validation as a file from disk.
+      result = normalizeProject({
+        format: 'aidraft',
+        version: 1,
+        blocks: blocks.length ? blocks : base.blocks,
+        meta: get('f/meta', base.meta),
+        plotLines: get('f/plotLines', base.plotLines),
+        pageSize: get('f/pageSize', base.pageSize),
+        noteTags: get('f/noteTags', base.noteTags),
+        notes: items('notes'),
+        // Old documents (freeform canvas, no acts / lanes) are converted the same way on every client.
+        beatBoard: { acts: acts.length ? acts : undefined, lanes: lanes.length ? lanes : undefined, beats, view: base.beatBoard.view },
+        revisions: { ...(isObj(rev) ? rev : {}), marks },
+        sceneLock: { locked: get('f/lock', false) === true, numbers },
+        bible: {
+          entities: ordered('bible'),
+          links: items('blinks'),
+        },
+        budget: { currency: get('f/budgetCur', base.budget.currency), items: ordered('budget') },
+        schedule: readSchedule(
+          days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
+          strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
+        ),
+        // Local, never synchronised: where the project lives and its revision stamp.
+        share: base.share,
+        rev: base.rev,
+      });
+    } catch (e) {
+      throw new SyncReadError(e);
+    }
 
-    return {
-      ...base,
-      blocks: blocks.length ? blocks : base.blocks,
-      meta: get('f/meta', base.meta),
-      plotLines: get('f/plotLines', base.plotLines),
-      pageSize: get('f/pageSize', base.pageSize),
-      noteTags: get('f/noteTags', base.noteTags),
-      notes: items<Project['notes'][number]>('notes'),
-      beatBoard,
-      revisions: { ...rev, marks },
-      sceneLock: { locked: get('f/lock', false), numbers },
-      bible: {
-        entities: items<Project['bible']['entities'][number] & { o?: number }>('bible')
-          .sort((a, b) => (a.o ?? 0) - (b.o ?? 0))
-          .map(({ o: _o, ...x }) => x),
-        links: items<Project['bible']['links'][number]>('blinks'),
-      },
-      budget: {
-        currency: get('f/budgetCur', base.budget.currency),
-        items: items<Project['budget']['items'][number] & { o?: number }>('budget')
-          .sort((a, b) => (a.o ?? 0) - (b.o ?? 0) || (a.id < b.id ? -1 : 1))
-          .map(({ o: _o, ...x }) => x),
-      },
-      schedule: readSchedule(
-        items<DayEntry>('sdays'),
-        items<StripItem & { day: string; o?: number }>('strips'),
-      ),
-    };
+    // Commit the synchronised state only after everything above succeeded.
+    this.shadowText = new Map(blocks.map((b) => [b.id, b.text]));
+    this.shadowIds = new Set(blocks.map((b) => b.id));
+    this.shadowOrder = blocks.map((b) => b.id).join('\n');
+    // Shadow = the VALIDATED value of every entry the document has. pushData writes only what the
+    // local user changed compared to it, so validation never rewrites a collaborator's entry and an
+    // entry that was left out (broken / invalid) is neither rewritten nor deleted. Entries missing
+    // in the document are not in the shadow and get written, as before.
+    const shadow = new Map<string, string>();
+    for (const [k, v] of projectEntries(result)) if (kv.has(k)) shadow.set(k, v);
+    // Exception: an old document (freeform Beat Board, no acts / lanes yet) is upgraded on purpose,
+    // identically on every client: its old beats keep their old value in the shadow, so the converted
+    // beats are written, and act banners (now acts, no longer beats) are removed. Only entries that
+    // really are old-format beats – a broken entry is still neither rewritten nor deleted.
+    if (!hasActsOrLanes) {
+      for (const [k, v] of values) if (k.startsWith('beats/') && isObj(v) && 'kind' in v) shadow.set(k, kv.get(k)!);
+    }
+    this.shadowKV = shadow;
+    return result;
   }
 
   /**
@@ -233,7 +321,8 @@ export class SyncEngine {
     const seen = new Set<string>();
     const dup: number[] = [];
     arr.toArray().forEach((m, i) => {
-      const id = String(m.get('id'));
+      const id = blockId(m);
+      if (!id) return; // not a proper element: left alone (read() ignores it)
       if (seen.has(id)) dup.push(i);
       else seen.add(id);
     });
@@ -250,7 +339,10 @@ export class SyncEngine {
       const order = dom.map((b) => b.id).join('\n');
       if (order !== this.shadowOrder) this.pushStructure(dom);
       const byId = new Map<string, Y.Map<unknown>>();
-      for (const m of arr.toArray()) byId.set(String(m.get('id')), m);
+      for (const m of arr.toArray()) {
+        const id = blockId(m);
+        if (id) byId.set(id, m as Y.Map<unknown>);
+      }
       for (const b of dom) {
         const m = byId.get(b.id);
         if (!m) continue;
@@ -259,9 +351,15 @@ export class SyncEngine {
         if ((m.get('color') ?? '') !== (b.color ?? '')) b.color ? m.set('color', b.color) : m.delete('color');
         const shadow = this.shadowText.get(b.id);
         if (shadow === undefined || shadow === b.text) continue;
-        const yt = m.get('text') as Y.Text;
-        applyLocalEdit(yt, shadow, b.text);
-        this.shadowText.set(b.id, yt.toString());
+        const yt = m.get('text');
+        if (yt instanceof Y.Text) {
+          applyLocalEdit(yt, shadow, b.text);
+          this.shadowText.set(b.id, yt.toString());
+        } else {
+          // The element's text was not a shared text (faulty client): the local edit replaces it.
+          m.set('text', new Y.Text(b.text));
+          this.shadowText.set(b.id, b.text);
+        }
       }
     }, LOCAL_ORIGIN);
   }
@@ -271,12 +369,12 @@ export class SyncEngine {
     const domIds = new Set(dom.map((b) => b.id));
     // 1. elements deleted locally (known before, gone now)
     for (let i = arr.length - 1; i >= 0; i--) {
-      const id = String(arr.get(i).get('id'));
-      if (!domIds.has(id) && this.shadowIds.has(id)) arr.delete(i, 1);
+      const id = blockId(arr.get(i));
+      if (id && !domIds.has(id) && this.shadowIds.has(id)) arr.delete(i, 1);
     }
     // 2. new local elements are inserted after their predecessor; moved ones are re-inserted
     const indexOf = (id: string) => {
-      for (let i = 0; i < arr.length; i++) if (arr.get(i).get('id') === id) return i;
+      for (let i = 0; i < arr.length; i++) if (blockId(arr.get(i)) === id) return i;
       return -1;
     };
     let prev = -1;

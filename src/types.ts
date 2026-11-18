@@ -450,9 +450,9 @@ function normalizeBudget(raw: unknown): ProjectBudget {
   const items: BudgetItem[] = Array.isArray(b.items)
     ? (b.items as Partial<BudgetItem>[])
         .filter((x) => x && typeof x === 'object')
-        .map((x) => {
+        .map((x, i) => {
           const it: BudgetItem = {
-            id: str(x.id) || 'b' + uid(),
+            id: str(x.id) || autoId('budget', i),
             category: cats.includes(x.category as BudgetCategoryId) ? (x.category as BudgetCategoryId) : 'atl',
             description: str(x.description),
             unit: (x.unit as BudgetUnit) in BUDGET_UNITS ? (x.unit as BudgetUnit) : 'flat',
@@ -473,16 +473,16 @@ function normalizeSchedule(raw: unknown): ShootingSchedule {
   const days: ShootingDay[] = Array.isArray(s.days)
     ? (s.days as Partial<ShootingDay>[])
         .filter((d) => d && typeof d === 'object')
-        .map((d) => ({
-          id: str(d.id) || 'd' + uid(),
+        .map((d, di) => ({
+          id: str(d.id) || autoId('day', di),
           date: /^\d{4}-\d{2}-\d{2}$/.test(str(d.date)) ? str(d.date) : '',
           title: str(d.title),
           callTime: /^\d{1,2}:\d{2}$/.test(str(d.callTime)) ? str(d.callTime) : '',
           notes: str(d.notes),
           items: (Array.isArray(d.items) ? (d.items as Partial<StripItem>[]) : [])
             .filter((it) => it && typeof it === 'object' && (it.isBanner ? true : !!it.sceneId))
-            .map((it): StripItem => {
-              const item: StripItem = { id: str(it.id) || 's' + uid() };
+            .map((it, si): StripItem => {
+              const item: StripItem = { id: str(it.id) || autoId(`strip-${di}`, si) };
               if (it.isBanner) {
                 item.isBanner = true;
                 item.bannerKind = BANNER_KINDS.includes(it.bannerKind as BannerKind) ? (it.bannerKind as BannerKind) : 'note';
@@ -511,8 +511,8 @@ function normalizeBible(raw: unknown): ProjectBible {
   const entities: BibleEntity[] = Array.isArray(b.entities)
     ? (b.entities as Partial<BibleEntity>[])
         .filter((e) => e && BIBLE_KINDS.includes(e.kind as BibleKind))
-        .map((e) => ({
-          id: str(e.id) || uid(),
+        .map((e, i) => ({
+          id: str(e.id) || autoId('entity', i),
           kind: e.kind as BibleKind,
           name: str(e.name),
           description: str(e.description),
@@ -527,7 +527,7 @@ function normalizeBible(raw: unknown): ProjectBible {
   const links: SceneEntityLink[] = Array.isArray(b.links)
     ? (b.links as Partial<SceneEntityLink>[])
         .filter((l) => l && ids.has(str(l.entityId)) && l.sceneId)
-        .map((l) => ({ id: str(l.id) || uid(), sceneId: str(l.sceneId), entityId: str(l.entityId), note: str(l.note) }))
+        .map((l, i) => ({ id: str(l.id) || autoId('link', i), sceneId: str(l.sceneId), entityId: str(l.entityId), note: str(l.note) }))
     : [];
   return { entities, links };
 }
@@ -567,14 +567,44 @@ function normalizeLock(raw: unknown): SceneLock {
   return { locked: !!l.locked, numbers };
 }
 
-const str = (v: unknown, d = ''): string => (typeof v === 'string' ? v : v == null ? d : String(v));
+/** Text value: strings as they are, numbers / booleans as text, anything else (objects, arrays …) -> `d`. */
+const str = (v: unknown, d = ''): string =>
+  typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : d;
 const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
-function normalizeComments(raw: unknown): Comment[] {
+/**
+ * Replacement id for an item that came without one. Deterministic (the same data gives the same
+ * id on every device and every load, so collaborators never diverge); "~" never appears in ids the
+ * app creates itself (uid() is base36), so it cannot collide with an existing id.
+ */
+function autoId(kind: string, index: number): string {
+  return `${kind}~${index}`;
+}
+
+function normalizeComments(raw: unknown, parent: string): Comment[] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .filter((c) => c && typeof c === 'object')
-    .map((c) => ({ id: str(c.id) || uid(), author: str(c.author), text: str(c.text), created: str(c.created) }));
+    .filter(isObj)
+    .map((c, i) => ({ id: str(c.id) || autoId(`${parent}-c`, i), author: str(c.author), text: str(c.text), created: str(c.created) }));
+}
+
+const META_KEYS: (keyof TitleMeta)[] = ['title', 'credit', 'author', 'source', 'draftDate', 'contact'];
+
+/**
+ * Title page metadata: known fields must be text (numbers are turned into text, anything else
+ * keeps the default). Unknown text fields are kept – a newer version of the app may have added them.
+ */
+function normalizeMeta(raw: unknown): TitleMeta {
+  const out: TitleMeta & Record<string, string> = { ...emptyMeta() };
+  if (!isObj(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if ((META_KEYS as string[]).includes(k)) {
+      if (typeof v === 'string' || typeof v === 'number') out[k] = String(v);
+    } else if (typeof v === 'string') out[k] = v;
+  }
+  return out;
 }
 
 /** A beat of the old freeform canvas (before the timeline): converted on load. */
@@ -622,15 +652,16 @@ function migrateLegacyBoard(old: LegacyBeat[]): BeatBoardData {
     .sort((a, b) => num(a.x, 0) - num(b.x, 0) || num(a.y, 0) - num(b.y, 0))
     .map((x) => {
       const kind = BEAT_KINDS.includes(x.kind as BeatKind) ? (x.kind as BeatKind) : 'note';
+      const id = str(x.id) || `beat-${num(x.x, 0)}-${num(x.y, 0)}`;
       const beat: Beat = {
-        id: str(x.id) || `beat-${num(x.x, 0)}-${num(x.y, 0)}`,
+        id,
         title: str(x.title) || (kind === 'image' ? 'Obrázek' : ''),
         text: str(x.text),
         color: x.color && x.color !== BEAT_KIND_COLORS[kind] ? str(x.color) : '',
         laneId: laneFor(kind).id,
         start: Math.round(((num(x.x, 0) - minX) / span) * total * 0.92 * 2) / 2,
         length: 4,
-        comments: normalizeComments(x.comments),
+        comments: normalizeComments(x.comments, id),
       };
       if (x.image) beat.image = str(x.image);
       if (x.sceneId) beat.sceneId = str(x.sceneId);
@@ -653,30 +684,31 @@ export function normalizeBoard(raw: unknown): BeatBoardData {
   const acts: StoryAct[] = (Array.isArray(b.acts) ? (b.acts as Partial<StoryAct>[]) : [])
     .filter((a) => a && typeof a === 'object')
     .map((a, i) => ({
-      id: str(a.id) || 'a' + uid(),
+      id: str(a.id) || autoId('act', i),
       name: str(a.name),
       color: str(a.color) || ACT_COLORS[i % ACT_COLORS.length],
       length: Math.max(1, num(a.length, 25)),
     }));
   const lanes: StoryLane[] = (Array.isArray(b.lanes) ? (b.lanes as Partial<StoryLane>[]) : [])
     .filter((l) => l && typeof l === 'object')
-    .map((l, i) => ({ id: str(l.id) || 'l' + uid(), name: str(l.name), color: str(l.color) || LANE_COLORS[i % LANE_COLORS.length] }));
+    .map((l, i) => ({ id: str(l.id) || autoId('lane', i), name: str(l.name), color: str(l.color) || LANE_COLORS[i % LANE_COLORS.length] }));
   const def = emptyBoard();
   if (!acts.length) acts.push(...def.acts);
   if (!lanes.length) lanes.push(...def.lanes);
   const laneIds = new Set(lanes.map((l) => l.id));
   const beats: Beat[] = (rawBeats as Partial<Beat>[])
     .filter((x) => x && typeof x === 'object')
-    .map((x) => {
+    .map((x, i) => {
+      const id = str(x.id) || autoId('beat', i);
       const beat: Beat = {
-        id: str(x.id) || 'b' + uid(),
+        id,
         title: str(x.title),
         text: str(x.text),
         color: str(x.color),
         laneId: laneIds.has(str(x.laneId)) ? str(x.laneId) : lanes[0].id,
         start: Math.max(0, num(x.start, 0)),
         length: Math.max(0.5, num(x.length, 4)),
-        comments: normalizeComments(x.comments),
+        comments: normalizeComments(x.comments, id),
       };
       if (x.image) beat.image = str(x.image);
       if (x.sceneId) beat.sceneId = str(x.sceneId);
@@ -689,21 +721,24 @@ export function normalizeBoard(raw: unknown): BeatBoardData {
 function normalizeNotes(raw: unknown): ScriptNote[] {
   if (!Array.isArray(raw)) return [];
   return (raw as Partial<ScriptNote>[])
-    .filter((n) => n && n.blockId)
-    .map((n) => ({
-      id: str(n.id) || uid(),
-      blockId: str(n.blockId),
-      start: Math.max(0, num(n.start, 0)),
-      end: Math.max(0, num(n.end, 0)),
-      quote: str(n.quote),
-      tag: str(n.tag),
-      text: str(n.text),
-      author: str(n.author),
-      created: str(n.created),
-      draft: str(n.draft),
-      resolved: !!n.resolved,
-      replies: normalizeComments(n.replies),
-    }));
+    .filter((n) => isObj(n) && str(n.blockId))
+    .map((n, i) => {
+      const id = str(n.id) || autoId('note', i);
+      return {
+        id,
+        blockId: str(n.blockId),
+        start: Math.max(0, num(n.start, 0)),
+        end: Math.max(0, num(n.end, 0)),
+        quote: str(n.quote),
+        tag: str(n.tag),
+        text: str(n.text),
+        author: str(n.author),
+        created: str(n.created),
+        draft: str(n.draft),
+        resolved: !!n.resolved,
+        replies: normalizeComments(n.replies, id),
+      };
+    });
 }
 
 /** Validates and fills in a project loaded from JSON. */
@@ -713,33 +748,33 @@ export function normalizeProject(raw: unknown): Project {
     throw new Error('Soubor není platný projekt AIDraft.');
   }
   const blocks: Block[] = [];
-  for (const b of p.blocks as Partial<Block>[]) {
-    if (!b || !ELEMENT_ORDER.includes(b.type as ElementType)) continue;
+  (p.blocks as unknown[]).forEach((b, i) => {
+    if (!isObj(b) || !ELEMENT_ORDER.includes(b.type as ElementType)) return;
     const block: Block = {
-      id: typeof b.id === 'string' && b.id ? b.id : uid(),
+      id: str(b.id) || autoId('block', i),
       type: b.type as ElementType,
-      text: String(b.text ?? ''),
+      text: str(b.text),
     };
-    if (b.synopsis) block.synopsis = String(b.synopsis);
-    if (b.color) block.color = String(b.color);
+    if (str(b.synopsis)) block.synopsis = str(b.synopsis);
+    if (str(b.color)) block.color = str(b.color);
     blocks.push(block);
-  }
-  const plotLines =
-    Array.isArray(p.plotLines) && p.plotLines.length
-      ? p.plotLines.map((x) => ({ id: String(x.id), name: String(x.name), color: String(x.color) }))
-      : DEFAULT_PLOTLINES.map((x) => ({ ...x }));
+  });
+  const plotLines = (Array.isArray(p.plotLines) ? (p.plotLines as unknown[]) : [])
+    .filter(isObj)
+    .map((x) => ({ id: str(x.id), name: str(x.name), color: str(x.color) }))
+    .filter((x) => x.id);
+  const noteTags = (Array.isArray(p.noteTags) ? (p.noteTags as unknown[]) : [])
+    .filter(isObj)
+    .map((t, i) => ({ id: str(t.id) || autoId('tag', i), name: str(t.name), color: str(t.color) || '#9a9ca8' }));
   return {
     format: 'aidraft',
     version: 1,
-    meta: { ...emptyMeta(), ...(p.meta ?? {}) },
-    plotLines,
+    meta: normalizeMeta(p.meta),
+    plotLines: plotLines.length ? plotLines : DEFAULT_PLOTLINES.map((x) => ({ ...x })),
     pageSize: p.pageSize === 'letter' ? 'letter' : 'a4',
-    blocks: blocks.length ? blocks : [{ id: uid(), type: 'scene', text: '' }],
+    blocks: blocks.length ? blocks : [{ id: autoId('block', 0), type: 'scene', text: '' }],
     beatBoard: normalizeBoard(p.beatBoard),
-    noteTags:
-      Array.isArray(p.noteTags) && p.noteTags.length
-        ? p.noteTags.map((t) => ({ id: str(t.id) || 't' + uid(), name: str(t.name), color: str(t.color) || '#9a9ca8' }))
-        : DEFAULT_NOTE_TAGS.map((t) => ({ ...t })),
+    noteTags: noteTags.length ? noteTags : DEFAULT_NOTE_TAGS.map((t) => ({ ...t })),
     notes: normalizeNotes(p.notes),
     revisions: normalizeRevisions(p.revisions),
     sceneLock: normalizeLock(p.sceneLock),
