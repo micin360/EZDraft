@@ -1,0 +1,427 @@
+// Opening another project fails: the store must never stay bound to a file whose content isn't the
+// open project – nothing of project A may be autosaved into project B (or the other way round), a
+// detached project writes nowhere, a failed save stays known and the Drive outbox stays intact.
+//
+// ProjectStore runs its real file and Drive code here: a fake Tauri (in-memory file system + path
+// API, test-only) stands in for the desktop app and Drive works from its local copy (offline, no
+// account – no request ever leaves the test). The opening steps of main.ts are mirrored 1:1 below
+// (main.ts itself starts the whole UI and can't be loaded in Node).
+import './offline-setup';
+import { newProject, normalizeProject, Project } from '../src/types';
+import { parseFountain } from '../src/fountain';
+
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+
+// ------------------------------------------------------------------ fake Tauri (test-only)
+const files = new Map<string, string>();
+const mtimes = new Map<string, number>();
+const dirs = new Set<string>();
+const failWrites = new Set<string>();
+let failMkdir = false;
+let clock = 1000;
+const dialogs: string[] = [];
+const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+/g, '/');
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+type Args = Record<string, unknown> & { path?: string; paths?: string[]; message?: string };
+(globalThis as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
+  async invoke(cmd: string, args: Args, options?: { headers?: Record<string, string> }) {
+    const p = args?.path !== undefined ? norm(String(args.path)) : '';
+    switch (cmd) {
+      case 'plugin:fs|read_text_file':
+        if (!files.has(p)) throw new Error(`soubor neexistuje: ${p}`);
+        return enc.encode(files.get(p)!);
+      case 'plugin:fs|write_text_file': {
+        const target = norm(decodeURIComponent(options!.headers!.path));
+        if (failWrites.has(target)) throw new Error('zápis selhal');
+        files.set(target, dec.decode(args as unknown as Uint8Array));
+        mtimes.set(target, ++clock);
+        return;
+      }
+      case 'plugin:fs|exists':
+        return files.has(p) || dirs.has(p);
+      case 'plugin:fs|stat':
+        if (!files.has(p)) throw new Error(`soubor neexistuje: ${p}`);
+        return { isFile: true, isDirectory: false, isSymlink: false, size: files.get(p)!.length, mtime: mtimes.get(p) ?? 0, atime: null, birthtime: null, readonly: false };
+      case 'plugin:fs|mkdir':
+        if (failMkdir) throw new Error('disk je jen pro čtení');
+        dirs.add(p);
+        return;
+      case 'plugin:path|join':
+        return norm(args.paths!.join('/'));
+      case 'plugin:path|dirname':
+        return p.replace(/\/[^/]*$/, '');
+      case 'plugin:path|basename':
+        return p.split('/').pop();
+      case 'plugin:path|resolve_directory':
+        return '/Dokumenty';
+      case 'plugin:dialog|message':
+        dialogs.push(String(args.message));
+        return;
+      default:
+        throw new Error(`neočekávaný příkaz Tauri: ${cmd}`);
+    }
+  },
+};
+let network = 0;
+globalThis.fetch = (() => {
+  network++;
+  return Promise.reject(new Error('síť je v testu zakázaná'));
+}) as typeof fetch;
+
+const { connectivity } = await import('../src/local/connectivity');
+const { getDoc, putDoc } = await import('../src/local/db');
+const { syncQueue } = await import('../src/local/syncqueue');
+const { ProjectStore, opensAsProjectFile, projectNameFromFile, sanitizeName } = await import('../src/store');
+type StoreSnapshot = import('../src/store').StoreSnapshot;
+connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ------------------------------------------------------------------ the app around the store
+/** state.project of main.ts – replaced (new object) only by loadProject. */
+let open: Project = newProject();
+const store = new ProjectStore({
+  project: () => open,
+  changed() {},
+  setRev(rev) {
+    open.rev = rev;
+  },
+  applyMerged(_snapshot, merged) {
+    open = merged;
+  },
+});
+
+// Mirrors of main.ts (same steps, same order).
+type OpenAttempt = { project: Project; store: StoreSnapshot; done: boolean };
+const beginOpen = (): OpenAttempt => ({ project: open, store: store.snapshot(), done: false });
+function failOpen(o: OpenAttempt) {
+  if (!o.done) store.restoreAfterFailedOpen(o.store, open !== o.project);
+}
+type Faults = { midway?: boolean; afterOpen?: boolean };
+/** loadProject: `midway` = an error after the open project was replaced (editor / Beat Board / UI). */
+function loadProject(p: Project, f: Faults = {}) {
+  const before = open;
+  open = p;
+  if (f.midway) {
+    open = { ...p, blocks: before.blocks }; // half loaded: the new project's data, the old script
+    throw new Error('vykreslení selhalo');
+  }
+}
+function afterOpen(f: Faults) {
+  if (f.afterOpen) throw new Error('chyba UI po otevření');
+}
+async function loadContent(fl: { path?: string; name: string; content: string }, o: OpenAttempt, f: Faults) {
+  const isJson = /\.json$/i.test(fl.name) || fl.content.trimStart().startsWith('{');
+  if (isJson) {
+    loadProject(normalizeProject(JSON.parse(fl.content)), f);
+    if (!fl.path || !opensAsProjectFile(fl.name)) store.set({ kind: 'memory' }, projectNameFromFile(fl.name));
+  } else {
+    const { meta, blocks } = parseFountain(fl.content);
+    const p = newProject(blocks);
+    p.meta = { ...p.meta, ...meta };
+    loadProject(p, f);
+    const name = sanitizeName(meta.title || projectNameFromFile(fl.name));
+    await store.createLocal(name);
+  }
+  o.done = true;
+  afterOpen(f);
+}
+async function openFromPath(path: string, f: Faults = {}): Promise<unknown> {
+  const o = beginOpen();
+  try {
+    const content = await store.openLocal(path);
+    await loadContent({ path, name: path.split('/').pop()!, content }, o, f);
+    return null;
+  } catch (e) {
+    failOpen(o);
+    return e;
+  }
+}
+async function openFromDrive(id: string, f: Faults = {}): Promise<unknown> {
+  const o = beginOpen();
+  try {
+    const content = await store.openDrive(id, id);
+    loadProject(normalizeProject(JSON.parse(content)), f);
+    o.done = true;
+    afterOpen(f);
+    return null;
+  } catch (e) {
+    failOpen(o);
+    return e;
+  }
+}
+function loadShared(p: unknown, title: string, f: Faults = {}): unknown {
+  const o = beginOpen();
+  try {
+    loadProject(normalizeProject(p), f);
+    store.set({ kind: 'memory' }, title);
+    return null;
+  } catch (e) {
+    failOpen(o);
+    return e;
+  }
+}
+/** restoreLast: the last file (or Drive project) first, then the backup. */
+async function restoreLast(loc: { kind: 'local'; dir: string; file: string } | { kind: 'drive'; fileId: string; folderId: null }, backup: unknown, f: Faults = {}) {
+  const o = beginOpen();
+  let bound: string | null = null;
+  try {
+    const content = loc.kind === 'local' ? await store.openLocal(`${loc.dir}/${loc.file}`) : await store.openDrive(loc.fileId);
+    bound = where();
+    loadProject(normalizeProject(JSON.parse(content)));
+    return { ok: true, bound };
+  } catch {
+    bound ??= where();
+  }
+  try {
+    loadProject(normalizeProject(backup), f);
+    store.set(loc, 'Záloha');
+    store.changed();
+    o.done = true;
+    return { ok: true, bound };
+  } catch {
+    failOpen(o);
+    return { ok: false, bound };
+  }
+}
+
+// ------------------------------------------------------------------ helpers
+const ROOT = '/Dokumenty/AIDraft';
+const projectNamed = (title: string, text: string) => {
+  const p = newProject([
+    { id: 'b1', type: 'scene', text: `INT. ${title.toUpperCase()} - DEN` },
+    { id: 'b2', type: 'action', text },
+  ]);
+  p.meta.title = title;
+  return p;
+};
+const pathOf = (name: string) => `${ROOT}/${name}/${name}.aidraft.json`;
+function writeFile(path: string, content: string) {
+  files.set(path, content);
+  mtimes.set(path, ++clock);
+  dirs.add(path.replace(/\/[^/]*$/, ''));
+}
+const where = () => (store.loc.kind === 'local' ? store.loc.file : store.loc.kind === 'drive' ? `drive:${store.loc.fileId}` : 'memory');
+/** The user types into whatever is open; autosave writes it (immediately, like Ctrl+S). */
+async function userEdits(text: string) {
+  open = { ...open, blocks: [...open.blocks, { id: `e${++clock}`, type: 'action', text }] };
+  store.changed();
+  return store.save();
+}
+const cached = async (id: string) => (await getDoc(`cache:drive:${id}`))?.content as string | undefined;
+const outbox = async (id: string) => (await syncQueue.pendingFor('drive-save', id)).map((i) => i.payload as string);
+
+/** Fresh start: project A open from its local file. */
+async function openA() {
+  failMkdir = false;
+  failWrites.clear();
+  writeFile(pathOf('Alfa'), JSON.stringify(projectNamed('Alfa', 'Projekt Alfa.')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  eq('setup: project A opened from its file', [await openFromPath(pathOf('Alfa')), where(), open.meta.title], [null, 'Alfa.aidraft.json', 'Alfa']);
+}
+/** Fresh start: project A open from Drive. */
+async function openDriveA() {
+  await putDoc({ key: 'cache:drive:dA', content: JSON.stringify(projectNamed('Alfa', 'Projekt Alfa na Disku.')) });
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  eq('setup: project A opened from Drive', [await openFromDrive('dA'), where(), open.meta.title], [null, 'drive:dA', 'Alfa']);
+}
+
+const CORRUPT = '{"format":"aidraft","version":1,"blocks":[{"id":"x","type":"sce';
+const NOT_A_PROJECT = '{"name":"jiny-program","version":"1.0.0","scripts":{"build":"vite build"}}';
+
+// ==================================================================== T1 / T2: B can't be parsed
+for (const [label, contentB] of [
+  ['T1 corrupt JSON', CORRUPT],
+  ['T2 JSON that is not a project', NOT_A_PROJECT],
+] as const) {
+  // local file
+  await openA();
+  writeFile(pathOf('Beta'), contentB);
+  const a = open;
+  const err = await openFromPath(pathOf('Beta'));
+  eq(`${label} (local): fails, A stays open and bound to its own file`, [err instanceof Error, open === a, where(), store.name], [true, true, 'Alfa.aidraft.json', 'Alfa']);
+  eq(`${label} (local): a later edit is saved into A`, [await userEdits('Úprava A.'), files.get(pathOf('Alfa'))!.includes('Úprava A.')], [true, true]);
+  eq(`${label} (local): B's file is byte-for-byte unchanged`, files.get(pathOf('Beta')), contentB);
+
+  // Drive, with unsent local changes of B waiting in the outbox
+  await openDriveA();
+  await putDoc({ key: 'cache:drive:dB', content: contentB });
+  await syncQueue.enqueue('drive-save', 'dB', 'neodeslaná verze B', true);
+  const before = store.snapshot();
+  const errD = await openFromDrive('dB');
+  eq(`${label} (Drive): fails, A stays bound to its Drive file`, [errD instanceof Error, where(), store.snapshot()], [true, 'drive:dA', before]);
+  eq(`${label} (Drive): a later edit goes to A (local copy + outbox)`, [await userEdits('Úprava A na Disku.'), (await cached('dA'))!.includes('Úprava A na Disku.'), (await outbox('dA')).length], [true, true, 1]);
+  eq(`${label} (Drive): B's copy unchanged, B's unsent outbox entry kept`, [await cached('dB'), await outbox('dB')], [contentB, ['neodeslaná verze B']]);
+  await syncQueue.discard('drive-save', 'dA');
+  await syncQueue.discard('drive-save', 'dB');
+}
+
+// ==================================================================== T3: B replaced A halfway
+{
+  await openA();
+  const contentB = JSON.stringify(projectNamed('Beta', 'Projekt Beta.'));
+  writeFile(pathOf('Beta'), contentB);
+  const fileA = files.get(pathOf('Alfa'));
+  const err = await openFromPath(pathOf('Beta'), { midway: true });
+  eq('T3 (local): half-loaded – detached, nothing autosaves', [err instanceof Error, where(), store.autosaves], [true, 'memory', false]);
+  eq('T3 (local): edits are saved nowhere', await userEdits('Smíšený stav.'), false);
+  eq('T3 (local): A and B byte-for-byte unchanged', [files.get(pathOf('Alfa')) === fileA, files.get(pathOf('Beta')) === contentB], [true, true]);
+
+  await openDriveA();
+  const contentDB = JSON.stringify(projectNamed('Beta', 'Beta na Disku.'));
+  await putDoc({ key: 'cache:drive:dB', content: contentDB });
+  const cacheA = await cached('dA');
+  const errD = await openFromDrive('dB', { midway: true });
+  eq('T3 (Drive): detached, edits saved nowhere', [errD instanceof Error, where(), await userEdits('Smíšený stav.')], [true, 'memory', false]);
+  eq('T3 (Drive): both Drive copies unchanged, nothing queued', [(await cached('dA')) === cacheA, (await cached('dB')) === contentDB, await outbox('dA'), await outbox('dB')], [true, true, [], []]);
+}
+
+// ==================================================================== T4 / T5: a shared project
+{
+  await openA();
+  const fileA = files.get(pathOf('Alfa'));
+  const err = loadShared(projectNamed('Sdílený', 'Sdílený obsah.'), 'Sdílený', { midway: true });
+  eq('T4: shared project fails halfway – detached (store had not switched)', [err instanceof Error, where()], [true, 'memory']);
+  eq('T4: edits never reach A', [await userEdits('Sdílená úprava.'), files.get(pathOf('Alfa')) === fileA], [false, true]);
+
+  await openA();
+  const a = open;
+  const err5 = loadShared({ format: 'aidraft', blocks: 'nic' }, 'Sdílený');
+  eq('T5: shared project invalid – A untouched and still bound to its file', [err5 instanceof Error, open === a, where()], [true, true, 'Alfa.aidraft.json']);
+  eq('T5: edits keep going into A', [await userEdits('Dál pracuji na A.'), files.get(pathOf('Alfa'))!.includes('Dál pracuji na A.')], [true, true]);
+}
+
+// ==================================================================== T6: A's last save had failed
+{
+  await openA();
+  failWrites.add(pathOf('Alfa'));
+  eq('T6: saving A fails (pending + error)', [await userEdits('Neuložená úprava.'), store.pending, store.error], [false, true, 'zápis selhal']);
+  writeFile(pathOf('Beta'), CORRUPT);
+  await openFromPath(pathOf('Beta'));
+  eq('T6: after the failed open the failed save is still known', [where(), store.pending, store.error, store.statusText()], ['Alfa.aidraft.json', true, 'zápis selhal', '⚠ Neuloženo: zápis selhal']);
+  await wait(1800); // the save is tried again (still failing)
+  eq('T6: retried and still failing – nothing lost or hidden', [store.pending, store.error, files.get(pathOf('Alfa'))!.includes('Neuložená úprava.')], [true, 'zápis selhal', false]);
+  failWrites.clear();
+  store.changed();
+  await wait(1800);
+  eq("T6: once writing works, A's unsaved edit is saved into A", [store.pending, store.error, files.get(pathOf('Alfa'))!.includes('Neuložená úprava.'), files.get(pathOf('Beta'))], [false, null, true, CORRUPT]);
+}
+
+// ==================================================================== T7: restoreLast (startup)
+for (const [label, backup, faults] of [
+  ['T7a backup not a project', { format: 'aidraft' }, {}],
+  ['T7b backup fails halfway', projectNamed('Záloha', 'Záloha.'), { midway: true }],
+] as const) {
+  // local
+  const sample = projectNamed('Ukázkový scénář', 'Ukázka.');
+  open = sample;
+  store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  writeFile(pathOf('Gama'), CORRUPT);
+  const r = await restoreLast({ kind: 'local', dir: `${ROOT}/Gama`, file: 'Gama.aidraft.json' }, backup, faults);
+  eq(`${label} (local): the file had bound the store, both steps failed`, [r.bound, r.ok], ['Gama.aidraft.json', false]);
+  eq(`${label} (local): not bound to the user's file any more`, [where(), store.name], ['memory', label.startsWith('T7a') ? 'Ukázkový scénář' : 'Gama']);
+  eq(`${label} (local): editing the sample never writes into the file`, [await userEdits('Píšu do ukázky.'), files.get(pathOf('Gama'))], [false, CORRUPT]);
+
+  // Drive
+  open = sample;
+  store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  await putDoc({ key: 'cache:drive:dG', content: CORRUPT });
+  const rd = await restoreLast({ kind: 'drive', fileId: 'dG', folderId: null }, backup, faults);
+  eq(`${label} (Drive): bound to the Drive file, both steps failed`, [rd.bound, rd.ok], ['drive:dG', false]);
+  eq(`${label} (Drive): detached, editing the sample writes nothing`, [where(), await userEdits('Píšu do ukázky.'), await cached('dG'), await outbox('dG')], ['memory', false, CORRUPT, []]);
+}
+{
+  // control: a usable backup is written to the file on purpose (unchanged behaviour)
+  open = projectNamed('Ukázkový scénář', 'Ukázka.');
+  store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  writeFile(pathOf('Gama'), CORRUPT);
+  const r = await restoreLast({ kind: 'local', dir: `${ROOT}/Gama`, file: 'Gama.aidraft.json' }, projectNamed('Gama', 'Obsah ze zálohy.'));
+  await store.save();
+  eq('T7 control: a valid backup is restored and written to its file as before', [r.ok, where(), files.get(pathOf('Gama'))!.includes('Obsah ze zálohy.')], [true, 'Gama.aidraft.json', true]);
+}
+
+// ==================================================================== T8: Fountain import
+const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n';
+{
+  await openA();
+  const fileA = files.get(pathOf('Alfa'));
+  writeFile('/Stažené/scena.fountain', FOUNTAIN);
+  failMkdir = true; // the new project folder can't be created
+  const err = await openFromPath('/Stažené/scena.fountain');
+  failMkdir = false;
+  eq('T8: import shown but not saved – detached, never bound to A', [err instanceof Error, open.meta.title, where()], [true, 'Import', 'memory']);
+  eq("T8: edits of the import never reach A's file", [await userEdits('Úprava importu.'), files.get(pathOf('Alfa')) === fileA], [false, true]);
+
+  await openA();
+  const err2 = await openFromPath('/Stažené/scena.fountain', { midway: true });
+  eq('T8: import fails halfway – detached, A unchanged', [err2 instanceof Error, where(), await userEdits('x'), files.get(pathOf('Alfa')) === fileA], [true, 'memory', false, true]);
+
+  await openA();
+  const ok = await openFromPath('/Stažené/scena.fountain');
+  eq('T8 control: a working import gets its own project file (unchanged behaviour)', [ok, where(), files.get(pathOf('Import'))!.includes('Někdo zhasne světlo.')], [null, 'Import.aidraft.json', true]);
+  eq("T8 control: A's file untouched by the import", files.get(pathOf('Alfa')) === fileA, true);
+}
+
+// ==================================================================== T9: the next open works
+{
+  await openA();
+  writeFile(pathOf('Beta'), JSON.stringify(projectNamed('Beta', 'Projekt Beta.')));
+  await openFromPath(pathOf('Beta'), { midway: true });
+  const fileA = files.get(pathOf('Alfa'));
+  const fileB = files.get(pathOf('Beta'));
+  writeFile(pathOf('Delta'), JSON.stringify(projectNamed('Delta', 'Projekt Delta.')));
+  eq('T9: after a failure the next project opens normally', [await openFromPath(pathOf('Delta')), where(), open.meta.title], [null, 'Delta.aidraft.json', 'Delta']);
+  eq('T9: its edits go into its own file only', [await userEdits('Úprava Delta.'), files.get(pathOf('Delta'))!.includes('Úprava Delta.'), files.get(pathOf('Alfa')) === fileA, files.get(pathOf('Beta')) === fileB], [true, true, true, true]);
+}
+
+// ==================================================================== T10: an error AFTER a successful open
+{
+  await openA();
+  writeFile(pathOf('Beta'), JSON.stringify(projectNamed('Beta', 'Projekt Beta.')));
+  const err = await openFromPath(pathOf('Beta'), { afterOpen: true });
+  eq('T10 (local): a UI error after opening does not detach the opened project', [err instanceof Error, where(), open.meta.title], [true, 'Beta.aidraft.json', 'Beta']);
+  eq('T10 (local): its edits are saved into its file', [await userEdits('Úprava B.'), files.get(pathOf('Beta'))!.includes('Úprava B.')], [true, true]);
+
+  await openDriveA();
+  await putDoc({ key: 'cache:drive:dB', content: JSON.stringify(projectNamed('Beta', 'Beta na Disku.')) });
+  const errD = await openFromDrive('dB', { afterOpen: true });
+  eq('T10 (Drive): stays bound after a UI error', [errD instanceof Error, where(), await userEdits('Úprava B na Disku.'), (await cached('dB'))!.includes('Úprava B na Disku.')], [true, 'drive:dB', true, true]);
+  await syncQueue.discard('drive-save', 'dB');
+}
+
+// ==================================================================== D2: a project inside .txt / .fountain
+{
+  await openA();
+  const fileA = files.get(pathOf('Alfa'));
+  const inside = JSON.stringify(projectNamed('Ukrytý', 'Projekt v textovém souboru.'));
+  for (const name of ['projekt.txt', 'projekt.fountain']) {
+    await openA();
+    writeFile(`/Stažené/${name}`, inside);
+    const ok = await openFromPath(`/Stažené/${name}`);
+    eq(`D2 ${name}: opened, but not bound to A (unsaved)`, [ok, open.meta.title, where()], [null, 'Ukrytý', 'memory']);
+    eq(`D2 ${name}: edits never overwrite A or the text file`, [await userEdits('Úprava.'), files.get(pathOf('Alfa')) === fileA, files.get(`/Stažené/${name}`) === inside], [false, true, true]);
+  }
+  // The rule in main.ts is the same one openLocal binds by.
+  const names = ['x.aidraft.json', 'X.JSON', 'x.json', 'x.txt', 'x.fountain'];
+  const bindsTo: string[] = [];
+  for (const n of names) {
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    writeFile(`/Stažené/${n}`, inside);
+    await store.openLocal(`/Stažené/${n}`);
+    bindsTo.push(`${n}:${where() !== 'memory'}:${opensAsProjectFile(n)}`);
+  }
+  eq('D2: openLocal binds exactly the files opensAsProjectFile names', bindsTo, names.map((n) => `${n}:${/json$/i.test(n)}:${/json$/i.test(n)}`));
+}
+
+eq('no network request was made', network, 0);
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

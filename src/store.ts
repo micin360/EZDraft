@@ -72,6 +72,18 @@ export function sanitizeName(s: string): string {
 export const projectNameFromFile = (file: string) =>
   file.replace(/\.aidraft\.json$/i, '').replace(/\.(json|fountain|txt)$/i, '') || 'Bez názvu';
 
+/** Opening this file binds the store to it (`openLocal`); other files (Fountain, text) are imports. */
+export const opensAsProjectFile = (file: string) => /\.json$/i.test(file);
+
+/** Where the open project is bound and the state of its saving – taken before opening another one. */
+export interface StoreSnapshot {
+  loc: Location;
+  name: string;
+  pending: boolean;
+  savedAt: number;
+  error: string | null;
+}
+
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const parse = (s: string) => normalizeProject(JSON.parse(s));
 
@@ -121,6 +133,34 @@ export class ProjectStore {
     this.error = null;
     this.savedAt = loc.kind === 'memory' ? 0 : Date.now();
     this.host.changed();
+  }
+
+  snapshot(): StoreSnapshot {
+    return { loc: this.loc, name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error };
+  }
+
+  /**
+   * Opening another project failed. The store must never stay bound to a file whose content isn't
+   * the open project:
+   *  - `replaced` (the open project was replaced, even partly): detached – nothing is autosaved
+   *    anywhere (neither the previous nor the new file / Drive project);
+   *  - otherwise the open project is still the previous one: its binding and save state come back
+   *    exactly as they were (a save that failed stays visible and is tried again).
+   * The outbox is not touched: what is queued is content that was really saved.
+   */
+  restoreAfterFailedOpen(s: StoreSnapshot, replaced: boolean) {
+    if (replaced) {
+      this.set({ kind: 'memory' }, this.name);
+      return;
+    }
+    clearTimeout(this.timer);
+    this.loc = s.loc;
+    this.name = s.name;
+    this.savedAt = s.savedAt;
+    this.error = s.error;
+    this.pending = false;
+    if (s.pending) this.changed(); // unsaved changes of that project: saved (to its own location) again
+    else this.host.changed();
   }
 
   /** Something in the project changed – autosave shortly. */
@@ -291,7 +331,7 @@ export class ProjectStore {
     const { dirname, basename } = await import('@tauri-apps/api/path');
     const content = await readTextFile(path);
     const file = await basename(path);
-    if (/\.(json)$/i.test(file)) {
+    if (opensAsProjectFile(file)) {
       const dir = await dirname(path);
       await putDoc({ key: `base:local:${dir}/${file}`, content, version: await fsMtime(path) });
       this.set({ kind: 'local', dir, file }, projectNameFromFile(file));

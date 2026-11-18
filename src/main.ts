@@ -26,7 +26,7 @@ import { CloudController } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { OpenedFile } from './fileio';
-import { Location, ProjectStore, projectNameFromFile, sanitizeName } from './store';
+import { Location, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, StoreSnapshot } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -264,8 +264,14 @@ const cloud = new CloudController({
   paperWrap: $('#paper-wrap'),
   project: () => state.project,
   loadShared: (p, title) => {
-    loadProject(normalizeProject(p));
-    store.set({ kind: 'memory' }, title);
+    const o = beginOpen();
+    try {
+      loadProject(normalizeProject(p));
+      store.set({ kind: 'memory' }, title);
+    } catch (e) {
+      failOpen(o);
+      throw e;
+    }
   },
   applyRemote: (p) => applyRemoteProject(p),
   setReadOnly: (ro) => {
@@ -526,6 +532,9 @@ function scheduleAutosave() {
  * when the file can't be read (or the project was never saved).
  */
 async function restoreLast(): Promise<boolean> {
+  // The sample shown until now is not saved anywhere – its pending backup must not replace the
+  // user's backup (or end up there bound to the user's file while it is being opened).
+  clearTimeout(backupTimer);
   let data: { project: unknown; loc?: Location; name?: string; dirty?: boolean; guestPid?: string | null };
   try {
     const raw = localStorage.getItem(AUTOSAVE_KEY);
@@ -536,6 +545,7 @@ async function restoreLast(): Promise<boolean> {
   }
   const loc: Location = data.loc && ['local', 'drive', 'memory'].includes(data.loc.kind) ? data.loc : { kind: 'memory' };
   const name = data.name || 'Bez názvu';
+  const o = beginOpen();
   try {
     if (loc.kind === 'local' && isTauri()) {
       const { join } = await import('@tauri-apps/api/path');
@@ -555,10 +565,14 @@ async function restoreLast(): Promise<boolean> {
     loadProject(normalizeProject(data.project));
     store.set(loc, name);
     if (loc.kind !== 'memory') store.changed(); // write the backup to the file when possible
+    o.done = true;
     cloud.pendingShared = data.guestPid ?? null;
     setDirty(!!data.dirty);
     return true;
   } catch {
+    // Neither the file nor the backup could be opened: never stay bound to the file (the sample
+    // or a half-loaded project would be saved into it).
+    failOpen(o);
     return false;
   }
 }
@@ -567,6 +581,17 @@ async function restoreLast(): Promise<boolean> {
 
 function currentProject(): Project {
   return { ...state.project, blocks: editor.getBlocks() };
+}
+
+/**
+ * One attempt to open another project. When it fails, the app never stays bound to a file whose
+ * content isn't the open project (see ProjectStore.restoreAfterFailedOpen). `done`: the project is
+ * loaded and bound – an error after that (UI, recent files) no longer undoes anything.
+ */
+type OpenAttempt = { project: Project; store: StoreSnapshot; done: boolean };
+const beginOpen = (): OpenAttempt => ({ project: state.project, store: store.snapshot(), done: false });
+function failOpen(o: OpenAttempt) {
+  if (!o.done) store.restoreAfterFailedOpen(o.store, state.project !== o.project);
 }
 
 function loadProject(p: Project) {
@@ -627,7 +652,13 @@ async function newFromTemplate(template: TemplateId, title: string, where: 'loca
   if (!(await beforeSwitch())) return;
   const name = sanitizeName(title || 'Bez názvu');
   const p = templateProject(template, title);
-  loadProject(p);
+  const o = beginOpen();
+  try {
+    loadProject(p);
+  } catch (e) {
+    failOpen(o);
+    throw e;
+  }
   try {
     if (where === 'drive') await store.createDrive(name);
     else if (isTauri()) await store.createLocal(name);
@@ -642,11 +673,13 @@ async function newFromTemplate(template: TemplateId, title: string, where: 'loca
 }
 
 /** Loads a JSON project or imports a Fountain screenplay (imports get their own project folder). */
-async function loadContent(f: OpenedFile) {
+async function loadContent(f: OpenedFile, o: OpenAttempt) {
   const isJson = /\.json$/i.test(f.name) || f.content.trimStart().startsWith('{');
   if (isJson) {
     loadProject(normalizeProject(JSON.parse(f.content)));
-    if (!f.path) store.set({ kind: 'memory' }, projectNameFromFile(f.name));
+    // Only a project file binds the store when it is opened (.txt / .fountain with a project
+    // inside don't): anything else must not stay bound to the previously open file.
+    if (!f.path || !opensAsProjectFile(f.name)) store.set({ kind: 'memory' }, projectNameFromFile(f.name));
   } else {
     const { meta, blocks } = parseFountain(f.content);
     const p = newProject(blocks);
@@ -656,19 +689,22 @@ async function loadContent(f: OpenedFile) {
     if (isTauri()) await store.createLocal(name);
     else store.set({ kind: 'memory' }, name);
   }
+  o.done = true;
   afterOpen();
 }
 
 async function openFromPath(path: string) {
   if (!(await beforeSwitch())) return;
+  const o = beginOpen();
   try {
     const content = await store.openLocal(path);
     const { basename } = await import('@tauri-apps/api/path');
     const name = await basename(path);
-    await loadContent({ path, name, content });
+    await loadContent({ path, name, content }, o);
     // Projects in Documents/AIDraft are listed in the Hub anyway; remember the others.
     if (!path.startsWith(await store.localBase())) addRecent(path, name);
   } catch (e) {
+    failOpen(o);
     void notify(`Soubor se nepodařilo otevřít.\n${errMsg(e)}`);
     throw e;
   }
@@ -676,11 +712,14 @@ async function openFromPath(path: string) {
 
 async function openFromDrive(f: DriveFile) {
   if (!(await beforeSwitch())) return;
+  const o = beginOpen();
   try {
     const content = await store.openDrive(f.id, projectNameFromFile(f.name));
     loadProject(normalizeProject(JSON.parse(content)));
+    o.done = true;
     afterOpen();
   } catch (e) {
+    failOpen(o);
     void notify(`Projekt z Google Disku se nepodařilo otevřít.\n${errMsg(e)}`);
   }
 }
@@ -719,8 +758,15 @@ async function cmdOpen() {
       await openFromPath(path);
     } else {
       if (!(await beforeSwitch())) return;
-      const f = await openScript();
-      if (f) await loadContent(f);
+      const o = beginOpen();
+      try {
+        const f = await openScript();
+        if (f) await loadContent(f, o);
+      } catch (e) {
+        failOpen(o);
+        void notify(`Soubor se nepodařilo otevřít.\n${errMsg(e)}`);
+        throw e;
+      }
     }
   } catch {
     /* reported */
