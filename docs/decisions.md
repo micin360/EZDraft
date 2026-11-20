@@ -43,5 +43,5 @@ Lokální obsah se do sdíleného dokumentu neodešle, dokud se sdílený projek
 
 ## Otevírání projektů
 
-**D-040 – Store nikdy nezůstane navázaný na cizí soubor** · 2026-11-18 · schváleno (implementace čeká na commit) · `src/store.ts`, `src/main.ts`
+**D-040 – Store nikdy nezůstane navázaný na cizí soubor** · 2026-11-18 · platí (commit `d61defd`) · `src/store.ts`, `src/main.ts`
 Selže-li otevření jiného projektu: nedotčený projekt se vrátí na své umístění včetně stavu ukládání (`snapshot` / `restoreAfterFailedOpen`); částečně nahrazený projekt se odpojí do paměti (žádný automatický zápis do souboru ani na Disk). Fronta Drive se nemění. Chyba po úspěšném otevření nic neruší. Ukázkový scénář nesmí přepsat zálohu uživatele (D1); JSON projekt v `.txt` / `.fountain` se otevře jako neuložený (D2); chyba otevírání v prohlížeči se zobrazí (D3).
