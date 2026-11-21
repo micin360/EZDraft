@@ -123,14 +123,53 @@ export interface Beat {
   comments: Comment[];
 }
 
-export type BeatBoardMode = 'timeline' | 'acts';
+export type BeatBoardMode = 'timeline' | 'acts' | 'canvas';
+
+/**
+ * Card type of a beat (Scéna / Poznámka / Dějový zlom), shown in every view as an icon and a shape;
+ * colour stays with lanes. Stored outside the beat (`BeatCanvas.type`) and never in a `kind` field –
+ * `kind` marks beats of the old freeform canvas (see migrateLegacyBoard).
+ */
+export type CardType = 'scene' | 'note' | 'turn';
+export const CARD_TYPES: CardType[] = ['scene', 'note', 'turn'];
+export const CARD_TYPE_LABELS: Record<CardType, string> = { scene: 'Scéna', note: 'Poznámka', turn: 'Dějový zlom' };
+/** Type of every card without a stored type (all beats made before the canvas). Never stored. */
+export const DEFAULT_CARD_TYPE: CardType = 'scene';
+/** Canvas coordinates are whole numbers within ±CANVAS_LIMIT (world pixels). */
+export const CANVAS_LIMIT = 1_000_000;
+
+export interface CanvasPos {
+  x: number;
+  y: number;
+}
+
+/**
+ * Canvas data of the Beat Board (synchronised, saved with the project). Kept apart from the beats,
+ * so moving a card, editing its text and changing its type never overwrite each other.
+ * A section that is `undefined` is UNKNOWN (the file was last saved by an app version without the
+ * canvas): nothing in it is deleted on its behalf. `{}` means known and empty.
+ */
+export interface BeatCanvas {
+  /** Beat id -> position. A beat without one is laid out automatically when shown (never written). */
+  pos?: Record<string, CanvasPos>;
+  /** Beat id -> card type; only values other than DEFAULT_CARD_TYPE. Unknown well-formed values are kept. */
+  type?: Record<string, string>;
+}
+
+/** Pan / zoom of the canvas: screen = world * zoom + (x, y). */
+export interface CanvasView {
+  x: number;
+  y: number;
+  zoom: number;
+}
 
 export interface BeatBoardData {
   acts: StoryAct[];
   lanes: StoryLane[];
   beats: Beat[];
+  canvas: BeatCanvas;
   /** Local view settings (not synchronised). */
-  view: { mode: BeatBoardMode; zoom: number };
+  view: { mode: BeatBoardMode; zoom: number; canvas?: CanvasView };
 }
 
 export const LANE_COLORS = ['#3e8ef7', '#e5484d', '#b18cf0', '#2ec4b6', '#f5a524', '#46a758', '#e66fb3', '#9a9ca8'];
@@ -161,6 +200,7 @@ export function emptyBoard(kind: 'film' | 'game' = 'film'): BeatBoardData {
     ],
     lanes,
     beats: [],
+    canvas: { pos: {}, type: {} },
     view: { mode: 'timeline', zoom: 0 },
   };
 }
@@ -679,6 +719,8 @@ export function normalizeBoard(raw: unknown): BeatBoardData {
   if (!Array.isArray(b.acts) && !Array.isArray(b.lanes)) {
     const legacy = rawBeats.filter((x): x is LegacyBeat => !!x && typeof x === 'object' && 'kind' in (x as object));
     const board = legacy.length ? migrateLegacyBoard(legacy) : emptyBoard();
+    // The old canvas' x / y are not taken over (D-050); canvas data is unknown unless present.
+    board.canvas = normalizeCanvas(b.canvas, board.beats);
     return board;
   }
   const acts: StoryAct[] = (Array.isArray(b.acts) ? (b.acts as Partial<StoryAct>[]) : [])
@@ -714,8 +756,65 @@ export function normalizeBoard(raw: unknown): BeatBoardData {
       if (x.sceneId) beat.sceneId = str(x.sceneId);
       return beat;
     });
-  const v = (b.view ?? {}) as Partial<BeatBoardData['view']>;
-  return { acts, lanes, beats, view: { mode: v.mode === 'acts' ? 'acts' : 'timeline', zoom: Math.max(0, num(v.zoom, 0)) } };
+  const v = (isObj(b.view) ? b.view : {}) as Partial<BeatBoardData['view']>;
+  const view: BeatBoardData['view'] = { mode: v.mode === 'acts' || v.mode === 'canvas' ? v.mode : 'timeline', zoom: Math.max(0, num(v.zoom, 0)) };
+  const cv = normalizeCanvasView(v.canvas);
+  if (cv) view.canvas = cv;
+  return { acts, lanes, beats, canvas: normalizeCanvas(b.canvas, beats), view };
+}
+
+/** Keys that must never become own properties of a plain object (prototype pollution). */
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+/** Own property only – a beat id like "constructor" must not find Object.prototype's. */
+export const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+/** Whether a beat id can be used as a key of the canvas records. */
+export const safeKey = (k: string): boolean => !UNSAFE_KEYS.has(k);
+const CARD_TYPE_RE = /^[a-z][a-z0-9-]{0,23}$/;
+
+/** A valid canvas position (whole numbers within ±CANVAS_LIMIT) or null. */
+export function cleanPos(v: unknown): CanvasPos | null {
+  if (!isObj(v)) return null;
+  const { x, y } = v;
+  if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const c = (n: number) => Math.round(Math.max(-CANVAS_LIMIT, Math.min(CANVAS_LIMIT, n))) + 0; // + 0: no -0
+  return { x: c(x), y: c(y) };
+}
+
+/**
+ * Validates canvas data (also from collaborators). A missing / non-object section stays undefined
+ * (unknown); entries of beats that don't exist, broken positions and invalid types are left out of
+ * the local copy only – the shared document is never rewritten by validation (D-021).
+ */
+function normalizeCanvas(raw: unknown, beats: Beat[]): BeatCanvas {
+  const c = isObj(raw) ? raw : {};
+  const ids = new Set(beats.map((x) => x.id));
+  const out: BeatCanvas = {};
+  if (isObj(c.pos)) {
+    const pos: Record<string, CanvasPos> = {};
+    for (const k of Object.keys(c.pos)) {
+      if (!safeKey(k) || !ids.has(k)) continue;
+      const p = cleanPos(c.pos[k]);
+      if (p) pos[k] = p;
+    }
+    out.pos = pos;
+  }
+  if (isObj(c.type)) {
+    const type: Record<string, string> = {};
+    for (const k of Object.keys(c.type)) {
+      const t = c.type[k];
+      if (!safeKey(k) || !ids.has(k) || typeof t !== 'string' || !CARD_TYPE_RE.test(t) || t === DEFAULT_CARD_TYPE) continue;
+      type[k] = t;
+    }
+    out.type = type;
+  }
+  return out;
+}
+
+function normalizeCanvasView(raw: unknown): CanvasView | null {
+  if (!isObj(raw)) return null;
+  const { x, y, zoom } = raw;
+  if (typeof x !== 'number' || typeof y !== 'number' || typeof zoom !== 'number' || ![x, y, zoom].every(Number.isFinite)) return null;
+  return { x, y, zoom: Math.max(0.1, Math.min(4, zoom)) };
 }
 
 function normalizeNotes(raw: unknown): ScriptNote[] {

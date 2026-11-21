@@ -12,13 +12,13 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import { Block, ElementType, ELEMENT_ORDER, normalizeProject, Project, ShootingSchedule, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, normalizeProject, Project, ShootingSchedule, StripItem } from '../types';
 import { textDiff } from '../revisions';
 
 export const LOCAL_ORIGIN = { local: true };
 export const REMOTE_ORIGIN = { remote: true };
 
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget'] as const;
+const COLLECTIONS = ['beats', 'acts', 'lanes', 'bpos', 'btype', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget'] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -84,6 +84,13 @@ export function projectEntries(p: Project): Map<string, string> {
   for (const b of p.beatBoard.beats) e.set(`beats/${b.id}`, s(b));
   p.beatBoard.acts.forEach((a, i) => e.set(`acts/${a.id}`, s({ ...a, o: i })));
   p.beatBoard.lanes.forEach((l, i) => e.set(`lanes/${l.id}`, s({ ...l, o: i })));
+  // Canvas: position and card type of a beat are separate items (moving a card, editing its text and
+  // changing its type never overwrite each other). Only for beats that exist, so deleting a beat
+  // deletes them too, in the same transaction. The default type is never stored.
+  const ids = new Set(p.beatBoard.beats.map((b) => b.id));
+  const { pos, type } = p.beatBoard.canvas ?? {};
+  if (pos) for (const [id, v] of Object.entries(pos)) if (ids.has(id)) e.set(`bpos/${id}`, s({ x: v.x, y: v.y }));
+  if (type) for (const [id, t] of Object.entries(type)) if (ids.has(id) && t !== DEFAULT_CARD_TYPE) e.set(`btype/${id}`, s({ t }));
   for (const n of p.notes) e.set(`notes/${n.id}`, s(n));
   for (const [id, m] of Object.entries(marks)) e.set(`revmarks/${id}`, s(m));
   for (const [id, n] of Object.entries(p.sceneLock.numbers)) e.set(`scenenums/${id}`, s(n));
@@ -271,7 +278,17 @@ export class SyncEngine {
         noteTags: get('f/noteTags', base.noteTags),
         notes: items('notes'),
         // Old documents (freeform canvas, no acts / lanes) are converted the same way on every client.
-        beatBoard: { acts: acts.length ? acts : undefined, lanes: lanes.length ? lanes : undefined, beats, view: base.beatBoard.view },
+        beatBoard: {
+          acts: acts.length ? acts : undefined,
+          lanes: lanes.length ? lanes : undefined,
+          beats,
+          // Always known here (objects, possibly empty): the document is the shared truth.
+          canvas: {
+            pos: Object.fromEntries(items<{ id: string }>('bpos').map(({ id, ...v }) => [id, v])),
+            type: Object.fromEntries(items<{ id: string; t?: unknown }>('btype').map((x) => [x.id, x.t])),
+          },
+          view: base.beatBoard.view,
+        },
         revisions: { ...(isObj(rev) ? rev : {}), marks },
         sceneLock: { locked: get('f/lock', false) === true, numbers },
         bible: {
@@ -400,6 +417,12 @@ export class SyncEngine {
   /** Pushes local changes of everything except the script text (board, notes, revisions …). */
   pushData(p: Project) {
     const cur = projectEntries(p);
+    // A canvas section that is unknown (project last saved by an app version without the canvas,
+    // e.g. in a merge or a file replayed by the owner) deletes nothing: its absence is not a deletion.
+    const canvas = p.beatBoard.canvas;
+    const keep = new Set<string>();
+    if (!canvas?.pos) keep.add('bpos');
+    if (!canvas?.type) keep.add('btype');
     this.doc.transact(() => {
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
@@ -410,6 +433,7 @@ export class SyncEngine {
       for (const k of [...this.shadowKV.keys()]) {
         if (cur.has(k)) continue;
         const [col, key] = splitKey(k);
+        if (keep.has(col)) continue;
         this.map(col).delete(key);
         this.shadowKV.delete(k);
       }

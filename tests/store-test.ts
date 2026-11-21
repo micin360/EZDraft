@@ -422,6 +422,52 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('D2: openLocal binds exactly the files opensAsProjectFile names', bindsTo, names.map((n) => `${n}:${/json$/i.test(n)}:${/json$/i.test(n)}`));
 }
 
+// ==================================================================== Beat Board canvas in project files
+{
+  failMkdir = false;
+  failWrites.clear();
+  const withCanvas = () => {
+    const p = projectNamed('Plátno', 'Projekt s plátnem.');
+    p.beatBoard.beats.push({ id: 'k1', title: 'K1', text: '', color: '', laneId: 'lane1', start: 1, length: 4, comments: [] });
+    p.beatBoard.beats.push({ id: 'k2', title: 'K2', text: '', color: '', laneId: 'lane1', start: 2, length: 4, comments: [] });
+    p.beatBoard.canvas = { pos: { k1: { x: 10, y: 20 } }, type: { k1: 'turn' } };
+    return p;
+  };
+  // Opening a file (new or from an old version) writes nothing.
+  const oldFile = JSON.parse(JSON.stringify(withCanvas())) as { beatBoard: Record<string, unknown> };
+  delete oldFile.beatBoard.canvas;
+  writeFile(pathOf('Stara'), JSON.stringify(oldFile));
+  const oldBytes = files.get(pathOf('Stara'));
+  const oldMtime = mtimes.get(pathOf('Stara'));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  eq('canvas: a file of an old version opens; nothing written, canvas unknown', [await openFromPath(pathOf('Stara')), files.get(pathOf('Stara')) === oldBytes, mtimes.get(pathOf('Stara')) === oldMtime, open.beatBoard.canvas], [null, true, true, {}]);
+
+  writeFile(pathOf('Platno'), JSON.stringify(withCanvas()));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Platno'));
+  open.beatBoard.canvas.pos!.k2 = { x: 300, y: 40 };
+  store.changed();
+  await store.save();
+  const saved = JSON.parse(files.get(pathOf('Platno'))!) as Project;
+  eq('canvas: saving writes exact positions and types into the file', saved.beatBoard.canvas, { pos: { k1: { x: 10, y: 20 }, k2: { x: 300, y: 40 } }, type: { k1: 'turn' } });
+
+  // Meanwhile an OLD version (other device) saved the same file: text changed, canvas gone. Merging must keep the positions.
+  const other = JSON.parse(files.get(pathOf('Platno'))!) as { blocks: { text: string }[]; beatBoard: Record<string, unknown> };
+  delete other.beatBoard.canvas;
+  other.blocks[1].text = 'Úprava ze staré verze.';
+  writeFile(pathOf('Platno'), JSON.stringify(other));
+  open.beatBoard.canvas.pos!.k1 = { x: 11, y: 21 };
+  store.changed();
+  await store.save();
+  const merged = JSON.parse(files.get(pathOf('Platno'))!) as Project;
+  eq('canvas: merge with a file saved by an old version keeps both the old text change and all positions / types', [merged.blocks[1].text, merged.beatBoard.canvas], [
+    'Úprava ze staré verze.',
+    { pos: { k1: { x: 11, y: 21 }, k2: { x: 300, y: 40 } }, type: { k1: 'turn' } },
+  ]);
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

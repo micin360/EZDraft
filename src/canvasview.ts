@@ -1,0 +1,713 @@
+/**
+ * Beat Board – Plátno (canvas): the third view of the same cards (D-050 … D-058).
+ *
+ * DOM only; the maths is in canvas.ts, the gestures in gesture.ts. The view never changes the data
+ * on its own: every change goes through BoardHost.mutate (undo step + save / sync), and only when a
+ * gesture ends (pointer up), never while moving. Opening the canvas, panning, zooming and selecting
+ * write nothing; the pan / zoom lives in the local view settings (view.canvas, not synchronised).
+ *
+ * Rendering: the world is one element moved by a CSS transform; cards are kept in a map by id and
+ * only the ones in (or near) the view are in the DOM; a card is rebuilt only when what it shows
+ * changed. One SVG layer is reserved for the links of stage 2.
+ */
+import { BeatBoardData, CARD_TYPE_LABELS, CARD_TYPES, CardType, CanvasView as ViewState } from './types';
+import { actIndexAt, actRanges, cardTypeOf, fmtMin } from './story';
+import {
+  arrange,
+  beatColor,
+  CARD_H,
+  CARD_W,
+  centerOn,
+  fitView,
+  idsInRect,
+  Layout,
+  layout,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  moveCards,
+  newCardAt,
+  nextCard,
+  normRect,
+  snapTo,
+  Rect,
+  toScreen,
+  toWorld,
+  visibleIds,
+  wheelViewport,
+  zoomAt,
+} from './canvas';
+import { Gestures, GestureEnv, Intent, PointerKind, PointerSample } from './gesture';
+import type { SceneInfo } from './scenes';
+import { MenuItem, showContextMenu } from './contextmenu';
+
+/** What the canvas may use from the Beat Board (implemented by BeatBoard). */
+export interface BoardHost {
+  data(): BeatBoardData;
+  scenes(): SceneInfo[];
+  readOnly(): boolean;
+  /** Selected beat ids (shared with the other views). */
+  selection(): ReadonlySet<string>;
+  select(ids: string[], mode: 'replace' | 'add' | 'toggle'): void;
+  /** The only write path: undo point, change, save / sync, re-render. No-op when read-only. */
+  mutate(fn: (d: BeatBoardData) => void, opts?: { tag?: string }): void;
+  /** The only delete path (asks when needed). */
+  deleteBeats(ids: string[]): void;
+  setTypes(ids: string[], t: CardType): void;
+  /** Lane for a new card (same rule as "+ Beat"). */
+  laneForNew(): string;
+  laneVisible(laneId: string): boolean;
+  focusInspector(): void;
+  /** A gesture ended: collaborators' changes waiting meanwhile can be shown now. */
+  gestureEnded(): void;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const TYPE_ICON: Record<CardType, string> = {
+  scene: 'M2 6.5h12v7.5H2zM2 6.5l1.6-3.3h2.8L4.8 6.5M7.2 6.5l1.6-3.3h2.8L10 6.5',
+  note: 'M3 2h7l3 3v9H3zM10 2v3h3M5.5 8.5h5M5.5 11h5',
+  turn: 'M9.5 1.5L3.5 9H8l-1.5 5.5L12.5 7H8z',
+};
+
+/** Card type icon (inline SVG, no icon library); used by all three views. */
+export function typeIcon(t: CardType, cls = 'bb-ico'): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('class', cls);
+  svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(SVG_NS, 'path');
+  p.setAttribute('d', TYPE_ICON[t]);
+  svg.append(p);
+  return svg;
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function btn(cls: string, text: string, label: string): HTMLButtonElement {
+  const b = h('button', cls, text);
+  b.type = 'button';
+  b.setAttribute('aria-label', label);
+  b.title = label;
+  return b;
+}
+
+/** Off-screen margin (px) of rendered cards: panning a little never shows a gap. */
+const MARGIN = 400;
+
+interface CardNode {
+  el: HTMLElement;
+  sig: string;
+}
+
+export class CanvasView {
+  readonly el: HTMLElement;
+  private world: HTMLElement;
+  private bandsEl: HTMLElement;
+  private cardsEl: HTMLElement;
+  private rulerTop: HTMLElement;
+  private rulerLeft: HTMLElement;
+  private lassoEl: HTMLElement;
+  private hud: HTMLElement;
+  private zoomLabel: HTMLElement;
+  private arrangeBtn: HTMLButtonElement;
+  private hintEl: HTMLElement;
+  private emptyEl: HTMLElement;
+  private live: HTMLElement;
+  private cards = new Map<string, CardNode>();
+  private bandsSig = '';
+  private lay: Layout | null = null;
+  private g = new Gestures();
+  private spaceHeld = false;
+  private timer = 0;
+  /** Viewport at the last culling pass (re-cull only after a real pan / zoom). */
+  private culledAt: ViewState | null = null;
+  private frame = 0;
+  private shown = false;
+
+  constructor(private host: BoardHost) {
+    this.el = h('div', 'cv');
+    this.el.tabIndex = 0;
+    this.el.setAttribute('role', 'region');
+    this.world = h('div', 'cv-world');
+    this.bandsEl = h('div', 'cv-bands');
+    this.bandsEl.setAttribute('aria-hidden', 'true');
+    const links = document.createElementNS(SVG_NS, 'svg'); // stage 2: causal links
+    links.setAttribute('class', 'cv-links');
+    links.setAttribute('aria-hidden', 'true');
+    // Only the cards form the list box (the controls, rulers and hints are outside it).
+    this.cardsEl = h('div', 'cv-cards');
+    this.cardsEl.setAttribute('role', 'listbox');
+    this.cardsEl.setAttribute('aria-multiselectable', 'true');
+    this.cardsEl.setAttribute('aria-label', 'Kartičky');
+    this.world.append(this.bandsEl, links, this.cardsEl);
+    this.rulerTop = h('div', 'cv-ruler cv-ruler-top');
+    this.rulerLeft = h('div', 'cv-ruler cv-ruler-left');
+    this.rulerTop.setAttribute('aria-hidden', 'true');
+    this.rulerLeft.setAttribute('aria-hidden', 'true');
+    this.lassoEl = h('div', 'cv-lasso');
+    this.lassoEl.hidden = true;
+    this.hintEl = h('div', 'cv-hint');
+    this.hintEl.hidden = true;
+    this.emptyEl = h('div', 'cv-empty');
+    this.emptyEl.hidden = true;
+    this.live = h('div', 'cv-live');
+    this.live.setAttribute('aria-live', 'polite');
+
+    // Floating controls (D-058)
+    this.hud = h('div', 'cv-hud');
+    this.hud.setAttribute('role', 'toolbar');
+    this.hud.setAttribute('aria-label', 'Zobrazení plátna');
+    const out = btn('btn', '−', 'Oddálit (Ctrl+kolečko)');
+    out.addEventListener('click', () => this.zoomBy(1 / 1.25));
+    this.zoomLabel = btn('btn cv-zoom', '100 %', 'Skutečná velikost 100 % (Shift+0)');
+    this.zoomLabel.addEventListener('click', () => this.setZoom(1));
+    const inn = btn('btn', '+', 'Přiblížit (Ctrl+kolečko)');
+    inn.addEventListener('click', () => this.zoomBy(1.25));
+    const fit = btn('btn', 'Vše', 'Zobrazit všechny kartičky (Shift+1)');
+    fit.addEventListener('click', () => this.fit());
+    this.arrangeBtn = btn('btn', 'Uspořádat', 'Uložit automatické rozložení podle aktů a linek (vybraným kartičkám, jinak všem)');
+    this.arrangeBtn.addEventListener('click', () => this.arrangeCards());
+    this.hud.append(out, this.zoomLabel, inn, fit, this.arrangeBtn);
+
+    this.el.append(this.world, this.rulerTop, this.rulerLeft, this.lassoEl, this.hintEl, this.emptyEl, this.hud, this.live);
+
+    this.el.addEventListener('pointerdown', (e) => this.onDown(e));
+    this.el.addEventListener('pointermove', (e) => this.onPointer(e, 'move'));
+    this.el.addEventListener('pointerup', (e) => this.onPointer(e, 'up'));
+    this.el.addEventListener('pointercancel', (e) => this.run(this.g.cancel(e.pointerId)));
+    this.el.addEventListener('lostpointercapture', (e) => {
+      if (this.g.holds(e.pointerId)) this.run(this.g.cancel(e.pointerId));
+    });
+    this.el.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
+    this.el.addEventListener('contextmenu', (e) => {
+      if ((e.target as HTMLElement).closest('.cv-hud')) return;
+      e.preventDefault();
+      const p = this.local(e);
+      this.run(this.g.contextMenu(p.x, p.y, this.hitAt(e.target), this.env()));
+    });
+    this.el.addEventListener('keyup', (e) => {
+      if (e.code === 'Space') this.spaceHeld = false;
+    });
+    // Focus leaving the canvas (not moving to a card inside it – a mouse press focuses the card)
+    // or the window losing focus ends a running gesture without changes.
+    this.el.addEventListener('focusout', (e) => {
+      if (e.relatedTarget instanceof Node && this.el.contains(e.relatedTarget)) return;
+      this.spaceHeld = false;
+      if (this.g.active) this.run(this.g.cancel());
+    });
+    window.addEventListener('blur', () => {
+      this.spaceHeld = false;
+      if (this.g.active) this.run(this.g.cancel());
+    });
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.shown && this.render()).observe(this.el);
+  }
+
+  // ------------------------------------------------------------------ public
+
+  /** A gesture is running: collaborators' re-renders wait until it ends. */
+  isBusy(): boolean {
+    return this.g.busy;
+  }
+
+  /** Shows the canvas (first time for this project: everything in view + a one-time hint). */
+  show(revealId: string | null) {
+    this.shown = true;
+    const d = this.host.data();
+    const first = !d.view.canvas;
+    this.render();
+    if (first) {
+      this.fit();
+      if (d.beats.length && !this.host.readOnly()) {
+        this.hintEl.textContent = 'Rozloženo automaticky podle aktů a linek. Přesuňte kartičky, kam chcete – uloží se jen ty, se kterými pohnete.';
+        this.hintEl.hidden = false;
+      }
+    } else if (revealId) this.reveal(revealId);
+  }
+
+  hide() {
+    this.shown = false;
+    this.hintEl.hidden = true;
+    cancelAnimationFrame(this.frame);
+    if (this.g.active) this.run(this.g.cancel());
+  }
+
+  /** Brings a card into view (when switching to the canvas with a selection). */
+  reveal(id: string) {
+    const l = this.lay ?? layout(this.host.data());
+    const p = l.pos.get(id);
+    if (!p) return;
+    const vp = this.vp();
+    const { w, h: hh } = this.size();
+    const s = toScreen(vp, p);
+    if (s.x >= 0 && s.y >= 0 && s.x + CARD_W * vp.zoom <= w && s.y + CARD_H * vp.zoom <= hh) return;
+    this.setVp(centerOn(l, id, vp, w, hh));
+  }
+
+  fit() {
+    const { w, h: hh } = this.size();
+    const l = layout(this.host.data());
+    const vis = [...l.pos].filter(([id]) => this.visibleBeat(id));
+    let r: Rect | null = null;
+    for (const [, p] of vis) {
+      const x1 = Math.max(r ? r.x + r.w : -Infinity, p.x + CARD_W);
+      const y1 = Math.max(r ? r.y + r.h : -Infinity, p.y + CARD_H);
+      const x0 = Math.min(r ? r.x : Infinity, p.x);
+      const y0 = Math.min(r ? r.y : Infinity, p.y);
+      r = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    }
+    // Leave room for the rulers (top / left; narrower next to the inspector) and the controls (bottom).
+    const rw = this.rulerLeft.offsetWidth || 132;
+    const rh = this.rulerTop.offsetHeight || 32;
+    const vp = fitView(r, w - rw, hh - rh - 56, 32);
+    this.setVp({ ...vp, x: vp.x + rw, y: vp.y + rh });
+  }
+
+  zoomBy(f: number) {
+    const { w, h: hh } = this.size();
+    this.setVp(zoomAt(this.vp(), f, { x: w / 2, y: hh / 2 }));
+  }
+
+  setZoom(z: number) {
+    this.zoomBy(z / this.vp().zoom);
+  }
+
+  /** "Uspořádat": stores the automatic layout of the selected cards (else all); one undo step. */
+  arrangeCards() {
+    if (this.host.readOnly()) return;
+    const sel = [...this.host.selection()];
+    this.host.mutate((d) => arrange(d, sel.length ? sel : undefined));
+    this.say(sel.length ? `Uspořádáno ${sel.length} ${sel.length === 1 ? 'kartička' : sel.length <= 4 ? 'kartičky' : 'kartiček'}.` : 'Uspořádány všechny kartičky.');
+  }
+
+  /** Keys while the canvas has the focus; true = handled. */
+  onKey(e: KeyboardEvent): boolean {
+    // Only while the canvas has the focus – not on its own controls (Space / Enter / arrows / Tab on
+    // a button keep their meaning).
+    if (!this.el.contains(e.target as Node) || (e.target as HTMLElement).closest('.cv-hud')) return false;
+    this.hintEl.hidden = true;
+    const ro = this.host.readOnly();
+    const mod = e.ctrlKey || e.metaKey;
+    const sel = [...this.host.selection()];
+    if (e.code === 'Space' && !mod) {
+      e.preventDefault();
+      this.spaceHeld = true;
+      return true;
+    }
+    if (e.key === 'Escape' && this.g.busy) {
+      this.run(this.g.escape());
+      return true;
+    }
+    // Shortcuts by physical key (e.code): the number row gives "+ ě š …" on a Czech keyboard.
+    if (!mod && !e.altKey && e.shiftKey && e.code === 'Digit1') return this.done(e, () => this.fit());
+    if (!mod && !e.altKey && e.shiftKey && e.code === 'Digit0') return this.done(e, () => this.setZoom(1));
+    if (!mod && !e.altKey && (e.code === 'NumpadAdd' || e.code === 'Equal' || (e.key === '+' && !e.code.startsWith('Digit')))) return this.done(e, () => this.zoomBy(1.25));
+    if (!mod && !e.altKey && (e.code === 'NumpadSubtract' || e.code === 'Minus' || (e.key === '-' && !e.code.startsWith('Digit')))) return this.done(e, () => this.zoomBy(1 / 1.25));
+    const digit = /^(?:Digit|Numpad)([123])$/.exec(e.code);
+    if (digit && !mod && !e.altKey && !e.shiftKey) {
+      if (!ro && sel.length) this.host.setTypes(sel, CARD_TYPES[Number(digit[1]) - 1]);
+      e.preventDefault();
+      return true;
+    }
+    if (mod && e.key.toLowerCase() === 'a') {
+      return this.done(e, () => this.host.select(this.host.data().beats.filter((b) => this.host.laneVisible(b.laneId)).map((b) => b.id), 'replace'));
+    }
+    if (e.key === 'Tab' && !mod && !e.altKey) {
+      const cur = sel[sel.length - 1] ?? null;
+      const dir = e.shiftKey ? -1 : 1;
+      const next = nextCard(this.host.data(), cur, dir, (id) => this.visibleBeat(id));
+      // Past the last (Shift: first) card, Tab leaves the canvas (no keyboard trap, WCAG 2.1.2).
+      if (!next || (cur && next === nextCard(this.host.data(), null, dir, (id) => this.visibleBeat(id)))) return false;
+      return this.done(e, () => {
+        this.host.select([next], 'replace');
+        this.reveal(next);
+        (this.cards.get(next)?.el as HTMLElement | undefined)?.focus({ preventScroll: true });
+      });
+    }
+    if (e.key === 'Enter' && sel.length === 1) return this.done(e, () => this.host.focusInspector());
+    if ((e.key === 'Delete' || e.key === 'Backspace') && sel.length) {
+      return this.done(e, () => !ro && this.host.deleteBeats(sel));
+    }
+    const arrows: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    const a = arrows[e.key];
+    if (a && !mod) {
+      return this.done(e, () => {
+        if (ro || !sel.length) return;
+        const step = e.shiftKey ? 50 : 10;
+        this.host.mutate((d) => moveCards(d, layout(d), sel, a[0] * step, a[1] * step, e.altKey), { tag: 'arrow' });
+      });
+    }
+    return false;
+  }
+
+  /** (Re)renders what changed: bands, visible cards, rulers, controls. Cheap when nothing changed. */
+  render() {
+    if (!this.shown) return;
+    const d = this.host.data();
+    const l = (this.lay = layout(d));
+    const vp = this.vp();
+    this.renderBands(l);
+    this.renderCards(l, vp);
+    this.applyViewport();
+    const ro = this.host.readOnly();
+    this.arrangeBtn.hidden = ro;
+    this.el.classList.toggle('read-only', ro);
+    this.emptyEl.hidden = d.beats.length > 0;
+    this.emptyEl.textContent = ro ? 'Beat Board je prázdný.' : 'Dvojklikem do plochy vytvoříte první kartičku. Šablony najdete pod Struktura ▾.';
+    this.el.setAttribute('aria-label', `Plátno příběhu, ${d.beats.length} ${d.beats.length === 1 ? 'kartička' : d.beats.length >= 2 && d.beats.length <= 4 ? 'kartičky' : 'kartiček'}`);
+  }
+
+  // ------------------------------------------------------------------ rendering
+
+  private vp(): ViewState {
+    return this.host.data().view.canvas ?? { x: 132, y: 32, zoom: 1 };
+  }
+
+  /** Local view only: never an edit of the project (no save, no sync). */
+  private setVp(vp: ViewState) {
+    const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, vp.zoom));
+    this.host.data().view.canvas = { x: vp.x, y: vp.y, zoom: z };
+    this.applyViewport();
+  }
+
+  private size() {
+    return { w: this.el.clientWidth || 900, h: this.el.clientHeight || 600 };
+  }
+
+  private applyViewport() {
+    const vp = this.vp();
+    this.world.style.transform = `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})`;
+    this.el.dataset.lod = vp.zoom >= 0.6 ? '0' : vp.zoom >= 0.3 ? '1' : '2';
+    this.zoomLabel.textContent = `${Math.round(vp.zoom * 100)} %`;
+    this.el.style.setProperty('--cv-dot', `${24 * vp.zoom}px`);
+    this.el.style.backgroundPosition = `${vp.x}px ${vp.y}px`;
+    this.renderRulers(vp);
+    // Cull again only after a real pan / zoom (half the margin, or 10 % zoom).
+    const c = this.culledAt;
+    if (!c || Math.abs(c.x - vp.x) > MARGIN / 2 || Math.abs(c.y - vp.y) > MARGIN / 2 || Math.abs(c.zoom - vp.zoom) / c.zoom > 0.1) {
+      cancelAnimationFrame(this.frame);
+      this.frame = requestAnimationFrame(() => this.lay && this.renderCards(this.lay, this.vp()));
+    }
+  }
+
+  private renderBands(l: Layout) {
+    const height = l.lanes.reduce((s, x) => s + x.size, 0);
+    const width = l.acts.length ? l.acts[l.acts.length - 1].at + l.acts[l.acts.length - 1].size : 0;
+    const sig = JSON.stringify([l.acts.map((a) => [a.at, a.size, a.color]), l.lanes.map((x) => [x.at, x.size, this.host.laneVisible(x.id)])]);
+    if (sig === this.bandsSig) return;
+    this.bandsSig = sig;
+    const out: HTMLElement[] = [];
+    for (const a of l.acts) {
+      const band = h('div', 'cv-band' + (a.index % 2 ? ' odd' : ''));
+      band.style.cssText = `left:${a.at}px;width:${a.size}px;height:${height}px;--c:${a.color}`;
+      out.push(band);
+    }
+    for (const lane of l.lanes) {
+      const line = h('div', 'cv-laneline' + (this.host.laneVisible(lane.id) ? '' : ' dim'));
+      line.style.cssText = `top:${lane.at}px;height:${lane.size}px;width:${width}px;--c:${lane.color}`;
+      out.push(line);
+    }
+    this.bandsEl.replaceChildren(...out);
+  }
+
+  private renderRulers(vp: ViewState) {
+    const l = this.lay;
+    if (!l) return;
+    // Labels stick to the visible edge of the ruler, so a band that starts off-screen keeps its name.
+    const rw = this.rulerLeft.offsetWidth || 132;
+    const rh = this.rulerTop.offsetHeight || 32;
+    const top: HTMLElement[] = [];
+    for (const a of l.acts) {
+      const x0 = a.at * vp.zoom + vp.x;
+      const x = Math.max(x0, rw);
+      const w = x0 + a.size * vp.zoom - x;
+      if (w <= 0) continue;
+      const r = actRanges(this.host.data())[a.index];
+      const lab = h('div', 'cv-rlabel');
+      lab.style.cssText = `left:${x}px;width:${w}px;--c:${a.color}`;
+      lab.append(h('strong', '', a.name), h('span', 'muted', r ? ` ${fmtMin(r.start)}–${fmtMin(r.end)} min` : ''));
+      top.push(lab);
+    }
+    this.rulerTop.replaceChildren(...top);
+    const left: HTMLElement[] = [];
+    for (const lane of l.lanes) {
+      const y0 = lane.at * vp.zoom + vp.y;
+      const y = Math.max(y0, rh);
+      const hh = y0 + lane.size * vp.zoom - y;
+      if (hh <= 0) continue;
+      const lab = h('div', 'cv-rlabel' + (this.host.laneVisible(lane.id) ? '' : ' dim'));
+      lab.style.cssText = `top:${y}px;height:${hh}px;--c:${lane.color}`;
+      lab.append(h('strong', '', lane.name));
+      left.push(lab);
+    }
+    this.rulerLeft.replaceChildren(...left);
+  }
+
+  private visibleBeat(id: string): boolean {
+    const b = this.host.data().beats.find((x) => x.id === id);
+    return !!b && this.host.laneVisible(b.laneId);
+  }
+
+  private renderCards(l: Layout, vp: ViewState) {
+    const d = this.host.data();
+    const { w, h: hh } = this.size();
+    this.culledAt = { ...vp };
+    const visible = visibleIds(l, vp, w, hh, MARGIN);
+    const sel = this.host.selection();
+    const byId = new Map(d.beats.map((b) => [b.id, b]));
+    const sceneLabel = new Map(this.host.scenes().map((s) => [s.id, s.label]));
+    const focusId = [...sel].pop() ?? (d.beats.length ? d.beats[0].id : '');
+    for (const [id, node] of this.cards) {
+      if (!visible.has(id) || !byId.has(id) || !this.host.laneVisible(byId.get(id)!.laneId)) {
+        // A focused card scrolled out of view: the keyboard stays with the canvas.
+        if (node.el.contains(document.activeElement)) this.el.focus({ preventScroll: true });
+        node.el.remove();
+        this.cards.delete(id);
+      }
+    }
+    for (const id of visible) {
+      const b = byId.get(id);
+      if (!b || !this.host.laneVisible(b.laneId)) continue;
+      const p = l.pos.get(id)!;
+      const t = cardTypeOf(d, id);
+      const lane = d.lanes.find((x) => x.id === b.laneId);
+      const scene = b.sceneId ? sceneLabel.get(b.sceneId) : undefined;
+      const sig = JSON.stringify([b.title, b.text.slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id)]);
+      let node = this.cards.get(id);
+      if (!node) {
+        const el = h('article', 'cv-card');
+        el.dataset.id = id;
+        el.setAttribute('role', 'option');
+        node = { el, sig: '' };
+        this.cards.set(id, node);
+        this.cardsEl.append(el);
+      }
+      const el = node.el;
+      // A card being dragged keeps its preview position (a re-render must not make it jump back).
+      if (!el.classList.contains('dragging')) el.style.transform = `translate(${p.x}px, ${p.y}px)`;
+      el.tabIndex = id === focusId ? 0 : -1;
+      if (node.sig === sig) continue;
+      node.sig = sig;
+      el.dataset.type = t;
+      el.classList.toggle('selected', sel.has(id));
+      el.classList.toggle('auto', l.auto.has(id));
+      el.setAttribute('aria-selected', String(sel.has(id)));
+      const act = d.acts[actIndexAt(d, b.start)];
+      el.setAttribute('aria-label', `${CARD_TYPE_LABELS[t]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}, ${act?.name || 'akt'}${b.comments.length ? `, ${b.comments.length} komentářů` : ''}`);
+      el.style.setProperty('--c', beatColor(d, b));
+      const head = h('div', 'cv-card-head');
+      head.append(typeIcon(t), h('strong', 'cv-card-title' + (b.title ? '' : ' untitled'), b.title || 'Bez názvu'));
+      const parts: HTMLElement[] = [head];
+      if (b.text) parts.push(h('p', 'cv-card-text', b.text));
+      const foot = h('div', 'cv-card-foot');
+      const chip = h('span', 'ab-lane', lane?.name || 'Linka');
+      chip.style.setProperty('--c', lane?.color ?? beatColor(d, b));
+      foot.append(chip);
+      if (scene) foot.append(h('span', 'ab-scene', `Sc. ${scene}`));
+      if (b.comments.length) foot.append(h('span', 'cv-badge', `💬 ${b.comments.length}`));
+      if (b.image) {
+        const img = h('img', 'cv-card-img');
+        img.src = b.image;
+        img.alt = '';
+        img.draggable = false;
+        img.loading = 'lazy';
+        foot.append(img);
+      }
+      parts.push(foot);
+      el.replaceChildren(...parts);
+    }
+  }
+
+  // ------------------------------------------------------------------ input
+
+  private local(e: { clientX: number; clientY: number }) {
+    const r = this.el.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  private hitAt(target: EventTarget | null): string | null {
+    return (target as HTMLElement | null)?.closest<HTMLElement>('.cv-card')?.dataset.id ?? null;
+  }
+
+  private sample(e: PointerEvent): PointerSample {
+    const p = this.local(e);
+    const kind: PointerKind = e.pointerType === 'touch' ? 'touch' : e.pointerType === 'pen' ? 'pen' : 'mouse';
+    return { id: e.pointerId, kind, x: p.x, y: p.y, t: e.timeStamp, button: e.button, shift: e.shiftKey, mod: e.ctrlKey || e.metaKey, alt: e.altKey };
+  }
+
+  private env(): GestureEnv {
+    return { readOnly: this.host.readOnly(), spaceHeld: this.spaceHeld, selectMode: false, selected: this.host.selection(), vp: this.vp() };
+  }
+
+  private onDown(e: PointerEvent) {
+    const t = e.target as HTMLElement;
+    if (t.closest('.cv-hud, .cv-ruler')) return;
+    this.hintEl.hidden = true;
+    if (e.pointerType === 'mouse' && e.button === 2) return; // context menu comes from the DOM event
+    this.el.focus({ preventScroll: true });
+    try {
+      this.el.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic events (tests) have no active pointer: capture is optional.
+    }
+    if (e.button === 1) e.preventDefault(); // no auto-scroll with the middle button
+    this.run(this.g.pointerDown(this.sample(e), this.hitAt(t), this.env()));
+  }
+
+  private onPointer(e: PointerEvent, kind: 'move' | 'up') {
+    const out = kind === 'move' ? this.g.pointerMove(this.sample(e), this.env()) : this.g.pointerUp(this.sample(e), this.env());
+    this.run(out);
+    if (kind === 'up' && !this.g.busy) {
+      try {
+        this.el.releasePointerCapture(e.pointerId);
+      } catch {
+        // not captured
+      }
+    }
+  }
+
+  private onWheel(e: WheelEvent) {
+    e.preventDefault();
+    // The view stays put while a card is moved or a lasso drawn (both are measured on the screen).
+    if (this.g.busy) return;
+    const p = this.local(e);
+    this.setVp(wheelViewport(this.vp(), { dx: e.deltaX, dy: e.deltaY, mode: e.deltaMode, ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey, x: p.x, y: p.y }));
+  }
+
+  private done(e: KeyboardEvent, f: () => void): true {
+    e.preventDefault();
+    f();
+    return true;
+  }
+
+  private say(text: string) {
+    this.live.textContent = text;
+  }
+
+  /** Carries out what the gesture machine asks for. */
+  private run(intents: Intent[]) {
+    let ended = false;
+    for (const it of intents) {
+      switch (it.t) {
+        case 'select':
+          this.host.select(it.ids, it.mode);
+          break;
+        case 'move-preview': {
+          const l = this.lay;
+          if (!l) break;
+          this.el.classList.add('is-moving');
+          // The preview snaps like the stored result (no jump at release); Alt = no grid.
+          const s = (v: number) => (it.free ? Math.round(v) : snapTo(v));
+          for (const id of it.ids) {
+            const n = this.cards.get(id);
+            const p = l.pos.get(id);
+            if (!n || !p) continue;
+            n.el.classList.add('dragging');
+            n.el.style.transform = `translate(${s(p.x + it.dx)}px, ${s(p.y + it.dy)}px)`;
+          }
+          break;
+        }
+        case 'move-commit': {
+          this.el.classList.remove('is-moving');
+          this.cards.forEach((n) => n.el.classList.remove('dragging'));
+          const ids = it.ids;
+          // The data may have been replaced by collaborators meanwhile: layout of the CURRENT data.
+          this.host.mutate((d) => moveCards(d, layout(d), ids, it.dx, it.dy, it.free));
+          this.say(`Přesunuto ${ids.length} ${ids.length === 1 ? 'kartička' : ids.length <= 4 ? 'kartičky' : 'kartiček'}.`);
+          ended = true;
+          break;
+        }
+        case 'move-cancel':
+          this.el.classList.remove('is-moving');
+          this.cards.forEach((n) => n.el.classList.remove('dragging'));
+          ended = true;
+          this.render();
+          break;
+        case 'lasso':
+          this.lassoEl.hidden = !it.rect;
+          if (it.rect) this.lassoEl.style.cssText = `left:${it.rect.x}px;top:${it.rect.y}px;width:${it.rect.w}px;height:${it.rect.h}px`;
+          break;
+        case 'lasso-commit': {
+          const vp = this.vp();
+          const a = toWorld(vp, { x: it.rect.x, y: it.rect.y });
+          const b = toWorld(vp, { x: it.rect.x + it.rect.w, y: it.rect.y + it.rect.h });
+          const ids = idsInRect(this.lay ?? layout(this.host.data()), normRect(a, b), (id) => this.visibleBeat(id));
+          this.host.select(ids, it.additive ? 'add' : 'replace');
+          this.say(`Vybráno ${this.host.selection().size} kartiček.`);
+          ended = true;
+          break;
+        }
+        case 'viewport':
+          this.setVp(it.vp);
+          break;
+        case 'menu':
+          this.menu(it.x, it.y, it.hit);
+          ended = true;
+          break;
+        case 'create': {
+          if (this.host.readOnly()) break;
+          const at = toWorld(this.vp(), { x: it.x, y: it.y });
+          let made = '';
+          this.host.mutate((d) => {
+            made = newCardAt(d, at, this.host.laneForNew()).id;
+          });
+          if (made) this.host.select([made], 'replace');
+          this.host.focusInspector();
+          break;
+        }
+        case 'open':
+          this.host.select([it.id], 'replace');
+          this.host.focusInspector();
+          break;
+        case 'timer':
+          clearTimeout(this.timer);
+          this.timer = window.setTimeout(() => this.run(this.g.timer(performance.now(), this.env())), it.ms);
+          break;
+      }
+    }
+    if (ended || !this.g.busy) this.host.gestureEnded();
+  }
+
+  private menu(x: number, y: number, hit: string | null) {
+    const r = this.el.getBoundingClientRect();
+    const ro = this.host.readOnly();
+    const sel = [...this.host.selection()];
+    const items: MenuItem[] = [];
+    if (hit) {
+      const ids = sel.includes(hit) ? sel : [hit];
+      const d = this.host.data();
+      for (const [i, t] of CARD_TYPES.entries()) {
+        const all = ids.every((id) => cardTypeOf(d, id) === t);
+        items.push({ label: `${all ? '✓ ' : ''}${CARD_TYPE_LABELS[t]}`, hint: String(i + 1), disabled: ro, action: () => this.host.setTypes(ids, t) });
+      }
+      items.push({ separator: true, label: '' });
+      if (ids.length === 1) items.push({ label: 'Upravit v inspektoru', hint: 'Enter', action: () => this.host.focusInspector() });
+      if (ids.length > 1) items.push({ label: `Uspořádat ${ids.length} kartiček`, disabled: ro, action: () => this.arrangeCards() });
+      items.push({ label: ids.length > 1 ? `Smazat ${ids.length} kartiček` : 'Smazat kartičku', hint: 'Delete', danger: true, disabled: ro, action: () => this.host.deleteBeats(ids) });
+    } else {
+      const at = toWorld(this.vp(), { x, y });
+      for (const t of CARD_TYPES) {
+        items.push({
+          label: `Nová ${t === 'scene' ? 'scéna' : t === 'note' ? 'poznámka' : 'dějový zlom'} zde`,
+          disabled: ro,
+          action: () => {
+            let made = '';
+            this.host.mutate((d) => {
+              const b = newCardAt(d, at, this.host.laneForNew());
+              made = b.id;
+              if (t !== 'scene') (d.canvas.type ??= {})[b.id] = t;
+            });
+            if (made) this.host.select([made], 'replace');
+            this.host.focusInspector();
+          },
+        });
+      }
+      items.push({ separator: true, label: '' });
+      items.push({ label: 'Vybrat vše', hint: 'Ctrl+A', action: () => this.host.select(this.host.data().beats.filter((b) => this.host.laneVisible(b.laneId)).map((b) => b.id), 'replace') });
+      items.push({ label: 'Zobrazit vše', hint: 'Shift+1', action: () => this.fit() });
+    }
+    showContextMenu(r.left + x, r.top + y, items);
+  }
+}

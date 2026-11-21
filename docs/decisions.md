@@ -41,6 +41,38 @@ Selže-li `applyRemote`, relace přejde do bezpečného režimu jen pro čtení 
 **D-032 – Odesílání až po načtení** · 2026-11-18 · platí · `src/cloud/controller.ts`
 Lokální obsah se do sdíleného dokumentu neodešle, dokud se sdílený projekt úspěšně nenačte (`loaded`); příchozí změny se přitom dál čtou a zobrazují. Vlastník po uložení konfliktní kopie zobrazí nejnovější stav (nové čtení).
 
+## Beat Board – Plátno (G1 schváleno 2026-11-20)
+
+**D-050 – Plátno jako třetí pohled** · 2026-11-20 · platí
+Volné nekonečné plátno je třetí pohled Beat Boardu vedle Časové osy a Aktů nad stejnými kartičkami; přepíná se v horní liště. Nic se nemaže ani nepřevádí; staré projekty a převod staré volné plochy (`migrateLegacyBoard`) zůstávají beze změny.
+
+**D-051 – Technologie plátna** · 2026-11-20 · platí
+Čistý TypeScript, DOM kartičky a jedna SVG vrstva pro šipky; posun a zoom přes CSS `transform`, Pointer Events (myš, pero, dotyk / iPad). Žádný React, React Flow / xyflow ani jiná nová závislost. Vzor: stávající časová osa.
+
+**D-052 – Data plátna patří do projektu** · 2026-11-20 · platí
+Pozice na plátně, typy kartiček a vazby jsou součástí projektu: ukládají se do souboru, zálohují na Disk a synchronizují přes Yjs a frontu `sync_queue`. Žádná samostatná lokální databáze (SQLite / vlastní Dexie tabulky). Pozice a vazby v samostatných sdílených kolekcích (ne uvnitř kartičky), aby souběžný posun a úprava textu nepřepsaly jeden druhého; typ kartičky nesmí používat pole `kind` (značka starých projektů s volnou plochou).
+
+**D-053 – Typy kartiček** · 2026-11-20 · platí
+Tři typy: Scéna, Poznámka, Dějový zlom. Rozlišení jemnou ikonou a tvarem; barva zůstává pro linky a štítky.
+
+**D-054 – Pořadí etap** · 2026-11-20 · platí
+1 Plátno → 2 Kauzální vazby → 3 Napojení na scénář. Každá etapa má vlastní G2 plán, implementaci, nezávislou kontrolu a schválení commitu.
+
+**D-055 – Plátno: chování (etapa 1)** · 2026-11-20 · platí (G2 schváleno)
+Pozice kartičky se zapíše jen po ručním přesunu nebo příkazem „Uspořádat“; automatické rozložení (akt × linka, pořadí `sortBeats`) se jen vykresluje. Otevření plátna, posun, zoom a výběr nic nezapisují. Myš: tažení prázdné plochy = laso (vybírá i dotčené kartičky), kolečko = posun, Ctrl/Cmd+kolečko = zoom ke kurzoru (10–400 %), mezerník+tažení / prostřední tlačítko = posun. Dotyk: 1 prst na kartičce = přesun, na ploše = posun, 2 prsty = posun + zoom, dlouhý stisk 400 ms = výběr + menu, tlačítko „Vybrat“ = laso. Klávesy: `1/2/3` typ, `Shift+1` Zobrazit vše, `Shift+0` 100 %, šipky = posun vybraných 10 / 50 px (série do 500 ms = 1 krok zpět), Tab = další kartička. Přichycení k mřížce 10 px, Alt ho vypne. Mazání se potvrzuje u více kartiček nebo kartičky s obsahem. Filtr linek platí i na plátně; filtr podle typu později. Pohled plátna se pamatuje lokálně pro každý projekt.
+
+**D-056 – Plátno: data (etapa 1)** · 2026-11-20 · platí (G2 schváleno) · `src/types.ts`, `src/cloud/engine.ts`, `src/main.ts`
+Soubor: `beatBoard.canvas = { pos?, type? }`; Yjs: kolekce `bpos/<beatId>` `{x,y}` a `btype/<beatId>` `{t}`. Typ (`scene` / `note` / `turn`) se ukládá jen, když se liší od výchozího; výchozí typ všech dnešních kartiček je Scéna. Chybějící sekce = „neznámá“: `pushData` z ní nic nemaže (ochrana proti souborům starší verze ve slučování). Sirotci se odfiltrují jen lokálně. `version` zůstává 1. Sdílená data Beat Boardu se do lokálního projektu přenášejí jednou funkcí (`applySharedBoard`) včetně `canvas`. Přijato: soubor uložený starší verzí aplikace ztratí pozice a typy; vlastník se souborem ze starší verze může dostat konfliktní kopii navíc (`merge.ts` beze změny).
+
+**D-057 – Historie Beat Boardu po klíčích** · 2026-11-20 · platí (G2 schváleno) · `src/boardhistory.ts`, `src/beatboard.ts`
+Ctrl+Z / Ctrl+Y pro celý Beat Board (osa, akty, plátno) vrací jen položky, které mezitím nezměnil kolega; přeskočení oznámí krátké hlášení. Komentáře nejsou součástí historie. Opravuje přepisování a mazání změn kolegů a komentářů při Ctrl+Z. V etapě 1 se opraví i zápis inspektoru do zastaralého objektu po změně od kolegy.
+
+**D-058 – Plátno: vzhled** · 2026-11-20 · platí (G2 schváleno)
+Typ kartičky = ikona + okraj (Scéna plný, Poznámka čárkovaný, Dějový zlom dvojitý), nikdy barva. Kartička na plátně má pevnou velikost 224 × 120 px. Ovládání zoomu je plovoucí panel na plátně; v úzkém okně je inspektor spodní list. Osa si ponechává dnešní barevnou výplň beatů.
+
+**D-059 – Dodání etapy 1** · 2026-11-20 · platí (G2 schváleno)
+Dvě dodávky, každá s nezávislou kontrolou (G4) a schválením commitu: 1a = data, synchronizace, historie po klíčích, plátno pro myš a klávesnici; 1b = dotyk, pero, nápověda, prázdný stav. Rozsah souborů podle schváleného G2; žádná nová závislost ani migrace dat.
+
 ## Otevírání projektů
 
 **D-040 – Store nikdy nezůstane navázaný na cizí soubor** · 2026-11-18 · platí (commit `d61defd`) · `src/store.ts`, `src/main.ts`

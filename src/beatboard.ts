@@ -12,13 +12,15 @@
  * scene in the script", image, discussion), structure templates and undo. Pointer Events throughout,
  * so mouse, pen and touch work the same.
  */
-import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, emptyBoard, LANE_COLORS, PageSize, StoryAct, StoryLane } from './types';
+import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, PageSize, StoryAct, StoryLane } from './types';
+import { CanvasView, typeIcon } from './canvasview';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
 import { MenuItem, showContextMenu } from './contextmenu';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
+import { BoardHistory, boardEntries } from './boardhistory';
 import {
   actIndexAt,
   actRanges,
@@ -26,6 +28,8 @@ import {
   addLane,
   applyTemplate,
   beatsByAct,
+  cardTypeOf,
+  deleteBeats,
   dropIntoAct,
   fmtMin,
   newBeat,
@@ -33,6 +37,7 @@ import {
   removeLane,
   resizeAct,
   scriptTimeline,
+  setCardTypes,
   STRUCTURE_TEMPLATES,
   totalLength,
 } from './story';
@@ -107,13 +112,19 @@ export class BeatBoard {
   private timelineHost: HTMLElement;
   private actsHost: HTMLElement;
   private inspector: HTMLElement;
+  private canvas: CanvasView;
   private sel: Selection = null;
+  /** Selected beats (several only on the canvas); `sel` is the main one, shown in the other views. */
+  private multi = new Set<string>();
+  /** A delete confirmation is open. */
+  private asking = false;
   private laneFilter = '';
   private drag: Drag | null = null;
   /** Lane heights during a drag (lanes only grow while dragging). */
   private dragLaneH = new Map<string, number>();
-  private undoStack: string[] = [];
-  private redoStack: string[] = [];
+  private history = new BoardHistory(UNDO_LIMIT);
+  private notice: HTMLElement;
+  private noticeTimer = 0;
   private visible = false;
   private readOnly = false;
   private pendingExternal = false;
@@ -130,11 +141,36 @@ export class BeatBoard {
     const main = h('div', 'bb-main');
     this.timelineHost = h('div', 'tl');
     this.actsHost = h('div', 'ab');
-    main.append(this.timelineHost, this.actsHost);
+    this.canvas = new CanvasView({
+      data: () => this.data,
+      scenes: () => this.ctx.scenes,
+      readOnly: () => this.readOnly,
+      selection: () => this.selectedBeats(),
+      select: (ids, mode) => this.selectBeats(ids, mode),
+      mutate: (fn, opts) => {
+        if (this.readOnly) return;
+        this.record(opts?.tag ?? '');
+        fn(this.data);
+        this.changed();
+      },
+      deleteBeats: (ids) => void this.deleteBeatsAsk(ids),
+      setTypes: (ids, t) => this.setTypes(ids, t),
+      laneForNew: () => this.laneForNew(),
+      laneVisible: (laneId) => !this.laneFilter || laneId === this.laneFilter,
+      focusInspector: () => this.focusInspector(),
+      gestureEnded: () => {
+        if (this.pendingExternal) this.refreshExternal();
+      },
+    });
+    main.append(this.timelineHost, this.actsHost, this.canvas.el);
     this.inspector = h('aside', 'bb-inspector');
     this.inspector.setAttribute('aria-label', 'Vlastnosti');
     body.append(main, this.inspector);
-    host.replaceChildren(this.toolbar, body);
+    this.notice = h('div', 'bb-notice');
+    this.notice.setAttribute('role', 'status');
+    this.notice.setAttribute('aria-live', 'polite');
+    this.notice.hidden = true;
+    host.replaceChildren(this.toolbar, body, this.notice);
     host.tabIndex = -1;
 
     this.timelineHost.addEventListener('pointerdown', (e) => this.onTimelineDown(e));
@@ -163,19 +199,23 @@ export class BeatBoard {
   load(data: BeatBoardData) {
     this.data = data;
     this.sel = null;
-    this.undoStack = [];
-    this.redoStack = [];
+    this.multi.clear();
+    this.history.reset(boardEntries(data));
     this.render();
+    if (this.visible && this.mode === 'canvas') this.canvas.show(null);
+    else this.canvas.hide();
   }
 
   setContext(ctx: BeatBoardContext) {
     this.ctx = ctx;
-    if (this.visible && !this.drag && !this.actsDnd.isDragging()) this.renderMain();
+    if (this.visible && !this.busy()) this.renderMain();
   }
 
   setVisible(v: boolean) {
     this.visible = v;
     if (v) this.render();
+    if (v && this.mode === 'canvas') this.canvas.show(this.sel?.kind === 'beat' ? this.sel.id : null);
+    else this.canvas.hide();
   }
 
   /** Viewers of a shared project: look around, but no changes. */
@@ -187,12 +227,15 @@ export class BeatBoard {
 
   /** The data was replaced by collaborators' changes. */
   refreshExternal() {
-    if (this.drag || this.actsDnd.isDragging()) {
+    // Collaborators' changes are never part of a local undo step; a running gesture keeps its step.
+    this.history.external(boardEntries(this.data), this.busy());
+    if (this.busy()) {
       this.pendingExternal = true;
       return;
     }
     this.pendingExternal = false;
     if (this.sel && !this.selected()) this.sel = null;
+    for (const id of this.multi) if (!this.beat(id)) this.multi.delete(id);
     if (!this.visible) return;
     this.renderMain();
     if (!this.inspector.contains(document.activeElement)) this.renderInspector();
@@ -202,45 +245,58 @@ export class BeatBoard {
     this.toolbar.querySelector('.bb-split')?.setAttribute('aria-pressed', String(on));
   }
 
+  /**
+   * Call right BEFORE collaborators' data replaces the local data: a local change in progress (a
+   * drag on the timeline changes the data while moving) goes into its undo step first, so the
+   * collaborators' changes can never become part of it.
+   */
+  beforeExternal() {
+    this.history.commit(boardEntries(this.data));
+  }
+
   undo() {
-    const s = this.undoStack.pop();
-    if (!s) return;
-    this.redoStack.push(this.snapshot());
-    this.restore(s);
+    if (this.readOnly || this.busy()) return;
+    this.applyHistory(this.history.undo(this.data));
   }
 
   redo() {
-    const s = this.redoStack.pop();
-    if (!s) return;
-    this.undoStack.push(this.snapshot());
-    this.restore(s);
+    if (this.readOnly || this.busy()) return;
+    this.applyHistory(this.history.redo(this.data));
+  }
+
+  private applyHistory(r: { applied: number; skipped: number } | null) {
+    if (!r) return;
+    if (this.sel && !this.selected()) this.sel = null;
+    for (const id of this.multi) if (!this.beat(id)) this.multi.delete(id);
+    if (r.applied) this.ev.change();
+    this.render();
+    if (r.skipped) this.showNotice(r.applied ? 'Část změn mezitím upravil kolega – ta zůstala beze změny.' : 'Tuto změnu mezitím upravil kolega – zůstala beze změny.');
+  }
+
+  /** Short message at the bottom of the Beat Board (no dialog). */
+  private showNotice(text: string) {
+    clearTimeout(this.noticeTimer);
+    this.notice.textContent = text;
+    this.notice.hidden = false;
+    this.noticeTimer = window.setTimeout(() => (this.notice.hidden = true), 4000);
   }
 
   // ------------------------------------------------------------------ data helpers
 
-  private snapshot() {
-    const { acts, lanes, beats } = this.data;
-    return JSON.stringify({ acts, lanes, beats });
+  /** Call before every change (undo point). `tag`: repeated calls with it within 500 ms = one step. */
+  private record(tag = '') {
+    this.history.record(tag);
   }
 
-  private restore(s: string) {
-    const { acts, lanes, beats } = JSON.parse(s) as Pick<BeatBoardData, 'acts' | 'lanes' | 'beats'>;
-    Object.assign(this.data, { acts, lanes, beats });
-    if (this.sel && !this.selected()) this.sel = null;
+  /** Every local change of the data goes out through here (undo step + save / sync). */
+  private emit() {
+    this.history.commit(boardEntries(this.data));
     this.ev.change();
-    this.render();
-  }
-
-  /** Call before every change (undo point). */
-  private record() {
-    this.undoStack.push(this.snapshot());
-    if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
-    this.redoStack = [];
   }
 
   /** The inspector is rendered first: it changes the width the timeline fits into. */
   private changed(inspector = true) {
-    this.ev.change();
+    this.emit();
     if (inspector) this.renderInspector();
     this.renderMain();
   }
@@ -267,8 +323,85 @@ export class BeatBoard {
   }
   private select(s: Selection) {
     this.sel = s;
+    this.multi = new Set(s?.kind === 'beat' ? [s.id] : []);
     this.renderInspector();
     this.renderMain();
+  }
+
+  /** A drag / gesture is running in any view (re-renders wait). */
+  private busy(): boolean {
+    return !!this.drag || this.actsDnd.isDragging() || this.canvas.isBusy();
+  }
+
+  /**
+   * Selected beats: several on the canvas, else the selected beat. `sel` is the truth: `multi` counts
+   * only while it contains the selected beat (code that sets `sel` directly – "+ Beat", templates … –
+   * thereby drops an old multi-selection). Beats hidden by the lane filter are never selected.
+   */
+  private selectedBeats(): Set<string> {
+    if (this.sel?.kind !== 'beat') return new Set();
+    const ids = this.multi.has(this.sel.id) ? [...this.multi] : [this.sel.id];
+    return new Set(ids.filter((id) => !this.laneFilter || this.beat(id)?.laneId === this.laneFilter));
+  }
+
+  private selectBeats(ids: string[], mode: 'replace' | 'add' | 'toggle') {
+    const next = mode === 'replace' ? new Set<string>() : new Set(this.selectedBeats());
+    for (const id of ids) {
+      if (!this.beat(id)) continue;
+      if (mode === 'toggle' && next.has(id)) next.delete(id);
+      else next.add(id);
+    }
+    this.multi = next;
+    const main = [...next].pop();
+    this.sel = main ? { kind: 'beat', id: main } : null;
+    this.renderInspector();
+    this.renderMain();
+  }
+
+  private setTypes(ids: string[], t: CardType) {
+    if (this.readOnly) return;
+    const change = ids.some((id) => cardTypeOf(this.data, id) !== t);
+    if (!change) return;
+    this.record();
+    setCardTypes(this.data, ids, t);
+    this.changed();
+  }
+
+  /** Lane of a new beat: selected lane, lane of the selected beat, the lane filter, else the first. */
+  private laneForNew(): string {
+    return (this.sel?.kind === 'lane' && this.sel.id) || (this.sel?.kind === 'beat' && this.beat(this.sel.id)?.laneId) || this.laneFilter || this.data.lanes[0].id;
+  }
+
+  /**
+   * The one way beats are deleted from the UI. Asks first when several cards, or a card with text,
+   * a discussion, an image or a scene link would go (D-055); Ctrl+Z brings them back.
+   */
+  private async deleteBeatsAsk(ids: string[]) {
+    if (this.readOnly || this.asking) return;
+    const list = ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b);
+    if (!list.length) return;
+    const rich = list.some((b) => b.text.trim() || b.comments.length || b.image || b.sceneId);
+    if (list.length > 1 || rich) {
+      const msg =
+        list.length > 1
+          ? `Smazat ${list.length} ${list.length <= 4 ? 'kartičky' : 'kartiček'} ze všech pohledů Beat Boardu?\n\nVrátit je můžete pomocí Ctrl+Z.`
+          : `Smazat kartičku „${list[0].title || 'Bez názvu'}“ i s jejím obsahem ze všech pohledů?\n\nVrátit ji můžete pomocí Ctrl+Z.`;
+      this.asking = true; // one dialog at a time (Delete key repeat)
+      try {
+        if (!(await ask(msg, { ok: 'Smazat', cancel: 'Zrušit' }))) return;
+      } finally {
+        this.asking = false;
+      }
+      if (this.readOnly) return; // became read-only while asking
+    }
+    this.record();
+    deleteBeats(
+      this.data,
+      list.map((b) => b.id).filter((id) => this.beat(id)),
+    );
+    this.sel = null;
+    this.multi.clear();
+    this.changed();
   }
 
   // ------------------------------------------------------------------ render
@@ -282,8 +415,20 @@ export class BeatBoard {
   private renderMain() {
     this.timelineHost.hidden = this.mode !== 'timeline';
     this.actsHost.hidden = this.mode !== 'acts';
+    this.canvas.el.hidden = this.mode !== 'canvas';
     if (this.mode === 'timeline') this.renderTimeline();
-    else this.renderActs();
+    else if (this.mode === 'acts') this.renderActs();
+    else this.canvas.render();
+  }
+
+  private setMode(m: BeatBoardMode) {
+    if (m === this.mode) return;
+    if (this.mode === 'canvas') this.canvas.hide();
+    // Several selected cards are a canvas thing: the other views show the main one.
+    if (m !== 'canvas' && this.multi.size > 1 && this.sel?.kind === 'beat') this.multi = new Set([this.sel.id]);
+    this.data.view.mode = m;
+    this.render();
+    if (m === 'canvas') this.canvas.show(this.sel?.kind === 'beat' ? this.sel.id : null);
   }
 
   private renderToolbar() {
@@ -294,13 +439,11 @@ export class BeatBoard {
     for (const [m, label] of [
       ['timeline', 'Časová osa'],
       ['acts', 'Akty'],
+      ['canvas', 'Plátno'],
     ] as [BeatBoardMode, string][]) {
       const b = btn('btn', label);
       b.setAttribute('aria-pressed', String(this.mode === m));
-      b.addEventListener('click', () => {
-        this.data.view.mode = m;
-        this.render();
-      });
+      b.addEventListener('click', () => this.setMode(m));
       seg.append(b);
     }
     t.append(seg);
@@ -342,7 +485,7 @@ export class BeatBoard {
     add.append(addBeat, addLaneBtn, addActBtn, tpl);
     t.append(add);
 
-    if (this.mode === 'acts') {
+    if (this.mode === 'acts' || this.mode === 'canvas') {
       const f = h('select', 'bb-field bb-lane-filter');
       f.setAttribute('aria-label', 'Zobrazit linku');
       f.append(new Option('Všechny linky', ''), ...this.data.lanes.map((l) => new Option(l.name || 'Linka', l.id, false, l.id === this.laneFilter)));
@@ -558,7 +701,11 @@ export class BeatBoard {
     el.style.width = `${Math.max(14, b.length * z)}px`;
     el.style.background = c;
     el.style.color = inkFor(c);
+    const type = cardTypeOf(this.data, b.id);
+    el.dataset.type = type;
     const title = h('span', 'tl-beat-title', b.title || 'Beat');
+    // Narrow beats keep the room for the title; the edge still shows the type.
+    if (b.length * z >= 56) title.prepend(typeIcon(type));
     el.append(title);
     const meta: string[] = [];
     const scene = b.sceneId ? this.ctx.scenes.find((s) => s.id === b.sceneId) : undefined;
@@ -752,7 +899,11 @@ export class BeatBoard {
       img.draggable = false;
       card.append(img);
     }
-    card.append(h('strong', 'ab-title', b.title || 'Beat'));
+    const type = cardTypeOf(this.data, b.id);
+    card.dataset.type = type;
+    const title = h('strong', 'ab-title', b.title || 'Beat');
+    title.prepend(typeIcon(type));
+    card.append(title);
     if (b.text) card.append(h('p', 'ab-text', b.text));
     const foot = h('div', 'ab-foot');
     const chip = h('span', 'ab-lane', lane?.name || 'Linka');
@@ -772,7 +923,7 @@ export class BeatBoard {
   private addBeatQuick() {
     if (this.readOnly) return;
     this.record();
-    const lane = (this.sel?.kind === 'lane' && this.sel.id) || (this.sel?.kind === 'beat' && this.beat(this.sel.id)?.laneId) || this.laneFilter || this.data.lanes[0].id;
+    const lane = this.laneForNew();
     let start: number;
     if (this.mode === 'timeline' && this.scroll) {
       start = snap(this.timeAt(this.scroll.getBoundingClientRect().left + HEAD_W + (this.scroll.clientWidth - HEAD_W) / 2));
@@ -804,11 +955,7 @@ export class BeatBoard {
 
   private deleteSelectedBeat() {
     if (this.sel?.kind !== 'beat' || this.readOnly) return;
-    this.record();
-    const id = this.sel.id;
-    this.data.beats = this.data.beats.filter((b) => b.id !== id);
-    this.sel = null;
-    this.changed();
+    void this.deleteBeatsAsk([...this.selectedBeats()]);
   }
 
   private onKey(e: KeyboardEvent) {
@@ -828,6 +975,12 @@ export class BeatBoard {
       this.redo();
       return;
     }
+    // Canvas: its own keys (only while it has the focus); nothing of the timeline's keys below.
+    if (this.mode === 'canvas') {
+      if (this.canvas.onKey(e)) return;
+      if (e.key === 'Escape' && this.sel) this.select(null);
+      return;
+    }
     if (e.key === 'Escape' && this.sel) {
       this.select(null);
       return;
@@ -840,7 +993,7 @@ export class BeatBoard {
       this.deleteSelectedBeat();
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
-      this.record();
+      this.record('arrow');
       const d = (e.shiftKey ? 5 : SNAP) * (e.key === 'ArrowLeft' ? -1 : 1);
       b.start = clamp(b.start + d, 0, Math.max(0, totalLength(this.data) - 0.5));
       this.changed();
@@ -874,9 +1027,46 @@ export class BeatBoard {
     }
     const close = btn('bb-ins-close', '×', 'Zavřít');
     close.addEventListener('click', () => this.select(null));
-    if (this.sel.kind === 'beat') this.beatInspector(item as Beat, close);
+    if (this.sel.kind === 'beat' && this.selectedBeats().size > 1) this.multiInspector(close);
+    else if (this.sel.kind === 'beat') this.beatInspector(item as Beat, close);
     else if (this.sel.kind === 'act') this.actInspector(item as StoryAct, close);
     else this.laneInspector(item as StoryLane, close);
+  }
+
+  /** Card type buttons (Scéna / Poznámka / Dějový zlom) for one or several beats. */
+  private typeRow(ids: string[]): HTMLElement {
+    const row = h('div', 'bb-row');
+    row.append(h('span', 'bb-label-text', 'Typ kartičky'));
+    const group = h('div', 'bb-types');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Typ kartičky');
+    CARD_TYPES.forEach((t, i) => {
+      const b = btn('btn bb-type', '', `${CARD_TYPE_LABELS[t]} (klávesa ${i + 1} na plátně)`);
+      b.append(typeIcon(t), h('span', '', CARD_TYPE_LABELS[t]));
+      b.setAttribute('aria-pressed', String(ids.every((id) => cardTypeOf(this.data, id) === t)));
+      b.disabled = this.readOnly;
+      b.addEventListener('click', () => this.setTypes(ids, t));
+      group.append(b);
+    });
+    row.append(group);
+    return row;
+  }
+
+  /** Several cards selected on the canvas: type and delete for all of them. */
+  private multiInspector(close: HTMLElement) {
+    const ids = [...this.selectedBeats()];
+    const n = ids.length;
+    const parts: HTMLElement[] = [close, h('h3', '', `Vybráno ${n} ${n <= 4 ? 'kartičky' : 'kartiček'}`)];
+    parts.push(this.typeRow(ids));
+    parts.push(h('p', 'muted small', 'Text a další vlastnosti upravíte po výběru jedné kartičky. Shift / Ctrl + klik přidává nebo odebírá kartičky z výběru.'));
+    if (!this.readOnly) {
+      const actions = h('div', 'bb-actions bb-ins-foot');
+      const del = btn('btn danger', `Smazat ${n} ${n <= 4 ? 'kartičky' : 'kartiček'}`);
+      del.addEventListener('click', () => void this.deleteBeatsAsk(ids));
+      actions.append(del);
+      parts.push(actions);
+    }
+    this.inspector.replaceChildren(...parts);
   }
 
   private field(label: string, control: HTMLElement): HTMLElement {
@@ -898,7 +1088,7 @@ export class BeatBoard {
         recorded = true;
       }
       onValue(f.value);
-      this.ev.change();
+      this.emit();
       this.renderMain();
     });
     return f;
@@ -943,31 +1133,39 @@ export class BeatBoard {
   private beatInspector(b: Beat, close: HTMLElement) {
     const ins = this.inspector;
     const ro = this.readOnly;
-    const parts: HTMLElement[] = [close, h('h3', '', 'Beat')];
-    parts.push(this.field('Název', this.textInput(b.title, (v) => (b.title = v), false, 'bb-title-input')));
-    parts.push(this.field('Popis', this.textInput(b.text, (v) => (b.text = v), true)));
+    // Collaborators' changes replace the beat objects while the inspector may stay open (and
+    // focused): every change is written to the CURRENT beat with this id, never to `b`.
+    const beatId = b.id;
+    const live = (f: (x: Beat) => void) => {
+      const x = this.beat(beatId);
+      if (x) f(x);
+    };
+    const parts: HTMLElement[] = [close, h('h3', '', CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)])];
+    parts.push(this.typeRow([beatId]));
+    parts.push(this.field('Název', this.textInput(b.title, (v) => live((x) => (x.title = v)), false, 'bb-title-input')));
+    parts.push(this.field('Popis', this.textInput(b.text, (v) => live((x) => (x.text = v)), true)));
 
     const lane = h('select', 'bb-field');
     for (const l of this.data.lanes) lane.append(new Option(l.name || 'Linka', l.id, false, l.id === b.laneId));
     lane.disabled = ro;
     lane.addEventListener('change', () => {
       this.record();
-      b.laneId = lane.value;
+      live((x) => (x.laneId = lane.value));
       this.changed();
     });
     parts.push(this.field('Linka', lane));
 
     const time = h('div', 'bb-time');
     time.append(
-      this.field('Začátek (min)', this.numInput(b.start, 0, (v) => (b.start = Math.min(v, Math.max(0, totalLength(this.data) - 0.5))))),
-      this.field('Délka (min)', this.numInput(b.length, 0.5, (v) => (b.length = v))),
+      this.field('Začátek (min)', this.numInput(b.start, 0, (v) => live((x) => (x.start = Math.min(v, Math.max(0, totalLength(this.data) - 0.5)))))),
+      this.field('Délka (min)', this.numInput(b.length, 0.5, (v) => live((x) => (x.length = v)))),
     );
     parts.push(time);
     const act = actRanges(this.data)[actIndexAt(this.data, b.start)];
     if (act) parts.push(h('p', 'muted small bb-inact', `V aktu: ${act.act.name || 'Akt'}`));
 
     const colorRow = h('div', 'bb-row');
-    colorRow.append(h('span', 'bb-label-text', 'Barva'), this.swatches(b.color, BEAT_COLORS, (c) => (b.color = c), this.lane(b.laneId)?.color ?? ''));
+    colorRow.append(h('span', 'bb-label-text', 'Barva'), this.swatches(b.color, BEAT_COLORS, (c) => live((x) => (x.color = c)), this.lane(b.laneId)?.color ?? ''));
     parts.push(colorRow);
 
     // Scene link
@@ -980,8 +1178,10 @@ export class BeatBoard {
     sel.disabled = ro;
     sel.addEventListener('change', () => {
       this.record();
-      if (sel.value) b.sceneId = sel.value;
-      else delete b.sceneId;
+      live((x) => {
+        if (sel.value) x.sceneId = sel.value;
+        else delete x.sceneId;
+      });
       this.changed();
     });
     sceneRow.append(sel);
@@ -993,10 +1193,12 @@ export class BeatBoard {
     } else if (!ro) {
       const create = btn('btn small-btn', 'Vytvořit scénu ve scénáři', 'Vloží do scénáře novou scénu se synopsí z beatu – na místo podle pořadí beatů');
       create.addEventListener('click', () => {
-        const id = this.ev.createScene(b);
+        const cur = this.beat(beatId);
+        if (!cur) return;
+        const id = this.ev.createScene(cur);
         if (!id) return;
         this.record();
-        b.sceneId = id;
+        live((x) => (x.sceneId = id));
         this.changed();
         this.ev.openScene(id);
       });
@@ -1022,7 +1224,7 @@ export class BeatBoard {
           const [src] = await pickImages(900, false);
           if (!src) return;
           this.record();
-          b.image = src;
+          live((x) => (x.image = src));
           this.changed();
         } catch (err) {
           void notify(`Obrázek se nepodařilo načíst.\n${err instanceof Error ? err.message : String(err)}`);
@@ -1033,7 +1235,7 @@ export class BeatBoard {
         const rm = btn('btn small-btn', 'Odebrat');
         rm.addEventListener('click', () => {
           this.record();
-          delete b.image;
+          live((x) => delete x.image);
           this.changed();
         });
         acts.append(rm);
@@ -1044,9 +1246,23 @@ export class BeatBoard {
 
     parts.push(h('h4', '', `Diskuse${b.comments.length ? ` (${b.comments.length})` : ''}`));
     const thread = h('div');
+    // The thread edits its own array; the change (added / removed comments) is carried over to the
+    // current beat, which may be a newer object with collaborators' comments.
+    const shown = b.comments;
+    let known = new Set(shown.map((c) => c.id));
     renderThread(thread, {
-      comments: b.comments,
+      comments: shown,
       onChange: () => {
+        const now = new Set(shown.map((c) => c.id));
+        live((x) => {
+          if (x.comments === shown) return;
+          const removed = new Set([...known].filter((id) => !now.has(id)));
+          const have = new Set(x.comments.map((c) => c.id));
+          x.comments = [...x.comments.filter((c) => !removed.has(c.id)), ...shown.filter((c) => !known.has(c.id) && !have.has(c.id))];
+        });
+        known = now;
+        // Comments are not undoable (a discussion is never undone).
+        this.history.absorb(boardEntries(this.data));
         this.ev.change();
         this.renderMain();
         this.renderInspector();
@@ -1070,19 +1286,42 @@ export class BeatBoard {
     const i = this.data.acts.indexOf(a);
     const r = actRanges(this.data)[i];
     const n = this.data.beats.filter((b) => actIndexAt(this.data, b.start) === i).length;
+    // Written to the CURRENT act with this id (collaborators' changes may replace the objects).
+    const actId = a.id;
+    const at = () => this.data.acts.findIndex((x) => x.id === actId);
     const parts: HTMLElement[] = [close, h('h3', '', 'Akt')];
-    parts.push(this.field('Název', this.textInput(a.name, (v) => (a.name = v), false, 'bb-title-input')));
-    parts.push(this.field('Délka (min)', this.numInput(a.length, 1, (v) => resizeAct(this.data, i, v))));
+    parts.push(
+      this.field(
+        'Název',
+        this.textInput(
+          a.name,
+          (v) => {
+            const x = this.data.acts[at()];
+            if (x) x.name = v;
+          },
+          false,
+          'bb-title-input',
+        ),
+      ),
+    );
+    parts.push(this.field('Délka (min)', this.numInput(a.length, 1, (v) => at() >= 0 && resizeAct(this.data, at(), v))));
     parts.push(h('p', 'muted small', `${fmtMin(r.start)}–${fmtMin(r.end)} min · ${n} ${n === 1 ? 'beat' : n >= 2 && n <= 4 ? 'beaty' : 'beatů'}. Pozdější beaty se při změně délky posunou s aktem.`));
     const colorRow = h('div', 'bb-row');
-    colorRow.append(h('span', 'bb-label-text', 'Barva'), this.swatches(a.color, ACT_COLORS, (c) => (a.color = c)));
+    colorRow.append(
+      h('span', 'bb-label-text', 'Barva'),
+      this.swatches(a.color, ACT_COLORS, (c) => {
+        const x = this.data.acts[at()];
+        if (x) x.color = c;
+      }),
+    );
     parts.push(colorRow);
     if (!ro) {
       const actions = h('div', 'bb-actions bb-ins-foot');
       const after = btn('btn small-btn', '+ Akt za tímto');
       after.addEventListener('click', () => {
+        if (at() < 0) return;
         this.record();
-        const na = addAct(this.data, i);
+        const na = addAct(this.data, at());
         this.sel = { kind: 'act', id: na.id };
         this.changed();
         this.focusInspector();
@@ -1092,8 +1331,9 @@ export class BeatBoard {
         const del = btn('btn small-btn danger', 'Smazat akt');
         del.addEventListener('click', async () => {
           if (n && !(await ask(`Smazat „${a.name}“? Jeho beaty zůstanou a přesunou se na začátek místa, kde akt byl.`))) return;
+          if (at() < 0) return;
           this.record();
-          removeAct(this.data, i);
+          removeAct(this.data, at());
           this.sel = null;
           this.changed();
         });
@@ -1108,10 +1348,32 @@ export class BeatBoard {
     const ro = this.readOnly;
     const i = this.data.lanes.indexOf(l);
     const count = this.data.beats.filter((b) => b.laneId === l.id).length;
+    // Written to the CURRENT lane with this id (collaborators' changes may replace the objects).
+    const live = () => this.lane(l.id);
+    const at = () => this.data.lanes.findIndex((x) => x.id === l.id);
     const parts: HTMLElement[] = [close, h('h3', '', 'Dějová linka')];
-    parts.push(this.field('Název', this.textInput(l.name, (v) => (l.name = v), false, 'bb-title-input')));
+    parts.push(
+      this.field(
+        'Název',
+        this.textInput(
+          l.name,
+          (v) => {
+            const x = live();
+            if (x) x.name = v;
+          },
+          false,
+          'bb-title-input',
+        ),
+      ),
+    );
     const colorRow = h('div', 'bb-row');
-    colorRow.append(h('span', 'bb-label-text', 'Barva'), this.swatches(l.color, LANE_COLORS, (c) => (l.color = c)));
+    colorRow.append(
+      h('span', 'bb-label-text', 'Barva'),
+      this.swatches(l.color, LANE_COLORS, (c) => {
+        const x = live();
+        if (x) x.color = c;
+      }),
+    );
     parts.push(colorRow);
     parts.push(h('p', 'muted small', `${count} ${count === 1 ? 'beat' : count >= 2 && count <= 4 ? 'beaty' : 'beatů'}. Linkou může být dějová linka, oblouk postavy, herní mechanika nebo větev příběhu.`));
     if (!ro) {
@@ -1119,15 +1381,19 @@ export class BeatBoard {
       const up = btn('btn small-btn', '▲ Výš');
       up.disabled = i === 0;
       up.addEventListener('click', () => {
+        const j = at();
+        if (j <= 0) return;
         this.record();
-        this.data.lanes.splice(i - 1, 0, ...this.data.lanes.splice(i, 1));
+        this.data.lanes.splice(j - 1, 0, ...this.data.lanes.splice(j, 1));
         this.changed();
       });
       const down = btn('btn small-btn', '▼ Níž');
       down.disabled = i === this.data.lanes.length - 1;
       down.addEventListener('click', () => {
+        const j = at();
+        if (j < 0 || j >= this.data.lanes.length - 1) return;
         this.record();
-        this.data.lanes.splice(i + 1, 0, ...this.data.lanes.splice(i, 1));
+        this.data.lanes.splice(j + 1, 0, ...this.data.lanes.splice(j, 1));
         this.changed();
       });
       actions.append(up, down);

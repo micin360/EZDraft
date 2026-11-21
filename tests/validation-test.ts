@@ -1,7 +1,8 @@
 // V1 + N3: validation of synchronised data (SyncEngine.read) and of project metadata (normalizeProject).
 import * as Y from 'yjs';
 import { SyncEngine, SyncReadError, stableStringify } from '../src/cloud/engine';
-import { newProject, normalizeProject, Block, Project } from '../src/types';
+import { newProject, normalizeBoard, normalizeProject, Block, Project } from '../src/types';
+import { normalizeBoard as normalizeBoardV1 } from './fixtures/types-v1';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -14,10 +15,13 @@ const B = (id: string, type: Block['type'], text: string): Block => ({ id, type,
 
 // Everything the shared document holds, as stored (raw strings, script elements) – to compare the
 // document itself before / after, not just what read() returns.
-const MAPS = ['f', 'beats', 'acts', 'lanes', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget'];
+// Every shared map of the document (not a fixed list – a new collection must not be invisible here).
 function dump(e: SyncEngine): string {
   const out: Record<string, unknown> = {};
-  for (const name of MAPS) for (const [k, v] of e.doc.getMap(name).entries()) out[`${name}/${k}`] = v instanceof Y.AbstractType ? v.toJSON() : v;
+  for (const name of [...e.doc.share.keys()].sort()) {
+    if (name === 'blocks') continue;
+    for (const [k, v] of e.doc.getMap(name).entries()) out[`${name}/${k}`] = v instanceof Y.AbstractType ? v.toJSON() : v;
+  }
   out['#blocks'] = e.blocks.toArray().map((m) => (m instanceof Y.AbstractType ? m.toJSON() : m));
   return JSON.stringify(out);
 }
@@ -218,7 +222,7 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
 {
   const e = new SyncEngine();
   e.seed(richProject());
-  const keys = MAPS.reduce((n, m) => n + e.doc.getMap(m).size, 0);
+  const keys = [...e.doc.share.keys()].filter((m) => m !== 'blocks').reduce((n, m) => n + e.doc.getMap(m).size, 0);
   const fresh = new SyncEngine();
   Y.applyUpdate(fresh.doc, Y.encodeStateAsUpdate(e.doc));
   const [first] = countParses(() => fresh.read(richProject()));
@@ -294,6 +298,120 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
   eq('legacy board upgraded in the document (acts + converted beats)', [e.doc.getMap('acts').size > 0, JSON.parse(e.doc.getMap<string>('beats').get('old1')!).laneId, r2.beatBoard.beats.map((b) => b.title)], [true, 'lane-plot', ['Hook']]);
   eq('upgrade is stable (second read + push writes nothing)', updatesDuring(other, () => other.pushData(r2)), 0);
   eq('upgrade removes the act banner beat but keeps the broken entry untouched', [e.doc.getMap('beats').has('old2'), e.doc.getMap<string>('beats').get('broken')], [false, '{rozbité']);
+  eq('upgrade writes no canvas positions / types', [e.doc.getMap('bpos').size, e.doc.getMap('btype').size], [0, 0]);
+}
+
+// 11. Beat Board canvas data (positions, card types): unknown vs empty, broken data, prototype keys
+{
+  const board = (canvas: unknown, extra: Record<string, unknown> = {}) =>
+    normalizeBoard({ acts: [{ id: 'a1', name: 'A', length: 10 }], lanes: [{ id: 'l1', name: 'L' }], beats: [{ id: 'x' }, { id: 'y' }, { id: 'constructor' }], canvas, ...extra });
+  eq('no canvas -> unknown (undefined), not empty', [board(undefined).canvas.pos, board(undefined).canvas.type, 'pos' in board(undefined).canvas], [undefined, undefined, false]);
+  eq('canvas {} -> both unknown; pos {} -> known and empty', [board({}).canvas, board({ pos: {} }).canvas], [{}, { pos: {} }]);
+  eq('canvas of a wrong shape -> unknown', ['x', [], null, 42].map((c) => board(c).canvas), [{}, {}, {}, {}]);
+  const broken = board(
+    JSON.parse(
+      '{"pos":{"x":{"x":"10","y":5},"y":{"x":5},"constructor":{"x":1e400,"y":0},"ghost":{"x":1,"y":1}},"type":{"x":"turn","y":"scene","ghost":"note","constructor":"note"}}',
+    ),
+  );
+  eq('broken positions, orphans, Infinity, default type and prototype-like keys are left out', broken.canvas, { pos: {}, type: { x: 'turn' } });
+  const vals = board({ pos: { x: { x: 1e7, y: -10.6 }, y: { x: -0.4, y: 10.5 } } }).canvas.pos;
+  eq('positions clamped to ±1e6 and rounded, no -0', [vals, Object.is(vals!.y.x, -0)], [{ x: { x: 1000000, y: -11 }, y: { x: 0, y: 11 } }, false]);
+  const pp = board(JSON.parse('{"pos":{"__proto__":{"x":1,"y":2},"x":{"x":3,"y":4}},"type":{"__proto__":"turn","prototype":"note"}}'));
+  eq('__proto__ / prototype keys: no own key, prototype untouched', [Object.keys(pp.canvas.pos!), Object.keys(pp.canvas.type!), Object.getPrototypeOf(pp.canvas.pos), ({} as Record<string, unknown>).x], [['x'], [], Object.prototype, undefined]);
+  const inf = board(JSON.parse('{"pos":{"x":{"x":1e400,"y":0},"y":{"x":5,"y":-1e400}},"type":{"x":null,"y":true}}'));
+  eq('Infinity (1e400) under a valid key is left out; non-string types too', inf.canvas, { pos: {}, type: {} });
+  const proto = normalizeBoard(JSON.parse('{"acts":[{"id":"a1","length":10}],"lanes":[{"id":"l1"}],"beats":[{"id":"__proto__"},{"id":"x"}],"canvas":{"pos":{"__proto__":{"x":1,"y":2},"x":{"x":3,"y":4}},"type":{"__proto__":"turn"}}}'));
+  eq('a beat with the id __proto__: no position / type record for it, prototype untouched', [Object.keys(proto.canvas.pos!), Object.keys(proto.canvas.type!), Object.getPrototypeOf(proto.canvas.pos)], [['x'], [], Object.prototype]);
+  eq('unknown well-formed types are kept (newer version), malformed dropped', board({ type: { x: 'milestone', y: 'Bad Type!' } }).canvas.type, { x: 'milestone' });
+  eq('view mode canvas accepted, unknown -> timeline', [board(undefined, { view: { mode: 'canvas' } }).view.mode, board(undefined, { view: { mode: 'foo' } }).view.mode], ['canvas', 'timeline']);
+  eq(
+    'canvas view: zoom clamped, broken -> left out',
+    [board(undefined, { view: { canvas: { x: 5, y: 6, zoom: 9 } } }).view.canvas, board(undefined, { view: { canvas: { x: NaN, y: 0, zoom: 1 } } }).view.canvas],
+    [{ x: 5, y: 6, zoom: 4 }, undefined],
+  );
+  const full = newProject([B('s1', 'scene', 'INT. A - DEN')]);
+  full.beatBoard.beats.push({ id: 'k', title: 'K', text: '', color: '', laneId: 'lane1', start: 3, length: 4, comments: [] });
+  full.beatBoard.canvas = { pos: { k: { x: 120, y: -40 } }, type: { k: 'turn' } };
+  const once = normalizeProject(clone(full));
+  eq('file round trip keeps canvas; idempotent', [once.beatBoard.canvas, stableStringify(normalizeProject(clone(once))) === stableStringify(once)], [{ pos: { k: { x: 120, y: -40 } }, type: { k: 'turn' } }, true]);
+  const old = clone(full) as unknown as { beatBoard: Record<string, unknown> };
+  delete old.beatBoard.canvas;
+  eq('file without canvas stays unknown after save + load', normalizeProject(JSON.parse(JSON.stringify(normalizeProject(old)))).beatBoard.canvas, {});
+  eq('no "kind" in a beat after setting types (D-052)', stableStringify(once.beatBoard.beats).includes('"kind"'), false);
+}
+
+// 12. Legacy conversion and every other part of the board are exactly as before the canvas (frozen v1)
+{
+  const legacy = {
+    beats: [
+      { id: 'act-b', kind: 'act', title: 'AKT 2', x: 520, y: 0, comments: [] },
+      { id: 'act-a', kind: 'act', title: 'AKT 1', x: 0, y: 0, comments: [] },
+      { id: 'act-c', kind: 'act', title: 'AKT 3', x: 900, y: 0, comments: [] },
+      { id: 'p1', kind: 'plot', title: 'Hook', text: 'Začátek', x: 0, y: 100, color: '#f5c451', comments: [{ id: 'c', author: 'Jan', text: 'ok', created: '' }] },
+      { id: 'c1', kind: 'character', title: 'Petr', x: 600, y: 300, color: '#e5484d', sceneId: 's2', comments: [] },
+      { kind: 'image', image: 'data:image/png;base64,AA', x: 300, y: 500 },
+      { id: 'n1', kind: 'note', text: 'Pozn.', x: 300, y: 500, comments: [] },
+    ],
+    view: { x: 3, y: 4, zoom: 1 },
+  };
+  const rnd = (() => {
+    let s = 12345;
+    return () => ((s = (s * 1103515245 + 12345) % 2147483648) / 2147483648);
+  })();
+  const randomBoard = () => ({
+    acts: Array.from({ length: Math.floor(rnd() * 4) }, (_, i) => ({ id: rnd() < 0.2 ? undefined : `a${i}`, name: `A${i}`, length: rnd() < 0.2 ? -3 : Math.round(rnd() * 50) })),
+    lanes: Array.from({ length: Math.floor(rnd() * 3) }, (_, i) => ({ id: `l${i}`, name: `L${i}`, color: rnd() < 0.5 ? '' : '#123456' })),
+    beats: Array.from({ length: Math.floor(rnd() * 6) }, (_, i) => ({ id: rnd() < 0.2 ? '' : `b${i}`, title: `B${i}`, laneId: rnd() < 0.7 ? `l${i % 2}` : 'nope', start: rnd() < 0.1 ? 'x' : rnd() * 120, length: rnd() * 10, comments: [] })),
+    view: { mode: rnd() < 0.5 ? 'acts' : 'timeline', zoom: rnd() * 30 },
+  });
+  const noCanvas = (b: unknown) => {
+    const { canvas: _c, ...rest } = b as Record<string, unknown>;
+    return stableStringify(rest);
+  };
+  eq('legacy freeform board converts byte-identically to v1', noCanvas(normalizeBoard(clone(legacy))), stableStringify(normalizeBoardV1(clone(legacy))));
+  eq('legacy x / y are not taken over as canvas positions', normalizeBoard(clone(legacy)).canvas, {});
+  let same = 0;
+  const N = 200;
+  for (let i = 0; i < N; i++) {
+    const raw = randomBoard();
+    if (noCanvas(normalizeBoard(clone(raw))) === stableStringify(normalizeBoardV1(clone(raw)))) same++;
+  }
+  eq(`${N} random boards: acts / lanes / beats / view identical to v1`, same, N);
+  eq('old app version opens a canvas-mode board on the timeline', normalizeBoardV1({ acts: [], lanes: [], beats: [], view: { mode: 'canvas' } }).view.mode, 'timeline');
+}
+
+// 13. Canvas data in the shared document: exact entries, validation never rewrites them (D-021)
+{
+  const p = newProject([B('s1', 'scene', 'INT. A - DEN')]);
+  p.beatBoard.beats.push({ id: 'x', title: 'X', text: '', color: '', laneId: 'lane1', start: 1, length: 4, comments: [] });
+  p.beatBoard.beats.push({ id: 'y', title: 'Y', text: '', color: '', laneId: 'lane1', start: 2, length: 4, comments: [] });
+  p.beatBoard.canvas = { pos: { x: { x: 120, y: -40 } }, type: { x: 'turn', y: 'scene' } };
+  const e = new SyncEngine();
+  e.seed(p);
+  eq('exact entries: bpos/x, btype/x only (default type and unplaced cards store nothing)', [[...e.doc.getMap('bpos').entries()], [...e.doc.getMap('btype').entries()]], [[['x', '{"x":120,"y":-40}']], [['x', '{"t":"turn"}']]]);
+  const empty = new SyncEngine();
+  empty.seed(newProject([B('s1', 'scene', 'INT. A - DEN')]));
+  const re = empty.read(newProject());
+  eq('read() of a document without canvas entries returns known, empty sections', re.beatBoard.canvas, { pos: {}, type: {} });
+  e.doc.transact(() => {
+    e.doc.getMap('bpos').set('y', '{"x":"a","y":1}');
+    e.doc.getMap('bpos').set('ghost', '{"x":1,"y":1}');
+    e.doc.getMap('bpos').set('__proto__', '{"x":1,"y":1}');
+    e.doc.getMap('btype').set('y', '{rozbité');
+    e.doc.getMap('bpos').set('x', '{"x":5000000,"y":0}');
+  });
+  const before = dump(e);
+  const r = e.read(p);
+  eq('broken / orphan / prototype / out-of-range entries: skipped or clamped locally', r.beatBoard.canvas, { pos: { x: { x: 1000000, y: 0 } }, type: { x: 'turn' } });
+  eq('pushing the read project writes nothing; the entries stay byte-identical', [updatesDuring(e, () => e.pushData(r)), dump(e) === before], [0, true]);
+  r.beatBoard.beats[0].text = 'změna';
+  e.pushData(r);
+  eq('another local change leaves the canvas entries untouched', [e.doc.getMap<string>('bpos').get('y'), e.doc.getMap<string>('bpos').get('ghost'), e.doc.getMap<string>('btype').get('y'), e.doc.getMap<string>('bpos').get('x')], [
+    '{"x":"a","y":1}',
+    '{"x":1,"y":1}',
+    '{rozbité',
+    '{"x":5000000,"y":0}',
+  ]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

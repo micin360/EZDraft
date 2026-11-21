@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 import { SyncEngine, LOCAL_ORIGIN, REMOTE_ORIGIN } from '../src/cloud/engine';
 import { newProject, Block, Project } from '../src/types';
+import { SyncEngine as SyncEngineV1, LOCAL_ORIGIN as LOCAL_V1 } from './fixtures/engine-v1';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -161,6 +162,202 @@ eq('late joiner', texts(C.read(newProject())), texts(A.read(pa)));
   reordered.beatBoard.beats = [{ sceneId: b0.sceneId, comments: [], length: 3, start: 1, laneId: 'lane1', color: '#fff', text: '', title: 'T', id: 'b' }];
   E.pushData(reordered);
   eq('no update for reordered keys', n, 0);
+}
+
+// ------------------------------------------------------------------ Beat Board canvas (positions, card types)
+{
+  const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+  const board0 = newProject(blocks(['s1', 'scene', 'INT. A - DEN']));
+  for (let i = 0; i < 60; i++) board0.beatBoard.beats.push({ id: `k${i}`, title: `K${i}`, text: '', color: '', laneId: 'lane1', start: i, length: 4, comments: [] });
+  board0.beatBoard.canvas = { pos: { k0: { x: 0, y: 0 }, k1: { x: 10, y: 10 } }, type: { k1: 'note' } };
+  const pair = () => {
+    const a = new SyncEngine();
+    const b = new SyncEngine();
+    const s = link(a, b);
+    a.seed(board0);
+    s();
+    return { a, b, s, pa: a.read(clone(board0)), pb: b.read(clone(board0)) };
+  };
+  const entries = (e: SyncEngine, col: string) => JSON.stringify([...e.doc.getMap<string>(col).entries()].sort());
+  const beat = (p: Project, id: string) => p.beatBoard.beats.find((x) => x.id === id)!;
+  const updates = (e: SyncEngine, f: () => void) => {
+    let n = 0;
+    const h = (_u: Uint8Array, o: unknown) => o === LOCAL_ORIGIN && n++;
+    e.doc.on('update', h);
+    f();
+    e.doc.off('update', h);
+    return n;
+  };
+
+  // Move vs text of the same card, at the same time
+  {
+    const { a, b, s, pa, pb } = pair();
+    pa.beatBoard.canvas.pos!.k0 = { x: 300, y: 40 };
+    beat(pb, 'k0').text = 'Nový text';
+    a.pushData(pa);
+    b.pushData(pb);
+    s();
+    const ra = a.read(pa);
+    const rb = b.read(pb);
+    eq('canvas: move (A) and text (B) of the same card both kept', [ra.beatBoard.canvas.pos!.k0, beat(ra, 'k0').text, rb.beatBoard.canvas.pos!.k0, beat(rb, 'k0').text], [{ x: 300, y: 40 }, 'Nový text', { x: 300, y: 40 }, 'Nový text']);
+  }
+  // Type (A) vs move (B) of the same card; moves of different cards
+  {
+    const { a, b, s, pa, pb } = pair();
+    pa.beatBoard.canvas.type!.k0 = 'turn';
+    pa.beatBoard.canvas.pos!.k1 = { x: 1, y: 2 };
+    pb.beatBoard.canvas.pos!.k0 = { x: 7, y: 8 };
+    a.pushData(pa);
+    b.pushData(pb);
+    s();
+    const r = b.read(pb).beatBoard.canvas;
+    eq('canvas: type and move of the same card both kept; different cards both moved', [r.type!.k0, r.pos!.k0, r.pos!.k1], ['turn', { x: 7, y: 8 }, { x: 1, y: 2 }]);
+  }
+  // Both move the same card: converge, no ping-pong
+  {
+    const { a, b, s, pa, pb } = pair();
+    pa.beatBoard.canvas.pos!.k0 = { x: 100, y: 0 };
+    pb.beatBoard.canvas.pos!.k0 = { x: 200, y: 0 };
+    a.pushData(pa);
+    b.pushData(pb);
+    s();
+    const ra = a.read(pa);
+    const rb = b.read(pb);
+    eq('canvas: same card moved by both converges to one of the two', [JSON.stringify(ra.beatBoard.canvas.pos!.k0) === JSON.stringify(rb.beatBoard.canvas.pos!.k0), [100, 200].includes(ra.beatBoard.canvas.pos!.k0.x)], [true, true]);
+    eq('canvas: after converging, read + push writes nothing', [updates(a, () => a.pushData(ra)), updates(b, () => b.pushData(rb))], [0, 0]);
+  }
+  // Delete (A) vs move (B): the beat is gone, the position stays as an invisible orphan nobody rewrites
+  {
+    const { a, b, s, pa, pb } = pair();
+    pa.beatBoard.beats = pa.beatBoard.beats.filter((x) => x.id !== 'k0');
+    delete pa.beatBoard.canvas.pos!.k0;
+    pb.beatBoard.canvas.pos!.k0 = { x: 55, y: 55 };
+    a.pushData(pa);
+    b.pushData(pb);
+    s();
+    const ra = a.read(pa);
+    const rb = b.read(pb);
+    eq('canvas: delete vs move -> beat gone, orphan position kept in the document, not shown', [a.doc.getMap('beats').has('k0'), entries(a, 'bpos').includes('"k0"'), 'k0' in ra.beatBoard.canvas.pos!, 'k0' in rb.beatBoard.canvas.pos!], [false, true, false, false]);
+    eq('canvas: nobody rewrites or deletes the orphan', [updates(a, () => a.pushData(ra)), updates(b, () => b.pushData(rb)), entries(a, 'bpos') === entries(b, 'bpos')], [0, 0, true]);
+  }
+  // Deleting a beat deletes its position and type in the same update
+  {
+    const { a, b, s, pa } = pair();
+    pa.beatBoard.beats = pa.beatBoard.beats.filter((x) => x.id !== 'k1');
+    delete pa.beatBoard.canvas.pos!.k1;
+    delete pa.beatBoard.canvas.type!.k1;
+    eq('canvas: delete beat = 1 update removing beats/k1, bpos/k1, btype/k1', updates(a, () => a.pushData(pa)), 1);
+    s();
+    eq('canvas: replica has none of them', [b.doc.getMap('beats').has('k1'), b.doc.getMap('bpos').has('k1'), b.doc.getMap('btype').has('k1')], [false, false, false]);
+  }
+  // A position / type left in the local data for a beat that no longer exists is never sent
+  {
+    const { a, pa } = pair();
+    pa.beatBoard.beats = pa.beatBoard.beats.filter((x) => x.id !== 'k1'); // canvas entries left behind on purpose
+    a.pushData(pa);
+    eq('canvas: positions / types of a beat that is gone are removed from the document, not sent', [a.doc.getMap('bpos').has('k1'), a.doc.getMap('btype').has('k1'), 'k1' in pa.beatBoard.canvas.pos!], [false, false, true]);
+  }
+  // Moving 50 cards is one update that changes exactly those 50 positions
+  {
+    const { a, b, s, pa } = pair();
+    const before = entries(b, 'beats') + entries(b, 'btype');
+    for (let i = 10; i < 60; i++) pa.beatBoard.canvas.pos![`k${i}`] = { x: i * 10, y: 5 };
+    eq('canvas: 50 cards moved = 1 local update', updates(a, () => a.pushData(pa)), 1);
+    s();
+    eq('canvas: replica got exactly 52 positions (2 + 50), nothing else changed', [b.doc.getMap('bpos').size, entries(b, 'beats') + entries(b, 'btype') === before, b.doc.getMap<string>('bpos').get('k33')], [52, true, '{"x":330,"y":5}']);
+  }
+  // Unknown sections (project saved by an old version) delete nothing; known ones do
+  {
+    const { a, pa } = pair();
+    const old = clone(pa);
+    (old.beatBoard as { canvas: unknown }).canvas = {};
+    beat(old, 'k5').text = 'ze staré verze';
+    const bp = entries(a, 'bpos');
+    const bt = entries(a, 'btype');
+    a.pushData(old);
+    eq('canvas unknown: positions and types untouched, other changes sent', [entries(a, 'bpos') === bp, entries(a, 'btype') === bt, beat(a.read(pa), 'k5').text], [true, true, 'ze staré verze']);
+    const half = clone(pa);
+    half.beatBoard.canvas = { pos: { k0: { x: 9, y: 9 } } };
+    a.pushData(half);
+    eq('canvas: known positions + unknown types -> positions updated (k1 removed), types untouched', [entries(a, 'bpos'), entries(a, 'btype') === bt], [JSON.stringify([['k0', '{"x":9,"y":9}']]), true]);
+    const none = clone(a.read(pa));
+    none.beatBoard.canvas = { pos: {}, type: {} };
+    a.pushData(none);
+    eq('canvas: known and empty -> positions and types deleted', [a.doc.getMap('bpos').size, a.doc.getMap('btype').size], [0, 0]);
+  }
+  // Old app version (frozen v1) in the same document
+  {
+    const n = new SyncEngine();
+    const o = new SyncEngineV1();
+    // The frozen engine has its own origin objects: forward every update not applied by this link.
+    const MIX = { mix: true };
+    const qn: Uint8Array[] = [];
+    const qo: Uint8Array[] = [];
+    n.doc.on('update', (u: Uint8Array, org: unknown) => org !== MIX && qo.push(u));
+    o.doc.on('update', (u: Uint8Array, org: unknown) => org !== MIX && qn.push(u));
+    const s = () => {
+      while (qn.length || qo.length) {
+        for (const u of qn.splice(0)) Y.applyUpdate(n.doc, u, MIX);
+        for (const u of qo.splice(0)) Y.applyUpdate(o.doc, u, MIX);
+      }
+    };
+    const oldUpdates = (f: () => void) => {
+      let c = 0;
+      const h = (_u: Uint8Array, org: unknown) => org === LOCAL_V1 && c++;
+      o.doc.on('update', h);
+      f();
+      o.doc.off('update', h);
+      return c;
+    };
+    n.seed(board0);
+    s();
+    const po = o.read(clone(board0) as never);
+    eq('old version reads a document with canvas entries without errors', po.beatBoard.beats.length, 60);
+    eq('old version: reading + pushing its project writes nothing', oldUpdates(() => o.pushData(po)), 0);
+    const pn = n.read(clone(board0));
+    pn.beatBoard.canvas.pos!.k3 = { x: 33, y: 33 };
+    pn.beatBoard.canvas.type!.k3 = 'turn';
+    n.pushData(pn);
+    po.beatBoard.beats.find((x) => x.id === 'k3')!.text = 'starý klient';
+    eq('old version: its text edit is one write', oldUpdates(() => o.pushData(po)), 1);
+    s();
+    const r = n.read(pn);
+    eq('old version edits a card the new one moved and typed: text, position and type all kept', [beat(r, 'k3').text, r.beatBoard.canvas.pos!.k3, r.beatBoard.canvas.type!.k3], ['starý klient', { x: 33, y: 33 }, 'turn']);
+    const po2 = o.read(po);
+    po2.beatBoard.beats = po2.beatBoard.beats.filter((x) => x.id !== 'k3');
+    o.pushData(po2);
+    s();
+    const r2 = n.read(r);
+    eq('old version deletes the card: position / type stay as orphans, the new version writes nothing', [o.doc.getMap('bpos').has('k3'), 'k3' in r2.beatBoard.canvas.pos!, updates(n, () => n.pushData(r2))], [true, false, 0]);
+    const old = new SyncEngineV1();
+    old.seed(clone(board0) as never);
+    const fresh = new SyncEngine();
+    Y.applyUpdate(fresh.doc, Y.encodeStateAsUpdate(old.doc));
+    const rf = fresh.read(clone(board0));
+    eq('document of an old version: new version reads and pushes without writing anything', [updates(fresh, () => fresh.pushData(rf)), rf.beatBoard.canvas], [0, { pos: {}, type: {} }]);
+    const relay = new Y.Doc();
+    Y.applyUpdate(relay, Y.encodeStateAsUpdate(n.doc));
+    const again = new SyncEngine();
+    Y.applyUpdate(again.doc, Y.encodeStateAsUpdate(relay));
+    eq('canvas entries survive a document re-encoded by a client that never opens them', again.read(clone(board0)).beatBoard.canvas.pos!.k0, { x: 0, y: 0 });
+  }
+  // Size: 300 cards x 50 moves (each its own transaction)
+  {
+    const p = newProject(blocks(['s1', 'scene', 'INT. A - DEN']));
+    for (let i = 0; i < 300; i++) p.beatBoard.beats.push({ id: `c${i}`, title: '', text: '', color: '', laneId: 'lane1', start: 0, length: 4, comments: [] });
+    const e = new SyncEngine();
+    e.seed(p);
+    const size0 = Y.encodeStateAsUpdate(e.doc).length;
+    let cur = e.read(p);
+    for (let m = 0; m < 50; m++) {
+      for (let i = 0; i < 300; i++) cur.beatBoard.canvas.pos![`c${i}`] = { x: m * 13 + i, y: i * 7 };
+      e.pushData(cur);
+      cur = e.read(cur);
+    }
+    const grow = Y.encodeStateAsUpdate(e.doc).length - size0;
+    console.log(`     (document growth for 300 cards x 50 moves: ${grow} B)`);
+    eq('document growth for 300 cards x 50 moves stays under 256 kB', grow < 256 * 1024, true);
+  }
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

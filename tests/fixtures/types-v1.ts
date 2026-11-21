@@ -1,0 +1,789 @@
+// FROZEN copy of src/types.ts at commit 9fbcc37 (before the Beat Board canvas) = the "old client".
+// Never update this file: tests use it to check compatibility with older app versions.
+export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition';
+
+/** Order used for Ctrl/Cmd + 1…6. */
+export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition'];
+
+export const ELEMENT_LABELS: Record<ElementType, string> = {
+  scene: 'Scéna',
+  action: 'Akce',
+  character: 'Postava',
+  parenthetical: 'Poznámka',
+  dialogue: 'Dialog',
+  transition: 'Přechod',
+};
+
+export interface Block {
+  id: string;
+  type: ElementType;
+  text: string;
+  /** Scene synopsis (only meaningful on scene headings, never printed). */
+  synopsis?: string;
+  /** Plot line id (only meaningful on scene headings). */
+  color?: string;
+}
+
+export interface TitleMeta {
+  title: string;
+  credit: string;
+  author: string;
+  source: string;
+  draftDate: string;
+  contact: string;
+}
+
+export interface PlotLine {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export type PageSize = 'letter' | 'a4';
+
+// ------------------------------------------------------------------ team discussion
+
+export interface Comment {
+  id: string;
+  author: string;
+  text: string;
+  /** ISO timestamp */
+  created: string;
+}
+
+// ------------------------------------------------------------------ beat board
+
+export type BeatKind = 'plot' | 'location' | 'character' | 'note' | 'act' | 'image';
+export const BEAT_KINDS: BeatKind[] = ['plot', 'location', 'character', 'note', 'act', 'image'];
+export const BEAT_KIND_LABELS: Record<BeatKind, string> = {
+  plot: 'Dějový bod',
+  location: 'Lokace',
+  character: 'Oblouk postavy',
+  note: 'Poznámka',
+  act: 'Akt',
+  image: 'Obrázek',
+};
+export const BEAT_KIND_COLORS: Record<BeatKind, string> = {
+  plot: '#f5c451',
+  location: '#2ec4b6',
+  character: '#b18cf0',
+  note: '#9a9ca8',
+  act: '#3e8ef7',
+  image: '#2b2d33',
+};
+export const BEAT_COLORS = [
+  '#f5c451',
+  '#f0a35e',
+  '#e5484d',
+  '#e66fb3',
+  '#b18cf0',
+  '#8e4ec6',
+  '#3e8ef7',
+  '#2ec4b6',
+  '#46a758',
+  '#9a9ca8',
+  '#2b2d33',
+  '#f4f4f6',
+];
+/**
+ * Beat Board = story structure on a timeline (in minutes of runtime):
+ *  - acts are consecutive sections of the timeline (Act 1 = 0–25 min …),
+ *  - lanes are story lines (A-plot, B-plot, a character's arc, gameplay …),
+ *  - a beat sits in a lane at `start` with a `length`.
+ * The timeline view (lanes × time) and the acts view (one column per act, beats in time order)
+ * are two views of the same data.
+ */
+export interface StoryAct {
+  id: string;
+  name: string;
+  color: string;
+  /** Length in minutes; acts follow each other without gaps. */
+  length: number;
+}
+
+export interface StoryLane {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface Beat {
+  id: string;
+  title: string;
+  text: string;
+  /** Own colour; empty = the lane's colour. */
+  color: string;
+  laneId: string;
+  /** Position on the timeline (minutes from the start). */
+  start: number;
+  /** Duration in minutes. */
+  length: number;
+  /** data: URL of an embedded (downscaled) image */
+  image?: string;
+  /** Linked scene (scene heading block id) */
+  sceneId?: string;
+  comments: Comment[];
+}
+
+export type BeatBoardMode = 'timeline' | 'acts';
+
+export interface BeatBoardData {
+  acts: StoryAct[];
+  lanes: StoryLane[];
+  beats: Beat[];
+  /** Local view settings (not synchronised). */
+  view: { mode: BeatBoardMode; zoom: number };
+}
+
+export const LANE_COLORS = ['#3e8ef7', '#e5484d', '#b18cf0', '#2ec4b6', '#f5a524', '#46a758', '#e66fb3', '#9a9ca8'];
+export const ACT_COLORS = ['#3e63dd', '#8e4ec6', '#d6409f', '#e5734d', '#12a594', '#46a758'];
+
+/**
+ * Default structure: 3 acts (25 / 50 / 25 min) and three lanes. The ids are fixed on purpose –
+ * two devices that create / convert the same project independently end up with identical data.
+ */
+export function emptyBoard(kind: 'film' | 'game' = 'film'): BeatBoardData {
+  const lanes =
+    kind === 'game'
+      ? [
+          { id: 'lane1', name: 'Příběh', color: LANE_COLORS[0] },
+          { id: 'lane2', name: 'Gameplay', color: LANE_COLORS[3] },
+          { id: 'lane3', name: 'Postavy', color: LANE_COLORS[2] },
+        ]
+      : [
+          { id: 'lane1', name: 'A-linka', color: LANE_COLORS[0] },
+          { id: 'lane2', name: 'B-linka', color: LANE_COLORS[1] },
+          { id: 'lane3', name: 'Postavy', color: LANE_COLORS[2] },
+        ];
+  return {
+    acts: [
+      { id: 'act1', name: 'Akt 1', color: ACT_COLORS[0], length: 25 },
+      { id: 'act2', name: 'Akt 2', color: ACT_COLORS[1], length: 50 },
+      { id: 'act3', name: 'Akt 3', color: ACT_COLORS[2], length: 25 },
+    ],
+    lanes,
+    beats: [],
+    view: { mode: 'timeline', zoom: 0 },
+  };
+}
+
+// ------------------------------------------------------------------ ScriptNotes
+
+export interface NoteTag {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface ScriptNote {
+  id: string;
+  /** Element the note is anchored to (ids survive edits, saves and new drafts). */
+  blockId: string;
+  start: number;
+  end: number;
+  /** Flagged text at the time the note was made. */
+  quote: string;
+  tag: string;
+  text: string;
+  author: string;
+  created: string;
+  /** Draft / revision label the note was made in. */
+  draft: string;
+  resolved: boolean;
+  replies: Comment[];
+}
+
+export const DEFAULT_NOTE_TAGS: NoteTag[] = [
+  { id: 'tdialog', name: 'Dialog', color: '#3e8ef7' },
+  { id: 'tstructure', name: 'Struktura', color: '#f5a524' },
+  { id: 'tcharacter', name: 'Postava', color: '#b18cf0' },
+  { id: 'tgameplay', name: 'Gameplay', color: '#46a758' },
+  { id: 'tquestion', name: 'Otázka', color: '#e66fb3' },
+  { id: 'tfix', name: 'Opravit', color: '#e5484d' },
+];
+
+// ------------------------------------------------------------------ revisions (colored pages)
+
+/** Industry order of revision colours: White → Blue → Yellow → Green → Pink → Gold → Salmon. */
+export const REVISION_COLORS: { name: string; paper: string; mark: string }[] = [
+  { name: 'Bílá', paper: '#ffffff', mark: '#8b8d98' },
+  { name: 'Modrá', paper: '#dbe9ff', mark: '#3e8ef7' },
+  { name: 'Žlutá', paper: '#fff6c2', mark: '#d4a20a' },
+  { name: 'Zelená', paper: '#dcf5dc', mark: '#30a46c' },
+  { name: 'Růžová', paper: '#ffe0ef', mark: '#d6409f' },
+  { name: 'Zlatá', paper: '#f9e3a6', mark: '#b8860b' },
+  { name: 'Lososová', paper: '#ffd9c7', mark: '#e5734d' },
+];
+
+export interface Revision {
+  id: string;
+  /** Index into REVISION_COLORS (wraps around for "double" colours). */
+  colorIndex: number;
+  /** e.g. "Modrá" or "Modrá 2" */
+  name: string;
+  /** ISO date when the revision was started */
+  date: string;
+  locked: boolean;
+}
+
+/** Revised text in one element: [start, end, revisionId] ranges, plus a whole-line mark for deletions. */
+export interface BlockRevision {
+  m: [number, number, string][];
+  l?: string;
+}
+
+export interface RevisionState {
+  /** Revisions Mode on: new / edited text is attributed to the current revision. */
+  active: boolean;
+  current: string | null;
+  list: Revision[];
+  marks: Record<string, BlockRevision>;
+}
+
+export function emptyRevisions(): RevisionState {
+  return { active: false, current: null, list: [], marks: {} };
+}
+
+export function revisionColor(r: Revision | undefined) {
+  return REVISION_COLORS[(r?.colorIndex ?? 0) % REVISION_COLORS.length];
+}
+
+// ------------------------------------------------------------------ script lock (scene numbers)
+
+export interface SceneLock {
+  locked: boolean;
+  /** scene heading block id -> frozen scene number ("12", "12A", "A1") */
+  numbers: Record<string, string>;
+}
+
+// ------------------------------------------------------------------ Project Bible
+
+export type BibleKind = 'character' | 'location' | 'prop';
+export const BIBLE_KINDS: BibleKind[] = ['character', 'location', 'prop'];
+
+export interface BibleEntity {
+  id: string;
+  kind: BibleKind;
+  name: string;
+  description: string;
+  category: string;
+  /** Other spellings used in the script (e.g. "PETŘÍK" for Petr) – used for auto-detection. */
+  aliases: string[];
+  /** Downscaled images as data: URLs; the first one is the avatar / main picture. */
+  images: string[];
+  /** Daily rate for the budget (characters = actor's fee, locations = rental); multiplied by shooting days. */
+  dayRate?: number;
+  updatedAt: number;
+}
+
+export type Character = BibleEntity & { kind: 'character' };
+export type Location = BibleEntity & { kind: 'location' };
+export type Prop = BibleEntity & { kind: 'prop' };
+
+/** Assignment of a Bible entity to a scene (scene = id of its heading element). */
+export interface SceneEntityLink {
+  id: string;
+  sceneId: string;
+  entityId: string;
+  note: string;
+}
+
+export interface ProjectBible {
+  entities: BibleEntity[];
+  links: SceneEntityLink[];
+}
+
+export const emptyBible = (): ProjectBible => ({ entities: [], links: [] });
+
+// ------------------------------------------------------------------ Shooting Schedule (stripboard)
+
+/** System banners between strips. "Konec dne" is drawn automatically at the end of every day. */
+export type BannerKind = 'lunch' | 'move' | 'end' | 'note';
+export const BANNER_KINDS: BannerKind[] = ['lunch', 'move', 'end', 'note'];
+
+/** One strip of the stripboard: a scene, or a banner (lunch, company move, note). */
+export interface StripItem {
+  id: string;
+  /** Scene = id of its heading element (scene strips only). */
+  sceneId?: string;
+  isBanner?: boolean;
+  bannerKind?: BannerKind;
+  /** Banner text (e.g. "Oběd 12:30", "Přesun do lesa"). */
+  label?: string;
+  /** Manual scene length in 1/8 pages; empty = calculated from the script. */
+  pageCountEighths?: number;
+  /**
+   * Position within the day for synchronisation: a moved strip gets a value between its new
+   * neighbours, so a move never rewrites other strips (concurrent moves don't overwrite each other).
+   */
+  rank?: number;
+}
+
+export interface ShootingDay {
+  id: string;
+  /** ISO date "2026-11-20" (may be empty). */
+  date: string;
+  /** Short note for the day (main location, unit …). */
+  title: string;
+  /** Crew call time "07:00" (may be empty). */
+  callTime: string;
+  /** Notes for the call sheet: weather, parking, safety … */
+  notes: string;
+  items: StripItem[];
+}
+
+export interface ShootingSchedule {
+  days: ShootingDay[];
+}
+
+export const emptySchedule = (): ShootingSchedule => ({ days: [] });
+
+// ------------------------------------------------------------------ Production Budget
+
+export type BudgetCategoryId = 'atl' | 'cast' | 'crew' | 'locations' | 'equipment' | 'post';
+
+export interface BudgetCategory {
+  id: BudgetCategoryId;
+  name: string;
+  hint: string;
+}
+
+export const BUDGET_CATEGORIES: BudgetCategory[] = [
+  { id: 'atl', name: 'Above-the-line', hint: 'Práva, scénář, režie, produkce, hlavní tvůrci' },
+  { id: 'cast', name: 'Herci (Cast)', hint: 'Honoráře herců, komparz, dabing' },
+  { id: 'crew', name: 'Štáb (Crew)', hint: 'Kamera, zvuk, světla, maska, kostýmy …' },
+  { id: 'locations', name: 'Lokace', hint: 'Pronájmy, povolení, doprava, catering' },
+  { id: 'equipment', name: 'Technika', hint: 'Kamery, světla, grip, rekvizity, vozidla' },
+  { id: 'post', name: 'Postprodukce', hint: 'Střih, barvy, zvuk, VFX, hudba' },
+];
+
+export type BudgetUnit = 'flat' | 'day' | 'week' | 'hour' | 'piece';
+export const BUDGET_UNITS: Record<BudgetUnit, string> = { flat: 'paušál', day: 'den', week: 'týden', hour: 'hodina', piece: 'kus' };
+
+export type Currency = 'CZK' | 'EUR' | 'USD';
+export const CURRENCIES: Currency[] = ['CZK', 'EUR', 'USD'];
+
+export interface BudgetItem {
+  id: string;
+  category: BudgetCategoryId;
+  description: string;
+  unit: BudgetUnit;
+  quantity: number;
+  rate: number;
+  /** Quantity = number of shooting days in the schedule (recomputed when days change). */
+  perShootDay?: boolean;
+  note: string;
+}
+
+export interface ProjectBudget {
+  currency: Currency;
+  items: BudgetItem[];
+}
+
+export const emptyBudget = (): ProjectBudget => ({ currency: 'CZK', items: [] });
+
+// ------------------------------------------------------------------ project
+
+export interface Project {
+  format: 'aidraft';
+  version: 1;
+  meta: TitleMeta;
+  plotLines: PlotLine[];
+  pageSize: PageSize;
+  blocks: Block[];
+  beatBoard: BeatBoardData;
+  noteTags: NoteTag[];
+  notes: ScriptNote[];
+  revisions: RevisionState;
+  sceneLock: SceneLock;
+  /** The project is shared live: id of its temporary copy in Firestore + the owner's uid. */
+  share?: { pid: string; owner: string };
+  /** Revision stamp: last change (Unix ms) and incremental version, bumped on every save. */
+  rev?: { updatedAt: number; version: number };
+  /** Characters, locations and props with their scene assignments. */
+  bible: ProjectBible;
+  /** Shooting days with their strips (scenes not in any day are in the "bank"). */
+  schedule: ShootingSchedule;
+  /** Production budget (items; characters / locations with a day rate are added automatically). */
+  budget: ProjectBudget;
+}
+
+let seq = 0;
+export function uid(): string {
+  seq = (seq + 1) % 1_000_000;
+  return Date.now().toString(36) + seq.toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+export const DEFAULT_PLOTLINES: PlotLine[] = [
+  { id: 'a', name: 'A-linka', color: '#e5484d' },
+  { id: 'b', name: 'B-linka', color: '#3e63dd' },
+  { id: 'c', name: 'C-linka', color: '#30a46c' },
+  { id: 'd', name: 'D-linka', color: '#f5a524' },
+  { id: 'e', name: 'Motiv', color: '#8e4ec6' },
+  { id: 'f', name: 'Flashback', color: '#12a594' },
+];
+
+export function emptyMeta(): TitleMeta {
+  return { title: '', credit: 'Scénář', author: '', source: '', draftDate: '', contact: '' };
+}
+
+export function newProject(blocks?: Block[]): Project {
+  return {
+    format: 'aidraft',
+    version: 1,
+    meta: emptyMeta(),
+    plotLines: DEFAULT_PLOTLINES.map((p) => ({ ...p })),
+    pageSize: 'a4',
+    blocks: blocks && blocks.length ? blocks : [{ id: uid(), type: 'scene', text: '' }],
+    beatBoard: emptyBoard(),
+    noteTags: DEFAULT_NOTE_TAGS.map((t) => ({ ...t })),
+    notes: [],
+    revisions: emptyRevisions(),
+    sceneLock: { locked: false, numbers: {} },
+    bible: emptyBible(),
+    schedule: emptySchedule(),
+    budget: emptyBudget(),
+  };
+}
+
+function normalizeBudget(raw: unknown): ProjectBudget {
+  const b = (raw && typeof raw === 'object' ? raw : {}) as Partial<ProjectBudget>;
+  const cats = BUDGET_CATEGORIES.map((c) => c.id);
+  const items: BudgetItem[] = Array.isArray(b.items)
+    ? (b.items as Partial<BudgetItem>[])
+        .filter((x) => x && typeof x === 'object')
+        .map((x, i) => {
+          const it: BudgetItem = {
+            id: str(x.id) || autoId('budget', i),
+            category: cats.includes(x.category as BudgetCategoryId) ? (x.category as BudgetCategoryId) : 'atl',
+            description: str(x.description),
+            unit: (x.unit as BudgetUnit) in BUDGET_UNITS ? (x.unit as BudgetUnit) : 'flat',
+            quantity: Math.max(0, num(x.quantity, 1)),
+            rate: Math.max(0, num(x.rate, 0)),
+            note: str(x.note),
+          };
+          if (x.perShootDay) it.perShootDay = true;
+          return it;
+        })
+    : [];
+  return { currency: CURRENCIES.includes(b.currency as Currency) ? (b.currency as Currency) : 'CZK', items };
+}
+
+function normalizeSchedule(raw: unknown): ShootingSchedule {
+  const s = (raw && typeof raw === 'object' ? raw : {}) as Partial<ShootingSchedule>;
+  const seen = new Set<string>();
+  const days: ShootingDay[] = Array.isArray(s.days)
+    ? (s.days as Partial<ShootingDay>[])
+        .filter((d) => d && typeof d === 'object')
+        .map((d, di) => ({
+          id: str(d.id) || autoId('day', di),
+          date: /^\d{4}-\d{2}-\d{2}$/.test(str(d.date)) ? str(d.date) : '',
+          title: str(d.title),
+          callTime: /^\d{1,2}:\d{2}$/.test(str(d.callTime)) ? str(d.callTime) : '',
+          notes: str(d.notes),
+          items: (Array.isArray(d.items) ? (d.items as Partial<StripItem>[]) : [])
+            .filter((it) => it && typeof it === 'object' && (it.isBanner ? true : !!it.sceneId))
+            .map((it, si): StripItem => {
+              const item: StripItem = { id: str(it.id) || autoId(`strip-${di}`, si) };
+              if (it.isBanner) {
+                item.isBanner = true;
+                item.bannerKind = BANNER_KINDS.includes(it.bannerKind as BannerKind) ? (it.bannerKind as BannerKind) : 'note';
+                item.label = str(it.label);
+              } else item.sceneId = str(it.sceneId);
+              const e = num(it.pageCountEighths, NaN);
+              if (e > 0) item.pageCountEighths = Math.round(e);
+              const r = num(it.rank, NaN);
+              if (Number.isFinite(r)) item.rank = r;
+              return item;
+            })
+            // a scene is scheduled only once
+            .filter((it) => {
+              if (!it.sceneId) return true;
+              if (seen.has(it.sceneId)) return false;
+              seen.add(it.sceneId);
+              return true;
+            }),
+        }))
+    : [];
+  return { days };
+}
+
+function normalizeBible(raw: unknown): ProjectBible {
+  const b = (raw && typeof raw === 'object' ? raw : {}) as Partial<ProjectBible>;
+  const entities: BibleEntity[] = Array.isArray(b.entities)
+    ? (b.entities as Partial<BibleEntity>[])
+        .filter((e) => e && BIBLE_KINDS.includes(e.kind as BibleKind))
+        .map((e, i) => ({
+          id: str(e.id) || autoId('entity', i),
+          kind: e.kind as BibleKind,
+          name: str(e.name),
+          description: str(e.description),
+          category: str(e.category),
+          aliases: Array.isArray(e.aliases) ? e.aliases.map((a) => str(a)).filter(Boolean) : [],
+          images: Array.isArray(e.images) ? e.images.map((i) => str(i)).filter((i) => i.startsWith('data:image/')) : [],
+          ...(num(e.dayRate, 0) > 0 ? { dayRate: num(e.dayRate, 0) } : {}),
+          updatedAt: num(e.updatedAt, 0),
+        }))
+    : [];
+  const ids = new Set(entities.map((e) => e.id));
+  const links: SceneEntityLink[] = Array.isArray(b.links)
+    ? (b.links as Partial<SceneEntityLink>[])
+        .filter((l) => l && ids.has(str(l.entityId)) && l.sceneId)
+        .map((l, i) => ({ id: str(l.id) || autoId('link', i), sceneId: str(l.sceneId), entityId: str(l.entityId), note: str(l.note) }))
+    : [];
+  return { entities, links };
+}
+
+function normalizeRevisions(raw: unknown): RevisionState {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<RevisionState>;
+  const list: Revision[] = Array.isArray(r.list)
+    ? (r.list as Partial<Revision>[])
+        .filter((x) => x && x.id)
+        .map((x) => ({
+          id: str(x.id),
+          colorIndex: Math.max(0, Math.floor(num(x.colorIndex, 0))),
+          name: str(x.name),
+          date: str(x.date),
+          locked: !!x.locked,
+        }))
+    : [];
+  const ids = new Set(list.map((x) => x.id));
+  const marks: Record<string, BlockRevision> = {};
+  if (r.marks && typeof r.marks === 'object') {
+    for (const [blockId, v] of Object.entries(r.marks as Record<string, Partial<BlockRevision>>)) {
+      const m = Array.isArray(v?.m)
+        ? v.m.filter((t) => Array.isArray(t) && ids.has(str(t[2])) && num(t[1], 0) > num(t[0], 0)).map((t) => [num(t[0], 0), num(t[1], 0), str(t[2])] as [number, number, string])
+        : [];
+      const l = v?.l && ids.has(str(v.l)) ? str(v.l) : undefined;
+      if (m.length || l) marks[blockId] = l ? { m, l } : { m };
+    }
+  }
+  const current = r.current && ids.has(str(r.current)) ? str(r.current) : null;
+  return { active: !!r.active && !!current, current, list, marks };
+}
+
+function normalizeLock(raw: unknown): SceneLock {
+  const l = (raw && typeof raw === 'object' ? raw : {}) as Partial<SceneLock>;
+  const numbers: Record<string, string> = {};
+  if (l.numbers && typeof l.numbers === 'object') for (const [k, v] of Object.entries(l.numbers)) numbers[k] = str(v);
+  return { locked: !!l.locked, numbers };
+}
+
+/** Text value: strings as they are, numbers / booleans as text, anything else (objects, arrays …) -> `d`. */
+const str = (v: unknown, d = ''): string =>
+  typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : d;
+const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * Replacement id for an item that came without one. Deterministic (the same data gives the same
+ * id on every device and every load, so collaborators never diverge); "~" never appears in ids the
+ * app creates itself (uid() is base36), so it cannot collide with an existing id.
+ */
+function autoId(kind: string, index: number): string {
+  return `${kind}~${index}`;
+}
+
+function normalizeComments(raw: unknown, parent: string): Comment[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(isObj)
+    .map((c, i) => ({ id: str(c.id) || autoId(`${parent}-c`, i), author: str(c.author), text: str(c.text), created: str(c.created) }));
+}
+
+const META_KEYS: (keyof TitleMeta)[] = ['title', 'credit', 'author', 'source', 'draftDate', 'contact'];
+
+/**
+ * Title page metadata: known fields must be text (numbers are turned into text, anything else
+ * keeps the default). Unknown text fields are kept – a newer version of the app may have added them.
+ */
+function normalizeMeta(raw: unknown): TitleMeta {
+  const out: TitleMeta & Record<string, string> = { ...emptyMeta() };
+  if (!isObj(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if ((META_KEYS as string[]).includes(k)) {
+      if (typeof v === 'string' || typeof v === 'number') out[k] = String(v);
+    } else if (typeof v === 'string') out[k] = v;
+  }
+  return out;
+}
+
+/** A beat of the old freeform canvas (before the timeline): converted on load. */
+interface LegacyBeat {
+  id?: string;
+  kind?: BeatKind;
+  title?: string;
+  text?: string;
+  color?: string;
+  x?: number;
+  y?: number;
+  image?: string;
+  sceneId?: string;
+  comments?: unknown;
+}
+
+const LEGACY_LANES: Partial<Record<BeatKind, string>> = { plot: 'Děj', character: 'Postavy', location: 'Lokace', note: 'Poznámky', image: 'Poznámky' };
+
+/** Freeform canvas -> timeline: act banners become acts (left to right), other beats keep their left-to-right order in lanes by kind. */
+function migrateLegacyBoard(old: LegacyBeat[]): BeatBoardData {
+  const board = emptyBoard();
+  const actBeats = old.filter((x) => x.kind === 'act').sort((a, b) => num(a.x, 0) - num(b.x, 0));
+  if (actBeats.length) {
+    const n = actBeats.length;
+    board.acts = actBeats.map((a, i) => ({
+      id: str(a.id) || `act${i + 1}`,
+      name: str(a.title) || `Akt ${i + 1}`,
+      color: ACT_COLORS[i % ACT_COLORS.length],
+      length: n === 3 ? [25, 50, 25][i] : Math.round((100 / n) * 10) / 10,
+    }));
+  }
+  const total = board.acts.reduce((s, a) => s + a.length, 0);
+  const rest = old.filter((x) => x.kind !== 'act');
+  const lanes: StoryLane[] = [];
+  const laneFor = (kind: BeatKind | undefined) => {
+    const name = LEGACY_LANES[kind ?? 'note'] ?? 'Poznámky';
+    let l = lanes.find((x) => x.name === name);
+    if (!l) lanes.push((l = { id: `lane-${kind === 'image' ? 'note' : (kind ?? 'note')}`, name, color: LANE_COLORS[lanes.length % LANE_COLORS.length] }));
+    return l;
+  };
+  const xs = rest.map((x) => num(x.x, 0));
+  const minX = Math.min(...xs, 0);
+  const span = Math.max(1, Math.max(...xs, 0) - minX);
+  board.beats = rest
+    .sort((a, b) => num(a.x, 0) - num(b.x, 0) || num(a.y, 0) - num(b.y, 0))
+    .map((x) => {
+      const kind = BEAT_KINDS.includes(x.kind as BeatKind) ? (x.kind as BeatKind) : 'note';
+      const id = str(x.id) || `beat-${num(x.x, 0)}-${num(x.y, 0)}`;
+      const beat: Beat = {
+        id,
+        title: str(x.title) || (kind === 'image' ? 'Obrázek' : ''),
+        text: str(x.text),
+        color: x.color && x.color !== BEAT_KIND_COLORS[kind] ? str(x.color) : '',
+        laneId: laneFor(kind).id,
+        start: Math.round(((num(x.x, 0) - minX) / span) * total * 0.92 * 2) / 2,
+        length: 4,
+        comments: normalizeComments(x.comments, id),
+      };
+      if (x.image) beat.image = str(x.image);
+      if (x.sceneId) beat.sceneId = str(x.sceneId);
+      return beat;
+    });
+  if (lanes.length) board.lanes = lanes;
+  return board;
+}
+
+/** Validates the Beat Board (also used for data coming from collaborators). */
+export function normalizeBoard(raw: unknown): BeatBoardData {
+  const b = (raw && typeof raw === 'object' ? raw : {}) as Partial<BeatBoardData>;
+  const rawBeats = Array.isArray(b.beats) ? (b.beats as unknown[]) : [];
+  // Old freeform canvas file (beats with x / y, no acts / lanes).
+  if (!Array.isArray(b.acts) && !Array.isArray(b.lanes)) {
+    const legacy = rawBeats.filter((x): x is LegacyBeat => !!x && typeof x === 'object' && 'kind' in (x as object));
+    const board = legacy.length ? migrateLegacyBoard(legacy) : emptyBoard();
+    return board;
+  }
+  const acts: StoryAct[] = (Array.isArray(b.acts) ? (b.acts as Partial<StoryAct>[]) : [])
+    .filter((a) => a && typeof a === 'object')
+    .map((a, i) => ({
+      id: str(a.id) || autoId('act', i),
+      name: str(a.name),
+      color: str(a.color) || ACT_COLORS[i % ACT_COLORS.length],
+      length: Math.max(1, num(a.length, 25)),
+    }));
+  const lanes: StoryLane[] = (Array.isArray(b.lanes) ? (b.lanes as Partial<StoryLane>[]) : [])
+    .filter((l) => l && typeof l === 'object')
+    .map((l, i) => ({ id: str(l.id) || autoId('lane', i), name: str(l.name), color: str(l.color) || LANE_COLORS[i % LANE_COLORS.length] }));
+  const def = emptyBoard();
+  if (!acts.length) acts.push(...def.acts);
+  if (!lanes.length) lanes.push(...def.lanes);
+  const laneIds = new Set(lanes.map((l) => l.id));
+  const beats: Beat[] = (rawBeats as Partial<Beat>[])
+    .filter((x) => x && typeof x === 'object')
+    .map((x, i) => {
+      const id = str(x.id) || autoId('beat', i);
+      const beat: Beat = {
+        id,
+        title: str(x.title),
+        text: str(x.text),
+        color: str(x.color),
+        laneId: laneIds.has(str(x.laneId)) ? str(x.laneId) : lanes[0].id,
+        start: Math.max(0, num(x.start, 0)),
+        length: Math.max(0.5, num(x.length, 4)),
+        comments: normalizeComments(x.comments, id),
+      };
+      if (x.image) beat.image = str(x.image);
+      if (x.sceneId) beat.sceneId = str(x.sceneId);
+      return beat;
+    });
+  const v = (b.view ?? {}) as Partial<BeatBoardData['view']>;
+  return { acts, lanes, beats, view: { mode: v.mode === 'acts' ? 'acts' : 'timeline', zoom: Math.max(0, num(v.zoom, 0)) } };
+}
+
+function normalizeNotes(raw: unknown): ScriptNote[] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as Partial<ScriptNote>[])
+    .filter((n) => isObj(n) && str(n.blockId))
+    .map((n, i) => {
+      const id = str(n.id) || autoId('note', i);
+      return {
+        id,
+        blockId: str(n.blockId),
+        start: Math.max(0, num(n.start, 0)),
+        end: Math.max(0, num(n.end, 0)),
+        quote: str(n.quote),
+        tag: str(n.tag),
+        text: str(n.text),
+        author: str(n.author),
+        created: str(n.created),
+        draft: str(n.draft),
+        resolved: !!n.resolved,
+        replies: normalizeComments(n.replies, id),
+      };
+    });
+}
+
+/** Validates and fills in a project loaded from JSON. */
+export function normalizeProject(raw: unknown): Project {
+  const p = raw as Partial<Project> | null;
+  if (!p || typeof p !== 'object' || !Array.isArray(p.blocks)) {
+    throw new Error('Soubor není platný projekt AIDraft.');
+  }
+  const blocks: Block[] = [];
+  (p.blocks as unknown[]).forEach((b, i) => {
+    if (!isObj(b) || !ELEMENT_ORDER.includes(b.type as ElementType)) return;
+    const block: Block = {
+      id: str(b.id) || autoId('block', i),
+      type: b.type as ElementType,
+      text: str(b.text),
+    };
+    if (str(b.synopsis)) block.synopsis = str(b.synopsis);
+    if (str(b.color)) block.color = str(b.color);
+    blocks.push(block);
+  });
+  const plotLines = (Array.isArray(p.plotLines) ? (p.plotLines as unknown[]) : [])
+    .filter(isObj)
+    .map((x) => ({ id: str(x.id), name: str(x.name), color: str(x.color) }))
+    .filter((x) => x.id);
+  const noteTags = (Array.isArray(p.noteTags) ? (p.noteTags as unknown[]) : [])
+    .filter(isObj)
+    .map((t, i) => ({ id: str(t.id) || autoId('tag', i), name: str(t.name), color: str(t.color) || '#9a9ca8' }));
+  return {
+    format: 'aidraft',
+    version: 1,
+    meta: normalizeMeta(p.meta),
+    plotLines: plotLines.length ? plotLines : DEFAULT_PLOTLINES.map((x) => ({ ...x })),
+    pageSize: p.pageSize === 'letter' ? 'letter' : 'a4',
+    blocks: blocks.length ? blocks : [{ id: autoId('block', 0), type: 'scene', text: '' }],
+    beatBoard: normalizeBoard(p.beatBoard),
+    noteTags: noteTags.length ? noteTags : DEFAULT_NOTE_TAGS.map((t) => ({ ...t })),
+    notes: normalizeNotes(p.notes),
+    revisions: normalizeRevisions(p.revisions),
+    sceneLock: normalizeLock(p.sceneLock),
+    ...(p.share && typeof p.share === 'object' && p.share.pid ? { share: { pid: str(p.share.pid), owner: str(p.share.owner) } } : {}),
+    ...(p.rev && typeof p.rev === 'object' ? { rev: { updatedAt: num(p.rev.updatedAt, 0), version: Math.max(0, Math.floor(num(p.rev.version, 0))) } } : {}),
+    bible: normalizeBible(p.bible),
+    schedule: normalizeSchedule(p.schedule),
+    budget: normalizeBudget(p.budget),
+  };
+}

@@ -3,7 +3,7 @@
  * act ranges on the timeline, beats per act, moving beats between acts, resizing / adding /
  * removing acts and lanes, structure templates, and where the script's scenes lie on the timeline.
  */
-import { ACT_COLORS, Beat, BeatBoardData, Block, LANE_COLORS, PageSize, StoryAct, StoryLane, uid } from './types';
+import { ACT_COLORS, Beat, BeatBoardData, Block, CARD_TYPES, CardType, DEFAULT_CARD_TYPE, hasOwn, LANE_COLORS, PageSize, safeKey, StoryAct, StoryLane, uid } from './types';
 import type { SceneInfo } from './scenes';
 import { sceneEighths } from './schedule';
 
@@ -124,7 +124,54 @@ export function removeLane(b: BeatBoardData, laneId: string, moveTo: string | nu
   if (b.lanes.length <= 1) return;
   b.lanes = b.lanes.filter((l) => l.id !== laneId);
   if (moveTo) for (const beat of b.beats) if (beat.laneId === laneId) beat.laneId = moveTo;
-  b.beats = b.beats.filter((beat) => beat.laneId !== laneId);
+  deleteBeats(
+    b,
+    b.beats.filter((beat) => beat.laneId === laneId).map((beat) => beat.id),
+  );
+}
+
+/**
+ * The one way beats are deleted: removes them with everything that belongs to them outside the
+ * beat (canvas position and card type; stage 2 adds the links).
+ */
+export function deleteBeats(b: BeatBoardData, ids: Iterable<string>): void {
+  const del = new Set(ids);
+  if (!del.size) return;
+  b.beats = b.beats.filter((beat) => !del.has(beat.id));
+  const { pos, type } = b.canvas;
+  for (const id of del) {
+    if (!safeKey(id)) continue;
+    if (pos && hasOwn(pos, id)) delete pos[id];
+    if (type && hasOwn(type, id)) delete type[id];
+  }
+}
+
+/** Card type of a beat (no stored type / unknown type = the default). */
+export function cardTypeOf(b: BeatBoardData, id: string): CardType {
+  const t = b.canvas.type && hasOwn(b.canvas.type, id) ? b.canvas.type[id] : undefined;
+  return CARD_TYPES.includes(t as CardType) ? (t as CardType) : DEFAULT_CARD_TYPE;
+}
+
+/** Sets the card type of beats; the default type is stored as "no entry". */
+export function setCardTypes(b: BeatBoardData, ids: Iterable<string>, t: CardType): void {
+  const type = (b.canvas.type ??= {});
+  const exist = new Set(b.beats.map((x) => x.id));
+  for (const id of ids) {
+    if (!safeKey(id) || !exist.has(id)) continue;
+    if (t === DEFAULT_CARD_TYPE) delete type[id];
+    else type[id] = t;
+  }
+}
+
+/**
+ * Takes the shared Beat Board content from collaborators (or a merge) into the local board IN PLACE
+ * (the Beat Board view keeps a reference to it); the local view (mode, zoom, canvas pan) stays.
+ */
+export function applySharedBoard(dst: BeatBoardData, src: BeatBoardData): void {
+  dst.acts = src.acts;
+  dst.lanes = src.lanes;
+  dst.beats = src.beats;
+  dst.canvas = src.canvas;
 }
 
 export function newBeat(b: BeatBoardData, laneId: string, start: number, patch: Partial<Beat> = {}): Beat {

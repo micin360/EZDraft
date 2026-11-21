@@ -1,7 +1,7 @@
 import * as Y from 'yjs';
-import { actIndexAt, actRanges, addAct, applyTemplate, beatsByAct, dropIntoAct, newBeat, removeAct, removeLane, resizeAct, sceneInsertIndex, scriptTimeline, STRUCTURE_TEMPLATES, totalLength } from '../src/story';
+import { actIndexAt, actRanges, addAct, applySharedBoard, applyTemplate, beatsByAct, cardTypeOf, deleteBeats, dropIntoAct, newBeat, removeAct, removeLane, resizeAct, sceneInsertIndex, scriptTimeline, setCardTypes, STRUCTURE_TEMPLATES, totalLength } from '../src/story';
 import { getScenes } from '../src/scenes';
-import { emptyBoard, newProject, normalizeProject, normalizeBoard, Block, Project } from '../src/types';
+import { emptyBoard, newProject, normalizeProject, normalizeBoard, BeatBoardData, Block, Project } from '../src/types';
 import { SyncEngine, stableStringify } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { teamReport } from '../src/report';
@@ -170,6 +170,39 @@ eq('lane filter', beatsByAct(board, (x) => x.laneId === Bl.id).map((g) => g.beat
   r.beatBoard.acts[1].name = 'Konfrontace';
   const merged = merge3(p, l, r);
   eq('merge3 keeps both', [merged.beatBoard.beats.some((y) => y.title === 'L'), merged.beatBoard.acts[1].name], [true, 'Konfrontace']);
+}
+
+// Card types, deleting beats, taking over shared data (canvas)
+{
+  const b = emptyBoard();
+  const k1 = newBeat(b, 'lane1', 1);
+  const k2 = newBeat(b, 'lane2', 2);
+  const k3 = newBeat(b, 'lane2', 3);
+  eq('card type: no entry = Scéna', [cardTypeOf(b, k1.id), cardTypeOf(b, 'constructor'), cardTypeOf(b, 'nope')], ['scene', 'scene', 'scene']);
+  setCardTypes(b, [k1.id, k2.id, 'ghost', '__proto__'], 'turn');
+  eq('setCardTypes: only existing beats, no prototype keys', [b.canvas.type, Object.getPrototypeOf(b.canvas.type)], [{ [k1.id]: 'turn', [k2.id]: 'turn' }, Object.prototype]);
+  setCardTypes(b, [k2.id], 'scene');
+  eq('back to the default type = entry removed', b.canvas.type, { [k1.id]: 'turn' });
+  b.canvas.type![k3.id] = 'milestone';
+  eq('unknown type (newer version) shown as default, kept in data', [cardTypeOf(b, k3.id), b.canvas.type![k3.id]], ['scene', 'milestone']);
+  b.canvas.pos = { [k1.id]: { x: 1, y: 1 }, [k2.id]: { x: 2, y: 2 }, [k3.id]: { x: 3, y: 3 } };
+  deleteBeats(b, [k1.id]);
+  eq('deleteBeats removes the beat, its position and type', [b.beats.map((x) => x.id), Object.keys(b.canvas.pos), Object.keys(b.canvas.type!)], [[k2.id, k3.id], [k2.id, k3.id], [k3.id]]);
+  removeLane(b, 'lane2', null);
+  eq('removeLane (with its beats) cleans their positions / types', [b.beats.length, b.canvas.pos, b.canvas.type], [0, {}, {}]);
+  const u: BeatBoardData = { ...emptyBoard(), canvas: {} };
+  deleteBeats(u, ['x']);
+  eq('deleteBeats on unknown canvas sections keeps them unknown', u.canvas, {});
+
+  const dst = emptyBoard();
+  dst.view = { mode: 'canvas', zoom: 7, canvas: { x: 1, y: 2, zoom: 3 } };
+  const ref = dst;
+  const src = emptyBoard();
+  newBeat(src, 'lane1', 5, { title: 'od kolegy' });
+  src.canvas = { pos: { [src.beats[0].id]: { x: 9, y: 9 } }, type: { [src.beats[0].id]: 'note' } };
+  src.view = { mode: 'acts', zoom: 1 };
+  applySharedBoard(dst, src);
+  eq('applySharedBoard: same object, shared content (incl. canvas) taken, local view kept', [ref === dst, stableStringify({ ...dst, view: 0 }) === stableStringify({ ...src, view: 0 }), dst.view], [true, true, { mode: 'canvas', zoom: 7, canvas: { x: 1, y: 2, zoom: 3 } }]);
 }
 
 // Team report

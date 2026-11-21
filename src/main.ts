@@ -1,6 +1,6 @@
 import './styles.css';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
-import { sceneInsertIndex } from './story';
+import { applySharedBoard, sceneInsertIndex } from './story';
 import { ScriptEditor } from './editor';
 import { formatRuntime, paginate, Pagination } from './paginate';
 import { characterStats, countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
@@ -392,10 +392,10 @@ function applyRemoteProject(p: Project) {
   pr.notes = p.notes;
   pr.revisions = p.revisions;
   pr.sceneLock = p.sceneLock;
-  // Beat Board content from collaborators; the local view (mode, zoom) stays.
-  pr.beatBoard.acts = p.beatBoard.acts;
-  pr.beatBoard.lanes = p.beatBoard.lanes;
-  pr.beatBoard.beats = p.beatBoard.beats;
+  // Beat Board content from collaborators (incl. canvas positions / types); the local view stays.
+  // A local change in progress goes into its undo step first (never mixed with theirs).
+  beatBoard.beforeExternal();
+  applySharedBoard(pr.beatBoard, p.beatBoard);
   pr.bible = p.bible;
   pr.schedule = p.schedule;
   pr.budget = p.budget;

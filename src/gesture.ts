@@ -1,0 +1,266 @@
+/**
+ * Pointer gestures of the Beat Board canvas as a pure state machine (no DOM, testable in Node).
+ * The canvas view feeds it pointer samples and what is under the pointer; it answers with intents
+ * (select, move preview / commit / cancel, lasso, viewport, menu, create, open). Data is changed
+ * only by the view, and only on "move-commit" (pointer up) – never while moving (D-055).
+ *
+ *  Mouse / pen: drag a card = move (all selected cards); drag empty space = lasso (Shift / Ctrl adds);
+ *               Space + drag or the middle button = pan; click = select, Shift / Ctrl + click = toggle;
+ *               double click: empty = new card, card = open (inspector).
+ *  Touch:       one finger on a card = move, on empty space = pan (lasso in "Vybrat" mode);
+ *               two fingers = pan + zoom; long press (400 ms) = select + menu; double tap as above.
+ *  Read-only:   select, lasso and pan only.
+ */
+import { panBy, pinchViewport, Rect, normRect, Viewport, Pt } from './canvas';
+
+export type PointerKind = 'mouse' | 'pen' | 'touch';
+export interface PointerSample {
+  id: number;
+  kind: PointerKind;
+  x: number;
+  y: number;
+  /** Time in ms. */
+  t: number;
+  button: number;
+  shift: boolean;
+  /** Ctrl or Cmd. */
+  mod: boolean;
+  alt: boolean;
+}
+/** What is under the pointer: a card id, or null for empty space. */
+export type Hit = string | null;
+export interface GestureEnv {
+  readOnly: boolean;
+  spaceHeld: boolean;
+  /** "Vybrat" mode (touch): one finger on empty space draws a lasso and taps toggle the selection. */
+  selectMode: boolean;
+  selected: ReadonlySet<string>;
+  vp: Viewport;
+}
+export type Intent =
+  | { t: 'select'; ids: string[]; mode: 'replace' | 'add' | 'toggle' }
+  | { t: 'move-preview'; ids: string[]; dx: number; dy: number; free: boolean }
+  | { t: 'move-commit'; ids: string[]; dx: number; dy: number; free: boolean }
+  | { t: 'move-cancel'; ids: string[] }
+  | { t: 'lasso'; rect: Rect | null; additive: boolean }
+  | { t: 'lasso-commit'; rect: Rect; additive: boolean }
+  | { t: 'viewport'; vp: Viewport }
+  | { t: 'menu'; x: number; y: number; hit: Hit }
+  | { t: 'create'; x: number; y: number }
+  | { t: 'open'; id: string }
+  | { t: 'timer'; ms: number };
+
+export const LONG_PRESS_MS = 400;
+/** Double click / tap: the mouse like the system default (Windows 500 ms), a finger 300 ms. */
+export const DOUBLE_MS = 500;
+const DOUBLE_TOUCH_MS = 300;
+const DOUBLE_PX = 10;
+const threshold = (k: PointerKind) => (k === 'touch' ? 8 : 4);
+
+type State =
+  | { s: 'idle' }
+  | { s: 'pending'; p: PointerSample; hit: Hit; vp: Viewport; longPress: boolean }
+  | { s: 'drag'; p: PointerSample; ids: string[]; dx: number; dy: number; zoom: number }
+  | { s: 'lasso'; p: PointerSample; cur: Pt; additive: boolean }
+  | { s: 'pan'; p: PointerSample; vp: Viewport }
+  | { s: 'pinch'; a: PointerSample; b: PointerSample; ca: Pt; cb: Pt; vp: Viewport }
+  /** Until every finger is lifted (after a pinch, a cancel or a menu). */
+  | { s: 'ignore' };
+
+export class Gestures {
+  private st: State = { s: 'idle' };
+  private down = new Map<number, PointerSample>();
+  private lastTap: { t: number; x: number; y: number; hit: Hit } | null = null;
+
+  /** A gesture is running (the view defers collaborators' re-renders meanwhile). */
+  get busy(): boolean {
+    return this.st.s !== 'idle' && this.st.s !== 'ignore';
+  }
+
+  /** Any pointer is held (also while ignoring the rest of a pinch): a lost one must be cleared. */
+  get active(): boolean {
+    return this.st.s !== 'idle' || this.down.size > 0;
+  }
+
+  holds(pointerId: number): boolean {
+    return this.down.has(pointerId);
+  }
+
+  pointerDown(p: PointerSample, hit: Hit, env: GestureEnv): Intent[] {
+    this.down.set(p.id, p);
+    const st = this.st;
+    // A second finger: whatever one finger was doing becomes a pinch.
+    if (p.kind === 'touch' && this.down.size === 2 && (st.s === 'pending' || st.s === 'drag' || st.s === 'pan' || st.s === 'lasso')) {
+      const out: Intent[] = [];
+      if (st.s === 'drag') out.push({ t: 'move-cancel', ids: st.ids });
+      if (st.s === 'lasso') out.push({ t: 'lasso', rect: null, additive: false });
+      const [a, b] = [...this.down.values()];
+      this.st = { s: 'pinch', a, b, ca: { x: a.x, y: a.y }, cb: { x: b.x, y: b.y }, vp: env.vp };
+      return out;
+    }
+    if (st.s !== 'idle') {
+      if (this.down.size > 2 && st.s === 'pinch') return [];
+      return [];
+    }
+    if (p.kind !== 'touch' && (p.button === 1 || (p.button === 0 && env.spaceHeld))) {
+      this.st = { s: 'pan', p, vp: env.vp };
+      return [];
+    }
+    if (p.button !== 0) return [];
+    const out: Intent[] = [];
+    // Mouse / pen on a card that is not selected: select it right away (the inspector follows).
+    if (hit && p.kind !== 'touch' && !env.selected.has(hit) && !p.shift && !p.mod) out.push({ t: 'select', ids: [hit], mode: 'replace' });
+    this.st = { s: 'pending', p, hit, vp: env.vp, longPress: p.kind === 'touch' };
+    if (p.kind === 'touch') out.push({ t: 'timer', ms: LONG_PRESS_MS });
+    return out;
+  }
+
+  pointerMove(p: PointerSample, env: GestureEnv): Intent[] {
+    if (!this.down.has(p.id)) return [];
+    this.down.set(p.id, p);
+    const st = this.st;
+    switch (st.s) {
+      case 'pending': {
+        if (st.p.id !== p.id) return [];
+        if (Math.hypot(p.x - st.p.x, p.y - st.p.y) < threshold(p.kind)) return [];
+        if (st.hit) {
+          if (env.readOnly) {
+            this.st = p.kind === 'touch' ? { s: 'pan', p: st.p, vp: st.vp } : { s: 'ignore' };
+            return this.pointerMove(p, env);
+          }
+          const ids = env.selected.has(st.hit) ? [...env.selected] : [st.hit];
+          const out: Intent[] = [];
+          if (!env.selected.has(st.hit)) out.push({ t: 'select', ids: [st.hit], mode: p.shift || p.mod || env.selectMode ? 'add' : 'replace' });
+          if (out.length && (p.shift || p.mod || env.selectMode)) ids.push(...env.selected);
+          this.st = { s: 'drag', p: st.p, ids: [...new Set(ids)], dx: 0, dy: 0, zoom: st.vp.zoom };
+          return [...out, ...this.pointerMove(p, env)];
+        }
+        if (p.kind === 'touch' && !env.selectMode) {
+          this.st = { s: 'pan', p: st.p, vp: st.vp };
+          return this.pointerMove(p, env);
+        }
+        this.st = { s: 'lasso', p: st.p, cur: { x: p.x, y: p.y }, additive: st.p.shift || st.p.mod || env.selectMode };
+        return this.pointerMove(p, env);
+      }
+      case 'drag': {
+        if (st.p.id !== p.id) return [];
+        st.dx = (p.x - st.p.x) / st.zoom;
+        st.dy = (p.y - st.p.y) / st.zoom;
+        return [{ t: 'move-preview', ids: st.ids, dx: st.dx, dy: st.dy, free: p.alt }];
+      }
+      case 'lasso': {
+        if (st.p.id !== p.id) return [];
+        st.cur = { x: p.x, y: p.y };
+        return [{ t: 'lasso', rect: normRect(st.p, st.cur), additive: st.additive }];
+      }
+      case 'pan': {
+        if (st.p.id !== p.id) return [];
+        return [{ t: 'viewport', vp: panBy(st.vp, p.x - st.p.x, p.y - st.p.y) }];
+      }
+      case 'pinch': {
+        if (p.id === st.a.id) st.ca = { x: p.x, y: p.y };
+        else if (p.id === st.b.id) st.cb = { x: p.x, y: p.y };
+        else return [];
+        return [{ t: 'viewport', vp: pinchViewport(st.vp, st.a, st.b, st.ca, st.cb) }];
+      }
+      default:
+        return [];
+    }
+  }
+
+  pointerUp(p: PointerSample, env: GestureEnv): Intent[] {
+    if (!this.down.has(p.id)) return [];
+    this.down.delete(p.id);
+    const st = this.st;
+    let out: Intent[] = [];
+    switch (st.s) {
+      case 'pending':
+        if (st.p.id !== p.id) return [];
+        out = this.tap(st.p, st.hit, env);
+        break;
+      case 'drag':
+        if (st.p.id !== p.id) return [];
+        // Dragged back to where it started (within the threshold): no move, nothing stored.
+        out =
+          Math.hypot(p.x - st.p.x, p.y - st.p.y) >= threshold(p.kind)
+            ? [{ t: 'move-commit', ids: st.ids, dx: st.dx, dy: st.dy, free: p.alt }]
+            : [{ t: 'move-cancel', ids: st.ids }];
+        break;
+      case 'lasso':
+        if (st.p.id !== p.id) return [];
+        out = [
+          { t: 'lasso', rect: null, additive: st.additive },
+          { t: 'lasso-commit', rect: normRect(st.p, st.cur), additive: st.additive },
+        ];
+        break;
+      case 'pan':
+        if (st.p.id !== p.id) return [];
+        break;
+      case 'pinch':
+        // One finger lifted: nothing else until all are lifted (no accidental pan / move).
+        this.st = this.down.size ? { s: 'ignore' } : { s: 'idle' };
+        return [];
+      case 'ignore':
+        if (!this.down.size) this.st = { s: 'idle' };
+        return [];
+      default:
+        return [];
+    }
+    this.st = this.down.size ? { s: 'ignore' } : { s: 'idle' };
+    return out;
+  }
+
+  /** pointercancel / lostpointercapture / window blur: the running gesture ends without changes. */
+  cancel(pointerId?: number): Intent[] {
+    if (pointerId !== undefined) this.down.delete(pointerId);
+    else this.down.clear();
+    const st = this.st;
+    this.st = this.down.size ? { s: 'ignore' } : { s: 'idle' };
+    if (st.s === 'drag') return [{ t: 'move-cancel', ids: st.ids }];
+    if (st.s === 'lasso') return [{ t: 'lasso', rect: null, additive: st.additive }];
+    return [];
+  }
+
+  /** Escape: cancels a move or a lasso (the cards go back, nothing is stored). */
+  escape(): Intent[] {
+    const st = this.st;
+    if (st.s !== 'drag' && st.s !== 'lasso') return [];
+    this.st = this.down.size ? { s: 'ignore' } : { s: 'idle' };
+    return st.s === 'drag' ? [{ t: 'move-cancel', ids: st.ids }] : [{ t: 'lasso', rect: null, additive: st.additive }];
+  }
+
+  /** The long-press timer fired (`now` in ms): a finger still down and not moved = select + menu. */
+  timer(now: number, env: GestureEnv): Intent[] {
+    const st = this.st;
+    if (st.s !== 'pending' || !st.longPress || now - st.p.t < LONG_PRESS_MS - 1) return [];
+    this.st = { s: 'ignore' };
+    const out: Intent[] = [];
+    if (st.hit) out.push({ t: 'select', ids: [st.hit], mode: env.selectMode ? 'add' : env.selected.has(st.hit) ? 'add' : 'replace' });
+    out.push({ t: 'menu', x: st.p.x, y: st.p.y, hit: st.hit });
+    this.lastTap = null;
+    return out;
+  }
+
+  /** Right click (DOM contextmenu). */
+  contextMenu(x: number, y: number, hit: Hit, env: GestureEnv): Intent[] {
+    const out: Intent[] = [];
+    if (hit && !env.selected.has(hit)) out.push({ t: 'select', ids: [hit], mode: 'replace' });
+    out.push({ t: 'menu', x, y, hit });
+    return out;
+  }
+
+  private tap(p: PointerSample, hit: Hit, env: GestureEnv): Intent[] {
+    const last = this.lastTap;
+    const double = !!last && p.t - last.t <= (p.kind === 'touch' ? DOUBLE_TOUCH_MS : DOUBLE_MS) && Math.hypot(p.x - last.x, p.y - last.y) <= DOUBLE_PX && last.hit === hit;
+    this.lastTap = double ? null : { t: p.t, x: p.x, y: p.y, hit };
+    if (double) {
+      if (hit) return [{ t: 'open', id: hit }];
+      return env.readOnly ? [] : [{ t: 'create', x: p.x, y: p.y }];
+    }
+    if (hit) {
+      if (p.shift || p.mod || env.selectMode) return [{ t: 'select', ids: [hit], mode: 'toggle' }];
+      return [{ t: 'select', ids: [hit], mode: 'replace' }];
+    }
+    return p.shift || p.mod || env.selectMode ? [] : [{ t: 'select', ids: [], mode: 'replace' }];
+  }
+}

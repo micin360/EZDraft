@@ -1,0 +1,238 @@
+/**
+ * Undo / redo of the Beat Board by items ("keys"), shared by all three views (D-057).
+ *
+ * The board is flattened into entries (one per beat, act, lane, canvas position, card type, plus
+ * the act / lane order). A step remembers only the entries it changed (before -> after). Undo puts
+ * an entry back only where its current value is still the step's "after" – an entry a collaborator
+ * changed in the meantime is left alone (skipped), so undo never reverts or deletes their work.
+ * Comments are not part of the history (a discussion is never undone); they are kept with a step
+ * only so that undoing the deletion of a beat brings its discussion back.
+ *
+ * Pure logic (no DOM), testable in Node.
+ */
+import type { Beat, BeatBoardData, Comment, StoryAct, StoryLane } from './types';
+import { hasOwn, safeKey } from './types';
+import { stableStringify } from './cloud/engine';
+
+/** key -> value (JSON text; for `img:` the image data itself). Missing key = item doesn't exist. */
+export type Entries = Map<string, string>;
+type Change = Map<string, string | undefined>;
+interface Step {
+  before: Change;
+  after: Change;
+}
+
+export function boardEntries(b: BeatBoardData): Entries {
+  const e: Entries = new Map();
+  for (const beat of b.beats) {
+    const { comments, image, ...rest } = beat;
+    e.set(`beat:${beat.id}`, stableStringify(rest));
+    e.set(`com:${beat.id}`, stableStringify(comments));
+    if (image) e.set(`img:${beat.id}`, image);
+  }
+  for (const a of b.acts) e.set(`act:${a.id}`, stableStringify(a));
+  for (const l of b.lanes) e.set(`lane:${l.id}`, stableStringify(l));
+  e.set('acts', JSON.stringify(b.acts.map((a) => a.id)));
+  e.set('lanes', JSON.stringify(b.lanes.map((l) => l.id)));
+  const ids = new Set(b.beats.map((x) => x.id));
+  const { pos, type } = b.canvas;
+  if (pos) for (const id of Object.keys(pos)) if (ids.has(id)) e.set(`pos:${id}`, JSON.stringify(pos[id]));
+  if (type) for (const id of Object.keys(type)) if (ids.has(id)) e.set(`type:${id}`, type[id]);
+  return e;
+}
+
+const split = (k: string): [string, string] => {
+  const i = k.indexOf(':');
+  return i < 0 ? [k, ''] : [k.slice(0, i), k.slice(i + 1)];
+};
+
+/** Writes entries into the board (undefined = remove the item). */
+export function applyEntries(b: BeatBoardData, set: Change): void {
+  const get = (prefix: string) => [...set].filter(([k]) => k.startsWith(prefix + ':')).map(([k, v]) => [split(k)[1], v] as const);
+  const upsert = <T extends { id: string }>(list: T[], id: string, v: string | undefined, make: (o: T) => T): T[] => {
+    const i = list.findIndex((x) => x.id === id);
+    if (v === undefined) return i < 0 ? list : list.filter((x) => x.id !== id);
+    const o = JSON.parse(v) as T;
+    if (i < 0) return [...list, make(o)];
+    const cur = list[i] as Record<string, unknown>;
+    for (const k of Object.keys(cur)) if (!(k in o) && k !== 'comments' && k !== 'image') delete cur[k];
+    Object.assign(cur, o);
+    return list;
+  };
+  for (const [id, v] of get('act')) b.acts = upsert<StoryAct>(b.acts, id, v, (o) => o);
+  for (const [id, v] of get('lane')) b.lanes = upsert<StoryLane>(b.lanes, id, v, (o) => o);
+  const coms = new Map(get('com'));
+  for (const [id, v] of get('beat'))
+    b.beats = upsert<Beat>(b.beats, id, v, (o) => ({ ...o, comments: coms.get(id) ? (JSON.parse(coms.get(id)!) as Comment[]) : [] }));
+  for (const [id, v] of get('img')) {
+    const beat = b.beats.find((x) => x.id === id);
+    if (!beat) continue;
+    if (v === undefined) delete beat.image;
+    else beat.image = v;
+  }
+  const reorder = <T extends { id: string }>(list: T[], v: string | undefined): T[] => {
+    if (v === undefined) return list;
+    const order = JSON.parse(v) as string[];
+    const rank = new Map(order.map((id, i) => [id, i]));
+    // Items not in the order (added by a collaborator) keep their place after the ordered ones.
+    return [...list].sort((x, y) => (rank.get(x.id) ?? order.length) - (rank.get(y.id) ?? order.length));
+  };
+  if (set.has('acts')) b.acts = reorder(b.acts, set.get('acts'));
+  if (set.has('lanes')) b.lanes = reorder(b.lanes, set.get('lanes'));
+  const ids = new Set(b.beats.map((x) => x.id));
+  for (const [id, v] of get('pos')) {
+    if (!safeKey(id)) continue;
+    const pos = (b.canvas.pos ??= {});
+    if (v === undefined) {
+      if (hasOwn(pos, id)) delete pos[id];
+    } else if (ids.has(id)) pos[id] = JSON.parse(v) as { x: number; y: number };
+  }
+  for (const [id, v] of get('type')) {
+    if (!safeKey(id)) continue;
+    const type = (b.canvas.type ??= {});
+    if (v === undefined) {
+      if (hasOwn(type, id)) delete type[id];
+    } else if (ids.has(id)) type[id] = v;
+  }
+}
+
+export interface UndoResult {
+  /** Entries put back. */
+  applied: number;
+  /** Entries left alone because a collaborator changed them in the meantime. */
+  skipped: number;
+}
+
+export class BoardHistory {
+  private base: Entries = new Map();
+  private undoStack: Step[] = [];
+  private redoStack: Step[] = [];
+  /** The step later commits are merged into (one text-editing session, one drag …). */
+  private open: Step | null = null;
+  /** record() was called: the next commit starts a new step. */
+  private fresh = false;
+  private lastTag = '';
+  private lastTime = 0;
+
+  constructor(private limit = 100) {}
+
+  /** A board was loaded: no history, `cur` is the baseline. */
+  reset(cur: Entries) {
+    this.base = cur;
+    this.undoStack = [];
+    this.redoStack = [];
+    this.open = null;
+    this.fresh = false;
+    this.lastTag = '';
+  }
+
+  /**
+   * Call before a change: the next commit starts a new undo step. Calls with the same `tag` within
+   * 500 ms (e.g. arrow key presses) stay one step.
+   */
+  record(tag = '', now = Date.now()) {
+    const same = !!tag && tag === this.lastTag && now - this.lastTime < 500 && !!this.open;
+    this.lastTag = tag;
+    this.lastTime = now;
+    if (!same) this.fresh = true;
+  }
+
+  /** Call after a local change: what changed since the baseline becomes (part of) an undo step. */
+  commit(cur: Entries) {
+    const changed = new Set<string>();
+    for (const [k, v] of cur) if (this.base.get(k) !== v) changed.add(k);
+    for (const k of this.base.keys()) if (!cur.has(k)) changed.add(k);
+    // Comments only travel with a beat that is created or deleted.
+    for (const k of [...changed]) {
+      if (!k.startsWith('com:')) continue;
+      const bk = 'beat:' + k.slice(4);
+      if (!changed.has(bk) || (this.base.has(bk) && cur.has(bk))) changed.delete(k);
+    }
+    if (changed.size) {
+      if (this.fresh || !this.open) {
+        this.open = { before: new Map(), after: new Map() };
+        this.undoStack.push(this.open);
+        if (this.undoStack.length > this.limit) this.undoStack.shift();
+      }
+      for (const k of changed) {
+        if (!this.open.before.has(k)) this.open.before.set(k, this.base.get(k));
+        this.open.after.set(k, cur.get(k));
+      }
+      this.redoStack = [];
+      this.fresh = false;
+    }
+    this.base = cur;
+  }
+
+  /** A change that is not undoable (comments): becomes part of the baseline only. */
+  absorb(cur: Entries) {
+    this.base = cur;
+  }
+
+  /**
+   * Collaborators' changes arrived: they become the baseline (never part of a local step).
+   * Call `commit()` with the local data BEFORE it is replaced, so a change in progress (a drag on the
+   * timeline changes the data while moving) is already in its step. `gesture`: a local gesture is
+   * still running – its step stays open, so the rest of the gesture joins the same step.
+   */
+  external(cur: Entries, gesture = false) {
+    this.base = cur;
+    if (!gesture) this.open = null;
+  }
+
+  get canUndo() {
+    return this.undoStack.length > 0;
+  }
+  get canRedo() {
+    return this.redoStack.length > 0;
+  }
+
+  undo(b: BeatBoardData): UndoResult | null {
+    const step = this.undoStack.pop();
+    if (!step) return null;
+    this.redoStack.push(step);
+    return this.flip(b, step.after, step.before);
+  }
+
+  redo(b: BeatBoardData): UndoResult | null {
+    const step = this.redoStack.pop();
+    if (!step) return null;
+    this.undoStack.push(step);
+    return this.flip(b, step.before, step.after);
+  }
+
+  /** Puts `to` back for every entry whose current value is still `from`. */
+  private flip(b: BeatBoardData, from: Change, to: Change): UndoResult {
+    const cur = boardEntries(b);
+    const set: Change = new Map();
+    let skipped = 0;
+    // A beat is removed only when nothing that belongs to it changed since the step (discussion,
+    // image, canvas position, card type) – else removing it would take that work with it.
+    const blocked = new Set<string>();
+    for (const [k, v] of to) {
+      if (!k.startsWith('beat:') || v !== undefined || !cur.has(k)) continue;
+      const id = k.slice(5);
+      const comFrom = from.get(`com:${id}`) ?? '[]';
+      const sat = [`img:${id}`, `pos:${id}`, `type:${id}`];
+      if (cur.get(`com:${id}`) !== comFrom || sat.some((s) => cur.get(s) !== from.get(s))) blocked.add(id);
+    }
+    const owner = (k: string) => (/^(beat|img|pos|type):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
+    for (const [k, v] of to) {
+      if (k.startsWith('com:')) continue;
+      if (blocked.has(owner(k))) skipped++;
+      else if (cur.get(k) === from.get(k)) set.set(k, v);
+      else skipped++;
+    }
+    // A beat brought back gets its discussion back.
+    for (const [k, v] of to) {
+      if (!k.startsWith('com:')) continue;
+      const bk = 'beat:' + k.slice(4);
+      if (set.has(bk) && set.get(bk) !== undefined && !cur.has(bk)) set.set(k, v);
+    }
+    applyEntries(b, set);
+    this.base = boardEntries(b);
+    this.open = null;
+    this.fresh = false;
+    return { applied: [...set.keys()].filter((k) => !k.startsWith('com:')).length, skipped };
+  }
+}

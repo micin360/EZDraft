@@ -1,0 +1,258 @@
+/**
+ * Beat Board canvas – pure logic (no DOM, testable in Node): the automatic layout of cards without a
+ * stored position, screen <-> world coordinates, zoom around a point, "show all", lasso hit test,
+ * snapping, and the data commands of the canvas (move, arrange, new card).
+ *
+ * Coordinates: world pixels (what is stored), screen = world * zoom + (x, y) of the viewport.
+ * The automatic layout is a function of the data only (never of the window or the device), so every
+ * collaborator sees the same picture, and it is never written – a position is stored only when the
+ * user moves a card or asks for "Uspořádat" (D-055).
+ */
+import { BeatBoardData, CanvasPos, CanvasView, cleanPos, LANE_COLORS, safeKey, Beat } from './types';
+import { actIndexAt, actRanges, newBeat, sortBeats, totalLength } from './story';
+
+/** Fixed card size (D-058) – also where stage 2 anchors its arrows. */
+export const CARD_W = 224;
+export const CARD_H = 120;
+export const GAP = 16;
+/** Cards per row inside one act × lane cell of the automatic layout. */
+export const CELL_COLS = 3;
+export const PAD = 24;
+export const BAND_W = PAD * 2 + CELL_COLS * CARD_W + (CELL_COLS - 1) * GAP;
+export const GRID = 10;
+export const MIN_ZOOM = 0.1;
+export const MAX_ZOOM = 4;
+
+export type Pt = CanvasPos;
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+export type Viewport = CanvasView;
+
+export interface Band {
+  id: string;
+  index: number;
+  name: string;
+  color: string;
+  /** World x / width (acts) or y / height (lanes). */
+  at: number;
+  size: number;
+}
+
+export interface Layout {
+  /** Where every card is shown: its stored position, else its automatic one. */
+  pos: Map<string, Pt>;
+  /** Cards without a stored position. */
+  auto: Set<string>;
+  /** Automatic position of every card (also of placed ones – their slot stays free). */
+  autoPos: Map<string, Pt>;
+  acts: Band[];
+  lanes: Band[];
+  /** Bounding box of all cards (null = no cards). */
+  bounds: Rect | null;
+}
+
+const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
+
+/**
+ * Automatic layout: acts are columns (bands of fixed width), lanes are rows; inside a cell the cards
+ * follow the story order (time, lane, id) in rows of CELL_COLS. A lane is as tall as its fullest cell.
+ * Every card has a slot, placed or not, so moving one card never shifts the others.
+ */
+export function autoLayout(b: BeatBoardData): Pick<Layout, 'autoPos' | 'acts' | 'lanes'> {
+  const nActs = b.acts.length;
+  const cells = new Map<string, Beat[]>(); // `${lane}|${act}`
+  for (const beat of sortBeats(b, b.beats)) {
+    const k = `${beat.laneId}|${actIndexAt(b, beat.start)}`;
+    const list = cells.get(k);
+    if (list) list.push(beat);
+    else cells.set(k, [beat]);
+  }
+  const acts: Band[] = b.acts.map((a, i) => ({ id: a.id, index: i, name: a.name || `Akt ${i + 1}`, color: a.color, at: i * BAND_W, size: BAND_W }));
+  const lanes: Band[] = [];
+  const autoPos = new Map<string, Pt>();
+  let y = 0;
+  b.lanes.forEach((lane, li) => {
+    let rows = 1;
+    for (let ai = 0; ai < nActs; ai++) rows = Math.max(rows, Math.ceil((cells.get(`${lane.id}|${ai}`)?.length ?? 0) / CELL_COLS));
+    const hgt = PAD * 2 + rows * CARD_H + (rows - 1) * GAP;
+    lanes.push({ id: lane.id, index: li, name: lane.name || 'Linka', color: lane.color, at: y, size: hgt });
+    for (let ai = 0; ai < nActs; ai++) {
+      (cells.get(`${lane.id}|${ai}`) ?? []).forEach((beat, k) => {
+        autoPos.set(beat.id, { x: ai * BAND_W + PAD + (k % CELL_COLS) * (CARD_W + GAP), y: y + PAD + Math.floor(k / CELL_COLS) * (CARD_H + GAP) });
+      });
+    }
+    y += hgt;
+  });
+  return { autoPos, acts, lanes };
+}
+
+/** The shown position of a stored record entry (own property, valid), or null. */
+function stored(b: BeatBoardData, id: string): Pt | null {
+  const pos = b.canvas.pos;
+  if (!pos || !safeKey(id) || !Object.prototype.hasOwnProperty.call(pos, id)) return null;
+  return cleanPos(pos[id]);
+}
+
+export function layout(b: BeatBoardData): Layout {
+  const { autoPos, acts, lanes } = autoLayout(b);
+  const pos = new Map<string, Pt>();
+  const auto = new Set<string>();
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const beat of b.beats) {
+    const s = stored(b, beat.id);
+    const p = s ?? autoPos.get(beat.id) ?? { x: 0, y: 0 };
+    if (!s) auto.add(beat.id);
+    pos.set(beat.id, p);
+    x0 = Math.min(x0, p.x);
+    y0 = Math.min(y0, p.y);
+    x1 = Math.max(x1, p.x + CARD_W);
+    y1 = Math.max(y1, p.y + CARD_H);
+  }
+  return { pos, auto, autoPos, acts, lanes, bounds: b.beats.length ? { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } : null };
+}
+
+// ------------------------------------------------------------------ viewport
+
+export const toWorld = (vp: Viewport, p: Pt): Pt => ({ x: (p.x - vp.x) / vp.zoom, y: (p.y - vp.y) / vp.zoom });
+export const toScreen = (vp: Viewport, p: Pt): Pt => ({ x: p.x * vp.zoom + vp.x, y: p.y * vp.zoom + vp.y });
+
+/** Zoom by `factor` keeping the world point under `anchor` (screen) where it is; 10–400 %. */
+export function zoomAt(vp: Viewport, factor: number, anchor: Pt): Viewport {
+  const zoom = clamp(vp.zoom * factor, MIN_ZOOM, MAX_ZOOM);
+  const w = toWorld(vp, anchor);
+  return { zoom, x: anchor.x - w.x * zoom, y: anchor.y - w.y * zoom };
+}
+
+export const panBy = (vp: Viewport, dx: number, dy: number): Viewport => ({ ...vp, x: vp.x + dx, y: vp.y + dy });
+
+/**
+ * Wheel: Ctrl / Cmd (and a touchpad pinch, which arrives as ctrl+wheel) zooms at the pointer,
+ * otherwise the wheel pans (Shift = horizontally). `mode`: WheelEvent.deltaMode (1 = lines).
+ */
+export function wheelViewport(vp: Viewport, w: { dx: number; dy: number; mode: number; ctrl: boolean; shift: boolean; x: number; y: number }): Viewport {
+  const k = w.mode === 1 ? 16 : w.mode === 2 ? 400 : 1;
+  const dx = w.dx * k;
+  const dy = w.dy * k;
+  // One wheel notch (≈100 px) ≈ ×1.18, like the timeline; a touchpad pinch sends small steps.
+  if (w.ctrl) return zoomAt(vp, Math.exp(-clamp(dy, -100, 100) / 600), { x: w.x, y: w.y });
+  if (w.shift && !dx) return panBy(vp, -dy, 0);
+  return panBy(vp, -dx, -dy);
+}
+
+/** Two fingers: the world point under the first midpoint follows the midpoint, scaled by the spread. */
+export function pinchViewport(vp0: Viewport, a0: Pt, b0: Pt, a1: Pt, b1: Pt): Viewport {
+  const d0 = Math.max(1, Math.hypot(b0.x - a0.x, b0.y - a0.y));
+  const d1 = Math.max(1, Math.hypot(b1.x - a1.x, b1.y - a1.y));
+  const m0 = { x: (a0.x + b0.x) / 2, y: (a0.y + b0.y) / 2 };
+  const m1 = { x: (a1.x + b1.x) / 2, y: (a1.y + b1.y) / 2 };
+  const zoom = clamp((vp0.zoom * d1) / d0, MIN_ZOOM, MAX_ZOOM);
+  const w = toWorld(vp0, m0);
+  return { zoom, x: m1.x - w.x * zoom, y: m1.y - w.y * zoom };
+}
+
+/** "Zobrazit vše": everything inside the view with a margin, never closer than 100 %. */
+export function fitView(bounds: Rect | null, w: number, h: number, pad = 48): Viewport {
+  if (!bounds || w <= 0 || h <= 0) return { x: pad, y: pad, zoom: 1 };
+  const zoom = clamp(Math.min((w - pad * 2) / Math.max(1, bounds.w), (h - pad * 2) / Math.max(1, bounds.h), 1), MIN_ZOOM, MAX_ZOOM);
+  return { zoom, x: (w - bounds.w * zoom) / 2 - bounds.x * zoom, y: (h - bounds.h * zoom) / 2 - bounds.y * zoom };
+}
+
+/** A view that shows the card `id` in the middle (when switching to the canvas with a selection). */
+export function centerOn(l: Layout, id: string, vp: Viewport, w: number, h: number): Viewport {
+  const p = l.pos.get(id);
+  if (!p) return vp;
+  return { zoom: vp.zoom, x: w / 2 - (p.x + CARD_W / 2) * vp.zoom, y: h / 2 - (p.y + CARD_H / 2) * vp.zoom };
+}
+
+/** Cards inside the view (+ margin in screen pixels): only these are in the DOM. */
+export function visibleIds(l: Layout, vp: Viewport, w: number, h: number, margin: number): Set<string> {
+  const a = toWorld(vp, { x: -margin, y: -margin });
+  const z = toWorld(vp, { x: w + margin, y: h + margin });
+  const out = new Set<string>();
+  for (const [id, p] of l.pos) if (p.x + CARD_W >= a.x && p.x <= z.x && p.y + CARD_H >= a.y && p.y <= z.y) out.add(id);
+  return out;
+}
+
+// ------------------------------------------------------------------ selection
+
+export function normRect(a: Pt, b: Pt): Rect {
+  return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
+}
+
+/** Lasso (world rectangle): every card it touches (D-055), whether shown in the DOM or not. */
+export function idsInRect(l: Layout, r: Rect, visible: (id: string) => boolean = () => true): string[] {
+  const out: string[] = [];
+  for (const [id, p] of l.pos) if (visible(id) && p.x <= r.x + r.w && p.x + CARD_W >= r.x && p.y <= r.y + r.h && p.y + CARD_H >= r.y) out.push(id);
+  return out;
+}
+
+/** The next card in story order (Tab / Shift+Tab). */
+export function nextCard(b: BeatBoardData, current: string | null, dir: 1 | -1, visible: (id: string) => boolean = () => true): string | null {
+  const order = sortBeats(b, b.beats.filter((x) => visible(x.id))).map((x) => x.id);
+  if (!order.length) return null;
+  const i = current ? order.indexOf(current) : -1;
+  if (i < 0) return dir > 0 ? order[0] : order[order.length - 1];
+  return order[(i + dir + order.length) % order.length];
+}
+
+// ------------------------------------------------------------------ commands (change the data)
+
+export const snapTo = (v: number, grid = GRID) => Math.round(v / grid) * grid + 0;
+
+/**
+ * Moves cards by (dx, dy) world pixels from where they are shown (stored or automatic), and stores
+ * the result – snapped to the grid unless `free` (Alt), whole numbers, within the canvas limits.
+ */
+export function moveCards(b: BeatBoardData, l: Layout, ids: Iterable<string>, dx: number, dy: number, free = false): number {
+  const exist = new Set(b.beats.map((x) => x.id));
+  const pos = (b.canvas.pos ??= {});
+  let n = 0;
+  for (const id of ids) {
+    const p = l.pos.get(id);
+    if (!p || !exist.has(id) || !safeKey(id)) continue;
+    const s = (v: number) => (free ? v : snapTo(v));
+    const np = cleanPos({ x: s(p.x + dx), y: s(p.y + dy) });
+    if (!np) continue;
+    pos[id] = np;
+    n++;
+  }
+  return n;
+}
+
+/** "Uspořádat": stores the automatic position of the given cards (all when empty). */
+export function arrange(b: BeatBoardData, ids?: Iterable<string>): void {
+  const { autoPos } = autoLayout(b);
+  const pos = (b.canvas.pos ??= {});
+  const list = ids ? [...ids] : b.beats.map((x) => x.id);
+  for (const id of list) {
+    const p = autoPos.get(id);
+    if (p && safeKey(id)) pos[id] = { x: p.x, y: p.y };
+  }
+}
+
+/**
+ * A new card at a world point (double click / tap): a beat in `laneId` that starts in the act whose
+ * band is under the point (+0.5 min), 4 min long – so it shows on the timeline and in the acts too –
+ * stored centred on the point, snapped to the grid.
+ */
+export function newCardAt(b: BeatBoardData, at: Pt, laneId: string): Beat {
+  const ranges = actRanges(b);
+  const ai = clamp(Math.floor(at.x / BAND_W), 0, Math.max(0, ranges.length - 1));
+  const start = Math.min((ranges[ai]?.start ?? 0) + 0.5, Math.max(0, totalLength(b) - 0.5));
+  const beat = newBeat(b, laneId, start);
+  const p = cleanPos({ x: snapTo(at.x - CARD_W / 2), y: snapTo(at.y - CARD_H / 2) });
+  if (p) (b.canvas.pos ??= {})[beat.id] = p;
+  return beat;
+}
+
+/** Card colour: its own, else its lane's. */
+export function beatColor(b: BeatBoardData, beat: Beat): string {
+  return beat.color || b.lanes.find((l) => l.id === beat.laneId)?.color || LANE_COLORS[0];
+}

@@ -5,7 +5,7 @@ import * as Y from 'yjs';
 import { CollabSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
-import { newProject, Block, Project } from '../src/types';
+import { newProject, normalizeProject, Block, Project } from '../src/types';
 
 // controller.ts reads the Vite environment (cloud config) when it is loaded; the tests run without Vite.
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -140,10 +140,13 @@ const { CloudController, REMOTE_APPLY_FAILED } = await import('../src/cloud/cont
 type Ctrl = InstanceType<typeof CloudController>;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
-const MAPS = ['f', 'beats', 'acts', 'lanes', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget'];
+// Every shared map of the document (not a fixed list – a new collection must not be invisible here).
 const dump = (doc: Y.Doc) => {
   const out: Record<string, unknown> = {};
-  for (const name of MAPS) for (const [k, v] of doc.getMap(name).entries()) out[`${name}/${k}`] = v;
+  for (const name of [...doc.share.keys()].sort()) {
+    if (name === 'blocks') continue;
+    for (const [k, v] of doc.getMap(name).entries()) out[`${name}/${k}`] = v;
+  }
   out['#blocks'] = doc.getArray('blocks').toJSON();
   return JSON.stringify(Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
 };
@@ -372,6 +375,38 @@ const project = () => {
   eq('F: …and leave() sends nothing either', [o.localWrites() - w2, before.includes('během otevírání')], [0, true]);
 }
 
+// K. Beat Board canvas in a live session: colleague's moves shown, safe mode writes no positions
+const canvasProject = () => {
+  const pr = project();
+  for (let i = 0; i < 60; i++) pr.beatBoard.beats.push({ id: `k${i}`, title: `K${i}`, text: '', color: '', laneId: 'lane1', start: i, length: 4, comments: [] });
+  pr.beatBoard.canvas = { pos: { k0: { x: 1, y: 1 } }, type: { k0: 'turn' } };
+  return pr;
+};
+{
+  const o = await open('editor', canvasProject());
+  await o.colleagueEdits((cp) => {
+    cp.beatBoard.canvas.pos!.k1 = { x: 200, y: 50 };
+    cp.beatBoard.canvas.type!.k1 = 'note';
+  });
+  eq('K: colleague moves / types a card -> shown locally, status synchronised', [local.beatBoard.canvas.pos!.k1, local.beatBoard.canvas.type!.k1, /synchronizováno/.test(statusEl().textContent)], [{ x: 200, y: 50 }, 'note', true]);
+  const w = o.localWrites();
+  for (let i = 10; i < 60; i++) local.beatBoard.canvas.pos![`k${i}`] = { x: i, y: i };
+  ctrl.changed();
+  await wait(250);
+  eq('K: moving 50 cards locally = 1 write with all 50 positions', [o.localWrites() - w, o.s.engine.doc.getMap('bpos').size], [1, 52]);
+  failApply = true;
+  uncaught.length = 0;
+  await o.colleagueEdits((cp) => (cp.beatBoard.canvas.pos!.k2 = { x: 9, y: 9 }));
+  failApply = false;
+  const before = dump(o.s.engine.doc);
+  const w2 = o.localWrites();
+  local.beatBoard.canvas.pos!.k3 = { x: 333, y: 333 };
+  ctrl.changed();
+  await wait(250);
+  eq('K: safe mode – a local move writes nothing, the colleague’s move stays', [o.localWrites() - w2, dump(o.s.engine.doc) === before, JSON.parse(String(o.s.engine.doc.getMap('bpos').get('k2')))], [0, true, { x: 9, y: 9 }]);
+  await ctrl.leave();
+}
+
 // ==================================================================== opening a shared project (openCloud)
 const { db, getDoc, putDoc } = await import('../src/local/db');
 const { connectivity } = await import('../src/local/connectivity');
@@ -479,6 +514,70 @@ connectivity.report(false); // A–D: offline, opened from the local copy
   eq('E: the edit is in the shared document and queued in sync_queue', [(doc.getArray('blocks').get(1) as Y.Map<unknown>).get('text')?.toString(), (await outbox(pid)) > queuedBefore], ['Jana čeká na vlak, který nepřijede.', true]);
   await ctrl.leave();
   eq('E: leave() kept it in the stored copy and reset the state', [(await stored(pid))?.includes('který nepřijede'), ...leftSafely()], [true, ...LEFT]);
+}
+
+// K2. Canvas offline: opening writes nothing; moving 50 cards = exactly 1 queued update with those positions
+{
+  const pid = 'pK';
+  const pr = sharedProject();
+  for (let i = 0; i < 60; i++) pr.beatBoard.beats.push({ id: `k${i}`, title: `K${i}`, text: '', color: '', laneId: 'lane1', start: i, length: 4, comments: [] });
+  pr.beatBoard.canvas = { pos: { k0: { x: 1, y: 1 } }, type: {} };
+  const S = seeded(pr);
+  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await cacheShare(pid, 'editor');
+  showOtherProject();
+  await ctrl.openCloud(pid);
+  const q0 = await outbox(pid);
+  const doc = priv.session!.engine.doc;
+  const stateBefore = Y.encodeStateAsUpdate(doc);
+  ctrl.changed(); // as after opening the Beat Board / the canvas: nothing changed by the user
+  await wait(250);
+  eq('K2: opening the shared project and the canvas queues nothing', [await outbox(pid), local.beatBoard.canvas.pos], [q0, { k0: { x: 1, y: 1 } }]);
+  for (let i = 10; i < 60; i++) local.beatBoard.canvas.pos![`k${i}`] = { x: i * 2, y: -i };
+  ctrl.changed();
+  await wait(250);
+  const items = (await db.sync_queue.where('key').equals(pid).toArray()).filter((i) => i.kind === 'yjs');
+  const copy = new Y.Doc();
+  Y.applyUpdate(copy, stateBefore);
+  const d0 = JSON.parse(dump(copy)) as Record<string, unknown>;
+  Y.applyUpdate(copy, items[items.length - 1].payload as Uint8Array);
+  const d1 = JSON.parse(dump(copy)) as Record<string, unknown>;
+  const changedKeys = Object.keys(d1).filter((k) => JSON.stringify(d1[k]) !== JSON.stringify(d0[k]));
+  eq('K2: exactly 1 queued update; applied to the previous state it changes exactly the 50 positions', [
+    items.length - q0,
+    changedKeys.length,
+    changedKeys.every((k) => k.startsWith('bpos/')),
+    d1['bpos/k42'],
+  ], [1, 50, true, '{"x":84,"y":-42}']);
+  await ctrl.leave();
+}
+
+// K3. Owner replays a newer file saved by an OLD app version (no canvas): positions in the document survive
+{
+  const pid = 'pK3';
+  const pr = sharedProject();
+  pr.beatBoard.beats.push({ id: 'k', title: 'K', text: '', color: '', laneId: 'lane1', start: 2, length: 4, comments: [] });
+  pr.beatBoard.canvas = { pos: { k: { x: 120, y: -40 } }, type: { k: 'turn' } };
+  const S = seeded(pr);
+  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await cacheShare(pid, 'owner');
+  const f = clone(pr);
+  delete (f.beatBoard as { canvas?: unknown }).canvas; // what an old version writes
+  f.blocks[1].text = 'Ze souboru staré verze.';
+  f.share = { pid, owner: 'u1' };
+  f.rev = { updatedAt: Date.now() + 60_000, version: 2 };
+  local = normalizeProject(f);
+  editorBlocks = clone(local.blocks);
+  const posBefore = JSON.stringify([...S.doc.getMap<string>('bpos').entries(), ...S.doc.getMap<string>('btype').entries()]);
+  await ctrl.openCloud(pid, true);
+  await wait(100);
+  const doc = priv.session!.engine.doc;
+  eq('K3: the old file is replayed (text) but positions / types in the document stay', [
+    (doc.getArray('blocks').get(1) as Y.Map<unknown>).get('text')?.toString(),
+    JSON.stringify([...doc.getMap<string>('bpos').entries(), ...doc.getMap<string>('btype').entries()]) === posBefore,
+  ], ['Ze souboru staré verze.', true]);
+  eq('K3: the shown project has the positions again', [local.beatBoard.canvas.pos, local.beatBoard.canvas.type], [{ k: { x: 120, y: -40 } }, { k: 'turn' }]);
+  await ctrl.leave();
 }
 
 // B. Editor: reading the shared project fails -> nothing written either
