@@ -287,6 +287,10 @@ const cloud = new CloudController({
   },
   openHub: () => hub.show(),
   saveCurrent: (still) => store.saveCurrent(still),
+  // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads).
+  fileChanged: () => {
+    if (!cloud.isGuest) store.changed(store.loc.kind === 'drive' ? 5000 : undefined);
+  },
   saveConflictCopy: async (p) => {
     // A version that can't be merged automatically is kept as its own project – never lost.
     const name = `${store.name} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
@@ -303,8 +307,10 @@ const cloud = new CloudController({
       } else {
         downloadText(sanitizeName(name) + '.aidraft.json', JSON.stringify(copy, null, 2));
       }
+      return true;
     } catch (e) {
       void notify(`Konfliktní kopii se nepodařilo uložit.\n${errMsg(e)}`);
+      return false;
     }
   },
 });

@@ -59,7 +59,7 @@ Kroky, které na sobě nezávisí, spouštěj souběžně (prakticky nejvýš 3�
 - **G2 Plán** – specifikace, UI, technický návrh, rizika, testovací plán a **přesný seznam souborů**. Rozhoduje uživatel.
 - **G3 Implementace** – jen koordinátor a jen ve schváleném rozsahu. Nutnost změnit rozsah = zastavit se a zeptat.
 - **G4 Nezávislá kontrola** – noví agenti s čistým kontextem dostanou diff a specifikaci (ne úvahy z implementace); `qa-testing` spustí testy a build a navrhne mutace; mutace provádí koordinátor se zálohou a bajtovou kontrolou obnovy.
-- **G5 Commit** – jen po výslovném souhlasu uživatele.
+- **G5 Commit** – jen po výslovném souhlasu uživatele. Výjimka (D-012): rozpracovanou práci čekající na G4 nebo další krok commitni jako „WIP: …“ a pushni na větev relace bez ptaní; PR jen se souhlasem.
 
 U R0 lze G1/G2 sloučit do jedné krátké otázky; u R2/R3 nikdy.
 

@@ -4,9 +4,9 @@
  * Storage is handled by ProjectStore (local disk / Google Drive). This controller only adds:
  *  - Google sign-in (identity + Drive access)
  *  - sharing: the owner shares the open project -> a temporary live copy is created in Firestore,
- *    colleagues join via link (view / edit), presence avatars and cursors; the owner's app keeps
- *    autosaving the merged result to the project's own location. "Ukončit sdílení" deletes the
- *    live copy from Firebase again.
+ *    colleagues join via link (view / edit), presence avatars and cursors; every change of the
+ *    collaborators shown in the owner's app is saved to the project's own location (`fileChanged`,
+ *    D-034). "Ukončit sdílení" deletes the live copy from Firebase again.
  * Without a Firebase configuration everything stays offline.
  */
 import * as Y from 'yjs';
@@ -52,8 +52,14 @@ export interface CloudHost {
   /** Owner started / ended sharing: store it in the project (it is then autosaved). */
   setShare(share: { pid: string; owner: string } | null): void;
   openHub(): void;
-  /** Keeps a version that can't be merged automatically as a separate project. */
-  saveConflictCopy(p: Project): Promise<void>;
+  /** Keeps a version that can't be merged automatically as a separate project; true = really kept. */
+  saveConflictCopy(p: Project): Promise<boolean>;
+  /**
+   * Owner: the open project's content changed through the session (collaborators' changes shown) –
+   * save it to the project's location (debounced). Otherwise the file falls behind the shared copy
+   * and replaying it later would delete the collaborators' work (F6, D-034).
+   */
+  fileChanged(): void;
   /** Saves the open project's current content to its location if `still()` holds right before; true = saved. */
   saveCurrent(still: () => boolean): Promise<boolean>;
 }
@@ -329,6 +335,9 @@ export class CloudController {
    * safe read-only mode (see `remoteApplyFailed`) and the error is thrown on – never ignored.
    */
   private applyRemote(p: Project) {
+    // Owner of this live copy, and the shown content really changes -> the file must follow it.
+    const before = this.host.project();
+    const save = this.info?.role === 'owner' && !this.info.local && !!this.info.pid && before.share?.pid === this.info.pid && !sameShared(before, p);
     try {
       this.host.applyRemote(p);
     } catch (e) {
@@ -339,6 +348,7 @@ export class CloudController {
       this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
       throw e;
     }
+    if (save) this.host.fileChanged();
   }
 
   caret() {
@@ -572,8 +582,10 @@ export class CloudController {
           const server = s.read(file);
           // No common history with this device: never overwrite the file silently.
           if (!sameShared(file, server)) {
-            await this.host.saveConflictCopy(file);
+            const kept = await this.host.saveConflictCopy(file);
             if (!live()) return this.stale(s);
+            // The own version could not be kept: never show (and then save) the shared state over it.
+            if (!kept) throw new Error('Vaši verzi se nepodařilo uložit jako konfliktní kopii, proto se sdílená verze nezobrazila. Soubor projektu zůstal beze změny.');
           }
           // Collaborators' changes may have arrived (and been shown) while the copy was being saved:
           // show the latest state, never the older `server` read.
