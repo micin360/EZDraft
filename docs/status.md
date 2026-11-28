@@ -40,7 +40,11 @@ Známá omezení PR B (přijato jako součást varianty a+, D-060 (1)):
 - Kartička smazaná vlastníkem offline pod ochranou: její pozice / typ zůstanou ve sdíleném dokumentu jako neviditelní sirotci.
 - Jiné zařízení s novou verzí uloží neúplný soubor (synchronizovaná složka / Drive) → `merge3` může pozice ztratit (značka je jen v zařízení).
 
-**Starší rizika mimo 1b (nalezla G4 kontrola PR B, odvozeno z kódu, neověřeno testem) – doporučeno jako samostatný úkol R2:**
+**Rozpracováno: F6 / F7 (R2, schváleno 2026-11-28 – D-033, D-034), pořadí F7 → F6a → F6b, pak pokračuje 1b (C1).**
+- F7 – hotovo, G4 prošla (data-sync + qa-testing): zrušitelné otevírání (`openSeq`, `requests` – vyhrává poslední kliknutí, `loads`, `belongs`); relace patří k projektu – načtení jiného projektu starou relaci ukončí a nic do ní nepošle (`canSend` + `noteLoaded`); chyba zobrazení sdíleného projektu se hlásí; `session.ts`: zastavení během připojování / zápisu do fronty zastaví transport, `stop()` vždy uvolní spojení, `persist` jen s načtenou kopií (oprava nalezené chyby: zastavená relace přepsala `y:<pid>` prázdným dokumentem). Testy L1–L19 (11 původních na starém kódu selže); mutace zabity, přežívají jen kontroly zdvojené druhou vrstvou (každá samostatně ověřena dřív). Netestováno automaticky: smazání živé kopie při přerušeném `startSharing` (Firestore API nejde v testu podvrhnout) – ručně.
+- F8 (otevřeno, samostatný úkol): `main.ts` – mezi `store.openLocal` a `loadProject` dvě čekání; dvě rychlá otevření mohou navázat obsah A na soubor B.
+
+**Starší rizika (nalezla G4 kontrola PR B; F6 a F7 potvrzeny analýzou, F7 i testy):**
 - **F6 (vysoké):** změny kolegů se do souboru vlastníka neukládají (`applyRemoteProject` nevolá `store.changed`). Po restartu a offline úpravě souboru `reconcileOwner` přehraje soubor a smaže kolegovy položky (beaty, poznámky, text) – obecná podoba chyby 3 pro všechny kolekce.
 - **F7 (vysoké):** závod v `openCloud` při přepnutí projektu – `reconnect` po otevření A čeká na server, uživatel mezitím otevře B, `reconcileOwner` pak vezme projekt B a může ho přehrát do sdíleného dokumentu A.
 

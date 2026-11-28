@@ -79,6 +79,8 @@ export class CollabSession {
   peers: Peer[] = [];
   /** When the local copy was last written (Unix ms), 0 = no local copy. */
   persistedAt = 0;
+  /** The document holds the local copy / the server state – only then may it be persisted. */
+  private hasState = false;
 
   constructor(
     private transport: Transport,
@@ -117,15 +119,17 @@ export class CollabSession {
   async loadPersisted(): Promise<boolean> {
     if (!this.pid) return false;
     const row = await getDoc(`y:${this.pid}`);
+    if (this.stopped) return false; // stopped while reading: nothing is applied or written back
+    this.hasState = true;
     if (!row?.state) return false;
     Y.applyUpdate(this.engine.doc, row.state, PERSIST_ORIGIN);
     this.persistedAt = row.updatedAt;
     return !this.engine.isEmpty();
   }
 
-  /** Work with the local copy right away (before / without a connection). */
+  /** Work with the local copy right away (before / without a connection). Never after stop(). */
   markReady() {
-    this.ready = true;
+    if (!this.stopped) this.ready = true;
   }
 
   private schedulePersist() {
@@ -134,7 +138,9 @@ export class CollabSession {
   }
 
   private async persist() {
-    if (!this.pid) return;
+    // Only a session that read the local copy (or connected) writes it: one stopped before that has
+    // an empty document and would overwrite the stored copy – with unsent offline edits – with it.
+    if (!this.pid || !this.hasState) return;
     await putDoc({ key: `y:${this.pid}`, state: Y.encodeStateAsUpdate(this.engine.doc) });
   }
 
@@ -161,19 +167,33 @@ export class CollabSession {
           this.ev.peers(p);
         },
         status: (s, m) => {
+          if (this.stopped) return;
           connectivity.report(s !== 'offline');
           this.ev.status(s, m);
         },
       },
       () => Y.encodeStateAsUpdate(this.engine.doc),
     );
+    // Stopped while connecting (the project was switched, D-033): no listener, presence or queue
+    // entry may stay behind.
+    if (this.stopped) {
+      server?.destroy();
+      await this.transport.stop().catch(() => undefined);
+      throw new Error('Relace byla ukončena.');
+    }
     if (seed && this.engine.isEmpty()) this.engine.seed(seed);
     if (server && this.pid) {
       // Everything we have that the server doesn't (offline edits, lost queue entries …).
       const missing = Y.encodeStateAsUpdate(this.engine.doc, Y.encodeStateVector(server));
       server.destroy();
       if (this.canWrite && missing.length > 2) await syncQueue.enqueue('yjs', this.pid, missing);
+      // Stopped while queueing (D-033): stop the transport, never register as live.
+      if (this.stopped) {
+        await this.transport.stop().catch(() => undefined);
+        throw new Error('Relace byla ukončena.');
+      }
       live.set(this.pid, this.transport);
+      this.hasState = true;
       syncQueue.flushSoon();
       void this.persist();
     }
@@ -191,6 +211,7 @@ export class CollabSession {
           await this.start();
           return;
         } catch (e) {
+          if (this.stopped) return; // left meanwhile: its errors concern nobody any more
           if (/neexistuje|smazán/.test(e instanceof Error ? e.message : String(e))) {
             this.ev.gone?.();
             return;
@@ -255,14 +276,17 @@ export class CollabSession {
   }
 
   async stop() {
+    if (this.stopped) return; // once – a second call must not persist / destroy again
     this.stopped = true;
     this.ready = false;
     clearTimeout(this.persistTimer);
-    if (this.pid) {
-      await this.persist();
-      live.delete(this.pid);
+    try {
+      if (this.pid) await this.persist();
+    } finally {
+      // Even if writing the local copy failed: no listener / presence may stay behind.
+      if (this.pid) live.delete(this.pid);
+      if (this.connected) await this.transport.stop();
+      this.engine.doc.destroy();
     }
-    if (this.connected) await this.transport.stop();
-    this.engine.doc.destroy();
   }
 }
