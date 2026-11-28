@@ -40,7 +40,11 @@ Známá omezení PR B (přijato jako součást varianty a+, D-060 (1)):
 - Kartička smazaná vlastníkem offline pod ochranou: její pozice / typ zůstanou ve sdíleném dokumentu jako neviditelní sirotci.
 - Jiné zařízení s novou verzí uloží neúplný soubor (synchronizovaná složka / Drive) → `merge3` může pozice ztratit (značka je jen v zařízení).
 
-**Starší rizika mimo 1b (nalezla G4 kontrola PR B, odvozeno z kódu, neověřeno testem) – doporučeno jako samostatný úkol R2:**
+**Rozpracováno: F6 / F7 (R2, schváleno 2026-11-28 – D-033, D-034), pořadí F7 → F6a → F6b, pak pokračuje 1b (C1).**
+- F7 – implementováno: zrušitelné otevírání (`openSeq`, `loads`, `belongs`), zpevnění `session.ts`; navíc opravena nová nalezená chyba: relace zastavená před načtením kopie v zařízení zapsala prázdný dokument přes `y:<pid>` (ztráta offline kopie). Testy L1–L14 (11 z 12 původních na starém kódu selže), 14/15 mutací zabito (F7-15 = pojistka, nedosažitelná). Netestováno automaticky: smazání živé kopie při přerušeném `startSharing`.
+- F8 (otevřeno, samostatný úkol): `main.ts` – mezi `store.openLocal` a `loadProject` dvě čekání; dvě rychlá otevření mohou navázat obsah A na soubor B.
+
+**Starší rizika (nalezla G4 kontrola PR B; F6 a F7 potvrzeny analýzou, F7 i testy):**
 - **F6 (vysoké):** změny kolegů se do souboru vlastníka neukládají (`applyRemoteProject` nevolá `store.changed`). Po restartu a offline úpravě souboru `reconcileOwner` přehraje soubor a smaže kolegovy položky (beaty, poznámky, text) – obecná podoba chyby 3 pro všechny kolekce.
 - **F7 (vysoké):** závod v `openCloud` při přepnutí projektu – `reconnect` po otevření A čeká na server, uživatel mezitím otevře B, `reconcileOwner` pak vezme projekt B a může ho přehrát do sdíleného dokumentu A.
 

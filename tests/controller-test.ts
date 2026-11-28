@@ -161,6 +161,9 @@ let breakBase = false;
 let failLoad = false;
 let readOnly = false;
 const conflictCopies: Project[] = [];
+let onLoad: ((p: Project) => void) | null = null;
+let loadSharedCalls = 0;
+let applyRemoteCalls = 0;
 let duringConflictCopy: (() => Promise<void>) | null = null;
 /** What host.saveCurrent wrote (the file at the project's location) and whether it succeeds. */
 const savedFiles: Project[] = [];
@@ -185,10 +188,13 @@ const host = {
       : local,
   loadShared: (pp: Project) => {
     if (failLoad) throw new Error('načtení selhalo');
+    onLoad?.(pp); // main.ts loadProject: cloud.noteLoaded before the open project changes
+    loadSharedCalls++;
     local = pp;
     editorBlocks = pp.blocks;
   },
   applyRemote: (pp: Project) => {
+    applyRemoteCalls++;
     if (failApply) throw new Error('vykreslení selhalo');
     local = pp;
     editorBlocks = pp.blocks;
@@ -211,6 +217,7 @@ const host = {
   },
 };
 const ctrl = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
+onLoad = (pp) => ctrl.noteLoaded(pp);
 const priv = ctrl as unknown as {
   session: CollabSession | null;
   info: unknown;
@@ -218,6 +225,9 @@ const priv = ctrl as unknown as {
   statusMsg: string;
   statusDetail: string;
   loaded: boolean;
+  loads: number;
+  sessionLoads: number;
+  pendingShared: string | null;
   events(): { status(st: 'online' | 'offline' | 'error', m?: string): void };
   renderStatus(): void;
 };
@@ -233,6 +243,7 @@ async function open(role: 'editor' | 'viewer', proj: Project, loaded = true) {
   editorBlocks = clone(proj.blocks);
   const s = new CollabSession(new QuietTransport(), role, { uid: 'u1', name: 'Eva', photo: null, color: '#000' }, priv.events() as never);
   priv.session = s;
+  priv.sessionLoads = priv.loads; // the session belongs to the open project (as openCloud sets it)
   await s.start(clone(proj));
   priv.loaded = loaded;
   priv.info = { pid: null, title: 'Test', role, link: 'edit', local: true, ownerName: '' };
@@ -431,13 +442,21 @@ const alerts: string[] = [];
 const server = new Map<string, Uint8Array>();
 const sent = new Map<string, number>();
 const FT = FirestoreTransport.prototype as unknown as Record<string, unknown>;
+/** A gate per pid: FT.start waits for it (an opening paused while connecting). */
+const ftGate = new Map<string, Promise<void>>();
+const ftStarts = new Map<string, number>();
+const ftStops = new Map<string, number>();
 FT.start = async function (this: { pid: string }, h: TransportHandlers) {
+  ftStarts.set(this.pid, (ftStarts.get(this.pid) ?? 0) + 1);
+  await ftGate.get(this.pid);
   const st = server.get(this.pid);
   if (st) h.update(st);
   h.status('online');
 };
 FT.presence = () => {};
-FT.stop = async () => {};
+FT.stop = async function (this: { pid: string }) {
+  ftStops.set(this.pid, (ftStops.get(this.pid) ?? 0) + 1);
+};
 FT.sendBatch = async function (this: { pid: string }, items: unknown[]) {
   sent.set(this.pid, (sent.get(this.pid) ?? 0) + items.length);
 };
@@ -1073,6 +1092,370 @@ connectivity.report(true); // G, H: online, loaded from the server
   ch.close();
   eq('I: startLocal, load fails – error thrown on, nothing sent into the room', [thrownLocal instanceof Error && thrownLocal.message, pushCalls, updates.length], ['načtení selhalo', 0, 0]);
   eq('I: session left safely, the other project stays open', [...leftSafely(), local.meta.title], [...LEFT, 'Můj jiný projekt']);
+}
+
+
+// ==================================================================== L. Switching the project while a
+// shared project is being opened (F7, D-033): the stale opening must write / show / delete nothing.
+/** A gate: `wait` resolves when `open()` is called (or after 3 s, so a broken test can't hang). */
+const gate = () => {
+  let open!: () => void;
+  const wait = new Promise<void>((r) => {
+    open = r;
+    setTimeout(r, 3000);
+  });
+  return { wait, open };
+};
+/** Pauses the next getDoc of `share:<pid>` (the first wait of openCloud). */
+function pauseShareInfo(pid: string) {
+  const g = gate();
+  const docs = db.docs as unknown as { get: (k: unknown) => unknown };
+  const orig = docs.get;
+  docs.get = function (this: unknown, k: unknown) {
+    if (k === `share:${pid}`) {
+      docs.get = orig;
+      return g.wait.then(() => orig.call(this, k));
+    }
+    return orig.call(this, k);
+  };
+  return g;
+}
+/** Pauses the next loadPersisted (the session exists already). */
+function pauseLoadPersisted() {
+  const g = gate();
+  const orig = CollabSession.prototype.loadPersisted;
+  CollabSession.prototype.loadPersisted = async function (this: CollabSession) {
+    CollabSession.prototype.loadPersisted = orig;
+    await g.wait;
+    return orig.call(this);
+  };
+  return g;
+}
+/** main.ts opening project B: beforeSwitch -> cloud.leave(), then loadProject(B) (noteLoaded first). */
+async function switchTo(p: Project, withLeave = true) {
+  if (withLeave) await ctrl.leave();
+  ctrl.noteLoaded(p);
+  local = p;
+  editorBlocks = clone(p.blocks);
+}
+const projectB = () => {
+  const b = newProject([B('b1', 'scene', 'INT. KANCELÁŘ - DEN'), B('b2', 'action', 'Úplně jiný projekt B.')]);
+  b.meta.title = 'Projekt B';
+  b.rev = { updatedAt: Date.now() + 3_600_000, version: 7 }; // newer than any local shared copy
+  return b;
+};
+/** The owner's file of shared project `pid`, newer than its local copy (an opening would replay it). */
+const ownerOf = (pid: string) => {
+  const f = sharedProject();
+  f.share = { pid, owner: 'u1' };
+  f.rev = { updatedAt: Date.now() + 60_000, version: 2 };
+  return f;
+};
+async function seedShared(pid: string, role: 'owner' | 'editor') {
+  const S = seeded(sharedProject());
+  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await cacheShare(pid, role);
+}
+/** Nothing of the stale opening happened: shared copy and outbox untouched, B open, no session. */
+async function untouched(pid: string, before: string | null, q0: number) {
+  return [(await stored(pid)) === before, (await outbox(pid)) - q0, pushCalls, local.meta.title, priv.session === null, readOnly];
+}
+const UNTOUCHED = [true, 0, 0, 'Projekt B', true, false];
+
+// L1 / L2. Owner, offline: project B opened (with leave) while A waits for its share info / its local copy
+for (const where of ['share info', 'local copy'] as const) {
+  const pid = where === 'share info' ? 'pL1' : 'pL2';
+  await seedShared(pid, 'owner');
+  local = ownerOf(pid);
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  const before = await stored(pid);
+  const q0 = await outbox(pid);
+  const g = where === 'share info' ? pauseShareInfo(pid) : pauseLoadPersisted();
+  pushCalls = 0;
+  alerts.length = 0;
+  const opening = ctrl.openCloud(pid, true);
+  await wait(20);
+  await switchTo(projectB());
+  g.open();
+  const result = await opening;
+  await wait(500);
+  eq(`L${where === 'share info' ? 1 : 2}: B opened while A waited for its ${where} – A untouched, B stays, no session`, [result, ...(await untouched(pid, before, q0)), alerts.length], [false, ...UNTOUCHED, 0]);
+}
+
+// L3. The start-up gap: B loaded WITHOUT leave() (reconnect began after beforeSwitch) – still stale
+{
+  const pid = 'pL3';
+  await seedShared(pid, 'owner');
+  local = ownerOf(pid);
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  const before = await stored(pid);
+  const q0 = await outbox(pid);
+  const g = pauseShareInfo(pid);
+  pushCalls = 0;
+  const opening = ctrl.openCloud(pid, true);
+  await wait(20);
+  await switchTo(projectB(), false);
+  g.open();
+  await opening;
+  await wait(500);
+  eq('L3: B loaded without leave() while A was opening – A untouched, B stays', await untouched(pid, before, q0), UNTOUCHED);
+}
+
+// L4. Guest: B opened while a colleague's project waits (share info, then local copy) – B is never replaced
+for (const where of ['share info', 'local copy'] as const) {
+  const pid = where === 'share info' ? 'pL4' : 'pL4b';
+  await seedShared(pid, 'editor');
+  showOtherProject();
+  ctrl.noteLoaded(local);
+  const g = where === 'share info' ? pauseShareInfo(pid) : pauseLoadPersisted();
+  loadSharedCalls = 0;
+  const opening = ctrl.openCloud(pid);
+  await wait(20);
+  await switchTo(projectB());
+  g.open();
+  await opening;
+  await wait(100);
+  eq(`L4: guest, B opened during the ${where} – the shared project is not loaded over B`, [loadSharedCalls, local.meta.title, priv.session === null], [0, 'Projekt B', true]);
+}
+
+// L5. Online, no local copy: B opened while A connects – the connection is stopped, nothing sent
+{
+  const pid = 'pL5';
+  const S = seeded(sharedProject());
+  server.set(pid, Y.encodeStateAsUpdate(S.doc));
+  await cacheShare(pid, 'owner');
+  connectivity.report(true);
+  local = ownerOf(pid);
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  const g = gate();
+  ftGate.set(pid, g.wait);
+  pushCalls = 0;
+  conflictCopies.length = 0;
+  const opening = ctrl.openCloud(pid, true);
+  await wait(50);
+  await switchTo(projectB());
+  g.open();
+  await opening;
+  await wait(200);
+  ftGate.delete(pid);
+  eq('L5: online, B opened while A connected – connection stopped (no listener left), nothing sent or copied', [
+    ftStarts.get(pid),
+    ftStops.get(pid),
+    sent.get(pid) ?? 0,
+    pushCalls,
+    conflictCopies.length,
+    local.meta.title,
+    priv.session === null,
+  ], [1, 1, 0, 0, 0, 'Projekt B', true]);
+  connectivity.report(false);
+  server.delete(pid);
+}
+
+// L6. Online owner: B opened while the conflict copy of A is being saved – A is not shown in B
+{
+  const pid = 'pL6';
+  const S = seeded(sharedProject());
+  server.set(pid, Y.encodeStateAsUpdate(S.doc));
+  await cacheShare(pid, 'owner');
+  connectivity.report(true);
+  local = ownerOf(pid);
+  local.blocks[1].text = 'Jiná verze ze souboru.'; // differs from the server -> conflict copy
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  duringConflictCopy = () => switchTo(projectB());
+  pushCalls = 0;
+  await ctrl.openCloud(pid, true);
+  duringConflictCopy = null;
+  await wait(200);
+  eq('L6: B opened during the conflict copy – B stays, nothing sent, session stopped', [local.meta.title, pushCalls, sent.get(pid) ?? 0, priv.session === null, (ftStops.get(pid) ?? 0) >= 1], ['Projekt B', 0, 0, true, true]);
+  connectivity.report(false);
+  server.delete(pid);
+}
+
+// L7. Two openings at once (double click in the Hub): the later one wins, the earlier one writes nothing
+for (const order of ['later finishes first', 'earlier finishes first'] as const) {
+  const [pa, px] = order === 'later finishes first' ? ['pL7a', 'pL7x'] : ['pL7b', 'pL7y'];
+  await seedShared(pa, 'editor');
+  await seedShared(px, 'editor');
+  showOtherProject();
+  ctrl.noteLoaded(local);
+  const beforeA = await stored(pa);
+  const g = pauseShareInfo(pa);
+  loadSharedCalls = 0;
+  const a = ctrl.openCloud(pa);
+  await wait(20);
+  const x = ctrl.openCloud(px);
+  if (order === 'later finishes first') {
+    await x;
+    g.open();
+    await a;
+  } else {
+    g.open();
+    await Promise.all([a, x]);
+  }
+  await wait(100);
+  eq(`L7 (${order}): only the later opening is shown and live`, [(priv.info as { pid: string } | null)?.pid, priv.loaded, loadSharedCalls, (await stored(pa)) === beforeA], [px, true, 1, true]);
+  await ctrl.leave();
+}
+
+// L8. A stale opening fails ("deleted") while another session is live: the live one and B's share stay
+{
+  const live = 'pL8x';
+  await seedShared(live, 'owner');
+  local = ownerOf(live);
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  const g = pauseShareInfo('pL8gone'); // no local copy, offline -> throws once released
+  await cacheShare('pL8gone', 'owner');
+  const stale = ctrl.openCloud('pL8gone');
+  await wait(20);
+  await ctrl.openCloud(live, true);
+  alerts.length = 0;
+  g.open();
+  await stale;
+  await wait(100);
+  eq('L8: a stale opening fails – the live session, the open project and its share are untouched, no alert', [(priv.info as { pid: string } | null)?.pid, priv.loaded, local.share?.pid, alerts.length], [live, true, live, 0]);
+  await ctrl.leave();
+}
+
+// L9. A colleague's project from before a restart is not reopened over a project opened meanwhile
+{
+  await seedShared('pL9', 'editor');
+  priv.pendingShared = 'pL9';
+  await switchTo(projectB());
+  loadSharedCalls = 0;
+  await ctrl.reconnect();
+  eq('L9: pendingShared dropped by loading B – reconnect opens nothing', [priv.pendingShared, loadSharedCalls, priv.session === null, local.meta.title], [null, 0, true, 'Projekt B']);
+}
+
+// L10. Collaborators' changes arriving for a session that no longer belongs to the open project are not shown
+{
+  const o = await open('editor', project());
+  ctrl.noteLoaded(projectB()); // B loaded (no leave yet)
+  local = projectB();
+  editorBlocks = clone(local.blocks);
+  applyRemoteCalls = 0;
+  await o.colleagueEdits((cp) => (cp.notes[0].text = 'od kolegy – nepatří do B'));
+  eq('L10: a remote change of the old session is not shown in B', [applyRemoteCalls, local.meta.title], [0, 'Projekt B']);
+  await ctrl.leave();
+}
+
+// L3b / L5b. B loaded WITHOUT leave() while A reads its local copy / connects (the session exists already)
+for (const where of ['local copy', 'connecting'] as const) {
+  const pid = where === 'local copy' ? 'pL3b' : 'pL5b';
+  if (where === 'local copy') await seedShared(pid, 'owner');
+  else {
+    server.set(pid, Y.encodeStateAsUpdate(seeded(sharedProject()).doc));
+    await cacheShare(pid, 'owner');
+    connectivity.report(true);
+  }
+  local = ownerOf(pid);
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  const before = await stored(pid);
+  const q0 = await outbox(pid);
+  const g = where === 'local copy' ? pauseLoadPersisted() : gate();
+  if (where === 'connecting') ftGate.set(pid, g.wait);
+  pushCalls = 0;
+  applyRemoteCalls = 0;
+  conflictCopies.length = 0;
+  const opening = ctrl.openCloud(pid, true);
+  await wait(50);
+  await switchTo(projectB(), false);
+  g.open();
+  const result = await opening;
+  await wait(300);
+  ftGate.delete(pid);
+  eq(`L${where === 'local copy' ? '3b' : '5b'}: B loaded without leave() while A ${where === 'local copy' ? 'read its local copy' : 'connected'} – nothing of A written or shown, B not copied`, [result, pushCalls, applyRemoteCalls, conflictCopies.length, (await stored(pid)) === before || where === 'connecting', (await outbox(pid)) - q0, local.meta.title, priv.session === null], [false, 0, 0, 0, true, 0, 'Projekt B', true]);
+  if (where === 'connecting') {
+    connectivity.report(false);
+    server.delete(pid);
+  }
+}
+
+// L11. The user leaves (e.g. "Opustit") while a shared project is being opened: the opening ends
+{
+  await seedShared('pL11', 'editor');
+  showOtherProject();
+  ctrl.noteLoaded(local);
+  const g = pauseShareInfo('pL11');
+  loadSharedCalls = 0;
+  const opening = ctrl.openCloud('pL11');
+  await wait(20);
+  await ctrl.leave();
+  g.open();
+  await opening;
+  eq('L11: leave() during the opening – nothing opened afterwards', [loadSharedCalls, priv.session === null, local.meta.title], [0, true, 'Můj jiný projekt']);
+}
+
+// L8b. A stale opening FAILS (offline, nothing stored) while another session is live: no leave, no alert
+{
+  const live = 'pL8y';
+  await seedShared(live, 'owner');
+  local = ownerOf(live);
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  const g = pauseShareInfo('pL8none'); // nothing cached -> throws once released
+  const stale = ctrl.openCloud('pL8none');
+  await wait(20);
+  await ctrl.openCloud(live, true);
+  const s = priv.session;
+  alerts.length = 0;
+  g.open();
+  await stale;
+  await wait(100);
+  eq('L8b: a stale opening that fails leaves the live session alone, no alert', [priv.session === s, priv.loaded, alerts.length], [true, true, 0]);
+  await ctrl.leave();
+}
+
+// L12. A session that no longer belongs to the open project doesn't block reconnecting the new one
+{
+  await open('editor', project()); // session of an earlier project
+  const pid = 'pL12';
+  await seedShared(pid, 'owner');
+  const f = ownerOf(pid);
+  ctrl.noteLoaded(f); // the owner's shared project B is loaded now
+  local = f;
+  editorBlocks = clone(f.blocks);
+  await ctrl.reconnect();
+  eq('L12: reconnect replaces the stale session with the open project’s live copy', [(priv.info as { pid: string } | null)?.pid, priv.loaded], [pid, true]);
+  await ctrl.leave();
+}
+
+// L13. Guest opened from the local copy: the shown project belongs to the session -> colleagues' changes are shown
+{
+  const pid = 'pL13';
+  const S = seeded(sharedProject());
+  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await cacheShare(pid, 'editor');
+  showOtherProject();
+  ctrl.noteLoaded(local);
+  await ctrl.openCloud(pid);
+  const doc = priv.session!.engine.doc;
+  const col = new SyncEngine();
+  Y.applyUpdate(col.doc, Y.encodeStateAsUpdate(doc));
+  const cp = col.read(clone(local));
+  cp.notes[0].text = 'nová poznámka kolegy';
+  const sv = Y.encodeStateVector(doc);
+  col.pushData(cp);
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(col.doc, sv), REMOTE_ORIGIN);
+  await wait(120);
+  eq('L13: guest – a colleague change is shown (the session belongs to the loaded shared project)', local.notes[0]?.text, 'nová poznámka kolegy');
+  await ctrl.leave();
+}
+
+// L14. "Deleted" reported by a session other than the current one never ends the current session
+{
+  await open('editor', project());
+  const s = priv.session;
+  const other = (priv as unknown as { events(m: () => unknown): { gone(): void } }).events(() => ({}));
+  other.gone();
+  await wait(50);
+  eq('L14: gone() of another (stopped) session – the current session stays', priv.session === s, true);
+  await ctrl.leave();
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

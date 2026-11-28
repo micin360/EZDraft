@@ -154,6 +154,34 @@ export class CloudController {
   private markGen = new Map<string, number>();
   /** Mark reads / writes of this window, in order. */
   private markIO: Promise<unknown> = Promise.resolve();
+  /**
+   * Openings of a session (D-033): `leave()` and every new opening make older ones stale; `loads`
+   * counts the projects loaded in the app (main.ts loadProject -> noteLoaded, which runs before the
+   * open project changes, with no wait in between). An opening goes on after a wait only while both
+   * are unchanged – otherwise it would write / show its project in another one.
+   */
+  private openSeq = 0;
+  private loads = 0;
+  /** `loads` of the project the current session belongs to (-1 = none). */
+  private sessionLoads = -1;
+
+  /** The current session belongs to the open project (no other project was loaded since). */
+  private belongs(): boolean {
+    return this.sessionLoads === this.loads;
+  }
+
+  /** A stale opening ends: its session is stopped, nothing else is touched. */
+  private async stale(s: CollabSession | null): Promise<false> {
+    await this.abandon(s);
+    return false;
+  }
+
+  /** Stops a session of a stale opening without sending anything (loaded = false, D-032). */
+  private async abandon(s: CollabSession | null) {
+    if (!s) return;
+    if (this.session === s) await this.leave();
+    else await s.stop().catch(() => undefined);
+  }
 
   /** Local changes may be sent to the shared document. */
   private get canSend(): boolean {
@@ -206,7 +234,8 @@ export class CloudController {
 
   /** Reopens the live copy of the open project (owner) or a colleague's project after a restart. */
   async reconnect() {
-    if (!this.user || this.session) return;
+    // A session that belongs to an earlier project (switched meanwhile) doesn't block it.
+    if (!this.user || (this.session && this.belongs())) return;
     const share = this.host.project().share;
     if (share && share.owner === this.user.uid) await this.openCloud(share.pid, true);
     else if (this.pendingShared) await this.openCloud(this.pendingShared);
@@ -320,12 +349,18 @@ export class CloudController {
     };
   }
 
-  private events() {
+  /** Session events; `mine` = the session they come from – events of any other (stopped) session are ignored. */
+  private events(mine: () => CollabSession | null = () => this.session) {
+    const current = () => {
+      const s = this.session;
+      return s && s === mine() ? s : null;
+    };
     return {
       remote: () => {
-        const s = this.session;
+        const s = current();
         // Safe read-only mode: nothing is read, applied or sent until the session is opened again.
-        if (!s || this.remoteApplyFailed) return;
+        // A session that doesn't belong to the open project (switched while opening) shows nothing.
+        if (!s || this.remoteApplyFailed || !this.belongs()) return;
         // Outgoing: local changes not yet pushed go first, so nothing of ours is overwritten – but
         // only once the open document shows this session (before that it isn't the shared state).
         if (this.canSend) {
@@ -350,10 +385,12 @@ export class CloudController {
         }
       },
       peers: (p: Peer[]) => {
+        if (!current()) return;
         renderAvatars(this.presenceEl, p);
         this.cursors.set(p);
       },
       status: (st: 'online' | 'offline' | 'error', m?: string) => {
+        if (!current()) return;
         // The safe read-only mode stays visible whatever the connection does.
         if (this.remoteApplyFailed) this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
         // A failed read of collaborators' changes stays visible until they are read successfully again
@@ -362,6 +399,7 @@ export class CloudController {
         else this.setStatus(st, m);
       },
       gone: () => {
+        if (!current()) return; // a stopped session's "deleted" must never end the current one
         const pid = this.info?.pid;
         const own = this.info?.role === 'owner';
         void this.leave().then(() => {
@@ -372,6 +410,7 @@ export class CloudController {
   }
 
   async leave() {
+    this.openSeq++; // any opening still waiting is stale now (D-033)
     const s = this.session;
     if (!s) return;
     clearTimeout(this.dataTimer);
@@ -382,6 +421,7 @@ export class CloudController {
       s.pushData(this.host.project());
     }
     this.session = null;
+    this.sessionLoads = -1;
     this.info = null;
     this.loaded = false;
     this.remoteReadError = null;
@@ -401,11 +441,24 @@ export class CloudController {
 
   /** Local real-time session between windows of this browser (?collab=room[&host]) – for testing. */
   async startLocal(room: string, isHost: boolean) {
+    const loads = this.loads;
     await this.leave();
-    const s = new CollabSession(new LocalTransport(room), 'editor', this.me(), this.events());
+    const op = ++this.openSeq;
+    const live = () => this.openSeq === op && this.loads === loads;
+    if (!live()) return;
+    let mine: CollabSession | null = null;
+    const s = new CollabSession(new LocalTransport(room), 'editor', this.me(), this.events(() => mine));
+    mine = s;
     this.session = s;
+    this.sessionLoads = loads;
     this.loaded = false;
-    await s.start(isHost ? this.host.project() : undefined);
+    try {
+      await s.start(isHost ? this.host.project() : undefined);
+    } catch (e) {
+      if (!live()) return void (await this.abandon(s));
+      throw e;
+    }
+    if (!live()) return void (await this.abandon(s));
     if (s.isEmpty()) {
       await this.leave();
       void notify(`V místnosti „${room}“ zatím nikdo není. Otevřete ji nejdřív v okně s parametrem &host.`);
@@ -414,6 +467,7 @@ export class CloudController {
     this.info = { pid: null, title: `Místnost ${room}`, role: 'editor', link: 'edit', local: true, ownerName: '' };
     try {
       this.host.loadShared(s.read(this.host.project()), this.info.title);
+      this.sessionLoads = this.loads; // the room's project is the open one now
     } catch (e) {
       // The room's content could not be shown: leave without sending the local project.
       await this.leave();
@@ -432,10 +486,20 @@ export class CloudController {
    * `own`: the owner opening their own shared project (it keeps its location; changes made in the
    * file outside the session are merged in instead of being overwritten).
    */
-  async openCloud(pid: string, own = false) {
-    if (!this.user) return void notify('Nejdřív se přihlaste účtem Google.');
+  async openCloud(pid: string, own = false): Promise<boolean> {
+    if (!this.user) {
+      void notify('Nejdřív se přihlaste účtem Google.');
+      return false;
+    }
+    const user = this.user;
+    let loads = this.loads; // before leave(): a project loaded while leaving makes this opening stale
     await this.leave();
+    const op = ++this.openSeq;
+    // Still the opening the user wants: no newer opening / leave, no other project loaded (D-033).
+    const live = () => this.openSeq === op && this.loads === loads;
     this.pendingShared = null;
+    if (!live() || (own && this.host.project().share?.pid !== pid)) return false;
+    let s: CollabSession | null = null;
     try {
       // Share info: from the server when possible, otherwise the cached copy (offline).
       const cached = (await getDoc(`share:${pid}`))?.info as { info: CloudProjectInfo; role: Role } | undefined;
@@ -443,16 +507,20 @@ export class CloudController {
       let role: Role;
       try {
         if (!connectivity.online) throw new Error('offline');
-        ({ info, role } = await joinCloudProject(this.user, pid));
+        ({ info, role } = await joinCloudProject(user, pid));
         await putDoc({ key: `share:${pid}`, info: { info, role } });
       } catch (e) {
         if (/neexistuje|smazán|vypnul|přístup/.test(errMsg(e))) throw e;
         if (!cached) throw new Error('Jste offline a tento sdílený projekt zatím v zařízení uložený není.');
         ({ info, role } = cached);
       }
+      if (!live()) return false;
 
-      const s = new CollabSession(new FirestoreTransport(pid, this.user, role !== 'viewer'), role, this.me(), this.events(), pid);
+      let mine: CollabSession | null = null;
+      s = new CollabSession(new FirestoreTransport(pid, user, role !== 'viewer'), role, this.me(), this.events(() => mine), pid);
+      mine = s;
       this.session = s;
+      this.sessionLoads = loads;
       this.loaded = false;
       this.info = { pid, title: info.title, role, link: info.link, local: false, ownerName: info.ownerName };
       this.host.setReadOnly(role === 'viewer');
@@ -460,26 +528,37 @@ export class CloudController {
       // Own project: the "canvas unknown" marks are read alongside the local copy (no extra wait).
       const gen = this.markGen.get(pid) ?? 0;
       const [persisted, keepCanvas] = await Promise.all([s.loadPersisted(), own ? this.canvasMarks(pid) : new Set<CanvasCollection>()]);
+      if (!live()) return this.stale(s);
       if (persisted) {
         // Instant, works offline.
         s.markReady();
         if (own) this.reconcileOwner(s, keepCanvas);
-        else this.host.loadShared(s.read(newProject()), info.title);
+        else {
+          this.host.loadShared(s.read(newProject()), info.title);
+          loads = this.sessionLoads = this.loads; // the shared project is the open one now
+        }
         this.setStatus(connectivity.online ? 'online' : 'offline');
         void s.connectInBackground().then(() => this.renderStatus());
       } else {
         if (!connectivity.online) throw new Error('Jste offline a tento sdílený projekt zatím v zařízení uložený není.');
         await s.start();
+        if (!live()) return this.stale(s);
         this.setStatus('online');
         if (own) {
           const file = this.host.project();
           const server = s.read(file);
           // No common history with this device: never overwrite the file silently.
-          if (!sameShared(file, server)) await this.host.saveConflictCopy(file);
+          if (!sameShared(file, server)) {
+            await this.host.saveConflictCopy(file);
+            if (!live()) return this.stale(s);
+          }
           // Collaborators' changes may have arrived (and been shown) while the copy was being saved:
           // show the latest state, never the older `server` read.
           this.applyRemote(s.read(file));
-        } else this.host.loadShared(s.read(newProject()), info.title);
+        } else {
+          this.host.loadShared(s.read(newProject()), info.title);
+          loads = this.sessionLoads = this.loads;
+        }
       }
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
@@ -488,10 +567,14 @@ export class CloudController {
       this.host.stateChanged();
       this.renderStatus();
       this.renderAccount();
+      return true;
     } catch (e) {
+      // A stale opening never touches the newer session or the project open now.
+      if (!live()) return this.stale(s);
       await this.leave();
-      if (/neexistuje|smazán/.test(errMsg(e))) return this.sharedGone(pid, own);
-      void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
+      if (/neexistuje|smazán/.test(errMsg(e))) await this.sharedGone(pid, own);
+      else void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
+      return false;
     }
   }
 
@@ -502,6 +585,10 @@ export class CloudController {
    * other windows are taken over.
    */
   noteLoaded(p: Project) {
+    // Another project is open now: openings still waiting are stale, a colleague's project from
+    // before a restart is not reopened over it (D-033).
+    this.loads++;
+    this.pendingShared = null;
     const pid = p.share?.pid;
     if (!pid) return;
     const unknown = new Set<CanvasCollection>();
@@ -569,8 +656,8 @@ export class CloudController {
   private async sharedGone(pid: string, own: boolean) {
     await CollabSession.forget(pid);
     if (own) {
-      // Sharing ended elsewhere – keep working with the project file.
-      this.host.setShare(null);
+      // Sharing ended elsewhere – keep working with the project file (only if it is still open).
+      if (this.host.project().share?.pid === pid) this.host.setShare(null);
     } else {
       void notify('Sdílení tohoto projektu skončilo (vlastník ho ukončil). Vaše místní kopie zůstává otevřená – uložit si ji můžete přes Soubor → Uložit jako.');
     }
@@ -582,11 +669,17 @@ export class CloudController {
     if (this.info && !this.info.local) return this.openShare();
     try {
       const p = this.host.project();
+      const loads = this.loads;
       const eng = new SyncEngine();
       eng.seed(p);
       const title = p.meta.title.trim() || 'Bez názvu';
       const pid = await createCloudProject(this.user, title, Y.encodeStateAsUpdate(eng.doc));
       eng.doc.destroy();
+      // Another project was opened meanwhile: the new live copy belongs to nobody – delete it.
+      if (this.loads !== loads || this.host.project() !== p) {
+        await deleteCloudProject(pid).catch(() => undefined);
+        return;
+      }
       this.host.setShare({ pid, owner: this.user.uid });
       await this.openCloud(pid, true);
       this.openShare();

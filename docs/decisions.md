@@ -44,6 +44,12 @@ Selže-li `applyRemote`, relace přejde do bezpečného režimu jen pro čtení 
 **D-032 – Odesílání až po načtení** · 2026-11-18 · platí · `src/cloud/controller.ts`
 Lokální obsah se do sdíleného dokumentu neodešle, dokud se sdílený projekt úspěšně nenačte (`loaded`); příchozí změny se přitom dál čtou a zobrazují. Vlastník po uložení konfliktní kopie zobrazí nejnovější stav (nové čtení).
 
+**D-033 – Otevírání sdíleného projektu je zrušitelné (F7)** · 2026-11-28 · platí · `src/cloud/controller.ts`, `src/cloud/session.ts`
+Každé otevírání (`openCloud`, `startLocal`, `startSharing`) má pořadové číslo; `leave()`, nové otevírání i načtení jiného projektu (`noteLoaded`) ho zneplatní. Po každém čekání se ověří, že je pořád aktuální – jinak se tiše zruší: nic nezapíše, nezobrazí, nesmaže `share` ani lokální kopii a zastaví svou relaci (žádný běžící posluchač Firestore). Přerušené zahájení sdílení smaže právě vytvořenou živou kopii. Události zastavené relace se ignorují. Doplňuje D-030 – D-032 a D-040.
+
+**D-034 – Soubor vlastníka sleduje sdílený projekt (F6)** · 2026-11-28 · platí
+(a) Po zobrazení změn kolegů se vlastníkův soubor uloží (lokálně po 1,5 s, na Google Disku po 5 s klidu); konfliktní kopie musí být uložená, jinak se sdílený stav nezobrazí. (b) Zařízení si pamatuje otisk naposledy synchronizovaného obsahu (`synced:<pid>` v IndexedDB, bez migrace a bez změny formátu souboru). Při otevření: změnil se jen soubor → přehraje se; jen sdílená kopie → zobrazí se; obojí, nebo chybí otisk a soubor je novější → soubor se uloží jako konfliktní kopie a zobrazí se sdílený stav (nic se automaticky neslučuje ani nemaže). Dodání: F7 → F6a → F6b, každý PR s vlastní G4.
+
 ## Beat Board – Plátno (G1 schváleno 2026-11-20)
 
 **D-050 – Plátno jako třetí pohled** · 2026-11-20 · platí
