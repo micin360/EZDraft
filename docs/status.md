@@ -60,6 +60,8 @@ Z plánu 1a vynecháno (nahrazeno nebo odloženo): referenční JSON převodu st
 
 - `npm install` (závislosti nejsou v repozitáři).
 - `.env.local` s konfigurací Firebase a Google OAuth se do repozitáře záměrně nedává – zkopírovat ručně (šablona `.env.example`); bez něj aplikace běží plně offline.
-- Postup přes větve a PR podle D-012: Claude pushuje jen na větev `claude/…`; slučování do `main` dělá uživatel. Po sloučení PR aktualizovat lokální klon (`git pull origin main`).
+- Postup přes větve a PR podle D-012 na všech zařízeních: každé zařízení má vlastní klon, práce jen ve větvích `claude/…`, nic nezůstává jen na disku; slučování do `main` dělá uživatel. Po sloučení PR na každém zařízení `git pull origin main`.
+- `.env.local` se kopíruje ručně na každé zařízení zvlášť (nikdy přes Git ani GitHub).
+- Kontrola synchronizace při startu relace: `.claude/hooks/sync-check.mjs` (jen čte stav a hlásí ho); zapojení v `.claude/settings.json` (`hooks.SessionStart`) dělá uživatel.
 - Cloudové prostředí „EZDraft“ (Claude Code na webu): setup script instaluje knihovny pro Tauri, `npm ci` a předstahuje Rust crates; síť jen registry balíčků; bez proměnných a secrets. Ověřeno 2026-11-28 (testy, build, `cargo check --offline`).
 - Specializovaní agenti a `CLAUDE.md` se načítají jen při startu relace.
