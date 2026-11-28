@@ -38,6 +38,7 @@ EZDraft (v souborech a identifikátorech zatím „AIDraft“ – **název ani i
 - `docs/decisions.md` – **schválená rozhodnutí a principy**; nesmíš navrhnout nic, co je porušuje, aniž bys to výslovně označil jako změnu rozhodnutí.
 - `docs/product/ideas.md` – zásobník nápadů a jejich stav.
 - `docs/research/competitors.md` – dosavadní výzkum konkurence (s daty a zdroji).
+- `docs/status.md` – rozpracovaná práce, otevřené otázky a známá rizika.
 
 ## Produktové zásady (platí pro každý návrh)
 

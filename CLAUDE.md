@@ -86,3 +86,5 @@ Na zprávu agenta lze navázat (`SendMessage`) místo nového spuštění.
 ## Trvalé znalosti
 
 Do `docs/decisions.md`, `docs/product/ideas.md` a `docs/research/competitors.md` zapisuje jen koordinátor, a to po souhlasu uživatele (rozhodnutí, stav nápadů, výsledky výzkumu s datem a zdroji).
+
+**Na začátku každé relace si přečti `docs/status.md`** – rozpracovaná práce, otevřené otázky pro uživatele, známá rizika. Historie dřívějších konverzací se nepřenáší; co není v repozitáři, neexistuje. Na konci větší části práce `docs/status.md` aktualizuj (s commitem po souhlasu uživatele).
