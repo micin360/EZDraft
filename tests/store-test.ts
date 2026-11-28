@@ -532,7 +532,17 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   store.changed();
   store.changed(5000);
   await wait(1700);
-  eq('changed(5000) never postpones a save already due sooner', [writes() !== w0, files.get(pathOf('Zpozdeni'))!.includes('Lokální úprava.')], [true, true]);
+  eq('a collaborators\' change (5 s) never slows down a local edit (1.5 s)', [writes() !== w0, files.get(pathOf('Zpozdeni'))!.includes('Lokální úprava.')], [true, true]);
+  // Saved once things are quiet: three edits 0.8 s apart -> not saved in between, saved 1.5 s after the last
+  const wq = writes();
+  for (let i = 0; i < 3; i++) {
+    open.blocks = [...open.blocks, { id: `q${i}`, type: 'action', text: `Psaní ${i}.` }];
+    store.changed();
+    await wait(800);
+  }
+  const during = writes() !== wq;
+  await wait(1000);
+  eq('autosave after a quiet moment: not while edits keep coming, then once with all of them', [during, files.get(pathOf('Zpozdeni'))!.includes('Psaní 2.')], [false, true]);
   // Alone, the longer delay is used: not written after 1.7 s, written after 5 s
   const w1 = writes();
   open.blocks = [...open.blocks, { id: 'z2', type: 'action', text: 'Změna kolegy.' }];
@@ -558,6 +568,22 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   store.changed();
   await store.save();
   eq('a real difference: merged (nothing lost) and reported', [dialogs.length - d1, files.get(pathOf('Zpozdeni'))!.includes('Z jiného zařízení.')], [1, true]);
+}
+
+// Switching the project while an autosave was pending: autosave keeps working for the next one
+{
+  writeFile(pathOf('Prvni'), JSON.stringify(projectNamed('Prvni', 'První.')));
+  writeFile(pathOf('Druhy'), JSON.stringify(projectNamed('Druhy', 'Druhý.')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Prvni'));
+  open.blocks = [...open.blocks, { id: 'p1', type: 'action', text: 'Nedokončené.' }];
+  store.changed(); // pending, not yet saved
+  await openFromPath(pathOf('Druhy'));
+  open.blocks = [...open.blocks, { id: 'd1', type: 'action', text: 'Úprava druhého.' }];
+  store.changed();
+  await wait(1700);
+  eq('after switching with a pending autosave, the next project is autosaved', files.get(pathOf('Druhy'))!.includes('Úprava druhého.'), true);
 }
 
 eq('no network request was made', network, 0);

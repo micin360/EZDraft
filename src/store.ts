@@ -96,8 +96,8 @@ export class ProjectStore {
   loc: Location = { kind: 'memory' };
   name = 'Bez názvu';
   private timer = 0;
-  /** When the scheduled autosave is due (Unix ms). */
-  private dueAt = 0;
+  /** Quiet time before the pending autosave (the shortest asked for since the last save). */
+  private quietMs = AUTOSAVE_DELAY;
   private saving: Promise<boolean> | null = null;
   private again = false;
   pending = false;
@@ -168,21 +168,20 @@ export class ProjectStore {
   }
 
   /**
-   * Something in the project changed – autosave shortly (`delayMs`: e.g. longer for collaborators'
-   * changes on Google Drive). A save already due sooner is never postponed.
+   * Something in the project changed – autosave once things are quiet for a moment: `delayMs` after
+   * the last change (e.g. longer for collaborators' changes on Google Drive). While changes keep
+   * coming the shortest delay asked for since the last save is used (a local edit is never slowed
+   * down by a collaborator's change).
    */
   changed(delayMs = AUTOSAVE_DELAY) {
     if (!this.autosaves) return;
     this.pending = true;
-    const due = Date.now() + delayMs;
-    if (!this.timer || due < this.dueAt) {
-      clearTimeout(this.timer);
-      this.dueAt = due;
-      this.timer = window.setTimeout(() => {
-        this.timer = 0;
-        void this.save();
-      }, delayMs);
-    }
+    this.quietMs = this.timer ? Math.min(this.quietMs, delayMs) : delayMs;
+    clearTimeout(this.timer);
+    this.timer = window.setTimeout(() => {
+      this.timer = 0;
+      void this.save();
+    }, this.quietMs);
     this.host.changed();
   }
 

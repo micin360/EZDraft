@@ -1700,5 +1700,68 @@ async function colleagueChange(edit: (cp: Project) => void) {
   server.delete(pid);
 }
 
+// M5 / M6. The conflict copy fails WHILE a colleague's change arrives: the own version stays shown and
+// nothing is saved; the local copy created by this opening is dropped (the next opening tries again)
+{
+  const pid = 'pM5';
+  const S = seeded(sharedProject());
+  server.set(pid, Y.encodeStateAsUpdate(S.doc));
+  await cacheShare(pid, 'owner');
+  connectivity.report(true);
+  local = ownerOf(pid);
+  local.blocks[1].text = 'Moje verze ze souboru.';
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  conflictOk = false;
+  fileChangedCalls = 0;
+  pushCalls = 0;
+  duringConflictCopy = async () => {
+    await colleagueChange((cp) => cp.blocks.push({ id: 'k9', type: 'action', text: 'Kolega píše během otevírání.' }));
+  };
+  const r = await ctrl.openCloud(pid, true);
+  duringConflictCopy = null;
+  conflictOk = true;
+  await wait(100);
+  eq('M5: colleague change during a failed conflict copy – own version shown, nothing saved or sent', [r, local.blocks[1].text, local.blocks.some((b) => b.id === 'k9'), fileChangedCalls, pushCalls], [false, 'Moje verze ze souboru.', false, 0, 0]);
+  eq('M6: the local copy this opening created is gone – the next opening keeps the own version again', await stored(pid), null);
+  connectivity.report(false);
+  server.delete(pid);
+}
+
+// M7. Safe mode (showing the changes failed): the owner's file is not saved
+{
+  const pid = 'pM7';
+  await seedShared(pid, 'owner');
+  local = ownerOf(pid);
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await ctrl.openCloud(pid, true);
+  fileChangedCalls = 0;
+  failApply = true;
+  uncaught.length = 0;
+  await colleagueChange((cp) => (cp.notes[0].text = 'změna, kterou nejde zobrazit'));
+  failApply = false;
+  eq('M7: showing failed -> safe mode, the file is not saved', [fileChangedCalls, readOnly], [0, true]);
+  await ctrl.leave();
+}
+
+// M8. Opening with the shared copy newer than the file: the shown shared state is saved to the file
+// once the opening is done (not during it)
+{
+  const pid = 'pM8';
+  await seedShared(pid, 'owner');
+  const f = ownerOf(pid);
+  f.blocks[1].text = 'Starší verze v souboru.';
+  f.rev = { updatedAt: 1, version: 1 }; // older than the local shared copy -> the shared copy wins
+  local = f;
+  editorBlocks = clone(f.blocks);
+  ctrl.noteLoaded(f);
+  fileChangedCalls = 0;
+  fileOnDisk = null;
+  await ctrl.openCloud(pid, true);
+  eq('M8: shared copy newer – shown, and the file is saved with it after the opening', [local.blocks[1].text, fileChangedCalls, (fileOnDisk as Project | null)?.blocks[1].text], ['Jana čeká na vlak.', 1, 'Jana čeká na vlak.']);
+  await ctrl.leave();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
