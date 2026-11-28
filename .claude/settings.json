@@ -22,5 +22,18 @@
       "Bash(npm install*)",
       "Bash(npm i *)"
     ]
+  },
+    "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/sync-check.mjs\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
   }
 }
