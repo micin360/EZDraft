@@ -6,6 +6,8 @@
  *                share:<pid>    cached share info + role (open a shared project offline)
  *                base:<locKey>  last content synchronised with a file / Drive + its version
  *                cache:<locKey> latest local content of a Drive project (open it offline)
+ *                canvas-unknown:<pid>:<bpos|btype>  own shared project's file was loaded without this
+ *                               canvas section – its absence is no deletion (D-060 (1), cloud/controller)
  *  sync_queue  outbox of changes not yet delivered to the server (Firestore / Google Drive),
  *              sent in chronological order by the background sync engine.
  */

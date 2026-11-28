@@ -285,6 +285,40 @@ eq('late joiner', texts(C.read(newProject())), texts(A.read(pa)));
     a.pushData(none);
     eq('canvas: known and empty -> positions and types deleted', [a.doc.getMap('bpos').size, a.doc.getMap('btype').size], [0, 0]);
   }
+  // keepCanvas (D-060 (1)): the owner's file loaded without the canvas, one card moved -> a KNOWN but
+  // incomplete section; replayed with keepCanvas it deletes nothing of the shared canvas
+  {
+    const { a, b, s, pa } = pair();
+    const bpAll = [...a.doc.getMap<string>('bpos').keys()].sort();
+    const bt = entries(a, 'btype');
+    eq('keepCanvas: precondition – the document has positions of several cards', bpAll.length >= 2, true);
+    const partial = clone(pa);
+    partial.beatBoard.canvas = { pos: { k0: { x: 70, y: 80 } } }; // only the moved card; types unknown
+    const ctl = clone(partial);
+    a.pushData(partial, new Set(['bpos']));
+    s();
+    eq('keepCanvas: every other position stays, the moved one is written (also in the replica)', [
+      [...a.doc.getMap<string>('bpos').keys()].sort(),
+      a.doc.getMap<string>('bpos').get('k0'),
+      [...b.doc.getMap<string>('bpos').keys()].sort(),
+      b.doc.getMap<string>('bpos').get('k0'),
+      entries(a, 'btype') === bt,
+    ], [bpAll, '{"x":70,"y":80}', bpAll, '{"x":70,"y":80}', true]);
+    // Control: the same push WITHOUT keepCanvas deletes the others – the bug this guards against
+    const { a: a2, pa: pa2 } = pair();
+    const partial2 = clone(pa2);
+    partial2.beatBoard.canvas = ctl.beatBoard.canvas;
+    a2.pushData(partial2);
+    eq('keepCanvas control: without it the other positions are deleted', [...a2.doc.getMap<string>('bpos').keys()], ['k0']);
+    // Only the canvas is protected: deleting a beat and a note still goes through
+    const { a: a3, pa: pa3 } = pair();
+    const p3 = clone(pa3);
+    p3.beatBoard.canvas = { pos: { k0: { x: 1, y: 1 } } };
+    p3.beatBoard.beats = p3.beatBoard.beats.filter((x) => x.id !== 'k5');
+    p3.beatBoard.beats.find((x) => x.id === 'k6')!.title = 'změněno';
+    a3.pushData(p3, new Set(['bpos', 'btype']));
+    eq('keepCanvas: other collections are not protected (beat deleted, beat changed as usual)', [a3.doc.getMap('beats').has('k5'), beat(a3.read(pa3), 'k6').title], [false, 'změněno']);
+  }
   // Old app version (frozen v1) in the same document
   {
     const n = new SyncEngine();

@@ -22,8 +22,8 @@ Dodávka 1a je v `main`. Otázky z G4 kontroly 1a rozhodnuty 2026-11-28 → D-06
 
 | PR | Obsah | Stav |
 |---|---|---|
-| A | Ctrl+= / − zoomují plátno; dvojklik a „Nová … zde“ do linky pod kurzorem (`laneForPoint`); Tab / Shift+Tab ven z plátna (`tabTarget`); návrat fokusu po zavření kontextového menu (všechna menu) | hotovo, G4 prošla (2 nezávislé kontroly, 9 mutací zabito, ověřeno v prohlížeči) |
-| B | Chyba 3 varianta (a+): značka `canvas-unknown:<pid>:<bpos|btype>` v IndexedDB, `pushData(..., keepCanvas)`, smazání značky až po uložení souboru (`store.saveCurrent`) | implementace (větev `claude/epic-franklin-cht8ye-prb`) |
+| A | Ctrl+= / − zoomují plátno; dvojklik a „Nová … zde“ do linky pod kurzorem (`laneForPoint`); Tab / Shift+Tab ven z plátna (`tabTarget`); návrat fokusu po zavření kontextového menu (všechna menu) | v `main` (micin360/EZDraft#3) |
+| B | Chyba 3 varianta (a+): značka `canvas-unknown:<pid>:<bpos|btype>` v IndexedDB, `pushData(..., keepCanvas)`, smazání značky až po uložení souboru (`store.saveCurrent(still)` – před uložením se ověří relace / projekt / počet načtení) | hotovo, G4 prošla (2 nezávislé kontroly, 20 mutací zabito, napojení v `main.ts` ověřeno v prohlížeči) |
 | C1 | Dotyk a pero: „Vybrat“ (zůstává zapnuté), dlaň u pera, dvojí menu, dlouhý stisk i perem (D-060 (5)) | čeká |
 | C2 | Automatický posun u okraje (přesun i laso), tažení ukotvené ve světových souřadnicích | čeká |
 | D | Spodní list přes plátno s táhlem (D-060 (6)) – před implementací znovu naplánovat; nápověda „?“, prázdný stav s „Vytvořit kartičku“; ruční ověření mazacího dialogu v Tauri | čeká |
@@ -34,7 +34,15 @@ Otevřené body z G4 kontroly PR A (neblokující, k rozhodnutí uživatele):
 - Kontextové menu ve scénáři (contenteditable) fokus nevrací – po Esc zmizí kurzor v textu (stejně jako dřív).
 - Napojení na DOM (klávesy, `showContextMenu`) nemá automatický test; ověřováno ručně / Playwright.
 
-Mimo rozsah (data-sync, k posouzení): vlastníkův soubor sdíleného projektu zůstává pozadu za sdílenou kopií, dokud vlastník sám něco neupraví (`applyRemoteProject` neukládá).
+Známá omezení PR B (přijato jako součást varianty a+, D-060 (1)):
+- Dvě okna / karty se stejným projektem: okno, které uloží úplné plátno, smaže značku v IndexedDB i za druhé okno; to může později uložit svůj neúplný stav a po restartu chyba 3 nastane.
+- Projekt bez umístění (`memory`): značka se nikdy nesmaže; offline smazání pozice / typu vlastníkem se při přehrání neodešle.
+- Kartička smazaná vlastníkem offline pod ochranou: její pozice / typ zůstanou ve sdíleném dokumentu jako neviditelní sirotci.
+- Jiné zařízení s novou verzí uloží neúplný soubor (synchronizovaná složka / Drive) → `merge3` může pozice ztratit (značka je jen v zařízení).
+
+**Starší rizika mimo 1b (nalezla G4 kontrola PR B, odvozeno z kódu, neověřeno testem) – doporučeno jako samostatný úkol R2:**
+- **F6 (vysoké):** změny kolegů se do souboru vlastníka neukládají (`applyRemoteProject` nevolá `store.changed`). Po restartu a offline úpravě souboru `reconcileOwner` přehraje soubor a smaže kolegovy položky (beaty, poznámky, text) – obecná podoba chyby 3 pro všechny kolekce.
+- **F7 (vysoké):** závod v `openCloud` při přepnutí projektu – `reconnect` po otevření A čeká na server, uživatel mezitím otevře B, `reconcileOwner` pak vezme projekt B a může ho přehrát do sdíleného dokumentu A.
 
 ### Další etapy
 

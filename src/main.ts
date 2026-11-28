@@ -286,6 +286,7 @@ const cloud = new CloudController({
     setDirty(true);
   },
   openHub: () => hub.show(),
+  saveCurrent: (still) => store.saveCurrent(still),
   saveConflictCopy: async (p) => {
     // A version that can't be merged automatically is kept as its own project – never lost.
     const name = `${store.name} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
@@ -595,6 +596,8 @@ function failOpen(o: OpenAttempt) {
 }
 
 function loadProject(p: Project) {
+  // Before any edit: an own shared project loaded without the canvas gets the mark (D-060 (1)).
+  cloud.noteLoaded(p);
   state.project = p;
   document.body.dataset.pageSize = p.pageSize;
   editor.load(p.blocks);
