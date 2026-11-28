@@ -586,6 +586,23 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('after switching with a pending autosave, the next project is autosaved', files.get(pathOf('Druhy'))!.includes('Úprava druhého.'), true);
 }
 
+// D-035: a file changed by another device with a similar edit – merged without duplicated text
+{
+  writeFile(pathOf('Slouceni'), JSON.stringify(projectNamed('Slouceni', 'Ahoj ')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Slouceni'));
+  const disk = JSON.parse(files.get(pathOf('Slouceni'))!) as Project;
+  disk.blocks[1].text = 'Ahoj XYZ';
+  disk.blocks.push({ id: 'jine', type: 'action', text: 'Z druhého zařízení.' });
+  writeFile(pathOf('Slouceni'), JSON.stringify(disk));
+  open.blocks = open.blocks.map((b) => (b.id === 'b2' ? { ...b, text: 'Ahoj XYZW' } : b));
+  store.changed();
+  await store.save();
+  const saved = JSON.parse(files.get(pathOf('Slouceni'))!) as Project;
+  eq('merged save: the similar edit once (not duplicated), the other device\'s element kept, shown the same', [saved.blocks.find((b) => b.id === 'b2')?.text, saved.blocks.some((b) => b.id === 'jine'), open.blocks.find((b) => b.id === 'b2')?.text], ['Ahoj XYZW', true, 'Ahoj XYZW']);
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

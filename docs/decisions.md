@@ -51,6 +51,9 @@ Každé otevírání (`openCloud`, `startLocal`, `startSharing`) má pořadové 
 **D-034 – Soubor vlastníka sleduje sdílený projekt (F6)** · 2026-11-28 · platí
 (a) Po zobrazení změn kolegů se vlastníkův soubor uloží (lokálně po 1,5 s, na Google Disku po 5 s klidu); konfliktní kopie musí být uložená, jinak se sdílený stav nezobrazí. (b) Zařízení si pamatuje otisk naposledy synchronizovaného obsahu (`synced:<pid>` v IndexedDB, bez migrace a bez změny formátu souboru). Při otevření: změnil se jen soubor → přehraje se; jen sdílená kopie → zobrazí se; obojí, nebo chybí otisk a soubor je novější → soubor se uloží jako konfliktní kopie a zobrazí se sdílený stav (nic se automaticky neslučuje ani nemaže). Dodání: F7 → F6a → F6b, každý PR s vlastní G4.
 
+**D-035 – Slučování verzí projektu bez zdvojení a ztráty (merge3)** · 2026-11-28 · platí · `src/local/merge.ts`
+Slučování dvou verzí (soubor změněný jiným zařízením / programem, Google Disk) zůstává 3cestné vůči společné bázi; struktura scénáře (pořadí, nové / smazané bloky) jako dosud, ale text, synopse, typ a barva bloku se určí po blocích podle id: změněná jen jedna strana → ta; obě stejně → jednou; jedna úprava obsahuje druhou → delší (i za cenu vrácení záměrně smazaného kousku); obě různě na stejném místě → obě za sebou (nic se neztratí, uživatel opraví ručně). Stejně po polích i položky ostatních kolekcí (poznámky a odpovědi, Bible, titulní strana, rozpočet, plán, Beat Board): změna jedné strany vyhraje, seznamy s `id` se sjednotí, texty se slučují jako výše, opravdový konflikt ne-textové hodnoty → vyhraje lokální strana. Smazání na jedné a úprava na druhé straně u kolekcí → úprava přežije; u bloků scénáře smazání vyhraje (obnova smazaného + upraveného bloku nebyla schválena). Výsledek je deterministický. Vlastní porovnání textu, bez nové závislosti.
+
 ## Beat Board – Plátno (G1 schváleno 2026-11-20)
 
 **D-050 – Plátno jako třetí pohled** · 2026-11-20 · platí
