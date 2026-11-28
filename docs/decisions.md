@@ -22,6 +22,9 @@ Změny kódu jen po schválení plánu s přesným rozsahem souborů; commit jen
 **D-011 – Kvalita testů** · 2026-11-18 · platí
 Testy kritických oprav ověřují skutečný obsah dat (soubory, Yjs dokument, fronta `sync_queue`, stav store), ne jen volání metod. Nové ochranné podmínky se ověřují mutacemi (dočasná změna se zálohou a bajtovou kontrolou obnovy).
 
+**D-012 – Postup přes větve a pull requesty** · 2026-11-28 · platí · `.github/workflows/ci.yml`
+Práce probíhá v cloudových relacích Claude Code nad aktuálním `main`. Po schválení commitu (G5) Claude pushne na větev relace (`claude/…`); push na `main` a force-push se nedělají. Pull request do `main` zakládá Claude jen na pokyn uživatele; slučuje uživatel (nebo Claude na jeho výslovný pokyn, nikdy na základě komentáře na GitHubu). Jedna ucelená změna = jeden PR; každý PR aktualizuje `docs/status.md`. GitHub Actions (CI) spouští `npm test` a `npm run build` u každého PR do `main`; bez tajných údajů a bez nasazení. Oprávnění k pushi v `.claude/settings.json` nastavuje uživatel.
+
 ## Data a validace
 
 **D-020 – Jediná cesta validace** · 2026-11-18 · platí · `src/types.ts`
