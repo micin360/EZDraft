@@ -414,13 +414,18 @@ export class SyncEngine {
     this.shadowOrder = dom.map((b) => b.id).join('\n');
   }
 
-  /** Pushes local changes of everything except the script text (board, notes, revisions …). */
-  pushData(p: Project) {
+  /**
+   * Pushes local changes of everything except the script text (board, notes, revisions …).
+   * `keepCanvas`: canvas collections whose local section is known but may be incomplete – the owner's
+   * file was loaded without the canvas (saved by an older app version) and cards were moved / typed
+   * before the shared document was shown (D-060 (1)). Like an unknown section: written, nothing deleted.
+   */
+  pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
     const cur = projectEntries(p);
     // A canvas section that is unknown (project last saved by an app version without the canvas,
     // e.g. in a merge or a file replayed by the owner) deletes nothing: its absence is not a deletion.
     const canvas = p.beatBoard.canvas;
-    const keep = new Set<string>();
+    const keep = new Set<string>(keepCanvas);
     if (!canvas?.pos) keep.add('bpos');
     if (!canvas?.type) keep.add('btype');
     this.doc.transact(() => {
@@ -440,6 +445,9 @@ export class SyncEngine {
     }, LOCAL_ORIGIN);
   }
 }
+
+/** Shared collections of the Beat Board canvas (positions, card types). */
+export type CanvasCollection = 'bpos' | 'btype';
 
 /**
  * Applies the local change shadow -> local onto the shared text. If a collaborator edited the

@@ -6,6 +6,8 @@ import { CollabSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
+import { layout, moveCards } from '../src/canvas';
+import { setCardTypes } from '../src/story';
 
 // controller.ts reads the Vite environment (cloud config) when it is loaded; the tests run without Vite.
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -160,6 +162,10 @@ let failLoad = false;
 let readOnly = false;
 const conflictCopies: Project[] = [];
 let duringConflictCopy: (() => Promise<void>) | null = null;
+/** What host.saveCurrent wrote (the file at the project's location) and whether it succeeds. */
+const savedFiles: Project[] = [];
+let saveOk = true;
+let duringSave: (() => Promise<void> | void) | null = null;
 const host = {
   editor: { getBlocks: () => editorBlocks.map((b) => ({ ...b })), selectionInfo: () => null },
   paperWrap: fakeEl(),
@@ -196,6 +202,12 @@ const host = {
   async saveConflictCopy(pp: Project) {
     conflictCopies.push(clone(pp));
     await duringConflictCopy?.();
+  },
+  async saveCurrent(still: () => boolean) {
+    await duringSave?.();
+    if (!still() || !saveOk) return false;
+    savedFiles.push(clone(local));
+    return true;
   },
 };
 const ctrl = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
@@ -473,9 +485,9 @@ CollabSession.prototype.pushBlocks = function (this: CollabSession, b: Block[]) 
   pushCalls++;
   return origPushBlocks.call(this, b);
 };
-CollabSession.prototype.pushData = function (this: CollabSession, pr: Project) {
+CollabSession.prototype.pushData = function (this: CollabSession, pr: Project, keep?: ReadonlySet<'bpos' | 'btype'>) {
   pushCalls++;
-  return origPushData.call(this, pr);
+  return origPushData.call(this, pr, keep);
 };
 
 connectivity.report(false); // A–D: offline, opened from the local copy
@@ -578,6 +590,306 @@ connectivity.report(false); // A–D: offline, opened from the local copy
   ], ['Ze souboru staré verze.', true]);
   eq('K3: the shown project has the positions again', [local.beatBoard.canvas.pos, local.beatBoard.canvas.type], [{ k: { x: 120, y: -40 } }, { k: 'turn' }]);
   await ctrl.leave();
+}
+
+// K4–K9. Chyba 3 (D-060 (1), variant a+): the owner's file was last saved by an OLD version (no canvas),
+// the owner moves / retypes ONE card offline (the section becomes known but incomplete), then the
+// shared project is opened -> the colleagues' positions / types must survive – also after a restart.
+const { canvasMarkKey } = await import('../src/cloud/session');
+const markRows = async (pid: string) => [!!(await getDoc(canvasMarkKey(pid, 'bpos'))), !!(await getDoc(canvasMarkKey(pid, 'btype')))];
+const memMarks = (c: Ctrl, pid: string) => [...((c as unknown as { canvasUnknown: Map<string, Set<string>> }).canvasUnknown.get(pid) ?? [])].sort();
+/** A shared project with three cards placed and typed by the team. */
+const teamCanvas = () => {
+  const pr = sharedProject();
+  for (const k of ['k1', 'k2', 'k3']) pr.beatBoard.beats.push({ id: k, title: k.toUpperCase(), text: '', color: '', laneId: 'lane1', start: Number(k[1]), length: 4, comments: [] });
+  pr.beatBoard.canvas = { pos: { k1: { x: 100, y: 10 }, k2: { x: 400, y: 20 }, k3: { x: 700, y: 30 } }, type: { k2: 'note', k3: 'turn' } };
+  return pr;
+};
+async function seedCanvas(pid: string, pr = teamCanvas()) {
+  const S = seeded(pr);
+  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await cacheShare(pid, 'owner');
+  return S;
+}
+/** The owner's file as an old app version saved it: no canvas, newer than the local shared copy. */
+const oldFile = (pid: string, pr = teamCanvas()): Project => {
+  const f = clone(pr);
+  delete (f.beatBoard as { canvas?: unknown }).canvas;
+  f.share = { pid, owner: 'u1' };
+  f.rev = { updatedAt: Date.now() + 60_000, version: 2 };
+  return f;
+};
+/** The owner's offline edits with the real canvas functions: k1 moved and typed "note". */
+const editOffline = (p: Project) => {
+  moveCards(p.beatBoard, layout(p.beatBoard), ['k1'], 50, 0);
+  setCardTypes(p.beatBoard, ['k1'], 'note');
+  p.rev = { updatedAt: Date.now() + 120_000, version: (p.rev?.version ?? 0) + 1 };
+};
+const canvasOf = (d: Y.Doc) => ({
+  bpos: Object.fromEntries([...d.getMap<string>('bpos').entries()].sort()),
+  btype: Object.fromEntries([...d.getMap<string>('btype').entries()].sort()),
+});
+const k1Moved = () => {
+  const p = normalizeProject(oldFile('x'));
+  editOffline(p);
+  return JSON.stringify(p.beatBoard.canvas.pos!.k1);
+};
+const EXPECT = () => ({
+  bpos: { k1: k1Moved(), k2: '{"x":400,"y":20}', k3: '{"x":700,"y":30}' },
+  btype: { k1: '{"t":"note"}', k2: '{"t":"note"}', k3: '{"t":"turn"}' },
+});
+
+// K4. One app run: load (mark), edit offline, open the shared project
+{
+  const pid = 'pK4';
+  const S = await seedCanvas(pid);
+  const docBefore = JSON.parse(dump(S.doc)) as Record<string, unknown>;
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  savedFiles.length = 0;
+  saveOk = true;
+  ctrl.noteLoaded(local);
+  await wait(30);
+  const marked = await markRows(pid);
+  editOffline(local);
+  eq('K4: precondition – the offline edit made the section known with only k1', [Object.keys(local.beatBoard.canvas.pos!), Object.keys(local.beatBoard.canvas.type!)], [['k1'], ['k1']]);
+  eq('K4: loading the old file stored the marks (IndexedDB + memory)', [marked, memMarks(ctrl, pid)], [[true, true], ['bpos', 'btype']]);
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  const doc = priv.session!.engine.doc;
+  eq('K4: shared document keeps k2 / k3 and has the owner’s k1 change', canvasOf(doc), EXPECT());
+  const after = JSON.parse(dump(doc)) as Record<string, unknown>;
+  const changed = Object.keys({ ...docBefore, ...after }).filter((k) => JSON.stringify(after[k]) !== JSON.stringify(docBefore[k])).sort();
+  eq('K4: compared with before, exactly bpos/k1 and btype/k1 changed (nothing deleted)', changed, ['bpos/k1', 'btype/k1']);
+  const st = await stored(pid);
+  eq('K4: the copy stored on the device (y:pid) has all three too', [st?.includes('"bpos/k2"'), st?.includes('"bpos/k3"'), st?.includes('"btype/k3"')], [true, true, true]);
+  eq('K4: the open project shows the complete canvas', [Object.keys(local.beatBoard.canvas.pos!).sort(), Object.entries(local.beatBoard.canvas.type!).sort()], [['k1', 'k2', 'k3'], [['k1', 'note'], ['k2', 'note'], ['k3', 'turn']]]);
+  eq('K4: the file was saved once with the complete canvas, then the marks were dropped', [savedFiles.length, Object.keys(savedFiles[0]?.beatBoard.canvas.pos ?? {}).sort(), await markRows(pid), memMarks(ctrl, pid)], [1, ['k1', 'k2', 'k3'], [false, false], []]);
+  // K7. No endless writes: nothing changed -> nothing written, nothing queued
+  const q = await outbox(pid);
+  const d0 = dump(doc);
+  ctrl.changed();
+  await wait(250);
+  ctrl.changed();
+  await wait(250);
+  const col = new SyncEngine();
+  Y.applyUpdate(col.doc, Y.encodeStateAsUpdate(doc));
+  let colWrites = 0;
+  col.doc.on('update', () => colWrites++);
+  col.pushData(col.read(clone(local)));
+  eq('K7: afterwards no further writes (document, outbox, a colleague replica)', [dump(doc) === d0, await outbox(pid), colWrites], [true, q, 0]);
+  await ctrl.leave();
+
+  // K5b. The protection does not stay forever: with the complete file, an offline "back to Scéna" is sent
+  setCardTypes(local.beatBoard, ['k2'], 'scene');
+  local.rev = { updatedAt: Date.now() + 600_000, version: 9 };
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  eq('K5b: marks gone -> the owner’s own type removal reaches the document', [priv.session!.engine.doc.getMap('btype').has('k2'), priv.session!.engine.doc.getMap('bpos').size], [false, 3]);
+  await ctrl.leave();
+}
+
+// K4R. Restart: run 1 loads the old file (mark in IndexedDB) and edits offline; run 2 (a new controller,
+// same device database) opens the shared project – with and without loading the file again
+for (const reload of [true, false]) {
+  const pid = reload ? 'pK4R' : 'pK4R2';
+  await seedCanvas(pid);
+  const run1 = normalizeProject(oldFile(pid));
+  ctrl.noteLoaded(run1);
+  await wait(30);
+  editOffline(run1); // autosaved to the file
+  const ctrl2 = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
+  (ctrl2 as unknown as { user: unknown }).user = { uid: 'u1', name: 'Eva', email: '', photo: null };
+  local = normalizeProject(clone(run1)); // run 2 reads the (now partial) file
+  editorBlocks = clone(local.blocks);
+  if (reload) ctrl2.noteLoaded(local);
+  saveOk = true;
+  await ctrl2.openCloud(pid, true);
+  await wait(150);
+  const s2 = (ctrl2 as unknown as { session: CollabSession }).session;
+  eq(`K4R${reload ? '' : ' (no noteLoaded in run 2)'}: after a restart the colleagues' positions / types survive`, canvasOf(s2.engine.doc), EXPECT());
+  await ctrl2.leave();
+}
+
+// K5a. Saving fails -> the marks stay; the next run (partial file) is still protected
+{
+  const pid = 'pK5a';
+  await seedCanvas(pid);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  editOffline(local);
+  saveOk = false;
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  eq('K5a: not saved -> marks kept (IndexedDB + memory)', [await markRows(pid), memMarks(ctrl, pid)], [[true, true], ['bpos', 'btype']]);
+  await ctrl.leave();
+  saveOk = true;
+  // The colleagues meanwhile can't be seen; a restart with the still partial file: the marks protect it
+  const partial = normalizeProject(oldFile(pid));
+  editOffline(partial);
+  partial.rev = { updatedAt: Date.now() + 900_000, version: 5 };
+  const ctrl3 = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
+  (ctrl3 as unknown as { user: unknown }).user = { uid: 'u1', name: 'Eva', email: '', photo: null };
+  local = partial;
+  editorBlocks = clone(local.blocks);
+  await ctrl3.openCloud(pid, true);
+  await wait(150);
+  const s3 = (ctrl3 as unknown as { session: CollabSession }).session;
+  eq('K5a: next run, partial file replayed again – still nothing deleted', canvasOf(s3.engine.doc), EXPECT());
+  await ctrl3.leave();
+}
+
+// K5c. The project is loaded again (unknown canvas) while the file is being saved -> the marks stay
+{
+  const pid = 'pK5c';
+  await seedCanvas(pid);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  editOffline(local);
+  saveOk = true;
+  duringSave = () => ctrl.noteLoaded(normalizeProject(oldFile(pid)));
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  duringSave = null;
+  eq('K5c: loaded again during the save -> marks kept', [await markRows(pid), memMarks(ctrl, pid)], [[true, true], ['bpos', 'btype']]);
+  await ctrl.leave();
+}
+
+// K6. No resurrection: a colleague deleted card k2 on the server; the owner's local copy is older.
+// The protected replay must not bring k2's position / type back once the server state arrives.
+{
+  const pid = 'pK6';
+  const S = await seedCanvas(pid);
+  const srv = new SyncEngine();
+  Y.applyUpdate(srv.doc, Y.encodeStateAsUpdate(S.doc));
+  const sp = srv.read(teamCanvas());
+  sp.beatBoard.beats = sp.beatBoard.beats.filter((b) => b.id !== 'k2');
+  delete sp.beatBoard.canvas.pos!.k2;
+  delete sp.beatBoard.canvas.type!.k2;
+  srv.pushData(sp);
+  eq('K6: precondition – k2 is gone on the server', [srv.doc.getMap('beats').has('k2'), srv.doc.getMap('bpos').has('k2'), srv.doc.getMap('btype').has('k2')], [false, false, false]);
+  server.set(pid, Y.encodeStateAsUpdate(srv.doc));
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  editOffline(local);
+  await ctrl.openCloud(pid, true);
+  await wait(100);
+  connectivity.report(true);
+  await wait(300);
+  const doc = priv.session!.engine.doc;
+  eq('K6: after the server state arrived, k2 is nowhere (no resurrection)', [doc.getMap('beats').has('k2'), doc.getMap('bpos').has('k2'), doc.getMap('btype').has('k2')], [false, false, false]);
+  eq('K6: …and the owner’s k1 change is there', [doc.getMap<string>('bpos').get('k1'), doc.getMap<string>('btype').get('k1')], [k1Moved(), '{"t":"note"}']);
+  await ctrl.leave();
+  const st = await stored(pid);
+  eq('K6: nor in the copy stored on the device', [st?.includes('"beats/k2"'), st?.includes('"bpos/k2"'), st?.includes('"btype/k2"')], [false, false, false]);
+  connectivity.report(false);
+  server.delete(pid);
+}
+
+// K5d / K5e. Leaving the session / switching the project while the file is being saved -> marks stay
+for (const how of ['leave', 'switch'] as const) {
+  const pid = how === 'leave' ? 'pK5d' : 'pK5e';
+  await seedCanvas(pid);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  editOffline(local);
+  saveOk = true;
+  duringSave =
+    how === 'leave'
+      ? () => ctrl.leave()
+      : () => {
+          showOtherProject(); // another project is open now (not shared)
+        };
+  savedFiles.length = 0;
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  duringSave = null;
+  eq(`K5${how === 'leave' ? 'd: session left' : 'e: other project opened'} during the save -> nothing saved, marks kept`, [savedFiles.length, await markRows(pid), memMarks(ctrl, pid)], [0, [true, true], ['bpos', 'btype']]);
+  await ctrl.leave();
+}
+
+// K5f. A file with only one canvas part (positions known, types missing) -> only that part is marked
+for (const missing of ['type', 'pos'] as const) {
+  const pid = missing === 'type' ? 'pK5f' : 'pK5g';
+  await seedCanvas(pid);
+  const f = oldFile(pid);
+  f.beatBoard.canvas = missing === 'type' ? { pos: clone(teamCanvas().beatBoard.canvas.pos) } : { type: clone(teamCanvas().beatBoard.canvas.type) };
+  local = normalizeProject(f);
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  eq(`K5${missing === 'type' ? 'f: types missing -> only btype' : 'g: positions missing -> only bpos'} marked`, [await markRows(pid), memMarks(ctrl, pid)], missing === 'type' ? [[false, true], ['btype']] : [[true, false], ['bpos']]);
+  editOffline(local);
+  const movedK1 = JSON.stringify(local.beatBoard.canvas.pos!.k1);
+  saveOk = false; // keep the marks: this test is about what gets marked and protected
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  saveOk = true;
+  eq(`K5${missing === 'type' ? 'f' : 'g'}: the missing part is protected in the document`, canvasOf(priv.session!.engine.doc), { ...EXPECT(), bpos: { ...EXPECT().bpos, k1: movedK1 } });
+  await ctrl.leave();
+}
+
+// K5h. An own shared project WITHOUT marks (complete canvas): opening it saves nothing extra
+{
+  const pid = 'pK5h';
+  await seedCanvas(pid);
+  local = normalizeProject({ ...clone(teamCanvas()), share: { pid, owner: 'u1' }, rev: { updatedAt: 1, version: 1 } });
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  savedFiles.length = 0;
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  eq('K5h: no marks -> no extra save of the file', [await markRows(pid), savedFiles.length], [[false, false], 0]);
+  await ctrl.leave();
+}
+
+// K8. Sharing ended: the marks are forgotten with the local copy
+{
+  const pid = 'pK8';
+  await putDoc({ key: canvasMarkKey(pid, 'bpos') });
+  await putDoc({ key: canvasMarkKey(pid, 'btype') });
+  await CollabSession.forget(pid);
+  eq('K8: forget(pid) removes the marks', await markRows(pid), [false, false]);
+}
+
+// K9. IndexedDB fails for the marks: the same run is still protected (memory)
+{
+  const pid = 'pK9';
+  await seedCanvas(pid);
+  const docs = db.docs as unknown as { get: unknown; put: unknown };
+  const [oget, oput] = [docs.get, docs.put];
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  const isMark = (k: unknown) => String((k as { key?: string })?.key ?? k).startsWith('canvas-unknown:');
+  docs.get = function (this: unknown, k: unknown) {
+    if (isMark(k)) throw new Error('IndexedDB nedostupná');
+    return (oget as (k: unknown) => unknown).call(this, k);
+  };
+  docs.put = function (this: unknown, r: unknown) {
+    if (isMark(r)) throw new Error('IndexedDB nedostupná');
+    return (oput as (r: unknown) => unknown).call(this, r);
+  };
+  try {
+    ctrl.noteLoaded(local);
+    await wait(30);
+    editOffline(local);
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('K9: marks can’t be stored – the colleagues’ positions / types still survive', canvasOf(priv.session!.engine.doc), EXPECT());
+    await ctrl.leave();
+  } finally {
+    docs.get = oget;
+    docs.put = oput;
+  }
 }
 
 // B. Editor: reading the shared project fails -> nothing written either

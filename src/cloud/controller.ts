@@ -14,8 +14,8 @@ import { newProject, Project } from '../types';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { CloudUser, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
-import { CollabSession } from './session';
-import { SyncEngine, SyncReadError } from './engine';
+import { canvasMarkKey, CollabSession } from './session';
+import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
 import { clientId, colorFor, LocalTransport, Peer } from './transport';
 import {
   CloudProjectInfo,
@@ -31,7 +31,7 @@ import {
   shareLink,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
-import { db, getDoc, putDoc } from '../local/db';
+import { db, deleteDocs, getDoc, putDoc } from '../local/db';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
 import { MenuItem, showContextMenu } from '../contextmenu';
@@ -54,6 +54,17 @@ export interface CloudHost {
   openHub(): void;
   /** Keeps a version that can't be merged automatically as a separate project. */
   saveConflictCopy(p: Project): Promise<void>;
+  /** Saves the open project's current content to its location if `still()` holds right before; true = saved. */
+  saveCurrent(still: () => boolean): Promise<boolean>;
+}
+
+const CANVAS_COLS: readonly CanvasCollection[] = ['bpos', 'btype'];
+
+/** The "canvas unknown" marks of a project stored on this device (missing / unreadable = none). */
+async function readCanvasMarks(pid: string): Promise<Set<CanvasCollection>> {
+  const out = new Set<CanvasCollection>();
+  for (const col of CANVAS_COLS) if (await getDoc(canvasMarkKey(pid, col))) out.add(col);
+  return out;
 }
 
 export interface SessionInfo {
@@ -132,6 +143,17 @@ export class CloudController {
    * Incoming changes are not affected (see the `remote` event).
    */
   private loaded = false;
+  /**
+   * Own shared projects (pid) whose file was loaded without (part of) the canvas – saved by an app
+   * version without it. Replaying such a file must not delete the shared positions / types it lacks
+   * (D-060 (1)). In memory (this run, also without IndexedDB) and in IndexedDB (`canvasMarkKey`,
+   * survives a restart, shared by the windows); cleared only once the complete canvas was saved.
+   */
+  private canvasUnknown = new Map<string, Set<CanvasCollection>>();
+  /** Loads per pid – a mark is cleared only if the project wasn't loaded again meanwhile. */
+  private markGen = new Map<string, number>();
+  /** Mark reads / writes of this window, in order. */
+  private markIO: Promise<unknown> = Promise.resolve();
 
   /** Local changes may be sent to the shared document. */
   private get canSend(): boolean {
@@ -435,10 +457,13 @@ export class CloudController {
       this.info = { pid, title: info.title, role, link: info.link, local: false, ownerName: info.ownerName };
       this.host.setReadOnly(role === 'viewer');
 
-      if (await s.loadPersisted()) {
+      // Own project: the "canvas unknown" marks are read alongside the local copy (no extra wait).
+      const gen = this.markGen.get(pid) ?? 0;
+      const [persisted, keepCanvas] = await Promise.all([s.loadPersisted(), own ? this.canvasMarks(pid) : new Set<CanvasCollection>()]);
+      if (persisted) {
         // Instant, works offline.
         s.markReady();
-        if (own) this.reconcileOwner(s);
+        if (own) this.reconcileOwner(s, keepCanvas);
         else this.host.loadShared(s.read(newProject()), info.title);
         this.setStatus(connectivity.online ? 'online' : 'offline');
         void s.connectInBackground().then(() => this.renderStatus());
@@ -458,6 +483,8 @@ export class CloudController {
       }
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
+      // It now has the complete shared canvas: save it to the file, then drop the marks (background).
+      if (own && keepCanvas.size && this.session === s) void this.canvasSynced(s, pid, gen).catch(() => undefined);
       this.host.stateChanged();
       this.renderStatus();
       this.renderAccount();
@@ -469,16 +496,69 @@ export class CloudController {
   }
 
   /**
+   * A project was loaded (file, Drive, backup – main.ts loadProject). An own shared project without
+   * (part of) the canvas gets the "canvas unknown" mark: in memory at once (before any edit can make
+   * the section known but incomplete), in IndexedDB in the background; marks of earlier runs and
+   * other windows are taken over.
+   */
+  noteLoaded(p: Project) {
+    const pid = p.share?.pid;
+    if (!pid) return;
+    const unknown = new Set<CanvasCollection>();
+    if (!p.beatBoard.canvas.pos) unknown.add('bpos');
+    if (!p.beatBoard.canvas.type) unknown.add('btype');
+    this.markGen.set(pid, (this.markGen.get(pid) ?? 0) + 1);
+    this.addMarks(pid, unknown);
+    this.markIO = this.markIO.then(async () => {
+      for (const col of unknown) await putDoc({ key: canvasMarkKey(pid, col) });
+      this.addMarks(pid, await readCanvasMarks(pid));
+    });
+  }
+
+  private addMarks(pid: string, cols: Set<CanvasCollection>) {
+    if (!cols.size) return;
+    const set = this.canvasUnknown.get(pid) ?? new Set<CanvasCollection>();
+    for (const c of cols) set.add(c);
+    this.canvasUnknown.set(pid, set);
+  }
+
+  /** Memory + IndexedDB marks of a pid, after this window's pending mark writes. */
+  private async canvasMarks(pid: string): Promise<Set<CanvasCollection>> {
+    await this.markIO;
+    const marks = await readCanvasMarks(pid);
+    for (const c of this.canvasUnknown.get(pid) ?? []) marks.add(c);
+    return marks;
+  }
+
+  /**
+   * The open project shows the complete shared canvas: once it is saved to the file, the marks are
+   * not needed any more. Not saved (error, no location) -> the marks stay (safe direction). Nothing
+   * saved and nothing cleared when the session or project changed or the project was loaded again.
+   * Known limit: another window of the same project may still hold the old partial content.
+   */
+  private async canvasSynced(s: CollabSession, pid: string, gen: number) {
+    // Same session and project, not loaded again meanwhile – checked before saving (never write this
+    // project into another one's location while that one is being opened) and again after.
+    const still = () => this.session === s && this.host.project().share?.pid === pid && (this.markGen.get(pid) ?? 0) === gen;
+    await this.markIO;
+    if (!still() || !(await this.host.saveCurrent(still)) || !still()) return;
+    this.canvasUnknown.delete(pid);
+    this.markIO = this.markIO.then(() => deleteDocs(canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype')));
+    await this.markIO;
+  }
+
+  /**
    * Owner: the project file may contain edits made outside the session (offline, signed out …).
    * When the file is newer than the local shared copy, its differences are replayed as local edits
-   * (and queued); otherwise the shared copy is newer and wins.
+   * (and queued); otherwise the shared copy is newer and wins. `keepCanvas`: canvas collections the
+   * file may hold only partly (see `canvasUnknown`) – nothing in them is deleted.
    */
-  private reconcileOwner(s: CollabSession) {
+  private reconcileOwner(s: CollabSession, keepCanvas: ReadonlySet<CanvasCollection>) {
     const file = this.host.project();
     const shared = s.read(file);
     if (!sameShared(file, shared) && (file.rev?.updatedAt ?? 0) > s.persistedAt) {
       s.pushBlocks(file.blocks);
-      s.pushData(file);
+      s.pushData(file, keepCanvas);
       this.applyRemote(s.read(file));
     } else {
       this.applyRemote(shared);

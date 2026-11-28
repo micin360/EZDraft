@@ -215,6 +215,18 @@ export class ProjectStore {
     return ok;
   }
 
+  /**
+   * Saves the CURRENT content. `save()` joins a save that is already running – that one may have
+   * taken older content (e.g. from before collaborators' changes were shown); this waits for it and
+   * saves again. `still`: checked right before saving – false (e.g. another project is being opened,
+   * the location may already be the new one) = nothing is saved. True = the current content is at
+   * the project's location.
+   */
+  async saveCurrent(still: () => boolean = () => true): Promise<boolean> {
+    if (this.saving) await this.saving.catch(() => false);
+    return still() ? this.save() : false;
+  }
+
   /** Writes a local file; merges first when someone else changed it since we last read / wrote it. */
   private async writeLocal(dir: string, file: string, p: Project) {
     const { writeTextFile, readTextFile, exists } = await import('@tauri-apps/plugin-fs');

@@ -17,6 +17,8 @@ const files = new Map<string, string>();
 const mtimes = new Map<string, number>();
 const dirs = new Set<string>();
 const failWrites = new Set<string>();
+/** Writes whose content contains one of these texts fail (test-only). */
+const failContent = new Set<string>();
 let failMkdir = false;
 let clock = 1000;
 const dialogs: string[] = [];
@@ -34,7 +36,9 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
       case 'plugin:fs|write_text_file': {
         const target = norm(decodeURIComponent(options!.headers!.path));
         if (failWrites.has(target)) throw new Error('zápis selhal');
-        files.set(target, dec.decode(args as unknown as Uint8Array));
+        const text = dec.decode(args as unknown as Uint8Array);
+        if ([...failContent].some((t) => text.includes(t))) throw new Error('zápis selhal');
+        files.set(target, text);
         mtimes.set(target, ++clock);
         return;
       }
@@ -466,6 +470,51 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     'Úprava ze staré verze.',
     { pos: { k1: { x: 11, y: 21 }, k2: { x: 300, y: 40 } }, type: { k1: 'turn' } },
   ]);
+}
+
+// ==================================================================== saveCurrent (D-060 (1))
+// A save already running took older content; saveCurrent must not report "saved" until the CURRENT
+// content is in the file (the cloud controller drops the "canvas unknown" marks only after that).
+{
+  failMkdir = false;
+  failWrites.clear();
+  writeFile(pathOf('Aktualni'), JSON.stringify(projectNamed('Aktualni', 'Stará verze.')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Aktualni'));
+  open.blocks = [...open.blocks, { id: 'x1', type: 'action', text: 'Obsah A.' }];
+  store.changed();
+  const running = store.save(); // takes content A
+  open = { ...open, blocks: [...open.blocks, { id: 'x2', type: 'action', text: 'Obsah B po sladění.' }] }; // a new object, as applyRemote sets it
+  const ok = await store.saveCurrent();
+  const inFile = files.get(pathOf('Aktualni'))!;
+  eq('saveCurrent during a running save: true only once the current content is in the file', [ok, inFile.includes('Obsah A.'), inFile.includes('Obsah B po sladění.')], [true, true, true]);
+  await running;
+  // The running save succeeds, saving the current content fails -> false (the marks must stay)
+  open.blocks = [...open.blocks, { id: 'x3', type: 'action', text: 'Obsah C.' }];
+  store.changed();
+  const running2 = store.save(); // takes content C
+  open = { ...open, blocks: [...open.blocks, { id: 'x4', type: 'action', text: 'Obsah D.' }] };
+  failContent.add('Obsah D.'); // only the write of the current content (D) fails
+  const ok2 = await store.saveCurrent();
+  failContent.clear();
+  eq('saveCurrent: the running save succeeded but the current content failed -> false', [await running2, ok2], [true, false]);
+  // still() false right before saving (another project is being opened): nothing is written
+  open = { ...open, blocks: [...open.blocks, { id: 'x5', type: 'action', text: 'Obsah E.' }] };
+  store.changed();
+  const before = files.get(pathOf('Aktualni'));
+  let valid = true;
+  const running3 = store.save();
+  const cur = store.saveCurrent(() => valid);
+  valid = false;
+  const ok3 = await cur;
+  await running3;
+  eq('saveCurrent: still() false before saving -> false, only the running save wrote', [ok3, files.get(pathOf('Aktualni')) !== before], [false, true]);
+  const afterRunning = files.get(pathOf('Aktualni'));
+  open = { ...open, blocks: [...open.blocks, { id: 'x6', type: 'action', text: 'Obsah F.' }] };
+  eq('saveCurrent: still() false and nothing running -> nothing written', [await store.saveCurrent(() => false), files.get(pathOf('Aktualni')) === afterRunning], [false, true]);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  eq('saveCurrent: nowhere to save (memory) -> false', await store.saveCurrent(), false);
 }
 
 eq('no network request was made', network, 0);

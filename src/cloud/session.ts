@@ -10,12 +10,18 @@
  */
 import * as Y from 'yjs';
 import type { Block, Project } from '../types';
-import { LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
+import { CanvasCollection, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
 import type { Cursor, Peer, PresenceInfo, Transport } from './transport';
 import type { Role } from './firestore';
 import { deleteDocs, deviceId, getDoc, putDoc } from '../local/db';
 import { NotReady, syncQueue } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
+
+/**
+ * IndexedDB key (table `docs`) of the mark "this own shared project's file was loaded without this
+ * canvas collection" – kept on the device until the complete canvas was saved to the file (D-060 (1)).
+ */
+export const canvasMarkKey = (pid: string, col: CanvasCollection) => `canvas-unknown:${pid}:${col}`;
 
 const PERSIST_ORIGIN = { persisted: true };
 const CHUNK_BYTES = 700_000;
@@ -132,10 +138,10 @@ export class CollabSession {
     await putDoc({ key: `y:${this.pid}`, state: Y.encodeStateAsUpdate(this.engine.doc) });
   }
 
-  /** Forgets the local copy (sharing ended). */
+  /** Forgets the local copy (sharing ended) – and the "canvas unknown" marks of the project. */
   static async forget(pid: string) {
     await syncQueue.discard('yjs', pid);
-    await deleteDocs(`y:${pid}`, `share:${pid}`);
+    await deleteDocs(`y:${pid}`, `share:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
   }
 
   // ------------------------------------------------------------------ connection
@@ -217,8 +223,8 @@ export class CollabSession {
     if (this.ready && this.canWrite) this.engine.pushBlocks(blocks);
   }
 
-  pushData(p: Project) {
-    if (this.ready && this.canWrite) this.engine.pushData(p);
+  pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
+    if (this.ready && this.canWrite) this.engine.pushData(p, keepCanvas);
   }
 
   setCursor(c: Cursor | null) {
