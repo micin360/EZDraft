@@ -977,7 +977,11 @@ export class BeatBoard {
     }
     // Canvas: its own keys (only while it has the focus); nothing of the timeline's keys below.
     if (this.mode === 'canvas') {
-      if (this.canvas.onKey(e)) return;
+      // A key the canvas used goes no further (Ctrl+= / − must not also zoom the script, D-060).
+      if (this.canvas.onKey(e)) {
+        e.stopPropagation();
+        return;
+      }
       if (e.key === 'Escape' && this.sel) this.select(null);
       return;
     }

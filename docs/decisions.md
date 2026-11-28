@@ -76,6 +76,12 @@ Typ kartičky = ikona + okraj (Scéna plný, Poznámka čárkovaný, Dějový zl
 **D-059 – Dodání etapy 1** · 2026-11-20 · platí (G2 schváleno)
 Dvě dodávky, každá s nezávislou kontrolou (G4) a schválením commitu: 1a = data, synchronizace, historie po klíčích, plátno pro myš a klávesnici; 1b = dotyk, pero, nápověda, prázdný stav. Rozsah souborů podle schváleného G2; žádná nová závislost ani migrace dat.
 
+**D-060 – Plátno: upřesnění po kontrole dodávky 1a** · 2026-11-28 · platí
+(1) Chyba 3 – soubor uložený starší verzí aplikace + offline posun kartičky + otevření sdíleného projektu smaže ve sdíleném dokumentu ostatní pozice: řeší se v 1b **variantou (a+)** – zařízení si v IndexedDB pamatuje (podle `pid`), že soubor byl načten s neznámou sekcí plátna, a při přehrání souboru vlastníka do sdíleného dokumentu se z neznámých kolekcí nic nemaže; značka se smaže po úspěšném zobrazení sdíleného stavu. Pokryje i restart aplikace; formát souboru se nemění (nový lokální klíč, žádná migrace). Do opravy riziko přijato (doplněk D-056). (2) Tab po poslední kartičce opustí plátno a přejde na ovládací panel (upřesnění U-4, přístupnost). (3) Dvojklik / dvojité klepnutí na prázdné plátno i položka menu „Nová … zde“ vytvoří kartičku v lince pod kurzorem; je-li linka skrytá filtrem, ve výchozí lince. (4) Ctrl+= / Ctrl+− zoomují plátno, když má plátno fokus; jinde (i v poli inspektoru) zoomují scénář. (5) Dlouhý stisk (400 ms) otevírá menu i perem, ne jen dotykem (doplněk D-055). (6) Inspektor v úzkém okně je spodní list **přes plátno** s táhlem (výšky cca 30 / 55 / 85 %); plátno s ním počítá při „Zobrazit vše“, posunu na kartičku a automatickém posunu (upřesnění D-058).
+
+**D-061 – Dodání 1b po částech** · 2026-11-28 · platí (mění D-059 pro 1b)
+1b se dodá jako pět PR, každý s vlastní nezávislou kontrolou (G4) a schválením commitu: A – D-060 (2)–(4) a návrat fokusu z kontextového menu (všechna menu); B – chyba 3 (a+), R2; C1 – dotyk a pero, tlačítko „Vybrat“ (zůstává zapnuté, dokud ho uživatel nevypne nebo nestiskne Esc); C2 – automatický posun u okraje (i pro laso); D – spodní list, nápověda, prázdný stav s tlačítkem „Vytvořit kartičku“, ruční ověření mazacího dialogu v Tauri. Pořadí A → C1 → C2 → D, B souběžně. Žádná nová závislost.
+
 ## Otevírání projektů
 
 **D-040 – Store nikdy nezůstane navázaný na cizí soubor** · 2026-11-18 · platí (commit `d61defd`) · `src/store.ts`, `src/main.ts`

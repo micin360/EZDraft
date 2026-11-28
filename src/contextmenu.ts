@@ -13,11 +13,48 @@ export interface MenuItem {
   action?(): void;
 }
 
+export interface MenuOptions {
+  /** Where the focus goes back after Esc / a chosen item; default = the element focused at opening
+   * (not a contenteditable – focusing it again could move its caret). false = never. */
+  returnFocus?: HTMLElement | false;
+  /** Used instead when the return element is no longer in the document (e.g. a deleted card). */
+  fallbackFocus?: HTMLElement;
+}
+
+/** Why the menu closed. */
+export type CloseReason = 'escape' | 'item' | 'outside' | 'scroll' | 'resize' | 'blur' | 'api';
+
+/** Minimal focus target, so the choice below is testable without a DOM. */
+export interface Focusable {
+  readonly isConnected: boolean;
+}
+
+/**
+ * Where the focus goes when the menu closes: back to `returnTo` (or `fallback` if it left the
+ * document) after Esc or a chosen item – the keyboard user stays where they were; nowhere (null) when
+ * the user clicked / scrolled elsewhere or the window changed – the focus is already where they put it.
+ */
+export function focusAfterClose<T extends Focusable>(reason: CloseReason, returnTo: T | null, fallback: T | null): T | null {
+  if (reason !== 'escape' && reason !== 'item') return null;
+  if (returnTo?.isConnected) return returnTo;
+  return fallback?.isConnected ? fallback : null;
+}
+
 let stack: HTMLElement[] = [];
 let listening = false;
+let returnTo: HTMLElement | null = null;
+let fallbackFocus: HTMLElement | null = null;
 
-export function showContextMenu(x: number, y: number, items: MenuItem[]) {
-  closeContextMenu();
+export function showContextMenu(x: number, y: number, items: MenuItem[], opts: MenuOptions = {}) {
+  // The focused element before this menu (if one is open, the one before that menu).
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const before = stack.some((m) => m.contains(active)) ? returnTo : active;
+  close('api');
+  returnTo =
+    opts.returnFocus === false
+      ? null
+      : (opts.returnFocus ?? (before && before !== document.body && !before.isContentEditable ? before : null));
+  fallbackFocus = opts.returnFocus === false ? null : (opts.fallbackFocus ?? null);
   openLevel(0, x, y, items);
   if (!listening) {
     listening = true;
@@ -26,8 +63,8 @@ export function showContextMenu(x: number, y: number, items: MenuItem[]) {
       document.addEventListener('pointerdown', onOutside, true);
       document.addEventListener('scroll', onScroll, true);
       window.addEventListener('keydown', onKey, true);
-      window.addEventListener('resize', closeContextMenu);
-      window.addEventListener('blur', closeContextMenu);
+      window.addEventListener('resize', onResize);
+      window.addEventListener('blur', onBlur);
     }, 0);
   }
 }
@@ -76,7 +113,8 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
       });
     } else {
       b.addEventListener('click', () => {
-        closeContextMenu();
+        // Focus back first, so an action that moves the focus itself (inspector, dialog) wins.
+        close('item');
         it.action?.();
       });
       // Hovering a plain item closes a deeper submenu.
@@ -98,25 +136,37 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
   if (level === 0) menu.querySelector<HTMLElement>('.ctx-item:not(:disabled)')?.focus({ preventScroll: true });
 }
 
+/** Closes the menu without moving the focus. */
 export function closeContextMenu() {
+  close('api');
+}
+
+function close(reason: CloseReason) {
+  const target = stack.length ? focusAfterClose(reason, returnTo, fallbackFocus) : null;
   for (const m of stack) m.remove();
   stack = [];
+  returnTo = null;
+  fallbackFocus = null;
   if (listening) {
     listening = false;
     document.removeEventListener('pointerdown', onOutside, true);
     document.removeEventListener('scroll', onScroll, true);
     window.removeEventListener('keydown', onKey, true);
-    window.removeEventListener('resize', closeContextMenu);
-    window.removeEventListener('blur', closeContextMenu);
+    window.removeEventListener('resize', onResize);
+    window.removeEventListener('blur', onBlur);
   }
+  target?.focus({ preventScroll: true });
 }
 
+const onResize = () => close('resize');
+const onBlur = () => close('blur');
+
 function onOutside(e: Event) {
-  if (!stack.some((m) => m.contains(e.target as Node))) closeContextMenu();
+  if (!stack.some((m) => m.contains(e.target as Node))) close('outside');
 }
 
 function onScroll(e: Event) {
-  if (!stack.some((m) => m.contains(e.target as Node))) closeContextMenu();
+  if (!stack.some((m) => m.contains(e.target as Node))) close('scroll');
 }
 
 function onKey(e: KeyboardEvent) {
@@ -129,7 +179,7 @@ function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     e.preventDefault();
     e.stopPropagation();
-    closeContextMenu();
+    close('escape');
   } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     const n = buttons.length;

@@ -20,16 +20,17 @@ import {
   centerOn,
   fitView,
   idsInRect,
+  laneForPoint,
   Layout,
   layout,
   MAX_ZOOM,
   MIN_ZOOM,
   moveCards,
   newCardAt,
-  nextCard,
   normRect,
   snapTo,
   Rect,
+  tabTarget,
   toScreen,
   toWorld,
   visibleIds,
@@ -284,12 +285,17 @@ export class CanvasView {
 
   /** Keys while the canvas has the focus; true = handled. */
   onKey(e: KeyboardEvent): boolean {
-    // Only while the canvas has the focus – not on its own controls (Space / Enter / arrows / Tab on
-    // a button keep their meaning).
-    if (!this.el.contains(e.target as Node) || (e.target as HTMLElement).closest('.cv-hud')) return false;
+    if (!this.el.contains(e.target as Node)) return false;
+    const mod = e.ctrlKey || e.metaKey;
+    // Ctrl/Cmd + = / − zoom the canvas (not the script) while the focus is anywhere on the canvas,
+    // its own controls included (D-060). The keys of the script zoom in main.ts, plus the numpad ones.
+    if (mod && !e.altKey && (e.code === 'Equal' || e.code === 'NumpadAdd')) return this.done(e, () => this.zoomBy(1.25));
+    if (mod && !e.altKey && (e.code === 'Minus' || e.code === 'NumpadSubtract')) return this.done(e, () => this.zoomBy(1 / 1.25));
+    // Everything else only while the canvas itself has the focus – not on its own controls (Space /
+    // Enter / arrows / Tab on a button keep their meaning).
+    if ((e.target as HTMLElement).closest('.cv-hud')) return false;
     this.hintEl.hidden = true;
     const ro = this.host.readOnly();
-    const mod = e.ctrlKey || e.metaKey;
     const sel = [...this.host.selection()];
     if (e.code === 'Space' && !mod) {
       e.preventDefault();
@@ -316,10 +322,9 @@ export class CanvasView {
     }
     if (e.key === 'Tab' && !mod && !e.altKey) {
       const cur = sel[sel.length - 1] ?? null;
-      const dir = e.shiftKey ? -1 : 1;
-      const next = nextCard(this.host.data(), cur, dir, (id) => this.visibleBeat(id));
-      // Past the last (Shift: first) card, Tab leaves the canvas (no keyboard trap, WCAG 2.1.2).
-      if (!next || (cur && next === nextCard(this.host.data(), null, dir, (id) => this.visibleBeat(id)))) return false;
+      const next = tabTarget(this.host.data(), cur, e.shiftKey ? -1 : 1, (id) => this.visibleBeat(id));
+      // Past the last (Shift: first) card, Tab leaves the canvas – to its control panel (D-060).
+      if (!next) return false;
       return this.done(e, () => {
         this.host.select([next], 'replace');
         this.reveal(next);
@@ -651,7 +656,7 @@ export class CanvasView {
           const at = toWorld(this.vp(), { x: it.x, y: it.y });
           let made = '';
           this.host.mutate((d) => {
-            made = newCardAt(d, at, this.host.laneForNew()).id;
+            made = newCardAt(d, at, this.laneUnder(d, at)).id;
           });
           if (made) this.host.select([made], 'replace');
           this.host.focusInspector();
@@ -695,7 +700,7 @@ export class CanvasView {
           action: () => {
             let made = '';
             this.host.mutate((d) => {
-              const b = newCardAt(d, at, this.host.laneForNew());
+              const b = newCardAt(d, at, this.laneUnder(d, at));
               made = b.id;
               if (t !== 'scene') (d.canvas.type ??= {})[b.id] = t;
             });
@@ -708,6 +713,13 @@ export class CanvasView {
       items.push({ label: 'Vybrat vše', hint: 'Ctrl+A', action: () => this.host.select(this.host.data().beats.filter((b) => this.host.laneVisible(b.laneId)).map((b) => b.id), 'replace') });
       items.push({ label: 'Zobrazit vše', hint: 'Shift+1', action: () => this.fit() });
     }
-    showContextMenu(r.left + x, r.top + y, items);
+    // Back to where the focus was (a card, the canvas); if that card is gone by then (e.g. deleted by
+    // a colleague while the menu was open), the canvas.
+    showContextMenu(r.left + x, r.top + y, items, { fallbackFocus: this.el });
+  }
+
+  /** Lane of a new card at a world point (see laneForPoint). */
+  private laneUnder(d: BeatBoardData, at: { x: number; y: number }): string {
+    return laneForPoint(layout(d).lanes, at.y, (id) => this.host.laneVisible(id), this.host.laneForNew());
   }
 }

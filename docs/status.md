@@ -16,31 +16,25 @@ Poslední aktualizace: 2026-11-28 · stav repozitáře: `main` = `origin/main` (
 
 Přenosný build z `10eacd8`: `C:\Users\micin\Downloads\EZDraftPortable\AIDraft.exe` (jen na počítači uživatele, ne v repozitáři).
 
-## Rozpracováno: Beat Board – Plátno, etapa 1
+## Rozpracováno: Beat Board – Plátno, etapa 1, dodávka 1b
 
-Dodávka 1a je commitnutá. **Před začátkem 1b čekají na rozhodnutí uživatele tyto otázky** (doporučení koordinátora z G4 kontroly 1a):
+Dodávka 1a je v `main`. Otázky z G4 kontroly 1a rozhodnuty 2026-11-28 → D-060. 1b se dodává po částech podle D-061 (pořadí A → C1 → C2 → D, B souběžně):
 
-1. **Chyba 3 (R2, střední závažnost, vzácná).** Vlastník má soubor naposledy uložený starší verzí aplikace, offline v něm posune jednu kartičku a pak otevře sdílený projekt → ve sdíleném dokumentu se smažou ostatní pozice kartiček (sekce `canvas` „neznámá“ se prvním zápisem stane známou). Varianty:
-   - (a) v té situaci nic nemazat – malá oprava bez změny formátu, platí jen v rámci jednoho spuštění aplikace;
-   - (b) trvalý příznak v souboru – změna formátu;
-   - (c) přijmout a zapsat do D-056.
-   - **Doporučení:** (c) teď, (a) v dodávce 1b.
-2. **Tab na plátně:** po poslední kartičce Tab opustí plátno a přejde na ovládací panel (jinak by fokus uvízl – přístupnost). Upřesnění schváleného U-4, čeká na potvrzení.
-3. **Dvojklik na plátně:** nová kartička dnes patří do vybrané linky (bez výběru do první), takže se může objevit v jiném řádku, než kam uživatel klikl. **Doporučení:** linka, ve které byl dvojklik.
-4. **Ctrl+= / Ctrl+− na plátně** dnes zoomují scénář. Mají zoomovat plátno?
+| PR | Obsah | Stav |
+|---|---|---|
+| A | Ctrl+= / − zoomují plátno; dvojklik a „Nová … zde“ do linky pod kurzorem (`laneForPoint`); Tab / Shift+Tab ven z plátna (`tabTarget`); návrat fokusu po zavření kontextového menu (všechna menu) | hotovo, G4 prošla (2 nezávislé kontroly, 9 mutací zabito, ověřeno v prohlížeči) |
+| B | Chyba 3 varianta (a+): značka `canvas-unknown:<pid>:<bpos|btype>` v IndexedDB, `pushData(..., keepCanvas)`, smazání značky až po uložení souboru (`store.saveCurrent`) | implementace (větev `claude/epic-franklin-cht8ye-prb`) |
+| C1 | Dotyk a pero: „Vybrat“ (zůstává zapnuté), dlaň u pera, dvojí menu, dlouhý stisk i perem (D-060 (5)) | čeká |
+| C2 | Automatický posun u okraje (přesun i laso), tažení ukotvené ve světových souřadnicích | čeká |
+| D | Spodní list přes plátno s táhlem (D-060 (6)) – před implementací znovu naplánovat; nápověda „?“, prázdný stav s „Vytvořit kartičku“; ruční ověření mazacího dialogu v Tauri | čeká |
 
-Odpovědi zapsat do `docs/decisions.md` (D-055 / D-056 nebo nové záznamy) a pak připravit dodávku 1b.
+Otevřené body z G4 kontroly PR A (neblokující, k rozhodnutí uživatele):
+- Shift+Tab z první kartičky přejde nejdřív na samotné plátno, ven až dalším stiskem (chování z 1a).
+- Esc v podmenu zavře celé menu (doporučení ARIA: jen podmenu).
+- Kontextové menu ve scénáři (contenteditable) fokus nevrací – po Esc zmizí kurzor v textu (stejně jako dřív).
+- Napojení na DOM (klávesy, `showContextMenu`) nemá automatický test; ověřováno ručně / Playwright.
 
-### Dodávka 1b (podle D-059 a odložených bodů z 1a)
-
-- Dotyk a pero (gesta podle D-055), tlačítko „Vybrat“, nápověda, prázdný stav.
-- Úzké okno: inspektor jako spodní list (D-058).
-- Automatický posun plochy u okraje při tažení.
-- Návrat fokusu po zavření kontextového menu (`src/contextmenu.ts` – nebyl v rozsahu 1a, potřebuje schválení rozsahu).
-- Ověřit potvrzovací dialog mazání v Tauri (v prohlížeči ověřen).
-- Případně oprava chyby 3 varianta (a).
-
-Z plánu 1a vynecháno (nahrazeno nebo odloženo): referenční JSON převodu staré volné plochy (nahrazen porovnáním se zmrazenou kopií starého kódu v `tests/fixtures/`), dev háček v `main.ts`, testy R1 a ST3.
+Mimo rozsah (data-sync, k posouzení): vlastníkův soubor sdíleného projektu zůstává pozadu za sdílenou kopií, dokud vlastník sám něco neupraví (`applyRemoteProject` neukládá).
 
 ### Další etapy
 

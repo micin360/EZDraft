@@ -10,6 +10,8 @@ import {
   fitView,
   GAP,
   idsInRect,
+  laneAt,
+  laneForPoint,
   layout,
   MAX_ZOOM,
   MIN_ZOOM,
@@ -19,6 +21,7 @@ import {
   PAD,
   pinchViewport,
   snapTo,
+  tabTarget,
   toScreen,
   toWorld,
   visibleIds,
@@ -174,6 +177,40 @@ const id = (b: BeatBoardData, t: string) => b.beats.find((x) => x.title === t)!.
   const vis = visibleIds(l, { x: 0, y: 0, zoom: 1 }, 300, PAD + CARD_H + GAP - 1, 0); // second row starts just below
   eq('culling: only cards inside the view', [...vis].map((x) => b.beats.find((y) => y.id === x)!.title).sort(), ['a', 'b']);
   eq('Tab order = story order, wraps; Shift+Tab backwards', [nextCard(b, null, 1), nextCard(b, id(b, 'f'), 1), nextCard(b, id(b, 'a'), -1)], [id(b, 'a'), id(b, 'a'), id(b, 'f')]);
+}
+
+// Tab leaves the canvas at the ends (D-060)
+{
+  const b = board();
+  const [a, c, f] = [id(b, 'a'), id(b, 'c'), id(b, 'f')];
+  eq('Tab: into the canvas = first card, Shift+Tab = last card', [tabTarget(b, null, 1), tabTarget(b, null, -1)], [a, f]);
+  eq('Tab inside the order moves on, Shift+Tab back', [tabTarget(b, a, 1), tabTarget(b, c, -1)], [id(b, 'b'), id(b, 'b')]);
+  eq('Tab past the last card / Shift+Tab before the first leaves the canvas (no wrap)', [tabTarget(b, f, 1), tabTarget(b, a, -1)], [null, null]);
+  const onlyLane1 = (x: string) => b.beats.find((y) => y.id === x)!.laneId === 'lane1';
+  eq('lane filter: the last visible card is the end', [tabTarget(b, id(b, 'd'), 1, onlyLane1), tabTarget(b, c, 1, onlyLane1)], [null, id(b, 'd')]);
+  eq('no visible card: Tab leaves at once', [tabTarget(emptyBoard(), null, 1), tabTarget(b, null, 1, () => false)], [null, null]);
+  eq('the current card is gone / filtered out: Tab enters at the first, Shift+Tab at the last', [tabTarget(b, 'neexistuje', 1), tabTarget(b, 'neexistuje', -1), tabTarget(b, id(b, 'e'), 1, onlyLane1)], [a, f, a]);
+  const one = emptyBoard();
+  const only = newBeat(one, 'lane1', 1).id;
+  eq('a single card: Tab focuses it, the next Tab leaves', [tabTarget(one, null, 1), tabTarget(one, only, 1), tabTarget(one, only, -1)], [only, null, null]);
+}
+
+// Lane under a point (double click, "Nová … zde"; D-060)
+{
+  const b = board();
+  const lanes = layout(b).lanes;
+  const mid = (i: number) => lanes[i].at + lanes[i].size / 2;
+  eq('the lane whose band holds y', [laneAt(lanes, mid(0)), laneAt(lanes, mid(1)), laneAt(lanes, mid(2))], ['lane1', 'lane2', 'lane3']);
+  eq('band edges: top edge belongs to the lane, bottom edge to the next one', [laneAt(lanes, lanes[1].at), laneAt(lanes, lanes[1].at + lanes[1].size - 0.01), laneAt(lanes, lanes[1].at + lanes[1].size)], ['lane2', 'lane2', 'lane3']);
+  eq('above the first / below the last lane: the nearest one', [laneAt(lanes, -5000), laneAt(lanes, lanes[2].at + lanes[2].size + 5000)], ['lane1', 'lane3']);
+  eq('lane 1 is taller (two rows of cards) – its second row is still lane 1', [lanes[0].size > lanes[1].size, laneAt(lanes, lanes[0].at + lanes[0].size - 1)], [true, 'lane1']);
+  eq('no lanes: null', laneAt([], 10), null);
+  const all = () => true;
+  const only1 = (l: string) => l === 'lane1';
+  eq('new card lane: the lane under the point', [laneForPoint(lanes, mid(1), all, 'lane1'), laneForPoint(lanes, mid(2), all, 'lane1')], ['lane2', 'lane3']);
+  eq('new card lane: the lane under it hidden by the filter -> the default lane', laneForPoint(lanes, mid(1), only1, 'lane1'), 'lane1');
+  eq('new card lane: the default lane hidden too -> the first visible lane (never invisible)', [laneForPoint(lanes, mid(1), only1, 'lane3'), laneForPoint(lanes, mid(0), (l) => l === 'lane3', 'lane2')], ['lane1', 'lane3']);
+  eq('new card lane: no lanes -> the default', laneForPoint([], 10, all, 'lane1'), 'lane1');
 }
 
 // Commands
