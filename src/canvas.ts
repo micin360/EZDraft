@@ -202,6 +202,40 @@ export function nextCard(b: BeatBoardData, current: string | null, dir: 1 | -1, 
   return order[(i + dir + order.length) % order.length];
 }
 
+/**
+ * Tab / Shift+Tab on the canvas: the card to focus, or null = leave the canvas (past the last card,
+ * Shift: before the first; also with no visible card) – no keyboard trap (WCAG 2.1.2, D-060).
+ */
+export function tabTarget(b: BeatBoardData, current: string | null, dir: 1 | -1, visible: (id: string) => boolean = () => true): string | null {
+  const order = sortBeats(b, b.beats.filter((x) => visible(x.id))).map((x) => x.id);
+  if (!order.length) return null;
+  const i = current ? order.indexOf(current) : -1;
+  // No (visible) current card – none selected, or it is gone / filtered out: into the canvas.
+  if (i < 0) return dir > 0 ? order[0] : order[order.length - 1];
+  const j = i + dir;
+  // Past the end: no wrap-around, the canvas is left.
+  return j < 0 || j >= order.length ? null : order[j];
+}
+
+/**
+ * Lane of a new card made at a world y (double click, "Nová … zde"; D-060): the lane under it; if the
+ * lane filter hides it, `fallback` – or, if that one is hidden too, the first visible lane (never an
+ * invisible card); no lanes = `fallback`.
+ */
+export function laneForPoint(lanes: readonly Band[], y: number, visible: (laneId: string) => boolean, fallback: string): string {
+  const id = laneAt(lanes, y);
+  if (id && visible(id)) return id;
+  if (visible(fallback)) return fallback;
+  return lanes.find((l) => visible(l.id))?.id ?? fallback;
+}
+
+/** Lane band under a world y (above the first lane = the first, below the last = the last); null = no lanes. */
+export function laneAt(lanes: readonly Band[], y: number): string | null {
+  if (!lanes.length) return null;
+  for (const l of lanes) if (y < l.at + l.size) return l.id;
+  return lanes[lanes.length - 1].id;
+}
+
 // ------------------------------------------------------------------ commands (change the data)
 
 export const snapTo = (v: number, grid = GRID) => Math.round(v / grid) * grid + 0;
