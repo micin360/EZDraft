@@ -28,7 +28,7 @@ import { DriveAuthError } from './cloud/auth';
 import { formatDate } from './identity';
 import { deleteDocs, getDoc, putDoc } from './local/db';
 import { syncQueue } from './local/syncqueue';
-import { merge3 } from './local/merge';
+import { merge3, sameShared } from './local/merge';
 
 export type Location =
   | { kind: 'local'; dir: string; file: string }
@@ -96,6 +96,8 @@ export class ProjectStore {
   loc: Location = { kind: 'memory' };
   name = 'Bez názvu';
   private timer = 0;
+  /** Quiet time before the pending autosave (the shortest asked for since the last save). */
+  private quietMs = AUTOSAVE_DELAY;
   private saving: Promise<boolean> | null = null;
   private again = false;
   pending = false;
@@ -127,6 +129,7 @@ export class ProjectStore {
 
   set(loc: Location, name: string) {
     clearTimeout(this.timer);
+    this.timer = 0;
     this.loc = loc;
     this.name = name;
     this.pending = false;
@@ -154,6 +157,7 @@ export class ProjectStore {
       return;
     }
     clearTimeout(this.timer);
+    this.timer = 0;
     this.loc = s.loc;
     this.name = s.name;
     this.savedAt = s.savedAt;
@@ -163,18 +167,28 @@ export class ProjectStore {
     else this.host.changed();
   }
 
-  /** Something in the project changed – autosave shortly. */
-  changed() {
+  /**
+   * Something in the project changed – autosave once things are quiet for a moment: `delayMs` after
+   * the last change (e.g. longer for collaborators' changes on Google Drive). While changes keep
+   * coming the shortest delay asked for since the last save is used (a local edit is never slowed
+   * down by a collaborator's change).
+   */
+  changed(delayMs = AUTOSAVE_DELAY) {
     if (!this.autosaves) return;
     this.pending = true;
+    this.quietMs = this.timer ? Math.min(this.quietMs, delayMs) : delayMs;
     clearTimeout(this.timer);
-    this.timer = window.setTimeout(() => void this.save(), AUTOSAVE_DELAY);
+    this.timer = window.setTimeout(() => {
+      this.timer = 0;
+      void this.save();
+    }, this.quietMs);
     this.host.changed();
   }
 
   /** Writes the project to its location now (Drive: to the local database + outbox). */
   async save(): Promise<boolean> {
     clearTimeout(this.timer);
+    this.timer = 0;
     if (!this.autosaves) return false;
     if (this.saving) {
       this.again = true;
@@ -239,7 +253,8 @@ export class ProjectStore {
       const now = await fsMtime(path);
       if (now !== base.version) {
         const disk = await readTextFile(path);
-        if (disk !== base.content) {
+        // Only a real difference is merged and reported (not e.g. another window saving the same content).
+        if (disk !== base.content && !sameShared(parse(disk), p)) {
           toWrite = merge3(parse(base.content), p, parse(disk));
           this.host.applyMerged(p, toWrite);
           void notify('Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny – nic se neztratilo.');
@@ -259,7 +274,7 @@ export class ProjectStore {
     const remoteVersion = await driveFileVersion(fileId);
     if (base?.version && remoteVersion && remoteVersion !== base.version && base.content) {
       const remote = await readDriveContent(fileId);
-      if (remote !== base.content) {
+      if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
         const snapshot = parse(content);
         const merged = merge3(parse(base.content), snapshot, parse(remote));
         upload = JSON.stringify(merged);

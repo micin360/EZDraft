@@ -24,6 +24,7 @@ Testy kritických oprav ověřují skutečný obsah dat (soubory, Yjs dokument, 
 
 **D-012 – Postup přes větve a pull requesty na všech zařízeních** · 2026-11-28 · platí · `.github/workflows/ci.yml`, `.claude/hooks/sync-check.mjs`
 GitHub (`main`) je jediný zdroj pravdy; platí stejně pro cloudové relace i lokální relace na každém zařízení (Windows, později macOS, iPadOS…). Každá práce začíná od aktuálního `origin/main` ve větvi `claude/…`; v `main` se přímo nepracuje. Po schválení commitu (G5) Claude pushne větev – i rozpracovanou, aby ji mohlo převzít jiné zařízení; **na žádném zařízení nezůstává necommitnutá ani nepushnutá práce**. Push na `main` a force-push se nedělají. Pull request do `main` zakládá Claude jen na pokyn uživatele; slučuje uživatel (nebo Claude na jeho výslovný pokyn, nikdy na základě komentáře na GitHubu). Jedna ucelená změna = jeden PR; každý PR aktualizuje `docs/status.md`. GitHub Actions (CI) spouští `npm test` a `npm run build` u každého PR do `main`; bez tajných údajů a bez nasazení. Kontrola při startu relace (`sync-check.mjs`) jen hlásí stav vůči GitHubu, nic nemění. Oprávnění k pushi a zapojení hooků v `.claude/settings.json` nastavuje uživatel.
+*Doplněno 2026-11-28 (pokyn uživatele):* rozpracovanou práci (implementace hotová, čeká na nezávislou kontrolu G4 nebo na další krok) Claude commitne jako „WIP: …“ a pushne na větev relace **bez dalšího ptaní**. Commit a push hotové práce a založení PR dál jen po výslovném souhlasu uživatele (G5).
 
 ## Data a validace
 

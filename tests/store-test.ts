@@ -517,6 +517,75 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('saveCurrent: nowhere to save (memory) -> false', await store.saveCurrent(), false);
 }
 
+// ==================================================================== F6a (D-034): saving after collaborators' changes
+{
+  failMkdir = false;
+  failWrites.clear();
+  writeFile(pathOf('Zpozdeni'), JSON.stringify(projectNamed('Zpozdeni', 'Výchozí.')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Zpozdeni'));
+  const writes = () => mtimes.get(pathOf('Zpozdeni'));
+  const w0 = writes();
+  // A local edit (1.5 s) followed by a collaborators' change with a longer delay: the earlier save is kept
+  open.blocks = [...open.blocks, { id: 'z1', type: 'action', text: 'Lokální úprava.' }];
+  store.changed();
+  store.changed(5000);
+  await wait(1700);
+  eq('a collaborators\' change (5 s) never slows down a local edit (1.5 s)', [writes() !== w0, files.get(pathOf('Zpozdeni'))!.includes('Lokální úprava.')], [true, true]);
+  // Saved once things are quiet: three edits 0.8 s apart -> not saved in between, saved 1.5 s after the last
+  const wq = writes();
+  for (let i = 0; i < 3; i++) {
+    open.blocks = [...open.blocks, { id: `q${i}`, type: 'action', text: `Psaní ${i}.` }];
+    store.changed();
+    await wait(800);
+  }
+  const during = writes() !== wq;
+  await wait(1000);
+  eq('autosave after a quiet moment: not while edits keep coming, then once with all of them', [during, files.get(pathOf('Zpozdeni'))!.includes('Psaní 2.')], [false, true]);
+  // Alone, the longer delay is used: not written after 1.7 s, written after 5 s
+  const w1 = writes();
+  open.blocks = [...open.blocks, { id: 'z2', type: 'action', text: 'Změna kolegy.' }];
+  store.changed(5000);
+  await wait(1700);
+  const early = writes() !== w1;
+  await wait(3600);
+  eq('changed(5000) alone: saved after 5 s, not after 1.7 s', [early, files.get(pathOf('Zpozdeni'))!.includes('Změna kolegy.')], [false, true]);
+  // Another window / program wrote the SAME content (new mtime): written without merge and without a warning
+  const same = JSON.parse(files.get(pathOf('Zpozdeni'))!) as Project;
+  same.rev = { updatedAt: 1, version: 999 }; // only local fields differ
+  writeFile(pathOf('Zpozdeni'), JSON.stringify(same));
+  const d0 = dialogs.length;
+  open.rev = open.rev; // unchanged content
+  store.changed();
+  await store.save();
+  eq('same shared content on disk (another window): no merge warning', dialogs.length - d0, 0);
+  // A real difference is still merged and reported
+  const other = JSON.parse(files.get(pathOf('Zpozdeni'))!) as Project;
+  other.blocks.push({ id: 'z3', type: 'action', text: 'Z jiného zařízení.' });
+  writeFile(pathOf('Zpozdeni'), JSON.stringify(other));
+  const d1 = dialogs.length;
+  store.changed();
+  await store.save();
+  eq('a real difference: merged (nothing lost) and reported', [dialogs.length - d1, files.get(pathOf('Zpozdeni'))!.includes('Z jiného zařízení.')], [1, true]);
+}
+
+// Switching the project while an autosave was pending: autosave keeps working for the next one
+{
+  writeFile(pathOf('Prvni'), JSON.stringify(projectNamed('Prvni', 'První.')));
+  writeFile(pathOf('Druhy'), JSON.stringify(projectNamed('Druhy', 'Druhý.')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Prvni'));
+  open.blocks = [...open.blocks, { id: 'p1', type: 'action', text: 'Nedokončené.' }];
+  store.changed(); // pending, not yet saved
+  await openFromPath(pathOf('Druhy'));
+  open.blocks = [...open.blocks, { id: 'd1', type: 'action', text: 'Úprava druhého.' }];
+  store.changed();
+  await wait(1700);
+  eq('after switching with a pending autosave, the next project is autosaved', files.get(pathOf('Druhy'))!.includes('Úprava druhého.'), true);
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

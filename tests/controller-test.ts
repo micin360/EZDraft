@@ -165,6 +165,10 @@ let onLoad: ((p: Project) => void) | null = null;
 let loadSharedCalls = 0;
 let applyRemoteCalls = 0;
 let failAfterLoad = false;
+let conflictOk = true;
+let fileChangedCalls = 0;
+/** The owner's project file as the store saved it after fileChanged (null = not saved). */
+let fileOnDisk: Project | null = null;
 let duringConflictCopy: (() => Promise<void>) | null = null;
 /** What host.saveCurrent wrote (the file at the project's location) and whether it succeeds. */
 const savedFiles: Project[] = [];
@@ -210,6 +214,12 @@ const host = {
   async saveConflictCopy(pp: Project) {
     conflictCopies.push(clone(pp));
     await duringConflictCopy?.();
+    return conflictOk;
+  },
+  // main.ts: store.changed() – the file is saved with the open project's content (taken here).
+  fileChanged() {
+    fileChangedCalls++;
+    fileOnDisk = clone(local);
   },
   async saveCurrent(still: () => boolean) {
     await duringSave?.();
@@ -1562,6 +1572,195 @@ for (const where of ['local copy', 'connecting'] as const) {
   eq('L19: stopped while queueing – start() fails, the transport is stopped, not connected', [reached, err instanceof Error, (ftStops.get(pid) ?? 0) - stopsBefore, s0.isConnected], [true, true, 1, false]);
   connectivity.report(false);
   server.delete(pid);
+}
+
+// ==================================================================== M. F6 (D-034 a): the owner's file follows
+// the shared project – collaborators' changes shown in the owner's app are saved to the file, so replaying
+// the file later (signed out, offline, after a restart) never deletes them.
+/** A colleague's change arriving in the open session (as from the network). */
+async function colleagueChange(edit: (cp: Project) => void) {
+  const doc = priv.session!.engine.doc;
+  const col = new SyncEngine();
+  Y.applyUpdate(col.doc, Y.encodeStateAsUpdate(doc));
+  const cp = col.read(clone(local));
+  edit(cp);
+  const sv = Y.encodeStateVector(doc);
+  col.pushBlocks(cp.blocks);
+  col.pushData(cp);
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(col.doc, sv), REMOTE_ORIGIN);
+  await wait(150);
+}
+
+// M1. The F6 scenario: colleague adds a block, edits text, adds a beat and a note; owner leaves, edits the
+// file offline later and opens the shared project again -> everything of the colleague is still there.
+{
+  const pid = 'pM1';
+  await seedShared(pid, 'owner');
+  local = ownerOf(pid);
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  fileOnDisk = null;
+  fileChangedCalls = 0;
+  await ctrl.openCloud(pid, true);
+  await colleagueChange((cp) => {
+    cp.blocks.push({ id: 'c1', type: 'action', text: 'Odstavec kolegy.' });
+    cp.blocks[1].text = 'Jana čeká na vlak – upravil kolega.';
+    cp.beatBoard.beats.push({ id: 'cb1', title: 'Beat kolegy', text: '', color: '', laneId: 'lane1', start: 3, length: 4, comments: [] });
+    cp.notes.push({ id: 'cn1', blockId: 'x1', start: 0, end: 4, quote: 'EXT.', tag: 'tfix', text: 'poznámka kolegy 2', author: 'Jan', created: '', draft: '', resolved: false, replies: [] });
+  });
+  eq('M1: the colleague’s change is shown and the owner’s file is saved', [local.blocks.some((b) => b.id === 'c1'), fileChangedCalls > 0, !!(fileOnDisk as Project | null)?.blocks.some((b) => b.id === 'c1')], [true, true, true]);
+  await ctrl.leave();
+  // Later: the owner opens the FILE (signed out / offline), edits it, then the shared project again.
+  const file = normalizeProject(clone((fileOnDisk as Project | null) ?? ownerOf(pid)));
+  file.blocks.push({ id: 'o1', type: 'action', text: 'Offline úprava vlastníka.' });
+  file.rev = { updatedAt: Date.now() + 600_000, version: 9 };
+  local = file;
+  editorBlocks = clone(file.blocks);
+  ctrl.noteLoaded(file);
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  const doc = priv.session!.engine.doc;
+  const d = dump(doc);
+  eq('M1: after the replay the shared project has the colleague’s block, text, beat and note AND the owner’s edit', [
+    d.includes('Odstavec kolegy.'),
+    d.includes('upravil kolega'),
+    doc.getMap('beats').has('cb1'),
+    doc.getMap('notes').has('cn1'),
+    d.includes('Offline úprava vlastníka.'),
+  ], [true, true, true, true, true]);
+  await ctrl.leave();
+}
+
+// M2. Nothing really changed (shown content equals the open project) -> no save
+{
+  const pid = 'pM2';
+  await seedShared(pid, 'owner');
+  local = ownerOf(pid);
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await ctrl.openCloud(pid, true);
+  await wait(50);
+  fileChangedCalls = 0;
+  applyRemoteCalls = 0;
+  // A real update from a colleague that sets a value to what it already is (no content change)
+  {
+    const doc = priv.session!.engine.doc;
+    const col = new SyncEngine();
+    Y.applyUpdate(col.doc, Y.encodeStateAsUpdate(doc));
+    const sv = Y.encodeStateVector(doc);
+    const notes = col.doc.getMap<string>('notes');
+    for (const [k, v] of notes.entries()) notes.set(k, v);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(col.doc, sv), REMOTE_ORIGIN);
+    await wait(150);
+  }
+  eq('M2: an update without a content change is shown but the file is not saved again', [applyRemoteCalls > 0, fileChangedCalls], [true, 0]);
+  await ctrl.leave();
+}
+
+// M3. A guest never saves (the project belongs to the colleague)
+{
+  const pid = 'pM3';
+  await seedShared(pid, 'editor');
+  showOtherProject();
+  ctrl.noteLoaded(local);
+  await ctrl.openCloud(pid);
+  fileChangedCalls = 0;
+  await colleagueChange((cp) => (cp.notes[0].text = 'změna pro hosta'));
+  eq('M3: guest – change shown, nothing saved', [local.notes[0].text, fileChangedCalls], ['změna pro hosta', 0]);
+  await ctrl.leave();
+}
+
+// M4. Online owner, no local copy, file differs: the conflict copy FAILS -> the shared state is not shown
+{
+  const pid = 'pM4';
+  const S = seeded(sharedProject());
+  server.set(pid, Y.encodeStateAsUpdate(S.doc));
+  await cacheShare(pid, 'owner');
+  connectivity.report(true);
+  local = ownerOf(pid);
+  local.blocks[1].text = 'Moje verze ze souboru.';
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  conflictOk = false;
+  conflictCopies.length = 0;
+  fileChangedCalls = 0;
+  alerts.length = 0;
+  pushCalls = 0;
+  const r = await ctrl.openCloud(pid, true);
+  conflictOk = true;
+  eq('M4: conflict copy not kept -> own version stays open, nothing saved / sent, session left, error shown', [
+    r,
+    local.blocks[1].text,
+    fileChangedCalls,
+    pushCalls,
+    priv.session === null,
+    alerts.some((a) => a.includes('konfliktní kopii')),
+  ], [false, 'Moje verze ze souboru.', 0, 0, true, true]);
+  connectivity.report(false);
+  server.delete(pid);
+}
+
+// M5 / M6. The conflict copy fails WHILE a colleague's change arrives: the own version stays shown and
+// nothing is saved; the local copy created by this opening is dropped (the next opening tries again)
+{
+  const pid = 'pM5';
+  const S = seeded(sharedProject());
+  server.set(pid, Y.encodeStateAsUpdate(S.doc));
+  await cacheShare(pid, 'owner');
+  connectivity.report(true);
+  local = ownerOf(pid);
+  local.blocks[1].text = 'Moje verze ze souboru.';
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  conflictOk = false;
+  fileChangedCalls = 0;
+  pushCalls = 0;
+  duringConflictCopy = async () => {
+    await colleagueChange((cp) => cp.blocks.push({ id: 'k9', type: 'action', text: 'Kolega píše během otevírání.' }));
+  };
+  const r = await ctrl.openCloud(pid, true);
+  duringConflictCopy = null;
+  conflictOk = true;
+  await wait(100);
+  eq('M5: colleague change during a failed conflict copy – own version shown, nothing saved or sent', [r, local.blocks[1].text, local.blocks.some((b) => b.id === 'k9'), fileChangedCalls, pushCalls], [false, 'Moje verze ze souboru.', false, 0, 0]);
+  eq('M6: the local copy this opening created is gone – the next opening keeps the own version again', await stored(pid), null);
+  connectivity.report(false);
+  server.delete(pid);
+}
+
+// M7. Safe mode (showing the changes failed): the owner's file is not saved
+{
+  const pid = 'pM7';
+  await seedShared(pid, 'owner');
+  local = ownerOf(pid);
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await ctrl.openCloud(pid, true);
+  fileChangedCalls = 0;
+  failApply = true;
+  uncaught.length = 0;
+  await colleagueChange((cp) => (cp.notes[0].text = 'změna, kterou nejde zobrazit'));
+  failApply = false;
+  eq('M7: showing failed -> safe mode, the file is not saved', [fileChangedCalls, readOnly], [0, true]);
+  await ctrl.leave();
+}
+
+// M8. Opening with the shared copy newer than the file: the shown shared state is saved to the file
+// once the opening is done (not during it)
+{
+  const pid = 'pM8';
+  await seedShared(pid, 'owner');
+  const f = ownerOf(pid);
+  f.blocks[1].text = 'Starší verze v souboru.';
+  f.rev = { updatedAt: 1, version: 1 }; // older than the local shared copy -> the shared copy wins
+  local = f;
+  editorBlocks = clone(f.blocks);
+  ctrl.noteLoaded(f);
+  fileChangedCalls = 0;
+  fileOnDisk = null;
+  await ctrl.openCloud(pid, true);
+  eq('M8: shared copy newer – shown, and the file is saved with it after the opening', [local.blocks[1].text, fileChangedCalls, (fileOnDisk as Project | null)?.blocks[1].text], ['Jana čeká na vlak.', 1, 'Jana čeká na vlak.']);
+  await ctrl.leave();
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
