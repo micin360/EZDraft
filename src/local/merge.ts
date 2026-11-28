@@ -86,61 +86,153 @@ function hunks(a: string[], b: string[], side: 0 | 1, maxD = 500): Hunk[] {
       last.t.push(...h.t);
     } else out.push({ s: h.s, e: h.e, t: [...h.t], side });
   }
+  return slideRight(a, joinOverSpace(a, out));
+}
+
+/**
+ * Changes separated only by white space are one change: otherwise the space between them could be
+ * "kept" by one diff and replaced by the other (both valid alignments), splitting the same edit
+ * differently on the two sides.
+ */
+function joinOverSpace(a: string[], hs: Hunk[]): Hunk[] {
+  const out: Hunk[] = [];
+  for (const h of hs) {
+    const last = out[out.length - 1];
+    if (last && a.slice(last.e, h.s).every((t) => /^\s+$/.test(t))) {
+      last.t.push(...a.slice(last.e, h.s), ...h.t);
+      last.e = h.e;
+    } else out.push(h);
+  }
   return out;
 }
 
 /**
- * 3-way text merge (code points – an emoji is never split). The same change on both sides counts
- * once; one region containing the other -> the larger one; really different changes in the same
- * place -> both, local first (`conflict`).
+ * A pure insertion / deletion that could sit at several places (inserting " x" before or after a
+ * space that is already there) is moved as far right as it goes – so the same edit made on both
+ * sides is always at the same place, whichever way each diff happened to align it.
+ */
+function slideRight(a: string[], hs: Hunk[]): Hunk[] {
+  for (let i = 0; i < hs.length; i++) {
+    const h = hs[i];
+    const limit = i + 1 < hs.length ? hs[i + 1].s : a.length;
+    if (h.s === h.e && h.t.length) {
+      while (h.s < limit && a[h.s] === h.t[0]) {
+        h.t.push(h.t.shift()!);
+        h.s++;
+        h.e++;
+      }
+    } else if (!h.t.length) {
+      while (h.e < limit && a[h.s] === a[h.e]) {
+        h.s++;
+        h.e++;
+      }
+    }
+  }
+  return hs;
+}
+
+/**
+ * Text as tokens: runs of letters / digits (a word), runs of white space, every other code point
+ * on its own (an emoji is never split). Diffing words aligns the same edit the same way on both
+ * sides – characters can be matched in many equally short ways.
+ */
+function tokens(t: string): string[] {
+  return t.match(/\s+|[\p{L}\p{M}\p{N}_]+|[\s\S]/gu) ?? [];
+}
+
+/** `a` is `b` with only tokens left out (every token of `a`, in order, is in `b`). */
+function isSubsequence(a: string[], b: string[]): boolean {
+  let j = 0;
+  for (const t of b) if (j < a.length && a[j] === t) j++;
+  return j === a.length;
+}
+
+/** For every token of `a`: its index in `b` (kept unchanged), or -1 (deleted / replaced). */
+function matchMap(a: string[], b: string[]): Int32Array {
+  const m = new Int32Array(a.length).fill(-1);
+  let delta = 0;
+  let i = 0;
+  for (const h of hunks(a, b, 0)) {
+    for (; i < h.s; i++) m[i] = i + delta;
+    i = h.e;
+    delta += h.t.length - (h.e - h.s);
+  }
+  for (; i < a.length; i++) m[i] = i + delta;
+  return m;
+}
+
+/**
+ * 3-way text merge (diff3 on words, see `tokens`). The text both sides left
+ * unchanged is kept; for every region between such text: changed on one side only -> that side;
+ * the same on both -> once; one contains the other -> the longer one; else both, local first
+ * (`conflict`). Changes are compared as whole regions, so the same edit made on both sides never
+ * counts twice, however the two diffs happen to align it.
  */
 export function mergeText(base: string, local: string, remote: string): { text: string; conflict: boolean } {
   if (local === remote || remote === base) return { text: local, conflict: false };
   if (local === base) return { text: remote, conflict: false };
-  const b = Array.from(base);
-  // Sorted by start; at the same start insertions (empty range) before replacements, local first.
-  const all = [...hunks(b, Array.from(local), 0), ...hunks(b, Array.from(remote), 1)].sort(
-    (x, y) => x.s - y.s || x.e - x.s - (y.e - y.s) || x.side - y.side,
-  );
+  const B = tokens(base);
+  const L = tokens(local);
+  const R = tokens(remote);
+  const mL = matchMap(B, L);
+  const mR = matchMap(B, R);
   let out = '';
-  let pos = 0;
   let conflict = false;
-  for (let i = 0; i < all.length; ) {
-    const s = all[i].s;
-    let e = all[i].e;
-    const g = [all[i++]];
-    // A cluster: overlapping changes, or two insertions at the very same point.
-    while (i < all.length && (all[i].s < e || (all[i].s === e && s === e && all[i].e === e))) {
-      e = Math.max(e, all[i].e);
-      g.push(all[i++]);
+  const resolve = (b: string, l: string, r: string) => {
+    if (l === r || r === b) return l;
+    if (l === b) return r;
+    // One contains the other (the same typing, further on one side – also with more typed in
+    // between) -> the longer one.
+    const lt = tokens(l);
+    const rt = tokens(r);
+    if (l.includes(r) || isSubsequence(rt, lt)) return l;
+    if (r.includes(l) || isSubsequence(lt, rt)) return r;
+    // One side only added something before / after the base that the other side's version already
+    // has in that place -> the other side's version (it contains that typing).
+    if (b) {
+      if (r.endsWith(b) && l.startsWith(r.slice(0, r.length - b.length))) return l;
+      if (r.startsWith(b) && l.endsWith(r.slice(b.length))) return l;
+      if (l.endsWith(b) && r.startsWith(l.slice(0, l.length - b.length))) return r;
+      if (l.startsWith(b) && r.endsWith(l.slice(b.length))) return r;
     }
-    const region = (side: 0 | 1) => {
-      let t = '';
-      let p = s;
-      for (const h of g) {
-        if (h.side !== side) continue;
-        t += b.slice(p, h.s).join('') + h.t.join('');
-        p = h.e;
-      }
-      return t + b.slice(p, e).join('');
-    };
-    const hasL = g.some((h) => h.side === 0);
-    const hasR = g.some((h) => h.side === 1);
-    const lr = region(0);
-    const rr = region(1);
-    let pick: string;
-    if (!hasR || lr === rr) pick = lr;
-    else if (!hasL) pick = rr;
-    else if (lr.includes(rr)) pick = lr;
-    else if (rr.includes(lr)) pick = rr;
-    else {
-      pick = lr + rr;
-      conflict = true;
+    // One side only added something before / after the text the other side rewrote -> both.
+    if (b) {
+      if (r.startsWith(b)) return l + r.slice(b.length);
+      if (r.endsWith(b)) return r.slice(0, r.length - b.length) + l;
+      if (l.startsWith(b)) return r + l.slice(b.length);
+      if (l.endsWith(b)) return l.slice(0, l.length - b.length) + r;
     }
-    out += b.slice(pos, s).join('') + pick;
-    pos = e;
+    // Really different: both, local first – what they have in common at the start / end once.
+    conflict = true;
+    let p = 0;
+    while (p < lt.length && p < rt.length && lt[p] === rt[p]) p++;
+    let q = 0;
+    while (q < lt.length - p && q < rt.length - p && lt[lt.length - 1 - q] === rt[rt.length - 1 - q]) q++;
+    return lt.slice(0, p).join('') + lt.slice(p, lt.length - q).join('') + rt.slice(p, rt.length - q).join('') + lt.slice(lt.length - q).join('');
+  };
+  let i = 0;
+  let l = 0;
+  let r = 0;
+  for (;;) {
+    // The next base token both sides kept.
+    let k = i;
+    while (k < B.length && !(mL[k] >= 0 && mR[k] >= 0)) k++;
+    if (k === i && k < B.length && mL[k] === l && mR[k] === r) {
+      out += B[i];
+      i++;
+      l++;
+      r++;
+      continue;
+    }
+    const le = k < B.length ? mL[k] : L.length;
+    const re = k < B.length ? mR[k] : R.length;
+    out += resolve(B.slice(i, k).join(''), L.slice(l, le).join(''), R.slice(r, re).join(''));
+    if (k >= B.length) break;
+    i = k;
+    l = le;
+    r = re;
   }
-  return { text: out + b.slice(pos).join(''), conflict };
+  return { text: out, conflict };
 }
 
 // ------------------------------------------------------------------ values
@@ -150,6 +242,15 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const hasIds = (v: unknown): v is { id: string }[] =>
   Array.isArray(v) && v.every((x) => isObj(x) && typeof x.id === 'string');
 
+const isPrim = (v: unknown) => v === null || ['string', 'number', 'boolean'].includes(typeof v);
+const isPrimList = (v: unknown): v is unknown[] => Array.isArray(v) && v.every(isPrim);
+
+/** Fields with free text written by people – merged like text (D-035); every other string is one value. */
+const FREE_TEXT = new Set([
+  'text', 'title', 'name', 'description', 'note', 'notes', 'label', 'quote', 'synopsis', 'draft',
+  'credit', 'author', 'source', 'contact', 'comment', 'summary', 'logline', 'content',
+]);
+
 /** Marker for "absent" (a key / list item that isn't there). */
 const NONE = Symbol('none');
 
@@ -158,21 +259,33 @@ const NONE = Symbol('none');
  * strings like text; a really conflicting other value -> local. Absent on one side: deleted there
  * (if the other side didn't change it) or added on the other.
  */
-export function mergeJson(base: unknown, local: unknown, remote: unknown): unknown {
+export function mergeJson(base: unknown, local: unknown, remote: unknown, key = ''): unknown {
   if (same(local, remote)) return local;
   if (same(local, base)) return remote;
   if (same(remote, base)) return local;
   if (local === NONE || remote === NONE) return local === NONE ? remote : local; // deleted vs changed: the change
   if (typeof local === 'string' && typeof remote === 'string') {
-    return mergeText(typeof base === 'string' ? base : '', local, remote).text;
+    // Only free text is merged as text; ids, dates, times, types, colours, images … are one value.
+    return FREE_TEXT.has(key) ? mergeText(typeof base === 'string' ? base : '', local, remote).text : local;
   }
   if (isObj(local) && isObj(remote)) {
     const b = isObj(base) ? base : {};
+    const own = (o: Record<string, unknown>, k: string) => Object.prototype.hasOwnProperty.call(o, k);
     const out: Record<string, unknown> = {};
     for (const k of new Set([...Object.keys(local), ...Object.keys(remote)])) {
-      const v = mergeJson(k in b ? b[k] : NONE, k in local ? local[k] : NONE, k in remote ? remote[k] : NONE);
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      const v = mergeJson(own(b, k) ? b[k] : NONE, own(local, k) ? local[k] : NONE, own(remote, k) ? remote[k] : NONE, k);
       if (v !== NONE) out[k] = v;
     }
+    return out;
+  }
+  if (isPrimList(local) && isPrimList(remote)) {
+    // A set of simple values (aliases, image refs …): both sides' additions kept, a removal only
+    // when the other side still had it as in the base.
+    const b = isPrimList(base) ? base : [];
+    const has = (list: unknown[], v: unknown) => list.some((x) => same(x, v));
+    const out = local.filter((v) => has(remote, v) || !has(b, v));
+    for (const v of remote) if (!has(out, v) && !has(b, v)) out.push(v);
     return out;
   }
   if (hasIds(local) && hasIds(remote)) {
@@ -235,7 +348,7 @@ export function merge3(base: Project, local: Project, remote: Project): Project 
   const B = byId(base);
   const L = byId(local);
   const R = byId(remote);
-  const pick = <T>(o: T, l: T, r: T): T => (same(l, o) ? r : l);
+  const pick = <T>(o: T, l: T, r: T): T => (same(l, o) ? r : l); // one side changed -> it; both -> local
   for (const m of merged.blocks) {
     const l = L.get(m.id);
     const r = R.get(m.id);
@@ -245,7 +358,7 @@ export function merge3(base: Project, local: Project, remote: Project): Project 
     const syn = mergeText(o?.synopsis ?? '', l.synopsis ?? '', r.synopsis ?? '').text;
     if (syn) m.synopsis = syn;
     else delete m.synopsis;
-    m.type = pick(o?.type ?? l.type, l.type, r.type);
+    m.type = o ? pick(o.type, l.type, r.type) : l.type; // new on both sides: local, like every conflict
     const col = pick(o?.color ?? '', l.color ?? '', r.color ?? '');
     if (col) m.color = col;
     else delete m.color;

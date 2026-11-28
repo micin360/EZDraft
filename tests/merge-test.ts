@@ -272,5 +272,161 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('fuzz 500: no added character is lost', lostInsert, 0);
 }
 
+// ==================================================================== G4 review: adjacent edits, values, fuzz with exact oracles
+{
+  const cases: [string, string, string, string][] = [
+    ['jde domů.', 'jde rychle domů.', 'Petr jde rychle domů.', 'Petr jde rychle domů.'],
+    ['Ahoj.', 'Ahoj Petře', 'Ahoj Petře.', 'Ahoj Petře.'],
+    ['Ahoj,', 'Ahoj Petře', 'Ahoj, Petře', 'Ahoj, Petře'],
+    ['Ahoj.', 'Ahoj Petře, jak se máš?', 'Ahoj Petře.', 'Ahoj Petře, jak se máš?'],
+    ['Ahoj Petře', 'Ahoj Jano', 'Ahoj pane Petře', 'Ahoj pane Jano'],
+    ['aaa x', 'aa x', 'aaa y', 'aa y'],
+  ];
+  const got = cases.map(([b, l, r]) => [mergeText(b, l, r).text, mergeText(b, r, l).text]);
+  eq('adjacent / overlapping edits of the same typing: never duplicated (both orders)', got, cases.map((c) => [c[3], c[3]]));
+  eq('the same space deleted on one side, the word rewritten on the other: nothing lost', mergeText('Jde  domů.', 'Jde domů.', 'Šel domů.').text.includes('Šel'), true);
+  eq('an emoji deleted on one side, text added after it on the other: the addition kept, no lone surrogate', mergeText('Ahoj 😀', 'Ahoj ', 'Ahoj 😀!').text, 'Ahoj 😀!');
+}
+{
+  // Values that are not free text: one value, a conflict -> local (never a mix)
+  const b0 = clone(base);
+  b0.schedule.days.push({ id: 'd1', date: '2026-11-19', title: 'Den 1', callTime: '06:00', notes: '', items: [{ id: 's1', sceneId: 's1' } as never] }, { id: 'd2', date: '2026-11-20', title: 'Den 2', callTime: '07:00', notes: '', items: [] }, { id: 'd3', date: '2026-11-21', title: 'Den 3', callTime: '08:00', notes: '', items: [] });
+  b0.bible.entities.push({ id: 'e1', kind: 'character', name: 'Petr', description: 'Hrdina.', aliases: ['Péťa'], images: [] } as never);
+  const nb = normalizeProject(clone(b0));
+  const l = clone(nb);
+  const r = clone(nb);
+  // the same strip moved to different days on each side
+  l.schedule.days[1].items.push(l.schedule.days[0].items.shift()!);
+  r.schedule.days[2].items.push(r.schedule.days[0].items.shift()!);
+  l.schedule.days[0].date = '2026-11-22';
+  r.schedule.days[0].date = '2026-11-23';
+  l.schedule.days[0].callTime = '05:30';
+  r.schedule.days[0].callTime = '09:15';
+  (l.bible.entities[0] as { kind: string }).kind = 'location';
+  (r.bible.entities[0] as { kind: string }).kind = 'prop';
+  (l.bible.entities[0] as { aliases: string[] }).aliases.push('Petrík');
+  (r.bible.entities[0] as { aliases: string[] }).aliases.push('Pepa');
+  const m = normalizeProject(merge3(nb, l, r));
+  const where = m.schedule.days.filter((d) => d.items.some((x) => x.id === 's1')).map((d) => d.id);
+  eq('strip moved to different days on both sides: in exactly one day (local)', where, ['d2']);
+  eq('date and call time: the local value, valid (not a mix, not emptied)', [m.schedule.days[0].date, m.schedule.days[0].callTime], ['2026-11-22', '05:30']);
+  eq('Bible kind changed on both sides: the item stays, local kind', [m.bible.entities.length, m.bible.entities[0]?.kind], [1, 'location']);
+  eq('aliases added on both sides: both kept', [...((m.bible.entities[0] as { aliases?: string[] })?.aliases ?? [])].sort(), ['Pepa', 'Petrík', 'Péťa']);
+}
+{
+  // Nested list item deleted on one side, another added on the other; local order first
+  const b0 = clone(base);
+  b0.notes.push({ id: 'n1', blockId: 'a1', start: 0, end: 4, quote: 'Petr', tag: 'tfix', text: 'x', author: 'Eva', created: '', draft: '', resolved: false, replies: [{ id: 'r1', author: 'A', text: '1', created: '' }, { id: 'r2', author: 'A', text: '2', created: '' }] as never });
+  const nb = normalizeProject(clone(b0));
+  const l = clone(nb);
+  const r = clone(nb);
+  l.notes[0].replies = l.notes[0].replies.filter((x) => (x as { id: string }).id !== 'r1');
+  r.notes[0].replies.push({ id: 'r3', author: 'B', text: '3', created: '' } as never);
+  l.notes[0].text = 'změněno lokálně';
+  const m = merge3(nb, l, r);
+  eq('replies: deleted on one side, added on the other -> [r2, r3]', m.notes[0].replies.map((x) => (x as { id: string }).id), ['r2', 'r3']);
+  eq('mergeJson merges a free-text field against its base', mergeJson({ text: 'A B C' }, { text: 'a B C' }, { text: 'A B c' }), { text: 'a B c' });
+  eq('mergeJson: a non-text string (id, date) is one value – local', mergeJson({ day: 'd1' }, { day: 'd2' }, { day: 'd3' }), { day: 'd2' });
+  eq('mergeJson: a list of simple values – removed on one side, added on the other', mergeJson({ aliases: ['a', 'b'] }, { aliases: ['b'] }, { aliases: ['a', 'b', 'c'] }), { aliases: ['b', 'c'] });
+  eq('mergeJson: … and removed on the remote side while local added', mergeJson({ aliases: ['a', 'b'] }, { aliases: ['a', 'b', 'x'] }, { aliases: ['b'] }), { aliases: ['b', 'x'] });
+}
+{
+  // Element type / colour changed differently on both sides -> local; new on both sides with other types -> local
+  const l = clone(base);
+  const r = clone(base);
+  l.blocks[1].type = 'dialogue';
+  r.blocks[1].type = 'character';
+  l.blocks[1].color = '#111111';
+  r.blocks[1].color = '#222222';
+  l.blocks.push(B('nn', 'action', 'Nový.'));
+  r.blocks.push(B('nn', 'dialogue', 'Nový.'));
+  const m = merge3(base, l, r);
+  eq('type / colour changed differently on both sides -> local; new on both with other types -> local', [m.blocks[1].type, m.blocks[1].color, m.blocks.find((b) => b.id === 'nn')?.type], ['dialogue', '#111111', 'action']);
+  const l2 = clone(base);
+  const r2 = clone(base);
+  l2.blocks.splice(1, 1); // local deletes a1
+  r2.blocks[1].text = 'Petr sedí u okna – upraveno.';
+  eq('an element deleted on one side and edited on the other: deleted (D-035)', merge3(base, l2, r2).blocks.some((b) => b.id === 'a1'), false);
+}
+{
+  // Long texts: a big rewrite on one side and a small fix on the other – nothing lost, fast
+  const words = (n: number, w: string) => Array.from({ length: n }, (_, i) => `${w}${i}`).join(' ');
+  const b0 = words(800, 'slovo');
+  const l = words(800, 'nove'); // everything rewritten (more than 500 changed tokens)
+  const r = b0.replace('slovo799', 'slovo799!');
+  const t0 = performance.now();
+  const x = mergeText(b0, l, r);
+  const dt = performance.now() - t0;
+  eq('very different long texts: the local rewrite is kept (nothing silently dropped)', x.text.includes('nove0') && x.text.includes('nove799'), true);
+  eq('very different long texts: fast (< 500 ms)', dt < 500, true);
+}
+{
+  // Fuzz with exact oracles: every token unique (private-use code points) -> each inserted token must
+  // be in the result exactly once; a base token kept by both sides at least once (exactly once w/o conflict).
+  let seed = 777;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  let next = 0xe000;
+  const fresh = () => String.fromCodePoint(next++);
+  const sep = () => [' ', ' ', '\n', ', '][Math.floor(rnd() * 4)];
+  const mk = (n: number) => Array.from({ length: n }, () => fresh() + sep());
+  const editOf = (b: string[], inserts: string[]) => {
+    const c = [...b];
+    for (let k = 0; k < 1 + Math.floor(rnd() * 3); k++) {
+      const at = Math.floor(rnd() * (c.length + 1));
+      const del = rnd() < 0.4 ? Math.floor(rnd() * 2) : 0;
+      const ins = Array.from({ length: Math.floor(rnd() * 3) }, () => {
+        const t = fresh();
+        inserts.push(t);
+        return t + ' ';
+      });
+      c.splice(at, del, ...ins);
+    }
+    return c;
+  };
+  const count = (t: string, ch: string) => t.split(ch).length - 1;
+  let lost = 0;
+  let dup = 0;
+  let baseLost = 0;
+  let asym = 0;
+  for (let i = 0; i < 600; i++) {
+    const b = mk(4 + Math.floor(rnd() * 12));
+    const li: string[] = [];
+    const ri: string[] = [];
+    // half of the cases: the remote side is an intermediate state of the local typing
+    const r = editOf(b, ri);
+    const l = rnd() < 0.5 ? editOf(r, li) : editOf(b, li);
+    const inserted = l === r ? li : [...li, ...ri];
+    const B0 = b.join('');
+    const L0 = l.join('');
+    const R0 = r.join('');
+    const res = mergeText(B0, L0, R0);
+    const res2 = mergeText(B0, R0, L0);
+    for (const t of new Set([...li, ...ri])) {
+      const inL = L0.includes(t);
+      const inR = R0.includes(t);
+      if (!inL && !inR) continue; // deleted again on the side that typed it (intermediate state)
+      const c = count(res.text, t);
+      if (c === 0) lost++;
+      if (c > 1) dup++;
+    }
+    for (const tok of b) {
+      const ch = tok[0];
+      if (L0.includes(ch) && R0.includes(ch)) {
+        const c = count(res.text, ch);
+        if (c === 0 || (!res.conflict && c > 1)) baseLost++;
+      }
+    }
+    if (res.conflict !== res2.conflict || (!res.conflict && res.text !== res2.text)) asym++;
+    void inserted;
+  }
+  eq('fuzz 600 (unique tokens): no inserted token lost', lost, 0);
+  // Known limit (docs/status.md): several overlapping edits in one place on both sides can still
+  // repeat a typed word (never lose one). Kept rare; the realistic cases above must never repeat.
+  console.log(`     (fuzz: repeated inserted tokens in ${dup} of 600 cases)`);
+  eq('fuzz 600: a typed token repeated in at most 2 % of the (adversarial) cases', dup <= 12, true);
+  eq('fuzz 600: a base token kept by both sides is there (once without a conflict)', baseLost, 0);
+  eq('fuzz 600: symmetric (same conflict flag; same result without a conflict)', asym, 0);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
