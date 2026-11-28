@@ -164,6 +164,7 @@ const conflictCopies: Project[] = [];
 let onLoad: ((p: Project) => void) | null = null;
 let loadSharedCalls = 0;
 let applyRemoteCalls = 0;
+let failAfterLoad = false;
 let duringConflictCopy: (() => Promise<void>) | null = null;
 /** What host.saveCurrent wrote (the file at the project's location) and whether it succeeds. */
 const savedFiles: Project[] = [];
@@ -190,6 +191,7 @@ const host = {
     if (failLoad) throw new Error('načtení selhalo');
     onLoad?.(pp); // main.ts loadProject: cloud.noteLoaded before the open project changes
     loadSharedCalls++;
+    if (failAfterLoad) throw new Error('vykreslení sdíleného projektu selhalo');
     local = pp;
     editorBlocks = pp.blocks;
   },
@@ -1211,13 +1213,16 @@ for (const where of ['share info', 'local copy'] as const) {
   ctrl.noteLoaded(local);
   const g = where === 'share info' ? pauseShareInfo(pid) : pauseLoadPersisted();
   loadSharedCalls = 0;
+  pushCalls = 0;
+  const before = await stored(pid);
+  const q0 = await outbox(pid);
   const opening = ctrl.openCloud(pid);
   await wait(20);
   await switchTo(projectB());
   g.open();
   await opening;
-  await wait(100);
-  eq(`L4: guest, B opened during the ${where} – the shared project is not loaded over B`, [loadSharedCalls, local.meta.title, priv.session === null], [0, 'Projekt B', true]);
+  await wait(500);
+  eq(`L4: guest, B opened during the ${where} – the shared project is not loaded over B, nothing written`, [loadSharedCalls, local.meta.title, priv.session === null, pushCalls, (await stored(pid)) === before, (await outbox(pid)) - q0], [0, 'Projekt B', true, 0, true, 0]);
 }
 
 // L5. Online, no local copy: B opened while A connects – the connection is stopped, nothing sent
@@ -1270,7 +1275,7 @@ for (const where of ['share info', 'local copy'] as const) {
   await ctrl.openCloud(pid, true);
   duringConflictCopy = null;
   await wait(200);
-  eq('L6: B opened during the conflict copy – B stays, nothing sent, session stopped', [local.meta.title, pushCalls, sent.get(pid) ?? 0, priv.session === null, (ftStops.get(pid) ?? 0) >= 1], ['Projekt B', 0, 0, true, true]);
+  eq('L6: B opened during the conflict copy – B stays, nothing sent, session stopped', [local.meta.title, pushCalls, sent.get(pid) ?? 0, priv.session === null, ftStops.get(pid) ?? 0], ['Projekt B', 0, 0, true, 1]);
   connectivity.report(false);
   server.delete(pid);
 }
@@ -1369,7 +1374,7 @@ for (const where of ['local copy', 'connecting'] as const) {
   const result = await opening;
   await wait(300);
   ftGate.delete(pid);
-  eq(`L${where === 'local copy' ? '3b' : '5b'}: B loaded without leave() while A ${where === 'local copy' ? 'read its local copy' : 'connected'} – nothing of A written or shown, B not copied`, [result, pushCalls, applyRemoteCalls, conflictCopies.length, (await stored(pid)) === before || where === 'connecting', (await outbox(pid)) - q0, local.meta.title, priv.session === null], [false, 0, 0, 0, true, 0, 'Projekt B', true]);
+  eq(`L${where === 'local copy' ? '3b' : '5b'}: B loaded without leave() while A ${where === 'local copy' ? 'read its local copy' : 'connected'} – nothing of A written or shown, B not copied`, [result, pushCalls, applyRemoteCalls, conflictCopies.length, where === 'local copy' ? (await stored(pid)) === before : !(await stored(pid))?.includes('Projekt B'), (await outbox(pid)) - q0, local.meta.title, priv.session === null], [false, 0, 0, 0, true, 0, 'Projekt B', true]);
   if (where === 'connecting') {
     connectivity.report(false);
     server.delete(pid);
@@ -1456,6 +1461,107 @@ for (const where of ['local copy', 'connecting'] as const) {
   await wait(50);
   eq('L14: gone() of another (stopped) session – the current session stays', priv.session === s, true);
   await ctrl.leave();
+}
+
+// L15. A session that finished opening, then ANOTHER project is loaded without leave(): the session ends
+// and nothing of the new project ever reaches the shared one (D-033, G4 finding Z1)
+{
+  const pid = 'pL15';
+  await seedShared(pid, 'editor');
+  showOtherProject();
+  ctrl.noteLoaded(local);
+  await ctrl.openCloud(pid);
+  eq('L15: precondition – the colleague’s project is open and live', [priv.loaded, local.meta.title], [true, 'Sdílený film']);
+  await wait(500);
+  const before = await stored(pid);
+  const q0 = await outbox(pid);
+  pushCalls = 0;
+  const b = projectB();
+  ctrl.noteLoaded(b); // e.g. a Drive download finished after the reconnect at start-up
+  local = b;
+  editorBlocks = clone(b.blocks);
+  const endedAtOnce = priv.session === null;
+  ctrl.localEdit();
+  ctrl.changed();
+  await wait(300);
+  await ctrl.leave();
+  eq('L15: loading B ends the session at once; B is never written into the shared project', [endedAtOnce, pushCalls, (await stored(pid)) === before, (await outbox(pid)) - q0, (await stored(pid))?.includes('Projekt B')], [true, 0, true, 0, false]);
+}
+
+// L16. Showing a colleague's project fails AFTER the load began (noteLoaded ran): the error is reported
+{
+  const pid = 'pL16';
+  await seedShared(pid, 'editor');
+  showOtherProject();
+  ctrl.noteLoaded(local);
+  failAfterLoad = true;
+  alerts.length = 0;
+  pushCalls = 0;
+  const r = await ctrl.openCloud(pid);
+  failAfterLoad = false;
+  eq('L16: the failure is reported (not swallowed as "stale"), session left, nothing sent', [r, alerts.some((a) => a.includes('nepodařilo otevřít')), priv.session === null, pushCalls], [false, true, true, 0]);
+}
+
+// L7c. Two clicks while a session runs: the later click wins even if the earlier one's leave() ends later
+{
+  await open('editor', project()); // a running session s0 – its stop takes a while
+  await seedShared('pL7c', 'editor');
+  await seedShared('pL7d', 'editor');
+  const first = ctrl.openCloud('pL7c'); // waits for s0 to stop
+  const second = ctrl.openCloud('pL7d'); // its leave() returns at once
+  await Promise.all([first, second]);
+  await wait(100);
+  eq('L7c: the later click wins', [(priv.info as { pid: string } | null)?.pid, priv.loaded], ['pL7d', true]);
+  await ctrl.leave();
+}
+
+// L18. The owner's opening over a project that is not this shared one (no / another share) does nothing
+{
+  await seedShared('pL18', 'owner');
+  const b = projectB();
+  ctrl.noteLoaded(b);
+  local = b;
+  editorBlocks = clone(b.blocks);
+  pushCalls = 0;
+  const r = await ctrl.openCloud('pL18', true);
+  eq('L18: own opening while another project is open – refused, nothing sent', [r, pushCalls, priv.session === null, local.meta.title], [false, 0, true, 'Projekt B']);
+}
+
+// L19. Stopped while queueing its offline edits for the server: no live listener / presence stays
+{
+  const pid = 'pL19';
+  const S = seeded(sharedProject());
+  server.set(pid, Y.encodeStateAsUpdate(S.doc));
+  // The local copy has an edit the server lacks -> start() queues it
+  const mine = new SyncEngine();
+  Y.applyUpdate(mine.doc, Y.encodeStateAsUpdate(S.doc));
+  const mp = mine.read(sharedProject());
+  mp.notes[0].text = 'offline úprava';
+  mine.pushData(mp);
+  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(mine.doc) });
+  await cacheShare(pid, 'editor');
+  connectivity.report(true);
+  const { syncQueue } = await import('../src/local/syncqueue');
+  const g = gate();
+  const origEnq = syncQueue.enqueue;
+  let reached = false;
+  (syncQueue as unknown as { enqueue: unknown }).enqueue = async function (this: unknown, ...a: unknown[]) {
+    (syncQueue as unknown as { enqueue: unknown }).enqueue = origEnq;
+    reached = true;
+    await g.wait;
+    return (origEnq as (...x: unknown[]) => unknown).apply(this, a);
+  };
+  const s0 = new CollabSession(new FirestoreTransport(pid, { uid: 'u1', name: 'Eva', email: '', photo: null } as never, true), 'editor', { uid: 'u1', name: 'Eva', photo: null, color: '#000' }, { remote() {}, peers() {}, status() {} }, pid);
+  await s0.loadPersisted();
+  const starting = s0.start().catch((e) => e);
+  for (let i = 0; i < 100 && !reached; i++) await wait(5);
+  const stopsBefore = ftStops.get(pid) ?? 0;
+  await s0.stop();
+  g.open();
+  const err = await starting;
+  eq('L19: stopped while queueing – start() fails, the transport is stopped, not connected', [reached, err instanceof Error, (ftStops.get(pid) ?? 0) - stopsBefore, s0.isConnected], [true, true, 1, false]);
+  connectivity.report(false);
+  server.delete(pid);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

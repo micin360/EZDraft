@@ -167,6 +167,7 @@ export class CollabSession {
           this.ev.peers(p);
         },
         status: (s, m) => {
+          if (this.stopped) return;
           connectivity.report(s !== 'offline');
           this.ev.status(s, m);
         },
@@ -186,6 +187,11 @@ export class CollabSession {
       const missing = Y.encodeStateAsUpdate(this.engine.doc, Y.encodeStateVector(server));
       server.destroy();
       if (this.canWrite && missing.length > 2) await syncQueue.enqueue('yjs', this.pid, missing);
+      // Stopped while queueing (D-033): stop the transport, never register as live.
+      if (this.stopped) {
+        await this.transport.stop().catch(() => undefined);
+        throw new Error('Relace byla ukončena.');
+      }
       live.set(this.pid, this.transport);
       this.hasState = true;
       syncQueue.flushSoon();
@@ -274,11 +280,13 @@ export class CollabSession {
     this.stopped = true;
     this.ready = false;
     clearTimeout(this.persistTimer);
-    if (this.pid) {
-      await this.persist();
-      live.delete(this.pid);
+    try {
+      if (this.pid) await this.persist();
+    } finally {
+      // Even if writing the local copy failed: no listener / presence may stay behind.
+      if (this.pid) live.delete(this.pid);
+      if (this.connected) await this.transport.stop();
+      this.engine.doc.destroy();
     }
-    if (this.connected) await this.transport.stop();
-    this.engine.doc.destroy();
   }
 }

@@ -161,9 +161,24 @@ export class CloudController {
    * are unchanged – otherwise it would write / show its project in another one.
    */
   private openSeq = 0;
+  /** Opening requests (each click): the latest one wins, whichever finishes leave() first. */
+  private requests = 0;
   private loads = 0;
+  /** A session's own project is being loaded (host.loadShared) – that load doesn't end the session. */
+  private ownLoad = false;
   /** `loads` of the project the current session belongs to (-1 = none). */
   private sessionLoads = -1;
+
+  /** host.loadShared for the current session: its own load (no leave in noteLoaded); `sessionLoads` follows it. */
+  private loadSharedOwn(p: Project, title: string) {
+    this.ownLoad = true;
+    try {
+      this.host.loadShared(p, title);
+    } finally {
+      this.ownLoad = false;
+    }
+    this.sessionLoads = this.loads;
+  }
 
   /** The current session belongs to the open project (no other project was loaded since). */
   private belongs(): boolean {
@@ -185,7 +200,8 @@ export class CloudController {
 
   /** Local changes may be sent to the shared document. */
   private get canSend(): boolean {
-    return this.loaded && !this.remoteApplyFailed;
+    // Never into a session whose project is not the open one any more (D-033).
+    return this.loaded && !this.remoteApplyFailed && this.belongs();
   }
   private accountEl = document.getElementById('account')!;
   private presenceEl = document.getElementById('presence')!;
@@ -441,10 +457,12 @@ export class CloudController {
 
   /** Local real-time session between windows of this browser (?collab=room[&host]) – for testing. */
   async startLocal(room: string, isHost: boolean) {
+    const req = ++this.requests;
     const loads = this.loads;
     await this.leave();
+    if (this.requests !== req) return; // a later click is being opened – never take its turn
     const op = ++this.openSeq;
-    const live = () => this.openSeq === op && this.loads === loads;
+    const live = () => this.openSeq === op && this.requests === req && this.loads === loads;
     if (!live()) return;
     let mine: CollabSession | null = null;
     const s = new CollabSession(new LocalTransport(room), 'editor', this.me(), this.events(() => mine));
@@ -466,8 +484,7 @@ export class CloudController {
     }
     this.info = { pid: null, title: `Místnost ${room}`, role: 'editor', link: 'edit', local: true, ownerName: '' };
     try {
-      this.host.loadShared(s.read(this.host.project()), this.info.title);
-      this.sessionLoads = this.loads; // the room's project is the open one now
+      this.loadSharedOwn(s.read(this.host.project()), this.info.title); // the room's project is the open one now
     } catch (e) {
       // The room's content could not be shown: leave without sending the local project.
       await this.leave();
@@ -492,11 +509,13 @@ export class CloudController {
       return false;
     }
     const user = this.user;
+    const req = ++this.requests; // before leave(): a later click wins even if its leave() ends first
     let loads = this.loads; // before leave(): a project loaded while leaving makes this opening stale
     await this.leave();
+    if (this.requests !== req) return false; // a later click is being opened – never take its turn
     const op = ++this.openSeq;
     // Still the opening the user wants: no newer opening / leave, no other project loaded (D-033).
-    const live = () => this.openSeq === op && this.loads === loads;
+    const live = () => this.openSeq === op && this.requests === req && this.loads === loads;
     this.pendingShared = null;
     if (!live() || (own && this.host.project().share?.pid !== pid)) return false;
     let s: CollabSession | null = null;
@@ -534,8 +553,12 @@ export class CloudController {
         s.markReady();
         if (own) this.reconcileOwner(s, keepCanvas);
         else {
-          this.host.loadShared(s.read(newProject()), info.title);
-          loads = this.sessionLoads = this.loads; // the shared project is the open one now
+          // The shared project is the open one now (also if showing it failed: the error is reported).
+          try {
+            this.loadSharedOwn(s.read(newProject()), info.title);
+          } finally {
+            loads = this.loads;
+          }
         }
         this.setStatus(connectivity.online ? 'online' : 'offline');
         void s.connectInBackground().then(() => this.renderStatus());
@@ -556,8 +579,11 @@ export class CloudController {
           // show the latest state, never the older `server` read.
           this.applyRemote(s.read(file));
         } else {
-          this.host.loadShared(s.read(newProject()), info.title);
-          loads = this.sessionLoads = this.loads;
+          try {
+            this.loadSharedOwn(s.read(newProject()), info.title);
+          } finally {
+            loads = this.loads;
+          }
         }
       }
       // The open document now shows the shared content – only from now on are local edits sent.
@@ -589,6 +615,11 @@ export class CloudController {
     // before a restart is not reopened over it (D-033).
     this.loads++;
     this.pendingShared = null;
+    // A session of the previous project ends: it must never get this project's content (D-033).
+    if (this.session && !this.ownLoad) {
+      this.loaded = false;
+      void this.leave();
+    }
     const pid = p.share?.pid;
     if (!pid) return;
     const unknown = new Set<CanvasCollection>();
@@ -670,19 +701,20 @@ export class CloudController {
     try {
       const p = this.host.project();
       const loads = this.loads;
+      const req = this.requests;
       const eng = new SyncEngine();
       eng.seed(p);
       const title = p.meta.title.trim() || 'Bez názvu';
       const pid = await createCloudProject(this.user, title, Y.encodeStateAsUpdate(eng.doc));
       eng.doc.destroy();
       // Another project was opened meanwhile: the new live copy belongs to nobody – delete it.
-      if (this.loads !== loads || this.host.project() !== p) {
+      // (Or the user started opening something else: never cancel that newer opening.)
+      if (this.loads !== loads || this.requests !== req || this.host.project() !== p) {
         await deleteCloudProject(pid).catch(() => undefined);
         return;
       }
       this.host.setShare({ pid, owner: this.user.uid });
-      await this.openCloud(pid, true);
-      this.openShare();
+      if (await this.openCloud(pid, true)) this.openShare();
     } catch (e) {
       void notify(`Sdílení se nepodařilo zapnout.\n${errMsg(e)}`);
     }
