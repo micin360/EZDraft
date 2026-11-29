@@ -132,9 +132,15 @@ export async function deliverDriveSnapshot(
   const remoteVersion = await io.version(fileId);
   // An unreadable base is no base (nothing can be merged against it).
   if (!base?.content || !readable(base.content)) {
-    upload = await keepRemoteAsCopy(fileId, content, remoteVersion, io);
-    // Conflict lists joined: the open project shows (and later saves) the joined list.
-    if (upload !== content) onMerged?.(parse(content), parse(upload));
+    const kept = await keepRemoteAsCopy(fileId, content, remoteVersion, io);
+    if (kept.joined) {
+      // Conflict lists joined: recorded like a merge (base, device copy, queue), so a failed upload
+      // is retried with the joined list even when the project is not open; the open one shows it.
+      upload = kept.joined;
+      queued = await recordDriveMerge(fileId, content, kept.remote, remoteVersion, upload);
+      if (queued === 'stale') throw new NotReady('Mezitím se uložila novější verze.');
+      onMerged?.(parse(content), parse(upload));
+    }
   }
   else if (base.version && remoteVersion && remoteVersion !== base.version) {
     const remote = await io.read(fileId);
@@ -161,7 +167,7 @@ export async function deliverDriveSnapshot(
  * version on Drive is kept as a separate project ("konflikt") before this snapshot replaces it –
  * nothing is lost (D-037, decision 2026-11-29). Throws when the copy can't be made (retried later).
  */
-async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO): Promise<string> {
+async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO): Promise<{ remote: string; joined?: string }> {
   const remote = await io.read(fileId);
   let rp: Project | null = null;
   try {
@@ -180,13 +186,15 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
   // The Drive version is known now (kept or the same): a retry after a failed upload makes no
   // second copy; a later change on Drive is merged against it.
   if (remoteVersion) await putDoc({ key: `base:drive:${fileId}`, content: remote, version: remoteVersion });
-  // The same work, a different conflict list: the lists are joined (a state never goes back).
-  if (rp?.mergeConflicts && sameWork(rp, parse(content)) && !sameShared(rp, parse(content))) {
-    const p = parse(content);
-    addConflicts(p, rp.mergeConflicts);
-    return JSON.stringify(p);
+  // The same work, a different conflict list: the lists are joined (a state never goes back) –
+  // only when Drive's list adds something to this one.
+  const mine = parse(content);
+  if (rp?.mergeConflicts && sameWork(rp, mine)) {
+    const before = JSON.stringify(mine.mergeConflicts ?? []);
+    addConflicts(mine, rp.mergeConflicts);
+    if (JSON.stringify(mine.mergeConflicts ?? []) !== before) return { remote, joined: JSON.stringify(mine) };
   }
-  return content;
+  return { remote };
 }
 
 /**
@@ -525,7 +533,8 @@ export class ProjectStore {
           // save writes the merged project without merging the same change again (D-037, K0).
           this.host.applyMerged(p, toWrite);
           await putDoc({ key, content: disk, version: now });
-          void notify('Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny – nic se neztratilo.');
+          // Only the conflict list differed: joined quietly (it has no view of its own yet).
+          if (!sameWork(p, toWrite)) void notify('Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny – nic se neztratilo.');
         }
       }
     }
@@ -539,11 +548,13 @@ export class ProjectStore {
     await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged) => {
       if (this.loc.kind === 'drive' && this.loc.fileId === fileId) {
         this.host.applyMerged(snapshot, merged);
+        // Only the conflict list differed: joined quietly (it has no view of its own yet).
+        const quiet = sameWork(snapshot, merged);
         // Save what is shown now (merged + typed meanwhile): it replaces any snapshot from before the
         // merge still queued, which would otherwise be uploaded over the merge (D-037, K0).
         this.pending = true;
         void this.saveCurrent(() => this.loc.kind === 'drive' && this.loc.fileId === fileId);
-        void notify('Projekt na Google Disku mezitím upravilo jiné zařízení. Obě verze byly sloučeny – nic se neztratilo.');
+        if (!quiet) void notify('Projekt na Google Disku mezitím upravilo jiné zařízení. Obě verze byly sloučeny – nic se neztratilo.');
       }
     });
   }

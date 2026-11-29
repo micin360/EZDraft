@@ -282,7 +282,9 @@ export class SyncEngine {
       const days = items<DayEntry>('sdays');
       // Conflicts: a record, plus marks of its later states (the latest mark wins).
       const cids = new Set<string>();
-      for (const k of kv.keys()) for (const col of CONFLICT_COLLECTIONS) if (k.startsWith(col + '/')) cids.add(k.slice(col.length + 1));
+      // A record counts when it can be read; a state mark by being there at all.
+      for (const k of values.keys()) if (k.startsWith('conflicts/')) cids.add(k.slice(10));
+      for (const k of kv.keys()) for (const col of ['cres', 'cgone']) if (k.startsWith(col + '/')) cids.add(k.slice(col.length + 1));
       const mergeConflicts = [...cids].map((id) => {
         const rec = values.get(`conflicts/${id}`);
         const res = values.get(`cres/${id}`);

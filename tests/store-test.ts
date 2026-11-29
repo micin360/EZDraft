@@ -1290,6 +1290,31 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const up = JSON.parse(uploadsK[0]) as Project;
   eq('K1 Drive no base: lists joined (resolved stays), no conflict copy, the open project gets the joined list', [up.mergeConflicts?.[0]?.state, copiesK.length, (shownMerged as Project | null)?.mergeConflicts?.[0]?.state], ['resolved', 0, 'resolved']);
 
+  // … the upload fails and the project is not open: the retry still uploads the joined list
+  uploadsK.length = 0;
+  let failK = true;
+  const ioK2 = { ...ioK, upload: async (id: string, c: string) => {
+    if (failK) throw new Error('Disk nedostupný');
+    return ioK.upload(id, c);
+  } };
+  await syncQueue.enqueue('drive-save', 'dK1b', JSON.stringify(mineP), true);
+  connectivity.report(false);
+  const err = await deliverDriveSnapshot('dK1b', JSON.stringify(mineP), ioK2).catch((e: unknown) => e);
+  failK = false;
+  const pendingK = await outbox('dK1b');
+  await deliverDriveSnapshot('dK1b', pendingK[pendingK.length - 1], { ...ioK2, version: async () => '3' });
+  const lastK = JSON.parse(uploadsK[uploadsK.length - 1]) as Project;
+  eq('K1 Drive no base, upload failed, project not open: the retry uploads the joined list, device copy too', [err instanceof Error, lastK.mergeConflicts?.[0]?.state, (JSON.parse((await cached('dK1b'))!) as Project).mergeConflicts?.[0]?.state], [true, 'resolved', 'resolved']);
+  await syncQueue.discard('drive-save', 'dK1b');
+
+  // … this device's list is newer (Drive adds nothing): uploaded as it is, nothing shown
+  uploadsK.length = 0;
+  const newer = JSON.parse(JSON.stringify(work)) as Project;
+  newer.mergeConflicts = [{ id: 'mck1d1', state: 'gone' }];
+  let shownK = 0;
+  await deliverDriveSnapshot('dK1c', JSON.stringify(newer), ioK, () => shownK++);
+  eq('K1 Drive no base, own list newer: uploaded unchanged, no merge shown', [uploadsK[0] === JSON.stringify(newer), shownK], [true, 0]);
+
   // Opening: a device copy without a base whose list is newer than Drive's -> kept and sent
   const devP = JSON.parse(JSON.stringify(work)) as Project;
   devP.mergeConflicts = [{ id: 'mck1d2', state: 'gone' }];

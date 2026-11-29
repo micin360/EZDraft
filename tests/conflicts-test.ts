@@ -88,6 +88,16 @@ const withList = (list: MergeConflict[] | undefined) => {
   const x1 = rec('mcs001', 'open', { kept: 'A.', other: 'B.', by: 'Jana' });
   const x2 = rec('mcs001', 'open', { kept: 'B.', other: 'A.', by: 'Petr' });
   eq('union: the same id with different content -> the same choice in both orders', JSON.stringify(unionConflicts([x1], [x2])) === JSON.stringify(unionConflicts([x2], [x1])), true);
+  eq('union: … the smaller content (A. before B.)', unionConflicts([x2], [x1])![0].kept, 'A.');
+  const b0 = newProject();
+  const L = clone(b0);
+  L.mergeConflicts = [x1];
+  const R = clone(b0);
+  R.mergeConflicts = [x2];
+  eq('merge3 chooses as union does (both orders)', [JSON.stringify(merge3(b0, L, R).mergeConflicts) === JSON.stringify(unionConflicts([x1], [x2])), JSON.stringify(merge3(b0, R, L).mergeConflicts) === JSON.stringify(unionConflicts([x1], [x2]))], [true, true]);
+  const r1 = rec('mct001', 'resolved', { res: { how: 'kept' } });
+  const r2 = rec('mct001', 'resolved', { res: { how: 'other' } });
+  eq('union: different resolution details -> the same in both orders', [unionConflicts([r1], [r2])![0].res, unionConflicts([r2], [r1])![0].res], [{ how: 'kept' }, { how: 'kept' }]);
   const p = withList([rec('mca001', 'resolved')]);
   addConflicts(p, [rec('mca001', 'open'), rec('mcd001', 'open')]);
   eq('addConflicts: nothing goes back, new ones added', states(p.mergeConflicts), ['mca001:resolved', 'mcd001:open']);
@@ -119,9 +129,12 @@ const withList = (list: MergeConflict[] | undefined) => {
   e.pushData(withList([rec('mca001', 'open'), rec('mcb001', 'open')]));
   eq('an older state pushed: no step back', states(e.read(newProject()).mergeConflicts), ['mca001:gone', 'mcb001:resolved', 'mcc001:gone']);
 
-  // A mark whose value can't be read still counts
+  // A mark whose value can't be read still counts; a record that can't be read (no mark) is skipped
   e.doc.getMap('cres').set('mcq001', '{nejde');
-  eq('a broken mark still counts', states(e.read(newProject()).mergeConflicts).includes('mcq001:resolved'), true);
+  e.doc.getMap('cgone').set('mcq002', '{nejde');
+  e.doc.getMap('conflicts').set('mcq003', '{nejde');
+  const rd = states(e.read(newProject()).mergeConflicts);
+  eq('broken marks still count (resolved, gone); a broken record without a mark is skipped', [rd.includes('mcq001:resolved'), rd.includes('mcq002:gone'), rd.some((x) => x.startsWith('mcq003'))], [true, true, false]);
 
   // A broken record from a faulty client: skipped, never throws
   e.doc.getMap('conflicts').set('mcz001', '{nejde to');

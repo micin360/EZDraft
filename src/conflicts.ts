@@ -72,15 +72,19 @@ export function unionConflicts(a: MergeConflict[] | undefined, b: MergeConflict[
   return normalizeConflicts([...out.values()]);
 }
 
-const hasContent = (c: MergeConflict) => !!(c.kind || c.copy || c.place || c.kept !== undefined || c.other !== undefined);
 const key = (v: unknown) => JSON.stringify(v, (_k, x: unknown) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
 const contentKey = ({ id: _i, state: _s, res: _r, ...content }: MergeConflict) => key(content);
 
-/** Of two records with the same id: the one with content; both -> the smaller content (deterministic). */
+/**
+ * Of two records with the same id: the one with content; both -> the smaller content. The same order
+ * as merge3 compares what the shared document stores (deterministic on every device).
+ */
 export function canonical(a: MergeConflict, b: MergeConflict): MergeConflict {
-  if (!hasContent(a)) return b;
-  if (!hasContent(b)) return a;
-  return contentKey(a) <= contentKey(b) ? a : b;
+  const ka = contentKey(a);
+  const kb = contentKey(b);
+  if (ka === '{}') return kb === '{}' ? (ka <= kb ? a : b) : b;
+  if (kb === '{}') return a;
+  return ka <= kb ? a : b;
 }
 
 /** Adds conflict records to a project (union – nothing already there goes back). */
