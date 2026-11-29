@@ -155,6 +155,19 @@ function saveInFlight(newest: { payload: unknown; timestamp: number } | undefine
   return !!copy?.content && !!newest && copy.content !== newest.payload && copy.updatedAt >= newest.timestamp;
 }
 
+/** Longer than a save takes: a newer copy older than this was never queued (the outbox write failed). */
+const SAVE_IN_FLIGHT_MS = 10_000;
+
+/**
+ * A newer device copy whose snapshot never reached the outbox is queued now (inside the caller's
+ * transaction), so it is delivered (and merged) instead of being stuck or overwritten.
+ */
+async function requeueLostSave(fileId: string, copy: { content?: string; updatedAt: number } | undefined): Promise<boolean> {
+  if (!copy?.content || Date.now() - copy.updatedAt < SAVE_IN_FLIGHT_MS) return false;
+  await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: copy.content, timestamp: Date.now(), attempts: 0 });
+  return true;
+}
+
 /**
  * After an upload the device copy = what was uploaded, unless a newer snapshot is saved or being
  * saved (the copy must never go back to older content – it is what opens offline).
@@ -165,7 +178,10 @@ async function repairDriveCopy(fileId: string, content: string, upload: string) 
       const { newest, copy } = await driveState(fileId);
       if (copy?.content === upload) return;
       if (newest ? newest.payload !== content && newest.payload !== upload : !!copy) return;
-      if (saveInFlight(newest, copy)) return;
+      if (saveInFlight(newest, copy)) {
+        await requeueLostSave(fileId, copy);
+        return;
+      }
       await db.docs.put({ key: `cache:drive:${fileId}`, content: upload, updatedAt: Date.now() });
     });
   } catch {
@@ -187,7 +203,11 @@ async function recordDriveMerge(
   try {
     return await db.transaction('rw', db.docs, db.sync_queue, async () => {
       const { newest, copy } = await driveState(fileId);
-      if ((newest && newest.payload !== snapshot) || saveInFlight(newest, copy)) return 'stale' as const;
+      if (newest && newest.payload !== snapshot) return 'stale' as const;
+      if (saveInFlight(newest, copy)) {
+        await requeueLostSave(fileId, copy);
+        return 'stale' as const;
+      }
       const now = Date.now();
       await db.docs.put({ key: `base:drive:${fileId}`, content: remote, version: remoteVersion, updatedAt: now });
       await db.docs.put({ key: `cache:drive:${fileId}`, content: merged, updatedAt: now });

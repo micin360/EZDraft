@@ -79,7 +79,7 @@ globalThis.fetch = (() => {
 }) as typeof fetch;
 
 const { connectivity } = await import('../src/local/connectivity');
-const { getDoc, putDoc } = await import('../src/local/db');
+const { db, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue } = await import('../src/local/syncqueue');
 const { ProjectStore, deliverDriveSnapshot, opensAsProjectFile, projectNameFromFile, sanitizeName } = await import('../src/store');
 type StoreSnapshot = import('../src/store').StoreSnapshot;
@@ -811,6 +811,41 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await syncQueue.enqueue('drive-save', 'dW', mine, true);
   for (let i = 0; i < 5 && (await outbox('dW')).length; i++) await syncQueue.flush();
   eq('K0: copy not written at save – repaired after the upload', (await cached('dW')) === mine, true);
+
+  // A save writes the device copy while an upload runs (not yet queued): the copy is not repaired
+  // back to the older uploaded content
+  version = '5';
+  uploads.length = 0;
+  await putDoc({ key: 'base:drive:dX', content: base, version: '5' });
+  await syncQueue.enqueue('drive-save', 'dX', mine, true);
+  const sX = JSON.parse(mine) as Project;
+  sX.blocks.push({ id: 'q0x', type: 'action', text: 'Kopie zapsaná při nahrávání.' });
+  const upload2 = io.upload;
+  io.upload = async (id: string, c: string) => {
+    io.upload = upload2;
+    await putDoc({ key: 'cache:drive:dX', content: JSON.stringify(sX) });
+    return upload2(id, c);
+  };
+  await syncQueue.flush();
+  eq('K0: a copy written during the upload is not repaired back to the older content', has((await cached('dX')) ?? '{"blocks":[]}', 'q0x'), true);
+  await syncQueue.enqueue('drive-save', 'dX', JSON.stringify(sX), true);
+  for (let i = 0; i < 5 && (await outbox('dX')).length; i++) await syncQueue.flush();
+  eq('K0: … and its snapshot is uploaded once queued', [has(uploads[uploads.length - 1] ?? '{"blocks":[]}', 'q0x'), await outbox('dX')], [true, []]);
+
+  // A save whose outbox write failed long ago (newer copy, never queued) – it is queued and merged,
+  // not postponed forever
+  uploads.length = 0;
+  version = '2';
+  await putDoc({ key: 'base:drive:dY', content: base, version: '1' });
+  await syncQueue.enqueue('drive-save', 'dY', mine, true);
+  const itemY = (await syncQueue.pendingFor('drive-save', 'dY'))[0];
+  await db.sync_queue.put({ ...itemY, timestamp: Date.now() - 120_000 });
+  const sY = JSON.parse(mine) as Project;
+  sY.blocks.push({ id: 'q0y', type: 'action', text: 'Neodeslané uložení.' });
+  await putDoc({ key: 'cache:drive:dY', content: JSON.stringify(sY), updatedAt: Date.now() - 60_000 });
+  for (let i = 0; i < 6 && (await outbox('dY')).length; i++) await syncQueue.flush();
+  const finY = uploads[uploads.length - 1] ?? '{"blocks":[]}';
+  eq('K0: a lost save is queued and merged – remote and the lost save on Drive', [has(finY, 'q0r'), has(finY, 'q0y'), await outbox('dY')], [true, true, []]);
 
   // A save has written the device copy but not yet queued its snapshot when the merge is recorded
   uploads.length = 0;
