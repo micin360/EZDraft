@@ -1130,6 +1130,25 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const openedG = await qz.openDrive('dG').finally(() => ((db as unknown as { transaction: unknown }).transaction = tx));
   eq('storage unreadable while opening: Drive shown, copy and base untouched', [has(openedG, 'z4r'), has((await cached('dG'))!, 'z4l'), (await getDoc('base:drive:dG'))?.version], [true, true, '1']);
 
+  // A device copy without a base and nothing queued, different from Drive: kept, sent, and Drive's
+  // version kept as a conflict copy
+  copies.length = 0;
+  uploads.length = 0;
+  connectivity.report(false);
+  await putDoc({ key: 'cache:drive:dK2', content: JSON.stringify(lostP) });
+  const openedK = await qz.openDrive('dK2');
+  eq('no base, copy differs from Drive: the copy opens and is queued', [has(openedK, 'z4l'), (await outbox('dK2')).length], [true, 1]);
+  connectivity.report(true);
+  for (let i = 0; i < 5 && (await outbox('dK2')).length; i++) await syncQueue.flush();
+  eq('… Drive\'s version kept as a conflict copy, the device copy uploaded', [copies.length, has(copies[0]?.content ?? '{"blocks":[]}', 'z4r'), has(uploads[uploads.length - 1] ?? '{"blocks":[]}', 'z4l'), await outbox('dK2')], [1, true, true, []]);
+
+  // … the same shared content as Drive: Drive's version opens, nothing queued
+  await putDoc({ key: 'cache:drive:dK3', content: remote });
+  connectivity.report(false);
+  await qz.openDrive('dK3');
+  eq('no base, copy same as Drive: nothing queued, base recorded', [(await outbox('dK3')).length, (await getDoc('base:drive:dK3'))?.content === remote], [0, true]);
+  connectivity.report(true);
+
   // Opening fails (network) after a delivery merged meanwhile: the merged content opens
   connectivity.report(false);
   uploads.length = 0;

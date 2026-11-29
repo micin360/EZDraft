@@ -210,6 +210,16 @@ async function newestOnDevice(fileId: string): Promise<{ content?: string; unsen
   return { content: found.content, unsent: found.unsent, known: true };
 }
 
+/** The device copy has no base to merge with and differs from Drive's version (both readable). */
+async function lostWithoutBase(fileId: string, copy: string, remote: string): Promise<boolean> {
+  if ((await getDoc(`base:drive:${fileId}`))?.content) return false;
+  try {
+    return !sameShared(parse(copy), parse(remote));
+  } catch {
+    return false;
+  }
+}
+
 /** Drive versions already kept as a conflict copy in this session (`fileId@version`). */
 const conflictCopies = new Set<string>();
 
@@ -613,6 +623,17 @@ export class ProjectStore {
         content = now.content; // delivered while opening: the device copy is what was uploaded
       } else if (!now.known) {
         content = r.content; // device storage unreadable: shown from Drive, nothing written
+      } else if (now.content && (await lostWithoutBase(fileId, now.content, r.content))) {
+        // A device copy with no base and nothing queued that differs from Drive (storage failed
+        // before): kept and sent; delivery keeps Drive's version as a conflict copy first
+        // (decision 2026-11-29).
+        content = now.content;
+        try {
+          await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: content, timestamp: Date.now(), attempts: 0 });
+        } catch {
+          /* storage full: still shown, the copy stays */
+        }
+        syncQueue.flushSoon();
       } else {
         content = r.content;
         await putDoc({ key: `base:drive:${fileId}`, content: r.content, version: r.file.version ?? '' });
