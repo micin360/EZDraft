@@ -611,7 +611,11 @@ export class ProjectStore {
     try {
       const r = await (this.driveIO.open ?? readDriveProject)(fileId);
       // Delivery may have run while opening: decide on what is on the device now.
-      const now = before.unsent ? await newestOnDevice(fileId) : before;
+      let now = before.unsent ? await newestOnDevice(fileId) : before;
+      if (!now.known && before.known) now = before; // re-reading failed: what was read before still holds
+      // What is on the device can't be read: opening it bound to Drive would let the first save
+      // replace unsent changes this device may have – not opened (try again).
+      if (!now.known) throw new Error('Úložiště v zařízení teď nejde přečíst – projekt se neotevřel, aby se nepřepsaly neodeslané změny. Zkuste to znovu.');
       let content: string;
       if (now.unsent) {
         // Unsent changes stay on top; the base stays what they were made from, so delivering
@@ -621,8 +625,6 @@ export class ProjectStore {
         syncQueue.flushSoon();
       } else if (before.unsent && now.content) {
         content = now.content; // delivered while opening: the device copy is what was uploaded
-      } else if (!now.known) {
-        content = r.content; // device storage unreadable: shown from Drive, nothing written
       } else if (now.content && (await lostWithoutBase(fileId, now.content, r.content))) {
         // A device copy with no base and nothing queued that differs from Drive (storage failed
         // before): kept and sent; delivery keeps Drive's version as a conflict copy first
@@ -644,6 +646,7 @@ export class ProjectStore {
       return content;
     } catch (e) {
       // Offline: the newest content on this device now (E2; a delivery may have merged meanwhile).
+      if (!before.known) throw e;
       const now = before.unsent ? await newestOnDevice(fileId) : before;
       const content = now.content ?? before.content;
       if (!content) throw e;

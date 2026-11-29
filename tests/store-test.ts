@@ -1055,6 +1055,24 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   for (let i = 0; i < 5 && (await outbox('dB2')).length; i++) await syncQueue.flush();
   eq('no base, unreadable Drive file: kept as a copy, mine uploaded', [copies.length, copies[0]?.content, uploads[uploads.length - 1] === mine, await outbox('dB2')], [1, 'tohle není projekt', true, []]);
 
+  // No base: copy made, upload failed, then Drive changes again – the retry merges (no second copy)
+  copies.length = 0;
+  uploads.length = 0;
+  version = '2';
+  onDrive = remote;
+  failUploads = 2;
+  await syncQueue.enqueue('drive-save', 'dC2', mine, true);
+  await syncQueue.flush();
+  failUploads = 0;
+  const remote3P = JSON.parse(remote) as Project;
+  remote3P.blocks.push({ id: 'z4v3', type: 'action', text: 'Další změna na Disku.' });
+  onDrive = JSON.stringify(remote3P);
+  version = '30';
+  for (let i = 0; i < 5 && (await outbox('dC2')).length; i++) await syncQueue.flush();
+  const finC2 = uploads[uploads.length - 1] ?? '{"blocks":[]}';
+  eq('no base, copy made, Drive changed before the retry: merged, one copy', [copies.length, has(finC2, 'z4v3'), has(finC2, 'z4m'), await outbox('dC2')], [1, true, true, []]);
+  onDrive = remote;
+
   // A shared project kept as a copy is not bound to the original's live sharing
   copies.length = 0;
   const sharedP = JSON.parse(remote) as Project;
@@ -1122,13 +1140,28 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const openedF = await qz.openDrive('dF').finally(() => ((db.sync_queue as unknown as { add: unknown }).add = addQ));
   eq('storage full while opening: the newer copy shown, copy and base kept', [has(openedF, 'z4l'), has((await cached('dF'))!, 'z4l'), (await getDoc('base:drive:dF'))?.content === base], [true, true, true]);
 
-  // Device storage can't be read at all while opening: shown from Drive, nothing on the device replaced
+  // Device storage can't be read at all while opening: not opened, nothing on the device replaced
   await putDoc({ key: 'base:drive:dG', content: base, version: '1' });
   await putDoc({ key: 'cache:drive:dG', content: JSON.stringify(lostP) });
   const tx = db.transaction.bind(db);
   (db as unknown as { transaction: unknown }).transaction = () => Promise.reject(new Error('úložiště nedostupné'));
-  const openedG = await qz.openDrive('dG').finally(() => ((db as unknown as { transaction: unknown }).transaction = tx));
-  eq('storage unreadable while opening: Drive shown, copy and base untouched', [has(openedG, 'z4r'), has((await cached('dG'))!, 'z4l'), (await getDoc('base:drive:dG'))?.version], [true, true, '1']);
+  const errG = await qz.openDrive('dG').then(() => null, (e: unknown) => e).finally(() => ((db as unknown as { transaction: unknown }).transaction = tx));
+  eq('storage unreadable while opening: not opened, copy and base untouched', [errG instanceof Error, has((await cached('dG'))!, 'z4l'), (await getDoc('base:drive:dG'))?.version], [true, true, '1']);
+
+  // The usual online open: device copy = base, Drive newer – Drive shown, nothing queued
+  connectivity.report(false);
+  await putDoc({ key: 'base:drive:dU2', content: base, version: '1' });
+  await putDoc({ key: 'cache:drive:dU2', content: base });
+  version = '4';
+  const openedU = await qz.openDrive('dU2');
+  eq('usual online open: Drive shown, nothing queued, copy = base = Drive', [has(openedU, 'z4r'), (await outbox('dU2')).length, (await cached('dU2')) === remote, (await getDoc('base:drive:dU2'))?.content === remote, (await getDoc('base:drive:dU2'))?.version], [true, 0, true, true, '4']);
+
+  // A device copy older than the base and different: not taken (Drive shown, nothing queued)
+  await putDoc({ key: 'cache:drive:dO2', content: JSON.stringify(lostP), updatedAt: Date.now() - 120_000 });
+  await putDoc({ key: 'base:drive:dO2', content: base, version: '1' });
+  const openedO = await qz.openDrive('dO2');
+  eq('older different device copy: Drive shown, nothing queued', [has(openedO, 'z4r'), has(openedO, 'z4l'), (await outbox('dO2')).length], [true, false, 0]);
+  connectivity.report(true);
 
   // A device copy without a base and nothing queued, different from Drive: kept, sent, and Drive's
   // version kept as a conflict copy
