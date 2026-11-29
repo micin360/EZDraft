@@ -285,7 +285,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const got = cases.map(([b, l, r]) => [mergeText(b, l, r).text, mergeText(b, r, l).text]);
   eq('adjacent / overlapping edits of the same typing: never duplicated (both orders)', got, cases.map((c) => [c[3], c[3]]));
   eq('the same space deleted on one side, the word rewritten on the other: nothing lost', mergeText('Jde  domů.', 'Jde domů.', 'Šel domů.').text.includes('Šel'), true);
-  eq('an emoji deleted on one side, text added after it on the other: the addition kept, no lone surrogate', mergeText('Ahoj 😀', 'Ahoj ', 'Ahoj 😀!').text, 'Ahoj 😀!');
+  eq('an emoji deleted on one side, text added after it on the other: both happen, no lone surrogate', mergeText('Ahoj 😀', 'Ahoj ', 'Ahoj 😀!').text, 'Ahoj !');
 }
 {
   // Values that are not free text: one value, a conflict -> local (never a mix)
@@ -426,6 +426,41 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('fuzz 600: a typed token repeated in at most 2 % of the (adversarial) cases', dup <= 12, true);
   eq('fuzz 600: a base token kept by both sides is there (once without a conflict)', baseLost, 0);
   eq('fuzz 600: symmetric (same conflict flag; same result without a conflict)', asym, 0);
+}
+
+// ==================================================================== G4 round 2: proofreading, deletions, whole words (both orders)
+{
+  const cases: [string, string, string, string][] = [
+    ['Petrr jde domů', 'Petr jde domů', 'Petrr, jde domů', 'Petr, jde domů'],
+    ['Petr jdee', 'Petr jde', 'Petr jdee domů.', 'Petr jde domů.'],
+    ['Ptr šl domů.', 'Petr šel domů.', 'Petr šl domů.', 'Petr šel domů.'],
+    ['Ptr šl domů.', 'Petr šel domů.', 'Ptr šel domů.', 'Petr šel domů.'],
+    ['Ptr jdee domů.', 'Petr jde domů.', 'Petr jdee domů.', 'Petr jde domů.'],
+    ['Petr přijde a sedne si.', 'Petr přijde. Sedne si.', 'Petr vejde a sedne si.', 'Petr vejde. Sedne si.'],
+    ['Petr velmi rychle běží.', 'Petr rychle běží.', 'Petr velmi běží.', 'Petr běží.'],
+    ['a b c d', 'a c d', 'a b d', 'a d'],
+    ['Petr velmi rychle běží.', 'Petr rychle běží.', 'Petr velmi pomalu běží.', 'Petr pomalu běží.'],
+    ['Jde', 'Jde domů', 'Jdeme', 'Jdeme domů'],
+    ['Petr', 'Petr Novák', 'Petra', 'Petra Novák'],
+    ['Petr', 'Petr rád jde rychle domů.', 'Petr jde domů.', 'Petr rád jde rychle domů.'],
+    ['Petr', 'Pavel Novák', 'Petr Novák', 'Pavel Novák'],
+    ['', 'Petr jde domů', 'Petr jde ven', 'Petr jde domůven'],
+    ['', 'Jde domů.', 'Běží domů.', 'JdeBěží domů.'],
+  ];
+  const got = cases.map(([b, l, r]) => [mergeText(b, l, r).text, mergeText(b, r, l).text]);
+  eq('round 2: proofreading next to typing, deletions on both sides, whole words only – both orders', got, cases.map((c) => {
+    // a real conflict keeps both, local first – the swapped order has the other side first
+    if (c[0] === '' && c[1] === 'Petr jde domů') return [c[3], 'Petr jde vendomů'];
+    if (c[0] === '' && c[1] === 'Jde domů.') return [c[3], 'BěžíJde domů.'];
+    return [c[3], c[3]];
+  }));
+  eq('no part of a word is glued to another (e.g. "do" -> "k" vs "domů")', mergeText('Petr jde do', 'Petr jde k', 'Petr jde domů').text, 'Petr jde kdomů');
+  eq('a number is never made up from two (Den 1 -> 12 vs 3)', mergeText('Den 1', 'Den 12', 'Den 3').text, 'Den 123');
+}
+{
+  // __proto__ in data never changes the prototype of the result
+  const m = mergeJson({ a: 1 }, JSON.parse('{"__proto__":{"p":1},"a":2}'), { a: 3 }) as Record<string, unknown>;
+  eq('mergeJson: a "__proto__" key is ignored', [Object.getPrototypeOf(m) === Object.prototype, (m as { p?: number }).p, m.a], [true, undefined, 2]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

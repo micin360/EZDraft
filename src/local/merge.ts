@@ -29,7 +29,7 @@ interface Hunk {
 }
 
 /** Edits base -> other as hunks (Myers diff on code points; very different texts = one hunk). */
-function hunks(a: string[], b: string[], side: 0 | 1, maxD = 500): Hunk[] {
+function hunks(a: string[], b: string[], side: 0 | 1, overSpace = true, maxD = 500): Hunk[] {
   let p = 0;
   while (p < a.length && p < b.length && a[p] === b[p]) p++;
   let q = 0;
@@ -86,12 +86,12 @@ function hunks(a: string[], b: string[], side: 0 | 1, maxD = 500): Hunk[] {
       last.t.push(...h.t);
     } else out.push({ s: h.s, e: h.e, t: [...h.t], side });
   }
-  return slideRight(a, joinOverSpace(a, out));
+  return slideRight(a, overSpace ? joinOverSpace(a, out) : out);
 }
 
 /**
  * Changes separated only by white space are one change: otherwise the space between them could be
- * "kept" by one diff and replaced by the other (both valid alignments), splitting the same edit
+ * "kept" by one diff and replaced by the other (both equally short), splitting the same edit
  * differently on the two sides.
  */
 function joinOverSpace(a: string[], hs: Hunk[]): Hunk[] {
@@ -148,11 +148,11 @@ function isSubsequence(a: string[], b: string[]): boolean {
 }
 
 /** For every token of `a`: its index in `b` (kept unchanged), or -1 (deleted / replaced). */
-function matchMap(a: string[], b: string[]): Int32Array {
+function matchMap(a: string[], b: string[], overSpace = true): Int32Array {
   const m = new Int32Array(a.length).fill(-1);
   let delta = 0;
   let i = 0;
-  for (const h of hunks(a, b, 0)) {
+  for (const h of hunks(a, b, 0, overSpace)) {
     for (; i < h.s; i++) m[i] = i + delta;
     i = h.e;
     delta += h.t.length - (h.e - h.s);
@@ -169,38 +169,75 @@ function matchMap(a: string[], b: string[]): Int32Array {
  * counts twice, however the two diffs happen to align it.
  */
 export function mergeText(base: string, local: string, remote: string): { text: string; conflict: boolean } {
+  return merge3Text(base, local, remote, true);
+}
+
+/**
+ * `overSpace`: changes separated only by white space count as one (the same edit then lines up the same
+ * way on both sides); a region that still conflicts is tried once more without it (separate fixes
+ * of neighbouring words are then seen as such).
+ */
+function merge3Text(base: string, local: string, remote: string, overSpace: boolean): { text: string; conflict: boolean } {
   if (local === remote || remote === base) return { text: local, conflict: false };
   if (local === base) return { text: remote, conflict: false };
   const B = tokens(base);
   const L = tokens(local);
   const R = tokens(remote);
-  const mL = matchMap(B, L);
-  const mR = matchMap(B, R);
+  const mL = matchMap(B, L, overSpace);
+  const mR = matchMap(B, R, overSpace);
   let out = '';
   let conflict = false;
+  // One region where both sides changed something (whole tokens only – never glues parts of words).
   const resolve = (b: string, l: string, r: string) => {
     if (l === r || r === b) return l;
     if (l === b) return r;
-    // One contains the other (the same typing, further on one side – also with more typed in
-    // between) -> the longer one.
+    const bt = tokens(b);
     const lt = tokens(l);
     const rt = tokens(r);
-    if (l.includes(r) || isSubsequence(rt, lt)) return l;
-    if (r.includes(l) || isSubsequence(lt, rt)) return r;
-    // One side only added something before / after the base that the other side's version already
-    // has in that place -> the other side's version (it contains that typing).
-    if (b) {
-      if (r.endsWith(b) && l.startsWith(r.slice(0, r.length - b.length))) return l;
-      if (r.startsWith(b) && l.endsWith(r.slice(b.length))) return l;
-      if (l.endsWith(b) && r.startsWith(l.slice(0, l.length - b.length))) return r;
-      if (l.startsWith(b) && r.endsWith(l.slice(b.length))) return r;
+    const join = (t: string[]) => t.join('');
+    // A side that only deleted (kept tokens of the base, in order): the other side's version without
+    // the base tokens it deleted – a typo fix / an edit of the other side survives, and so do both deletions.
+    const minus = (keep: string[], other: string[]) => {
+      const kept = matchMap(bt, keep);
+      const om = matchMap(bt, other);
+      const drop = new Set<number>();
+      bt.forEach((_t, i) => kept[i] < 0 && om[i] >= 0 && drop.add(om[i]));
+      return join(other.filter((_t, j) => !drop.has(j)));
+    };
+    if (isSubsequence(lt, bt)) return minus(lt, rt);
+    if (isSubsequence(rt, bt)) return minus(rt, lt);
+    // One side only added whole tokens before / after the base the other side rewrote -> both.
+    const starts = (x: string[], y: string[]) => y.length <= x.length && y.every((t, i) => x[i] === t);
+    const ends = (x: string[], y: string[]) => y.length <= x.length && y.every((t, i) => x[x.length - y.length + i] === t);
+    // One contains the other (the same typing, further on one side, also with more in between) -> the longer.
+    if (isSubsequence(rt, lt)) return l;
+    if (isSubsequence(lt, rt)) return r;
+    // One side only added whole tokens before / after the base that the other side rewrote -> both
+    // (unless the rewriting side has that addition already).
+    if (bt.length) {
+      const add = (x: string[], y: string[], yText: string): string | null => {
+        if (starts(x, bt) && !starts(y, bt)) {
+          const tail = x.slice(bt.length);
+          return ends(y, tail) ? yText : yText + join(tail);
+        }
+        if (ends(x, bt) && !ends(y, bt)) {
+          const head = x.slice(0, x.length - bt.length);
+          return starts(y, head) ? yText : join(head) + yText;
+        }
+        return null;
+      };
+      const a = add(rt, lt, l) ?? add(lt, rt, r);
+      if (a !== null) return a;
     }
-    // One side only added something before / after the text the other side rewrote -> both.
-    if (b) {
-      if (r.startsWith(b)) return l + r.slice(b.length);
-      if (r.endsWith(b)) return r.slice(0, r.length - b.length) + l;
-      if (l.startsWith(b)) return r + l.slice(b.length);
-      if (l.endsWith(b)) return l.slice(0, l.length - b.length) + r;
+    // Both only typed here, one further than the other (a word still being written) -> the longer.
+    if (!b) {
+      if (l.startsWith(r) || l.endsWith(r)) return l;
+      if (r.startsWith(l) || r.endsWith(l)) return r;
+    }
+    // Neighbouring words changed separately on each side (seen as one region over the space)?
+    if (overSpace && bt.length > 1) {
+      const finer = merge3Text(b, l, r, false);
+      if (!finer.conflict) return finer.text;
     }
     // Really different: both, local first – what they have in common at the start / end once.
     conflict = true;
@@ -208,7 +245,7 @@ export function mergeText(base: string, local: string, remote: string): { text: 
     while (p < lt.length && p < rt.length && lt[p] === rt[p]) p++;
     let q = 0;
     while (q < lt.length - p && q < rt.length - p && lt[lt.length - 1 - q] === rt[rt.length - 1 - q]) q++;
-    return lt.slice(0, p).join('') + lt.slice(p, lt.length - q).join('') + rt.slice(p, rt.length - q).join('') + lt.slice(lt.length - q).join('');
+    return join(lt.slice(0, p)) + join(lt.slice(p, lt.length - q)) + join(rt.slice(p, rt.length - q)) + join(lt.slice(lt.length - q));
   };
   let i = 0;
   let l = 0;
@@ -247,8 +284,9 @@ const isPrimList = (v: unknown): v is unknown[] => Array.isArray(v) && v.every(i
 
 /** Fields with free text written by people – merged like text (D-035); every other string is one value. */
 const FREE_TEXT = new Set([
-  'text', 'title', 'name', 'description', 'note', 'notes', 'label', 'quote', 'synopsis', 'draft',
-  'credit', 'author', 'source', 'contact', 'comment', 'summary', 'logline', 'content',
+  // Not: quote (a note's anchor in the script), draft (a filter label), author (who wrote it), ids,
+  // enums, dates, times, colours, images.
+  'text', 'title', 'name', 'description', 'note', 'notes', 'label', 'synopsis', 'credit', 'source', 'contact',
 ]);
 
 /** Marker for "absent" (a key / list item that isn't there). */
