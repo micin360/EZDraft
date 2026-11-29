@@ -444,6 +444,46 @@ export interface Project {
   schedule: ShootingSchedule;
   /** Production budget (items; characters / locations with a day rate are added automatically). */
   budget: ProjectBudget;
+  /**
+   * Places where a merge kept both versions (D-036, D-037): open → resolved → gone, never back.
+   * Absent = none (older files have no such section). Synchronised as `conflicts` / `cres` / `cgone`.
+   */
+  mergeConflicts?: MergeConflict[];
+}
+
+/** State of a merge conflict – only ever moves forward (open → resolved → gone). */
+export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
+export type ConflictState = (typeof CONFLICT_STATES)[number];
+/** 'text' (marked in a longer text) | 'value' (short name / non-text value) | 'image' | 'copy' (a conflict copy of the project); unknown kinds of newer versions are kept. */
+export type ConflictKind = 'text' | 'value' | 'image' | 'copy' | (string & {});
+/** Where in the project: collection, item id, field (e.g. blocks / <id> / text, bible / <id> / name, f / meta / title). */
+export interface ConflictPlace {
+  col: string;
+  item: string;
+  field: string;
+}
+/** A place where a merge kept both versions (see D-037). Content is shared; `gone` keeps only id + state. */
+export interface MergeConflict {
+  /** From the content, never a time ('mc' + hash): the same conflict found on two devices is one record. */
+  id: string;
+  state: ConflictState;
+  kind?: ConflictKind;
+  place?: ConflictPlace;
+  /** The version kept in the project (a text: the sentence; a value: its JSON). */
+  kept?: string;
+  /** The other version. */
+  other?: string;
+  /** The other version did not fit the limit – it can't be applied from the list. */
+  cut?: true;
+  /** The other version is only on the device that found the conflict (image over the limit). */
+  onDevice?: true;
+  /** Kind 'copy': the name of the conflict copy and where it was made. */
+  copy?: { file: string; src: 'drive' | 'shared' };
+  /** When / who found it (ISO time, author name) – not part of the id. */
+  at?: string;
+  by?: string;
+  /** State 'resolved': how, when, by whom; `chosen` = hash of the value chosen (a conflict found again with another value is new). */
+  res?: { at?: string; by?: string; how?: 'kept' | 'other' | 'edited'; chosen?: string };
 }
 
 let seq = 0;
@@ -840,6 +880,77 @@ function normalizeNotes(raw: unknown): ScriptNote[] {
     });
 }
 
+/** Limits of a conflict record's versions (D-037: an image up to 256 kB; a value 16 kB; a text excerpt). */
+export const CONFLICT_LIMITS = { value: 16_384, image: 262_144, text: 2_000, short: 300 } as const;
+const CONFLICT_ID_RE = /^[a-z0-9][a-z0-9_-]{3,63}$/;
+const CONFLICT_KIND_RE = /^[a-z][a-z0-9-]{0,23}$/;
+const STATE_RANK: Record<ConflictState, number> = { open: 0, resolved: 1, gone: 2 };
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/;
+
+/** Higher of two conflict states (they only move forward). */
+export function laterState(a: ConflictState, b: ConflictState): ConflictState {
+  return STATE_RANK[a] >= STATE_RANK[b] ? a : b;
+}
+
+/**
+ * Validates the merge conflict list. Never throws (a broken record from a collaborator must not stop
+ * syncing): a record that is not usable is left out, an unknown state counts as open, a version over
+ * the limit is left out and marked `cut`. The same id twice: the later state, the first content.
+ * Sorted by id. Empty / absent -> undefined (the section is left out).
+ */
+export function normalizeConflicts(raw: unknown): MergeConflict[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out = new Map<string, MergeConflict>();
+  const short = (v: unknown) => (typeof v === 'string' && v.length <= CONFLICT_LIMITS.short ? v : undefined);
+  for (const x of raw as unknown[]) {
+    if (!isObj(x) || typeof x.id !== 'string' || !CONFLICT_ID_RE.test(x.id) || UNSAFE_KEYS.has(x.id)) continue;
+    const state: ConflictState = CONFLICT_STATES.includes(x.state as ConflictState) ? (x.state as ConflictState) : 'open';
+    const prev = out.get(x.id);
+    if (prev) {
+      prev.state = laterState(prev.state, state);
+      if (prev.state === 'resolved' && !prev.res && isObj(x.res)) prev.res = cleanRes(x.res);
+      continue;
+    }
+    const c: MergeConflict = { id: x.id, state };
+    if (typeof x.kind === 'string' && CONFLICT_KIND_RE.test(x.kind)) c.kind = x.kind;
+    if (isObj(x.place)) {
+      const col = short(x.place.col);
+      const item = short(x.place.item);
+      const field = short(x.place.field);
+      if (col !== undefined && item !== undefined && field !== undefined) c.place = { col, item, field };
+    }
+    const limit = c.kind === 'image' ? CONFLICT_LIMITS.image : c.kind === 'text' ? CONFLICT_LIMITS.text : CONFLICT_LIMITS.value;
+    if (typeof x.kept === 'string' && x.kept.length <= limit) c.kept = x.kept;
+    if (typeof x.other === 'string') {
+      if (x.other.length <= limit) c.other = x.other;
+      else c.cut = true;
+    }
+    if (x.cut === true) c.cut = true;
+    if (x.onDevice === true) c.onDevice = true;
+    if (isObj(x.copy)) {
+      const file = short(x.copy.file);
+      if (file !== undefined) c.copy = { file, src: x.copy.src === 'shared' ? 'shared' : 'drive' };
+    }
+    if (typeof x.at === 'string' && ISO_RE.test(x.at)) c.at = x.at;
+    const by = short(x.by);
+    if (by) c.by = by;
+    if (state === 'resolved' && isObj(x.res)) c.res = cleanRes(x.res);
+    out.set(c.id, c);
+  }
+  const list = [...out.values()].map((c) => (c.state === 'gone' ? { id: c.id, state: c.state } : c));
+  if (!list.length) return undefined;
+  return list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+function cleanRes(r: Record<string, unknown>): NonNullable<MergeConflict['res']> {
+  const out: NonNullable<MergeConflict['res']> = {};
+  if (typeof r.at === 'string' && ISO_RE.test(r.at)) out.at = r.at;
+  if (typeof r.by === 'string' && r.by.length <= CONFLICT_LIMITS.short) out.by = r.by;
+  if (r.how === 'kept' || r.how === 'other' || r.how === 'edited') out.how = r.how;
+  if (typeof r.chosen === 'string' && /^[a-z0-9]{1,32}$/.test(r.chosen)) out.chosen = r.chosen;
+  return out;
+}
+
 /** Validates and fills in a project loaded from JSON. */
 export function normalizeProject(raw: unknown): Project {
   const p = raw as Partial<Project> | null;
@@ -882,5 +993,6 @@ export function normalizeProject(raw: unknown): Project {
     bible: normalizeBible(p.bible),
     schedule: normalizeSchedule(p.schedule),
     budget: normalizeBudget(p.budget),
+    ...((c) => (c ? { mergeConflicts: c } : {}))(normalizeConflicts(p.mergeConflicts)),
   };
 }

@@ -33,7 +33,7 @@ import {
 import { CursorLayer, renderAvatars } from './cursors';
 import { db, deleteDocs, getDoc, putDoc } from '../local/db';
 import { connectivity } from '../local/connectivity';
-import { sameShared } from '../local/merge';
+import { sameShared, sameWork } from '../local/merge';
 import { MenuItem, showContextMenu } from '../contextmenu';
 import { ask, notify } from '../fileio';
 import { getAuthor } from '../identity';
@@ -590,7 +590,8 @@ export class CloudController {
           const file = this.host.project();
           const server = s.read(file);
           // No common history with this device: never overwrite the file silently.
-          if (!sameShared(file, server)) {
+          // A difference only in the conflict list is no reason for a conflict copy (merged as a union).
+          if (!sameWork(file, server)) {
             const kept = await this.host.saveConflictCopy(file);
             if (!live()) return this.stale(s);
             // The own version could not be kept: never show (and then save) the shared state over it –

@@ -28,7 +28,7 @@ import { DriveAuthError } from './cloud/auth';
 import { formatDate } from './identity';
 import { db, deleteDocs, getDoc, putDoc } from './local/db';
 import { NotReady, syncQueue } from './local/syncqueue';
-import { merge3, sameShared } from './local/merge';
+import { merge3, sameShared, sameWork } from './local/merge';
 
 export type Location =
   | { kind: 'local'; dir: string; file: string }
@@ -165,7 +165,7 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
     /* not readable as a project: kept as it is */
   }
   const made = `${fileId}@${remoteVersion}`;
-  if (remote !== content && remote.trim() && !(rp && sameShared(rp, parse(content))) && !conflictCopies.has(made)) {
+  if (remote !== content && remote.trim() && !(rp && sameWork(rp, parse(content))) && !conflictCopies.has(made)) {
     const title = sanitizeName(`${rp?.meta?.title || 'Projekt'} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
     await (io.copy ?? createDriveProject)(title, rp ? withoutShare(remote) : remote);
     // Even if recording the base below fails, this version is not copied again in this session.
@@ -214,7 +214,7 @@ async function newestOnDevice(fileId: string): Promise<{ content?: string; unsen
 async function lostWithoutBase(fileId: string, copy: string, remote: string): Promise<boolean> {
   if ((await getDoc(`base:drive:${fileId}`))?.content) return false;
   try {
-    return !sameShared(parse(copy), parse(remote));
+    return !sameWork(parse(copy), parse(remote));
   } catch {
     return false;
   }

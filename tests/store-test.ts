@@ -1251,6 +1251,22 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await store.save();
 }
 
+// K1: the file on disk differs only in its conflict list (resolved elsewhere) – merged, not overwritten
+{
+  const start = projectNamed('Konflikty', 'Základ.');
+  start.mergeConflicts = [{ id: 'mck1s1', state: 'open', kind: 'text', kept: 'Moje.', other: 'Jeho.' }];
+  writeFile(pathOf('Konflikty'), JSON.stringify(start));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Konflikty'));
+  const disk = JSON.parse(files.get(pathOf('Konflikty'))!) as Project;
+  disk.mergeConflicts = [{ id: 'mck1s1', state: 'resolved', kind: 'text', kept: 'Moje.', other: 'Jeho.' }];
+  writeFile(pathOf('Konflikty'), JSON.stringify(disk));
+  await userEdits('Moje úprava.');
+  const saved = JSON.parse(files.get(pathOf('Konflikty'))!) as Project;
+  eq('K1 local: a conflict resolved in the file elsewhere stays resolved after my save', [saved.mergeConflicts?.[0]?.state, saved.blocks.some((b) => b.text === 'Moje úprava.'), open.mergeConflicts?.[0]?.state], ['resolved', true, 'resolved']);
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
