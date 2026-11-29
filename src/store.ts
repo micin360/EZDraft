@@ -55,6 +55,8 @@ export interface StoreHost {
    * many new conflicts that second merge found (and stores what they keep on the device only).
    */
   applyMerged(snapshot: Project, merged: Project): MergeReport | void;
+  /** Shows the message after a merge (D-064: a bar that stays); without it a dialog. */
+  mergeNotice?(text: string, conflicts: number): void;
   /** Keeps a whole version as its own project (a conflict copy); false = could not. */
   saveConflictCopy?(p: Project): Promise<boolean>;
 }
@@ -635,13 +637,20 @@ export class ProjectStore {
           if (more) await storeDeviceOnly(more);
           await putDoc({ key, content: disk, version: now });
           // Only the conflict list differed: joined quietly (it has no view of its own yet).
-          if (!sameWork(p, toWrite)) void notify(mergeNotice('file', res.report.total + (more?.total ?? 0), res.report.deviceOnly.length + (more?.deviceOnly.length ?? 0)));
+          if (!sameWork(p, toWrite)) this.notice('file', res.report.total + (more?.total ?? 0), res.report.deviceOnly.length + (more?.deviceOnly.length ?? 0));
         }
       }
     }
     const content = JSON.stringify(toWrite);
     await writeTextFile(path, content);
     await putDoc({ key, content, version: await fsMtime(path) });
+  }
+
+  /** The message after a merge: the host's bar, or a dialog. */
+  private notice(where: 'file' | 'drive', conflicts: number, deviceOnly: number) {
+    const text = mergeNotice(where, conflicts, deviceOnly);
+    if (this.host.mergeNotice) this.host.mergeNotice(text, conflicts);
+    else void notify(text);
   }
 
   /** Outbox handler: uploads the newest snapshot of a Drive project, merging remote changes first. */
@@ -657,7 +666,7 @@ export class ProjectStore {
         // merge still queued, which would otherwise be uploaded over the merge (D-037, K0).
         this.pending = true;
         void this.saveCurrent(() => this.loc.kind === 'drive' && this.loc.fileId === fileId);
-        if (!quiet) void notify(mergeNotice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0)));
+        if (!quiet) this.notice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0));
       }
     });
   }

@@ -195,3 +195,293 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
   for (const d of out.schedule.days as unknown as { notes?: string }[]) if (has(d.notes)) d.notes = strip(d.notes!);
   return out;
 }
+
+// ------------------------------------------------------------------ the list in the app (D-064, K3)
+
+const BLOCK_NAMES: Record<string, string> = {
+  scene: 'Hlavička scény',
+  action: 'Akce',
+  character: 'Postava',
+  dialogue: 'Dialog',
+  parenthetical: 'Poznámka v závorce',
+  transition: 'Přechod',
+};
+const FIELD_NAMES: Record<string, string> = {
+  text: 'text',
+  title: 'název',
+  name: 'jméno',
+  description: 'popis',
+  note: 'poznámka',
+  notes: 'poznámky',
+  synopsis: 'synopse',
+  type: 'typ',
+  color: 'barva',
+  label: 'popisek',
+  date: 'datum',
+  callTime: 'čas srazu',
+  category: 'kategorie',
+  credit: 'titulek',
+  author: 'autor',
+  source: 'předloha',
+  contact: 'kontakt',
+  draftDate: 'datum verze',
+  image: 'obrázek',
+  rate: 'sazba',
+  quantity: 'množství',
+};
+
+type Seg = { key: string; id?: string };
+function segments(path: string): Seg[] {
+  if (!path) return [];
+  return path.split('.').map((s) => {
+    const m = /^([^[\]]*)\[([^\]]*)\]$/.exec(s);
+    return m ? { key: m[1], id: m[2] } : { key: s };
+  });
+}
+
+/** Where a record points in a project: the object holding the value and its key (or null: gone). */
+function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown>; key: string } | null {
+  const byId = <T extends { id: string }>(list: T[] | undefined, id: string) => list?.find((x) => x.id === id) as Record<string, unknown> | undefined;
+  let root: Record<string, unknown> | undefined;
+  const { col, item } = place;
+  const days = p.schedule.days;
+  if (col === 'blocks') root = byId(p.blocks, item);
+  else if (col === 'beats') root = byId(p.beatBoard.beats, item);
+  else if (col === 'acts') root = byId(p.beatBoard.acts, item);
+  else if (col === 'lanes') root = byId(p.beatBoard.lanes, item);
+  else if (col === 'notes') root = byId(p.notes, item);
+  else if (col === 'bible') root = byId(p.bible.entities, item);
+  else if (col === 'blinks') root = byId(p.bible.links, item);
+  else if (col === 'budget') root = byId(p.budget.items, item);
+  else if (col === 'sdays') root = byId(days, item);
+  else if (col === 'strips') {
+    for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
+  } else if (col === 'scenenums') return { obj: p.sceneLock.numbers as unknown as Record<string, unknown>, key: item };
+  else if (col === 'btype') return p.beatBoard.canvas?.type ? { obj: p.beatBoard.canvas.type as Record<string, unknown>, key: item } : null;
+  else if (col === 'f') {
+    if (item === 'meta') root = p.meta as unknown as Record<string, unknown>;
+    else if (item === 'lock') return { obj: p.sceneLock as unknown as Record<string, unknown>, key: 'locked' };
+    else if (item === 'rev') root = p.revisions as unknown as Record<string, unknown>;
+    else if (item === 'budgetCur') return { obj: p.budget as unknown as Record<string, unknown>, key: 'currency' };
+    else if (item === 'pageSize') return { obj: p as unknown as Record<string, unknown>, key: 'pageSize' };
+    else root = p as unknown as Record<string, unknown>;
+  }
+  if (!root) return null;
+  const segs = segments(place.field);
+  if (!segs.length) return null;
+  let obj: Record<string, unknown> = root;
+  for (let i = 0; i < segs.length - 1; i++) {
+    const s = segs[i];
+    const next = obj[s.key];
+    const v = s.id !== undefined ? (Array.isArray(next) ? (next as { id: string }[]).find((x) => x?.id === s.id) : undefined) : next;
+    if (!v || typeof v !== 'object') return null;
+    obj = v as Record<string, unknown>;
+  }
+  const last = segs[segs.length - 1];
+  if (last.id !== undefined) {
+    const list = obj[last.key];
+    const v = Array.isArray(list) ? (list as { id: string }[]).find((x) => x?.id === last.id) : undefined;
+    return v ? { obj: v as unknown as Record<string, unknown>, key: '' } : null;
+  }
+  return Object.prototype.hasOwnProperty.call(obj, last.key) || col === 'blocks' ? { obj, key: last.key } : null;
+}
+
+/** A record's place in words (Czech), e.g. „Scéna 12 · Akce“, „Bible · Petr · popis“. */
+export function placeLabel(p: Project, c: MergeConflict): string {
+  if (c.kind === 'copy') return `Konfliktní kopie projektu „${c.copy?.file ?? ''}“`;
+  if (c.kind === 'summary') return 'Další místa (nad limit seznamu)';
+  const pl = c.place;
+  if (!pl) return 'Místo není známé';
+  const field = (f: string) => FIELD_NAMES[f.replace(/^.*\./, '').replace(/\[.*$/, '')] ?? f;
+  if (pl.col === 'blocks') {
+    const i = p.blocks.findIndex((b) => b.id === pl.item);
+    if (i < 0) return 'Místo už v projektu není (smazaný blok scénáře)';
+    let scene = 0;
+    for (let j = 0; j <= i; j++) if (p.blocks[j].type === 'scene') scene++;
+    const b = p.blocks[i];
+    const what = pl.field === 'text' ? BLOCK_NAMES[b.type] ?? 'Text' : `${BLOCK_NAMES[b.type] ?? 'Blok'} · ${field(pl.field)}`;
+    return scene ? `Scéna ${scene} · ${what}` : what;
+  }
+  if (!locate(p, pl)) return 'Místo už v projektu není';
+  const name = (list: { id: string; title?: string; name?: string; description?: string }[] | undefined) => {
+    const x = list?.find((y) => y.id === pl.item);
+    return x?.title || x?.name || x?.description || '';
+  };
+  const sub = /^replies\[/.test(pl.field) ? 'odpověď' : /^comments\[/.test(pl.field) ? 'komentář' : field(pl.field);
+  switch (pl.col) {
+    case 'beats':
+      return `Kartička „${name(p.beatBoard.beats)}“ · ${sub}`;
+    case 'acts':
+      return `Akt „${name(p.beatBoard.acts)}“ · ${sub}`;
+    case 'lanes':
+      return `Linka „${name(p.beatBoard.lanes)}“ · ${sub}`;
+    case 'notes':
+      return `Poznámka ve scénáři · ${sub}`;
+    case 'bible':
+      return `Bible · ${name(p.bible.entities as never)} · ${sub}`;
+    case 'blinks':
+      return 'Bible · vazba · poznámka';
+    case 'budget':
+      return `Rozpočet · ${name(p.budget.items as never)} · ${sub}`;
+    case 'sdays':
+      return `Natáčecí den „${name(p.schedule.days as never)}“ · ${sub}`;
+    case 'strips':
+      return `Natáčecí plán · pruh · ${sub}`;
+    case 'scenenums':
+      return 'Číslo scény';
+    case 'btype':
+      return 'Typ kartičky';
+    case 'f':
+      if (pl.item === 'meta') return `Titulní strana · ${sub}`;
+      if (pl.item === 'lock') return 'Zámek scén';
+      if (pl.item === 'rev') return 'Revize · nastavení';
+      if (pl.item === 'budgetCur') return 'Rozpočet · měna';
+      if (pl.item === 'pageSize') return 'Formát stránky';
+      if (pl.item === 'plotLines') return `Dějová linka · ${sub}`;
+      if (pl.item === 'noteTags') return `Štítek poznámek · ${sub}`;
+      return `Nastavení · ${sub}`;
+    default:
+      return `${pl.col} · ${sub}`;
+  }
+}
+
+/** The value at a record's place as the record writes it (text as is, other values as JSON). */
+function current(p: Project, c: MergeConflict): { at: { obj: Record<string, unknown>; key: string }; repr: string; raw: unknown } | null {
+  if (!c.place) return null;
+  const at = locate(p, c.place);
+  if (!at) return null;
+  const raw = at.key ? at.obj[at.key] : at.obj;
+  return { at, raw, repr: typeof raw === 'string' ? raw : raw === undefined ? '' : stableKey(raw) };
+}
+const stableKey = (v: unknown): string =>
+  JSON.stringify(v, (_k, x: unknown) =>
+    x && typeof x === 'object' && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x as Record<string, unknown>).filter(([, y]) => y !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : x,
+  );
+
+/** What a record means in this project now (D-064). */
+export interface ConflictView {
+  /** The version that is in the project here (mine) and the other one. */
+  mine: string;
+  other: string;
+  /** 'marker': a text with its marker; 'value': a value / short text; 'stale': the marker is no longer
+   * in the text; 'gone': the place is no longer in the project; 'info': nothing to apply (copy, summary). */
+  status: 'marker' | 'value' | 'stale' | 'gone' | 'info';
+  /** "Use the other" is possible. */
+  canUseOther: boolean;
+  /** Why not (shown to the user). */
+  why?: string;
+}
+
+/** A text record's marker in its text: the marker, and whether the record's versions are swapped here. */
+function markerOf(text: string, c: MergeConflict): { start: number; end: number; swapped: boolean } | null {
+  // Whether the text right before a marker (its sentence, other markers between) ends with `s`.
+  const after = (start: number, s: string) => !s || stripMarkers(text.slice(0, start)).trimEnd().endsWith(s.trim());
+  const found: { start: number; end: number; swapped: boolean; fits: boolean }[] = [];
+  for (const m of findMarkers(text)) {
+    if (c.other !== undefined && sameVersion(m.other, c.other)) found.push({ start: m.start, end: m.end, swapped: false, fits: after(m.start, c.kept ?? '') });
+    else if (c.kept !== undefined && sameVersion(m.other, c.kept)) found.push({ start: m.start, end: m.end, swapped: true, fits: after(m.start, c.other ?? '') });
+    // A version too long for the record (cut): the marker right after the kept sentence.
+    else if (c.cut && c.other === undefined && c.kept && after(m.start, c.kept)) found.push({ start: m.start, end: m.end, swapped: false, fits: true });
+  }
+  // Several markers with the same other version (e.g. two deleted sentences): the one after its sentence.
+  const best = found.find((f) => f.fits) ?? found[0];
+  return best ? { start: best.start, end: best.end, swapped: best.swapped } : null;
+}
+
+/** Where a record's marker is in its text (to go to it), or null. */
+export function markerRange(p: Project, c: MergeConflict): { start: number; end: number } | null {
+  const cur = current(p, c);
+  if (!cur || typeof cur.raw !== 'string') return null;
+  const m = markerOf(cur.raw, c);
+  return m ? { start: m.start, end: m.end } : null;
+}
+
+/** A resolved record whose marker is back in the text (undo after resolving): its marker removed. */
+export function removeLeftoverMarker(p: Project, id: string): boolean {
+  const c = p.mergeConflicts?.find((x) => x.id === id);
+  if (!c || c.state === 'open' || c.kind !== 'text') return false;
+  const cur = current(p, c);
+  if (!cur || typeof cur.raw !== 'string') return false;
+  const m = markerOf(cur.raw, c);
+  if (!m) return false;
+  const text = cur.raw;
+  const before = m.start > 0 && /[ \t]/.test(text[m.start - 1]) ? m.start - 1 : m.start;
+  cur.at.obj[cur.at.key] = text.slice(0, before) + text.slice(m.end);
+  return true;
+}
+
+export function viewConflict(p: Project, c: MergeConflict): ConflictView {
+  const mine0 = c.kept ?? '';
+  const other0 = c.other ?? '';
+  if (c.kind === 'copy' || c.kind === 'summary') return { mine: '', other: '', status: 'info', canUseOther: false };
+  const cur = current(p, c);
+  if (!cur) return { mine: mine0, other: other0, status: 'gone', canUseOther: false, why: 'Místo už v projektu není.' };
+  const cut = c.cut ? 'Druhá verze se do seznamu nevešla – použít ji odtud nejde.' : undefined;
+  if (c.kind === 'text') {
+    const text = typeof cur.raw === 'string' ? cur.raw : '';
+    const m = markerOf(text, c);
+    if (!m) return { mine: mine0, other: other0, status: 'stale', canUseOther: false, why: 'Značka už v textu není.' };
+    const [mine, other] = m.swapped ? [other0, mine0] : [mine0, other0];
+    return { mine, other, status: 'marker', canUseOther: !cut && c.other !== undefined && c.kept !== undefined, why: cut };
+  }
+  if (c.kind !== 'value' && c.kind !== 'image') return { mine: mine0, other: other0, status: 'info', canUseOther: false };
+  // A value: which version is here now; changed since (neither) -> never overwritten from here
+  const swapped = c.other !== undefined && cur.repr === c.other && cur.repr !== c.kept;
+  const [mine, other] = swapped ? [other0, mine0] : [mine0, other0];
+  if (c.kept !== undefined && cur.repr !== c.kept && cur.repr !== (c.other ?? null)) {
+    return { mine: cur.repr, other, status: 'value', canUseOther: false, why: 'Hodnota se mezitím změnila – použít druhou verzi odtud nejde.' };
+  }
+  if (c.onDevice) return { mine, other, status: 'value', canUseOther: false, why: 'Druhá verze je uložená jen v zařízení, kde konflikt vznikl.' };
+  return { mine, other, status: 'value', canUseOther: !cut && c.other !== undefined && !!cur.at.key, why: cut };
+}
+
+/**
+ * Resolves a record in a project (D-064): 'kept' – the version here stays, its marker goes; 'other' –
+ * the other version replaces it (sentence or value), the marker goes; 'done' – only marked resolved
+ * (the marker was already removed by hand). Mutates `p`; false + why when it can't be done.
+ */
+export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 'done', who?: { by?: string; now?: string }): { ok: boolean; why?: string } {
+  const c = p.mergeConflicts?.find((x) => x.id === id);
+  if (!c) return { ok: false, why: 'Záznam už v seznamu není.' };
+  if (c.state !== 'open') return { ok: false, why: 'Konflikt už je vyřešený.' };
+  const v = viewConflict(p, c);
+  let chosen = v.mine;
+  if (how !== 'done' && (v.status === 'marker' || v.status === 'value')) {
+    const cur = current(p, c)!;
+    if (v.status === 'marker') {
+      const text = cur.raw as string;
+      const m = markerOf(text, c)!;
+      const before = m.start > 0 && /[ \t]/.test(text[m.start - 1]) ? m.start - 1 : m.start;
+      if (how === 'kept') {
+        cur.at.obj[cur.at.key] = text.slice(0, before) + text.slice(m.end);
+      } else {
+        if (!v.canUseOther) return { ok: false, why: v.why };
+        // The kept sentence ends right before the marker (other markers of it may sit between).
+        const head = text.slice(0, before);
+        const idx = v.mine ? head.lastIndexOf(v.mine) : head.length;
+        const between = idx >= 0 ? stripMarkers(head.slice(idx + v.mine.length)) : 'x';
+        if (idx < 0 || between.trim()) return { ok: false, why: 'Věta se mezitím změnila – upravte ji ručně.' };
+        const rest = head.slice(idx + v.mine.length);
+        const lead = !v.mine && v.other && idx > 0 && !/\s$/.test(head) ? ' ' : '';
+        cur.at.obj[cur.at.key] = head.slice(0, idx) + lead + v.other + rest + text.slice(m.end);
+        chosen = v.other;
+      }
+    } else if (how === 'other') {
+      if (!v.canUseOther) return { ok: false, why: v.why };
+      let next: unknown;
+      try {
+        next = typeof cur.raw === 'string' || cur.raw === undefined ? v.other : JSON.parse(v.other);
+      } catch {
+        return { ok: false, why: 'Druhou verzi nejde přečíst.' };
+      }
+      if (!cur.at.key) return { ok: false, why: 'Hodnotu odtud nejde nastavit.' };
+      cur.at.obj[cur.at.key] = next;
+      chosen = v.other;
+    }
+  }
+  c.state = 'resolved';
+  c.res = { how: how === 'other' ? 'other' : how === 'kept' ? 'kept' : 'edited', chosen: valueHash(chosen), ...(who?.now ? { at: who.now } : {}), ...(who?.by ? { by: who.by } : {}) };
+  return { ok: true };
+}

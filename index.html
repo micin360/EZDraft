@@ -81,6 +81,13 @@
         </section>
         <aside id="notes-panel" aria-label="ScriptNotes" hidden></aside>
         <aside id="breakdown-panel" class="side-panel" aria-label="Rozpis scény" hidden></aside>
+        <aside id="conflicts-panel" class="side-panel" aria-label="Konflikty sloučení" hidden></aside>
+      </div>
+
+      <div id="notice" class="notice" role="status" aria-live="polite" hidden>
+        <span id="notice-text" class="notice-text"></span>
+        <button id="notice-show" class="btn primary" type="button">Zobrazit konflikty</button>
+        <button id="notice-close" class="btn icon" type="button" aria-label="Zavřít hlášení">×</button>
       </div>
 
       <footer id="statusbar">
@@ -88,6 +95,7 @@
         <span id="save-status" class="save-status" hidden></span>
         <span id="sync-status" class="save-status" hidden></span>
         <span id="cloud-status" class="cloud-status" hidden></span>
+        <button id="conflict-status" class="conflict-status" type="button" hidden></button>
         <span class="st"><span class="st-k">Element</span> <b id="st-type">Scéna</b></span>
         <span class="st"><span class="st-k">Stran</span> <b id="st-pages">1</b></span>
         <span class="st"><span class="st-k">Scén</span> <b id="st-scenes">0</b></span>

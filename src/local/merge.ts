@@ -188,7 +188,7 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
   const tail = deviceOnly
     ? 'Druhá verze obrázku je uložená jen v tomto zařízení.'
     : 'Nic se neztratilo, ale zkontrolujte to.';
-  return `${head} Sloučení nebylo ${at} jednoznačné: v textu zůstala vaše verze a za ní značka „⟦druhá verze: …⟧“, u názvů a dalších hodnot je druhá verze uložená v projektu (seznam konfliktů). ${tail}`;
+  return `${head} Sloučení nebylo ${at} jednoznačné: zůstala vaše verze, druhou najdete v seznamu konfliktů (v textu za větou jako „⟦druhá verze: …⟧“). ${tail}`;
 }
 
 /** What a merge found (D-063), besides the merged project. */

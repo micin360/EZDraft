@@ -322,7 +322,7 @@ eq('a version with ⟧ ending in }: read back whole', findMarkers('A ' + formatM
 
 // ------------------------------------------------------------------ K2b messages
 eq('notice: no conflict -> nothing lost', mergeNotice('file', 0), 'Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny – nic se neztratilo.');
-eq('notice: 1 / 3 places (Czech plural), the marker named', [/na 1 místě/.test(mergeNotice('drive', 1)), /na 3 místech/.test(mergeNotice('drive', 3)), /⟦druhá verze/.test(mergeNotice('drive', 1))], [true, true, true]);
+eq('notice: 1 / 3 places (Czech plural), the marker named', [/na 1 místě/.test(mergeNotice('drive', 1)), /na 3 místech/.test(mergeNotice('drive', 3)), /seznamu konfliktů/.test(mergeNotice('drive', 1))], [true, true, true]);
 eq('notice: an image only on this device -> never "nothing was lost"', [/nic se neztratilo/i.test(mergeNotice('file', 1, 1)), /jen v tomto zařízení/.test(mergeNotice('file', 1, 1))], [false, true]);
 
 // ------------------------------------------------------------------ K2c: print / export without markers, revisions
