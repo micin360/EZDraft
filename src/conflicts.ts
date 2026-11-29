@@ -45,6 +45,11 @@ export function copyConflictId(src: 'drive' | 'shared', key: string, version: st
   return conflictId(['copy', src, key, version]);
 }
 
+/** Record of a conflict copy of a shared project (the own version kept as its own project). */
+export function sharedCopyConflict(pid: string, file: string, copyContent: string): MergeConflict {
+  return { id: copyConflictId('shared', pid, valueHash(copyContent)), state: 'open', kind: 'copy', copy: { file, src: 'shared' }, at: new Date().toISOString() };
+}
+
 /**
  * Union of two conflict lists: every record of either side; the same id -> the later state, content
  * from the first side that has it. Commutative in the states, idempotent. Undefined when both are empty.

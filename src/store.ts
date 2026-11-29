@@ -13,7 +13,7 @@
  * version). When the file was changed elsewhere in the meantime, the three versions are merged
  * (merge3, CRDT) instead of one silently overwriting the other.
  */
-import { normalizeProject, Project } from './types';
+import { MergeConflict, normalizeConflicts, normalizeProject, Project } from './types';
 import { isTauri, notify } from './fileio';
 import {
   createDriveProject,
@@ -29,7 +29,7 @@ import { formatDate } from './identity';
 import { db, deleteDocs, getDoc, putDoc } from './local/db';
 import { NotReady, syncQueue } from './local/syncqueue';
 import { merge3, sameShared, sameWork } from './local/merge';
-import { addConflicts } from './conflicts';
+import { addConflicts, copyConflictId, valueHash } from './conflicts';
 
 export type Location =
   | { kind: 'local'; dir: string; file: string }
@@ -129,10 +129,13 @@ export async function deliverDriveSnapshot(
   const base = await getDoc(key);
   let upload = content;
   let queued: number | 'stale' | null = null;
+  // Conflict copies made from this file and not yet uploaded in its list (K1c).
+  let notes = await copyNotes(fileId);
   const remoteVersion = await io.version(fileId);
   // An unreadable base is no base (nothing can be merged against it).
   if (!base?.content || !readable(base.content)) {
     const kept = await keepRemoteAsCopy(fileId, content, remoteVersion, io);
+    notes = await copyNotes(fileId);
     if (kept.joined) {
       // Conflict lists joined: recorded like a merge (base, device copy, queue), so a failed upload
       // is retried with the joined list even when the project is not open; the open one shows it.
@@ -155,11 +158,35 @@ export async function deliverDriveSnapshot(
       onMerged?.(snapshot, merged);
     }
   }
+  // … joined into every upload until one has them – a failed upload or a newer snapshot never loses
+  // the record.
+  if (notes.length) {
+    const p = parse(upload);
+    const before = JSON.stringify(p.mergeConflicts ?? []);
+    addConflicts(p, notes);
+    if (JSON.stringify(p.mergeConflicts ?? []) !== before) {
+      const joined = JSON.stringify(p);
+      onMerged?.(parse(upload), p);
+      upload = joined;
+    }
+  }
   const f = await io.upload(fileId, upload);
   await putDoc({ key, content: upload, version: f.version ?? (await io.version(fileId)) });
+  if (notes.length) await deleteDocs(`cnote:drive:${fileId}`);
   // The merged snapshot queued for a retry is delivered now (the outbox removes the items it ran with).
   if (typeof queued === 'number') await db.sync_queue.delete(queued).catch(() => undefined);
   await repairDriveCopy(fileId, content, upload);
+}
+
+/** Records of conflict copies made from a Drive file, waiting to reach its list. */
+async function copyNotes(fileId: string): Promise<MergeConflict[]> {
+  const doc = await getDoc(`cnote:drive:${fileId}`);
+  if (!doc?.content) return [];
+  try {
+    return normalizeConflicts(JSON.parse(doc.content)) ?? [];
+  } catch {
+    return [];
+  }
 }
 
 /**
@@ -181,6 +208,16 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
     await (io.copy ?? createDriveProject)(title, rp ? withoutShare(remote) : remote);
     // Even if recording the base below fails, this version is not copied again in this session.
     if (remoteVersion) conflictCopies.add(made);
+    // The copy goes into the project's conflict list (other devices see it): noted on the device
+    // first, joined into the upload (deliverDriveSnapshot).
+    const note: MergeConflict = {
+      id: copyConflictId('drive', fileId, remoteVersion || valueHash(remote)),
+      state: 'open',
+      kind: 'copy',
+      copy: { file: title, src: 'drive' },
+      at: new Date().toISOString(),
+    };
+    await putDoc({ key: `cnote:drive:${fileId}`, content: JSON.stringify([...(await copyNotes(fileId)), note]) });
     void notify(`Verzi projektu na Google Disku nešlo porovnat s verzí v tomto zařízení. Verze z Disku je uložena jako samostatný projekt „${title}“ – nic se neztratilo.`);
   }
   // The Drive version is known now (kept or the same): a retry after a failed upload makes no

@@ -1009,6 +1009,15 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const qz = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged(_s, m) { shown = m; } }, io);
   connectivity.report(false); // set up without a delivery in between
   const has = (c: string, id: string) => (JSON.parse(c) as Project).blocks.some((b) => b.id === id);
+  /** My version uploaded: my work (blocks), plus – when a copy was made – its record in the list (K1c). */
+  const mineUp = (u: string | undefined, copy: boolean) => {
+    if (!u) return false;
+    const p = JSON.parse(u) as Project;
+    const m = JSON.parse(mine) as Project;
+    const work = JSON.stringify(p.blocks) === JSON.stringify(m.blocks);
+    const rec = (p.mergeConflicts ?? []).filter((c) => c.kind === 'copy');
+    return work && (copy ? rec.length === 1 && /konflikt/.test(rec[0].copy?.file ?? '') && rec[0].copy?.src === 'drive' : rec.length === 0);
+  };
 
   await putDoc({ key: 'base:drive:dZ', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dZ', mine, true);
@@ -1028,7 +1037,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('no base: the copy fails – nothing uploaded, kept for a retry', [uploads.length, (await outbox('dN')).length > 0], [0, true]);
   failCopy = false;
   for (let i = 0; i < 5 && (await outbox('dN')).length; i++) await syncQueue.flush();
-  eq('no base: the Drive version kept as a "konflikt" project, mine uploaded, user told', [copies.length, copies[0]?.content === remote, /konflikt/.test(copies[0]?.name ?? ''), uploads[uploads.length - 1] === mine, dialogs.length - d0, await outbox('dN')], [1, true, true, true, 1, []]);
+  eq('no base: the Drive version kept as a "konflikt" project, mine uploaded, user told', [copies.length, copies[0]?.content === remote, /konflikt/.test(copies[0]?.name ?? ''), mineUp(uploads[uploads.length - 1], true), dialogs.length - d0, await outbox('dN')], [1, true, true, true, 1, []]);
 
   // No base, the copy is made, then the upload fails: the retry makes no second copy
   copies.length = 0;
@@ -1038,7 +1047,24 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const d1 = dialogs.length;
   await syncQueue.enqueue('drive-save', 'dM', mine, true);
   for (let i = 0; i < 6 && (await outbox('dM')).length; i++) await syncQueue.flush();
-  eq('no base: copy made, upload failed, retried – one copy, one notice, mine uploaded', [copies.length, dialogs.length - d1, uploads[uploads.length - 1] === mine, await outbox('dM')], [1, 1, true, []]);
+  eq('no base: copy made, upload failed, retried – one copy, one notice, mine uploaded', [copies.length, dialogs.length - d1, mineUp(uploads[uploads.length - 1], true), await outbox('dM')], [1, 1, true, []]);
+
+  // K1c: the copy's record survives a newer snapshot (project not open, the snapshot without it)
+  copies.length = 0;
+  uploads.length = 0;
+  version = '2';
+  failUploads = 2;
+  await syncQueue.enqueue('drive-save', 'dCn', mine, true);
+  await syncQueue.flush(); // copy made, upload failed
+  failUploads = 0;
+  const newerP = JSON.parse(mine) as Project;
+  newerP.blocks.push({ id: 'z4n', type: 'action', text: 'Novější snímek.' });
+  await syncQueue.enqueue('drive-save', 'dCn', JSON.stringify(newerP), true); // saved elsewhere, no record
+  for (let i = 0; i < 5 && (await outbox('dCn')).length; i++) await syncQueue.flush();
+  const finN = JSON.parse(uploads[uploads.length - 1] ?? '{"blocks":[]}') as Project;
+  const recN = (finN.mergeConflicts ?? []).filter((c) => c.kind === 'copy');
+  eq('K1c: a newer snapshot without the record – the upload still has it (one copy, one record), the note is cleared', [copies.length, has(uploads[uploads.length - 1], 'z4n'), recN.length, recN[0]?.copy?.src, (await getDoc('cnote:drive:dCn'))?.content ?? null], [1, true, 1, 'drive', null]);
+  eq('K1c: … the device copy has the record too', ((JSON.parse((await cached('dCn')) ?? '{"blocks":[]}') as Project).mergeConflicts ?? []).some((c) => c.kind === 'copy'), true);
 
   // No base, the same shared content on Drive (only the revision stamp differs): no copy
   copies.length = 0;
@@ -1047,13 +1073,13 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   onDrive = JSON.stringify(sameP);
   await syncQueue.enqueue('drive-save', 'dS2', mine, true);
   for (let i = 0; i < 5 && (await outbox('dS2')).length; i++) await syncQueue.flush();
-  eq('no base, same shared content: no copy, uploaded', [copies.length, uploads[uploads.length - 1] === mine, await outbox('dS2')], [0, true, []]);
+  eq('no base, same shared content: no copy, uploaded', [copies.length, mineUp(uploads[uploads.length - 1], false), await outbox('dS2')], [0, true, []]);
 
   // No base, an unreadable file on Drive: kept as a copy as it is, mine uploaded (not stuck)
   onDrive = 'tohle není projekt';
   await syncQueue.enqueue('drive-save', 'dB2', mine, true);
   for (let i = 0; i < 5 && (await outbox('dB2')).length; i++) await syncQueue.flush();
-  eq('no base, unreadable Drive file: kept as a copy, mine uploaded', [copies.length, copies[0]?.content, uploads[uploads.length - 1] === mine, await outbox('dB2')], [1, 'tohle není projekt', true, []]);
+  eq('no base, unreadable Drive file: kept as a copy, mine uploaded', [copies.length, copies[0]?.content, mineUp(uploads[uploads.length - 1], true), await outbox('dB2')], [1, 'tohle není projekt', true, []]);
 
   // No base: copy made, upload failed, then Drive changes again – the retry merges (no second copy)
   copies.length = 0;
@@ -1093,7 +1119,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   failUploads = 0;
   await deleteDocs('base:drive:dRb'); // as if recording it had failed
   for (let i = 0; i < 5 && (await outbox('dRb')).length; i++) await syncQueue.flush();
-  eq('same Drive version again without a base: no second copy', [copies.length, uploads[uploads.length - 1] === mine, await outbox('dRb')], [1, true, []]);
+  eq('same Drive version again without a base: no second copy', [copies.length, mineUp(uploads[uploads.length - 1], true), await outbox('dRb')], [1, true, []]);
 
   // An unreadable base (kept from an unreadable Drive file) and a later change on Drive: delivered
   copies.length = 0;
@@ -1102,7 +1128,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   onDrive = remote;
   await syncQueue.enqueue('drive-save', 'dUb', mine, true);
   for (let i = 0; i < 5 && (await outbox('dUb')).length; i++) await syncQueue.flush();
-  eq('unreadable base: not stuck – the Drive version kept as a copy, mine uploaded', [copies.length, uploads[uploads.length - 1] === mine, await outbox('dUb')], [1, true, []]);
+  eq('unreadable base: not stuck – the Drive version kept as a copy, mine uploaded', [copies.length, mineUp(uploads[uploads.length - 1], true), await outbox('dUb')], [1, true, []]);
   onDrive = remote;
   onDrive = remote;
 

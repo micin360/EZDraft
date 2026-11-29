@@ -1,7 +1,7 @@
 import './styles.css';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
-import { applySharedConflicts } from './conflicts';
+import { addConflicts, applySharedConflicts, sharedCopyConflict } from './conflicts';
 import { ScriptEditor } from './editor';
 import { formatRuntime, paginate, Pagination } from './paginate';
 import { characterStats, countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
@@ -309,6 +309,9 @@ const cloud = new CloudController({
       } else {
         downloadText(sanitizeName(name) + '.aidraft.json', JSON.stringify(copy, null, 2));
       }
+      // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
+      // state is shown, then sent and saved.
+      addConflicts(state.project, [sharedCopyConflict(p.share?.pid ?? '', sanitizeName(name), JSON.stringify(copy))]);
       return true;
     } catch (e) {
       void notify(`Konfliktní kopii se nepodařilo uložit.\n${errMsg(e)}`);
