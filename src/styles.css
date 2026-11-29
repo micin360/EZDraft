@@ -165,6 +165,7 @@ body {
 #main {
   display: flex;
   min-height: 0;
+  min-width: 0; /* never wider than the window: the script scrolls inside, side panels stay on screen */
   position: relative;
 }
 #sidebar {
@@ -4215,6 +4216,12 @@ body.hub-open #app {
 }
 .cf-chip {
   min-height: 44px;
+  border-left: 1px solid var(--ui-border);
+}
+.cf-chip[aria-pressed='true'] {
+  background: var(--conflict);
+  border-color: var(--conflict);
+  color: #fff;
 }
 .cf-live {
   position: absolute;

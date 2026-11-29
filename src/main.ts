@@ -1,7 +1,7 @@
 import './styles.css';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
-import { addConflicts, applySharedConflicts, findMarkers, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
+import { addConflicts, applySharedConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
@@ -265,6 +265,7 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
   project: () => currentProject(),
   goTo: (c) => goToConflict(c),
   resolve: (id, how) => resolveFromPanel(id, how),
+  removeMarker: (id) => resolveFromPanel(id, 'marker'),
   showPanel: (open) => {
     $('#conflicts-panel').hidden = !open;
     if (open && scriptNotes.isOpen) scriptNotes.open(false);
@@ -279,7 +280,7 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
     const b = $('#conflict-status');
     b.hidden = n === 0;
     b.textContent = `⟦⟧ Konflikty: ${n}`;
-    b.setAttribute('aria-label', `Konflikty sloučení: ${n} otevřen${n === 1 ? 'ý' : 'é'}. Otevřít seznam`);
+    b.setAttribute('aria-label', `Konflikty sloučení: ${n} ${n === 1 ? 'otevřený' : n <= 4 ? 'otevřené' : 'otevřených'}. Otevřít seznam`);
   },
   readOnly: isReadOnly,
 });
@@ -287,13 +288,18 @@ $('#conflict-status').addEventListener('click', () => conflictPanel.open(true, '
 $('#notice-show').addEventListener('click', () => conflictPanel.open(true, 'open'));
 $('#notice-close').addEventListener('click', () => hideNotice());
 
-/** The message after a merge as a bar that stays until closed (D-064). */
+/** The message after a merge as a bar (D-064): with conflicts it stays until closed, else 8 s. */
+let noticeTimer = 0;
 function showNotice(text: string, conflicts: number) {
-  $('#notice-text').textContent = text;
+  clearTimeout(noticeTimer);
   $('#notice-show').hidden = conflicts === 0;
   $('#notice').hidden = false;
+  // Set after showing it, so screen readers announce it.
+  requestAnimationFrame(() => ($('#notice-text').textContent = text));
+  if (!conflicts) noticeTimer = window.setTimeout(hideNotice, 8000);
 }
 function hideNotice() {
+  clearTimeout(noticeTimer);
   $('#notice').hidden = true;
 }
 
@@ -305,7 +311,7 @@ function goToConflict(c: MergeConflict) {
     showView('editor');
     const b = editor.getBlocks().find((x) => x.id === pl.item);
     if (!b) return;
-    const m = findMarkers(b.text).find((x) => x.other === c.other || x.other === c.kept);
+    const m = pl.field === 'text' ? markerRange(currentProject(), c) : null;
     if (m) {
       editor.selectRange(b.id, m.start, m.end);
       conflictMarks.active = { blockId: b.id, start: m.start, end: m.end };
@@ -326,16 +332,27 @@ function goToConflict(c: MergeConflict) {
 }
 
 /** „Ponechat moji“ / „Použít druhou“ / „Označit jako vyřešené“ – one undoable step for the script. */
-function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done'): string | null {
+function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker'): string | null {
   if (isReadOnly()) return 'Projekt je jen pro čtení.';
   const p = JSON.parse(JSON.stringify(currentProject())) as Project;
-  const res = resolveConflict(p, id, how, { now: new Date().toISOString() });
-  if (!res.ok) return res.why ?? 'Nepodařilo se.';
+  if (how === 'marker') {
+    if (!removeLeftoverMarker(p, id)) return 'Značku se nepodařilo najít.';
+  } else {
+    const res = resolveConflict(p, id, how, { now: new Date().toISOString() });
+    if (!res.ok) return res.why ?? 'Nepodařilo se.';
+  }
+  conflictMarks.active = null;
   // The list first (a change of the script below saves it along).
   state.project.mergeConflicts = p.mergeConflicts;
-  const changedBlocks = JSON.stringify(p.blocks) !== JSON.stringify(editor.getBlocks());
+  const now = editor.getBlocks();
+  const changedBlocks = JSON.stringify(p.blocks) !== JSON.stringify(now);
   if (changedBlocks) {
     const c = p.mergeConflicts?.find((x) => x.id === id);
+    // Synopsis / colour emptied by the action: the editor keeps them as meta, set explicitly.
+    for (const b of p.blocks) {
+      const old = now.find((x) => x.id === b.id);
+      if (old && ((old.synopsis ?? '') !== (b.synopsis ?? '') || (old.color ?? '') !== (b.color ?? ''))) editor.setMeta(b.id, { synopsis: b.synopsis ?? '', color: b.color ?? '' });
+    }
     editor.replaceBlocks(p.blocks, c?.place?.item);
   } else {
     // Another part of the project (Bible, Beat Board, budget, title page …).
@@ -345,6 +362,9 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done'): string | 
     pr.noteTags = p.noteTags;
     pr.notes = p.notes;
     pr.sceneLock = p.sceneLock;
+    pr.pageSize = p.pageSize;
+    pr.revisions = p.revisions;
+    document.body.dataset.pageSize = pr.pageSize;
     beatBoard.beforeExternal();
     applySharedBoard(pr.beatBoard, p.beatBoard);
     pr.bible = p.bible;
@@ -353,6 +373,8 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done'): string | 
     beatBoard.refreshExternal();
     setDirty(true);
     refresh();
+    updateRevisionButton();
+    updateLockButton();
   }
   return null;
 }
@@ -715,6 +737,9 @@ function failOpen(o: OpenAttempt) {
 function loadProject(p: Project) {
   // Before any edit: an own shared project loaded without the canvas gets the mark (D-060 (1)).
   cloud.noteLoaded(p);
+  // Another project: the merge message and the highlighted conflict belong to the previous one.
+  hideNotice();
+  conflictMarks.active = null;
   state.project = p;
   document.body.dataset.pageSize = p.pageSize;
   editor.load(p.blocks);

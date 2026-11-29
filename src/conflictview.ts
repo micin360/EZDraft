@@ -3,7 +3,7 @@
  * its place in words, my version and the other one; a click goes to the place; „Ponechat moji“ /
  * „Použít druhou“ resolve it (the host applies the change as one undoable step).
  */
-import { placeLabel, viewConflict } from './conflicts';
+import { markerRange, placeLabel, viewConflict } from './conflicts';
 import type { MergeConflict, Project } from './types';
 
 export interface ConflictPanelHost {
@@ -13,6 +13,8 @@ export interface ConflictPanelHost {
   goTo(c: MergeConflict): void;
   /** Resolves a record; returns a reason when it couldn't. */
   resolve(id: string, how: 'kept' | 'other' | 'done'): string | null;
+  /** A resolved record's marker that is back in the text (after undo): removed. */
+  removeMarker(id: string): string | null;
   showPanel(open: boolean): void;
   /** Number of open records changed (status bar). */
   count(open: number): void;
@@ -99,6 +101,13 @@ export class ConflictPanel {
     });
   }
 
+  /** After an action: the focus stays in the panel (the list was rebuilt). */
+  private keepFocus() {
+    if (!this.isOpen) return;
+    const first = this.list.querySelector<HTMLElement>('button') ?? this.host.panel.querySelector<HTMLElement>('.cf-close');
+    first?.focus();
+  }
+
   toggle() {
     this.open(!this.isOpen);
   }
@@ -110,7 +119,7 @@ export class ConflictPanel {
     this.host.showPanel(open);
     if (open) {
       this.render();
-      (this.list.querySelector('button') as HTMLButtonElement | null)?.focus();
+      (this.list.querySelector('button') ?? this.host.panel.querySelector<HTMLElement>('.cf-close'))?.focus();
     } else this.opener?.focus?.();
   }
 
@@ -126,7 +135,9 @@ export class ConflictPanel {
     const p = this.host.project();
     const all = (p.mergeConflicts ?? []).filter((c) => c.state !== 'gone');
     const open = all.filter((c) => c.state === 'open').length;
-    this.countEl.textContent = `${open} otevřen${open === 1 ? 'ý' : open >= 2 && open <= 4 ? 'é' : 'ých'} · ${all.length - open} vyřešen${all.length - open === 1 ? 'ý' : 'ých'}`;
+    const done = all.length - open;
+    const form = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
+    this.countEl.textContent = `${open} ${form(open, 'otevřený', 'otevřené', 'otevřených')} · ${done} ${form(done, 'vyřešený', 'vyřešené', 'vyřešených')}`;
     for (const [f, b] of this.chips) b.setAttribute('aria-pressed', String(f === this.filter));
     const items = visibleConflicts(p, this.filter);
     this.list.replaceChildren();
@@ -166,13 +177,17 @@ export class ConflictPanel {
       li.append(h('p', 'cf-note', `Dalších ${n} míst se do seznamu nevešlo. Druhá verze projektu je uložená celá jako konfliktní kopie.`));
     } else {
       const dl = h('dl', 'cf-versions');
-      const show = (s: string) => (s === '' ? '(smazáno)' : c.kind === 'image' ? '(obrázek)' : s);
-      dl.append(h('dt', 'cf-mine-k', 'Moje verze'), h('dd', 'cf-mine', show(v.mine)), h('dt', 'cf-other-k', 'Druhá verze'), h('dd', 'cf-other', show(v.other)));
+      // A version that is missing here (on the device only / too long) is never shown as deleted.
+      const show = (s: string, missing: boolean) =>
+        missing ? (c.onDevice ? '(jen v zařízení, kde konflikt vznikl)' : '(příliš dlouhé pro seznam)') : c.kind === 'image' ? '(obrázek)' : s === '' ? '(smazáno)' : s;
+      const otherMissing = c.other === undefined && (!!c.onDevice || !!c.cut);
+      const mineMissing = c.kept === undefined && (!!c.onDevice || !!c.cut);
+      dl.append(h('dt', 'cf-mine-k', 'Moje verze'), h('dd', 'cf-mine', show(v.mine, mineMissing)), h('dt', 'cf-other-k', 'Druhá verze'), h('dd', 'cf-other', show(v.other, otherMissing)));
       li.append(dl);
       if (v.why) li.append(h('p', 'cf-note', v.why));
     }
 
-    if (c.state === 'open' && !ro && c.kind !== 'summary') {
+    if (c.state === 'open' && !ro) {
       const acts = h('div', 'cf-actions');
       const act = (label: string, how: 'kept' | 'other' | 'done', primary = false) => {
         const b = h('button', `btn${primary ? ' primary' : ''}`, label);
@@ -181,6 +196,7 @@ export class ConflictPanel {
           const why = this.host.resolve(c.id, how);
           this.live.textContent = why ?? (how === 'other' ? 'Použita druhá verze.' : 'Konflikt vyřešen.');
           this.refresh();
+          this.keepFocus();
         });
         acts.append(b);
       };
@@ -193,6 +209,21 @@ export class ConflictPanel {
     } else if (c.state === 'resolved') {
       const how = c.res?.how === 'other' ? 'použita druhá verze' : c.res?.how === 'kept' ? 'ponechána moje verze' : 'vyřešeno ručně';
       li.append(h('p', 'cf-note', `Vyřešeno – ${how}${c.res?.by ? ` (${c.res.by})` : ''}.`));
+      // Undo brought the marker back: offer to remove it (the record stays resolved, D-062).
+      if (!ro && c.kind === 'text' && markerRange(p, c)) {
+        li.append(h('p', 'cf-note', 'Značka je zase v textu (např. po Zpět).'));
+        const b = h('button', 'btn', 'Odstranit značku');
+        b.type = 'button';
+        b.addEventListener('click', () => {
+          const why = this.host.removeMarker(c.id);
+          this.live.textContent = why ?? 'Značka odstraněna.';
+          this.refresh();
+          this.keepFocus();
+        });
+        const acts = h('div', 'cf-actions');
+        acts.append(b);
+        li.append(acts);
+      }
     }
     return li;
   }

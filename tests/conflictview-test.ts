@@ -1,5 +1,5 @@
 // Conflict list in the app (D-064, K3): place labels, what a record means now, resolving.
-import { placeLabel, resolveConflict, viewConflict } from '../src/conflicts';
+import { markerRange, placeLabel, removeLeftoverMarker, resolveConflict, viewConflict } from '../src/conflicts';
 import { visibleConflicts, whenText } from '../src/conflictview';
 import { merge3 } from '../src/local/merge';
 import { Block, newProject, Project } from '../src/types';
@@ -103,6 +103,55 @@ const rec = (p: Project, item: string) => p.mergeConflicts!.find((c) => c.place?
   eq('resolved / all (no gone)', [visibleConflicts(m, 'resolved').map((c) => c.place?.item), visibleConflicts(m, 'all').length], [['s2'], 2]);
   const now = Date.parse(NOW);
   eq('when: just now / minutes / hours', [whenText(NOW, now), whenText('2026-11-29T11:50:00.000Z', now), whenText('2026-11-29T09:00:00.000Z', now)], ['právě teď', 'před 10 min', 'před 3 h']);
+}
+
+{
+  // G4 K3: a value changed since -> shown as it is now, not overwritten
+  const m = merged();
+  m.blocks[2].text = 'EXT. ULICE - POLEDNE';
+  const v = viewConflict(m, rec(m, 's2'));
+  eq('a value changed since: mine = now, cannot use the other', [v.mine, v.canUseOther], ['EXT. ULICE - POLEDNE', false]);
+  eq('… "use the other" refused, nothing overwritten', [resolveConflict(m, rec(m, 's2').id, 'other').ok, m.blocks[2].text], [false, 'EXT. ULICE - POLEDNE']);
+}
+{
+  // Two markers with the same other version (two deleted sentences): each record its own
+  const p = newProject([B('a1', 'action', 'První. ⟦druhá verze: ⟧ Druhá. ⟦druhá verze: ⟧')]);
+  p.mergeConflicts = [
+    { id: 'mcx1', state: 'open', kind: 'text', place: { col: 'blocks', item: 'a1', field: 'text' }, kept: 'Druhá.', other: '' },
+    { id: 'mcx2', state: 'open', kind: 'text', place: { col: 'blocks', item: 'a1', field: 'text' }, kept: 'První.', other: '' },
+  ];
+  resolveConflict(p, 'mcx1', 'kept');
+  eq('same other version twice: the marker after its own sentence removed', p.blocks[0].text, 'První. ⟦druhá verze: ⟧ Druhá.');
+}
+{
+  // A text too long for the record (cut): the marker after the kept sentence is found, not "stale"
+  const p = newProject([B('a1', 'action', 'Moje věta. ⟦druhá verze: ' + 'x'.repeat(2500) + '⟧')]);
+  p.mergeConflicts = [{ id: 'mccut1', state: 'open', kind: 'text', place: { col: 'blocks', item: 'a1', field: 'text' }, kept: 'Moje věta.', cut: true }];
+  const v = viewConflict(p, p.mergeConflicts[0]);
+  eq('cut text: marker found, cannot use the other, keep mine removes it', [v.status, v.canUseOther, resolveConflict(p, 'mccut1', 'kept').ok, p.blocks[0].text], ['marker', false, true, 'Moje věta.']);
+}
+{
+  // Undo after resolving: the marker is back, removed with one click; the record stays resolved
+  const m = merged();
+  const before = m.blocks[1].text;
+  resolveConflict(m, rec(m, 'a1').id, 'other');
+  m.blocks[1].text = before; // undo
+  eq('undo brought the marker back: found, removed, still resolved', [!!markerRange(m, rec(m, 'a1')), removeLeftoverMarker(m, rec(m, 'a1').id), m.blocks[1].text, rec(m, 'a1').state], [true, true, 'Petr sedí. Čeká na Janu dlouho.', 'resolved']);
+}
+{
+  // An open record: "remove marker" is not offered (the marker is the open conflict itself)
+  const m = merged();
+  const before = m.blocks[1].text;
+  eq('open record: leftover marker not removed', [removeLeftoverMarker(m, rec(m, 'a1').id), m.blocks[1].text], [false, before]);
+}
+{
+  // Settings: the revision setting and the currency are found
+  const p = newProject();
+  p.mergeConflicts = [
+    { id: 'mcrev1', state: 'open', kind: 'value', place: { col: 'f', item: 'budgetCur', field: 'budgetCur' }, kept: 'CZK', other: 'EUR' },
+  ];
+  p.budget.currency = 'CZK' as never;
+  eq('currency: label, use the other', [placeLabel(p, p.mergeConflicts[0]), resolveConflict(p, 'mcrev1', 'other').ok, p.budget.currency], ['Rozpočet · měna', true, 'EUR']);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
