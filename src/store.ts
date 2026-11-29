@@ -136,6 +136,41 @@ export async function deliverDriveSnapshot(
   await putDoc({ key, content: upload, version: f.version ?? (await io.version(fileId)) });
   // The merged snapshot queued for a retry is delivered now (the outbox removes the items it ran with).
   if (typeof queued === 'number') await db.sync_queue.delete(queued).catch(() => undefined);
+  await repairDriveCopy(fileId, content, upload);
+}
+
+/** Newest queued Drive snapshot of a file and the device copy (read inside a transaction). */
+async function driveState(fileId: string) {
+  const pending = (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => i.kind === 'drive-save');
+  const newest = pending.sort((a, b) => a.seq! - b.seq!).pop();
+  const copy = await db.docs.get(`cache:drive:${fileId}`);
+  return { newest, copy };
+}
+
+/**
+ * A save that has written the device copy but not yet queued its snapshot (two steps in `save`):
+ * the copy differs from the newest queued snapshot and is not older than it.
+ */
+function saveInFlight(newest: { payload: unknown; timestamp: number } | undefined, copy: { content?: string; updatedAt: number } | undefined) {
+  return !!copy?.content && !!newest && copy.content !== newest.payload && copy.updatedAt >= newest.timestamp;
+}
+
+/**
+ * After an upload the device copy = what was uploaded, unless a newer snapshot is saved or being
+ * saved (the copy must never go back to older content – it is what opens offline).
+ */
+async function repairDriveCopy(fileId: string, content: string, upload: string) {
+  try {
+    await db.transaction('rw', db.docs, db.sync_queue, async () => {
+      const { newest, copy } = await driveState(fileId);
+      if (copy?.content === upload) return;
+      if (newest ? newest.payload !== content && newest.payload !== upload : !!copy) return;
+      if (saveInFlight(newest, copy)) return;
+      await db.docs.put({ key: `cache:drive:${fileId}`, content: upload, updatedAt: Date.now() });
+    });
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 /**
@@ -151,9 +186,8 @@ async function recordDriveMerge(
 ): Promise<number | 'stale' | null> {
   try {
     return await db.transaction('rw', db.docs, db.sync_queue, async () => {
-      const pending = (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => i.kind === 'drive-save');
-      const newest = pending.sort((a, b) => a.seq! - b.seq!).pop();
-      if (newest && newest.payload !== snapshot) return 'stale' as const;
+      const { newest, copy } = await driveState(fileId);
+      if ((newest && newest.payload !== snapshot) || saveInFlight(newest, copy)) return 'stale' as const;
       const now = Date.now();
       await db.docs.put({ key: `base:drive:${fileId}`, content: remote, version: remoteVersion, updatedAt: now });
       await db.docs.put({ key: `cache:drive:${fileId}`, content: merged, updatedAt: now });
@@ -333,8 +367,8 @@ export class ProjectStore {
           toWrite = merge3(parse(base.content), p, parse(disk));
           // From now on the file's content is merged in: it is the base. If writing fails, the next
           // save writes the merged project without merging the same change again (D-037, K0).
-          await putDoc({ key, content: disk, version: now });
           this.host.applyMerged(p, toWrite);
+          await putDoc({ key, content: disk, version: now });
           void notify('Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny – nic se neztratilo.');
         }
       }
