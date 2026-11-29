@@ -79,7 +79,7 @@ globalThis.fetch = (() => {
 }) as typeof fetch;
 
 const { connectivity } = await import('../src/local/connectivity');
-const { db, getDoc, putDoc } = await import('../src/local/db');
+const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue } = await import('../src/local/syncqueue');
 const { ProjectStore, deliverDriveSnapshot, opensAsProjectFile, projectNameFromFile, sanitizeName } = await import('../src/store');
 type StoreSnapshot = import('../src/store').StoreSnapshot;
@@ -983,6 +983,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let version = '2';
   let onDrive = remote;
   let duringOpen: (() => Promise<void>) | null = null;
+  let failOpenDrive = false;
   const io = {
     version: async () => version,
     read: async () => onDrive,
@@ -996,6 +997,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       const f = duringOpen;
       duringOpen = null;
       if (f) await f();
+      if (failOpenDrive) throw new Error('Disk nedostupný');
       return { file: { name: 'Online.aidraft.json', modifiedTime: new Date().toISOString(), version }, content: onDrive, folderId: 'f' };
     },
     copy: async (name: string, content: string) => {
@@ -1052,6 +1054,38 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await syncQueue.enqueue('drive-save', 'dB2', mine, true);
   for (let i = 0; i < 5 && (await outbox('dB2')).length; i++) await syncQueue.flush();
   eq('no base, unreadable Drive file: kept as a copy, mine uploaded', [copies.length, copies[0]?.content, uploads[uploads.length - 1] === mine, await outbox('dB2')], [1, 'tohle není projekt', true, []]);
+
+  // A shared project kept as a copy is not bound to the original's live sharing
+  copies.length = 0;
+  const sharedP = JSON.parse(remote) as Project;
+  sharedP.share = { pid: 'p1', owner: 'u1' };
+  onDrive = JSON.stringify(sharedP);
+  await syncQueue.enqueue('drive-save', 'dSh', mine, true);
+  for (let i = 0; i < 5 && (await outbox('dSh')).length; i++) await syncQueue.flush();
+  eq('conflict copy of a shared project: no share in the copy', [copies.length, copies[0] ? 'share' in JSON.parse(copies[0].content) : null, has(copies[0]?.content ?? '{"blocks":[]}', 'z4r')], [1, false, true]);
+
+  // The base could not be recorded after a copy and the upload failed: the same Drive version is
+  // not copied again on the retry
+  copies.length = 0;
+  version = '2';
+  failUploads = 2; // a timer's run may retry right away
+  onDrive = remote;
+  await syncQueue.enqueue('drive-save', 'dRb', mine, true);
+  await syncQueue.flush();
+  failUploads = 0;
+  await deleteDocs('base:drive:dRb'); // as if recording it had failed
+  for (let i = 0; i < 5 && (await outbox('dRb')).length; i++) await syncQueue.flush();
+  eq('same Drive version again without a base: no second copy', [copies.length, uploads[uploads.length - 1] === mine, await outbox('dRb')], [1, true, []]);
+
+  // An unreadable base (kept from an unreadable Drive file) and a later change on Drive: delivered
+  copies.length = 0;
+  await putDoc({ key: 'base:drive:dUb', content: 'tohle není projekt', version: '1' });
+  version = '7';
+  onDrive = remote;
+  await syncQueue.enqueue('drive-save', 'dUb', mine, true);
+  for (let i = 0; i < 5 && (await outbox('dUb')).length; i++) await syncQueue.flush();
+  eq('unreadable base: not stuck – the Drive version kept as a copy, mine uploaded', [copies.length, uploads[uploads.length - 1] === mine, await outbox('dUb')], [1, true, []]);
+  onDrive = remote;
   onDrive = remote;
 
   // Delivery runs while the project is being opened: the opened content is what was uploaded
@@ -1078,6 +1112,42 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const qL = await outbox('dL');
   eq('never queued: the newer device copy opens and is queued', [has(openedL, 'z4l'), qL.length, has(qL[qL.length - 1] ?? '{"blocks":[]}', 'z4l')], [true, 1, true]);
   await syncQueue.discard('drive-save', 'dL');
+
+  // The outbox can't be written while opening (storage full): the newer copy is still shown and
+  // neither the copy nor the base is replaced by Drive's version
+  const addQ = db.sync_queue.add.bind(db.sync_queue);
+  await putDoc({ key: 'base:drive:dF', content: base, version: '9', updatedAt: Date.now() - 60_000 });
+  await putDoc({ key: 'cache:drive:dF', content: JSON.stringify(lostP) });
+  (db.sync_queue as unknown as { add: unknown }).add = () => Promise.reject(new Error('úložiště je plné'));
+  const openedF = await qz.openDrive('dF').finally(() => ((db.sync_queue as unknown as { add: unknown }).add = addQ));
+  eq('storage full while opening: the newer copy shown, copy and base kept', [has(openedF, 'z4l'), has((await cached('dF'))!, 'z4l'), (await getDoc('base:drive:dF'))?.content === base], [true, true, true]);
+
+  // Device storage can't be read at all while opening: shown from Drive, nothing on the device replaced
+  await putDoc({ key: 'base:drive:dG', content: base, version: '1' });
+  await putDoc({ key: 'cache:drive:dG', content: JSON.stringify(lostP) });
+  const tx = db.transaction.bind(db);
+  (db as unknown as { transaction: unknown }).transaction = () => Promise.reject(new Error('úložiště nedostupné'));
+  const openedG = await qz.openDrive('dG').finally(() => ((db as unknown as { transaction: unknown }).transaction = tx));
+  eq('storage unreadable while opening: Drive shown, copy and base untouched', [has(openedG, 'z4r'), has((await cached('dG'))!, 'z4l'), (await getDoc('base:drive:dG'))?.version], [true, true, '1']);
+
+  // Opening fails (network) after a delivery merged meanwhile: the merged content opens
+  connectivity.report(false);
+  uploads.length = 0;
+  version = '2';
+  failUploads = 1;
+  await putDoc({ key: 'base:drive:dP', content: base, version: '1' });
+  await syncQueue.enqueue('drive-save', 'dP', mine, true);
+  failOpenDrive = true;
+  duringOpen = async () => {
+    connectivity.report(true);
+    await syncQueue.flush(); // merged and recorded, the upload fails
+    connectivity.report(false);
+  };
+  const openedP = await qz.openDrive('dP');
+  failOpenDrive = false;
+  eq('open fails after a merge was recorded: the merged content opens', [has(openedP, 'z4r'), has(openedP, 'z4m')], [true, true]);
+  await syncQueue.discard('drive-save', 'dP');
+  connectivity.report(true);
   connectivity.report(false);
 }
 
