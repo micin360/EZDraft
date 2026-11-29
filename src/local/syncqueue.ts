@@ -61,19 +61,22 @@ class SyncQueue {
 
   /**
    * Adds a mutation. `coalesce`: replace older pending items of the same kind+target
-   * (a full snapshot makes them obsolete – e.g. a Drive save).
+   * (a full snapshot makes them obsolete – e.g. a Drive save). False = it could not be stored
+   * (IndexedDB full / unavailable) – nothing was replaced.
    */
-  async enqueue(kind: QueueKind, key: string, payload: Uint8Array | string, coalesce = false) {
+  async enqueue(kind: QueueKind, key: string, payload: Uint8Array | string, coalesce = false): Promise<boolean> {
+    let ok = true;
     try {
       await db.transaction('rw', db.sync_queue, async () => {
         if (coalesce) await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind).delete();
         await db.sync_queue.add({ kind, key, payload, timestamp: Date.now(), attempts: 0 });
       });
     } catch {
-      /* IndexedDB unavailable: the change is still in the project file */
+      ok = false; // IndexedDB unavailable: the caller decides (a project file still has the change)
     }
     await this.refreshCount();
     this.schedule(kind === 'yjs' ? 150 : 0);
+    return ok;
   }
 
   /** Pending items for a target (e.g. the newest Drive snapshot). */

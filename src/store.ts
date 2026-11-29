@@ -220,6 +220,15 @@ async function lostWithoutBase(fileId: string, copy: string, remote: string): Pr
   }
 }
 
+/** The outbox could not store a Drive save (IndexedDB full / unavailable). */
+class DeviceStorageError extends Error {
+  constructor() {
+    super('úložiště v zařízení je plné nebo nedostupné');
+  }
+}
+/** How soon a Drive save that could not be stored on the device is tried again. */
+const STORAGE_RETRY_MS = 15_000;
+
 /** Drive versions already kept as a conflict copy in this session (`fileId@version`). */
 const conflictCopies = new Set<string>();
 
@@ -435,8 +444,11 @@ export class ProjectStore {
           const content = JSON.stringify(p);
           // Local first: the newest content is in the device (opens offline) …
           await putDoc({ key: `cache:drive:${loc.fileId}`, content });
-          // … and goes to Drive through the outbox (retried until delivered).
-          await syncQueue.enqueue('drive-save', loc.fileId, content, true);
+          // … and goes to Drive through the outbox (retried until delivered). Not stored there =
+          // not saved anywhere: shown as unsaved and saved again with the next change.
+          if (!(await syncQueue.enqueue('drive-save', loc.fileId, content, true))) {
+            throw new DeviceStorageError();
+          }
         }
         this.pending = false;
         this.savedAt = Date.now();
@@ -444,6 +456,8 @@ export class ProjectStore {
         return true;
       } catch (e) {
         this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : errMsg(e);
+        // Device storage may free up (another tab closed, space cleared): tried again later.
+        if (e instanceof DeviceStorageError) this.changed(STORAGE_RETRY_MS);
         return false;
       } finally {
         this.saving = null;

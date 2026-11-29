@@ -754,7 +754,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const editedP = JSON.parse(mine) as Project;
   editedP.blocks.push({ id: 'q0e', type: 'action', text: 'Napsáno během slučování.' });
   await syncQueue.enqueue('drive-save', 'dR', mine, true);
-  duringRead = () => syncQueue.enqueue('drive-save', 'dR', JSON.stringify(editedP), true);
+  duringRead = async () => void (await syncQueue.enqueue('drive-save', 'dR', JSON.stringify(editedP), true));
   await syncQueue.flush();
   await syncQueue.flush();
   failUpload = false;
@@ -859,7 +859,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let finishSave: () => Promise<void> = async () => {};
   duringRead = async () => {
     await putDoc({ key: 'cache:drive:dV', content: JSON.stringify(s2) }); // save(): copy written …
-    finishSave = () => syncQueue.enqueue('drive-save', 'dV', JSON.stringify(s2), true); // … queued later
+    finishSave = async () => void (await syncQueue.enqueue('drive-save', 'dV', JSON.stringify(s2), true)); // … queued later
   };
   await syncQueue.flush();
   await finishSave();
@@ -1201,6 +1201,24 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await syncQueue.discard('drive-save', 'dP');
   connectivity.report(true);
   connectivity.report(false);
+}
+
+// The outbox can't store a Drive save (device storage full): shown as unsaved, tried again later,
+// nothing queued replaced
+{
+  connectivity.report(false);
+  await openDriveA();
+  await syncQueue.enqueue('drive-save', 'dA', 'dřívější neodeslaná verze', true);
+  const add = db.sync_queue.add.bind(db.sync_queue);
+  (db.sync_queue as unknown as { add: unknown }).add = () => Promise.reject(new Error('QuotaExceededError'));
+  const ok = await userEdits('Úprava při plném úložišti.');
+  const retryPlanned = (store as unknown as { timer: number }).timer !== 0;
+  eq('storage full: not saved, "⚠ Neuloženo" shown, retry planned, the earlier queued version kept', [ok, store.pending, store.statusText().startsWith('⚠ Neuloženo'), retryPlanned, await outbox('dA')], [false, true, true, true, ['dřívější neodeslaná verze']]);
+  (db.sync_queue as unknown as { add: unknown }).add = add;
+  await store.save(); // the retry (timer) or the next change
+  const q = await outbox('dA');
+  eq('storage free again: saved, the edit queued', [store.pending, store.error, q.length, q[0]?.includes('Úprava při plném úložišti.')], [false, null, 1, true]);
+  await syncQueue.discard('drive-save', 'dA');
 }
 
 eq('no network request was made', network, 0);
