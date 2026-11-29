@@ -1,6 +1,6 @@
 // Cautious merge (D-063, K2a): markers in longer texts, records, limits, idempotence.
 import { findMarkers, formatMarker, stripMarkers, valueConflictId, valueHash } from '../src/conflicts';
-import { merge3, mergeText } from '../src/local/merge';
+import { merge3, mergeNotice, mergeText } from '../src/local/merge';
 import { Block, newProject, Project } from '../src/types';
 
 let fails = 0;
@@ -318,6 +318,11 @@ eq('a version with ⟧ ending in }: read back whole', findMarkers('A ' + formatM
   R2.beatBoard.canvas = { pos: { k1: { x: 50, y: 50 } } };
   eq('a canvas position moved on both sides: no record', merge3(d, L2, R2, { now: NOW }).report.total, 0);
 }
+
+// ------------------------------------------------------------------ K2b messages
+eq('notice: no conflict -> nothing lost', mergeNotice('file', 0), 'Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny – nic se neztratilo.');
+eq('notice: 1 / 3 places (Czech plural), the marker named', [/na 1 místě/.test(mergeNotice('drive', 1)), /na 3 místech/.test(mergeNotice('drive', 3)), /⟦druhá verze/.test(mergeNotice('drive', 1))], [true, true, true]);
+eq('notice: an image only on this device -> never "nothing was lost"', [/nic se neztratilo/i.test(mergeNotice('file', 1, 1)), /jen v tomto zařízení/.test(mergeNotice('file', 1, 1))], [false, true]);
 
 // ------------------------------------------------------------------ mergeText helpers
 eq('mergeText: conflict flag', [mergeText('Jde.', 'Šel.', 'Běží.').conflict, mergeText('Jde.', 'Šel.', 'Jde.').conflict], [true, false]);

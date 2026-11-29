@@ -27,7 +27,7 @@ import { CloudController } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { OpenedFile } from './fileio';
-import { Location, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, StoreSnapshot } from './store';
+import { Location, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, StoreSnapshot, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -254,9 +254,12 @@ const store = new ProjectStore({
   applyMerged: (snapshot, merged) => {
     // Include whatever was typed while the merge was running.
     const cur = currentProject();
-    const result = sameContent(cur, snapshot) ? merged : merge3(snapshot, cur, merged).project;
+    const res = sameContent(cur, snapshot) ? null : merge3(snapshot, cur, merged);
+    const result = res ? res.project : merged;
+    if (res) void storeDeviceOnly(res.report);
     applyRemoteProject(result);
     state.project.rev = result.rev;
+    return res?.report.total ?? 0;
   },
 });
 

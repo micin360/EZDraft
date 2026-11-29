@@ -175,6 +175,21 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
 
 // ------------------------------------------------------------------ project
 
+/**
+ * The message after a merge (D-063): with conflicts it says where the other versions are; never
+ * "nothing was lost" when an other version is only on this device.
+ */
+export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOnly = 0): string {
+  const head =
+    where === 'file' ? 'Soubor projektu mezitím změnil jiný program nebo zařízení.' : 'Projekt na Google Disku mezitím upravilo jiné zařízení.';
+  if (!conflicts) return `${head} Obě verze byly sloučeny – nic se neztratilo.`;
+  const at = conflicts === 1 ? 'na 1 místě' : `na ${conflicts} místech`;
+  const tail = deviceOnly
+    ? 'Druhá verze obrázku je uložená jen v tomto zařízení.'
+    : 'Nic se neztratilo, ale zkontrolujte to.';
+  return `${head} Sloučení nebylo ${at} jednoznačné: v textu zůstala vaše verze a za ní značka „⟦druhá verze: …⟧“, u názvů a dalších hodnot je druhá verze uložená v projektu (seznam konfliktů). ${tail}`;
+}
+
 /** What a merge found (D-063), besides the merged project. */
 export interface MergeReport {
   /** Records of this merge new to the project (already in `project.mergeConflicts`). */
