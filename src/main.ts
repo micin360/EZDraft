@@ -1,7 +1,10 @@
 import './styles.css';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
-import { addConflicts, applySharedConflicts, sharedCopyConflict, withoutMarkers } from './conflicts';
+import { addConflicts, applySharedConflicts, findMarkers, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
+import { ConflictMarks } from './conflictmarks';
+import { ConflictPanel } from './conflictview';
+import type { MergeConflict } from './types';
 import { ScriptEditor } from './editor';
 import { formatRuntime, paginate, Pagination } from './paginate';
 import { characterStats, countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
@@ -152,6 +155,7 @@ const scriptNotes = new ScriptNotes({
     $('#notes-panel').hidden = !open;
     $('#btn-notes').setAttribute('aria-pressed', String(open));
     if (open && breakdown.isOpen) breakdown.open(false);
+    if (open && conflictPanel?.isOpen) conflictPanel.open(false);
     if (open && state.view !== 'editor' && !(state.view === 'beats' && state.split)) showView('editor');
   },
   count: (n) => {
@@ -247,10 +251,111 @@ const breakdown = new SceneBreakdown($('#breakdown-panel'), {
     $('#breakdown-panel').hidden = !open;
     $('#btn-breakdown').setAttribute('aria-pressed', String(open));
     if (open && scriptNotes.isOpen) scriptNotes.open(false);
+    if (open && conflictPanel?.isOpen) conflictPanel.open(false);
     if (open && state.view !== 'editor' && !(state.view === 'beats' && state.split)) showView('editor');
   },
   readOnly: isReadOnly,
 });
+
+// ------------------------------------------------------------------ merge conflicts (D-064, K3)
+
+const conflictMarks = new ConflictMarks(editor);
+const conflictPanel: ConflictPanel = new ConflictPanel({
+  panel: $('#conflicts-panel'),
+  project: () => currentProject(),
+  goTo: (c) => goToConflict(c),
+  resolve: (id, how) => resolveFromPanel(id, how),
+  showPanel: (open) => {
+    $('#conflicts-panel').hidden = !open;
+    if (open && scriptNotes.isOpen) scriptNotes.open(false);
+    if (open && breakdown.isOpen) breakdown.open(false);
+    if (open) hideNotice();
+    if (!open) {
+      conflictMarks.active = null;
+      conflictMarks.paint(currentProject());
+    }
+  },
+  count: (n) => {
+    const b = $('#conflict-status');
+    b.hidden = n === 0;
+    b.textContent = `⟦⟧ Konflikty: ${n}`;
+    b.setAttribute('aria-label', `Konflikty sloučení: ${n} otevřen${n === 1 ? 'ý' : 'é'}. Otevřít seznam`);
+  },
+  readOnly: isReadOnly,
+});
+$('#conflict-status').addEventListener('click', () => conflictPanel.open(true, 'open'));
+$('#notice-show').addEventListener('click', () => conflictPanel.open(true, 'open'));
+$('#notice-close').addEventListener('click', () => hideNotice());
+
+/** The message after a merge as a bar that stays until closed (D-064). */
+function showNotice(text: string, conflicts: number) {
+  $('#notice-text').textContent = text;
+  $('#notice-show').hidden = conflicts === 0;
+  $('#notice').hidden = false;
+}
+function hideNotice() {
+  $('#notice').hidden = true;
+}
+
+/** Shows where a record is: the view, the element, the marker highlighted. */
+function goToConflict(c: MergeConflict) {
+  const pl = c.place;
+  if (!pl) return;
+  if (pl.col === 'blocks') {
+    showView('editor');
+    const b = editor.getBlocks().find((x) => x.id === pl.item);
+    if (!b) return;
+    const m = findMarkers(b.text).find((x) => x.other === c.other || x.other === c.kept);
+    if (m) {
+      editor.selectRange(b.id, m.start, m.end);
+      conflictMarks.active = { blockId: b.id, start: m.start, end: m.end };
+      conflictMarks.paint(currentProject());
+    } else editor.focusBlock(b.id);
+  } else if (pl.col === 'notes') {
+    showView('editor');
+    const n = state.project.notes.find((x) => x.id === pl.item);
+    if (n) editor.focusBlock(n.blockId);
+  } else if (pl.col === 'bible' || pl.col === 'blinks') {
+    showView('bible');
+    if (pl.col === 'bible') void bibleView.focus(pl.item);
+  } else if (pl.col === 'beats' || pl.col === 'acts' || pl.col === 'lanes' || pl.col === 'btype') showView('beats');
+  else if (pl.col === 'budget') showView('budget');
+  else if (pl.col === 'sdays' || pl.col === 'strips') showView('schedule');
+  else if (pl.col === 'f' && pl.item === 'meta') openTitleDialog();
+  else showView('editor');
+}
+
+/** „Ponechat moji“ / „Použít druhou“ / „Označit jako vyřešené“ – one undoable step for the script. */
+function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done'): string | null {
+  if (isReadOnly()) return 'Projekt je jen pro čtení.';
+  const p = JSON.parse(JSON.stringify(currentProject())) as Project;
+  const res = resolveConflict(p, id, how, { now: new Date().toISOString() });
+  if (!res.ok) return res.why ?? 'Nepodařilo se.';
+  // The list first (a change of the script below saves it along).
+  state.project.mergeConflicts = p.mergeConflicts;
+  const changedBlocks = JSON.stringify(p.blocks) !== JSON.stringify(editor.getBlocks());
+  if (changedBlocks) {
+    const c = p.mergeConflicts?.find((x) => x.id === id);
+    editor.replaceBlocks(p.blocks, c?.place?.item);
+  } else {
+    // Another part of the project (Bible, Beat Board, budget, title page …).
+    const pr = state.project;
+    pr.meta = p.meta;
+    pr.plotLines = p.plotLines;
+    pr.noteTags = p.noteTags;
+    pr.notes = p.notes;
+    pr.sceneLock = p.sceneLock;
+    beatBoard.beforeExternal();
+    applySharedBoard(pr.beatBoard, p.beatBoard);
+    pr.bible = p.bible;
+    pr.schedule = p.schedule;
+    pr.budget = p.budget;
+    beatBoard.refreshExternal();
+    setDirty(true);
+    refresh();
+  }
+  return null;
+}
 
 /** Where the project lives + autosave. */
 const store = new ProjectStore({
@@ -270,6 +375,7 @@ const store = new ProjectStore({
     return res?.report;
   },
   saveConflictCopy: async (p) => !!(await saveConflictCopyFile(p, 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')),
+  mergeNotice: (text, conflicts) => showNotice(text, conflicts),
 });
 
 const cloud = new CloudController({
@@ -469,6 +575,8 @@ function refresh() {
   state.scenes = getScenes(blocks, state.project.sceneLock);
   editor.applySceneLabels(new Map(state.scenes.map((s) => [s.id, s.label])));
   revisions.paint();
+  conflictMarks.paint(state.project);
+  conflictPanel.refresh();
   sidebar.update(state.scenes, state.project.plotLines, sceneAt(state.caretIndex));
 
   const words = blocks.reduce((n, b) => n + countWords(b.text), 0);
@@ -930,6 +1038,7 @@ function fileMenu(): MenuItem[] {
       ],
     },
     { label: 'Přejmenovat projekt…', hint: 'F2', disabled: guest, action: () => void cmdRename() },
+    { label: 'Konflikty sloučení', action: () => conflictPanel.open(true) },
     sep,
     ...cloud.shareMenuItems(),
     sep,
