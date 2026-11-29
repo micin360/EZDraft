@@ -1383,6 +1383,57 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
 }
 
+// K2b: a merge with a conflict says so (where the other version is); a big image is kept on the device
+{
+  writeFile(pathOf('Hlaseni'), JSON.stringify(projectNamed('Hlaseni', 'Petr čeká.')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Hlaseni'));
+  const disk = JSON.parse(files.get(pathOf('Hlaseni'))!) as Project;
+  disk.blocks[1].text = 'Petr spí.';
+  writeFile(pathOf('Hlaseni'), JSON.stringify(disk));
+  open = { ...open, blocks: open.blocks.map((b) => (b.id === 'b2' ? { ...b, text: 'Petr běží.' } : b)) };
+  const d0 = dialogs.length;
+  store.changed();
+  await store.save();
+  const saved = JSON.parse(files.get(pathOf('Hlaseni'))!) as Project;
+  eq('K2b local: the marker in the file, the record, the message names 1 place', [saved.blocks[1].text, (saved.mergeConflicts ?? []).length, dialogs.length - d0, /na 1 místě/.test(dialogs[dialogs.length - 1] ?? '')], ['Petr běží. ⟦druhá verze: Petr spí.⟧', 1, 1, true]);
+
+  const bb = projectNamed('Obrazek', 'X.');
+  bb.beatBoard.beats.push({ id: 'k1', title: 'K', text: '', color: '', laneId: bb.beatBoard.lanes[0].id, start: 0, length: 5, comments: [] });
+  const mine = JSON.parse(JSON.stringify(bb)) as Project;
+  const theirs = JSON.parse(JSON.stringify(bb)) as Project;
+  mine.beatBoard.beats[0].image = 'data:image/png;base64,' + 'A'.repeat(300_000);
+  theirs.beatBoard.beats[0].image = 'data:image/png;base64,' + 'B'.repeat(300_000);
+  await putDoc({ key: 'base:drive:dImg', content: JSON.stringify(bb), version: '1' });
+  let up = '';
+  await deliverDriveSnapshot('dImg', JSON.stringify(mine), { version: async () => '2', read: async () => JSON.stringify(theirs), upload: async (_i: string, c: string) => ((up = c), { version: '3' }) });
+  const rec = ((JSON.parse(up) as Project).mergeConflicts ?? []).find((c) => c.kind === 'image');
+  eq('K2b Drive: the other image (over 256 kB) kept on the device, the record says so', [rec?.onDevice, (await getDoc(`cimg:${rec?.id}`))?.content === theirs.beatBoard.beats[0].image], [true, true]);
+  await syncQueue.discard('drive-save', 'dImg');
+}
+
+// K2c: more conflicts than records on Drive – the version on Drive kept whole as a copy first
+{
+  const many = projectNamed('Mnoho', 'X.');
+  many.blocks = Array.from({ length: 230 }, (_v, i) => ({ id: `c${i}`, type: 'character' as const, text: `JMÉNO${i}` }));
+  const mine = JSON.parse(JSON.stringify(many)) as Project;
+  const theirs = JSON.parse(JSON.stringify(many)) as Project;
+  mine.blocks.forEach((b, i) => (b.text = `LEVÁ${i}`));
+  theirs.blocks.forEach((b, i) => (b.text = `PRAVÁ${i}`));
+  await putDoc({ key: 'base:drive:dOv', content: JSON.stringify(many), version: '1' });
+  const copied: string[] = [];
+  let up = '';
+  await deliverDriveSnapshot('dOv', JSON.stringify(mine), {
+    version: async () => '2',
+    read: async () => JSON.stringify(theirs),
+    upload: async (_i: string, c: string) => ((up = c), { version: '3' }),
+    copy: async (_n: string, c: string) => void copied.push(c),
+  });
+  eq('K2c Drive overflow: the other version copied whole once, the summary and the copy in the list', [copied.length, (JSON.parse(copied[0] ?? '{"blocks":[]}') as Project).blocks[0]?.text, ((JSON.parse(up) as Project).mergeConflicts ?? []).some((c) => c.kind === 'summary'), ((JSON.parse(up) as Project).mergeConflicts ?? []).some((c) => c.kind === 'copy')], [1, 'PRAVÁ0', true, true]);
+  await syncQueue.discard('drive-save', 'dOv');
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

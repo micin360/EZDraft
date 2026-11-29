@@ -1,7 +1,7 @@
 import './styles.css';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
-import { addConflicts, applySharedConflicts, sharedCopyConflict } from './conflicts';
+import { addConflicts, applySharedConflicts, sharedCopyConflict, withoutMarkers } from './conflicts';
 import { ScriptEditor } from './editor';
 import { formatRuntime, paginate, Pagination } from './paginate';
 import { characterStats, countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
@@ -19,7 +19,7 @@ import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
 import { teamReport } from './report';
 import { saveTextFile } from './fileio';
-import { Revisions } from './revisions';
+import { applyEdit, Revisions } from './revisions';
 import { lockScenes } from './scenes';
 import { DEFAULT_PRINT, PrintOptions } from './print';
 import { revisionColor } from './types';
@@ -27,7 +27,7 @@ import { CloudController } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { OpenedFile } from './fileio';
-import { Location, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, StoreSnapshot } from './store';
+import { Location, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, StoreSnapshot, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -203,7 +203,15 @@ const stripboard = new Stripboard($('#schedule-view'), {
   readOnly: isReadOnly,
   exportPdf: (dayId) => {
     refresh();
-    openScheduleExport(() => ({ project: currentProject(), scenes: state.scenes }), (m) => void notify(m), dayId);
+    openScheduleExport(
+      () => {
+        // Without conflict markers (D-063) – the scenes' descriptions too.
+        const out = withoutMarkers(currentProject());
+        return { project: out, scenes: getScenes(out.blocks, out.sceneLock) };
+      },
+      (m) => void notify(m),
+      dayId,
+    );
   },
 });
 
@@ -254,10 +262,14 @@ const store = new ProjectStore({
   applyMerged: (snapshot, merged) => {
     // Include whatever was typed while the merge was running.
     const cur = currentProject();
-    const result = sameContent(cur, snapshot) ? merged : merge3(snapshot, cur, merged);
+    const res = sameContent(cur, snapshot) ? null : merge3(snapshot, cur, merged);
+    const result = res ? res.project : merged;
     applyRemoteProject(result);
     state.project.rev = result.rev;
+    // The store keeps what this merge holds on the device only and counts its conflicts.
+    return res?.report;
   },
+  saveConflictCopy: async (p) => !!(await saveConflictCopyFile(p, 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')),
 });
 
 const cloud = new CloudController({
@@ -294,31 +306,14 @@ const cloud = new CloudController({
     if (!cloud.isGuest) store.changed(store.loc.kind === 'drive' ? 5000 : undefined);
   },
   saveConflictCopy: async (p) => {
-    // A version that can't be merged automatically is kept as its own project – never lost.
-    const name = `${store.name} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
-    try {
-      const copy = JSON.parse(JSON.stringify(p)) as Project;
-      delete copy.share;
-      if (isTauri()) {
-        const { join } = await import('@tauri-apps/api/path');
-        const { mkdir, writeTextFile } = await import('@tauri-apps/plugin-fs');
-        const dir = await join(await store.localBase(), sanitizeName(name));
-        await mkdir(dir, { recursive: true });
-        await writeTextFile(await join(dir, sanitizeName(name) + '.aidraft.json'), JSON.stringify(copy));
-        void notify(`Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit. Uložil jsem ji jako samostatný projekt „${sanitizeName(name)}“ (Dokumenty › AIDraft).`);
-      } else {
-        downloadText(sanitizeName(name) + '.aidraft.json', JSON.stringify(copy, null, 2));
-      }
-      // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
-      // state is shown, then sent and saved.
-      // Only into the project that was copied (another may have been opened while saving).
-      if (state.project === p) addConflicts(p, [sharedCopyConflict(p.share?.pid ?? '', sanitizeName(name), JSON.stringify(copy))]);
-      return true;
-    } catch (e) {
-      void notify(`Konfliktní kopii se nepodařilo uložit.\n${errMsg(e)}`);
-      return false;
-    }
+    const kept = await saveConflictCopyFile(p);
+    // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
+    // state is shown, then sent and saved. Only into the project that was copied; the id from the
+    // content that was written.
+    if (kept && state.project === p) addConflicts(p, [sharedCopyConflict(p.share?.pid ?? '', kept.name, kept.content)]);
+    return !!kept;
   },
+
 });
 
 // Background sync status (outbox + connection) in the status bar.
@@ -624,9 +619,35 @@ function loadProject(p: Project) {
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
+/** A version that can't be merged automatically kept as its own project – never lost. Its name, or null. */
+async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.'): Promise<{ name: string; content: string } | null> {
+  const name = `${store.name} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
+  try {
+    const copy = JSON.parse(JSON.stringify(p)) as Project;
+    delete copy.share;
+    if (isTauri()) {
+      const { join } = await import('@tauri-apps/api/path');
+      const { mkdir, writeTextFile } = await import('@tauri-apps/plugin-fs');
+      const dir = await join(await store.localBase(), sanitizeName(name));
+      await mkdir(dir, { recursive: true });
+      await writeTextFile(await join(dir, sanitizeName(name) + '.aidraft.json'), JSON.stringify(copy));
+      void notify(`${why} Uložil jsem ji jako samostatný projekt „${sanitizeName(name)}“ (Dokumenty › AIDraft).`);
+    } else {
+      downloadText(sanitizeName(name) + '.aidraft.json', JSON.stringify(copy, null, 2));
+    }
+    return { name: sanitizeName(name), content: JSON.stringify(copy) };
+  } catch (e) {
+    void notify(`Konfliktní kopii se nepodařilo uložit.\n${errMsg(e)}`);
+    return null;
+  }
+}
+
 function serialize(kind: FileKind): string {
   const p = currentProject();
-  return kind === 'json' ? JSON.stringify(p, null, 2) : toFountain(p.meta, p.blocks);
+  if (kind === 'json') return JSON.stringify(p, null, 2);
+  // Exported text without conflict markers (D-063): the kept version.
+  const out = withoutMarkers(p);
+  return toFountain(out.meta, out.blocks);
 }
 
 function suggestName(kind: FileKind): string {
@@ -978,7 +999,7 @@ $<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
   refresh();
   // Let the dialog close before the system print dialog takes over.
   setTimeout(() => {
-    printProject(currentProject(), opts, {
+    printProject(withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null)), opts, {
       labels: new Map(state.scenes.map((s) => [s.id, s.label])),
       scenes: state.scenes,
       blockOrder: editor.blockOrder(),
@@ -1009,7 +1030,8 @@ async function removeScene(index: number) {
 async function cmdExportTeam() {
   try {
     refresh();
-    const md = teamReport(currentProject(), state.scenes, editor.blockOrder());
+    const out = withoutMarkers(currentProject()); // exported without conflict markers (D-063)
+    const md = teamReport(out, getScenes(out.blocks, out.sceneLock), editor.blockOrder());
     const base = suggestName('json').replace(/\.json$/, '');
     await saveTextFile(`${base} – podklady pro tým.md`, md, { name: 'Markdown (.md)', extensions: ['md'] });
   } catch (e) {

@@ -1,0 +1,446 @@
+/**
+ * 3-way merge of a text (D-035 core, D-063 rules): diff3 on words. Regions changed on both sides are
+ * merged only when that is certain – one side changed, both the same, typing continued, or the same
+ * edits plus more on one side. Anything else is a conflict: the local version stays and the other is
+ * kept – in a longer text as a marker after the sentence („věta ⟦druhá verze: …⟧“), in a short text /
+ * value only in the conflict list (the caller makes the record).
+ */
+import { isMarker, markerOther, markerTokenRe, formatMarker, sameVersion, stripMarkers } from '../conflicts';
+
+// ------------------------------------------------------------------ text
+
+/** A change of the base: code points [s, e) replaced by `t`. */
+interface Hunk {
+  s: number;
+  e: number;
+  t: string[];
+  side: 0 | 1;
+}
+
+/** Edits base -> other as hunks (Myers diff on code points; very different texts = one hunk). */
+export function hunks(a: string[], b: string[], side: 0 | 1, overSpace = true, maxD = 500): Hunk[] {
+  let p = 0;
+  while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  let q = 0;
+  while (q < a.length - p && q < b.length - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++;
+  const A = a.slice(p, a.length - q);
+  const B = b.slice(p, b.length - q);
+  const n = A.length;
+  const m = B.length;
+  if (!n && !m) return [];
+  if (!n || !m) return [{ s: p, e: p + n, t: B, side }];
+  const max = Math.min(n + m, maxD);
+  const off = max + 1;
+  const v = new Int32Array(2 * max + 3);
+  const trace: Int32Array[] = [];
+  let found = -1;
+  for (let d = 0; d <= max && found < 0; d++) {
+    trace.push(v.slice());
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && A[x] === B[y]) {
+        x++;
+        y++;
+      }
+      v[off + k] = x;
+      if (x >= n && y >= m) {
+        found = d;
+        break;
+      }
+    }
+  }
+  if (found < 0) return [{ s: p, e: p + n, t: B, side }];
+  // Backtrack: one edit per step (insert one code point of B, or delete one of A).
+  const edits: Omit<Hunk, 'side'>[] = [];
+  let x = n;
+  let y = m;
+  for (let d = found; d > 0; d--) {
+    const w = trace[d];
+    const k = x - y;
+    const down = k === -d || (k !== d && w[off + k - 1] < w[off + k + 1]);
+    const pk = down ? k + 1 : k - 1;
+    const px = w[off + pk];
+    const py = px - pk;
+    edits.push(down ? { s: p + px, e: p + px, t: [B[py]] } : { s: p + px, e: p + px + 1, t: [] });
+    x = px;
+    y = py;
+  }
+  // Adjacent single edits -> one hunk.
+  const out: Hunk[] = [];
+  for (const h of edits.reverse()) {
+    const last = out[out.length - 1];
+    if (last && h.s <= last.e) {
+      last.e = Math.max(last.e, h.e);
+      last.t.push(...h.t);
+    } else out.push({ s: h.s, e: h.e, t: [...h.t], side });
+  }
+  return slideRight(a, overSpace ? joinOverSpace(a, out) : out);
+}
+
+/**
+ * Changes separated only by white space are one change: otherwise the space between them could be
+ * "kept" by one diff and replaced by the other (both equally short), splitting the same edit
+ * differently on the two sides.
+ */
+function joinOverSpace(a: string[], hs: Hunk[]): Hunk[] {
+  const out: Hunk[] = [];
+  for (const h of hs) {
+    const last = out[out.length - 1];
+    if (last && a.slice(last.e, h.s).every((t) => /^\s+$/.test(t))) {
+      last.t.push(...a.slice(last.e, h.s), ...h.t);
+      last.e = h.e;
+    } else out.push(h);
+  }
+  return out;
+}
+
+/**
+ * A pure insertion / deletion that could sit at several places (inserting " x" before or after a
+ * space that is already there) is moved as far right as it goes – so the same edit made on both
+ * sides is always at the same place, whichever way each diff happened to align it.
+ */
+function slideRight(a: string[], hs: Hunk[]): Hunk[] {
+  for (let i = 0; i < hs.length; i++) {
+    const h = hs[i];
+    const limit = i + 1 < hs.length ? hs[i + 1].s : a.length;
+    if (h.s === h.e && h.t.length) {
+      while (h.s < limit && a[h.s] === h.t[0]) {
+        h.t.push(h.t.shift()!);
+        h.s++;
+        h.e++;
+      }
+    } else if (!h.t.length) {
+      while (h.e < limit && a[h.s] === a[h.e]) {
+        h.s++;
+        h.e++;
+      }
+    }
+  }
+  return hs;
+}
+
+/**
+ * Text as tokens: runs of letters / digits (a word), runs of white space, every other code point
+ * on its own (an emoji is never split). Diffing words aligns the same edit the same way on both
+ * sides – characters can be matched in many equally short ways.
+ */
+export function tokens(t: string): string[] {
+  // A conflict marker is one token: never split, never merged into.
+  const out: string[] = [];
+  let last = 0;
+  for (const m of t.matchAll(markerTokenRe())) {
+    if (m.index! > last) out.push(...(t.slice(last, m.index!).match(WORDS) ?? []));
+    out.push(m[0]);
+    last = m.index! + m[0].length;
+  }
+  if (last < t.length) out.push(...(t.slice(last).match(WORDS) ?? []));
+  return out;
+}
+const WORDS = /\s+|[\p{L}\p{M}\p{N}_]+|[\s\S]/gu;
+
+/** `a` is `b` with only tokens left out (every token of `a`, in order, is in `b`). */
+function isSubsequence(a: string[], b: string[]): boolean {
+  let j = 0;
+  for (const t of b) if (j < a.length && a[j] === t) j++;
+  return j === a.length;
+}
+
+/** For every token of `a`: its index in `b` (kept unchanged), or -1 (deleted / replaced). */
+export function matchMap(a: string[], b: string[], overSpace = true): Int32Array {
+  const m = new Int32Array(a.length).fill(-1);
+  let delta = 0;
+  let i = 0;
+  for (const h of hunks(a, b, 0, overSpace)) {
+    for (; i < h.s; i++) m[i] = i + delta;
+    i = h.e;
+    delta += h.t.length - (h.e - h.s);
+  }
+  for (; i < a.length; i++) m[i] = i + delta;
+  return m;
+}
+
+/** A piece of a merged text: agreed text, or a place where the two sides really differ. */
+type Piece = { s: string } | { l: string; r: string };
+
+/** The other version of a text conflict (one sentence group), as found by this merge. */
+export interface TextConflict {
+  /** The sentence(s) as kept (local side, without markers). */
+  kept: string;
+  /** The other side's version of the same sentence(s). */
+  other: string;
+}
+
+/**
+ * Decides about a conflict found again: 'skip' = it was resolved with this local version (nothing to
+ * report), otherwise the id of the record (a new one when it was resolved the other way).
+ */
+export type ConflictCheck = (kept: string, other: string) => 'skip' | 'report';
+
+/**
+ * One region changed on both sides (whole tokens). Merged only when certain (D-063); otherwise a
+ * conflict, decided by the caller.
+ */
+function resolve(b: string, l: string, r: string): string | { l: string; r: string } {
+  if (l === r || r === b) return l;
+  if (l === b) return r;
+  // A side that only added / dropped markers: the other side's change, the markers kept where they
+  // were (before / after it) and never twice.
+  const bs = stripMarkers(b);
+  if (stripMarkers(l) === bs) return withMarkers(b, l, r);
+  if (stripMarkers(r) === bs) return withMarkers(b, r, l);
+  // Typing continued: both extend the base, one further than the other -> the longer.
+  if (l.startsWith(b) && r.startsWith(b)) {
+    if (r && l.startsWith(r)) return l;
+    if (l && r.startsWith(l)) return r;
+  }
+  const bt = tokens(b);
+  // Both only typed here (nothing of the base changed) and one typed everything the other did, and
+  // more -> that side.
+  if (!b) {
+    if (isSubsequence(tokens(r), tokens(l))) return l;
+    if (isSubsequence(tokens(l), tokens(r))) return r;
+  }
+  // The same edits on both sides, plus more on one side -> that side.
+  const key = (h: { s: number; e: number; t: string[] }) => `${h.s}:${h.e}:${h.t.join('')}`;
+  const fl = new Set(hunks(bt, tokens(l), 0, false).map(key));
+  const fr = new Set(hunks(bt, tokens(r), 1, false).map(key));
+  if (fl.size && fr.size) {
+    if ([...fr].every((h) => fl.has(h))) return l;
+    if ([...fl].every((h) => fr.has(h))) return r;
+  }
+  return { l, r };
+}
+
+/**
+ * `x` = the base `b` with markers added; `y` = the other side's change: `y` with those markers – the
+ * ones at the start of `x` before it, the others after it – leaving out those `b` or `y` already has.
+ */
+function withMarkers(b: string, x: string, y: string): string {
+  // Markers the base had and `x` removed (resolved by hand): removed from `y` too.
+  const kept = tokens(x).filter(isMarker).map(markerOther);
+  const removed = tokens(b)
+    .filter(isMarker)
+    .map(markerOther)
+    .filter((o) => !kept.some((k) => sameVersion(k, o)));
+  if (removed.length) y = tokens(y).filter((t) => !(isMarker(t) && removed.some((o) => sameVersion(o, markerOther(t))))).join('');
+  const have = [...tokens(b), ...tokens(y)].filter(isMarker).map(markerOther);
+  const xt = tokens(x);
+  let lead = 0;
+  while (lead < xt.length && isMarker(xt[lead])) lead++;
+  const fresh = (t: string) => isMarker(t) && !have.some((h) => sameVersion(h, markerOther(t)));
+  const norm = (t: string) => (/^[ \t]/.test(t) ? t : ' ' + t);
+  const before = xt.slice(0, lead).filter(fresh).map(norm).join('');
+  const after = xt.slice(lead).filter(fresh).map(norm).join('');
+  return before + y + after;
+}
+
+/** diff3 regions of a text: agreed pieces and real conflicts. */
+function pieces(base: string, local: string, remote: string): Piece[] {
+  if (local === remote || remote === base) return [{ s: local }];
+  if (local === base) return [{ s: remote }];
+  const B = tokens(base);
+  const L = tokens(local);
+  const R = tokens(remote);
+  const mL = matchMap(B, L);
+  const mR = matchMap(B, R);
+  // Regions (base / local / remote text) and the agreed tokens between them.
+  type Region = { b: string; l: string; r: string };
+  const seq: (string | Region)[] = [];
+  let i = 0;
+  let l = 0;
+  let r = 0;
+  for (;;) {
+    let k = i;
+    while (k < B.length && !(mL[k] >= 0 && mR[k] >= 0)) k++;
+    if (k === i && k < B.length && mL[k] === l && mR[k] === r) {
+      seq.push(B[i]);
+      i++;
+      l++;
+      r++;
+      continue;
+    }
+    const le = k < B.length ? mL[k] : L.length;
+    const re = k < B.length ? mR[k] : R.length;
+    seq.push({ b: B.slice(i, k).join(''), l: L.slice(l, le).join(''), r: R.slice(r, re).join('') });
+    if (k >= B.length) break;
+    i = k;
+    l = le;
+    r = re;
+  }
+  // Neighbouring changes (only white space between them) are one place (D-063): changed differently
+  // on each side they are a conflict, never glued together.
+  const joined: (string | Region)[] = [];
+  for (let x = 0; x < seq.length; x++) {
+    const it = seq[x];
+    if (typeof it === 'string') {
+      joined.push(it);
+      continue;
+    }
+    const last = joined[joined.length - 1];
+    const ws = joined.length >= 2 && typeof last === 'string' && /^[^\S\n\r]+$/u.test(last) && typeof joined[joined.length - 2] !== 'string';
+    if (ws && (it.b || it.l || it.r)) {
+      joined.pop();
+      const prev = joined[joined.length - 1] as Region;
+      prev.b += last + it.b;
+      prev.l += last + it.l;
+      prev.r += last + it.r;
+    } else joined.push(it);
+  }
+  const out: Piece[] = [];
+  for (const it of joined) {
+    const p = typeof it === 'string' ? it : resolve(it.b, it.l, it.r);
+    if (typeof p !== 'string') out.push(p);
+    else if (p) {
+      const last = out[out.length - 1];
+      if (last && 's' in last) last.s += p;
+      else out.push({ s: p });
+    }
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ sentences
+
+const END = /^[.!?…]$/;
+const CLOSE = /^["”’»)\]“]$/;
+/** Words after which a full stop does not end a sentence (abbreviations, titles). */
+const ABBR = new Set(
+  'např tj tzv atd apod resp mj cca dr mgr ing bc phdr mudr judr prof doc č str sv tzn popř viz vč aj ap kap obr tab mr mrs ms st'.split(' '),
+);
+
+/**
+ * Sentence ends in a token list: index just past the end (after closing quotes / brackets) for a
+ * token where a sentence ends, else -1. Deterministic everywhere (no locale data): a run of . ! ? …
+ * followed by white space or the end; a full stop after an abbreviation, a single letter or a number
+ * ("3. května") does not end one. A line break always does.
+ */
+function sentenceEnd(t: string[], i: number): number {
+  if (!END.test(t[i])) return -1;
+  if (t[i] === '.') {
+    const w = t[i - 1] ?? '';
+    if (/^\p{N}+$/u.test(w) || /^\p{L}$/u.test(w) || ABBR.has(w.toLowerCase())) return -1;
+  }
+  let j = i + 1;
+  while (j < t.length && (END.test(t[j]) || CLOSE.test(t[j]))) j++;
+  // White space, the end, or a marker (it starts with its space) after it.
+  return j >= t.length || /^\s+$/.test(t[j]) || isMarker(t[j]) ? j : -1;
+}
+
+/**
+ * Merges a longer text (D-063): conflicts become markers after their sentence. Several conflicts in
+ * one sentence are one marker. A marker already in the text is kept, never nested or doubled; a
+ * version equal to the kept one is dropped (merging a merge again changes nothing).
+ * `check` decides about a conflict found again after it was resolved.
+ */
+export function mergeMarked(base: string, local: string, remote: string, check?: ConflictCheck): { text: string; found: TextConflict[] } {
+  const ps = pieces(base, local, remote);
+  if (ps.every((p) => 's' in p)) return { text: ps.map((p) => (p as { s: string }).s).join(''), found: [] };
+  // Atoms: agreed tokens and conflicts; sentence groups are found in agreed text only (the same on
+  // both devices, so the groups and their ids are too).
+  type Atom = { t: string } | { l: string; r: string };
+  const atoms: Atom[] = [];
+  for (const p of ps) if ('s' in p) for (const t of tokens(p.s)) atoms.push({ t });
+  else atoms.push(p);
+  const tok = (i: number) => {
+    const a = atoms[i];
+    return a && 't' in a ? a.t : null;
+  };
+  const toks = atoms.map((a) => ('t' in a ? a.t : '\u0000'));
+  const groups: [number, number][] = [];
+  atoms.forEach((a, ci) => {
+    if ('t' in a) return;
+    // Start: after the previous sentence end (and the space after it), or after a line break.
+    let s = 0;
+    for (let j = ci - 1; j >= 0; j--) {
+      const t = tok(j);
+      if (t === null) continue;
+      if (/\n/.test(t)) {
+        s = j + 1;
+        break;
+      }
+      if (/^\s+$/.test(t) && j > 0) {
+        // Markers right after a sentence belong to it: skip back over them.
+        let p = j;
+        while (p - 1 >= 0 && isMarker(tok(p - 1) ?? '')) p--;
+        if (endsAt(p)) {
+          s = j + 1;
+          break;
+        }
+      }
+    }
+    // End: the next sentence end, plus the markers right after it.
+    let e = atoms.length;
+    for (let j = ci + 1; j < atoms.length; j++) {
+      const t = tok(j);
+      if (t === null) continue;
+      if (/\n/.test(t)) {
+        e = j;
+        break;
+      }
+      const x = sentenceEnd(toks, j);
+      if (x >= 0 && x <= atoms.length && atoms.slice(j, x).every((y) => 't' in y)) {
+        e = x;
+        while (e < atoms.length && isMarker(tok(e) ?? '')) e++;
+        break;
+      }
+    }
+    const last = groups[groups.length - 1];
+    if (last && s <= last[1]) last[1] = Math.max(last[1], e);
+    else groups.push([s, e]);
+  });
+  function endsAt(p: number): boolean {
+    // Whether a sentence ends exactly before token `p` (all agreed tokens).
+    for (let k = p - 1; k >= 0 && tok(k) !== null && (END.test(tok(k)!) || CLOSE.test(tok(k)!)); k--) {
+      if (END.test(tok(k)!) && sentenceEnd(toks, k) === p) return true;
+    }
+    return false;
+  }
+
+  const side = (from: number, to: number, which: 'l' | 'r') =>
+    atoms
+      .slice(from, to)
+      .map((a) => ('t' in a ? a.t : a[which]))
+      .join('');
+  let text = '';
+  let pos = 0;
+  const found: TextConflict[] = [];
+  for (const [s, e] of groups) {
+    text += side(pos, s, 'l');
+    const kept = side(s, e, 'l');
+    const alt = side(s, e, 'r');
+    const core = stripMarkers(kept);
+    // Other versions: the markers it had, the other side's sentence, the markers that side had.
+    const others: string[] = [];
+    const add = (v: string) => {
+      if (!sameVersion(v, core) && !others.some((o) => sameVersion(o, v))) others.push(v);
+    };
+    for (const t of tokens(kept)) if (isMarker(t)) add(markerOther(t));
+    const altCore = stripMarkers(alt);
+    const fresh = !sameVersion(altCore, core) && !tokens(kept).some((t) => isMarker(t) && sameVersion(markerOther(t), altCore));
+    let report = fresh;
+    if (fresh && check?.(core.trim(), altCore.trim()) === 'skip') report = false;
+    if (report) add(altCore.trim());
+    for (const t of tokens(alt)) if (isMarker(t)) add(markerOther(t));
+    if (report) found.push({ kept: core.trim(), other: altCore.trim() });
+    // The kept sentence (trailing space outside), then its markers.
+    const m = /\s*$/.exec(core)!;
+    const marks = others.map((o) => ' ' + formatMarker(o)).join('');
+    text += core.slice(0, m.index) + (core.slice(0, m.index).trim() || text.trim() ? marks : marks.trimStart()) + core.slice(m.index);
+    pos = e;
+  }
+  text += side(pos, atoms.length, 'l');
+  return { text, found };
+}
+
+/**
+ * Merges a short text / value-like text (D-063): changes in different places merge; a real conflict
+ * keeps the local version whole (no marker) and returns both versions (as merged elsewhere).
+ */
+export function mergeShort(base: string, local: string, remote: string): { text: string; conflict?: { kept: string; other: string } } {
+  const ps = pieces(base, local, remote);
+  const side = (w: 'l' | 'r') => ps.map((p) => ('s' in p ? p.s : p[w])).join('');
+  const kept = side('l');
+  if (ps.every((p) => 's' in p)) return { text: kept };
+  return { text: kept, conflict: { kept, other: side('r') } };
+}

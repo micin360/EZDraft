@@ -28,7 +28,7 @@ import { DriveAuthError } from './cloud/auth';
 import { formatDate } from './identity';
 import { db, deleteDocs, getDoc, putDoc } from './local/db';
 import { NotReady, syncQueue } from './local/syncqueue';
-import { merge3, sameShared, sameWork } from './local/merge';
+import { merge3, mergeNotice, sameShared, sameWork, type MergeReport } from './local/merge';
 import { addConflicts, copyConflictId, unionConflicts, valueHash } from './conflicts';
 
 export type Location =
@@ -51,9 +51,12 @@ export interface StoreHost {
   setRev(rev: { updatedAt: number; version: number }): void;
   /**
    * The file was changed elsewhere and has been merged: `merged` = result for the `snapshot`
-   * that was being saved. The host merges in whatever was typed since and shows it.
+   * that was being saved. The host merges in whatever was typed since and shows it; it returns how
+   * many new conflicts that second merge found (and stores what they keep on the device only).
    */
-  applyMerged(snapshot: Project, merged: Project): void;
+  applyMerged(snapshot: Project, merged: Project): MergeReport | void;
+  /** Keeps a whole version as its own project (a conflict copy); false = could not. */
+  saveConflictCopy?(p: Project): Promise<boolean>;
 }
 
 const AUTOSAVE_DELAY = 1500;
@@ -123,12 +126,13 @@ export async function deliverDriveSnapshot(
   fileId: string,
   content: string,
   io: DriveIO,
-  onMerged?: (snapshot: Project, merged: Project) => void,
+  onMerged?: (snapshot: Project, merged: Project, report?: MergeReport) => void,
 ): Promise<void> {
   const key = `base:drive:${fileId}`;
   const base = await getDoc(key);
   let upload = content;
   let queued: number | 'stale' | null = null;
+  let report: MergeReport | undefined;
   // Conflict copies made from this file and not yet uploaded in its list (K1c).
   let notes = await copyNotes(fileId);
   const remoteVersion = await io.version(fileId);
@@ -149,13 +153,22 @@ export async function deliverDriveSnapshot(
     const remote = await io.read(fileId);
     if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
       const snapshot = parse(content);
-      const merged = merge3(parse(base.content), snapshot, parse(remote));
+      const res = merge3(parse(base.content), snapshot, parse(remote));
+      const merged = res.project;
+      report = res.report;
+      // Other versions kept on this device only: stored before the merge is recorded (K2b).
+      await storeDeviceOnly(res.report);
+      // More conflicts than records (D-063): the other side's whole version kept as a copy first.
+      if (res.report.overflow) {
+        const note = await keepOverflowCopy(fileId, remote, remoteVersion, io);
+        if (note) notes = unionConflicts(notes, [note]) ?? notes;
+      }
       upload = withNotes(JSON.stringify(merged), notes);
       queued = await recordDriveMerge(fileId, content, remote, remoteVersion, upload);
       // A newer snapshot was saved while merging: it is merged on the next run instead (this one
       // would drop it – the outbox sends its newest item, D-037 K0).
       if (queued === 'stale') throw new NotReady('Mezitím se uložila novější verze.');
-      onMerged?.(snapshot, parse(upload));
+      onMerged?.(snapshot, parse(upload), report);
     }
   }
   // … joined into every upload until one has them – a failed upload or a newer snapshot never loses
@@ -174,6 +187,35 @@ export async function deliverDriveSnapshot(
   // The merged snapshot queued for a retry is delivered now (the outbox removes the items it ran with).
   if (typeof queued === 'number') await db.sync_queue.delete(queued).catch(() => undefined);
   await repairDriveCopy(fileId, content, upload);
+}
+
+/**
+ * Other versions too big for the project (images over 256 kB) kept on this device (`cimg:<record id>`)
+ * – stored before the merge is written, so they are never only in memory (D-063, K2b).
+ */
+export async function storeDeviceOnly(report: MergeReport): Promise<void> {
+  for (const d of report.deviceOnly) await putDoc({ key: `cimg:${d.id}`, content: d.value });
+}
+
+/** The version on Drive kept whole as a conflict copy (more conflicts than records), once per version. */
+async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: string, io: DriveIO): Promise<MergeConflict | undefined> {
+  const made = `${fileId}@${remoteVersion}`;
+  if (conflictCopies.has(made)) return undefined;
+  let title = 'Projekt';
+  try {
+    title = parse(remote).meta.title || title;
+  } catch {
+    /* kept as it is */
+  }
+  const name = sanitizeName(`${title} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
+  await (io.copy ?? createDriveProject)(name, withoutShare(remote));
+  conflictCopies.add(made);
+  // Into the conflict list (K1c) like any conflict copy; told to the user.
+  const note: MergeConflict = { id: copyConflictId('drive', fileId, remoteVersion || valueHash(remote)), state: 'open', kind: 'copy', copy: { file: name, src: 'drive' }, at: new Date().toISOString() };
+  pendingNotes.set(fileId, unionConflicts(pendingNotes.get(fileId), [note]) ?? []);
+  await putDoc({ key: `cnote:drive:${fileId}`, content: JSON.stringify(await copyNotes(fileId)) });
+  void notify(`Projekt na Google Disku mezitím upravilo jiné zařízení a konfliktů bylo víc, než seznam pojme. Verze z Disku je uložena celá jako samostatný projekt „${name}“ – nic se neztratilo.`);
+  return note;
 }
 
 /** Records of conflict copies not yet uploaded, also in memory (if the device storage failed). */
@@ -294,8 +336,8 @@ async function lostWithoutBase(fileId: string, copy: string, remote: string): Pr
 
 /** The outbox could not store a Drive save (IndexedDB full / unavailable). */
 class DeviceStorageError extends Error {
-  constructor() {
-    super('úložiště v zařízení je plné nebo nedostupné');
+  constructor(msg = 'úložiště v zařízení je plné nebo nedostupné') {
+    super(msg);
   }
 }
 /** How soon a Drive save that could not be stored on the device is tried again. */
@@ -579,13 +621,21 @@ export class ProjectStore {
         const disk = await readTextFile(path);
         // Only a real difference is merged and reported (not e.g. another window saving the same content).
         if (disk !== base.content && !sameShared(parse(disk), p)) {
-          toWrite = merge3(parse(base.content), p, parse(disk));
+          const res = merge3(parse(base.content), p, parse(disk));
+          toWrite = res.project;
+          await storeDeviceOnly(res.report);
+          // More conflicts than records (D-063): the other version kept whole as its own project
+          // first; if that fails nothing is written (tried again with the next save).
+          if (res.report.overflow && this.host.saveConflictCopy && !(await this.host.saveConflictCopy(parse(disk)))) {
+            throw new DeviceStorageError('druhou verzi se nepodařilo uložit jako konfliktní kopii');
+          }
           // From now on the file's content is merged in: it is the base. If writing fails, the next
           // save writes the merged project without merging the same change again (D-037, K0).
-          this.host.applyMerged(p, toWrite);
+          const more = this.host.applyMerged(p, toWrite) || undefined;
+          if (more) await storeDeviceOnly(more);
           await putDoc({ key, content: disk, version: now });
           // Only the conflict list differed: joined quietly (it has no view of its own yet).
-          if (!sameWork(p, toWrite)) void notify('Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny – nic se neztratilo.');
+          if (!sameWork(p, toWrite)) void notify(mergeNotice('file', res.report.total + (more?.total ?? 0), res.report.deviceOnly.length + (more?.deviceOnly.length ?? 0)));
         }
       }
     }
@@ -596,16 +646,18 @@ export class ProjectStore {
 
   /** Outbox handler: uploads the newest snapshot of a Drive project, merging remote changes first. */
   private async deliverDrive(fileId: string, content: string) {
-    await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged) => {
+    await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged, report) => {
       if (this.loc.kind === 'drive' && this.loc.fileId === fileId) {
-        this.host.applyMerged(snapshot, merged);
+        const more = this.host.applyMerged(snapshot, merged) || undefined;
+        // What the second merge keeps on the device only (typed meanwhile vs merged).
+        if (more?.deviceOnly.length) void storeDeviceOnly(more).catch(() => void notify('Druhou verzi obrázku se nepodařilo uložit v zařízení – zkontrolujte kartičky s obrázky.'));
         // Only the conflict list differed: joined quietly (it has no view of its own yet).
         const quiet = sameWork(snapshot, merged);
         // Save what is shown now (merged + typed meanwhile): it replaces any snapshot from before the
         // merge still queued, which would otherwise be uploaded over the merge (D-037, K0).
         this.pending = true;
         void this.saveCurrent(() => this.loc.kind === 'drive' && this.loc.fileId === fileId);
-        if (!quiet) void notify('Projekt na Google Disku mezitím upravilo jiné zařízení. Obě verze byly sloučeny – nic se neztratilo.');
+        if (!quiet) void notify(mergeNotice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0)));
       }
     });
   }

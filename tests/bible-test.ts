@@ -116,7 +116,7 @@ eq('titleCase', [titleCase('PETR'), titleCase('JAN-PETR'), titleCase('KAVÁRNA')
   const hat = newEntity('prop', 'Klobouk');
   r.bible.entities.push(hat);
   r.bible.links.push({ id: 'lh', sceneId: 's1', entityId: hat.id, note: '' });
-  const m = merge3(base, l, r);
+  const m = merge3(base, l, r).project;
   eq('merge3 keeps both bible edits', [m.bible.entities[1].category, m.bible.entities.some((e) => e.id === hat.id), m.bible.links.some((x) => x.id === 'lh')], ['Vedlejší', true, true]);
 }
 

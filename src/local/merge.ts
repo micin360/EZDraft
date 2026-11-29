@@ -15,261 +15,18 @@
  * The result is deterministic (fixed replica ids).
  */
 import * as Y from 'yjs';
-import type { Project } from '../types';
+import { CONFLICT_LIMITS, type ConflictPlace, type MergeConflict, type Project } from '../types';
+import { addConflicts, conflictId, unionConflicts, valueConflictId, valueHash } from '../conflicts';
+import { mergeMarked, mergeShort } from './mergetext';
+import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 
 // ------------------------------------------------------------------ text
 
-/** A change of the base: code points [s, e) replaced by `t`. */
-interface Hunk {
-  s: number;
-  e: number;
-  t: string[];
-  side: 0 | 1;
-}
-
-/** Edits base -> other as hunks (Myers diff on code points; very different texts = one hunk). */
-function hunks(a: string[], b: string[], side: 0 | 1, overSpace = true, maxD = 500): Hunk[] {
-  let p = 0;
-  while (p < a.length && p < b.length && a[p] === b[p]) p++;
-  let q = 0;
-  while (q < a.length - p && q < b.length - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++;
-  const A = a.slice(p, a.length - q);
-  const B = b.slice(p, b.length - q);
-  const n = A.length;
-  const m = B.length;
-  if (!n && !m) return [];
-  if (!n || !m) return [{ s: p, e: p + n, t: B, side }];
-  const max = Math.min(n + m, maxD);
-  const off = max + 1;
-  const v = new Int32Array(2 * max + 3);
-  const trace: Int32Array[] = [];
-  let found = -1;
-  for (let d = 0; d <= max && found < 0; d++) {
-    trace.push(v.slice());
-    for (let k = -d; k <= d; k += 2) {
-      let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
-      let y = x - k;
-      while (x < n && y < m && A[x] === B[y]) {
-        x++;
-        y++;
-      }
-      v[off + k] = x;
-      if (x >= n && y >= m) {
-        found = d;
-        break;
-      }
-    }
-  }
-  if (found < 0) return [{ s: p, e: p + n, t: B, side }];
-  // Backtrack: one edit per step (insert one code point of B, or delete one of A).
-  const edits: Omit<Hunk, 'side'>[] = [];
-  let x = n;
-  let y = m;
-  for (let d = found; d > 0; d--) {
-    const w = trace[d];
-    const k = x - y;
-    const down = k === -d || (k !== d && w[off + k - 1] < w[off + k + 1]);
-    const pk = down ? k + 1 : k - 1;
-    const px = w[off + pk];
-    const py = px - pk;
-    edits.push(down ? { s: p + px, e: p + px, t: [B[py]] } : { s: p + px, e: p + px + 1, t: [] });
-    x = px;
-    y = py;
-  }
-  // Adjacent single edits -> one hunk.
-  const out: Hunk[] = [];
-  for (const h of edits.reverse()) {
-    const last = out[out.length - 1];
-    if (last && h.s <= last.e) {
-      last.e = Math.max(last.e, h.e);
-      last.t.push(...h.t);
-    } else out.push({ s: h.s, e: h.e, t: [...h.t], side });
-  }
-  return slideRight(a, overSpace ? joinOverSpace(a, out) : out);
-}
-
-/**
- * Changes separated only by white space are one change: otherwise the space between them could be
- * "kept" by one diff and replaced by the other (both equally short), splitting the same edit
- * differently on the two sides.
- */
-function joinOverSpace(a: string[], hs: Hunk[]): Hunk[] {
-  const out: Hunk[] = [];
-  for (const h of hs) {
-    const last = out[out.length - 1];
-    if (last && a.slice(last.e, h.s).every((t) => /^\s+$/.test(t))) {
-      last.t.push(...a.slice(last.e, h.s), ...h.t);
-      last.e = h.e;
-    } else out.push(h);
-  }
-  return out;
-}
-
-/**
- * A pure insertion / deletion that could sit at several places (inserting " x" before or after a
- * space that is already there) is moved as far right as it goes – so the same edit made on both
- * sides is always at the same place, whichever way each diff happened to align it.
- */
-function slideRight(a: string[], hs: Hunk[]): Hunk[] {
-  for (let i = 0; i < hs.length; i++) {
-    const h = hs[i];
-    const limit = i + 1 < hs.length ? hs[i + 1].s : a.length;
-    if (h.s === h.e && h.t.length) {
-      while (h.s < limit && a[h.s] === h.t[0]) {
-        h.t.push(h.t.shift()!);
-        h.s++;
-        h.e++;
-      }
-    } else if (!h.t.length) {
-      while (h.e < limit && a[h.s] === a[h.e]) {
-        h.s++;
-        h.e++;
-      }
-    }
-  }
-  return hs;
-}
-
-/**
- * Text as tokens: runs of letters / digits (a word), runs of white space, every other code point
- * on its own (an emoji is never split). Diffing words aligns the same edit the same way on both
- * sides – characters can be matched in many equally short ways.
- */
-function tokens(t: string): string[] {
-  return t.match(/\s+|[\p{L}\p{M}\p{N}_]+|[\s\S]/gu) ?? [];
-}
-
-/** `a` is `b` with only tokens left out (every token of `a`, in order, is in `b`). */
-function isSubsequence(a: string[], b: string[]): boolean {
-  let j = 0;
-  for (const t of b) if (j < a.length && a[j] === t) j++;
-  return j === a.length;
-}
-
-/** For every token of `a`: its index in `b` (kept unchanged), or -1 (deleted / replaced). */
-function matchMap(a: string[], b: string[], overSpace = true): Int32Array {
-  const m = new Int32Array(a.length).fill(-1);
-  let delta = 0;
-  let i = 0;
-  for (const h of hunks(a, b, 0, overSpace)) {
-    for (; i < h.s; i++) m[i] = i + delta;
-    i = h.e;
-    delta += h.t.length - (h.e - h.s);
-  }
-  for (; i < a.length; i++) m[i] = i + delta;
-  return m;
-}
-
-/**
- * 3-way text merge (diff3 on words, see `tokens`). The text both sides left
- * unchanged is kept; for every region between such text: changed on one side only -> that side;
- * the same on both -> once; one contains the other -> the longer one; else both, local first
- * (`conflict`). Changes are compared as whole regions, so the same edit made on both sides never
- * counts twice, however the two diffs happen to align it.
- */
+/** 3-way merge of a longer text (D-063): conflicts kept as markers after their sentence. */
 export function mergeText(base: string, local: string, remote: string): { text: string; conflict: boolean } {
-  return merge3Text(base, local, remote, true);
-}
-
-/**
- * `overSpace`: changes separated only by white space count as one (the same edit then lines up the same
- * way on both sides); a region that still conflicts is tried once more without it (separate fixes
- * of neighbouring words are then seen as such).
- */
-function merge3Text(base: string, local: string, remote: string, overSpace: boolean): { text: string; conflict: boolean } {
-  if (local === remote || remote === base) return { text: local, conflict: false };
-  if (local === base) return { text: remote, conflict: false };
-  const B = tokens(base);
-  const L = tokens(local);
-  const R = tokens(remote);
-  const mL = matchMap(B, L, overSpace);
-  const mR = matchMap(B, R, overSpace);
-  let out = '';
-  let conflict = false;
-  // One region where both sides changed something (whole tokens only – never glues parts of words).
-  const resolve = (b: string, l: string, r: string) => {
-    if (l === r || r === b) return l;
-    if (l === b) return r;
-    const bt = tokens(b);
-    const lt = tokens(l);
-    const rt = tokens(r);
-    const join = (t: string[]) => t.join('');
-    // A side that only deleted (kept tokens of the base, in order): the other side's version without
-    // the base tokens it deleted – a typo fix / an edit of the other side survives, and so do both deletions.
-    const minus = (keep: string[], other: string[]) => {
-      const kept = matchMap(bt, keep);
-      const om = matchMap(bt, other);
-      const drop = new Set<number>();
-      bt.forEach((_t, i) => kept[i] < 0 && om[i] >= 0 && drop.add(om[i]));
-      return join(other.filter((_t, j) => !drop.has(j)));
-    };
-    if (isSubsequence(lt, bt)) return minus(lt, rt);
-    if (isSubsequence(rt, bt)) return minus(rt, lt);
-    // One side only added whole tokens before / after the base the other side rewrote -> both.
-    const starts = (x: string[], y: string[]) => y.length <= x.length && y.every((t, i) => x[i] === t);
-    const ends = (x: string[], y: string[]) => y.length <= x.length && y.every((t, i) => x[x.length - y.length + i] === t);
-    // One contains the other (the same typing, further on one side, also with more in between) -> the longer.
-    if (isSubsequence(rt, lt)) return l;
-    if (isSubsequence(lt, rt)) return r;
-    // One side only added whole tokens before / after the base that the other side rewrote -> both
-    // (unless the rewriting side has that addition already).
-    if (bt.length) {
-      const add = (x: string[], y: string[], yText: string): string | null => {
-        if (starts(x, bt) && !starts(y, bt)) {
-          const tail = x.slice(bt.length);
-          return ends(y, tail) ? yText : yText + join(tail);
-        }
-        if (ends(x, bt) && !ends(y, bt)) {
-          const head = x.slice(0, x.length - bt.length);
-          return starts(y, head) ? yText : join(head) + yText;
-        }
-        return null;
-      };
-      const a = add(rt, lt, l) ?? add(lt, rt, r);
-      if (a !== null) return a;
-    }
-    // Both only typed here, one further than the other (a word still being written) -> the longer.
-    if (!b) {
-      if (l.startsWith(r) || l.endsWith(r)) return l;
-      if (r.startsWith(l) || r.endsWith(l)) return r;
-    }
-    // Neighbouring words changed separately on each side (seen as one region over the space)?
-    if (overSpace && bt.length > 1) {
-      const finer = merge3Text(b, l, r, false);
-      if (!finer.conflict) return finer.text;
-    }
-    // Really different: both, local first – what they have in common at the start / end once.
-    conflict = true;
-    let p = 0;
-    while (p < lt.length && p < rt.length && lt[p] === rt[p]) p++;
-    let q = 0;
-    while (q < lt.length - p && q < rt.length - p && lt[lt.length - 1 - q] === rt[rt.length - 1 - q]) q++;
-    return join(lt.slice(0, p)) + join(lt.slice(p, lt.length - q)) + join(rt.slice(p, rt.length - q)) + join(lt.slice(lt.length - q));
-  };
-  let i = 0;
-  let l = 0;
-  let r = 0;
-  for (;;) {
-    // The next base token both sides kept.
-    let k = i;
-    while (k < B.length && !(mL[k] >= 0 && mR[k] >= 0)) k++;
-    if (k === i && k < B.length && mL[k] === l && mR[k] === r) {
-      out += B[i];
-      i++;
-      l++;
-      r++;
-      continue;
-    }
-    const le = k < B.length ? mL[k] : L.length;
-    const re = k < B.length ? mR[k] : R.length;
-    out += resolve(B.slice(i, k).join(''), L.slice(l, le).join(''), R.slice(r, re).join(''));
-    if (k >= B.length) break;
-    i = k;
-    l = le;
-    r = re;
-  }
-  return { text: out, conflict };
+  const m = mergeMarked(base, local, remote);
+  return { text: m.text, conflict: m.found.length > 0 };
 }
 
 // ------------------------------------------------------------------ values
@@ -282,29 +39,100 @@ const hasIds = (v: unknown): v is { id: string }[] =>
 const isPrim = (v: unknown) => v === null || ['string', 'number', 'boolean'].includes(typeof v);
 const isPrimList = (v: unknown): v is unknown[] => Array.isArray(v) && v.every(isPrim);
 
-/** Fields with free text written by people – merged like text (D-035); every other string is one value. */
-const FREE_TEXT = new Set([
-  // Not: quote (a note's anchor in the script), draft (a filter label), author (who wrote it), ids,
-  // enums, dates, times, colours, images.
-  'text', 'title', 'name', 'description', 'note', 'notes', 'label', 'synopsis', 'credit', 'source', 'contact',
-]);
+/** How a field is merged (D-063): by collection and field, not only the field's name. */
+type FieldKind = 'long' | 'short' | 'value' | 'silent' | 'image';
+const FIELDS: Record<string, Record<string, FieldKind>> = {
+  blocks: { type: 'value', color: 'value' },
+  beats: { text: 'long', title: 'short', image: 'image', start: 'silent', laneId: 'silent', length: 'silent', sceneId: 'silent' },
+  comments: { text: 'long', author: 'silent', at: 'silent' },
+  notes: { text: 'long', quote: 'silent', blockId: 'silent', start: 'silent', end: 'silent', author: 'silent' },
+  replies: { text: 'long', author: 'silent', at: 'silent' },
+  bible: { description: 'long', name: 'short', category: 'short', o: 'silent' },
+  blinks: { note: 'long' },
+  sdays: { notes: 'long', title: 'short', callTime: 'value', date: 'value', o: 'silent' },
+  strips: { label: 'short', day: 'silent', o: 'silent' },
+  budget: { note: 'long', description: 'short', o: 'silent' },
+  acts: { name: 'short', o: 'silent', length: 'silent' },
+  lanes: { name: 'short', o: 'silent' },
+  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value' },
+  plotLines: { name: 'short' },
+  noteTags: { name: 'short' },
+};
+/** Whole collections that are positions / derived data – never reported (local). */
+const SILENT_COLS = new Set(['bpos', 'revmarks']);
+/** Whole collections whose items are one value (scene numbers, card types) – never merged in parts. */
+const VALUE_COLS = new Set(['scenenums', 'btype']);
+
+/** Where a merge is in the project, and what it found. */
+interface JsonCtx {
+  /** Collection (or 'f') and item id / key – the place of a record. */
+  col: string;
+  item: string;
+  /** The innermost named list the value is in ('notes' → 'replies' …), for the field rules. */
+  scope: string;
+  /** Path of the field inside the item, e.g. 'replies[r3].text'. */
+  path: string;
+  out: Candidate[];
+  check: (kind: string, place: ConflictPlace, kept: string, other: string) => 'skip' | 'report';
+}
+/** A conflict found by a merge, before it becomes a record. */
+export interface Candidate {
+  kind: 'text' | 'value' | 'image';
+  place: ConflictPlace;
+  kept: string;
+  other: string;
+}
+
+function fieldKind(ctx: JsonCtx | undefined, key: string, v: unknown): FieldKind {
+  if (!ctx) return typeof v === 'string' ? 'short' : 'value';
+  if (SILENT_COLS.has(ctx.col)) return 'silent';
+  if (VALUE_COLS.has(ctx.col)) return 'value';
+  const k = FIELDS[ctx.scope]?.[key];
+  if (k) return k;
+  // Order and edit times are not work (every edit stamps updatedAt).
+  if (key === 'o' || key === 'rank' || key === 'updatedAt') return 'silent';
+  return typeof v === 'string' ? 'short' : 'value';
+}
+
+/** Max new conflict records per merge (D-062); the rest is one summary record. */
+export const CONFLICT_RECORD_LIMIT = 200;
 
 /** Marker for "absent" (a key / list item that isn't there). */
 const NONE = Symbol('none');
 
 /**
- * 3-way merge of a JSON value: objects field by field, lists of objects with an `id` united by id,
- * strings like text; a really conflicting other value -> local. Absent on one side: deleted there
- * (if the other side didn't change it) or added on the other.
+ * 3-way merge of a JSON value (D-063): objects field by field, lists of objects with an `id` united
+ * by id, sets of simple values united; longer texts with markers, short texts merged where certain;
+ * a real conflict keeps the local value and (with `ctx`) is reported. Absent on one side: deleted
+ * there (if the other side didn't change it) or added on the other; deleted vs changed: the change.
  */
-export function mergeJson(base: unknown, local: unknown, remote: unknown, key = ''): unknown {
+export function mergeJson(base: unknown, local: unknown, remote: unknown, key = '', ctx?: JsonCtx): unknown {
   if (same(local, remote)) return local;
   if (same(local, base)) return remote;
   if (same(remote, base)) return local;
-  if (local === NONE || remote === NONE) return local === NONE ? remote : local; // deleted vs changed: the change
+  if (local === NONE || remote === NONE) return local === NONE ? remote : local;
+  const at = (k: string) => (ctx ? { ...ctx, path: ctx.path ? `${ctx.path}.${k}` : k } : undefined);
+  const report = (kind: Candidate['kind'], kept: string, other: string) => {
+    if (!ctx) return;
+    const place = { col: ctx.col, item: ctx.item, field: ctx.path || key };
+    if (ctx.check(kind, place, kept, other) === 'report') ctx.out.push({ kind, place, kept, other });
+  };
+  const fk = fieldKind(ctx, key, local);
+  if (fk === 'silent') return local;
   if (typeof local === 'string' && typeof remote === 'string') {
-    // Only free text is merged as text; ids, dates, times, types, colours, images … are one value.
-    return FREE_TEXT.has(key) ? mergeText(typeof base === 'string' ? base : '', local, remote).text : local;
+    const b = typeof base === 'string' ? base : '';
+    if (fk === 'long') {
+      const m = mergeMarked(b, local, remote, ctx ? (k, o) => ctx.check('text', { col: ctx.col, item: ctx.item, field: ctx.path || key }, k, o) : undefined);
+      for (const f of m.found) if (ctx) ctx.out.push({ kind: 'text', place: { col: ctx.col, item: ctx.item, field: ctx.path || key }, kept: f.kept, other: f.other });
+      return m.text;
+    }
+    if (fk === 'short') {
+      const m = mergeShort(b, local, remote);
+      if (m.conflict) report('value', m.conflict.kept, m.conflict.other);
+      return m.text;
+    }
+    report(fk === 'image' ? 'image' : 'value', local, remote);
+    return local;
   }
   if (isObj(local) && isObj(remote)) {
     const b = isObj(base) ? base : {};
@@ -312,7 +140,7 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
     const out: Record<string, unknown> = {};
     for (const k of new Set([...Object.keys(local), ...Object.keys(remote)])) {
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-      const v = mergeJson(own(b, k) ? b[k] : NONE, own(local, k) ? local[k] : NONE, own(remote, k) ? remote[k] : NONE, k);
+      const v = mergeJson(own(b, k) ? b[k] : NONE, own(local, k) ? local[k] : NONE, own(remote, k) ? remote[k] : NONE, k, at(k));
       if (v !== NONE) out[k] = v;
     }
     return out;
@@ -334,17 +162,58 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
     const out: unknown[] = [];
     // Local order, then what only the remote side has (in its order).
     for (const id of [...L.keys(), ...[...R.keys()].filter((id) => !L.has(id))]) {
-      const v = mergeJson(B.has(id) ? B.get(id) : NONE, L.has(id) ? L.get(id) : NONE, R.has(id) ? R.get(id) : NONE);
+      // The list's name is already the last part of the path (from the object field it is in).
+      const head = ctx?.path && key && (ctx.path === key || ctx.path.endsWith('.' + key)) ? ctx.path : `${ctx?.path ? ctx.path + '.' : ''}${key}`;
+      const sub = ctx ? { ...ctx, scope: key || ctx.scope, path: `${head}[${id}]` } : undefined;
+      const v = mergeJson(B.has(id) ? B.get(id) : NONE, L.has(id) ? L.get(id) : NONE, R.has(id) ? R.get(id) : NONE, '', sub);
       if (v !== NONE) out.push(v);
     }
     return out;
   }
+  report('value', stableStringify(local), stableStringify(remote));
   return local; // a really conflicting other value
 }
 
 // ------------------------------------------------------------------ project
 
-export function merge3(base: Project, local: Project, remote: Project): Project {
+/**
+ * The message after a merge (D-063): with conflicts it says where the other versions are; never
+ * "nothing was lost" when an other version is only on this device.
+ */
+export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOnly = 0): string {
+  const head =
+    where === 'file' ? 'Soubor projektu mezitím změnil jiný program nebo zařízení.' : 'Projekt na Google Disku mezitím upravilo jiné zařízení.';
+  if (!conflicts) return `${head} Obě verze byly sloučeny – nic se neztratilo.`;
+  const at = conflicts === 1 ? 'na 1 místě' : `na ${conflicts} místech`;
+  const tail = deviceOnly
+    ? 'Druhá verze obrázku je uložená jen v tomto zařízení.'
+    : 'Nic se neztratilo, ale zkontrolujte to.';
+  return `${head} Sloučení nebylo ${at} jednoznačné: v textu zůstala vaše verze a za ní značka „⟦druhá verze: …⟧“, u názvů a dalších hodnot je druhá verze uložená v projektu (seznam konfliktů). ${tail}`;
+}
+
+/** What a merge found (D-063), besides the merged project. */
+export interface MergeReport {
+  /** Records of this merge new to the project (already in `project.mergeConflicts`). */
+  found: MergeConflict[];
+  /** All conflict places found (also over the limit). */
+  total: number;
+  /** Images over the size limit: kept on the device only (the caller stores them). */
+  deviceOnly: { id: string; value: string }[];
+  /** More conflicts than records allow: some non-text other values have no record (K2c keeps a copy). */
+  overflow: boolean;
+}
+export interface MergeResult {
+  project: Project;
+  report: MergeReport;
+}
+export interface MergeOptions {
+  /** Time of the records (ISO); default now. */
+  now?: string;
+  /** Max new records per merge (D-062: 200). */
+  limit?: number;
+}
+
+export function merge3(base: Project, local: Project, remote: Project, opts: MergeOptions = {}): MergeResult {
   const a = new SyncEngine();
   const b = new SyncEngine();
   // Fixed replica ids: the merge comes out the same on every device and in every run.
@@ -361,6 +230,23 @@ export function merge3(base: Project, local: Project, remote: Project): Project 
 
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
 
+  // Conflicts already known (resolved / deleted): a conflict found again is decided against them.
+  const known = new Map<string, MergeConflict>();
+  for (const c of unionConflicts(unionConflicts(base.mergeConflicts, local.mergeConflicts), remote.mergeConflicts) ?? []) known.set(c.id, c);
+  const check = (kind: string, place: ConflictPlace, kept: string, other: string): 'skip' | 'report' => {
+    // Resolved with the version this side has -> already decided; else (rejected / deleted) reported.
+    // Along the chain of records of the same conflict found again (as recordConflicts names them).
+    let id = valueConflictId(kind, place, kept, other);
+    for (let n = 0; n < 8; n++) {
+      const k = known.get(id);
+      if (!k || k.state === 'open') return 'report';
+      if (k.res?.chosen === valueHash(kept)) return 'skip';
+      id = conflictId([id, 'again', k.res?.chosen ?? k.state]);
+    }
+    return 'report';
+  };
+  const cands: Candidate[] = [];
+
   // Items changed differently on both sides: merged field by field instead of one side winning.
   const eb = projectEntries(base);
   const el = projectEntries(local);
@@ -371,15 +257,19 @@ export function merge3(base: Project, local: Project, remote: Project): Project 
       const bv = eb.get(k);
       if (rv === undefined || lv === rv || lv === bv || rv === bv) continue;
       const slash = k.indexOf('/');
+      const col = k.slice(0, slash);
       // Conflict records: never merged field by field (their state lives in marks that are only
       // ever added); the same record with different content -> the same choice on every device
       // (the smaller one), as in unionConflicts.
-      if ((CONFLICT_COLLECTIONS as readonly string[]).includes(k.slice(0, slash))) {
-        a.doc.getMap<string>(k.slice(0, slash)).set(k.slice(slash + 1), lv <= rv ? lv : rv);
+      if ((CONFLICT_COLLECTIONS as readonly string[]).includes(col)) {
+        a.doc.getMap<string>(col).set(k.slice(slash + 1), lv <= rv ? lv : rv);
         continue;
       }
-      const merged = mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv));
-      a.doc.getMap<string>(k.slice(0, slash)).set(k.slice(slash + 1), stableStringify(merged));
+      const item = k.slice(slash + 1);
+      // Settings in `f`: the item is the setting (meta …); its fields follow that name's rules.
+      const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: cands, check };
+      const merged = mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv), col === 'f' ? item : '', ctx);
+      a.doc.getMap<string>(col).set(item, stableStringify(merged));
     }
   });
 
@@ -393,27 +283,110 @@ export function merge3(base: Project, local: Project, remote: Project): Project 
   const B = byId(base);
   const L = byId(local);
   const R = byId(remote);
-  const pick = <T>(o: T, l: T, r: T): T => (same(l, o) ? r : l); // one side changed -> it; both -> local
+  const M = byId(merged);
+  const blockCtx = (item: string, field: string): JsonCtx => ({ col: 'blocks', item, scope: 'blocks', path: field, out: cands, check });
   for (const m of merged.blocks) {
     const l = L.get(m.id);
     const r = R.get(m.id);
     if (!l || !r) continue; // only on one side: its content, as replayed
     const o = B.get(m.id); // absent = new on both sides (e.g. a collaborator's element in both files)
-    m.text = mergeText(o?.text ?? '', l.text, r.text).text;
-    const syn = mergeText(o?.synopsis ?? '', l.synopsis ?? '', r.synopsis ?? '').text;
-    if (syn) m.synopsis = syn;
+    // Text: a marker only in action and dialogue; headings, characters, transitions, parentheticals
+    // are read by the app (scenes, Bible, numbering) – the local text stays, the other is a record.
+    m.type = mergeJson(o ? o.type : NONE, l.type, r.type, 'type', blockCtx(m.id, 'type')) as typeof m.type;
+    const long = m.type === 'action' || m.type === 'dialogue';
+    const t = mergeJson(o?.text ?? '', l.text, r.text, long ? 'text' : 'short', { ...blockCtx(m.id, 'text'), scope: long ? 'beats' : '' });
+    m.text = typeof t === 'string' ? t : l.text;
+    // Revision marks follow the merged text (inserted text and markers are not attributed to a
+    // revision) – moved from the text of the side whose marks were taken: the other side's when only
+    // it changed them (they already fit its text), else the local side's.
+    const lm = local.revisions.marks[m.id];
+    const rm = remote.revisions.marks[m.id];
+    const bm = base.revisions.marks[m.id];
+    const fromRemote = same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null);
+    const br = fromRemote ? rm : merged.revisions.marks[m.id];
+    const from = fromRemote ? r.text : l.text;
+    if (br && m.text !== from) {
+      const moved = applyEdit(br, from, m.text, null);
+      if (moved) merged.revisions.marks[m.id] = moved;
+      else delete merged.revisions.marks[m.id];
+    }
+    const syn = mergeJson(o?.synopsis ?? '', l.synopsis ?? '', r.synopsis ?? '', 'text', { ...blockCtx(m.id, 'synopsis'), scope: 'beats' });
+    if (typeof syn === 'string' && syn) m.synopsis = syn;
     else delete m.synopsis;
-    m.type = o ? pick(o.type, l.type, r.type) : l.type; // new on both sides: local, like every conflict
-    const col = pick(o?.color ?? '', l.color ?? '', r.color ?? '');
+    const col = mergeJson(o?.color ?? '', l.color ?? '', r.color ?? '', 'color', blockCtx(m.id, 'color')) as string;
     if (col) m.color = col;
     else delete m.color;
   }
+  // An element deleted on one side and edited on the other: stays deleted, the edited text is kept as
+  // a record (D-063).
+  // Kept whole as a value record (up to 16 kB – no marker can hold it, the element is gone).
+  for (const [id, o] of B) {
+    if (M.has(id)) continue;
+    const edited = [L.get(id), R.get(id)].find((x) => x && (x.text !== o.text || (x.synopsis ?? '') !== (o.synopsis ?? '')));
+    if (!edited) continue;
+    for (const field of ['text', 'synopsis'] as const) {
+      const v = edited[field] ?? '';
+      if (v === (o[field] ?? '') || !v) continue; // unchanged, or emptied (nothing to keep)
+      const place = { col: 'blocks', item: id, field };
+      if (check('value', place, '', v) === 'report') cands.push({ kind: 'value', place, kept: '', other: v });
+    }
+  }
 
+  const report = recordConflicts(merged, cands, opts, known);
   merged.rev = {
     updatedAt: Date.now(),
     version: Math.max(local.rev?.version ?? 0, remote.rev?.version ?? 0) + 1,
   };
-  return merged;
+  return { project: merged, report };
+}
+
+/**
+ * Candidates -> records in the project (D-062, D-063): deterministic order (values and images first –
+ * text has its marker), at most `limit` new records + one summary of the rest.
+ */
+function recordConflicts(p: Project, cands: Candidate[], opts: MergeOptions, known: Map<string, MergeConflict>): MergeReport {
+  const now = opts.now ?? new Date().toISOString();
+  const limit = opts.limit ?? CONFLICT_RECORD_LIMIT;
+  const have = new Set((p.mergeConflicts ?? []).map((c) => c.id));
+  const rank = { image: 0, value: 1, text: 2 } as const;
+  const placeKey = (c: Candidate) => `${c.place.col}\u0000${c.place.item}\u0000${c.place.field}`;
+  const fresh = new Map<string, MergeConflict & { deviceValue?: string }>();
+  for (const c of [...cands].sort((x, y) => rank[x.kind] - rank[y.kind] || (placeKey(x) < placeKey(y) ? -1 : placeKey(x) > placeKey(y) ? 1 : 0))) {
+    let id = valueConflictId(c.kind, c.place, c.kept, c.other);
+    // Found again after it was resolved the other way / deleted (D-063): a new record, never hidden
+    // under the old one (the same id on every device).
+    for (let n = 0; n < 8; n++) {
+      const k = known.get(id);
+      if (!k || k.state === 'open') break;
+      id = conflictId([id, 'again', k.res?.chosen ?? k.state]);
+    }
+    if (have.has(id) && known.get(id)?.state === 'open') continue;
+    if (fresh.has(id)) continue;
+    const rec: MergeConflict & { deviceValue?: string } = { id, state: 'open', kind: c.kind, place: c.place, kept: c.kept, other: c.other, at: now };
+    if (c.kind === 'image' && c.other.length > CONFLICT_LIMITS.image) {
+      delete rec.other;
+      rec.onDevice = true;
+      rec.deviceValue = c.other;
+    }
+    if (c.kind === 'image' && c.kept.length > CONFLICT_LIMITS.image) delete rec.kept;
+    fresh.set(id, rec);
+  }
+  const all = [...fresh.values()];
+  const kept = all.slice(0, limit);
+  const over = all.slice(limit);
+  const deviceOnly = kept.filter((r) => r.deviceValue !== undefined).map((r) => ({ id: r.id, value: r.deviceValue! }));
+  const records: MergeConflict[] = kept.map(({ deviceValue: _d, ...r }) => r);
+  if (over.length) {
+    records.push({
+      id: conflictId(['summary', ...over.map((r) => r.id).sort()]),
+      state: 'open',
+      kind: 'summary',
+      other: JSON.stringify({ n: over.length }),
+      at: now,
+    });
+  }
+  if (records.length) addConflicts(p, records);
+  return { found: records, total: all.length, deviceOnly, overflow: over.some((r) => r.kind !== 'text') };
 }
 
 /** Content equality of two projects (ignores the revision stamp). */

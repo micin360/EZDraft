@@ -182,7 +182,7 @@ eq('codes', [stripCodes('INT. KAVÁRNA - DEN'), stripCodes('INT./EXT. AUTO - NOC
   addBanner(l.schedule.days[0], 'move', 'Do lesa');
   addDay(r.schedule);
   moveStrip(r.schedule, 's2', r.schedule.days[1].id, 0);
-  const m = merge3(base, l, r);
+  const m = merge3(base, l, r).project;
   eq('merge3 keeps both', m.schedule.days.map((d) => d.items.map((i) => i.sceneId ?? i.bannerKind).join(',')), ['s1,move', 's2']);
 }
 
