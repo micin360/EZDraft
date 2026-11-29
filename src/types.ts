@@ -908,7 +908,10 @@ export function normalizeConflicts(raw: unknown): MergeConflict[] | undefined {
     const prev = out.get(x.id);
     if (prev) {
       prev.state = laterState(prev.state, state);
-      if (prev.state === 'resolved' && !prev.res && isObj(x.res)) prev.res = cleanRes(x.res);
+      if (prev.state === 'resolved' && !prev.res && isObj(x.res)) {
+        const r = cleanRes(x.res);
+        if (Object.keys(r).length) prev.res = r;
+      }
       continue;
     }
     const c: MergeConflict = { id: x.id, state };
@@ -920,7 +923,10 @@ export function normalizeConflicts(raw: unknown): MergeConflict[] | undefined {
       if (col !== undefined && item !== undefined && field !== undefined) c.place = { col, item, field };
     }
     const limit = c.kind === 'image' ? CONFLICT_LIMITS.image : c.kind === 'text' ? CONFLICT_LIMITS.text : CONFLICT_LIMITS.value;
-    if (typeof x.kept === 'string' && x.kept.length <= limit) c.kept = x.kept;
+    if (typeof x.kept === 'string') {
+      if (x.kept.length <= limit) c.kept = x.kept;
+      else c.cut = true;
+    }
     if (typeof x.other === 'string') {
       if (x.other.length <= limit) c.other = x.other;
       else c.cut = true;
@@ -934,7 +940,10 @@ export function normalizeConflicts(raw: unknown): MergeConflict[] | undefined {
     if (typeof x.at === 'string' && ISO_RE.test(x.at)) c.at = x.at;
     const by = short(x.by);
     if (by) c.by = by;
-    if (state === 'resolved' && isObj(x.res)) c.res = cleanRes(x.res);
+    if (state === 'resolved' && isObj(x.res)) {
+      const r = cleanRes(x.res);
+      if (Object.keys(r).length) c.res = r;
+    }
     out.set(c.id, c);
   }
   const list = [...out.values()].map((c) => (c.state === 'gone' ? { id: c.id, state: c.state } : c));

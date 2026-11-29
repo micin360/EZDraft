@@ -372,9 +372,10 @@ export function merge3(base: Project, local: Project, remote: Project): Project 
       if (rv === undefined || lv === rv || lv === bv || rv === bv) continue;
       const slash = k.indexOf('/');
       // Conflict records: never merged field by field (their state lives in marks that are only
-      // ever added); the same record differing only in when / who found it -> the local one.
+      // ever added); the same record with different content -> the same choice on every device
+      // (the smaller one), as in unionConflicts.
       if ((CONFLICT_COLLECTIONS as readonly string[]).includes(k.slice(0, slash))) {
-        a.doc.getMap<string>(k.slice(0, slash)).set(k.slice(slash + 1), lv);
+        a.doc.getMap<string>(k.slice(0, slash)).set(k.slice(slash + 1), lv <= rv ? lv : rv);
         continue;
       }
       const merged = mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv));

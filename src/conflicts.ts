@@ -59,11 +59,28 @@ export function unionConflicts(a: MergeConflict[] | undefined, b: MergeConflict[
       continue;
     }
     const state = laterState(prev.state, c.state);
-    const merged: MergeConflict = prev.kind || prev.copy || prev.place ? { ...prev, state } : { ...c, state };
-    if (state === 'resolved' && !merged.res) merged.res = prev.res ?? c.res;
+    // The same id with different content (found on two devices): the same choice everywhere, in any
+    // order – otherwise each device would write its own back on every push.
+    const merged: MergeConflict = { ...canonical(prev, c), state };
+    if (state === 'resolved') {
+      const res = [prev.res, c.res].filter((r): r is NonNullable<MergeConflict['res']> => !!r && Object.keys(r).length > 0);
+      if (res.length) merged.res = res.sort((x, y) => (key(x) < key(y) ? -1 : 1))[0];
+      else delete merged.res;
+    }
     out.set(c.id, merged);
   }
   return normalizeConflicts([...out.values()]);
+}
+
+const hasContent = (c: MergeConflict) => !!(c.kind || c.copy || c.place || c.kept !== undefined || c.other !== undefined);
+const key = (v: unknown) => JSON.stringify(v, (_k, x: unknown) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+const contentKey = ({ id: _i, state: _s, res: _r, ...content }: MergeConflict) => key(content);
+
+/** Of two records with the same id: the one with content; both -> the smaller content (deterministic). */
+export function canonical(a: MergeConflict, b: MergeConflict): MergeConflict {
+  if (!hasContent(a)) return b;
+  if (!hasContent(b)) return a;
+  return contentKey(a) <= contentKey(b) ? a : b;
 }
 
 /** Adds conflict records to a project (union – nothing already there goes back). */

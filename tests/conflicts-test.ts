@@ -43,6 +43,8 @@ const withList = (list: MergeConflict[] | undefined) => {
   eq('unknown state -> open; unknown kind kept; unknown fields dropped', n[0], { id: 'mcaaa1', state: 'open', kind: 'future-kind' });
   eq('the same id twice: the later state, the first content', [n[1].state, n[1].kept, n[1].res], ['resolved', 'Moje.', { how: 'other', chosen: 'abc' }]);
   eq('gone: only id + state', n[2], { id: 'mcccc1', state: 'gone' });
+  eq('kept over the limit: left out, marked cut', normalizeConflicts([{ id: 'mcfff1', state: 'open', kind: 'value', kept: 'k'.repeat(20_000), other: 'o' }]), [{ id: 'mcfff1', state: 'open', kind: 'value', cut: true, other: 'o' }]);
+  eq('empty resolution details left out', normalizeConflicts([{ id: 'mcggg1', state: 'resolved', res: {} }]), [{ id: 'mcggg1', state: 'resolved' }]);
   eq('a version over the limit: left out, marked cut', [n[3].other, n[3].cut, n[4].other, n[4].cut, n[4].kept], [undefined, true, undefined, true, 'Krátké.']);
   eq('idempotent', normalizeConflicts(n), n);
   eq('never throws on garbage', normalizeConflicts([null, 1, [], { id: 5 }, { id: 'mc' }]), undefined);
@@ -81,6 +83,11 @@ const withList = (list: MergeConflict[] | undefined) => {
   eq('union: both empty -> undefined', unionConflicts(undefined, []), undefined);
   const content = unionConflicts([{ id: 'mcc001', state: 'resolved' }], [rec('mcc001', 'open')])!;
   eq('union: content from the side that has it, state the later', [content[0].state, content[0].kept], ['resolved', 'Moje.']);
+  const withRes = unionConflicts([rec('mcr001', 'open')], [rec('mcr001', 'resolved', { res: { how: 'other' } })])!;
+  eq('union: the resolution details are kept', withRes[0].res, { how: 'other' });
+  const x1 = rec('mcs001', 'open', { kept: 'A.', other: 'B.', by: 'Jana' });
+  const x2 = rec('mcs001', 'open', { kept: 'B.', other: 'A.', by: 'Petr' });
+  eq('union: the same id with different content -> the same choice in both orders', JSON.stringify(unionConflicts([x1], [x2])) === JSON.stringify(unionConflicts([x2], [x1])), true);
   const p = withList([rec('mca001', 'resolved')]);
   addConflicts(p, [rec('mca001', 'open'), rec('mcd001', 'open')]);
   eq('addConflicts: nothing goes back, new ones added', states(p.mergeConflicts), ['mca001:resolved', 'mcd001:open']);
@@ -111,6 +118,10 @@ const withList = (list: MergeConflict[] | undefined) => {
   // An older state pushed again never moves it back
   e.pushData(withList([rec('mca001', 'open'), rec('mcb001', 'open')]));
   eq('an older state pushed: no step back', states(e.read(newProject()).mergeConflicts), ['mca001:gone', 'mcb001:resolved', 'mcc001:gone']);
+
+  // A mark whose value can't be read still counts
+  e.doc.getMap('cres').set('mcq001', '{nejde');
+  eq('a broken mark still counts', states(e.read(newProject()).mergeConflicts).includes('mcq001:resolved'), true);
 
   // A broken record from a faulty client: skipped, never throws
   e.doc.getMap('conflicts').set('mcz001', '{nejde to');
@@ -159,6 +170,10 @@ for (const first of ['A', 'B']) {
   old.pushData(seen as never);
   Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(old.doc));
   eq('older client: conflict maps untouched', states(e.read(newProject()).mergeConflicts), ['mca001:open']);
+  // A document rebuilt only from the older client's state (its compaction) still has the list
+  const fresh = new SyncEngine();
+  Y.applyUpdate(fresh.doc, Y.encodeStateAsUpdate(old.doc));
+  eq('older client compacting: the list survives', states(fresh.read(newProject()).mergeConflicts), ['mca001:open']);
 }
 
 // ------------------------------------------------------------------ merge
@@ -189,7 +204,16 @@ for (const first of ['A', 'B']) {
   const l3 = withList([rec('mcn001', 'open', { at: '2026-11-29T10:00:00.000Z', by: 'Jana' })]);
   const r3 = withList([rec('mcn001', 'open', { at: '2026-11-29T11:00:00.000Z', by: 'Petr' })]);
   const m3 = merge3(b0, l3, r3).mergeConflicts![0];
-  eq('merge: the same record found on both sides -> the local one (not mixed)', [m3.at, m3.by, m3.kept], ['2026-11-29T10:00:00.000Z', 'Jana', 'Moje.']);
+  const m3r = merge3(b0, r3, l3).mergeConflicts![0];
+  eq('merge: the same record found on both sides -> one of them whole (not mixed), the same in both orders', [m3.at, m3.by, m3.kept, JSON.stringify(m3r) === JSON.stringify(m3)], ['2026-11-29T10:00:00.000Z', 'Jana', 'Moje.', true]);
+  // Base has the record; each side changes another field -> one side whole, never a mix
+  const bb = withList([rec('mcm001', 'open', { at: '2026-11-29T09:00:00.000Z', by: 'X' })]);
+  const ll = clone(bb);
+  ll.mergeConflicts![0].at = '2026-11-29T12:00:00.000Z';
+  const rr = clone(bb);
+  rr.mergeConflicts![0].by = 'Y';
+  const mm = merge3(bb, ll, rr).mergeConflicts![0];
+  eq('merge: different fields changed on each side -> one side whole, not mixed', [mm.at === '2026-11-29T12:00:00.000Z' && mm.by === 'Y'], [false]);
   // Projects without any list: no section
   eq('merge without lists: no section', 'mergeConflicts' in merge3(newProject(), newProject(), newProject()), false);
 }

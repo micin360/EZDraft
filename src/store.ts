@@ -29,6 +29,7 @@ import { formatDate } from './identity';
 import { db, deleteDocs, getDoc, putDoc } from './local/db';
 import { NotReady, syncQueue } from './local/syncqueue';
 import { merge3, sameShared, sameWork } from './local/merge';
+import { addConflicts } from './conflicts';
 
 export type Location =
   | { kind: 'local'; dir: string; file: string }
@@ -130,7 +131,11 @@ export async function deliverDriveSnapshot(
   let queued: number | 'stale' | null = null;
   const remoteVersion = await io.version(fileId);
   // An unreadable base is no base (nothing can be merged against it).
-  if (!base?.content || !readable(base.content)) await keepRemoteAsCopy(fileId, content, remoteVersion, io);
+  if (!base?.content || !readable(base.content)) {
+    upload = await keepRemoteAsCopy(fileId, content, remoteVersion, io);
+    // Conflict lists joined: the open project shows (and later saves) the joined list.
+    if (upload !== content) onMerged?.(parse(content), parse(upload));
+  }
   else if (base.version && remoteVersion && remoteVersion !== base.version) {
     const remote = await io.read(fileId);
     if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
@@ -156,7 +161,7 @@ export async function deliverDriveSnapshot(
  * version on Drive is kept as a separate project ("konflikt") before this snapshot replaces it –
  * nothing is lost (D-037, decision 2026-11-29). Throws when the copy can't be made (retried later).
  */
-async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO) {
+async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO): Promise<string> {
   const remote = await io.read(fileId);
   let rp: Project | null = null;
   try {
@@ -175,6 +180,13 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
   // The Drive version is known now (kept or the same): a retry after a failed upload makes no
   // second copy; a later change on Drive is merged against it.
   if (remoteVersion) await putDoc({ key: `base:drive:${fileId}`, content: remote, version: remoteVersion });
+  // The same work, a different conflict list: the lists are joined (a state never goes back).
+  if (rp?.mergeConflicts && sameWork(rp, parse(content)) && !sameShared(rp, parse(content))) {
+    const p = parse(content);
+    addConflicts(p, rp.mergeConflicts);
+    return JSON.stringify(p);
+  }
+  return content;
 }
 
 /**
@@ -214,7 +226,8 @@ async function newestOnDevice(fileId: string): Promise<{ content?: string; unsen
 async function lostWithoutBase(fileId: string, copy: string, remote: string): Promise<boolean> {
   if ((await getDoc(`base:drive:${fileId}`))?.content) return false;
   try {
-    return !sameWork(parse(copy), parse(remote));
+    // Any difference, the conflict list too (it is joined on delivery, never dropped).
+    return !sameShared(parse(copy), parse(remote));
   } catch {
     return false;
   }

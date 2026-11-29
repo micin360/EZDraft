@@ -282,11 +282,12 @@ export class SyncEngine {
       const days = items<DayEntry>('sdays');
       // Conflicts: a record, plus marks of its later states (the latest mark wins).
       const cids = new Set<string>();
-      for (const k of values.keys()) for (const col of CONFLICT_COLLECTIONS) if (k.startsWith(col + '/')) cids.add(k.slice(col.length + 1));
+      for (const k of kv.keys()) for (const col of CONFLICT_COLLECTIONS) if (k.startsWith(col + '/')) cids.add(k.slice(col.length + 1));
       const mergeConflicts = [...cids].map((id) => {
         const rec = values.get(`conflicts/${id}`);
         const res = values.get(`cres/${id}`);
-        const state = values.has(`cgone/${id}`) ? 'gone' : values.has(`cres/${id}`) ? 'resolved' : 'open';
+        // A mark counts by being there (even if its value can't be read).
+        const state = kv.has(`cgone/${id}`) ? 'gone' : kv.has(`cres/${id}`) ? 'resolved' : 'open';
         return { ...(isObj(rec) ? rec : {}), id, state, ...(state === 'resolved' && isObj(res) ? { res } : {}) };
       });
       const strips = items<StripItem & { day: string; o?: number }>('strips').filter((s) => typeof s.day === 'string');
