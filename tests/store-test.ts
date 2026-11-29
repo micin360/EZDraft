@@ -836,6 +836,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   // not postponed forever
   uploads.length = 0;
   version = '2';
+  connectivity.report(false); // set up without a delivery in between
   await putDoc({ key: 'base:drive:dY', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dY', mine, true);
   const itemY = (await syncQueue.pendingFor('drive-save', 'dY'))[0];
@@ -843,6 +844,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const sY = JSON.parse(mine) as Project;
   sY.blocks.push({ id: 'q0y', type: 'action', text: 'Neodeslané uložení.' });
   await putDoc({ key: 'cache:drive:dY', content: JSON.stringify(sY), updatedAt: Date.now() - 60_000 });
+  connectivity.report(true);
   for (let i = 0; i < 6 && (await outbox('dY')).length; i++) await syncQueue.flush();
   const finY = uploads[uploads.length - 1] ?? '{"blocks":[]}';
   eq('K0: a lost save is queued and merged – remote and the lost save on Drive', [has(finY, 'q0r'), has(finY, 'q0y'), await outbox('dY')], [true, true, []]);
