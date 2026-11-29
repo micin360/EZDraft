@@ -1,6 +1,7 @@
 import './styles.css';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
+import { applySharedConflicts } from './conflicts';
 import { ScriptEditor } from './editor';
 import { formatRuntime, paginate, Pagination } from './paginate';
 import { characterStats, countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
@@ -407,6 +408,8 @@ function applyRemoteProject(p: Project) {
   pr.bible = p.bible;
   pr.schedule = p.schedule;
   pr.budget = p.budget;
+  // Conflict list: a union – records not yet in the shared document stay (D-037).
+  applySharedConflicts(pr, p);
   document.body.dataset.pageSize = pr.pageSize;
   beatBoard.refreshExternal();
   state.localEdit = false;

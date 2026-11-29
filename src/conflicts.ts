@@ -1,0 +1,103 @@
+/**
+ * Merge conflict records (D-036, D-037): ids from the content and the union of two lists.
+ *
+ * A conflict's state only moves forward (open → resolved → gone). Two lists are combined record by
+ * record: the later state wins, content comes from whichever side has it. This is what keeps a
+ * resolved conflict resolved when an older file or a device that was offline brings it back.
+ */
+import { ConflictKind, ConflictPlace, laterState, MergeConflict, normalizeConflicts, Project } from './types';
+
+/** cyrb53 – a small, fast 53-bit string hash (public domain). Not cryptographic; ids only. */
+export function hash53(str: string, seed = 0): number {
+  let h1 = 0xdeadbeef ^ seed;
+  let h2 = 0x41c6ce57 ^ seed;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+/** Short hash of a value (e.g. the version chosen when resolving). */
+export function valueHash(v: string): string {
+  return hash53(v.normalize('NFC')).toString(36);
+}
+
+/** Id of a conflict from its parts (NFC, so the same text typed differently gives the same id). */
+export function conflictId(parts: unknown[]): string {
+  const s = JSON.stringify(parts, (_k, v: unknown) => (typeof v === 'string' ? v.normalize('NFC') : v));
+  return 'mc' + hash53(s).toString(36);
+}
+
+/**
+ * A text / value / image conflict: the two versions sorted, so two devices that find the same conflict
+ * (each with the other side as its own) make one record.
+ */
+export function valueConflictId(kind: ConflictKind, place: ConflictPlace, a: string, b: string): string {
+  return conflictId([kind, place.col, place.item, place.field, [a, b].map((x) => x.normalize('NFC')).sort()]);
+}
+
+/** A conflict copy of a whole project: the same version kept twice is one record. */
+export function copyConflictId(src: 'drive' | 'shared', key: string, version: string): string {
+  return conflictId(['copy', src, key, version]);
+}
+
+/**
+ * Union of two conflict lists: every record of either side; the same id -> the later state, content
+ * from the first side that has it. Commutative in the states, idempotent. Undefined when both are empty.
+ */
+export function unionConflicts(a: MergeConflict[] | undefined, b: MergeConflict[] | undefined): MergeConflict[] | undefined {
+  if (!a?.length && !b?.length) return undefined;
+  const out = new Map<string, MergeConflict>();
+  for (const c of [...(a ?? []), ...(b ?? [])]) {
+    const prev = out.get(c.id);
+    if (!prev) {
+      out.set(c.id, { ...c });
+      continue;
+    }
+    const state = laterState(prev.state, c.state);
+    // The same id with different content (found on two devices): the same choice everywhere, in any
+    // order – otherwise each device would write its own back on every push.
+    const merged: MergeConflict = { ...canonical(prev, c), state };
+    if (state === 'resolved') {
+      const res = [prev.res, c.res].filter((r): r is NonNullable<MergeConflict['res']> => !!r && Object.keys(r).length > 0);
+      if (res.length) merged.res = res.sort((x, y) => (key(x) < key(y) ? -1 : 1))[0];
+      else delete merged.res;
+    }
+    out.set(c.id, merged);
+  }
+  return normalizeConflicts([...out.values()]);
+}
+
+const key = (v: unknown) => JSON.stringify(v, (_k, x: unknown) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+const contentKey = ({ id: _i, state: _s, res: _r, ...content }: MergeConflict) => key(content);
+
+/**
+ * Of two records with the same id: the one with content; both -> the smaller content. The same order
+ * as merge3 compares what the shared document stores (deterministic on every device).
+ */
+export function canonical(a: MergeConflict, b: MergeConflict): MergeConflict {
+  const ka = contentKey(a);
+  const kb = contentKey(b);
+  if (ka === '{}') return kb === '{}' ? (ka <= kb ? a : b) : b;
+  if (kb === '{}') return a;
+  return ka <= kb ? a : b;
+}
+
+/** Adds conflict records to a project (union – nothing already there goes back). */
+export function addConflicts(p: Project, add: MergeConflict[]): void {
+  const u = unionConflicts(p.mergeConflicts, add);
+  if (u) p.mergeConflicts = u;
+  else delete p.mergeConflicts;
+}
+
+/**
+ * The shared list onto the open project (like applySharedBoard): a union, so records the local project
+ * has and the shared document doesn't yet are kept (the next push sends them).
+ */
+export function applySharedConflicts(dst: Project, src: Project): void {
+  addConflicts(dst, src.mergeConflicts ?? []);
+}

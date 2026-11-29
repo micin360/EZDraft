@@ -16,7 +16,7 @@
  */
 import * as Y from 'yjs';
 import type { Project } from '../types';
-import { projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
+import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 
 // ------------------------------------------------------------------ text
 
@@ -371,6 +371,13 @@ export function merge3(base: Project, local: Project, remote: Project): Project 
       const bv = eb.get(k);
       if (rv === undefined || lv === rv || lv === bv || rv === bv) continue;
       const slash = k.indexOf('/');
+      // Conflict records: never merged field by field (their state lives in marks that are only
+      // ever added); the same record with different content -> the same choice on every device
+      // (the smaller one), as in unionConflicts.
+      if ((CONFLICT_COLLECTIONS as readonly string[]).includes(k.slice(0, slash))) {
+        a.doc.getMap<string>(k.slice(0, slash)).set(k.slice(slash + 1), lv <= rv ? lv : rv);
+        continue;
+      }
       const merged = mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv));
       a.doc.getMap<string>(k.slice(0, slash)).set(k.slice(slash + 1), stableStringify(merged));
     }
@@ -415,7 +422,7 @@ export function sameContent(a: Project, b: Project): boolean {
   return strip(a) === strip(b);
 }
 
-/** Same shared content (script + board + notes + settings) – what the live session synchronises. */
+/** Same shared content (script + board + notes + settings + conflict list) – what the live session synchronises. */
 export function sameShared(a: Project, b: Project): boolean {
   const blocks = (p: Project) => stableStringify(p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '']));
   if (blocks(a) !== blocks(b)) return false;
@@ -424,6 +431,15 @@ export function sameShared(a: Project, b: Project): boolean {
   if (ea.size !== eb.size) return false;
   for (const [k, v] of ea) if (eb.get(k) !== v) return false;
   return true;
+}
+
+/**
+ * Same work: the shared content without the conflict list. Deciding whether two versions need a
+ * conflict copy, a difference only in the list is no reason for one (it is merged as a union).
+ */
+export function sameWork(a: Project, b: Project): boolean {
+  const strip = (p: Project): Project => ({ ...p, mergeConflicts: undefined });
+  return sameShared(strip(a), strip(b));
 }
 
 /** Next revision stamp for a save. */

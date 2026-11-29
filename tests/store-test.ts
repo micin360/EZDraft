@@ -1251,6 +1251,88 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await store.save();
 }
 
+// K1: the file on disk differs only in its conflict list (resolved elsewhere) – merged, not overwritten
+{
+  const start = projectNamed('Konflikty', 'Základ.');
+  start.mergeConflicts = [{ id: 'mck1s1', state: 'open', kind: 'text', kept: 'Moje.', other: 'Jeho.' }];
+  writeFile(pathOf('Konflikty'), JSON.stringify(start));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Konflikty'));
+  const disk = JSON.parse(files.get(pathOf('Konflikty'))!) as Project;
+  disk.mergeConflicts = [{ id: 'mck1s1', state: 'resolved', kind: 'text', kept: 'Moje.', other: 'Jeho.' }];
+  writeFile(pathOf('Konflikty'), JSON.stringify(disk));
+  await userEdits('Moje úprava.');
+  const saved = JSON.parse(files.get(pathOf('Konflikty'))!) as Project;
+  eq('K1 local: a conflict resolved in the file elsewhere stays resolved after my save', [saved.mergeConflicts?.[0]?.state, saved.blocks.some((b) => b.text === 'Moje úprava.'), open.mergeConflicts?.[0]?.state], ['resolved', true, 'resolved']);
+}
+
+// K1, Drive without a base: the version on Drive differs only in its conflict list – joined, no copy
+{
+  const work = projectNamed('Seznam', 'Základ.');
+  const onDisk = JSON.parse(JSON.stringify(work)) as Project;
+  onDisk.mergeConflicts = [{ id: 'mck1d1', state: 'resolved', kind: 'text', kept: 'A.', other: 'B.' }];
+  const mineP = JSON.parse(JSON.stringify(work)) as Project;
+  mineP.mergeConflicts = [{ id: 'mck1d1', state: 'open', kind: 'text', kept: 'A.', other: 'B.' }];
+  const uploadsK: string[] = [];
+  const copiesK: string[] = [];
+  const ioK = {
+    version: async () => '3',
+    read: async () => JSON.stringify(onDisk),
+    upload: async (_id: string, c: string) => {
+      uploadsK.push(c);
+      return { version: '4' };
+    },
+    copy: async (name: string) => void copiesK.push(name),
+  };
+  let shownMerged: Project | null = null;
+  await deliverDriveSnapshot('dK1', JSON.stringify(mineP), ioK, (_s, m) => (shownMerged = m));
+  const up = JSON.parse(uploadsK[0]) as Project;
+  eq('K1 Drive no base: lists joined (resolved stays), no conflict copy, the open project gets the joined list', [up.mergeConflicts?.[0]?.state, copiesK.length, (shownMerged as Project | null)?.mergeConflicts?.[0]?.state], ['resolved', 0, 'resolved']);
+
+  // … the upload fails and the project is not open: the retry still uploads the joined list
+  uploadsK.length = 0;
+  let failK = true;
+  const ioK2 = { ...ioK, upload: async (id: string, c: string) => {
+    if (failK) throw new Error('Disk nedostupný');
+    return ioK.upload(id, c);
+  } };
+  await syncQueue.enqueue('drive-save', 'dK1b', JSON.stringify(mineP), true);
+  connectivity.report(false);
+  const err = await deliverDriveSnapshot('dK1b', JSON.stringify(mineP), ioK2).catch((e: unknown) => e);
+  failK = false;
+  const pendingK = await outbox('dK1b');
+  await deliverDriveSnapshot('dK1b', pendingK[pendingK.length - 1], { ...ioK2, version: async () => '3' });
+  const lastK = JSON.parse(uploadsK[uploadsK.length - 1]) as Project;
+  eq('K1 Drive no base, upload failed, project not open: the retry uploads the joined list, device copy too', [err instanceof Error, lastK.mergeConflicts?.[0]?.state, (JSON.parse((await cached('dK1b'))!) as Project).mergeConflicts?.[0]?.state], [true, 'resolved', 'resolved']);
+  await syncQueue.discard('drive-save', 'dK1b');
+
+  // … this device's list is newer (Drive adds nothing): uploaded as it is, nothing shown
+  uploadsK.length = 0;
+  const newer = JSON.parse(JSON.stringify(work)) as Project;
+  newer.mergeConflicts = [{ id: 'mck1d1', state: 'gone' }];
+  let shownK = 0;
+  await deliverDriveSnapshot('dK1c', JSON.stringify(newer), ioK, () => shownK++);
+  eq('K1 Drive no base, own list newer: uploaded unchanged, no merge shown', [uploadsK[0] === JSON.stringify(newer), shownK], [true, 0]);
+
+  // Opening: a device copy without a base whose list is newer than Drive's -> kept and sent
+  const devP = JSON.parse(JSON.stringify(work)) as Project;
+  devP.mergeConflicts = [{ id: 'mck1d2', state: 'gone' }];
+  const driveP = JSON.parse(JSON.stringify(work)) as Project;
+  driveP.mergeConflicts = [{ id: 'mck1d2', state: 'open', kind: 'text', kept: 'A.', other: 'B.' }];
+  await putDoc({ key: 'cache:drive:dK2b', content: JSON.stringify(devP) });
+  connectivity.report(false);
+  const qk = new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged() {} }, {
+    ...ioK,
+    open: async () => ({ file: { name: 'Seznam.aidraft.json', modifiedTime: new Date().toISOString(), version: '3' }, content: JSON.stringify(driveP), folderId: 'f' }),
+  });
+  const openedK = JSON.parse(await qk.openDrive('dK2b')) as Project;
+  const qK = await outbox('dK2b');
+  eq('K1 open without a base: the device list (gone) shown and queued, not replaced by Drive', [openedK.mergeConflicts?.[0]?.state, qK.length], ['gone', 1]);
+  await syncQueue.discard('drive-save', 'dK2b');
+  new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

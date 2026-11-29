@@ -1,6 +1,7 @@
 // Reading collaborators' changes in the cloud controller: a SyncReadError is caught, the last valid
 // state is kept, the session keeps running and the next change is read successfully again.
 import './offline-setup';
+import { applySharedConflicts } from '../src/conflicts';
 import * as Y from 'yjs';
 import { CollabSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
@@ -202,7 +203,10 @@ const host = {
   applyRemote: (pp: Project) => {
     applyRemoteCalls++;
     if (failApply) throw new Error('vykreslení selhalo');
+    // main.ts applyRemoteProject: the conflict list is a union with the open project's.
+    const prev = local;
     local = pp;
+    if (prev) applySharedConflicts(local, prev);
     editorBlocks = pp.blocks;
   },
   setReadOnly: (ro: boolean) => {
@@ -1005,6 +1009,28 @@ for (const failRead of [true, false]) {
 }
 
 connectivity.report(true); // G, H: online, loaded from the server
+
+// K1. Owner, online, no local copy: the file differs from the server only in its conflict list ->
+//     no conflict copy (the lists are merged as a union), the file's records are kept and sent.
+{
+  const pid = 'pK1';
+  const S = seeded(sharedProject());
+  server.set(pid, Y.encodeStateAsUpdate(S.doc));
+  await cacheShare(pid, 'owner');
+  const file = sharedProject();
+  file.share = { pid, owner: 'u1' };
+  file.mergeConflicts = [{ id: 'mck1x1', state: 'resolved', kind: 'text', kept: 'Moje.', other: 'Jeho.' }];
+  local = clone(file);
+  editorBlocks = clone(file.blocks);
+  conflictCopies.length = 0;
+  await ctrl.openCloud(pid, true);
+  eq('K1: a difference only in the conflict list -> no conflict copy', conflictCopies.length, 0);
+  ctrl.localEdit();
+  ctrl.changed();
+  await wait(250);
+  eq("K1: the file's conflict records reach the shared document", priv.session?.engine.doc.getMap('cres').has('mck1x1'), true);
+  await ctrl.leave();
+}
 
 // G. Owner, online: a colleague's change arrives while the conflict copy is being saved (not loaded yet).
 //    It must be shown, kept in the document and never overwritten by a later local write.

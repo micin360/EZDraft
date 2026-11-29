@@ -18,7 +18,13 @@ import { textDiff } from '../revisions';
 export const LOCAL_ORIGIN = { local: true };
 export const REMOTE_ORIGIN = { remote: true };
 
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'bpos', 'btype', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget'] as const;
+/**
+ * Merge conflicts (D-037): the record (`conflicts/<id>`) and its state as marks that are only ever
+ * added – `cres/<id>` resolved, `cgone/<id>` deleted. Concurrent writes can't move a state back, and
+ * a missing record never deletes anything (they are never in a push's deletions).
+ */
+export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
+const COLLECTIONS = ['beats', 'acts', 'lanes', 'bpos', 'btype', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -107,6 +113,15 @@ export function projectEntries(p: Project): Map<string, string> {
       e.set(`strips/${it.id}`, s({ ...rest, day: d.id, o: rank ?? j + 1 }));
     });
   });
+  for (const c of p.mergeConflicts ?? []) {
+    if (c.state === 'gone') {
+      e.set(`cgone/${c.id}`, s({}));
+      continue;
+    }
+    const { id: _id, state, res, ...content } = c;
+    e.set(`conflicts/${c.id}`, s(content));
+    if (state === 'resolved') e.set(`cres/${c.id}`, s(res ?? {}));
+  }
   return e;
 }
 
@@ -265,6 +280,18 @@ export class SyncEngine {
       }
       const rev = get('f/rev', null);
       const days = items<DayEntry>('sdays');
+      // Conflicts: a record, plus marks of its later states (the latest mark wins).
+      const cids = new Set<string>();
+      // A record counts when it can be read; a state mark by being there at all.
+      for (const k of values.keys()) if (k.startsWith('conflicts/')) cids.add(k.slice(10));
+      for (const k of kv.keys()) for (const col of ['cres', 'cgone']) if (k.startsWith(col + '/')) cids.add(k.slice(col.length + 1));
+      const mergeConflicts = [...cids].map((id) => {
+        const rec = values.get(`conflicts/${id}`);
+        const res = values.get(`cres/${id}`);
+        // A mark counts by being there (even if its value can't be read).
+        const state = kv.has(`cgone/${id}`) ? 'gone' : kv.has(`cres/${id}`) ? 'resolved' : 'open';
+        return { ...(isObj(rec) ? rec : {}), id, state, ...(state === 'resolved' && isObj(res) ? { res } : {}) };
+      });
       const strips = items<StripItem & { day: string; o?: number }>('strips').filter((s) => typeof s.day === 'string');
 
       // Raw project in the same shape as a project file -> the same validation as a file from disk.
@@ -300,6 +327,7 @@ export class SyncEngine {
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
         ),
+        mergeConflicts,
         // Local, never synchronised: where the project lives and its revision stamp.
         share: base.share,
         rev: base.rev,
@@ -428,6 +456,8 @@ export class SyncEngine {
     const keep = new Set<string>(keepCanvas);
     if (!canvas?.pos) keep.add('bpos');
     if (!canvas?.type) keep.add('btype');
+    // Conflict records are never deleted because one is missing (an older file, an offline device).
+    for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     this.doc.transact(() => {
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
@@ -441,6 +471,12 @@ export class SyncEngine {
         if (keep.has(col)) continue;
         this.map(col).delete(key);
         this.shadowKV.delete(k);
+      }
+      // A deleted conflict's record is dropped on purpose (its `cgone` mark stays and wins).
+      for (const c of p.mergeConflicts ?? []) {
+        if (c.state !== 'gone' || !this.map('conflicts').has(c.id)) continue;
+        this.map('conflicts').delete(c.id);
+        this.shadowKV.delete(`conflicts/${c.id}`);
       }
     }, LOCAL_ORIGIN);
   }
