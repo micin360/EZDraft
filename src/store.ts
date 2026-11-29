@@ -27,7 +27,7 @@ import {
 import { DriveAuthError } from './cloud/auth';
 import { formatDate } from './identity';
 import { db, deleteDocs, getDoc, putDoc } from './local/db';
-import { syncQueue } from './local/syncqueue';
+import { NotReady, syncQueue } from './local/syncqueue';
 import { merge3, sameShared } from './local/merge';
 
 export type Location =
@@ -117,7 +117,7 @@ export async function deliverDriveSnapshot(
   const key = `base:drive:${fileId}`;
   const base = await getDoc(key);
   let upload = content;
-  let queued: number | null = null;
+  let queued: number | 'stale' | null = null;
   const remoteVersion = await io.version(fileId);
   if (base?.version && remoteVersion && remoteVersion !== base.version && base.content) {
     const remote = await io.read(fileId);
@@ -125,7 +125,10 @@ export async function deliverDriveSnapshot(
       const snapshot = parse(content);
       const merged = merge3(parse(base.content), snapshot, parse(remote));
       upload = JSON.stringify(merged);
-      queued = await recordDriveMerge(fileId, remote, remoteVersion, upload);
+      queued = await recordDriveMerge(fileId, content, remote, remoteVersion, upload);
+      // A newer snapshot was saved while merging: it is merged on the next run instead (this one
+      // would drop it – the outbox sends its newest item, D-037 K0).
+      if (queued === 'stale') throw new NotReady('Mezitím se uložila novější verze.');
       onMerged?.(snapshot, merged);
     }
   }
@@ -133,13 +136,25 @@ export async function deliverDriveSnapshot(
   await putDoc({ key, content: upload, version: f.version ?? (await io.version(fileId)) });
   await putDoc({ key: `cache:drive:${fileId}`, content: upload });
   // The merged snapshot queued for a retry is delivered now (the outbox removes the items it ran with).
-  if (queued !== null) await db.sync_queue.delete(queued).catch(() => undefined);
+  if (typeof queued === 'number') await db.sync_queue.delete(queued).catch(() => undefined);
 }
 
-/** Base, device copy and outbox after a merge – all or nothing. Null = storage unavailable. */
-async function recordDriveMerge(fileId: string, remote: string, remoteVersion: string, merged: string): Promise<number | null> {
+/**
+ * Base, device copy and outbox after a merge – all or nothing. 'stale' = a newer snapshot than the
+ * merged one is queued (nothing recorded); null = storage unavailable.
+ */
+async function recordDriveMerge(
+  fileId: string,
+  snapshot: string,
+  remote: string,
+  remoteVersion: string,
+  merged: string,
+): Promise<number | 'stale' | null> {
   try {
     return await db.transaction('rw', db.docs, db.sync_queue, async () => {
+      const pending = (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => i.kind === 'drive-save');
+      const newest = pending.sort((a, b) => a.seq! - b.seq!).pop();
+      if (newest && newest.payload !== snapshot) return 'stale' as const;
       const now = Date.now();
       await db.docs.put({ key: `base:drive:${fileId}`, content: remote, version: remoteVersion, updatedAt: now });
       await db.docs.put({ key: `cache:drive:${fileId}`, content: merged, updatedAt: now });
@@ -162,7 +177,10 @@ export class ProjectStore {
   savedAt = 0;
   error: string | null = null;
 
-  constructor(private host: StoreHost) {
+  constructor(
+    private host: StoreHost,
+    private driveIO: DriveIO = DRIVE_IO,
+  ) {
     // Outbox delivery of Drive saves (latest snapshot per file, with conflict merge).
     syncQueue.register('drive-save', (items) => this.deliverDrive(items[items.length - 1].key, items[items.length - 1].payload as string));
   }
@@ -329,9 +347,13 @@ export class ProjectStore {
 
   /** Outbox handler: uploads the newest snapshot of a Drive project, merging remote changes first. */
   private async deliverDrive(fileId: string, content: string) {
-    await deliverDriveSnapshot(fileId, content, DRIVE_IO, (snapshot, merged) => {
+    await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged) => {
       if (this.loc.kind === 'drive' && this.loc.fileId === fileId) {
         this.host.applyMerged(snapshot, merged);
+        // Save what is shown now (merged + typed meanwhile): it replaces any snapshot from before the
+        // merge still queued, which would otherwise be uploaded over the merge (D-037, K0).
+        this.pending = true;
+        void this.save();
         void notify('Projekt na Google Disku mezitím upravilo jiné zařízení. Obě verze byly sloučeny – nic se neztratilo.');
       }
     });
