@@ -1,6 +1,6 @@
 // Merge conflict list (D-036, D-037, K1): validation, ids, union, shared document, merge.
 import * as Y from 'yjs';
-import { addConflicts, conflictId, copyConflictId, unionConflicts, valueConflictId, applySharedConflicts } from '../src/conflicts';
+import { addConflicts, conflictId, copyConflictId, sharedCopyConflict, unionConflicts, valueConflictId, applySharedConflicts } from '../src/conflicts';
 import { SyncEngine } from '../src/cloud/engine';
 import { merge3, sameShared, sameWork } from '../src/local/merge';
 import { MergeConflict, newProject, normalizeConflicts, normalizeProject, Project } from '../src/types';
@@ -62,6 +62,9 @@ const withList = (list: MergeConflict[] | undefined) => {
   eq('id: another place -> another id', a === valueConflictId('text', { ...place, item: 'b2' }, 'Jde domů.', 'Šel domů.'), false);
   eq('id: a copy of the same Drive version -> one id', [copyConflictId('drive', 'f1', '7') === copyConflictId('drive', 'f1', '7'), copyConflictId('drive', 'f1', '7') === copyConflictId('drive', 'f1', '8')], [true, false]);
   eq('id: passes validation', normalizeConflicts([{ id: conflictId(['x']), state: 'open' }])?.length, 1);
+  const sc1 = sharedCopyConflict('p1', 'Film (konflikt 1)', '{"a":1}');
+  const sc2 = sharedCopyConflict('p1', 'Film (konflikt 2)', '{"a":1}');
+  eq('shared conflict copy record: kind copy, src shared, the same content -> the same id, passes validation', [sc1.kind, sc1.copy?.src, sc1.id === sc2.id, sc1.id === sharedCopyConflict('p1', 'x', '{"a":2}').id, normalizeConflicts([sc1])?.length], ['copy', 'shared', true, false, 1]);
 }
 
 // ------------------------------------------------------------------ union

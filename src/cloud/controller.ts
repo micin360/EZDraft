@@ -538,6 +538,7 @@ export class CloudController {
     if (!live() || (own && this.host.project().share?.pid !== pid)) return false;
     let s: CollabSession | null = null;
     let dropCopy = false;
+    let copied = false;
     try {
       // Share info: from the server when possible, otherwise the cached copy (offline).
       const cached = (await getDoc(`share:${pid}`))?.info as { info: CloudProjectInfo; role: Role } | undefined;
@@ -593,6 +594,7 @@ export class CloudController {
           // A difference only in the conflict list is no reason for a conflict copy (merged as a union).
           if (!sameWork(file, server)) {
             const kept = await this.host.saveConflictCopy(file);
+            copied = kept;
             if (!live()) return this.stale(s);
             // The own version could not be kept: never show (and then save) the shared state over it –
             // and don't leave the local copy this opening created, or the next opening would take the
@@ -617,6 +619,8 @@ export class CloudController {
       }
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
+      // A conflict copy was recorded in the list (K1c): collaborators see it now, not at the next edit.
+      if (copied && this.session === s && this.canSend) s.pushData(this.host.project());
       // Collaborators' changes shown during the opening: now the file follows them (D-034).
       if (this.unsavedRemote && this.session === s) this.host.fileChanged();
       this.unsavedRemote = false;

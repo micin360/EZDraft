@@ -1,7 +1,8 @@
 // Reading collaborators' changes in the cloud controller: a SyncReadError is caught, the last valid
 // state is kept, the session keeps running and the next change is read successfully again.
 import './offline-setup';
-import { applySharedConflicts } from '../src/conflicts';
+import { addConflicts, applySharedConflicts, sharedCopyConflict } from '../src/conflicts';
+let recordCopies = false;
 import * as Y from 'yjs';
 import { CollabSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
@@ -218,6 +219,8 @@ const host = {
   async saveConflictCopy(pp: Project) {
     conflictCopies.push(clone(pp));
     await duringConflictCopy?.();
+    // main.ts: the copy's record goes into the copied project's list (only if it is still open).
+    if (conflictOk && recordCopies && local === pp) addConflicts(pp, [sharedCopyConflict(pp.share?.pid ?? '', 'Kopie (konflikt)', JSON.stringify(pp))]);
     return conflictOk;
   },
   // main.ts: store.changed() – the file is saved with the open project's content (taken here).
@@ -1032,6 +1035,27 @@ connectivity.report(true); // G, H: online, loaded from the server
   await ctrl.leave();
 }
 
+// K1c. Owner, no common history: the conflict copy's record reaches the shared document right after
+//      loading and the owner's file (no edit needed).
+{
+  const pid = 'pK1c';
+  const S = seeded(sharedProject());
+  server.set(pid, Y.encodeStateAsUpdate(S.doc));
+  await cacheShare(pid, 'owner');
+  const file = sharedProject();
+  file.blocks[1].text = 'Moje odlišná verze.';
+  file.share = { pid, owner: 'u1' };
+  local = clone(file);
+  editorBlocks = clone(file.blocks);
+  conflictCopies.length = 0;
+  recordCopies = true;
+  await ctrl.openCloud(pid, true);
+  recordCopies = false;
+  const doc = priv.session!.engine.doc;
+  eq('K1c: one conflict copy; its record in the shared document and in the open project (to be saved)', [conflictCopies.length, [...doc.getMap('conflicts').values()].some((v) => String(v).includes('"src":"shared"')), (local.mergeConflicts ?? []).some((c) => c.kind === 'copy')], [1, true, true]);
+  await ctrl.leave();
+}
+
 // G. Owner, online: a colleague's change arrives while the conflict copy is being saved (not loaded yet).
 //    It must be shown, kept in the document and never overwritten by a later local write.
 {
@@ -1068,7 +1092,8 @@ connectivity.report(true); // G, H: online, loaded from the server
   eq('G: the incoming change was read and shown during opening (not loaded yet)', [loadedDuring, shownDuring], [false, 'změna kolegy během otevírání']);
   eq("G: after opening the editor shows the latest state incl. the colleague's change", [priv.loaded, local.notes[0].text, editorBlocks[1].text], [true, 'změna kolegy během otevírání', 'Jana čeká na vlak.']);
   eq("G: the owner's version is kept as a conflict copy", conflictCopies.map((c) => c.blocks[1].text), ['Verze ze souboru.']);
-  eq('G: no local write during opening – the document equals the colleague’s', [pushCalls, dump(doc) === dump(col.doc)], [0, true]);
+  // One push only after loading (sends the conflict copy's record, K1c); it changes nothing else.
+  eq('G: no local write during opening – the document equals the colleague’s', [pushCalls, dump(doc) === dump(col.doc)], [1, true]);
   ctrl.localEdit();
   ctrl.changed();
   await wait(250);

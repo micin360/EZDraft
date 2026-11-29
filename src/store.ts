@@ -13,7 +13,7 @@
  * version). When the file was changed elsewhere in the meantime, the three versions are merged
  * (merge3, CRDT) instead of one silently overwriting the other.
  */
-import { normalizeProject, Project } from './types';
+import { MergeConflict, normalizeConflicts, normalizeProject, Project } from './types';
 import { isTauri, notify } from './fileio';
 import {
   createDriveProject,
@@ -29,7 +29,7 @@ import { formatDate } from './identity';
 import { db, deleteDocs, getDoc, putDoc } from './local/db';
 import { NotReady, syncQueue } from './local/syncqueue';
 import { merge3, sameShared, sameWork } from './local/merge';
-import { addConflicts } from './conflicts';
+import { addConflicts, copyConflictId, unionConflicts, valueHash } from './conflicts';
 
 export type Location =
   | { kind: 'local'; dir: string; file: string }
@@ -129,14 +129,17 @@ export async function deliverDriveSnapshot(
   const base = await getDoc(key);
   let upload = content;
   let queued: number | 'stale' | null = null;
+  // Conflict copies made from this file and not yet uploaded in its list (K1c).
+  let notes = await copyNotes(fileId);
   const remoteVersion = await io.version(fileId);
   // An unreadable base is no base (nothing can be merged against it).
   if (!base?.content || !readable(base.content)) {
     const kept = await keepRemoteAsCopy(fileId, content, remoteVersion, io);
+    notes = unionConflicts(await copyNotes(fileId), kept.note ? [kept.note] : undefined) ?? [];
     if (kept.joined) {
       // Conflict lists joined: recorded like a merge (base, device copy, queue), so a failed upload
       // is retried with the joined list even when the project is not open; the open one shows it.
-      upload = kept.joined;
+      upload = withNotes(kept.joined, notes);
       queued = await recordDriveMerge(fileId, content, kept.remote, remoteVersion, upload);
       if (queued === 'stale') throw new NotReady('Mezitím se uložila novější verze.');
       onMerged?.(parse(content), parse(upload));
@@ -147,19 +150,54 @@ export async function deliverDriveSnapshot(
     if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
       const snapshot = parse(content);
       const merged = merge3(parse(base.content), snapshot, parse(remote));
-      upload = JSON.stringify(merged);
+      upload = withNotes(JSON.stringify(merged), notes);
       queued = await recordDriveMerge(fileId, content, remote, remoteVersion, upload);
       // A newer snapshot was saved while merging: it is merged on the next run instead (this one
       // would drop it – the outbox sends its newest item, D-037 K0).
       if (queued === 'stale') throw new NotReady('Mezitím se uložila novější verze.');
-      onMerged?.(snapshot, merged);
+      onMerged?.(snapshot, parse(upload));
     }
+  }
+  // … joined into every upload until one has them – a failed upload or a newer snapshot never loses
+  // the record.
+  const withN = withNotes(upload, notes);
+  if (withN !== upload) {
+    onMerged?.(parse(upload), parse(withN));
+    upload = withN;
   }
   const f = await io.upload(fileId, upload);
   await putDoc({ key, content: upload, version: f.version ?? (await io.version(fileId)) });
+  if (notes.length) {
+    await deleteDocs(`cnote:drive:${fileId}`);
+    pendingNotes.delete(fileId);
+  }
   // The merged snapshot queued for a retry is delivered now (the outbox removes the items it ran with).
   if (typeof queued === 'number') await db.sync_queue.delete(queued).catch(() => undefined);
   await repairDriveCopy(fileId, content, upload);
+}
+
+/** Records of conflict copies not yet uploaded, also in memory (if the device storage failed). */
+const pendingNotes = new Map<string, MergeConflict[]>();
+
+/** Records of conflict copies made from a Drive file, waiting to reach its list. */
+async function copyNotes(fileId: string): Promise<MergeConflict[]> {
+  let stored: MergeConflict[] = [];
+  try {
+    const doc = await getDoc(`cnote:drive:${fileId}`);
+    if (doc?.content) stored = normalizeConflicts(JSON.parse(doc.content)) ?? [];
+  } catch {
+    /* unreadable: the ones in memory still count */
+  }
+  return unionConflicts(stored, pendingNotes.get(fileId)) ?? [];
+}
+
+/** A project's JSON with the noted records in its conflict list (unchanged when they're there). */
+function withNotes(content: string, notes: MergeConflict[]): string {
+  if (!notes.length) return content;
+  const p = parse(content);
+  const before = JSON.stringify(p.mergeConflicts ?? []);
+  addConflicts(p, notes);
+  return JSON.stringify(p.mergeConflicts ?? []) === before ? content : JSON.stringify(p);
 }
 
 /**
@@ -167,7 +205,7 @@ export async function deliverDriveSnapshot(
  * version on Drive is kept as a separate project ("konflikt") before this snapshot replaces it –
  * nothing is lost (D-037, decision 2026-11-29). Throws when the copy can't be made (retried later).
  */
-async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO): Promise<{ remote: string; joined?: string }> {
+async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO): Promise<{ remote: string; joined?: string; note?: MergeConflict }> {
   const remote = await io.read(fileId);
   let rp: Project | null = null;
   try {
@@ -176,25 +214,38 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
     /* not readable as a project: kept as it is */
   }
   const made = `${fileId}@${remoteVersion}`;
+  let madeNote: MergeConflict | undefined;
   if (remote !== content && remote.trim() && !(rp && sameWork(rp, parse(content))) && !conflictCopies.has(made)) {
     const title = sanitizeName(`${rp?.meta?.title || 'Projekt'} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
     await (io.copy ?? createDriveProject)(title, rp ? withoutShare(remote) : remote);
     // Even if recording the base below fails, this version is not copied again in this session.
     if (remoteVersion) conflictCopies.add(made);
+    // The copy goes into the project's conflict list (other devices see it): noted on the device
+    // first, joined into the upload (deliverDriveSnapshot).
+    const note: MergeConflict = {
+      id: copyConflictId('drive', fileId, remoteVersion || valueHash(remote)),
+      state: 'open',
+      kind: 'copy',
+      copy: { file: title, src: 'drive' },
+      at: new Date().toISOString(),
+    };
+    pendingNotes.set(fileId, unionConflicts(pendingNotes.get(fileId), [note]) ?? []);
+    await putDoc({ key: `cnote:drive:${fileId}`, content: JSON.stringify(await copyNotes(fileId)) });
+    madeNote = note;
     void notify(`Verzi projektu na Google Disku nešlo porovnat s verzí v tomto zařízení. Verze z Disku je uložena jako samostatný projekt „${title}“ – nic se neztratilo.`);
   }
   // The Drive version is known now (kept or the same): a retry after a failed upload makes no
   // second copy; a later change on Drive is merged against it.
   if (remoteVersion) await putDoc({ key: `base:drive:${fileId}`, content: remote, version: remoteVersion });
-  // The same work, a different conflict list: the lists are joined (a state never goes back) –
-  // only when Drive's list adds something to this one.
+  // Drive's conflict list is joined into this one, also when its version was kept as a copy: a
+  // state never goes back and other devices' records stay – only when it adds something.
   const mine = parse(content);
-  if (rp?.mergeConflicts && sameWork(rp, mine)) {
+  if (rp?.mergeConflicts) {
     const before = JSON.stringify(mine.mergeConflicts ?? []);
     addConflicts(mine, rp.mergeConflicts);
-    if (JSON.stringify(mine.mergeConflicts ?? []) !== before) return { remote, joined: JSON.stringify(mine) };
+    if (JSON.stringify(mine.mergeConflicts ?? []) !== before) return { remote, joined: JSON.stringify(mine), note: madeNote };
   }
-  return { remote };
+  return { remote, note: madeNote };
 }
 
 /**
