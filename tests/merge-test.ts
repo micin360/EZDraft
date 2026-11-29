@@ -1,4 +1,5 @@
 import { merge3, mergeJson, mergeText, sameContent, bumpRev } from '../src/local/merge';
+import { stripMarkers } from '../src/conflicts';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 
 let fails = 0;
@@ -20,7 +21,7 @@ base.meta.title = 'Film';
   const r = clone(base);
   l.blocks[1].text = 'Petr sedí u okna a čeká.';
   r.blocks[3].text = 'Ahoj, Jano.';
-  const m = merge3(base, l, r);
+  const m = merge3(base, l, r).project;
   eq('different blocks', texts(m), ['s1:INT. KAVÁRNA - DEN', 'a1:Petr sedí u okna a čeká.', 'c1:PETR', 'd1:Ahoj, Jano.']);
 }
 
@@ -30,7 +31,7 @@ base.meta.title = 'Film';
   const r = clone(base);
   l.blocks[1].text = 'Petr tiše sedí u okna.';
   r.blocks[1].text = 'Petr sedí u okna a čeká.';
-  eq('same line merged', merge3(base, l, r).blocks[1].text, 'Petr tiše sedí u okna a čeká.');
+  eq('same line merged', merge3(base, l, r).project.blocks[1].text, 'Petr tiše sedí u okna a čeká.');
 }
 
 // 3. Structure: local adds a block, remote deletes another
@@ -39,7 +40,7 @@ base.meta.title = 'Film';
   const r = clone(base);
   l.blocks.splice(2, 0, B('a2', 'action', 'Vejde Jana.'));
   r.blocks.splice(3, 1);
-  eq('insert + delete', texts(merge3(base, l, r)), ['s1:INT. KAVÁRNA - DEN', 'a1:Petr sedí u okna.', 'a2:Vejde Jana.', 'c1:PETR']);
+  eq('insert + delete', texts(merge3(base, l, r).project), ['s1:INT. KAVÁRNA - DEN', 'a1:Petr sedí u okna.', 'a2:Vejde Jana.', 'c1:PETR']);
 }
 
 // 4. Data: beats / notes / meta changed on different sides
@@ -56,7 +57,7 @@ base.meta.title = 'Film';
   r.beatBoard.beats[1].title = 'Idea R';
   r.meta.author = 'Eva';
   l.notes = [{ id: 'n1', blockId: 'a1', start: 0, end: 4, quote: 'Petr', tag: 'tfix', text: 'x', author: 'Jan', created: '', draft: '', resolved: false, replies: [] }];
-  const m = merge3(b0, l, r);
+  const m = merge3(b0, l, r).project;
   eq('beats merged', m.beatBoard.beats.map((b) => b.title), ['Hook L', 'Idea R']);
   eq('meta from remote', m.meta.author, 'Eva');
   eq('note from local', m.notes.map((n) => n.id), ['n1']);
@@ -67,7 +68,7 @@ base.meta.title = 'Film';
   const l = clone(base);
   const r = clone(base);
   r.blocks[0].text = 'EXT. ULICE - NOC';
-  const m = merge3(base, l, r);
+  const m = merge3(base, l, r).project;
   eq('one-sided change', texts(m), texts(r));
   eq('sameContent', sameContent(m, r), true);
 }
@@ -82,7 +83,7 @@ base.meta.title = 'Film';
     const r = clone(b0);
     l.beatBoard.canvas.pos!.x = { x: 50, y: 5 };
     r.beatBoard.beats[0].text = 'text R';
-    const m = merge3(b0, l, r);
+    const m = merge3(b0, l, r).project;
     eq('canvas merge: move (local) + text (remote) of the same card', [m.beatBoard.canvas.pos!.x, m.beatBoard.beats[0].text], [{ x: 50, y: 5 }, 'text R']);
   }
   {
@@ -91,7 +92,7 @@ base.meta.title = 'Film';
     l.beatBoard.canvas.pos!.x = { x: 70, y: 7 };
     delete (r.beatBoard as { canvas?: unknown }).canvas; // saved by an old version
     r.beatBoard.beats[1].text = 'ze staré verze';
-    const m = merge3(b0, l, r);
+    const m = merge3(b0, l, r).project;
     eq('canvas merge: remote from an old version (no canvas) deletes nothing', [m.beatBoard.canvas, m.beatBoard.beats[1].text], [{ pos: { x: { x: 70, y: 7 }, y: { x: 10, y: 10 } }, type: { x: 'note' } }, 'ze staré verze']);
   }
   {
@@ -100,7 +101,7 @@ base.meta.title = 'Film';
     delete (l.beatBoard as { canvas?: unknown }).canvas;
     r.beatBoard.canvas.pos!.z = { x: 3, y: 3 };
     r.beatBoard.canvas.type!.y = 'turn';
-    const m = merge3(b0, l, r);
+    const m = merge3(b0, l, r).project;
     eq('canvas merge: local from an old version, remote moved and typed -> remote kept, nothing lost', m.beatBoard.canvas, { pos: { x: { x: 0, y: 0 }, y: { x: 10, y: 10 }, z: { x: 3, y: 3 } }, type: { x: 'note', y: 'turn' } });
   }
   {
@@ -108,7 +109,7 @@ base.meta.title = 'Film';
     const r = clone(b0);
     delete l.beatBoard.canvas.pos!.y; // local: back to the automatic layout
     delete l.beatBoard.canvas.type!.x; // local: back to the default type
-    const m = merge3(b0, l, r);
+    const m = merge3(b0, l, r).project;
     eq('canvas merge: removing a position / type on one side is a real deletion', m.beatBoard.canvas, { pos: { x: { x: 0, y: 0 } }, type: {} });
   }
   {
@@ -117,7 +118,7 @@ base.meta.title = 'Film';
     l.beatBoard.canvas.pos!.y = { x: 1, y: 1 };
     r.beatBoard.canvas.pos!.y = { x: 2, y: 2 };
     // Like any item moved on both sides: one of the two wins (Yjs client order), the other card is untouched.
-    const m = merge3(b0, l, r).beatBoard.canvas.pos!;
+    const m = merge3(b0, l, r).project.beatBoard.canvas.pos!;
     eq('canvas merge: same card moved on both sides -> one of the two positions, others untouched', [[1, 2].includes(m.y.x), m.x], [true, { x: 0, y: 0 }]);
   }
   {
@@ -135,21 +136,22 @@ base.meta.title = 'Film';
   const l = bumpRev(clone(base));
   const r = bumpRev(bumpRev(clone(base)));
   eq('bumpRev', [l.rev?.version, r.rev?.version], [1, 2]);
-  eq('merged rev is newer', merge3(base, l, r).rev?.version, 3);
+  eq('merged rev is newer', merge3(base, l, r).project.rev?.version, 3);
 }
 
 // ==================================================================== D-035: no duplicated text, nothing lost
 const one = (t: string) => newProject([B('x', 'action', t)]);
-const m3 = (b: string, l: string, r: string) => merge3(one(b), one(l), one(r)).blocks[0].text;
+const m3 = (b: string, l: string, r: string) => merge3(one(b), one(l), one(r)).project.blocks[0].text;
 eq('T1: the same insertion on both sides counts once', m3('Ahoj ', 'Ahoj XYZ', 'Ahoj XYZ'), 'Ahoj XYZ');
 eq('T2: one change contains the other -> the longer (both orders)', [m3('Ahoj ', 'Ahoj XYZW', 'Ahoj XYZ'), m3('Ahoj ', 'Ahoj XYZ', 'Ahoj XYZW')], ['Ahoj XYZW', 'Ahoj XYZW']);
 eq('T3: the same replacement / the same deletion on both sides', [m3('Ahoj Petře', 'Ahoj Jano', 'Ahoj Jano'), m3('Ahoj Petře!', 'Ahoj!', 'Ahoj!')], ['Ahoj Jano', 'Ahoj!']);
-eq('T4: replacement + insertion at its end', m3('Ahoj Petře', 'Ahoj Jano', 'Ahoj Petře!'), 'Ahoj Jano!');
-eq('T5: several edits in one element', m3('A B C', 'a B c', 'A b C'), 'a b c');
+eq('T4: replacement + insertion right after it -> a marker (D-063, neighbouring)', m3('Ahoj Petře', 'Ahoj Jano', 'Ahoj Petře!'), 'Ahoj Jano ⟦druhá verze: Ahoj Petře!⟧');
+eq('T5: neighbouring words changed on each side -> a marker (D-063)', m3('A B C', 'a B c', 'A b C'), 'a B c ⟦druhá verze: A b C⟧');
+eq('T5b: edits apart (an unchanged word between) -> both', m3('A x B y C', 'a x B y C', 'A x B y c'), 'a x B y c');
 {
   const runs = new Set<string>();
   for (let i = 0; i < 50; i++) runs.add(m3('Ahoj Petře', 'Ahoj Jano', 'Ahoj Evo'));
-  eq('T6: really different changes in the same place -> both, local first, the same every time', [...runs], ['Ahoj JanoEvo']);
+  eq('T6: really different changes in the same place -> local + marker, the same every time', [...runs], ['Ahoj Jano ⟦druhá verze: Ahoj Evo⟧']);
 }
 {
   const l = clone(base);
@@ -157,7 +159,7 @@ eq('T5: several edits in one element', m3('A B C', 'a B c', 'A b C'), 'a b c');
   const [a1] = l.blocks.splice(1, 1);
   l.blocks.push(a1); // local moves a1 to the end
   r.blocks[1].text = 'Petr sedí u okna – opraveno.'; // remote edits a1
-  const m = merge3(base, l, r);
+  const m = merge3(base, l, r).project;
   eq('T7: element moved on one side, its text edited on the other -> moved AND edited', texts(m), ['s1:INT. KAVÁRNA - DEN', 'c1:PETR', 'd1:Ahoj.', 'a1:Petr sedí u okna – opraveno.']);
 }
 {
@@ -166,16 +168,16 @@ eq('T5: several edits in one element', m3('A B C', 'a B c', 'A b C'), 'a b c');
   const [d1] = l.blocks.splice(3, 1);
   l.blocks.unshift(d1); // last element to the start
   r.blocks[1].text = 'Petr sedí u okna a pije kávu.'; // an element that wasn't moved
-  eq('T8: a move on one side keeps an edit of another element on the other', merge3(base, l, r).blocks.find((b) => b.id === 'a1')!.text, 'Petr sedí u okna a pije kávu.');
+  eq('T8: a move on one side keeps an edit of another element on the other', merge3(base, l, r).project.blocks.find((b) => b.id === 'a1')!.text, 'Petr sedí u okna a pije kávu.');
 }
 {
   const l = clone(base);
   const r = clone(base);
   l.blocks.push(B('n1', 'action', 'Tex'));
   r.blocks.push(B('n1', 'action', 'Text'));
-  const m = merge3(base, l, r);
+  const m = merge3(base, l, r).project;
   eq('T9: the same new element on both sides (other states) -> once, the longer text', m.blocks.filter((b) => b.id === 'n1').map((b) => b.text), ['Text']);
-  const m2 = merge3(base, r, l); // the other way round
+  const m2 = merge3(base, r, l).project; // the other way round
   eq('T9: … whichever side has the longer one', m2.blocks.filter((b) => b.id === 'n1').map((b) => b.text), ['Text']);
 }
 {
@@ -185,14 +187,14 @@ eq('T5: several edits in one element', m3('A B C', 'a B c', 'A b C'), 'a b c');
     const r = clone(base);
     l.blocks.splice(2, 0, B('nl', 'action', 'Nový lokálně.'));
     r.blocks.splice(2, 0, B('nr', 'action', 'Nový na disku.'));
-    orders.add(merge3(base, l, r).blocks.map((b) => b.id).join(','));
+    orders.add(merge3(base, l, r).project.blocks.map((b) => b.id).join(','));
   }
   eq('two new elements at the same place on both sides: both, always in the same order', [orders.size, [...orders][0].includes('nl') && [...orders][0].includes('nr')], [1, true]);
 }
 eq('T10: the same insertion plus another edit elsewhere in the element', m3('Ahoj Petře, jak se máš?', 'Ahoj XYZ Petře, jak se máš!', 'Ahoj XYZ Petře, jak se máš?'), 'Ahoj XYZ Petře, jak se máš!');
 {
   const t = m3('A😀', 'A😁', 'A😂');
-  eq('T11: emoji are never split (no lone surrogate), both kept', [/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(t), t], [false, 'A😁😂']);
+  eq('T11: emoji are never split (no lone surrogate), both kept', [/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(t), t], [false, 'A😁 ⟦druhá verze: A😂⟧']);
 }
 {
   const b0 = one('x');
@@ -207,8 +209,8 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   r2.blocks[0].synopsis = 'Petr čte.';
   l2.blocks[0].type = 'dialogue';
   r2.blocks[0].color = '#e5484d';
-  const m2 = merge3(b0, l2, r2).blocks[0];
-  eq('T12: synopsis once when equal; both when different; type / colour from the side that changed it', [merge3(b0, l, r).blocks[0].synopsis, m2.synopsis, m2.type, m2.color], ['Petr čeká na Janu.', 'Petr spíčte.', 'dialogue', '#e5484d']);
+  const m2 = merge3(b0, l2, r2).project.blocks[0];
+  eq('T12: synopsis once when equal; both when different; type / colour from the side that changed it', [merge3(b0, l, r).project.blocks[0].synopsis, m2.synopsis, m2.type, m2.color], ['Petr čeká na Janu.', 'Petr spí. ⟦druhá verze: Petr čte.⟧', 'dialogue', '#e5484d']);
 }
 {
   // T14: other items field by field
@@ -225,7 +227,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   r.notes[0].replies.push({ id: 'rr', author: 'Jan', text: 'odpověď B', created: '' } as never);
   l.bible.entities.splice(0, 1); // local deletes Petr (shifts the order of the others)
   (r.bible.entities[2] as { description: string }).description = 'Soused odvedle.'; // remote edits Karel
-  const m = merge3(nb, l, r);
+  const m = merge3(nb, l, r).project;
   eq('T14: title page – title and author changed on different sides -> both', [m.meta.title, m.meta.author], ['Film – nový název', 'Eva Nová']);
   eq('T14: replies to the same note on both sides -> both', m.notes[0].replies.map((x) => (x as { id: string }).id).sort(), ['rl', 'rr']);
   eq('T14: a Bible item deleted on one side, another edited on the other -> both happen', [m.bible.entities.map((e) => e.id), (m.bible.entities.find((e) => e.id === 'e3') as { description: string } | undefined)?.description], [['e2', 'e3'], 'Soused odvedle.']);
@@ -276,16 +278,18 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
 {
   const cases: [string, string, string, string][] = [
     ['jde domů.', 'jde rychle domů.', 'Petr jde rychle domů.', 'Petr jde rychle domů.'],
-    ['Ahoj.', 'Ahoj Petře', 'Ahoj Petře.', 'Ahoj Petře.'],
-    ['Ahoj,', 'Ahoj Petře', 'Ahoj, Petře', 'Ahoj, Petře'],
-    ['Ahoj.', 'Ahoj Petře, jak se máš?', 'Ahoj Petře.', 'Ahoj Petře, jak se máš?'],
-    ['Ahoj Petře', 'Ahoj Jano', 'Ahoj pane Petře', 'Ahoj pane Jano'],
-    ['aaa x', 'aa x', 'aaa y', 'aa y'],
+    // D-063: changed differently in the same / a neighbouring place -> a conflict ('!'): the local
+    // version stays, the other is in a marker – never glued, never duplicated.
+    ['Ahoj.', 'Ahoj Petře', 'Ahoj Petře.', '!'],
+    ['Ahoj,', 'Ahoj Petře', 'Ahoj, Petře', '!'],
+    ['Ahoj.', 'Ahoj Petře, jak se máš?', 'Ahoj Petře.', '!'],
+    ['Ahoj Petře', 'Ahoj Jano', 'Ahoj pane Petře', '!'],
+    ['aaa x', 'aa x', 'aaa y', '!'],
   ];
   const got = cases.map(([b, l, r]) => [mergeText(b, l, r).text, mergeText(b, r, l).text]);
-  eq('adjacent / overlapping edits of the same typing: never duplicated (both orders)', got, cases.map((c) => [c[3], c[3]]));
+  eq('adjacent / overlapping edits: merged when certain, else a marker (both orders)', got, cases.map(([, l, r, x]) => (x === '!' ? [`${l} ⟦druhá verze: ${r}⟧`, `${r} ⟦druhá verze: ${l}⟧`] : [x, x])));
   eq('the same space deleted on one side, the word rewritten on the other: nothing lost', mergeText('Jde  domů.', 'Jde domů.', 'Šel domů.').text.includes('Šel'), true);
-  eq('an emoji deleted on one side, text added after it on the other: both happen, no lone surrogate', mergeText('Ahoj 😀', 'Ahoj ', 'Ahoj 😀!').text, 'Ahoj !');
+  eq('an emoji deleted on one side, text added after it on the other: both happen, no lone surrogate', mergeText('Ahoj 😀', 'Ahoj ', 'Ahoj 😀!').text, 'Ahoj ⟦druhá verze: Ahoj 😀!⟧ ');
 }
 {
   // Values that are not free text: one value, a conflict -> local (never a mix)
@@ -306,7 +310,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   (r.bible.entities[0] as { kind: string }).kind = 'prop';
   (l.bible.entities[0] as { aliases: string[] }).aliases.push('Petrík');
   (r.bible.entities[0] as { aliases: string[] }).aliases.push('Pepa');
-  const m = normalizeProject(merge3(nb, l, r));
+  const m = normalizeProject(merge3(nb, l, r).project);
   const where = m.schedule.days.filter((d) => d.items.some((x) => x.id === 's1')).map((d) => d.id);
   eq('strip moved to different days on both sides: in exactly one day (local)', where, ['d2']);
   eq('date and call time: the local value, valid (not a mix, not emptied)', [m.schedule.days[0].date, m.schedule.days[0].callTime], ['2026-11-22', '05:30']);
@@ -323,7 +327,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   l.notes[0].replies = l.notes[0].replies.filter((x) => (x as { id: string }).id !== 'r1');
   r.notes[0].replies.push({ id: 'r3', author: 'B', text: '3', created: '' } as never);
   l.notes[0].text = 'změněno lokálně';
-  const m = merge3(nb, l, r);
+  const m = merge3(nb, l, r).project;
   eq('replies: deleted on one side, added on the other -> [r2, r3]', m.notes[0].replies.map((x) => (x as { id: string }).id), ['r2', 'r3']);
   eq('mergeJson merges a free-text field against its base', mergeJson({ text: 'A B C' }, { text: 'a B C' }, { text: 'A B c' }), { text: 'a B c' });
   eq('mergeJson: a non-text string (id, date) is one value – local', mergeJson({ day: 'd1' }, { day: 'd2' }, { day: 'd3' }), { day: 'd2' });
@@ -340,13 +344,13 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   r.blocks[1].color = '#222222';
   l.blocks.push(B('nn', 'action', 'Nový.'));
   r.blocks.push(B('nn', 'dialogue', 'Nový.'));
-  const m = merge3(base, l, r);
+  const m = merge3(base, l, r).project;
   eq('type / colour changed differently on both sides -> local; new on both with other types -> local', [m.blocks[1].type, m.blocks[1].color, m.blocks.find((b) => b.id === 'nn')?.type], ['dialogue', '#111111', 'action']);
   const l2 = clone(base);
   const r2 = clone(base);
   l2.blocks.splice(1, 1); // local deletes a1
   r2.blocks[1].text = 'Petr sedí u okna – upraveno.';
-  eq('an element deleted on one side and edited on the other: deleted (D-035)', merge3(base, l2, r2).blocks.some((b) => b.id === 'a1'), false);
+  eq('an element deleted on one side and edited on the other: deleted (D-035)', merge3(base, l2, r2).project.blocks.some((b) => b.id === 'a1'), false);
 }
 {
   // Long texts: a big rewrite on one side and a small fix on the other – nothing lost, fast
@@ -407,7 +411,8 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
       if (!inL && !inR) continue; // deleted again on the side that typed it (intermediate state)
       const c = count(res.text, t);
       if (c === 0) lost++;
-      if (c > 1) dup++;
+      // D-063: the text outside markers (the kept version) never repeats a typed token.
+      if (count(stripMarkers(res.text), t) > 1) dup++;
     }
     for (const tok of b) {
       const ch = tok[0];
@@ -420,10 +425,8 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
     void inserted;
   }
   eq('fuzz 600 (unique tokens): no inserted token lost', lost, 0);
-  // Known limit (docs/status.md): several overlapping edits in one place on both sides can still
-  // repeat a typed word (never lose one). Kept rare; the realistic cases above must never repeat.
-  console.log(`     (fuzz: repeated inserted tokens in ${dup} of 600 cases)`);
-  eq('fuzz 600: a typed token repeated in at most 2 % of the (adversarial) cases', dup <= 12, true);
+  // D-063: conflicts are markers – the kept text never repeats a typed token (the old known limit is gone).
+  eq('fuzz 600: a typed token never repeated in the kept text', dup, 0);
   eq('fuzz 600: a base token kept by both sides is there (once without a conflict)', baseLost, 0);
   eq('fuzz 600: symmetric (same conflict flag; same result without a conflict)', asym, 0);
 }
@@ -431,31 +434,27 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
 // ==================================================================== G4 round 2: proofreading, deletions, whole words (both orders)
 {
   const cases: [string, string, string, string][] = [
-    ['Petrr jde domů', 'Petr jde domů', 'Petrr, jde domů', 'Petr, jde domů'],
-    ['Petr jdee', 'Petr jde', 'Petr jdee domů.', 'Petr jde domů.'],
+    // D-063: '!' = changed differently in the same / a neighbouring place -> marker, local first.
+    ['Petrr jde domů', 'Petr jde domů', 'Petrr, jde domů', '!'],
+    ['Petr jdee', 'Petr jde', 'Petr jdee domů.', '!'],
     ['Ptr šl domů.', 'Petr šel domů.', 'Petr šl domů.', 'Petr šel domů.'],
     ['Ptr šl domů.', 'Petr šel domů.', 'Ptr šel domů.', 'Petr šel domů.'],
     ['Ptr jdee domů.', 'Petr jde domů.', 'Petr jdee domů.', 'Petr jde domů.'],
-    ['Petr přijde a sedne si.', 'Petr přijde. Sedne si.', 'Petr vejde a sedne si.', 'Petr vejde. Sedne si.'],
-    ['Petr velmi rychle běží.', 'Petr rychle běží.', 'Petr velmi běží.', 'Petr běží.'],
-    ['a b c d', 'a c d', 'a b d', 'a d'],
-    ['Petr velmi rychle běží.', 'Petr rychle běží.', 'Petr velmi pomalu běží.', 'Petr pomalu běží.'],
-    ['Jde', 'Jde domů', 'Jdeme', 'Jdeme domů'],
-    ['Petr', 'Petr Novák', 'Petra', 'Petra Novák'],
+    ['Petr přijde a sedne si.', 'Petr přijde. Sedne si.', 'Petr vejde a sedne si.', '!'],
+    ['Petr velmi rychle běží.', 'Petr rychle běží.', 'Petr velmi běží.', '!'],
+    ['a b c d', 'a c d', 'a b d', '!'],
+    ['Petr velmi rychle běží.', 'Petr rychle běží.', 'Petr velmi pomalu běží.', '!'],
+    ['Jde', 'Jde domů', 'Jdeme', '!'],
+    ['Petr', 'Petr Novák', 'Petra', '!'],
     ['Petr', 'Petr rád jde rychle domů.', 'Petr jde domů.', 'Petr rád jde rychle domů.'],
-    ['Petr', 'Pavel Novák', 'Petr Novák', 'Pavel Novák'],
-    ['', 'Petr jde domů', 'Petr jde ven', 'Petr jde domůven'],
-    ['', 'Jde domů.', 'Běží domů.', 'JdeBěží domů.'],
+    ['Petr', 'Pavel Novák', 'Petr Novák', '!'],
+    ['', 'Petr jde domů', 'Petr jde ven', '!'],
+    ['', 'Jde domů.', 'Běží domů.', '!'],
   ];
   const got = cases.map(([b, l, r]) => [mergeText(b, l, r).text, mergeText(b, r, l).text]);
-  eq('round 2: proofreading next to typing, deletions on both sides, whole words only – both orders', got, cases.map((c) => {
-    // a real conflict keeps both, local first – the swapped order has the other side first
-    if (c[0] === '' && c[1] === 'Petr jde domů') return [c[3], 'Petr jde vendomů'];
-    if (c[0] === '' && c[1] === 'Jde domů.') return [c[3], 'BěžíJde domů.'];
-    return [c[3], c[3]];
-  }));
-  eq('no part of a word is glued to another (e.g. "do" -> "k" vs "domů")', mergeText('Petr jde do', 'Petr jde k', 'Petr jde domů').text, 'Petr jde kdomů');
-  eq('a number is never made up from two (Den 1 -> 12 vs 3)', mergeText('Den 1', 'Den 12', 'Den 3').text, 'Den 123');
+  eq('round 2: merged when certain, else a marker with the other version – both orders', got, cases.map(([, l, r, x]) => (x === '!' ? [`${l} ⟦druhá verze: ${r}⟧`, `${r} ⟦druhá verze: ${l}⟧`] : [x, x])));
+  eq('no part of a word is glued to another (e.g. "do" -> "k" vs "domů")', mergeText('Petr jde do', 'Petr jde k', 'Petr jde domů').text, 'Petr jde k ⟦druhá verze: Petr jde domů⟧');
+  eq('a number is never made up from two (Den 1 -> 12 vs 3)', mergeText('Den 1', 'Den 12', 'Den 3').text, 'Den 12 ⟦druhá verze: Den 3⟧');
 }
 {
   // __proto__ in data never changes the prototype of the result

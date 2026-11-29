@@ -254,7 +254,7 @@ const store = new ProjectStore({
   applyMerged: (snapshot, merged) => {
     // Include whatever was typed while the merge was running.
     const cur = currentProject();
-    const result = sameContent(cur, snapshot) ? merged : merge3(snapshot, cur, merged);
+    const result = sameContent(cur, snapshot) ? merged : merge3(snapshot, cur, merged).project;
     applyRemoteProject(result);
     state.project.rev = result.rev;
   },

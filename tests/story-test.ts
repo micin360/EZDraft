@@ -168,7 +168,7 @@ eq('lane filter', beatsByAct(board, (x) => x.laneId === Bl.id).map((g) => g.beat
   const r = clone(p);
   newBeat(l.beatBoard, 'lane1', 50, { title: 'L' });
   r.beatBoard.acts[1].name = 'Konfrontace';
-  const merged = merge3(p, l, r);
+  const merged = merge3(p, l, r).project;
   eq('merge3 keeps both', [merged.beatBoard.beats.some((y) => y.title === 'L'), merged.beatBoard.acts[1].name], [true, 'Konfrontace']);
 }
 

@@ -126,7 +126,7 @@ eq('csv quoting', q.split('\r\n').find((r) => r.includes('Kniha')), 'Above-the-l
   const r = clone(base);
   l.budget.currency = 'EUR';
   r.budget.items.push(newItem('post', { description: 'Hudba', rate: 50000 }));
-  const m = merge3(base, l, r);
+  const m = merge3(base, l, r).project;
   eq('merge3 keeps both', [m.budget.currency, m.budget.items.some((i) => i.description === 'Hudba')], ['EUR', true]);
 }
 

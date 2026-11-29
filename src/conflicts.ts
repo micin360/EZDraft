@@ -106,3 +106,49 @@ export function addConflicts(p: Project, add: MergeConflict[]): void {
 export function applySharedConflicts(dst: Project, src: Project): void {
   addConflicts(dst, src.mergeConflicts ?? []);
 }
+
+// ------------------------------------------------------------------ markers in text (D-037, D-063)
+
+/**
+ * A conflict marker in a text: `⟦druhá verze: …⟧` (also `{{druhá verze: …}}`, any case, NFD).
+ * Group 1 / 2: the other version. The ⟦ form never contains ⟧ (formatMarker picks the other form).
+ */
+const MARKER_SRC = '⟦\\s*druh(?:á|a\\u0301|a)\\s+verze\\s*:\\s*([^⟧]*?)\\s*⟧|\\{\\{\\s*druh(?:á|a\\u0301|a)\\s+verze\\s*:\\s*([\\s\\S]*?)\\s*\\}\\}';
+export const markerRe = (): RegExp => new RegExp(MARKER_SRC, 'giu');
+const MARKER_ONE = new RegExp(`^(?:${MARKER_SRC})$`, 'iu');
+
+/** Whether a token is one whole marker. */
+export function isMarker(t: string): boolean {
+  return MARKER_ONE.test(t);
+}
+
+/** The markers of a text: where, and the other version each holds. */
+export function findMarkers(text: string): { start: number; end: number; other: string }[] {
+  const out: { start: number; end: number; other: string }[] = [];
+  for (const m of text.matchAll(markerRe())) out.push({ start: m.index!, end: m.index! + m[0].length, other: m[1] ?? m[2] ?? '' });
+  return out;
+}
+
+/** The other version of one marker token. */
+export function markerOther(t: string): string {
+  const m = MARKER_ONE.exec(t);
+  return m ? (m[1] ?? m[2] ?? '') : '';
+}
+
+/** A marker holding `other` (empty = the other side deleted it). */
+export function formatMarker(other: string): string {
+  if (!other.includes('⟧')) return `⟦druhá verze: ${other}⟧`;
+  if (!other.includes('}}')) return `{{druhá verze: ${other}}}`;
+  return `⟦druhá verze: ${other.replace(/⟧/g, ']')}⟧`; // both brackets in it: only the marker loses one (the record keeps it)
+}
+
+/** The text without its markers (and the space before each) – what is printed / exported. */
+export function stripMarkers(text: string): string {
+  return text.replace(new RegExp(`[ \\t]?(?:${MARKER_SRC})`, 'giu'), '');
+}
+
+/** Text compared as the same version (NFC, white space). */
+export function sameVersion(a: string, b: string): boolean {
+  const n = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim();
+  return n(a) === n(b);
+}

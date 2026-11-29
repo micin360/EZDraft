@@ -97,7 +97,7 @@ const withList = (list: MergeConflict[] | undefined) => {
   L.mergeConflicts = [x1];
   const R = clone(b0);
   R.mergeConflicts = [x2];
-  eq('merge3 chooses as union does (both orders)', [JSON.stringify(merge3(b0, L, R).mergeConflicts) === JSON.stringify(unionConflicts([x1], [x2])), JSON.stringify(merge3(b0, R, L).mergeConflicts) === JSON.stringify(unionConflicts([x1], [x2]))], [true, true]);
+  eq('merge3 chooses as union does (both orders)', [JSON.stringify(merge3(b0, L, R).project.mergeConflicts) === JSON.stringify(unionConflicts([x1], [x2])), JSON.stringify(merge3(b0, R, L).project.mergeConflicts) === JSON.stringify(unionConflicts([x1], [x2]))], [true, true]);
   const r1 = rec('mct001', 'resolved', { res: { how: 'kept' } });
   const r2 = rec('mct001', 'resolved', { res: { how: 'other' } });
   eq('union: different resolution details -> the same in both orders', [unionConflicts([r1], [r2])![0].res, unionConflicts([r2], [r1])![0].res], [{ how: 'kept' }, { how: 'kept' }]);
@@ -200,27 +200,27 @@ for (const first of ['A', 'B']) {
   local.mergeConflicts = [rec('mcb001', 'open'), rec('mcl001', 'open')];
   remote.mergeConflicts = [rec('mcb001', 'resolved', { res: { how: 'other' } }), rec('mcr001', 'open')];
   for (const [name, m] of [
-    ['local, remote', merge3(base, local, remote)],
-    ['remote, local', merge3(base, remote, local)],
+    ['local, remote', merge3(base, local, remote).project],
+    ['remote, local', merge3(base, remote, local).project],
   ] as const) {
     eq(`merge (${name}): union, later state`, states(m.mergeConflicts), ['mcb001:resolved', 'mcl001:open', 'mcr001:open']);
   }
   // A side saved by an older version (no list): nothing lost
   const oldSide = clone(base);
   delete oldSide.mergeConflicts;
-  eq('merge with a side without the list: the base\'s and the other side\'s records stay', states(merge3(base, oldSide, local).mergeConflicts), ['mcb001:open', 'mcl001:open']);
+  eq('merge with a side without the list: the base\'s and the other side\'s records stay', states(merge3(base, oldSide, local).project.mergeConflicts), ['mcb001:open', 'mcl001:open']);
   // Gone beats resolved, both orders
   const g = clone(base);
   g.mergeConflicts = [{ id: 'mcb001', state: 'gone' }];
   const r2 = clone(base);
   r2.mergeConflicts = [rec('mcb001', 'resolved')];
-  eq('merge: gone beats resolved (both orders)', [states(merge3(base, g, r2).mergeConflicts), states(merge3(base, r2, g).mergeConflicts)], [['mcb001:gone'], ['mcb001:gone']]);
+  eq('merge: gone beats resolved (both orders)', [states(merge3(base, g, r2).project.mergeConflicts), states(merge3(base, r2, g).project.mergeConflicts)], [['mcb001:gone'], ['mcb001:gone']]);
   // New on both sides with a different time: local, not a mix
   const b0 = newProject();
   const l3 = withList([rec('mcn001', 'open', { at: '2026-11-29T10:00:00.000Z', by: 'Jana' })]);
   const r3 = withList([rec('mcn001', 'open', { at: '2026-11-29T11:00:00.000Z', by: 'Petr' })]);
-  const m3 = merge3(b0, l3, r3).mergeConflicts![0];
-  const m3r = merge3(b0, r3, l3).mergeConflicts![0];
+  const m3 = merge3(b0, l3, r3).project.mergeConflicts![0];
+  const m3r = merge3(b0, r3, l3).project.mergeConflicts![0];
   eq('merge: the same record found on both sides -> one of them whole (not mixed), the same in both orders', [m3.at, m3.by, m3.kept, JSON.stringify(m3r) === JSON.stringify(m3)], ['2026-11-29T10:00:00.000Z', 'Jana', 'Moje.', true]);
   // Base has the record; each side changes another field -> one side whole, never a mix
   const bb = withList([rec('mcm001', 'open', { at: '2026-11-29T09:00:00.000Z', by: 'X' })]);
@@ -228,7 +228,7 @@ for (const first of ['A', 'B']) {
   ll.mergeConflicts![0].at = '2026-11-29T12:00:00.000Z';
   const rr = clone(bb);
   rr.mergeConflicts![0].by = 'Y';
-  const mm = merge3(bb, ll, rr).mergeConflicts![0];
+  const mm = merge3(bb, ll, rr).project.mergeConflicts![0];
   eq('merge: different fields changed on each side -> one side whole, not mixed', [mm.at === '2026-11-29T12:00:00.000Z' && mm.by === 'Y'], [false]);
   // Projects without any list: no section
   eq('merge without lists: no section', 'mergeConflicts' in merge3(newProject(), newProject(), newProject()), false);

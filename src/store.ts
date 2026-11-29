@@ -149,7 +149,7 @@ export async function deliverDriveSnapshot(
     const remote = await io.read(fileId);
     if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
       const snapshot = parse(content);
-      const merged = merge3(parse(base.content), snapshot, parse(remote));
+      const merged = merge3(parse(base.content), snapshot, parse(remote)).project;
       upload = withNotes(JSON.stringify(merged), notes);
       queued = await recordDriveMerge(fileId, content, remote, remoteVersion, upload);
       // A newer snapshot was saved while merging: it is merged on the next run instead (this one
@@ -579,7 +579,7 @@ export class ProjectStore {
         const disk = await readTextFile(path);
         // Only a real difference is merged and reported (not e.g. another window saving the same content).
         if (disk !== base.content && !sameShared(parse(disk), p)) {
-          toWrite = merge3(parse(base.content), p, parse(disk));
+          toWrite = merge3(parse(base.content), p, parse(disk)).project;
           // From now on the file's content is merged in: it is the base. If writing fails, the next
           // save writes the merged project without merging the same change again (D-037, K0).
           this.host.applyMerged(p, toWrite);
