@@ -203,7 +203,15 @@ const stripboard = new Stripboard($('#schedule-view'), {
   readOnly: isReadOnly,
   exportPdf: (dayId) => {
     refresh();
-    openScheduleExport(() => ({ project: withoutMarkers(currentProject()), scenes: state.scenes }), (m) => void notify(m), dayId);
+    openScheduleExport(
+      () => {
+        // Without conflict markers (D-063) – the scenes' descriptions too.
+        const out = withoutMarkers(currentProject());
+        return { project: out, scenes: getScenes(out.blocks, out.sceneLock) };
+      },
+      (m) => void notify(m),
+      dayId,
+    );
   },
 });
 
@@ -256,10 +264,10 @@ const store = new ProjectStore({
     const cur = currentProject();
     const res = sameContent(cur, snapshot) ? null : merge3(snapshot, cur, merged);
     const result = res ? res.project : merged;
-    if (res) void storeDeviceOnly(res.report);
     applyRemoteProject(result);
     state.project.rev = result.rev;
-    return res?.report.total ?? 0;
+    // The store keeps what this merge holds on the device only and counts its conflicts.
+    return res?.report;
   },
   saveConflictCopy: async (p) => !!(await saveConflictCopyFile(p, 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')),
 });
@@ -298,11 +306,12 @@ const cloud = new CloudController({
     if (!cloud.isGuest) store.changed(store.loc.kind === 'drive' ? 5000 : undefined);
   },
   saveConflictCopy: async (p) => {
-    const name = await saveConflictCopyFile(p);
+    const kept = await saveConflictCopyFile(p);
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
-    // state is shown, then sent and saved. Only into the project that was copied.
-    if (name && state.project === p) addConflicts(p, [sharedCopyConflict(p.share?.pid ?? '', name, JSON.stringify({ ...p, share: undefined }))]);
-    return !!name;
+    // state is shown, then sent and saved. Only into the project that was copied; the id from the
+    // content that was written.
+    if (kept && state.project === p) addConflicts(p, [sharedCopyConflict(p.share?.pid ?? '', kept.name, kept.content)]);
+    return !!kept;
   },
 
 });
@@ -611,7 +620,7 @@ function loadProject(p: Project) {
 }
 
 /** A version that can't be merged automatically kept as its own project – never lost. Its name, or null. */
-async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.'): Promise<string | null> {
+async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.'): Promise<{ name: string; content: string } | null> {
   const name = `${store.name} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
   try {
     const copy = JSON.parse(JSON.stringify(p)) as Project;
@@ -626,7 +635,7 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
     } else {
       downloadText(sanitizeName(name) + '.aidraft.json', JSON.stringify(copy, null, 2));
     }
-    return sanitizeName(name);
+    return { name: sanitizeName(name), content: JSON.stringify(copy) };
   } catch (e) {
     void notify(`Konfliktní kopii se nepodařilo uložit.\n${errMsg(e)}`);
     return null;
@@ -1021,7 +1030,8 @@ async function removeScene(index: number) {
 async function cmdExportTeam() {
   try {
     refresh();
-    const md = teamReport(currentProject(), state.scenes, editor.blockOrder());
+    const out = withoutMarkers(currentProject()); // exported without conflict markers (D-063)
+    const md = teamReport(out, getScenes(out.blocks, out.sceneLock), editor.blockOrder());
     const base = suggestName('json').replace(/\.json$/, '');
     await saveTextFile(`${base} – podklady pro tým.md`, md, { name: 'Markdown (.md)', extensions: ['md'] });
   } catch (e) {

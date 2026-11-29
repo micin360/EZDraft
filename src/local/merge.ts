@@ -296,11 +296,17 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const long = m.type === 'action' || m.type === 'dialogue';
     const t = mergeJson(o?.text ?? '', l.text, r.text, long ? 'text' : 'short', { ...blockCtx(m.id, 'text'), scope: long ? 'beats' : '' });
     m.text = typeof t === 'string' ? t : l.text;
-    // Revision marks are the local side's: they follow the merged text (inserted text and markers
-    // are not attributed to a revision).
-    const br = merged.revisions.marks[m.id];
-    if (br && m.text !== l.text) {
-      const moved = applyEdit(br, l.text, m.text, null);
+    // Revision marks follow the merged text (inserted text and markers are not attributed to a
+    // revision) – moved from the text of the side whose marks were taken: the other side's when only
+    // it changed them (they already fit its text), else the local side's.
+    const lm = local.revisions.marks[m.id];
+    const rm = remote.revisions.marks[m.id];
+    const bm = base.revisions.marks[m.id];
+    const fromRemote = same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null);
+    const br = fromRemote ? rm : merged.revisions.marks[m.id];
+    const from = fromRemote ? r.text : l.text;
+    if (br && m.text !== from) {
+      const moved = applyEdit(br, from, m.text, null);
       if (moved) merged.revisions.marks[m.id] = moved;
       else delete merged.revisions.marks[m.id];
     }

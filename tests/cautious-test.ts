@@ -345,6 +345,7 @@ eq('notice: an image only on this device -> never "nothing was lost"', [/nic se 
   // Merge: revision marks of the local side follow the merged text
   const b = clone(base);
   b.blocks[1].text = 'Petr sedí. Čeká na Janu.';
+  b.revisions.list = [{ id: 'r1', colorIndex: 0, name: 'Modrá', date: '2026-11-01', locked: false }];
   const l = clone(b);
   const r = clone(b);
   l.blocks[1].text = 'Petr stojí. Čeká na Janu.';
@@ -354,6 +355,53 @@ eq('notice: an image only on this device -> never "nothing was lost"', [/nic se 
   const m = merge3(b, l, r, { now: NOW }).project;
   const [s0, e0] = m.revisions.marks.a1.m[0];
   eq('merge with a marker: the revision mark still covers its text', m.blocks[1].text.slice(s0, e0), 'Čeká na Janu.');
+}
+
+// ------------------------------------------------------------------ G4 K2b/K2c
+{
+  // T1: only the other side changed the revision marks (it typed before them): they fit its text
+  const b = clone(base);
+  b.blocks[1].text = 'Petr sedí. Čeká na Janu.';
+  b.revisions.list = [{ id: 'r1', colorIndex: 0, name: 'Modrá', date: '2026-11-01', locked: false }];
+  b.revisions.marks.a1 = { m: [[11, 24, 'r1']] };
+  const l = clone(b);
+  const r = clone(b);
+  l.blocks[3].text = 'Ahoj, Jano.'; // the local side changed another element
+  r.blocks[1].text = 'Petr dlouho sedí. Čeká na Janu.';
+  r.revisions.marks.a1 = { m: [[18, 31, 'r1']] };
+  const m = merge3(b, l, r, { now: NOW }).project;
+  const [s0, e0] = m.revisions.marks.a1.m[0];
+  eq('revisions changed only on the other side: still cover their text', m.blocks[1].text.slice(s0, e0), 'Čeká na Janu.');
+  // T2: merged again with what was typed meanwhile elsewhere (applyMerged) – unchanged marks
+  const b2 = clone(base);
+  b2.blocks[1].text = 'Petr sedí. Čeká na Janu.';
+  b2.revisions.list = [{ id: 'r1', colorIndex: 0, name: 'Modrá', date: '2026-11-01', locked: false }];
+  const l2 = clone(b2);
+  const r2 = clone(b2);
+  l2.blocks[1].text = 'Petr stojí. Čeká na Janu.';
+  r2.blocks[1].text = 'Petr leží. Čeká na Janu.';
+  const at = l2.blocks[1].text.indexOf('Čeká');
+  l2.revisions.marks.a1 = { m: [[at, at + 13, 'r1']] };
+  const first = merge3(b2, l2, r2, { now: NOW }).project;
+  const cur = clone(l2);
+  cur.blocks[3].text = 'Ahoj, Jano.';
+  const second = merge3(l2, cur, first, { now: NOW }).project;
+  const [s1, e1] = second.revisions.marks.a1.m[0];
+  eq('merged twice (typing elsewhere meanwhile): the revision still covers its text', second.blocks[1].text.slice(s1, e1), 'Čeká na Janu.');
+}
+{
+  // T6: two markers in one element, a revision across a marker; every longer text cleaned; the project unchanged
+  const p = clone(base);
+  p.blocks[1].text = 'Jde. ⟦druhá verze: Běží.⟧ Sedne si. ⟦druhá verze: Lehne si.⟧ Konec.';
+  const at = p.blocks[1].text.indexOf('Sedne');
+  p.revisions.marks.a1 = { m: [[at, p.blocks[1].text.length, 'r1']] };
+  const before = JSON.stringify(p);
+  p.notes.push({ id: 'n1', blockId: 'a1', start: 0, end: 1, quote: 'J', text: 'Pozn. ⟦druhá verze: X.⟧', tag: '', author: '', replies: [{ id: 'rp', author: '', text: 'Odp. ⟦druhá verze: Y.⟧', at: 1 }] } as never);
+  const out = withoutMarkers(p, (m, a, b) => applyEdit(m as never, a, b, null));
+  const [s0, e0] = out.revisions.marks.a1.m[0];
+  eq('two markers removed, the revision covers the same words', [out.blocks[1].text, out.blocks[1].text.slice(s0, e0)], ['Jde. Sedne si. Konec.', 'Sedne si. Konec.']);
+  eq('notes and replies cleaned too', [(out.notes[0] as { text: string }).text, (out.notes[0] as unknown as { replies: { text: string }[] }).replies[0].text], ['Pozn.', 'Odp.']);
+  eq('the project itself unchanged', JSON.stringify({ ...p, notes: [] }) === before, true);
 }
 
 // ------------------------------------------------------------------ mergeText helpers

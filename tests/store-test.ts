@@ -1430,7 +1430,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     upload: async (_i: string, c: string) => ((up = c), { version: '3' }),
     copy: async (_n: string, c: string) => void copied.push(c),
   });
-  eq('K2c Drive overflow: the other version copied whole once, the summary in the list', [copied.length, (JSON.parse(copied[0] ?? '{"blocks":[]}') as Project).blocks[0]?.text, ((JSON.parse(up) as Project).mergeConflicts ?? []).some((c) => c.kind === 'summary')], [1, 'PRAVÁ0', true]);
+  eq('K2c Drive overflow: the other version copied whole once, the summary and the copy in the list', [copied.length, (JSON.parse(copied[0] ?? '{"blocks":[]}') as Project).blocks[0]?.text, ((JSON.parse(up) as Project).mergeConflicts ?? []).some((c) => c.kind === 'summary'), ((JSON.parse(up) as Project).mergeConflicts ?? []).some((c) => c.kind === 'copy')], [1, 'PRAVÁ0', true, true]);
   await syncQueue.discard('drive-save', 'dOv');
 }
 
