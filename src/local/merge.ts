@@ -18,6 +18,7 @@ import * as Y from 'yjs';
 import { CONFLICT_LIMITS, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { mergeMarked, mergeShort } from './mergetext';
+import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 
 // ------------------------------------------------------------------ text
@@ -295,6 +296,14 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const long = m.type === 'action' || m.type === 'dialogue';
     const t = mergeJson(o?.text ?? '', l.text, r.text, long ? 'text' : 'short', { ...blockCtx(m.id, 'text'), scope: long ? 'beats' : '' });
     m.text = typeof t === 'string' ? t : l.text;
+    // Revision marks are the local side's: they follow the merged text (inserted text and markers
+    // are not attributed to a revision).
+    const br = merged.revisions.marks[m.id];
+    if (br && m.text !== l.text) {
+      const moved = applyEdit(br, l.text, m.text, null);
+      if (moved) merged.revisions.marks[m.id] = moved;
+      else delete merged.revisions.marks[m.id];
+    }
     const syn = mergeJson(o?.synopsis ?? '', l.synopsis ?? '', r.synopsis ?? '', 'text', { ...blockCtx(m.id, 'synopsis'), scope: 'beats' });
     if (typeof syn === 'string' && syn) m.synopsis = syn;
     else delete m.synopsis;

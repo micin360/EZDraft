@@ -55,6 +55,8 @@ export interface StoreHost {
    * many new conflicts that second merge found (and stores what they keep on the device only).
    */
   applyMerged(snapshot: Project, merged: Project): number | void;
+  /** Keeps a whole version as its own project (a conflict copy); false = could not. */
+  saveConflictCopy?(p: Project): Promise<boolean>;
 }
 
 const AUTOSAVE_DELAY = 1500;
@@ -156,6 +158,8 @@ export async function deliverDriveSnapshot(
       report = res.report;
       // Other versions kept on this device only: stored before the merge is recorded (K2b).
       await storeDeviceOnly(res.report);
+      // More conflicts than records (D-063): the other side's whole version kept as a copy first.
+      if (res.report.overflow) await keepOverflowCopy(fileId, remote, remoteVersion, io);
       upload = withNotes(JSON.stringify(merged), notes);
       queued = await recordDriveMerge(fileId, content, remote, remoteVersion, upload);
       // A newer snapshot was saved while merging: it is merged on the next run instead (this one
@@ -188,6 +192,21 @@ export async function deliverDriveSnapshot(
  */
 export async function storeDeviceOnly(report: MergeReport): Promise<void> {
   for (const d of report.deviceOnly) await putDoc({ key: `cimg:${d.id}`, content: d.value });
+}
+
+/** The version on Drive kept whole as a conflict copy (more conflicts than records), once per version. */
+async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: string, io: DriveIO): Promise<void> {
+  const made = `${fileId}@${remoteVersion}`;
+  if (conflictCopies.has(made)) return;
+  let title = 'Projekt';
+  try {
+    title = parse(remote).meta.title || title;
+  } catch {
+    /* kept as it is */
+  }
+  const name = sanitizeName(`${title} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
+  await (io.copy ?? createDriveProject)(name, withoutShare(remote));
+  conflictCopies.add(made);
 }
 
 /** Records of conflict copies not yet uploaded, also in memory (if the device storage failed). */
@@ -596,6 +615,11 @@ export class ProjectStore {
           const res = merge3(parse(base.content), p, parse(disk));
           toWrite = res.project;
           await storeDeviceOnly(res.report);
+          // More conflicts than records (D-063): the other version kept whole as its own project
+          // first; if that fails nothing is written (tried again with the next save).
+          if (res.report.overflow && this.host.saveConflictCopy && !(await this.host.saveConflictCopy(parse(disk)))) {
+            throw new Error('druhou verzi se nepodařilo uložit jako konfliktní kopii');
+          }
           // From now on the file's content is merged in: it is the base. If writing fails, the next
           // save writes the merged project without merging the same change again (D-037, K0).
           const more = this.host.applyMerged(p, toWrite) || 0;

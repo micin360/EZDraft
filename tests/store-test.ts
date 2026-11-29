@@ -1413,6 +1413,27 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await syncQueue.discard('drive-save', 'dImg');
 }
 
+// K2c: more conflicts than records on Drive – the version on Drive kept whole as a copy first
+{
+  const many = projectNamed('Mnoho', 'X.');
+  many.blocks = Array.from({ length: 230 }, (_v, i) => ({ id: `c${i}`, type: 'character' as const, text: `JMÉNO${i}` }));
+  const mine = JSON.parse(JSON.stringify(many)) as Project;
+  const theirs = JSON.parse(JSON.stringify(many)) as Project;
+  mine.blocks.forEach((b, i) => (b.text = `LEVÁ${i}`));
+  theirs.blocks.forEach((b, i) => (b.text = `PRAVÁ${i}`));
+  await putDoc({ key: 'base:drive:dOv', content: JSON.stringify(many), version: '1' });
+  const copied: string[] = [];
+  let up = '';
+  await deliverDriveSnapshot('dOv', JSON.stringify(mine), {
+    version: async () => '2',
+    read: async () => JSON.stringify(theirs),
+    upload: async (_i: string, c: string) => ((up = c), { version: '3' }),
+    copy: async (_n: string, c: string) => void copied.push(c),
+  });
+  eq('K2c Drive overflow: the other version copied whole once, the summary in the list', [copied.length, (JSON.parse(copied[0] ?? '{"blocks":[]}') as Project).blocks[0]?.text, ((JSON.parse(up) as Project).mergeConflicts ?? []).some((c) => c.kind === 'summary')], [1, 'PRAVÁ0', true]);
+  await syncQueue.discard('drive-save', 'dOv');
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

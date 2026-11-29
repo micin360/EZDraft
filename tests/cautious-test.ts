@@ -1,5 +1,6 @@
 // Cautious merge (D-063, K2a): markers in longer texts, records, limits, idempotence.
-import { findMarkers, formatMarker, stripMarkers, valueConflictId, valueHash } from '../src/conflicts';
+import { findMarkers, formatMarker, stripMarkers, valueConflictId, valueHash, withoutMarkers } from '../src/conflicts';
+import { applyEdit } from '../src/revisions';
 import { merge3, mergeNotice, mergeText } from '../src/local/merge';
 import { Block, newProject, Project } from '../src/types';
 
@@ -323,6 +324,37 @@ eq('a version with ⟧ ending in }: read back whole', findMarkers('A ' + formatM
 eq('notice: no conflict -> nothing lost', mergeNotice('file', 0), 'Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny – nic se neztratilo.');
 eq('notice: 1 / 3 places (Czech plural), the marker named', [/na 1 místě/.test(mergeNotice('drive', 1)), /na 3 místech/.test(mergeNotice('drive', 3)), /⟦druhá verze/.test(mergeNotice('drive', 1))], [true, true, true]);
 eq('notice: an image only on this device -> never "nothing was lost"', [/nic se neztratilo/i.test(mergeNotice('file', 1, 1)), /jen v tomto zařízení/.test(mergeNotice('file', 1, 1))], [false, true]);
+
+// ------------------------------------------------------------------ K2c: print / export without markers, revisions
+{
+  const p = clone(base);
+  p.blocks[1].text = 'Petr sedí. ⟦druhá verze: Petr stojí.⟧ Čeká na Janu.';
+  p.blocks[1].synopsis = 'Úvod. {{druhá verze: Jiný úvod.}}';
+  p.beatBoard.beats.push({ id: 'k1', title: 'K', text: 'Karta. ⟦druhá verze: Jiná.⟧', color: '', laneId: p.beatBoard.lanes[0].id, start: 0, length: 5, comments: [] });
+  // A revision mark on "Čeká na Janu." (after the marker)
+  const at = p.blocks[1].text.indexOf('Čeká');
+  p.revisions.marks.a1 = { m: [[at, at + 'Čeká na Janu.'.length, 'r1']] };
+  const shift = (m: unknown, a: string, b: string) => applyEdit(m as never, a, b, null);
+  const out = withoutMarkers(p, shift);
+  eq('printed / exported text: the kept version, no markers', [out.blocks[1].text, out.blocks[1].synopsis, out.beatBoard.beats[0].text], ['Petr sedí. Čeká na Janu.', 'Úvod.', 'Karta.']);
+  const [s0, e0] = out.revisions.marks.a1.m[0];
+  eq('… a revision mark still covers its text', out.blocks[1].text.slice(s0, e0), 'Čeká na Janu.');
+  eq('… the project itself unchanged', p.blocks[1].text.includes('⟦'), true);
+}
+{
+  // Merge: revision marks of the local side follow the merged text
+  const b = clone(base);
+  b.blocks[1].text = 'Petr sedí. Čeká na Janu.';
+  const l = clone(b);
+  const r = clone(b);
+  l.blocks[1].text = 'Petr stojí. Čeká na Janu.';
+  r.blocks[1].text = 'Petr leží. Čeká na Janu.';
+  const at = l.blocks[1].text.indexOf('Čeká');
+  l.revisions.marks.a1 = { m: [[at, at + 'Čeká na Janu.'.length, 'r1']] };
+  const m = merge3(b, l, r, { now: NOW }).project;
+  const [s0, e0] = m.revisions.marks.a1.m[0];
+  eq('merge with a marker: the revision mark still covers its text', m.blocks[1].text.slice(s0, e0), 'Čeká na Janu.');
+}
 
 // ------------------------------------------------------------------ mergeText helpers
 eq('mergeText: conflict flag', [mergeText('Jde.', 'Šel.', 'Běží.').conflict, mergeText('Jde.', 'Šel.', 'Jde.').conflict], [true, false]);

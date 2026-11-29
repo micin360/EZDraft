@@ -154,3 +154,44 @@ export function sameVersion(a: string, b: string): boolean {
   const n = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim();
   return n(a) === n(b);
 }
+
+/**
+ * The project as printed / exported (D-063): markers left out of every longer text – the kept
+ * version only. Revision marks of a script element follow its text. The project itself is unchanged.
+ */
+export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string, to: string) => unknown): Project {
+  const has = (t: string | undefined) => !!t && /⟦|\{\{/.test(t) && findMarkers(t).length > 0;
+  const out = JSON.parse(JSON.stringify(p)) as Project;
+  const strip = (t: string) => stripMarkers(t);
+  for (const b of out.blocks) {
+    if (has(b.text)) {
+      // One marker at a time, so the revision marks move with each removed span.
+      let text = b.text;
+      for (let m = findMarkers(text)[0]; m; m = findMarkers(text)[0]) {
+        const start = m.start > 0 && /[ \t]/.test(text[m.start - 1]) ? m.start - 1 : m.start;
+        const next = text.slice(0, start) + text.slice(m.end);
+        if (shift && out.revisions.marks[b.id]) {
+          const moved = shift(out.revisions.marks[b.id], text, next);
+          if (moved) out.revisions.marks[b.id] = moved as never;
+          else delete out.revisions.marks[b.id];
+        }
+        text = next;
+      }
+      b.text = text;
+    }
+    if (has(b.synopsis)) b.synopsis = strip(b.synopsis!);
+  }
+  for (const k of out.beatBoard.beats) {
+    if (has(k.text)) k.text = strip(k.text);
+    for (const c of k.comments ?? []) if (has(c.text)) c.text = strip(c.text);
+  }
+  for (const n of out.notes as unknown as { text?: string; replies?: { text?: string }[] }[]) {
+    if (has(n.text)) n.text = strip(n.text!);
+    for (const r of n.replies ?? []) if (has(r.text)) r.text = strip(r.text!);
+  }
+  for (const e of out.bible.entities as unknown as { description?: string }[]) if (has(e.description)) e.description = strip(e.description!);
+  for (const l of out.bible.links as unknown as { note?: string }[]) if (has(l.note)) l.note = strip(l.note!);
+  for (const i of out.budget.items as unknown as { note?: string }[]) if (has(i.note)) i.note = strip(i.note!);
+  for (const d of out.schedule.days as unknown as { notes?: string }[]) if (has(d.notes)) d.notes = strip(d.notes!);
+  return out;
+}

@@ -9,6 +9,7 @@ import type { SceneInfo } from './scenes';
 import { budgetCsv, budgetLines, BudgetLine, BudgetSummary, formatMoney, formatNumber, newItem, parseAmount, shootingDayCount, summarize } from './budget';
 import { PageDoc, PageTable, printPages } from './printpages';
 import { ask, notify, saveTextFile } from './fileio';
+import { withoutMarkers } from './conflicts';
 
 export interface BudgetViewHost {
   project(): Project;
@@ -76,8 +77,9 @@ export class BudgetView {
     this.render();
   }
 
-  private compute(): { lines: BudgetLine[]; sum: BudgetSummary } {
-    const p = this.host.project();
+  /** `print`: as exported – notes without conflict markers (D-063). */
+  private compute(print = false): { lines: BudgetLine[]; sum: BudgetSummary } {
+    const p = print ? withoutMarkers(this.host.project()) : this.host.project();
     const lines = budgetLines(p, this.host.scenes());
     return { lines, sum: summarize(lines, shootingDayCount(p)) };
   }
@@ -407,7 +409,7 @@ export class BudgetView {
 
   private async exportCsv() {
     const p = this.host.project();
-    const { lines, sum } = this.compute();
+    const { lines, sum } = this.compute(true);
     const name = `${(p.meta.title || 'Rozpočet').replace(/[\\/:*?"<>|]/g, '')} – rozpočet.csv`;
     try {
       await saveTextFile(name, budgetCsv(lines, sum, this.budget.currency, p.meta.title), { name: 'CSV (Excel)', extensions: ['csv'] });
@@ -419,7 +421,7 @@ export class BudgetView {
   /** Report documents (also used by tests in the browser). */
   pdfDocs(): PageDoc[] {
     const p = this.host.project();
-    const { lines, sum } = this.compute();
+    const { lines, sum } = this.compute(true);
     const money = (n: number) => this.money(n);
     const title = p.meta.title || 'Bez názvu';
 
@@ -525,7 +527,7 @@ export class BudgetView {
   }
 
   private async exportPdf() {
-    const p = this.host.project();
+    const p = withoutMarkers(this.host.project()); // printed without conflict markers (D-063)
     await printPages(this.pdfDocs(), {
       paper: p.pageSize === 'letter' ? 'letter' : 'a4',
       orientation: 'portrait',
