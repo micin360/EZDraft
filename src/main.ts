@@ -637,7 +637,10 @@ async function beforeSwitch(): Promise<boolean> {
   if (state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {
     if (!(await ask('Projekt není uložený. Opravdu ho chcete zavřít?'))) return false;
   }
-  if (store.pending) await store.save();
+  // The last changes could not be saved (e.g. device storage full): ask, as when closing the app.
+  if (store.pending && !(await store.save()) && !(await ask(`Poslední změny se nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`))) {
+    return false;
+  }
   await cloud.leave();
   return true;
 }
@@ -1275,7 +1278,8 @@ window.addEventListener('resize', () => {
   }, 120);
 });
 window.addEventListener('beforeunload', (e) => {
-  if ((state.dirty || bibleView.isDirty()) && !isTauri()) e.preventDefault();
+  // Also a project on Drive whose last save failed ("⚠ Neuloženo").
+  if ((state.dirty || bibleView.isDirty() || (store.pending && store.error)) && !isTauri()) e.preventDefault();
 });
 
 if (isTauri()) {
