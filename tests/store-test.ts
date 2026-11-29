@@ -930,6 +930,77 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('K0 local: … the next save merges again – both changes in the file', [saved.blocks.some((b) => b.id === 'zz'), saved.blocks.some((b) => b.text === 'Moje.')], [true, true]);
 }
 
+// E2: opened offline – the unsent snapshot (newest) opens, not the older device copy
+{
+  const older = JSON.stringify(projectNamed('Offline', 'Starší kopie.'));
+  const newerP = projectNamed('Offline', 'Starší kopie.');
+  newerP.blocks.push({ id: 'e2n', type: 'action', text: 'Neodeslaná novější verze.' });
+  await putDoc({ key: 'cache:drive:dE', content: older });
+  await syncQueue.enqueue('drive-save', 'dE', JSON.stringify(newerP), true);
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  eq('E2: offline open shows the unsent newer snapshot', [await openFromDrive('dE'), where(), open.blocks.some((b) => b.id === 'e2n')], [null, 'drive:dE', true]);
+  await userEdits('Další úprava offline.');
+  const q = await outbox('dE');
+  const last = JSON.parse(q[q.length - 1]) as Project;
+  eq('E2: … an edit keeps the unsent changes (nothing dropped)', [last.blocks.some((b) => b.id === 'e2n'), last.blocks.some((b) => b.text === 'Další úprava offline.')], [true, true]);
+  await syncQueue.discard('drive-save', 'dE');
+}
+
+// Z4: opened online with an unsent snapshot – the base stays, delivery merges the remote changes
+{
+  const base = JSON.stringify(projectNamed('Online', 'Základ.'));
+  const remoteP = projectNamed('Online', 'Základ.');
+  remoteP.blocks.push({ id: 'z4r', type: 'action', text: 'Z druhého zařízení.' });
+  const remote = JSON.stringify(remoteP);
+  const mineP = projectNamed('Online', 'Základ.');
+  mineP.blocks.push({ id: 'z4m', type: 'action', text: 'Neodeslaná úprava.' });
+  const mine = JSON.stringify(mineP);
+  const uploads: string[] = [];
+  const copies: { name: string; content: string }[] = [];
+  let failCopy = true;
+  let version = '2';
+  const io = {
+    version: async () => version,
+    read: async () => remote,
+    upload: async (_id: string, c: string) => {
+      uploads.push(c);
+      version = String(Number(version) + 1);
+      return { version };
+    },
+    open: async (_id: string) => ({ file: { name: 'Online.aidraft.json', modifiedTime: new Date().toISOString(), version }, content: remote, folderId: 'f' }),
+    copy: async (name: string, content: string) => {
+      if (failCopy) throw new Error('Disk nedostupný');
+      copies.push({ name, content });
+    },
+  };
+  let shown = newProject();
+  const qz = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged(_s, m) { shown = m; } }, io);
+  connectivity.report(false); // set up without a delivery in between
+  const has = (c: string, id: string) => (JSON.parse(c) as Project).blocks.some((b) => b.id === id);
+
+  await putDoc({ key: 'base:drive:dZ', content: base, version: '1' });
+  await syncQueue.enqueue('drive-save', 'dZ', mine, true);
+  shown = normalizeProject(JSON.parse(await qz.openDrive('dZ')));
+  eq('Z4: opened online – the unsent snapshot shown, the base kept', [has(JSON.stringify(shown), 'z4m'), (await getDoc('base:drive:dZ'))?.version], [true, '1']);
+  connectivity.report(true);
+  for (let i = 0; i < 5 && (await outbox('dZ')).length; i++) await syncQueue.flush();
+  const fin = uploads[uploads.length - 1] ?? '{"blocks":[]}';
+  eq('Z4: … delivered merged – remote and unsent changes on Drive, nothing overwritten', [has(fin, 'z4r'), has(fin, 'z4m'), uploads.every((u) => has(u, 'z4r')), await outbox('dZ')], [true, true, true, []]);
+
+  // No base at all (storage failed before): the Drive version is kept as a conflict copy first
+  uploads.length = 0;
+  version = '2';
+  const d0 = dialogs.length;
+  await syncQueue.enqueue('drive-save', 'dN', mine, true);
+  await syncQueue.flush();
+  eq('no base: the copy fails – nothing uploaded, kept for a retry', [uploads.length, (await outbox('dN')).length > 0], [0, true]);
+  failCopy = false;
+  for (let i = 0; i < 5 && (await outbox('dN')).length; i++) await syncQueue.flush();
+  eq('no base: the Drive version kept as a "konflikt" project, mine uploaded, user told', [copies.length, copies[0]?.content === remote, /konflikt/.test(copies[0]?.name ?? ''), uploads[uploads.length - 1] === mine, dialogs.length - d0, await outbox('dN')], [1, true, true, true, 1, []]);
+  connectivity.report(false);
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
