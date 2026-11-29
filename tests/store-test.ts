@@ -1066,6 +1066,30 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('K1c: a newer snapshot without the record – the upload still has it (one copy, one record), the note is cleared', [copies.length, has(uploads[uploads.length - 1], 'z4n'), recN.length, recN[0]?.copy?.src, (await getDoc('cnote:drive:dCn'))?.content ?? null], [1, true, 1, 'drive', null]);
   eq('K1c: … the device copy has the record too', ((JSON.parse((await cached('dCn')) ?? '{"blocks":[]}') as Project).mergeConflicts ?? []).some((c) => c.kind === 'copy'), true);
 
+  // K1c: the note can't be written (device storage failing) – the record still reaches the upload
+  copies.length = 0;
+  uploads.length = 0;
+  version = '2';
+  const put = db.docs.put.bind(db.docs);
+  (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cnote:') ? Promise.reject(new Error('plno')) : put(row as never));
+  await syncQueue.enqueue('drive-save', 'dNw', mine, true);
+  for (let i = 0; i < 5 && (await outbox('dNw')).length; i++) await syncQueue.flush();
+  (db.docs as unknown as { put: unknown }).put = put;
+  eq('K1c: note not written – the upload still has the record', mineUp(uploads[uploads.length - 1], true), true);
+
+  // K1c: Drive's list is kept when its version is copied (other devices' records, resolved states)
+  copies.length = 0;
+  uploads.length = 0;
+  version = '2';
+  const drv = JSON.parse(remote) as Project;
+  drv.mergeConflicts = [{ id: 'mcother1', state: 'resolved', kind: 'copy', copy: { file: 'Jiné (konflikt)', src: 'drive' } }];
+  onDrive = JSON.stringify(drv);
+  await syncQueue.enqueue('drive-save', 'dJl', mine, true);
+  for (let i = 0; i < 5 && (await outbox('dJl')).length; i++) await syncQueue.flush();
+  const upJ = JSON.parse(uploads[uploads.length - 1] ?? '{"blocks":[]}') as Project;
+  eq('K1c: copy made – the upload keeps Drive\'s records (resolved) and adds its own', [copies.length, upJ.mergeConflicts?.find((c) => c.id === 'mcother1')?.state, (upJ.mergeConflicts ?? []).filter((c) => c.kind === 'copy').length], [1, 'resolved', 2]);
+  onDrive = remote;
+
   // No base, the same shared content on Drive (only the revision stamp differs): no copy
   copies.length = 0;
   const sameP = JSON.parse(mine) as Project;

@@ -311,7 +311,8 @@ const cloud = new CloudController({
       }
       // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
       // state is shown, then sent and saved.
-      addConflicts(state.project, [sharedCopyConflict(p.share?.pid ?? '', sanitizeName(name), JSON.stringify(copy))]);
+      // Only into the project that was copied (another may have been opened while saving).
+      if (state.project === p) addConflicts(p, [sharedCopyConflict(p.share?.pid ?? '', sanitizeName(name), JSON.stringify(copy))]);
       return true;
     } catch (e) {
       void notify(`Konfliktní kopii se nepodařilo uložit.\n${errMsg(e)}`);
