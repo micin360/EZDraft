@@ -217,6 +217,13 @@ function resolve(b: string, l: string, r: string): string | { l: string; r: stri
  * ones at the start of `x` before it, the others after it – leaving out those `b` or `y` already has.
  */
 function withMarkers(b: string, x: string, y: string): string {
+  // Markers the base had and `x` removed (resolved by hand): removed from `y` too.
+  const kept = tokens(x).filter(isMarker).map(markerOther);
+  const removed = tokens(b)
+    .filter(isMarker)
+    .map(markerOther)
+    .filter((o) => !kept.some((k) => sameVersion(k, o)));
+  if (removed.length) y = tokens(y).filter((t) => !(isMarker(t) && removed.some((o) => sameVersion(o, markerOther(t))))).join('');
   const have = [...tokens(b), ...tokens(y)].filter(isMarker).map(markerOther);
   const xt = tokens(x);
   let lead = 0;
@@ -271,7 +278,7 @@ function pieces(base: string, local: string, remote: string): Piece[] {
       continue;
     }
     const last = joined[joined.length - 1];
-    const ws = joined.length >= 2 && typeof last === 'string' && /^[ \t]+$/.test(last) && typeof joined[joined.length - 2] !== 'string';
+    const ws = joined.length >= 2 && typeof last === 'string' && /^[^\S\n\r]+$/u.test(last) && typeof joined[joined.length - 2] !== 'string';
     if (ws && (it.b || it.l || it.r)) {
       joined.pop();
       const prev = joined[joined.length - 1] as Region;
@@ -418,7 +425,8 @@ export function mergeMarked(base: string, local: string, remote: string, check?:
     if (report) found.push({ kept: core.trim(), other: altCore.trim() });
     // The kept sentence (trailing space outside), then its markers.
     const m = /\s*$/.exec(core)!;
-    text += core.slice(0, m.index) + others.map((o) => ' ' + formatMarker(o)).join('') + core.slice(m.index);
+    const marks = others.map((o) => ' ' + formatMarker(o)).join('');
+    text += core.slice(0, m.index) + (core.slice(0, m.index).trim() || text.trim() ? marks : marks.trimStart()) + core.slice(m.index);
     pos = e;
   }
   text += side(pos, atoms.length, 'l');

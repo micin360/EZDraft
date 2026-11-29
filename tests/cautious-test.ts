@@ -234,6 +234,91 @@ eq('a version with ⟧ ending in }: read back whole', findMarkers('A ' + formatM
   eq('fuzz 300 (sentences): never nested / doubled markers, no word lost, deterministic', [nested, doubled, lost, unstable], [0, 0, 0, 0]);
 }
 
+// ------------------------------------------------------------------ G4 K2a round 2
+{
+  const b0 = 'Čeká na Janu. ⟦druhá verze: Čeká na vlak.⟧';
+  for (const [name, mine] of [['marker deleted by hand', 'Čeká na Janu.'], ['the other version chosen', 'Čeká na vlak.']] as const) {
+    eq(`${name}, the other side typed on: the marker stays deleted`, [mergeText(b0, mine, b0 + ' Odejde.').text, mergeText(b0, b0 + ' Odejde.', mine).text], [mine + ' Odejde.', mine + ' Odejde.']);
+  }
+  eq('the whole text deleted locally, edited there: no leading space', mergeText('Text tu je.', '', 'Text tu byl.').text, '⟦druhá verze: Text tu byl.⟧');
+  eq('a no-break space between changes is a neighbouring place (conflict)', mergeText('Petr čeká v kavárně.', 'Petr čeká u kavárně.', 'Petr čeká v hospodě.').conflict, true);
+}
+{
+  // The block type merged first: changed to a short type on one side -> no marker in it
+  const l = clone(base);
+  const r = clone(base);
+  l.blocks[1].text = 'Petr stojí.';
+  r.blocks[1].text = 'Petr leží.';
+  r.blocks[1].type = 'character';
+  const m = merge3(base, l, r, { now: NOW }).project;
+  eq('type changed to character on one side, text on both: local text, no marker', [m.blocks[1].type, txt(m, 'a1')], ['character', 'Petr stojí.']);
+  // A deleted block whose synopsis was edited on the other side -> a record of the synopsis
+  const b2 = clone(base);
+  b2.blocks[0].synopsis = 'Úvod.';
+  const l2 = clone(b2);
+  const r2 = clone(b2);
+  l2.blocks = l2.blocks.filter((x) => x.id !== 's1');
+  r2.blocks[0].synopsis = 'Nový úvod.';
+  const rec = (merge3(b2, l2, r2, { now: NOW }).project.mergeConflicts ?? []).find((c) => c.place?.item === 's1');
+  eq('deleted vs synopsis edited: a record of the synopsis', [rec?.place?.field, rec?.other], ['synopsis', 'Nový úvod.']);
+  // A text conflict resolved with the local version: found again -> no marker, no record
+  const l3 = clone(base);
+  const r3 = clone(base);
+  l3.blocks[1].text = 'Petr sedí u okna. Čeká na Janu.';
+  r3.blocks[1].text = 'Petr sedí u okna. Čeká na vlak.';
+  const first = merge3(base, l3, r3, { now: NOW }).project.mergeConflicts![0];
+  l3.mergeConflicts = [{ ...first, state: 'resolved', res: { how: 'kept', chosen: valueHash(first.kept!) } }];
+  const again = merge3(base, l3, r3, { now: NOW });
+  eq('a text conflict resolved locally, found again: no marker, no record', [txt(again.project, 'a1'), again.report.found.length], ['Petr sedí u okna. Čeká na Janu.', 0]);
+  // The title page's draft date is one value
+  const l4 = clone(base);
+  const r4 = clone(base);
+  base.meta.draftDate = '1. 11. 2026';
+  l4.meta.draftDate = '2. 11. 2026';
+  r4.meta.draftDate = '1. 12. 2026';
+  const m4 = merge3(base, l4, r4, { now: NOW });
+  eq('draft date: the local value + a record, never mixed', [m4.project.meta.draftDate, m4.report.total], ['2. 11. 2026', 1]);
+  base.meta.draftDate = '';
+}
+{
+  // Long vs short fields across the project (D-063) and the shape of the place
+  const d = newProject();
+  const lane = d.beatBoard.lanes[0].id;
+  d.beatBoard.beats.push({ id: 'k1', title: 'Karta', text: 'Text karty.', color: '', laneId: lane, start: 0, length: 5, comments: [{ id: 'cm1', author: 'A', text: 'Komentář.', at: 1 } as never] });
+  d.notes.push({ id: 'n1', blockId: d.blocks[0].id, start: 0, end: 1, quote: 'x', text: 'Poznámka.', tag: '', author: 'A', replies: [{ id: 'rp1', author: 'B', text: 'Odpověď.', at: 1 }] } as never);
+  d.bible.entities.push({ id: 'e1', kind: 'character', name: 'Petr', description: 'Popis.', aliases: [], images: [], scenes: [] } as never);
+  d.budget.items.push({ id: 'i1', category: 'x', description: 'Položka', quantity: 1, unit: 'ks', rate: 10, note: 'Pozn.' } as never);
+  const L = clone(d);
+  const R = clone(d);
+  const setL = (p: Project, suffix: string) => {
+    const k = p.beatBoard.beats[0];
+    k.title = 'Karta ' + suffix;
+    k.text = 'Text karty ' + suffix + '.';
+    k.comments[0].text = 'Komentář ' + suffix + '.';
+    (p.notes[0] as { text: string }).text = 'Poznámka ' + suffix + '.';
+    (p.notes[0] as unknown as { replies: { text: string }[] }).replies[0].text = 'Odpověď ' + suffix + '.';
+    (p.bible.entities[0] as { name: string; description: string }).name = 'Petr ' + suffix;
+    (p.bible.entities[0] as { description: string }).description = 'Popis ' + suffix + '.';
+    (p.budget.items[0] as { description: string; note: string }).description = 'Položka ' + suffix;
+    (p.budget.items[0] as { note: string }).note = 'Pozn. ' + suffix + '.';
+  };
+  setL(L, 'L');
+  setL(R, 'R');
+  const { project: m } = merge3(d, L, R, { now: NOW });
+  const marked = [m.beatBoard.beats[0].text, m.beatBoard.beats[0].comments[0].text, (m.notes[0] as { text: string }).text, (m.notes[0] as unknown as { replies: { text: string }[] }).replies[0].text, (m.bible.entities[0] as { description: string }).description, (m.budget.items[0] as { note: string }).note].map((t) => findMarkers(t).length);
+  const plain = [m.beatBoard.beats[0].title, (m.bible.entities[0] as { name: string }).name, (m.budget.items[0] as { description: string }).description].map((t) => findMarkers(t).length);
+  eq('long texts get a marker (card, comment, note, reply, Bible description, budget note)', marked, [1, 1, 1, 1, 1, 1]);
+  eq('short texts never do (card title, Bible name, budget item)', plain, [0, 0, 0]);
+  const fields = (m.mergeConflicts ?? []).map((c) => `${c.place?.col}:${c.place?.field}`).sort();
+  eq('the place of a nested text: replies[id].text, comments[id].text', [fields.includes('notes:replies[rp1].text'), fields.includes('beats:comments[cm1].text')], [true, true]);
+  // Canvas positions are not reported
+  const L2 = clone(d);
+  const R2 = clone(d);
+  L2.beatBoard.canvas = { pos: { k1: { x: 10, y: 10 } } };
+  R2.beatBoard.canvas = { pos: { k1: { x: 50, y: 50 } } };
+  eq('a canvas position moved on both sides: no record', merge3(d, L2, R2, { now: NOW }).report.total, 0);
+}
+
 // ------------------------------------------------------------------ mergeText helpers
 eq('mergeText: conflict flag', [mergeText('Jde.', 'Šel.', 'Běží.').conflict, mergeText('Jde.', 'Šel.', 'Jde.').conflict], [true, false]);
 

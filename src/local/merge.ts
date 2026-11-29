@@ -51,7 +51,7 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   sdays: { notes: 'long', title: 'short', callTime: 'value', date: 'value', o: 'silent' },
   strips: { label: 'short', day: 'silent', o: 'silent' },
   budget: { note: 'long', description: 'short', o: 'silent' },
-  acts: { name: 'short', o: 'silent' },
+  acts: { name: 'short', o: 'silent', length: 'silent' },
   lanes: { name: 'short', o: 'silent' },
   meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value' },
   plotLines: { name: 'short' },
@@ -161,7 +161,9 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
     const out: unknown[] = [];
     // Local order, then what only the remote side has (in its order).
     for (const id of [...L.keys(), ...[...R.keys()].filter((id) => !L.has(id))]) {
-      const sub = ctx ? { ...ctx, scope: key || ctx.scope, path: `${ctx.path ? ctx.path + '.' : ''}${key}[${id}]` } : undefined;
+      // The list's name is already the last part of the path (from the object field it is in).
+      const head = ctx?.path && key && (ctx.path === key || ctx.path.endsWith('.' + key)) ? ctx.path : `${ctx?.path ? ctx.path + '.' : ''}${key}`;
+      const sub = ctx ? { ...ctx, scope: key || ctx.scope, path: `${head}[${id}]` } : undefined;
       const v = mergeJson(B.has(id) ? B.get(id) : NONE, L.has(id) ? L.get(id) : NONE, R.has(id) ? R.get(id) : NONE, '', sub);
       if (v !== NONE) out.push(v);
     }
@@ -294,7 +296,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     if (!edited) continue;
     for (const field of ['text', 'synopsis'] as const) {
       const v = edited[field] ?? '';
-      if (v === (o[field] ?? '')) continue;
+      if (v === (o[field] ?? '') || !v) continue; // unchanged, or emptied (nothing to keep)
       const place = { col: 'blocks', item: id, field };
       if (check('value', place, '', v) === 'report') cands.push({ kind: 'value', place, kept: '', other: v });
     }
