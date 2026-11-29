@@ -228,6 +228,7 @@ class DeviceStorageError extends Error {
 }
 /** How soon a Drive save that could not be stored on the device is tried again. */
 const STORAGE_RETRY_MS = 15_000;
+const STORAGE_RETRY_MAX_MS = 5 * 60_000;
 
 /** Drive versions already kept as a conflict copy in this session (`fileId@version`). */
 const conflictCopies = new Set<string>();
@@ -331,6 +332,8 @@ export class ProjectStore {
   loc: Location = { kind: 'memory' };
   name = 'Bez názvu';
   private timer = 0;
+  /** Saves that failed in a row because the device storage was full (retry back-off). */
+  private storageRetries = 0;
   /** Quiet time before the pending autosave (the shortest asked for since the last save). */
   private quietMs = AUTOSAVE_DELAY;
   private saving: Promise<boolean> | null = null;
@@ -434,11 +437,11 @@ export class ProjectStore {
     }
     this.saving = (async () => {
       this.host.changed();
+      const loc = this.loc;
       try {
         const p = this.host.project();
         p.rev = { updatedAt: Date.now(), version: (p.rev?.version ?? 0) + 1 };
         this.host.setRev(p.rev);
-        const loc = this.loc;
         if (loc.kind === 'local') await this.writeLocal(loc.dir, loc.file, p);
         else if (loc.kind === 'drive') {
           const content = JSON.stringify(p);
@@ -450,14 +453,20 @@ export class ProjectStore {
             throw new DeviceStorageError();
           }
         }
-        this.pending = false;
-        this.savedAt = Date.now();
-        this.error = null;
+        // Another project may have been opened meanwhile: its state is not this save's.
+        if (this.loc === loc) {
+          this.pending = false;
+          this.savedAt = Date.now();
+          this.error = null;
+          this.storageRetries = 0;
+        }
         return true;
       } catch (e) {
+        if (this.loc !== loc) return false;
         this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : errMsg(e);
-        // Device storage may free up (another tab closed, space cleared): tried again later.
-        if (e instanceof DeviceStorageError) this.changed(STORAGE_RETRY_MS);
+        // Device storage may free up (another tab closed, space cleared): tried again later, less
+        // and less often while it stays full (15 s, 30 s, … up to 5 min).
+        if (e instanceof DeviceStorageError) this.changed(Math.min(STORAGE_RETRY_MS * 2 ** this.storageRetries++, STORAGE_RETRY_MAX_MS));
         return false;
       } finally {
         this.saving = null;

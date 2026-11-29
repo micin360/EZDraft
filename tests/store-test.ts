@@ -1212,13 +1212,43 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const add = db.sync_queue.add.bind(db.sync_queue);
   (db.sync_queue as unknown as { add: unknown }).add = () => Promise.reject(new Error('QuotaExceededError'));
   const ok = await userEdits('Úprava při plném úložišti.');
-  const retryPlanned = (store as unknown as { timer: number }).timer !== 0;
-  eq('storage full: not saved, "⚠ Neuloženo" shown, retry planned, the earlier queued version kept', [ok, store.pending, store.statusText().startsWith('⚠ Neuloženo'), retryPlanned, await outbox('dA')], [false, true, true, true, ['dřívější neodeslaná verze']]);
+  const st = store as unknown as { timer: number; quietMs: number };
+  eq('storage full: not saved, "⚠ Neuloženo: úložiště…" shown, retry in 15 s, the earlier queued version kept', [ok, store.pending, store.statusText(), st.timer !== 0, st.quietMs, await outbox('dA')], [false, true, '⚠ Neuloženo: úložiště v zařízení je plné nebo nedostupné', true, 15_000, ['dřívější neodeslaná verze']]);
+  eq('… the device copy has the edit (opens again from it)', (await cached('dA'))!.includes('Úprava při plném úložišti.'), true);
+  open = { ...open, blocks: [...open.blocks, { id: 'full2', type: 'action', text: 'Druhá úprava.' }] }; // typed meanwhile
+  await store.save(); // still full
+  eq('still full: the retry waits longer (30 s)', [store.pending, st.quietMs], [true, 30_000]);
   (db.sync_queue as unknown as { add: unknown }).add = add;
   await store.save(); // the retry (timer) or the next change
   const q = await outbox('dA');
-  eq('storage free again: saved, the edit queued', [store.pending, store.error, q.length, q[0]?.includes('Úprava při plném úložišti.')], [false, null, 1, true]);
+  eq('storage free again: saved, both edits queued', [store.pending, store.error, q.length, q[0]?.includes('Úprava při plném úložišti.'), q[0]?.includes('Druhá úprava.')], [false, null, 1, true, true]);
   await syncQueue.discard('drive-save', 'dA');
+
+  // Another project opened while the failed save waits: no retry for it, no error on the new one
+  (db.sync_queue as unknown as { add: unknown }).add = () => Promise.reject(new Error('QuotaExceededError'));
+  await userEdits('Zase plno.');
+  eq('full again after a success: back to 15 s', st.quietMs, 15_000);
+  store.set({ kind: 'drive', fileId: 'dJiny', folderId: null }, 'Jiný');
+  eq('another project opened: the retry is cancelled, no error carried over', [st.timer, store.error, store.pending], [0, null, false]);
+
+  // … also when it is opened while the failing save is still running
+  await openDriveA();
+  (db.sync_queue as unknown as { add: unknown }).add = () => new Promise((_r, rej) => setTimeout(() => rej(new Error('QuotaExceededError')), 30));
+  const running = userEdits('Plno během otevírání.');
+  await wait(5);
+  store.set({ kind: 'drive', fileId: 'dJiny2', folderId: null }, 'Jiný 2');
+  await running;
+  (db.sync_queue as unknown as { add: unknown }).add = add;
+  eq('opened during the failing save: the new project gets no error and no retry', [store.error, st.timer, store.pending], [null, 0, false]);
+  await syncQueue.discard('drive-save', 'dA');
+
+  // A save failing for another reason (a local file not writable) is not retried by itself
+  await openA();
+  failWrites.add(pathOf('Alfa'));
+  await userEdits('Nejde zapsat.');
+  eq('other failures: no automatic retry', [store.pending, st.timer], [true, 0]);
+  failWrites.clear();
+  await store.save();
 }
 
 eq('no network request was made', network, 0);

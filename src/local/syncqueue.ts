@@ -75,7 +75,8 @@ class SyncQueue {
       ok = false; // IndexedDB unavailable: the caller decides (a project file still has the change)
     }
     await this.refreshCount();
-    this.schedule(kind === 'yjs' ? 150 : 0);
+    // Nothing new to deliver when it wasn't stored: the queue's own back-off is kept.
+    if (ok) this.schedule(kind === 'yjs' ? 150 : 0);
     return ok;
   }
 
