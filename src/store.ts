@@ -129,7 +129,7 @@ export async function deliverDriveSnapshot(
   let upload = content;
   let queued: number | 'stale' | null = null;
   const remoteVersion = await io.version(fileId);
-  if (!base?.content) await keepRemoteAsCopy(fileId, content, io);
+  if (!base?.content) await keepRemoteAsCopy(fileId, content, remoteVersion, io);
   else if (base.version && remoteVersion && remoteVersion !== base.version) {
     const remote = await io.read(fileId);
     if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
@@ -155,20 +155,51 @@ export async function deliverDriveSnapshot(
  * version on Drive is kept as a separate project ("konflikt") before this snapshot replaces it –
  * nothing is lost (D-037, decision 2026-11-29). Throws when the copy can't be made (retried later).
  */
-async function keepRemoteAsCopy(fileId: string, content: string, io: DriveIO) {
+async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO) {
   const remote = await io.read(fileId);
-  if (remote === content) return;
-  if (!remote.trim()) return;
   let rp: Project | null = null;
   try {
     rp = parse(remote);
   } catch {
     /* not readable as a project: kept as it is */
   }
-  if (rp && sameShared(rp, parse(content))) return;
-  const title = sanitizeName(`${rp?.meta?.title || 'Projekt'} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
-  await (io.copy ?? createDriveProject)(title, remote);
-  void notify(`Projekt na Google Disku mezitím změnilo jiné zařízení a nešlo poznat, co se změnilo kde. Verze z Disku je uložena jako samostatný projekt „${title}“ – nic se neztratilo.`);
+  if (remote !== content && remote.trim() && !(rp && sameShared(rp, parse(content)))) {
+    const title = sanitizeName(`${rp?.meta?.title || 'Projekt'} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
+    await (io.copy ?? createDriveProject)(title, remote);
+    void notify(`Verzi projektu na Google Disku nešlo porovnat s verzí v tomto zařízení. Verze z Disku je uložena jako samostatný projekt „${title}“ – nic se neztratilo.`);
+  }
+  // The Drive version is known now (kept or the same): a retry after a failed upload makes no
+  // second copy; a later change on Drive is merged against it.
+  if (remoteVersion) await putDoc({ key: `base:drive:${fileId}`, content: remote, version: remoteVersion });
+}
+
+/**
+ * The newest content of a Drive project on this device: the unsent snapshot, or the device copy
+ * when that is newer (its snapshot never reached the outbox – it is queued now), or the copy
+ * alone. `unsent` = waiting in the outbox (E2).
+ */
+async function newestOnDevice(fileId: string): Promise<{ content?: string; unsent: boolean }> {
+  try {
+    return await db.transaction('rw', db.docs, db.sync_queue, async () => {
+      const { newest, copy } = await driveState(fileId);
+      // Strictly newer: a copy written in the same millisecond as the snapshot is that same save.
+      if (newest && saveInFlight(newest, copy) && copy!.updatedAt > newest.timestamp) {
+        await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: copy!.content!, timestamp: Date.now(), attempts: 0 });
+        return { content: copy!.content, unsent: true };
+      }
+      if (newest) return { content: newest.payload as string, unsent: true };
+      // Nothing queued, but the copy is newer than the last delivered / merged version: its
+      // snapshot never reached the outbox – queued now.
+      const base = await db.docs.get(`base:drive:${fileId}`);
+      if (copy?.content && base?.content && copy.content !== base.content && copy.updatedAt > base.updatedAt) {
+        await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: copy.content, timestamp: Date.now(), attempts: 0 });
+        return { content: copy.content, unsent: true };
+      }
+      return { content: copy?.content, unsent: false };
+    });
+  } catch {
+    return { unsent: false };
+  }
 }
 
 /** Newest queued Drive snapshot of a file and the device copy (read inside a transaction). */
@@ -539,25 +570,33 @@ export class ProjectStore {
    * delivery). Offline: from the copy in the local database.
    */
   async openDrive(fileId: string, nameHint = ''): Promise<string> {
-    const pendingLocal = (await syncQueue.pendingFor('drive-save', fileId)).pop();
+    const before = await newestOnDevice(fileId);
     try {
       const r = await (this.driveIO.open ?? readDriveProject)(fileId);
-      // With unsent changes waiting, the base stays what they were made from: delivering them
-      // merges what changed on Drive meanwhile instead of overwriting it (Z4).
-      if (!pendingLocal) await putDoc({ key: `base:drive:${fileId}`, content: r.content, version: r.file.version ?? '' });
-      // Changes made on this device that haven't reached Drive yet stay on top.
-      const content = pendingLocal ? (pendingLocal.payload as string) : r.content;
-      await putDoc({ key: `cache:drive:${fileId}`, content });
+      // Delivery may have run while opening: decide on what is on the device now.
+      const now = before.unsent ? await newestOnDevice(fileId) : before;
+      let content: string;
+      if (now.unsent) {
+        // Unsent changes stay on top; the base stays what they were made from, so delivering
+        // them merges what changed on Drive meanwhile instead of overwriting it (Z4).
+        content = now.content!;
+        await putDoc({ key: `cache:drive:${fileId}`, content });
+        syncQueue.flushSoon();
+      } else if (before.unsent && now.content) {
+        content = now.content; // delivered while opening: the device copy is what was uploaded
+      } else {
+        content = r.content;
+        await putDoc({ key: `base:drive:${fileId}`, content: r.content, version: r.file.version ?? '' });
+        await putDoc({ key: `cache:drive:${fileId}`, content });
+      }
       this.set({ kind: 'drive', fileId, folderId: r.folderId }, projectNameFromFile(r.file.name));
       this.savedAt = Date.parse(r.file.modifiedTime) || Date.now();
-      if (pendingLocal) syncQueue.flushSoon();
       return content;
     } catch (e) {
-      // Offline: the newest is the unsent snapshot (the device copy may be older – E2).
-      const content = pendingLocal ? (pendingLocal.payload as string) : (await getDoc(`cache:drive:${fileId}`))?.content;
-      if (!content) throw e;
+      // Offline: the newest content on this device (E2).
+      if (!before.content) throw e;
       this.set({ kind: 'drive', fileId, folderId: null }, nameHint || projectNameFromFile(this.name));
-      return content;
+      return before.content;
     }
   }
 

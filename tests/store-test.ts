@@ -947,6 +947,26 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await syncQueue.discard('drive-save', 'dE');
 }
 
+// E2: the outbox write had failed – the device copy is newer than the queued snapshot: it opens
+{
+  const c1 = projectNamed('Offline2', 'Starší.');
+  const c2 = projectNamed('Offline2', 'Starší.');
+  c2.blocks.push({ id: 'e2c', type: 'action', text: 'Novější jen v kopii.' });
+  connectivity.report(false);
+  await syncQueue.enqueue('drive-save', 'dE2', JSON.stringify(c1), true);
+  const item = (await syncQueue.pendingFor('drive-save', 'dE2'))[0];
+  await db.sync_queue.put({ ...item, timestamp: Date.now() - 60_000 });
+  await putDoc({ key: 'cache:drive:dE2', content: JSON.stringify(c2) });
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  eq('E2: a newer device copy opens (not the older queued snapshot)', [await openFromDrive('dE2'), open.blocks.some((b) => b.id === 'e2c')], [null, true]);
+  await userEdits('Úprava po otevření.');
+  const q = await outbox('dE2');
+  const last = JSON.parse(q[q.length - 1]) as Project;
+  eq('E2: … the edit keeps the newer copy\'s changes', [last.blocks.some((b) => b.id === 'e2c'), last.blocks.some((b) => b.text === 'Úprava po otevření.')], [true, true]);
+  await syncQueue.discard('drive-save', 'dE2');
+}
+
 // Z4: opened online with an unsent snapshot – the base stays, delivery merges the remote changes
 {
   const base = JSON.stringify(projectNamed('Online', 'Základ.'));
@@ -959,16 +979,25 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const uploads: string[] = [];
   const copies: { name: string; content: string }[] = [];
   let failCopy = true;
+  let failUploads = 0;
   let version = '2';
+  let onDrive = remote;
+  let duringOpen: (() => Promise<void>) | null = null;
   const io = {
     version: async () => version,
-    read: async () => remote,
+    read: async () => onDrive,
     upload: async (_id: string, c: string) => {
+      if (failUploads > 0 && failUploads--) throw new Error('Disk nedostupný');
       uploads.push(c);
       version = String(Number(version) + 1);
       return { version };
     },
-    open: async (_id: string) => ({ file: { name: 'Online.aidraft.json', modifiedTime: new Date().toISOString(), version }, content: remote, folderId: 'f' }),
+    open: async (_id: string) => {
+      const f = duringOpen;
+      duringOpen = null;
+      if (f) await f();
+      return { file: { name: 'Online.aidraft.json', modifiedTime: new Date().toISOString(), version }, content: onDrive, folderId: 'f' };
+    },
     copy: async (name: string, content: string) => {
       if (failCopy) throw new Error('Disk nedostupný');
       copies.push({ name, content });
@@ -998,6 +1027,57 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   failCopy = false;
   for (let i = 0; i < 5 && (await outbox('dN')).length; i++) await syncQueue.flush();
   eq('no base: the Drive version kept as a "konflikt" project, mine uploaded, user told', [copies.length, copies[0]?.content === remote, /konflikt/.test(copies[0]?.name ?? ''), uploads[uploads.length - 1] === mine, dialogs.length - d0, await outbox('dN')], [1, true, true, true, 1, []]);
+
+  // No base, the copy is made, then the upload fails: the retry makes no second copy
+  copies.length = 0;
+  uploads.length = 0;
+  version = '2';
+  failUploads = 1;
+  const d1 = dialogs.length;
+  await syncQueue.enqueue('drive-save', 'dM', mine, true);
+  for (let i = 0; i < 6 && (await outbox('dM')).length; i++) await syncQueue.flush();
+  eq('no base: copy made, upload failed, retried – one copy, one notice, mine uploaded', [copies.length, dialogs.length - d1, uploads[uploads.length - 1] === mine, await outbox('dM')], [1, 1, true, []]);
+
+  // No base, the same shared content on Drive (only the revision stamp differs): no copy
+  copies.length = 0;
+  const sameP = JSON.parse(mine) as Project;
+  sameP.rev = { updatedAt: 1, version: 99 };
+  onDrive = JSON.stringify(sameP);
+  await syncQueue.enqueue('drive-save', 'dS2', mine, true);
+  for (let i = 0; i < 5 && (await outbox('dS2')).length; i++) await syncQueue.flush();
+  eq('no base, same shared content: no copy, uploaded', [copies.length, uploads[uploads.length - 1] === mine, await outbox('dS2')], [0, true, []]);
+
+  // No base, an unreadable file on Drive: kept as a copy as it is, mine uploaded (not stuck)
+  onDrive = 'tohle není projekt';
+  await syncQueue.enqueue('drive-save', 'dB2', mine, true);
+  for (let i = 0; i < 5 && (await outbox('dB2')).length; i++) await syncQueue.flush();
+  eq('no base, unreadable Drive file: kept as a copy, mine uploaded', [copies.length, copies[0]?.content, uploads[uploads.length - 1] === mine, await outbox('dB2')], [1, 'tohle není projekt', true, []]);
+  onDrive = remote;
+
+  // Delivery runs while the project is being opened: the opened content is what was uploaded
+  connectivity.report(false);
+  uploads.length = 0;
+  version = '2';
+  await putDoc({ key: 'base:drive:dO', content: base, version: '1' });
+  await syncQueue.enqueue('drive-save', 'dO', mine, true);
+  duringOpen = async () => {
+    connectivity.report(true);
+    for (let i = 0; i < 5 && (await outbox('dO')).length; i++) await syncQueue.flush();
+  };
+  const opened = await qz.openDrive('dO');
+  eq('Z4: delivered while opening – the opened content has the remote and my changes', [has(opened, 'z4r'), has(opened, 'z4m'), uploads.length], [true, true, 1]);
+
+  // Online, nothing queued, but the device copy is newer than the last delivered version (its
+  // snapshot never reached the outbox): it opens and is queued
+  connectivity.report(false);
+  const lostP = JSON.parse(base) as Project;
+  lostP.blocks.push({ id: 'z4l', type: 'action', text: 'Nikdy nezařazeno.' });
+  await putDoc({ key: 'base:drive:dL', content: base, version: '9', updatedAt: Date.now() - 60_000 });
+  await putDoc({ key: 'cache:drive:dL', content: JSON.stringify(lostP) });
+  const openedL = await qz.openDrive('dL');
+  const qL = await outbox('dL');
+  eq('never queued: the newer device copy opens and is queued', [has(openedL, 'z4l'), qL.length, has(qL[qL.length - 1] ?? '{"blocks":[]}', 'z4l')], [true, 1, true]);
+  await syncQueue.discard('drive-save', 'dL');
   connectivity.report(false);
 }
 
