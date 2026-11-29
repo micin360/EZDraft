@@ -130,8 +130,9 @@ async function loadContent(fl: { path?: string; name: string; content: string },
     const { meta, blocks } = parseFountain(fl.content);
     const p = newProject(blocks);
     p.meta = { ...p.meta, ...meta };
-    loadProject(p, f);
     const name = sanitizeName(meta.title || projectNameFromFile(fl.name));
+    store.set({ kind: 'memory' }, name);
+    loadProject(p, f);
     await store.createLocal(name);
   }
   o.done = true;
@@ -774,6 +775,24 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   for (let i = 0; i < 5 && (await outbox('dS')).length; i++) await syncQueue.flush();
   const fin = uploads[uploads.length - 1] ?? '{"blocks":[]}';
   eq('K0 queue: a snapshot from before the merge never ends up on Drive – remote and my changes kept', [has(fin, 'q0r'), has(fin, 'q0m'), has(shown && JSON.stringify(shown), 'q0r'), await outbox('dS')], [true, true, true, []]);
+
+  // A new project is created while the previous one (on Drive) is being merged: the store is
+  // detached first (as newFromTemplate does), so nothing of the new project reaches the old file
+  uploads.length = 0;
+  version = '2';
+  let shownT = JSON.parse(mine) as Project;
+  const qt = new ProjectStore({ project: () => shownT, changed() {}, setRev(rev) { shownT.rev = rev; }, applyMerged(_s, m) { shownT = m; } }, io);
+  qt.set({ kind: 'drive', fileId: 'dT', folderId: null }, 'Fronta');
+  await putDoc({ key: 'base:drive:dT', content: base, version: '1' });
+  await syncQueue.enqueue('drive-save', 'dT', mine, true);
+  const other = projectNamed('Novy', 'Nový projekt.');
+  other.blocks.push({ id: 'novy', type: 'action', text: 'Obsah nového projektu.' });
+  duringRead = async () => {
+    qt.set({ kind: 'memory' }, 'Novy'); // newFromTemplate: detach, then loadProject
+    shownT = other;
+  };
+  for (let i = 0; i < 5 && (await outbox('dT')).length; i++) await syncQueue.flush();
+  eq('K0 queue: new project during a merge – nothing of it reaches the old file, the merge is uploaded, the new project untouched', [uploads.some((u) => has(u, 'novy')), has(uploads[uploads.length - 1] ?? '{"blocks":[]}', 'q0r'), await outbox('dT'), shownT === other, has(JSON.stringify(shownT), 'q0r')], [false, true, [], true, false]);
   connectivity.report(false);
 }
 

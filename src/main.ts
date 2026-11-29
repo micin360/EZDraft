@@ -664,6 +664,9 @@ async function newFromTemplate(template: TemplateId, title: string, where: 'loca
   const p = templateProject(template, title);
   const o = beginOpen();
   try {
+    // Not bound to the previous file while the new content is shown: a save or a merge of the
+    // previous project still running must not reach it (D-037, K0).
+    store.set({ kind: 'memory' }, name);
     loadProject(p);
   } catch (e) {
     failOpen(o);
@@ -694,8 +697,9 @@ async function loadContent(f: OpenedFile, o: OpenAttempt) {
     const { meta, blocks } = parseFountain(f.content);
     const p = newProject(blocks);
     p.meta = { ...p.meta, ...meta };
-    loadProject(p);
     const name = sanitizeName(meta.title || projectNameFromFile(f.name));
+    store.set({ kind: 'memory' }, name); // not bound to the previous file (D-037, K0)
+    loadProject(p);
     if (isTauri()) await store.createLocal(name);
     else store.set({ kind: 'memory' }, name);
   }

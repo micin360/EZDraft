@@ -134,7 +134,6 @@ export async function deliverDriveSnapshot(
   }
   const f = await io.upload(fileId, upload);
   await putDoc({ key, content: upload, version: f.version ?? (await io.version(fileId)) });
-  await putDoc({ key: `cache:drive:${fileId}`, content: upload });
   // The merged snapshot queued for a retry is delivered now (the outbox removes the items it ran with).
   if (typeof queued === 'number') await db.sync_queue.delete(queued).catch(() => undefined);
 }
@@ -353,7 +352,7 @@ export class ProjectStore {
         // Save what is shown now (merged + typed meanwhile): it replaces any snapshot from before the
         // merge still queued, which would otherwise be uploaded over the merge (D-037, K0).
         this.pending = true;
-        void this.save();
+        void this.saveCurrent(() => this.loc.kind === 'drive' && this.loc.fileId === fileId);
         void notify('Projekt na Google Disku mezitím upravilo jiné zařízení. Obě verze byly sloučeny – nic se neztratilo.');
       }
     });
