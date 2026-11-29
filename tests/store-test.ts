@@ -20,6 +20,10 @@ const failWrites = new Set<string>();
 /** Writes whose content contains one of these texts fail (test-only). */
 const failContent = new Set<string>();
 let failMkdir = false;
+/** While set, mkdir waits for it (test-only: something happens while a project folder is created). */
+let mkdirGate: Promise<void> | null = null;
+/** applyMerged throws this many more times (test-only). */
+let failApplyMerged = 0;
 let clock = 1000;
 const dialogs: string[] = [];
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+/g, '/');
@@ -49,6 +53,7 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         return { isFile: true, isDirectory: false, isSymlink: false, size: files.get(p)!.length, mtime: mtimes.get(p) ?? 0, atime: null, birthtime: null, readonly: false };
       case 'plugin:fs|mkdir':
         if (failMkdir) throw new Error('disk je jen pro čtení');
+        if (mkdirGate) await mkdirGate;
         dirs.add(p);
         return;
       case 'plugin:path|join':
@@ -74,9 +79,9 @@ globalThis.fetch = (() => {
 }) as typeof fetch;
 
 const { connectivity } = await import('../src/local/connectivity');
-const { getDoc, putDoc } = await import('../src/local/db');
+const { db, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue } = await import('../src/local/syncqueue');
-const { ProjectStore, opensAsProjectFile, projectNameFromFile, sanitizeName } = await import('../src/store');
+const { ProjectStore, deliverDriveSnapshot, opensAsProjectFile, projectNameFromFile, sanitizeName } = await import('../src/store');
 type StoreSnapshot = import('../src/store').StoreSnapshot;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
@@ -98,6 +103,7 @@ const store = new ProjectStore({
     open.rev = rev;
   },
   applyMerged(_snapshot, merged) {
+    if (failApplyMerged > 0 && failApplyMerged--) throw new Error('zobrazení selhalo');
     open = merged;
   },
 });
@@ -130,8 +136,9 @@ async function loadContent(fl: { path?: string; name: string; content: string },
     const { meta, blocks } = parseFountain(fl.content);
     const p = newProject(blocks);
     p.meta = { ...p.meta, ...meta };
-    loadProject(p, f);
     const name = sanitizeName(meta.title || projectNameFromFile(fl.name));
+    store.set({ kind: 'memory' }, name);
+    loadProject(p, f);
     await store.createLocal(name);
   }
   o.done = true;
@@ -584,6 +591,343 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   store.changed();
   await wait(1700);
   eq('after switching with a pending autosave, the next project is autosaved', files.get(pathOf('Druhy'))!.includes('Úprava druhého.'), true);
+}
+
+// D-035: a file changed by another device with a similar edit – merged without duplicated text
+{
+  writeFile(pathOf('Slouceni'), JSON.stringify(projectNamed('Slouceni', 'Ahoj ')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Slouceni'));
+  const disk = JSON.parse(files.get(pathOf('Slouceni'))!) as Project;
+  disk.blocks[1].text = 'Ahoj XYZ';
+  disk.blocks.push({ id: 'jine', type: 'action', text: 'Z druhého zařízení.' });
+  writeFile(pathOf('Slouceni'), JSON.stringify(disk));
+  open.blocks = open.blocks.map((b) => (b.id === 'b2' ? { ...b, text: 'Ahoj XYZW' } : b));
+  store.changed();
+  await store.save();
+  const saved = JSON.parse(files.get(pathOf('Slouceni'))!) as Project;
+  eq('merged save: the similar edit once (not duplicated), the other device\'s element kept, shown the same', [saved.blocks.find((b) => b.id === 'b2')?.text, saved.blocks.some((b) => b.id === 'jine'), open.blocks.find((b) => b.id === 'b2')?.text], ['Ahoj XYZW', true, 'Ahoj XYZW']);
+}
+
+// K0 (D-037): a save after a merge failed – the retry writes the merged project, no second merge
+{
+  writeFile(pathOf('Kzero'), JSON.stringify(projectNamed('Kzero', 'Základ.')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Kzero'));
+  const disk = JSON.parse(files.get(pathOf('Kzero'))!) as Project;
+  disk.blocks.push({ id: 'k0jine', type: 'action', text: 'Z druhého zařízení.' });
+  const diskText = JSON.stringify(disk);
+  writeFile(pathOf('Kzero'), diskText);
+  failWrites.add(pathOf('Kzero'));
+  const d0 = dialogs.length;
+  eq('K0 local: merged, but writing fails', [await userEdits('Moje úprava.'), store.pending, dialogs.length - d0, open.blocks.some((b) => b.id === 'k0jine')], [false, true, 1, true]);
+  eq('K0 local: the base is the file merged with (the failed write changed nothing)', [(await getDoc(`base:local:${pathOf('Kzero')}`))?.content === diskText, files.get(pathOf('Kzero')) === diskText], [true, true]);
+  failWrites.clear();
+  store.changed();
+  await store.save();
+  const saved = JSON.parse(files.get(pathOf('Kzero'))!) as Project;
+  eq('K0 local: retry writes the merged project without merging again', [store.pending, dialogs.length - d0, saved.blocks.filter((b) => b.id === 'k0jine').length, saved.blocks.filter((b) => b.text === 'Moje úprava.').length], [false, 1, 1, 1]);
+}
+
+// K0 (D-037): a Drive upload after a merge failed – retried with the merged content, merged once
+{
+  const base = JSON.stringify(projectNamed('Disk', 'Základ.'));
+  const remoteP = projectNamed('Disk', 'Základ.');
+  remoteP.blocks.push({ id: 'k0r', type: 'action', text: 'Z druhého zařízení.' });
+  const remote = JSON.stringify(remoteP);
+  const mine = projectNamed('Disk', 'Základ.');
+  mine.blocks.push({ id: 'k0m', type: 'action', text: 'Moje úprava.' });
+  const snapshot = JSON.stringify(mine);
+  const uploads: string[] = [];
+  let failUpload = true;
+  let version = '2';
+  const io = {
+    version: async () => version,
+    read: async () => remote,
+    upload: async (_id: string, content: string) => {
+      if (failUpload) throw new Error('Disk nedostupný');
+      uploads.push(content);
+      version = String(Number(version) + 1);
+      return { version };
+    },
+  };
+  let merges = 0;
+  await putDoc({ key: 'base:drive:dK', content: base, version: '1' });
+  await syncQueue.enqueue('drive-save', 'dK', snapshot, true);
+  const err = await deliverDriveSnapshot('dK', snapshot, io, () => merges++).catch((e: unknown) => e);
+  const pending = await outbox('dK');
+  const merged = pending[pending.length - 1];
+  const mp = JSON.parse(merged) as Project;
+  eq('K0 Drive: merged, upload fails', [err instanceof Error, merges, uploads.length], [true, 1, 0]);
+  eq('K0 Drive: base = the remote version merged with', [(await getDoc('base:drive:dK'))?.content === remote, (await getDoc('base:drive:dK'))?.version], [true, '2']);
+  eq('K0 Drive: the newest queued snapshot and the device copy are the merged project', [pending.length, mp.blocks.some((b) => b.id === 'k0r'), mp.blocks.some((b) => b.id === 'k0m'), (await cached('dK')) === merged], [2, true, true, true]);
+  failUpload = false;
+  await deliverDriveSnapshot('dK', merged, io, () => merges++);
+  eq('K0 Drive: the retry uploads the merged project without merging again', [merges, uploads, (await getDoc('base:drive:dK'))?.content === merged, (await getDoc('base:drive:dK'))?.version], [1, [merged], true, '3']);
+  await syncQueue.discard('drive-save', 'dK');
+
+  // Upload works at once: the merged snapshot queued for a retry is removed again
+  const remote2P = JSON.parse(merged) as Project;
+  remote2P.blocks.push({ id: 'k0r2', type: 'action', text: 'Další z druhého zařízení.' });
+  const remote2 = JSON.stringify(remote2P);
+  io.read = async () => remote2;
+  version = '9';
+  const mine2 = JSON.parse(merged) as Project;
+  mine2.blocks.push({ id: 'k0m2', type: 'action', text: 'Další moje.' });
+  await deliverDriveSnapshot('dK', JSON.stringify(mine2), io, () => merges++);
+  const last = JSON.parse(uploads[uploads.length - 1]) as Project;
+  eq('K0 Drive: upload works – merged once, both changes uploaded, nothing left queued', [merges, last.blocks.some((b) => b.id === 'k0r2'), last.blocks.some((b) => b.id === 'k0m2'), await outbox('dK')], [2, true, true, []]);
+  eq('K0 Drive: after the upload the base is what was uploaded', (await getDoc('base:drive:dK'))?.content === uploads[uploads.length - 1], true);
+}
+
+// K0 local: the file changes again between the failed write and the retry – merged against the new base
+{
+  writeFile(pathOf('Kdva'), JSON.stringify(projectNamed('Kdva', 'Základ.')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Kdva'));
+  const disk1 = JSON.parse(files.get(pathOf('Kdva'))!) as Project;
+  disk1.blocks.push({ id: 'kd1', type: 'action', text: 'První z druhého zařízení.' });
+  writeFile(pathOf('Kdva'), JSON.stringify(disk1));
+  failWrites.add(pathOf('Kdva'));
+  const d0 = dialogs.length;
+  await userEdits('Moje úprava.');
+  failWrites.clear();
+  const disk2 = JSON.parse(JSON.stringify(disk1)) as Project;
+  disk2.blocks.push({ id: 'kd2', type: 'action', text: 'Druhá z druhého zařízení.' });
+  writeFile(pathOf('Kdva'), JSON.stringify(disk2));
+  store.changed();
+  await store.save();
+  const saved = JSON.parse(files.get(pathOf('Kdva'))!) as Project;
+  const count = (id: string) => saved.blocks.filter((b) => b.id === id).length;
+  eq('K0 local: changed again after the failed write – merged again, everything exactly once', [store.pending, dialogs.length - d0, count('kd1'), count('kd2'), saved.blocks.filter((b) => b.text === 'Moje úprava.').length], [false, 2, 1, 1, 1]);
+}
+
+// K0 with the real outbox: a ProjectStore delivering through injected Drive calls (no network)
+{
+  const base = JSON.stringify(projectNamed('Fronta', 'Základ.'));
+  const remoteP = projectNamed('Fronta', 'Základ.');
+  remoteP.blocks.push({ id: 'q0r', type: 'action', text: 'Z druhého zařízení.' });
+  const remote = JSON.stringify(remoteP);
+  const mineP = projectNamed('Fronta', 'Základ.');
+  mineP.blocks.push({ id: 'q0m', type: 'action', text: 'Moje úprava.' });
+  const mine = JSON.stringify(mineP);
+  let version = '2';
+  let failUpload = true;
+  let duringRead: (() => Promise<void>) | null = null;
+  const uploads: string[] = [];
+  const io = {
+    version: async () => version,
+    read: async () => {
+      const f = duringRead;
+      duringRead = null;
+      if (f) await f();
+      return remote;
+    },
+    upload: async (_id: string, c: string) => {
+      if (failUpload) throw new Error('Disk nedostupný');
+      uploads.push(c);
+      version = String(Number(version) + 1);
+      return { version };
+    },
+  };
+  new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged() {} }, io);
+  connectivity.report(true);
+  const has = (c: string, id: string) => (JSON.parse(c) as Project).blocks.some((b) => b.id === id);
+
+  await putDoc({ key: 'base:drive:dQ', content: base, version: '1' });
+  await syncQueue.enqueue('drive-save', 'dQ', mine, true);
+  await syncQueue.flush();
+  const q = await outbox('dQ');
+  eq('K0 queue: failed upload – the original kept, the merged snapshot newest', [q.length, q[0] === mine, has(q[1], 'q0r'), has(q[1], 'q0m'), (await getDoc('base:drive:dQ'))?.version], [2, true, true, true, '2']);
+  failUpload = false;
+  for (let i = 0; i < 5 && (await outbox('dQ')).length; i++) await syncQueue.flush(); // a timer's run may be in progress
+  eq('K0 queue: the retry uploads the merged snapshot once, outbox empty, base = upload', [uploads.length, uploads[0] === q[1], await outbox('dQ'), (await getDoc('base:drive:dQ'))?.content === uploads[0]], [1, true, [], true]);
+
+  // An autosave lands while merging, then the upload fails: the autosave is not lost
+  uploads.length = 0;
+  failUpload = true;
+  version = '2';
+  await putDoc({ key: 'base:drive:dR', content: base, version: '1' });
+  const editedP = JSON.parse(mine) as Project;
+  editedP.blocks.push({ id: 'q0e', type: 'action', text: 'Napsáno během slučování.' });
+  await syncQueue.enqueue('drive-save', 'dR', mine, true);
+  duringRead = () => syncQueue.enqueue('drive-save', 'dR', JSON.stringify(editedP), true);
+  await syncQueue.flush();
+  await syncQueue.flush();
+  failUpload = false;
+  await syncQueue.flush();
+  const up = uploads[uploads.length - 1] ?? '{"blocks":[]}';
+  eq('K0 queue: autosave during the merge kept – uploaded with the remote and my changes, outbox empty', [has(up, 'q0e'), has(up, 'q0r'), has(up, 'q0m'), await outbox('dR')], [true, true, true, []]);
+
+  // An autosave from before the merge is queued after it (while uploading): the open project is
+  // saved again right after the merge, so the remote changes are not overwritten
+  uploads.length = 0;
+  failUpload = false;
+  version = '2';
+  let shown = JSON.parse(mine) as Project;
+  const qs = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged(_s, m) { shown = m; } }, io);
+  qs.set({ kind: 'drive', fileId: 'dS', folderId: null }, 'Fronta');
+  await putDoc({ key: 'base:drive:dS', content: base, version: '1' });
+  await syncQueue.enqueue('drive-save', 'dS', mine, true);
+  const upload0 = io.upload;
+  io.upload = async (id: string, c: string) => {
+    io.upload = upload0;
+    await syncQueue.enqueue('drive-save', 'dS', mine, true); // stale: from before the merge
+    return upload0(id, c);
+  };
+  for (let i = 0; i < 5 && (await outbox('dS')).length; i++) await syncQueue.flush();
+  const fin = uploads[uploads.length - 1] ?? '{"blocks":[]}';
+  eq('K0 queue: a snapshot from before the merge never ends up on Drive – remote and my changes kept', [has(fin, 'q0r'), has(fin, 'q0m'), has(shown && JSON.stringify(shown), 'q0r'), await outbox('dS')], [true, true, true, []]);
+
+  // A save while uploading: afterwards the device copy is the newer save, not the uploaded content
+  uploads.length = 0;
+  version = '2';
+  let shownU = JSON.parse(mine) as Project;
+  const qu = new ProjectStore({ project: () => shownU, changed() {}, setRev(rev) { shownU.rev = rev; }, applyMerged(_s, m) { shownU = m; } }, io);
+  qu.set({ kind: 'drive', fileId: 'dU', folderId: null }, 'Fronta');
+  await putDoc({ key: 'base:drive:dU', content: base, version: '2' });
+  await syncQueue.enqueue('drive-save', 'dU', mine, true);
+  const upload1 = io.upload;
+  io.upload = async (id: string, c: string) => {
+    io.upload = upload1;
+    shownU = JSON.parse(mine) as Project;
+    shownU.blocks.push({ id: 'q0u', type: 'action', text: 'Uloženo během nahrávání.' });
+    await qu.save();
+    return upload1(id, c);
+  };
+  await syncQueue.flush();
+  eq('K0: a save while uploading – the device copy stays the newer save', has((await cached('dU')) ?? '{"blocks":[]}', 'q0u'), true);
+  for (let i = 0; i < 5 && (await outbox('dU')).length; i++) await syncQueue.flush();
+  eq('K0: … and it is uploaded afterwards', [has(uploads[uploads.length - 1] ?? '{"blocks":[]}', 'q0u'), await outbox('dU')], [true, []]);
+
+  // The device copy could not be written (storage error, swallowed) but the snapshot was queued:
+  // after the upload the copy is repaired to the uploaded content
+  version = '5';
+  await putDoc({ key: 'base:drive:dW', content: base, version: '5' });
+  await putDoc({ key: 'cache:drive:dW', content: base, updatedAt: Date.now() - 60_000 }); // an older save
+  await syncQueue.enqueue('drive-save', 'dW', mine, true);
+  for (let i = 0; i < 5 && (await outbox('dW')).length; i++) await syncQueue.flush();
+  eq('K0: copy not written at save – repaired after the upload', (await cached('dW')) === mine, true);
+
+  // A save writes the device copy while an upload runs (not yet queued): the copy is not repaired
+  // back to the older uploaded content
+  version = '5';
+  uploads.length = 0;
+  await putDoc({ key: 'base:drive:dX', content: base, version: '5' });
+  await syncQueue.enqueue('drive-save', 'dX', mine, true);
+  const sX = JSON.parse(mine) as Project;
+  sX.blocks.push({ id: 'q0x', type: 'action', text: 'Kopie zapsaná při nahrávání.' });
+  const upload2 = io.upload;
+  io.upload = async (id: string, c: string) => {
+    io.upload = upload2;
+    await putDoc({ key: 'cache:drive:dX', content: JSON.stringify(sX) });
+    return upload2(id, c);
+  };
+  await syncQueue.flush();
+  eq('K0: a copy written during the upload is not repaired back to the older content', has((await cached('dX')) ?? '{"blocks":[]}', 'q0x'), true);
+  await syncQueue.enqueue('drive-save', 'dX', JSON.stringify(sX), true);
+  for (let i = 0; i < 5 && (await outbox('dX')).length; i++) await syncQueue.flush();
+  eq('K0: … and its snapshot is uploaded once queued', [has(uploads[uploads.length - 1] ?? '{"blocks":[]}', 'q0x'), await outbox('dX')], [true, []]);
+
+  // A save whose outbox write failed long ago (newer copy, never queued) – it is queued and merged,
+  // not postponed forever
+  uploads.length = 0;
+  version = '2';
+  connectivity.report(false); // set up without a delivery in between
+  await putDoc({ key: 'base:drive:dY', content: base, version: '1' });
+  await syncQueue.enqueue('drive-save', 'dY', mine, true);
+  const itemY = (await syncQueue.pendingFor('drive-save', 'dY'))[0];
+  await db.sync_queue.put({ ...itemY, timestamp: Date.now() - 120_000 });
+  const sY = JSON.parse(mine) as Project;
+  sY.blocks.push({ id: 'q0y', type: 'action', text: 'Neodeslané uložení.' });
+  await putDoc({ key: 'cache:drive:dY', content: JSON.stringify(sY), updatedAt: Date.now() - 60_000 });
+  connectivity.report(true);
+  for (let i = 0; i < 6 && (await outbox('dY')).length; i++) await syncQueue.flush();
+  const finY = uploads[uploads.length - 1] ?? '{"blocks":[]}';
+  eq('K0: a lost save is queued and merged – remote and the lost save on Drive', [has(finY, 'q0r'), has(finY, 'q0y'), await outbox('dY')], [true, true, []]);
+
+  // A save has written the device copy but not yet queued its snapshot when the merge is recorded
+  uploads.length = 0;
+  version = '2';
+  await putDoc({ key: 'base:drive:dV', content: base, version: '1' });
+  await syncQueue.enqueue('drive-save', 'dV', mine, true);
+  const s2 = JSON.parse(mine) as Project;
+  s2.blocks.push({ id: 'q0v', type: 'action', text: 'Ukládá se právě teď.' });
+  let finishSave: () => Promise<void> = async () => {};
+  duringRead = async () => {
+    await putDoc({ key: 'cache:drive:dV', content: JSON.stringify(s2) }); // save(): copy written …
+    finishSave = () => syncQueue.enqueue('drive-save', 'dV', JSON.stringify(s2), true); // … queued later
+  };
+  await syncQueue.flush();
+  await finishSave();
+  for (let i = 0; i < 5 && (await outbox('dV')).length; i++) await syncQueue.flush();
+  const finV = uploads[uploads.length - 1] ?? '{"blocks":[]}';
+  eq('K0: a save in flight during the merge – merged later, remote and both my changes on Drive', [has(finV, 'q0r'), has(finV, 'q0m'), has(finV, 'q0v'), uploads.every((u) => has(u, 'q0r')), await outbox('dV')], [true, true, true, true, []]);
+
+  // A new project is created while the previous one (on Drive) is being merged: the store is
+  // detached first (as newFromTemplate does), so nothing of the new project reaches the old file
+  uploads.length = 0;
+  version = '2';
+  let shownT = JSON.parse(mine) as Project;
+  const qt = new ProjectStore({ project: () => shownT, changed() {}, setRev(rev) { shownT.rev = rev; }, applyMerged(_s, m) { shownT = m; } }, io);
+  qt.set({ kind: 'drive', fileId: 'dT', folderId: null }, 'Fronta');
+  await putDoc({ key: 'base:drive:dT', content: base, version: '1' });
+  await syncQueue.enqueue('drive-save', 'dT', mine, true);
+  const other = projectNamed('Novy', 'Nový projekt.');
+  other.blocks.push({ id: 'novy', type: 'action', text: 'Obsah nového projektu.' });
+  duringRead = async () => {
+    qt.set({ kind: 'memory' }, 'Novy'); // newFromTemplate: detach, then loadProject
+    shownT = other;
+  };
+  for (let i = 0; i < 5 && (await outbox('dT')).length; i++) await syncQueue.flush();
+  eq('K0 queue: new project during a merge – nothing of it reaches the old file, the merge is uploaded, the new project untouched', [uploads.some((u) => has(u, 'novy')), has(uploads[uploads.length - 1] ?? '{"blocks":[]}', 'q0r'), await outbox('dT'), shownT === other, has(JSON.stringify(shownT), 'q0r')], [false, true, [], true, false]);
+  connectivity.report(false);
+}
+
+// K0: a new project is created while the open local project still has a pending save (mirror of
+// newFromTemplate in main.ts: detach, show the new content, create its folder and file)
+{
+  writeFile(pathOf('Puvodni'), JSON.stringify(projectNamed('Puvodni', 'Původní.')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Puvodni'));
+  const before = files.get(pathOf('Puvodni'));
+  let release = () => {};
+  mkdirGate = new Promise<void>((r) => (release = r));
+  const o = beginOpen();
+  store.set({ kind: 'memory' }, 'Novy2');
+  loadProject(projectNamed('Novy2', 'Nový obsah.'));
+  const creating = store.createLocal('Novy2');
+  await wait(10);
+  open.blocks = [...open.blocks, { id: 'n2', type: 'action', text: 'Psáno během zakládání.' }];
+  store.changed();
+  await store.save();
+  mkdirGate = null;
+  release();
+  await creating;
+  o.done = true;
+  eq('K0: new project while creating its folder – the previous file is untouched', files.get(pathOf('Puvodni')) === before, true);
+  eq('K0: … the new project is in its own file', [where(), files.get(pathOf('Novy2'))?.includes('Nový obsah.')], ['Novy2.aidraft.json', true]);
+}
+
+// K0 local: showing the merge fails – the next save merges again (the other device's change is kept)
+{
+  writeFile(pathOf('Zobrazeni'), JSON.stringify(projectNamed('Zobrazeni', 'Základ.')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('Zobrazeni'));
+  const disk = JSON.parse(files.get(pathOf('Zobrazeni'))!) as Project;
+  disk.blocks.push({ id: 'zz', type: 'action', text: 'Z druhého zařízení.' });
+  writeFile(pathOf('Zobrazeni'), JSON.stringify(disk));
+  failApplyMerged = 1;
+  eq('K0 local: showing the merge fails – not saved', await userEdits('Moje.'), false);
+  store.changed();
+  await store.save();
+  const saved = JSON.parse(files.get(pathOf('Zobrazeni'))!) as Project;
+  eq('K0 local: … the next save merges again – both changes in the file', [saved.blocks.some((b) => b.id === 'zz'), saved.blocks.some((b) => b.text === 'Moje.')], [true, true]);
 }
 
 eq('no network request was made', network, 0);

@@ -26,8 +26,8 @@ import {
 } from './cloud/drive';
 import { DriveAuthError } from './cloud/auth';
 import { formatDate } from './identity';
-import { deleteDocs, getDoc, putDoc } from './local/db';
-import { syncQueue } from './local/syncqueue';
+import { db, deleteDocs, getDoc, putDoc } from './local/db';
+import { NotReady, syncQueue } from './local/syncqueue';
 import { merge3, sameShared } from './local/merge';
 
 export type Location =
@@ -92,6 +92,132 @@ async function fsMtime(path: string): Promise<string> {
   return String((await stat(path)).mtime?.getTime() ?? 0);
 }
 
+/** The Drive calls of a snapshot upload (replaceable in tests – no network there). */
+export interface DriveIO {
+  version(id: string): Promise<string>;
+  read(id: string): Promise<string>;
+  upload(id: string, content: string): Promise<{ version?: string }>;
+}
+const DRIVE_IO: DriveIO = { version: driveFileVersion, read: readDriveContent, upload: updateDriveProject };
+
+/**
+ * Uploads a Drive project's snapshot; when Drive has a version this device hasn't merged yet, the
+ * two are merged first (`onMerged` shows it). The merge is recorded atomically before uploading:
+ * base = the remote version merged with, the device copy and a queued snapshot = the merged
+ * content. So a failed upload is retried with the merged content and never merged again
+ * (duplicated text), and never retried with the content from before the merge (that would
+ * overwrite the remote changes) – D-037, K0.
+ */
+export async function deliverDriveSnapshot(
+  fileId: string,
+  content: string,
+  io: DriveIO,
+  onMerged?: (snapshot: Project, merged: Project) => void,
+): Promise<void> {
+  const key = `base:drive:${fileId}`;
+  const base = await getDoc(key);
+  let upload = content;
+  let queued: number | 'stale' | null = null;
+  const remoteVersion = await io.version(fileId);
+  if (base?.version && remoteVersion && remoteVersion !== base.version && base.content) {
+    const remote = await io.read(fileId);
+    if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
+      const snapshot = parse(content);
+      const merged = merge3(parse(base.content), snapshot, parse(remote));
+      upload = JSON.stringify(merged);
+      queued = await recordDriveMerge(fileId, content, remote, remoteVersion, upload);
+      // A newer snapshot was saved while merging: it is merged on the next run instead (this one
+      // would drop it – the outbox sends its newest item, D-037 K0).
+      if (queued === 'stale') throw new NotReady('Mezitím se uložila novější verze.');
+      onMerged?.(snapshot, merged);
+    }
+  }
+  const f = await io.upload(fileId, upload);
+  await putDoc({ key, content: upload, version: f.version ?? (await io.version(fileId)) });
+  // The merged snapshot queued for a retry is delivered now (the outbox removes the items it ran with).
+  if (typeof queued === 'number') await db.sync_queue.delete(queued).catch(() => undefined);
+  await repairDriveCopy(fileId, content, upload);
+}
+
+/** Newest queued Drive snapshot of a file and the device copy (read inside a transaction). */
+async function driveState(fileId: string) {
+  const pending = (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => i.kind === 'drive-save');
+  const newest = pending.sort((a, b) => a.seq! - b.seq!).pop();
+  const copy = await db.docs.get(`cache:drive:${fileId}`);
+  return { newest, copy };
+}
+
+/**
+ * A save that has written the device copy but not yet queued its snapshot (two steps in `save`):
+ * the copy differs from the newest queued snapshot and is not older than it.
+ */
+function saveInFlight(newest: { payload: unknown; timestamp: number } | undefined, copy: { content?: string; updatedAt: number } | undefined) {
+  return !!copy?.content && !!newest && copy.content !== newest.payload && copy.updatedAt >= newest.timestamp;
+}
+
+/** Longer than a save takes: a newer copy older than this was never queued (the outbox write failed). */
+const SAVE_IN_FLIGHT_MS = 10_000;
+
+/**
+ * A newer device copy whose snapshot never reached the outbox is queued now (inside the caller's
+ * transaction), so it is delivered (and merged) instead of being stuck or overwritten.
+ */
+async function requeueLostSave(fileId: string, copy: { content?: string; updatedAt: number } | undefined): Promise<boolean> {
+  if (!copy?.content || Date.now() - copy.updatedAt < SAVE_IN_FLIGHT_MS) return false;
+  await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: copy.content, timestamp: Date.now(), attempts: 0 });
+  return true;
+}
+
+/**
+ * After an upload the device copy = what was uploaded, unless a newer snapshot is saved or being
+ * saved (the copy must never go back to older content – it is what opens offline).
+ */
+async function repairDriveCopy(fileId: string, content: string, upload: string) {
+  try {
+    await db.transaction('rw', db.docs, db.sync_queue, async () => {
+      const { newest, copy } = await driveState(fileId);
+      if (copy?.content === upload) return;
+      if (newest ? newest.payload !== content && newest.payload !== upload : !!copy) return;
+      if (saveInFlight(newest, copy)) {
+        await requeueLostSave(fileId, copy);
+        return;
+      }
+      await db.docs.put({ key: `cache:drive:${fileId}`, content: upload, updatedAt: Date.now() });
+    });
+  } catch {
+    /* storage unavailable */
+  }
+}
+
+/**
+ * Base, device copy and outbox after a merge – all or nothing. 'stale' = a newer snapshot than the
+ * merged one is queued (nothing recorded); null = storage unavailable.
+ */
+async function recordDriveMerge(
+  fileId: string,
+  snapshot: string,
+  remote: string,
+  remoteVersion: string,
+  merged: string,
+): Promise<number | 'stale' | null> {
+  try {
+    return await db.transaction('rw', db.docs, db.sync_queue, async () => {
+      const { newest, copy } = await driveState(fileId);
+      if (newest && newest.payload !== snapshot) return 'stale' as const;
+      if (saveInFlight(newest, copy)) {
+        await requeueLostSave(fileId, copy);
+        return 'stale' as const;
+      }
+      const now = Date.now();
+      await db.docs.put({ key: `base:drive:${fileId}`, content: remote, version: remoteVersion, updatedAt: now });
+      await db.docs.put({ key: `cache:drive:${fileId}`, content: merged, updatedAt: now });
+      return (await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: merged, timestamp: now, attempts: 0 })) as number;
+    });
+  } catch {
+    return null;
+  }
+}
+
 export class ProjectStore {
   loc: Location = { kind: 'memory' };
   name = 'Bez názvu';
@@ -104,7 +230,10 @@ export class ProjectStore {
   savedAt = 0;
   error: string | null = null;
 
-  constructor(private host: StoreHost) {
+  constructor(
+    private host: StoreHost,
+    private driveIO: DriveIO = DRIVE_IO,
+  ) {
     // Outbox delivery of Drive saves (latest snapshot per file, with conflict merge).
     syncQueue.register('drive-save', (items) => this.deliverDrive(items[items.length - 1].key, items[items.length - 1].payload as string));
   }
@@ -256,7 +385,10 @@ export class ProjectStore {
         // Only a real difference is merged and reported (not e.g. another window saving the same content).
         if (disk !== base.content && !sameShared(parse(disk), p)) {
           toWrite = merge3(parse(base.content), p, parse(disk));
+          // From now on the file's content is merged in: it is the base. If writing fails, the next
+          // save writes the merged project without merging the same change again (D-037, K0).
           this.host.applyMerged(p, toWrite);
+          await putDoc({ key, content: disk, version: now });
           void notify('Soubor projektu mezitím změnil jiný program nebo zařízení. Obě verze byly sloučeny – nic se neztratilo.');
         }
       }
@@ -268,25 +400,16 @@ export class ProjectStore {
 
   /** Outbox handler: uploads the newest snapshot of a Drive project, merging remote changes first. */
   private async deliverDrive(fileId: string, content: string) {
-    const key = `base:drive:${fileId}`;
-    const base = await getDoc(key);
-    let upload = content;
-    const remoteVersion = await driveFileVersion(fileId);
-    if (base?.version && remoteVersion && remoteVersion !== base.version && base.content) {
-      const remote = await readDriveContent(fileId);
-      if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
-        const snapshot = parse(content);
-        const merged = merge3(parse(base.content), snapshot, parse(remote));
-        upload = JSON.stringify(merged);
-        if (this.loc.kind === 'drive' && this.loc.fileId === fileId) {
-          this.host.applyMerged(snapshot, merged);
-          void notify('Projekt na Google Disku mezitím upravilo jiné zařízení. Obě verze byly sloučeny – nic se neztratilo.');
-        }
+    await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged) => {
+      if (this.loc.kind === 'drive' && this.loc.fileId === fileId) {
+        this.host.applyMerged(snapshot, merged);
+        // Save what is shown now (merged + typed meanwhile): it replaces any snapshot from before the
+        // merge still queued, which would otherwise be uploaded over the merge (D-037, K0).
+        this.pending = true;
+        void this.saveCurrent(() => this.loc.kind === 'drive' && this.loc.fileId === fileId);
+        void notify('Projekt na Google Disku mezitím upravilo jiné zařízení. Obě verze byly sloučeny – nic se neztratilo.');
       }
-    }
-    const f = await updateDriveProject(fileId, upload);
-    await putDoc({ key, content: upload, version: f.version ?? (await driveFileVersion(fileId)) });
-    await putDoc({ key: `cache:drive:${fileId}`, content: upload });
+    });
   }
 
   /** Short status text for the status bar. */
