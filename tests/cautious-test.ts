@@ -88,7 +88,12 @@ const txt = (p: Project, id: string) => p.blocks.find((b) => b.id === id)?.text;
   r.blocks[3].text = 'Ahoj, jak se máš?';
   const { project: m } = merge3(base, l, r, { now: NOW });
   const rec = (m.mergeConflicts ?? []).find((c) => c.place?.item === 'd1');
-  eq('deleted on one side, edited on the other: stays deleted, the edit is a record', [m.blocks.some((b) => b.id === 'd1'), rec?.kind, rec?.kept, rec?.other], [false, 'text', '', 'Ahoj, jak se máš?']);
+  eq('deleted on one side, edited on the other: stays deleted, the edit is a record', [m.blocks.some((b) => b.id === 'd1'), rec?.kind, rec?.kept, rec?.other], [false, 'value', '', 'Ahoj, jak se máš?']);
+  const long = 'Slovo '.repeat(600);
+  const r3 = clone(base);
+  r3.blocks[3].text = long;
+  const rec3 = (merge3(base, l, r3).project.mergeConflicts ?? []).find((c) => c.place?.item === 'd1');
+  eq('… a long edited text (over 2 000 characters) is kept whole', rec3?.other === long, true);
 }
 
 // ------------------------------------------------------------------ found again after resolving
@@ -106,7 +111,12 @@ const txt = (p: Project, id: string) => p.blocks.find((b) => b.id === id)?.text;
   const l2 = clone(l);
   l2.mergeConflicts = [{ id, state: 'resolved', kind: 'value', place, kept: 'PETR NOVÁK', other: 'PETRA', res: { how: 'other', chosen: valueHash('PETRA') } }];
   const again = merge3(base, l2, r, { now: NOW });
-  eq('found again, the rejected version is here: reported', again.report.total, 1);
+  const newRec = (again.project.mergeConflicts ?? []).find((c) => c.state === 'open');
+  eq('found again, the rejected version is here: a new open record with a new id', [again.report.total, !!newRec, newRec?.id !== id], [1, true, true]);
+  // Its new record resolved choosing the local version -> found once more: nothing
+  const l3 = clone(l2);
+  l3.mergeConflicts = [...(l2.mergeConflicts ?? []), { ...newRec!, state: 'resolved', res: { how: 'kept', chosen: valueHash('PETR NOVÁK') } }];
+  eq('… resolved again choosing the local version: nothing new (along the chain)', merge3(base, l3, r).report.found.length, 0);
 }
 
 // ------------------------------------------------------------------ limit
@@ -146,6 +156,83 @@ const txt = (p: Project, id: string) => p.blocks.find((b) => b.id === id)?.text;
 eq('a full stop after an abbreviation does not end the sentence', mergeText('Petr šel např. domů. Pak spal.', 'Petr šel např. rychle domů. Pak spal.', 'Petr šel např. pomalu domů. Pak spal.').text, 'Petr šel např. rychle domů. ⟦druhá verze: Petr šel např. pomalu domů.⟧ Pak spal.');
 eq('… nor after an ordinal (3. května)', mergeText('Přišel 3. května domů.', 'Přišel 3. května pozdě domů.', 'Přišel 3. května brzy domů.').text, 'Přišel 3. května pozdě domů. ⟦druhá verze: Přišel 3. května brzy domů.⟧');
 eq('a marker added on one side, the sentence changed on the other: the change, the marker kept', mergeText('Ahoj.', 'Ahoj. ⟦druhá verze: Čau.⟧', 'Ahoj!').text, 'Ahoj! ⟦druhá verze: Čau.⟧');
+
+// ------------------------------------------------------------------ markers and further typing (G4 K2a)
+eq('a marker on one side, the next sentence changed on the other: the change, the marker at its sentence', mergeText('A je tu. B je tu.', 'A je tu. ⟦druhá verze: X.⟧ B je tu.', 'A je tu. C je tu.'), { text: 'A je tu. ⟦druhá verze: X.⟧ C je tu.', conflict: false });
+eq('… the other order', mergeText('A je tu. B je tu.', 'A je tu. C je tu.', 'A je tu. ⟦druhá verze: X.⟧ B je tu.'), { text: 'A je tu. ⟦druhá verze: X.⟧ C je tu.', conflict: false });
+eq('typed after a sentence while it got a marker: the marker stays with its sentence', mergeText('Čeká na Janu.', 'Čeká na Janu. Odejde.', 'Čeká na Janu. ⟦druhá verze: Čeká na vlak.⟧'), { text: 'Čeká na Janu. ⟦druhá verze: Čeká na vlak.⟧ Odejde.', conflict: false });
+eq('a new sentence inserted after a sentence with a marker: no false conflict', mergeText('S. Další.', 'S. Nová. Další.', 'S. ⟦druhá verze: T.⟧ Další.'), { text: 'S. ⟦druhá verze: T.⟧ Nová. Další.', conflict: false });
+eq('a conflict in the sentence after one with a marker: its own group and marker', mergeText('A je. ⟦druhá verze: X.⟧ B je.', 'A je. ⟦druhá verze: X.⟧ C je.', 'A je. ⟦druhá verze: X.⟧ D je.').text, 'A je. ⟦druhá verze: X.⟧ C je. ⟦druhá verze: D je.⟧');
+eq('the same marker on both sides, the sentence changed on one: the marker once', mergeText('Ahoj.', 'Ahoj. ⟦druhá verze: Čau.⟧', 'Ahoj! ⟦druhá verze: Čau.⟧').text, 'Ahoj! ⟦druhá verze: Čau.⟧');
+eq('a version with ⟧ ending in }: read back whole', findMarkers('A ' + formatMarker('a ⟧ b}'))[0]?.other, 'a ] b}');
+{
+  // Dates, times, scene numbers are one value (D-063) – never made up from two
+  const d = newProject();
+  d.schedule.days.push({ id: 'day1', date: '2026-11-19', title: 'Den 1', callTime: '06:00', notes: '', items: [] });
+  const l = clone(d);
+  const r = clone(d);
+  l.schedule.days[0].date = '2026-12-19';
+  r.schedule.days[0].date = '2026-11-25';
+  l.schedule.days[0].callTime = '07:00';
+  r.schedule.days[0].callTime = '06:30';
+  const { project: m, report } = merge3(d, l, r, { now: NOW });
+  eq('shooting day date / time: the local value + records, never mixed', [m.schedule.days[0].date, m.schedule.days[0].callTime, report.total], ['2026-12-19', '07:00', 2]);
+}
+{
+  // Edit times are not work: two devices editing different fields of one Bible entry -> no record
+  const d = newProject();
+  d.bible.entities.push({ id: 'e1', kind: 'character', name: 'Petr', description: 'Popis.', aliases: [], images: [], scenes: [], updatedAt: 1 } as never);
+  const l = clone(d);
+  const r = clone(d);
+  (l.bible.entities[0] as { name: string; updatedAt: number }).name = 'Petr Novák';
+  (l.bible.entities[0] as { updatedAt: number }).updatedAt = 2;
+  (r.bible.entities[0] as { description: string; updatedAt: number }).description = 'Jiný popis.';
+  (r.bible.entities[0] as { updatedAt: number }).updatedAt = 3;
+  eq('Bible: different fields edited on each side -> both, no record for the edit time', merge3(d, l, r, { now: NOW }).report.total, 0);
+}
+{
+  // Fuzz with sentences: merging a merge again changes nothing; no marker nested; no doubled version
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const W = ['Petr', 'jde', 'domů', 'Jana', 'čeká', 'venku', 'prší', 'rychle', 'pak', 'spí'];
+  let fresh = 0;
+  const NEW = () => `Nové${fresh++}`;
+  const sent = () => Array.from({ length: 2 + Math.floor(rnd() * 4) }, () => W[Math.floor(rnd() * W.length)]).join(' ') + (rnd() < 0.8 ? '.' : '!');
+  const text = (n: number) => Array.from({ length: n }, sent).join(' ');
+  const edit = (t: string) => {
+    const ss = t.split('. ');
+    const i = Math.floor(rnd() * ss.length);
+    ss[i] = rnd() < 0.5 ? sent().replace(/[.!]$/, '') + ' ' + NEW() : ss[i] + ' ' + NEW();
+    return ss.join('. ');
+  };
+  let nested = 0;
+  let doubled = 0;
+  let lost = 0;
+  let unstable = 0;
+  const words = (t: string) => new Set(t.match(/[\p{L}]+/gu) ?? []);
+  // Words a side added (not in the base) are in the result – in the text or in a marker.
+  const check = (res: string, base: string, ...sides: string[]) => {
+    if (/⟦[^⟧]*⟦/.test(res)) nested++;
+    const vs = findMarkers(res).map((x) => x.other);
+    if (new Set(vs).size !== vs.length) doubled++;
+    const have = words(res);
+    const was = words(base);
+    for (const side of sides) for (const w of words(side)) if (!was.has(w) && !have.has(w)) lost++;
+  };
+  for (let i = 0; i < 300; i++) {
+    const b = text(3 + Math.floor(rnd() * 3));
+    const l = edit(b);
+    const r = edit(b);
+    const m = mergeText(b, l, r).text;
+    check(m, b, l, r);
+    // The merge on the other device (its own version vs the merged one), and with an old base.
+    check(mergeText(b, r, m).text, b, r, m);
+    check(mergeText(b, m, r).text, b, m, r);
+    // The same merge twice gives the same text; a merge merged with itself changes nothing.
+    if (mergeText(b, l, r).text !== m || mergeText(b, m, m).text !== m) unstable++;
+  }
+  eq('fuzz 300 (sentences): never nested / doubled markers, no word lost, deterministic', [nested, doubled, lost, unstable], [0, 0, 0, 0]);
+}
 
 // ------------------------------------------------------------------ mergeText helpers
 eq('mergeText: conflict flag', [mergeText('Jde.', 'Šel.', 'Běží.').conflict, mergeText('Jde.', 'Šel.', 'Jde.').conflict], [true, false]);

@@ -5,7 +5,7 @@
  * kept – in a longer text as a marker after the sentence („věta ⟦druhá verze: …⟧“), in a short text /
  * value only in the conflict list (the caller makes the record).
  */
-import { isMarker, markerOther, markerRe, formatMarker, sameVersion, stripMarkers } from '../conflicts';
+import { isMarker, markerOther, markerTokenRe, formatMarker, sameVersion, stripMarkers } from '../conflicts';
 
 // ------------------------------------------------------------------ text
 
@@ -129,7 +129,7 @@ export function tokens(t: string): string[] {
   // A conflict marker is one token: never split, never merged into.
   const out: string[] = [];
   let last = 0;
-  for (const m of t.matchAll(markerRe())) {
+  for (const m of t.matchAll(markerTokenRe())) {
     if (m.index! > last) out.push(...(t.slice(last, m.index!).match(WORDS) ?? []));
     out.push(m[0]);
     last = m.index! + m[0].length;
@@ -184,10 +184,11 @@ export type ConflictCheck = (kept: string, other: string) => 'skip' | 'report';
 function resolve(b: string, l: string, r: string): string | { l: string; r: string } {
   if (l === r || r === b) return l;
   if (l === b) return r;
-  // A side that only added / dropped markers: the other side's change, the markers kept.
+  // A side that only added / dropped markers: the other side's change, the markers kept where they
+  // were (before / after it) and never twice.
   const bs = stripMarkers(b);
-  if (stripMarkers(l) === bs) return r + addedMarkers(b, l);
-  if (stripMarkers(r) === bs) return l + addedMarkers(b, r);
+  if (stripMarkers(l) === bs) return withMarkers(b, l, r);
+  if (stripMarkers(r) === bs) return withMarkers(b, r, l);
   // Typing continued: both extend the base, one further than the other -> the longer.
   if (l.startsWith(b) && r.startsWith(b)) {
     if (r && l.startsWith(r)) return l;
@@ -211,13 +212,20 @@ function resolve(b: string, l: string, r: string): string | { l: string; r: stri
   return { l, r };
 }
 
-/** Markers `x` has that `b` hasn't (as ' ⟦…⟧' each). */
-function addedMarkers(b: string, x: string): string {
-  const have = new Set(tokens(b).filter(isMarker).map(markerOther));
-  return tokens(x)
-    .filter((t) => isMarker(t) && !have.has(markerOther(t)))
-    .map((t) => ' ' + t)
-    .join('');
+/**
+ * `x` = the base `b` with markers added; `y` = the other side's change: `y` with those markers – the
+ * ones at the start of `x` before it, the others after it – leaving out those `b` or `y` already has.
+ */
+function withMarkers(b: string, x: string, y: string): string {
+  const have = [...tokens(b), ...tokens(y)].filter(isMarker).map(markerOther);
+  const xt = tokens(x);
+  let lead = 0;
+  while (lead < xt.length && isMarker(xt[lead])) lead++;
+  const fresh = (t: string) => isMarker(t) && !have.some((h) => sameVersion(h, markerOther(t)));
+  const norm = (t: string) => (/^[ \t]/.test(t) ? t : ' ' + t);
+  const before = xt.slice(0, lead).filter(fresh).map(norm).join('');
+  const after = xt.slice(lead).filter(fresh).map(norm).join('');
+  return before + y + after;
 }
 
 /** diff3 regions of a text: agreed pieces and real conflicts. */
@@ -308,7 +316,8 @@ function sentenceEnd(t: string[], i: number): number {
   }
   let j = i + 1;
   while (j < t.length && (END.test(t[j]) || CLOSE.test(t[j]))) j++;
-  return j >= t.length || /^\s+$/.test(t[j]) ? j : -1;
+  // White space, the end, or a marker (it starts with its space) after it.
+  return j >= t.length || /^\s+$/.test(t[j]) || isMarker(t[j]) ? j : -1;
 }
 
 /**
@@ -346,7 +355,7 @@ export function mergeMarked(base: string, local: string, remote: string, check?:
       if (/^\s+$/.test(t) && j > 0) {
         // Markers right after a sentence belong to it: skip back over them.
         let p = j;
-        while (p - 2 >= 0 && isMarker(tok(p - 1) ?? '') && /^[ \t]+$/.test(tok(p - 2) ?? 'x')) p -= 2;
+        while (p - 1 >= 0 && isMarker(tok(p - 1) ?? '')) p--;
         if (endsAt(p)) {
           s = j + 1;
           break;
@@ -365,7 +374,7 @@ export function mergeMarked(base: string, local: string, remote: string, check?:
       const x = sentenceEnd(toks, j);
       if (x >= 0 && x <= atoms.length && atoms.slice(j, x).every((y) => 't' in y)) {
         e = x;
-        while (e + 1 < atoms.length && /^[ \t]+$/.test(tok(e) ?? 'x') && isMarker(tok(e + 1) ?? '')) e += 2;
+        while (e < atoms.length && isMarker(tok(e) ?? '')) e++;
         break;
       }
     }

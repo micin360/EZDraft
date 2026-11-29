@@ -115,7 +115,9 @@ export function applySharedConflicts(dst: Project, src: Project): void {
  */
 const MARKER_SRC = '⟦\\s*druh(?:á|a\\u0301|a)\\s+verze\\s*:\\s*([^⟧]*?)\\s*⟧|\\{\\{\\s*druh(?:á|a\\u0301|a)\\s+verze\\s*:\\s*([\\s\\S]*?)\\s*\\}\\}';
 export const markerRe = (): RegExp => new RegExp(MARKER_SRC, 'giu');
-const MARKER_ONE = new RegExp(`^(?:${MARKER_SRC})$`, 'iu');
+/** A marker with the space before it (one token when merging: it stays with its sentence). */
+export const markerTokenRe = (): RegExp => new RegExp(`[ \\t]?(?:${MARKER_SRC})`, 'giu');
+const MARKER_ONE = new RegExp(`^[ \\t]?(?:${MARKER_SRC})$`, 'iu');
 
 /** Whether a token is one whole marker. */
 export function isMarker(t: string): boolean {
@@ -138,7 +140,7 @@ export function markerOther(t: string): string {
 /** A marker holding `other` (empty = the other side deleted it). */
 export function formatMarker(other: string): string {
   if (!other.includes('⟧')) return `⟦druhá verze: ${other}⟧`;
-  if (!other.includes('}}')) return `{{druhá verze: ${other}}}`;
+  if (!other.includes('}}') && !other.endsWith('}')) return `{{druhá verze: ${other}}}`;
   return `⟦druhá verze: ${other.replace(/⟧/g, ']')}⟧`; // both brackets in it: only the marker loses one (the record keeps it)
 }
 

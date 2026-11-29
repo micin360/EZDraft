@@ -48,17 +48,19 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   replies: { text: 'long', author: 'silent', at: 'silent' },
   bible: { description: 'long', name: 'short', category: 'short', o: 'silent' },
   blinks: { note: 'long' },
-  sdays: { notes: 'long', title: 'short', callTime: 'short', date: 'short', o: 'silent' },
+  sdays: { notes: 'long', title: 'short', callTime: 'value', date: 'value', o: 'silent' },
   strips: { label: 'short', day: 'silent', o: 'silent' },
   budget: { note: 'long', description: 'short', o: 'silent' },
   acts: { name: 'short', o: 'silent' },
   lanes: { name: 'short', o: 'silent' },
-  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'short' },
+  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value' },
   plotLines: { name: 'short' },
   noteTags: { name: 'short' },
 };
 /** Whole collections that are positions / derived data – never reported (local). */
 const SILENT_COLS = new Set(['bpos', 'revmarks']);
+/** Whole collections whose items are one value (scene numbers, card types) – never merged in parts. */
+const VALUE_COLS = new Set(['scenenums', 'btype']);
 
 /** Where a merge is in the project, and what it found. */
 interface JsonCtx {
@@ -83,9 +85,11 @@ export interface Candidate {
 function fieldKind(ctx: JsonCtx | undefined, key: string, v: unknown): FieldKind {
   if (!ctx) return typeof v === 'string' ? 'short' : 'value';
   if (SILENT_COLS.has(ctx.col)) return 'silent';
+  if (VALUE_COLS.has(ctx.col)) return 'value';
   const k = FIELDS[ctx.scope]?.[key];
   if (k) return k;
-  if (key === 'o' || key === 'rank') return 'silent';
+  // Order and edit times are not work (every edit stamps updatedAt).
+  if (key === 'o' || key === 'rank' || key === 'updatedAt') return 'silent';
   return typeof v === 'string' ? 'short' : 'value';
 }
 
@@ -212,9 +216,15 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const known = new Map<string, MergeConflict>();
   for (const c of unionConflicts(unionConflicts(base.mergeConflicts, local.mergeConflicts), remote.mergeConflicts) ?? []) known.set(c.id, c);
   const check = (kind: string, place: ConflictPlace, kept: string, other: string): 'skip' | 'report' => {
-    const k = known.get(valueConflictId(kind, place, kept, other));
     // Resolved with the version this side has -> already decided; else (rejected / deleted) reported.
-    if (k && k.state !== 'open' && k.res?.chosen === valueHash(kept)) return 'skip';
+    // Along the chain of records of the same conflict found again (as recordConflicts names them).
+    let id = valueConflictId(kind, place, kept, other);
+    for (let n = 0; n < 8; n++) {
+      const k = known.get(id);
+      if (!k || k.state === 'open') return 'report';
+      if (k.res?.chosen === valueHash(kept)) return 'skip';
+      id = conflictId([id, 'again', k.res?.chosen ?? k.state]);
+    }
     return 'report';
   };
   const cands: Candidate[] = [];
@@ -264,25 +274,30 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const o = B.get(m.id); // absent = new on both sides (e.g. a collaborator's element in both files)
     // Text: a marker only in action and dialogue; headings, characters, transitions, parentheticals
     // are read by the app (scenes, Bible, numbering) – the local text stays, the other is a record.
+    m.type = mergeJson(o ? o.type : NONE, l.type, r.type, 'type', blockCtx(m.id, 'type')) as typeof m.type;
     const long = m.type === 'action' || m.type === 'dialogue';
     const t = mergeJson(o?.text ?? '', l.text, r.text, long ? 'text' : 'short', { ...blockCtx(m.id, 'text'), scope: long ? 'beats' : '' });
     m.text = typeof t === 'string' ? t : l.text;
     const syn = mergeJson(o?.synopsis ?? '', l.synopsis ?? '', r.synopsis ?? '', 'text', { ...blockCtx(m.id, 'synopsis'), scope: 'beats' });
     if (typeof syn === 'string' && syn) m.synopsis = syn;
     else delete m.synopsis;
-    m.type = mergeJson(o ? o.type : NONE, l.type, r.type, 'type', blockCtx(m.id, 'type')) as typeof m.type;
     const col = mergeJson(o?.color ?? '', l.color ?? '', r.color ?? '', 'color', blockCtx(m.id, 'color')) as string;
     if (col) m.color = col;
     else delete m.color;
   }
   // An element deleted on one side and edited on the other: stays deleted, the edited text is kept as
   // a record (D-063).
+  // Kept whole as a value record (up to 16 kB – no marker can hold it, the element is gone).
   for (const [id, o] of B) {
     if (M.has(id)) continue;
-    const edited = [L.get(id), R.get(id)].find((x) => x && x.text !== o.text);
+    const edited = [L.get(id), R.get(id)].find((x) => x && (x.text !== o.text || (x.synopsis ?? '') !== (o.synopsis ?? '')));
     if (!edited) continue;
-    const place = { col: 'blocks', item: id, field: 'text' };
-    if (check('text', place, '', edited.text) === 'report') cands.push({ kind: 'text', place, kept: '', other: edited.text });
+    for (const field of ['text', 'synopsis'] as const) {
+      const v = edited[field] ?? '';
+      if (v === (o[field] ?? '')) continue;
+      const place = { col: 'blocks', item: id, field };
+      if (check('value', place, '', v) === 'report') cands.push({ kind: 'value', place, kept: '', other: v });
+    }
   }
 
   const report = recordConflicts(merged, cands, opts, known);
