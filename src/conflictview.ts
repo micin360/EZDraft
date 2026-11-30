@@ -74,7 +74,9 @@ export class ConflictPanel {
   private opener: HTMLElement | null = null;
   private bulkBtn!: HTMLButtonElement;
   /** Deletions confirmed but not yet done (can be taken back), with their timer. */
-  private pending: { ids: string[]; timer: number } | null = null;
+  private pending: { ids: string[]; timer: number; index: number } | null = null;
+  /** Changes with every other project opened: a dialog answered after a switch does nothing. */
+  private generation = 0;
   isOpen = false;
 
   constructor(private host: ConflictPanelHost) {
@@ -132,14 +134,15 @@ export class ConflictPanel {
    */
   private keepFocus(index = 0) {
     if (!this.isOpen) return;
-    const items = [...this.list.querySelectorAll<HTMLElement>(':scope > li')];
+    // The records only (not the „Vrátit“ row on top).
+    const items = [...this.list.querySelectorAll<HTMLElement>(':scope > li:not(.cf-undo)')];
     const li = items[Math.min(index, items.length - 1)];
     const target = li?.querySelector<HTMLElement>('.cf-actions button, button') ?? this.host.panel.querySelector<HTMLElement>('.cf-close');
     target?.focus();
   }
 
   private indexOf(id: string): number {
-    return Math.max(0, [...this.list.querySelectorAll<HTMLElement>(':scope > li')].findIndex((li) => li.dataset.id === id));
+    return Math.max(0, [...this.list.querySelectorAll<HTMLElement>(':scope > li:not(.cf-undo)')].findIndex((li) => li.dataset.id === id));
   }
 
   /** The bulk menu for the records the filter shows (D-065). */
@@ -164,7 +167,9 @@ export class ConflictPanel {
       action === 'keep'
         ? `Ponechat moje verze u ${n} ${plural(n, 'otevřeného konfliktu', 'otevřených konfliktů', 'otevřených konfliktů')}?\n\nMoje = verze v tomto zařízení. Druhé verze zmizí z textu, ale zůstanou uložené v seznamu konfliktů. Změnu textu scénáře lze vrátit krokem Zpět, změny v Bibli, rozpočtu, plánu a na Beat Boardu ne.`
         : `Označit ${n} ${plural(n, 'konflikt', 'konflikty', 'konfliktů')} jako ${plural(n, 'vyřešený', 'vyřešené', 'vyřešené')}?\n\nJde o konflikty, jejichž značka už v textu není, místo v projektu chybí nebo jde o záznam o kopii. Text se nezmění.`;
+    const gen = this.generation;
     if (!(await this.host.confirm(msg, action === 'keep' ? `Ponechat moje (${n})` : `Označit (${n})`))) return;
+    if (gen !== this.generation) return;
     const r = this.host.bulk(ids, action);
     this.live.textContent = r.why ?? `${r.done} ${plural(r.done, 'konflikt vyřešen', 'konflikty vyřešeny', 'konfliktů vyřešeno')}${r.failed ? `, ${r.failed} se nepodařilo` : ''}.`;
     this.refresh();
@@ -174,31 +179,52 @@ export class ConflictPanel {
   /** Deletion (D-065): confirmed, then 6 s to take it back, then done. */
   private async askDelete(ids: string[]) {
     const n = ids.length;
-    const msg = `Smazat ${n === 1 ? 'tento vyřešený záznam' : `${n} ${plural(n, 'vyřešený záznam', 'vyřešené záznamy', 'vyřešených záznamů')}`} ze seznamu konfliktů?\n\nSmaže se na všech zařízeních i u spolupracovníků, včetně uložených druhých verzí. Text projektu se nezmění.`;
+    const msg = `Smazat ${n === 1 ? 'tento vyřešený záznam' : `${n} ${plural(n, 'vyřešený záznam', 'vyřešené záznamy', 'vyřešených záznamů')}`} ze seznamu konfliktů?\n\nSmaže se na všech zařízeních i u spolupracovníků, včetně druhých verzí uložených v seznamu. Text projektu se nezmění.`;
+    const gen = this.generation;
     if (!(await this.host.confirm(msg, n === 1 ? 'Smazat' : `Smazat (${n})`))) return;
+    if (gen !== this.generation) return;
     this.commitPending();
     const index = ids.length === 1 ? this.indexOf(ids[0]) : 0;
-    this.pending = { ids, timer: window.setTimeout(() => this.commitPending(), UNDO_DELETE_MS) };
+    this.pending = { ids, timer: 0, index };
+    this.startTimer();
     this.render();
-    this.live.textContent = `${n === 1 ? 'Záznam smazán' : `Smazáno ${n} ${plural(n, 'záznam', 'záznamy', 'záznamů')}`}. Lze vrátit.`;
+    this.live.textContent = `${n === 1 ? 'Záznam smazán' : `Smazáno ${n} ${plural(n, 'záznam', 'záznamy', 'záznamů')}`}. Vrátit to jde tlačítkem Vrátit nahoře v seznamu.`;
     this.keepFocus(index);
   }
 
+  /** The 6 s to take a deletion back; paused while the „Vrátit“ row has the focus or the pointer. */
+  private startTimer() {
+    if (!this.pending) return;
+    clearTimeout(this.pending.timer);
+    this.pending.timer = window.setTimeout(() => this.commitPending(true), UNDO_DELETE_MS);
+  }
+
+  private pauseTimer() {
+    if (this.pending) clearTimeout(this.pending.timer);
+  }
+
   /** The pending deletion done now (time is up, the panel closed, another deletion). */
-  private commitPending() {
+  private commitPending(timeUp = false) {
     const pd = this.pending;
     if (!pd) return;
     clearTimeout(pd.timer);
     this.pending = null;
+    // The focus was in the list: kept at its place in the rebuilt list.
+    const hadFocus = this.isOpen && this.list.contains(document.activeElement);
+    const at = hadFocus ? [...this.list.querySelectorAll<HTMLElement>(':scope > li:not(.cf-undo)')].findIndex((li) => li.contains(document.activeElement)) : -1;
     const r = this.host.bulk(pd.ids, 'delete');
-    if (r.failed && !r.why) this.live.textContent = `${r.failed} ${plural(r.failed, 'záznam nešlo smazat', 'záznamy nešlo smazat', 'záznamů nešlo smazat')} (např. značka je zase v textu).`;
+    if (r.failed && r.done) this.live.textContent = `${r.failed} ${plural(r.failed, 'záznam nešlo smazat', 'záznamy nešlo smazat', 'záznamů nešlo smazat')} (např. značka je zase v textu).`;
+    else if (!r.done) this.live.textContent = r.why === 'Projekt je jen pro čtení.' ? 'Projekt je jen pro čtení – nic se nesmazalo.' : 'Záznam už je smazaný nebo ho smazat nejde.';
+    else if (timeUp) this.live.textContent = r.done === 1 ? 'Záznam smazán.' : `Smazáno ${r.done} ${plural(r.done, 'záznam', 'záznamy', 'záznamů')}.`;
     this.refresh();
+    if (hadFocus) this.keepFocus(Math.max(0, at));
   }
 
   /** Another project opened: a deletion not yet done is dropped (it belonged to the previous one). */
   discardPending() {
     if (this.pending) clearTimeout(this.pending.timer);
     this.pending = null;
+    this.generation++;
   }
 
   private undoDelete() {
@@ -208,7 +234,7 @@ export class ConflictPanel {
     this.pending = null;
     this.live.textContent = 'Smazání vráceno.';
     this.render();
-    this.keepFocus();
+    this.keepFocus(pd.index);
   }
 
   toggle() {
@@ -237,15 +263,17 @@ export class ConflictPanel {
 
   private render() {
     const p = this.host.project();
-    const all = (p.mergeConflicts ?? []).filter((c) => c.state !== 'gone');
+    const pend = new Set(this.pending?.ids ?? []);
+    const all = (p.mergeConflicts ?? []).filter((c) => c.state !== 'gone' && !pend.has(c.id));
     const open = all.filter((c) => c.state === 'open').length;
     const done = all.length - open;
     const form = plural;
     this.countEl.textContent = `${open} ${form(open, 'otevřený', 'otevřené', 'otevřených')} · ${done} ${form(done, 'vyřešený', 'vyřešené', 'vyřešených')}`;
     for (const [f, b] of this.chips) b.setAttribute('aria-pressed', String(f === this.filter));
-    const pend = new Set(this.pending?.ids ?? []);
     const items = visibleConflicts(p, this.filter).filter((c) => !pend.has(c.id));
     this.bulkBtn.hidden = this.host.readOnly() || !all.length;
+    // Nothing the menu could do: the button disabled (a menu of disabled items can't take the focus).
+    this.bulkBtn.disabled = this.bulkItems().every((i) => i.disabled);
     this.list.replaceChildren();
     if (pend.size) {
       const li = h('li', 'cf-undo');
@@ -253,6 +281,13 @@ export class ConflictPanel {
       const b = h('button', 'btn', 'Vrátit');
       b.type = 'button';
       b.addEventListener('click', () => this.undoDelete());
+      // Time to take it back while the row is being reached (keyboard, screen reader, pointer).
+      li.addEventListener('focusin', () => this.pauseTimer());
+      li.addEventListener('focusout', () => this.startTimer());
+      li.addEventListener('mouseenter', () => this.pauseTimer());
+      li.addEventListener('mouseleave', () => {
+        if (!li.contains(document.activeElement)) this.startTimer();
+      });
       li.append(b);
       this.list.append(li);
     }
