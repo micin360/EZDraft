@@ -587,6 +587,10 @@ export class ProjectStore {
   private localIoWaitMs: number;
   /** A local rename running in this window: saves wait for it (they then write to the new path, #52). */
   private renaming: Promise<void> | null = null;
+  /** Local files renamed meanwhile (by this or another window): old location key -> where it is now (#52). */
+  private moves = new Map<string, { loc: Location; name: string }>();
+  /** Lock keys of local files another window reported renamed: never re-created here (#52). */
+  private movedAway = new Set<string>();
   /** Editing is being handed over to another window: nothing new is accepted (D-071). */
   private handing = false;
   /** The window that edited the project left – editing can continue here (D-071). */
@@ -613,7 +617,7 @@ export class ProjectStore {
       (key) => this.handedOver(key),
       (key) => this.lockTaken(key),
     );
-    this.locks?.setMoved((key, to) => this.localMoved(key, to));
+    this.locks?.setMoved((key, to) => void this.localMoved(key, to));
   }
 
   // ------------------------------------------------------------------ project lock (D-071)
@@ -817,8 +821,10 @@ export class ProjectStore {
       this.locks.release(cur);
       this.locks.stopWatch(cur);
     }
-    this.loc = s.loc;
-    this.name = s.name;
+    // Renamed meanwhile (#52): back to where the file is now, never to the old path.
+    const moved = locKeyOf(s.loc) ? this.moves.get(locKeyOf(s.loc)!) : undefined;
+    this.loc = moved?.loc ?? s.loc;
+    this.name = moved?.name ?? s.name;
     this.savedAt = s.savedAt;
     this.error = s.error;
     this.pending = false;
@@ -868,7 +874,10 @@ export class ProjectStore {
     this.timer = 0;
     if (!this.autosaves || this.locked) return false;
     // A rename in this window first: this save then writes to the new path (#52).
-    while (this.renaming) await this.renaming;
+    if (this.renaming) {
+      while (this.renaming) await this.renaming;
+      if (!this.autosaves || this.locked) return false;
+    }
     if (this.saving) {
       this.again = true;
       return this.saving;
@@ -944,13 +953,23 @@ export class ProjectStore {
    * never both pass the time check before either has written. Inside only file / IndexedDB calls and
    * synchronous host calls – never a dialog awaited, never another save, write or rename (not reentrant).
    */
-  private async writeLocal(dir: string, file: string, p: Project) {
+  private async writeLocal(dir: string, file: string, p: Project, fresh = false) {
     const { writeTextFile, readTextFile, exists } = await import('@tauri-apps/plugin-fs');
     const { join } = await import('@tauri-apps/api/path');
     const path = await join(dir, file);
     const lk = `local:${dir}/${file}`;
     const key = `base:${lk}`;
     const content = await this.localIo(dir, file, async () => {
+      if (fresh) {
+        // A new project file (createLocal): no base of an earlier file here counts; one already there
+        // (another window / app instance created it meanwhile) is never overwritten.
+        const text = JSON.stringify(p);
+        await writeTextFile(path, text, { createNew: true });
+        const version = await fsMtime(path);
+        this.bases.set(lk, { content: text, version });
+        await putDoc({ key, content: text, version });
+        return text;
+      }
       let toWrite = p;
       for (let round = 0; ; round++) {
         const shared = await getDoc(key);
@@ -960,7 +979,7 @@ export class ProjectStore {
         const there = await exists(path);
         // The file this window read or wrote is gone (renamed in another window, moved, deleted): never
         // re-created unseen – the project would split into two files (#52). Kept here and in the backup.
-        if (!there && mine) throw new FileMissing();
+        if (!there && (mine || this.movedAway.has(localLockKey(dir, file)))) throw new FileMissing();
         /** The file's time the content to write was decided against (null: nothing to compare). */
         let seen: string | null = null;
         if (base?.version && base.content && there) {
@@ -1132,7 +1151,8 @@ export class ProjectStore {
     if (still && !still()) throw new StaleOpen();
     await mkdir(u.dir, { recursive: true });
     const file = u.name + PROJECT_EXT;
-    await this.writeLocal(u.dir, file, p);
+    // A new file: never merged into whatever was there before (#52 G4) – and never written over one.
+    await this.writeLocal(u.dir, file, p, true);
     if (still && !still()) throw new StaleOpen();
     this.set({ kind: 'local', dir: u.dir, file }, u.name);
   }
@@ -1358,7 +1378,9 @@ export class ProjectStore {
       this.renaming = new Promise<void>((r) => (done = r));
       try {
         while (this.saving) await this.saving.catch(() => false);
-        await this.localIo(loc.dir, loc.file, () => this.renameLocal(loc, name));
+        await this.localIo(loc.dir, loc.file, () => this.renameLocal(loc, name)).catch((e) => {
+          throw e instanceof IoBusy ? new Error('Projekt právě ukládá jiné okno – zkuste to znovu.') : e;
+        });
       } finally {
         this.renaming = null;
         done();
@@ -1376,7 +1398,7 @@ export class ProjectStore {
     const { join, dirname, basename } = await import('@tauri-apps/api/path');
     // Another window may have renamed it meanwhile (this one followed it, or the file is gone).
     if (this.loc !== loc) throw new Error('Projekt se mezitím přejmenoval nebo zavřel – zkuste to znovu.');
-    if (!(await exists(await join(loc.dir, loc.file)))) throw new FileMissing();
+    if (!(await exists(await join(loc.dir, loc.file)))) throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
     const oldBase = await getDoc(`base:local:${loc.dir}/${loc.file}`);
     const isProjectFolder = (await basename(loc.dir)) === this.name && loc.file === this.name + PROJECT_EXT;
     if (isProjectFolder) {
@@ -1402,23 +1424,33 @@ export class ProjectStore {
     if (mine) this.bases.set(`local:${nl.dir}/${nl.file}`, mine);
     if (oldBase) await putDoc({ ...oldBase, key: `base:local:${nl.dir}/${nl.file}` });
     await deleteDocs(`base:local:${loc.dir}/${loc.file}`);
+    this.moves.set(locKeyOf(loc)!, { loc: nl, name });
     // Still under the lock: the other windows with this project follow it before anything is written there.
     this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name });
   }
 
   /**
-   * Another window renamed the local project open here (#52): this window follows it – its location,
-   * its merge base (a rename keeps the content) and name; what is unsaved is saved to the new path.
+   * Another window renamed a local project (#52). Its old file is never re-created here; when it is the
+   * project open here and its old path really is gone (the key may also match a different file whose
+   * name differs only in letter case), this window follows it – its location, its merge base (a rename
+   * keeps the content) and name; what is unsaved is saved to the new path.
    */
-  private localMoved(key: string, to: MovedTo) {
+  private async localMoved(key: string, to: MovedTo) {
+    this.movedAway.add(key);
     const loc = this.loc;
     if (loc.kind !== 'local' || localLockKey(loc.dir, loc.file) !== key) return;
+    const { exists } = await import('@tauri-apps/plugin-fs');
+    const { join } = await import('@tauri-apps/api/path');
+    if (await exists(await join(loc.dir, loc.file)).catch(() => true)) return;
+    if (this.loc !== loc) return; // another project opened meanwhile
     const from = `local:${loc.dir}/${loc.file}`;
+    const next: Location = { kind: 'local', dir: to.dir, file: to.file };
     const mine = this.bases.get(from);
     this.bases.delete(from);
     if (mine) this.bases.set(`local:${to.dir}/${to.file}`, mine);
+    this.moves.set(from, { loc: next, name: to.name });
     // Not set(): what is unsaved stays unsaved (and is saved below).
-    this.loc = { kind: 'local', dir: to.dir, file: to.file };
+    this.loc = next;
     this.name = to.name;
     if (this.error === FILE_MISSING_MSG) this.error = null;
     this.host.locationMoved?.(to.name);

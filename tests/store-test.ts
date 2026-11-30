@@ -63,8 +63,9 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
           gate.reached();
           await gate.release;
         }
-        const opts = JSON.parse(options!.headers!.options ?? 'null') as { create?: boolean } | null;
+        const opts = JSON.parse(options!.headers!.options ?? 'null') as { create?: boolean; createNew?: boolean } | null;
         if (opts?.create === false && !files.has(target)) throw new Error(`soubor neexistuje: ${target}`);
+        if (opts?.createNew && files.has(target)) throw new Error(`soubor už existuje: ${target}`);
         if (strictParents && !dirs.has(target.replace(/\/[^/]*$/, ''))) throw new Error(`složka neexistuje: ${target}`);
         files.set(target, text);
         mtimes.set(target, freezeMtime && mtimes.has(target) ? mtimes.get(target)! : ++clock);
@@ -2061,6 +2062,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const before = files.get(path);
     const rB = await within(B.store.save(), 1500);
     eq('#52 L2: B gives up waiting (not hung), nothing written, change kept unsaved', [rB, files.get(path) === before, B.store.pending, /jiné okno/.test(B.store.error ?? '')], [false, true, true, true]);
+    eq('#52 L2: a new attempt is scheduled', (B.store as unknown as { timer: number }).timer !== 0, true);
     g.release();
     await pA;
     eq('#52 L2: later B saves – merged, both changes once', [await B.store.save(), n(files.get(path), 'Visí A.'), n(files.get(path), 'Čeká B.')], [true, 1, 1]);
@@ -2136,6 +2138,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const under = [...files.keys()].filter((f) => f.startsWith(`${ROOT}/Slozka/`));
     eq('#52 R2: nothing re-created at the old place; the error says so; the change kept', [under, files.has(pathOf('Slozka2')), B.store.error, B.store.pending, shows(B, 'Nikam B.')], [[], true, FILE_MISSING_MSG, true, 1]);
     strictParents = false;
+    // G4 B1: „Uložit jako“ the error advises works – also into the place the file vanished from
+    await B.store.createLocal('Slozka', ROOT);
+    eq('#52 R2: Save as to the same place works the first time (a new file, not the vanished one)', [n(files.get(pathOf('Slozka')), 'Nikam B.'), B.store.error, B.store.pending, files.has(`${ROOT}/Slozka (2)/Slozka (2).aidraft.json`)], [1, null, false, false]);
   }
 
   // R3: without Web Locks at all (as on two app instances that don't share them): the same protection
@@ -2182,7 +2187,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     type(A, 'Během přejmenování.');
     const pS2 = A.store.save();
     const r = await within(Promise.all([pS1, pR, pS2]));
-    eq('#52 R5: everything finished', r === TIMEOUT ? r : 'ok', 'ok');
+    eq('#52 R5: everything finished, both saves succeeded', r, [true, null, true]);
     eq('#52 R5: nothing at the old path; the new file has both changes', [files.has(old), n(files.get(pathOf('Vlastni2')), 'Před.'), n(files.get(pathOf('Vlastni2')), 'Během přejmenování.')], [false, 1, 1]);
   }
 
@@ -2242,6 +2247,129 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await pA;
     await pO;
     eq('#52 O1: opening waited for the write and shows it', [openedEarly, shows(B, 'Zapisuje A.')], [false, 1]);
+  }
+
+  // G4 B2: a rename of ANOTHER file whose name differs only in letter case (Linux) – never followed
+  {
+    const X = win('XA');
+    const Y = win('XB');
+    const fx = `${ROOT}/Pismena/Scenar.json`;
+    const fy = `${ROOT}/Pismena/scenar.json`;
+    writeFile(fx, JSON.stringify(projectNamed('Scenar', 'Projekt X.')));
+    writeFile(fy, JSON.stringify(projectNamed('scenar', 'Projekt Y.')));
+    await openIn(X, fx);
+    await openIn(Y, fy);
+    await X.store.rename('Novy');
+    await wait(10);
+    type(Y, 'Úprava Y.');
+    await Y.store.save();
+    eq('#52 B2: the other window stays with its own file; nothing of it in the renamed one', [Y.store.loc.kind === 'local' && Y.store.loc.file, Y.moved, n(files.get(fy), 'Úprava Y.'), n(files.get(`${ROOT}/Pismena/Novy.json`), 'Úprava Y.'), n(files.get(`${ROOT}/Pismena/Novy.json`), 'Projekt Y.')], ['scenar.json', [], 1, 0, 0]);
+  }
+
+  // G4 B3: an opening fails after another window renamed the project – back to where the file is now
+  {
+    const A = win('YA');
+    const B = win('YB');
+    const old = pathOf('Navrat');
+    await bothOpen(old, A, B, 'Navrat');
+    const snap = B.store.snapshot();
+    await A.store.rename('Navrat2');
+    await wait(10);
+    B.store.set({ kind: 'memory' }, 'Jiny'); // the other project bound, then its loading fails
+    B.store.restoreAfterFailedOpen(snap, false);
+    type(B, 'Po návratu B.');
+    eq('#52 B3: back at the new path; saved there, the old path not re-created', [B.store.name, await B.store.save(), files.has(old), n(files.get(pathOf('Navrat2')), 'Po návratu B.')], ['Navrat2', true, false, 1]);
+    // The rename reported while another project was bound: the old path is never re-created either.
+    const C = win('YC');
+    const D = win('YD');
+    const old2 = pathOf('Pozde');
+    await bothOpen(old2, C, D, 'Pozde');
+    const snap2 = D.store.snapshot();
+    D.store.set({ kind: 'memory' }, 'Jiny');
+    await C.store.rename('Pozde2');
+    await wait(10);
+    D.store.restoreAfterFailedOpen(snap2, false);
+    type(D, 'Pozdě D.');
+    eq('#52 B3: told while elsewhere – the old file is not re-created', [await D.store.save(), files.has(old2), D.store.error], [false, false, FILE_MISSING_MSG]);
+  }
+
+  // R7: B's save waits for the lock while A renames – B is told after it got the lock: an error for a
+  // moment, then it follows and saves to the new path
+  {
+    const A = win('ZA');
+    const B = win('ZB');
+    const C = win('ZC');
+    const old = pathOf('Poradi');
+    await bothOpen(old, A, B, 'Poradi');
+    await openIn(C, old);
+    type(C, 'Drží C.');
+    const g = gateWrite((p, t) => p === old && t.includes('Drží C.'));
+    const pC = C.store.save();
+    await g.atWrite;
+    const pR = A.store.rename('Poradi2');
+    type(B, 'Ve frontě B.');
+    const pB = B.store.save();
+    g.release();
+    await within(Promise.all([pC, pR, pB]));
+    await wait(20);
+    eq('#52 R7: B followed, its error cleared, its change still to be saved', [B.store.loc.kind === 'local' && B.store.loc.dir, B.store.error, B.store.pending], [`${ROOT}/Poradi2`, null, true]);
+    await B.store.save();
+    eq('#52 R7: saved to the new path, the old one not re-created', [n(files.get(pathOf('Poradi2')), 'Ve frontě B.'), n(files.get(pathOf('Poradi2')), 'Drží C.'), files.has(old)], [1, 1, false]);
+  }
+
+  // FB1: the file keeps changing (another program) – after three rounds nothing is written, tried later;
+  // then saved with everything once (no window lock involved)
+  {
+    const F = win('FB', false);
+    const path = pathOf('Meni');
+    writeFile(path, JSON.stringify(projectNamed('Meni', 'Základ.')));
+    await openIn(F, path);
+    type(F, 'Vlastní F.');
+    let k = 0;
+    const always = (p: string) => {
+      const d = JSON.parse(files.get(p)!) as Project;
+      d.blocks.push({ id: `fb${++k}`, type: 'action', text: `Cizí ${k}.` });
+      writeFile(p, JSON.stringify(d));
+      onStat = always;
+    };
+    onStat = always;
+    const r1 = await F.store.save();
+    onStat = null;
+    const mid = files.get(path)!;
+    eq('#52 FB1: still changing -> not written, unsaved, tried later', [r1, n(mid, 'Vlastní F.'), F.store.pending, /mění jinde/.test(F.store.error ?? ''), (F.store as unknown as { timer: number }).timer !== 0], [false, 0, true, true, true]);
+    eq('#52 FB1: later saved – the own change and every outside change once', [await F.store.save(), n(files.get(path), 'Vlastní F.'), Array.from({ length: k }, (_, i) => n(files.get(path), `Cizí ${i + 1}.`)).every((c) => c === 1)], [true, 1, true]);
+  }
+
+  // O2: opening while another window holds the lock and doesn't finish – opened without it after the wait
+  {
+    const C = win('QA');
+    const B = win('QB');
+    const path = pathOf('Neodpovida');
+    writeFile(path, JSON.stringify(projectNamed('Neodpovida', 'Základ.')));
+    await openIn(C, path);
+    type(C, 'Nikdy nedopíše.');
+    const g = gateWrite((p, t) => p === path && t.includes('Nikdy nedopíše.'));
+    const pC = C.store.save();
+    await g.atWrite;
+    const r = await within(openIn(B, path), 1500);
+    eq('#52 O2: opened after the wait (not hung), shows the file', [r, shows(B, 'Základ.')], [undefined, 1]);
+    g.release();
+    await pC;
+  }
+
+  // M1: the file vanishes right before the write – never re-created (create: false)
+  {
+    const A = win('VZ');
+    const path = pathOf('Zmizi');
+    writeFile(path, JSON.stringify(projectNamed('Zmizi', 'Základ.')));
+    await openIn(A, path);
+    type(A, 'Pozdě A.');
+    const g = gateWrite((p, t) => p === path && t.includes('Pozdě A.'));
+    const pA = A.store.save();
+    await g.atWrite;
+    files.delete(path);
+    g.release();
+    eq('#52 M1: the vanished file is not re-created; unsaved', [await pA, files.has(path), A.store.pending], [false, false, true]);
   }
   writeGate = null;
   onStat = null;
