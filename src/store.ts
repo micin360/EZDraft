@@ -25,7 +25,7 @@ import {
   updateDriveProject,
 } from './cloud/drive';
 import { DriveAuthError } from './cloud/auth';
-import { formatDate, getAuthor } from './identity';
+import { authorTag, formatDate } from './identity';
 import { db, deleteDocs, getDoc, putDoc } from './local/db';
 import { NotReady, syncQueue } from './local/syncqueue';
 import { merge3, mergeNotice, sameShared, sameWork, type MergeReport } from './local/merge';
@@ -155,7 +155,7 @@ export async function deliverDriveSnapshot(
     const remote = await io.read(fileId);
     if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
       const snapshot = parse(content);
-      const res = merge3(parse(base.content), snapshot, parse(remote), { by: getAuthor() || undefined });
+      const res = merge3(parse(base.content), snapshot, parse(remote), { by: authorTag() });
       const merged = res.project;
       report = res.report;
       // Other versions kept on this device only: stored before the merge is recorded (K2b).
@@ -221,7 +221,7 @@ async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: s
   await (io.copy ?? createDriveProject)(name, withoutShare(remote));
   conflictCopies.add(made);
   // Into the conflict list (K1c) like any conflict copy; told to the user.
-  const note: MergeConflict = { id: copyConflictId('drive', fileId, remoteVersion || valueHash(remote)), state: 'open', kind: 'copy', copy: { file: name, src: 'drive' }, at: new Date().toISOString(), ...(getAuthor() ? { by: getAuthor() } : {}) };
+  const note: MergeConflict = { id: copyConflictId('drive', fileId, remoteVersion || valueHash(remote)), state: 'open', kind: 'copy', copy: { file: name, src: 'drive' }, at: new Date().toISOString(), ...(authorTag() ? { by: authorTag() } : {}) };
   pendingNotes.set(fileId, unionConflicts(pendingNotes.get(fileId), [note]) ?? []);
   await putDoc({ key: `cnote:drive:${fileId}`, content: JSON.stringify(await copyNotes(fileId)) });
   void notify(`Projekt na Google Disku mezitím upravilo jiné zařízení a konfliktů bylo víc, než seznam pojme. Verze z Disku je uložena celá jako samostatný projekt „${name}“ – nic se neztratilo.`);
@@ -280,7 +280,7 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
       kind: 'copy',
       copy: { file: title, src: 'drive' },
       at: new Date().toISOString(),
-      ...(getAuthor() ? { by: getAuthor() } : {}),
+      ...(authorTag() ? { by: authorTag() } : {}),
     };
     pendingNotes.set(fileId, unionConflicts(pendingNotes.get(fileId), [note]) ?? []);
     await putDoc({ key: `cnote:drive:${fileId}`, content: JSON.stringify(await copyNotes(fileId)) });
@@ -635,7 +635,7 @@ export class ProjectStore {
         const disk = await readTextFile(path);
         // Only a real difference is merged and reported (not e.g. another window saving the same content).
         if (disk !== base.content && !sameShared(parse(disk), p)) {
-          const res = merge3(parse(base.content), p, parse(disk), { by: getAuthor() || undefined });
+          const res = merge3(parse(base.content), p, parse(disk), { by: authorTag() });
           toWrite = res.project;
           // The other image can't be kept on the device (storage full / unavailable): the file's version
           // kept whole as a conflict copy instead and the merge finished (D-065); that failing too ->

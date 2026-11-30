@@ -1,6 +1,7 @@
 // Cautious merge (D-063, K2a): markers in longer texts, records, limits, idempotence.
 import { findMarkers, formatMarker, stripMarkers, valueConflictId, valueHash, withoutMarkers } from '../src/conflicts';
 import { applyEdit } from '../src/revisions';
+import { nameTag } from '../src/identity';
 import { merge3, mergeNotice, mergeText } from '../src/local/merge';
 import { Block, newProject, Project } from '../src/types';
 
@@ -137,6 +138,10 @@ const txt = (p: Project, id: string) => p.blocks.find((b) => b.id === id)?.text;
   bm.blocks = lm.blocks.map((b) => ({ ...b, text: '' }));
   const sum = merge3(bm, lm, rm, { now: NOW, by: 'Jana' }).report.found.find((c) => c.kind === 'summary');
   eq('K5: the summary record has the name too', sum?.by, 'Jana');
+  const long = nameTag('  ' + 'ž'.repeat(150) + '  ');
+  eq('K5: a name trimmed, at most 100 characters, none -> nothing', [long?.length, nameTag('   '), nameTag(' Jana ')], [100, undefined, 'Jana']);
+  const longRec = merge3(base, l, r, { now: NOW, by: long }).report.found[0];
+  eq('K5: a long name (capped) survives validation, the same id', [longRec?.by === long, longRec?.id === noBy[0]?.id], [true, true]);
 }
 {
   // D-065: a deleted record keeps the chosen version – found again with it: still nothing

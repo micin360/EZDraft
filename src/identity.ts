@@ -9,6 +9,17 @@ export function getAuthor(): string {
   }
 }
 
+/** A name as it goes on records (conflicts, K5): trimmed, at most 100 characters; none -> undefined. */
+export function nameTag(name: string): string | undefined {
+  const t = Array.from(name.trim()).slice(0, 100).join('').trim();
+  return t || undefined;
+}
+
+/** The author's name for records (self-stated, not an audit trail). */
+export function authorTag(): string | undefined {
+  return nameTag(getAuthor());
+}
+
 export function setAuthor(name: string) {
   try {
     localStorage.setItem(KEY, name.trim());

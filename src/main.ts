@@ -11,7 +11,7 @@ import { characterStats, countWords, deleteScene, getScenes, moveScene, SceneInf
 import { Sidebar } from './sidebar';
 import { Board } from './board';
 import { parseFountain, toFountain } from './fountain';
-import { getAuthor } from './identity';
+import { authorTag } from './identity';
 import { ask, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, setWindowTitle, writeText } from './fileio';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
@@ -399,7 +399,7 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker')
   return applyFromPanel(
     (p) => {
       if (how === 'marker') return removeLeftoverMarker(p, id) ? null : 'Značku se nepodařilo najít.';
-      const res = resolveConflict(p, id, how, { now: new Date().toISOString(), by: getAuthor() || undefined });
+      const res = resolveConflict(p, id, how, { now: new Date().toISOString(), by: authorTag() });
       return res.ok ? null : res.why ?? 'Nepodařilo se.';
     },
     how === 'other',
@@ -416,7 +416,7 @@ function bulkFromPanel(ids: string[], action: 'keep' | 'stale' | 'delete'): { do
       done = deleteConflicts(p, ids).length;
       failed = ids.length - done;
     } else {
-      const r = bulkResolve(p, ids, action, { now: new Date().toISOString(), by: getAuthor() || undefined });
+      const r = bulkResolve(p, ids, action, { now: new Date().toISOString(), by: authorTag() });
       done = r.done.length;
       failed = r.failed.length;
     }
@@ -435,7 +435,7 @@ const store = new ProjectStore({
   applyMerged: (snapshot, merged) => {
     // Include whatever was typed while the merge was running.
     const cur = currentProject();
-    const res = sameContent(cur, snapshot) ? null : merge3(snapshot, cur, merged, { by: getAuthor() || undefined });
+    const res = sameContent(cur, snapshot) ? null : merge3(snapshot, cur, merged, { by: authorTag() });
     const result = res ? res.project : merged;
     applyRemoteProject(result);
     state.project.rev = result.rev;
@@ -484,7 +484,7 @@ const cloud = new CloudController({
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
     // state is shown, then sent and saved. Only into the project that was copied; the id from the
     // content that was written.
-    if (kept && state.project === p) addConflicts(p, [sharedCopyConflict(p.share?.pid ?? '', kept.name, kept.content, getAuthor() || undefined)]);
+    if (kept && state.project === p) addConflicts(p, [sharedCopyConflict(p.share?.pid ?? '', kept.name, kept.content, authorTag())]);
     return !!kept;
   },
 
