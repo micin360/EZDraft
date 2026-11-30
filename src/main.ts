@@ -702,8 +702,15 @@ function setDirty(d: boolean) {
  */
 function backupKey(): string | null {
   const pid = state.project.share?.pid;
-  return store.loc.kind === 'memory' && pid && !cloud.isGuest ? `backup:${pid}` : null;
+  return store.loc.kind === 'memory' && pid && !cloud.isGuest ? `backup:${pid}:${backupId}` : null;
 }
+/**
+ * Which backup this is: new with every project loaded (a downloaded file opened, a failed opening …),
+ * kept only by restoring the backup itself – content from elsewhere is never taken for what this
+ * backup held (like a file at another path: a copy, never a replay over the shared project).
+ */
+const newBackupId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+let backupId = newBackupId();
 /** What the backup holds as this window knows it (restored / written last). */
 let backupFile: { loc: string; content: string } | null = null;
 
@@ -722,6 +729,7 @@ function scheduleAutosave() {
           name: store.name,
           dirty: state.dirty,
           guestPid: cloud.isGuest ? cloud.info?.pid : null,
+          backupId,
           at: Date.now(),
         }),
       );
@@ -748,7 +756,7 @@ async function restoreLast(): Promise<boolean> {
   // The sample shown until now is not saved anywhere – its pending backup must not replace the
   // user's backup (or end up there bound to the user's file while it is being opened).
   clearTimeout(backupTimer);
-  let data: { project: unknown; loc?: Location; name?: string; dirty?: boolean; guestPid?: string | null };
+  let data: { project: unknown; loc?: Location; name?: string; dirty?: boolean; guestPid?: string | null; backupId?: unknown };
   try {
     const raw = localStorage.getItem(AUTOSAVE_KEY);
     if (!raw) return false;
@@ -779,7 +787,9 @@ async function restoreLast(): Promise<boolean> {
     store.set(loc, name);
     if (loc.kind !== 'memory') store.changed(); // write the backup to the file when possible
     else {
-      // The backup is where a shared project without a file lives: what it holds is known (F6b).
+      // The backup is where a shared project without a file lives: the same backup again (its id),
+      // and what it holds is known (F6b).
+      if (typeof data.backupId === 'string' && /^[a-z0-9]{1,40}$/.test(data.backupId)) backupId = data.backupId;
       const key = backupKey();
       backupFile = key ? { loc: key, content: JSON.stringify(data.project) } : null;
     }
@@ -816,6 +826,7 @@ function loadProject(p: Project) {
   // Before any edit: an own shared project loaded without the canvas gets the mark (D-060 (1)).
   cloud.noteLoaded(p);
   backupFile = null;
+  backupId = newBackupId();
   // Another project: the merge message and the highlighted conflict belong to the previous one.
   hideNotice();
   conflictMarks.active = null;
