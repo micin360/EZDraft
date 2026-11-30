@@ -42,6 +42,7 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
   if (!getAuthor()) {
     nameInput = el('input', 'thread-name');
     nameInput.placeholder = 'Vaše jméno (uvidí ho tým)';
+    nameInput.title = 'Jméno uvidí tým u poznámek, komentářů i v seznamu konfliktů sloučení.';
     nameInput.setAttribute('aria-label', 'Vaše jméno');
     form.append(nameInput);
   }
