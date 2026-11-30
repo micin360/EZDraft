@@ -61,6 +61,8 @@ export const lockName = {
   io: (key: string) => `aidraft:io:${key}`,
   /** Outbox delivery of one target (src/local/syncqueue.ts, issue #49) – only ever taken `ifAvailable`. */
   outbox: (kind: string, key: string) => `aidraft:outbox:${kind}:${key}`,
+  /** Crash-recovery backup of one window (src/local/backup.ts, issue #50) – held for the window's whole life. */
+  backup: (id: string) => `aidraft:backup:${id}`,
 };
 
 export type TakeOverResult = { ok: true } | { ok: false; why: string };
