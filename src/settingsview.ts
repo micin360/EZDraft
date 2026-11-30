@@ -57,10 +57,7 @@ function build(): HTMLDialogElement {
   };
   const author = d.querySelector<HTMLInputElement>('input[name="author"]')!;
   const saveAuthor = () => {
-    if (author.value.trim() !== getAuthor()) {
-      setAuthor(author.value);
-      stored(getAuthor() === author.value.trim());
-    }
+    if (author.value.trim() !== getAuthor()) stored(setAuthor(author.value));
   };
   author.addEventListener('change', saveAuthor);
   d.addEventListener('close', saveAuthor);
@@ -93,6 +90,9 @@ export function openSettings(focus?: 'selectLeave') {
 
 let bar: HTMLElement | null = null;
 let answer: ((choice: 'off' | 'keep' | null) => void) | null = null;
+/** Where the focus was when the bar appeared (back there after a choice made in the bar). */
+let before: HTMLElement | null = null;
+const BAR_TEXT = 'Na plátně zůstal zapnutý režim „Vybrat“. Vypnout ho?';
 
 function buildBar(): HTMLElement {
   const b = document.createElement('div');
@@ -101,7 +101,7 @@ function buildBar(): HTMLElement {
   b.setAttribute('aria-label', 'Režim Vybrat');
   b.hidden = true;
   b.innerHTML = `
-    <span class="notice-text" role="status">Na plátně zůstal zapnutý režim „Vybrat“. Vypnout ho?</span>
+    <span class="notice-text" role="status"></span>
     <label class="notice-check"><input type="checkbox"> Zapamatovat si volbu</label>
     <button type="button" class="btn primary" data-choice="off">Vypnout</button>
     <button type="button" class="btn" data-choice="keep">Nechat zapnuté</button>
@@ -133,7 +133,11 @@ function buildBar(): HTMLElement {
 }
 
 function finish(choice: 'off' | 'keep' | null) {
-  if (bar) bar.hidden = true;
+  if (bar) {
+    // A choice made in the bar: the focus back where it was (not lost on the page).
+    if (bar.contains(document.activeElement) && before?.isConnected) before.focus();
+    bar.hidden = true;
+  }
   const a = answer;
   answer = null;
   a?.(choice);
@@ -148,7 +152,12 @@ export function askSelectLeave(onAnswer: (choice: 'off' | 'keep' | null) => void
   if (answer) finish(null);
   bar.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked = false;
   answer = onAnswer;
+  before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const text = bar.querySelector<HTMLElement>('.notice-text')!;
+  text.textContent = '';
   bar.hidden = false;
+  // Set after it is shown, so screen readers announce it (like the merge notice).
+  requestAnimationFrame(() => (text.textContent = BAR_TEXT));
 }
 
 /** Back on the canvas (or the mode turned off there): the question is gone, nothing changes. */

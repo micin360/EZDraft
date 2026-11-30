@@ -17,8 +17,9 @@ export function authorTag(): string | undefined {
   return nameTag(getAuthor());
 }
 
-export function setAuthor(name: string) {
-  setSetting('author', name.trim());
+/** false = not stored on this device (applies until the app closes). */
+export function setAuthor(name: string): boolean {
+  return setSetting('author', name.trim());
 }
 
 export const nowIso = () => new Date().toISOString();

@@ -300,8 +300,11 @@ export type LeaveReason = 'mode' | 'view' | 'project';
  * most once per time it was turned on (`asked`).
  */
 export function selectOnLeave(s: { on: boolean; shown: boolean; asked: boolean; policy: 'ask' | 'off' | 'keep'; reason: LeaveReason }): 'none' | 'off' | 'ask' {
-  if (!s.on || !s.shown) return 'none';
-  if (s.reason === 'project' || s.policy === 'off') return 'off';
+  if (!s.on) return 'none';
+  // Another project: off even when the canvas was left before (it is never carried over).
+  if (s.reason === 'project') return 'off';
+  if (!s.shown) return 'none';
+  if (s.policy === 'off') return 'off';
   if (s.policy === 'keep' || s.asked) return 'none';
   return 'ask';
 }

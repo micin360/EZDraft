@@ -50,6 +50,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
   storageChanged(null);
   eq('storage unreadable -> default', getSetting('canvasSelectLeave'), 'ask');
   eq('storage not writable -> false, but it applies now', [setSetting('canvasSelectLeave', 'keep'), getSetting('canvasSelectLeave')], [false, 'keep']);
+  eq('the author\'s name not writable -> setAuthor says so', setAuthor('Eva'), false);
   (globalThis as { localStorage: unknown }).localStorage = ls;
   storageChanged(null);
 }
@@ -72,7 +73,8 @@ const eq = (name: string, a: unknown, b: unknown) => {
   eq('asked already since it was turned on -> not again', selectOnLeave({ ...base, asked: true }), 'none');
   eq('„Vždy vypnout“ -> off', selectOnLeave({ ...base, policy: 'off' }), 'off');
   eq('„Nechat zapnuté“ -> nothing', selectOnLeave({ ...base, policy: 'keep' }), 'none');
-  eq('another project -> off without a question (any setting)', [selectOnLeave({ ...base, reason: 'project' }), selectOnLeave({ ...base, reason: 'project', policy: 'keep' })], ['off', 'off']);
+  eq('another project after the canvas was left with it on -> off (never carried over)', selectOnLeave({ ...base, shown: false, reason: 'project', policy: 'keep' }), 'off');
+    eq('another project -> off without a question (any setting)', [selectOnLeave({ ...base, reason: 'project' }), selectOnLeave({ ...base, reason: 'project', policy: 'keep' })], ['off', 'off']);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
