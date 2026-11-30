@@ -339,5 +339,35 @@ const last = <T extends Intent['t']>(xs: Intent[], t: T) => xs.filter((i) => i.t
   g.pointerUp(P(6, 'touch', 995, 300), t0);
 }
 
+// C2 G4: released at the start on the screen after the view scrolled = still a move; lasso commit
+// after scrolling; the anchor with a zoom
+{
+  const area = { left: 100, top: 30, right: 1000, bottom: 700 };
+  const g = new Gestures();
+  clock += 2000;
+  const e0 = env({ selected: new Set(['A']), area });
+  g.pointerDown(P(1, 'mouse', 500, 300), 'A', e0);
+  g.pointerMove(P(1, 'mouse', 990, 300), e0);
+  const moved = env({ selected: new Set(['A']), area, vp: { x: -300, y: 0, zoom: 1 } });
+  g.pointerMove(P(1, 'mouse', 501, 300), moved);
+  eq('C2 G4: back at the start on the screen after scrolling 300 px -> still a move of 301 px', last(g.pointerUp(P(1, 'mouse', 501, 300), moved), 'move-commit')?.dx, 301);
+  clock += 2000;
+  g.pointerDown(P(2, 'mouse', 400, 400), null, env({ area }));
+  g.pointerMove(P(2, 'mouse', 105, 35), env({ area }));
+  const up = g.pointerUp(P(2, 'mouse', 105, 35), env({ area, vp: { x: 100, y: 100, zoom: 1 } }));
+  eq('C2 G4: the lasso committed after scrolling covers from its start in the world', last(up, 'lasso-commit')!.rect, { x: 105, y: 35, w: 395, h: 465 });
+  clock += 2000;
+  const z = env({ selected: new Set(['A']), area, vp: { x: 0, y: 0, zoom: 2 } });
+  g.pointerDown(P(3, 'mouse', 400, 300), 'A', z);
+  g.pointerMove(P(3, 'mouse', 410, 300), z);
+  const zs = env({ selected: new Set(['A']), area, vp: { x: -100, y: 0, zoom: 2 } });
+  eq('C2 G4: anchored in the world with zoom 2 (10 screen px + the view scrolled 100 px = 55 world px)', last(g.pointerMove(P(3, 'mouse', 410, 300), zs), 'move-preview')!.dx, 55);
+  g.pointerDown(P(8, 'pen', 600, 300), null, zs); // another pointer held meanwhile
+  eq('C2 G4: the driving pointer is known (not another one held)', [g.drives(3), g.drives(8), g.moving], [true, false, true]);
+  g.pointerUp(P(8, 'pen', 600, 300), zs);
+  g.pointerUp(P(3, 'mouse', 400, 300), zs);
+  eq('C2 G4: nothing moving after release', g.moving, false);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

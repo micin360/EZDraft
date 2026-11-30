@@ -110,6 +110,16 @@ export class Gestures {
     return this.down.has(pointerId);
   }
 
+  /** A move or a lasso is running (anchored in the world: a view change moves what it shows). */
+  get moving(): boolean {
+    return this.st.s === 'drag' || this.st.s === 'lasso';
+  }
+
+  /** The pointer that drives the running move / lasso. */
+  drives(pointerId: number): boolean {
+    return (this.st.s === 'drag' || this.st.s === 'lasso') && this.st.p.id === pointerId;
+  }
+
   private penDown(): boolean {
     for (const q of this.down.values()) if (q.kind === 'pen') return true;
     return false;
@@ -244,9 +254,10 @@ export class Gestures {
         break;
       case 'drag':
         if (st.p.id !== p.id) return [];
-        // Dragged back to where it started (within the threshold): no move, nothing stored.
+        // Dragged back to where it started (within the threshold) – in the world, so a move carried
+        // by auto-scroll is never lost: no move, nothing stored.
         out =
-          Math.hypot(p.x - st.p.x, p.y - st.p.y) >= threshold(p.kind)
+          Math.hypot(st.dx, st.dy) * env.vp.zoom >= threshold(p.kind)
             ? [{ t: 'move-commit', ids: st.ids, dx: st.dx, dy: st.dy, free: p.alt }]
             : [{ t: 'move-cancel', ids: st.ids }];
         break;

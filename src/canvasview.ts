@@ -127,6 +127,17 @@ export class CanvasView {
   private scrollFrame = 0;
   private scrollAt = 0;
   private lastSample: PointerSample | null = null;
+  /** The move being previewed (also for cards rendered only while it runs). */
+  private moving: { ids: string[]; dx: number; dy: number; free: boolean } | null = null;
+  /** A view change replays the pointer into the gesture (not again from inside that replay). */
+  private replaying = false;
+
+  /** A moved card at its preview place: snapped like the stored result (no jump at release); Alt = no grid. */
+  private placeMoved(_id: string, el: HTMLElement, p: { x: number; y: number }, m: { dx: number; dy: number; free: boolean }) {
+    const s = (v: number) => (m.free ? Math.round(v) : snapTo(v));
+    el.classList.add('dragging');
+    el.style.transform = `translate(${s(p.x + m.dx)}px, ${s(p.y + m.dy)}px)`;
+  }
   /** The leaving question was asked since „Vybrat“ was turned on (asked at most once, D-067). */
   private selectAsked = false;
   private hintEl: HTMLElement;
@@ -413,6 +424,15 @@ export class CanvasView {
     const z = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, vp.zoom));
     this.host.data().view.canvas = { x: vp.x, y: vp.y, zoom: z };
     this.applyViewport();
+    // A move / lasso is anchored in the world: the pointer stays, the cards / the lasso follow (C2).
+    if (this.g.moving && this.lastSample && !this.replaying) {
+      this.replaying = true;
+      try {
+        this.run(this.g.pointerMove(this.lastSample, this.env()));
+      } finally {
+        this.replaying = false;
+      }
+    }
   }
 
   private size() {
@@ -498,6 +518,8 @@ export class CanvasView {
     const { w, h: hh } = this.size();
     this.culledAt = { ...vp };
     const visible = visibleIds(l, vp, w, hh, MARGIN);
+    // Cards being moved stay rendered wherever their start is (the view may have scrolled far, C2).
+    for (const id of this.moving?.ids ?? []) visible.add(id);
     const sel = this.host.selection();
     const byId = new Map(d.beats.map((b) => [b.id, b]));
     const sceneLabel = new Map(this.host.scenes().map((s) => [s.id, s.label]));
@@ -529,7 +551,8 @@ export class CanvasView {
       }
       const el = node.el;
       // A card being dragged keeps its preview position (a re-render must not make it jump back).
-      if (!el.classList.contains('dragging')) el.style.transform = `translate(${p.x}px, ${p.y}px)`;
+      if (this.moving?.ids.includes(id)) this.placeMoved(id, el, p, this.moving);
+      else if (!el.classList.contains('dragging')) el.style.transform = `translate(${p.x}px, ${p.y}px)`;
       el.tabIndex = id === focusId ? 0 : -1;
       if (node.sig === sig) continue;
       node.sig = sig;
@@ -606,9 +629,8 @@ export class CanvasView {
       if ((!sx && !sy) || !s || !this.g.busy || !this.shown) return;
       const dt = Math.min(0.05, Math.max(0, (now - this.scrollAt) / 1000));
       this.scrollAt = now;
+      // The pointer stays where it is: the moved cards / the lasso follow the view (setVp replays it).
       this.setVp(panBy(this.vp(), -sx * dt, -sy * dt));
-      // The pointer stays where it is: the moved cards / the lasso follow the view.
-      this.run(this.g.pointerMove(s, this.env()));
       if (this.scrollV.vx || this.scrollV.vy) this.scrollFrame = requestAnimationFrame(tick);
     };
     this.scrollFrame = requestAnimationFrame(tick);
@@ -641,7 +663,7 @@ export class CanvasView {
 
   private onPointer(e: PointerEvent, kind: 'move' | 'up') {
     const sample = this.sample(e);
-    if (kind === 'move' && this.g.holds(e.pointerId)) this.lastSample = sample;
+    if (kind === 'move' && this.g.drives(e.pointerId)) this.lastSample = sample;
     const out = kind === 'move' ? this.g.pointerMove(sample, this.env()) : this.g.pointerUp(sample, this.env());
     this.run(out);
     if (kind === 'up' && !this.g.busy) {
@@ -655,7 +677,7 @@ export class CanvasView {
 
   private onWheel(e: WheelEvent) {
     e.preventDefault();
-    // The view stays put while a card is moved or a lasso drawn (both are measured on the screen).
+    // The view stays put while a card is moved or a lasso drawn (no wheel pan / zoom meanwhile).
     if (this.g.busy) return;
     const p = this.local(e);
     this.setVp(wheelViewport(this.vp(), { dx: e.deltaX, dy: e.deltaY, mode: e.deltaMode, ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey, x: p.x, y: p.y }));
@@ -683,18 +705,16 @@ export class CanvasView {
           const l = this.lay;
           if (!l) break;
           this.el.classList.add('is-moving');
-          // The preview snaps like the stored result (no jump at release); Alt = no grid.
-          const s = (v: number) => (it.free ? Math.round(v) : snapTo(v));
+          this.moving = { ids: it.ids, dx: it.dx, dy: it.dy, free: it.free };
           for (const id of it.ids) {
             const n = this.cards.get(id);
             const p = l.pos.get(id);
-            if (!n || !p) continue;
-            n.el.classList.add('dragging');
-            n.el.style.transform = `translate(${s(p.x + it.dx)}px, ${s(p.y + it.dy)}px)`;
+            if (n && p) this.placeMoved(id, n.el, p, this.moving);
           }
           break;
         }
         case 'move-commit': {
+          this.moving = null;
           this.el.classList.remove('is-moving');
           this.cards.forEach((n) => n.el.classList.remove('dragging'));
           const ids = it.ids;
@@ -705,6 +725,7 @@ export class CanvasView {
           break;
         }
         case 'move-cancel':
+          this.moving = null;
           this.el.classList.remove('is-moving');
           this.cards.forEach((n) => n.el.classList.remove('dragging'));
           ended = true;
