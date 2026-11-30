@@ -1128,13 +1128,28 @@ export class ProjectStore {
     return join(await documentDir(), 'AIDraft');
   }
 
-  private async uniqueDir(parent: string, name: string): Promise<{ dir: string; name: string }> {
+  /**
+   * A new folder <parent>/<name> (or „<name> (2)“ …) created here – never one that exists: created
+   * without `recursive`, so another window / app instance creating the same name at the same moment
+   * makes this one take the next name (#71). `still` (F8) is checked before anything is created.
+   */
+  async claimDir(parent: string, name: string, still?: () => boolean): Promise<{ dir: string; name: string }> {
     const { exists, mkdir } = await import('@tauri-apps/plugin-fs');
     const { join } = await import('@tauri-apps/api/path');
     if (!(await exists(parent))) await mkdir(parent, { recursive: true });
-    let n = name;
-    for (let i = 2; await exists(await join(parent, n)); i++) n = `${name} (${i})`;
-    return { dir: await join(parent, n), name: n };
+    for (let i = 1; i < 1000; i++) {
+      const n = i === 1 ? name : `${name} (${i})`;
+      const dir = await join(parent, n);
+      if (await exists(dir)) continue;
+      if (still && !still()) throw new StaleOpen();
+      try {
+        await mkdir(dir);
+        return { dir, name: n };
+      } catch (e) {
+        if (!(await exists(dir))) throw e; // not a name clash
+      }
+    }
+    throw new Error(`Pro „${name}“ se nepodařilo najít volný název složky.`);
   }
 
   /** New project folder <parent>/<name>/<name>.aidraft.json, becomes the location. */
@@ -1145,11 +1160,8 @@ export class ProjectStore {
    */
   async createLocal(name: string, parent?: string, still?: () => boolean): Promise<void> {
     const p = this.host.project();
-    const { mkdir } = await import('@tauri-apps/plugin-fs');
     const base = parent ?? (await this.localBase());
-    const u = await this.uniqueDir(base, sanitizeName(name));
-    if (still && !still()) throw new StaleOpen();
-    await mkdir(u.dir, { recursive: true });
+    const u = await this.claimDir(base, sanitizeName(name), still);
     const file = u.name + PROJECT_EXT;
     // A new file: never merged into whatever was there before (#52 G4) – and never written over one.
     await this.writeLocal(u.dir, file, p, true);
@@ -1400,14 +1412,27 @@ export class ProjectStore {
     if (this.loc !== loc) throw new Error('Projekt se mezitím přejmenoval nebo zavřel – zkuste to znovu.');
     if (!(await exists(await join(loc.dir, loc.file)))) throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
     const oldBase = await getDoc(`base:local:${loc.dir}/${loc.file}`);
+    let half: unknown = null;
     const isProjectFolder = (await basename(loc.dir)) === this.name && loc.file === this.name + PROJECT_EXT;
     if (isProjectFolder) {
       const newDir = await join(await dirname(loc.dir), name);
       if (await exists(newDir)) throw new Error(`Složka „${name}“ už existuje.`);
       await rename(loc.dir, newDir);
       const newFile = name + PROJECT_EXT;
-      await rename(await join(newDir, loc.file), await join(newDir, newFile));
-      this.loc = { kind: 'local', dir: newDir, file: newFile };
+      try {
+        await rename(await join(newDir, loc.file), await join(newDir, newFile));
+        this.loc = { kind: 'local', dir: newDir, file: newFile };
+      } catch (e) {
+        // The folder renamed, its file not (#72): the folder back – nothing changed. That failing too:
+        // the project is where it really is now (the new folder, the old file name) – followed, then said.
+        try {
+          await rename(newDir, loc.dir);
+        } catch {
+          half = e;
+          this.loc = { kind: 'local', dir: newDir, file: loc.file };
+        }
+        if (!half) throw e;
+      }
     } else {
       // A file outside its own project folder: rename only the file, never the folder around it.
       const ext = /\.aidraft\.json$/i.test(loc.file) ? PROJECT_EXT : '.json';
@@ -1427,6 +1452,10 @@ export class ProjectStore {
     this.moves.set(locKeyOf(loc)!, { loc: nl, name });
     // Still under the lock: the other windows with this project follow it before anything is written there.
     this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name, from: `${loc.dir}/${loc.file}` });
+    if (half) {
+      this.name = name;
+      throw new Error(`Složka projektu se přejmenovala, ale soubor v ní ne (${errMsg(half)}). Projekt se dál ukládá do nové složky pod původním názvem souboru.`);
+    }
   }
 
   /**

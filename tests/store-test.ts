@@ -33,6 +33,8 @@ const dialogs: string[] = [];
 let writeGate: { when: (path: string, text: string) => boolean; reached: () => void; release: Promise<void> } | null = null;
 /** Runs once right after the next stat (test-only: another program writes between the time check and the write). */
 let onStat: ((path: string) => void) | null = null;
+/** Renames whose source is one of these fail (test-only, #72). */
+const failRename = new Set<string>();
 /** A write into a folder that doesn't exist fails, as on a real disk (test-only, #52). */
 let strictParents = false;
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+/g, '/');
@@ -75,6 +77,7 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         // A file or a folder (with everything in it); the mtime stays (as on common file systems).
         const from = norm(String(args.oldPath));
         const to = norm(String(args.newPath));
+        if (failRename.has(from)) throw new Error('přejmenování selhalo');
         for (const [f, c] of [...files]) {
           if (f !== from && !f.startsWith(from + '/')) continue;
           const nf = to + f.slice(from.length);
@@ -103,6 +106,8 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
       case 'plugin:fs|mkdir':
         if (failMkdir) throw new Error('disk je jen pro čtení');
         if (mkdirGate) await mkdirGate;
+        // Without `recursive` an existing folder is an error (as on a real disk).
+        if (!(args.options as { recursive?: boolean } | undefined)?.recursive && (dirs.has(p) || [...files.keys()].some((f) => f.startsWith(p + '/')))) throw new Error(`složka už existuje: ${p}`);
         dirs.add(p);
         return;
       case 'plugin:path|join':
@@ -2335,7 +2340,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     writeFile(pathOf('Soucasne'), JSON.stringify(projectNamed('Soucasne', 'Cizí nový.')));
     release();
     mkdirGate = null;
-    eq('#52 C1: the file created meanwhile stays; not bound to it', [await pc, n(files.get(pathOf('Soucasne')), 'Cizí nový.'), n(files.get(pathOf('Soucasne')), 'Můj nový.'), N.store.loc.kind], ['rejected', 1, 0, 'memory']);
+    eq('#52 C1 (#71): the project created meanwhile stays; this one takes the next name', [await pc, n(files.get(pathOf('Soucasne')), 'Cizí nový.'), n(files.get(pathOf('Soucasne')), 'Můj nový.'), n(files.get(`${ROOT}/Soucasne (2)/Soucasne (2).aidraft.json`), 'Můj nový.'), N.store.name], ['ok', 1, 0, 1, 'Soucasne (2)']);
   }
 
   // R7: B's save waits for the lock while A renames – B is told after it got the lock: an error for a
@@ -2415,6 +2420,49 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     files.delete(path);
     g.release();
     eq('#52 M1: the vanished file is not re-created; unsaved', [await pA, files.has(path), A.store.pending], [false, false, true]);
+  }
+
+  // #71: two conflict copies / new projects with the same name at the same moment – two folders, nothing overwritten
+  {
+    const K = win('KC');
+    const [a, b] = await Promise.all([K.store.claimDir(ROOT, 'Kopie (konflikt 1. 12. 2026 10-00-00)'), K.store.claimDir(ROOT, 'Kopie (konflikt 1. 12. 2026 10-00-00)')]);
+    eq('#71: the same name claimed twice at once -> two different folders', [a.name !== b.name, [a.name, b.name].sort()], [true, ['Kopie (konflikt 1. 12. 2026 10-00-00) (2)', 'Kopie (konflikt 1. 12. 2026 10-00-00)'].sort()]);
+    let stale = false;
+    const r = await K.store.claimDir(ROOT, 'Zastarale', () => !(stale = true)).catch((e) => e?.constructor?.name);
+    eq('#71: an overtaken opening (F8) creates no folder', [r, dirs.has(`${ROOT}/Zastarale`), stale], ['StaleOpen', false, true]);
+  }
+
+  // #72: the folder renamed, its file not – the folder goes back, nothing changed
+  {
+    const A = win('PA');
+    const old = pathOf('Pul');
+    writeFile(old, JSON.stringify(projectNamed('Pul', 'Základ.')));
+    await openIn(A, old);
+    failRename.add(`${ROOT}/Pul2/Pul.aidraft.json`);
+    const r = await A.store.rename('Pul2').then(() => 'ok', () => 'rejected');
+    failRename.clear();
+    eq('#72: refused; the folder back, the file where it was, the window unchanged', [r, files.has(old), [...files.keys()].some((f) => f.startsWith(`${ROOT}/Pul2/`)), A.store.loc.kind === 'local' && A.store.loc.dir, A.store.name], ['rejected', true, false, `${ROOT}/Pul`, 'Pul']);
+    type(A, 'Po neúspěchu A.');
+    eq('#72: saving goes on into the old file', [await A.store.save(), n(files.get(old), 'Po neúspěchu A.')], [true, 1]);
+  }
+  // #72: the way back fails too – the window follows what really is on the disk (and another window too)
+  {
+    const A = win('PB');
+    const B = win('PC');
+    const old = pathOf('Pul3');
+    await bothOpen(old, A, B, 'Pul3');
+    failRename.add(`${ROOT}/Pul4/Pul3.aidraft.json`);
+    failRename.add(`${ROOT}/Pul4`);
+    const r = await A.store.rename('Pul4').catch((e: Error) => e.message);
+    failRename.clear();
+    await wait(10);
+    const real = `${ROOT}/Pul4/Pul3.aidraft.json`;
+    eq('#72: said; both windows at the new folder with the old file name', [/se přejmenovala, ale soubor/.test(String(r)), A.store.loc.kind === 'local' && `${A.store.loc.dir}/${A.store.loc.file}`, B.store.loc.kind === 'local' && `${B.store.loc.dir}/${B.store.loc.file}`, A.store.name], [true, real, real, 'Pul4']);
+    type(A, 'Polovina A.');
+    type(B, 'Polovina B.');
+    await A.store.save();
+    await B.store.save();
+    eq('#72: both save into the real file, nothing at the old folder', [n(files.get(real), 'Polovina A.'), n(files.get(real), 'Polovina B.'), [...files.keys()].some((f) => f.startsWith(`${ROOT}/Pul3/`))], [1, 1, false]);
   }
   writeGate = null;
   onStat = null;
