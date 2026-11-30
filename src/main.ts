@@ -1,7 +1,7 @@
 import './styles.css';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
-import { addConflicts, applySharedConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
+import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
@@ -62,6 +62,8 @@ const state = {
   split: false,
   /** The last editor change came from local typing (attributed to the current revision). */
   localEdit: false,
+  /** The next refresh moves revision marks without attributing the change (a conflict marker removed). */
+  noRevision: false,
 };
 
 // ------------------------------------------------------------------ components
@@ -266,6 +268,8 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
   goTo: (c) => goToConflict(c),
   resolve: (id, how) => resolveFromPanel(id, how),
   removeMarker: (id) => resolveFromPanel(id, 'marker'),
+  bulk: (ids, action) => bulkFromPanel(ids, action),
+  confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
   showPanel: (open) => {
     $('#conflicts-panel').hidden = !open;
     if (open && scriptNotes.isOpen) scriptNotes.open(false);
@@ -331,31 +335,24 @@ function goToConflict(c: MergeConflict) {
   else showView('editor');
 }
 
-/** „Ponechat moji“ / „Použít druhou“ / „Označit jako vyřešené“ – one undoable step for the script. */
-function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker'): string | null {
+/**
+ * A change from the conflict panel applied to a copy of the project, then shown: the script as one
+ * undoable step, the other parts (Bible, Beat Board, budget, title page …) directly. `revision`: whether
+ * a change of the script text counts as a revision (only „Použít druhou“, D-065).
+ */
+function applyFromPanel(change: (p: Project) => string | null, revision: boolean, focus?: string): string | null {
   if (isReadOnly()) return 'Projekt je jen pro čtení.';
-  const p = JSON.parse(JSON.stringify(currentProject())) as Project;
-  if (how === 'marker') {
-    if (!removeLeftoverMarker(p, id)) return 'Značku se nepodařilo najít.';
-  } else {
-    const res = resolveConflict(p, id, how, { now: new Date().toISOString() });
-    if (!res.ok) return res.why ?? 'Nepodařilo se.';
-  }
+  // Typing not yet tracked is attributed as typing, before the action.
+  refresh();
+  const before = currentProject();
+  const p = JSON.parse(JSON.stringify(before)) as Project;
+  const why = change(p);
+  if (why) return why;
   conflictMarks.active = null;
   // The list first (a change of the script below saves it along).
   state.project.mergeConflicts = p.mergeConflicts;
-  const now = editor.getBlocks();
-  const changedBlocks = JSON.stringify(p.blocks) !== JSON.stringify(now);
-  if (changedBlocks) {
-    const c = p.mergeConflicts?.find((x) => x.id === id);
-    // Synopsis / colour emptied by the action: the editor keeps them as meta, set explicitly.
-    for (const b of p.blocks) {
-      const old = now.find((x) => x.id === b.id);
-      if (old && ((old.synopsis ?? '') !== (b.synopsis ?? '') || (old.color ?? '') !== (b.color ?? ''))) editor.setMeta(b.id, { synopsis: b.synopsis ?? '', color: b.color ?? '' });
-    }
-    editor.replaceBlocks(p.blocks, c?.place?.item);
-  } else {
-    // Another part of the project (Bible, Beat Board, budget, title page …).
+  const rest = (x: Project) => JSON.stringify({ ...x, blocks: null, mergeConflicts: null, rev: null });
+  if (rest(p) !== rest(before)) {
     const pr = state.project;
     pr.meta = p.meta;
     pr.plotLines = p.plotLines;
@@ -371,12 +368,60 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker')
     pr.schedule = p.schedule;
     pr.budget = p.budget;
     beatBoard.refreshExternal();
-    setDirty(true);
-    refresh();
     updateRevisionButton();
     updateLockButton();
   }
+  const now = editor.getBlocks();
+  if (JSON.stringify(p.blocks) !== JSON.stringify(now)) {
+    // Synopsis / colour emptied by the action: the editor keeps them as meta, set explicitly.
+    for (const b of p.blocks) {
+      const old = now.find((x) => x.id === b.id);
+      if (old && ((old.synopsis ?? '') !== (b.synopsis ?? '') || (old.color ?? '') !== (b.color ?? ''))) editor.setMeta(b.id, { synopsis: b.synopsis ?? '', color: b.color ?? '' });
+    }
+    editor.replaceBlocks(p.blocks, focus);
+    state.noRevision = !revision;
+    try {
+      refresh();
+    } finally {
+      state.noRevision = false;
+    }
+  } else {
+    setDirty(true);
+    refresh();
+  }
   return null;
+}
+
+/** „Ponechat moji“ / „Použít druhou“ / „Označit jako vyřešené“ / „Odstranit značku“ of one record. */
+function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker'): string | null {
+  const c = currentProject().mergeConflicts?.find((x) => x.id === id);
+  return applyFromPanel(
+    (p) => {
+      if (how === 'marker') return removeLeftoverMarker(p, id) ? null : 'Značku se nepodařilo najít.';
+      const res = resolveConflict(p, id, how, { now: new Date().toISOString() });
+      return res.ok ? null : res.why ?? 'Nepodařilo se.';
+    },
+    how === 'other',
+    c?.place?.col === 'blocks' ? c.place.item : undefined,
+  );
+}
+
+/** A bulk action of the panel (D-065): one undoable step for the script; how many were done. */
+function bulkFromPanel(ids: string[], action: 'keep' | 'stale' | 'delete'): { done: number; failed: number; why?: string } {
+  let done = 0;
+  let failed = 0;
+  const why = applyFromPanel((p) => {
+    if (action === 'delete') {
+      done = deleteConflicts(p, ids).length;
+      failed = ids.length - done;
+    } else {
+      const r = bulkResolve(p, ids, action, { now: new Date().toISOString() });
+      done = r.done.length;
+      failed = r.failed.length;
+    }
+    return done ? null : 'Nic se nezměnilo.';
+  }, false);
+  return why ? { done: 0, failed: ids.length, why } : { done, failed };
 }
 
 /** Where the project lives + autosave. */
@@ -396,7 +441,7 @@ const store = new ProjectStore({
     // The store keeps what this merge holds on the device only and counts its conflicts.
     return res?.report;
   },
-  saveConflictCopy: async (p) => !!(await saveConflictCopyFile(p, 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')),
+  saveConflictCopy: async (p, why) => !!(await saveConflictCopyFile(p, why ?? 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')),
   mergeNotice: (text, conflicts) => showNotice(text, conflicts),
 });
 
@@ -588,7 +633,7 @@ function refresh() {
   clearTimeout(refreshTimer);
   const blocks = editor.getBlocks();
   state.project.blocks = blocks;
-  if (state.localEdit) revisions.track(blocks);
+  if (state.localEdit) revisions.track(blocks, !state.noRevision);
   else revisions.accept(blocks);
   state.localEdit = false;
   const pag = paginate(blocks, state.project.pageSize);
@@ -740,6 +785,8 @@ function loadProject(p: Project) {
   // Another project: the merge message and the highlighted conflict belong to the previous one.
   hideNotice();
   conflictMarks.active = null;
+  // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
+  conflictPanel.discardPending();
   state.project = p;
   document.body.dataset.pageSize = p.pageSize;
   editor.load(p.blocks);

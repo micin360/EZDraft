@@ -58,7 +58,7 @@ export interface StoreHost {
   /** Shows the message after a merge (D-064: a bar that stays); without it a dialog. */
   mergeNotice?(text: string, conflicts: number): void;
   /** Keeps a whole version as its own project (a conflict copy); false = could not. */
-  saveConflictCopy?(p: Project): Promise<boolean>;
+  saveConflictCopy?(p: Project, why?: string): Promise<boolean>;
 }
 
 const AUTOSAVE_DELAY = 1500;
@@ -196,7 +196,15 @@ export async function deliverDriveSnapshot(
  * – stored before the merge is written, so they are never only in memory (D-063, K2b).
  */
 export async function storeDeviceOnly(report: MergeReport): Promise<void> {
-  for (const d of report.deviceOnly) await putDoc({ key: `cimg:${d.id}`, content: d.value });
+  // Not stored = the merge isn't finished (tried again later): the record must never claim a version
+  // the device doesn't have (D-065). Never deleted automatically.
+  for (const d of report.deviceOnly) {
+    try {
+      await db.docs.put({ key: `cimg:${d.id}`, content: d.value, updatedAt: Date.now() });
+    } catch {
+      throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
+    }
+  }
 }
 
 /** The version on Drive kept whole as a conflict copy (more conflicts than records), once per version. */
@@ -634,7 +642,15 @@ export class ProjectStore {
           // From now on the file's content is merged in: it is the base. If writing fails, the next
           // save writes the merged project without merging the same change again (D-037, K0).
           const more = this.host.applyMerged(p, toWrite) || undefined;
-          if (more) await storeDeviceOnly(more);
+          // Already shown (a retry would not find it again): not stored -> the file's version kept
+          // whole as a conflict copy before the file is overwritten; that failing too -> not written.
+          if (more?.deviceOnly.length) {
+            try {
+              await storeDeviceOnly(more);
+            } catch {
+              if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), 'Druhou verzi obrázku se při slučování nepodařilo uložit v zařízení – druhá verze projektu je uložená celá.'))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
+            }
+          }
           await putDoc({ key, content: disk, version: now });
           // Only the conflict list differed: joined quietly (it has no view of its own yet).
           if (!sameWork(p, toWrite)) this.notice('file', res.report.total + (more?.total ?? 0), res.report.deviceOnly.length + (more?.deviceOnly.length ?? 0));

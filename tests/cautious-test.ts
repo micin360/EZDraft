@@ -119,6 +119,28 @@ const txt = (p: Project, id: string) => p.blocks.find((b) => b.id === id)?.text;
   l3.mergeConflicts = [...(l2.mergeConflicts ?? []), { ...newRec!, state: 'resolved', res: { how: 'kept', chosen: valueHash('PETR NOVÁK') } }];
   eq('… resolved again choosing the local version: nothing new (along the chain)', merge3(base, l3, r).report.found.length, 0);
 }
+{
+  // D-065: a deleted record keeps the chosen version – found again with it: still nothing
+  const l = clone(base);
+  const r = clone(base);
+  l.blocks[2].text = 'PETR NOVÁK';
+  r.blocks[2].text = 'PETRA';
+  const place = { col: 'blocks', item: 'c1', field: 'text' };
+  const id = valueConflictId('value', place, 'PETR NOVÁK', 'PETRA');
+  l.mergeConflicts = [{ id, state: 'gone', res: { chosen: valueHash('PETR NOVÁK') } }];
+  const m = merge3(base, l, r, { now: NOW });
+  eq('deleted (chosen = local) found again: nothing new, the trace stays gone', [m.report.found.length, (m.project.mergeConflicts ?? []).map((c) => `${c.id === id}:${c.state}:${c.res?.chosen === valueHash('PETR NOVÁK')}`)], [0, ['true:gone:true']]);
+  // The other side deleted it (trace from there): the same
+  const r2 = clone(r);
+  r2.mergeConflicts = l.mergeConflicts;
+  const l2 = clone(l);
+  delete l2.mergeConflicts;
+  eq('… the trace came from the other side: nothing new', merge3(base, l2, r2, { now: NOW }).report.found.length, 0);
+  // Deleted with the other version chosen: reported again (a new record)
+  const l3 = clone(l);
+  l3.mergeConflicts = [{ id, state: 'gone', res: { chosen: valueHash('PETRA') } }];
+  eq('deleted (chosen = the other) found again: a new record', merge3(base, l3, r, { now: NOW }).report.found.length, 1);
+}
 
 // ------------------------------------------------------------------ limit
 {

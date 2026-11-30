@@ -116,6 +116,8 @@ export function projectEntries(p: Project): Map<string, string> {
   for (const c of p.mergeConflicts ?? []) {
     if (c.state === 'gone') {
       e.set(`cgone/${c.id}`, s({}));
+      // The chosen version of a deleted record (D-065) – in its resolved mark (marks only added).
+      if (c.res?.chosen) e.set(`cres/${c.id}`, s({ chosen: c.res.chosen }));
       continue;
     }
     const { id: _id, state, res, ...content } = c;
@@ -290,7 +292,7 @@ export class SyncEngine {
         const res = values.get(`cres/${id}`);
         // A mark counts by being there (even if its value can't be read).
         const state = kv.has(`cgone/${id}`) ? 'gone' : kv.has(`cres/${id}`) ? 'resolved' : 'open';
-        return { ...(isObj(rec) ? rec : {}), id, state, ...(state === 'resolved' && isObj(res) ? { res } : {}) };
+        return { ...(isObj(rec) ? rec : {}), id, state, ...(state !== 'open' && isObj(res) ? { res } : {}) };
       });
       const strips = items<StripItem & { day: string; o?: number }>('strips').filter((s) => typeof s.day === 'string');
 
@@ -462,6 +464,23 @@ export class SyncEngine {
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
         const [col, key] = splitKey(k);
+        // A record already deleted in the document (an older list sent again) isn't written back.
+        if (col === 'conflicts' && this.map('cgone').has(key)) continue;
+        // … nor its resolved mark replaced; written only as a trace's (the chosen version – no name / time).
+        if (col === 'cres' && this.map('cgone').has(key)) {
+          if (this.map('cres').has(key)) continue;
+          let chosen: unknown;
+          try {
+            chosen = (JSON.parse(v) as { chosen?: unknown }).chosen;
+          } catch {
+            /* unreadable */
+          }
+          if (typeof chosen !== 'string') continue;
+          const trace = JSON.stringify({ chosen });
+          this.map(col).set(key, trace);
+          this.shadowKV.set(k, trace);
+          continue;
+        }
         this.map(col).set(key, v);
         this.shadowKV.set(k, v);
       }

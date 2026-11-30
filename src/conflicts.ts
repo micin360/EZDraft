@@ -67,8 +67,10 @@ export function unionConflicts(a: MergeConflict[] | undefined, b: MergeConflict[
     // The same id with different content (found on two devices): the same choice everywhere, in any
     // order – otherwise each device would write its own back on every push.
     const merged: MergeConflict = { ...canonical(prev, c), state };
-    if (state === 'resolved') {
-      const res = [prev.res, c.res].filter((r): r is NonNullable<MergeConflict['res']> => !!r && Object.keys(r).length > 0);
+    if (state === 'resolved' || state === 'gone') {
+      // A trace keeps only the chosen version; picked the same way everywhere.
+      const trim = (r: MergeConflict['res']) => (state === 'gone' && r ? (r.chosen ? { chosen: r.chosen } : undefined) : r);
+      const res = [trim(prev.res), trim(c.res)].filter((r): r is NonNullable<MergeConflict['res']> => !!r && Object.keys(r).length > 0);
       if (res.length) merged.res = res.sort((x, y) => (key(x) < key(y) ? -1 : 1))[0];
       else delete merged.res;
     }
@@ -484,4 +486,59 @@ export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 
   c.state = 'resolved';
   c.res = { how: how === 'other' ? 'other' : how === 'kept' ? 'kept' : 'edited', chosen: valueHash(chosen), ...(who?.now ? { at: who.now } : {}), ...(who?.by ? { by: who.by } : {}) };
   return { ok: true };
+}
+
+/**
+ * Whether a record can be deleted (D-065): only a resolved one, and not while its marker is back in
+ * the text (undo after resolving) – deleting it would leave a marker no record explains.
+ */
+export function canDeleteConflict(p: Project, c: MergeConflict): boolean {
+  return c.state === 'resolved' && !(c.kind === 'text' && markerRange(p, c));
+}
+
+/**
+ * Deletes resolved records (D-065): each becomes a trace – id, state 'gone' and the chosen version, so
+ * the same conflict found again with that version stays decided. Never reversible (state only forward).
+ * Mutates `p`; returns the ids deleted (others skipped).
+ */
+export function deleteConflicts(p: Project, ids: readonly string[]): string[] {
+  const done: string[] = [];
+  const want = new Set(ids);
+  p.mergeConflicts = (p.mergeConflicts ?? []).map((c) => {
+    if (!want.has(c.id) || !canDeleteConflict(p, c)) return c;
+    done.push(c.id);
+    return { id: c.id, state: 'gone', ...(c.res?.chosen ? { res: { chosen: c.res.chosen } } : {}) };
+  });
+  return done;
+}
+
+/** Bulk actions of the conflict panel (D-065). */
+export type BulkAction = 'keep' | 'stale' | 'delete';
+
+/**
+ * The records a bulk action applies to, of the given ones: 'keep' – open ones whose versions are both
+ * here (marker in the text / a value); 'stale' – open ones that can only be marked resolved (marker
+ * gone, place gone, a copy / summary); 'delete' – resolved ones that can be deleted.
+ */
+export function bulkTargets(p: Project, list: readonly MergeConflict[], action: BulkAction): MergeConflict[] {
+  return list.filter((c) => {
+    if (action === 'delete') return canDeleteConflict(p, c);
+    if (c.state !== 'open') return false;
+    const st = viewConflict(p, c).status;
+    return action === 'keep' ? st === 'marker' || st === 'value' : st === 'stale' || st === 'gone' || st === 'info';
+  });
+}
+
+/**
+ * Resolves several records at once ('keep' -> keep mine, 'stale' -> mark resolved). Mutates `p`;
+ * returns how many were resolved and which could not be (left unchanged).
+ */
+export function bulkResolve(p: Project, ids: readonly string[], action: 'keep' | 'stale', who?: { by?: string; now?: string }): { done: string[]; failed: string[] } {
+  const done: string[] = [];
+  const failed: string[] = [];
+  for (const id of ids) {
+    const r = resolveConflict(p, id, action === 'keep' ? 'kept' : 'done', who);
+    (r.ok ? done : failed).push(id);
+  }
+  return { done, failed };
 }

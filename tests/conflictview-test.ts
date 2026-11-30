@@ -1,6 +1,6 @@
 // Conflict list in the app (D-064, K3): place labels, what a record means now, resolving.
-import { markerRange, placeLabel, removeLeftoverMarker, resolveConflict, viewConflict } from '../src/conflicts';
-import { visibleConflicts, whenText } from '../src/conflictview';
+import { bulkResolve, bulkTargets, canDeleteConflict, deleteConflicts, markerRange, placeLabel, removeLeftoverMarker, resolveConflict, viewConflict } from '../src/conflicts';
+import { plural, visibleConflicts, whenText } from '../src/conflictview';
 import { merge3 } from '../src/local/merge';
 import { Block, newProject, Project } from '../src/types';
 
@@ -153,6 +153,66 @@ const rec = (p: Project, item: string) => p.mergeConflicts!.find((c) => c.place?
   p.budget.currency = 'CZK' as never;
   eq('currency: label, use the other', [placeLabel(p, p.mergeConflicts[0]), resolveConflict(p, 'mcrev1', 'other').ok, p.budget.currency], ['Rozpočet · měna', true, 'EUR']);
 }
+
+// ------------------------------------------------------------------ K4 (D-065): deletion, bulk actions
+{
+  const m = merged();
+  const a1 = rec(m, 'a1').id;
+  const s2 = rec(m, 's2').id;
+  eq('an open record can\'t be deleted', [canDeleteConflict(m, rec(m, 'a1')), deleteConflicts(m, [a1]), rec(m, 'a1').state], [false, [], 'open']);
+  resolveConflict(m, a1, 'other', { now: NOW, by: 'Jana' });
+  const chosen = rec(m, 'a1').res?.chosen;
+  eq('a resolved record deleted: a trace with the chosen version', [deleteConflicts(m, [a1]), m.mergeConflicts!.find((c) => c.id === a1)], [[a1], { id: a1, state: 'gone', res: { chosen } }]);
+  eq('… not shown in any filter; the text unchanged', [visibleConflicts(m, 'all').map((c) => c.id), m.blocks[1].text], [[s2], 'Petr sedí. Čeká na vlak.']);
+  eq('… deleting again: nothing', deleteConflicts(m, [a1]), []);
+}
+{
+  // Undo brought the marker back: the resolved record can't be deleted until the marker is removed
+  const m = merged();
+  const before = m.blocks[1].text;
+  const a1 = rec(m, 'a1').id;
+  resolveConflict(m, a1, 'kept');
+  m.blocks[1].text = before;
+  eq('marker back in the text: not deletable', [canDeleteConflict(m, rec(m, 'a1')), deleteConflicts(m, [a1]), rec(m, 'a1').state], [false, [], 'resolved']);
+  removeLeftoverMarker(m, a1);
+  eq('… marker removed: deletable', deleteConflicts(m, [a1]), [a1]);
+}
+{
+  // Bulk: a mix of a marker, a value, a stale record (marker removed by hand), a copy record, a resolved one
+  const m = merged();
+  m.blocks[1].text = 'Petr sedí. Čeká na Janu dlouho.'; // marker removed by hand -> stale
+  m.mergeConflicts!.push({ id: 'mccopy1', state: 'open', kind: 'copy', copy: { file: 'Projekt (konflikt).aidraft', src: 'drive' } });
+  m.mergeConflicts!.push({ id: 'mcdone1', state: 'resolved', kind: 'value', place: { col: 'blocks', item: 'c1', field: 'text' }, kept: 'PETR', other: 'PAVEL', res: { how: 'kept', chosen: 'x' } });
+  const list = visibleConflicts(m, 'all');
+  const ids = (l: { id: string }[]) => l.map((c) => c.id).sort();
+  eq('bulk targets: keep = values / markers, stale = gone marker / copy, delete = resolved', [ids(bulkTargets(m, list, 'keep')), ids(bulkTargets(m, list, 'stale')), ids(bulkTargets(m, list, 'delete'))], [[rec(m, 's2').id], [rec(m, 'a1').id, 'mccopy1'].sort(), ['mcdone1']]);
+  const r1 = bulkResolve(m, [rec(m, 's2').id, 'mcdone1'], 'keep', { now: NOW });
+  eq('bulk keep mine: the open one resolved, an already resolved one left unchanged', [r1.done.length, r1.failed, rec(m, 's2').state, rec(m, 's2').res?.how, m.blocks[2].text], [1, ['mcdone1'], 'resolved', 'kept', 'EXT. ULICE - RÁNO']);
+  const r2 = bulkResolve(m, ['mccopy1'], 'stale');
+  eq('bulk mark resolved: done, text unchanged', [r2.done, m.mergeConflicts!.find((c) => c.id === 'mccopy1')?.res?.how], [['mccopy1'], 'edited']);
+  const del = deleteConflicts(m, bulkTargets(m, visibleConflicts(m, 'all'), 'delete').map((c) => c.id));
+  eq('bulk delete of all resolved: only the stale text record (not resolved) left', [del.length, visibleConflicts(m, 'all').map((c) => c.state)], [3, ['open']]);
+}
+{
+  // Several markers in one text kept at once: all removed, nothing else changed
+  const p = newProject([B('a1', 'action', 'První. ⟦druhá verze: Jiná první.⟧ Druhá. ⟦druhá verze: Jiná druhá.⟧')]);
+  p.mergeConflicts = [
+    { id: 'mcm1', state: 'open', kind: 'text', place: { col: 'blocks', item: 'a1', field: 'text' }, kept: 'První.', other: 'Jiná první.' },
+    { id: 'mcm2', state: 'open', kind: 'text', place: { col: 'blocks', item: 'a1', field: 'text' }, kept: 'Druhá.', other: 'Jiná druhá.' },
+  ];
+  const r = bulkResolve(p, ['mcm1', 'mcm2'], 'keep');
+  eq('bulk keep, two markers in one text: both removed', [r.done.length, p.blocks[0].text], [2, 'První. Druhá.']);
+}
+{
+  // An open value record (no marker involved) can't be deleted either; place gone + summary are "stale"
+  const m = merged();
+  eq('an open value record: not deletable', canDeleteConflict(m, rec(m, 's2')), false);
+  m.blocks = m.blocks.filter((b) => b.id !== 's2');
+  m.mergeConflicts!.push({ id: 'mcsum1', state: 'open', kind: 'summary', other: '{"n":5}' });
+  const st = bulkTargets(m, visibleConflicts(m, 'all'), 'stale').map((c) => c.id).sort();
+  eq('stale targets: a record whose place is gone, a summary', st, [rec(m, 's2').id, 'mcsum1'].sort());
+}
+eq('plural forms', [plural(1, 'a', 'b', 'c'), plural(3, 'a', 'b', 'c'), plural(5, 'a', 'b', 'c'), plural(0, 'a', 'b', 'c')], ['a', 'b', 'c', 'c']);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

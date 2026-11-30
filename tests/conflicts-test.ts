@@ -246,5 +246,73 @@ for (const first of ['A', 'B']) {
   eq('sameWork still sees real work', sameWork(a, c), false);
 }
 
+// ------------------------------------------------------------------ D-065: deletion keeps the chosen version
+{
+  const t = normalizeConflicts([rec('mcg001', 'gone', { res: { how: 'kept', chosen: 'abc', at: '2026-11-29T10:00:00.000Z', by: 'Jana' } }), rec('mcg002', 'gone')]);
+  eq('a trace: id, state and only the chosen version', t, [{ id: 'mcg001', state: 'gone', res: { chosen: 'abc' } }, { id: 'mcg002', state: 'gone' }]);
+  // Union: resolved (full) + gone (trace) -> gone with the chosen version, both orders
+  const a = [rec('mcg003', 'resolved', { res: { how: 'kept', chosen: 'abc', by: 'Jana' } })];
+  const b: MergeConflict[] = [{ id: 'mcg003', state: 'gone', res: { chosen: 'abc' } }];
+  eq('union: resolved + trace -> trace with the chosen version (both orders)', [unionConflicts(a, b), unionConflicts(b, a)], [b, b]);
+  // A trace without the chosen version (older device) + one with it: kept
+  eq('union: trace without + with the chosen version -> with', unionConflicts([{ id: 'mcg003', state: 'gone' }], b), b);
+  // A resolved record without the chosen version + a trace with it: the trace's, both orders
+  const nr = [rec('mcg003', 'resolved', { res: { how: 'edited', by: 'Jana' } })];
+  eq('union: resolved without chosen + trace with chosen -> the trace (both orders)', [unionConflicts(nr, b), unionConflicts(b, nr)], [b, b]);
+  // Shared document: a deleted record's chosen version in its resolved mark; read back
+  const e = new SyncEngine();
+  e.seed(withList([rec('mcg004', 'resolved', { res: { how: 'other', chosen: 'xyz', by: 'Petr' } })]));
+  const q = e.read(newProject());
+  q.mergeConflicts = [{ id: 'mcg004', state: 'gone', res: { chosen: 'xyz' } }];
+  e.pushData(q);
+  eq('shared: deleted -> gone mark, record dropped, chosen read back', [e.doc.getMap('cgone').has('mcg004'), e.doc.getMap('conflicts').has('mcg004'), e.read(newProject()).mergeConflicts], [true, false, [{ id: 'mcg004', state: 'gone', res: { chosen: 'xyz' } }]]);
+  // Deleted offline before ever being resolved in the document: the chosen version written with it
+  const e2 = new SyncEngine();
+  e2.seed(withList([{ id: 'mcg005', state: 'gone', res: { chosen: 'k1' } }]));
+  eq('shared: a trace seeded keeps its chosen version', e2.read(newProject()).mergeConflicts, [{ id: 'mcg005', state: 'gone', res: { chosen: 'k1' } }]);
+  // An older list (record open again, content) pushed: the record's content isn't written back
+  const e3 = new SyncEngine();
+  e3.seed(withList([rec('mcg006', 'open')]));
+  const g = e3.read(newProject());
+  g.mergeConflicts = [{ id: 'mcg006', state: 'gone', res: { chosen: 'c1' } }];
+  e3.pushData(g);
+  const e4 = new SyncEngine();
+  Y.applyUpdate(e4.doc, Y.encodeStateAsUpdate(e3.doc));
+  e4.read(newProject());
+  let wrote = 0;
+  e4.doc.getMap('conflicts').observe(() => wrote++);
+  e4.pushData(withList([rec('mcg006', 'open', { other: 'Jiná.' })]));
+  eq('shared: an older list with a deleted record: its content not written again, still gone', [wrote, e4.doc.getMap('conflicts').has('mcg006'), states(e4.read(newProject()).mergeConflicts)], [0, false, ['mcg006:gone']]);
+  // An older list with the record resolved: the trace's resolved mark isn't replaced (no name / time back)
+  const e5 = new SyncEngine();
+  e5.seed(withList([{ id: 'mcg007', state: 'gone', res: { chosen: 'c7' } }]));
+  e5.read(newProject());
+  e5.pushData(withList([rec('mcg007', 'resolved', { res: { how: 'kept', chosen: 'c7', by: 'Jana' } })]));
+  eq('shared: an older resolved list: the trace\'s mark keeps only the chosen version', e5.doc.getMap('cres').get('mcg007'), JSON.stringify({ chosen: 'c7' }));
+  // A trace without a resolved mark yet + an older resolved list: written as a trace (no name / time)
+  const e6 = new SyncEngine();
+  e6.seed(withList([{ id: 'mcg008', state: 'gone' }]));
+  e6.read(newProject());
+  e6.pushData(withList([rec('mcg008', 'resolved', { res: { how: 'kept', chosen: 'c8', by: 'Jana', at: '2026-11-29T10:00:00.000Z' } })]));
+  eq('shared: no mark yet, an older resolved list: only the chosen version written', e6.doc.getMap('cres').get('mcg008'), JSON.stringify({ chosen: 'c8' }));
+  // merge3: a trace on one side, resolved (another choice, with a time) on the other: the same choice as the union
+  const bx = withList([rec('mcg009', 'open')]);
+  const lx = withList([{ id: 'mcg009', state: 'gone', res: { chosen: 'aa' } }]);
+  const rx = withList([rec('mcg009', 'resolved', { res: { how: 'other', chosen: 'zz', at: '2026-11-29T10:00:00.000Z' } })]);
+  const u = unionConflicts(lx.mergeConflicts, rx.mergeConflicts);
+  eq('merge: a trace vs a resolved record -> the same chosen version as the union, both orders', [merge3(bx, lx, rx).project.mergeConflicts, merge3(bx, rx, lx).project.mergeConflicts], [u, u]);
+  // Validation: the same id twice (open + trace) in either order -> the trace keeps its chosen version
+  const t1 = normalizeConflicts([rec('mcg010', 'open'), { id: 'mcg010', state: 'gone', res: { chosen: 'q1' } }]);
+  const t2 = normalizeConflicts([{ id: 'mcg010', state: 'gone', res: { chosen: 'q1' } }, rec('mcg010', 'open')]);
+  eq('validation: duplicate id, open + trace in either order -> the same trace', [t1, t2], [[{ id: 'mcg010', state: 'gone', res: { chosen: 'q1' } }], [{ id: 'mcg010', state: 'gone', res: { chosen: 'q1' } }]]);
+  // An older engine (K1–K3) reads the trace as gone and pushes nothing back that changes it
+  const old = new SyncEngineV1();
+  Y.applyUpdate(old.doc, Y.encodeStateAsUpdate(e.doc));
+  const op = old.read(newProject() as never);
+  old.pushData(op);
+  Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(old.doc));
+  eq('an older app: the trace stays gone with its chosen version', e.read(newProject()).mergeConflicts, [{ id: 'mcg004', state: 'gone', res: { chosen: 'xyz' } }]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

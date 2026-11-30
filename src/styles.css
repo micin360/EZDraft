@@ -4218,6 +4218,27 @@ body.hub-open #app {
   min-height: 44px;
   border-left: 1px solid var(--ui-border);
 }
+.cf-filters {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.cf-bulk {
+  margin-left: auto;
+  min-height: 44px;
+}
+.cf-undo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  margin: 8px 10px;
+  border: 1px dashed var(--ui-border);
+  border-radius: 6px;
+}
+.cf-undo .btn {
+  min-height: 44px;
+}
 .cf-chip[aria-pressed='true'] {
   background: var(--conflict);
   border-color: var(--conflict);
