@@ -40,7 +40,7 @@ import {
   panBy,
   type LeaveReason,
 } from './canvas';
-import { Gestures, GestureEnv, Intent, PointerKind, PointerSample } from './gesture';
+import { DOUBLE_MS, Gestures, GestureEnv, Intent, PointerKind, PointerSample } from './gesture';
 import type { SceneInfo } from './scenes';
 import { MenuItem, showContextMenu } from './contextmenu';
 import { getSetting } from './settings';
@@ -129,6 +129,13 @@ export class CanvasView {
   private lastSample: PointerSample | null = null;
   /** The move being previewed (also for cards rendered only while it runs). */
   private moving: { ids: string[]; dx: number; dy: number; free: boolean } | null = null;
+  /** How much of the canvas the inspector's bottom sheet covers (narrow window, D-068). */
+  private sheetPx = 0;
+  private revealTimer = 0;
+  /** When the last press on the canvas started. */
+  private downAt = -Infinity;
+  private helpBtn!: HTMLButtonElement;
+  private helpEl!: HTMLElement;
   /** A view change replays the pointer into the gesture (not again from inside that replay). */
   private replaying = false;
 
@@ -200,9 +207,14 @@ export class CanvasView {
     this.selectBtn = btn('btn cv-select', 'Vybrat', 'Vybrat prstem: tažení po ploše kreslí laso, klepnutí přidává kartičky (Esc vypne)');
     this.selectBtn.setAttribute('aria-pressed', 'false');
     this.selectBtn.addEventListener('click', () => this.setSelectMode(!this.selectMode));
-    this.hud.append(out, this.zoomLabel, inn, fit, this.selectBtn, this.arrangeBtn);
+    this.helpBtn = btn('btn cv-help-btn', '?', 'Nápověda k ovládání plátna');
+    this.helpBtn.setAttribute('aria-expanded', 'false');
+    this.helpBtn.setAttribute('aria-controls', 'cv-help');
+    this.helpBtn.addEventListener('click', () => this.toggleHelp());
+    this.hud.append(out, this.zoomLabel, inn, fit, this.selectBtn, this.arrangeBtn, this.helpBtn);
+    this.helpEl = this.buildHelp();
 
-    this.el.append(this.world, this.rulerTop, this.rulerLeft, this.lassoEl, this.hintEl, this.emptyEl, this.hud, this.live);
+    this.el.append(this.world, this.rulerTop, this.rulerLeft, this.lassoEl, this.hintEl, this.emptyEl, this.hud, this.helpEl, this.live);
 
     this.el.addEventListener('pointerdown', (e) => this.onDown(e));
     this.el.addEventListener('pointermove', (e) => this.onPointer(e, 'move'));
@@ -213,7 +225,7 @@ export class CanvasView {
     });
     this.el.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     this.el.addEventListener('contextmenu', (e) => {
-      if ((e.target as HTMLElement).closest('.cv-hud')) return;
+      if ((e.target as HTMLElement).closest('.cv-hud, .cv-help')) return;
       e.preventDefault();
       const p = this.local(e);
       this.run(this.g.contextMenu(p.x, p.y, this.hitAt(e.target), this.env(), performance.now()));
@@ -277,6 +289,7 @@ export class CanvasView {
     }
     this.shown = false;
     this.autoscroll(0, 0);
+    if (!this.helpEl.hidden) this.toggleHelp(false, false);
     this.hintEl.hidden = true;
     cancelAnimationFrame(this.frame);
     if (this.g.active) this.run(this.g.cancel());
@@ -288,10 +301,37 @@ export class CanvasView {
     const p = l.pos.get(id);
     if (!p) return;
     const vp = this.vp();
-    const { w, h: hh } = this.size();
+    const { w } = this.size();
+    const hh = this.viewH();
     const s = toScreen(vp, p);
     if (s.x >= 0 && s.y >= 0 && s.x + CARD_W * vp.zoom <= w && s.y + CARD_H * vp.zoom <= hh) return;
     this.setVp(centerOn(l, id, vp, w, hh));
+  }
+
+  /** The height of the canvas not covered by the bottom sheet. */
+  private viewH(): number {
+    return Math.max(1, this.size().h - this.sheetPx);
+  }
+
+  /**
+   * The bottom sheet covers `px` of the canvas now (0 = none): „Zobrazit vše“, centring and auto-scroll
+   * use what stays visible; the selected card is brought above the sheet (the view only, D-068).
+   */
+  setSheet(px: number, selected: string | null, high = false) {
+    // At 85 % the controls are hidden (too little canvas is left above the sheet).
+    this.el.classList.toggle('sheet-high', high && px > 0);
+    if (px === this.sheetPx) return;
+    this.sheetPx = px;
+    this.el.style.setProperty('--cv-sheet-h', `${px}px`);
+    if (high && px > 0) this.toggleHelp(false, false);
+    if (!(this.shown && px > 0 && selected)) return;
+    // Right after a press the view stays put (a double click must hit the same card), then the card
+    // comes above the sheet if it is still selected.
+    clearTimeout(this.revealTimer);
+    const wait = Math.max(0, DOUBLE_MS + 50 - (performance.now() - this.downAt));
+    this.revealTimer = window.setTimeout(() => {
+      if (this.shown && this.sheetPx > 0 && this.host.selection().has(selected) && !this.g.busy) this.reveal(selected);
+    }, wait);
   }
 
   fit() {
@@ -309,13 +349,14 @@ export class CanvasView {
     // Leave room for the rulers (top / left; narrower next to the inspector) and the controls (bottom).
     const rw = this.rulerLeft.offsetWidth || 132;
     const rh = this.rulerTop.offsetHeight || 32;
-    const vp = fitView(r, w - rw, hh - rh - 56, 32);
+    const hud = this.el.classList.contains('sheet-high') ? 0 : 56;
+    const vp = fitView(r, w - rw, hh - this.sheetPx - rh - hud, 32);
     this.setVp({ ...vp, x: vp.x + rw, y: vp.y + rh });
   }
 
   zoomBy(f: number) {
-    const { w, h: hh } = this.size();
-    this.setVp(zoomAt(this.vp(), f, { x: w / 2, y: hh / 2 }));
+    const { w } = this.size();
+    this.setVp(zoomAt(this.vp(), f, { x: w / 2, y: this.viewH() / 2 }));
   }
 
   setZoom(z: number) {
@@ -340,9 +381,11 @@ export class CanvasView {
     if (mod && !e.altKey && (e.code === 'Minus' || e.code === 'NumpadSubtract')) return this.done(e, () => this.zoomBy(1 / 1.25));
     // Everything else only while the canvas itself has the focus – not on its own controls (Space /
     // Enter / arrows / Tab on a button keep their meaning).
+    if (e.key === 'Escape' && !this.helpEl.hidden) return this.done(e, () => this.toggleHelp(false));
     // Esc turns „Vybrat“ off also with the focus on its button (the panel's keys are its own otherwise).
     if (e.key === 'Escape' && this.selectMode && !this.g.busy) return this.done(e, () => this.setSelectMode(false));
-    if ((e.target as HTMLElement).closest('.cv-hud')) return false;
+    // Keys inside the controls, the help or the empty state are theirs (never a move / delete of cards).
+    if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-empty')) return false;
     this.hintEl.hidden = true;
     const ro = this.host.readOnly();
     const sel = [...this.host.selection()];
@@ -409,7 +452,15 @@ export class CanvasView {
     this.arrangeBtn.hidden = ro;
     this.el.classList.toggle('read-only', ro);
     this.emptyEl.hidden = d.beats.length > 0;
-    this.emptyEl.textContent = ro ? 'Beat Board je prázdný.' : 'Dvojklikem do plochy vytvoříte první kartičku. Šablony najdete pod Struktura ▾.';
+    if (!this.emptyEl.hidden && this.emptyEl.dataset.ro !== String(ro)) {
+      this.emptyEl.dataset.ro = String(ro);
+      this.emptyEl.replaceChildren(h('p', 'cv-empty-title', ro ? 'Beat Board je prázdný.' : 'Beat Board je zatím prázdný.'));
+      if (!ro) {
+        const make = btn('btn primary cv-empty-btn', 'Vytvořit kartičku', 'Vytvořit první kartičku');
+        make.addEventListener('click', () => this.createInView());
+        this.emptyEl.append(h('p', 'cv-empty-text', 'Přidejte první kartičku, nebo začněte ze šablony pod Struktura ▾. Dvojklikem do plochy vytvoříte kartičku přímo na místě.'), make);
+      }
+    }
     this.el.setAttribute('aria-label', `Plátno příběhu, ${d.beats.length} ${d.beats.length === 1 ? 'kartička' : d.beats.length >= 2 && d.beats.length <= 4 ? 'kartičky' : 'kartiček'}`);
   }
 
@@ -609,7 +660,8 @@ export class CanvasView {
 
   /** The visible canvas without its rulers (the edge zone of auto-scroll starts there). */
   private area() {
-    return { left: this.rulerLeft.offsetWidth, top: this.rulerTop.offsetHeight, right: this.el.clientWidth, bottom: this.el.clientHeight };
+    // The edge zone at the bottom starts above the bottom sheet (D-068).
+    return { left: this.rulerLeft.offsetWidth, top: this.rulerTop.offsetHeight, right: this.el.clientWidth, bottom: this.el.clientHeight - this.sheetPx };
   }
 
   /** Auto-scroll (C2): the view moves while a move / lasso is held near the edge; the gesture follows. */
@@ -636,6 +688,67 @@ export class CanvasView {
     this.scrollFrame = requestAnimationFrame(tick);
   }
 
+  /** The help panel (D-068): non-modal, next to the controls; Esc / a click elsewhere closes it. */
+  private buildHelp(): HTMLElement {
+    const el = h('div', 'cv-help');
+    el.id = 'cv-help';
+    el.setAttribute('role', 'region');
+    el.setAttribute('aria-label', 'Ovládání plátna');
+    el.hidden = true;
+    const head = h('div', 'cv-help-head');
+    const close = btn('btn icon', '×', 'Zavřít nápovědu');
+    close.addEventListener('click', () => this.toggleHelp(false));
+    head.append(h('h3', '', 'Ovládání plátna'), close);
+    const group = (title: string, rows: string[]) => {
+      const s = h('section', 'cv-help-sec');
+      s.append(h('h4', '', title));
+      const ul = h('ul', '');
+      for (const r of rows) ul.append(h('li', '', r));
+      s.append(ul);
+      return s;
+    };
+    el.append(
+      head,
+      group('Myš', ['Tažení prázdné plochy = výběr lasem', 'Kolečko = posun, Ctrl + kolečko = přiblížení', 'Mezerník + tažení nebo prostřední tlačítko = posun', 'Dvojklik do plochy = nová kartička', 'Pravé tlačítko = menu', 'Alt při přesunu vypne přichycení k mřížce']),
+      group('Dotyk', ['Prst na kartičce = přesun, na ploše = posun', 'Dva prsty = posun a přiblížení', 'Dvojité klepnutí do plochy = nová kartička', 'Dlouhý stisk = výběr a menu', '„Vybrat“ = výběr lasem prstem (Esc vypne)']),
+      group('Pero', ['Jako myš; dlouhý stisk otevře menu', 'Dlaň u pera se nepočítá']),
+      group('Klávesy', ['1 / 2 / 3 = typ kartičky', 'Shift+1 = zobrazit vše, Shift+0 = 100 %', 'Ctrl+= / Ctrl+− = přiblížit / oddálit', 'Šipky = posun vybraných (se Shiftem víc)', 'Tab = další kartička, Enter = upravit, Delete = smazat', 'Esc = zrušit výběr']),
+      h('p', 'muted small', 'Táhnete-li kartičku nebo laso k okraji plochy, plátno se samo posune.'),
+    );
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.toggleHelp(false);
+      }
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (!el.hidden && !el.contains(e.target as Node) && !this.helpBtn.contains(e.target as Node)) this.toggleHelp(false, false);
+    });
+    return el;
+  }
+
+  /** Help open / closed; closed with the keyboard: the focus back on „?“. */
+  private toggleHelp(open = this.helpEl.hidden, refocus = true) {
+    this.helpEl.hidden = !open;
+    this.helpBtn.setAttribute('aria-expanded', String(open));
+    if (open) this.helpEl.querySelector<HTMLElement>('.btn.icon')?.focus();
+    else if (refocus && this.helpEl.contains(document.activeElement)) this.helpBtn.focus();
+  }
+
+  /** „Vytvořit kartičku“ (empty canvas): a card in the middle of what is visible, then edited (D-068). */
+  private createInView() {
+    if (this.host.readOnly()) return;
+    const { w } = this.size();
+    const at = toWorld(this.vp(), { x: w / 2, y: this.viewH() / 2 });
+    let made = '';
+    this.host.mutate((d) => {
+      made = newCardAt(d, at, this.laneUnder(d, at)).id;
+    });
+    if (made) this.host.select([made], 'replace');
+    this.host.focusInspector();
+  }
+
   /** „Vybrat“ on / off: stays on until turned off again or Esc (D-061). */
   private setSelectMode(on: boolean) {
     if (on && !this.selectMode) this.selectAsked = false;
@@ -648,9 +761,10 @@ export class CanvasView {
 
   private onDown(e: PointerEvent) {
     const t = e.target as HTMLElement;
-    if (t.closest('.cv-hud, .cv-ruler')) return;
+    if (t.closest('.cv-hud, .cv-ruler, .cv-help, .cv-empty-btn')) return;
     this.hintEl.hidden = true;
     if (e.pointerType === 'mouse' && e.button === 2) return; // context menu comes from the DOM event
+    this.downAt = performance.now();
     this.el.focus({ preventScroll: true });
     try {
       this.el.setPointerCapture(e.pointerId);
@@ -676,6 +790,11 @@ export class CanvasView {
   }
 
   private onWheel(e: WheelEvent) {
+    // The help panel scrolls itself.
+    if ((e.target as HTMLElement).closest('.cv-help')) {
+      if (e.ctrlKey || e.metaKey) e.preventDefault(); // never a zoom of the whole page
+      return;
+    }
     e.preventDefault();
     // The view stays put while a card is moved or a lasso drawn (no wheel pan / zoom meanwhile).
     if (this.g.busy) return;

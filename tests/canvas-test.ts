@@ -1,5 +1,8 @@
 // Beat Board canvas – pure logic: automatic layout, viewport maths, lasso, snapping, commands.
 import {
+  sheetAfterDrag,
+  sheetAfterKey,
+  sheetOnOpen,
   edgeSpeed,
   EDGE_SPEED,
   arrange,
@@ -278,6 +281,16 @@ const id = (b: BeatBoardData, t: string) => b.beats.find((x) => x.title === t)!.
   eq('edge speed: beyond the edge -> full, never more', [edgeSpeed({ x: 1500, y: 300 }, a).vx, edgeSpeed({ x: 50, y: 300 }, a).vx], [EDGE_SPEED, -EDGE_SPEED]);
   eq('edge speed: next to the rulers (left / top inset) counts as the edge', edgeSpeed({ x: 110, y: 40 }, a), { vx: -600, vy: -600 });
   eq('edge speed: a canvas too small for two zones -> never', edgeSpeed({ x: 5, y: 5 }, { left: 0, top: 0, right: 60, bottom: 60 }), { vx: 0, vy: 0 });
+}
+
+// D-068: the inspector's bottom sheet
+{
+  eq('sheet: dragged to 35 % / 60 % / 90 % -> the nearest height', [sheetAfterDrag(350, 1000), sheetAfterDrag(600, 1000), sheetAfterDrag(900, 1000)], ['low', 'mid', 'high']);
+  eq('sheet: pulled far below the lowest -> closed; just below -> low', [sheetAfterDrag(100, 1000), sheetAfterDrag(200, 1000)], ['close', 'low']);
+  eq('sheet: keys ↑ ↓ Home End, never closed by a key', [sheetAfterKey('low', 'ArrowUp'), sheetAfterKey('high', 'ArrowUp'), sheetAfterKey('low', 'ArrowDown'), sheetAfterKey('mid', 'Home'), sheetAfterKey('low', 'End'), sheetAfterKey('mid', 'x')], ['mid', 'high', 'low', 'low', 'high', null]);
+  eq('sheet: Enter / Space (and a click on the handle) cycle', [sheetAfterKey('low', 'Enter'), sheetAfterKey('mid', ' '), sheetAfterKey('high', 'Enter')], ['mid', 'high', 'low']);
+  eq('sheet: a selection opens low by default, editing at least middle', [sheetOnOpen({ edit: false, setting: 'remember', last: 'low' }), sheetOnOpen({ edit: true, setting: 'remember', last: 'low' })], ['low', 'mid']);
+  eq('sheet: the remembered / set height', [sheetOnOpen({ edit: false, setting: 'remember', last: 'mid' }), sheetOnOpen({ edit: false, setting: 'mid', last: 'low' }), sheetOnOpen({ edit: true, setting: 'low', last: 'mid' })], ['mid', 'mid', 'mid']);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -3,10 +3,16 @@
  * „Vybrat“ when the canvas is left – applied at once. And the bar asking about „Vybrat“ on leaving the
  * canvas (non-modal, no time limit).
  */
-import { getSetting, setSetting, type SelectLeave } from './settings';
+import { getSetting, setSetting, type SelectLeave, type SheetStart } from './settings';
 import { getAuthor, setAuthor } from './identity';
 
 let dlg: HTMLDialogElement | null = null;
+
+const SHEETS: [SheetStart, string, string][] = [
+  ['remember', 'Pamatovat poslední výšku', 'Panel se otevře ve výšce, kterou jste naposledy nastavili táhlem.'],
+  ['low', 'Vždy nízko (30 %)', 'Plátno zůstane co nejvíc vidět.'],
+  ['mid', 'Vždy středně (55 %)', 'Víc místa na úpravy kartičky.'],
+];
 
 const CHOICES: [SelectLeave, string, string][] = [
   ['ask', 'Zeptat se', 'Pruh dole nabídne vypnutí (nejvýš jednou za zapnutí).'],
@@ -43,6 +49,13 @@ function build(): HTMLDialogElement {
                 `<label class="set-radio"><input type="radio" name="selectLeave" value="${v}"><span><b>${title}</b><small>${hint}</small></span></label>`,
             ).join('')}
           </fieldset>
+          <fieldset class="set-radios">
+            <legend>Panel Vlastnosti v úzkém okně se po výběru kartičky otevře</legend>
+            ${SHEETS.map(
+              ([v, title, hint]) =>
+                `<label class="set-radio"><input type="radio" name="sheet" value="${v}"><span><b>${title}</b><small>${hint}</small></span></label>`,
+            ).join('')}
+          </fieldset>
         </section>
         <p class="set-error" role="alert" hidden>Nastavení se v tomto zařízení nepodařilo uložit (úložiště prohlížeče je plné nebo nedostupné) – platí do zavření aplikace.</p>
       </div>
@@ -66,6 +79,11 @@ function build(): HTMLDialogElement {
       if (r.checked) stored(setSetting('canvasSelectLeave', r.value as SelectLeave));
     });
   }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="sheet"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) stored(setSetting('inspectorSheet', r.value as SheetStart));
+    });
+  }
   // A click on the backdrop closes it (like the other dialogs).
   d.addEventListener('click', (e) => e.target === d && d.close());
   document.body.append(d);
@@ -81,6 +99,8 @@ export function openSettings(focus?: 'selectLeave') {
   d.querySelector<HTMLInputElement>('input[name="author"]')!.value = getAuthor();
   const cur = getSetting('canvasSelectLeave');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="selectLeave"]')) r.checked = r.value === cur;
+  const sheet = getSetting('inspectorSheet');
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="sheet"]')) r.checked = r.value === sheet;
   d.showModal();
   if (focus === 'selectLeave') d.querySelector<HTMLInputElement>('input[name="selectLeave"]:checked')?.focus();
   else d.querySelector<HTMLInputElement>('input[name="author"]')?.focus();
