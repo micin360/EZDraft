@@ -37,6 +37,7 @@ import {
   wheelViewport,
   zoomAt,
   selectOnLeave,
+  panBy,
   type LeaveReason,
 } from './canvas';
 import { Gestures, GestureEnv, Intent, PointerKind, PointerSample } from './gesture';
@@ -121,6 +122,11 @@ export class CanvasView {
   /** „Vybrat“ (D-061 C1): one finger on empty space draws a lasso, taps add to the selection. */
   private selectBtn: HTMLButtonElement;
   private selectMode = false;
+  /** Auto-scroll at the edge (C2): speed, its frame, and the last pointer sample to replay. */
+  private scrollV = { vx: 0, vy: 0 };
+  private scrollFrame = 0;
+  private scrollAt = 0;
+  private lastSample: PointerSample | null = null;
   /** The leaving question was asked since „Vybrat“ was turned on (asked at most once, D-067). */
   private selectAsked = false;
   private hintEl: HTMLElement;
@@ -259,6 +265,7 @@ export class CanvasView {
       });
     }
     this.shown = false;
+    this.autoscroll(0, 0);
     this.hintEl.hidden = true;
     cancelAnimationFrame(this.frame);
     if (this.g.active) this.run(this.g.cancel());
@@ -574,7 +581,37 @@ export class CanvasView {
   }
 
   private env(): GestureEnv {
-    return { readOnly: this.host.readOnly(), spaceHeld: this.spaceHeld, selectMode: this.selectMode, selected: this.host.selection(), vp: this.vp() };
+    return { readOnly: this.host.readOnly(), spaceHeld: this.spaceHeld, selectMode: this.selectMode, selected: this.host.selection(), vp: this.vp(), area: this.area() };
+  }
+
+  /** The visible canvas without its rulers (the edge zone of auto-scroll starts there). */
+  private area() {
+    return { left: this.rulerLeft.offsetWidth, top: this.rulerTop.offsetHeight, right: this.el.clientWidth, bottom: this.el.clientHeight };
+  }
+
+  /** Auto-scroll (C2): the view moves while a move / lasso is held near the edge; the gesture follows. */
+  private autoscroll(vx: number, vy: number) {
+    this.scrollV = { vx, vy };
+    if (!vx && !vy) {
+      cancelAnimationFrame(this.scrollFrame);
+      this.scrollFrame = 0;
+      return;
+    }
+    if (this.scrollFrame) return;
+    this.scrollAt = performance.now();
+    const tick = (now: number) => {
+      this.scrollFrame = 0;
+      const { vx: sx, vy: sy } = this.scrollV;
+      const s = this.lastSample;
+      if ((!sx && !sy) || !s || !this.g.busy || !this.shown) return;
+      const dt = Math.min(0.05, Math.max(0, (now - this.scrollAt) / 1000));
+      this.scrollAt = now;
+      this.setVp(panBy(this.vp(), -sx * dt, -sy * dt));
+      // The pointer stays where it is: the moved cards / the lasso follow the view.
+      this.run(this.g.pointerMove(s, this.env()));
+      if (this.scrollV.vx || this.scrollV.vy) this.scrollFrame = requestAnimationFrame(tick);
+    };
+    this.scrollFrame = requestAnimationFrame(tick);
   }
 
   /** „Vybrat“ on / off: stays on until turned off again or Esc (D-061). */
@@ -603,7 +640,9 @@ export class CanvasView {
   }
 
   private onPointer(e: PointerEvent, kind: 'move' | 'up') {
-    const out = kind === 'move' ? this.g.pointerMove(this.sample(e), this.env()) : this.g.pointerUp(this.sample(e), this.env());
+    const sample = this.sample(e);
+    if (kind === 'move' && this.g.holds(e.pointerId)) this.lastSample = sample;
+    const out = kind === 'move' ? this.g.pointerMove(sample, this.env()) : this.g.pointerUp(sample, this.env());
     this.run(out);
     if (kind === 'up' && !this.g.busy) {
       try {
@@ -706,6 +745,9 @@ export class CanvasView {
         case 'open':
           this.host.select([it.id], 'replace');
           this.host.focusInspector();
+          break;
+        case 'autoscroll':
+          this.autoscroll(it.vx, it.vy);
           break;
         case 'timer':
           clearTimeout(this.timer);
