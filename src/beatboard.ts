@@ -1074,14 +1074,20 @@ export class BeatBoard {
     };
     this.grip.addEventListener('pointerup', (e) => end(e, false));
     this.grip.addEventListener('pointercancel', (e) => end(e, true));
+    this.grip.addEventListener('lostpointercapture', (e) => end(e, true));
     this.grip.addEventListener('keydown', (e) => {
       const to = sheetAfterKey(this.sheet, e.key);
       if (!to) return;
       e.preventDefault();
+      // The handle's keys are its own (↑ / ↓ must never move a beat on the timeline).
+      e.stopPropagation();
       this.setSheet(to, true);
     });
     this.narrow?.addEventListener?.('change', () => this.applySheet());
-    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.tellCanvas()).observe(this.inspector);
+    // The board resized (window, the pane next to the script): the sheet's height in px changes.
+    queueMicrotask(() => {
+      if (typeof ResizeObserver !== 'undefined' && this.inspector.parentElement) new ResizeObserver(() => this.tellCanvas()).observe(this.inspector.parentElement);
+    });
   }
 
   /** The sheet at a height; `byUser` (the handle) is remembered on this device – 85 % never (D-068). */
@@ -1101,8 +1107,10 @@ export class BeatBoard {
 
   /** How much of the board the sheet covers (0 when wide or closed): the canvas keeps its cards above it. */
   private tellCanvas() {
+    if (this.inspector.classList.contains('dragging')) return; // told once it settles
     const open = this.host.classList.contains('has-inspector') && !!this.narrow?.matches;
-    const px = open ? this.inspector.offsetHeight : 0;
+    // The height it settles at (not one in the middle of the transition).
+    const px = open ? Math.round(SHEET_SNAPS[this.sheet] * (this.inspector.parentElement?.clientHeight ?? 0)) : 0;
     this.host.style.setProperty('--bb-sheet-h', `${px}px`);
     const one = this.sel?.kind === 'beat' && this.selectedBeats().size <= 1 ? this.sel.id : null;
     this.canvas.setSheet(px, one, this.sheet === 'high');
@@ -1120,12 +1128,16 @@ export class BeatBoard {
   }
 
   private renderInspector() {
-    const ins = this.inspector;
     const item = this.selected();
     const wasOpen = this.host.classList.contains('has-inspector');
     this.host.classList.toggle('has-inspector', !!item);
     // Opening: the height as set (D-068: low for a selection; editing raises it in focusInspector).
     if (item && !wasOpen) this.sheet = sheetOnOpen({ edit: false, setting: getSetting('inspectorSheet'), last: getSetting('inspectorSheetLast') });
+    if (!item) {
+      // Closed (also by a collaborator) while the handle was being dragged: nothing of it stays.
+      this.inspector.classList.remove('dragging');
+      this.inspector.style.height = '';
+    }
     if (!!item !== wasOpen) queueMicrotask(() => this.applySheet());
     if (!item || !this.sel) {
       this.insBody.replaceChildren();
@@ -1237,7 +1249,6 @@ export class BeatBoard {
   }
 
   private beatInspector(b: Beat, close: HTMLElement) {
-    const ins = this.inspector;
     const ro = this.readOnly;
     // Collaborators' changes replace the beat objects while the inspector may stay open (and
     // focused): every change is written to the CURRENT beat with this id, never to `b`.

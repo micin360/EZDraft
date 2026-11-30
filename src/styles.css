@@ -4534,9 +4534,6 @@ body.hub-open #app {
 .bb-sheet-grip {
   display: none;
 }
-.bb-sheet-body > .bb-ins-close {
-  float: right;
-}
 /* The help panel of the canvas: next to the controls, non-modal. */
 .cv-help-btn {
   font-weight: 700;

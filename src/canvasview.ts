@@ -40,7 +40,7 @@ import {
   panBy,
   type LeaveReason,
 } from './canvas';
-import { Gestures, GestureEnv, Intent, PointerKind, PointerSample } from './gesture';
+import { DOUBLE_MS, Gestures, GestureEnv, Intent, PointerKind, PointerSample } from './gesture';
 import type { SceneInfo } from './scenes';
 import { MenuItem, showContextMenu } from './contextmenu';
 import { getSetting } from './settings';
@@ -131,6 +131,9 @@ export class CanvasView {
   private moving: { ids: string[]; dx: number; dy: number; free: boolean } | null = null;
   /** How much of the canvas the inspector's bottom sheet covers (narrow window, D-068). */
   private sheetPx = 0;
+  private revealTimer = 0;
+  /** When the last press on the canvas started. */
+  private downAt = -Infinity;
   private helpBtn!: HTMLButtonElement;
   private helpEl!: HTMLElement;
   /** A view change replays the pointer into the gesture (not again from inside that replay). */
@@ -286,6 +289,7 @@ export class CanvasView {
     }
     this.shown = false;
     this.autoscroll(0, 0);
+    if (!this.helpEl.hidden) this.toggleHelp(false, false);
     this.hintEl.hidden = true;
     cancelAnimationFrame(this.frame);
     if (this.g.active) this.run(this.g.cancel());
@@ -319,7 +323,15 @@ export class CanvasView {
     if (px === this.sheetPx) return;
     this.sheetPx = px;
     this.el.style.setProperty('--cv-sheet-h', `${px}px`);
-    if (this.shown && px > 0 && selected) this.reveal(selected);
+    if (high && px > 0) this.toggleHelp(false, false);
+    if (!(this.shown && px > 0 && selected)) return;
+    // Right after a press the view stays put (a double click must hit the same card), then the card
+    // comes above the sheet if it is still selected.
+    clearTimeout(this.revealTimer);
+    const wait = Math.max(0, DOUBLE_MS + 50 - (performance.now() - this.downAt));
+    this.revealTimer = window.setTimeout(() => {
+      if (this.shown && this.sheetPx > 0 && this.host.selection().has(selected) && !this.g.busy) this.reveal(selected);
+    }, wait);
   }
 
   fit() {
@@ -372,7 +384,8 @@ export class CanvasView {
     if (e.key === 'Escape' && !this.helpEl.hidden) return this.done(e, () => this.toggleHelp(false));
     // Esc turns „Vybrat“ off also with the focus on its button (the panel's keys are its own otherwise).
     if (e.key === 'Escape' && this.selectMode && !this.g.busy) return this.done(e, () => this.setSelectMode(false));
-    if ((e.target as HTMLElement).closest('.cv-hud')) return false;
+    // Keys inside the controls, the help or the empty state are theirs (never a move / delete of cards).
+    if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-empty')) return false;
     this.hintEl.hidden = true;
     const ro = this.host.readOnly();
     const sel = [...this.host.selection()];
@@ -751,6 +764,7 @@ export class CanvasView {
     if (t.closest('.cv-hud, .cv-ruler, .cv-help, .cv-empty-btn')) return;
     this.hintEl.hidden = true;
     if (e.pointerType === 'mouse' && e.button === 2) return; // context menu comes from the DOM event
+    this.downAt = performance.now();
     this.el.focus({ preventScroll: true });
     try {
       this.el.setPointerCapture(e.pointerId);
@@ -777,7 +791,10 @@ export class CanvasView {
 
   private onWheel(e: WheelEvent) {
     // The help panel scrolls itself.
-    if ((e.target as HTMLElement).closest('.cv-help')) return;
+    if ((e.target as HTMLElement).closest('.cv-help')) {
+      if (e.ctrlKey || e.metaKey) e.preventDefault(); // never a zoom of the whole page
+      return;
+    }
     e.preventDefault();
     // The view stays put while a card is moved or a lasso drawn (no wheel pan / zoom meanwhile).
     if (this.g.busy) return;
