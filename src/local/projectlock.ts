@@ -100,6 +100,8 @@ export interface MovedTo {
   dir: string;
   file: string;
   name: string;
+  /** The exact old path (the key may also match a different file whose name differs only in letter case). */
+  from: string;
 }
 
 export type TakeOverResult = { ok: true } | { ok: false; why: string };
@@ -123,7 +125,7 @@ const isMsg = (m: unknown): m is Msg => {
   if (!o || typeof o !== 'object' || typeof o.key !== 'string' || typeof o.req !== 'string') return false;
   if (o.t === 'moved') {
     const to = (o as { to?: Partial<MovedTo> }).to;
-    return !!to && typeof to === 'object' && typeof to.dir === 'string' && typeof to.file === 'string' && typeof to.name === 'string';
+    return !!to && typeof to === 'object' && typeof to.dir === 'string' && typeof to.file === 'string' && typeof to.name === 'string' && typeof to.from === 'string';
   }
   return ['ask', 'ack', 'ready', 'refuse', 'taken'].includes(o.t as string);
 };

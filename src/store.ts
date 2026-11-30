@@ -1426,19 +1426,22 @@ export class ProjectStore {
     await deleteDocs(`base:local:${loc.dir}/${loc.file}`);
     this.moves.set(locKeyOf(loc)!, { loc: nl, name });
     // Still under the lock: the other windows with this project follow it before anything is written there.
-    this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name });
+    this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name, from: `${loc.dir}/${loc.file}` });
   }
 
   /**
    * Another window renamed a local project (#52). Its old file is never re-created here; when it is the
-   * project open here and its old path really is gone (the key may also match a different file whose
-   * name differs only in letter case), this window follows it – its location, its merge base (a rename
+   * project open here (the same path) and its old path really is gone, this window follows it – its location, its merge base (a rename
    * keeps the content) and name; what is unsaved is saved to the new path.
    */
   private async localMoved(key: string, to: MovedTo) {
     this.movedAway.add(key);
     const loc = this.loc;
     if (loc.kind !== 'local' || localLockKey(loc.dir, loc.file) !== key) return;
+    // Only the very same path (separators aside) is followed – a file whose name differs only in letter
+    // case may be another project (Linux); not followed -> at worst „file missing“ here, never a wrong file.
+    const sep = (x: string) => x.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+    if (sep(`${loc.dir}/${loc.file}`) !== sep(to.from)) return;
     const { exists } = await import('@tauri-apps/plugin-fs');
     const { join } = await import('@tauri-apps/api/path');
     if (await exists(await join(loc.dir, loc.file)).catch(() => true)) return;

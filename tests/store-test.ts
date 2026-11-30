@@ -2293,6 +2293,51 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#52 B3: told while elsewhere – the old file is not re-created', [await D.store.save(), files.has(old2), D.store.error], [false, false, FILE_MISSING_MSG]);
   }
 
+  // B2b: the own file vanished (deleted by another program) and ANOTHER file's rename is reported – never followed
+  {
+    const X = win('XC');
+    const Y = win('XD');
+    const fx = `${ROOT}/Pismena2/Scenar.json`;
+    const fy = `${ROOT}/Pismena2/scenar.json`;
+    writeFile(fx, JSON.stringify(projectNamed('Scenar', 'Projekt X.')));
+    writeFile(fy, JSON.stringify(projectNamed('scenar', 'Projekt Y.')));
+    await openIn(X, fx);
+    await openIn(Y, fy);
+    files.delete(fy);
+    await X.store.rename('Novy');
+    await wait(10);
+    eq('#52 B2b: a window whose file vanished does not follow another file\'s rename', [Y.store.loc.kind === 'local' && Y.store.loc.file, Y.moved], ['scenar.json', []]);
+  }
+
+  // B3b: a window bound to the old path only later (restored from the backup, no base of its own)
+  // after the rename was reported – the old file is never re-created
+  {
+    const A = win('YE');
+    const E = win('YF');
+    const old = pathOf('Zaloha');
+    writeFile(old, JSON.stringify(projectNamed('Zaloha', 'Základ.')));
+    await openIn(A, old);
+    await A.store.rename('Zaloha2');
+    await wait(10);
+    E.store.set({ kind: 'local', dir: `${ROOT}/Zaloha`, file: 'Zaloha.aidraft.json' }, 'Zaloha');
+    type(E, 'Ze zálohy E.');
+    eq('#52 B3b: reported renamed -> not re-created', [await E.store.save(), files.has(old), E.store.error], [false, false, FILE_MISSING_MSG]);
+  }
+
+  // C1: a new project's file appears meanwhile (another window / app instance created the same name) – never overwritten
+  {
+    const N = win('NC');
+    N.shown = projectNamed('Novy projekt', 'Můj nový.');
+    let release!: () => void;
+    mkdirGate = new Promise<void>((r) => (release = r));
+    const pc = N.store.createLocal('Soucasne', ROOT).then(() => 'ok', () => 'rejected');
+    await wait(10);
+    writeFile(pathOf('Soucasne'), JSON.stringify(projectNamed('Soucasne', 'Cizí nový.')));
+    release();
+    mkdirGate = null;
+    eq('#52 C1: the file created meanwhile stays; not bound to it', [await pc, n(files.get(pathOf('Soucasne')), 'Cizí nový.'), n(files.get(pathOf('Soucasne')), 'Můj nový.'), N.store.loc.kind], ['rejected', 1, 0, 'memory']);
+  }
+
   // R7: B's save waits for the lock while A renames – B is told after it got the lock: an error for a
   // moment, then it follows and saves to the new path
   {

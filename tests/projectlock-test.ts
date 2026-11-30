@@ -231,13 +231,14 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   const got: unknown[] = [];
   y.setMoved((key, to) => void got.push([key, to]));
   x.setMoved(() => void got.push('self'));
-  x.moved('local:/old/p.json', { dir: '/new', file: 'q.json', name: 'q' });
+  x.moved('local:/old/p.json', { dir: '/new', file: 'q.json', name: 'q', from: '/old/p.json' });
   bus.client('lz').post({ t: 'moved', key: 'local:/bad', req: 'z', to: { dir: '/n' } }); // malformed: ignored
   bus.client('lz').post({ t: 'moved', key: 'local:/bad', req: 'z' });
+  bus.client('lz').post({ t: 'moved', key: 'local:/bad', req: 'z', to: { dir: '/n', file: 'f', name: 'n' } }); // no exact old path
   await wait(10);
-  eq('LL8: moved reaches the other windows (not the sender); a malformed one is ignored', got, [['local:/old/p.json', { dir: '/new', file: 'q.json', name: 'q' }]]);
+  eq('LL8: moved reaches the other windows (not the sender); a malformed one is ignored', got, [['local:/old/p.json', { dir: '/new', file: 'q.json', name: 'q', from: '/old/p.json' }]]);
   const none = new ProjectLocks(null, null);
-  eq('LL9: without Web Locks: withIo runs directly, moved sends nothing', [await none.withIo('local:/f', async () => 'ran', 10), (none.moved('k', { dir: '', file: '', name: '' }), 'ok')], ['ran', 'ok']);
+  eq('LL9: without Web Locks: withIo runs directly, moved sends nothing', [await none.withIo('local:/f', async () => 'ran', 10), (none.moved('k', { dir: '', file: '', name: '', from: '' }), 'ok')], ['ran', 'ok']);
 }
 
 // ==================================================================== DL: two windows, one Drive project
