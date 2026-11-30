@@ -344,6 +344,9 @@ async function lostWithoutBase(fileId: string, copy: string, remote: string): Pr
   }
 }
 
+/** Why the file's version was kept as a conflict copy: its image couldn't be stored on the device. */
+const IMAGE_COPY_WHY = 'Druhou verzi obrázku se při slučování nepodařilo uložit v zařízení – druhá verze projektu je proto uložená celá.';
+
 /** The outbox could not store a Drive save (IndexedDB full / unavailable). */
 class DeviceStorageError extends Error {
   constructor(msg = 'úložiště v zařízení je plné nebo nedostupné') {
@@ -633,27 +636,46 @@ export class ProjectStore {
         if (disk !== base.content && !sameShared(parse(disk), p)) {
           const res = merge3(parse(base.content), p, parse(disk));
           toWrite = res.project;
-          await storeDeviceOnly(res.report);
+          // The other image can't be kept on the device (storage full / unavailable): the file's version
+          // kept whole as a conflict copy instead and the merge finished (D-065); that failing too ->
+          // nothing written (tried again with the next save).
+          let copied = false;
+          try {
+            await storeDeviceOnly(res.report);
+          } catch (e) {
+            if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), IMAGE_COPY_WHY))) throw e;
+            copied = true;
+          }
           // More conflicts than records (D-063): the other version kept whole as its own project
           // first; if that fails nothing is written (tried again with the next save).
-          if (res.report.overflow && this.host.saveConflictCopy && !(await this.host.saveConflictCopy(parse(disk)))) {
-            throw new DeviceStorageError('druhou verzi se nepodařilo uložit jako konfliktní kopii');
+          // Images kept in the copy aren't on the device (the message must not say they are).
+          const imagesCopied = copied;
+          if (res.report.overflow && !copied && this.host.saveConflictCopy) {
+            if (!(await this.host.saveConflictCopy(parse(disk)))) throw new DeviceStorageError('druhou verzi se nepodařilo uložit jako konfliktní kopii');
+            copied = true;
           }
           // From now on the file's content is merged in: it is the base. If writing fails, the next
           // save writes the merged project without merging the same change again (D-037, K0).
           const more = this.host.applyMerged(p, toWrite) || undefined;
           // Already shown (a retry would not find it again): not stored -> the file's version kept
           // whole as a conflict copy before the file is overwritten; that failing too -> not written.
+          // (The file's version already kept whole as a copy: nothing more needed.)
+          let moreCopied = copied;
           if (more?.deviceOnly.length) {
             try {
               await storeDeviceOnly(more);
+              moreCopied = false;
             } catch {
-              if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), 'Druhou verzi obrázku se při slučování nepodařilo uložit v zařízení – druhá verze projektu je uložená celá.'))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
+              if (!copied && (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), IMAGE_COPY_WHY)))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
+              moreCopied = true;
             }
           }
           await putDoc({ key, content: disk, version: now });
-          // Only the conflict list differed: joined quietly (it has no view of its own yet).
-          if (!sameWork(p, toWrite)) this.notice('file', res.report.total + (more?.total ?? 0), res.report.deviceOnly.length + (more?.deviceOnly.length ?? 0));
+          // Only the conflict lists joined (nothing new found): quietly. New conflicts are always
+          // reported, also when this side's version stayed everywhere (a value, an image, D-064).
+          const onDevice = (imagesCopied ? 0 : res.report.deviceOnly.length) + (moreCopied ? 0 : more?.deviceOnly.length ?? 0);
+          const found = res.report.total + (more?.total ?? 0);
+          if (found || !sameWork(p, toWrite)) this.notice('file', found, onDevice);
         }
       }
     }
@@ -676,8 +698,8 @@ export class ProjectStore {
         const more = this.host.applyMerged(snapshot, merged) || undefined;
         // What the second merge keeps on the device only (typed meanwhile vs merged).
         if (more?.deviceOnly.length) void storeDeviceOnly(more).catch(() => void notify('Druhou verzi obrázku se nepodařilo uložit v zařízení – zkontrolujte kartičky s obrázky.'));
-        // Only the conflict list differed: joined quietly (it has no view of its own yet).
-        const quiet = sameWork(snapshot, merged);
+        // Only the conflict lists joined (nothing new found): quietly. New conflicts are always reported.
+        const quiet = !(report?.total || more?.total) && sameWork(snapshot, merged);
         // Save what is shown now (merged + typed meanwhile): it replaces any snapshot from before the
         // merge still queued, which would otherwise be uploaded over the merge (D-037, K0).
         this.pending = true;

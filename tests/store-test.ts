@@ -1428,6 +1428,66 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     if (recL) await deleteDocs(`cimg:${recL.id}`);
   }
 
+  // D-065 (2026-11-30): with a conflict copy available, the file's version is kept whole and the merge finished
+  {
+    const pc = projectNamed('ObrKop', 'X.');
+    pc.beatBoard.beats.push({ id: 'k1', title: 'K', text: '', color: '', laneId: pc.beatBoard.lanes[0].id, start: 0, length: 5, comments: [] });
+    writeFile(pathOf('ObrKop'), JSON.stringify(pc));
+    let shownC = newProject();
+    const copies: { p: Project; why?: string }[] = [];
+    let failCopy = false;
+    const qc = new ProjectStore({
+      project: () => shownC,
+      changed() {},
+      setRev(rev) {
+        shownC.rev = rev;
+      },
+      applyMerged(_s, m) {
+        shownC = m;
+      },
+      saveConflictCopy: async (cp, why) => (failCopy ? false : (copies.push({ p: cp, why }), true)),
+    });
+    shownC = normalizeProject(JSON.parse(await qc.openLocal(pathOf('ObrKop'))));
+    const dk = JSON.parse(files.get(pathOf('ObrKop'))!) as Project;
+    const theirsImg = 'data:image/png;base64,' + 'E'.repeat(300_000);
+    dk.beatBoard.beats[0].image = theirsImg;
+    writeFile(pathOf('ObrKop'), JSON.stringify(dk));
+    const mineC = JSON.parse(JSON.stringify(shownC)) as Project;
+    mineC.beatBoard.beats[0].image = 'data:image/png;base64,' + 'F'.repeat(300_000);
+    shownC = mineC;
+    const put = db.docs.put.bind(db.docs);
+    (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+    const dC = dialogs.length;
+    qc.changed();
+    await qc.save();
+    (db.docs as unknown as { put: unknown }).put = put;
+    await new Promise((r) => setTimeout(r, 20));
+    const noticeC = dialogs.slice(dC).find((d) => d.includes('Sloučení nebylo')) ?? '';
+    const savedC = JSON.parse(files.get(pathOf('ObrKop'))!) as Project;
+    eq('D-065 local, image not storable: the file\'s version kept as a conflict copy (with the image), merge saved', [copies.length, copies[0]?.p.beatBoard.beats[0].image === theirsImg, /obrázku/.test(copies[0]?.why ?? ''), savedC.beatBoard.beats[0].image === mineC.beatBoard.beats[0].image, (savedC.mergeConflicts ?? []).some((c) => c.kind === 'image'), qc.pending], [1, true, true, true, true, false]);
+    eq('… the message doesn\'t claim the image is on this device; the base = the written file', [!!noticeC && !/jen v tomto zařízení/.test(noticeC), (await getDoc(`base:local:${pathOf('ObrKop')}`))?.content === files.get(pathOf('ObrKop'))], [true, true]);
+    // Saved again with another change: no merge, no new copy
+    shownC = { ...shownC, blocks: shownC.blocks.map((b, i) => (i === 1 ? { ...b, text: 'Y.' } : b)) };
+    qc.changed();
+    await qc.save();
+    eq('… saved again: no new copy, the change written', [copies.length, (JSON.parse(files.get(pathOf('ObrKop'))!) as Project).blocks[1].text], [1, 'Y.']);
+    // The copy can't be saved either: nothing written, the base unchanged, unsaved with the reason
+    const dk2 = JSON.parse(files.get(pathOf('ObrKop'))!) as Project;
+    dk2.beatBoard.beats[0].image = 'data:image/png;base64,' + 'G'.repeat(300_000);
+    const disk2 = JSON.stringify(dk2);
+    writeFile(pathOf('ObrKop'), disk2);
+    const base2 = (await getDoc(`base:local:${pathOf('ObrKop')}`))?.content;
+    shownC = { ...shownC, beatBoard: { ...shownC.beatBoard, beats: shownC.beatBoard.beats.map((x) => ({ ...x, image: 'data:image/png;base64,' + 'H'.repeat(300_000) })) } };
+    failCopy = true;
+    (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+    qc.changed();
+    await qc.save();
+    (db.docs as unknown as { put: unknown }).put = put;
+    failCopy = false;
+    eq('… the copy fails too: the file and the base unchanged, unsaved with the reason', [files.get(pathOf('ObrKop')) === disk2, (await getDoc(`base:local:${pathOf('ObrKop')}`))?.content === base2, qc.pending, /obrázku/.test(qc.error ?? '')], [true, true, true, true]);
+    new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
+  }
+
   const bb = projectNamed('Obrazek', 'X.');
   bb.beatBoard.beats.push({ id: 'k1', title: 'K', text: '', color: '', laneId: bb.beatBoard.lanes[0].id, start: 0, length: 5, comments: [] });
   const mine = JSON.parse(JSON.stringify(bb)) as Project;
@@ -1495,6 +1555,31 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('… storage available: stored', (await getDoc('cimg:mctestok1'))?.content, 'img');
   await deleteDocs('cimg:mctestok1');
 }
+{
+  // A merge whose only conflict kept this side's version (a scene heading): still reported (D-064)
+  const bv = projectNamed('Hodnota', 'X.');
+  bv.blocks.unshift({ id: 'hv1', type: 'scene', text: 'INT. A - DEN' });
+  const mineV = JSON.parse(JSON.stringify(bv)) as Project;
+  mineV.blocks[0].text = 'INT. B - DEN';
+  const remoteV = JSON.parse(JSON.stringify(bv)) as Project;
+  remoteV.blocks[0].text = 'INT. C - DEN';
+  let shownV = mineV;
+  const notices: string[] = [];
+  let verV = '2';
+  let onDriveV = JSON.stringify(remoteV);
+  const ioV = { version: async () => verV, read: async () => onDriveV, upload: async (_i: string, c: string) => ((onDriveV = c), (verV = String(Number(verV) + 1)), { version: verV }) };
+  const qv = new ProjectStore({ project: () => shownV, changed() {}, setRev(rev) { shownV.rev = rev; }, applyMerged(_s, m) { shownV = m; }, mergeNotice: (t) => void notices.push(t) }, ioV);
+  qv.set({ kind: 'drive', fileId: 'dV', folderId: null }, 'Hodnota');
+  connectivity.report(true);
+  await putDoc({ key: 'base:drive:dV', content: JSON.stringify(bv), version: '1' });
+  await syncQueue.enqueue('drive-save', 'dV', JSON.stringify(mineV), true);
+  for (let i = 0; i < 5 && (await outbox('dV')).length; i++) await syncQueue.flush();
+  eq('Drive: a value conflict (mine kept everywhere) is reported, the record added', [notices.length, /na 1 místě/.test(notices[0] ?? ''), shownV.blocks[0].text, (shownV.mergeConflicts ?? []).length], [1, true, 'INT. B - DEN', 1]);
+  connectivity.report(false);
+  await syncQueue.discard('drive-save', 'dV');
+  new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
