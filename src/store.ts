@@ -509,6 +509,13 @@ export class ProjectStore {
     this.host.fileWritten?.(key, content);
   }
 
+  /**
+   * Merge bases of THIS window per location key (`local:<path>`, F9 / D-070): what this window last
+   * read from or wrote to the file. The device's `base:` row in IndexedDB is shared by all windows –
+   * it is only a signal (another window wrote) and the fallback when this window has no base of its own.
+   */
+  private bases = new Map<string, { content: string; version: string }>();
+
   private fileOpened(content: string) {
     const key = this.locKey;
     this.fileAt = key ? { loc: key, content } : null;
@@ -545,6 +552,9 @@ export class ProjectStore {
   }
 
   set(loc: Location, name: string) {
+    // The new location's base and the previous one's (restoreAfterFailedOpen returns to it) are kept.
+    const keep = new Set([locKeyOf(loc), locKeyOf(this.loc)]);
+    for (const k of [...this.bases.keys()]) if (!keep.has(k)) this.bases.delete(k);
     this.fileAt = null;
     clearTimeout(this.timer);
     this.timer = 0;
@@ -676,12 +686,19 @@ export class ProjectStore {
     const { writeTextFile, readTextFile, exists } = await import('@tauri-apps/plugin-fs');
     const { join } = await import('@tauri-apps/api/path');
     const path = await join(dir, file);
-    const key = `base:local:${dir}/${file}`;
-    const base = await getDoc(key);
+    const lk = `local:${dir}/${file}`;
+    const key = `base:${lk}`;
+    const shared = await getDoc(key);
+    // This window's own base; none (e.g. restored from the backup at start-up) -> the device's, as before.
+    const mine = this.bases.get(lk);
+    const base = mine ?? (shared?.content && shared.version ? { content: shared.content, version: shared.version } : null);
     let toWrite = p;
     if (base?.version && base.content && (await exists(path))) {
       const now = await fsMtime(path);
-      if (now !== base.version) {
+      // Another window wrote the file since this one did (F9): the device's base is no longer ours –
+      // also within one mtime tick. The file is read and merged, never overwritten unseen.
+      const otherWindow = !!mine && !!shared && (shared.version !== mine.version || shared.content !== mine.content);
+      if (now !== base.version || otherWindow) {
         const disk = await readTextFile(path);
         // Only a real difference is merged and reported (not e.g. another window saving the same content).
         if (disk !== base.content && !sameShared(parse(disk), p)) {
@@ -721,6 +738,7 @@ export class ProjectStore {
               moreCopied = true;
             }
           }
+          this.bases.set(lk, { content: disk, version: now });
           await putDoc({ key, content: disk, version: now });
           // Only the conflict lists joined (nothing new found): quietly. New conflicts are always
           // reported, also when this side's version stayed everywhere (a value, an image, D-064).
@@ -732,7 +750,9 @@ export class ProjectStore {
     }
     const content = JSON.stringify(toWrite);
     await writeTextFile(path, content);
-    await putDoc({ key, content, version: await fsMtime(path) });
+    const version = await fsMtime(path);
+    this.bases.set(lk, { content, version });
+    await putDoc({ key, content, version });
     this.fileWritten(this.loc.kind === 'local' && this.loc.dir === dir && this.loc.file === file ? this.loc : { kind: 'local', dir, file }, content);
   }
 
@@ -841,9 +861,14 @@ export class ProjectStore {
     const file = await basename(path);
     if (opensAsProjectFile(file)) {
       const dir = await dirname(path);
-      await putDoc({ key: `base:local:${dir}/${file}`, content, version: await fsMtime(path) });
+      const version = await fsMtime(path);
+      // Recorded BEFORE binding: nothing may wait between binding the store to the file and loading
+      // its content (main.ts) – a save in between would write the open project into this file. An
+      // overtaken opening (F8) records only what really is in the file (harmless for other windows).
+      await putDoc({ key: `base:local:${dir}/${file}`, content, version });
       if (still && !still()) throw new StaleOpen();
       this.set({ kind: 'local', dir, file }, projectNameFromFile(file));
+      this.bases.set(`local:${dir}/${file}`, { content, version });
       this.fileOpened(content);
     }
     return content;
@@ -973,8 +998,11 @@ export class ProjectStore {
         await rename(await join(loc.dir, loc.file), target);
         this.loc = { kind: 'local', dir: loc.dir, file: newFile };
       }
-      // The sync base follows the file.
+      // The sync base follows the file (this window's and the device's).
       const nl = this.loc;
+      const mine = this.bases.get(`local:${loc.dir}/${loc.file}`);
+      this.bases.delete(`local:${loc.dir}/${loc.file}`);
+      if (mine) this.bases.set(`local:${nl.dir}/${nl.file}`, mine);
       if (oldBase) await putDoc({ ...oldBase, key: `base:local:${nl.dir}/${nl.file}` });
       await deleteDocs(`base:local:${loc.dir}/${loc.file}`);
     } else if (loc.kind === 'drive') {

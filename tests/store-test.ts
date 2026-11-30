@@ -25,6 +25,8 @@ let mkdirGate: Promise<void> | null = null;
 /** applyMerged throws this many more times (test-only). */
 let failApplyMerged = 0;
 let clock = 1000;
+/** Writes keep the file's previous mtime (test-only: a coarse file system, e.g. FAT – 2 s). */
+let freezeMtime = false;
 const dialogs: string[] = [];
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+/g, '/');
 const enc = new TextEncoder();
@@ -43,7 +45,26 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         const text = dec.decode(args as unknown as Uint8Array);
         if ([...failContent].some((t) => text.includes(t))) throw new Error('zápis selhal');
         files.set(target, text);
-        mtimes.set(target, ++clock);
+        mtimes.set(target, freezeMtime && mtimes.has(target) ? mtimes.get(target)! : ++clock);
+        return;
+      }
+      case 'plugin:fs|rename': {
+        // A file or a folder (with everything in it); the mtime stays (as on common file systems).
+        const from = norm(String(args.oldPath));
+        const to = norm(String(args.newPath));
+        for (const [f, c] of [...files]) {
+          if (f !== from && !f.startsWith(from + '/')) continue;
+          const nf = to + f.slice(from.length);
+          files.set(nf, c);
+          mtimes.set(nf, mtimes.get(f) ?? 0);
+          files.delete(f);
+          mtimes.delete(f);
+        }
+        for (const d of [...dirs]) {
+          if (d !== from && !d.startsWith(from + '/')) continue;
+          dirs.delete(d);
+          dirs.add(to + d.slice(from.length));
+        }
         return;
       }
       case 'plugin:fs|exists':
@@ -1683,6 +1704,206 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await store.createLocal('F8pozde', undefined, () => calls++ === 0).catch((e) => (errC2 = e));
   eq('F8: createLocal overtaken while writing -> written with its own project, not bound', [errC2 instanceof StaleOpen, where(), (JSON.parse(files.get(pathOf('F8pozde')) ?? '{}') as Project).blocks?.[1]?.text], [true, 'F8b.aidraft.json', 'Nový obsah.']);
   await deleteDocs('cache:drive:dF8off');
+  new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
+}
+
+// ==================================================================== F9 (#26, D-070): two windows, one local file
+// Each window (instance of the store) merges against its OWN base – the device's base row is shared
+// by all windows and must never make a window take another window's write for its own.
+{
+  let shownB: Project = newProject();
+  let mergesB = 0;
+  const storeB = new ProjectStore({
+    project: () => shownB,
+    changed() {},
+    setRev(rev) {
+      shownB.rev = rev;
+    },
+    applyMerged(_s, merged) {
+      mergesB++;
+      shownB = merged;
+    },
+  });
+  const read = (name: string) => JSON.parse(files.get(pathOf(name))!) as Project;
+  const count = (p: Project, text: string) => p.blocks.filter((b) => b.text === text).length;
+  const editB = (text: string) => {
+    shownB = { ...shownB, blocks: [...shownB.blocks, { id: `w${++clock}`, type: 'action', text }] };
+    storeB.changed();
+    return storeB.save();
+  };
+  /** Both windows open the same file (as a new tab / a second start restores the last project). */
+  async function bothOpen(name: string) {
+    failWrites.clear();
+    writeFile(pathOf(name), JSON.stringify(projectNamed(name, 'Základ.')));
+    open = newProject();
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    await openFromPath(pathOf(name));
+    storeB.set({ kind: 'memory' }, 'Bez názvu');
+    shownB = normalizeProject(JSON.parse(await storeB.openLocal(pathOf(name))));
+  }
+
+  // W1: A saves, then B (opened before A's save) saves – A's change stays in the file
+  await bothOpen('Okna');
+  await userEdits('Úprava okna A.');
+  const d0 = dialogs.length;
+  eq('F9 W1: window B saves', await editB('Úprava okna B.'), true);
+  const w1 = read('Okna');
+  eq('F9 W1: the file has both windows\' changes, each once', [count(w1, 'Úprava okna A.'), count(w1, 'Úprava okna B.')], [1, 1]);
+  eq('F9 W1: window B merged (shows A\'s change) and said so', [count(shownB, 'Úprava okna A.'), dialogs.length - d0], [1, 1]);
+  // W2: and back – A (which hasn't seen B's change) saves again: B's change stays
+  await userEdits('Druhá úprava okna A.');
+  const w2 = read('Okna');
+  eq('F9 W2: A saves again – everything in the file exactly once', [count(w2, 'Úprava okna A.'), count(w2, 'Úprava okna B.'), count(w2, 'Druhá úprava okna A.')], [1, 1, 1]);
+  eq('F9 W2: A shows B\'s change', count(open, 'Úprava okna B.'), 1);
+  // … each window now knows the file: saving again merges nothing and says nothing
+  const d1 = dialogs.length;
+  await editB('Třetí úprava B.');
+  await userEdits('Třetí úprava A.');
+  const w2b = read('Okna');
+  eq('F9 W2: windows taking turns – all changes once, a merge each time the other window wrote', [count(w2b, 'Úprava okna B.'), count(w2b, 'Třetí úprava B.'), count(w2b, 'Třetí úprava A.'), dialogs.length - d1], [1, 1, 1, 2]);
+  const d2 = dialogs.length;
+  await userEdits('Čtvrtá úprava A.');
+  eq('F9 W2: the same window again – no merge, no message', dialogs.length - d2, 0);
+
+  // W3: a coarse file system – the other window's write keeps the mtime: the device's base tells
+  await bothOpen('Hrube');
+  freezeMtime = true;
+  await userEdits('Hrubé A.');
+  await editB('Hrubé B.');
+  freezeMtime = false;
+  const w3 = read('Hrube');
+  eq('F9 W3: same mtime after the other window\'s write – merged, both changes once', [count(w3, 'Hrubé A.'), count(w3, 'Hrubé B.')], [1, 1]);
+
+  // W4: K0 with two windows – B merges A's write but writing fails; the retry merges nothing twice,
+  // and a further write of A in between is merged too
+  await bothOpen('Kokna');
+  await userEdits('K0 A.');
+  failWrites.add(pathOf('Kokna'));
+  eq('F9 W4: B merged, writing fails – not saved, the file is A\'s', [await editB('K0 B.'), storeB.pending, count(read('Kokna'), 'K0 B.'), count(shownB, 'K0 A.')], [false, true, 0, 1]);
+  failWrites.clear();
+  storeB.changed();
+  await storeB.save();
+  const w4 = read('Kokna');
+  eq('F9 W4: the retry writes the merged project – each change once', [storeB.pending, count(w4, 'K0 A.'), count(w4, 'K0 B.')], [false, 1, 1]);
+  failWrites.add(pathOf('Kokna'));
+  await userEdits('K0 A2.'); // A merges B's write, its own write fails
+  failWrites.clear();
+  await editB('K0 B2.'); // B writes meanwhile
+  store.changed();
+  await store.save(); // A's retry: B's newer write merged in, nothing doubled
+  const w4b = read('Kokna');
+  eq('F9 W4: failed write of A, B writes meanwhile, A retries – everything exactly once', ['K0 A.', 'K0 B.', 'K0 A2.', 'K0 B2.'].map((t) => count(w4b, t)), [1, 1, 1, 1]);
+
+  // W5: a failed opening in B returns to its file – with its own base (A's later write is merged)
+  await bothOpen('Navrat');
+  writeFile(pathOf('Vadny'), CORRUPT);
+  {
+    const o = { project: shownB, store: storeB.snapshot() };
+    try {
+      shownB = normalizeProject(JSON.parse(await storeB.openLocal(pathOf('Vadny'))));
+    } catch {
+      storeB.restoreAfterFailedOpen(o.store, shownB !== o.project);
+    }
+  }
+  await userEdits('Návrat A.');
+  await editB('Návrat B.');
+  const w5 = read('Navrat');
+  eq('F9 W5: after a failed opening B is back on its file and merges A\'s write', [storeB.loc.kind === 'local' && storeB.loc.file, count(w5, 'Návrat A.'), count(w5, 'Návrat B.')], ['Navrat.aidraft.json', 1, 1]);
+
+  // W6: rename – the window's base follows the file (no merge of its own content, another write is merged)
+  await bothOpen('Prejmenovat');
+  await store.rename('Prejmenovano');
+  const d6 = dialogs.length;
+  await userEdits('Po přejmenování.');
+  eq('F9 W6: renamed, saved – written to the new file without a merge', [count(read('Prejmenovano'), 'Po přejmenování.'), dialogs.length - d6, files.has(pathOf('Prejmenovat'))], [1, 0, false]);
+  const other6 = read('Prejmenovano');
+  other6.blocks.push({ id: 'r6', type: 'action', text: 'Z druhého zařízení.' });
+  writeFile(pathOf('Prejmenovano'), JSON.stringify(other6));
+  await userEdits('Další po přejmenování.');
+  const w6 = read('Prejmenovano');
+  eq('F9 W6: … a later change of the renamed file is merged', [count(w6, 'Z druhého zařízení.'), count(w6, 'Další po přejmenování.'), count(w6, 'Po přejmenování.')], [1, 1, 1]);
+
+  // W7: no base of its own (start from the backup: bound without reading the file) – the device's base, as before
+  writeFile(pathOf('Zaloha'), JSON.stringify(projectNamed('Zaloha', 'Základ.')));
+  storeB.set({ kind: 'memory' }, 'Bez názvu');
+  shownB = normalizeProject(JSON.parse(await storeB.openLocal(pathOf('Zaloha'))));
+  const backup = JSON.parse(JSON.stringify(shownB)) as Project;
+  open = backup;
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  store.set({ kind: 'local', dir: `${ROOT}/Zaloha`, file: 'Zaloha.aidraft.json' }, 'Zaloha');
+  const other7 = read('Zaloha');
+  other7.blocks.push({ id: 'z7', type: 'action', text: 'Z druhého zařízení.' });
+  writeFile(pathOf('Zaloha'), JSON.stringify(other7));
+  await userEdits('Ze zálohy.');
+  const w7 = read('Zaloha');
+  eq('F9 W7: no own base – merged against the device\'s base as before', [count(w7, 'Z druhého zařízení.'), count(w7, 'Ze zálohy.')], [1, 1]);
+
+  // W8: K0 with a real conflict (both windows rewrote the same action) – B's write fails; the retry
+  // merges nothing again: one merge, one marker (also when the device storage refuses the base rows)
+  for (const full of [false, true]) {
+    const name = full ? 'Kplno' : 'Kznacky';
+    await bothOpen(name);
+    open = { ...open, blocks: open.blocks.map((b) => (b.id === 'b2' ? { ...b, text: 'Verze okna A.' } : b)) };
+    store.changed();
+    await store.save();
+    const put = db.docs.put.bind(db.docs);
+    if (full) (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('base:local:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+    const m0 = mergesB;
+    shownB = { ...shownB, blocks: shownB.blocks.map((b) => (b.id === 'b2' ? { ...b, text: 'Verze okna B.' } : b)) };
+    failWrites.add(pathOf(name));
+    storeB.changed();
+    const first = await storeB.save();
+    failWrites.clear();
+    storeB.changed();
+    await storeB.save();
+    storeB.changed();
+    await storeB.save();
+    (db.docs as unknown as { put: unknown }).put = put;
+    const text = read(name).blocks.find((b) => b.id === 'b2')?.text ?? '';
+    eq(`F9 W8${full ? ' (device storage full)' : ''}: K0 – merged once, one marker, both versions in the file`, [first, mergesB - m0, text.split('⟦').length - 1, text.includes('Verze okna A.'), text.includes('Verze okna B.')], [false, 1, 1, true, true]);
+  }
+
+  // W9: rename after the other window wrote – the window's own base follows the file, the other
+  // window's write is merged (the device's row moved along is the other window's, not ours)
+  await bothOpen('Prejm2');
+  await editB('Před přejmenováním B.');
+  await store.rename('Prejm2nove');
+  await userEdits('Po přejmenování A.');
+  const w9 = read('Prejm2nove');
+  eq('F9 W9: renamed after B wrote – B\'s change merged into the renamed file, A\'s change too', [count(w9, 'Před přejmenováním B.'), count(w9, 'Po přejmenování A.')], [1, 1]);
+
+  // W10: nothing waits between binding the store to the file and returning it (main.ts loads the
+  // content right after) – a save while opening never writes the open project into the new file
+  {
+    writeFile(pathOf('Mezera1'), JSON.stringify(projectNamed('Mezera1', 'První.')));
+    writeFile(pathOf('Mezera2'), JSON.stringify(projectNamed('Mezera2', 'Druhý.')));
+    open = newProject();
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    await openFromPath(pathOf('Mezera1'));
+    const before2 = files.get(pathOf('Mezera2'));
+    const put = db.docs.put.bind(db.docs);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    (db.docs as unknown as { put: unknown }).put = async (row: { key: string }) => {
+      if (row.key.startsWith('base:local:')) await gate;
+      return put(row as never);
+    };
+    const opening = store.openLocal(pathOf('Mezera2'));
+    await wait(5);
+    open = { ...open, blocks: [...open.blocks, { id: 'mz', type: 'action', text: 'Psáno během otevírání.' }] };
+    store.changed();
+    const saving = store.save();
+    await wait(5);
+    release();
+    const c2 = await opening;
+    await saving;
+    (db.docs as unknown as { put: unknown }).put = put;
+    eq('F9 W10: a save while another file is being opened – the new file untouched, the change in the open project\'s file', [files.get(pathOf('Mezera2')) === before2, c2 === before2, files.get(pathOf('Mezera1'))!.includes('Psáno během otevírání.')], [true, true, true]);
+    open = normalizeProject(JSON.parse(c2));
+  }
+
+  freezeMtime = false;
+  failWrites.clear();
   new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
 }
 
