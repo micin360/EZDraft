@@ -36,8 +36,8 @@ export interface HubHost {
   restoreBackup(id: string): Promise<string | null>;
   /** „Stáhnout“: a message for the card, or null. The backup stays. */
   downloadBackup(id: string): Promise<string | null>;
-  /** „Zahodit“ (confirmed in the card): false = another window has it now. */
-  discardBackup(id: string): Promise<boolean>;
+  /** „Zahodit“ (confirmed in the card): false = another window has it now, or it changed since shown (`at`). */
+  discardBackup(id: string, at: number): Promise<boolean>;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -362,7 +362,6 @@ export class ProjectsHub {
     sec.setAttribute('aria-labelledby', 'hub-recovery-h');
     const head = h('h2', '', 'Neuložené zálohy z jiných oken');
     head.id = 'hub-recovery-h';
-    head.tabIndex = -1;
     sec.append(head, h('p', 'muted small hub-recovery-lead', 'Tato okna už nejsou otevřená. Zálohu můžete obnovit, stáhnout jako soubor, nebo zahodit.'));
     const grid = h('div', 'hub-grid');
     grid.append(...this.backups.map((b) => this.backupCard(b)));
@@ -379,10 +378,14 @@ export class ProjectsHub {
     const t = h('strong', 'hub-title', title);
     t.id = tid;
     const meta = h('span', 'muted small hub-path');
-    const when = h('time', '', formatDate(new Date(b.at).toISOString()));
-    if (b.at) when.dateTime = new Date(b.at).toISOString();
     const where = b.kind === 'local' ? `soubor ${b.fileName}` : b.kind === 'drive' ? `Google Disk: ${b.fileName || title}` : b.guest ? 'sdílený projekt' : 'bez souboru';
-    meta.append(when, ` · ${where}`);
+    if (b.at) {
+      const iso = new Date(b.at).toISOString();
+      const when = h('time', '', formatDate(iso));
+      when.dateTime = iso;
+      meta.append(when, ' · ');
+    }
+    meta.append(where);
     body.append(t, meta);
     if (b.unsaved) body.append(h('span', 'hub-badge', 'Neuloženo'));
     card.append(body);
@@ -397,14 +400,17 @@ export class ProjectsHub {
     const download = btn('btn', 'Stáhnout', `Stáhnout zálohu: ${title}`);
     const discard = btn('btn hub-discard', 'Zahodit', `Zahodit zálohu: ${title}`);
     for (const x of [restore, download, discard]) x.disabled = this.backupBusy;
+    restore.dataset.act = 'restore';
+    download.dataset.act = 'download';
+    discard.dataset.act = 'discard';
     restore.addEventListener('click', () =>
-      void this.backupAction(b.id, async () => {
+      void this.backupAction(b.id, 'restore', async () => {
         const m = await this.host.restoreBackup(b.id);
         if (m) this.backupMsg.set(b.id, m);
       }),
     );
     download.addEventListener('click', () =>
-      void this.backupAction(b.id, async () => {
+      void this.backupAction(b.id, 'download', async () => {
         const m = await this.host.downloadBackup(b.id);
         if (m) this.backupMsg.set(b.id, m);
       }),
@@ -418,6 +424,7 @@ export class ProjectsHub {
   /** „Zahodit“ asks in the card: the buttons replaced by the question, „Zpět“ focused (the safe choice). */
   private confirmDiscard(b: BackupInfo, actions: HTMLElement) {
     const ask = h('div', 'hub-backup-actions hub-backup-confirm');
+    ask.setAttribute('role', 'group');
     const q = h(
       'p',
       'small hub-confirm-text',
@@ -425,15 +432,18 @@ export class ProjectsHub {
         ? 'Zahodit zálohu? Obsahuje neuložené změny a nepůjde ji vrátit. Můžete ji nejdřív stáhnout.'
         : 'Zahodit zálohu? Samotný soubor zůstane beze změny.',
     );
+    q.id = `bk-q-${b.id}`;
+    ask.setAttribute('aria-labelledby', q.id);
     const yes = btn('btn hub-discard', 'Zahodit', `Opravdu zahodit zálohu: ${b.title || 'Bez názvu'}`);
     const back = btn('btn', 'Zpět');
+    back.setAttribute('aria-describedby', q.id);
     back.addEventListener('click', () => {
       ask.replaceWith(actions);
       actions.querySelector<HTMLButtonElement>('.hub-discard')?.focus();
     });
     yes.addEventListener('click', () =>
-      void this.backupAction(b.id, async () => {
-        if (!(await this.host.discardBackup(b.id))) this.backupMsg.set(b.id, 'Tuto zálohu už obnovilo nebo zahodilo jiné okno.');
+      void this.backupAction(b.id, 'discard', async () => {
+        if (!(await this.host.discardBackup(b.id, b.at))) this.backupMsg.set(b.id, 'Záloha se mezitím změnila nebo ji převzalo jiné okno – nic nebylo zahozeno.');
       }),
     );
     ask.addEventListener('keydown', (e) => {
@@ -449,7 +459,7 @@ export class ProjectsHub {
   }
 
   /** One backup action at a time; the list is read again afterwards (another window may have taken one). */
-  private async backupAction(id: string, run: () => Promise<void>) {
+  private async backupAction(id: string, act: 'restore' | 'download' | 'discard', run: () => Promise<void>) {
     if (this.backupBusy) return;
     this.backupBusy = true;
     this.backupMsg.clear();
@@ -465,11 +475,13 @@ export class ProjectsHub {
     const ids = this.backups.map((b) => b.id);
     this.backups = await this.host.backups().catch(() => [] as BackupInfo[]);
     this.renderLists();
-    // Focus stays in the list: the same card, the next one, or the section's heading.
+    // Focus stays in the list: the same button of the same card, the next card, or the search (list empty).
     const at = Math.max(0, ids.indexOf(id));
-    const next = this.backups.find((b) => b.id === id) ?? this.backups[Math.min(at, this.backups.length - 1)];
-    const target = next
-      ? this.body.querySelector<HTMLElement>(`#bk-${next.id}`)?.closest('.hub-backup')?.querySelector<HTMLButtonElement>('.btn.primary')
+    const same = this.backups.find((b) => b.id === id);
+    const next = same ?? this.backups[Math.min(at, this.backups.length - 1)];
+    const card = next ? this.body.querySelector<HTMLElement>(`#bk-${next.id}`)?.closest('.hub-backup') : null;
+    const target = card
+      ? card.querySelector<HTMLButtonElement>(same ? `[data-act="${act}"]` : '.btn.primary')
       : this.body.querySelector<HTMLElement>('.hub-tools .hub-search');
     target?.focus();
   }

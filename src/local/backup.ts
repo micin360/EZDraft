@@ -123,7 +123,8 @@ export function describe(id: string, d: BackupData): BackupInfo {
   const fileName = kind === 'local' && typeof d.loc?.file === 'string' ? d.loc.file : kind === 'drive' && typeof d.name === 'string' ? d.name : '';
   return {
     id,
-    at: typeof d.at === 'number' && Number.isFinite(d.at) ? d.at : 0,
+    // A time a Date can show (a broken value would make the Hub fail); 0 = unknown.
+    at: typeof d.at === 'number' && d.at > 0 && d.at < 8.64e15 ? d.at : 0,
     title,
     kind: locKey ? kind : 'memory',
     locKey,
@@ -144,7 +145,8 @@ export function byPriority(a: BackupInfo, b: BackupInfo): number {
  * whose file a newer backup exists (the file is the source of truth). Never one without a file.
  */
 export function superseded(e: BackupInfo, all: BackupInfo[]): boolean {
-  return !!e.locKey && !e.unsaved && all.some((o) => o !== e && o.locKey === e.locKey && o.at > e.at);
+  // The old single key is never removed automatically (an older version of the app reads it).
+  return e.id !== LEGACY_ID && !!e.locKey && !e.unsaved && all.some((o) => o !== e && o.locKey === e.locKey && o.at > e.at);
 }
 
 export class WindowBackups {
@@ -156,12 +158,14 @@ export class WindowBackups {
   private chain: Promise<unknown> = Promise.resolve();
   /** Backups this window holds the lock of right now, besides its own (being restored). */
   private holding = new Set<string>();
+  /** Web Locks are there but refuse this window: the single key as before (never no backup at all). */
+  private failed = false;
 
   constructor(private o: BackupOptions) {}
 
   /** Per-window backups (Web Locks + an enumerable storage); false = the single key as before. */
   get supported(): boolean {
-    return !!(this.o.storage && this.o.locks);
+    return !!(this.o.storage && this.o.locks) && !this.failed;
   }
 
   /** This window's backup id (null before `start`, or without Web Locks). */
@@ -326,11 +330,14 @@ export class WindowBackups {
         const data = parseBackup(raw);
         if (data) {
           void this.cleanup();
-          return { info: describe(hint, data), data, own: true, adopt: () => undefined, abandon: () => undefined };
+          return { info: describe(hint, data), data, own: true, adopt: () => undefined, abandon: () => this.leave() };
         }
       }
     }
-    if (!this.slot && !(await this.fresh())) return null;
+    if (!this.slot && !(await this.fresh())) {
+      this.failed = true;
+      return null;
+    }
     const taken = await this.takeFirst((await this.abandoned()).filter((e) => !e.info.elsewhere));
     void this.cleanup();
     return taken;
@@ -380,15 +387,29 @@ export class WindowBackups {
   }
 
   /**
-   * This window continues in the backup it took over. Its previous backup goes – unless it was a project
-   * without a file (then it stays, abandoned, in the Hub: never lost).
+   * This window's own backup could not be opened (or the user opened something else meanwhile): it stays
+   * as it was (abandoned – the Hub, another window) and this window continues in a new one.
+   */
+  private leave() {
+    this.chain = this.chain.then(async () => {
+      const release = this.releaseSlot;
+      const id = this.slot;
+      if (await this.fresh()) release?.();
+      else if (id) this.failed = true;
+    });
+  }
+
+  /**
+   * This window continues in the backup it took over. Its previous backup goes only when it was a saved
+   * file's (a project without a file, unsaved changes or the old single key stay – abandoned, never lost).
    */
   private adopt(id: string, release: () => void, raw: string) {
     const old = this.slot;
     const oldRelease = this.releaseSlot;
     if (old && old !== id) {
       const prev = parseBackup(this.get(slotKey(old)));
-      if (!prev || describe(old, prev).locKey) this.remove(slotKey(old));
+      const p = prev && describe(old, prev);
+      if (old !== LEGACY_ID && (!p || (p.locKey && !p.unsaved))) this.remove(slotKey(old));
     }
     this.bind(id, release, raw);
     oldRelease?.();
@@ -420,16 +441,22 @@ export class WindowBackups {
     const key = slotKey(this.slot!);
     if (!this.put(key, json)) {
       await this.cleanup();
+      // The window took over another backup meanwhile: this content belonged to the previous one (the
+      // next write goes to the new key).
+      if (slotKey(this.slot!) !== key) return 'off';
       if (!this.put(key, json)) return 'quota';
     }
     this.last = json;
     return 'ok';
   }
 
-  /** The abandoned backups for the Hub (none without Web Locks). */
+  /**
+   * The abandoned backups for the Hub (none without Web Locks): work that isn't anywhere else – a project
+   * without a file, or unsaved changes. A saved file's backup only reopens the last project at startup.
+   */
   async list(): Promise<BackupInfo[]> {
     if (!this.supported) return [];
-    return (await this.abandoned()).map((e) => e.info);
+    return (await this.abandoned()).map((e) => e.info).filter((i) => !i.locKey || i.unsaved);
   }
 
   /** An abandoned backup's content (Hub: „Stáhnout“); the backup stays. */
@@ -437,14 +464,19 @@ export class WindowBackups {
     return ID_RE.test(id) ? parseBackup(this.get(slotKey(id))) : null;
   }
 
-  /** Removes an abandoned backup (Hub: „Zahodit“, confirmed). False = a window has it now. */
-  async discard(id: string): Promise<boolean> {
+  /**
+   * Removes an abandoned backup (Hub: „Zahodit“, confirmed). False = a window has it now, or it isn't what
+   * the user saw any more (`at` – another window took it over and wrote meanwhile).
+   */
+  async discard(id: string, at?: number): Promise<boolean> {
     if (!this.supported || !ID_RE.test(id) || id === this.slot || this.holding.has(id)) return false;
     const release = await this.hold(lockName.backup(id), { ifAvailable: true });
     if (!release) return false;
-    this.remove(slotKey(id));
+    const now = parseBackup(this.get(slotKey(id)));
+    const same = at === undefined || !now || describe(id, now).at === at;
+    if (same) this.remove(slotKey(id));
     release();
-    return true;
+    return same;
   }
 
   /** Removes superseded abandoned backups (each under its own lock). How many were removed. */

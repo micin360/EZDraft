@@ -440,7 +440,11 @@ function bulkFromPanel(ids: string[], action: 'keep' | 'stale' | 'delete'): { do
 /** Where the project lives + autosave. */
 const store: ProjectStore = new ProjectStore({
   project: () => currentProject(),
-  changed: () => updateTitle(),
+  changed: () => {
+    updateTitle();
+    // Saved (or failed): the backup tells whether it holds changes not yet in the file (D-073).
+    if (store.pending !== backupPending) scheduleAutosave();
+  },
   setRev: (rev) => {
     state.project.rev = rev;
   },
@@ -690,7 +694,7 @@ const hub = new ProjectsHub({
   backups: () => backups.list(),
   restoreBackup: (id) => restoreBackup(id),
   downloadBackup: (id) => downloadBackup(id),
-  discardBackup: (id) => backups.discard(id),
+  discardBackup: (id, at) => backups.discard(id, at),
 });
 
 function projectName(): string {
@@ -876,6 +880,8 @@ const backups = new WindowBackups({
 let showingSample = false;
 /** The browser storage was full: said once (until a backup fits again). */
 let quotaWarned = false;
+/** `pending` as written into the backup last. */
+let backupPending = false;
 
 /** A copy of the open project in the app's local storage (in case the app is closed mid-edit). */
 let backupTimer = 0;
@@ -890,6 +896,7 @@ async function writeBackup() {
   if (showingSample && !state.dirty) return;
   const project = currentProject();
   const key = backupKey();
+  const pending = store.pending;
   const r = await backups.write({
     project,
     loc: store.loc,
@@ -898,7 +905,7 @@ async function writeBackup() {
     guestPid: cloud.isGuest ? cloud.info?.pid : null,
     backupId,
     at: Date.now(),
-    pending: store.pending,
+    pending,
   });
   if (r === 'quota' && !quotaWarned) {
     quotaWarned = true;
@@ -906,6 +913,7 @@ async function writeBackup() {
   }
   if (r !== 'ok') return;
   quotaWarned = false;
+  backupPending = pending;
   // Stored: for a shared project without a file, the backup now holds this content (the same project still).
   if (key && key === backupKey()) {
     const content = JSON.stringify(project);
@@ -938,7 +946,8 @@ async function restoreLast(): Promise<boolean | 'stale'> {
   }
   if (!taken) return false;
   const r = await openBackup(taken);
-  if (r === true && !taken.own && usedBackup) restoredNote = restoreMessage(taken);
+  if (r === true && keptBackup) restoredNote = KEPT_NOTE;
+  else if (r === true && !taken.own && usedBackup) restoredNote = restoreMessage(taken);
   return r;
 }
 
@@ -950,6 +959,12 @@ function restoreMessage(t: Taken): string {
 
 /** The last openBackup used the backup's content (not the file). */
 let usedBackup = false;
+/**
+ * The last openBackup opened the file, but the backup holds changes that aren't in it (saving had failed):
+ * the backup is kept (abandoned, in the Hub) – never replaced by the file's content (D-073).
+ */
+let keptBackup = false;
+const KEPT_NOTE = 'Záloha obsahuje změny, které nejsou v souboru. Otevřel jsem soubor; záloha zůstává v přehledu projektů, kde ji můžete stáhnout.';
 
 /** Opens a backup taken over; adopts it when its project is open, otherwise lets it go (it stays as it was). */
 async function openBackup(t: Taken): Promise<boolean | 'stale'> {
@@ -957,7 +972,7 @@ async function openBackup(t: Taken): Promise<boolean | 'stale'> {
   try {
     r = await openBackupData(t.data);
   } finally {
-    if (r === true) t.adopt();
+    if (r === true && !keptBackup) t.adopt();
     else t.abandon();
   }
   return r;
@@ -965,6 +980,19 @@ async function openBackup(t: Taken): Promise<boolean | 'stale'> {
 
 async function openBackupData(data: BackupData): Promise<boolean | 'stale'> {
   usedBackup = false;
+  keptBackup = false;
+  /** Opened from the file: a backup with unsaved changes that differ from it is kept. */
+  const fromFile = (content: string) => {
+    const p = normalizeProject(JSON.parse(content));
+    if (data.pending) {
+      try {
+        keptBackup = !sameContent(p, normalizeProject(data.project));
+      } catch {
+        keptBackup = true;
+      }
+    }
+    return p;
+  };
   const l = data.loc as Location | undefined;
   const loc: Location = l && ['local', 'drive', 'memory'].includes(l.kind) ? l : { kind: 'memory' };
   const name = data.name || 'Bez názvu';
@@ -974,16 +1002,17 @@ async function openBackupData(data: BackupData): Promise<boolean | 'stale'> {
       const { join } = await import('@tauri-apps/api/path');
       const content = await store.openLocal(await join(loc.dir, loc.file), o.still);
       if (!o.still()) return 'stale'; // the user opened something else meanwhile: that one stays
-      loadProject(normalizeProject(JSON.parse(content)));
+      loadProject(fromFile(content));
       return true;
     }
     if (loc.kind === 'drive') {
       const content = await store.openDrive(loc.fileId, '', o.still);
       if (!o.still()) return 'stale';
-      loadProject(normalizeProject(JSON.parse(content)));
+      loadProject(fromFile(content));
       return true;
     }
   } catch (e) {
+    keptBackup = false;
     if (overtaken(o, e)) return 'stale';
     /* fall back to the backup below */
   }
@@ -1024,6 +1053,8 @@ async function restoreBackup(id: string): Promise<string | null> {
   if (info?.elsewhere) return 'Tento soubor je otevřený v jiném okně. Stáhněte zálohu jako soubor, nebo ji zahoďte.';
   const t = await backups.take(id);
   if (!t) return 'Tuto zálohu už obnovilo nebo zahodilo jiné okno.';
+  // A pending backup of the project open until now must not land while the backup is being opened.
+  clearTimeout(backupTimer);
   let ok = false;
   try {
     ok = await beforeSwitch();
@@ -1037,6 +1068,13 @@ async function restoreBackup(id: string): Promise<string | null> {
   const r = await openBackup(t);
   if (r !== true) return r === 'stale' ? null : 'Zálohu se nepodařilo otevřít.';
   afterOpen();
+  // Unsaved work stays unsaved (afterOpen marks an opened project as saved): asked before it is closed.
+  if (usedBackup && t.data.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {
+    state.dirty = true;
+    updateTitle();
+    scheduleAutosave();
+  }
+  if (keptBackup) showNotice(KEPT_NOTE, 0);
   const pid = t.data.guestPid;
   if (pid && cloud.user) void cloud.openCloud(pid);
   return null;

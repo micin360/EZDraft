@@ -6,7 +6,8 @@
 import './offline-setup';
 import { FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
-import { BackupData, LEGACY_KEY, slotKey, WindowBackups, WINDOW_HINT } from '../src/local/backup';
+import { BackupData, describe, LEGACY_KEY, slotKey, WindowBackups, WINDOW_HINT } from '../src/local/backup';
+import type { LockApi } from '../src/local/projectlock';
 import { lockName } from '../src/local/projectlock';
 
 let fails = 0;
@@ -38,11 +39,12 @@ function device(entries: Record<string, string> = {}) {
   const ls = new FakeStorage(entries);
   const locks = new FakeLockHub();
   let n = 0;
-  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean } = {}) => {
+  const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi } = {}) => {
+    const client = locks.client(name);
     const b = new WindowBackups({
       storage: ls,
       session,
-      locks: opts.noLocks ? null : locks.client(name),
+      locks: opts.noLocks ? null : opts.wrap ? opts.wrap(client) : client,
       newId: () => `${name.replace(/[^a-z0-9]/g, '')}${++n}`,
       reloadWaitMs: 60,
     });
@@ -260,6 +262,24 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   eq('B10 překonaná záloha souboru smazána, novější zůstala', [ls.getItem(slotKey('o2')), titleOf(JSON.parse(ls.getItem(slotKey('p3'))!))], [null, 'Novější soubor']);
   eq('B10 po úklidu se menší záloha vejde', await A.b.write(bk('A3')), 'ok');
 }
+{
+  // The write fits only once the superseded backup is gone: removed, then written in the same call.
+  const { ls, locks, win } = device();
+  const A = win('a');
+  const O = win('o');
+  const P = win('p');
+  await A.b.start();
+  await O.b.start();
+  await P.b.start();
+  await O.b.write(bk('Starší soubor', local('s.aidraft.json'), { project: { meta: { title: 'S' }, big: 'x'.repeat(3000) } }));
+  await P.b.write(bk('Novější soubor', local('s.aidraft.json')));
+  await A.b.write(bk('A1'));
+  locks.crash('o');
+  locks.crash('p');
+  ls.limit = JSON.stringify(ls.snapshot()).length + 500;
+  eq('B10b zápis uspěje až po úklidu', await A.b.write(bk('A2', memory, { project: { meta: { title: 'A2' }, big: 'y'.repeat(2500) } })), 'ok');
+  eq('B10b obsah zapsán, překonaná smazána', [titleOf(JSON.parse(ls.getItem(slotKey(A.b.id!))!)), ls.getItem(slotKey('o2'))], ['A2', null]);
+}
 
 // ------------------------------------------------------------------ B11 – cleanup rules
 {
@@ -280,6 +300,42 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   const removed = await C.b.cleanup();
   eq('B11 smazána jen překonaná záloha souboru', [removed, ls.getItem(slotKey(ws[0].b.id!))], [1, null]);
   eq('B11 bez souboru, neodeslané a živé okno zůstaly bajtově', Object.fromEntries(keep.map((id) => [id, ls.getItem(slotKey(id))])), before);
+}
+{
+  // The old single key is never removed automatically, even superseded.
+  const legacy = JSON.stringify(bk('Starý soubor', local('f.aidraft.json')));
+  const { ls, locks, win } = device({ [LEGACY_KEY]: legacy });
+  const N = win('n');
+  await N.b.start().then((t) => t?.abandon());
+  await N.b.write(bk('Novější', local('f.aidraft.json')));
+  locks.crash('n');
+  const C = win('c');
+  eq('B11b úklid starý klíč nesmaže', [await C.b.cleanup(), ls.getItem(LEGACY_KEY)], [0, legacy]);
+}
+{
+  // Taken over and written by another window between the judgement and the removal: kept.
+  const { ls, locks, win } = device();
+  const O = win('o');
+  const N = win('n');
+  await O.b.start();
+  await N.b.start();
+  await O.b.write(bk('Starý', local('f.aidraft.json')));
+  await N.b.write(bk('Novější', local('f.aidraft.json')));
+  locks.crash('o');
+  locks.crash('n');
+  const oKey = slotKey(O.b.id!);
+  const newer = JSON.stringify(bk('Mezitím přepsáno', local('f.aidraft.json'), { at: 1 }));
+  const C = win('c', undefined, {
+    wrap: (l) => ({
+      request: l.request.bind(l),
+      query: async () => {
+        ls.setItem(oKey, newer);
+        return l.query();
+      },
+    }),
+  });
+  await C.b.cleanup();
+  eq('B11c záloha změněná mezi posouzením a smazáním zůstala', ls.getItem(oKey), newer);
 }
 
 // ------------------------------------------------------------------ B12 – opening failed / overtaken: the backup is let go
@@ -367,6 +423,24 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   await wait(0);
   eq('B15 Zahodit neexistující', await C.b.discard(aId), true);
 }
+{
+  const { ls, locks, win } = device();
+  const A = win('a');
+  await A.b.start();
+  await A.b.write(bk('Viděná v Hubu'));
+  const aId = A.b.id!;
+  const seen = describe(aId, JSON.parse(ls.getItem(slotKey(aId))!)).at;
+  locks.crash('a');
+  // Another window took it over, wrote new work into it and ended – the Hub still shows the old card.
+  ls.setItem(slotKey(aId), JSON.stringify(bk('Nová práce')));
+  const C = win('c');
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
+  const after = ls.getItem(slotKey(aId));
+  eq('B15b Zahodit podle zastaralé karty nic nesmaže', [await C.b.discard(aId, seen), ls.getItem(slotKey(aId))], [false, after]);
+  await wait(0);
+  eq('B15b Zahodit s aktuálním časem smaže', await C.b.discard(aId, describe(aId, JSON.parse(after!)).at), true);
+}
 
 // ------------------------------------------------------------------ B16 – Hub restore: the window's previous backup
 {
@@ -395,6 +469,32 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   const E = win('e');
   eq('B16 je v seznamu', (await E.b.list()).map((b) => b.title), ['C bez souboru']);
 }
+{
+  const { ls, locks, win } = device();
+  const A = win('a');
+  const C = win('c');
+  await A.b.start();
+  await C.b.start();
+  await A.b.write(bk('A'));
+  await C.b.write(bk('C neuložené změny souboru', local('c.aidraft.json'), { pending: true }));
+  const cOld = C.b.id!;
+  const before = ls.getItem(slotKey(cOld));
+  locks.crash('a');
+  (await C.b.take(A.b.id!))!.adopt();
+  eq('B16b předchozí záloha s neuloženými změnami souboru zůstala', ls.getItem(slotKey(cOld)), before);
+}
+{
+  // The Hub lists only work that isn't anywhere else; a saved file's backup is not listed.
+  const { locks, win } = device();
+  const ws = ['s', 'p', 'm'].map((n) => win(n));
+  for (const w of ws) await w.b.start();
+  await ws[0].b.write(bk('Uložený soubor', local('s.aidraft.json')));
+  await ws[1].b.write(bk('Neodeslané', local('p.aidraft.json'), { pending: true }));
+  await ws[2].b.write(bk('Bez souboru', memory, { dirty: false }));
+  for (const n of ['s', 'p', 'm']) locks.crash(n);
+  const E = win('e');
+  eq('B16c Hub: jen neuložená práce a projekty bez souboru', (await E.b.list()).map((b) => b.title), ['Neodeslané', 'Bez souboru']);
+}
 
 // ------------------------------------------------------------------ B17 – before start / without Web Locks / blocked storage
 {
@@ -421,6 +521,40 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   eq('B17 zablokované úložiště: start bez chyby', await A.b.start(), null);
   eq('B17 zablokované úložiště: zápis bez výjimky', await A.b.write(bk('A')), 'quota');
 }
+
+{
+  // Web Locks there, but every request refused: the single key as before – never no backup at all.
+  const { ls, win } = device();
+  const A = win('a', undefined, {
+    wrap: (l) => ({ request: () => Promise.reject(new Error('refused')), query: l.query.bind(l) }),
+  });
+  eq('B17b zámky odmítnuty: start bez chyby', await A.b.start(), null);
+  eq('B17b zámky odmítnuty: zápis do jediného klíče', [await A.b.write(bk('A')), Object.keys(ls.snapshot())], ['ok', [LEGACY_KEY]]);
+}
+
+// ------------------------------------------------------------------ B18 – own backup could not be opened after a reload
+{
+  const { ls, locks, win } = device();
+  const A = win('a');
+  await A.b.start();
+  const aId = A.b.id!;
+  await A.b.write(bk('Vlastní'));
+  const before = ls.getItem(slotKey(aId));
+  locks.crash('a');
+  const A2 = win('a2', A.session);
+  const t = await A2.b.start();
+  eq('B18 vlastní záloha', t?.own, true);
+  t!.abandon();
+  await A2.b.write(bk('Něco jiného'));
+  eq('B18 okno přešlo na nový klíč', A2.b.id !== aId && !!A2.b.id, true);
+  eq('B18 vlastní záloha zůstala bajtově', ls.getItem(slotKey(aId)), before);
+  await wait(0);
+  const E = win('e');
+  eq('B18 je opuštěná (Hub)', (await E.b.list()).map((b) => b.title), ['Vlastní']);
+}
+
+// ------------------------------------------------------------------ B19 – a time the Hub can show
+eq('B19 nesmyslný čas = neznámý', [describe('x', bk('a', memory, { at: 1e20 })).at, describe('x', bk('a', memory, { at: -5 })).at, describe('x', bk('a', memory, { at: 1700000000000 })).at], [0, 0, 1700000000000]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

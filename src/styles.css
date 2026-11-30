@@ -3744,7 +3744,7 @@ body.hub-open #app {
   border-color: var(--danger);
   color: var(--danger);
 }
-.hub-backup-confirm .hub-discard {
+.hub-backup .hub-backup-confirm .hub-discard {
   margin-left: 0;
   border-style: solid;
   border-color: var(--danger);
