@@ -81,7 +81,7 @@ globalThis.fetch = (() => {
 const { connectivity } = await import('../src/local/connectivity');
 const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue } = await import('../src/local/syncqueue');
-const { ProjectStore, deliverDriveSnapshot, opensAsProjectFile, projectNameFromFile, sanitizeName } = await import('../src/store');
+const { ProjectStore, deliverDriveSnapshot, opensAsProjectFile, projectNameFromFile, sanitizeName, storeDeviceOnly } = await import('../src/store');
 type StoreSnapshot = import('../src/store').StoreSnapshot;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
@@ -1434,6 +1434,22 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await syncQueue.discard('drive-save', 'dOv');
 }
 
+{
+  // D-065: an image that can't be stored on the device fails the merge (tried again) – never silently lost
+  const put = db.docs.put.bind(db.docs);
+  (db.docs as unknown as { put: unknown }).put = () => Promise.reject(new Error('QuotaExceededError'));
+  let err = '';
+  try {
+    await storeDeviceOnly({ found: [], total: 1, deviceOnly: [{ id: 'mctestfull1', value: 'data:image/png;base64,AAAA' }], overflow: false } as never);
+  } catch (e) {
+    err = String((e as Error).message);
+  }
+  (db.docs as unknown as { put: unknown }).put = put;
+  eq('device storage full: storing the other image fails loudly', [err.includes('obrázku'), (await getDoc('cimg:mctestfull1')) === undefined], [true, true]);
+  await storeDeviceOnly({ found: [], total: 1, deviceOnly: [{ id: 'mctestok1', value: 'img' }], overflow: false } as never);
+  eq('… storage available: stored', (await getDoc('cimg:mctestok1'))?.content, 'img');
+  await deleteDocs('cimg:mctestok1');
+}
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

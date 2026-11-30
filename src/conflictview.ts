@@ -1,9 +1,11 @@
 /**
- * The panel „Konflikty sloučení“ (D-064): the project's conflict list, filterable, each record with
- * its place in words, my version and the other one; a click goes to the place; „Ponechat moji“ /
- * „Použít druhou“ resolve it (the host applies the change as one undoable step).
+ * The panel „Konflikty sloučení“ (D-064, D-065): the project's conflict list, filterable, each record
+ * with its place in words, my version and the other one; a click goes to the place; „Ponechat moji“ /
+ * „Použít druhou“ resolve it (the host applies the change as one undoable step); resolved records can
+ * be deleted (confirmed, then 6 s to take it back); bulk actions in the menu „Hromadně“.
  */
-import { markerRange, placeLabel, viewConflict } from './conflicts';
+import { bulkTargets, canDeleteConflict, markerRange, placeLabel, viewConflict, type BulkAction } from './conflicts';
+import { showContextMenu, type MenuItem } from './contextmenu';
 import type { MergeConflict, Project } from './types';
 
 export interface ConflictPanelHost {
@@ -15,6 +17,10 @@ export interface ConflictPanelHost {
   resolve(id: string, how: 'kept' | 'other' | 'done'): string | null;
   /** A resolved record's marker that is back in the text (after undo): removed. */
   removeMarker(id: string): string | null;
+  /** A bulk action / deletion (D-065) as one step; how many were done. */
+  bulk(ids: string[], action: BulkAction): { done: number; failed: number; why?: string };
+  /** A confirmation dialog. */
+  confirm(message: string, ok: string): Promise<boolean>;
   showPanel(open: boolean): void;
   /** Number of open records changed (status bar). */
   count(open: number): void;
@@ -22,6 +28,14 @@ export interface ConflictPanelHost {
 }
 
 type Filter = 'open' | 'resolved' | 'all';
+
+/** How long a deletion can be taken back (D-065). */
+export const UNDO_DELETE_MS = 6000;
+
+/** Czech plural form for a count. */
+export function plural(n: number, one: string, few: string, many: string): string {
+  return n === 1 ? one : n >= 2 && n <= 4 ? few : many;
+}
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -58,6 +72,9 @@ export class ConflictPanel {
   private live!: HTMLElement;
   private chips = new Map<Filter, HTMLButtonElement>();
   private opener: HTMLElement | null = null;
+  private bulkBtn!: HTMLButtonElement;
+  /** Deletions confirmed but not yet done (can be taken back), with their timer. */
+  private pending: { ids: string[]; timer: number } | null = null;
   isOpen = false;
 
   constructor(private host: ConflictPanelHost) {
@@ -91,6 +108,14 @@ export class ConflictPanel {
       this.chips.set(f, b);
       filters.append(b);
     }
+    this.bulkBtn = h('button', 'btn cf-bulk', 'Hromadně ▾');
+    this.bulkBtn.type = 'button';
+    this.bulkBtn.setAttribute('aria-haspopup', 'menu');
+    this.bulkBtn.addEventListener('click', () => {
+      const r = this.bulkBtn.getBoundingClientRect();
+      showContextMenu(r.left, r.bottom + 2, this.bulkItems(), { returnFocus: this.bulkBtn });
+    });
+    filters.append(this.bulkBtn);
     this.list = h('ul', 'cf-list');
     p.append(head, filters, this.live, this.list);
     p.addEventListener('keydown', (e) => {
@@ -101,11 +126,89 @@ export class ConflictPanel {
     });
   }
 
-  /** After an action: the focus stays in the panel (the list was rebuilt). */
-  private keepFocus() {
+  /**
+   * After an action: the focus stays where the user was in the rebuilt list – the item at the same
+   * position (the next one when the acted-on item left the list), else the panel's close button.
+   */
+  private keepFocus(index = 0) {
     if (!this.isOpen) return;
-    const first = this.list.querySelector<HTMLElement>('button') ?? this.host.panel.querySelector<HTMLElement>('.cf-close');
-    first?.focus();
+    const items = [...this.list.querySelectorAll<HTMLElement>(':scope > li')];
+    const li = items[Math.min(index, items.length - 1)];
+    const target = li?.querySelector<HTMLElement>('.cf-actions button, button') ?? this.host.panel.querySelector<HTMLElement>('.cf-close');
+    target?.focus();
+  }
+
+  private indexOf(id: string): number {
+    return Math.max(0, [...this.list.querySelectorAll<HTMLElement>(':scope > li')].findIndex((li) => li.dataset.id === id));
+  }
+
+  /** The bulk menu for the records the filter shows (D-065). */
+  private bulkItems(): MenuItem[] {
+    const p = this.host.project();
+    const shown = visibleConflicts(p, this.filter).filter((c) => !this.pending?.ids.includes(c.id));
+    const keep = bulkTargets(p, shown, 'keep');
+    const stale = bulkTargets(p, shown, 'stale');
+    const del = bulkTargets(p, shown, 'delete');
+    const items: MenuItem[] = [];
+    if (this.filter !== 'resolved') {
+      items.push({ label: `Ponechat moje u všech otevřených (${keep.length})`, disabled: !keep.length, action: () => void this.bulkResolve(keep.map((c) => c.id), 'keep') });
+      items.push({ label: `Vyřídit zastaralé (${stale.length})`, disabled: !stale.length, action: () => void this.bulkResolve(stale.map((c) => c.id), 'stale') });
+    }
+    if (this.filter !== 'open') items.push({ label: `Smazat vyřešené (${del.length})`, danger: true, disabled: !del.length, action: () => void this.askDelete(del.map((c) => c.id)) });
+    return items;
+  }
+
+  private async bulkResolve(ids: string[], action: 'keep' | 'stale') {
+    const n = ids.length;
+    const msg =
+      action === 'keep'
+        ? `Ponechat moje verze u ${n} ${plural(n, 'otevřeného konfliktu', 'otevřených konfliktů', 'otevřených konfliktů')}?\n\nMoje = verze v tomto zařízení. Druhé verze zmizí z textu, ale zůstanou uložené v seznamu konfliktů. Změnu textu scénáře lze vrátit krokem Zpět, změny v Bibli, rozpočtu, plánu a na Beat Boardu ne.`
+        : `Označit ${n} ${plural(n, 'konflikt', 'konflikty', 'konfliktů')} jako ${plural(n, 'vyřešený', 'vyřešené', 'vyřešené')}?\n\nJde o konflikty, jejichž značka už v textu není, místo v projektu chybí nebo jde o záznam o kopii. Text se nezmění.`;
+    if (!(await this.host.confirm(msg, action === 'keep' ? `Ponechat moje (${n})` : `Označit (${n})`))) return;
+    const r = this.host.bulk(ids, action);
+    this.live.textContent = r.why ?? `${r.done} ${plural(r.done, 'konflikt vyřešen', 'konflikty vyřešeny', 'konfliktů vyřešeno')}${r.failed ? `, ${r.failed} se nepodařilo` : ''}.`;
+    this.refresh();
+    this.keepFocus();
+  }
+
+  /** Deletion (D-065): confirmed, then 6 s to take it back, then done. */
+  private async askDelete(ids: string[]) {
+    const n = ids.length;
+    const msg = `Smazat ${n === 1 ? 'tento vyřešený záznam' : `${n} ${plural(n, 'vyřešený záznam', 'vyřešené záznamy', 'vyřešených záznamů')}`} ze seznamu konfliktů?\n\nSmaže se na všech zařízeních i u spolupracovníků, včetně uložených druhých verzí. Text projektu se nezmění.`;
+    if (!(await this.host.confirm(msg, n === 1 ? 'Smazat' : `Smazat (${n})`))) return;
+    this.commitPending();
+    const index = ids.length === 1 ? this.indexOf(ids[0]) : 0;
+    this.pending = { ids, timer: window.setTimeout(() => this.commitPending(), UNDO_DELETE_MS) };
+    this.render();
+    this.live.textContent = `${n === 1 ? 'Záznam smazán' : `Smazáno ${n} ${plural(n, 'záznam', 'záznamy', 'záznamů')}`}. Lze vrátit.`;
+    this.keepFocus(index);
+  }
+
+  /** The pending deletion done now (time is up, the panel closed, another deletion). */
+  private commitPending() {
+    const pd = this.pending;
+    if (!pd) return;
+    clearTimeout(pd.timer);
+    this.pending = null;
+    const r = this.host.bulk(pd.ids, 'delete');
+    if (r.failed && !r.why) this.live.textContent = `${r.failed} ${plural(r.failed, 'záznam nešlo smazat', 'záznamy nešlo smazat', 'záznamů nešlo smazat')} (např. značka je zase v textu).`;
+    this.refresh();
+  }
+
+  /** Another project opened: a deletion not yet done is dropped (it belonged to the previous one). */
+  discardPending() {
+    if (this.pending) clearTimeout(this.pending.timer);
+    this.pending = null;
+  }
+
+  private undoDelete() {
+    const pd = this.pending;
+    if (!pd) return;
+    clearTimeout(pd.timer);
+    this.pending = null;
+    this.live.textContent = 'Smazání vráceno.';
+    this.render();
+    this.keepFocus();
   }
 
   toggle() {
@@ -114,6 +217,7 @@ export class ConflictPanel {
 
   open(open: boolean, filter?: Filter) {
     if (open && !this.isOpen) this.opener = document.activeElement as HTMLElement | null;
+    if (!open) this.commitPending();
     this.isOpen = open;
     if (filter) this.filter = filter;
     this.host.showPanel(open);
@@ -136,12 +240,23 @@ export class ConflictPanel {
     const all = (p.mergeConflicts ?? []).filter((c) => c.state !== 'gone');
     const open = all.filter((c) => c.state === 'open').length;
     const done = all.length - open;
-    const form = (n: number, one: string, few: string, many: string) => (n === 1 ? one : n >= 2 && n <= 4 ? few : many);
+    const form = plural;
     this.countEl.textContent = `${open} ${form(open, 'otevřený', 'otevřené', 'otevřených')} · ${done} ${form(done, 'vyřešený', 'vyřešené', 'vyřešených')}`;
     for (const [f, b] of this.chips) b.setAttribute('aria-pressed', String(f === this.filter));
-    const items = visibleConflicts(p, this.filter);
+    const pend = new Set(this.pending?.ids ?? []);
+    const items = visibleConflicts(p, this.filter).filter((c) => !pend.has(c.id));
+    this.bulkBtn.hidden = this.host.readOnly() || !all.length;
     this.list.replaceChildren();
-    if (!items.length) {
+    if (pend.size) {
+      const li = h('li', 'cf-undo');
+      li.append(h('span', '', pend.size === 1 ? 'Záznam smazán.' : `Smazáno ${pend.size} ${plural(pend.size, 'záznam', 'záznamy', 'záznamů')}.`));
+      const b = h('button', 'btn', 'Vrátit');
+      b.type = 'button';
+      b.addEventListener('click', () => this.undoDelete());
+      li.append(b);
+      this.list.append(li);
+    }
+    if (!items.length && !pend.size) {
       const empty = h('li', 'sn-empty');
       empty.textContent = all.length
         ? 'Žádný konflikt neodpovídá filtru.'
@@ -156,6 +271,7 @@ export class ConflictPanel {
   private item(p: Project, c: MergeConflict, ro: boolean): HTMLElement {
     const v = viewConflict(p, c);
     const li = h('li', `cf-item${c.state === 'open' ? '' : ' resolved'}`);
+    li.dataset.id = c.id;
     const go = h('button', 'cf-go');
     go.type = 'button';
     const kind = c.kind === 'text' ? 'Text' : c.kind === 'image' ? 'Obrázek' : c.kind === 'copy' ? 'Kopie' : c.kind === 'summary' ? 'Souhrn' : 'Hodnota';
@@ -193,10 +309,11 @@ export class ConflictPanel {
         const b = h('button', `btn${primary ? ' primary' : ''}`, label);
         b.type = 'button';
         b.addEventListener('click', () => {
+          const index = this.indexOf(c.id);
           const why = this.host.resolve(c.id, how);
-          this.live.textContent = why ?? (how === 'other' ? 'Použita druhá verze.' : 'Konflikt vyřešen.');
+          this.live.textContent = why ?? (how === 'other' ? 'Použita druhá verze.' : how === 'kept' ? 'Ponechána moje verze.' : 'Konflikt označen jako vyřešený.');
           this.refresh();
-          this.keepFocus();
+          this.keepFocus(index);
         });
         acts.append(b);
       };
@@ -209,21 +326,29 @@ export class ConflictPanel {
     } else if (c.state === 'resolved') {
       const how = c.res?.how === 'other' ? 'použita druhá verze' : c.res?.how === 'kept' ? 'ponechána moje verze' : 'vyřešeno ručně';
       li.append(h('p', 'cf-note', `Vyřešeno – ${how}${c.res?.by ? ` (${c.res.by})` : ''}.`));
+      const acts = h('div', 'cf-actions');
       // Undo brought the marker back: offer to remove it (the record stays resolved, D-062).
       if (!ro && c.kind === 'text' && markerRange(p, c)) {
-        li.append(h('p', 'cf-note', 'Značka je zase v textu (např. po Zpět).'));
+        li.append(h('p', 'cf-note', 'Značka je zase v textu (např. po Zpět). Záznam půjde smazat, až ji odstraníte.'));
         const b = h('button', 'btn', 'Odstranit značku');
         b.type = 'button';
         b.addEventListener('click', () => {
+          const index = this.indexOf(c.id);
           const why = this.host.removeMarker(c.id);
           this.live.textContent = why ?? 'Značka odstraněna.';
           this.refresh();
-          this.keepFocus();
+          this.keepFocus(index);
         });
-        const acts = h('div', 'cf-actions');
         acts.append(b);
-        li.append(acts);
       }
+      if (!ro && canDeleteConflict(p, c)) {
+        const b = h('button', 'btn', 'Smazat záznam');
+        b.type = 'button';
+        b.addEventListener('click', () => void this.askDelete([c.id]));
+        acts.append(b);
+      }
+      if (acts.childElementCount) li.append(acts);
+      if (c.kind === 'copy') li.append(h('p', 'cf-note', 'Smazáním záznamu se soubor kopie nesmaže.'));
     }
     return li;
   }

@@ -940,13 +940,15 @@ export function normalizeConflicts(raw: unknown): MergeConflict[] | undefined {
     if (typeof x.at === 'string' && ISO_RE.test(x.at)) c.at = x.at;
     const by = short(x.by);
     if (by) c.by = by;
-    if (state === 'resolved' && isObj(x.res)) {
+    if ((state === 'resolved' || state === 'gone') && isObj(x.res)) {
       const r = cleanRes(x.res);
       if (Object.keys(r).length) c.res = r;
     }
     out.set(c.id, c);
   }
-  const list = [...out.values()].map((c) => (c.state === 'gone' ? { id: c.id, state: c.state } : c));
+  // A deleted record's trace: id + state + the chosen version (D-065) – the same conflict found again
+  // with that version stays decided.
+  const list = [...out.values()].map((c): MergeConflict => (c.state === 'gone' ? { id: c.id, state: c.state, ...(c.res?.chosen ? { res: { chosen: c.res.chosen } } : {}) } : c));
   if (!list.length) return undefined;
   return list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }

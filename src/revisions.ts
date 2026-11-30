@@ -138,10 +138,13 @@ export class Revisions {
     this.last = new Map(blocks.map((b) => [b.id, b.text]));
   }
 
-  /** Attributes local edits since the last call. Returns true when marks changed. */
-  track(blocks: Block[]): boolean {
+  /**
+   * Attributes local edits since the last call. Returns true when marks changed. `attribute` false:
+   * the marks only move with the text (a change that isn't a revision, e.g. a conflict marker removed).
+   */
+  track(blocks: Block[], attribute = true): boolean {
     const rs = this.host.project().revisions;
-    const rev = rs.active && rs.current ? rs.current : null;
+    const rev = attribute && rs.active && rs.current ? rs.current : null;
     let changed = false;
     for (const b of blocks) {
       const old = this.last.get(b.id) ?? '';
