@@ -4,7 +4,9 @@
  *  docs        key-value rows:
  *                y:<pid>        Yjs state of a shared project (works offline, merges on reconnect)
  *                share:<pid>    cached share info + role (open a shared project offline)
- *                base:<locKey>  last content synchronised with a file / Drive + its version
+ *                base:<locKey>  last content synchronised with a file / Drive + its version (shared by
+ *                               all windows; for a local file each window keeps its own base in memory
+ *                               and this row only signals another window's write – F9, D-070)
  *                cache:<locKey> latest local content of a Drive project (open it offline)
  *                canvas-unknown:<pid>:<bpos|btype>  own shared project's file was loaded without this
  *                               canvas section – its absence is no deletion (D-060 (1), cloud/controller)
