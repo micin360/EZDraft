@@ -1,0 +1,70 @@
+/**
+ * The owner's file and the shared project (F6b, D-066): what changed since this device last saw both
+ * the same, decided by content – never by time.
+ *
+ * - `synced:<pid>` (IndexedDB): the work print of the content last verified to be the same in the
+ *   project's location and in the shared copy on this device (`y:<pid>`), with that location.
+ * - `wrote:<location>`: the work print of what this device last wrote to a location (a save, a queued
+ *   Drive save, an upload). A file that differs from it came from elsewhere (another device, a backup).
+ */
+import { hash53 } from '../conflicts';
+import type { Project } from '../types';
+import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, type CanvasCollection } from './engine';
+
+/**
+ * The work print of a project: its shared content without the conflict list (a difference only in the
+ * list is never a reason for a copy, D-062). `fill`: canvas collections the file may hold only partly
+ * (an older app version) – taken from `shared`, the file's own entries over them (as pushData with
+ * keepCanvas: written, never deleted).
+ */
+export function workPrint(p: Project, fill?: { keep: ReadonlySet<CanvasCollection>; shared: Project }): string {
+  const blocks = p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '']);
+  const entries = new Map<string, string>();
+  const skip = (k: string) => (CONFLICT_COLLECTIONS as readonly string[]).includes(k.slice(0, k.indexOf('/')));
+  if (fill?.keep.size) for (const [k, v] of projectEntries(fill.shared)) if (fill.keep.has(k.slice(0, k.indexOf('/')) as CanvasCollection)) entries.set(k, v);
+  for (const [k, v] of projectEntries(p)) if (!skip(k)) entries.set(k, v);
+  const text = stableStringify([blocks, [...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
+  return `${hash53(text, 1).toString(36)}.${hash53(text, 2).toString(36)}.${text.length.toString(36)}`;
+}
+
+/** A stored print (`synced:` / `wrote:`): the print and where it was taken. */
+export interface StoredPrint {
+  print: string;
+  loc: string;
+}
+
+/** Reads a stored print row; anything else (missing, unreadable, another shape) = none. */
+export function readPrint(row: unknown): StoredPrint | null {
+  if (!row || typeof row !== 'object') return null;
+  const { content, version } = row as { content?: unknown; version?: unknown };
+  return typeof content === 'string' && content && typeof version === 'string' && version ? { print: content, loc: version } : null;
+}
+
+/**
+ * 'same' – the file is the shared state (shown, lists joined); 'show' – only the shared copy changed;
+ * 'replay' – only the file changed and it is what this device wrote (its changes go to the shared
+ * project); 'copy' – both changed, the file came from elsewhere, or nothing to tell (no print): the file
+ * is kept as a conflict copy and the shared state is shown.
+ */
+export type OwnerDecision = 'same' | 'show' | 'replay' | 'copy';
+
+export function decideOwner(o: {
+  /** Print of the file as opened (with the shared canvas filled in, see workPrint). */
+  file: string;
+  /** Print of the file as it is (compared with what this device wrote). */
+  fileOwn: string;
+  /** Print of the shared copy on this device. */
+  shared: string;
+  /** Where the file is now. */
+  loc: string | null;
+  synced: StoredPrint | null;
+  wrote: StoredPrint | null;
+}): OwnerDecision {
+  if (o.file === o.shared) return 'same';
+  // A print taken in another location (Save as, another copy of the file) says nothing about this one.
+  const synced = o.synced && o.loc && o.synced.loc === o.loc ? o.synced.print : null;
+  if (!synced) return 'copy';
+  if (o.file === synced) return 'show';
+  if (o.shared === synced) return o.wrote && o.wrote.loc === o.loc && o.wrote.print === o.fileOwn ? 'replay' : 'copy';
+  return 'copy';
+}

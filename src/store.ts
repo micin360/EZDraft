@@ -25,6 +25,7 @@ import {
   updateDriveProject,
 } from './cloud/drive';
 import { DriveAuthError } from './cloud/auth';
+import { workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
 import { db, deleteDocs, getDoc, putDoc } from './local/db';
 import { NotReady, syncQueue } from './local/syncqueue';
@@ -59,6 +60,8 @@ export interface StoreHost {
   mergeNotice?(text: string, conflicts: number): void;
   /** Keeps a whole version as its own project (a conflict copy); false = could not. */
   saveConflictCopy?(p: Project, why?: string): Promise<boolean>;
+  /** The location now holds `content`, written by this device (F6b: the owner's file followed the shared project). */
+  fileWritten?(loc: string, content: string): void;
 }
 
 const AUTOSAVE_DELAY = 1500;
@@ -182,6 +185,7 @@ export async function deliverDriveSnapshot(
   }
   const f = await io.upload(fileId, upload);
   await putDoc({ key, content: upload, version: f.version ?? (await io.version(fileId)) });
+  await recordWrote(`drive:${fileId}`, upload);
   if (notes.length) {
     await deleteDocs(`cnote:drive:${fileId}`);
     pendingNotes.delete(fileId);
@@ -348,6 +352,22 @@ async function lostWithoutBase(fileId: string, copy: string, remote: string): Pr
 /** Why the file's version was kept as a conflict copy: its image couldn't be stored on the device. */
 const IMAGE_COPY_WHY = 'Druhou verzi obrázku se při slučování nepodařilo uložit v zařízení – druhá verze projektu je proto uložená celá.';
 
+/** Key of a location (`local:<path>`, `drive:<id>`); none in memory (F6b). */
+export function locKeyOf(loc: Location): string | null {
+  return loc.kind === 'local' ? `local:${loc.dir}/${loc.file}` : loc.kind === 'drive' ? `drive:${loc.fileId}` : null;
+}
+
+/** What this device last wrote to a location, as a work print (F6b, D-066). Unreadable content: nothing. */
+async function recordWrote(loc: string, content: string): Promise<void> {
+  let print: string;
+  try {
+    print = workPrint(normalizeProject(JSON.parse(content)));
+  } catch {
+    return;
+  }
+  await putDoc({ key: `wrote:${loc}`, content: print, version: loc });
+}
+
 /** The outbox could not store a Drive save (IndexedDB full / unavailable). */
 class DeviceStorageError extends Error {
   constructor(msg = 'úložiště v zařízení je plné nebo nedostupné') {
@@ -458,6 +478,32 @@ async function recordDriveMerge(
 
 export class ProjectStore {
   loc: Location = { kind: 'memory' };
+  /** The content last read from / written to the current location (F6b). */
+  private fileAt: { loc: string; content: string } | null = null;
+
+  /** Key of the current location (`local:<path>`, `drive:<id>`); none in memory. */
+  get locKey(): string | null {
+    return locKeyOf(this.loc);
+  }
+
+  /** What is in the current location as far as this window knows (read or written last); none if unknown. */
+  currentFile(): { loc: string; content: string } | null {
+    return this.fileAt && this.fileAt.loc === this.locKey ? this.fileAt : null;
+  }
+
+  /** The location now holds `content` (written by this device): remembered, and the host told. */
+  private fileWritten(loc: Location, content: string) {
+    const key = locKeyOf(loc);
+    if (!key) return;
+    if (this.loc === loc) this.fileAt = { loc: key, content };
+    void recordWrote(key, content);
+    this.host.fileWritten?.(key, content);
+  }
+
+  private fileOpened(content: string) {
+    const key = this.locKey;
+    this.fileAt = key ? { loc: key, content } : null;
+  }
   name = 'Bez názvu';
   private timer = 0;
   /** Saves that failed in a row because the device storage was full (retry back-off). */
@@ -482,13 +528,6 @@ export class ProjectStore {
     return this.loc.kind !== 'memory';
   }
 
-  /** Key of the location in the local database. */
-  private get locKey(): string | null {
-    if (this.loc.kind === 'local') return `local:${this.loc.dir}/${this.loc.file}`;
-    if (this.loc.kind === 'drive') return `drive:${this.loc.fileId}`;
-    return null;
-  }
-
   /** Human description of the location (Hub, status bar). */
   get where(): string {
     if (this.loc.kind === 'local') return this.loc.dir;
@@ -497,6 +536,7 @@ export class ProjectStore {
   }
 
   set(loc: Location, name: string) {
+    this.fileAt = null;
     clearTimeout(this.timer);
     this.timer = 0;
     this.loc = loc;
@@ -580,6 +620,7 @@ export class ProjectStore {
           if (!(await syncQueue.enqueue('drive-save', loc.fileId, content, true))) {
             throw new DeviceStorageError();
           }
+          this.fileWritten(loc, content);
         }
         // Another project may have been opened meanwhile: its state is not this save's.
         if (this.loc === loc) {
@@ -683,6 +724,7 @@ export class ProjectStore {
     const content = JSON.stringify(toWrite);
     await writeTextFile(path, content);
     await putDoc({ key, content, version: await fsMtime(path) });
+    this.fileWritten(this.loc.kind === 'local' && this.loc.dir === dir && this.loc.file === file ? this.loc : { kind: 'local', dir, file }, content);
   }
 
   /** The message after a merge: the host's bar, or a dialog. */
@@ -783,6 +825,7 @@ export class ProjectStore {
       const dir = await dirname(path);
       await putDoc({ key: `base:local:${dir}/${file}`, content, version: await fsMtime(path) });
       this.set({ kind: 'local', dir, file }, projectNameFromFile(file));
+      this.fileOpened(content);
     }
     return content;
   }
@@ -841,6 +884,7 @@ export class ProjectStore {
       }
       this.set({ kind: 'drive', fileId, folderId: r.folderId }, projectNameFromFile(r.file.name));
       this.savedAt = Date.parse(r.file.modifiedTime) || Date.now();
+      this.fileOpened(content);
       return content;
     } catch (e) {
       // Offline: the newest content on this device now (E2; a delivery may have merged meanwhile).
@@ -849,6 +893,7 @@ export class ProjectStore {
       const content = now.content ?? before.content;
       if (!content) throw e;
       this.set({ kind: 'drive', fileId, folderId: null }, nameHint || projectNameFromFile(this.name));
+      this.fileOpened(content);
       return content;
     }
   }

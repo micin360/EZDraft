@@ -12,6 +12,7 @@ import { Sidebar } from './sidebar';
 import { Board } from './board';
 import { parseFountain, toFountain } from './fountain';
 import { authorTag } from './identity';
+import { putDoc } from './local/db';
 import { ask, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, setWindowTitle, writeText } from './fileio';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
@@ -444,6 +445,8 @@ const store = new ProjectStore({
   },
   saveConflictCopy: async (p, why) => !!(await saveConflictCopyFile(p, why ?? 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')),
   mergeNotice: (text, conflicts) => showNotice(text, conflicts),
+  // The owner's file now holds this content: the shared project may count it as synchronised (F6b).
+  fileWritten: (loc, content) => cloud.noteFile(loc, content),
 });
 
 const cloud = new CloudController({
@@ -479,8 +482,10 @@ const cloud = new CloudController({
   fileChanged: () => {
     if (!cloud.isGuest) store.changed(store.loc.kind === 'drive' ? 5000 : undefined);
   },
-  saveConflictCopy: async (p) => {
-    const kept = await saveConflictCopyFile(p);
+  locKey: () => store.locKey,
+  currentFile: () => store.currentFile(),
+  saveConflictCopy: async (p, why) => {
+    const kept = await saveConflictCopyFile(p, why);
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
     // state is shown, then sent and saved. Only into the project that was copied; the id from the
     // content that was written.
@@ -814,6 +819,8 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
       await writeTextFile(await join(dir, sanitizeName(name) + '.aidraft.json'), JSON.stringify(copy));
       void notify(`${why} Uložil jsem ji jako samostatný projekt „${sanitizeName(name)}“ (Dokumenty › AIDraft).`);
     } else {
+      // A download can't be checked (a browser may block it): kept on this device too (D-066).
+      await putDoc({ key: `ccopy:${p.share?.pid ?? 'local'}:${Date.now().toString(36)}`, content: JSON.stringify(copy), version: sanitizeName(name) });
       downloadText(sanitizeName(name) + '.aidraft.json', JSON.stringify(copy, null, 2));
     }
     return { name: sanitizeName(name), content: JSON.stringify(copy) };

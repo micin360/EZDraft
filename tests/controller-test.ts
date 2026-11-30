@@ -176,6 +176,14 @@ let duringConflictCopy: (() => Promise<void>) | null = null;
 const savedFiles: Project[] = [];
 let saveOk = true;
 let duringSave: (() => Promise<void> | void) | null = null;
+/** F6b: where the owner's file is, and what it holds as this window knows it (null = unknown). */
+let fileLoc: string | null = 'local:/projekty/Test/Test.aidraft.json';
+let fileAt: string | null = null;
+/** store.ts recordWrote: what this device wrote to the file, as a work print (F6b). */
+async function wroteFile(content: string) {
+  const { workPrint: wp } = await import('../src/cloud/ownersync');
+  await putDoc({ key: `wrote:${fileLoc}`, content: wp(normalizeProject(JSON.parse(content))), version: fileLoc! });
+}
 const host = {
   editor: { getBlocks: () => editorBlocks.map((b) => ({ ...b })), selectionInfo: () => null },
   paperWrap: fakeEl(),
@@ -216,6 +224,9 @@ const host = {
   stateChanged() {},
   setShare() {},
   openHub() {},
+  // main.ts: store.locKey / store.currentFile() – the owner's file (F6b).
+  locKey: () => fileLoc,
+  currentFile: () => (fileLoc && fileAt !== null ? { loc: fileLoc, content: fileAt } : null),
   async saveConflictCopy(pp: Project) {
     conflictCopies.push(clone(pp));
     await duringConflictCopy?.();
@@ -227,6 +238,12 @@ const host = {
   fileChanged() {
     fileChangedCalls++;
     fileOnDisk = clone(local);
+    // main.ts: the store writes the file, records what it wrote and tells the controller (F6b).
+    if (fileLoc) {
+      fileAt = JSON.stringify(fileOnDisk);
+      void wroteFile(fileAt);
+      ctrl.noteFile(fileLoc, fileAt);
+    }
   },
   async saveCurrent(still: () => boolean) {
     await duringSave?.();
@@ -450,7 +467,7 @@ const canvasProject = () => {
 }
 
 // ==================================================================== opening a shared project (openCloud)
-const { db, getDoc, putDoc } = await import('../src/local/db');
+const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { connectivity } = await import('../src/local/connectivity');
 const { FirestoreTransport } = await import('../src/cloud/firestore');
 const alerts: string[] = [];
@@ -602,6 +619,17 @@ connectivity.report(false); // A–D: offline, opened from the local copy
   await ctrl.leave();
 }
 
+// F6b (D-066): a replay of the owner's file needs this device's prints – the shared copy on the device
+// as last synchronised, and the file as this device wrote it (tests from before F6b set them).
+const { workPrint } = await import('../src/cloud/ownersync');
+async function trust(pid: string) {
+  const row = await getDoc(`y:${pid}`);
+  const e = new SyncEngine();
+  if (row?.state) Y.applyUpdate(e.doc, row.state);
+  await putDoc({ key: `synced:${pid}`, content: workPrint(e.read(newProject())), version: fileLoc! });
+  await putDoc({ key: `wrote:${fileLoc}`, content: workPrint(local), version: fileLoc! });
+}
+
 // K3. Owner replays a newer file saved by an OLD app version (no canvas): positions in the document survive
 {
   const pid = 'pK3';
@@ -619,6 +647,7 @@ connectivity.report(false); // A–D: offline, opened from the local copy
   local = normalizeProject(f);
   editorBlocks = clone(local.blocks);
   const posBefore = JSON.stringify([...S.doc.getMap<string>('bpos').entries(), ...S.doc.getMap<string>('btype').entries()]);
+  await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(100);
   const doc = priv.session!.engine.doc;
@@ -692,6 +721,7 @@ const EXPECT = () => ({
   editOffline(local);
   eq('K4: precondition – the offline edit made the section known with only k1', [Object.keys(local.beatBoard.canvas.pos!), Object.keys(local.beatBoard.canvas.type!)], [['k1'], ['k1']]);
   eq('K4: loading the old file stored the marks (IndexedDB + memory)', [marked, memMarks(ctrl, pid)], [[true, true], ['bpos', 'btype']]);
+  await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(150);
   const doc = priv.session!.engine.doc;
@@ -721,6 +751,7 @@ const EXPECT = () => ({
   // K5b. The protection does not stay forever: with the complete file, an offline "back to Scéna" is sent
   setCardTypes(local.beatBoard, ['k2'], 'scene');
   local.rev = { updatedAt: Date.now() + 600_000, version: 9 };
+  await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(150);
   eq('K5b: marks gone -> the owner’s own type removal reaches the document', [priv.session!.engine.doc.getMap('btype').has('k2'), priv.session!.engine.doc.getMap('bpos').size], [false, 3]);
@@ -742,6 +773,7 @@ for (const reload of [true, false]) {
   editorBlocks = clone(local.blocks);
   if (reload) ctrl2.noteLoaded(local);
   saveOk = true;
+  await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl2.openCloud(pid, true);
   await wait(150);
   const s2 = (ctrl2 as unknown as { session: CollabSession }).session;
@@ -759,6 +791,7 @@ for (const reload of [true, false]) {
   await wait(30);
   editOffline(local);
   saveOk = false;
+  await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(150);
   eq('K5a: not saved -> marks kept (IndexedDB + memory)', [await markRows(pid), memMarks(ctrl, pid)], [[true, true], ['bpos', 'btype']]);
@@ -772,6 +805,7 @@ for (const reload of [true, false]) {
   (ctrl3 as unknown as { user: unknown }).user = { uid: 'u1', name: 'Eva', email: '', photo: null };
   local = partial;
   editorBlocks = clone(local.blocks);
+  await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl3.openCloud(pid, true);
   await wait(150);
   const s3 = (ctrl3 as unknown as { session: CollabSession }).session;
@@ -790,6 +824,7 @@ for (const reload of [true, false]) {
   editOffline(local);
   saveOk = true;
   duringSave = () => ctrl.noteLoaded(normalizeProject(oldFile(pid)));
+  await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(150);
   duringSave = null;
@@ -816,6 +851,7 @@ for (const reload of [true, false]) {
   ctrl.noteLoaded(local);
   await wait(30);
   editOffline(local);
+  await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(100);
   connectivity.report(true);
@@ -847,6 +883,7 @@ for (const how of ['leave', 'switch'] as const) {
           showOtherProject(); // another project is open now (not shared)
         };
   savedFiles.length = 0;
+  await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(150);
   duringSave = null;
@@ -868,6 +905,7 @@ for (const missing of ['type', 'pos'] as const) {
   editOffline(local);
   const movedK1 = JSON.stringify(local.beatBoard.canvas.pos!.k1);
   saveOk = false; // keep the marks: this test is about what gets marked and protected
+  await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(150);
   saveOk = true;
@@ -884,6 +922,7 @@ for (const missing of ['type', 'pos'] as const) {
   ctrl.noteLoaded(local);
   await wait(30);
   savedFiles.length = 0;
+  await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(150);
   eq('K5h: no marks -> no extra save of the file', [await markRows(pid), savedFiles.length], [[false, false], 0]);
@@ -920,6 +959,7 @@ for (const missing of ['type', 'pos'] as const) {
     ctrl.noteLoaded(local);
     await wait(30);
     editOffline(local);
+    await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
     await ctrl.openCloud(pid, true);
     await wait(150);
     eq('K9: marks can’t be stored – the colleagues’ positions / types still survive', canvasOf(priv.session!.engine.doc), EXPECT());
@@ -971,6 +1011,7 @@ for (const failRead of [true, false]) {
   breakBase = failRead;
   alerts.length = 0;
   pushCalls = 0;
+  await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   breakBase = false;
   if (failRead) {
@@ -1660,11 +1701,14 @@ async function colleagueChange(edit: (cp: Project) => void) {
     cp.notes.push({ id: 'cn1', blockId: 'x1', start: 0, end: 4, quote: 'EXT.', tag: 'tfix', text: 'poznámka kolegy 2', author: 'Jan', created: '', draft: '', resolved: false, replies: [] });
   });
   eq('M1: the colleague’s change is shown and the owner’s file is saved', [local.blocks.some((b) => b.id === 'c1'), fileChangedCalls > 0, !!(fileOnDisk as Project | null)?.blocks.some((b) => b.id === 'c1')], [true, true, true]);
+  await ctrl.synced();
+  await wait(50);
   await ctrl.leave();
   // Later: the owner opens the FILE (signed out / offline), edits it, then the shared project again.
   const file = normalizeProject(clone((fileOnDisk as Project | null) ?? ownerOf(pid)));
   file.blocks.push({ id: 'o1', type: 'action', text: 'Offline úprava vlastníka.' });
   file.rev = { updatedAt: Date.now() + 600_000, version: 9 };
+  await wroteFile(JSON.stringify(file)); // the offline edit saved by this device
   local = file;
   editorBlocks = clone(file.blocks);
   ctrl.noteLoaded(file);
@@ -1812,6 +1856,197 @@ async function colleagueChange(edit: (cp: Project) => void) {
   await ctrl.openCloud(pid, true);
   eq('M8: shared copy newer – shown, and the file is saved with it after the opening', [local.blocks[1].text, fileChangedCalls, (fileOnDisk as Project | null)?.blocks[1].text], ['Jana čeká na vlak.', 1, 'Jana čeká na vlak.']);
   await ctrl.leave();
+}
+
+// ------------------------------------------------------------------ F6b (D-066): decided by content
+{
+  const { workPrint: wp } = await import('../src/cloud/ownersync');
+  const B0 = () => {
+    const f = sharedProject();
+    return f;
+  };
+  /** The shared copy on this device (y:) = `shared`; the device's prints; the open file = `file`. */
+  async function setup(pid: string, shared: Project, file: Project, prints: { synced?: Project | null; syncedLoc?: string; wrote?: Project | null }) {
+    await deleteDocs(`synced:${pid}`, `wrote:${fileLoc}`);
+    await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(seeded(shared).doc) });
+    await cacheShare(pid, 'owner');
+    if (prints.synced) await putDoc({ key: `synced:${pid}`, content: wp(prints.synced), version: prints.syncedLoc ?? fileLoc! });
+    if (prints.wrote) await putDoc({ key: `wrote:${fileLoc}`, content: wp(prints.wrote), version: fileLoc! });
+    file.share = { pid, owner: 'u1' };
+    local = normalizeProject(clone(file));
+    editorBlocks = clone(local.blocks);
+    ctrl.noteLoaded(local);
+    fileAt = null;
+    conflictCopies.length = 0;
+    conflictOk = true;
+    fileChangedCalls = 0;
+    await wait(20);
+  }
+  const has = (d: string, id: string) => d.includes(`"${id}"`);
+  const withBlock = (p: Project, id: string, text: string) => {
+    const q = clone(p);
+    q.blocks.push(B(id, 'action', text));
+    return q;
+  };
+
+  // F1. Only the file changed and it is what this device wrote – replayed, even though it is OLDER
+  {
+    const pid = 'pF1';
+    const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
+    file.rev = { updatedAt: 1, version: 1 }; // older than the shared copy on the device
+    await setup(pid, B0(), file, { synced: B0(), wrote: file });
+    const q0 = await outbox(pid);
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    const d = dump(priv.session!.engine.doc);
+    eq('F6b F1: only the file changed (this device wrote it) -> replayed although older, queued, no copy', [has(d, 'o1'), (await outbox(pid)) > q0, conflictCopies.length], [true, true, 0]);
+    await ctrl.leave();
+  }
+  // F2. Only the shared copy changed – shown, nothing of the file replayed, even though the file is NEWER
+  {
+    const pid = 'pF2';
+    const shared = withBlock(B0(), 'c1', 'Odstavec kolegy.');
+    shared.notes = [];
+    const file = B0();
+    file.rev = { updatedAt: Date.now() + 600_000, version: 9 };
+    await setup(pid, shared, file, { synced: B0(), wrote: file });
+    const before = await stored(pid);
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('F6b F2: only the shared copy changed -> shown (colleague block in, deleted note gone), document unchanged, no copy', [local.blocks.some((b) => b.id === 'c1'), local.notes.length, dump(priv.session!.engine.doc) === before, conflictCopies.length, fileChangedCalls > 0], [true, 0, true, 0, true]);
+    await ctrl.synced();
+    await wait(50);
+    eq('F6b F2: the saved file is the shared state -> remembered as synchronised', (await getDoc(`synced:${pid}`))?.content, wp(local));
+    await ctrl.leave();
+  }
+  // F3. Both changed – the file kept as a conflict copy (with its edit), the shared state shown, recorded
+  {
+    const pid = 'pF3';
+    const shared = withBlock(B0(), 'c1', 'Odstavec kolegy.');
+    const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
+    await setup(pid, shared, file, { synced: B0(), wrote: file });
+    recordCopies = true;
+    let roDuring: boolean | null = null;
+    duringConflictCopy = async () => {
+      roDuring = readOnly;
+    };
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    duringConflictCopy = null;
+    recordCopies = false;
+    eq('F6b F3: read-only while the copy is saved (nothing typed is lost), editable after', [roDuring, readOnly], [true, false]);
+    const d = dump(priv.session!.engine.doc);
+    eq('F6b F3: both changed -> 1 conflict copy with the owner\'s edit; shared shown; the edit not in the document; the copy recorded and sent', [conflictCopies.length, conflictCopies[0]?.blocks.some((b) => b.id === 'o1'), local.blocks.some((b) => b.id === 'c1'), has(d, 'o1'), (local.mergeConflicts ?? []).some((c) => c.kind === 'copy'), priv.session!.engine.doc.getMap('conflicts').size > 0], [1, true, true, false, true, true]);
+    await ctrl.leave();
+  }
+  // F4. Both changed and the copy fails – the own version stays, nothing of the device deleted
+  {
+    const pid = 'pF4';
+    const shared = withBlock(B0(), 'c1', 'Odstavec kolegy.');
+    const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
+    await setup(pid, shared, file, { synced: B0(), wrote: file });
+    const before = await stored(pid);
+    const syncedBefore = (await getDoc(`synced:${pid}`))?.content;
+    conflictOk = false;
+    const ok = await ctrl.openCloud(pid, true);
+    await wait(100);
+    conflictOk = true;
+    eq('F6b F4: copy failed -> not opened, own version shown, local shared copy and print kept, file not saved', [ok, local.blocks.some((b) => b.id === 'o1'), local.blocks.some((b) => b.id === 'c1'), (await stored(pid)) === before, (await getDoc(`synced:${pid}`))?.content === syncedBefore, fileChangedCalls, priv.session === null, readOnly], [false, true, false, true, true, 0, true, false]);
+  }
+  // F5. No print (first opening after the update) and the file differs, older – a copy, nothing lost
+  {
+    const pid = 'pF5';
+    const shared = withBlock(B0(), 'c1', 'Odstavec kolegy.');
+    const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
+    file.rev = { updatedAt: 1, version: 1 };
+    await setup(pid, shared, file, {});
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('F6b F5: no print, the file differs (older) -> conflict copy with its edit, shared shown', [conflictCopies.length, conflictCopies[0]?.blocks.some((b) => b.id === 'o1'), local.blocks.some((b) => b.id === 'c1')], [1, true, true]);
+    await ctrl.leave();
+  }
+  // F6. Only the conflict list differs – no copy, the lists joined and sent
+  {
+    const pid = 'pF6';
+    const file = B0();
+    file.mergeConflicts = [{ id: 'mcf6a1', state: 'open', kind: 'value', place: { col: 'f', item: 'meta', field: 'title' }, kept: 'A', other: 'B' }];
+    await setup(pid, B0(), file, {});
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('F6b F6: only the conflict list differs -> no copy, the record kept and sent', [conflictCopies.length, (local.mergeConflicts ?? []).some((c) => c.id === 'mcf6a1'), priv.session!.engine.doc.getMap('conflicts').has('mcf6a1')], [0, true, true]);
+    await ctrl.synced();
+    await wait(50);
+    eq('F6b F6: the joined list saved to the file (the same work) -> remembered as synchronised', (await getDoc(`synced:${pid}`))?.content, wp(B0()));
+    await ctrl.leave();
+  }
+  // F7. The file came from elsewhere (another device / a backup): not what this device wrote -> a copy
+  {
+    const pid = 'pF7';
+    const file = withBlock(B0(), 'o1', 'Ze zálohy.');
+    await setup(pid, B0(), file, { synced: B0(), wrote: B0() });
+    const before = await stored(pid);
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('F6b F7: only the file changed but not by this device -> conflict copy, the document unchanged', [conflictCopies.length, dump(priv.session!.engine.doc) === before], [1, true]);
+    await ctrl.leave();
+  }
+  // F8. Save as: the print belongs to another location -> never a replay of the old file
+  {
+    const pid = 'pF8';
+    const file = withBlock(B0(), 'o1', 'Starý soubor.');
+    await setup(pid, B0(), file, { synced: B0(), syncedLoc: 'local:/jinde/Jinde.aidraft.json', wrote: file });
+    const before = await stored(pid);
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('F6b F8: a print of another location -> copy, the document unchanged', [conflictCopies.length, dump(priv.session!.engine.doc) === before], [1, true]);
+    await ctrl.leave();
+  }
+  // F9. The print is written only when the file is the shared state; another location / project never
+  {
+    const pid = 'pF9';
+    await setup(pid, B0(), B0(), {});
+    fileAt = JSON.stringify(local);
+    await ctrl.openCloud(pid, true);
+    await ctrl.synced();
+    await wait(50);
+    eq('F6b F9: the opened file is the shared state -> print written for this location', [(await getDoc(`synced:${pid}`))?.content === wp(local), (await getDoc(`synced:${pid}`))?.version], [true, fileLoc]);
+    await deleteDocs(`synced:${pid}`);
+    ctrl.noteFile('local:/jinde/Jinde.aidraft.json', JSON.stringify(local));
+    ctrl.noteFile(fileLoc!, JSON.stringify(withBlock(local, 'zz', 'Jiný obsah.')));
+    await ctrl.synced();
+    eq('F6b F9: another location / content that isn\'t the shared state -> nothing written', !!(await getDoc(`synced:${pid}`)), false);
+    // The local shared copy can't be stored -> no print
+    const put = db.docs.put.bind(db.docs);
+    (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('y:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+    ctrl.noteFile(fileLoc!, JSON.stringify(local));
+    await ctrl.synced();
+    (db.docs as unknown as { put: unknown }).put = put;
+    eq('F6b F9: the local shared copy not stored -> no print', !!(await getDoc(`synced:${pid}`)), false);
+    await ctrl.leave();
+    ctrl.noteFile(fileLoc!, JSON.stringify(local));
+    await ctrl.synced();
+    eq('F6b F9: no session -> no print', !!(await getDoc(`synced:${pid}`)), false);
+    fileAt = null;
+  }
+  // F10. A file saved by an old version (no canvas) that otherwise is the shared state: the same, no copy
+  {
+    const pid = 'pF10';
+    const shared = teamCanvas();
+    const file = clone(shared);
+    delete (file.beatBoard as { canvas?: unknown }).canvas;
+    await setup(pid, shared, file, {});
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('F6b F10: old file without the canvas, otherwise the shared state -> no copy, canvas kept', [conflictCopies.length, Object.keys(local.beatBoard.canvas.pos ?? {}).sort()], [0, ['k1', 'k2', 'k3']]);
+    await ctrl.leave();
+  }
+  // F12. Sharing ended: the print forgotten with the local copy
+  {
+    const { CollabSession: CS } = await import('../src/cloud/session');
+    await putDoc({ key: 'synced:pF12', content: 'x', version: fileLoc! });
+    await CS.forget('pF12');
+    eq('F6b F12: forget drops the print', !!(await getDoc('synced:pF12')), false);
+  }
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

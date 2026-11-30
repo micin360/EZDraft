@@ -60,11 +60,14 @@ export async function getDoc(key: string): Promise<DocRow | undefined> {
   }
 }
 
-export async function putDoc(row: Omit<DocRow, 'updatedAt'> & { updatedAt?: number }) {
+/** Stores a row; false when the storage failed (callers that must know check it). */
+export async function putDoc(row: Omit<DocRow, 'updatedAt'> & { updatedAt?: number }): Promise<boolean> {
   try {
     await db.docs.put({ ...row, updatedAt: row.updatedAt ?? Date.now() });
+    return true;
   } catch {
     /* storage unavailable – the project file still has everything */
+    return false;
   }
 }
 
