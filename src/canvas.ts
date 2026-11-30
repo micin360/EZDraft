@@ -290,3 +290,18 @@ export function newCardAt(b: BeatBoardData, at: Pt, laneId: string): Beat {
 export function beatColor(b: BeatBoardData, beat: Beat): string {
   return beat.color || b.lanes.find((l) => l.id === beat.laneId)?.color || LANE_COLORS[0];
 }
+
+/** Why the canvas is left: another Beat Board view, another part of the app, another project. */
+export type LeaveReason = 'mode' | 'view' | 'project';
+
+/**
+ * What happens to „Vybrat“ when the canvas is left (D-067): nothing unless it is on and the canvas
+ * was shown; 'keep' / 'off' as set; another project -> off without a question; otherwise asked – at
+ * most once per time it was turned on (`asked`).
+ */
+export function selectOnLeave(s: { on: boolean; shown: boolean; asked: boolean; policy: 'ask' | 'off' | 'keep'; reason: LeaveReason }): 'none' | 'off' | 'ask' {
+  if (!s.on || !s.shown) return 'none';
+  if (s.reason === 'project' || s.policy === 'off') return 'off';
+  if (s.policy === 'keep' || s.asked) return 'none';
+  return 'ask';
+}

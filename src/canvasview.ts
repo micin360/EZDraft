@@ -36,10 +36,14 @@ import {
   visibleIds,
   wheelViewport,
   zoomAt,
+  selectOnLeave,
+  type LeaveReason,
 } from './canvas';
 import { Gestures, GestureEnv, Intent, PointerKind, PointerSample } from './gesture';
 import type { SceneInfo } from './scenes';
 import { MenuItem, showContextMenu } from './contextmenu';
+import { getSetting } from './settings';
+import { askSelectLeave, dismissSelectLeave } from './settingsview';
 
 /** What the canvas may use from the Beat Board (implemented by BeatBoard). */
 export interface BoardHost {
@@ -117,6 +121,8 @@ export class CanvasView {
   /** „Vybrat“ (D-061 C1): one finger on empty space draws a lasso, taps add to the selection. */
   private selectBtn: HTMLButtonElement;
   private selectMode = false;
+  /** The leaving question was asked since „Vybrat“ was turned on (asked at most once, D-067). */
+  private selectAsked = false;
   private hintEl: HTMLElement;
   private emptyEl: HTMLElement;
   private live: HTMLElement;
@@ -222,6 +228,8 @@ export class CanvasView {
   /** Shows the canvas (first time for this project: everything in view + a one-time hint). */
   show(revealId: string | null) {
     this.shown = true;
+    // Back on the canvas: the question about leaving it is moot.
+    dismissSelectLeave();
     const d = this.host.data();
     const first = !d.view.canvas;
     this.render();
@@ -234,7 +242,22 @@ export class CanvasView {
     } else if (revealId) this.reveal(revealId);
   }
 
-  hide() {
+  /** The canvas is left (`reason`): see selectOnLeave for „Vybrat“ (D-067). */
+  hide(reason: LeaveReason = 'view') {
+    const was = this.shown;
+    const leave = selectOnLeave({ on: this.selectMode, shown: was, asked: this.selectAsked, policy: getSetting('canvasSelectLeave'), reason });
+    if (leave === 'off') this.setSelectMode(false);
+    else if (leave === 'ask') {
+      this.selectAsked = true;
+      // After the caller's own step (focus in the editor …): the bar never takes the focus anyway.
+      setTimeout(() => {
+        // Turned off or back on the canvas meanwhile: nothing to ask.
+        if (!this.selectMode || this.shown) return;
+        askSelectLeave((choice) => {
+          if (choice === 'off') this.setSelectMode(false);
+        });
+      });
+    }
     this.shown = false;
     this.hintEl.hidden = true;
     cancelAnimationFrame(this.frame);
@@ -556,6 +579,8 @@ export class CanvasView {
 
   /** „Vybrat“ on / off: stays on until turned off again or Esc (D-061). */
   private setSelectMode(on: boolean) {
+    if (on && !this.selectMode) this.selectAsked = false;
+    if (!on) dismissSelectLeave();
     this.selectMode = on;
     this.selectBtn.setAttribute('aria-pressed', String(on));
     this.el.classList.toggle('select-mode', on);

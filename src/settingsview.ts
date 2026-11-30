@@ -1,0 +1,157 @@
+/**
+ * The „Nastavení“ dialog (D-067): preferences of this device – the author's name and what happens to
+ * „Vybrat“ when the canvas is left – applied at once. And the bar asking about „Vybrat“ on leaving the
+ * canvas (non-modal, no time limit).
+ */
+import { getSetting, setSetting, type SelectLeave } from './settings';
+import { getAuthor, setAuthor } from './identity';
+
+let dlg: HTMLDialogElement | null = null;
+
+const CHOICES: [SelectLeave, string, string][] = [
+  ['ask', 'Zeptat se', 'Pruh dole nabídne vypnutí (nejvýš jednou za zapnutí).'],
+  ['off', 'Vždy vypnout', 'Při odchodu z plátna se „Vybrat“ vypne.'],
+  ['keep', 'Nechat zapnuté', 'Režim zůstane zapnutý i po návratu na plátno.'],
+];
+
+function build(): HTMLDialogElement {
+  const d = document.createElement('dialog');
+  d.className = 'settings-dialog';
+  d.setAttribute('aria-labelledby', 'set-title');
+  // Static markup only – the name goes in through .value.
+  d.innerHTML = `
+    <form method="dialog" class="set-form">
+      <header class="set-head">
+        <h2 id="set-title">Nastavení</h2>
+        <button class="btn icon" value="close" aria-label="Zavřít nastavení">×</button>
+      </header>
+      <div class="set-body">
+        <section class="set-sec" aria-labelledby="set-h-author">
+          <h3 id="set-h-author">Autor</h3>
+          <label class="set-field">
+            <span>Vaše jméno</span>
+            <input type="text" name="author" maxlength="100" autocomplete="name" aria-describedby="set-author-hint">
+          </label>
+          <p id="set-author-hint" class="muted small">Zobrazí se u vašich poznámek, komentářů a v seznamu konfliktů; uvidí ho tým. Prázdné pole = bez jména.</p>
+        </section>
+        <section class="set-sec" aria-labelledby="set-h-canvas">
+          <h3 id="set-h-canvas">Plátno Beat Boardu</h3>
+          <fieldset class="set-radios">
+            <legend>Když opustíte plátno se zapnutým „Vybrat“</legend>
+            ${CHOICES.map(
+              ([v, title, hint]) =>
+                `<label class="set-radio"><input type="radio" name="selectLeave" value="${v}"><span><b>${title}</b><small>${hint}</small></span></label>`,
+            ).join('')}
+          </fieldset>
+        </section>
+        <p class="set-error" role="alert" hidden>Nastavení se v tomto zařízení nepodařilo uložit (úložiště prohlížeče je plné nebo nedostupné) – platí do zavření aplikace.</p>
+      </div>
+      <footer class="set-foot">
+        <span class="muted small">Platí jen na tomto zařízení.</span>
+        <button class="btn primary" value="close">Hotovo</button>
+      </footer>
+    </form>`;
+  const err = d.querySelector<HTMLElement>('.set-error')!;
+  const stored = (ok: boolean) => {
+    if (!ok) err.hidden = false;
+  };
+  const author = d.querySelector<HTMLInputElement>('input[name="author"]')!;
+  const saveAuthor = () => {
+    if (author.value.trim() !== getAuthor()) {
+      setAuthor(author.value);
+      stored(getAuthor() === author.value.trim());
+    }
+  };
+  author.addEventListener('change', saveAuthor);
+  d.addEventListener('close', saveAuthor);
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="selectLeave"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) stored(setSetting('canvasSelectLeave', r.value as SelectLeave));
+    });
+  }
+  // A click on the backdrop closes it (like the other dialogs).
+  d.addEventListener('click', (e) => e.target === d && d.close());
+  document.body.append(d);
+  return d;
+}
+
+/** Opens the settings (Soubor ▾ → Nastavení…, Ctrl+, , ⚙ in the Hub); always filled with what is stored now. */
+export function openSettings(focus?: 'selectLeave') {
+  dlg ??= build();
+  const d = dlg;
+  if (d.open) return;
+  d.querySelector<HTMLElement>('.set-error')!.hidden = true;
+  d.querySelector<HTMLInputElement>('input[name="author"]')!.value = getAuthor();
+  const cur = getSetting('canvasSelectLeave');
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="selectLeave"]')) r.checked = r.value === cur;
+  d.showModal();
+  if (focus === 'selectLeave') d.querySelector<HTMLInputElement>('input[name="selectLeave"]:checked')?.focus();
+  else d.querySelector<HTMLInputElement>('input[name="author"]')?.focus();
+}
+
+// ------------------------------------------------------------------ the bar about „Vybrat“
+
+let bar: HTMLElement | null = null;
+let answer: ((choice: 'off' | 'keep' | null) => void) | null = null;
+
+function buildBar(): HTMLElement {
+  const b = document.createElement('div');
+  b.className = 'notice notice-info select-notice';
+  b.setAttribute('role', 'group');
+  b.setAttribute('aria-label', 'Režim Vybrat');
+  b.hidden = true;
+  b.innerHTML = `
+    <span class="notice-text" role="status">Na plátně zůstal zapnutý režim „Vybrat“. Vypnout ho?</span>
+    <label class="notice-check"><input type="checkbox"> Zapamatovat si volbu</label>
+    <button type="button" class="btn primary" data-choice="off">Vypnout</button>
+    <button type="button" class="btn" data-choice="keep">Nechat zapnuté</button>
+    <button type="button" class="btn" data-choice="settings">Nastavení</button>
+    <button type="button" class="btn icon" data-choice="close" aria-label="Zavřít hlášení">×</button>`;
+  const remember = b.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  b.addEventListener('click', (e) => {
+    const c = (e.target as HTMLElement).closest<HTMLElement>('[data-choice]')?.dataset.choice;
+    if (!c) return;
+    if (c === 'settings') {
+      openSettings('selectLeave');
+      return;
+    }
+    const choice = c === 'off' || c === 'keep' ? c : null;
+    if (choice && remember.checked) setSetting('canvasSelectLeave', choice);
+    finish(choice);
+  });
+  b.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      finish(null);
+    }
+  });
+  // Above the status bar, like the merge notice.
+  const status = document.getElementById('statusbar');
+  if (status?.parentElement) status.parentElement.insertBefore(b, status);
+  else document.body.append(b);
+  return b;
+}
+
+function finish(choice: 'off' | 'keep' | null) {
+  if (bar) bar.hidden = true;
+  const a = answer;
+  answer = null;
+  a?.(choice);
+}
+
+/**
+ * Shows the bar (focus stays where the user went); `onAnswer` gets 'off', 'keep' or null (closed /
+ * dismissed – nothing changes). A bar still shown is replaced.
+ */
+export function askSelectLeave(onAnswer: (choice: 'off' | 'keep' | null) => void) {
+  bar ??= buildBar();
+  if (answer) finish(null);
+  bar.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked = false;
+  answer = onAnswer;
+  bar.hidden = false;
+}
+
+/** Back on the canvas (or the mode turned off there): the question is gone, nothing changes. */
+export function dismissSelectLeave() {
+  if (answer || (bar && !bar.hidden)) finish(null);
+}
