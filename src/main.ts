@@ -471,6 +471,11 @@ const store: ProjectStore = new ProjectStore({
     refresh(); // what was typed into the project before it is saved
     return null;
   },
+  // Renamed in another window (#52): the backup records the new location; the user is told.
+  locationMoved: (name) => {
+    scheduleAutosave();
+    showNotice(`Projekt byl v jiném okně přejmenován na „${name}“.`, 0);
+  },
 }, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
 
 // ------------------------------------------------------------------ project edited in another window (D-071)

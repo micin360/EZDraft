@@ -27,7 +27,7 @@ globalThis.fetch = (() => {
 const { connectivity } = await import('../src/local/connectivity');
 const { db, getDoc, putDoc } = await import('../src/local/db');
 const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
-const { lockApiFrom, lockName, NO_ANSWER, ProjectLocks } = await import('../src/local/projectlock');
+const { IoBusy, localLockKey, lockApiFrom, lockName, NO_ANSWER, ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore, StaleOpen } = await import('../src/store');
 type DriveIO = import('../src/store').DriveIO;
 type QueueItem = import('../src/local/db').QueueItem;
@@ -199,6 +199,45 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   eq('PL6: an error under the io lock releases it', await Promise.race([x.withIo('k', async () => 'ran'), wait(200).then(() => 'blocked')]), 'ran');
   const none = new ProjectLocks(null, null);
   eq('PL7: no Web Locks -> not supported, everything allowed', [none.supported, await none.acquire('k'), await none.heldElsewhere('k')], [false, true, false]);
+}
+
+// ==================================================================== LL (#52): a local file's short lock
+{
+  const k = localLockKey;
+  eq('LL1: one file written differently -> one key (separators, case, NFC/NFD, //, ., .., \\\\?\\)', [
+    k('C:\\Dok\\Scénář', 'Scénář.aidraft.json'),
+    k('c:/dok//./x/../Scénář/', 'scénář.aidraft.json'),
+    k('C:\\Dok\\Sc\u00e9n\u00e1\u0159', 'Sc\u0065\u0301n\u00e1\u0159.aidraft.json'),
+    k('\\\\?\\C:\\Dok\\Scénář', 'Scénář.aidraft.json'),
+  ].every((x, _i, a) => x === a[0]), true);
+  eq('LL2: the key of a path', [k('/home/a/P', 'P.aidraft.json'), k('\\\\server\\share\\P', 'P.json'), k('\\\\?\\UNC\\server\\share\\P', 'P.json')], ['local:/home/a/p/p.aidraft.json', 'local://server/share/p/p.json', 'local://server/share/p/p.json']);
+  eq('LL3: different files stay different', [k('/a/b', 'cX') !== k('/a/bc', 'X'), k('/a', 'X') !== k('/a', 'Y'), k('/a/b', 'X') !== k('/b/a', 'X')], [true, true, true]);
+  eq('LL4: the io lock name of a local file', lockName.io(k('/a', 'X.json')), 'aidraft:io:local:/a/x.json');
+
+  const x = new ProjectLocks(hub.client('lx'), bus.client('lx'));
+  const y = new ProjectLocks(hub.client('ly'), bus.client('ly'));
+  let release!: () => void;
+  const held = x.withIo('local:/f', () => new Promise<void>((r) => (release = r)));
+  await wait(0);
+  const t0 = Date.now();
+  const busy = await y.withIo('local:/f', async () => 'ran', 60).catch((e) => e);
+  eq('LL5: waiting longer than waitMs -> IoBusy, not run', [busy instanceof IoBusy, Date.now() - t0 >= 50], [true, true]);
+  const later = y.withIo('local:/f', async () => 'ran', 1000);
+  release();
+  await held;
+  eq('LL6: freed in time -> runs; a failed wait left no lock behind', [await later, hub.holder(lockName.io('local:/f'))], ['ran', undefined]);
+  eq('LL7: an error of fn is passed on (not IoBusy)', await y.withIo('local:/f', async () => { throw new Error('vlastní'); }, 500).catch((e) => (e instanceof IoBusy ? 'busy' : (e as Error).message)), 'vlastní');
+
+  const got: unknown[] = [];
+  y.setMoved((key, to) => void got.push([key, to]));
+  x.setMoved(() => void got.push('self'));
+  x.moved('local:/old/p.json', { dir: '/new', file: 'q.json', name: 'q' });
+  bus.client('lz').post({ t: 'moved', key: 'local:/bad', req: 'z', to: { dir: '/n' } }); // malformed: ignored
+  bus.client('lz').post({ t: 'moved', key: 'local:/bad', req: 'z' });
+  await wait(10);
+  eq('LL8: moved reaches the other windows (not the sender); a malformed one is ignored', got, [['local:/old/p.json', { dir: '/new', file: 'q.json', name: 'q' }]]);
+  const none = new ProjectLocks(null, null);
+  eq('LL9: without Web Locks: withIo runs directly, moved sends nothing', [await none.withIo('local:/f', async () => 'ran', 10), (none.moved('k', { dir: '', file: '', name: '' }), 'ok')], ['ran', 'ok']);
 }
 
 // ==================================================================== DL: two windows, one Drive project

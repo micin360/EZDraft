@@ -9,6 +9,7 @@
 import './offline-setup';
 import { newProject, normalizeProject, Project } from '../src/types';
 import { parseFountain } from '../src/fountain';
+import { FakeBusHub, FakeLockHub } from './fakes/locks';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 
@@ -28,6 +29,12 @@ let clock = 1000;
 /** Writes keep the file's previous mtime (test-only: a coarse file system, e.g. FAT – 2 s). */
 let freezeMtime = false;
 const dialogs: string[] = [];
+/** The next matching write waits until released (test-only: another window runs meanwhile, #52). */
+let writeGate: { when: (path: string, text: string) => boolean; reached: () => void; release: Promise<void> } | null = null;
+/** Runs once right after the next stat (test-only: another program writes between the time check and the write). */
+let onStat: ((path: string) => void) | null = null;
+/** A write into a folder that doesn't exist fails, as on a real disk (test-only, #52). */
+let strictParents = false;
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+/g, '/');
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -50,6 +57,15 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         if (failWrites.has(target)) throw new Error('zápis selhal');
         const text = dec.decode(args as unknown as Uint8Array);
         if ([...failContent].some((t) => text.includes(t))) throw new Error('zápis selhal');
+        const gate = writeGate;
+        if (gate?.when(target, text)) {
+          writeGate = null;
+          gate.reached();
+          await gate.release;
+        }
+        const opts = JSON.parse(options!.headers!.options ?? 'null') as { create?: boolean } | null;
+        if (opts?.create === false && !files.has(target)) throw new Error(`soubor neexistuje: ${target}`);
+        if (strictParents && !dirs.has(target.replace(/\/[^/]*$/, ''))) throw new Error(`složka neexistuje: ${target}`);
         files.set(target, text);
         mtimes.set(target, freezeMtime && mtimes.has(target) ? mtimes.get(target)! : ++clock);
         return;
@@ -75,9 +91,14 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
       }
       case 'plugin:fs|exists':
         return files.has(p) || dirs.has(p);
-      case 'plugin:fs|stat':
+      case 'plugin:fs|stat': {
         if (!files.has(p)) throw new Error(`soubor neexistuje: ${p}`);
-        return { isFile: true, isDirectory: false, isSymlink: false, size: files.get(p)!.length, mtime: mtimes.get(p) ?? 0, atime: null, birthtime: null, readonly: false };
+        const st = { isFile: true, isDirectory: false, isSymlink: false, size: files.get(p)!.length, mtime: mtimes.get(p) ?? 0, atime: null, birthtime: null, readonly: false };
+        const after = onStat;
+        onStat = null;
+        after?.(p);
+        return st;
+      }
       case 'plugin:fs|mkdir':
         if (failMkdir) throw new Error('disk je jen pro čtení');
         if (mkdirGate) await mkdirGate;
@@ -109,8 +130,9 @@ globalThis.fetch = (() => {
 
 const { connectivity } = await import('../src/local/connectivity');
 const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
-const { syncQueue } = await import('../src/local/syncqueue');
-const { ProjectStore, deliverDriveSnapshot, opensAsProjectFile, projectNameFromFile, sanitizeName, storeDeviceOnly, StaleOpen } = await import('../src/store');
+const { syncQueue, SyncQueue } = await import('../src/local/syncqueue');
+const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
+const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, projectNameFromFile, sanitizeName, storeDeviceOnly, StaleOpen } = await import('../src/store');
 type StoreSnapshot = import('../src/store').StoreSnapshot;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
@@ -1932,6 +1954,275 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await store.save();
   const saved = files.get(pathOf('Cteni'))!;
   eq('F9 W11: a write while opening is kept (read again), the own edit added', [saved.includes('Zapsal jiný program.'), saved.includes('Moje úprava.'), saved.includes('Původní text.')], [true, true, false]);
+}
+
+// ==================================================================== #52: a local file written under a short lock between windows
+// Two windows = two stores with their own lock client (fake Web Locks + BroadcastChannel) over one
+// fake disk and IndexedDB. A gate holds a window's write: the other window runs meanwhile.
+{
+  const lh = new FakeLockHub();
+  const lb = new FakeBusHub();
+  type W = { id: string; shown: Project; merges: number; notices: string[]; moved: string[]; store: InstanceType<typeof ProjectStore> };
+  const win = (id: string, locks = true): W => {
+    const w = { id, shown: newProject(), merges: 0, notices: [], moved: [] } as unknown as W;
+    w.store = new ProjectStore(
+      {
+        project: () => w.shown,
+        changed() {},
+        setRev(rev) {
+          w.shown.rev = rev;
+        },
+        applyMerged(_s, m) {
+          w.merges++;
+          w.shown = m;
+        },
+        mergeNotice: (t) => void w.notices.push(t),
+        locationMoved: (name) => void w.moved.push(name),
+      },
+      undefined,
+      { locks: locks ? new ProjectLocks(lh.client(id), lb.client(id)) : null, queue: new SyncQueue(), localIoWaitMs: 150 },
+    );
+    return w;
+  };
+  const type = (w: W, text: string) => {
+    w.shown = { ...w.shown, blocks: [...w.shown.blocks, { id: `l${++clock}`, type: 'action', text }] };
+    w.store.changed();
+  };
+  const n = (c: string | undefined, t: string) => (c ? (JSON.parse(c) as Project).blocks.filter((b) => b.text === t).length : 0);
+  const shows = (w: W, t: string) => w.shown.blocks.filter((b) => b.text === t).length;
+  const TIMEOUT = 'TIMEOUT';
+  const within = <T>(p: Promise<T>, ms = 2000): Promise<T | typeof TIMEOUT> => Promise.race([p, wait(ms).then(() => TIMEOUT as typeof TIMEOUT)]);
+  const settled = async (p: Promise<unknown>) => Promise.race([p.then(() => true, () => true), wait(0).then(() => false)]);
+  function gateWrite(when: (path: string, text: string) => boolean) {
+    let reached!: () => void;
+    let release!: () => void;
+    const atWrite = new Promise<void>((r) => (reached = r));
+    writeGate = { when, reached, release: new Promise<void>((r) => (release = r)) };
+    return { atWrite, release };
+  }
+  async function openIn(w: W, path: string) {
+    w.shown = normalizeProject(JSON.parse(await w.store.openLocal(path)));
+  }
+  async function bothOpen(path: string, a: W, b: W, title = 'Soubeh') {
+    failWrites.clear();
+    writeFile(path, JSON.stringify(projectNamed(title, 'Základ.')));
+    await openIn(a, path);
+    await openIn(b, path);
+  }
+  /** A stops at its write (after its time check), B saves meanwhile; then A goes on. */
+  async function race(path: string, a: W, b: W, ta: string, tb: string) {
+    type(a, ta);
+    type(b, tb);
+    const g = gateWrite((p, t) => p === path && t.includes(ta));
+    const pA = a.store.save();
+    const reached = (await within(g.atWrite)) !== TIMEOUT;
+    const pB = b.store.save();
+    await wait(30);
+    const bEarly = await settled(pB);
+    g.release();
+    const r = await within(Promise.all([pA, pB]));
+    return { reached, bEarly, r };
+  }
+
+  // L1: two windows save at the same moment – nothing is lost, the second one merges
+  {
+    const A = win('LA');
+    const B = win('LB');
+    const path = pathOf('Soubeh');
+    await bothOpen(path, A, B);
+    const l1 = await race(path, A, B, 'Souběh A.', 'Souběh B.');
+    const f1 = files.get(path);
+    eq('#52 L1: both saves finished', [l1.reached, l1.r], [true, [true, true]]);
+    eq('#52 L1: B waited for A\'s write (the short lock)', l1.bEarly, false);
+    eq('#52 L1: the file has both windows\' changes, each once', [n(f1, 'Souběh A.'), n(f1, 'Souběh B.')], [1, 1]);
+    eq('#52 L1: B merged A\'s write and shows it; nothing unsaved', [B.merges, shows(B, 'Souběh A.'), B.notices.length, A.store.pending, B.store.pending], [1, 1, 1, false, false]);
+    const row = await getDoc(`base:local:${path}`);
+    eq('#52 L1: the device\'s base is the file (content and time)', [row?.content === f1, row?.version === String(mtimes.get(path))], [true, true]);
+    const io = lockName.io(localLockKey(ROOT + '/Soubeh', 'Soubeh.aidraft.json'));
+    eq('#52 L1: both windows took the same lock, free again', [lh.log.includes(`grant LA ${io}`), lh.log.includes(`grant LB ${io}`), lh.holder(io) ?? null], [true, true, null]);
+    type(A, 'Souběh A2.');
+    await A.store.save();
+    const f1b = files.get(path);
+    eq('#52 L1: A saves again – nothing of either window lost, everything once', ['Souběh A.', 'Souběh B.', 'Souběh A2.'].map((t) => n(f1b, t)), [1, 1, 1]);
+  }
+
+  // L2: a window that doesn't finish its write: the other one gives up after the wait (no hang),
+  // keeps its change unsaved and saves it (merged) once the file is free again
+  {
+    const A = win('MA');
+    const B = win('MB');
+    const path = pathOf('Visi');
+    await bothOpen(path, A, B, 'Visi');
+    type(A, 'Visí A.');
+    type(B, 'Čeká B.');
+    const g = gateWrite((p, t) => p === path && t.includes('Visí A.'));
+    const pA = A.store.save();
+    await g.atWrite;
+    const before = files.get(path);
+    const rB = await within(B.store.save(), 1500);
+    eq('#52 L2: B gives up waiting (not hung), nothing written, change kept unsaved', [rB, files.get(path) === before, B.store.pending, /jiné okno/.test(B.store.error ?? '')], [false, true, true, true]);
+    g.release();
+    await pA;
+    eq('#52 L2: later B saves – merged, both changes once', [await B.store.save(), n(files.get(path), 'Visí A.'), n(files.get(path), 'Čeká B.')], [true, 1, 1]);
+  }
+
+  // L3: the window holding the lock crashes – the other one goes on
+  {
+    const A = win('CA');
+    const B = win('CB');
+    const path = pathOf('Pad');
+    await bothOpen(path, A, B, 'Pad');
+    type(A, 'Spadlo A.');
+    type(B, 'Pád B.');
+    const g = gateWrite((p, t) => p === path && t.includes('Spadlo A.'));
+    void A.store.save();
+    await g.atWrite;
+    const pB = B.store.save();
+    await wait(30);
+    lh.crash('CA');
+    eq('#52 L3: after a crash B saves', [await within(pB), n(files.get(path), 'Pád B.'), B.store.pending], [true, 1, false]);
+  }
+
+  // L4: another program (or an app instance not sharing the lock) writes between the time check and
+  // the write – read and merged again, never overwritten
+  {
+    const path = pathOf('Program');
+    writeFile(path, JSON.stringify(projectNamed('Program', 'Základ.')));
+    open = newProject();
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    await openFromPath(path);
+    open = { ...open, blocks: [...open.blocks, { id: 'p52', type: 'action', text: 'Moje.' }] };
+    store.changed();
+    onStat = (p) => {
+      const d = JSON.parse(files.get(p)!) as Project;
+      d.blocks.push({ id: 'x52', type: 'action', text: 'Cizí program.' });
+      writeFile(p, JSON.stringify(d));
+    };
+    eq('#52 L4: saved', await store.save(), true);
+    eq('#52 L4: the other program\'s write merged in (no lock needed), own change too', [n(files.get(path), 'Cizí program.'), n(files.get(path), 'Moje.')], [1, 1]);
+  }
+
+  // R1: a file outside its own folder renamed in A – B follows it, nothing re-created at the old path
+  {
+    const A = win('RA');
+    const B = win('RB');
+    const old = `${ROOT}/Volne/scenar.aidraft.json`;
+    const nw = `${ROOT}/Volne/scenar2.aidraft.json`;
+    await bothOpen(old, A, B, 'scenar');
+    type(A, 'Před přejmenováním A.');
+    await A.store.save();
+    await A.store.rename('scenar2');
+    await wait(10);
+    eq('#52 R1: B follows the rename (location, name, told)', [B.store.loc.kind === 'local' && B.store.loc.file, B.store.name, B.moved], ['scenar2.aidraft.json', 'scenar2', ['scenar2']]);
+    type(B, 'Po přejmenování B.');
+    eq('#52 R1: B saves', await B.store.save(), true);
+    eq('#52 R1: no file at the old path; the new one has both changes once', [files.has(old), n(files.get(nw), 'Před přejmenováním A.'), n(files.get(nw), 'Po přejmenování B.')], [false, 1, 1]);
+    eq('#52 R1: B merged A\'s save (its base followed the file)', shows(B, 'Před přejmenováním A.'), 1);
+  }
+
+  // R2: a project folder renamed in A while B gets no message (another app instance / no channel):
+  // B writes nothing anywhere, says why, keeps its change
+  {
+    strictParents = true;
+    const A = win('SA');
+    const B = win('SB');
+    const old = pathOf('Slozka');
+    dirs.add(ROOT);
+    await bothOpen(old, A, B, 'Slozka');
+    lb.mute('SB');
+    await A.store.rename('Slozka2');
+    type(B, 'Nikam B.');
+    eq('#52 R2: B\'s save fails', await B.store.save(), false);
+    const under = [...files.keys()].filter((f) => f.startsWith(`${ROOT}/Slozka/`));
+    eq('#52 R2: nothing re-created at the old place; the error says so; the change kept', [under, files.has(pathOf('Slozka2')), B.store.error, B.store.pending, shows(B, 'Nikam B.')], [[], true, FILE_MISSING_MSG, true, 1]);
+    strictParents = false;
+  }
+
+  // R3: without Web Locks at all (as on two app instances that don't share them): the same protection
+  {
+    const A = win('NA', false);
+    const B = win('NB', false);
+    const old = `${ROOT}/Volne/bez.aidraft.json`;
+    await bothOpen(old, A, B, 'bez');
+    await A.store.rename('bez2');
+    type(B, 'Bez zámků B.');
+    eq('#52 R3: without locks B never re-creates the renamed file', [await B.store.save(), files.has(old), B.store.error], [false, false, FILE_MISSING_MSG]);
+  }
+
+  // R4: A renames while B is writing – the rename waits, B's change ends up in the renamed file only
+  {
+    const A = win('TA');
+    const B = win('TB');
+    const old = pathOf('Behem');
+    await bothOpen(old, A, B, 'Behem');
+    type(B, 'Během B.');
+    const g = gateWrite((p, t) => p === old && t.includes('Během B.'));
+    const pB = B.store.save();
+    await g.atWrite;
+    const pR = A.store.rename('Behem2');
+    await wait(30);
+    const renamedEarly = await settled(pR);
+    g.release();
+    await within(Promise.all([pB, pR]));
+    await wait(10);
+    const holders = [...files].filter(([, c]) => c.includes('Během B.')).map(([f]) => f);
+    eq('#52 R4: the rename waited for B\'s write', renamedEarly, false);
+    eq('#52 R4: B\'s change is in the renamed file only; B follows', [holders, B.store.loc.kind === 'local' && B.store.loc.dir], [[pathOf('Behem2')], `${ROOT}/Behem2`]);
+  }
+
+  // R5: in one window: a save asked for while renaming writes to the new path (no hang, nothing at the old one)
+  {
+    const A = win('UA');
+    const old = pathOf('Vlastni');
+    writeFile(old, JSON.stringify(projectNamed('Vlastni', 'Základ.')));
+    await openIn(A, old);
+    type(A, 'Před.');
+    const pS1 = A.store.save();
+    const pR = A.store.rename('Vlastni2');
+    type(A, 'Během přejmenování.');
+    const pS2 = A.store.save();
+    const r = await within(Promise.all([pS1, pR, pS2]));
+    eq('#52 R5: everything finished', r === TIMEOUT ? r : 'ok', 'ok');
+    eq('#52 R5: nothing at the old path; the new file has both changes', [files.has(old), n(files.get(pathOf('Vlastni2')), 'Před.'), n(files.get(pathOf('Vlastni2')), 'Během přejmenování.')], [false, 1, 1]);
+  }
+
+  // R6: both windows rename the same project at once – one wins, the other is refused, one folder stays
+  {
+    const A = win('VA');
+    const B = win('VB');
+    const old = pathOf('Dvakrat');
+    await bothOpen(old, A, B, 'Dvakrat');
+    const res = await within(Promise.allSettled([A.store.rename('DvakratA'), B.store.rename('DvakratB')]));
+    const ok = res === TIMEOUT ? [] : res.map((x) => x.status);
+    const folders = ['Dvakrat', 'DvakratA', 'DvakratB'].filter((d) => files.has(pathOf(d)));
+    eq('#52 R6: one rename done, the other refused; one file', [ok.sort(), folders], [['fulfilled', 'rejected'], ['DvakratA']]);
+    await wait(10);
+    type(B, 'Po souboji B.');
+    await B.store.save();
+    eq('#52 R6: the refused window followed the winner and saves there', [B.store.name, n(files.get(pathOf('DvakratA')), 'Po souboji B.'), files.has(old)], ['DvakratA', 1, false]);
+  }
+
+  // O1: opening waits for another window's write – the base recorded is the written file, never a half
+  {
+    const A = win('OA');
+    const B = win('OB');
+    const path = pathOf('Otevreni');
+    writeFile(path, JSON.stringify(projectNamed('Otevreni', 'Základ.')));
+    await openIn(A, path);
+    type(A, 'Zapisuje A.');
+    const g = gateWrite((p, t) => p === path && t.includes('Zapisuje A.'));
+    const pA = A.store.save();
+    await g.atWrite;
+    const pO = openIn(B, path);
+    await wait(30);
+    const openedEarly = await settled(pO);
+    g.release();
+    await pA;
+    await pO;
+    eq('#52 O1: opening waited for the write and shows it', [openedEarly, shows(B, 'Zapisuje A.')], [false, 1]);
+  }
+  writeGate = null;
+  onStat = null;
 }
 
 eq('no network request was made', network, 0);
