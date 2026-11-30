@@ -197,6 +197,8 @@ export class BeatBoard {
   // ------------------------------------------------------------------ public API
 
   load(data: BeatBoardData) {
+    // Another project: the canvas of the previous one is left (D-067: „Vybrat“ off without a question).
+    this.canvas.hide('project');
     this.data = data;
     this.sel = null;
     this.multi.clear();
@@ -423,7 +425,7 @@ export class BeatBoard {
 
   private setMode(m: BeatBoardMode) {
     if (m === this.mode) return;
-    if (this.mode === 'canvas') this.canvas.hide();
+    if (this.mode === 'canvas') this.canvas.hide('mode');
     // Several selected cards are a canvas thing: the other views show the main one.
     if (m !== 'canvas' && this.multi.size > 1 && this.sel?.kind === 'beat') this.multi = new Set([this.sel.id]);
     this.data.view.mode = m;

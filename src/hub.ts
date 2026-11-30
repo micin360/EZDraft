@@ -17,6 +17,8 @@ export interface HubHost {
   store: ProjectStore;
   current(): { name: string; where: string } | null;
   continueCurrent(): void;
+  /** The device's settings (D-067). */
+  openSettings(): void;
   newProject(template: TemplateId, title: string, where: 'local' | 'drive'): Promise<void>;
   openFile(): Promise<void>;
   openLocal(p: LocalProject): Promise<void>;
@@ -124,6 +126,11 @@ export class ProjectsHub {
     const brand = h('div', 'hub-brand');
     brand.append(h('strong', '', 'AIDraft'), h('span', 'muted', 'Projekty'));
     const acct = h('div', 'hub-account');
+    const gear = btn('btn icon', '⚙');
+    gear.setAttribute('aria-label', 'Nastavení');
+    gear.title = 'Nastavení (Ctrl+,)';
+    gear.addEventListener('click', () => this.host.openSettings());
+    acct.append(gear);
     if (c.configured && !c.user) {
       const s = btn('btn', 'Přihlásit se přes Google');
       s.title = 'Pro ukládání na Google Disk a sdílení s kolegy';

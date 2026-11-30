@@ -1,0 +1,92 @@
+/**
+ * Device preferences (D-067): typed, validated, each under its own localStorage key in its own format
+ * (no migration – older app versions read the same keys). Never part of a project, never synced.
+ * A value that can't be stored still applies until the app closes (cache); `setSetting` says so.
+ */
+
+/** What happens to „Vybrat“ on the canvas when the canvas is left. */
+export type SelectLeave = 'ask' | 'off' | 'keep';
+
+interface Def<T> {
+  key: string;
+  def: T;
+  parse(raw: string): T | undefined;
+  write(v: T): string;
+}
+const oneOf =
+  <T extends string>(...vals: T[]) =>
+  (raw: string): T | undefined =>
+    (vals as string[]).includes(raw) ? (raw as T) : undefined;
+
+const DEFS = {
+  canvasSelectLeave: { key: 'aidraft.canvas.selectLeave', def: 'ask', parse: oneOf<SelectLeave>('ask', 'off', 'keep'), write: (v: SelectLeave) => v } as Def<SelectLeave>,
+  // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
+  author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,
+};
+export type SettingKey = keyof typeof DEFS;
+export type SettingValue<K extends SettingKey> = (typeof DEFS)[K] extends Def<infer T> ? T : never;
+
+const cache = new Map<SettingKey, unknown>();
+const subs = new Map<SettingKey, Set<(v: unknown) => void>>();
+let listening = false;
+
+function listen() {
+  if (listening || typeof window === 'undefined' || !window.addEventListener) return;
+  listening = true;
+  window.addEventListener('storage', (e) => storageChanged(e.key));
+}
+
+function read<K extends SettingKey>(k: K): SettingValue<K> {
+  const d = DEFS[k] as Def<SettingValue<K>>;
+  try {
+    const raw = localStorage.getItem(d.key);
+    if (raw === null) return d.def;
+    const v = d.parse(raw);
+    return v === undefined ? d.def : v;
+  } catch {
+    return d.def;
+  }
+}
+
+export function getSetting<K extends SettingKey>(k: K): SettingValue<K> {
+  listen();
+  if (!cache.has(k)) cache.set(k, read(k));
+  return cache.get(k) as SettingValue<K>;
+}
+
+/** Applies at once; false = not stored on the device (applies until the app closes). */
+export function setSetting<K extends SettingKey>(k: K, v: SettingValue<K>): boolean {
+  const d = DEFS[k] as Def<SettingValue<K>>;
+  const text = d.write(v);
+  const value = d.parse(text) ?? d.def;
+  const before = getSetting(k);
+  cache.set(k, value);
+  let stored = true;
+  try {
+    localStorage.setItem(d.key, text);
+  } catch {
+    stored = false;
+  }
+  if (before !== value) for (const fn of subs.get(k) ?? []) fn(value);
+  return stored;
+}
+
+/** Called on every change of a setting (here or in another tab); returns the unsubscribe. */
+export function onSetting<K extends SettingKey>(k: K, fn: (v: SettingValue<K>) => void): () => void {
+  listen();
+  const set = subs.get(k) ?? new Set();
+  set.add(fn as (v: unknown) => void);
+  subs.set(k, set);
+  return () => set.delete(fn as (v: unknown) => void);
+}
+
+/** Another tab / window changed the storage (`storage` event; null = cleared). Exported for tests. */
+export function storageChanged(key: string | null): void {
+  for (const k of Object.keys(DEFS) as SettingKey[]) {
+    if (key !== null && DEFS[k].key !== key) continue;
+    const before = cache.has(k) ? cache.get(k) : undefined;
+    cache.delete(k);
+    const now = getSetting(k);
+    if (before !== now) for (const fn of subs.get(k) ?? []) fn(now);
+  }
+}

@@ -12,6 +12,7 @@ import { Sidebar } from './sidebar';
 import { Board } from './board';
 import { parseFountain, toFountain } from './fountain';
 import { authorTag } from './identity';
+import { openSettings } from './settingsview';
 import { putDoc } from './local/db';
 import { ask, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, setWindowTitle, writeText } from './fileio';
 import { printProject } from './print';
@@ -521,6 +522,7 @@ const hub = new ProjectsHub({
       : `${store.loc.kind === 'memory' ? 'Rozepsáno, zatím neuloženo' : store.where}${state.project.share ? ' · 👥 sdíleno živě' : ''}`;
     return { name: projectName(), where };
   },
+  openSettings: () => openSettings(),
   continueCurrent: () => {
     // The project open now is the choice: an opening still running ends without loading (F8).
     openGen++;
@@ -1193,6 +1195,7 @@ function fileMenu(): MenuItem[] {
     },
     { label: 'Přejmenovat projekt…', hint: 'F2', disabled: guest, action: () => void cmdRename() },
     { label: 'Konflikty sloučení', action: () => conflictPanel.open(true) },
+    { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
     ...cloud.shareMenuItems(),
     sep,
@@ -1530,6 +1533,7 @@ window.addEventListener('keydown', (e) => {
     KeyP: cmdPrint,
     KeyE: () => showView(state.view === 'editor' ? 'board' : state.view === 'board' ? 'beats' : 'editor'),
     Backslash: () => document.body.classList.toggle('sidebar-hidden'),
+    Comma: () => openSettings(),
     Equal: () => setZoom(zoom + 0.1),
     Minus: () => setZoom(zoom - 0.1),
   };

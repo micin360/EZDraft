@@ -1,12 +1,9 @@
 /** The writer's name, used to sign ScriptNotes and comments so a team can tell who said what. */
-const KEY = 'aidraft.author';
+import { getSetting, setSetting } from './settings';
 
+/** Stored as before (`aidraft.author`, a trimmed string) – through the device preferences (D-067). */
 export function getAuthor(): string {
-  try {
-    return localStorage.getItem(KEY) ?? '';
-  } catch {
-    return '';
-  }
+  return getSetting('author');
 }
 
 /** A name as it goes on records (conflicts, K5): trimmed, at most 100 characters; none -> undefined. */
@@ -20,12 +17,9 @@ export function authorTag(): string | undefined {
   return nameTag(getAuthor());
 }
 
-export function setAuthor(name: string) {
-  try {
-    localStorage.setItem(KEY, name.trim());
-  } catch {
-    /* storage unavailable */
-  }
+/** false = not stored on this device (applies until the app closes). */
+export function setAuthor(name: string): boolean {
+  return setSetting('author', name.trim());
 }
 
 export const nowIso = () => new Date().toISOString();
