@@ -1403,7 +1403,7 @@ export class ProjectStore {
     if (oldBase) await putDoc({ ...oldBase, key: `base:local:${nl.dir}/${nl.file}` });
     await deleteDocs(`base:local:${loc.dir}/${loc.file}`);
     // Still under the lock: the other windows with this project follow it before anything is written there.
-    
+    this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name });
   }
 
   /**
