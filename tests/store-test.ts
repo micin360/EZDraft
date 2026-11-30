@@ -2186,6 +2186,28 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#52 R5: nothing at the old path; the new file has both changes', [files.has(old), n(files.get(pathOf('Vlastni2')), 'Před.'), n(files.get(pathOf('Vlastni2')), 'Během přejmenování.')], [false, 1, 1]);
   }
 
+  // R5b: a save in the renaming window while the rename waits for the lock (another window writes):
+  // it waits for the rename and writes to the new path, never re-creates the old file
+  {
+    const A = win('WA');
+    const B = win('WB');
+    const old = pathOf('Fronta');
+    await bothOpen(old, A, B, 'Fronta');
+    type(B, 'Píše B.');
+    const g = gateWrite((p, t) => p === old && t.includes('Píše B.'));
+    const pB = B.store.save();
+    await g.atWrite;
+    const pR = A.store.rename('Fronta2');
+    await wait(10);
+    type(A, 'Čeká na přejmenování A.');
+    const pS = A.store.save();
+    await wait(10);
+    g.release();
+    const r = await within(Promise.all([pB, pR, pS]));
+    await wait(10);
+    eq('#52 R5b: finished; the old file not re-created; A\'s and B\'s changes in the new one', [r === TIMEOUT ? r : 'ok', files.has(old), n(files.get(pathOf('Fronta2')), 'Čeká na přejmenování A.'), n(files.get(pathOf('Fronta2')), 'Píše B.')], ['ok', false, 1, 1]);
+  }
+
   // R6: both windows rename the same project at once – one wins, the other is refused, one folder stays
   {
     const A = win('VA');
