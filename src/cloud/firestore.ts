@@ -260,8 +260,9 @@ export class FirestoreTransport implements Transport {
   }
 
   /**
-   * Writes queued updates as ONE transactional batch. Document ids are deterministic
-   * (device + queue sequence), so a retry after an unconfirmed write never duplicates anything.
+   * Writes queued updates as ONE transactional batch. Document ids are unique per attempt (device +
+   * window + queue sequence + random, session.ts): the rules only allow `create`, so a retry after an
+   * unconfirmed write may leave a duplicate document – harmless for Yjs, removed by compaction (#49).
    * Resolves only when the server confirmed the batch (times out when offline -> retried later).
    */
   async sendBatch(items: { id: string; update: Uint8Array }[]) {

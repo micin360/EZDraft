@@ -59,6 +59,8 @@ export function lockBusFrom(name = 'aidraft-project-lock'): LockBus | null {
 export const lockName = {
   edit: (key: string) => `aidraft:edit:${key}`,
   io: (key: string) => `aidraft:io:${key}`,
+  /** Outbox delivery of one target (src/local/syncqueue.ts, issue #49) – only ever taken `ifAvailable`. */
+  outbox: (kind: string, key: string) => `aidraft:outbox:${kind}:${key}`,
 };
 
 export type TakeOverResult = { ok: true } | { ok: false; why: string };

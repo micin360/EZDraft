@@ -1,0 +1,295 @@
+// Issue #49: several windows of one device share the `sync_queue` outbox. Two windows delivering the
+// same shared project must never lose an edit on the server, never block the queue (the update log
+// only allows `create`, firestore.rules) and never bring back rows another window removed. The local
+// copy `y:<pid>` written by two windows keeps the edits of both.
+import './offline-setup';
+import * as Y from 'yjs';
+import { SyncQueue } from '../src/local/syncqueue';
+import { CollabSession, yjsDelivery, type LiveSession } from '../src/cloud/session';
+import { SyncEngine } from '../src/cloud/engine';
+import { connectivity } from '../src/local/connectivity';
+import { db, getDoc, putDoc } from '../src/local/db';
+import { lockName } from '../src/local/projectlock';
+import { newProject, type Block, type Project } from '../src/types';
+import type { Transport } from '../src/cloud/transport';
+import { FakeLockHub } from './fakes/locks';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(cond: () => boolean | Promise<boolean>, ms = 2_000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await cond()) return true;
+    await wait(5);
+  }
+  return false;
+}
+
+// ------------------------------------------------------------------ Firestore `updates` (create-only)
+class FakeFS {
+  docs = new Map<string, Uint8Array>();
+  log: string[] = [];
+  calls = 0;
+  /** The next sendBatch waits for this promise (the window "stops inside" the write). */
+  gateNext: Promise<void> | null = null;
+  /** The next sendBatch commits, then reports a timeout (written, not confirmed). */
+  commitThenTimeoutNext = false;
+  /** The next sendBatch fails with a network error after its gate (nothing written). */
+  failNext = false;
+  async write(items: { id: string; update: Uint8Array }[]) {
+    const n = ++this.calls;
+    const g = this.gateNext;
+    this.gateNext = null;
+    if (g) await g;
+    if (this.failNext) {
+      this.failNext = false;
+      throw new Error('network offline');
+    }
+    // firestore.rules: /updates/{u} allows create only – a set on an existing id is an update: denied.
+    if (items.some((i) => this.docs.has(i.id))) {
+      this.log.push(`#${n} DENIED`);
+      throw new Error('Missing or insufficient permissions.');
+    }
+    for (const it of items) this.docs.set(it.id, it.update);
+    this.log.push(`#${n} create ${items.length}`);
+    if (this.commitThenTimeoutNext) {
+      this.commitThenTimeoutNext = false;
+      throw new Error('network timeout – server did not confirm the write');
+    }
+  }
+  text(): string {
+    const d = new Y.Doc();
+    for (const u of this.docs.values()) Y.applyUpdate(d, u);
+    return d.getText('t').toString();
+  }
+}
+
+const transport = (fs: FakeFS): Transport =>
+  ({
+    queued: true,
+    async start() {},
+    send() {},
+    presence() {},
+    async stop() {},
+    sendBatch: (items: { id: string; update: Uint8Array }[]) => fs.write(items),
+  }) as unknown as Transport;
+
+// A "window": its own queue instance (shared IndexedDB), its own connected session and document.
+interface Win {
+  q: SyncQueue;
+  doc: Y.Doc;
+  live: Map<string, LiveSession>;
+}
+const hub = new FakeLockHub();
+function win(id: string, fs: FakeFS, pid: string, locks = true): Win {
+  const q = new SyncQueue({ locks: locks ? hub.client(id) : null, busyMs: () => 20 });
+  const doc = new Y.Doc();
+  const live = new Map<string, LiveSession>([[pid, { t: transport(fs), doc }]]);
+  q.register('yjs', yjsDelivery(live, id), { exclusive: true });
+  return { q, doc, live };
+}
+
+// Real Yjs updates of one author per scenario: "e<i> " appended, one update per edit.
+let author = new Y.Doc();
+let last: Uint8Array = new Uint8Array();
+const newAuthor = () => {
+  author = new Y.Doc();
+  author.on('update', (u: Uint8Array) => (last = u));
+};
+const edit = (i: number) => {
+  author.getText('t').insert(author.getText('t').length, `e${i} `);
+  return last;
+};
+const drained = async (pid: string) => until(async () => (await queued(pid)).length === 0);
+const add = (pid: string, payload: Uint8Array) => db.sync_queue.add({ kind: 'yjs', key: pid, payload, timestamp: Date.now(), attempts: 0 });
+const queued = async (pid: string) => (await db.sync_queue.where('key').equals(pid).toArray()).map((i) => i.seq);
+const upto = (n: number) => Array.from({ length: n }, (_, k) => `e${k + 1} `).join('');
+
+connectivity.report(true);
+await wait(700); // the constructors' own timers pass with an empty queue
+
+// 1. Two windows, Web Locks: A is inside the write of 1..5, 6..7 are queued, B tries meanwhile.
+{
+  newAuthor();
+  const fs = new FakeFS();
+  const A = win('A', fs, 'p1');
+  const B = win('B', fs, 'p1');
+  await wait(600); // the new queues' own start-up timers pass before the race is set up
+  for (let i = 1; i <= 5; i++) await add('p1', edit(i));
+  let open!: () => void;
+  fs.gateNext = new Promise<void>((r) => (open = r));
+  const pA = A.q.flush();
+  await until(() => fs.calls === 1);
+  for (let i = 6; i <= 7; i++) await add('p1', edit(i));
+  const t0 = Date.now();
+  await B.q.flush();
+  eq('1 lock: B does not wait for the window that delivers', Date.now() - t0 < 200, true);
+  eq('1 lock: B sent nothing while A held the target', fs.calls, 1);
+  eq('1 lock: B kept its items without counting a failure', (await db.sync_queue.where('key').equals('p1').toArray()).every((i) => i.attempts === 0), true);
+  open();
+  await pA;
+  // B gets A's document from the server (another window's client id: not skipped by its listener).
+  for (const u of fs.docs.values()) Y.applyUpdate(B.doc, u);
+  // B tries again by its own timer (busy -> busyMs) and delivers 6, 7 – no manual flush.
+  eq('1 lock: queue drains by itself', await until(async () => (await queued('p1')).length === 0), true);
+  eq('1 lock: server has every edit', fs.text(), upto(7));
+  eq('1 lock: nothing denied, each item sent once', fs.log, ['#1 create 1', '#2 create 1']);
+  eq('1 lock: B shows the edits A queued and B delivered', B.doc.getText('t').toString().includes('e6 e7'), true);
+  eq('1 lock: released', hub.holder(lockName.outbox('yjs', 'p1')), undefined);
+}
+
+// 2. Without Web Locks (old web view, separate processes): both deliver, ids differ – nothing denied.
+{
+  newAuthor();
+  const fs = new FakeFS();
+  const A = win('A2', fs, 'p2', false);
+  const B = win('B2', fs, 'p2', false);
+  await wait(600); // the new queues' own start-up timers pass before the race is set up
+  for (let i = 1; i <= 5; i++) await add('p2', edit(i));
+  let open!: () => void;
+  fs.gateNext = new Promise<void>((r) => (open = r));
+  const pA = A.q.flush();
+  await until(() => fs.calls === 1);
+  await add('p2', edit(6));
+  await B.q.flush(); // B delivers 1..6 and removes them
+  open();
+  await pA; // A's older chunk 1..5 under its own id
+  eq('2 no locks: nothing denied', fs.log.some((l) => l.includes('DENIED')), false);
+  eq('2 no locks: server has every edit', fs.text(), upto(6));
+  eq('2 no locks: queue empty', await queued('p2'), []);
+  await add('p2', edit(7));
+  await A.q.flush();
+  await drained('p2');
+  for (const u of fs.docs.values()) Y.applyUpdate(A.doc, u); // what B delivered comes from the server
+  eq('2 no locks: a later edit still reaches the server', fs.text(), upto(7));
+  eq('2 no locks: A shows what it delivered', A.doc.getText('t').toString(), upto(7));
+}
+
+// 3. A failure never brings back rows another window delivered and removed meanwhile.
+{
+  newAuthor();
+  const fs = new FakeFS();
+  const A = win('A3', fs, 'p3', false);
+  const B = win('B3', fs, 'p3', false);
+  await wait(600); // the new queues' own start-up timers pass before the race is set up
+  for (let i = 1; i <= 3; i++) await add('p3', edit(i));
+  let open!: () => void;
+  fs.gateNext = new Promise<void>((r) => (open = r));
+  const pA = A.q.flush();
+  await until(() => fs.calls === 1);
+  // B delivers 1..3 and removes them while A is inside its write
+  await B.q.flush();
+  fs.failNext = true; // A's write now fails (network)
+  open();
+  await pA;
+  eq('3 failure: rows removed by another window stay removed', await queued('p3'), []);
+  eq('3 failure: server has every edit', fs.text(), upto(3));
+  connectivity.report(true); // the network error marked the device offline
+}
+
+// 4. One window: written but not confirmed (timeout) -> the retry is a new document, never denied.
+{
+  newAuthor();
+  const fs = new FakeFS();
+  const A = win('A4', fs, 'p4');
+  await add('p4', edit(1));
+  fs.commitThenTimeoutNext = true;
+  // Another test window may hold the target's lock for a moment (busy): until A's write happened.
+  await until(async () => (await A.q.flush(), fs.calls === 1));
+  eq('4 timeout: the item stays queued', (await queued('p4')).length, 1);
+  connectivity.report(true); // the timeout marked the device offline; the connection is back
+  await add('p4', edit(2));
+  await A.q.flush();
+  await drained('p4');
+  eq('4 timeout: retry not denied', fs.log.some((l) => l.includes('DENIED')), false);
+  eq('4 timeout: server has both edits', fs.text(), upto(2));
+  eq('4 timeout: queue drains', await queued('p4'), []);
+  eq('4 timeout: a duplicate document at most', fs.docs.size, 2);
+}
+
+// 5. Old queue rows (written by the previous version) and an id an earlier database already used:
+// the new ids never collide with it.
+{
+  newAuthor();
+  const fs = new FakeFS();
+  const A = win('A5', fs, 'p5');
+  const seq = await add('p5', edit(1));
+  fs.docs.set(`${localStorage.getItem('aidraft.device')}-${seq}`, new Uint8Array([0, 0])); // old-style id
+  await A.q.flush();
+  await drained('p5');
+  eq('5 old id on the server: not denied', fs.log.some((l) => l.includes('DENIED')), false);
+  eq('5 old id on the server: queue drains', await queued('p5'), []);
+}
+
+// 6. Not connected in this window: NotReady – kept, not counted, delivered by the connected window.
+{
+  newAuthor();
+  const fs = new FakeFS();
+  const A = win('A6', fs, 'p6');
+  A.live.clear();
+  await add('p6', edit(1));
+  await A.q.flush();
+  const rows = await db.sync_queue.where('key').equals('p6').toArray();
+  eq('6 not connected: kept', rows.length, 1);
+  eq('6 not connected: not counted as a failure', rows[0].attempts, 0);
+  eq('6 not connected: lock released', hub.holder(lockName.outbox('yjs', 'p6')), undefined);
+  const B = win('B6', fs, 'p6'); // a window connected to p6 opens
+  await B.q.flush();
+  eq('6 not connected: the connected window delivers', await drained('p6'), true);
+}
+
+// ------------------------------------------------------------------ local copy y:<pid> from two windows
+const B_ = (id: string, type: Block['type'], text: string): Block => ({ id, type, text });
+const texts = (p: Project) => p.blocks.map((b) => b.text);
+const base = newProject([B_('s1', 'scene', 'INT. BYT - DEN'), B_('a1', 'action', 'jedna'), B_('a2', 'action', 'dva'), B_('a3', 'action', 'tři')]);
+const me = { uid: 'u1', name: 'Eva', photo: null, color: '#000' };
+const ev = { remote() {}, peers() {}, status() {} };
+{
+  const seed = new SyncEngine();
+  seed.seed(base);
+  await putDoc({ key: 'y:p7', state: Y.encodeStateAsUpdate(seed.doc) }); // written by an older version (no tag)
+  const offline = { ...transport(new FakeFS()), sendBatch: undefined } as unknown as Transport;
+  const wA = new CollabSession(offline, 'owner', me, ev, 'p7');
+  const wB = new CollabSession(offline, 'owner', me, ev, 'p7');
+  await wA.loadPersisted();
+  await wB.loadPersisted();
+  wA.markReady();
+  wB.markReady();
+  const domA = wA.read(base).blocks.map((b) => ({ ...b }));
+  domA[1].text = 'jedna (okno A)';
+  wA.pushBlocks(domA.filter((b) => b.id !== 'a2')); // A also deletes "dva"
+  const domB = wB.read(base).blocks.map((b) => ({ ...b }));
+  domB[3].text = 'tři (okno B)';
+  wB.pushBlocks(domB);
+  eq('7 copy: A stored', await wA.persistNow(), true);
+  eq('7 copy: B stored', await wB.persistNow(), true);
+  const r = new CollabSession(offline, 'owner', me, ev, 'p7');
+  await r.loadPersisted();
+  r.markReady();
+  eq('7 copy: holds the edits of both windows, the deletion kept', texts(r.read(base)), ['INT. BYT - DEN', 'jedna (okno A)', 'tři (okno B)']);
+  // Both at once (one transaction each: no write in between).
+  domA[0].text = 'INT. BYT - NOC';
+  wA.pushBlocks(domA.filter((b) => b.id !== 'a2'));
+  await Promise.all([wA.persistNow(), wB.persistNow()]);
+  const r2 = new CollabSession(offline, 'owner', me, ev, 'p7');
+  await r2.loadPersisted();
+  r2.markReady();
+  eq('7 copy: concurrent writes keep both', texts(r2.read(base)), ['INT. BYT - NOC', 'jedna (okno A)', 'tři (okno B)']);
+  // The same window writing again: its own row is simply replaced (no merge needed).
+  const before = (await getDoc('y:p7'))!.version;
+  await wA.persistNow();
+  const after = (await getDoc('y:p7'))!.version;
+  eq('7 copy: writer tag changes with each write', before !== after && !!after, true);
+  // An unreadable stored copy never blocks writing.
+  await putDoc({ key: 'y:p7', state: new Uint8Array([255, 255, 255]), version: 'other' });
+  eq('7 copy: unreadable stored copy – still stored', await wB.persistNow(), true);
+  for (const s of [wA, wB, r, r2]) await s.stop();
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

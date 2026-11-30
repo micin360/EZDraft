@@ -2,7 +2,8 @@
  * Local database (IndexedDB via Dexie) – the local-first layer under the project files.
  *
  *  docs        key-value rows:
- *                y:<pid>        Yjs state of a shared project (works offline, merges on reconnect)
+ *                y:<pid>        Yjs state of a shared project (works offline, merges on reconnect);
+ *                               version = tag of the window that wrote it last (issue #49)
  *                share:<pid>    cached share info + role (open a shared project offline)
  *                base:<locKey>  last content synchronised with a file / Drive + its version (shared by
  *                               all windows; for a local file each window keeps its own base in memory
@@ -69,6 +70,22 @@ export async function putDoc(row: Omit<DocRow, 'updatedAt'> & { updatedAt?: numb
     return true;
   } catch {
     /* storage unavailable – the project file still has everything */
+    return false;
+  }
+}
+
+/**
+ * Reads and writes a row in ONE transaction, so no other window writes in between. `fn` must be
+ * synchronous (an await of anything else would end the transaction). False = storage failed.
+ */
+export async function updateDoc(key: string, fn: (old: DocRow | undefined) => Omit<DocRow, 'key' | 'updatedAt'>): Promise<boolean> {
+  try {
+    await db.transaction('rw', db.docs, async () => {
+      const old = await db.docs.get(key);
+      await db.docs.put({ ...fn(old), key, updatedAt: Date.now() });
+    });
+    return true;
+  } catch {
     return false;
   }
 }

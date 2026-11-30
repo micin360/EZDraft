@@ -6,9 +6,12 @@
  *    registered handler, which sends them in one transactional batch
  *  - after the server confirmed the write, the items are deleted from the queue
  *  - failures are retried with exponential backoff; going online triggers an immediate flush
+ *  - an `exclusive` kind is delivered by one window of the device at a time (Web Lock per target,
+ *    `ifAvailable`): its items are read again, sent and removed under the lock (issue #49)
  */
 import { db, QueueItem, QueueKind } from './db';
 import { connectivity, isNetworkError } from './connectivity';
+import { lockApiFrom, lockName, type LockApi } from './projectlock';
 
 /** Sends a chronological group of items for one target. Throw to keep them for a retry. */
 export type QueueHandler = (items: QueueItem[]) => Promise<void>;
@@ -20,6 +23,17 @@ export class NotReady extends Error {
   }
 }
 
+export interface HandlerOptions {
+  /**
+   * One window of the device at a time per target (Web Lock `aidraft:outbox:<kind>:<key>`, never waited
+   * for): the items are read again under the lock, so a window never sends a stale selection that
+   * another window delivered meanwhile. Busy = tried again shortly, not a failure.
+   */
+  exclusive?: boolean;
+}
+
+type Result = 'ok' | 'notReady' | 'failed' | 'busy';
+
 export interface QueueStatus {
   pending: number;
   online: boolean;
@@ -28,7 +42,9 @@ export interface QueueStatus {
 }
 
 export class SyncQueue {
-  private handlers = new Map<QueueKind, QueueHandler>();
+  private handlers = new Map<QueueKind, { fn: QueueHandler; opts: HandlerOptions }>();
+  private locks: LockApi | null;
+  private busyMs: () => number;
   private flushing: Promise<void> | null = null;
   private again = false;
   private timer = 0;
@@ -36,7 +52,13 @@ export class SyncQueue {
   private listeners = new Set<(s: QueueStatus) => void>();
   private status: QueueStatus = { pending: 0, online: connectivity.online, flushing: false, lastError: null };
 
-  constructor() {
+  /**
+   * `locks`: Web Locks of the device (null = none: every window delivers, as before – the handlers'
+   * ids keep that safe). `busyMs`: delay before trying a target whose lock another window holds.
+   */
+  constructor(opts: { locks?: LockApi | null; busyMs?: () => number } = {}) {
+    this.locks = opts.locks ?? null;
+    this.busyMs = opts.busyMs ?? (() => 1_000 + Math.random() * 1_000);
     connectivity.onChange((online) => {
       this.status.online = online;
       this.emit();
@@ -48,8 +70,8 @@ export class SyncQueue {
     void this.refreshCount().then(() => this.schedule(500));
   }
 
-  register(kind: QueueKind, handler: QueueHandler) {
-    this.handlers.set(kind, handler);
+  register(kind: QueueKind, handler: QueueHandler, opts: HandlerOptions = {}) {
+    this.handlers.set(kind, { fn: handler, opts });
     this.schedule(0);
   }
 
@@ -148,32 +170,18 @@ export class SyncQueue {
 
     let failed = false;
     let notReady = false;
+    let busy = false;
     for (const group of groups.values()) {
-      const handler = this.handlers.get(group[0].kind);
-      if (!handler) {
+      const { kind, key } = group[0];
+      const h = this.handlers.get(kind);
+      if (!h) {
         notReady = true;
         continue;
       }
-      try {
-        await handler(group);
-        await db.sync_queue.bulkDelete(group.map((i) => i.seq!));
-        this.status.lastError = null;
-        connectivity.report(true);
-      } catch (e) {
-        if (e instanceof NotReady) {
-          notReady = true;
-          continue;
-        }
-        failed = true;
-        const msg = e instanceof Error ? e.message : String(e);
-        this.status.lastError = msg;
-        if (isNetworkError(e)) connectivity.report(false);
-        try {
-          await db.sync_queue.bulkPut(group.map((i) => ({ ...i, attempts: i.attempts + 1, lastError: msg })));
-        } catch {
-          /* ignore */
-        }
-      }
+      const r = h.opts.exclusive ? await this.exclusive(kind, key, h.fn) : await this.deliver(h.fn, group);
+      if (r === 'notReady') notReady = true;
+      else if (r === 'busy') busy = true;
+      else if (r === 'failed') failed = true;
     }
     await this.refreshCount();
     if (failed) {
@@ -181,7 +189,60 @@ export class SyncQueue {
       this.schedule(this.backoff);
     } else {
       this.backoff = 0;
-      if (notReady && this.status.pending) this.schedule(5_000);
+      if (busy) this.schedule(this.busyMs());
+      else if (notReady && this.status.pending) this.schedule(5_000);
+    }
+  }
+
+  /** Delivers a target under its lock, with the items queued NOW (another window may have sent some). */
+  private async exclusive(kind: QueueKind, key: string, fn: QueueHandler): Promise<Result> {
+    const go = async (): Promise<Result> => {
+      const items = await this.pendingFor(kind, key);
+      return items.length ? this.deliver(fn, items) : 'ok';
+    };
+    if (!this.locks) return go();
+    let r: Result | null = null;
+    try {
+      // Never waited for (ifAvailable): no wait cycle with any other lock is possible.
+      await this.locks.request(lockName.outbox(kind, key), { ifAvailable: true }, async (lock) => {
+        r = lock ? await go() : 'busy';
+      });
+    } catch {
+      /* the lock API failed – deliver below rather than never */
+    }
+    return r ?? go();
+  }
+
+  private async deliver(fn: QueueHandler, items: QueueItem[]): Promise<Result> {
+    try {
+      await fn(items);
+      await db.sync_queue.bulkDelete(items.map((i) => i.seq!));
+      this.status.lastError = null;
+      connectivity.report(true);
+      return 'ok';
+    } catch (e) {
+      if (e instanceof NotReady) return 'notReady';
+      const msg = e instanceof Error ? e.message : String(e);
+      this.status.lastError = msg;
+      if (isNetworkError(e)) connectivity.report(false);
+      await this.countAttempt(items, msg);
+      return 'failed';
+    }
+  }
+
+  /**
+   * Counts a failed attempt on the rows still queued only: one delivered by another window or replaced
+   * (coalesce) meanwhile never comes back (issue #49).
+   */
+  private async countAttempt(items: QueueItem[], msg: string) {
+    try {
+      await db.transaction('rw', db.sync_queue, async () => {
+        const now = await db.sync_queue.bulkGet(items.map((i) => i.seq!));
+        const still = now.filter((i): i is QueueItem => !!i);
+        if (still.length) await db.sync_queue.bulkPut(still.map((i) => ({ ...i, attempts: i.attempts + 1, lastError: msg })));
+      });
+    } catch {
+      /* ignore */
     }
   }
 
@@ -199,4 +260,4 @@ export class SyncQueue {
   }
 }
 
-export const syncQueue = new SyncQueue();
+export const syncQueue = new SyncQueue({ locks: lockApiFrom(globalThis) });

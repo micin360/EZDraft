@@ -11,10 +11,10 @@
 import * as Y from 'yjs';
 import type { Block, Project } from '../types';
 import { CanvasCollection, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
-import type { Cursor, Peer, PresenceInfo, Transport } from './transport';
+import { clientId, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
-import { deleteDocs, deviceId, getDoc, putDoc } from '../local/db';
-import { NotReady, syncQueue } from '../local/syncqueue';
+import { deleteDocs, deviceId, getDoc, updateDoc } from '../local/db';
+import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 
 /**
@@ -28,32 +28,54 @@ const CHUNK_BYTES = 700_000;
 
 // ------------------------------------------------------------------ outbox delivery for 'yjs'
 
-const live = new Map<string, Transport>();
+/** A connected session of this window: its transport and its document. */
+export type LiveSession = { t: Transport; doc: Y.Doc };
+const live = new Map<string, LiveSession>();
 
-syncQueue.register('yjs', async (items) => {
-  const t = live.get(items[0].key);
-  if (!t?.sendBatch) throw new NotReady();
-  // Chronological order is kept; consecutive updates are merged into ≤ 700 kB chunks.
-  const out: { id: string; update: Uint8Array }[] = [];
-  let cur: Uint8Array[] = [];
-  let size = 0;
-  let firstSeq = items[0].seq!;
-  const push = () => {
-    if (!cur.length) return;
-    out.push({ id: `${deviceId}-${firstSeq}`, update: cur.length === 1 ? cur[0] : Y.mergeUpdates(cur) });
-    cur = [];
-    size = 0;
+const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+
+/**
+ * Outbox delivery of 'yjs' for one window (`live` = its connected sessions, `win` = its id; exported
+ * for tests). The outbox is shared by all windows of the device, so:
+ *  - every attempt gets its own document id (device + window + first seq + random): the update log
+ *    only allows `create`, so a repeated id – a retry after an unconfirmed write, a crash before the
+ *    items were removed, another window, a cleared database – would be rejected for ever and block the
+ *    queue (issue #49). A duplicate document is harmless: Yjs updates are idempotent;
+ *  - what was sent is applied to this window's document: items queued by another window would
+ *    otherwise never show here (the transport skips this window's own documents).
+ */
+export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueHandler {
+  return async (items) => {
+    const l = live.get(items[0].key);
+    const t = l?.t;
+    if (!l || !t?.sendBatch) throw new NotReady();
+    const attempt = randomHex(4);
+    // Chronological order is kept; consecutive updates are merged into ≤ 700 kB chunks.
+    const out: { id: string; update: Uint8Array }[] = [];
+    let cur: Uint8Array[] = [];
+    let size = 0;
+    let firstSeq = items[0].seq!;
+    const push = () => {
+      if (!cur.length) return;
+      out.push({ id: `${deviceId}-${win}-${firstSeq}-${attempt}`, update: cur.length === 1 ? cur[0] : Y.mergeUpdates(cur) });
+      cur = [];
+      size = 0;
+    };
+    for (const it of items) {
+      const u = it.payload as Uint8Array;
+      if (size + u.length > CHUNK_BYTES) push();
+      if (!cur.length) firstSeq = it.seq!;
+      cur.push(u);
+      size += u.length;
+    }
+    push();
+    for (let i = 0; i < out.length; i += 400) await t.sendBatch(out.slice(i, i + 400));
+    // Still the same session (not stopped meanwhile): no-op for this window's own edits.
+    if (live.get(items[0].key) === l) for (const o of out) Y.applyUpdate(l.doc, o.update, REMOTE_ORIGIN);
   };
-  for (const it of items) {
-    const u = it.payload as Uint8Array;
-    if (size + u.length > CHUNK_BYTES) push();
-    if (!cur.length) firstSeq = it.seq!;
-    cur.push(u);
-    size += u.length;
-  }
-  push();
-  for (let i = 0; i < out.length; i += 400) await t.sendBatch(out.slice(i, i + 400));
-});
+}
+
+syncQueue.register('yjs', yjsDelivery(live, clientId), { exclusive: true });
 
 // ------------------------------------------------------------------ session
 
@@ -81,6 +103,9 @@ export class CollabSession {
   persistedAt = 0;
   /** The document holds the local copy / the server state – only then may it be persisted. */
   private hasState = false;
+  /** Writer tag of the local copy this session wrote last (another tag there = another window wrote). */
+  private rowTag: string | null = null;
+  private writes = 0;
 
   constructor(
     private transport: Transport,
@@ -123,6 +148,7 @@ export class CollabSession {
     this.hasState = true;
     if (!row?.state) return false;
     Y.applyUpdate(this.engine.doc, row.state, PERSIST_ORIGIN);
+    this.rowTag = row.version ?? null;
     this.persistedAt = row.updatedAt;
     return !this.engine.isEmpty();
   }
@@ -141,7 +167,21 @@ export class CollabSession {
     // Only a session that read the local copy (or connected) writes it: one stopped before that has
     // an empty document and would overwrite the stored copy – with unsent offline edits – with it.
     if (!this.pid || !this.hasState) return false;
-    return putDoc({ key: `y:${this.pid}`, state: Y.encodeStateAsUpdate(this.engine.doc) });
+    const doc = this.engine.doc;
+    const mine = Y.encodeStateAsUpdate(doc);
+    const tag = `${clientId}:${++this.writes}`;
+    const ok = await updateDoc(`y:${this.pid}`, (old) => {
+      // Written by another window since (issue #49): what only that copy has is kept – in the stored
+      // bytes only, never applied to this document (a push from the editor would delete what it doesn't show).
+      if (!old?.state || (this.rowTag !== null && old.version === this.rowTag)) return { state: mine, version: tag };
+      try {
+        return { state: Y.mergeUpdates([mine, Y.diffUpdate(old.state, Y.encodeStateVector(doc))]), version: tag };
+      } catch {
+        return { state: mine, version: tag }; // an unreadable stored copy never blocks writing
+      }
+    });
+    if (ok) this.rowTag = tag;
+    return ok;
   }
 
   /** The local copy written now (F6b: before the file's content counts as synchronised); true = stored. */
@@ -199,7 +239,7 @@ export class CollabSession {
         await this.transport.stop().catch(() => undefined);
         throw new Error('Relace byla ukončena.');
       }
-      live.set(this.pid, this.transport);
+      live.set(this.pid, { t: this.transport, doc: this.engine.doc });
       this.hasState = true;
       syncQueue.flushSoon();
       void this.persist();
