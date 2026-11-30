@@ -32,7 +32,7 @@ import { CloudController } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { OpenedFile } from './fileio';
-import { Location, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, StoreSnapshot, storeDeviceOnly } from './store';
+import { Location, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, recordWrote, StoreSnapshot, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -482,8 +482,9 @@ const cloud = new CloudController({
   fileChanged: () => {
     if (!cloud.isGuest) store.changed(store.loc.kind === 'drive' ? 5000 : undefined);
   },
-  locKey: () => store.locKey,
-  currentFile: () => store.currentFile(),
+  // A file's location; without one, an own shared project's backup (F6b).
+  locKey: () => store.locKey ?? backupKey(),
+  currentFile: () => store.currentFile() ?? (backupFile && backupFile.loc === backupKey() ? backupFile : null),
   saveConflictCopy: async (p, why) => {
     const kept = await saveConflictCopyFile(p, why);
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
@@ -695,16 +696,28 @@ function setDirty(d: boolean) {
 
 // ------------------------------------------------------------------ crash-recovery backup
 
+/**
+ * An own shared project without a file (web without Drive): the backup is where it lives (F6b, D-066),
+ * so the shared project tells by content what changed since – `backup:<pid>`, like a file's location.
+ */
+function backupKey(): string | null {
+  const pid = state.project.share?.pid;
+  return store.loc.kind === 'memory' && pid && !cloud.isGuest ? `backup:${pid}` : null;
+}
+/** What the backup holds as this window knows it (restored / written last). */
+let backupFile: { loc: string; content: string } | null = null;
+
 /** A copy of the open project in the app's local storage (in case the app is closed mid-edit). */
 let backupTimer = 0;
 function scheduleAutosave() {
   clearTimeout(backupTimer);
   backupTimer = window.setTimeout(() => {
+    const project = currentProject();
     try {
       localStorage.setItem(
         AUTOSAVE_KEY,
         JSON.stringify({
-          project: currentProject(),
+          project,
           loc: store.loc,
           name: store.name,
           dirty: state.dirty,
@@ -714,6 +727,15 @@ function scheduleAutosave() {
       );
     } catch {
       /* storage full or unavailable */
+      return;
+    }
+    // Stored: for a shared project without a file, the backup now holds this content.
+    const key = backupKey();
+    if (key) {
+      const content = JSON.stringify(project);
+      backupFile = { loc: key, content };
+      void recordWrote(key, content);
+      cloud.noteFile(key, content);
     }
   }, 1500);
 }
@@ -756,6 +778,11 @@ async function restoreLast(): Promise<boolean> {
     loadProject(normalizeProject(data.project));
     store.set(loc, name);
     if (loc.kind !== 'memory') store.changed(); // write the backup to the file when possible
+    else {
+      // The backup is where a shared project without a file lives: what it holds is known (F6b).
+      const key = backupKey();
+      backupFile = key ? { loc: key, content: JSON.stringify(data.project) } : null;
+    }
     o.done = true;
     cloud.pendingShared = data.guestPid ?? null;
     setDirty(!!data.dirty);
@@ -788,6 +815,7 @@ function failOpen(o: OpenAttempt) {
 function loadProject(p: Project) {
   // Before any edit: an own shared project loaded without the canvas gets the mark (D-060 (1)).
   cloud.noteLoaded(p);
+  backupFile = null;
   // Another project: the merge message and the highlighted conflict belong to the previous one.
   hideNotice();
   conflictMarks.active = null;
