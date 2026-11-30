@@ -1660,6 +1660,28 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let errD: unknown = null;
   await qd.openDrive('dF8', '', () => false).catch((e) => (errD = e));
   eq('F8: Drive opening overtaken -> nothing bound', [errD instanceof StaleOpen, qd.loc.kind], [true, 'memory']);
+  // Offline Drive opening overtaken: nothing bound either
+  await putDoc({ key: 'cache:drive:dF8off', content: JSON.stringify(projectNamed('Off', 'O.')) });
+  const qo = new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }, { open: async () => { throw new Error('offline'); } } as never);
+  let errO: unknown = null;
+  await qo.openDrive('dF8off', 'Off', () => false).catch((e) => (errO = e));
+  eq('F8: offline Drive opening overtaken -> nothing bound', [errO instanceof StaleOpen, qo.loc.kind], [true, 'memory']);
+  // createLocal overtaken after writing: the folder has the project taken at the start, nothing bound,
+  // the next save goes to the location bound now
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  await openFromPath(pathOf('F8b'));
+  const bContent = files.get(pathOf('F8b'));
+  open = projectNamed('Nový', 'Nový obsah.');
+  let errC: unknown = null;
+  await store.createLocal('F8novy', undefined, () => false).catch((e) => (errC = e));
+  eq('F8: createLocal overtaken -> StaleOpen, still bound to B, B unchanged', [errC instanceof StaleOpen, where(), files.get(pathOf('F8b')) === bContent], [true, 'F8b.aidraft.json', true]);
+  eq('F8: … overtaken before writing -> no folder written', files.has(pathOf('F8novy')), false);
+  // Overtaken while writing: the folder has the project taken at the start, nothing bound
+  let calls = 0;
+  let errC2: unknown = null;
+  await store.createLocal('F8pozde', undefined, () => calls++ === 0).catch((e) => (errC2 = e));
+  eq('F8: createLocal overtaken while writing -> written with its own project, not bound', [errC2 instanceof StaleOpen, where(), (JSON.parse(files.get(pathOf('F8pozde')) ?? '{}') as Project).blocks?.[1]?.text], [true, 'F8b.aidraft.json', 'Nový obsah.']);
+  await deleteDocs('cache:drive:dF8off');
   new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
 }
 

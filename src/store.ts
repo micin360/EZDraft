@@ -851,7 +851,8 @@ export class ProjectStore {
 
   // ------------------------------------------------------------------ Google Drive
 
-  async createDrive(name: string): Promise<void> {
+  /** A new Drive project with the open project; bound only while `still()` holds (F8). */
+  async createDrive(name: string, still?: () => boolean): Promise<void> {
     const p = this.host.project();
     p.rev = { updatedAt: Date.now(), version: (p.rev?.version ?? 0) + 1 };
     this.host.setRev(p.rev);
@@ -859,6 +860,7 @@ export class ProjectStore {
     const r = await createDriveProject(sanitizeName(name), content);
     await putDoc({ key: `base:drive:${r.file.id}`, content, version: r.file.version ?? '' });
     await putDoc({ key: `cache:drive:${r.file.id}`, content });
+    if (still && !still()) throw new StaleOpen();
     this.set({ kind: 'drive', fileId: r.file.id, folderId: r.folderId }, r.name);
   }
 
@@ -923,7 +925,7 @@ export class ProjectStore {
   // ------------------------------------------------------------------ save as / rename
 
   /** Uložit jako → lokální disk: asks for a parent folder, creates the project folder there. */
-  async saveAsLocal(): Promise<boolean> {
+  async saveAsLocal(still?: () => boolean): Promise<boolean> {
     if (!isTauri()) {
       const { downloadText } = await import('./fileio');
       downloadText(this.name + PROJECT_EXT, JSON.stringify(this.host.project(), null, 2));
@@ -935,13 +937,13 @@ export class ProjectStore {
     if (!(await exists(base))) await mkdir(base, { recursive: true });
     const parent = await open({ directory: true, recursive: true, defaultPath: base, title: 'Kam uložit složku projektu' });
     if (!parent || typeof parent !== 'string') return false;
-    await this.createLocal(this.name, parent);
+    await this.createLocal(this.name, parent, still);
     return true;
   }
 
   /** Uložit jako → Google Disk. */
-  async saveAsDrive(): Promise<boolean> {
-    await this.createDrive(this.name);
+  async saveAsDrive(still?: () => boolean): Promise<boolean> {
+    await this.createDrive(this.name, still);
     return true;
   }
 

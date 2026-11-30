@@ -522,6 +522,8 @@ const hub = new ProjectsHub({
     return { name: projectName(), where };
   },
   continueCurrent: () => {
+    // The project open now is the choice: an opening still running ends without loading (F8).
+    openGen++;
     hub.hide();
     showView(state.view);
     if (state.view === 'editor') editor.focusStart();
@@ -752,7 +754,7 @@ function scheduleAutosave() {
  * Startup: reopen the last project. The saved file is the source of truth; the backup is used
  * when the file can't be read (or the project was never saved).
  */
-async function restoreLast(): Promise<boolean> {
+async function restoreLast(): Promise<boolean | 'stale'> {
   // The sample shown until now is not saved anywhere – its pending backup must not replace the
   // user's backup (or end up there bound to the user's file while it is being opened).
   clearTimeout(backupTimer);
@@ -771,21 +773,21 @@ async function restoreLast(): Promise<boolean> {
     if (loc.kind === 'local' && isTauri()) {
       const { join } = await import('@tauri-apps/api/path');
       const content = await store.openLocal(await join(loc.dir, loc.file), o.still);
-      if (!o.still()) return true; // the user opened something else meanwhile: that one stays
+      if (!o.still()) return 'stale'; // the user opened something else meanwhile: that one stays
       loadProject(normalizeProject(JSON.parse(content)));
       return true;
     }
     if (loc.kind === 'drive') {
       const content = await store.openDrive(loc.fileId, '', o.still);
-      if (!o.still()) return true;
+      if (!o.still()) return 'stale';
       loadProject(normalizeProject(JSON.parse(content)));
       return true;
     }
   } catch (e) {
-    if (overtaken(o, e)) return true;
+    if (overtaken(o, e)) return 'stale';
     /* fall back to the backup below */
   }
-  if (!o.still()) return true;
+  if (!o.still()) return 'stale';
   try {
     loadProject(normalizeProject(data.project));
     store.set(loc, name);
@@ -946,7 +948,7 @@ async function newFromTemplate(template: TemplateId, title: string, where: 'loca
     throw e;
   }
   try {
-    if (where === 'drive') await store.createDrive(name);
+    if (where === 'drive') await store.createDrive(name, o.still);
     else if (isTauri()) await store.createLocal(name, undefined, o.still);
     else store.set({ kind: 'memory' }, name);
   } catch (e) {
@@ -987,9 +989,11 @@ async function openFromPath(path: string) {
   if (!(await beforeSwitch())) return;
   const o = beginOpen();
   try {
-    const content = await store.openLocal(path, o.still);
+    // The name first: nothing may wait between binding the store to the file and loading its content.
     const { basename } = await import('@tauri-apps/api/path');
     const name = await basename(path);
+    if (!o.still()) return;
+    const content = await store.openLocal(path, o.still);
     // A newer opening took over while waiting: it owns the project (never this content in its file).
     if (!o.still()) return;
     await loadContent({ path, name, content }, o);
@@ -1053,13 +1057,16 @@ async function cmdOpen() {
       await openFromPath(path);
     } else {
       if (!(await beforeSwitch())) return;
-      const o = beginOpen();
+      // Chosen first: cancelling the file dialog never cancels another opening still running.
+      let o: OpenAttempt | null = null;
       try {
         const f = await openScript();
-        if (f && o.still()) await loadContent(f, o);
+        if (!f) return;
+        o = beginOpen();
+        await loadContent(f, o);
       } catch (e) {
-        if (overtaken(o, e)) return;
-        failOpen(o);
+        if (o && overtaken(o, e)) return;
+        if (o) failOpen(o);
         void notify(`Soubor se nepodařilo otevřít.\n${errMsg(e)}`);
         throw e;
       }
@@ -1090,12 +1097,16 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       await cloud.leave();
       delete state.project.share;
     } else if (store.pending) await store.save();
-    const ok = target === 'drive' ? await store.saveAsDrive() : await store.saveAsLocal();
-    if (ok) {
+    // Another project opened while saving as: it is never bound to this copy (F8).
+    const gen = openGen;
+    const still = () => gen === openGen;
+    const ok = target === 'drive' ? await store.saveAsDrive(still) : await store.saveAsLocal(still);
+    if (ok && still()) {
       setDirty(false);
       scheduleAutosave();
     }
   } catch (e) {
+    if (e instanceof StaleOpen) return;
     void notify(`Uložení se nezdařilo.\n${errMsg(e)}`);
   }
 }
@@ -1605,9 +1616,12 @@ try {
 showView('editor');
 updateTypeIndicator('scene');
 void (async () => {
-  await restoreLast();
-  setDirty(false);
+  const restored = await restoreLast();
+  // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
+  // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
+  if (restored === false) setDirty(false);
   await cloud.init();
+  if (restored === 'stale') return; // the user is already in a project they opened
   // Start page (not in the two-window collaboration test mode)
   if (!new URLSearchParams(location.search).has('collab')) hub.show();
   else editor.focusStart();
