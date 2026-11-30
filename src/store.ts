@@ -862,12 +862,14 @@ export class ProjectStore {
     if (opensAsProjectFile(file)) {
       const dir = await dirname(path);
       const version = await fsMtime(path);
-      // An opening overtaken by a newer one (F8) records nothing.
+      // Recorded BEFORE binding: nothing may wait between binding the store to the file and loading
+      // its content (main.ts) – a save in between would write the open project into this file. An
+      // overtaken opening (F8) records only what really is in the file (harmless for other windows).
+      await putDoc({ key: `base:local:${dir}/${file}`, content, version });
       if (still && !still()) throw new StaleOpen();
       this.set({ kind: 'local', dir, file }, projectNameFromFile(file));
       this.bases.set(`local:${dir}/${file}`, { content, version });
       this.fileOpened(content);
-      await putDoc({ key: `base:local:${dir}/${file}`, content, version });
     }
     return content;
   }

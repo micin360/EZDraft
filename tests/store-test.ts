@@ -1712,6 +1712,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
 // by all windows and must never make a window take another window's write for its own.
 {
   let shownB: Project = newProject();
+  let mergesB = 0;
   const storeB = new ProjectStore({
     project: () => shownB,
     changed() {},
@@ -1719,6 +1720,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       shownB.rev = rev;
     },
     applyMerged(_s, merged) {
+      mergesB++;
       shownB = merged;
     },
   });
@@ -1835,6 +1837,70 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await userEdits('Ze zálohy.');
   const w7 = read('Zaloha');
   eq('F9 W7: no own base – merged against the device\'s base as before', [count(w7, 'Z druhého zařízení.'), count(w7, 'Ze zálohy.')], [1, 1]);
+
+  // W8: K0 with a real conflict (both windows rewrote the same action) – B's write fails; the retry
+  // merges nothing again: one merge, one marker (also when the device storage refuses the base rows)
+  for (const full of [false, true]) {
+    const name = full ? 'Kplno' : 'Kznacky';
+    await bothOpen(name);
+    open = { ...open, blocks: open.blocks.map((b) => (b.id === 'b2' ? { ...b, text: 'Verze okna A.' } : b)) };
+    store.changed();
+    await store.save();
+    const put = db.docs.put.bind(db.docs);
+    if (full) (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('base:local:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+    const m0 = mergesB;
+    shownB = { ...shownB, blocks: shownB.blocks.map((b) => (b.id === 'b2' ? { ...b, text: 'Verze okna B.' } : b)) };
+    failWrites.add(pathOf(name));
+    storeB.changed();
+    const first = await storeB.save();
+    failWrites.clear();
+    storeB.changed();
+    await storeB.save();
+    storeB.changed();
+    await storeB.save();
+    (db.docs as unknown as { put: unknown }).put = put;
+    const text = read(name).blocks.find((b) => b.id === 'b2')?.text ?? '';
+    eq(`F9 W8${full ? ' (device storage full)' : ''}: K0 – merged once, one marker, both versions in the file`, [first, mergesB - m0, text.split('⟦').length - 1, text.includes('Verze okna A.'), text.includes('Verze okna B.')], [false, 1, 1, true, true]);
+  }
+
+  // W9: rename after the other window wrote – the window's own base follows the file, the other
+  // window's write is merged (the device's row moved along is the other window's, not ours)
+  await bothOpen('Prejm2');
+  await editB('Před přejmenováním B.');
+  await store.rename('Prejm2nove');
+  await userEdits('Po přejmenování A.');
+  const w9 = read('Prejm2nove');
+  eq('F9 W9: renamed after B wrote – B\'s change merged into the renamed file, A\'s change too', [count(w9, 'Před přejmenováním B.'), count(w9, 'Po přejmenování A.')], [1, 1]);
+
+  // W10: nothing waits between binding the store to the file and returning it (main.ts loads the
+  // content right after) – a save while opening never writes the open project into the new file
+  {
+    writeFile(pathOf('Mezera1'), JSON.stringify(projectNamed('Mezera1', 'První.')));
+    writeFile(pathOf('Mezera2'), JSON.stringify(projectNamed('Mezera2', 'Druhý.')));
+    open = newProject();
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    await openFromPath(pathOf('Mezera1'));
+    const before2 = files.get(pathOf('Mezera2'));
+    const put = db.docs.put.bind(db.docs);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    (db.docs as unknown as { put: unknown }).put = async (row: { key: string }) => {
+      if (row.key.startsWith('base:local:')) await gate;
+      return put(row as never);
+    };
+    const opening = store.openLocal(pathOf('Mezera2'));
+    await wait(5);
+    open = { ...open, blocks: [...open.blocks, { id: 'mz', type: 'action', text: 'Psáno během otevírání.' }] };
+    store.changed();
+    const saving = store.save();
+    await wait(5);
+    release();
+    const c2 = await opening;
+    await saving;
+    (db.docs as unknown as { put: unknown }).put = put;
+    eq('F9 W10: a save while another file is being opened – the new file untouched, the change in the open project\'s file', [files.get(pathOf('Mezera2')) === before2, c2 === before2, files.get(pathOf('Mezera1'))!.includes('Psáno během otevírání.')], [true, true, true]);
+    open = normalizeProject(JSON.parse(c2));
+  }
 
   freezeMtime = false;
   failWrites.clear();
