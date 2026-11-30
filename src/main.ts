@@ -33,13 +33,14 @@ import { CloudController } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { OpenedFile } from './fileio';
-import { Location, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, recordWrote, StaleOpen, StoreSnapshot, storeDeviceOnly } from './store';
+import { Location, LOCKED_MSG, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, recordWrote, StaleOpen, StoreSnapshot, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { syncQueue } from './local/syncqueue';
+import { lockApiFrom, lockBusFrom, ProjectLocks } from './local/projectlock';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -105,17 +106,20 @@ const board = new Board($('#board-view'), {
   },
   move: (from, to) => moveScenes(from, to),
   synopsis: (id, text) => {
+    if (refused()) return;
     editor.setMeta(id, { synopsis: text });
     setDirty(true);
     scheduleRefresh();
   },
   color: (id, color) => {
+    if (refused()) return;
     editor.setMeta(id, { color });
     setDirty(true);
     refresh();
     board.render(state.scenes, state.project.plotLines);
   },
   renamePlotLine: (id, name) => {
+    if (refused()) return;
     const pl = state.project.plotLines.find((p) => p.id === id);
     if (pl) pl.name = name;
     setDirty(true);
@@ -182,6 +186,12 @@ const revisions = new Revisions({
 });
 
 const isReadOnly = () => document.body.classList.contains('read-only');
+/** A change asked for while the project is read-only: refused (the bar shown when another window edits it). */
+function refused(): boolean {
+  if (!isReadOnly()) return false;
+  if (store.readOnly) flashLockBanner();
+  return true;
+}
 
 const bibleView = new BibleView($('#bible-view'), {
   project: () => state.project,
@@ -344,7 +354,7 @@ function goToConflict(c: MergeConflict) {
  * a change of the script text counts as a revision (only „Použít druhou“, D-065).
  */
 function applyFromPanel(change: (p: Project) => string | null, revision: boolean, focus?: string): string | null {
-  if (isReadOnly()) return 'Projekt je jen pro čtení.';
+  if (isReadOnly()) return store.readOnly ? LOCKED_MSG : 'Projekt je jen pro čtení.';
   // Typing not yet tracked is attributed as typing, before the action.
   refresh();
   const before = currentProject();
@@ -428,7 +438,7 @@ function bulkFromPanel(ids: string[], action: 'keep' | 'stale' | 'delete'): { do
 }
 
 /** Where the project lives + autosave. */
-const store = new ProjectStore({
+const store: ProjectStore = new ProjectStore({
   project: () => currentProject(),
   changed: () => updateTitle(),
   setRev: (rev) => {
@@ -448,6 +458,128 @@ const store = new ProjectStore({
   mergeNotice: (text, conflicts) => showNotice(text, conflicts),
   // The owner's file now holds this content: the shared project may count it as synchronised (F6b).
   fileWritten: (loc, content) => cloud.noteFile(loc, content),
+  lockChanged: () => applyReadOnly(),
+  // Editing went to another window: its live copy is that window's – this session ends before it starts
+  // (never two owner sessions, D-071).
+  afterHandOver: (): Promise<void> => cloud.leave(),
+  prepareHandOver: () => {
+    if (bibleView.isDirty()) return 'V druhém okně je rozepsaná položka Bible – uložte ji tam nebo ji zavřete.';
+    refresh(); // what was typed into the project before it is saved
+    return null;
+  },
+}, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
+
+// ------------------------------------------------------------------ project edited in another window (D-071)
+
+/** Read-only because of the live session (viewer / safe mode) – the lock is the store's. */
+let cloudReadOnly = false;
+/** Editing is being taken over here (the project is loaded again before anything can be typed). */
+let takingOver = false;
+
+/** Read-only state the panels were drawn with (they read it when drawing). */
+let drawnReadOnly = false;
+function applyReadOnly() {
+  const lock = store.readOnly || takingOver;
+  const ro = cloudReadOnly || lock;
+  editor.setReadOnly(ro);
+  beatBoard.setReadOnly(ro);
+  document.body.classList.toggle('read-only', ro);
+  document.body.classList.toggle('lock-read-only', lock);
+  // Bible, budget, breakdown and schedule drawn again: their fields follow (never typed into unsaved).
+  if (ro !== drawnReadOnly) {
+    drawnReadOnly = ro;
+    bibleView.refresh();
+    budgetView.refresh();
+    breakdown.refresh(true);
+    stripboard.refresh();
+  }
+  renderLockBanner();
+  updateTitle();
+}
+
+function renderLockBanner() {
+  const s = store.lockState;
+  const bar = $('#lock-banner');
+  const btn = $<HTMLButtonElement>('#lock-take');
+  if (!takingOver && (s === 'none' || s === 'own')) {
+    bar.hidden = true;
+    return;
+  }
+  const text = takingOver
+    ? 'Přebírám úpravy… Ukládá se poslední stav z druhého okna.'
+    : s === 'taking'
+      ? 'Převzetí úprav se nedokončilo – projekt se znovu nenačetl.'
+      : s === 'handing'
+        ? 'Úpravy přebírá jiné okno – ukládám poslední změny…'
+        : s === 'free'
+          ? 'Druhé okno se zavřelo. Můžete pokračovat v úpravách.'
+          : store.lockNote === 'handed'
+            ? 'Úpravy převzalo jiné okno. Vaše poslední změny jsou uložené.'
+            : 'Tento projekt je otevřený i v jiném okně, kde se upravuje. Tady ho můžete jen číst; text nemusí být aktuální.';
+  btn.textContent = s === 'free' ? 'Pokračovat v úpravách' : s === 'taking' ? 'Zkusit znovu' : store.lockNote === 'handed' ? 'Převzít zpět' : 'Převzít úpravy';
+  btn.title = 'Úpravy se přesunou sem, v druhém okně bude projekt jen ke čtení.';
+  btn.hidden = s === 'handing' && !takingOver;
+  btn.disabled = takingOver;
+  const wasHidden = bar.hidden;
+  bar.hidden = false;
+  lockText = text;
+  const el = $('#lock-text');
+  // Set after showing it, so screen readers announce it – the text current then (never an older one).
+  if (wasHidden) requestAnimationFrame(() => (el.textContent = lockText));
+  else if (el.textContent !== text) el.textContent = text;
+}
+let lockText = '';
+
+let flashTimer = 0;
+function flashLockBanner() {
+  const bar = $('#lock-banner');
+  if (bar.hidden) return;
+  bar.classList.add('flash');
+  clearTimeout(flashTimer);
+  flashTimer = window.setTimeout(() => bar.classList.remove('flash'), 1200);
+}
+
+/** „Převzít úpravy“ / „Pokračovat v úpravách“: the other window saves, then the project is loaded here again. */
+async function cmdTakeOver() {
+  if (takingOver || store.loc.kind !== 'drive') return;
+  const fileId = store.loc.fileId;
+  const name = store.name;
+  takingOver = true;
+  applyReadOnly();
+  try {
+    const r = await store.takeOver();
+    if (!r.ok) {
+      void notify(`Úpravy se nepodařilo převzít.\n${r.why}`);
+      return;
+    }
+    // What the other window saved is loaded (never this window's older content). Until it is, the
+    // project stays read-only ('taking'); not loaded = the lock given up again.
+    const o = beginOpen();
+    try {
+      const content = await store.openDrive(fileId, name, o.still);
+      if (!o.still()) return store.releaseLock(fileId);
+      loadProject(normalizeProject(JSON.parse(content)));
+      o.done = true;
+      afterOpen();
+    } catch (e) {
+      if (!overtaken(o, e)) failOpen(o);
+      store.releaseLock(fileId); // only while held without the project loaded under it
+      if (!overtaken(o, e)) void notify(`Úpravy se nepodařilo převzít – projekt nejde znovu načíst.\n${errMsg(e)}`);
+    }
+  } finally {
+    takingOver = false;
+    applyReadOnly();
+  }
+}
+$('#lock-take').addEventListener('click', () => void cmdTakeOver());
+// Typing into a read-only project shows why (the bar briefly highlighted). The script can't take the
+// focus then, so the key reaches the page; typing into a field (dialog, search) is left alone.
+document.addEventListener('keydown', (e) => {
+  if (!store.readOnly || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target as HTMLElement | null;
+  if (t && t !== document.body && !t.closest('#main')) return;
+  if (t?.closest('input, textarea, select, [contenteditable="true"]')) return;
+  if (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete') flashLockBanner();
 });
 
 const cloud = new CloudController({
@@ -466,9 +598,8 @@ const cloud = new CloudController({
   },
   applyRemote: (p) => applyRemoteProject(p),
   setReadOnly: (ro) => {
-    editor.setReadOnly(ro);
-    beatBoard.setReadOnly(ro);
-    document.body.classList.toggle('read-only', ro);
+    cloudReadOnly = ro;
+    applyReadOnly();
   },
   stateChanged: () => updateTitle(),
   setShare: (share) => {
@@ -478,6 +609,7 @@ const cloud = new CloudController({
   },
   openHub: () => hub.show(),
   saveCurrent: (still) => store.saveCurrent(still),
+  mayOpenOwn: () => !store.readOnly,
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
   // a local edit still saves after the usual 1.5 s).
   fileChanged: () => {
@@ -618,6 +750,7 @@ function updateLockButton() {
 }
 
 async function toggleSceneLock() {
+  if (refused()) return;
   const lock = state.project.sceneLock;
   if (lock.locked) {
     const ok = await ask('Odemknout čísla scén?\n\nScény se znovu očíslují 1, 2, 3 … a čísla v rozpisech štábu přestanou odpovídat.');
@@ -693,6 +826,8 @@ function setDirty(d: boolean) {
   if (d) {
     cloud.changed();
     if (!cloud.isGuest) store.changed();
+    // Another window edits the project: nothing here is saved – shown (D-071).
+    if (store.readOnly) flashLockBanner();
   }
   state.dirty = d && store.loc.kind === 'memory';
   updateTitle();
@@ -723,6 +858,8 @@ let backupTimer = 0;
 function scheduleAutosave() {
   clearTimeout(backupTimer);
   backupTimer = window.setTimeout(() => {
+    // A read-only window (D-071) never replaces the backup of the window that edits the project.
+    if (store.readOnly) return;
     const project = currentProject();
     try {
       localStorage.setItem(
@@ -793,7 +930,13 @@ async function restoreLast(): Promise<boolean | 'stale'> {
   try {
     loadProject(normalizeProject(data.project));
     store.set(loc, name);
-    if (loc.kind !== 'memory') store.changed(); // write the backup to the file when possible
+    // Write the backup to the file when possible – a Drive project only when no other window edits it (D-071).
+    if (loc.kind !== 'memory') {
+      const mine = await store.claimLock();
+      // Another project opened while waiting for the lock: it owns the app now (nothing of this backup).
+      if (!o.still()) return 'stale';
+      if (mine) store.changed();
+    }
     else {
       // The backup is where a shared project without a file lives: the same backup again (its id),
       // and what it holds is known (F6b).
@@ -925,8 +1068,8 @@ function afterOpen() {
   showView(state.view);
   setDirty(false);
   scheduleAutosave();
-  // Own shared project: reconnect to its live copy.
-  void cloud.reconnect();
+  // Own shared project: reconnect to its live copy (not when another window edits it, D-071).
+  if (!store.readOnly) void cloud.reconnect();
 }
 
 /** Ctrl+N: the Hub has the "new project" card (name, template, where). */
@@ -1080,6 +1223,7 @@ async function cmdOpen() {
 
 /** Ctrl+S – the project is saved automatically; this saves right now. */
 async function cmdSave() {
+  if (store.readOnly) return flashLockBanner();
   if (cloud.isGuest) return void notify('Tento projekt patří kolegovi a ukládá se v jeho kopii. Vlastní kopii si uložíte přes Soubor → Uložit jako.');
   if (store.autosaves) {
     await store.save();
@@ -1116,6 +1260,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
 /** Soubor → Přejmenovat projekt… (folder + file). */
 async function cmdRename() {
   if (cloud.isGuest) return;
+  if (store.readOnly) return flashLockBanner();
   const old = store.name;
   const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old);
   if (!name || sanitizeName(name) === old) return;
@@ -1274,6 +1419,7 @@ $<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
 });
 
 function moveScenes(from: number, to: number) {
+  if (refused()) return;
   const blocks = editor.getBlocks();
   const moved = moveScene(blocks, from, to);
   if (moved === blocks) return;
@@ -1283,6 +1429,7 @@ function moveScenes(from: number, to: number) {
 }
 
 async function removeScene(index: number) {
+  if (refused()) return;
   const blocks = editor.getBlocks();
   const s = getScenes(blocks)[index];
   if (!s) return;
@@ -1369,6 +1516,7 @@ $<HTMLFormElement>('#form-title').addEventListener('submit', (e) => {
   const dlg = $<HTMLDialogElement>('#dlg-title');
   const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
   if (submitter?.value !== 'save') return;
+  if (refused()) return;
   const form = e.target as HTMLFormElement;
   const data = new FormData(form);
   const meta = { ...state.project.meta };

@@ -92,9 +92,25 @@ body {
 /* ------------------------------------------------------------------ layout */
 #app {
   display: grid;
-  grid-template-rows: auto 1fr auto;
+  /* toolbar, read-only bar (D-071), main, merge notice, status bar – hidden rows take no space */
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
   height: 100vh;
   height: 100dvh;
+}
+#toolbar {
+  grid-row: 1;
+}
+#lock-banner {
+  grid-row: 2;
+}
+#main {
+  grid-row: 3;
+}
+#notice {
+  grid-row: 4;
+}
+#statusbar {
+  grid-row: 5;
 }
 
 #toolbar {
@@ -4683,5 +4699,38 @@ body.hub-open #app {
   }
   .bb .bb-inspector.dragging {
     transition: none;
+  }
+}
+
+/* ------------------------------------------------------------------ project edited in another window (D-071) */
+.notice.lock-banner {
+  padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+  border-top: 0;
+  border-bottom: 2px solid var(--accent);
+}
+.lock-banner .btn {
+  min-height: 44px;
+  min-width: 44px;
+}
+.lock-banner.flash {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .lock-banner.flash {
+    transition: outline-color 0.2s;
+  }
+}
+@media (max-width: 600px) {
+  .lock-banner .btn {
+    flex: 1 1 100%;
+  }
+}
+body.lock-read-only .script {
+  cursor: default;
+}
+@media print {
+  #lock-banner {
+    display: none !important;
   }
 }

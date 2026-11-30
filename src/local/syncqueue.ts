@@ -27,7 +27,7 @@ export interface QueueStatus {
   lastError: string | null;
 }
 
-class SyncQueue {
+export class SyncQueue {
   private handlers = new Map<QueueKind, QueueHandler>();
   private flushing: Promise<void> | null = null;
   private again = false;

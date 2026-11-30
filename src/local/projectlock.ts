@@ -1,0 +1,325 @@
+/**
+ * Project lock between the windows / tabs of this device (D-070, D-071, issue #48).
+ *
+ * A Google Drive project is edited by ONE window at a time; another window with the same project is
+ * read-only (it writes nothing at all) and can take editing over. Two Web Locks per project key
+ * (`drive:<fileId>`):
+ *  - `aidraft:edit:<key>` – long: held by the window that edits the project (a never-settled promise),
+ *    released when it opens something else, hands editing over or closes (the browser releases the
+ *    locks of a closed / crashed tab);
+ *  - `aidraft:io:<key>`   – short, exclusive: around the delivery of a snapshot and the writing part of
+ *    opening, so a window delivering a leftover snapshot and a window opening the project never interleave.
+ * Taking over is negotiated over a BroadcastChannel: ask → the holder saves what is typed, turns
+ * read-only and releases → the asking window takes the lock and loads the project again. A holder
+ * that doesn't answer is never overruled (no `steal`): the user is told to close it.
+ *
+ * Without Web Locks (old web views, no secure context) or BroadcastChannel nothing changes:
+ * `supported` is false and the store behaves as before (every window edits).
+ */
+
+/** The part of `navigator.locks` used here (replaceable in tests). */
+export interface LockApi {
+  request(name: string, options: { ifAvailable?: boolean; signal?: AbortSignal }, cb: (lock: unknown) => unknown): Promise<unknown>;
+  query(): Promise<{ held?: { name?: string }[]; pending?: { name?: string }[] }>;
+}
+
+/** Messages between the windows (BroadcastChannel; replaceable in tests). */
+export interface LockBus {
+  post(m: unknown): void;
+  listen(fn: (m: unknown) => void): void;
+}
+
+/** `navigator.locks` of a window when usable (secure context), otherwise null. */
+export function lockApiFrom(w: unknown): LockApi | null {
+  try {
+    const win = w as { isSecureContext?: boolean; navigator?: { locks?: LockApi } };
+    const l = win?.navigator?.locks;
+    return win?.isSecureContext && l && typeof l.request === 'function' && typeof l.query === 'function' ? l : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A BroadcastChannel as a lock bus, or null when there is none. */
+export function lockBusFrom(name = 'aidraft-project-lock'): LockBus | null {
+  try {
+    if (typeof BroadcastChannel === 'undefined') return null;
+    const ch = new BroadcastChannel(name);
+    return {
+      post: (m) => ch.postMessage(m),
+      listen: (fn) => {
+        ch.onmessage = (ev) => fn(ev.data);
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+export const lockName = {
+  edit: (key: string) => `aidraft:edit:${key}`,
+  io: (key: string) => `aidraft:io:${key}`,
+};
+
+export type TakeOverResult = { ok: true } | { ok: false; why: string };
+/** The holder is asked to hand editing over: save what is typed (ok) or say why not. */
+export type HandOver = (key: string) => Promise<TakeOverResult>;
+
+export const NO_ANSWER = 'Druhé okno neodpovídá – zavřete ho a zkuste to znovu.';
+const NOT_FINISHED = 'Druhé okno nedokončilo ukládání – zkuste to znovu.';
+const BUSY = 'Úpravy právě přebírá jiné okno.';
+
+type Msg =
+  | { t: 'ask'; key: string; req: string }
+  | { t: 'ack'; key: string; req: string }
+  | { t: 'ready'; key: string; req: string }
+  | { t: 'refuse'; key: string; req: string; why: string }
+  | { t: 'taken'; key: string; req: string };
+
+const isMsg = (m: unknown): m is Msg => {
+  const o = m as Partial<Msg> | null;
+  return !!o && typeof o === 'object' && typeof o.key === 'string' && typeof o.req === 'string' && ['ask', 'ack', 'ready', 'refuse', 'taken'].includes(o.t as string);
+};
+
+export interface LockTimes {
+  /** How long the holder has to confirm the request (ms). */
+  ackMs?: number;
+  /** How long the holder has to save and release after confirming (ms). */
+  readyMs?: number;
+  /** How long the asking window waits for the released lock (ms). */
+  acquireMs?: number;
+  /** After the lock fell free: how long before it counts as free (a window taking over takes it meanwhile). */
+  settleMs?: number;
+}
+
+export class ProjectLocks {
+  /** Edit locks held by this window: key -> release. */
+  private held = new Map<string, () => void>();
+  /** Waiting to learn that nobody edits a project any more: key -> abort. */
+  private watchers = new Map<string, AbortController>();
+  /** Answers awaited by this window's requests to take over. */
+  private waiting = new Map<string, (m: Msg) => void>();
+  /** Keys this window is handing over right now (a second request is refused meanwhile). */
+  private handing = new Set<string>();
+  private handOver: HandOver | null = null;
+  private handedOver: ((key: string) => Promise<void> | void) | null = null;
+  private taken: ((key: string) => void) | null = null;
+  /** Edit locks being requested by this window (a second request of the same key joins it). */
+  private acquiring = new Map<string, Promise<boolean>>();
+  private seq = 0;
+  private readonly id = Math.random().toString(36).slice(2, 10);
+
+  constructor(
+    private api: LockApi | null,
+    private bus: LockBus | null,
+    private times: LockTimes = {},
+  ) {
+    if (api && bus) bus.listen((m) => void this.onMessage(m));
+  }
+
+  /** Locks between windows work here (otherwise every window edits, as before). */
+  get supported(): boolean {
+    return !!this.api && !!this.bus;
+  }
+
+  /**
+   * What the holder does when asked to hand over, after it released the lock (awaited before the
+   * other window is told), and what a window does when another one took a project's lock.
+   */
+  setHandOver(fn: HandOver, after: (key: string) => Promise<void> | void, taken?: (key: string) => void) {
+    this.handOver = fn;
+    this.handedOver = after;
+    this.taken = taken ?? null;
+  }
+
+  holds(key: string): boolean {
+    return this.held.has(key);
+  }
+
+  /**
+   * Takes the edit lock. `waitMs` 0 = only if free right now; otherwise waits that long (a window
+   * learning that the project is free holds it for a moment). True = held by this window.
+   */
+  acquire(key: string, waitMs = 0): Promise<boolean> {
+    const api = this.api;
+    if (!api || !this.bus) return Promise.resolve(true);
+    if (this.held.has(key)) return Promise.resolve(true);
+    const running = this.acquiring.get(key);
+    if (running) return running;
+    this.stopWatch(key);
+    const p = this.request(api, key, waitMs).then((ok) => {
+      this.acquiring.delete(key);
+      // The others learn that somebody edits it now (an offer to continue no longer holds).
+      if (ok) this.bus?.post({ t: 'taken', key, req: this.id } satisfies Msg);
+      return ok;
+    });
+    this.acquiring.set(key, p);
+    return p;
+  }
+
+  private request(api: LockApi, key: string, waitMs: number): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      let timer = 0;
+      const ctrl = waitMs ? new AbortController() : null;
+      if (ctrl) timer = window.setTimeout(() => ctrl.abort(), waitMs);
+      api
+        .request(lockName.edit(key), ctrl ? { signal: ctrl.signal } : { ifAvailable: true }, (lock) => {
+          clearTimeout(timer);
+          if (!lock || this.held.has(key)) {
+            resolve(this.held.has(key));
+            return undefined;
+          }
+          // Held until released (never settles otherwise).
+          return new Promise<void>((release) => {
+            this.held.set(key, release);
+            resolve(true);
+          });
+        })
+        .catch(() => {
+          clearTimeout(timer);
+          resolve(this.held.has(key));
+        });
+    });
+  }
+
+  release(key: string) {
+    const r = this.held.get(key);
+    if (!r) return;
+    this.held.delete(key);
+    r();
+  }
+
+  /** Another window holds the edit lock of the project. */
+  async heldElsewhere(key: string): Promise<boolean> {
+    if (!this.api || this.held.has(key)) return false;
+    try {
+      const q = await this.api.query();
+      return !!q.held?.some((l) => l.name === lockName.edit(key));
+    } catch {
+      return true; // unknown: the safe answer (nothing is delivered or written)
+    }
+  }
+
+  /** Runs `fn` under the project's short exclusive lock (waits for it). */
+  async withIo<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    if (!this.api || !this.bus) return fn();
+    return (await this.api.request(lockName.io(key), {}, () => fn())) as T;
+  }
+
+  /** Runs `fn` under the short lock only when it is free now; false = busy (not run). */
+  async tryIo(key: string, fn: () => Promise<void>): Promise<boolean> {
+    if (!this.api || !this.bus) {
+      await fn();
+      return true;
+    }
+    return (await this.api.request(lockName.io(key), { ifAvailable: true }, async (lock) => {
+      if (!lock) return false;
+      await fn();
+      return true;
+    })) as boolean;
+  }
+
+  /**
+   * Calls `onFree` once when nobody edits the project any more (the holder closed or opened another
+   * project). Learning it holds the lock for a moment and releases it right away – it is never kept.
+   * A lock released while editing is handed over is taken by the new holder a moment later: it counts
+   * as free only when nobody took it within `settleMs` (otherwise watched again).
+   */
+  watchFree(key: string, onFree: () => void) {
+    const api = this.api;
+    if (!api || !this.bus || this.watchers.has(key) || this.held.has(key)) return;
+    const ctrl = new AbortController();
+    this.watchers.set(key, ctrl);
+    api
+      .request(lockName.edit(key), { signal: ctrl.signal }, () => {
+        if (this.watchers.get(key) !== ctrl) return undefined; // stopped meanwhile
+        window.setTimeout(async () => {
+          if (this.watchers.get(key) !== ctrl) return;
+          const taken = await this.heldElsewhere(key);
+          if (this.watchers.get(key) !== ctrl) return;
+          this.watchers.delete(key);
+          if (taken) this.watchFree(key, onFree);
+          else onFree();
+        }, this.times.settleMs ?? 600);
+        return undefined; // released right away
+      })
+      .catch(() => {
+        if (this.watchers.get(key) === ctrl) this.watchers.delete(key);
+      });
+  }
+
+  stopWatch(key: string) {
+    const c = this.watchers.get(key);
+    if (!c) return;
+    this.watchers.delete(key);
+    c.abort();
+  }
+
+  /**
+   * Takes editing over: the holder (if any) is asked to save and release first; then the lock is
+   * taken. Nothing is forced – no answer = not taken.
+   */
+  async takeOver(key: string): Promise<TakeOverResult> {
+    if (!this.api || !this.bus || this.held.has(key)) return { ok: true };
+    this.stopWatch(key);
+    if (await this.heldElsewhere(key)) {
+      const r = await this.ask(key);
+      if (!r.ok) return r;
+    }
+    return (await this.acquire(key, this.times.acquireMs ?? 5000)) ? { ok: true } : { ok: false, why: NO_ANSWER };
+  }
+
+  private ask(key: string): Promise<TakeOverResult> {
+    const req = `${this.id}:${++this.seq}`;
+    return new Promise((resolve) => {
+      let timer = 0;
+      const done = (r: TakeOverResult) => {
+        clearTimeout(timer);
+        this.waiting.delete(req);
+        resolve(r);
+      };
+      timer = window.setTimeout(() => done({ ok: false, why: NO_ANSWER }), this.times.ackMs ?? 5000);
+      this.waiting.set(req, (m) => {
+        if (m.t === 'ack') {
+          clearTimeout(timer);
+          timer = window.setTimeout(() => done({ ok: false, why: NOT_FINISHED }), this.times.readyMs ?? 30_000);
+        } else if (m.t === 'ready') done({ ok: true });
+        else if (m.t === 'refuse') done({ ok: false, why: typeof m.why === 'string' && m.why ? m.why : NOT_FINISHED });
+      });
+      this.bus!.post({ t: 'ask', key, req } satisfies Msg);
+    });
+  }
+
+  private async onMessage(m: unknown) {
+    if (!isMsg(m)) return;
+    if (m.t === 'taken') {
+      if (!this.held.has(m.key)) this.taken?.(m.key);
+      return;
+    }
+    if (m.t !== 'ask') {
+      this.waiting.get(m.req)?.(m);
+      return;
+    }
+    // Only the window that edits the project answers.
+    if (!this.held.has(m.key)) return;
+    const reply = (x: Msg) => this.bus!.post(x);
+    if (this.handing.has(m.key)) return reply({ t: 'refuse', key: m.key, req: m.req, why: BUSY });
+    reply({ t: 'ack', key: m.key, req: m.req });
+    this.handing.add(m.key);
+    let r: TakeOverResult;
+    try {
+      r = this.handOver ? await this.handOver(m.key) : { ok: true };
+    } catch (e) {
+      r = { ok: false, why: e instanceof Error ? e.message : String(e) };
+    }
+    this.handing.delete(m.key);
+    if (!r.ok) return reply({ t: 'refuse', key: m.key, req: m.req, why: r.why });
+    this.release(m.key);
+    try {
+      await this.handedOver?.(m.key);
+    } catch {
+      /* read-only already; the other window may start */
+    }
+    reply({ t: 'ready', key: m.key, req: m.req });
+  }
+}
