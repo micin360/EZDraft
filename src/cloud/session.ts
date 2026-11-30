@@ -70,8 +70,10 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
     }
     push();
     for (let i = 0; i < out.length; i += 400) await t.sendBatch(out.slice(i, i + 400));
-    // Still the same session (not stopped meanwhile): no-op for this window's own edits.
-    if (live.get(items[0].key) === l) for (const o of out) Y.applyUpdate(l.doc, o.update, REMOTE_ORIGIN);
+    // Into the session connected now (a reopened one too – the transport skips this window's own
+    // documents); a no-op for this window's own edits.
+    const now = live.get(items[0].key);
+    if (now) for (const o of out) Y.applyUpdate(now.doc, o.update, REMOTE_ORIGIN);
   };
 }
 
@@ -103,9 +105,14 @@ export class CollabSession {
   persistedAt = 0;
   /** The document holds the local copy / the server state – only then may it be persisted. */
   private hasState = false;
-  /** Writer tag of the local copy this session wrote last (another tag there = another window wrote). */
+  /**
+   * Tag of the local copy this session wrote last holding nothing but its own document (another tag
+   * there = another window wrote; null = merge on every write – after a merge the copy keeps what this
+   * document doesn't have).
+   */
   private rowTag: string | null = null;
   private writes = 0;
+  private readonly tagBase = `${clientId}:${randomHex(4)}`;
 
   constructor(
     private transport: Transport,
@@ -122,7 +129,8 @@ export class CollabSession {
           if (this.canWrite) void syncQueue.enqueue('yjs', this.pid!, u);
         } else this.transport.send(u);
       } else if (origin === REMOTE_ORIGIN) this.scheduleRemote();
-      if (this.pid && origin !== PERSIST_ORIGIN) this.schedulePersist();
+      // Never after stop(): its final write is the last one (a copy deleted afterwards stays deleted).
+      if (this.pid && origin !== PERSIST_ORIGIN && !this.stopped) this.schedulePersist();
     });
   }
 
@@ -169,18 +177,22 @@ export class CollabSession {
     if (!this.pid || !this.hasState) return false;
     const doc = this.engine.doc;
     const mine = Y.encodeStateAsUpdate(doc);
-    const tag = `${clientId}:${++this.writes}`;
+    const sv = Y.encodeStateVector(doc); // of the same moment as `mine`
+    const tag = `${this.tagBase}:${++this.writes}`;
+    let merged = false;
     const ok = await updateDoc(`y:${this.pid}`, (old) => {
       // Written by another window since (issue #49): what only that copy has is kept – in the stored
       // bytes only, never applied to this document (a push from the editor would delete what it doesn't show).
       if (!old?.state || (this.rowTag !== null && old.version === this.rowTag)) return { state: mine, version: tag };
       try {
-        return { state: Y.mergeUpdates([mine, Y.diffUpdate(old.state, Y.encodeStateVector(doc))]), version: tag };
+        const state = Y.mergeUpdates([mine, Y.diffUpdate(old.state, sv)]);
+        merged = true;
+        return { state, version: tag };
       } catch {
         return { state: mine, version: tag }; // an unreadable stored copy never blocks writing
       }
     });
-    if (ok) this.rowTag = tag;
+    if (ok) this.rowTag = merged ? null : tag;
     return ok;
   }
 

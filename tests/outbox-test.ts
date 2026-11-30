@@ -6,9 +6,9 @@ import './offline-setup';
 import * as Y from 'yjs';
 import { SyncQueue } from '../src/local/syncqueue';
 import { CollabSession, yjsDelivery, type LiveSession } from '../src/cloud/session';
-import { SyncEngine } from '../src/cloud/engine';
+import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
-import { db, getDoc, putDoc } from '../src/local/db';
+import { db, deleteDocs, getDoc, putDoc } from '../src/local/db';
 import { lockName } from '../src/local/projectlock';
 import { newProject, type Block, type Project } from '../src/types';
 import type { Transport } from '../src/cloud/transport';
@@ -243,6 +243,57 @@ await wait(700); // the constructors' own timers pass with an empty queue
   eq('6 not connected: the connected window delivers', await drained('p6'), true);
 }
 
+// 9. The session is reopened while its window delivers: the new session gets what was sent
+// (the transport skips this window's own documents, so nothing else would bring it).
+{
+  newAuthor();
+  const fs = new FakeFS();
+  const A = win('A9', fs, 'p9');
+  await add('p9', edit(1));
+  let open!: () => void;
+  fs.gateNext = new Promise<void>((r) => (open = r));
+  const pA = A.q.flush();
+  await until(() => fs.calls === 1);
+  const reopened = new Y.Doc();
+  A.live.set('p9', { t: transport(fs), doc: reopened });
+  open();
+  await pA;
+  eq('9 reopened: the new session shows what was delivered', reopened.getText('t').toString(), upto(1));
+  eq('9 reopened: the stopped one is left alone', A.doc.getText('t').toString(), '');
+}
+
+// 10. The items are read again under the lock: B read the queue, was held up by another target, and
+// meanwhile A delivered the second one – B must not send its stale selection again.
+{
+  newAuthor();
+  const fsX = new FakeFS();
+  const fsY = new FakeFS();
+  const mk = (id: string) => {
+    const q = new SyncQueue({ locks: hub.client(id), busyMs: () => 20 });
+    const live = new Map<string, LiveSession>([
+      ['pX', { t: transport(fsX), doc: new Y.Doc() }],
+      ['pY', { t: transport(fsY), doc: new Y.Doc() }],
+    ]);
+    q.register('yjs', yjsDelivery(live, id), { exclusive: true });
+    return q;
+  };
+  const qA = mk('A10');
+  const qB = mk('B10');
+  await wait(600);
+  await add('pX', edit(1));
+  await add('pY', edit(2));
+  let open!: () => void;
+  fsX.gateNext = new Promise<void>((r) => (open = r));
+  const pB = qB.flush(); // B: groups pX, pY – held up inside pX
+  await until(() => fsX.calls === 1);
+  await qA.flush(); // A: pX busy, delivers pY and removes it
+  eq('10 re-read: A delivered the second target', fsY.calls, 1);
+  open();
+  await pB;
+  eq('10 re-read: B does not send what A delivered meanwhile', fsY.calls, 1);
+  eq('10 re-read: queue empty', [...(await queued('pX')), ...(await queued('pY'))], []);
+}
+
 // ------------------------------------------------------------------ local copy y:<pid> from two windows
 const B_ = (id: string, type: Block['type'], text: string): Block => ({ id, type, text });
 const texts = (p: Project) => p.blocks.map((b) => b.text);
@@ -280,6 +331,28 @@ const ev = { remote() {}, peers() {}, status() {} };
   await r2.loadPersisted();
   r2.markReady();
   eq('7 copy: concurrent writes keep both', texts(r2.read(base)), ['INT. BYT - NOC', 'jedna (okno A)', 'tři (okno B)']);
+  // A writes again after the merge: what only B has must stay (the merged copy is not "A's own").
+  domA[0].text = 'INT. BYT - RÁNO';
+  wA.pushBlocks(domA.filter((b) => b.id !== 'a2'));
+  await wA.persistNow();
+  await wA.persistNow();
+  const r3 = new CollabSession(offline, 'owner', me, ev, 'p7');
+  await r3.loadPersisted();
+  r3.markReady();
+  eq('7 copy: later writes of the same window keep the other window\'s edits', texts(r3.read(base)), ['INT. BYT - RÁNO', 'jedna (okno A)', 'tři (okno B)']);
+  await r3.stop();
+  // A stopped session never writes its copy again: deleted after stop() (sharing ended, dropCopy) = stays deleted.
+  const late = new CollabSession(offline, 'owner', me, ev, 'p8');
+  await late.loadPersisted();
+  late.markReady();
+  const stopping = late.stop();
+  const other = new SyncEngine();
+  other.seed(base);
+  Y.applyUpdate(late.engine.doc, Y.encodeStateAsUpdate(other.doc), REMOTE_ORIGIN); // arrives while stopping
+  await stopping;
+  await deleteDocs('y:p8');
+  await wait(600);
+  eq('8 stopped: the deleted copy is not written back', await getDoc('y:p8'), undefined);
   // The same window writing again: its own row is simply replaced (no merge needed).
   const before = (await getDoc('y:p7'))!.version;
   await wA.persistNow();
