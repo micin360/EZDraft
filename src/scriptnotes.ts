@@ -413,7 +413,7 @@ export class ScriptNotes {
         <blockquote class="sn-quote sn-dlg-quote"></blockquote>
         <div class="sn-dlg-tags" role="radiogroup" aria-label="Štítek"></div>
         <label>Poznámka <textarea name="text" rows="4" placeholder="Co je potřeba udělat, změnit nebo probrat?"></textarea></label>
-        <label class="sn-dlg-author">Vaše jméno (uvidí ho tým) <input name="author" autocomplete="name" /></label>
+        <label class="sn-dlg-author">Vaše jméno (uvidí ho tým u poznámek i v seznamu konfliktů) <input name="author" autocomplete="name" /></label>
         <div class="dlg-actions">
           <button class="btn" value="cancel">Zrušit</button>
           <button class="btn primary" value="save">Uložit</button>
