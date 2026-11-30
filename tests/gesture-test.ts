@@ -223,5 +223,75 @@ const last = <T extends Intent['t']>(xs: Intent[], t: T) => xs.filter((i) => i.t
   g.pointerUp(P(2, 'touch', 10, 10), env());
 }
 
+// C1 G4: a palm's pointercancel never ends the pen's work
+{
+  const g = new Gestures();
+  clock += 2000;
+  g.pointerDown(P(1, 'pen', 0, 0), 'A', env({ selected: new Set(['A']) }));
+  g.pointerMove(P(1, 'pen', 40, 0), env({ selected: new Set(['A']) }));
+  g.pointerDown(P(2, 'touch', 300, 300), null, env()); // palm, ignored
+  eq('C1 G4: cancel of an ignored palm = nothing', g.cancel(2), []);
+  eq('C1 G4: cancel of a pointer never held (a press on the panel) = nothing', g.cancel(77), []);
+  eq('C1 G4: … the pen still moves and commits', last([...g.pointerMove(P(1, 'pen', 60, 0), env({ selected: new Set(['A']) })), ...g.pointerUp(P(1, 'pen', 60, 0), env({ selected: new Set(['A']) }))], 'move-commit')!.dx, 60);
+}
+// C1 G4: a pen hovering (moves without touching) never blocks fingers
+{
+  const g = new Gestures();
+  clock += 2000;
+  g.pointerMove(P(1, 'pen', 10, 10), env());
+  eq('C1 G4: a hovering pen doesn\'t block a finger', kinds([...g.pointerDown(P(2, 'touch', 0, 0), null, env()), ...g.pointerMove(P(2, 'touch', 40, 0), env())]).includes('viewport'), true);
+  g.pointerUp(P(2, 'touch', 40, 0), env());
+}
+// C1 G4: the pen after a palm's pan puts the view back
+{
+  const g = new Gestures();
+  clock += 2000;
+  const vp0 = { x: 5, y: 7, zoom: 1 };
+  g.pointerDown(P(1, 'touch', 0, 0), null, env({ vp: vp0 }));
+  g.pointerMove(P(1, 'touch', 80, 0), env({ vp: vp0 }));
+  eq('C1 G4: pen after a palm pan -> the view back where it was', last(g.pointerDown(P(2, 'pen', 300, 300), null, env()), 'viewport')!.vp, vp0);
+  g.pointerUp(P(2, 'pen', 300, 300), env());
+  g.pointerUp(P(1, 'touch', 80, 0), env());
+}
+// C1 G4: a long press held long – the system menu at lifting is still the same press
+{
+  let now = 0;
+  const g = new Gestures(() => now);
+  clock += 2000;
+  g.pointerDown(P(1, 'touch', 50, 50), 'A', env());
+  const t0 = clock + LONG_PRESS_MS;
+  g.timer(t0, env()); // the menu at t0
+  now = t0 + 2000; // lifted 2 s later
+  g.pointerUp(P(1, 'touch', 50, 50), env());
+  eq('C1 G4: held long, system menu right after lifting = nothing', g.contextMenu(50, 50, 'A', env(), t0 + 2100), []);
+  eq('C1 G4: … a right click a while later works', kinds(g.contextMenu(50, 50, 'A', env(), t0 + 4000)), ['select', 'menu']);
+}
+// C1 G4: the pen's barrel button (button 2) still opens the menu; a cancel without id clears palms
+{
+  let now = 0;
+  const g = new Gestures(() => now);
+  clock += 2000;
+  g.pointerDown(P(1, 'pen', 10, 10, { button: 2 }), null, env());
+  eq('C1 G4: pen barrel button held -> the system menu opens', kinds(g.contextMenu(10, 10, null, env(), 100)), ['menu']);
+  g.pointerUp(P(1, 'pen', 10, 10, { button: 2 }), env());
+  clock += 2000;
+  g.pointerDown(P(2, 'pen', 10, 10), null, env());
+  g.pointerDown(P(3, 'touch', 200, 200), null, env()); // palm
+  g.pointerUp(P(2, 'pen', 10, 10), env());
+  eq('C1 G4: a palm still lying -> no right-click menu meanwhile', g.contextMenu(10, 10, null, env(), 50_000), []);
+  g.pointerUp(P(3, 'touch', 200, 200), env());
+  eq('C1 G4: the palm lifted -> the right click works', kinds(g.contextMenu(10, 10, null, env(), 55_000)), ['menu']);
+  // A palm first, then the pen: the palm stays ignored until lifted
+  clock += 2000;
+  g.pointerDown(P(4, 'touch', 0, 0), null, env());
+  g.pointerMove(P(4, 'touch', 30, 0), env());
+  g.pointerDown(P(5, 'pen', 300, 300), null, env());
+  g.pointerUp(P(5, 'pen', 300, 300), env());
+  eq('C1 G4: the palm the pen took over -> no right-click menu while it lies', g.contextMenu(10, 10, null, env(), 58_000), []);
+  g.pointerDown(P(3, 'touch', 200, 200), null, env());
+    g.cancel(); // blur: the palm's lift may never come
+  eq('C1 G4: after a cancel (blur) the right click works again', kinds(g.contextMenu(10, 10, null, env(), 60_000)), ['menu']);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

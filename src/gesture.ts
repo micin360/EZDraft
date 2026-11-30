@@ -83,8 +83,13 @@ export class Gestures {
   private penAt = -Infinity;
   /** Touches ignored as a palm, until lifted. */
   private palm = new Set<number>();
-  /** When a long press opened the menu. */
+  /** When a long press opened the menu, which pointer it was and when that pointer was lifted. */
   private menuAt = -Infinity;
+  private menuBy: number | null = null;
+  private menuLiftAt = -Infinity;
+
+  /** Clock of the menu times (performance.now in the app; the timer and contextmenu use it too). */
+  constructor(private now: () => number = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())) {}
 
   /** A gesture is running (the view defers collaborators' re-renders meanwhile). */
   get busy(): boolean {
@@ -117,6 +122,8 @@ export class Gestures {
       // The palm came first: what it started ends without changes, the pen takes over.
       const touches = [...this.down.values()].filter((q) => q.kind === 'touch');
       if (touches.length && this.st.s !== 'idle') {
+        // A pan / zoom the palm made is undone too (back to where the view was).
+        if (this.st.s === 'pan' || this.st.s === 'pinch') pre.push({ t: 'viewport', vp: this.st.vp });
         pre.push(...this.cancel());
         for (const q of touches) this.palm.add(q.id);
         this.down.clear();
@@ -158,8 +165,9 @@ export class Gestures {
   }
 
   pointerMove(p: PointerSample, env: GestureEnv): Intent[] {
-    if (p.kind === 'pen') this.penAt = p.t;
     if (!this.down.has(p.id)) return [];
+    // Only a pen touching the screen counts (a pen hovering above it never blocks fingers).
+    if (p.kind === 'pen') this.penAt = p.t;
     this.down.set(p.id, p);
     const st = this.st;
     switch (st.s) {
@@ -212,9 +220,14 @@ export class Gestures {
   }
 
   pointerUp(p: PointerSample, env: GestureEnv): Intent[] {
-    if (p.kind === 'pen') this.penAt = p.t;
     this.palm.delete(p.id);
     if (!this.down.has(p.id)) return [];
+    if (p.kind === 'pen') this.penAt = p.t;
+    // The press that opened the menu is lifted now: a system menu following the lift is the same press.
+    if (this.menuBy === p.id) {
+      this.menuLiftAt = this.now();
+      this.menuBy = null;
+    }
     this.down.delete(p.id);
     const st = this.st;
     let out: Intent[] = [];
@@ -259,8 +272,13 @@ export class Gestures {
   cancel(pointerId?: number): Intent[] {
     if (pointerId !== undefined) {
       this.palm.delete(pointerId);
+      // A pointer this machine doesn't hold (an ignored palm, a press on the panel): nothing ends.
+      if (!this.down.has(pointerId)) return [];
       this.down.delete(pointerId);
-    } else this.down.clear();
+    } else {
+      this.down.clear();
+      this.palm.clear();
+    }
     const st = this.st;
     this.st = this.down.size ? { s: 'ignore' } : { s: 'idle' };
     if (st.s === 'drag') return [{ t: 'move-cancel', ids: st.ids }];
@@ -286,6 +304,7 @@ export class Gestures {
     out.push({ t: 'menu', x: st.p.x, y: st.p.y, hit: st.hit });
     this.lastTap = null;
     this.menuAt = now;
+    this.menuBy = st.p.id;
     return out;
   }
 
@@ -294,8 +313,9 @@ export class Gestures {
    * press that opened the menu already, nor while a finger / pen is held (its long press decides).
    */
   contextMenu(x: number, y: number, hit: Hit, env: GestureEnv, now = Infinity): Intent[] {
-    if (now - this.menuAt < MENU_ECHO_MS) return [];
-    for (const q of this.down.values()) if (q.kind !== 'mouse') return [];
+    if (now - this.menuAt < MENU_ECHO_MS || now - this.menuLiftAt < MENU_ECHO_MS) return [];
+    // A finger / pen still pressing (its long press decides) – not a pen's barrel button (button 2).
+    for (const q of this.down.values()) if (q.kind !== 'mouse' && q.button === 0) return [];
     if (this.palm.size) return [];
     const out: Intent[] = [];
     if (hit && !env.selected.has(hit)) out.push({ t: 'select', ids: [hit], mode: 'replace' });

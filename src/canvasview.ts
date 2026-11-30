@@ -174,7 +174,7 @@ export class CanvasView {
     fit.addEventListener('click', () => this.fit());
     this.arrangeBtn = btn('btn', 'Uspořádat', 'Uložit automatické rozložení podle aktů a linek (vybraným kartičkám, jinak všem)');
     this.arrangeBtn.addEventListener('click', () => this.arrangeCards());
-    this.selectBtn = btn('btn cv-select', 'Vybrat', 'Výběr prstem: tažení po ploše kreslí laso, klepnutí přidává kartičky (Esc vypne)');
+    this.selectBtn = btn('btn cv-select', 'Vybrat', 'Vybrat prstem: tažení po ploše kreslí laso, klepnutí přidává kartičky (Esc vypne)');
     this.selectBtn.setAttribute('aria-pressed', 'false');
     this.selectBtn.addEventListener('click', () => this.setSelectMode(!this.selectMode));
     this.hud.append(out, this.zoomLabel, inn, fit, this.selectBtn, this.arrangeBtn);
@@ -184,7 +184,7 @@ export class CanvasView {
     this.el.addEventListener('pointerdown', (e) => this.onDown(e));
     this.el.addEventListener('pointermove', (e) => this.onPointer(e, 'move'));
     this.el.addEventListener('pointerup', (e) => this.onPointer(e, 'up'));
-    this.el.addEventListener('pointercancel', (e) => this.run(this.g.cancel(e.pointerId)));
+    this.el.addEventListener('pointercancel', (e) => this.run(this.g.cancel(e.pointerId)));  // ignores pointers it doesn't hold
     this.el.addEventListener('lostpointercapture', (e) => {
       if (this.g.holds(e.pointerId)) this.run(this.g.cancel(e.pointerId));
     });
@@ -299,6 +299,8 @@ export class CanvasView {
     if (mod && !e.altKey && (e.code === 'Minus' || e.code === 'NumpadSubtract')) return this.done(e, () => this.zoomBy(1 / 1.25));
     // Everything else only while the canvas itself has the focus – not on its own controls (Space /
     // Enter / arrows / Tab on a button keep their meaning).
+    // Esc turns „Vybrat“ off also with the focus on its button (the panel's keys are its own otherwise).
+    if (e.key === 'Escape' && this.selectMode && !this.g.busy) return this.done(e, () => this.setSelectMode(false));
     if ((e.target as HTMLElement).closest('.cv-hud')) return false;
     this.hintEl.hidden = true;
     const ro = this.host.readOnly();
@@ -312,7 +314,6 @@ export class CanvasView {
       this.run(this.g.escape());
       return true;
     }
-    if (e.key === 'Escape' && this.selectMode) return this.done(e, () => this.setSelectMode(false));
     // Shortcuts by physical key (e.code): the number row gives "+ ě š …" on a Czech keyboard.
     if (!mod && !e.altKey && e.shiftKey && e.code === 'Digit1') return this.done(e, () => this.fit());
     if (!mod && !e.altKey && e.shiftKey && e.code === 'Digit0') return this.done(e, () => this.setZoom(1));
