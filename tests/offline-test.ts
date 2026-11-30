@@ -24,7 +24,8 @@ class FakeServer {
   listeners = new Set<(u: Uint8Array) => void>();
   online = true;
   add(id: string, u: Uint8Array) {
-    if (this.updates.some((x) => x.id === id)) return; // deterministic ids -> idempotent
+    // firestore.rules: /updates/{u} allows create only – a set on an existing id is denied (#49)
+    if (this.updates.some((x) => x.id === id)) throw new Error('Missing or insufficient permissions.');
     this.updates.push({ id, u });
     for (const l of this.listeners) l(u);
   }
