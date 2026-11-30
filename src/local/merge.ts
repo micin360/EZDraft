@@ -211,6 +211,8 @@ export interface MergeOptions {
   now?: string;
   /** Max new records per merge (D-062: 200). */
   limit?: number;
+  /** Who merged (the author's name on this device, K5); not part of a record's id. */
+  by?: string;
 }
 
 export function merge3(base: Project, local: Project, remote: Project, opts: MergeOptions = {}): MergeResult {
@@ -379,7 +381,7 @@ function recordConflicts(p: Project, cands: Candidate[], opts: MergeOptions, kno
     }
     if (have.has(id) && known.get(id)?.state === 'open') continue;
     if (fresh.has(id)) continue;
-    const rec: MergeConflict & { deviceValue?: string } = { id, state: 'open', kind: c.kind, place: c.place, kept: c.kept, other: c.other, at: now };
+    const rec: MergeConflict & { deviceValue?: string } = { id, state: 'open', kind: c.kind, place: c.place, kept: c.kept, other: c.other, at: now, ...(opts.by ? { by: opts.by } : {}) };
     if (c.kind === 'image' && c.other.length > CONFLICT_LIMITS.image) {
       delete rec.other;
       rec.onDevice = true;
@@ -400,6 +402,7 @@ function recordConflicts(p: Project, cands: Candidate[], opts: MergeOptions, kno
       kind: 'summary',
       other: JSON.stringify({ n: over.length }),
       at: now,
+      ...(opts.by ? { by: opts.by } : {}),
     });
   }
   if (records.length) addConflicts(p, records);
