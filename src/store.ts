@@ -344,6 +344,9 @@ async function lostWithoutBase(fileId: string, copy: string, remote: string): Pr
   }
 }
 
+/** Why the file's version was kept as a conflict copy: its image couldn't be stored on the device. */
+const IMAGE_COPY_WHY = 'Druhou verzi obrázku se při slučování nepodařilo uložit v zařízení – druhá verze projektu je proto uložená celá.';
+
 /** The outbox could not store a Drive save (IndexedDB full / unavailable). */
 class DeviceStorageError extends Error {
   constructor(msg = 'úložiště v zařízení je plné nebo nedostupné') {
@@ -633,10 +636,19 @@ export class ProjectStore {
         if (disk !== base.content && !sameShared(parse(disk), p)) {
           const res = merge3(parse(base.content), p, parse(disk));
           toWrite = res.project;
-          await storeDeviceOnly(res.report);
+          // The other image can't be kept on the device (storage full / unavailable): the file's version
+          // kept whole as a conflict copy instead and the merge finished (D-065); that failing too ->
+          // nothing written (tried again with the next save).
+          let copied = false;
+          try {
+            await storeDeviceOnly(res.report);
+          } catch (e) {
+            if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), IMAGE_COPY_WHY))) throw e;
+            copied = true;
+          }
           // More conflicts than records (D-063): the other version kept whole as its own project
           // first; if that fails nothing is written (tried again with the next save).
-          if (res.report.overflow && this.host.saveConflictCopy && !(await this.host.saveConflictCopy(parse(disk)))) {
+          if (res.report.overflow && !copied && this.host.saveConflictCopy && !(await this.host.saveConflictCopy(parse(disk)))) {
             throw new DeviceStorageError('druhou verzi se nepodařilo uložit jako konfliktní kopii');
           }
           // From now on the file's content is merged in: it is the base. If writing fails, the next
@@ -648,7 +660,7 @@ export class ProjectStore {
             try {
               await storeDeviceOnly(more);
             } catch {
-              if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), 'Druhou verzi obrázku se při slučování nepodařilo uložit v zařízení – druhá verze projektu je uložená celá.'))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
+              if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), IMAGE_COPY_WHY))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
             }
           }
           await putDoc({ key, content: disk, version: now });

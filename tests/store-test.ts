@@ -1428,6 +1428,42 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     if (recL) await deleteDocs(`cimg:${recL.id}`);
   }
 
+  // D-065 (2026-11-30): with a conflict copy available, the file's version is kept whole and the merge finished
+  {
+    const pc = projectNamed('ObrKop', 'X.');
+    pc.beatBoard.beats.push({ id: 'k1', title: 'K', text: '', color: '', laneId: pc.beatBoard.lanes[0].id, start: 0, length: 5, comments: [] });
+    writeFile(pathOf('ObrKop'), JSON.stringify(pc));
+    let shownC = newProject();
+    const copies: { p: Project; why?: string }[] = [];
+    const qc = new ProjectStore({
+      project: () => shownC,
+      changed() {},
+      setRev(rev) {
+        shownC.rev = rev;
+      },
+      applyMerged(_s, m) {
+        shownC = m;
+      },
+      saveConflictCopy: async (cp, why) => (copies.push({ p: cp, why }), true),
+    });
+    shownC = normalizeProject(JSON.parse(await qc.openLocal(pathOf('ObrKop'))));
+    const dk = JSON.parse(files.get(pathOf('ObrKop'))!) as Project;
+    const theirsImg = 'data:image/png;base64,' + 'E'.repeat(300_000);
+    dk.beatBoard.beats[0].image = theirsImg;
+    writeFile(pathOf('ObrKop'), JSON.stringify(dk));
+    const mineC = JSON.parse(JSON.stringify(shownC)) as Project;
+    mineC.beatBoard.beats[0].image = 'data:image/png;base64,' + 'F'.repeat(300_000);
+    shownC = mineC;
+    const put = db.docs.put.bind(db.docs);
+    (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+    qc.changed();
+    await qc.save();
+    (db.docs as unknown as { put: unknown }).put = put;
+    const savedC = JSON.parse(files.get(pathOf('ObrKop'))!) as Project;
+    eq('D-065 local, image not storable: the file\'s version kept as a conflict copy (with the image), merge saved', [copies.length, copies[0]?.p.beatBoard.beats[0].image === theirsImg, /obrázku/.test(copies[0]?.why ?? ''), savedC.beatBoard.beats[0].image === mineC.beatBoard.beats[0].image, (savedC.mergeConflicts ?? []).some((c) => c.kind === 'image'), qc.pending], [1, true, true, true, true, false]);
+    new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
+  }
+
   const bb = projectNamed('Obrazek', 'X.');
   bb.beatBoard.beats.push({ id: 'k1', title: 'K', text: '', color: '', laneId: bb.beatBoard.lanes[0].id, start: 0, length: 5, comments: [] });
   const mine = JSON.parse(JSON.stringify(bb)) as Project;
