@@ -1,5 +1,6 @@
 // Beat Board canvas – pure logic: automatic layout, viewport maths, lasso, snapping, commands.
 import {
+  emptyState,
   sheetAfterDrag,
   sheetAfterKey,
   sheetOnOpen,
@@ -292,6 +293,8 @@ const id = (b: BeatBoardData, t: string) => b.beats.find((x) => x.title === t)!.
   eq('sheet: a selection opens low by default, editing at least middle', [sheetOnOpen({ edit: false, setting: 'remember', last: 'low' }), sheetOnOpen({ edit: true, setting: 'remember', last: 'low' })], ['low', 'mid']);
   eq('sheet: the remembered / set height', [sheetOnOpen({ edit: false, setting: 'remember', last: 'mid' }), sheetOnOpen({ edit: false, setting: 'mid', last: 'low' }), sheetOnOpen({ edit: true, setting: 'low', last: 'mid' })], ['mid', 'mid', 'mid']);
 }
+
+eq('empty state: no cards / all hidden by the lane filter / some shown', [emptyState(0, 0), emptyState(3, 0), emptyState(3, 1)], ['empty', 'filtered', 'none']);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
