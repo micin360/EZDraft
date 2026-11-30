@@ -1399,6 +1399,35 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const saved = JSON.parse(files.get(pathOf('Hlaseni'))!) as Project;
   eq('K2b local: the marker in the file, the record, the message names 1 place', [saved.blocks[1].text, (saved.mergeConflicts ?? []).length, dialogs.length - d0, /na 1 místě/.test(dialogs[dialogs.length - 1] ?? '')], ['Petr běží. ⟦druhá verze: Petr spí.⟧', 1, 1, true]);
 
+  // D-065 local: the other image (over 256 kB) can't be stored on the device -> the file isn't written
+  {
+    const pb = projectNamed('ObrLok', 'X.');
+    pb.beatBoard.beats.push({ id: 'k1', title: 'K', text: '', color: '', laneId: pb.beatBoard.lanes[0].id, start: 0, length: 5, comments: [] });
+    writeFile(pathOf('ObrLok'), JSON.stringify(pb));
+    open = newProject();
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    await openFromPath(pathOf('ObrLok'));
+    const dk = JSON.parse(files.get(pathOf('ObrLok'))!) as Project;
+    const theirsImg = 'data:image/png;base64,' + 'D'.repeat(300_000);
+    dk.beatBoard.beats[0].image = theirsImg;
+    const diskText = JSON.stringify(dk);
+    writeFile(pathOf('ObrLok'), diskText);
+    const mineB = JSON.parse(JSON.stringify(open)) as Project;
+    mineB.beatBoard.beats[0].image = 'data:image/png;base64,' + 'M'.repeat(300_000);
+    open = mineB;
+    const put = db.docs.put.bind(db.docs);
+    (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+    store.changed();
+    await store.save();
+    (db.docs as unknown as { put: unknown }).put = put;
+    eq('D-065 local: image not storable -> the file not written, unsaved with the reason', [files.get(pathOf('ObrLok')) === diskText, store.pending, /obrázku/.test(store.error ?? '')], [true, true, true]);
+    await store.save();
+    const savedL = JSON.parse(files.get(pathOf('ObrLok'))!) as Project;
+    const recL = (savedL.mergeConflicts ?? []).find((c) => c.kind === 'image');
+    eq('… storage back: merged and saved, the other image on the device', [recL?.onDevice, (await getDoc(`cimg:${recL?.id}`))?.content === theirsImg, store.pending], [true, true, false]);
+    if (recL) await deleteDocs(`cimg:${recL.id}`);
+  }
+
   const bb = projectNamed('Obrazek', 'X.');
   bb.beatBoard.beats.push({ id: 'k1', title: 'K', text: '', color: '', laneId: bb.beatBoard.lanes[0].id, start: 0, length: 5, comments: [] });
   const mine = JSON.parse(JSON.stringify(bb)) as Project;
@@ -1411,6 +1440,22 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const rec = ((JSON.parse(up) as Project).mergeConflicts ?? []).find((c) => c.kind === 'image');
   eq('K2b Drive: the other image (over 256 kB) kept on the device, the record says so', [rec?.onDevice, (await getDoc(`cimg:${rec?.id}`))?.content === theirs.beatBoard.beats[0].image], [true, true]);
   await syncQueue.discard('drive-save', 'dImg');
+
+  // D-065: the image can't be stored on the device -> nothing uploaded, the merge isn't finished
+  await putDoc({ key: 'base:drive:dImg2', content: JSON.stringify(bb), version: '1' });
+  const put = db.docs.put.bind(db.docs);
+  (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+  let up2 = '';
+  let failed = '';
+  try {
+    await deliverDriveSnapshot('dImg2', JSON.stringify(mine), { version: async () => '2', read: async () => JSON.stringify(theirs), upload: async (_i: string, c: string) => ((up2 = c), { version: '3' }) });
+  } catch (e) {
+    failed = String((e as Error).message);
+  }
+  (db.docs as unknown as { put: unknown }).put = put;
+  eq('D-065 Drive: image not storable -> the merge fails (tried again), nothing uploaded, the base unchanged', [failed.includes('obrázku'), up2, (await getDoc('base:drive:dImg2'))?.version], [true, '', '1']);
+  await syncQueue.discard('drive-save', 'dImg2');
+  await deleteDocs('base:drive:dImg2');
 }
 
 // K2c: more conflicts than records on Drive – the version on Drive kept whole as a copy first

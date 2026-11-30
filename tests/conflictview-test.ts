@@ -203,6 +203,15 @@ const rec = (p: Project, item: string) => p.mergeConflicts!.find((c) => c.place?
   const r = bulkResolve(p, ['mcm1', 'mcm2'], 'keep');
   eq('bulk keep, two markers in one text: both removed', [r.done.length, p.blocks[0].text], [2, 'První. Druhá.']);
 }
+{
+  // An open value record (no marker involved) can't be deleted either; place gone + summary are "stale"
+  const m = merged();
+  eq('an open value record: not deletable', canDeleteConflict(m, rec(m, 's2')), false);
+  m.blocks = m.blocks.filter((b) => b.id !== 's2');
+  m.mergeConflicts!.push({ id: 'mcsum1', state: 'open', kind: 'summary', other: '{"n":5}' });
+  const st = bulkTargets(m, visibleConflicts(m, 'all'), 'stale').map((c) => c.id).sort();
+  eq('stale targets: a record whose place is gone, a summary', st, [rec(m, 's2').id, 'mcsum1'].sort());
+}
 eq('plural forms', [plural(1, 'a', 'b', 'c'), plural(3, 'a', 'b', 'c'), plural(5, 'a', 'b', 'c'), plural(0, 'a', 'b', 'c')], ['a', 'b', 'c', 'c']);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

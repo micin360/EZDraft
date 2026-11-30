@@ -466,6 +466,21 @@ export class SyncEngine {
         const [col, key] = splitKey(k);
         // A record already deleted in the document (an older list sent again) isn't written back.
         if (col === 'conflicts' && this.map('cgone').has(key)) continue;
+        // … nor its resolved mark replaced; written only as a trace's (the chosen version – no name / time).
+        if (col === 'cres' && this.map('cgone').has(key)) {
+          if (this.map('cres').has(key)) continue;
+          let chosen: unknown;
+          try {
+            chosen = (JSON.parse(v) as { chosen?: unknown }).chosen;
+          } catch {
+            /* unreadable */
+          }
+          if (typeof chosen !== 'string') continue;
+          const trace = JSON.stringify({ chosen });
+          this.map(col).set(key, trace);
+          this.shadowKV.set(k, trace);
+          continue;
+        }
         this.map(col).set(key, v);
         this.shadowKV.set(k, v);
       }

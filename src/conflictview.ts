@@ -137,7 +137,7 @@ export class ConflictPanel {
     // The records only (not the „Vrátit“ row on top).
     const items = [...this.list.querySelectorAll<HTMLElement>(':scope > li:not(.cf-undo)')];
     const li = items[Math.min(index, items.length - 1)];
-    const target = li?.querySelector<HTMLElement>('.cf-actions button, button') ?? this.host.panel.querySelector<HTMLElement>('.cf-close');
+    const target = li?.querySelector<HTMLElement>('.cf-actions button') ?? li?.querySelector<HTMLElement>('button') ?? this.host.panel.querySelector<HTMLElement>('.cf-close');
     target?.focus();
   }
 

@@ -262,7 +262,24 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       // ever added); the same record with different content -> the same choice on every device
       // (the smaller one), as in unionConflicts.
       if ((CONFLICT_COLLECTIONS as readonly string[]).includes(col)) {
-        a.doc.getMap<string>(col).set(k.slice(slash + 1), lv <= rv ? lv : rv);
+        const id = k.slice(slash + 1);
+        // A deleted record's mark: only the chosen versions compared (as unionConflicts trims a trace).
+        if (col === 'cres' && (el.has(`cgone/${id}`) || er.has(`cgone/${id}`))) {
+          const chosen = (v: string) => {
+            try {
+              const c = (JSON.parse(v) as { chosen?: unknown }).chosen;
+              return typeof c === 'string' ? c : undefined;
+            } catch {
+              return undefined;
+            }
+          };
+          const both = [chosen(lv), chosen(rv)].filter((c): c is string => c !== undefined).sort();
+          if (both.length) {
+            a.doc.getMap<string>(col).set(id, JSON.stringify({ chosen: both[0] }));
+            continue;
+          }
+        }
+        a.doc.getMap<string>(col).set(id, lv <= rv ? lv : rv);
         continue;
       }
       const item = k.slice(slash + 1);

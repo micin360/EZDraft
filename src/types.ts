@@ -908,7 +908,7 @@ export function normalizeConflicts(raw: unknown): MergeConflict[] | undefined {
     const prev = out.get(x.id);
     if (prev) {
       prev.state = laterState(prev.state, state);
-      if (prev.state === 'resolved' && !prev.res && isObj(x.res)) {
+      if ((prev.state === 'resolved' || prev.state === 'gone') && !prev.res?.chosen && isObj(x.res)) {
         const r = cleanRes(x.res);
         if (Object.keys(r).length) prev.res = r;
       }

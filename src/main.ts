@@ -441,7 +441,7 @@ const store = new ProjectStore({
     // The store keeps what this merge holds on the device only and counts its conflicts.
     return res?.report;
   },
-  saveConflictCopy: async (p) => !!(await saveConflictCopyFile(p, 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')),
+  saveConflictCopy: async (p, why) => !!(await saveConflictCopyFile(p, why ?? 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')),
   mergeNotice: (text, conflicts) => showNotice(text, conflicts),
 });
 
