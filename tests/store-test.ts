@@ -81,7 +81,7 @@ globalThis.fetch = (() => {
 const { connectivity } = await import('../src/local/connectivity');
 const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue } = await import('../src/local/syncqueue');
-const { ProjectStore, deliverDriveSnapshot, opensAsProjectFile, projectNameFromFile, sanitizeName, storeDeviceOnly } = await import('../src/store');
+const { ProjectStore, deliverDriveSnapshot, opensAsProjectFile, projectNameFromFile, sanitizeName, storeDeviceOnly, StaleOpen } = await import('../src/store');
 type StoreSnapshot = import('../src/store').StoreSnapshot;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
@@ -1624,6 +1624,42 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   connectivity.report(false);
   eq('F6b: a delivered (merged) upload is what is recorded as written', [(await getDoc('wrote:drive:dW1'))?.content === wpD(normalizeProject(JSON.parse(onDrive))), JSON.parse(onDrive).meta.title], [true, 'Změněno jinde']);
   await syncQueue.discard('drive-save', 'dW1');
+  new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
+}
+
+{
+  // F8: an opening overtaken by a newer one binds nothing – the newer one's location stays
+  writeFile(pathOf('F8a'), JSON.stringify(projectNamed('F8a', 'A.')));
+  writeFile(pathOf('F8b'), JSON.stringify(projectNamed('F8b', 'B.')));
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  let gen = 0;
+  const begin = () => {
+    const g = ++gen;
+    return () => g === gen;
+  };
+  const stillA = begin();
+  const a = store.openLocal(pathOf('F8a'), stillA);
+  const stillB = begin(); // B clicked while A is being read
+  const b = store.openLocal(pathOf('F8b'), stillB);
+  let errA: unknown = null;
+  await a.catch((e) => (errA = e));
+  await b;
+  eq('F8: A overtaken by B -> A binds nothing (StaleOpen), the store is bound to B', [errA instanceof StaleOpen, where()], [true, 'F8b.aidraft.json']);
+  // The same the other way round: B finishes first, A (older) finishes later – still B
+  const stillA2 = begin();
+  const a2 = new Promise((r) => setTimeout(r, 5)).then(() => store.openLocal(pathOf('F8a'), stillA2));
+  const stillB2 = begin();
+  await store.openLocal(pathOf('F8b'), stillB2);
+  let errA2: unknown = null;
+  await a2.catch((e) => (errA2 = e));
+  eq('F8: the older opening finishing last binds nothing either', [errA2 instanceof StaleOpen, where()], [true, 'F8b.aidraft.json']);
+  // Drive: overtaken -> nothing bound
+  const qd = new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }, {
+    open: async () => ({ file: { name: 'Disk.aidraft.json', modifiedTime: new Date().toISOString(), version: '1' }, content: JSON.stringify(projectNamed('Disk', 'D.')), folderId: 'f' }),
+  } as never);
+  let errD: unknown = null;
+  await qd.openDrive('dF8', '', () => false).catch((e) => (errD = e));
+  eq('F8: Drive opening overtaken -> nothing bound', [errD instanceof StaleOpen, qd.loc.kind], [true, 'memory']);
   new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
 }
 

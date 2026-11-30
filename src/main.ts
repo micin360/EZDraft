@@ -32,7 +32,7 @@ import { CloudController } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { OpenedFile } from './fileio';
-import { Location, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, recordWrote, StoreSnapshot, storeDeviceOnly } from './store';
+import { Location, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, recordWrote, StaleOpen, StoreSnapshot, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -770,18 +770,22 @@ async function restoreLast(): Promise<boolean> {
   try {
     if (loc.kind === 'local' && isTauri()) {
       const { join } = await import('@tauri-apps/api/path');
-      const content = await store.openLocal(await join(loc.dir, loc.file));
+      const content = await store.openLocal(await join(loc.dir, loc.file), o.still);
+      if (!o.still()) return true; // the user opened something else meanwhile: that one stays
       loadProject(normalizeProject(JSON.parse(content)));
       return true;
     }
     if (loc.kind === 'drive') {
-      const content = await store.openDrive(loc.fileId);
+      const content = await store.openDrive(loc.fileId, '', o.still);
+      if (!o.still()) return true;
       loadProject(normalizeProject(JSON.parse(content)));
       return true;
     }
-  } catch {
+  } catch (e) {
+    if (overtaken(o, e)) return true;
     /* fall back to the backup below */
   }
+  if (!o.still()) return true;
   try {
     loadProject(normalizeProject(data.project));
     store.set(loc, name);
@@ -816,11 +820,19 @@ function currentProject(): Project {
  * content isn't the open project (see ProjectStore.restoreAfterFailedOpen). `done`: the project is
  * loaded and bound – an error after that (UI, recent files) no longer undoes anything.
  */
-type OpenAttempt = { project: Project; store: StoreSnapshot; done: boolean };
-const beginOpen = (): OpenAttempt => ({ project: state.project, store: store.snapshot(), done: false });
+type OpenAttempt = { project: Project; store: StoreSnapshot; done: boolean; still: () => boolean };
+/** Every opening has a number: only the latest one may load or bind anything (F8). */
+let openGen = 0;
+const beginOpen = (): OpenAttempt => {
+  const gen = ++openGen;
+  return { project: state.project, store: store.snapshot(), done: false, still: () => gen === openGen };
+};
 function failOpen(o: OpenAttempt) {
-  if (!o.done) store.restoreAfterFailedOpen(o.store, state.project !== o.project);
+  // Overtaken by a newer opening: that one owns the project and the store now – nothing to undo.
+  if (!o.done && o.still()) store.restoreAfterFailedOpen(o.store, state.project !== o.project);
 }
+/** An opening that ended because a newer one took over: quiet (no message). */
+const overtaken = (o: OpenAttempt, e?: unknown) => e instanceof StaleOpen || !o.still();
 
 function loadProject(p: Project) {
   // Before any edit: an own shared project loaded without the canvas gets the mark (D-060 (1)).
@@ -935,12 +947,14 @@ async function newFromTemplate(template: TemplateId, title: string, where: 'loca
   }
   try {
     if (where === 'drive') await store.createDrive(name);
-    else if (isTauri()) await store.createLocal(name);
+    else if (isTauri()) await store.createLocal(name, undefined, o.still);
     else store.set({ kind: 'memory' }, name);
   } catch (e) {
+    if (overtaken(o, e)) return;
     store.set({ kind: 'memory' }, name);
     void notify(`Projekt se nepodařilo uložit.\n${errMsg(e)}\n\nPracujete s neuloženou verzí – zkuste Soubor → Uložit jako.`);
   }
+  if (!o.still()) return;
   afterOpen();
   showView('editor');
   editor.focusStart();
@@ -961,9 +975,10 @@ async function loadContent(f: OpenedFile, o: OpenAttempt) {
     const name = sanitizeName(meta.title || projectNameFromFile(f.name));
     store.set({ kind: 'memory' }, name); // not bound to the previous file (D-037, K0)
     loadProject(p);
-    if (isTauri()) await store.createLocal(name);
+    if (isTauri()) await store.createLocal(name, undefined, o.still);
     else store.set({ kind: 'memory' }, name);
   }
+  if (!o.still()) throw new StaleOpen();
   o.done = true;
   afterOpen();
 }
@@ -972,13 +987,16 @@ async function openFromPath(path: string) {
   if (!(await beforeSwitch())) return;
   const o = beginOpen();
   try {
-    const content = await store.openLocal(path);
+    const content = await store.openLocal(path, o.still);
     const { basename } = await import('@tauri-apps/api/path');
     const name = await basename(path);
+    // A newer opening took over while waiting: it owns the project (never this content in its file).
+    if (!o.still()) return;
     await loadContent({ path, name, content }, o);
     // Projects in Documents/AIDraft are listed in the Hub anyway; remember the others.
     if (!path.startsWith(await store.localBase())) addRecent(path, name);
   } catch (e) {
+    if (overtaken(o, e)) return;
     failOpen(o);
     void notify(`Soubor se nepodařilo otevřít.\n${errMsg(e)}`);
     throw e;
@@ -989,11 +1007,13 @@ async function openFromDrive(f: DriveFile) {
   if (!(await beforeSwitch())) return;
   const o = beginOpen();
   try {
-    const content = await store.openDrive(f.id, projectNameFromFile(f.name));
+    const content = await store.openDrive(f.id, projectNameFromFile(f.name), o.still);
+    if (!o.still()) return;
     loadProject(normalizeProject(JSON.parse(content)));
     o.done = true;
     afterOpen();
   } catch (e) {
+    if (overtaken(o, e)) return;
     failOpen(o);
     void notify(`Projekt z Google Disku se nepodařilo otevřít.\n${errMsg(e)}`);
   }
@@ -1036,8 +1056,9 @@ async function cmdOpen() {
       const o = beginOpen();
       try {
         const f = await openScript();
-        if (f) await loadContent(f, o);
+        if (f && o.still()) await loadContent(f, o);
       } catch (e) {
+        if (overtaken(o, e)) return;
         failOpen(o);
         void notify(`Soubor se nepodařilo otevřít.\n${errMsg(e)}`);
         throw e;

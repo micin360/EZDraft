@@ -352,6 +352,13 @@ async function lostWithoutBase(fileId: string, copy: string, remote: string): Pr
 /** Why the file's version was kept as a conflict copy: its image couldn't be stored on the device. */
 const IMAGE_COPY_WHY = 'Druhou verzi obrázku se při slučování nepodařilo uložit v zařízení – druhá verze projektu je proto uložená celá.';
 
+/** An opening overtaken by a newer one (F8): nothing was bound – the newer opening owns the project. */
+export class StaleOpen extends Error {
+  constructor() {
+    super('Otevírání bylo nahrazeno novějším.');
+  }
+}
+
 /** Key of a location (`local:<path>`, `drive:<id>`); none in memory (F6b). */
 export function locKeyOf(loc: Location): string | null {
   return loc.kind === 'local' ? `local:${loc.dir}/${loc.file}` : loc.kind === 'drive' ? `drive:${loc.fileId}` : null;
@@ -782,13 +789,21 @@ export class ProjectStore {
   }
 
   /** New project folder <parent>/<name>/<name>.aidraft.json, becomes the location. */
-  async createLocal(name: string, parent?: string): Promise<void> {
+  /**
+   * A new project folder with the open project. `still`: whether this is still what the user wants (F8)
+   * – the project is taken at the start (never a project opened meanwhile), and nothing is bound when
+   * a newer opening took over (StaleOpen).
+   */
+  async createLocal(name: string, parent?: string, still?: () => boolean): Promise<void> {
+    const p = this.host.project();
     const { mkdir } = await import('@tauri-apps/plugin-fs');
     const base = parent ?? (await this.localBase());
     const u = await this.uniqueDir(base, sanitizeName(name));
+    if (still && !still()) throw new StaleOpen();
     await mkdir(u.dir, { recursive: true });
     const file = u.name + PROJECT_EXT;
-    await this.writeLocal(u.dir, file, this.host.project());
+    await this.writeLocal(u.dir, file, p);
+    if (still && !still()) throw new StaleOpen();
     this.set({ kind: 'local', dir: u.dir, file }, u.name);
   }
 
@@ -818,7 +833,8 @@ export class ProjectStore {
   }
 
   /** Opens a project file from disk; returns its raw content and sets the location. */
-  async openLocal(path: string): Promise<string> {
+  /** Reads a local file; binds to it only while `still()` holds (F8: a newer opening wins). */
+  async openLocal(path: string, still?: () => boolean): Promise<string> {
     const { readTextFile } = await import('@tauri-apps/plugin-fs');
     const { dirname, basename } = await import('@tauri-apps/api/path');
     const content = await readTextFile(path);
@@ -826,6 +842,7 @@ export class ProjectStore {
     if (opensAsProjectFile(file)) {
       const dir = await dirname(path);
       await putDoc({ key: `base:local:${dir}/${file}`, content, version: await fsMtime(path) });
+      if (still && !still()) throw new StaleOpen();
       this.set({ kind: 'local', dir, file }, projectNameFromFile(file));
       this.fileOpened(content);
     }
@@ -849,7 +866,7 @@ export class ProjectStore {
    * Opens a Drive project. Online: from Drive (unsent local changes are kept and merged on
    * delivery). Offline: from the copy in the local database.
    */
-  async openDrive(fileId: string, nameHint = ''): Promise<string> {
+  async openDrive(fileId: string, nameHint = '', still?: () => boolean): Promise<string> {
     const before = await newestOnDevice(fileId);
     try {
       const r = await (this.driveIO.open ?? readDriveProject)(fileId);
@@ -884,16 +901,19 @@ export class ProjectStore {
         await putDoc({ key: `base:drive:${fileId}`, content: r.content, version: r.file.version ?? '' });
         await putDoc({ key: `cache:drive:${fileId}`, content });
       }
+      if (still && !still()) throw new StaleOpen();
       this.set({ kind: 'drive', fileId, folderId: r.folderId }, projectNameFromFile(r.file.name));
       this.savedAt = Date.parse(r.file.modifiedTime) || Date.now();
       this.fileOpened(content);
       return content;
     } catch (e) {
+      if (e instanceof StaleOpen) throw e;
       // Offline: the newest content on this device now (E2; a delivery may have merged meanwhile).
       if (!before.known) throw e;
       const now = before.unsent ? await newestOnDevice(fileId) : before;
       const content = now.content ?? before.content;
       if (!content) throw e;
+      if (still && !still()) throw new StaleOpen();
       this.set({ kind: 'drive', fileId, folderId: null }, nameHint || projectNameFromFile(this.name));
       this.fileOpened(content);
       return content;
