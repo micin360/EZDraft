@@ -44,6 +44,8 @@
   --accent: #3e63dd;
   --accent-ink: #ffffff;
   --accent-weak: #e4eaff;
+  /* Destructive actions / errors as text (WCAG AA on panels and conflict backgrounds, D-073). */
+  --danger: #b3261e;
   --touch: 40px;
 
   color-scheme: light dark;
@@ -68,6 +70,7 @@ body[data-page-size='a4'] {
     --accent: #7f9cff;
     --accent-ink: #0b1230;
     --accent-weak: #2d3762;
+    --danger: #ff8a8e;
   }
 }
 
@@ -1908,7 +1911,7 @@ dialog select {
   flex-direction: column;
 }
 .btn.danger {
-  color: #e5484d;
+  color: var(--danger);
 }
 
 /* ------------------------------------------------------------------ team threads */
@@ -3667,10 +3670,10 @@ body.hub-open #app {
 }
 .hub-more {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 34px;
-  height: 34px;
+  top: 2px;
+  right: 2px;
+  width: 44px;
+  height: 44px;
   border: 0;
   border-radius: 8px;
   background: none;
@@ -3678,8 +3681,90 @@ body.hub-open #app {
   font-size: 18px;
   cursor: pointer;
 }
+.hub-more:hover {
+  background: var(--accent-weak);
+}
+.hub-open:focus-visible,
+.hub-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .hub-error {
-  color: #e5484d;
+  color: var(--danger);
+}
+
+/* Unsaved backups of windows that ended (D-073): a notice, not an error. */
+.hub-recovery h2 {
+  color: var(--conflict-ink);
+}
+.hub-recovery-lead {
+  margin: 0 0 10px;
+}
+.hub-backup {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  padding: 14px;
+  border-left: 4px solid var(--conflict);
+  background: var(--conflict-weak);
+  color: var(--conflict-ink);
+  overflow-wrap: anywhere;
+}
+.hub-backup .muted {
+  color: inherit;
+  opacity: 0.85;
+}
+.hub-backup-body {
+  display: grid;
+  gap: 4px;
+}
+.hub-backup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.hub-backup-actions .btn {
+  min-height: 44px;
+  min-width: 44px;
+}
+.hub-backup .btn:not(.primary) {
+  background: var(--ui-panel);
+  color: var(--ui-text);
+}
+.hub-backup .btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.hub-discard {
+  margin-left: auto;
+  border-style: dashed;
+}
+.hub-backup .hub-discard:not(:disabled):hover {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.hub-backup-confirm .hub-discard {
+  margin-left: 0;
+  border-style: solid;
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.hub-confirm-text {
+  flex-basis: 100%;
+  margin: 0;
+  font-weight: 600;
+}
+.hub-badge {
+  justify-self: start;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 12px;
+  font-weight: 700;
+}
+.hub-backup .hub-error {
+  margin: 0;
 }
 .hub-path {
   overflow-wrap: anywhere;
@@ -3711,6 +3796,13 @@ body.hub-open #app {
 @media (max-width: 640px) {
   .hub-templates {
     grid-template-columns: 1fr;
+  }
+  .hub-backup-actions .btn {
+    flex: 1 1 auto;
+  }
+  .hub-backup-actions:not(.hub-backup-confirm) .hub-discard {
+    margin-left: 0;
+    flex-basis: 100%;
   }
 }
 

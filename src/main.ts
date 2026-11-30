@@ -41,6 +41,7 @@ import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { syncQueue } from './local/syncqueue';
 import { lockApiFrom, lockBusFrom, ProjectLocks } from './local/projectlock';
+import { BackupData, describe as describeBackup, KV, SessionKV, Taken, WindowBackups } from './local/backup';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -48,7 +49,6 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   return el;
 };
 
-const AUTOSAVE_KEY = 'aidraft.autosave.v1';
 const ZOOM_KEY = 'aidraft.zoom';
 const SPLIT_KEY = 'aidraft.split';
 
@@ -661,6 +661,7 @@ const hub = new ProjectsHub({
     hub.hide();
     showView(state.view);
     if (state.view === 'editor') editor.focusStart();
+    showRestoredNote();
   },
   newProject: (t, title, where) => newFromTemplate(t, title, where),
   openFile: () => cmdOpen(),
@@ -686,6 +687,10 @@ const hub = new ProjectsHub({
   recent: () => recentFiles(),
   forgetRecent: (p) => removeRecent(p),
   isDesktop: () => isTauri(),
+  backups: () => backups.list(),
+  restoreBackup: (id) => restoreBackup(id),
+  downloadBackup: (id) => downloadBackup(id),
+  discardBackup: (id) => backups.discard(id),
 });
 
 function projectName(): string {
@@ -853,59 +858,115 @@ let backupId = newBackupId();
 /** What the backup holds as this window knows it (restored / written last). */
 let backupFile: { loc: string; content: string } | null = null;
 
+/** This window's crash-recovery backup (D-073): its own key and lock, abandoned ones in the Hub. */
+function storageOf(name: 'localStorage' | 'sessionStorage'): KV | null {
+  try {
+    const st = window[name];
+    return st && typeof st.key === 'function' ? st : null;
+  } catch {
+    return null; // storage blocked by the browser
+  }
+}
+const backups = new WindowBackups({
+  storage: storageOf('localStorage'),
+  session: storageOf('sessionStorage') as SessionKV | null,
+  locks: lockApiFrom(window),
+});
+/** The sample shown at startup, never touched: not backed up (it would end up as a backup to restore). */
+let showingSample = false;
+/** The browser storage was full: said once (until a backup fits again). */
+let quotaWarned = false;
+
 /** A copy of the open project in the app's local storage (in case the app is closed mid-edit). */
 let backupTimer = 0;
 function scheduleAutosave() {
   clearTimeout(backupTimer);
-  backupTimer = window.setTimeout(() => {
-    // A read-only window (D-071) never replaces the backup of the window that edits the project.
-    if (store.readOnly) return;
-    const project = currentProject();
-    try {
-      localStorage.setItem(
-        AUTOSAVE_KEY,
-        JSON.stringify({
-          project,
-          loc: store.loc,
-          name: store.name,
-          dirty: state.dirty,
-          guestPid: cloud.isGuest ? cloud.info?.pid : null,
-          backupId,
-          at: Date.now(),
-        }),
-      );
-    } catch {
-      /* storage full or unavailable */
-      return;
-    }
-    // Stored: for a shared project without a file, the backup now holds this content.
-    const key = backupKey();
-    if (key) {
-      const content = JSON.stringify(project);
-      backupFile = { loc: key, content };
-      void recordWrote(key, content);
-      cloud.noteFile(key, content);
-    }
-  }, 1500);
+  backupTimer = window.setTimeout(() => void writeBackup(), 1500);
+}
+
+async function writeBackup() {
+  // A read-only window (D-071) never replaces the backup of the window that edits the project.
+  if (store.readOnly) return;
+  if (showingSample && !state.dirty) return;
+  const project = currentProject();
+  const key = backupKey();
+  const r = await backups.write({
+    project,
+    loc: store.loc,
+    name: store.name,
+    dirty: state.dirty,
+    guestPid: cloud.isGuest ? cloud.info?.pid : null,
+    backupId,
+    at: Date.now(),
+    pending: store.pending,
+  });
+  if (r === 'quota' && !quotaWarned) {
+    quotaWarned = true;
+    showNotice('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).', 0);
+  }
+  if (r !== 'ok') return;
+  quotaWarned = false;
+  // Stored: for a shared project without a file, the backup now holds this content (the same project still).
+  if (key && key === backupKey()) {
+    const content = JSON.stringify(project);
+    backupFile = { loc: key, content };
+    void recordWrote(key, content);
+    cloud.noteFile(key, content);
+  }
+}
+
+/** Shown once the Hub is left: the project came from a backup of a window that ended unexpectedly. */
+let restoredNote: string | null = null;
+function showRestoredNote() {
+  if (restoredNote) showNotice(restoredNote, 0);
+  restoredNote = null;
 }
 
 /**
- * Startup: reopen the last project. The saved file is the source of truth; the backup is used
- * when the file can't be read (or the project was never saved).
+ * Startup: reopen the last project of this window (a reload) or of a window that ended (D-073). The saved
+ * file is the source of truth; the backup is used when the file can't be read (or the project was never saved).
  */
 async function restoreLast(): Promise<boolean | 'stale'> {
   // The sample shown until now is not saved anywhere – its pending backup must not replace the
   // user's backup (or end up there bound to the user's file while it is being opened).
   clearTimeout(backupTimer);
-  let data: { project: unknown; loc?: Location; name?: string; dirty?: boolean; guestPid?: string | null; backupId?: unknown };
+  let taken: Taken | null = null;
   try {
-    const raw = localStorage.getItem(AUTOSAVE_KEY);
-    if (!raw) return false;
-    data = JSON.parse(raw);
+    taken = await backups.start();
   } catch {
-    return false;
+    taken = null;
   }
-  const loc: Location = data.loc && ['local', 'drive', 'memory'].includes(data.loc.kind) ? data.loc : { kind: 'memory' };
+  if (!taken) return false;
+  const r = await openBackup(taken);
+  if (r === true && !taken.own && usedBackup) restoredNote = restoreMessage(taken);
+  return r;
+}
+
+function restoreMessage(t: Taken): string {
+  return t.info.locKey
+    ? `Obnovena záloha projektu „${t.info.title || 'Bez názvu'}“ po neočekávaném ukončení.`
+    : 'Obnovena záloha po neočekávaném ukončení. Projekt zatím není uložený – uložte ho přes Soubor → Uložit jako.';
+}
+
+/** The last openBackup used the backup's content (not the file). */
+let usedBackup = false;
+
+/** Opens a backup taken over; adopts it when its project is open, otherwise lets it go (it stays as it was). */
+async function openBackup(t: Taken): Promise<boolean | 'stale'> {
+  let r: boolean | 'stale' = false;
+  try {
+    r = await openBackupData(t.data);
+  } finally {
+    if (r === true) t.adopt();
+    else t.abandon();
+  }
+  return r;
+}
+
+async function openBackupData(data: BackupData): Promise<boolean | 'stale'> {
+  usedBackup = false;
+  const l = data.loc as Location | undefined;
+  const loc: Location = l && ['local', 'drive', 'memory'].includes(l.kind) ? l : { kind: 'memory' };
   const name = data.name || 'Bez názvu';
   const o = beginOpen();
   try {
@@ -930,6 +991,7 @@ async function restoreLast(): Promise<boolean | 'stale'> {
   try {
     loadProject(normalizeProject(data.project));
     store.set(loc, name);
+    usedBackup = true;
     // Write the backup to the file when possible – a Drive project only when no other window edits it (D-071).
     if (loc.kind !== 'memory') {
       const mine = await store.claimLock();
@@ -953,6 +1015,43 @@ async function restoreLast(): Promise<boolean | 'stale'> {
     // or a half-loaded project would be saved into it).
     failOpen(o);
     return false;
+  }
+}
+
+/** Hub: „Obnovit“ an abandoned backup. A message for its card, or null (done / cancelled). */
+async function restoreBackup(id: string): Promise<string | null> {
+  const info = (await backups.list()).find((b) => b.id === id);
+  if (info?.elsewhere) return 'Tento soubor je otevřený v jiném okně. Stáhněte zálohu jako soubor, nebo ji zahoďte.';
+  const t = await backups.take(id);
+  if (!t) return 'Tuto zálohu už obnovilo nebo zahodilo jiné okno.';
+  let ok = false;
+  try {
+    ok = await beforeSwitch();
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    t.abandon();
+    return null;
+  }
+  const r = await openBackup(t);
+  if (r !== true) return r === 'stale' ? null : 'Zálohu se nepodařilo otevřít.';
+  afterOpen();
+  const pid = t.data.guestPid;
+  if (pid && cloud.user) void cloud.openCloud(pid);
+  return null;
+}
+
+/** Hub: „Stáhnout“ – the backup's project as a file; the backup stays. */
+async function downloadBackup(id: string): Promise<string | null> {
+  const data = backups.read(id);
+  if (!data) return 'Tuto zálohu už obnovilo nebo zahodilo jiné okno.';
+  const title = sanitizeName(describeBackup(id, data).title || 'Bez názvu');
+  try {
+    await saveTextFile(`${title} (záloha).aidraft.json`, JSON.stringify(data.project, null, 2), { name: 'Projekt AIDraft (.json)', extensions: ['json'] });
+    return null;
+  } catch (e) {
+    return `Zálohu se nepodařilo uložit do souboru: ${errMsg(e)}`;
   }
 }
 
@@ -986,6 +1085,8 @@ function loadProject(p: Project) {
   cloud.noteLoaded(p);
   backupFile = null;
   backupId = newBackupId();
+  showingSample = false;
+  restoredNote = null;
   // Another project: the merge message and the highlighted conflict belong to the previous one.
   hideNotice();
   conflictMarks.active = null;
@@ -1764,6 +1865,7 @@ try {
   p.meta.title = 'Ukázkový scénář';
   loadProject(p);
   store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  showingSample = true;
 }
 showView('editor');
 updateTypeIndicator('scene');
@@ -1776,7 +1878,10 @@ void (async () => {
   if (restored === 'stale') return; // the user is already in a project they opened
   // Start page (not in the two-window collaboration test mode)
   if (!new URLSearchParams(location.search).has('collab')) hub.show();
-  else editor.focusStart();
+  else {
+    editor.focusStart();
+    showRestoredNote();
+  }
 })();
 
 // Debug handle for development builds only (npm run dev).
