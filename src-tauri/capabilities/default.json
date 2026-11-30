@@ -17,6 +17,8 @@
     "fs:allow-rename",
     "fs:allow-read-dir",
     "fs:allow-stat",
+    "allow-local-write",
+    "allow-local-rename",
     {
       "identifier": "fs:scope",
       "allow": [

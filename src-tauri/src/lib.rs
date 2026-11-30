@@ -1,4 +1,5 @@
-#[cfg(desktop)]
+mod localfile;
+
 use tauri::Manager;
 
 // Shared entry point for desktop (main.rs) and mobile (iOS / iPadOS) builds.
@@ -8,11 +9,19 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_http::init());
+        .plugin(tauri_plugin_http::init())
+        .invoke_handler(tauri::generate_handler![local_write, local_rename]);
 
     // Loopback server for the Google OAuth redirect (desktop only; iPadOS needs a custom URL scheme).
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_oauth::init()).setup(|app| {
+    let builder = builder.plugin(tauri_plugin_oauth::init());
+
+    let builder = builder.setup(|app| {
+        app.manage(ProjectScope(tauri::scope::fs::Scope::new(
+            app,
+            &tauri::utils::config::FsScope::AllowedPaths(PROJECT_SCOPE.iter().map(Into::into).collect()),
+        )?));
+        #[cfg(desktop)]
         if let Some(win) = app.get_webview_window("main") {
             fit_to_work_area(&win);
         }
@@ -46,5 +55,108 @@ fn fit_to_work_area(win: &tauri::WebviewWindow) {
             area.position.x + ((area.size.width.saturating_sub(w)) / 2) as i32,
             area.position.y + ((area.size.height.saturating_sub(h)) / 2) as i32,
         ));
+    }
+}
+
+// ------------------------------------------------------------------ local project files (#69, #70, D-075)
+
+/// Where `local_write` / `local_rename` may touch a project file: the same folders as the fs plugin's
+/// scope in capabilities/default.json (a test keeps them equal) – a command of the app doesn't get
+/// the plugin's scope – plus the paths the user picked in a dialog (the plugin's runtime scope).
+const PROJECT_SCOPE: &[&str] = &["$HOME/**", "$DOCUMENT/**", "$DESKTOP/**", "$DOWNLOAD/**", "$APPDATA/**"];
+
+struct ProjectScope(tauri::scope::fs::Scope);
+
+/// How long a write waits for another app instance's write of the same file (it holds it for ms).
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// `encodeURIComponent` undone (the path travels in a header – ASCII only).
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Whether the real path may be touched, and where the lock files are – taken before leaving the IPC thread.
+fn project_access<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> (impl Fn(&std::path::Path) -> bool + Send + 'static, Option<std::path::PathBuf>) {
+    use tauri_plugin_fs::FsExt;
+    let fixed = app.state::<ProjectScope>().0.clone();
+    let picked = app.fs_scope();
+    let locks = app.path().app_local_data_dir().ok().map(|d| d.join("locks"));
+    (move |p: &std::path::Path| fixed.is_allowed(p) || picked.is_allowed(p), locks)
+}
+
+/// Writes a project file under the OS lock, atomically, if the expected state still holds
+/// (body: the content; headers: `dir`, `file` URI-encoded, `expect` = absent | exists | mtime:<ms>).
+#[tauri::command]
+async fn local_write<R: tauri::Runtime>(app: tauri::AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<serde_json::Value, String> {
+    if cfg!(mobile) {
+        // iPadOS: files picked in Files need the fs plugin's security-scoped access – it writes them.
+        return Ok(serde_json::json!({ "kind": "unsupported" }));
+    }
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err("chybí obsah souboru".into());
+    };
+    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).and_then(percent_decode);
+    let (Some(dir), Some(file), Some(expect)) = (header("dir"), header("file"), header("expect").as_deref().and_then(localfile::Expect::parse)) else {
+        return Err("neplatný požadavek".into());
+    };
+    let data = data.clone();
+    let (allowed, lock_dir) = project_access(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let locks = localfile::Locks { dir: lock_dir.as_deref(), wait: LOCK_WAIT };
+        localfile::write(&locks, std::path::Path::new(&dir), &file, &data, &expect, &allowed).map(|o| o.to_json())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+/// Renames a project (its folder to `to_dir` and its file to `to_file`, or only the file) under the
+/// OS lock of its old path.
+#[tauri::command]
+async fn local_rename<R: tauri::Runtime>(app: tauri::AppHandle<R>, dir: String, file: String, to_dir: Option<String>, to_file: String) -> Result<serde_json::Value, String> {
+    if cfg!(mobile) {
+        return Ok(serde_json::json!({ "kind": "unsupported" }));
+    }
+    let (allowed, lock_dir) = project_access(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let locks = localfile::Locks { dir: lock_dir.as_deref(), wait: LOCK_WAIT };
+        localfile::rename(&locks, std::path::Path::new(&dir), &file, to_dir.as_deref().map(std::path::Path::new), &to_file, &allowed).map(|o| o.to_json())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod scope_tests {
+    /// The command's folders are the fs plugin's (capabilities/default.json) – never wider, never drifting apart.
+    #[test]
+    fn project_scope_matches_the_capability() {
+        let cap: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let scope = cap["permissions"].as_array().unwrap().iter().find(|p| p["identifier"] == "fs:scope").unwrap();
+        let mut caps: Vec<String> = scope["allow"].as_array().unwrap().iter().map(|a| a["path"].as_str().unwrap().to_string()).collect();
+        let mut ours: Vec<String> = super::PROJECT_SCOPE.iter().map(|s| s.to_string()).collect();
+        caps.sort();
+        ours.sort();
+        assert_eq!(caps, ours);
+    }
+
+    #[test]
+    fn percent_decoding() {
+        assert_eq!(super::percent_decode("C%3A%5CDok%5CSc%C3%A9n%C3%A1%C5%99").as_deref(), Some("C:\\Dok\\Scénář"));
+        assert_eq!(super::percent_decode("%zz"), None);
     }
 }

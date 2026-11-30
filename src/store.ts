@@ -31,6 +31,7 @@ import { db, deleteDocs, getDoc, putDoc } from './local/db';
 import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
+import { localRename, localWrite, outcomeError, type Expect } from './local/localfile';
 import { merge3, mergeNotice, sameShared, sameWork, type MergeReport } from './local/merge';
 import { addConflicts, copyConflictId, unionConflicts, valueHash } from './conflicts';
 
@@ -591,6 +592,8 @@ export class ProjectStore {
   private moves = new Map<string, { loc: Location; name: string }>();
   /** Lock keys of local files another window reported renamed: never re-created here (#52). */
   private movedAway = new Set<string>();
+  /** The app's own file commands (D-075): unknown until tried, false = not here (iPadOS) – the fs plugin writes. */
+  private native: boolean | undefined;
   /** Editing is being handed over to another window: nothing new is accepted (D-071). */
   private handing = false;
   /** The window that edited the project left – editing can continue here (D-071). */
@@ -948,13 +951,49 @@ export class ProjectStore {
   }
 
   /**
+   * Writes the file if it is still as `expect` says: through the app's command – under the OS lock
+   * shared by all running app instances, atomically (#69, #70, D-075) – or, where there is none
+   * (iPadOS), through the fs plugin with the same checks (not atomic, no lock between instances).
+   * The file's new time; null = not as expected (decide again). A file that vanished: FileMissing –
+   * an existing file is never re-created.
+   */
+  private async putFile(dir: string, file: string, path: string, text: string, expect: Expect): Promise<string | null> {
+    if (this.native !== false) {
+      const r = await localWrite(dir, file, text, expect);
+      const why = outcomeError(r);
+      if (why) throw new Error(why);
+      switch (r.kind) {
+        case 'written':
+          this.native = true;
+          return r.mtime;
+        case 'changed':
+        case 'exists':
+          return null;
+        case 'missing':
+          throw new FileMissing();
+        case 'busy':
+          throw new FileBusy();
+        case 'unsupported':
+          this.native = false;
+          break;
+        default:
+          throw new Error(`neočekávaná odpověď (${r.kind})`);
+      }
+    }
+    const { writeTextFile } = await import('@tauri-apps/plugin-fs');
+    if (expect.kind === 'mtime' && (await fsMtime(path)) !== expect.mtime) return null;
+    await writeTextFile(path, text, expect.kind === 'absent' ? { createNew: true } : { create: false });
+    return fsMtime(path);
+  }
+
+  /**
    * Writes a local file; merges first when someone else changed it since we last read / wrote it.
    * From reading the base to recording the written file under the file's short lock (#52): two windows
    * never both pass the time check before either has written. Inside only file / IndexedDB calls and
    * synchronous host calls – never a dialog awaited, never another save, write or rename (not reentrant).
    */
   private async writeLocal(dir: string, file: string, p: Project, fresh = false) {
-    const { writeTextFile, readTextFile, exists } = await import('@tauri-apps/plugin-fs');
+    const { readTextFile, exists } = await import('@tauri-apps/plugin-fs');
     const { join } = await import('@tauri-apps/api/path');
     const path = await join(dir, file);
     const lk = `local:${dir}/${file}`;
@@ -964,8 +1003,8 @@ export class ProjectStore {
         // A new project file (createLocal): no base of an earlier file here counts; one already there
         // (another window / app instance created it meanwhile) is never overwritten.
         const text = JSON.stringify(p);
-        await writeTextFile(path, text, { createNew: true });
-        const version = await fsMtime(path);
+        const version = await this.putFile(dir, file, path, text, { kind: 'absent' });
+        if (version === null) throw new Error('soubor s tímto názvem mezitím vznikl – nic se nepřepsalo');
         this.bases.set(lk, { content: text, version });
         await putDoc({ key, content: text, version });
         return text;
@@ -1039,16 +1078,14 @@ export class ProjectStore {
             }
           }
         }
-        // Right before writing: the file is still as decided – another program or an app instance not
-        // sharing the lock may have written meanwhile (#52). Changed -> decided (merged) again.
-        if (seen !== null && (await fsMtime(path)) !== seen) {
+        // Written only if the file is still as decided – another program or app instance may have
+        // written meanwhile (#52, #69). Changed -> decided (merged) again; still changing -> later.
+        const text = JSON.stringify(toWrite);
+        const version = await this.putFile(dir, file, path, text, !there ? { kind: 'absent' } : seen !== null ? { kind: 'mtime', mtime: seen } : { kind: 'exists' });
+        if (version === null) {
           if (round < 2) continue;
           throw new FileBusy();
         }
-        const text = JSON.stringify(toWrite);
-        // An existing file is never re-created should it vanish in between.
-        await writeTextFile(path, text, there ? { create: false } : undefined);
-        const version = await fsMtime(path);
         this.bases.set(lk, { content: text, version });
         await putDoc({ key, content: text, version });
         return text;
@@ -1414,11 +1451,30 @@ export class ProjectStore {
     const oldBase = await getDoc(`base:local:${loc.dir}/${loc.file}`);
     let half: unknown = null;
     const isProjectFolder = (await basename(loc.dir)) === this.name && loc.file === this.name + PROJECT_EXT;
-    if (isProjectFolder) {
-      const newDir = await join(await dirname(loc.dir), name);
-      if (await exists(newDir)) throw new Error(`Složka „${name}“ už existuje.`);
+    // A file outside its own project folder: rename only the file, never the folder around it.
+    const newDir = isProjectFolder ? await join(await dirname(loc.dir), name) : loc.dir;
+    const newFile = isProjectFolder ? name + PROJECT_EXT : name + (/\.aidraft\.json$/i.test(loc.file) ? PROJECT_EXT : '.json');
+    const taken = isProjectFolder ? `Složka „${name}“ už existuje.` : `Soubor „${newFile}“ už existuje.`;
+    let done = false;
+    if (this.native !== false) {
+      // Under the OS lock of the old path: another app instance's write never re-creates it (#69).
+      const r = await localRename(loc.dir, loc.file, isProjectFolder ? newDir : null, newFile);
+      const why = outcomeError(r);
+      if (why) throw new Error(why.charAt(0).toUpperCase() + why.slice(1) + '.');
+      if (r.kind === 'exists') throw new Error(taken);
+      if (r.kind === 'missing') throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
+      if (r.kind === 'busy') throw new Error('Projekt právě ukládá jiné spuštění aplikace – zkuste to znovu.');
+      if (r.kind === 'renamed') this.loc = { kind: 'local', dir: newDir, file: newFile };
+      else if (r.kind === 'half') {
+        half = r.why;
+        this.loc = { kind: 'local', dir: newDir, file: loc.file };
+      } else if (r.kind !== 'unsupported') throw new Error(`neočekávaná odpověď (${r.kind})`);
+      if (r.kind === 'unsupported') this.native = false;
+      else done = true;
+    }
+    if (!done && isProjectFolder) {
+      if (await exists(newDir)) throw new Error(taken);
       await rename(loc.dir, newDir);
-      const newFile = name + PROJECT_EXT;
       try {
         await rename(await join(newDir, loc.file), await join(newDir, newFile));
         this.loc = { kind: 'local', dir: newDir, file: newFile };
@@ -1433,12 +1489,9 @@ export class ProjectStore {
         }
         if (!half) throw e;
       }
-    } else {
-      // A file outside its own project folder: rename only the file, never the folder around it.
-      const ext = /\.aidraft\.json$/i.test(loc.file) ? PROJECT_EXT : '.json';
-      const newFile = name + ext;
+    } else if (!done) {
       const target = await join(loc.dir, newFile);
-      if (await exists(target)) throw new Error(`Soubor „${newFile}“ už existuje.`);
+      if (await exists(target)) throw new Error(taken);
       await rename(await join(loc.dir, loc.file), target);
       this.loc = { kind: 'local', dir: loc.dir, file: newFile };
     }

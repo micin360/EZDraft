@@ -73,25 +73,65 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         mtimes.set(target, freezeMtime && mtimes.has(target) ? mtimes.get(target)! : ++clock);
         return;
       }
-      case 'plugin:fs|rename': {
-        // A file or a folder (with everything in it); the mtime stays (as on common file systems).
-        const from = norm(String(args.oldPath));
-        const to = norm(String(args.newPath));
-        if (failRename.has(from)) throw new Error('přejmenování selhalo');
-        for (const [f, c] of [...files]) {
-          if (f !== from && !f.startsWith(from + '/')) continue;
-          const nf = to + f.slice(from.length);
-          files.set(nf, c);
-          mtimes.set(nf, mtimes.get(f) ?? 0);
-          files.delete(f);
-          mtimes.delete(f);
-        }
-        for (const d of [...dirs]) {
-          if (d !== from && !d.startsWith(from + '/')) continue;
-          dirs.delete(d);
-          dirs.add(to + d.slice(from.length));
-        }
+      case 'plugin:fs|rename':
+        renamePath(norm(String(args.oldPath)), norm(String(args.newPath)));
         return;
+      case 'local_write': {
+        // The app's command (src-tauri/src/localfile.rs): one OS lock per file shared by every "app
+        // instance" of the test, the expected state checked under it, the file replaced whole.
+        if (!nativeFs) return { kind: 'unsupported' };
+        const h = options!.headers!;
+        const dir = norm(decodeURIComponent(h.dir));
+        const target = norm(`${dir}/${decodeURIComponent(h.file)}`);
+        const text = dec.decode(args as unknown as Uint8Array);
+        const expect = String(h.expect);
+        return osLock(target, async () => {
+          const gate = writeGate;
+          if (gate?.when(target, text)) {
+            writeGate = null;
+            gate.reached();
+            await gate.release;
+          }
+          if (failWrites.has(target) || [...failContent].some((t) => text.includes(t))) throw new Error('zápis selhal');
+          if (strictParents && !dirs.has(dir)) return { kind: 'missing' };
+          const there = files.has(target);
+          if (expect === 'absent' && there) return { kind: 'exists' };
+          if (expect !== 'absent' && !there) return { kind: 'missing' };
+          if (expect.startsWith('mtime:') && expect.slice(6) !== String(mtimes.get(target) ?? 0)) return { kind: 'changed', mtime: String(mtimes.get(target) ?? 0) };
+          nativeWrites++;
+          files.set(target, text);
+          mtimes.set(target, freezeMtime && mtimes.has(target) ? mtimes.get(target)! : ++clock);
+          return { kind: 'written', mtime: String(mtimes.get(target)), atomic: true };
+        });
+      }
+      case 'local_rename': {
+        if (!nativeFs) return { kind: 'unsupported' };
+        const a = args as unknown as { dir: string; file: string; toDir: string | null; toFile: string };
+        const old = norm(`${a.dir}/${a.file}`);
+        return osLock(old, async () => {
+          if (!files.has(old)) return { kind: 'missing' };
+          const busy = (d: string) => dirs.has(d) || files.has(d) || [...files.keys()].some((f) => f.startsWith(d + '/'));
+          if (a.toDir === null) {
+            const target = norm(`${a.dir}/${a.toFile}`);
+            if (busy(target)) return { kind: 'exists' };
+            renamePath(old, target);
+            return { kind: 'renamed', dir: norm(a.dir), file: a.toFile };
+          }
+          const nd = norm(a.toDir);
+          if (busy(nd)) return { kind: 'exists' };
+          renamePath(norm(a.dir), nd);
+          try {
+            renamePath(`${nd}/${a.file}`, `${nd}/${a.toFile}`);
+            return { kind: 'renamed', dir: nd, file: a.toFile };
+          } catch (e) {
+            try {
+              renamePath(nd, norm(a.dir));
+            } catch {
+              return { kind: 'half', dir: nd, file: a.file, why: (e as Error).message };
+            }
+            throw e;
+          }
+        });
       }
       case 'plugin:fs|exists':
         return files.has(p) || dirs.has(p);
@@ -126,6 +166,35 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
     }
   },
 };
+/** Renames a file or a folder (with everything in it); the mtime stays (as on common file systems). */
+function renamePath(from: string, to: string) {
+  if (failRename.has(from)) throw new Error('přejmenování selhalo');
+  for (const [f, c] of [...files]) {
+    if (f !== from && !f.startsWith(from + '/')) continue;
+    const nf = to + f.slice(from.length);
+    files.set(nf, c);
+    mtimes.set(nf, mtimes.get(f) ?? 0);
+    files.delete(f);
+    mtimes.delete(f);
+  }
+  for (const d of [...dirs]) {
+    if (d !== from && !d.startsWith(from + '/')) continue;
+    dirs.delete(d);
+    dirs.add(to + d.slice(from.length));
+  }
+}
+/** The app's own file commands are there (false = as on iPadOS: the fs plugin writes, #69). */
+let nativeFs = true;
+/** Writes done by the app's command (test-only). */
+let nativeWrites = 0;
+const osLocks = new Map<string, Promise<unknown>>();
+/** The OS lock of a file (one per path, letter case unified, shared by all app instances of the test). */
+function osLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
+  const k = path.toLowerCase();
+  const run = (osLocks.get(k) ?? Promise.resolve()).then(fn, fn);
+  osLocks.set(k, run.catch(() => undefined));
+  return run;
+}
 /** Runs once right after the next file read (test-only: the file changes while it is being opened). */
 let onRead: ((path: string) => void) | null = null;
 let network = 0;
@@ -2087,6 +2156,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const pB = B.store.save();
     await wait(30);
     lh.crash('CA');
+    // The native write of the crashed window finishes all the same (it runs outside the web view, #69).
+    g.release();
     eq('#52 L3: after a crash B saves', [await within(pB), n(files.get(path), 'Pád B.'), B.store.pending], [true, 1, false]);
   }
 
@@ -2463,6 +2534,35 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await A.store.save();
     await B.store.save();
     eq('#72: both save into the real file, nothing at the old folder', [n(files.get(real), 'Polovina A.'), n(files.get(real), 'Polovina B.'), [...files.keys()].some((f) => f.startsWith(`${ROOT}/Pul3/`))], [1, 1, false]);
+  }
+  // #69: two running instances of the app (no shared Web Locks): the OS lock + the expected time in the
+  // app's command – the second write is refused, merged and written again; nothing lost
+  {
+    const A = win('IA', false);
+    const B = win('IB', false);
+    const path = pathOf('Instance');
+    await bothOpen(path, A, B, 'Instance');
+    const before = nativeWrites;
+    const r = await race(path, A, B, 'Instance A.', 'Instance B.');
+    const f = files.get(path);
+    eq('#69: both instances saved; both changes in the file once; written by the app\'s command', [r.r, n(f, 'Instance A.'), n(f, 'Instance B.'), nativeWrites - before >= 2], [[true, true], 1, 1, true]);
+    eq('#69: the second instance merged the first one\'s write', [B.merges, shows(B, 'Instance A.')], [1, 1]);
+  }
+
+  // #69: where the app has no command (iPadOS) the fs plugin writes – the same checks, the same result
+  {
+    nativeFs = false;
+    const A = win('JA');
+    const B = win('JB');
+    const path = pathOf('Plugin');
+    await bothOpen(path, A, B, 'Plugin');
+    const before = nativeWrites;
+    const l = await race(path, A, B, 'Plugin A.', 'Plugin B.');
+    const f = files.get(path);
+    eq('#69: without the command: written by the plugin, both changes once', [l.r, n(f, 'Plugin A.'), n(f, 'Plugin B.'), nativeWrites - before], [[true, true], 1, 1, 0]);
+    await A.store.rename('Plugin2');
+    eq('#69: without the command: renamed by the plugin', [files.has(pathOf('Plugin2')), files.has(path)], [true, false]);
+    nativeFs = true;
   }
   writeGate = null;
   onStat = null;
