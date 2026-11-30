@@ -9,6 +9,10 @@
  *               double click: empty = new card, card = open (inspector).
  *  Touch:       one finger on a card = move, on empty space = pan (lasso in "Vybrat" mode);
  *               two fingers = pan + zoom; long press (400 ms) = select + menu; double tap as above.
+ *  Pen:         as the mouse, and a long press opens the menu too (D-060 (5)). While a pen touches the
+ *               screen and for a moment after, touches (a resting palm) are ignored; a pen that comes
+ *               after a palm cancels what the palm started.
+ *  Menu:        the system's context menu after a long press is not opened a second time.
  *  Read-only:   select, lasso and pan only.
  */
 import { panBy, pinchViewport, Rect, normRect, Viewport, Pt } from './canvas';
@@ -51,6 +55,10 @@ export type Intent =
   | { t: 'timer'; ms: number };
 
 export const LONG_PRESS_MS = 400;
+/** Touches this soon after the pen left the screen are a palm (ignored). */
+export const PALM_MS = 500;
+/** The system's context menu this soon after a long-press menu is the same press (not shown twice). */
+export const MENU_ECHO_MS = 1000;
 /** Double click / tap: the mouse like the system default (Windows 500 ms), a finger 300 ms. */
 export const DOUBLE_MS = 500;
 const DOUBLE_TOUCH_MS = 300;
@@ -71,6 +79,12 @@ export class Gestures {
   private st: State = { s: 'idle' };
   private down = new Map<number, PointerSample>();
   private lastTap: { t: number; x: number; y: number; hit: Hit } | null = null;
+  /** When the pen last touched / left the screen (palm rejection). */
+  private penAt = -Infinity;
+  /** Touches ignored as a palm, until lifted. */
+  private palm = new Set<number>();
+  /** When a long press opened the menu. */
+  private menuAt = -Infinity;
 
   /** A gesture is running (the view defers collaborators' re-renders meanwhile). */
   get busy(): boolean {
@@ -86,8 +100,34 @@ export class Gestures {
     return this.down.has(pointerId);
   }
 
+  private penDown(): boolean {
+    for (const q of this.down.values()) if (q.kind === 'pen') return true;
+    return false;
+  }
+
   pointerDown(p: PointerSample, hit: Hit, env: GestureEnv): Intent[] {
+    // A palm resting next to the pen: touches are ignored while the pen is near.
+    if (p.kind === 'touch' && (this.penDown() || p.t - this.penAt < PALM_MS)) {
+      this.palm.add(p.id);
+      return [];
+    }
+    const pre: Intent[] = [];
+    if (p.kind === 'pen') {
+      this.penAt = p.t;
+      // The palm came first: what it started ends without changes, the pen takes over.
+      const touches = [...this.down.values()].filter((q) => q.kind === 'touch');
+      if (touches.length && this.st.s !== 'idle') {
+        pre.push(...this.cancel());
+        for (const q of touches) this.palm.add(q.id);
+        this.down.clear();
+        this.st = { s: 'idle' };
+      }
+    }
     this.down.set(p.id, p);
+    return [...pre, ...this.pointerDownInner(p, hit, env)];
+  }
+
+  private pointerDownInner(p: PointerSample, hit: Hit, env: GestureEnv): Intent[] {
     const st = this.st;
     // A second finger: whatever one finger was doing becomes a pinch.
     if (p.kind === 'touch' && this.down.size === 2 && (st.s === 'pending' || st.s === 'drag' || st.s === 'pan' || st.s === 'lasso')) {
@@ -110,12 +150,15 @@ export class Gestures {
     const out: Intent[] = [];
     // Mouse / pen on a card that is not selected: select it right away (the inspector follows).
     if (hit && p.kind !== 'touch' && !env.selected.has(hit) && !p.shift && !p.mod) out.push({ t: 'select', ids: [hit], mode: 'replace' });
-    this.st = { s: 'pending', p, hit, vp: env.vp, longPress: p.kind === 'touch' };
-    if (p.kind === 'touch') out.push({ t: 'timer', ms: LONG_PRESS_MS });
+    // A long press opens the menu with a finger and with a pen (D-060 (5)); never with the mouse.
+    const longPress = p.kind !== 'mouse';
+    this.st = { s: 'pending', p, hit, vp: env.vp, longPress };
+    if (longPress) out.push({ t: 'timer', ms: LONG_PRESS_MS });
     return out;
   }
 
   pointerMove(p: PointerSample, env: GestureEnv): Intent[] {
+    if (p.kind === 'pen') this.penAt = p.t;
     if (!this.down.has(p.id)) return [];
     this.down.set(p.id, p);
     const st = this.st;
@@ -169,6 +212,8 @@ export class Gestures {
   }
 
   pointerUp(p: PointerSample, env: GestureEnv): Intent[] {
+    if (p.kind === 'pen') this.penAt = p.t;
+    this.palm.delete(p.id);
     if (!this.down.has(p.id)) return [];
     this.down.delete(p.id);
     const st = this.st;
@@ -212,8 +257,10 @@ export class Gestures {
 
   /** pointercancel / lostpointercapture / window blur: the running gesture ends without changes. */
   cancel(pointerId?: number): Intent[] {
-    if (pointerId !== undefined) this.down.delete(pointerId);
-    else this.down.clear();
+    if (pointerId !== undefined) {
+      this.palm.delete(pointerId);
+      this.down.delete(pointerId);
+    } else this.down.clear();
     const st = this.st;
     this.st = this.down.size ? { s: 'ignore' } : { s: 'idle' };
     if (st.s === 'drag') return [{ t: 'move-cancel', ids: st.ids }];
@@ -238,11 +285,18 @@ export class Gestures {
     if (st.hit) out.push({ t: 'select', ids: [st.hit], mode: env.selectMode ? 'add' : env.selected.has(st.hit) ? 'add' : 'replace' });
     out.push({ t: 'menu', x: st.p.x, y: st.p.y, hit: st.hit });
     this.lastTap = null;
+    this.menuAt = now;
     return out;
   }
 
-  /** Right click (DOM contextmenu). */
-  contextMenu(x: number, y: number, hit: Hit, env: GestureEnv): Intent[] {
+  /**
+   * Right click / the system's context menu (DOM contextmenu, `now` in ms). Not shown again for a long
+   * press that opened the menu already, nor while a finger / pen is held (its long press decides).
+   */
+  contextMenu(x: number, y: number, hit: Hit, env: GestureEnv, now = Infinity): Intent[] {
+    if (now - this.menuAt < MENU_ECHO_MS) return [];
+    for (const q of this.down.values()) if (q.kind !== 'mouse') return [];
+    if (this.palm.size) return [];
     const out: Intent[] = [];
     if (hit && !env.selected.has(hit)) out.push({ t: 'select', ids: [hit], mode: 'replace' });
     out.push({ t: 'menu', x, y, hit });

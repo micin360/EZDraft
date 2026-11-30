@@ -24,7 +24,7 @@ Dodávka 1a je v `main`. Otázky z G4 kontroly 1a rozhodnuty 2026-11-28 → D-06
 |---|---|---|
 | A | Ctrl+= / − zoomují plátno; dvojklik a „Nová … zde“ do linky pod kurzorem (`laneForPoint`); Tab / Shift+Tab ven z plátna (`tabTarget`); návrat fokusu po zavření kontextového menu (všechna menu) | v `main` (micin360/EZDraft#3) |
 | B | Chyba 3 varianta (a+): značka `canvas-unknown:<pid>:<bpos|btype>` v IndexedDB, `pushData(..., keepCanvas)`, smazání značky až po uložení souboru (`store.saveCurrent(still)` – před uložením se ověří relace / projekt / počet načtení) | hotovo, G4 prošla (2 nezávislé kontroly, 20 mutací zabito, napojení v `main.ts` ověřeno v prohlížeči) |
-| C1 | Dotyk a pero: „Vybrat“ (zůstává zapnuté), dlaň u pera, dvojí menu, dlouhý stisk i perem (D-060 (5)) | čeká |
+| C1 | Dotyk a pero: „Vybrat“ (zůstává zapnuté), dlaň u pera, dvojí menu, dlouhý stisk i perem (D-060 (5)) | implementováno, WIP (plán schválen 2026-11-30): `gesture.ts` – dlouhý stisk i perem, dlaň (dotyky při drženém peru a 0,5 s po něm se ignorují; pero po dlani zruší, co dlaň začala), systémové kontextové menu do 1 s po dlouhém stisku / při drženém prstu se neotevře znovu; `canvasview.ts` – přepínač „Vybrat“ v panelu (Esc vypne, kurzor křížek), oprava textu „Nový dějový zlom zde“. Testy gesta 56, mutace zabity (přežila jen zdvojená aktualizace času pera při pohybu); ověřeno v Chromiu (Vybrat / Esc, dlouhý stisk perem = jedno menu i po systémovém contextmenu). Čeká G4, PR. |
 | C2 | Automatický posun u okraje (přesun i laso), tažení ukotvené ve světových souřadnicích | čeká |
 | D | Spodní list přes plátno s táhlem (D-060 (6)) – před implementací znovu naplánovat; nápověda „?“, prázdný stav s „Vytvořit kartičku“; ruční ověření mazacího dialogu v Tauri | čeká |
 

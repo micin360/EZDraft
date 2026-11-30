@@ -1765,6 +1765,10 @@ dialog select {
 .cv-hud .btn {
   min-width: var(--touch);
 }
+/* „Vybrat“ on: dragging empty space draws a lasso (the pressed state comes from .btn[aria-pressed]). */
+.cv.select-mode {
+  cursor: crosshair;
+}
 .cv-zoom {
   font-variant-numeric: tabular-nums;
   min-width: 64px;

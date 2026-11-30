@@ -114,6 +114,9 @@ export class CanvasView {
   private hud: HTMLElement;
   private zoomLabel: HTMLElement;
   private arrangeBtn: HTMLButtonElement;
+  /** „Vybrat“ (D-061 C1): one finger on empty space draws a lasso, taps add to the selection. */
+  private selectBtn: HTMLButtonElement;
+  private selectMode = false;
   private hintEl: HTMLElement;
   private emptyEl: HTMLElement;
   private live: HTMLElement;
@@ -171,7 +174,10 @@ export class CanvasView {
     fit.addEventListener('click', () => this.fit());
     this.arrangeBtn = btn('btn', 'Uspořádat', 'Uložit automatické rozložení podle aktů a linek (vybraným kartičkám, jinak všem)');
     this.arrangeBtn.addEventListener('click', () => this.arrangeCards());
-    this.hud.append(out, this.zoomLabel, inn, fit, this.arrangeBtn);
+    this.selectBtn = btn('btn cv-select', 'Vybrat', 'Výběr prstem: tažení po ploše kreslí laso, klepnutí přidává kartičky (Esc vypne)');
+    this.selectBtn.setAttribute('aria-pressed', 'false');
+    this.selectBtn.addEventListener('click', () => this.setSelectMode(!this.selectMode));
+    this.hud.append(out, this.zoomLabel, inn, fit, this.selectBtn, this.arrangeBtn);
 
     this.el.append(this.world, this.rulerTop, this.rulerLeft, this.lassoEl, this.hintEl, this.emptyEl, this.hud, this.live);
 
@@ -187,7 +193,7 @@ export class CanvasView {
       if ((e.target as HTMLElement).closest('.cv-hud')) return;
       e.preventDefault();
       const p = this.local(e);
-      this.run(this.g.contextMenu(p.x, p.y, this.hitAt(e.target), this.env()));
+      this.run(this.g.contextMenu(p.x, p.y, this.hitAt(e.target), this.env(), performance.now()));
     });
     this.el.addEventListener('keyup', (e) => {
       if (e.code === 'Space') this.spaceHeld = false;
@@ -306,6 +312,7 @@ export class CanvasView {
       this.run(this.g.escape());
       return true;
     }
+    if (e.key === 'Escape' && this.selectMode) return this.done(e, () => this.setSelectMode(false));
     // Shortcuts by physical key (e.code): the number row gives "+ ě š …" on a Czech keyboard.
     if (!mod && !e.altKey && e.shiftKey && e.code === 'Digit1') return this.done(e, () => this.fit());
     if (!mod && !e.altKey && e.shiftKey && e.code === 'Digit0') return this.done(e, () => this.setZoom(1));
@@ -543,7 +550,15 @@ export class CanvasView {
   }
 
   private env(): GestureEnv {
-    return { readOnly: this.host.readOnly(), spaceHeld: this.spaceHeld, selectMode: false, selected: this.host.selection(), vp: this.vp() };
+    return { readOnly: this.host.readOnly(), spaceHeld: this.spaceHeld, selectMode: this.selectMode, selected: this.host.selection(), vp: this.vp() };
+  }
+
+  /** „Vybrat“ on / off: stays on until turned off again or Esc (D-061). */
+  private setSelectMode(on: boolean) {
+    this.selectMode = on;
+    this.selectBtn.setAttribute('aria-pressed', String(on));
+    this.el.classList.toggle('select-mode', on);
+    this.say(on ? 'Výběr zapnutý: tažením po ploše vyberete kartičky, klepnutím je přidáte.' : 'Výběr vypnutý.');
   }
 
   private onDown(e: PointerEvent) {
@@ -695,7 +710,7 @@ export class CanvasView {
       const at = toWorld(this.vp(), { x, y });
       for (const t of CARD_TYPES) {
         items.push({
-          label: `Nová ${t === 'scene' ? 'scéna' : t === 'note' ? 'poznámka' : 'dějový zlom'} zde`,
+          label: `${t === 'scene' ? 'Nová scéna' : t === 'note' ? 'Nová poznámka' : 'Nový dějový zlom'} zde`,
           disabled: ro,
           action: () => {
             let made = '';
