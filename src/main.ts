@@ -522,11 +522,13 @@ function renderLockBanner() {
   btn.disabled = takingOver;
   const wasHidden = bar.hidden;
   bar.hidden = false;
+  lockText = text;
   const el = $('#lock-text');
-  // Set after showing it, so screen readers announce it.
-  if (wasHidden) requestAnimationFrame(() => (el.textContent = text));
+  // Set after showing it, so screen readers announce it – the text current then (never an older one).
+  if (wasHidden) requestAnimationFrame(() => (el.textContent = lockText));
   else if (el.textContent !== text) el.textContent = text;
 }
+let lockText = '';
 
 let flashTimer = 0;
 function flashLockBanner() {
@@ -570,9 +572,14 @@ async function cmdTakeOver() {
   }
 }
 $('#lock-take').addEventListener('click', () => void cmdTakeOver());
-// Typing into a read-only project shows why (once in a while, the bar briefly highlighted).
-$('#script').addEventListener('keydown', (e) => {
-  if (store.readOnly && !e.ctrlKey && !e.metaKey && (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete')) flashLockBanner();
+// Typing into a read-only project shows why (the bar briefly highlighted). The script can't take the
+// focus then, so the key reaches the page; typing into a field (dialog, search) is left alone.
+document.addEventListener('keydown', (e) => {
+  if (!store.readOnly || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target as HTMLElement | null;
+  if (t && t !== document.body && !t.closest('#main')) return;
+  if (t?.closest('input, textarea, select, [contenteditable="true"]')) return;
+  if (e.key.length === 1 || e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete') flashLockBanner();
 });
 
 const cloud = new CloudController({
