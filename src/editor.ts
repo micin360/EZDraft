@@ -167,6 +167,7 @@ export class ScriptEditor {
   }
 
   undo() {
+    if (this.root.contentEditable === 'false') return; // read-only (viewer, another window edits it)
     this.endBurst();
     const s = this.undoStack.pop();
     if (!s) return;
@@ -175,6 +176,7 @@ export class ScriptEditor {
   }
 
   redo() {
+    if (this.root.contentEditable === 'false') return;
     this.endBurst();
     const s = this.redoStack.pop();
     if (!s) return;

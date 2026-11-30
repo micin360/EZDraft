@@ -28,7 +28,9 @@ import { DriveAuthError } from './cloud/auth';
 import { workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
 import { db, deleteDocs, getDoc, putDoc } from './local/db';
-import { NotReady, syncQueue } from './local/syncqueue';
+import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
+import type { QueueItem } from './local/db';
+import type { ProjectLocks } from './local/projectlock';
 import { merge3, mergeNotice, sameShared, sameWork, type MergeReport } from './local/merge';
 import { addConflicts, copyConflictId, unionConflicts, valueHash } from './conflicts';
 
@@ -62,6 +64,26 @@ export interface StoreHost {
   saveConflictCopy?(p: Project, why?: string): Promise<boolean>;
   /** The location now holds `content`, written by this device (F6b: the owner's file followed the shared project). */
   fileWritten?(loc: string, content: string): void;
+  /** The project lock changed (D-071): read-only, editing again, taken over by another window … */
+  lockChanged?(): void;
+  /**
+   * Another window asks to take editing over (D-071): get ready (the typed text into the project) and
+   * return null, or say why not (e.g. a Bible entry being edited) – then nothing changes here.
+   */
+  prepareHandOver?(): string | null;
+}
+
+/** The project's lock in this window (D-071): none (not on Drive / no locks), own, being handed over, another window edits, nobody edits. */
+export type LockState = 'none' | 'own' | 'handing' | 'elsewhere' | 'free';
+
+/** Why a read-only window refuses a change. */
+export const LOCKED_MSG = 'Projekt se upravuje v jiném okně – nejdřív převezměte úpravy.';
+
+export interface StoreOptions {
+  /** Project lock between windows (D-071); none = every window edits (as before). */
+  locks?: ProjectLocks | null;
+  /** The outbox (tests: one per window). */
+  queue?: SyncQueue;
 }
 
 const AUTOSAVE_DELAY = 1500;
@@ -310,7 +332,7 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
  * when that is newer (its snapshot never reached the outbox – it is queued now), or the copy
  * alone. `unsent` = waiting in the outbox (E2).
  */
-async function newestOnDevice(fileId: string): Promise<{ content?: string; unsent: boolean; known: boolean }> {
+async function newestOnDevice(fileId: string, write = true): Promise<{ content?: string; unsent: boolean; known: boolean }> {
   let found: { content?: string; unsent: boolean; queue: boolean };
   try {
     found = await db.transaction('r', db.docs, db.sync_queue, async () => {
@@ -327,7 +349,8 @@ async function newestOnDevice(fileId: string): Promise<{ content?: string; unsen
   } catch {
     return { unsent: false, known: false }; // storage unreadable: nothing on the device is touched
   }
-  if (found.queue) {
+  // A read-only window (D-071) writes nothing: the window that edits the project queues it.
+  if (found.queue && write) {
     try {
       await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: found.content!, timestamp: Date.now(), attempts: 0 });
     } catch {
@@ -532,12 +555,147 @@ export class ProjectStore {
   savedAt = 0;
   error: string | null = null;
 
+  private locks: ProjectLocks | null;
+  private queue: SyncQueue;
+  /** Editing is being handed over to another window: nothing new is accepted (D-071). */
+  private handing = false;
+  /** The window that edited the project left – editing can continue here (D-071). */
+  private lockFree = false;
+  /** Why this window is read-only: the project was edited elsewhere when opened, or editing was taken over. */
+  lockNote: 'opened' | 'handed' = 'opened';
+
   constructor(
     private host: StoreHost,
     private driveIO: DriveIO = DRIVE_IO,
+    opts: StoreOptions = {},
   ) {
+    this.locks = opts.locks?.supported ? opts.locks : null;
+    this.queue = opts.queue ?? syncQueue;
     // Outbox delivery of Drive saves (latest snapshot per file, with conflict merge).
-    syncQueue.register('drive-save', (items) => this.deliverDrive(items[items.length - 1].key, items[items.length - 1].payload as string));
+    this.queue.register('drive-save', (items) => this.deliverQueued(items));
+    this.locks?.setHandOver(
+      (key) => this.handOver(key),
+      (key) => this.handedOver(key),
+    );
+  }
+
+  // ------------------------------------------------------------------ project lock (D-071)
+
+  private get driveKey(): string | null {
+    return this.loc.kind === 'drive' ? `drive:${this.loc.fileId}` : null;
+  }
+
+  get lockState(): LockState {
+    const k = this.driveKey;
+    if (!this.locks || !k) return 'none';
+    if (!this.locks.holds(k)) return this.lockFree ? 'free' : 'elsewhere';
+    return this.handing ? 'handing' : 'own';
+  }
+
+  /** Another window edits the project (or editing is being handed over): nothing is written here. */
+  get readOnly(): boolean {
+    const s = this.lockState;
+    return s !== 'none' && s !== 'own';
+  }
+
+  /** Not even a save of what was typed may be written (the lock is not this window's). */
+  private get locked(): boolean {
+    const s = this.lockState;
+    return s === 'elsewhere' || s === 'free';
+  }
+
+  private lockChanged() {
+    this.host.lockChanged?.();
+    this.host.changed();
+  }
+
+  /** Read-only: learn when nobody edits the project any more (offered „Pokračovat v úpravách“). */
+  private watchLock() {
+    const k = this.driveKey;
+    if (!this.locks || !k || this.locks.holds(k)) return;
+    this.locks.watchFree(k, () => {
+      if (this.driveKey !== k || !this.locked) return;
+      this.lockFree = true;
+      this.lockChanged();
+    });
+  }
+
+  /** Takes the lock of the open Drive project when free (a backup bound to it at start-up). True = may write. */
+  async claimLock(): Promise<boolean> {
+    const k = this.driveKey;
+    if (!this.locks || !k) return true;
+    const ok = await this.locks.acquire(k, 300);
+    if (this.driveKey !== k) {
+      if (ok) this.locks.release(k); // another project opened meanwhile
+      return false;
+    }
+    if (ok) this.lockFree = false;
+    else this.watchLock();
+    this.lockChanged();
+    return ok;
+  }
+
+  /**
+   * Takes editing of the open Drive project over (the window that edits it saves first). Ok = this
+   * window holds the lock – the project must be loaded again (what the other window saved).
+   */
+  async takeOver(): Promise<{ ok: true } | { ok: false; why: string }> {
+    const k = this.driveKey;
+    if (!this.locks || !k) return { ok: true };
+    const r = await this.locks.takeOver(k);
+    if (this.driveKey !== k) {
+      if (r.ok) this.locks.release(k);
+      return { ok: false, why: 'Mezitím se otevřel jiný projekt.' };
+    }
+    if (r.ok) {
+      this.lockFree = false;
+      this.lockNote = 'opened';
+    } else this.watchLock();
+    this.lockChanged();
+    return r;
+  }
+
+  /** Gives the lock up (taking over succeeded but loading the project failed: never edit stale content). */
+  releaseLock() {
+    const k = this.driveKey;
+    if (!this.locks || !k || !this.locks.holds(k)) return;
+    clearTimeout(this.timer);
+    this.timer = 0;
+    this.pending = false;
+    this.locks.release(k);
+    this.watchLock();
+    this.lockChanged();
+  }
+
+  /** Another window asks for editing: what was typed is saved first; refused when it can't be. */
+  private async handOver(key: string): Promise<{ ok: true } | { ok: false; why: string }> {
+    if (this.driveKey !== key) return { ok: true };
+    const why = this.host.prepareHandOver?.() ?? null;
+    if (why) return { ok: false, why };
+    this.handing = true;
+    this.lockChanged();
+    let ok = true;
+    try {
+      if (this.pending || this.saving) ok = await this.saveCurrent(() => this.driveKey === key);
+    } catch {
+      ok = false;
+    }
+    if (!ok || this.pending) {
+      this.handing = false;
+      this.lockChanged();
+      return { ok: false, why: `Druhé okno nemohlo uložit poslední změny${this.error ? ` (${this.error})` : ''} – úpravy zůstávají tam.` };
+    }
+    return { ok: true };
+  }
+
+  /** Editing went to another window: read-only now. */
+  private handedOver(key: string) {
+    this.handing = false;
+    if (this.driveKey !== key) return;
+    this.lockNote = 'handed';
+    this.lockFree = false;
+    this.watchLock();
+    this.lockChanged();
   }
 
   get autosaves(): boolean {
@@ -552,6 +710,13 @@ export class ProjectStore {
   }
 
   set(loc: Location, name: string) {
+    // The previous project's lock is given up (another window may edit it now, D-071).
+    const prevKey = this.driveKey;
+    const nextKey = loc.kind === 'drive' ? `drive:${loc.fileId}` : null;
+    if (this.locks && prevKey && prevKey !== nextKey) {
+      this.locks.release(prevKey);
+      this.locks.stopWatch(prevKey);
+    }
     // The new location's base and the previous one's (restoreAfterFailedOpen returns to it) are kept.
     const keep = new Set([locKeyOf(loc), locKeyOf(this.loc)]);
     for (const k of [...this.bases.keys()]) if (!keep.has(k)) this.bases.delete(k);
@@ -563,6 +728,13 @@ export class ProjectStore {
     this.pending = false;
     this.error = null;
     this.savedAt = loc.kind === 'memory' ? 0 : Date.now();
+    if (prevKey !== nextKey) {
+      this.lockFree = false;
+      this.lockNote = 'opened';
+    }
+    this.handing = false;
+    this.watchLock();
+    this.host.lockChanged?.();
     this.host.changed();
   }
 
@@ -586,11 +758,25 @@ export class ProjectStore {
     }
     clearTimeout(this.timer);
     this.timer = 0;
+    // The lock of a project bound meanwhile is given up (D-071).
+    const cur = this.driveKey;
+    const back = s.loc.kind === 'drive' ? `drive:${s.loc.fileId}` : null;
+    if (this.locks && cur && cur !== back) {
+      this.locks.release(cur);
+      this.locks.stopWatch(cur);
+    }
     this.loc = s.loc;
     this.name = s.name;
     this.savedAt = s.savedAt;
     this.error = s.error;
     this.pending = false;
+    // Its lock was given up when the other project was bound: taken again when free, else read-only.
+    if (this.locks && back && !this.locks.holds(back) && cur !== back) {
+      void this.claimLock().then((ok) => {
+        if (ok && s.pending && this.loc === s.loc) this.changed();
+      });
+      return;
+    }
     if (s.pending) this.changed(); // unsaved changes of that project: saved (to its own location) again
     else this.host.changed();
   }
@@ -602,7 +788,7 @@ export class ProjectStore {
    * down by a collaborator's change).
    */
   changed(delayMs = AUTOSAVE_DELAY) {
-    if (!this.autosaves) return;
+    if (!this.autosaves || this.readOnly) return;
     this.pending = true;
     this.quietMs = this.timer ? Math.min(this.quietMs, delayMs) : delayMs;
     clearTimeout(this.timer);
@@ -617,7 +803,7 @@ export class ProjectStore {
   async save(): Promise<boolean> {
     clearTimeout(this.timer);
     this.timer = 0;
-    if (!this.autosaves) return false;
+    if (!this.autosaves || this.locked) return false;
     if (this.saving) {
       this.again = true;
       return this.saving;
@@ -636,7 +822,7 @@ export class ProjectStore {
           await putDoc({ key: `cache:drive:${loc.fileId}`, content });
           // … and goes to Drive through the outbox (retried until delivered). Not stored there =
           // not saved anywhere: shown as unsaved and saved again with the next change.
-          if (!(await syncQueue.enqueue('drive-save', loc.fileId, content, true))) {
+          if (!(await this.queue.enqueue('drive-save', loc.fileId, content, true))) {
             throw new DeviceStorageError();
           }
           this.fileWritten(loc, content);
@@ -763,10 +949,33 @@ export class ProjectStore {
     else void notify(text);
   }
 
-  /** Outbox handler: uploads the newest snapshot of a Drive project, merging remote changes first. */
-  private async deliverDrive(fileId: string, content: string) {
+  /**
+   * Outbox handler for Drive saves. With project locks (D-071) only the window that edits the project
+   * delivers its snapshots (it shows a merge and saves again); a leftover of a window that is gone is
+   * delivered by any window, without showing it. Another window's snapshots stay in the queue.
+   */
+  async deliverQueued(items: QueueItem[]) {
+    const last = items[items.length - 1];
+    const fileId = last.key;
+    const L = this.locks;
+    if (!L) return this.deliverDrive(fileId, last.payload as string, true);
+    const key = `drive:${fileId}`;
+    await L.withIo(key, async () => {
+      const mine = L.holds(key);
+      if (!mine && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.');
+      // Decided under the lock: what is queued NOW (delivered or replaced meanwhile).
+      const newest = (await this.queue.pendingFor('drive-save', fileId)).pop();
+      if (!newest) return;
+      await this.deliverDrive(fileId, newest.payload as string, mine);
+      // Delivered: a newer item than the ones handed over goes too (the outbox removes only those).
+      if (!items.some((i) => i.seq === newest.seq)) await db.sync_queue.delete(newest.seq!).catch(() => undefined);
+    });
+  }
+
+  /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge). */
+  private async deliverDrive(fileId: string, content: string, shown: boolean) {
     await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged, report) => {
-      if (this.loc.kind === 'drive' && this.loc.fileId === fileId) {
+      if (shown && this.loc.kind === 'drive' && this.loc.fileId === fileId) {
         const more = this.host.applyMerged(snapshot, merged) || undefined;
         // What the second merge keeps on the device only (typed meanwhile vs merged).
         if (more?.deviceOnly.length) void storeDeviceOnly(more).catch(() => void notify('Druhou verzi obrázku se nepodařilo uložit v zařízení – zkontrolujte kartičky s obrázky.'));
@@ -784,6 +993,7 @@ export class ProjectStore {
   /** Short status text for the status bar. */
   statusText(): string {
     if (this.loc.kind === 'memory') return '';
+    if (this.readOnly) return 'Jen pro čtení';
     if (this.saving) return 'Ukládám…';
     if (this.error) return `⚠ Neuloženo: ${this.error}`;
     if (this.pending) return 'Neuložené změny…';
@@ -857,20 +1067,28 @@ export class ProjectStore {
   async openLocal(path: string, still?: () => boolean): Promise<string> {
     const { readTextFile } = await import('@tauri-apps/plugin-fs');
     const { dirname, basename } = await import('@tauri-apps/api/path');
-    const content = await readTextFile(path);
     const file = await basename(path);
-    if (opensAsProjectFile(file)) {
-      const dir = await dirname(path);
-      const version = await fsMtime(path);
-      // Recorded BEFORE binding: nothing may wait between binding the store to the file and loading
-      // its content (main.ts) – a save in between would write the open project into this file. An
-      // overtaken opening (F8) records only what really is in the file (harmless for other windows).
-      await putDoc({ key: `base:local:${dir}/${file}`, content, version });
-      if (still && !still()) throw new StaleOpen();
-      this.set({ kind: 'local', dir, file }, projectNameFromFile(file));
-      this.bases.set(`local:${dir}/${file}`, { content, version });
-      this.fileOpened(content);
+    if (!opensAsProjectFile(file)) return readTextFile(path);
+    // The time of change BEFORE the content, and again after: a write in between (another program,
+    // window) is never recorded as the base with the newer time (it would be overwritten unseen).
+    let version = await fsMtime(path);
+    let content = await readTextFile(path);
+    for (let i = 0; i < 3; i++) {
+      const after = await fsMtime(path);
+      if (after === version) break;
+      version = after;
+      content = await readTextFile(path);
     }
+    // (A file still changing after that: the time from before the last read – never newer than the content.)
+    const dir = await dirname(path);
+    // Recorded BEFORE binding: nothing may wait between binding the store to the file and loading
+    // its content (main.ts) – a save in between would write the open project into this file. An
+    // overtaken opening (F8) records only what really is in the file (harmless for other windows).
+    await putDoc({ key: `base:local:${dir}/${file}`, content, version });
+    if (still && !still()) throw new StaleOpen();
+    this.set({ kind: 'local', dir, file }, projectNameFromFile(file));
+    this.bases.set(`local:${dir}/${file}`, { content, version });
+    this.fileOpened(content);
     return content;
   }
 
@@ -885,7 +1103,12 @@ export class ProjectStore {
     const r = await createDriveProject(sanitizeName(name), content);
     await putDoc({ key: `base:drive:${r.file.id}`, content, version: r.file.version ?? '' });
     await putDoc({ key: `cache:drive:${r.file.id}`, content });
-    if (still && !still()) throw new StaleOpen();
+    // A new file: nobody else edits it (D-071).
+    if (this.locks) await this.locks.acquire(`drive:${r.file.id}`, 300);
+    if (still && !still()) {
+      if (this.driveKey !== `drive:${r.file.id}`) this.locks?.release(`drive:${r.file.id}`);
+      throw new StaleOpen();
+    }
     this.set({ kind: 'drive', fileId: r.file.id, folderId: r.folderId }, r.name);
   }
 
@@ -894,11 +1117,28 @@ export class ProjectStore {
    * delivery). Offline: from the copy in the local database.
    */
   async openDrive(fileId: string, nameHint = '', still?: () => boolean): Promise<string> {
-    const before = await newestOnDevice(fileId);
+    const L = this.locks;
+    if (!L) return this.openDriveAt(fileId, nameHint, still, true);
+    // D-071: edited by another window -> opened read-only (nothing written on the device).
+    const key = `drive:${fileId}`;
+    const had = L.holds(key);
+    if (!had && !(await L.acquire(key, 250))) return this.openDriveAt(fileId, nameHint, still, false);
+    try {
+      // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
+      return await L.withIo(key, () => this.openDriveAt(fileId, nameHint, still, true));
+    } catch (e) {
+      if (!had && this.driveKey !== key) L.release(key);
+      throw e;
+    }
+  }
+
+  /** Opening a Drive project; `write` false = read-only (D-071): the device copy, base and outbox untouched. */
+  private async openDriveAt(fileId: string, nameHint: string, still: (() => boolean) | undefined, write: boolean): Promise<string> {
+    const before = await newestOnDevice(fileId, write);
     try {
       const r = await (this.driveIO.open ?? readDriveProject)(fileId);
       // Delivery may have run while opening: decide on what is on the device now.
-      let now = before.unsent ? await newestOnDevice(fileId) : before;
+      let now = before.unsent ? await newestOnDevice(fileId, write) : before;
       if (!now.known && before.known) now = before; // re-reading failed: what was read before still holds
       // What is on the device can't be read: opening it bound to Drive would let the first save
       // replace unsent changes this device may have – not opened (try again).
@@ -908,8 +1148,10 @@ export class ProjectStore {
         // Unsent changes stay on top; the base stays what they were made from, so delivering
         // them merges what changed on Drive meanwhile instead of overwriting it (Z4).
         content = now.content!;
-        await putDoc({ key: `cache:drive:${fileId}`, content });
-        syncQueue.flushSoon();
+        if (write) {
+          await putDoc({ key: `cache:drive:${fileId}`, content });
+          syncQueue.flushSoon();
+        }
       } else if (before.unsent && now.content) {
         content = now.content; // delivered while opening: the device copy is what was uploaded
       } else if (now.content && (await lostWithoutBase(fileId, now.content, r.content))) {
@@ -917,16 +1159,20 @@ export class ProjectStore {
         // before): kept and sent; delivery keeps Drive's version as a conflict copy first
         // (decision 2026-11-29).
         content = now.content;
-        try {
-          await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: content, timestamp: Date.now(), attempts: 0 });
-        } catch {
-          /* storage full: still shown, the copy stays */
+        if (write) {
+          try {
+            await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: content, timestamp: Date.now(), attempts: 0 });
+          } catch {
+            /* storage full: still shown, the copy stays */
+          }
+          syncQueue.flushSoon();
         }
-        syncQueue.flushSoon();
       } else {
         content = r.content;
-        await putDoc({ key: `base:drive:${fileId}`, content: r.content, version: r.file.version ?? '' });
-        await putDoc({ key: `cache:drive:${fileId}`, content });
+        if (write) {
+          await putDoc({ key: `base:drive:${fileId}`, content: r.content, version: r.file.version ?? '' });
+          await putDoc({ key: `cache:drive:${fileId}`, content });
+        }
       }
       if (still && !still()) throw new StaleOpen();
       this.set({ kind: 'drive', fileId, folderId: r.folderId }, projectNameFromFile(r.file.name));
@@ -937,7 +1183,7 @@ export class ProjectStore {
       if (e instanceof StaleOpen) throw e;
       // Offline: the newest content on this device now (E2; a delivery may have merged meanwhile).
       if (!before.known) throw e;
-      const now = before.unsent ? await newestOnDevice(fileId) : before;
+      const now = before.unsent ? await newestOnDevice(fileId, write) : before;
       const content = now.content ?? before.content;
       if (!content) throw e;
       if (still && !still()) throw new StaleOpen();
@@ -974,6 +1220,7 @@ export class ProjectStore {
 
   /** Renames the project: its folder (if it is a project folder) and its file. */
   async rename(newName: string): Promise<void> {
+    if (this.readOnly) throw new Error(LOCKED_MSG);
     const name = sanitizeName(newName);
     if (name === this.name) return;
     const loc = this.loc;

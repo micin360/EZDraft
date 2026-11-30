@@ -67,6 +67,11 @@ export interface CloudHost {
   fileChanged(): void;
   /** Saves the open project's current content to its location if `still()` holds right before; true = saved. */
   saveCurrent(still: () => boolean): Promise<boolean>;
+  /**
+   * False = the open project is edited in another window of this device (D-071): its live copy is not
+   * opened here as the owner (that window keeps the file and the shared copy in step). Missing = true.
+   */
+  mayOpenOwn?(): boolean;
 }
 
 const CANVAS_COLS: readonly CanvasCollection[] = ['bpos', 'btype'];
@@ -272,7 +277,10 @@ export class CloudController {
     // A session that belongs to an earlier project (switched meanwhile) doesn't block it.
     if (!this.user || (this.session && this.belongs())) return;
     const share = this.host.project().share;
-    if (share && share.owner === this.user.uid) await this.openCloud(share.pid, true);
+    if (share && share.owner === this.user.uid) {
+      if (this.host.mayOpenOwn?.() === false) return;
+      await this.openCloud(share.pid, true);
+    }
     else if (this.pendingShared) await this.openCloud(this.pendingShared);
   }
 
