@@ -36,9 +36,15 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
   async invoke(cmd: string, args: Args, options?: { headers?: Record<string, string> }) {
     const p = args?.path !== undefined ? norm(String(args.path)) : '';
     switch (cmd) {
-      case 'plugin:fs|read_text_file':
+      case 'plugin:fs|read_text_file': {
         if (!files.has(p)) throw new Error(`soubor neexistuje: ${p}`);
-        return enc.encode(files.get(p)!);
+        const read = files.get(p)!;
+        // Another program writes the file right after this read (once, test-only).
+        const after = onRead;
+        onRead = null;
+        after?.(p);
+        return enc.encode(read);
+      }
       case 'plugin:fs|write_text_file': {
         const target = norm(decodeURIComponent(options!.headers!.path));
         if (failWrites.has(target)) throw new Error('zápis selhal');
@@ -93,6 +99,8 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
     }
   },
 };
+/** Runs once right after the next file read (test-only: the file changes while it is being opened). */
+let onRead: ((path: string) => void) | null = null;
 let network = 0;
 globalThis.fetch = (() => {
   network++;
@@ -1905,6 +1913,25 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   freezeMtime = false;
   failWrites.clear();
   new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
+}
+
+// W11 (#48, Z4): the file changes between reading it and reading its time of change – the newer
+// version is the base (read again), never the old content with the new time (it would be overwritten unseen)
+{
+  writeFile(pathOf('Cteni'), JSON.stringify(projectNamed('Cteni', 'Původní text.')));
+  open = newProject();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  onRead = (p) => {
+    const d = JSON.parse(files.get(p)!) as Project;
+    d.blocks[1].text = 'Zapsal jiný program.';
+    writeFile(p, JSON.stringify(d));
+  };
+  await openFromPath(pathOf('Cteni'));
+  open = { ...open, blocks: [...open.blocks, { id: 'w11', type: 'action', text: 'Moje úprava.' }] };
+  store.changed();
+  await store.save();
+  const saved = files.get(pathOf('Cteni'))!;
+  eq('F9 W11: a write while opening is kept (read again), the own edit added', [saved.includes('Zapsal jiný program.'), saved.includes('Moje úprava.'), saved.includes('Původní text.')], [true, true, false]);
 }
 
 eq('no network request was made', network, 0);

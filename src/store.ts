@@ -967,8 +967,9 @@ export class ProjectStore {
       const newest = (await this.queue.pendingFor('drive-save', fileId)).pop();
       if (!newest) return;
       await this.deliverDrive(fileId, newest.payload as string, mine);
-      // Delivered: a newer item than the ones handed over goes too (the outbox removes only those).
-      if (!items.some((i) => i.seq === newest.seq)) await db.sync_queue.delete(newest.seq!).catch(() => undefined);
+      // Delivered: removed still under the lock (an opening window must not take them for unsent),
+      // a newer item than the ones handed over too.
+      await db.sync_queue.bulkDelete([...items.map((i) => i.seq!), newest.seq!]).catch(() => undefined);
     });
   }
 

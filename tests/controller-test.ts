@@ -184,6 +184,8 @@ async function wroteFile(content: string) {
   const { workPrint: wp } = await import('../src/cloud/ownersync');
   await putDoc({ key: `wrote:${fileLoc}`, content: wp(normalizeProject(JSON.parse(content))), version: fileLoc! });
 }
+/** main.ts: !store.readOnly – false while another window of this device edits the project (D-071). */
+let mayOpenOwn = true;
 const host = {
   editor: { getBlocks: () => editorBlocks.map((b) => ({ ...b })), selectionInfo: () => null },
   paperWrap: fakeEl(),
@@ -252,6 +254,7 @@ const host = {
       ctrl.noteFile(fileLoc, fileAt);
     }
   },
+  mayOpenOwn: () => mayOpenOwn,
   async saveCurrent(still: () => boolean) {
     await duringSave?.();
     if (!still() || !saveOk) return false;
@@ -1536,6 +1539,26 @@ for (const where of ['local copy', 'connecting'] as const) {
   editorBlocks = clone(f.blocks);
   await ctrl.reconnect();
   eq('L12: reconnect replaces the stale session with the open project’s live copy', [(priv.info as { pid: string } | null)?.pid, priv.loaded], [pid, true]);
+  await ctrl.leave();
+}
+
+// SO1 / SO2 (#48, D-071). Another window of this device edits the own shared project: this (read-only)
+// window never opens its live copy as the owner – also not at sign-in (watch → reconnect).
+{
+  const pid = 'pSO1';
+  await seedShared(pid, 'owner');
+  const f = ownerOf(pid);
+  ctrl.noteLoaded(f);
+  local = f;
+  editorBlocks = clone(f.blocks);
+  mayOpenOwn = false;
+  loadSharedCalls = 0;
+  const copies = conflictCopies.length;
+  await ctrl.reconnect();
+  eq('SO1: read-only window – reconnect opens no owner session (no reconcile, no conflict copy)', [priv.session === null, priv.info, loadSharedCalls, conflictCopies.length - copies], [true, null, 0, 0]);
+  mayOpenOwn = true;
+  await ctrl.reconnect();
+  eq('SO2: editing here again – reconnect opens the live copy', [(priv.info as { pid: string } | null)?.pid, priv.loaded], [pid, true]);
   await ctrl.leave();
 }
 

@@ -87,6 +87,8 @@ export interface LockTimes {
   readyMs?: number;
   /** How long the asking window waits for the released lock (ms). */
   acquireMs?: number;
+  /** After the lock fell free: how long before it counts as free (a window taking over takes it meanwhile). */
+  settleMs?: number;
 }
 
 export class ProjectLocks {
@@ -186,6 +188,8 @@ export class ProjectLocks {
   /**
    * Calls `onFree` once when nobody edits the project any more (the holder closed or opened another
    * project). Learning it holds the lock for a moment and releases it right away – it is never kept.
+   * A lock released while editing is handed over is taken by the new holder a moment later: it counts
+   * as free only when nobody took it within `settleMs` (otherwise watched again).
    */
   watchFree(key: string, onFree: () => void) {
     const api = this.api;
@@ -195,9 +199,15 @@ export class ProjectLocks {
     api
       .request(lockName.edit(key), { signal: ctrl.signal }, () => {
         if (this.watchers.get(key) !== ctrl) return undefined; // stopped meanwhile
-        this.watchers.delete(key);
-        onFree();
-        return undefined;
+        window.setTimeout(async () => {
+          if (this.watchers.get(key) !== ctrl) return;
+          const taken = await this.heldElsewhere(key);
+          if (this.watchers.get(key) !== ctrl) return;
+          this.watchers.delete(key);
+          if (taken) this.watchFree(key, onFree);
+          else onFree();
+        }, this.times.settleMs ?? 600);
+        return undefined; // released right away
       })
       .catch(() => {
         if (this.watchers.get(key) === ctrl) this.watchers.delete(key);

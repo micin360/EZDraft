@@ -1,0 +1,140 @@
+// In-memory Web Locks and BroadcastChannel for tests: several "windows" of one device in one Node
+// process (Node has no navigator.locks). Exclusive locks only (as used by src/local/projectlock.ts):
+// granted FIFO per name, held until the callback's promise settles, `ifAvailable` (callback gets null
+// when held or queued), `signal` (abort while waiting -> AbortError), `query()`, and `crash(id)` –
+// a closed / crashed tab: its locks are released, its waiting requests dropped, its held callbacks
+// never settle.
+import type { LockApi, LockBus } from '../../src/local/projectlock';
+
+type Req = {
+  name: string;
+  client: string;
+  cb: (lock: unknown) => unknown;
+  resolve: (v: unknown) => void;
+  reject: (e: unknown) => void;
+};
+
+const abortError = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
+
+export class FakeLockHub {
+  private held = new Map<string, { client: string; token: object }>();
+  private queue = new Map<string, Req[]>();
+  private dead = new Set<string>();
+  /** grant / release / abort, in order. */
+  log: string[] = [];
+
+  /** The client holding a lock of this name (undefined = free). */
+  holder(name: string): string | undefined {
+    return this.held.get(name)?.client;
+  }
+
+  client(id: string): LockApi {
+    return {
+      request: (name, opts, cb) =>
+        new Promise((resolve, reject) => {
+          const r: Req = { name, client: id, cb, resolve, reject };
+          if (this.dead.has(id)) return; // a crashed tab never gets anything
+          if (opts.signal?.aborted) return reject(abortError());
+          if (opts.ifAvailable) {
+            if (this.held.has(name) || this.queue.get(name)?.length) {
+              Promise.resolve()
+                .then(() => cb(null))
+                .then(resolve, reject);
+              return;
+            }
+            this.grant(r);
+            return;
+          }
+          if (!this.queue.has(name)) this.queue.set(name, []);
+          this.queue.get(name)!.push(r);
+          opts.signal?.addEventListener('abort', () => {
+            const q = this.queue.get(name) ?? [];
+            const i = q.indexOf(r);
+            if (i < 0) return; // granted already: no effect
+            q.splice(i, 1);
+            this.log.push(`abort ${id} ${name}`);
+            reject(abortError());
+          });
+          this.pump(name);
+        }),
+      query: async () => ({
+        held: [...this.held].map(([name, h]) => ({ name, clientId: h.client, mode: 'exclusive' })),
+        pending: [...this.queue].flatMap(([name, q]) => q.map((r) => ({ name, clientId: r.client, mode: 'exclusive' }))),
+      }),
+    };
+  }
+
+  /** The tab is gone: its locks released, its waiting requests dropped. */
+  crash(id: string) {
+    this.dead.add(id);
+    for (const [name, q] of this.queue) this.queue.set(name, q.filter((r) => r.client !== id));
+    for (const [name, h] of [...this.held]) {
+      if (h.client !== id) continue;
+      this.held.delete(name);
+      this.log.push(`release ${id} ${name}`);
+      this.pump(name);
+    }
+  }
+
+  private grant(r: Req) {
+    const token = {};
+    this.held.set(r.name, { client: r.client, token });
+    this.log.push(`grant ${r.client} ${r.name}`);
+    Promise.resolve()
+      .then(() => r.cb({ name: r.name, mode: 'exclusive' }))
+      .then(
+        (v) => {
+          this.free(r.name, token);
+          r.resolve(v);
+        },
+        (e) => {
+          this.free(r.name, token);
+          r.reject(e);
+        },
+      );
+  }
+
+  private free(name: string, token: object) {
+    const h = this.held.get(name);
+    if (h?.token !== token) return; // released by a crash already
+    this.held.delete(name);
+    this.log.push(`release ${h.client} ${name}`);
+    this.pump(name);
+  }
+
+  private pump(name: string) {
+    if (this.held.has(name)) return;
+    const r = this.queue.get(name)?.shift();
+    if (r) this.grant(r);
+  }
+}
+
+/** BroadcastChannel between the windows: to every other window, asynchronously, in order, as a copy. */
+export class FakeBusHub {
+  private listeners = new Map<string, (m: unknown) => void>();
+  private muted = new Set<string>();
+
+  client(id: string): LockBus {
+    return {
+      post: (m) => {
+        const copy = JSON.parse(JSON.stringify(m));
+        for (const [cid, fn] of this.listeners) {
+          if (cid === id || this.muted.has(cid)) continue;
+          setTimeout(() => fn(copy), 0);
+        }
+      },
+      listen: (fn) => {
+        this.listeners.set(id, fn);
+      },
+    };
+  }
+
+  /** The window gets no messages (frozen / never answers). */
+  mute(id: string) {
+    this.muted.add(id);
+  }
+
+  crash(id: string) {
+    this.listeners.delete(id);
+  }
+}
