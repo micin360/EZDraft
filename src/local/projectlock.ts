@@ -73,11 +73,12 @@ type Msg =
   | { t: 'ask'; key: string; req: string }
   | { t: 'ack'; key: string; req: string }
   | { t: 'ready'; key: string; req: string }
-  | { t: 'refuse'; key: string; req: string; why: string };
+  | { t: 'refuse'; key: string; req: string; why: string }
+  | { t: 'taken'; key: string; req: string };
 
 const isMsg = (m: unknown): m is Msg => {
   const o = m as Partial<Msg> | null;
-  return !!o && typeof o === 'object' && typeof o.key === 'string' && typeof o.req === 'string' && ['ask', 'ack', 'ready', 'refuse'].includes(o.t as string);
+  return !!o && typeof o === 'object' && typeof o.key === 'string' && typeof o.req === 'string' && ['ask', 'ack', 'ready', 'refuse', 'taken'].includes(o.t as string);
 };
 
 export interface LockTimes {
@@ -101,7 +102,10 @@ export class ProjectLocks {
   /** Keys this window is handing over right now (a second request is refused meanwhile). */
   private handing = new Set<string>();
   private handOver: HandOver | null = null;
-  private handedOver: ((key: string) => void) | null = null;
+  private handedOver: ((key: string) => Promise<void> | void) | null = null;
+  private taken: ((key: string) => void) | null = null;
+  /** Edit locks being requested by this window (a second request of the same key joins it). */
+  private acquiring = new Map<string, Promise<boolean>>();
   private seq = 0;
   private readonly id = Math.random().toString(36).slice(2, 10);
 
@@ -118,10 +122,14 @@ export class ProjectLocks {
     return !!this.api && !!this.bus;
   }
 
-  /** What the holder does when asked to hand over, and after it released the lock. */
-  setHandOver(fn: HandOver, after: (key: string) => void) {
+  /**
+   * What the holder does when asked to hand over, after it released the lock (awaited before the
+   * other window is told), and what a window does when another one took a project's lock.
+   */
+  setHandOver(fn: HandOver, after: (key: string) => Promise<void> | void, taken?: (key: string) => void) {
     this.handOver = fn;
     this.handedOver = after;
+    this.taken = taken ?? null;
   }
 
   holds(key: string): boolean {
@@ -136,7 +144,20 @@ export class ProjectLocks {
     const api = this.api;
     if (!api || !this.bus) return Promise.resolve(true);
     if (this.held.has(key)) return Promise.resolve(true);
+    const running = this.acquiring.get(key);
+    if (running) return running;
     this.stopWatch(key);
+    const p = this.request(api, key, waitMs).then((ok) => {
+      this.acquiring.delete(key);
+      // The others learn that somebody edits it now (an offer to continue no longer holds).
+      if (ok) this.bus?.post({ t: 'taken', key, req: this.id } satisfies Msg);
+      return ok;
+    });
+    this.acquiring.set(key, p);
+    return p;
+  }
+
+  private request(api: LockApi, key: string, waitMs: number): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       let timer = 0;
       const ctrl = waitMs ? new AbortController() : null;
@@ -183,6 +204,19 @@ export class ProjectLocks {
   async withIo<T>(key: string, fn: () => Promise<T>): Promise<T> {
     if (!this.api || !this.bus) return fn();
     return (await this.api.request(lockName.io(key), {}, () => fn())) as T;
+  }
+
+  /** Runs `fn` under the short lock only when it is free now; false = busy (not run). */
+  async tryIo(key: string, fn: () => Promise<void>): Promise<boolean> {
+    if (!this.api || !this.bus) {
+      await fn();
+      return true;
+    }
+    return (await this.api.request(lockName.io(key), { ifAvailable: true }, async (lock) => {
+      if (!lock) return false;
+      await fn();
+      return true;
+    })) as boolean;
   }
 
   /**
@@ -258,6 +292,10 @@ export class ProjectLocks {
 
   private async onMessage(m: unknown) {
     if (!isMsg(m)) return;
+    if (m.t === 'taken') {
+      if (!this.held.has(m.key)) this.taken?.(m.key);
+      return;
+    }
     if (m.t !== 'ask') {
       this.waiting.get(m.req)?.(m);
       return;
@@ -277,7 +315,11 @@ export class ProjectLocks {
     this.handing.delete(m.key);
     if (!r.ok) return reply({ t: 'refuse', key: m.key, req: m.req, why: r.why });
     this.release(m.key);
-    this.handedOver?.(m.key);
+    try {
+      await this.handedOver?.(m.key);
+    } catch {
+      /* read-only already; the other window may start */
+    }
     reply({ t: 'ready', key: m.key, req: m.req });
   }
 }

@@ -46,9 +46,14 @@ type DFile = { content: string; version: number; uploads: { by: string; content:
 const drive = new Map<string, DFile>();
 let driveOffline = false;
 let uploadGate: Promise<void> | null = null;
+/** Reading Drive's content waits for it (test-only: an opening runs in the middle of a delivery). */
+let readGate: Promise<void> | null = null;
 const io = (by: string): DriveIO => ({
   version: async (id) => String(drive.get(id)!.version),
-  read: async (id) => drive.get(id)!.content,
+  read: async (id) => {
+    if (readGate) await readGate;
+    return drive.get(id)!.content;
+  },
   upload: async (id, content) => {
     if (uploadGate) await uploadGate;
     const f = drive.get(id)!;
@@ -271,11 +276,14 @@ onDrive('dA', proj('Začátek.'));
   typeIn(A, 'E2 rozepsáno.'); // the autosave timer is running
   const r = await B.store.takeOver();
   await wait(80); // A's watch settles: B took the lock – never offered „Pokračovat“
-  eq('TO1: taken over – A read-only (handed over), B holds the lock', [r.ok, A.store.lockState, A.store.lockNote, B.store.lockState, hub.holder(lockName.edit('drive:dA'))], [true, 'elsewhere', 'handed', 'own', 'B']);
+  eq('TO1: taken over – A read-only (handed over), B holds the lock, still read-only until loaded', [r.ok, A.store.lockState, A.store.lockNote, B.store.lockState, B.store.readOnly, hub.holder(lockName.edit('drive:dA'))], [true, 'elsewhere', 'handed', 'taking', true, 'B']);
+  const beforeLoad = await rows('dA');
+  typeIn(B, 'B před načtením.');
+  eq('TO1: before loading, B writes nothing (its older content never saved)', [await B.store.save(), JSON.stringify(await rows('dA')) === JSON.stringify(beforeLoad)], [false, true]);
   const q = await queued('dA');
   eq('TO1: A saved what was typed before releasing (one snapshot with E1 and E2)', [q.length, has(q[0]?.payload as string, 'E1 uloženo.'), has(q[0]?.payload as string, 'E2 rozepsáno.')], [1, true, true]);
   const shown = await openIn(B, 'dA');
-  eq('TO1: B loads what A saved', [has(shown, 'E1 uloženo.'), has(shown, 'E2 rozepsáno.')], [true, true]);
+  eq('TO1: B loads what A saved – editing now', [has(shown, 'E1 uloženo.'), has(shown, 'E2 rozepsáno.'), B.store.lockState], [true, true, 'own']);
   const before = await rows('dA');
   typeIn(A, 'A po převzetí.');
   await A.store.save();
@@ -389,6 +397,143 @@ onDrive('dA', proj('Začátek.'));
   E.store.restoreAfterFailedOpen(snap, false);
   await wait(400);
   eq('F8d: loading it failed – back to the previous project, its lock taken again, the new one released', [E.store.lockState, hub.holder(lockName.edit('drive:dF')), hub.holder(lockName.edit('drive:dG'))], ['own', 'E', undefined]);
+}
+
+// ==================================================================== G4 findings
+{
+  // Z1: a read-only window returning from a failed opening never takes the lock (its content may be older)
+  onDrive('dZ1', proj('Z1.'));
+  const K = win('K');
+  const M = win('M');
+  await openIn(K, 'dZ1');
+  await openIn(M, 'dZ1');
+  typeIn(K, 'K poslední.');
+  await K.store.save();
+  hub.crash('K');
+  bus.crash('K');
+  await wait(80);
+  await deliver(win('K2'), 'dZ1');
+  const snap = M.store.snapshot();
+  onDrive('dQ1', proj('Jiný.'));
+  await M.store.openDrive('dQ1');
+  M.store.restoreAfterFailedOpen(snap, false);
+  await wait(400);
+  const before = await rows('dZ1');
+  typeIn(M, 'Zastaralé M.');
+  await M.store.save();
+  eq('Z1: back to a project that was read-only – still read-only, its lock not taken, nothing written', [M.store.readOnly, hub.holder(lockName.edit('drive:dZ1')), hub.holder(lockName.edit('drive:dQ1')), JSON.stringify(await rows('dZ1')) === JSON.stringify(before), has(drive.get('dZ1')!.content, 'K poslední.')], [true, undefined, undefined, true, true]);
+}
+{
+  // Z2: taking over overtaken by another opening – the lock given up, the older content never written
+  onDrive('dZ2', proj('Z2.'));
+  const N = win('N');
+  const O = win('O');
+  await openIn(N, 'dZ2');
+  await openIn(O, 'dZ2');
+  typeIn(N, 'N uložilo.');
+  await N.store.save();
+  const r = await O.store.takeOver();
+  const err = await O.store.openDrive('dZ2', '', () => false).catch((e) => e);
+  O.store.releaseLock('dZ2'); // main.ts: the reloading was overtaken
+  const before = await rows('dZ2');
+  typeIn(O, 'O zastaralé.');
+  await O.store.save();
+  eq('Z2: interrupted taking over – read-only, the lock free again, N’s snapshot kept', [r.ok, err instanceof StaleOpen, O.store.readOnly, hub.holder(lockName.edit('drive:dZ2')), JSON.stringify(await rows('dZ2')) === JSON.stringify(before), has((await queued('dZ2'))[0]?.payload as string, 'N uložilo.')], [true, true, true, undefined, true, true]);
+}
+{
+  // Z5: the same project opened twice at once in one window – the newer opening keeps the lock
+  onDrive('dZ5', proj('Z5.'));
+  const P5 = win('P5');
+  let gen = 0;
+  const first = P5.store.openDrive('dZ5', '', ((g) => () => g === gen)(++gen)).catch((e) => e);
+  const second = P5.store.openDrive('dZ5', '', ((g) => () => g === gen)(++gen));
+  const [e1] = await Promise.all([first, second]);
+  eq('Z5: double opening – the overtaken one ends, the window edits with the lock', [e1 instanceof StaleOpen, P5.store.lockState, hub.holder(lockName.edit('drive:dZ5'))], [true, 'own', 'P5']);
+}
+{
+  // B2: three windows – one continues after the holder left; the third's offer is withdrawn
+  onDrive('dB2', proj('B2.'));
+  const [H, I, J] = [win('H'), win('I'), win('J')];
+  await openIn(H, 'dB2');
+  await openIn(I, 'dB2');
+  await openIn(J, 'dB2');
+  hub.crash('H');
+  bus.crash('H');
+  await wait(80);
+  const offered = [I.store.lockState, J.store.lockState];
+  await I.store.takeOver();
+  await openIn(I, 'dB2');
+  await wait(80);
+  eq('B2: both offered to continue; after I continues, J is back to „edited elsewhere“', [offered, I.store.lockState, J.store.lockState], [['free', 'free'], 'own', 'elsewhere']);
+}
+{
+  // OR4b: a leftover with a change on Drive delivered while another window opens – the opening waits and shows both
+  onDrive('dO5', proj('O5.'));
+  await putDoc({ key: 'base:drive:dO5', content: JSON.stringify(proj('O5.')), version: '1' });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dO5', payload: JSON.stringify(proj('O5.', 'zbytek O5')), timestamp: 5, attempts: 0 });
+  const remote5 = proj('O5.');
+  remote5.blocks.push({ id: 'r5', type: 'action', text: 'vzdálená O5' } as Project['blocks'][number]);
+  drive.get('dO5')!.content = JSON.stringify(remote5);
+  drive.get('dO5')!.version = 2;
+  const Y5 = win('Y5');
+  const Z5 = win('Z5');
+  let open!: () => void;
+  uploadGate = new Promise<void>((r) => (open = r));
+  const delivering = deliver(Y5, 'dO5');
+  await wait(10);
+  const opening = openIn(Z5, 'dO5');
+  await wait(10);
+  // P2: a third window's delivery doesn't wait behind it (busy -> tried later)
+  const busy = await deliver(win('Q5'), 'dO5');
+  open();
+  uploadGate = null;
+  const [, shown] = await Promise.all([delivering, opening]);
+  typeIn(Z5, 'Z5 píše.');
+  await Z5.store.save();
+  await deliver(Z5, 'dO5');
+  const d = drive.get('dO5')!.content;
+  eq('OR4b: the opening shows the merged leftover; Z5’s next save keeps the Drive change', [has(shown, 'zbytek O5'), has(shown, 'vzdálená O5'), has(d, 'vzdálená O5'), has(d, 'zbytek O5'), has(d, 'Z5 píše.')], [true, true, true, true, true]);
+  eq('P2: delivery while the project is busy in another window -> tried later (not waiting)', busy instanceof NotReady, true);
+}
+{
+  // OR4c: the opening runs while the leftover's delivery is about to merge (Drive changed): it waits
+  // for it – never shows (and later saves) the leftover without the Drive change over the merged version.
+  onDrive('dO6', proj('O6.'));
+  await putDoc({ key: 'base:drive:dO6', content: JSON.stringify(proj('O6.')), version: '1' });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dO6', payload: JSON.stringify(proj('O6.', 'zbytek O6')), timestamp: 6, attempts: 0 });
+  const remote6 = proj('O6.');
+  remote6.blocks.push({ id: 'r6', type: 'action', text: 'vzdálená O6' } as Project['blocks'][number]);
+  drive.get('dO6')!.content = JSON.stringify(remote6);
+  drive.get('dO6')!.version = 2;
+  const Y6 = win('Y6');
+  const Z6 = win('Z6');
+  let go!: () => void;
+  readGate = new Promise<void>((r) => (go = r));
+  const delivering = deliver(Y6, 'dO6'); // stops before reading Drive (before the merge)
+  await wait(10);
+  const opening = openIn(Z6, 'dO6');
+  await wait(30);
+  readGate = null;
+  go();
+  const [, shown] = await Promise.all([delivering, opening]);
+  typeIn(Z6, 'Z6 píše.');
+  await Z6.store.save();
+  await deliver(Z6, 'dO6');
+  const d = drive.get('dO6')!.content;
+  eq('OR4c: opening during a merging delivery waits – shows the merge; the next save keeps the Drive change', [has(shown, 'vzdálená O6'), has(d, 'vzdálená O6'), has(d, 'zbytek O6'), has(d, 'Z6 píše.')], [true, true, true, true]);
+}
+{
+  // M-c: a read-only opening with an unsent snapshot of the holder writes no device copy
+  onDrive('dMc', proj('Mc.'));
+  const S1 = win('S1');
+  const S2 = win('S2');
+  await openIn(S1, 'dMc');
+  typeIn(S1, 'neodesláno');
+  await S1.store.save();
+  await putDoc({ key: 'cache:drive:dMc', content: JSON.stringify(proj('Mc.', 'starší kopie')) });
+  const before = await rows('dMc');
+  const shown = await openIn(S2, 'dMc');
+  eq('M-c: read-only shows the unsent snapshot, writes no copy', [has(shown, 'neodesláno'), JSON.stringify(await rows('dMc')) === JSON.stringify(before)], [true, true]);
 }
 
 // ==================================================================== NL: no Web Locks (as before)

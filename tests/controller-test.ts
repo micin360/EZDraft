@@ -1556,6 +1556,10 @@ for (const where of ['local copy', 'connecting'] as const) {
   const copies = conflictCopies.length;
   await ctrl.reconnect();
   eq('SO1: read-only window – reconnect opens no owner session (no reconcile, no conflict copy)', [priv.session === null, priv.info, loadSharedCalls, conflictCopies.length - copies], [true, null, 0, 0]);
+  alerts.length = 0;
+  await ctrl.startSharing();
+  await wait(10);
+  eq('SO3: read-only window – „Sdílet“ creates no live copy (told to share from the other window)', [priv.session === null, priv.info, local.share?.pid ?? null, alerts.length === 1 && alerts[0].includes('upravuje v jiném okně')], [true, null, pid, true]);
   mayOpenOwn = true;
   await ctrl.reconnect();
   eq('SO2: editing here again – reconnect opens the live copy', [(priv.info as { pid: string } | null)?.pid, priv.loaded], [pid, true]);

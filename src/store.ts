@@ -64,6 +64,8 @@ export interface StoreHost {
   saveConflictCopy?(p: Project, why?: string): Promise<boolean>;
   /** The location now holds `content`, written by this device (F6b: the owner's file followed the shared project). */
   fileWritten?(loc: string, content: string): void;
+  /** Editing went to another window: end what belongs to the editing window (its live session) before it may start (D-071). */
+  afterHandOver?(): Promise<void>;
   /** The project lock changed (D-071): read-only, editing again, taken over by another window … */
   lockChanged?(): void;
   /**
@@ -73,8 +75,12 @@ export interface StoreHost {
   prepareHandOver?(): string | null;
 }
 
-/** The project's lock in this window (D-071): none (not on Drive / no locks), own, being handed over, another window edits, nobody edits. */
-export type LockState = 'none' | 'own' | 'handing' | 'elsewhere' | 'free';
+/**
+ * The project's lock in this window (D-071): none (not on Drive / no locks), own, being handed over,
+ * another window edits, nobody edits, or held but the project not loaded under it yet ('taking' –
+ * what is shown may be older than what the other window saved: never written).
+ */
+export type LockState = 'none' | 'own' | 'handing' | 'elsewhere' | 'free' | 'taking';
 
 /** Why a read-only window refuses a change. */
 export const LOCKED_MSG = 'Projekt se upravuje v jiném okně – nejdřív převezměte úpravy.';
@@ -109,6 +115,8 @@ export const opensAsProjectFile = (file: string) => /\.json$/i.test(file);
 /** Where the open project is bound and the state of its saving – taken before opening another one. */
 export interface StoreSnapshot {
   loc: Location;
+  /** The project was edited here (its lock held, its content loaded under it – D-071). */
+  ownLock?: boolean;
   name: string;
   pending: boolean;
   savedAt: number;
@@ -563,6 +571,10 @@ export class ProjectStore {
   private lockFree = false;
   /** Why this window is read-only: the project was edited elsewhere when opened, or editing was taken over. */
   lockNote: 'opened' | 'handed' = 'opened';
+  /** The shown project was loaded while holding its lock (only then may it be written, D-071). */
+  private loadedOwn = false;
+  /** Openings of a Drive project running in this window (a newer one keeps the lock of an overtaken one). */
+  private openingKeys = new Map<string, number>();
 
   constructor(
     private host: StoreHost,
@@ -576,6 +588,7 @@ export class ProjectStore {
     this.locks?.setHandOver(
       (key) => this.handOver(key),
       (key) => this.handedOver(key),
+      (key) => this.lockTaken(key),
     );
   }
 
@@ -589,6 +602,7 @@ export class ProjectStore {
     const k = this.driveKey;
     if (!this.locks || !k) return 'none';
     if (!this.locks.holds(k)) return this.lockFree ? 'free' : 'elsewhere';
+    if (!this.loadedOwn) return 'taking';
     return this.handing ? 'handing' : 'own';
   }
 
@@ -601,7 +615,7 @@ export class ProjectStore {
   /** Not even a save of what was typed may be written (the lock is not this window's). */
   private get locked(): boolean {
     const s = this.lockState;
-    return s === 'elsewhere' || s === 'free';
+    return s === 'elsewhere' || s === 'free' || s === 'taking';
   }
 
   private lockChanged() {
@@ -614,10 +628,18 @@ export class ProjectStore {
     const k = this.driveKey;
     if (!this.locks || !k || this.locks.holds(k)) return;
     this.locks.watchFree(k, () => {
-      if (this.driveKey !== k || !this.locked) return;
+      if (this.driveKey !== k || this.locks?.holds(k)) return;
       this.lockFree = true;
       this.lockChanged();
     });
+  }
+
+  /** Another window took the project's lock: nobody's offer to continue holds any more (D-071). */
+  private lockTaken(key: string) {
+    if (this.driveKey !== key || !this.lockFree || this.locks?.holds(key)) return;
+    this.lockFree = false;
+    this.watchLock();
+    this.lockChanged();
   }
 
   /** Takes the lock of the open Drive project when free (a backup bound to it at start-up). True = may write. */
@@ -629,15 +651,18 @@ export class ProjectStore {
       if (ok) this.locks.release(k); // another project opened meanwhile
       return false;
     }
-    if (ok) this.lockFree = false;
-    else this.watchLock();
+    if (ok) {
+      this.lockFree = false;
+      this.loadedOwn = true; // the content shown (the backup) is what gets saved, as before (D-071)
+    } else this.watchLock();
     this.lockChanged();
     return ok;
   }
 
   /**
    * Takes editing of the open Drive project over (the window that edits it saves first). Ok = this
-   * window holds the lock – the project must be loaded again (what the other window saved).
+   * window holds the lock – the project must be loaded again (what the other window saved): until
+   * then it stays read-only ('taking').
    */
   async takeOver(): Promise<{ ok: true } | { ok: false; why: string }> {
     const k = this.driveKey;
@@ -655,10 +680,10 @@ export class ProjectStore {
     return r;
   }
 
-  /** Gives the lock up (taking over succeeded but loading the project failed: never edit stale content). */
-  releaseLock() {
+  /** Gives the lock of `fileId` up when it is held but its content not loaded (taking over ended without loading). */
+  releaseLock(fileId: string) {
     const k = this.driveKey;
-    if (!this.locks || !k || !this.locks.holds(k)) return;
+    if (!this.locks || k !== `drive:${fileId}` || !this.locks.holds(k) || this.loadedOwn) return;
     clearTimeout(this.timer);
     this.timer = 0;
     this.pending = false;
@@ -688,14 +713,16 @@ export class ProjectStore {
     return { ok: true };
   }
 
-  /** Editing went to another window: read-only now. */
-  private handedOver(key: string) {
+  /** Editing went to another window: read-only now (its live session ended before the other window starts). */
+  private async handedOver(key: string) {
     this.handing = false;
     if (this.driveKey !== key) return;
+    this.loadedOwn = false;
     this.lockNote = 'handed';
     this.lockFree = false;
     this.watchLock();
     this.lockChanged();
+    await this.host.afterHandOver?.().catch(() => undefined);
   }
 
   get autosaves(): boolean {
@@ -731,6 +758,7 @@ export class ProjectStore {
     if (prevKey !== nextKey) {
       this.lockFree = false;
       this.lockNote = 'opened';
+      this.loadedOwn = false;
     }
     this.handing = false;
     this.watchLock();
@@ -739,7 +767,7 @@ export class ProjectStore {
   }
 
   snapshot(): StoreSnapshot {
-    return { loc: this.loc, name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error };
+    return { loc: this.loc, ownLock: this.lockState === 'own', name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error };
   }
 
   /**
@@ -770,11 +798,22 @@ export class ProjectStore {
     this.savedAt = s.savedAt;
     this.error = s.error;
     this.pending = false;
-    // Its lock was given up when the other project was bound: taken again when free, else read-only.
-    if (this.locks && back && !this.locks.holds(back) && cur !== back) {
-      void this.claimLock().then((ok) => {
-        if (ok && s.pending && this.loc === s.loc) this.changed();
-      });
+    if (this.locks && back && cur !== back) {
+      // The other project's state belongs to it: this one's comes back with its own lock.
+      this.lockFree = false;
+      this.lockNote = 'opened';
+      this.loadedOwn = false;
+      // It was edited here: its lock (given up when the other project was bound) taken again when
+      // free – the content shown is still its own. Read-only before: stays read-only (what is shown
+      // may be older than what the other window saved).
+      if (s.ownLock) {
+        void this.claimLock().then((ok) => {
+          if (ok && s.pending && this.loc === s.loc) this.changed();
+        });
+      } else {
+        this.watchLock();
+        this.lockChanged();
+      }
       return;
     }
     if (s.pending) this.changed(); // unsaved changes of that project: saved (to its own location) again
@@ -960,9 +999,11 @@ export class ProjectStore {
     const L = this.locks;
     if (!L) return this.deliverDrive(fileId, last.payload as string, true);
     const key = `drive:${fileId}`;
-    await L.withIo(key, async () => {
-      const mine = L.holds(key);
-      if (!mine && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.');
+    // Busy (another window delivers or opens it): tried later – the rest of the outbox is not held up.
+    const ran = await L.tryIo(key, async () => {
+      // A merge is shown (and saved again) only where the project is edited, loaded under the lock.
+      const mine = L.holds(key) && this.driveKey === key && this.lockState === 'own';
+      if (!L.holds(key) && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.');
       // Decided under the lock: what is queued NOW (delivered or replaced meanwhile).
       const newest = (await this.queue.pendingFor('drive-save', fileId)).pop();
       if (!newest) return;
@@ -971,6 +1012,7 @@ export class ProjectStore {
       // a newer item than the ones handed over too.
       await db.sync_queue.bulkDelete([...items.map((i) => i.seq!), newest.seq!]).catch(() => undefined);
     });
+    if (!ran) throw new NotReady('Projekt se právě odesílá nebo otevírá v jiném okně.');
   }
 
   /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge). */
@@ -1111,6 +1153,7 @@ export class ProjectStore {
       throw new StaleOpen();
     }
     this.set({ kind: 'drive', fileId: r.file.id, folderId: r.folderId }, r.name);
+    this.loadedFor(r.file.id, true);
   }
 
   /**
@@ -1122,15 +1165,32 @@ export class ProjectStore {
     if (!L) return this.openDriveAt(fileId, nameHint, still, true);
     // D-071: edited by another window -> opened read-only (nothing written on the device).
     const key = `drive:${fileId}`;
-    const had = L.holds(key);
-    if (!had && !(await L.acquire(key, 250))) return this.openDriveAt(fileId, nameHint, still, false);
+    this.openingKeys.set(key, (this.openingKeys.get(key) ?? 0) + 1);
     try {
-      // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
-      return await L.withIo(key, () => this.openDriveAt(fileId, nameHint, still, true));
-    } catch (e) {
-      if (!had && this.driveKey !== key) L.release(key);
-      throw e;
+      const had = L.holds(key);
+      if (!had && !(await L.acquire(key, 250))) return await this.openDriveAt(fileId, nameHint, still, false);
+      try {
+        // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
+        return await L.withIo(key, () => this.openDriveAt(fileId, nameHint, still, true));
+      } catch (e) {
+        // Not bound to it and no other opening of it running here: the lock is given up.
+        if (this.driveKey !== key && (this.openingKeys.get(key) ?? 0) <= 1) L.release(key);
+        throw e;
+      }
+    } finally {
+      const n = (this.openingKeys.get(key) ?? 1) - 1;
+      if (n > 0) this.openingKeys.set(key, n);
+      else this.openingKeys.delete(key);
     }
+  }
+
+  /** The project was loaded: under its lock (it may be written from now on) or read-only. */
+  private loadedFor(fileId: string, write: boolean) {
+    const k = `drive:${fileId}`;
+    this.loadedOwn = write && !!this.locks?.holds(k);
+    if (this.loadedOwn) this.lockFree = false;
+    this.host.lockChanged?.();
+    this.host.changed();
   }
 
   /** Opening a Drive project; `write` false = read-only (D-071): the device copy, base and outbox untouched. */
@@ -1151,7 +1211,7 @@ export class ProjectStore {
         content = now.content!;
         if (write) {
           await putDoc({ key: `cache:drive:${fileId}`, content });
-          syncQueue.flushSoon();
+          this.queue.flushSoon();
         }
       } else if (before.unsent && now.content) {
         content = now.content; // delivered while opening: the device copy is what was uploaded
@@ -1166,7 +1226,7 @@ export class ProjectStore {
           } catch {
             /* storage full: still shown, the copy stays */
           }
-          syncQueue.flushSoon();
+          this.queue.flushSoon();
         }
       } else {
         content = r.content;
@@ -1177,6 +1237,7 @@ export class ProjectStore {
       }
       if (still && !still()) throw new StaleOpen();
       this.set({ kind: 'drive', fileId, folderId: r.folderId }, projectNameFromFile(r.file.name));
+      this.loadedFor(fileId, write);
       this.savedAt = Date.parse(r.file.modifiedTime) || Date.now();
       this.fileOpened(content);
       return content;
@@ -1189,6 +1250,7 @@ export class ProjectStore {
       if (!content) throw e;
       if (still && !still()) throw new StaleOpen();
       this.set({ kind: 'drive', fileId, folderId: null }, nameHint || projectNameFromFile(this.name));
+      this.loadedFor(fileId, write);
       this.fileOpened(content);
       return content;
     }

@@ -841,6 +841,8 @@ export class CloudController {
   /** Owner: share the open project (creates the temporary live copy in Firestore). */
   async startSharing() {
     if (!this.user) return void notify('Pro sdílení se nejdřív přihlaste účtem Google (tlačítko vpravo nahoře).');
+    // Edited in another window of this device: shared from there (its file keeps the live copy, D-071).
+    if (this.host.mayOpenOwn?.() === false) return void notify('Projekt se upravuje v jiném okně – sdílení zapněte tam, nebo úpravy nejdřív převezměte.');
     if (this.info && !this.info.local) return this.openShare();
     try {
       const p = this.host.project();

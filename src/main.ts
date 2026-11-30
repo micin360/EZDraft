@@ -438,7 +438,7 @@ function bulkFromPanel(ids: string[], action: 'keep' | 'stale' | 'delete'): { do
 }
 
 /** Where the project lives + autosave. */
-const store = new ProjectStore({
+const store: ProjectStore = new ProjectStore({
   project: () => currentProject(),
   changed: () => updateTitle(),
   setRev: (rev) => {
@@ -458,11 +458,10 @@ const store = new ProjectStore({
   mergeNotice: (text, conflicts) => showNotice(text, conflicts),
   // The owner's file now holds this content: the shared project may count it as synchronised (F6b).
   fileWritten: (loc, content) => cloud.noteFile(loc, content),
-  lockChanged: () => {
-    applyReadOnly();
-    // Another window edits the project: its live copy is that window's (never two owner sessions, D-071).
-    if (store.lockState === 'elsewhere' || store.lockState === 'free') void cloud.leave();
-  },
+  lockChanged: () => applyReadOnly(),
+  // Editing went to another window: its live copy is that window's – this session ends before it starts
+  // (never two owner sessions, D-071).
+  afterHandOver: (): Promise<void> => cloud.leave(),
   prepareHandOver: () => {
     if (bibleView.isDirty()) return 'V druhém okně je rozepsaná položka Bible – uložte ji tam nebo ji zavřete.';
     refresh(); // what was typed into the project before it is saved
@@ -477,6 +476,8 @@ let cloudReadOnly = false;
 /** Editing is being taken over here (the project is loaded again before anything can be typed). */
 let takingOver = false;
 
+/** Read-only state the panels were drawn with (they read it when drawing). */
+let drawnReadOnly = false;
 function applyReadOnly() {
   const lock = store.readOnly || takingOver;
   const ro = cloudReadOnly || lock;
@@ -484,6 +485,14 @@ function applyReadOnly() {
   beatBoard.setReadOnly(ro);
   document.body.classList.toggle('read-only', ro);
   document.body.classList.toggle('lock-read-only', lock);
+  // Bible, budget, breakdown and schedule drawn again: their fields follow (never typed into unsaved).
+  if (ro !== drawnReadOnly) {
+    drawnReadOnly = ro;
+    bibleView.refresh();
+    budgetView.refresh();
+    breakdown.refresh(true);
+    stripboard.refresh();
+  }
   renderLockBanner();
   updateTitle();
 }
@@ -498,14 +507,16 @@ function renderLockBanner() {
   }
   const text = takingOver
     ? 'Přebírám úpravy… Ukládá se poslední stav z druhého okna.'
-    : s === 'handing'
-      ? 'Úpravy přebírá jiné okno – ukládám poslední změny…'
-      : s === 'free'
-        ? 'Druhé okno se zavřelo. Můžete pokračovat v úpravách.'
-        : store.lockNote === 'handed'
-          ? 'Úpravy převzalo jiné okno. Vaše poslední změny jsou uložené.'
-          : 'Tento projekt je otevřený i v jiném okně, kde se upravuje. Tady ho můžete jen číst; text nemusí být aktuální.';
-  btn.textContent = s === 'free' ? 'Pokračovat v úpravách' : store.lockNote === 'handed' ? 'Převzít zpět' : 'Převzít úpravy';
+    : s === 'taking'
+      ? 'Převzetí úprav se nedokončilo – projekt se znovu nenačetl.'
+      : s === 'handing'
+        ? 'Úpravy přebírá jiné okno – ukládám poslední změny…'
+        : s === 'free'
+          ? 'Druhé okno se zavřelo. Můžete pokračovat v úpravách.'
+          : store.lockNote === 'handed'
+            ? 'Úpravy převzalo jiné okno. Vaše poslední změny jsou uložené.'
+            : 'Tento projekt je otevřený i v jiném okně, kde se upravuje. Tady ho můžete jen číst; text nemusí být aktuální.';
+  btn.textContent = s === 'free' ? 'Pokračovat v úpravách' : s === 'taking' ? 'Zkusit znovu' : store.lockNote === 'handed' ? 'Převzít zpět' : 'Převzít úpravy';
   btn.title = 'Úpravy se přesunou sem, v druhém okně bude projekt jen ke čtení.';
   btn.hidden = s === 'handing' && !takingOver;
   btn.disabled = takingOver;
@@ -539,19 +550,19 @@ async function cmdTakeOver() {
       void notify(`Úpravy se nepodařilo převzít.\n${r.why}`);
       return;
     }
-    // What the other window saved is loaded (never this window's older content).
+    // What the other window saved is loaded (never this window's older content). Until it is, the
+    // project stays read-only ('taking'); not loaded = the lock given up again.
     const o = beginOpen();
     try {
       const content = await store.openDrive(fileId, name, o.still);
-      if (!o.still()) return;
+      if (!o.still()) return store.releaseLock(fileId);
       loadProject(normalizeProject(JSON.parse(content)));
       o.done = true;
       afterOpen();
     } catch (e) {
-      if (overtaken(o, e)) return;
-      failOpen(o);
-      store.releaseLock(); // the content shown may be older: never edited here
-      void notify(`Úpravy se nepodařilo převzít – projekt nejde znovu načíst.\n${errMsg(e)}`);
+      if (!overtaken(o, e)) failOpen(o);
+      store.releaseLock(fileId); // only while held without the project loaded under it
+      if (!overtaken(o, e)) void notify(`Úpravy se nepodařilo převzít – projekt nejde znovu načíst.\n${errMsg(e)}`);
     }
   } finally {
     takingOver = false;
@@ -808,6 +819,8 @@ function setDirty(d: boolean) {
   if (d) {
     cloud.changed();
     if (!cloud.isGuest) store.changed();
+    // Another window edits the project: nothing here is saved – shown (D-071).
+    if (store.readOnly) flashLockBanner();
   }
   state.dirty = d && store.loc.kind === 'memory';
   updateTitle();
@@ -911,7 +924,12 @@ async function restoreLast(): Promise<boolean | 'stale'> {
     loadProject(normalizeProject(data.project));
     store.set(loc, name);
     // Write the backup to the file when possible – a Drive project only when no other window edits it (D-071).
-    if (loc.kind !== 'memory' && (await store.claimLock()) && o.still()) store.changed();
+    if (loc.kind !== 'memory') {
+      const mine = await store.claimLock();
+      // Another project opened while waiting for the lock: it owns the app now (nothing of this backup).
+      if (!o.still()) return 'stale';
+      if (mine) store.changed();
+    }
     else {
       // The backup is where a shared project without a file lives: the same backup again (its id),
       // and what it holds is known (F6b).
