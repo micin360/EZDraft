@@ -530,10 +530,31 @@ onDrive('dA', proj('Začátek.'));
   await openIn(S1, 'dMc');
   typeIn(S1, 'neodesláno');
   await S1.store.save();
-  await putDoc({ key: 'cache:drive:dMc', content: JSON.stringify(proj('Mc.', 'starší kopie')) });
+  // An older device copy (its time before the snapshot's – a newer one would count as a save in flight)
+  await db.docs.put({ key: 'cache:drive:dMc', content: JSON.stringify(proj('Mc.', 'starší kopie')), updatedAt: 1 });
   const before = await rows('dMc');
   const shown = await openIn(S2, 'dMc');
   eq('M-c: read-only shows the unsent snapshot, writes no copy', [has(shown, 'neodesláno'), JSON.stringify(await rows('dMc')) === JSON.stringify(before)], [true, true]);
+}
+
+{
+  // P1: taking over, not loaded yet – a delivery with a Drive change is never merged into the older content shown
+  onDrive('dP1', proj('P1.'));
+  const U = win('U');
+  const V = win('V');
+  await openIn(U, 'dP1');
+  await openIn(V, 'dP1');
+  typeIn(U, 'U uložilo.');
+  await U.store.save();
+  const remoteP = proj('P1.');
+  remoteP.blocks.push({ id: 'rp', type: 'action', text: 'vzdálená P1' } as Project['blocks'][number]);
+  drive.get('dP1')!.content = JSON.stringify(remoteP);
+  drive.get('dP1')!.version = 2;
+  await V.store.takeOver();
+  const err = await deliver(V, 'dP1');
+  await wait(20);
+  const d = drive.get('dP1')!.content;
+  eq('P1: delivered while taking over – merged on Drive, not shown or saved in the window not loaded yet', [err, V.store.lockState, V.merges, V.store.pending, has(d, 'U uložilo.'), has(d, 'vzdálená P1')], [null, 'taking', 0, false, true, true]);
 }
 
 // ==================================================================== NL: no Web Locks (as before)
