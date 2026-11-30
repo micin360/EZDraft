@@ -293,5 +293,81 @@ const last = <T extends Intent['t']>(xs: Intent[], t: T) => xs.filter((i) => i.t
   eq('C1 G4: after a cancel (blur) the right click works again', kinds(g.contextMenu(10, 10, null, env(), 60_000)), ['menu']);
 }
 
+// C2: auto-scroll at the edge, moves and lassos anchored in the world
+{
+  const area = { left: 100, top: 30, right: 1000, bottom: 700 };
+  const g = new Gestures();
+  clock += 2000;
+  const e0 = env({ selected: new Set(['A']), area });
+  g.pointerDown(P(1, 'mouse', 500, 300), 'A', e0);
+  const mid = g.pointerMove(P(1, 'mouse', 600, 300), e0);
+  eq('C2: away from the edge -> no auto-scroll', kinds(mid).includes('autoscroll'), false);
+  const near = g.pointerMove(P(1, 'mouse', 990, 300), e0);
+  eq('C2: 10 px from the right edge -> scroll right, faster the closer', last(near, 'autoscroll'), { t: 'autoscroll', vx: 600, vy: 0 });
+  eq('C2: the same speed again -> not told again', kinds(g.pointerMove(P(1, 'mouse', 990, 300), e0)).includes('autoscroll'), false);
+  // The view scrolled by 200 px meanwhile (vp.x -200): the same pointer position = 200 world px further
+  const scrolled = env({ selected: new Set(['A']), area, vp: { x: -200, y: 0, zoom: 1 } });
+  eq('C2: the card stays under the pointer while the view scrolls (world anchor)', last(g.pointerMove(P(1, 'mouse', 990, 300), scrolled), 'move-preview')!.dx, 690);
+  const up = g.pointerUp(P(1, 'mouse', 990, 300), scrolled);
+  eq('C2: release -> scrolling stops, the commit in world px', [kinds(up)[0], last(up, 'autoscroll'), last(up, 'move-commit')!.dx], ['autoscroll', { t: 'autoscroll', vx: 0, vy: 0 }, 690]);
+  // Lasso near the top-left (inside the rulers' inset)
+  clock += 2000;
+  const e1 = env({ area });
+  g.pointerDown(P(2, 'mouse', 400, 400), null, e1);
+  const l = g.pointerMove(P(2, 'mouse', 105, 35), e1);
+  eq('C2: lasso at the top-left edge (next to the rulers) -> scroll up-left', last(l, 'autoscroll'), { t: 'autoscroll', vx: -700, vy: -700 });
+  // The view scrolled 100 px to the left/up: the lasso's start stays where it was in the world
+  const e2 = env({ area, vp: { x: 100, y: 100, zoom: 1 } });
+  eq('C2: the lasso keeps its start in the world', last(g.pointerMove(P(2, 'mouse', 105, 35), e2), 'lasso')!.rect, { x: 105, y: 35, w: 395, h: 465 });
+  eq('C2: Esc stops scrolling too', kinds(g.escape()), ['autoscroll', 'lasso']);
+  g.pointerUp(P(2, 'mouse', 105, 35), e2);
+  // A pinch out of a move near the edge stops scrolling; a cancel too
+  clock += 2000;
+  const t0 = env({ selected: new Set(['A']), area });
+  g.pointerDown(P(3, 'touch', 500, 300), 'A', t0);
+  g.pointerMove(P(3, 'touch', 995, 300), t0);
+  eq('C2: a second finger (pinch) stops scrolling', kinds(g.pointerDown(P(4, 'touch', 600, 300), null, t0)).includes('autoscroll'), true);
+  g.pointerUp(P(4, 'touch', 600, 300), t0);
+  g.pointerUp(P(3, 'touch', 995, 300), t0);
+  clock += 2000;
+  g.pointerDown(P(5, 'mouse', 500, 300), 'A', t0);
+  g.pointerMove(P(5, 'mouse', 500, 695), t0);
+  eq('C2: pointercancel stops scrolling', last(g.cancel(5), 'autoscroll'), { t: 'autoscroll', vx: 0, vy: 0 });
+  // Pan (not a move / lasso) never auto-scrolls
+  clock += 2000;
+  eq('C2: panning near the edge never auto-scrolls', kinds([...g.pointerDown(P(6, 'touch', 500, 300), null, t0), ...g.pointerMove(P(6, 'touch', 995, 300), t0)]).includes('autoscroll'), false);
+  g.pointerUp(P(6, 'touch', 995, 300), t0);
+}
+
+// C2 G4: released at the start on the screen after the view scrolled = still a move; lasso commit
+// after scrolling; the anchor with a zoom
+{
+  const area = { left: 100, top: 30, right: 1000, bottom: 700 };
+  const g = new Gestures();
+  clock += 2000;
+  const e0 = env({ selected: new Set(['A']), area });
+  g.pointerDown(P(1, 'mouse', 500, 300), 'A', e0);
+  g.pointerMove(P(1, 'mouse', 990, 300), e0);
+  const moved = env({ selected: new Set(['A']), area, vp: { x: -300, y: 0, zoom: 1 } });
+  g.pointerMove(P(1, 'mouse', 501, 300), moved);
+  eq('C2 G4: back at the start on the screen after scrolling 300 px -> still a move of 301 px', last(g.pointerUp(P(1, 'mouse', 501, 300), moved), 'move-commit')?.dx, 301);
+  clock += 2000;
+  g.pointerDown(P(2, 'mouse', 400, 400), null, env({ area }));
+  g.pointerMove(P(2, 'mouse', 105, 35), env({ area }));
+  const up = g.pointerUp(P(2, 'mouse', 105, 35), env({ area, vp: { x: 100, y: 100, zoom: 1 } }));
+  eq('C2 G4: the lasso committed after scrolling covers from its start in the world', last(up, 'lasso-commit')!.rect, { x: 105, y: 35, w: 395, h: 465 });
+  clock += 2000;
+  const z = env({ selected: new Set(['A']), area, vp: { x: 0, y: 0, zoom: 2 } });
+  g.pointerDown(P(3, 'mouse', 400, 300), 'A', z);
+  g.pointerMove(P(3, 'mouse', 410, 300), z);
+  const zs = env({ selected: new Set(['A']), area, vp: { x: -100, y: 0, zoom: 2 } });
+  eq('C2 G4: anchored in the world with zoom 2 (10 screen px + the view scrolled 100 px = 55 world px)', last(g.pointerMove(P(3, 'mouse', 410, 300), zs), 'move-preview')!.dx, 55);
+  g.pointerDown(P(8, 'pen', 600, 300), null, zs); // another pointer held meanwhile
+  eq('C2 G4: the driving pointer is known (not another one held)', [g.drives(3), g.drives(8), g.moving], [true, false, true]);
+  g.pointerUp(P(8, 'pen', 600, 300), zs);
+  g.pointerUp(P(3, 'mouse', 400, 300), zs);
+  eq('C2 G4: nothing moving after release', g.moving, false);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

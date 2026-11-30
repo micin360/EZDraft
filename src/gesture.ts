@@ -15,7 +15,7 @@
  *  Menu:        the system's context menu after a long press is not opened a second time.
  *  Read-only:   select, lasso and pan only.
  */
-import { panBy, pinchViewport, Rect, normRect, Viewport, Pt } from './canvas';
+import { edgeSpeed, panBy, pinchViewport, Rect, normRect, toScreen, toWorld, Viewport, Pt, type EdgeArea } from './canvas';
 
 export type PointerKind = 'mouse' | 'pen' | 'touch';
 export interface PointerSample {
@@ -40,6 +40,8 @@ export interface GestureEnv {
   selectMode: boolean;
   selected: ReadonlySet<string>;
   vp: Viewport;
+  /** The visible canvas (for auto-scroll at its edge, C2); none = no auto-scroll. */
+  area?: EdgeArea;
 }
 export type Intent =
   | { t: 'select'; ids: string[]; mode: 'replace' | 'add' | 'toggle' }
@@ -52,7 +54,9 @@ export type Intent =
   | { t: 'menu'; x: number; y: number; hit: Hit }
   | { t: 'create'; x: number; y: number }
   | { t: 'open'; id: string }
-  | { t: 'timer'; ms: number };
+  | { t: 'timer'; ms: number }
+  /** Scroll the view (px / s, +x = to the right) while a move / lasso is near the edge; 0, 0 = stop. */
+  | { t: 'autoscroll'; vx: number; vy: number };
 
 export const LONG_PRESS_MS = 400;
 /** Touches this soon after the pen left the screen are a palm (ignored). */
@@ -68,8 +72,9 @@ const threshold = (k: PointerKind) => (k === 'touch' ? 8 : 4);
 type State =
   | { s: 'idle' }
   | { s: 'pending'; p: PointerSample; hit: Hit; vp: Viewport; longPress: boolean }
-  | { s: 'drag'; p: PointerSample; ids: string[]; dx: number; dy: number; zoom: number }
-  | { s: 'lasso'; p: PointerSample; cur: Pt; additive: boolean }
+  /** Moves and lassos are anchored in world coordinates: the view may scroll meanwhile (C2). */
+  | { s: 'drag'; p: PointerSample; ids: string[]; dx: number; dy: number; w0: Pt }
+  | { s: 'lasso'; p: PointerSample; cur: Pt; additive: boolean; w0: Pt }
   | { s: 'pan'; p: PointerSample; vp: Viewport }
   | { s: 'pinch'; a: PointerSample; b: PointerSample; ca: Pt; cb: Pt; vp: Viewport }
   /** Until every finger is lifted (after a pinch, a cancel or a menu). */
@@ -105,6 +110,16 @@ export class Gestures {
     return this.down.has(pointerId);
   }
 
+  /** A move or a lasso is running (anchored in the world: a view change moves what it shows). */
+  get moving(): boolean {
+    return this.st.s === 'drag' || this.st.s === 'lasso';
+  }
+
+  /** The pointer that drives the running move / lasso. */
+  drives(pointerId: number): boolean {
+    return (this.st.s === 'drag' || this.st.s === 'lasso') && this.st.p.id === pointerId;
+  }
+
   private penDown(): boolean {
     for (const q of this.down.values()) if (q.kind === 'pen') return true;
     return false;
@@ -138,7 +153,7 @@ export class Gestures {
     const st = this.st;
     // A second finger: whatever one finger was doing becomes a pinch.
     if (p.kind === 'touch' && this.down.size === 2 && (st.s === 'pending' || st.s === 'drag' || st.s === 'pan' || st.s === 'lasso')) {
-      const out: Intent[] = [];
+      const out: Intent[] = [...this.stopScroll()];
       if (st.s === 'drag') out.push({ t: 'move-cancel', ids: st.ids });
       if (st.s === 'lasso') out.push({ t: 'lasso', rect: null, additive: false });
       const [a, b] = [...this.down.values()];
@@ -183,26 +198,27 @@ export class Gestures {
           const out: Intent[] = [];
           if (!env.selected.has(st.hit)) out.push({ t: 'select', ids: [st.hit], mode: p.shift || p.mod || env.selectMode ? 'add' : 'replace' });
           if (out.length && (p.shift || p.mod || env.selectMode)) ids.push(...env.selected);
-          this.st = { s: 'drag', p: st.p, ids: [...new Set(ids)], dx: 0, dy: 0, zoom: st.vp.zoom };
+          this.st = { s: 'drag', p: st.p, ids: [...new Set(ids)], dx: 0, dy: 0, w0: toWorld(st.vp, st.p) };
           return [...out, ...this.pointerMove(p, env)];
         }
         if (p.kind === 'touch' && !env.selectMode) {
           this.st = { s: 'pan', p: st.p, vp: st.vp };
           return this.pointerMove(p, env);
         }
-        this.st = { s: 'lasso', p: st.p, cur: { x: p.x, y: p.y }, additive: st.p.shift || st.p.mod || env.selectMode };
+        this.st = { s: 'lasso', p: st.p, cur: { x: p.x, y: p.y }, additive: st.p.shift || st.p.mod || env.selectMode, w0: toWorld(st.vp, st.p) };
         return this.pointerMove(p, env);
       }
       case 'drag': {
         if (st.p.id !== p.id) return [];
-        st.dx = (p.x - st.p.x) / st.zoom;
-        st.dy = (p.y - st.p.y) / st.zoom;
-        return [{ t: 'move-preview', ids: st.ids, dx: st.dx, dy: st.dy, free: p.alt }];
+        const w = toWorld(env.vp, p);
+        st.dx = w.x - st.w0.x;
+        st.dy = w.y - st.w0.y;
+        return [{ t: 'move-preview', ids: st.ids, dx: st.dx, dy: st.dy, free: p.alt }, ...this.edge(p, env)];
       }
       case 'lasso': {
         if (st.p.id !== p.id) return [];
         st.cur = { x: p.x, y: p.y };
-        return [{ t: 'lasso', rect: normRect(st.p, st.cur), additive: st.additive }];
+        return [{ t: 'lasso', rect: normRect(toScreen(env.vp, st.w0), st.cur), additive: st.additive }, ...this.edge(p, env)];
       }
       case 'pan': {
         if (st.p.id !== p.id) return [];
@@ -238,9 +254,10 @@ export class Gestures {
         break;
       case 'drag':
         if (st.p.id !== p.id) return [];
-        // Dragged back to where it started (within the threshold): no move, nothing stored.
+        // Dragged back to where it started (within the threshold) – in the world, so a move carried
+        // by auto-scroll is never lost: no move, nothing stored.
         out =
-          Math.hypot(p.x - st.p.x, p.y - st.p.y) >= threshold(p.kind)
+          Math.hypot(st.dx, st.dy) * env.vp.zoom >= threshold(p.kind)
             ? [{ t: 'move-commit', ids: st.ids, dx: st.dx, dy: st.dy, free: p.alt }]
             : [{ t: 'move-cancel', ids: st.ids }];
         break;
@@ -248,7 +265,7 @@ export class Gestures {
         if (st.p.id !== p.id) return [];
         out = [
           { t: 'lasso', rect: null, additive: st.additive },
-          { t: 'lasso-commit', rect: normRect(st.p, st.cur), additive: st.additive },
+          { t: 'lasso-commit', rect: normRect(toScreen(env.vp, st.w0), st.cur), additive: st.additive },
         ];
         break;
       case 'pan':
@@ -265,7 +282,21 @@ export class Gestures {
         return [];
     }
     this.st = this.down.size ? { s: 'ignore' } : { s: 'idle' };
-    return out;
+    return [...this.stopScroll(), ...out];
+  }
+
+  /** Auto-scroll for a move / lasso near the edge: told only when the speed changes. */
+  private scroll = { vx: 0, vy: 0 };
+  private edge(p: PointerSample, env: GestureEnv): Intent[] {
+    const v = env.area ? edgeSpeed(p, env.area) : { vx: 0, vy: 0 };
+    if (v.vx === this.scroll.vx && v.vy === this.scroll.vy) return [];
+    this.scroll = v;
+    return [{ t: 'autoscroll', vx: v.vx, vy: v.vy }];
+  }
+  private stopScroll(): Intent[] {
+    if (!this.scroll.vx && !this.scroll.vy) return [];
+    this.scroll = { vx: 0, vy: 0 };
+    return [{ t: 'autoscroll', vx: 0, vy: 0 }];
   }
 
   /** pointercancel / lostpointercapture / window blur: the running gesture ends without changes. */
@@ -281,9 +312,10 @@ export class Gestures {
     }
     const st = this.st;
     this.st = this.down.size ? { s: 'ignore' } : { s: 'idle' };
-    if (st.s === 'drag') return [{ t: 'move-cancel', ids: st.ids }];
-    if (st.s === 'lasso') return [{ t: 'lasso', rect: null, additive: st.additive }];
-    return [];
+    const stop = this.stopScroll();
+    if (st.s === 'drag') return [...stop, { t: 'move-cancel', ids: st.ids }];
+    if (st.s === 'lasso') return [...stop, { t: 'lasso', rect: null, additive: st.additive }];
+    return stop;
   }
 
   /** Escape: cancels a move or a lasso (the cards go back, nothing is stored). */
@@ -291,7 +323,7 @@ export class Gestures {
     const st = this.st;
     if (st.s !== 'drag' && st.s !== 'lasso') return [];
     this.st = this.down.size ? { s: 'ignore' } : { s: 'idle' };
-    return st.s === 'drag' ? [{ t: 'move-cancel', ids: st.ids }] : [{ t: 'lasso', rect: null, additive: st.additive }];
+    return [...this.stopScroll(), ...(st.s === 'drag' ? [{ t: 'move-cancel' as const, ids: st.ids }] : [{ t: 'lasso' as const, rect: null, additive: st.additive }])];
   }
 
   /** The long-press timer fired (`now` in ms): a finger still down and not moved = select + menu. */

@@ -308,3 +308,30 @@ export function selectOnLeave(s: { on: boolean; shown: boolean; asked: boolean; 
   if (s.policy === 'keep' || s.asked) return 'none';
   return 'ask';
 }
+
+/** Auto-scroll at the edge of the canvas while moving cards or drawing a lasso (D-061 C2). */
+export const EDGE_PX = 40;
+export const EDGE_SPEED = 800;
+
+/** The visible canvas (without its rulers) in the canvas element's px. */
+export interface EdgeArea {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * How fast the view should scroll for a pointer near the edge (px / s, in the direction the user wants
+ * to see more of: +x = right). Zero outside the edge zone; faster the closer to the edge (and beyond
+ * it). `area`: the canvas without its rulers.
+ */
+export function edgeSpeed(p: Pt, area: EdgeArea): { vx: number; vy: number } {
+  const axis = (v: number, lo: number, hi: number) => {
+    if (hi - lo < EDGE_PX * 2) return 0; // too small a canvas: no zones that would always fire
+    if (v < lo + EDGE_PX) return -Math.min(1, (lo + EDGE_PX - v) / EDGE_PX) * EDGE_SPEED;
+    if (v > hi - EDGE_PX) return Math.min(1, (v - (hi - EDGE_PX)) / EDGE_PX) * EDGE_SPEED;
+    return 0;
+  };
+  return { vx: Math.round(axis(p.x, area.left, area.right)), vy: Math.round(axis(p.y, area.top, area.bottom)) };
+}

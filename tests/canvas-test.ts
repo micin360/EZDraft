@@ -1,5 +1,7 @@
 // Beat Board canvas – pure logic: automatic layout, viewport maths, lasso, snapping, commands.
 import {
+  edgeSpeed,
+  EDGE_SPEED,
   arrange,
   autoLayout,
   BAND_W,
@@ -265,6 +267,17 @@ const id = (b: BeatBoardData, t: string) => b.beats.find((x) => x.title === t)!.
   const t2 = performance.now();
   console.log(`     (layout of 2000 cards: ${(t1 - t0).toFixed(1)} ms, lasso + culling: ${(t2 - t1).toFixed(1)} ms)`);
   eq('layout of 2000 cards under 500 ms (loose: slow machines)', t1 - t0 < 500, true);
+}
+
+// C2: the edge speed
+{
+  const a = { left: 100, top: 30, right: 1000, bottom: 700 };
+  eq('edge speed: inside -> 0', edgeSpeed({ x: 500, y: 300 }, a), { vx: 0, vy: 0 });
+  eq('edge speed: at the zone\'s inner border -> 0, at the edge -> full', [edgeSpeed({ x: 960, y: 300 }, a).vx, edgeSpeed({ x: 1000, y: 300 }, a).vx], [0, EDGE_SPEED]);
+  eq('edge speed: halfway into the zone -> half', edgeSpeed({ x: 980, y: 300 }, a).vx, EDGE_SPEED / 2);
+  eq('edge speed: beyond the edge -> full, never more', [edgeSpeed({ x: 1500, y: 300 }, a).vx, edgeSpeed({ x: 50, y: 300 }, a).vx], [EDGE_SPEED, -EDGE_SPEED]);
+  eq('edge speed: next to the rulers (left / top inset) counts as the edge', edgeSpeed({ x: 110, y: 40 }, a), { vx: -600, vy: -600 });
+  eq('edge speed: a canvas too small for two zones -> never', edgeSpeed({ x: 5, y: 5 }, { left: 0, top: 0, right: 60, bottom: 60 }), { vx: 0, vy: 0 });
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
