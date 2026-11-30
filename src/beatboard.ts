@@ -165,6 +165,10 @@ export class BeatBoard {
       setTypes: (ids, t) => this.setTypes(ids, t),
       laneForNew: () => this.laneForNew(),
       laneVisible: (laneId) => !this.laneFilter || laneId === this.laneFilter,
+      showAllLanes: () => {
+        this.laneFilter = '';
+        this.render();
+      },
       focusInspector: () => this.focusInspector(),
       gestureEnded: () => {
         if (this.pendingExternal) this.refreshExternal();

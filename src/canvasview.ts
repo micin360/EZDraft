@@ -37,6 +37,7 @@ import {
   wheelViewport,
   zoomAt,
   selectOnLeave,
+  emptyState,
   panBy,
   type LeaveReason,
 } from './canvas';
@@ -62,6 +63,8 @@ export interface BoardHost {
   /** Lane for a new card (same rule as "+ Beat"). */
   laneForNew(): string;
   laneVisible(laneId: string): boolean;
+  /** Turns the lane filter off (all lanes shown). */
+  showAllLanes(): void;
   focusInspector(): void;
   /** A gesture ended: collaborators' changes waiting meanwhile can be shown now. */
   gestureEnded(): void;
@@ -451,9 +454,17 @@ export class CanvasView {
     const ro = this.host.readOnly();
     this.arrangeBtn.hidden = ro;
     this.el.classList.toggle('read-only', ro);
-    this.emptyEl.hidden = d.beats.length > 0;
-    if (!this.emptyEl.hidden && this.emptyEl.dataset.ro !== String(ro)) {
-      this.emptyEl.dataset.ro = String(ro);
+    const state = emptyState(d.beats.length, d.beats.filter((b) => this.host.laneVisible(b.laneId)).length);
+    this.emptyEl.hidden = state === 'none';
+    const key = `${state}:${ro}`;
+    if (state === 'filtered' && this.emptyEl.dataset.key !== key) {
+      // Cards exist, the lane filter hides them all: say so (never „empty“).
+      this.emptyEl.dataset.key = key;
+      const all = btn('btn primary cv-empty-btn', 'Zobrazit všechny linky', 'Zrušit filtr linek');
+      all.addEventListener('click', () => this.host.showAllLanes());
+      this.emptyEl.replaceChildren(h('p', 'cv-empty-title', 'Filtr linek skrývá všechny kartičky.'), h('p', 'cv-empty-text', 'Ve vybrané lince zatím nic není.'), all);
+    } else if (state === 'empty' && this.emptyEl.dataset.key !== key) {
+      this.emptyEl.dataset.key = key;
       this.emptyEl.replaceChildren(h('p', 'cv-empty-title', ro ? 'Beat Board je prázdný.' : 'Beat Board je zatím prázdný.'));
       if (!ro) {
         const make = btn('btn primary cv-empty-btn', 'Vytvořit kartičku', 'Vytvořit první kartičku');

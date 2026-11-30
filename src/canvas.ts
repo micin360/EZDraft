@@ -370,3 +370,9 @@ export function sheetOnOpen(o: { edit: boolean; setting: 'remember' | 'low' | 'm
   const start: SheetSnap = o.setting === 'remember' ? o.last : o.setting;
   return o.edit && start === 'low' ? 'mid' : start;
 }
+
+/** What the canvas says when it shows no card (D-068): nothing, empty, or every card hidden by the lane filter. */
+export function emptyState(total: number, visible: number): 'none' | 'empty' | 'filtered' {
+  if (total === 0) return 'empty';
+  return visible === 0 ? 'filtered' : 'none';
+}
