@@ -238,8 +238,9 @@ export class SyncEngine {
    * document (see `shadowKV` below). Unexpected errors throw `SyncReadError` and leave the previous
    * synchronised state untouched.
    */
-  read(base: Project): Project {
-    this.dedupe();
+  read(base: Project, commit = true): Project {
+    // A peek (commit false) changes nothing: no dedupe, the synchronised state stays as it was.
+    if (commit) this.dedupe();
     // Elements without an id are left out (an id made up here would differ on every device).
     const blocks = this.blocks
       .toArray()
@@ -338,6 +339,7 @@ export class SyncEngine {
       throw new SyncReadError(e);
     }
 
+    if (!commit) return result;
     // Commit the synchronised state only after everything above succeeded.
     this.shadowText = new Map(blocks.map((b) => [b.id, b.text]));
     this.shadowIds = new Set(blocks.map((b) => b.id));
@@ -357,6 +359,11 @@ export class SyncEngine {
     }
     this.shadowKV = shadow;
     return result;
+  }
+
+  /** The shared content now, without any effect (the next push still sees the last read state). */
+  peek(base: Project): Project {
+    return this.read(base, false);
   }
 
   /**

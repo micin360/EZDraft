@@ -10,7 +10,8 @@
  * Without a Firebase configuration everything stays offline.
  */
 import * as Y from 'yjs';
-import { newProject, Project } from '../types';
+import { newProject, normalizeProject, Project } from '../types';
+import { decideOwner, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { CloudUser, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
@@ -33,7 +34,7 @@ import {
 import { CursorLayer, renderAvatars } from './cursors';
 import { db, deleteDocs, getDoc, putDoc } from '../local/db';
 import { connectivity } from '../local/connectivity';
-import { sameShared, sameWork } from '../local/merge';
+import { sameShared } from '../local/merge';
 import { MenuItem, showContextMenu } from '../contextmenu';
 import { ask, notify } from '../fileio';
 import { getAuthor } from '../identity';
@@ -53,7 +54,11 @@ export interface CloudHost {
   setShare(share: { pid: string; owner: string } | null): void;
   openHub(): void;
   /** Keeps a version that can't be merged automatically as a separate project; true = really kept. */
-  saveConflictCopy(p: Project): Promise<boolean>;
+  saveConflictCopy(p: Project, why?: string): Promise<boolean>;
+  /** Key of the open project's location (`local:<path>`, `drive:<id>`); none in memory (F6b). */
+  locKey(): string | null;
+  /** What is in the location as far as this window knows (last read / written); none if unknown (F6b). */
+  currentFile(): { loc: string; content: string } | null;
   /**
    * Owner: the open project's content changed through the session (collaborators' changes shown) –
    * save it to the project's location (debounced). Otherwise the file falls behind the shared copy
@@ -65,6 +70,9 @@ export interface CloudHost {
 }
 
 const CANVAS_COLS: readonly CanvasCollection[] = ['bpos', 'btype'];
+
+/** Why the owner's file was kept as a conflict copy (F6b). */
+const BOTH_CHANGED = 'Vaše verze ze souboru projektu se liší od sdílené kopie – od poslední synchronizace se změnily obě, nebo soubor pochází z jiného zařízení či zálohy – a nešla automaticky spojit.';
 
 /** The "canvas unknown" marks of a project stored on this device (missing / unreadable = none). */
 async function readCanvasMarks(pid: string): Promise<Set<CanvasCollection>> {
@@ -160,6 +168,8 @@ export class CloudController {
   private markGen = new Map<string, number>();
   /** Mark reads / writes of this window, in order. */
   private markIO: Promise<unknown> = Promise.resolve();
+  /** Writes of the owner's sync print, in order (F6b). */
+  private syncIO: Promise<unknown> = Promise.resolve();
   /**
    * Openings of a session (D-033): `leave()` and every new opening make older ones stale; `loads`
    * counts the projects loaded in the app (main.ts loadProject -> noteLoaded, which runs before the
@@ -566,13 +576,24 @@ export class CloudController {
 
       // Own project: the "canvas unknown" marks are read alongside the local copy (no extra wait).
       const gen = this.markGen.get(pid) ?? 0;
-      const [persisted, keepCanvas] = await Promise.all([s.loadPersisted(), own ? this.canvasMarks(pid) : new Set<CanvasCollection>()]);
+      // … and, for the owner, what this device knows of the file and the shared copy (F6b).
+      const loc = own ? this.host.locKey() : null;
+      const [persisted, keepCanvas, syncedRow, wroteRow] = await Promise.all([
+        s.loadPersisted(),
+        own ? this.canvasMarks(pid) : new Set<CanvasCollection>(),
+        own ? getDoc(`synced:${pid}`) : undefined,
+        own && loc ? getDoc(`wrote:${loc}`) : undefined,
+      ]);
       if (!live()) return this.stale(s);
+      const prints = { loc, synced: readPrint(syncedRow), wrote: readPrint(wroteRow) };
       if (persisted) {
         // Instant, works offline.
         s.markReady();
-        if (own) this.reconcileOwner(s, keepCanvas);
-        else {
+        if (own) {
+          const r = await this.reconcileOwner(s, keepCanvas, prints, live);
+          if (r === 'stale') return this.stale(s);
+          copied = r === 'copied';
+        } else {
           // The shared project is the open one now (also if showing it failed: the error is reported).
           try {
             this.loadSharedOwn(s.read(newProject()), info.title);
@@ -590,10 +611,13 @@ export class CloudController {
         if (own) {
           const file = this.host.project();
           const server = s.read(file);
-          // No common history with this device: never overwrite the file silently.
-          // A difference only in the conflict list is no reason for a conflict copy (merged as a union).
-          if (!sameWork(file, server)) {
-            const kept = await this.host.saveConflictCopy(file);
+          // No local copy to replay into: the file is kept as a copy unless it is the shared state or
+          // unchanged since it last was (F6b). A difference only in the conflict list is no reason for one.
+          const d = decideOwner({ file: workPrint(file, { keep: keepCanvas, shared: server }), fileOwn: workPrint(file), shared: workPrint(server), ...prints });
+          if (d === 'copy' || d === 'replay') {
+            // The own version as it is now: the open project may change in place while the copy is saved.
+            const own = JSON.parse(JSON.stringify(file)) as Project;
+            const kept = await this.host.saveConflictCopy(file, BOTH_CHANGED);
             copied = kept;
             if (!live()) return this.stale(s);
             // The own version could not be kept: never show (and then save) the shared state over it –
@@ -602,7 +626,7 @@ export class CloudController {
             if (!kept) {
               dropCopy = true;
               // Collaborators' changes may already be shown (read during the opening): show the own version again.
-              if (!sameShared(this.host.project(), file)) this.host.applyRemote(file);
+              if (!sameShared(this.host.project(), own)) this.host.applyRemote(own);
               throw new Error('Vaši verzi se nepodařilo uložit jako konfliktní kopii, proto se sdílená verze nezobrazila. Soubor projektu zůstal beze změny.');
             }
           }
@@ -619,11 +643,14 @@ export class CloudController {
       }
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
-      // A conflict copy was recorded in the list (K1c): collaborators see it now, not at the next edit.
-      if (copied && this.session === s && this.canSend) s.pushData(this.host.project());
+      // Records only the open project had (a conflict copy, K1c; the file's list) go to collaborators now.
+      if ((copied || own) && this.session === s && this.canSend) s.pushData(this.host.project());
       // Collaborators' changes shown during the opening: now the file follows them (D-034).
       if (this.unsavedRemote && this.session === s) this.host.fileChanged();
       this.unsavedRemote = false;
+      // The file as opened may already be the shared state: remembered as synchronised (F6b).
+      const cf = own && this.session === s ? this.host.currentFile() : null;
+      if (cf) this.noteFile(cf.loc, cf.content);
       // It now has the complete shared canvas: save it to the file, then drop the marks (background).
       if (own && keepCanvas.size && this.session === s) void this.canvasSynced(s, pid, gen).catch(() => undefined);
       this.host.stateChanged();
@@ -703,21 +730,93 @@ export class CloudController {
   }
 
   /**
-   * Owner: the project file may contain edits made outside the session (offline, signed out …).
-   * When the file is newer than the local shared copy, its differences are replayed as local edits
-   * (and queued); otherwise the shared copy is newer and wins. `keepCanvas`: canvas collections the
-   * file may hold only partly (see `canvasUnknown`) – nothing in them is deleted.
+   * Owner: the project file and the shared copy on this device, decided by content (F6b, D-066):
+   * the same / only the shared copy changed -> shown; only the file changed and it is what this device
+   * wrote -> replayed as local edits (and queued); otherwise the file is kept as a conflict copy first
+   * and the shared state shown. Kept failed -> the own version shown again and an error thrown (nothing
+   * of the local copy or the print is deleted). `keepCanvas`: canvas collections the file may hold only
+   * partly (see `canvasUnknown`) – nothing in them is deleted.
    */
-  private reconcileOwner(s: CollabSession, keepCanvas: ReadonlySet<CanvasCollection>) {
+  private async reconcileOwner(
+    s: CollabSession,
+    keepCanvas: ReadonlySet<CanvasCollection>,
+    prints: Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'>,
+    live: () => boolean,
+  ): Promise<'shown' | 'copied' | 'stale'> {
     const file = this.host.project();
-    const shared = s.read(file);
-    if (!sameShared(file, shared) && (file.rev?.updatedAt ?? 0) > s.persistedAt) {
+    const shared = s.peek(file);
+    const d = decideOwner({ file: workPrint(file, { keep: keepCanvas, shared }), fileOwn: workPrint(file), shared: workPrint(shared), ...prints });
+    if (d === 'replay') {
+      s.read(file);
       s.pushBlocks(file.blocks);
       s.pushData(file, keepCanvas);
       this.applyRemote(s.read(file));
-    } else {
-      this.applyRemote(shared);
+      return 'shown';
     }
+    if (d === 'copy') {
+      // Nothing typed while the copy is being saved could be kept: read-only meanwhile. The own version
+      // as it is now (the open project may change in place meanwhile).
+      const own = JSON.parse(JSON.stringify(file)) as Project;
+      this.host.setReadOnly(true);
+      let kept: boolean;
+      try {
+        kept = await this.host.saveConflictCopy(file, BOTH_CHANGED);
+      } finally {
+        if (this.session === s) this.host.setReadOnly(s.role === 'viewer' || this.remoteApplyFailed);
+      }
+      if (!live()) return 'stale';
+      if (!kept) {
+        if (!sameShared(this.host.project(), own)) this.host.applyRemote(own);
+        throw new Error('Vaši verzi se nepodařilo uložit jako konfliktní kopii, proto se sdílená verze nezobrazila. Soubor projektu zůstal beze změny.');
+      }
+      this.applyRemote(s.read(this.host.project()));
+      return 'copied';
+    }
+    this.applyRemote(s.read(file));
+    return 'shown';
+  }
+
+  /**
+   * Owner: the project's location now holds `content` (saved / opened). When that is the shared state
+   * on this device too, it is remembered as synchronised (`synced:<pid>`, F6b) – only after the local
+   * shared copy is stored, and never for another session, project or location, a viewer, the safe mode
+   * or an opening not finished.
+   */
+  noteFile(loc: string, content: string) {
+    const s = this.session;
+    const pid = this.info?.pid;
+    if (!s || !pid) return;
+    const ok = () =>
+      this.session === s &&
+      this.info?.pid === pid &&
+      this.info.role === 'owner' &&
+      !this.info.local &&
+      this.loaded &&
+      !this.remoteApplyFailed &&
+      this.host.project().share?.pid === pid &&
+      this.host.locKey() === loc;
+    this.syncIO = this.syncIO
+      .then(async () => {
+        if (!ok()) return;
+        let print: string;
+        try {
+          print = workPrint(normalizeProject(JSON.parse(content)));
+        } catch {
+          return;
+        }
+        if (print !== workPrint(s.peek(this.host.project()))) return;
+        if (!(await s.persistNow()) || !ok()) return;
+        // The location verified to hold this content: an older file there later (a restored backup)
+        // is never what this device last wrote or saw – kept as a copy, not replayed (D-066).
+        if (!(await putDoc({ key: `wrote:${loc}`, content: print, version: loc })) || !ok()) return;
+        await putDoc({ key: `synced:${pid}`, content: print, version: loc });
+      })
+      .catch(() => undefined);
+  }
+
+  /** Test hook: pending print writes done. */
+  synced(): Promise<unknown> {
+    return this.syncIO;
   }
 
   /** The shared copy no longer exists on the server. */

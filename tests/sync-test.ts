@@ -394,5 +394,22 @@ eq('late joiner', texts(C.read(newProject())), texts(A.read(pa)));
   }
 }
 
+{
+  // F6b: peek shows the shared content now without moving the synchronised state – the next push still
+  // knows a collaborator's new entry as unseen and never deletes it
+  const a = new SyncEngine();
+  const p0 = newProject([{ id: 'b1', type: 'action', text: 'Text.' } as Block]);
+  a.seed(p0);
+  const mine = a.read(newProject());
+  const b = new SyncEngine();
+  Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+  const theirs = b.read(newProject());
+  theirs.notes.push({ id: 'n1', blockId: 'b1', start: 0, end: 4, quote: 'Text', tag: 'tfix', text: 'poznámka', author: 'Jan', created: '', draft: '', resolved: false, replies: [] });
+  b.pushData(theirs);
+  Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc), REMOTE_ORIGIN);
+  const peeked = a.peek(newProject());
+  a.pushData(mine); // what was shown before the peek
+  eq('F6b peek: the new note seen, and not deleted by the next push', [peeked.notes.length, a.read(newProject()).notes.length], [1, 1]);
+}
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

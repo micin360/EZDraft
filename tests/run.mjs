@@ -64,7 +64,10 @@ try {
     passed += ok;
     failed += fail;
 
-    const crashed = r.status !== 0 && fail === 0;
+    // A suite that stopped before its end (e.g. an await that never settles lets Node exit with 0)
+    // never prints its closing line: that is a crash too, not a pass.
+    const finished = lines.some((l) => /^(ALL PASSED|\d+ FAILED)\s*$/.test(l.trim()));
+    const crashed = (r.status !== 0 || !finished) && fail === 0;
     const timedOut = r.error && /ETIMEDOUT/.test(String(r.error));
     const mark = fail || crashed || timedOut ? '✗' : '✓';
     console.log(`${mark} ${name.padEnd(10)} ${String(ok).padStart(3)} OK${fail ? `, ${fail} FAIL` : ''}`);
@@ -78,7 +81,7 @@ try {
       });
     }
     if (timedOut) problems.push(`${name}: timed out after ${SUITE_TIMEOUT_MS / 1000} s`);
-    else if (crashed) problems.push(`${name}: crashed (exit code ${r.status})`);
+    else if (crashed) problems.push(r.status === 0 ? `${name}: stopped before its end (no closing line)` : `${name}: crashed (exit code ${r.status})`);
     if ((crashed || timedOut) && r.stderr) console.log(r.stderr.trim().split(/\r?\n/).slice(0, 15).map((l) => `    ${l}`).join('\n'));
   }
 } finally {

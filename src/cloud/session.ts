@@ -137,17 +137,24 @@ export class CollabSession {
     this.persistTimer = window.setTimeout(() => void this.persist(), 400);
   }
 
-  private async persist() {
+  private async persist(): Promise<boolean> {
     // Only a session that read the local copy (or connected) writes it: one stopped before that has
     // an empty document and would overwrite the stored copy – with unsent offline edits – with it.
-    if (!this.pid || !this.hasState) return;
-    await putDoc({ key: `y:${this.pid}`, state: Y.encodeStateAsUpdate(this.engine.doc) });
+    if (!this.pid || !this.hasState) return false;
+    return putDoc({ key: `y:${this.pid}`, state: Y.encodeStateAsUpdate(this.engine.doc) });
+  }
+
+  /** The local copy written now (F6b: before the file's content counts as synchronised); true = stored. */
+  async persistNow(): Promise<boolean> {
+    if (this.stopped) return false;
+    clearTimeout(this.persistTimer);
+    return this.persist();
   }
 
   /** Forgets the local copy (sharing ended) – and the "canvas unknown" marks of the project. */
   static async forget(pid: string) {
     await syncQueue.discard('yjs', pid);
-    await deleteDocs(`y:${pid}`, `share:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
+    await deleteDocs(`y:${pid}`, `share:${pid}`, `synced:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
   }
 
   // ------------------------------------------------------------------ connection
@@ -234,6 +241,11 @@ export class CollabSession {
 
   read(base: Project): Project {
     return this.engine.read(base);
+  }
+
+  /** The shared content now, without any effect on what is pushed next (see SyncEngine.peek). */
+  peek(base: Project): Project {
+    return this.engine.peek(base);
   }
 
   isEmpty() {
