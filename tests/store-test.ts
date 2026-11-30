@@ -1572,9 +1572,12 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   qv.set({ kind: 'drive', fileId: 'dV', folderId: null }, 'Hodnota');
   connectivity.report(true);
   await putDoc({ key: 'base:drive:dV', content: JSON.stringify(bv), version: '1' });
+  localStorage.setItem('aidraft.author', 'Jana');
   await syncQueue.enqueue('drive-save', 'dV', JSON.stringify(mineV), true);
   for (let i = 0; i < 5 && (await outbox('dV')).length; i++) await syncQueue.flush();
+  localStorage.removeItem('aidraft.author');
   eq('Drive: a value conflict (mine kept everywhere) is reported, the record added', [notices.length, /na 1 místě/.test(notices[0] ?? ''), shownV.blocks[0].text, (shownV.mergeConflicts ?? []).length], [1, true, 'INT. B - DEN', 1]);
+  eq('K5: the record names who merged (the author on this device)', shownV.mergeConflicts?.[0]?.by, 'Jana');
   connectivity.report(false);
   await syncQueue.discard('drive-save', 'dV');
   new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back

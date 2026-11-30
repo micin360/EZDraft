@@ -46,8 +46,8 @@ export function copyConflictId(src: 'drive' | 'shared', key: string, version: st
 }
 
 /** Record of a conflict copy of a shared project (the own version kept as its own project). */
-export function sharedCopyConflict(pid: string, file: string, copyContent: string): MergeConflict {
-  return { id: copyConflictId('shared', pid, valueHash(copyContent)), state: 'open', kind: 'copy', copy: { file, src: 'shared' }, at: new Date().toISOString() };
+export function sharedCopyConflict(pid: string, file: string, copyContent: string, by?: string): MergeConflict {
+  return { id: copyConflictId('shared', pid, valueHash(copyContent)), state: 'open', kind: 'copy', copy: { file, src: 'shared' }, at: new Date().toISOString(), ...(by ? { by } : {}) };
 }
 
 /**

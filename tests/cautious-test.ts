@@ -1,6 +1,7 @@
 // Cautious merge (D-063, K2a): markers in longer texts, records, limits, idempotence.
 import { findMarkers, formatMarker, stripMarkers, valueConflictId, valueHash, withoutMarkers } from '../src/conflicts';
 import { applyEdit } from '../src/revisions';
+import { nameTag } from '../src/identity';
 import { merge3, mergeNotice, mergeText } from '../src/local/merge';
 import { Block, newProject, Project } from '../src/types';
 
@@ -118,6 +119,29 @@ const txt = (p: Project, id: string) => p.blocks.find((b) => b.id === id)?.text;
   const l3 = clone(l2);
   l3.mergeConflicts = [...(l2.mergeConflicts ?? []), { ...newRec!, state: 'resolved', res: { how: 'kept', chosen: valueHash('PETR NOVÁK') } }];
   eq('… resolved again choosing the local version: nothing new (along the chain)', merge3(base, l3, r).report.found.length, 0);
+}
+{
+  // K5: who merged is on the records (not in their id); none set -> no name
+  const l = clone(base);
+  const r = clone(base);
+  l.blocks[2].text = 'PETR NOVÁK';
+  r.blocks[2].text = 'PETRA';
+  const withBy = merge3(base, l, r, { now: NOW, by: 'Jana' }).report.found;
+  const noBy = merge3(base, l, r, { now: NOW }).report.found;
+  eq('K5: the name of who merged on the record, the same id; none -> no name', [withBy.map((c) => c.by), withBy.map((c) => c.id), noBy.map((c) => 'by' in c)], [['Jana'], noBy.map((c) => c.id), [false]]);
+  const many = clone(base);
+  const lm = clone(many);
+  const rm = clone(many);
+  lm.blocks = Array.from({ length: 205 }, (_v, i) => ({ id: `n${i}`, type: 'character' as const, text: `A${i}` }));
+  rm.blocks = lm.blocks.map((b) => ({ ...b, text: b.text.replace('A', 'B') }));
+  const bm = clone(lm);
+  bm.blocks = lm.blocks.map((b) => ({ ...b, text: '' }));
+  const sum = merge3(bm, lm, rm, { now: NOW, by: 'Jana' }).report.found.find((c) => c.kind === 'summary');
+  eq('K5: the summary record has the name too', sum?.by, 'Jana');
+  const long = nameTag('  ' + 'ž'.repeat(150) + '  ');
+  eq('K5: a name trimmed, at most 100 characters, none -> nothing', [long?.length, nameTag('   '), nameTag(' Jana ')], [100, undefined, 'Jana']);
+  const longRec = merge3(base, l, r, { now: NOW, by: long }).report.found[0];
+  eq('K5: a long name (capped) survives validation, the same id', [longRec?.by === long, longRec?.id === noBy[0]?.id], [true, true]);
 }
 {
   // D-065: a deleted record keeps the chosen version – found again with it: still nothing
