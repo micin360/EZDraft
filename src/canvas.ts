@@ -335,3 +335,38 @@ export function edgeSpeed(p: Pt, area: EdgeArea): { vx: number; vy: number } {
   };
   return { vx: Math.round(axis(p.x, area.left, area.right)), vy: Math.round(axis(p.y, area.top, area.bottom)) };
 }
+
+/** Heights of the inspector's bottom sheet in a narrow window (D-068), as parts of the board's height. */
+export type SheetSnap = 'low' | 'mid' | 'high';
+export const SHEET_SNAPS: Record<SheetSnap, number> = { low: 0.3, mid: 0.55, high: 0.85 };
+const SNAP_ORDER: SheetSnap[] = ['low', 'mid', 'high'];
+
+/** Where a sheet dragged to `px` (of a board `bodyH` high) settles: the nearest height, or closed when pulled far below the lowest. */
+export function sheetAfterDrag(px: number, bodyH: number): SheetSnap | 'close' {
+  if (bodyH <= 0) return 'low';
+  const f = px / bodyH;
+  if (f < SHEET_SNAPS.low / 2) return 'close';
+  let best: SheetSnap = 'low';
+  for (const s of SNAP_ORDER) if (Math.abs(SHEET_SNAPS[s] - f) < Math.abs(SHEET_SNAPS[best] - f)) best = s;
+  return best;
+}
+
+/** The sheet's height after a key on its handle (↑ / ↓ / Home / End; Enter / Space cycle) – never closed by a key. */
+export function sheetAfterKey(cur: SheetSnap, key: string): SheetSnap | null {
+  const i = SNAP_ORDER.indexOf(cur);
+  if (key === 'ArrowUp') return SNAP_ORDER[Math.min(2, i + 1)];
+  if (key === 'ArrowDown') return SNAP_ORDER[Math.max(0, i - 1)];
+  if (key === 'Home') return 'low';
+  if (key === 'End') return 'high';
+  if (key === 'Enter' || key === ' ') return SNAP_ORDER[(i + 1) % 3];
+  return null;
+}
+
+/**
+ * The sheet's height when it opens (D-068): editing (double click, Enter, „Upravit“) at least the middle
+ * one; a selection as set – the remembered height (85 % is never remembered), or always low / middle.
+ */
+export function sheetOnOpen(o: { edit: boolean; setting: 'remember' | 'low' | 'mid'; last: 'low' | 'mid' }): SheetSnap {
+  const start: SheetSnap = o.setting === 'remember' ? o.last : o.setting;
+  return o.edit && start === 'low' ? 'mid' : start;
+}

@@ -77,5 +77,16 @@ const eq = (name: string, a: unknown, b: unknown) => {
     eq('another project -> off without a question (any setting)', [selectOnLeave({ ...base, reason: 'project' }), selectOnLeave({ ...base, reason: 'project', policy: 'keep' })], ['off', 'off']);
 }
 
+{
+  // D-068: the inspector sheet's settings
+  eq('sheet setting: default „remember“, last height default low', [getSetting('inspectorSheet'), getSetting('inspectorSheetLast')], ['remember', 'low']);
+  setSetting('inspectorSheetLast', 'mid');
+  setSetting('inspectorSheet', 'low');
+  eq('sheet setting: stored under their own keys', [localStorage.getItem('aidraft.board.sheet'), localStorage.getItem('aidraft.board.sheetLast')], ['low', 'mid']);
+  localStorage.setItem('aidraft.board.sheetLast', 'high');
+  storageChanged('aidraft.board.sheetLast');
+  eq('sheet setting: 85 % is never a remembered height (invalid -> default)', getSetting('inspectorSheetLast'), 'low');
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

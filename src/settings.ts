@@ -6,6 +6,8 @@
 
 /** What happens to „Vybrat“ on the canvas when the canvas is left. */
 export type SelectLeave = 'ask' | 'off' | 'keep';
+/** The inspector's bottom sheet in a narrow window (D-068): its height when it opens. */
+export type SheetStart = 'remember' | 'low' | 'mid';
 
 interface Def<T> {
   key: string;
@@ -20,6 +22,9 @@ const oneOf =
 
 const DEFS = {
   canvasSelectLeave: { key: 'aidraft.canvas.selectLeave', def: 'ask', parse: oneOf<SelectLeave>('ask', 'off', 'keep'), write: (v: SelectLeave) => v } as Def<SelectLeave>,
+  inspectorSheet: { key: 'aidraft.board.sheet', def: 'remember', parse: oneOf<SheetStart>('remember', 'low', 'mid'), write: (v: SheetStart) => v } as Def<SheetStart>,
+  /** The last height set with the handle (85 % never). */
+  inspectorSheetLast: { key: 'aidraft.board.sheetLast', def: 'low', parse: oneOf<'low' | 'mid'>('low', 'mid'), write: (v: 'low' | 'mid') => v } as Def<'low' | 'mid'>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,
 };

@@ -14,6 +14,8 @@
  */
 import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, PageSize, StoryAct, StoryLane } from './types';
 import { CanvasView, typeIcon } from './canvasview';
+import { SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type SheetSnap } from './canvas';
+import { getSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
 import { MenuItem, showContextMenu } from './contextmenu';
@@ -112,6 +114,12 @@ export class BeatBoard {
   private timelineHost: HTMLElement;
   private actsHost: HTMLElement;
   private inspector: HTMLElement;
+  /** The inspector's content (rebuilt on every change); the sheet's handle stays outside it. */
+  private insBody!: HTMLElement;
+  private grip!: HTMLElement;
+  /** Height of the bottom sheet in a narrow window (D-068). */
+  private sheet: SheetSnap = 'low';
+  private narrow = typeof matchMedia === 'function' ? matchMedia('(max-width: 900px)') : null;
   private canvas: CanvasView;
   private sel: Selection = null;
   /** Selected beats (several only on the canvas); `sel` is the main one, shown in the other views. */
@@ -165,6 +173,7 @@ export class BeatBoard {
     main.append(this.timelineHost, this.actsHost, this.canvas.el);
     this.inspector = h('aside', 'bb-inspector');
     this.inspector.setAttribute('aria-label', 'Vlastnosti');
+    this.buildSheet();
     body.append(main, this.inspector);
     this.notice = h('div', 'bb-notice');
     this.notice.setAttribute('role', 'status');
@@ -1015,7 +1024,94 @@ export class BeatBoard {
 
   // ------------------------------------------------------------------ inspector
 
+  /** The handle of the bottom sheet (narrow window, D-068): drag, click to cycle, keys. Hidden when wide. */
+  private buildSheet() {
+    this.grip = h('div', 'bb-sheet-grip');
+    this.grip.setAttribute('role', 'separator');
+    this.grip.setAttribute('aria-orientation', 'horizontal');
+    this.grip.setAttribute('aria-label', 'Výška panelu Vlastnosti');
+    this.grip.setAttribute('aria-valuemin', '30');
+    this.grip.setAttribute('aria-valuemax', '85');
+    this.grip.tabIndex = 0;
+    this.grip.append(h('span', 'bb-sheet-handle'));
+    this.insBody = h('div', 'bb-sheet-body');
+    this.inspector.append(this.grip, this.insBody);
+    let drag: { id: number; y: number; h: number; moved: boolean; now: number } | null = null;
+    const bodyH = () => this.inspector.parentElement?.clientHeight ?? 0;
+    this.grip.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      drag = { id: e.pointerId, y: e.clientY, h: this.inspector.offsetHeight, moved: false, now: this.inspector.offsetHeight };
+      this.inspector.classList.add('dragging');
+      try {
+        this.grip.setPointerCapture(e.pointerId);
+      } catch {
+        /* synthetic event */
+      }
+    });
+    this.grip.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dy = e.clientY - drag.y;
+      if (Math.abs(dy) > 4) drag.moved = true;
+      if (!drag.moved) return;
+      // While dragging only the height follows (the canvas adapts once it settles).
+      drag.now = Math.max(0, Math.min(bodyH(), drag.h - dy));
+      this.inspector.style.height = `${drag.now}px`;
+    });
+    const end = (e: PointerEvent, cancel: boolean) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const d = drag;
+      drag = null;
+      // The height dragged to (not the rendered one, which may still be animating).
+      const px = d.now;
+      this.inspector.classList.remove('dragging');
+      this.inspector.style.height = '';
+      if (cancel) return this.applySheet();
+      if (!d.moved) return this.setSheet(sheetAfterKey(this.sheet, 'Enter')!, true);
+      const to = sheetAfterDrag(px, bodyH());
+      if (to === 'close') this.select(null);
+      else this.setSheet(to, true);
+    };
+    this.grip.addEventListener('pointerup', (e) => end(e, false));
+    this.grip.addEventListener('pointercancel', (e) => end(e, true));
+    this.grip.addEventListener('keydown', (e) => {
+      const to = sheetAfterKey(this.sheet, e.key);
+      if (!to) return;
+      e.preventDefault();
+      this.setSheet(to, true);
+    });
+    this.narrow?.addEventListener?.('change', () => this.applySheet());
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.tellCanvas()).observe(this.inspector);
+  }
+
+  /** The sheet at a height; `byUser` (the handle) is remembered on this device – 85 % never (D-068). */
+  private setSheet(to: SheetSnap, byUser = false) {
+    this.sheet = to;
+    if (byUser && to !== 'high') setSetting('inspectorSheetLast', to);
+    this.applySheet();
+  }
+
+  private applySheet() {
+    this.inspector.dataset.snap = this.sheet;
+    this.host.dataset.sheet = this.sheet;
+    this.grip.setAttribute('aria-valuenow', String(Math.round(SHEET_SNAPS[this.sheet] * 100)));
+    this.grip.setAttribute('aria-valuetext', this.sheet === 'low' ? 'nízký' : this.sheet === 'mid' ? 'střední' : 'vysoký');
+    this.tellCanvas();
+  }
+
+  /** How much of the board the sheet covers (0 when wide or closed): the canvas keeps its cards above it. */
+  private tellCanvas() {
+    const open = this.host.classList.contains('has-inspector') && !!this.narrow?.matches;
+    const px = open ? this.inspector.offsetHeight : 0;
+    this.host.style.setProperty('--bb-sheet-h', `${px}px`);
+    const one = this.sel?.kind === 'beat' && this.selectedBeats().size <= 1 ? this.sel.id : null;
+    this.canvas.setSheet(px, one, this.sheet === 'high');
+  }
+
+  /** Editing (double click, Enter, „Upravit v inspektoru“): the sheet at least middle; the title field focused – not on touch (D-068). */
   private focusInspector() {
+    if (this.sheet === 'low') this.setSheet('mid');
+    if (this.narrow?.matches && typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) return;
     setTimeout(() => {
       const f = this.inspector.querySelector<HTMLInputElement>('input.bb-title-input');
       f?.focus();
@@ -1026,9 +1122,13 @@ export class BeatBoard {
   private renderInspector() {
     const ins = this.inspector;
     const item = this.selected();
+    const wasOpen = this.host.classList.contains('has-inspector');
     this.host.classList.toggle('has-inspector', !!item);
+    // Opening: the height as set (D-068: low for a selection; editing raises it in focusInspector).
+    if (item && !wasOpen) this.sheet = sheetOnOpen({ edit: false, setting: getSetting('inspectorSheet'), last: getSetting('inspectorSheetLast') });
+    if (!!item !== wasOpen) queueMicrotask(() => this.applySheet());
     if (!item || !this.sel) {
-      ins.replaceChildren();
+      this.insBody.replaceChildren();
       return;
     }
     const close = btn('bb-ins-close', '×', 'Zavřít');
@@ -1072,7 +1172,7 @@ export class BeatBoard {
       actions.append(del);
       parts.push(actions);
     }
-    this.inspector.replaceChildren(...parts);
+    this.insBody.replaceChildren(...parts);
   }
 
   private field(label: string, control: HTMLElement): HTMLElement {
@@ -1284,7 +1384,7 @@ export class BeatBoard {
       actions.append(del);
       parts.push(actions);
     }
-    ins.replaceChildren(...parts);
+    this.insBody.replaceChildren(...parts);
   }
 
   private actInspector(a: StoryAct, close: HTMLElement) {
@@ -1347,7 +1447,7 @@ export class BeatBoard {
       }
       parts.push(actions);
     }
-    this.inspector.replaceChildren(...parts);
+    this.insBody.replaceChildren(...parts);
   }
 
   private laneInspector(l: StoryLane, close: HTMLElement) {
@@ -1425,6 +1525,6 @@ export class BeatBoard {
       }
       parts.push(actions);
     }
-    this.inspector.replaceChildren(...parts);
+    this.insBody.replaceChildren(...parts);
   }
 }

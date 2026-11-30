@@ -23,4 +23,10 @@ Nápady od `product-innovation`, `competitor-research` a uživatele. Zapisuje ko
 
 ## Nápady
 
-_Zatím žádné._
+### Průvodce aplikací (onboarding)
+- **Stav:** nápad – zadání uživatele 2026-11-30 („onboarding systém vymyslíme později“), zatím nenavrženo.
+- **Popis funkce:** systém, který novým uživatelům postupně ukáže ovládání (např. plátno Beat Boardu, Nastavení, sdílení) – místo jednotlivých upozornění u tlačítek.
+- **Jaký problém řeší:** objevitelnost gest a funkcí (nápověda „?“ na plátně je zatím bez upozornění, D-068).
+- **Pro koho:** noví uživatelé, uživatelé dotykových zařízení.
+- **Jak to řeší konkurence / návrh / náročnost / rizika / priorita:** doplní se při návrhu (product-innovation, competitor-research, product-ux).
+- **Rozhodnutí uživatele:** navrhnout později.
