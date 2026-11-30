@@ -114,6 +114,9 @@ export class CanvasView {
   private hud: HTMLElement;
   private zoomLabel: HTMLElement;
   private arrangeBtn: HTMLButtonElement;
+  /** „Vybrat“ (D-061 C1): one finger on empty space draws a lasso, taps add to the selection. */
+  private selectBtn: HTMLButtonElement;
+  private selectMode = false;
   private hintEl: HTMLElement;
   private emptyEl: HTMLElement;
   private live: HTMLElement;
@@ -171,14 +174,17 @@ export class CanvasView {
     fit.addEventListener('click', () => this.fit());
     this.arrangeBtn = btn('btn', 'Uspořádat', 'Uložit automatické rozložení podle aktů a linek (vybraným kartičkám, jinak všem)');
     this.arrangeBtn.addEventListener('click', () => this.arrangeCards());
-    this.hud.append(out, this.zoomLabel, inn, fit, this.arrangeBtn);
+    this.selectBtn = btn('btn cv-select', 'Vybrat', 'Vybrat prstem: tažení po ploše kreslí laso, klepnutí přidává kartičky (Esc vypne)');
+    this.selectBtn.setAttribute('aria-pressed', 'false');
+    this.selectBtn.addEventListener('click', () => this.setSelectMode(!this.selectMode));
+    this.hud.append(out, this.zoomLabel, inn, fit, this.selectBtn, this.arrangeBtn);
 
     this.el.append(this.world, this.rulerTop, this.rulerLeft, this.lassoEl, this.hintEl, this.emptyEl, this.hud, this.live);
 
     this.el.addEventListener('pointerdown', (e) => this.onDown(e));
     this.el.addEventListener('pointermove', (e) => this.onPointer(e, 'move'));
     this.el.addEventListener('pointerup', (e) => this.onPointer(e, 'up'));
-    this.el.addEventListener('pointercancel', (e) => this.run(this.g.cancel(e.pointerId)));
+    this.el.addEventListener('pointercancel', (e) => this.run(this.g.cancel(e.pointerId)));  // ignores pointers it doesn't hold
     this.el.addEventListener('lostpointercapture', (e) => {
       if (this.g.holds(e.pointerId)) this.run(this.g.cancel(e.pointerId));
     });
@@ -187,7 +193,7 @@ export class CanvasView {
       if ((e.target as HTMLElement).closest('.cv-hud')) return;
       e.preventDefault();
       const p = this.local(e);
-      this.run(this.g.contextMenu(p.x, p.y, this.hitAt(e.target), this.env()));
+      this.run(this.g.contextMenu(p.x, p.y, this.hitAt(e.target), this.env(), performance.now()));
     });
     this.el.addEventListener('keyup', (e) => {
       if (e.code === 'Space') this.spaceHeld = false;
@@ -293,6 +299,8 @@ export class CanvasView {
     if (mod && !e.altKey && (e.code === 'Minus' || e.code === 'NumpadSubtract')) return this.done(e, () => this.zoomBy(1 / 1.25));
     // Everything else only while the canvas itself has the focus – not on its own controls (Space /
     // Enter / arrows / Tab on a button keep their meaning).
+    // Esc turns „Vybrat“ off also with the focus on its button (the panel's keys are its own otherwise).
+    if (e.key === 'Escape' && this.selectMode && !this.g.busy) return this.done(e, () => this.setSelectMode(false));
     if ((e.target as HTMLElement).closest('.cv-hud')) return false;
     this.hintEl.hidden = true;
     const ro = this.host.readOnly();
@@ -543,7 +551,15 @@ export class CanvasView {
   }
 
   private env(): GestureEnv {
-    return { readOnly: this.host.readOnly(), spaceHeld: this.spaceHeld, selectMode: false, selected: this.host.selection(), vp: this.vp() };
+    return { readOnly: this.host.readOnly(), spaceHeld: this.spaceHeld, selectMode: this.selectMode, selected: this.host.selection(), vp: this.vp() };
+  }
+
+  /** „Vybrat“ on / off: stays on until turned off again or Esc (D-061). */
+  private setSelectMode(on: boolean) {
+    this.selectMode = on;
+    this.selectBtn.setAttribute('aria-pressed', String(on));
+    this.el.classList.toggle('select-mode', on);
+    this.say(on ? 'Výběr zapnutý: tažením po ploše vyberete kartičky, klepnutím je přidáte.' : 'Výběr vypnutý.');
   }
 
   private onDown(e: PointerEvent) {
@@ -695,7 +711,7 @@ export class CanvasView {
       const at = toWorld(this.vp(), { x, y });
       for (const t of CARD_TYPES) {
         items.push({
-          label: `Nová ${t === 'scene' ? 'scéna' : t === 'note' ? 'poznámka' : 'dějový zlom'} zde`,
+          label: `${t === 'scene' ? 'Nová scéna' : t === 'note' ? 'Nová poznámka' : 'Nový dějový zlom'} zde`,
           disabled: ro,
           action: () => {
             let made = '';
