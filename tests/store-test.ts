@@ -1398,7 +1398,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await store.save();
   const saved = JSON.parse(files.get(pathOf('Hlaseni'))!) as Project;
   const { workPrint: wpS } = await import('../src/cloud/ownersync');
-  eq('F6b: a save records what this device wrote (work print of the written file, its location)', [(await getDoc(`wrote:local:${ROOT}/Hlaseni`.replace('/Hlaseni', '/Hlaseni/Hlaseni.aidraft.json')))?.content === wpS(normalizeProject(JSON.parse(files.get(pathOf('Hlaseni'))!))), store.currentFile()?.content === files.get(pathOf('Hlaseni'))], [true, true]);
+  void wpS;
+  eq('F6b: a save of a project that isn\'t shared records nothing; the written content is known', [!!(await getDoc(`wrote:local:${pathOf('Hlaseni')}`)), store.currentFile()?.content === files.get(pathOf('Hlaseni'))], [false, true]);
   eq('K2b local: the marker in the file, the record, the message names 1 place', [saved.blocks[1].text, (saved.mergeConflicts ?? []).length, dialogs.length - d0, /na 1 místě/.test(dialogs[dialogs.length - 1] ?? '')], ['Petr běží. ⟦druhá verze: Petr spí.⟧', 1, 1, true]);
 
   // D-065 local: the other image (over 256 kB) can't be stored on the device -> the file isn't written
@@ -1590,6 +1591,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   // an opened file is what the location holds
   const { workPrint: wpD } = await import('../src/cloud/ownersync');
   const pr = projectNamed('Zapis', 'X.');
+  pr.share = { pid: 'pZapis', owner: 'u1' };
   let shownW = pr;
   const written: [string, string][] = [];
   let onDrive = JSON.stringify(pr);

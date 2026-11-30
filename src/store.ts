@@ -359,6 +359,8 @@ export function locKeyOf(loc: Location): string | null {
 
 /** What this device last wrote to a location, as a work print (F6b, D-066). Unreadable content: nothing. */
 async function recordWrote(loc: string, content: string): Promise<void> {
+  // Only a shared project needs it (no parsing of every autosave of the others).
+  if (!content.includes('"share":{')) return;
   let print: string;
   try {
     print = workPrint(normalizeProject(JSON.parse(content)));

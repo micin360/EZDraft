@@ -820,7 +820,10 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
       void notify(`${why} Uložil jsem ji jako samostatný projekt „${sanitizeName(name)}“ (Dokumenty › AIDraft).`);
     } else {
       // A download can't be checked (a browser may block it): kept on this device too (D-066).
-      await putDoc({ key: `ccopy:${p.share?.pid ?? 'local'}:${Date.now().toString(36)}`, content: JSON.stringify(copy), version: sanitizeName(name) });
+      // Not stored -> not kept (the own version stays shown, nothing is overwritten).
+      if (!(await putDoc({ key: `ccopy:${p.share?.pid ?? 'local'}:${Date.now().toString(36)}`, content: JSON.stringify(copy), version: sanitizeName(name) }))) {
+        throw new Error('kopii se nepodařilo uložit v zařízení (úložiště prohlížeče je plné nebo nedostupné)');
+      }
       downloadText(sanitizeName(name) + '.aidraft.json', JSON.stringify(copy, null, 2));
     }
     return { name: sanitizeName(name), content: JSON.stringify(copy) };

@@ -615,6 +615,8 @@ export class CloudController {
           // unchanged since it last was (F6b). A difference only in the conflict list is no reason for one.
           const d = decideOwner({ file: workPrint(file, { keep: keepCanvas, shared: server }), fileOwn: workPrint(file), shared: workPrint(server), ...prints });
           if (d === 'copy' || d === 'replay') {
+            // The own version as it is now: the open project may change in place while the copy is saved.
+            const own = JSON.parse(JSON.stringify(file)) as Project;
             const kept = await this.host.saveConflictCopy(file, BOTH_CHANGED);
             copied = kept;
             if (!live()) return this.stale(s);
@@ -624,7 +626,7 @@ export class CloudController {
             if (!kept) {
               dropCopy = true;
               // Collaborators' changes may already be shown (read during the opening): show the own version again.
-              if (!sameShared(this.host.project(), file)) this.host.applyRemote(file);
+              if (!sameShared(this.host.project(), own)) this.host.applyRemote(own);
               throw new Error('Vaši verzi se nepodařilo uložit jako konfliktní kopii, proto se sdílená verze nezobrazila. Soubor projektu zůstal beze změny.');
             }
           }
@@ -752,7 +754,9 @@ export class CloudController {
       return 'shown';
     }
     if (d === 'copy') {
-      // Nothing typed while the copy is being saved could be kept: read-only meanwhile.
+      // Nothing typed while the copy is being saved could be kept: read-only meanwhile. The own version
+      // as it is now (the open project may change in place meanwhile).
+      const own = JSON.parse(JSON.stringify(file)) as Project;
       this.host.setReadOnly(true);
       let kept: boolean;
       try {
@@ -762,7 +766,7 @@ export class CloudController {
       }
       if (!live()) return 'stale';
       if (!kept) {
-        if (!sameShared(this.host.project(), file)) this.host.applyRemote(file);
+        if (!sameShared(this.host.project(), own)) this.host.applyRemote(own);
         throw new Error('Vaši verzi se nepodařilo uložit jako konfliktní kopii, proto se sdílená verze nezobrazila. Soubor projektu zůstal beze změny.');
       }
       this.applyRemote(s.read(this.host.project()));
@@ -802,6 +806,9 @@ export class CloudController {
         }
         if (print !== workPrint(s.peek(this.host.project()))) return;
         if (!(await s.persistNow()) || !ok()) return;
+        // The location verified to hold this content: an older file there later (a restored backup)
+        // is never what this device last wrote or saw – kept as a copy, not replayed (D-066).
+        if (!(await putDoc({ key: `wrote:${loc}`, content: print, version: loc })) || !ok()) return;
         await putDoc({ key: `synced:${pid}`, content: print, version: loc });
       })
       .catch(() => undefined);

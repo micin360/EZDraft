@@ -212,11 +212,18 @@ const host = {
   applyRemote: (pp: Project) => {
     applyRemoteCalls++;
     if (failApply) throw new Error('vykreslení selhalo');
-    // main.ts applyRemoteProject: the conflict list is a union with the open project's.
+    // main.ts applyRemoteProject: the OPEN project changes in place (state.project), its conflict list
+    // a union with the open project's.
     const prev = local;
-    local = pp;
-    if (prev) applySharedConflicts(local, prev);
-    editorBlocks = pp.blocks;
+    if (!prev) {
+      local = pp;
+    } else {
+      const before = clone(prev);
+      for (const k of Object.keys(prev) as (keyof Project)[]) if (!(k in pp) && k !== 'share' && k !== 'rev') delete prev[k];
+      Object.assign(prev, clone(pp), { share: before.share ?? pp.share, rev: before.rev ?? pp.rev });
+      applySharedConflicts(prev, before);
+    }
+    editorBlocks = clone(local.blocks);
   },
   setReadOnly: (ro: boolean) => {
     readOnly = ro;
@@ -2079,6 +2086,49 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await ctrl.synced();
     eq('F6b F13: a collaborator -> no print', !!(await getDoc(`synced:${pid}`)), false);
     await ctrl.leave();
+  }
+  // F14. A restored backup that is exactly what this device once wrote, while the location was later
+  //      verified to hold the newer shared state: never replayed over the colleagues' work – a copy
+  {
+    const pid = 'pF14';
+    const X = withBlock(B0(), 'c1', 'Odstavec kolegy.');
+    // The newer state X was seen in the location (opened, the same as the shared copy) -> print + seen
+    await setup(pid, X, X, { wrote: B0() });
+    fileAt = JSON.stringify(local);
+    await ctrl.openCloud(pid, true);
+    await ctrl.synced();
+    await wait(50);
+    await ctrl.leave();
+    fileAt = null;
+    // The old backup W (= what this device wrote long ago) restored into the location
+    const W = B0();
+    W.share = { pid, owner: 'u1' };
+    local = normalizeProject(clone(W));
+    editorBlocks = clone(local.blocks);
+    ctrl.noteLoaded(local);
+    conflictCopies.length = 0;
+    const before = await stored(pid);
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('F6b F14: a restored older file -> conflict copy, the colleague\'s block stays in the document', [conflictCopies.length, dump(priv.session!.engine.doc) === before, has(dump(priv.session!.engine.doc), 'c1')], [1, true, true]);
+    await ctrl.leave();
+  }
+  // F4b. The copy fails while the open project changed in place (a colleague's change shown): the own
+  //      version is shown again
+  {
+    const pid = 'pF4b';
+    const shared = withBlock(B0(), 'c1', 'Odstavec kolegy.');
+    const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
+    await setup(pid, shared, file, { synced: B0(), wrote: file });
+    conflictOk = false;
+    duringConflictCopy = async () => {
+      local.blocks.push(B('k9', 'action', 'Zobrazeno během kopie.'));
+    };
+    await ctrl.openCloud(pid, true);
+    duringConflictCopy = null;
+    conflictOk = true;
+    await wait(50);
+    eq('F6b F4b: failed copy, the open project changed meanwhile -> the own version shown again', [local.blocks.some((b) => b.id === 'o1'), local.blocks.some((b) => b.id === 'k9')], [true, false]);
   }
   // F12. Sharing ended: the print forgotten with the local copy
   {
