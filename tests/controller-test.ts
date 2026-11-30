@@ -1935,6 +1935,9 @@ async function colleagueChange(edit: (cp: Project) => void) {
     duringConflictCopy = null;
     recordCopies = false;
     eq('F6b F3: read-only while the copy is saved (nothing typed is lost), editable after', [roDuring, readOnly], [true, false]);
+    await ctrl.synced();
+    await wait(50);
+    eq('F6b F3: after the copy the file follows the shared state and is remembered as synchronised', [fileChangedCalls > 0, !!fileOnDisk && (fileOnDisk as Project).blocks.some((b) => b.id === 'c1'), (await getDoc(`synced:${pid}`))?.content === wp(local)], [true, true, true]);
     const d = dump(priv.session!.engine.doc);
     eq('F6b F3: both changed -> 1 conflict copy with the owner\'s edit; shared shown; the edit not in the document; the copy recorded and sent', [conflictCopies.length, conflictCopies[0]?.blocks.some((b) => b.id === 'o1'), local.blocks.some((b) => b.id === 'c1'), has(d, 'o1'), (local.mergeConflicts ?? []).some((c) => c.kind === 'copy'), priv.session!.engine.doc.getMap('conflicts').size > 0], [1, true, true, false, true, true]);
     await ctrl.leave();
@@ -2038,6 +2041,43 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await ctrl.openCloud(pid, true);
     await wait(150);
     eq('F6b F10: old file without the canvas, otherwise the shared state -> no copy, canvas kept', [conflictCopies.length, Object.keys(local.beatBoard.canvas.pos ?? {}).sort()], [0, ['k1', 'k2', 'k3']]);
+    await ctrl.leave();
+  }
+  // F11. Online, no local copy (y:): a file changed by this device is never replayed over the server
+  //      (nothing to replay into) – kept as a copy; a file unchanged since the print -> shown, no copy
+  {
+    connectivity.report(true);
+    const pid = 'pF11';
+    const S = seeded(withBlock(B0(), 'c1', 'Odstavec kolegy.'));
+    server.set(pid, Y.encodeStateAsUpdate(S.doc));
+    const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
+    await setup(pid, B0(), file, { synced: withBlock(B0(), 'c1', 'Odstavec kolegy.'), wrote: file });
+    await deleteDocs(`y:${pid}`);
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('F6b F11: online, no local copy, only the file changed -> conflict copy with the edit, server state shown', [conflictCopies.length, conflictCopies[0]?.blocks.some((b) => b.id === 'o1'), local.blocks.some((b) => b.id === 'c1'), local.blocks.some((b) => b.id === 'o1')], [1, true, true, false]);
+    await ctrl.leave();
+    const pid2 = 'pF11b';
+    server.set(pid2, Y.encodeStateAsUpdate(seeded(withBlock(B0(), 'c2', 'Další odstavec.')).doc));
+    await setup(pid2, B0(), B0(), { synced: B0() });
+    await deleteDocs(`y:${pid2}`);
+    await ctrl.openCloud(pid2, true);
+    await wait(150);
+    eq('F6b F11: online, no local copy, the file unchanged since the print -> shown, no copy', [conflictCopies.length, local.blocks.some((b) => b.id === 'c2')], [0, true]);
+    await ctrl.leave();
+  }
+  // F13. The print is never written for a collaborator (not the owner) or a local room
+  {
+    const pid = 'pF13';
+    await seedShared(pid, 'editor');
+    local = ownerOf(pid);
+    editorBlocks = clone(local.blocks);
+    ctrl.noteLoaded(local);
+    await ctrl.openCloud(pid);
+    await wait(100);
+    ctrl.noteFile(fileLoc!, JSON.stringify(local));
+    await ctrl.synced();
+    eq('F6b F13: a collaborator -> no print', !!(await getDoc(`synced:${pid}`)), false);
     await ctrl.leave();
   }
   // F12. Sharing ended: the print forgotten with the local copy

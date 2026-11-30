@@ -72,7 +72,7 @@ export interface CloudHost {
 const CANVAS_COLS: readonly CanvasCollection[] = ['bpos', 'btype'];
 
 /** Why the owner's file was kept as a conflict copy (F6b). */
-const BOTH_CHANGED = 'Soubor projektu i sdílená kopie se od poslední synchronizace změnily (nebo soubor pochází z jiného zařízení či zálohy) a nešly automaticky spojit.';
+const BOTH_CHANGED = 'Vaše verze ze souboru projektu se liší od sdílené kopie – od poslední synchronizace se změnily obě, nebo soubor pochází z jiného zařízení či zálohy – a nešla automaticky spojit.';
 
 /** The "canvas unknown" marks of a project stored on this device (missing / unreadable = none). */
 async function readCanvasMarks(pid: string): Promise<Set<CanvasCollection>> {

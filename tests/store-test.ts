@@ -1585,6 +1585,46 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
 }
 
+{
+  // F6b: what this device writes to Drive is recorded (queued save, delivered upload) and the host told;
+  // an opened file is what the location holds
+  const { workPrint: wpD } = await import('../src/cloud/ownersync');
+  const pr = projectNamed('Zapis', 'X.');
+  let shownW = pr;
+  const written: [string, string][] = [];
+  let onDrive = JSON.stringify(pr);
+  let ver = '1';
+  const ioW = {
+    version: async () => ver,
+    read: async () => onDrive,
+    upload: async (_i: string, c: string) => ((onDrive = c), (ver = String(Number(ver) + 1)), { version: ver }),
+    open: async () => ({ file: { name: 'Zapis.aidraft.json', modifiedTime: new Date().toISOString(), version: ver }, content: onDrive, folderId: 'f' }),
+  };
+  const qw = new ProjectStore({ project: () => shownW, changed() {}, setRev(rev) { shownW.rev = rev; }, applyMerged(_s, m) { shownW = m; }, fileWritten: (loc, c) => void written.push([loc, c]) }, ioW);
+  connectivity.report(false);
+  const opened = await qw.openDrive('dW1');
+  eq('F6b: an opened Drive file is the location\'s known content', [qw.locKey, qw.currentFile()?.content === opened], ['drive:dW1', true]);
+  shownW = { ...normalizeProject(JSON.parse(opened)), blocks: [...pr.blocks, { id: 'w2', type: 'action', text: 'Nové.' }] };
+  qw.changed();
+  await qw.save();
+  await new Promise((r) => setTimeout(r, 20));
+  eq('F6b: a queued Drive save -> host told, recorded as written', [written.length, written[0]?.[0], (await getDoc('wrote:drive:dW1'))?.content === wpD(normalizeProject(JSON.parse(written[0]?.[1] ?? '{}'))), qw.currentFile()?.content === written[0]?.[1]], [1, 'drive:dW1', true, true]);
+  // Delivered with a merge (Drive changed meanwhile): what was uploaded is what is recorded
+  const theirs = normalizeProject(JSON.parse(onDrive));
+  theirs.meta.title = 'Změněno jinde';
+  onDrive = JSON.stringify(theirs);
+  ver = '5';
+  // Another project open meanwhile: only the delivery itself can record what reached Drive
+  qw.set({ kind: 'memory' }, 'Nic');
+  eq('F6b: another location -> nothing known of it', qw.currentFile(), null);
+  connectivity.report(true);
+  for (let i = 0; i < 5 && (await outbox('dW1')).length; i++) await syncQueue.flush();
+  connectivity.report(false);
+  eq('F6b: a delivered (merged) upload is what is recorded as written', [(await getDoc('wrote:drive:dW1'))?.content === wpD(normalizeProject(JSON.parse(onDrive))), JSON.parse(onDrive).meta.title], [true, 'Změněno jinde']);
+  await syncQueue.discard('drive-save', 'dW1');
+  new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
