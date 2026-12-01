@@ -17,6 +17,8 @@ globalThis.fetch = (() => {
 
 const { connectivity } = await import('../src/local/connectivity');
 const { db, putDoc } = await import('../src/local/db');
+// Drive rows and saves are an account's (D-080): the tests run signed in as a test account.
+(await import('../src/local/db')).setCurrentAccount('uT');
 const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
 const { lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
@@ -437,7 +439,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   onDrive('dR5', proj('R5', 'R5 soubor'));
   const id = await crashedWith('R5', 'dR5', 'R5 neuloženo');
   const raw = ls.getItem(slotKey(id));
-  await db.docs.delete('cache:drive:dR5');
+  await db.docs.delete('cache:drive:uT:dR5');
   driveOffline = true;
   const B = win('R5b');
   let open!: () => void;
@@ -517,6 +519,19 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await B.fire();
   eq('D1e: the backup is now an unsaved project without a file (stays in the Hub until saved)', [locOf(slot(B)), slot(B)?.dirty, texts(slot(B)?.project)], ['memory', true, ['původní', 'jen v záloze']]);
 }
+// D-080: a Drive project's backup carries its account; restored under another one (or none) it is opened
+// unsaved – never bound to the file, its copy or the outbox of the account signed in now.
+{
+  const { setCurrentAccount } = await import('../src/local/db');
+  onDrive('dAcc', proj('Acc', 'původní'));
+  const accId = await crashedWith('Acc', 'dAcc', 'práce účtu uT');
+  eq('D-080: the backup names its account', (JSON.parse(ls.getItem(slotKey(accId)) ?? 'null') as { uid?: string } | null)?.uid, 'uT');
+  setCurrentAccount('uB');
+  const B = win('AccB');
+  const res = await B.opener.restoreLast();
+  eq('D-080: another account – opened unsaved, nothing bound, queued or copied for it', [res.r, B.store.loc.kind, B.w.dirty, (await queued('dAcc')).length, res.note, !!(await db.docs.get('cache:drive:uB:dAcc'))], [true, 'memory', true, 0, detachedMessage('account', 'dAcc'), false]);
+  setCurrentAccount('uT');
+}
 {
   onDrive('dD2', proj('D2', 'původní'));
   await crashedWith('D2', 'dD2', 'nová práce');
@@ -541,7 +556,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   // D4 (as before): offline, no copy on this device – the backup is bound and saved once Drive is back
   onDrive('dD4', proj('D4', 'původní'));
   await crashedWith('D4', 'dD4', 'offline napsáno');
-  await db.docs.delete('cache:drive:dD4');
+  await db.docs.delete('cache:drive:uT:dD4');
   driveOffline = true;
   const B = win('D4b');
   const res = await B.opener.restoreLast();
@@ -558,7 +573,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   onDrive('dD5', proj('D5', 'původní'));
   const id = await crashedWith('D5', 'dD5', 'jen v záloze D5');
   const kept = ls.getItem(slotKey(id));
-  await putDoc({ key: 'cache:drive:dD5', content: JSON.stringify(proj('D5', 'kopie v zařízení')) });
+  await putDoc({ key: 'cache:drive:uT:dD5', content: JSON.stringify(proj('D5', 'kopie v zařízení')) });
   driveOffline = true;
   const B = win('D5b');
   const res = await B.opener.restoreLast();
@@ -613,8 +628,8 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await O.opener.openDrive({ id: 'dTK', name: 'dTK.aidraft.json' });
   const r = await O.store.takeOver();
   drive.get('dTK')!.content = '{ nic';
-  await db.docs.delete('cache:drive:dTK');
-  await db.docs.delete('base:drive:dTK');
+  await db.docs.delete('cache:drive:uT:dTK');
+  await db.docs.delete('base:drive:uT:dTK');
   const msg = await O.opener.reloadTakenOver('dTK', 'dTK');
   const q = (await queued('dTK')).length;
   O.type('O zastaralé');

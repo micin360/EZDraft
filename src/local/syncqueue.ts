@@ -96,9 +96,9 @@ export class SyncQueue {
     let ok = true;
     try {
       await db.transaction('rw', db.sync_queue, async () => {
-        // The account's own older items – and, for Drive, those without an account (one line of saves
-        // per file: an older snapshot must never be uploaded after a newer one, G4 C1).
-        if (coalesce) await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && (i.uid === uid || (kind === 'drive-save' && !i.uid))).delete();
+        // The account's own older items (earlier versions' ones, of the account that takes them over,
+        // go with its next delivery – the newest is uploaded, G4 C1, D-080).
+        if (coalesce) await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && i.uid === uid).delete();
         await db.sync_queue.add({ kind, key, payload, timestamp: Date.now(), attempts: 0, ...(uid ? { uid } : {}) });
       });
     } catch {

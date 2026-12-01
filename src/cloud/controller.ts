@@ -267,6 +267,22 @@ export class CloudController {
     else claimLegacy(null);
   }
 
+  /**
+   * Start-up, before any project is restored: the account of the persistent sign-in is known first, so
+   * a restored Drive project is never saved without it (D-080). Waits for Firebase's first answer (at most
+   * a few seconds). Not signed in: nothing to wait for. Not for the local collaboration test room.
+   */
+  async startAccount(): Promise<void> {
+    if (new URLSearchParams(location.search).get('collab')) return;
+    if (!(cloudConfig && wasSignedIn())) return;
+    const known = new Promise<void>((r) => (this.firstAuth = r));
+    await this.watch(true);
+    await Promise.race([known, new Promise<void>((r) => setTimeout(r, 8_000))]);
+  }
+
+  /** Resolved by Firebase's first answer about the account (startAccount). */
+  private firstAuth: (() => void) | null = null;
+
   /** `restoring` = started for the persistent sign-in at start-up (not an interactive sign-in). */
   private async watch(restoring = false) {
     if (this.watching) return;
@@ -277,6 +293,8 @@ export class CloudController {
         // The account restored at start-up owns the earlier versions' data – decided once (#63).
         if (first && restoring) claimLegacy(u?.uid ?? null);
         this.setUser(u);
+        this.firstAuth?.();
+        this.firstAuth = null;
         this.renderAccount();
         this.renderStatus();
         if (u && first) void this.reconnect();

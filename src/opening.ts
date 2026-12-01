@@ -4,6 +4,7 @@
 import { newProject, normalizeProject, Project } from './types';
 import { parseFountain } from './fountain';
 import { isTauri, OpenedFile } from './fileio';
+import { currentAccount } from './local/db';
 import { DeviceUnreadable, Location, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
 import { BackupData, Taken, WindowBackups } from './local/backup';
@@ -93,7 +94,7 @@ export class OpenAttempts {
 
 export interface BackupWriterHost {
   backups: Pick<WindowBackups, 'write'>;
-  store: Pick<ProjectStore, 'readOnly' | 'pending' | 'loc' | 'name'>;
+  store: Pick<ProjectStore, 'readOnly' | 'pending' | 'loc' | 'name' | 'driveAccount'>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
   /** The open project object (state.project). */
@@ -221,6 +222,7 @@ export class BackupWriter {
       name: h.store.name,
       dirty: h.dirty(),
       guestPid: h.isGuest() ? h.guestPid() : null,
+      ...(h.store.loc.kind === 'drive' ? { uid: h.store.driveAccount } : {}),
       backupId: this.id,
       at: Date.now(),
       pending,
@@ -265,12 +267,15 @@ export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; d
  * holds no project, this device's storage can't be read (unsent changes could be replaced), or the file
  * is gone from Drive (deleted, in the trash).
  */
-export type Detached = 'damaged' | 'device' | 'gone';
+export type Detached = 'damaged' | 'device' | 'gone' | 'account';
 
 export function detachedMessage(why: Detached, title: string): string {
   const name = title || 'Bez názvu';
   if (why === 'device') {
     return `Projekt „${name}“ z Google Disku teď nejde bezpečně otevřít: úložiště v zařízení nejde přečíst a mohly by se přepsat neodeslané změny. Otevřel jsem poslední zálohu jako neuložený projekt – na Disk se nic nezapíše. Uložte ji přes Soubor → Uložit jako; dokud ji neuložíte, je jen v tomto okně a v záloze.`;
+  }
+  if (why === 'account') {
+    return `Záloha projektu „${name}“ z Google Disku patří jinému účtu, než je teď přihlášený (nebo nejste přihlášení). Otevřel jsem ji jako neuložený projekt – na Disk ani do kopie toho účtu se nic nezapíše. Uložte ji přes Soubor → Uložit jako, nebo se přihlaste tím účtem a projekt otevřete z Hubu.`;
   }
   if (why === 'gone') {
     return `Soubor projektu „${name}“ na Google Disku nejde najít (byl smazán, je v koši, nebo k němu tento účet nemá přístup). Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapíše. Uložte ji přes Soubor → Uložit jako.`;
@@ -385,7 +390,9 @@ export class ProjectOpener {
         this.h.load(fromFile(content));
         return res(true);
       }
-      if (loc.kind === 'drive') {
+      // A Drive project's backup of another account (or none signed in): never bound to its file (D-080).
+      if (loc.kind === 'drive' && (!currentAccount() || (typeof data.uid === 'string' && data.uid !== currentAccount()))) detached = 'account';
+      else if (loc.kind === 'drive') {
         // Loaded in the same step it is bound (#36). Its content isn't a project: the backup is opened unsaved (D-077).
         await store.openDrive(loc.fileId, name, o.still, (content) => {
           let p: Project;

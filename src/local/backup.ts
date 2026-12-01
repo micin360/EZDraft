@@ -51,6 +51,8 @@ export interface BackupData {
   name?: string;
   dirty?: boolean;
   guestPid?: string | null;
+  /** A Drive project: the account it was opened under (D-080; older versions leave it out). */
+  uid?: string | null;
   backupId?: unknown;
   at?: number;
   /** Changes not yet saved to the file / sent (the store's `pending`). */

@@ -354,7 +354,7 @@ function goToConflict(c: MergeConflict) {
  * a change of the script text counts as a revision (only „Použít druhou“, D-065).
  */
 function applyFromPanel(change: (p: Project) => string | null, revision: boolean, focus?: string): string | null {
-  if (isReadOnly()) return store.readOnly ? LOCKED_MSG : 'Projekt je jen pro čtení.';
+  if (isReadOnly()) return store.accountLocked ? 'Projekt patří účtu, který tu teď není přihlášený – přihlaste se jím.' : store.readOnly ? LOCKED_MSG : 'Projekt je jen pro čtení.';
   // Typing not yet tracked is attributed as typing, before the action.
   refresh();
   const before = currentProject();
@@ -512,6 +512,18 @@ function renderLockBanner() {
   const s = store.lockState;
   const bar = $('#lock-banner');
   const btn = $<HTMLButtonElement>('#lock-take');
+  // A Drive project of another account than the one signed in now (D-080): read-only, no taking over here.
+  if (!takingOver && store.accountLocked) {
+    const text = 'Tento projekt z Google Disku patří účtu, který tu teď není přihlášený. Přihlaste se tím účtem (vpravo nahoře), nebo projekt uložte jinam přes Soubor → Uložit jako.';
+    btn.hidden = true;
+    const wasHidden = bar.hidden;
+    bar.hidden = false;
+    lockText = text;
+    const el = $('#lock-text');
+    if (wasHidden) requestAnimationFrame(() => (el.textContent = lockText));
+    else if (el.textContent !== text) el.textContent = text;
+    return;
+  }
   if (!takingOver && (s === 'none' || s === 'own')) {
     bar.hidden = true;
     return;
@@ -1670,6 +1682,8 @@ try {
 showView('editor');
 updateTypeIndicator('scene');
 void (async () => {
+  // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
+  await cloud.startAccount();
   const { r: restored, note } = await opener.restoreLast();
   // Set after loading (loading a project clears it).
   if (restored === true) restoredNote = note;
@@ -1677,6 +1691,8 @@ void (async () => {
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);
   await cloud.init();
+  // The account was known before the project was restored: its live copy (own shared project) now.
+  if (restored === true && !store.readOnly) void cloud.reconnect();
   if (restored === 'stale') return; // the user is already in a project they opened
   // Start page (not in the two-window collaboration test mode)
   if (!new URLSearchParams(location.search).has('collab')) hub.show();

@@ -11,6 +11,8 @@ import { newProject, normalizeProject, Project } from '../src/types';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+// Drive rows and saves are an account's (D-080): the tests run signed in as a test account.
+(await import('../src/local/db')).setCurrentAccount('uT');
 
 // ------------------------------------------------------------------ fake Tauri (test-only)
 const files = new Map<string, string>();
@@ -408,7 +410,7 @@ async function userEdits(text: string) {
   store.changed();
   return store.save();
 }
-const cached = async (id: string) => (await getDoc(`cache:drive:${id}`))?.content as string | undefined;
+const cached = async (id: string) => (await getDoc(`cache:drive:uT:${id}`))?.content as string | undefined;
 const outbox = async (id: string) => (await syncQueue.pendingFor('drive-save', id)).map((i) => i.payload as string);
 
 /** Fresh start: project A open from its local file. */
@@ -422,7 +424,7 @@ async function openA() {
 }
 /** Fresh start: project A open from Drive. */
 async function openDriveA() {
-  await putDoc({ key: 'cache:drive:dA', content: JSON.stringify(projectNamed('Alfa', 'Projekt Alfa na Disku.')) });
+  await putDoc({ key: 'cache:drive:uT:dA', content: JSON.stringify(projectNamed('Alfa', 'Projekt Alfa na Disku.')) });
   open = newProject();
   store.set({ kind: 'memory' }, 'Bez názvu');
   eq('setup: project A opened from Drive', [await openFromDrive('dA'), where(), open.meta.title], [null, 'drive:dA', 'Alfa']);
@@ -447,7 +449,7 @@ for (const [label, contentB] of [
 
   // Drive, with unsent local changes of B waiting in the outbox
   await openDriveA();
-  await putDoc({ key: 'cache:drive:dB', content: contentB });
+  await putDoc({ key: 'cache:drive:uT:dB', content: contentB });
   await syncQueue.enqueue('drive-save', 'dB', 'neodeslaná verze B', true);
   const before = store.snapshot();
   const errD = await openFromDrive('dB');
@@ -471,7 +473,7 @@ for (const [label, contentB] of [
 
   await openDriveA();
   const contentDB = JSON.stringify(projectNamed('Beta', 'Beta na Disku.'));
-  await putDoc({ key: 'cache:drive:dB', content: contentDB });
+  await putDoc({ key: 'cache:drive:uT:dB', content: contentDB });
   const cacheA = await cached('dA');
   const errD = await openFromDrive('dB', { midway: true });
   eq('T3 (Drive): detached, edits saved nowhere', [errD instanceof Error, where(), await userEdits('Smíšený stav.')], [true, 'memory', false]);
@@ -527,7 +529,7 @@ for (const [label, backup, faults] of [
   // Drive
   open = sample;
   store.set({ kind: 'memory' }, 'Ukázkový scénář');
-  await putDoc({ key: 'cache:drive:dG', content: CORRUPT });
+  await putDoc({ key: 'cache:drive:uT:dG', content: CORRUPT });
   const rd = await restoreLast({ kind: 'drive', fileId: 'dG', folderId: null }, backup, faults);
   eq(`${label} (Drive): bound to the Drive file, both steps failed`, [rd.bound, rd.ok], ['drive:dG', false]);
   eq(`${label} (Drive): detached, editing the sample writes nothing`, [where(), await userEdits('Píšu do ukázky.'), await cached('dG'), await outbox('dG')], ['memory', false, CORRUPT, []]);
@@ -586,7 +588,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('T10 (local): its edits are saved into its file', [await userEdits('Úprava B.'), files.get(pathOf('Beta'))!.includes('Úprava B.')], [true, true]);
 
   await openDriveA();
-  await putDoc({ key: 'cache:drive:dB', content: JSON.stringify(projectNamed('Beta', 'Beta na Disku.')) });
+  await putDoc({ key: 'cache:drive:uT:dB', content: JSON.stringify(projectNamed('Beta', 'Beta na Disku.')) });
   const errD = await openFromDrive('dB', { afterOpen: true });
   eq('T10 (Drive): stays bound after a UI error', [errD instanceof Error, where(), await userEdits('Úprava B na Disku.'), (await cached('dB'))!.includes('Úprava B na Disku.')], [true, 'drive:dB', true, true]);
   await syncQueue.discard('drive-save', 'dB');
@@ -837,18 +839,18 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     },
   };
   let merges = 0;
-  await putDoc({ key: 'base:drive:dK', content: base, version: '1' });
+  await putDoc({ key: 'base:drive:uT:dK', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dK', snapshot, true);
   const err = await deliverDriveSnapshot('dK', snapshot, io, () => merges++).catch((e: unknown) => e);
   const pending = await outbox('dK');
   const merged = pending[pending.length - 1];
   const mp = JSON.parse(merged) as Project;
   eq('K0 Drive: merged, upload fails', [err instanceof Error, merges, uploads.length], [true, 1, 0]);
-  eq('K0 Drive: base = the remote version merged with', [(await getDoc('base:drive:dK'))?.content === remote, (await getDoc('base:drive:dK'))?.version], [true, '2']);
+  eq('K0 Drive: base = the remote version merged with', [(await getDoc('base:drive:uT:dK'))?.content === remote, (await getDoc('base:drive:uT:dK'))?.version], [true, '2']);
   eq('K0 Drive: the newest queued snapshot and the device copy are the merged project', [pending.length, mp.blocks.some((b) => b.id === 'k0r'), mp.blocks.some((b) => b.id === 'k0m'), (await cached('dK')) === merged], [2, true, true, true]);
   failUpload = false;
   await deliverDriveSnapshot('dK', merged, io, () => merges++);
-  eq('K0 Drive: the retry uploads the merged project without merging again', [merges, uploads, (await getDoc('base:drive:dK'))?.content === merged, (await getDoc('base:drive:dK'))?.version], [1, [merged], true, '3']);
+  eq('K0 Drive: the retry uploads the merged project without merging again', [merges, uploads, (await getDoc('base:drive:uT:dK'))?.content === merged, (await getDoc('base:drive:uT:dK'))?.version], [1, [merged], true, '3']);
   await syncQueue.discard('drive-save', 'dK');
 
   // Upload works at once: the merged snapshot queued for a retry is removed again
@@ -862,7 +864,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await deliverDriveSnapshot('dK', JSON.stringify(mine2), io, () => merges++);
   const last = JSON.parse(uploads[uploads.length - 1]) as Project;
   eq('K0 Drive: upload works – merged once, both changes uploaded, nothing left queued', [merges, last.blocks.some((b) => b.id === 'k0r2'), last.blocks.some((b) => b.id === 'k0m2'), await outbox('dK')], [2, true, true, []]);
-  eq('K0 Drive: after the upload the base is what was uploaded', (await getDoc('base:drive:dK'))?.content === uploads[uploads.length - 1], true);
+  eq('K0 Drive: after the upload the base is what was uploaded', (await getDoc('base:drive:uT:dK'))?.content === uploads[uploads.length - 1], true);
 }
 
 // K0 local: the file changes again between the failed write and the retry – merged against the new base
@@ -920,58 +922,60 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   connectivity.report(true);
   const has = (c: string, id: string) => (JSON.parse(c) as Project).blocks.some((b) => b.id === id);
 
-  await putDoc({ key: 'base:drive:dQ', content: base, version: '1' });
+  await putDoc({ key: 'base:drive:uT:dQ', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dQ', mine, true);
   await syncQueue.flush();
   const q = await outbox('dQ');
-  eq('K0 queue: failed upload – the original kept, the merged snapshot newest', [q.length, q[0] === mine, has(q[1], 'q0r'), has(q[1], 'q0m'), (await getDoc('base:drive:dQ'))?.version], [2, true, true, true, '2']);
+  eq('K0 queue: failed upload – the original kept, the merged snapshot newest', [q.length, q[0] === mine, has(q[1], 'q0r'), has(q[1], 'q0m'), (await getDoc('base:drive:uT:dQ'))?.version], [2, true, true, true, '2']);
   failUpload = false;
   for (let i = 0; i < 5 && (await outbox('dQ')).length; i++) await syncQueue.flush(); // a timer's run may be in progress
-  eq('K0 queue: the retry uploads the merged snapshot once, outbox empty, base = upload', [uploads.length, uploads[0] === q[1], await outbox('dQ'), (await getDoc('base:drive:dQ'))?.content === uploads[0]], [1, true, [], true]);
+  eq('K0 queue: the retry uploads the merged snapshot once, outbox empty, base = upload', [uploads.length, uploads[0] === q[1], await outbox('dQ'), (await getDoc('base:drive:uT:dQ'))?.content === uploads[0]], [1, true, [], true]);
 
   // #63: a snapshot queued under another account waits for it; one of an earlier version (no account)
   // is delivered under the signed-in account (Drive decides who may write, as before).
   {
     const { setCurrentAccount, db: qdb } = await import('../src/local/db');
     uploads.length = 0;
-    await putDoc({ key: 'base:drive:dU', content: remote, version });
+    await putDoc({ key: 'base:drive:uA:dA63u', content: remote, version });
     setCurrentAccount('uB');
-    await syncQueue.enqueue('drive-save', 'dU', mine, true, 'uA');
+    await syncQueue.enqueue('drive-save', 'dA63u', mine, true, 'uA');
     for (let i = 0; i < 3; i++) await syncQueue.flush();
     let st = { pending: -1 };
     const off = syncQueue.subscribe((x) => (st = x));
     off();
-    eq("#63 Drive: another account's snapshot not uploaded, kept, not counted", [uploads.length, (await outbox('dU')).length, st.pending], [0, 1, 0]);
+    eq("#63 Drive: another account's snapshot not uploaded, kept, not counted", [uploads.length, (await outbox('dA63u')).length, st.pending], [0, 1, 0]);
     setCurrentAccount('uA');
     syncQueue.accountChanged();
-    for (let i = 0; i < 5 && (await outbox('dU')).length; i++) await syncQueue.flush();
-    eq('#63 Drive: uploaded once its account is signed in', [uploads.length, await outbox('dU')], [1, []]);
+    for (let i = 0; i < 5 && (await outbox('dA63u')).length; i++) await syncQueue.flush();
+    eq('#63 Drive: uploaded once its account is signed in', [uploads.length, await outbox('dA63u')], [1, []]);
     uploads.length = 0;
-    await putDoc({ key: 'base:drive:dV', content: remote, version });
+    await putDoc({ key: 'base:drive:uB:dA63v', content: remote, version });
     setCurrentAccount('uB');
-    await qdb.sync_queue.add({ kind: 'drive-save', key: 'dV', payload: mine, timestamp: Date.now(), attempts: 0 });
-    for (let i = 0; i < 5 && (await outbox('dV')).length; i++) await syncQueue.flush();
-    eq('#63 Drive: an earlier version\'s snapshot (no account) is uploaded under the signed-in account', [uploads.length, await outbox('dV')], [1, []]);
+    await qdb.sync_queue.add({ kind: 'drive-save', key: 'dA63v', payload: mine, timestamp: Date.now(), attempts: 0 });
+    for (let i = 0; i < 5 && (await outbox('dA63v')).length; i++) await syncQueue.flush();
+    eq('#63 Drive: an earlier version\'s snapshot (no account) is uploaded under the signed-in account', [uploads.length, await outbox('dA63v')], [1, []]);
     // G4 C1: one line of saves per file – an older snapshot without an account never goes after a newer one.
     uploads.length = 0;
     const older = JSON.stringify({ ...JSON.parse(mine), meta: { ...JSON.parse(mine).meta, title: 'Starší verze' } });
-    await putDoc({ key: 'base:drive:dW', content: remote, version });
-    await qdb.sync_queue.add({ kind: 'drive-save', key: 'dW', payload: older, timestamp: Date.now(), attempts: 0 });
-    await syncQueue.enqueue('drive-save', 'dW', mine, true, 'uB');
-    eq('C1 Drive: a new save replaces the older one without an account', (await outbox('dW')).length, 1);
-    await putDoc({ key: 'base:drive:dX', content: remote, version });
-    await qdb.sync_queue.add({ kind: 'drive-save', key: 'dX', payload: older, timestamp: Date.now(), attempts: 0 });
-    await qdb.sync_queue.add({ kind: 'drive-save', key: 'dX', payload: mine, timestamp: Date.now(), attempts: 0, uid: 'uB' });
-    for (let i = 0; i < 6 && ((await outbox('dX')).length || (await outbox('dW')).length); i++) await syncQueue.flush();
-    eq('C1 Drive: only the newest snapshot uploaded (each file once), the older one never after it', [uploads.filter((u) => u === older).length, uploads.filter((u) => u === mine).length, await outbox('dX'), await outbox('dW')], [0, 2, [], []]);
-    setCurrentAccount(null);
+    await putDoc({ key: 'base:drive:uB:dA63w', content: remote, version });
+    await qdb.sync_queue.add({ kind: 'drive-save', key: 'dA63w', payload: older, timestamp: Date.now(), attempts: 0 });
+    await syncQueue.enqueue('drive-save', 'dA63w', mine, true, 'uB');
+    // The older one without an account stays queued until the account that takes it over delivers –
+    // then only the newest is uploaded and the older one goes with it (D-080).
+    eq('C1 Drive: a new save keeps the earlier version\'s item (taken over on delivery)', (await outbox('dA63w')).length, 2);
+    await putDoc({ key: 'base:drive:uB:dA63x', content: remote, version });
+    await qdb.sync_queue.add({ kind: 'drive-save', key: 'dA63x', payload: older, timestamp: Date.now(), attempts: 0 });
+    await qdb.sync_queue.add({ kind: 'drive-save', key: 'dA63x', payload: mine, timestamp: Date.now(), attempts: 0, uid: 'uB' });
+    for (let i = 0; i < 6 && ((await outbox('dA63x')).length || (await outbox('dA63w')).length); i++) await syncQueue.flush();
+    eq('C1 Drive: only the newest snapshot uploaded (each file once), the older one never after it', [uploads.filter((u) => u === older).length, uploads.filter((u) => u === mine).length, await outbox('dA63x'), await outbox('dA63w')], [0, 2, [], []]);
+    setCurrentAccount('uT');
   }
 
   // An autosave lands while merging, then the upload fails: the autosave is not lost
   uploads.length = 0;
   failUpload = true;
   version = '2';
-  await putDoc({ key: 'base:drive:dR', content: base, version: '1' });
+  await putDoc({ key: 'base:drive:uT:dR', content: base, version: '1' });
   const editedP = JSON.parse(mine) as Project;
   editedP.blocks.push({ id: 'q0e', type: 'action', text: 'Napsáno během slučování.' });
   await syncQueue.enqueue('drive-save', 'dR', mine, true);
@@ -991,7 +995,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let shown = JSON.parse(mine) as Project;
   const qs = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged(_s, m) { shown = m; } }, io);
   qs.set({ kind: 'drive', fileId: 'dS', folderId: null }, 'Fronta');
-  await putDoc({ key: 'base:drive:dS', content: base, version: '1' });
+  await putDoc({ key: 'base:drive:uT:dS', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dS', mine, true);
   const upload0 = io.upload;
   io.upload = async (id: string, c: string) => {
@@ -1009,7 +1013,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let shownU = JSON.parse(mine) as Project;
   const qu = new ProjectStore({ project: () => shownU, changed() {}, setRev(rev) { shownU.rev = rev; }, applyMerged(_s, m) { shownU = m; } }, io);
   qu.set({ kind: 'drive', fileId: 'dU', folderId: null }, 'Fronta');
-  await putDoc({ key: 'base:drive:dU', content: base, version: '2' });
+  await putDoc({ key: 'base:drive:uT:dU', content: base, version: '2' });
   await syncQueue.enqueue('drive-save', 'dU', mine, true);
   const upload1 = io.upload;
   io.upload = async (id: string, c: string) => {
@@ -1027,8 +1031,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   // The device copy could not be written (storage error, swallowed) but the snapshot was queued:
   // after the upload the copy is repaired to the uploaded content
   version = '5';
-  await putDoc({ key: 'base:drive:dW', content: base, version: '5' });
-  await putDoc({ key: 'cache:drive:dW', content: base, updatedAt: Date.now() - 60_000 }); // an older save
+  await putDoc({ key: 'base:drive:uT:dW', content: base, version: '5' });
+  await putDoc({ key: 'cache:drive:uT:dW', content: base, updatedAt: Date.now() - 60_000 }); // an older save
   await syncQueue.enqueue('drive-save', 'dW', mine, true);
   for (let i = 0; i < 5 && (await outbox('dW')).length; i++) await syncQueue.flush();
   eq('K0: copy not written at save – repaired after the upload', (await cached('dW')) === mine, true);
@@ -1037,14 +1041,14 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   // back to the older uploaded content
   version = '5';
   uploads.length = 0;
-  await putDoc({ key: 'base:drive:dX', content: base, version: '5' });
+  await putDoc({ key: 'base:drive:uT:dX', content: base, version: '5' });
   await syncQueue.enqueue('drive-save', 'dX', mine, true);
   const sX = JSON.parse(mine) as Project;
   sX.blocks.push({ id: 'q0x', type: 'action', text: 'Kopie zapsaná při nahrávání.' });
   const upload2 = io.upload;
   io.upload = async (id: string, c: string) => {
     io.upload = upload2;
-    await putDoc({ key: 'cache:drive:dX', content: JSON.stringify(sX) });
+    await putDoc({ key: 'cache:drive:uT:dX', content: JSON.stringify(sX) });
     return upload2(id, c);
   };
   await syncQueue.flush();
@@ -1058,13 +1062,13 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   uploads.length = 0;
   version = '2';
   connectivity.report(false); // set up without a delivery in between
-  await putDoc({ key: 'base:drive:dY', content: base, version: '1' });
+  await putDoc({ key: 'base:drive:uT:dY', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dY', mine, true);
   const itemY = (await syncQueue.pendingFor('drive-save', 'dY'))[0];
   await db.sync_queue.put({ ...itemY, timestamp: Date.now() - 120_000 });
   const sY = JSON.parse(mine) as Project;
   sY.blocks.push({ id: 'q0y', type: 'action', text: 'Neodeslané uložení.' });
-  await putDoc({ key: 'cache:drive:dY', content: JSON.stringify(sY), updatedAt: Date.now() - 60_000 });
+  await putDoc({ key: 'cache:drive:uT:dY', content: JSON.stringify(sY), updatedAt: Date.now() - 60_000 });
   connectivity.report(true);
   for (let i = 0; i < 6 && (await outbox('dY')).length; i++) await syncQueue.flush();
   const finY = uploads[uploads.length - 1] ?? '{"blocks":[]}';
@@ -1073,13 +1077,13 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   // A save has written the device copy but not yet queued its snapshot when the merge is recorded
   uploads.length = 0;
   version = '2';
-  await putDoc({ key: 'base:drive:dV', content: base, version: '1' });
+  await putDoc({ key: 'base:drive:uT:dV', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dV', mine, true);
   const s2 = JSON.parse(mine) as Project;
   s2.blocks.push({ id: 'q0v', type: 'action', text: 'Ukládá se právě teď.' });
   let finishSave: () => Promise<void> = async () => {};
   duringRead = async () => {
-    await putDoc({ key: 'cache:drive:dV', content: JSON.stringify(s2) }); // save(): copy written …
+    await putDoc({ key: 'cache:drive:uT:dV', content: JSON.stringify(s2) }); // save(): copy written …
     finishSave = async () => void (await syncQueue.enqueue('drive-save', 'dV', JSON.stringify(s2), true)); // … queued later
   };
   await syncQueue.flush();
@@ -1095,7 +1099,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let shownT = JSON.parse(mine) as Project;
   const qt = new ProjectStore({ project: () => shownT, changed() {}, setRev(rev) { shownT.rev = rev; }, applyMerged(_s, m) { shownT = m; } }, io);
   qt.set({ kind: 'drive', fileId: 'dT', folderId: null }, 'Fronta');
-  await putDoc({ key: 'base:drive:dT', content: base, version: '1' });
+  await putDoc({ key: 'base:drive:uT:dT', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dT', mine, true);
   const other = projectNamed('Novy', 'Nový projekt.');
   other.blocks.push({ id: 'novy', type: 'action', text: 'Obsah nového projektu.' });
@@ -1152,7 +1156,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const older = JSON.stringify(projectNamed('Offline', 'Starší kopie.'));
   const newerP = projectNamed('Offline', 'Starší kopie.');
   newerP.blocks.push({ id: 'e2n', type: 'action', text: 'Neodeslaná novější verze.' });
-  await putDoc({ key: 'cache:drive:dE', content: older });
+  await putDoc({ key: 'cache:drive:uT:dE', content: older });
   await syncQueue.enqueue('drive-save', 'dE', JSON.stringify(newerP), true);
   open = newProject();
   store.set({ kind: 'memory' }, 'Bez názvu');
@@ -1173,7 +1177,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await syncQueue.enqueue('drive-save', 'dE2', JSON.stringify(c1), true);
   const item = (await syncQueue.pendingFor('drive-save', 'dE2'))[0];
   await db.sync_queue.put({ ...item, timestamp: Date.now() - 60_000 });
-  await putDoc({ key: 'cache:drive:dE2', content: JSON.stringify(c2) });
+  await putDoc({ key: 'cache:drive:uT:dE2', content: JSON.stringify(c2) });
   open = newProject();
   store.set({ kind: 'memory' }, 'Bez názvu');
   eq('E2: a newer device copy opens (not the older queued snapshot)', [await openFromDrive('dE2'), open.blocks.some((b) => b.id === 'e2c')], [null, true]);
@@ -1236,10 +1240,10 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     return work && (copy ? rec.length === 1 && /konflikt/.test(rec[0].copy?.file ?? '') && rec[0].copy?.src === 'drive' : rec.length === 0);
   };
 
-  await putDoc({ key: 'base:drive:dZ', content: base, version: '1' });
+  await putDoc({ key: 'base:drive:uT:dZ', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dZ', mine, true);
   shown = normalizeProject(JSON.parse(await qz.openDrive('dZ')));
-  eq('Z4: opened online – the unsent snapshot shown, the base kept', [has(JSON.stringify(shown), 'z4m'), (await getDoc('base:drive:dZ'))?.version], [true, '1']);
+  eq('Z4: opened online – the unsent snapshot shown, the base kept', [has(JSON.stringify(shown), 'z4m'), (await getDoc('base:drive:uT:dZ'))?.version], [true, '1']);
   connectivity.report(true);
   for (let i = 0; i < 5 && (await outbox('dZ')).length; i++) await syncQueue.flush();
   const fin = uploads[uploads.length - 1] ?? '{"blocks":[]}';
@@ -1358,13 +1362,13 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await syncQueue.enqueue('drive-save', 'dRb', mine, true);
   await syncQueue.flush();
   failUploads = 0;
-  await deleteDocs('base:drive:dRb'); // as if recording it had failed
+  await deleteDocs('base:drive:uT:dRb'); // as if recording it had failed
   for (let i = 0; i < 5 && (await outbox('dRb')).length; i++) await syncQueue.flush();
   eq('same Drive version again without a base: no second copy', [copies.length, mineUp(uploads[uploads.length - 1], true), await outbox('dRb')], [1, true, []]);
 
   // An unreadable base (kept from an unreadable Drive file) and a later change on Drive: delivered
   copies.length = 0;
-  await putDoc({ key: 'base:drive:dUb', content: 'tohle není projekt', version: '1' });
+  await putDoc({ key: 'base:drive:uT:dUb', content: 'tohle není projekt', version: '1' });
   version = '7';
   onDrive = remote;
   await syncQueue.enqueue('drive-save', 'dUb', mine, true);
@@ -1377,7 +1381,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   connectivity.report(false);
   uploads.length = 0;
   version = '2';
-  await putDoc({ key: 'base:drive:dO', content: base, version: '1' });
+  await putDoc({ key: 'base:drive:uT:dO', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dO', mine, true);
   duringOpen = async () => {
     connectivity.report(true);
@@ -1391,8 +1395,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   connectivity.report(false);
   const lostP = JSON.parse(base) as Project;
   lostP.blocks.push({ id: 'z4l', type: 'action', text: 'Nikdy nezařazeno.' });
-  await putDoc({ key: 'base:drive:dL', content: base, version: '9', updatedAt: Date.now() - 60_000 });
-  await putDoc({ key: 'cache:drive:dL', content: JSON.stringify(lostP) });
+  await putDoc({ key: 'base:drive:uT:dL', content: base, version: '9', updatedAt: Date.now() - 60_000 });
+  await putDoc({ key: 'cache:drive:uT:dL', content: JSON.stringify(lostP) });
   const openedL = await qz.openDrive('dL');
   const qL = await outbox('dL');
   eq('never queued: the newer device copy opens and is queued', [has(openedL, 'z4l'), qL.length, has(qL[qL.length - 1] ?? '{"blocks":[]}', 'z4l')], [true, 1, true]);
@@ -1401,31 +1405,31 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   // The outbox can't be written while opening (storage full): the newer copy is still shown and
   // neither the copy nor the base is replaced by Drive's version
   const addQ = db.sync_queue.add.bind(db.sync_queue);
-  await putDoc({ key: 'base:drive:dF', content: base, version: '9', updatedAt: Date.now() - 60_000 });
-  await putDoc({ key: 'cache:drive:dF', content: JSON.stringify(lostP) });
+  await putDoc({ key: 'base:drive:uT:dF', content: base, version: '9', updatedAt: Date.now() - 60_000 });
+  await putDoc({ key: 'cache:drive:uT:dF', content: JSON.stringify(lostP) });
   (db.sync_queue as unknown as { add: unknown }).add = () => Promise.reject(new Error('úložiště je plné'));
   const openedF = await qz.openDrive('dF').finally(() => ((db.sync_queue as unknown as { add: unknown }).add = addQ));
-  eq('storage full while opening: the newer copy shown, copy and base kept', [has(openedF, 'z4l'), has((await cached('dF'))!, 'z4l'), (await getDoc('base:drive:dF'))?.content === base], [true, true, true]);
+  eq('storage full while opening: the newer copy shown, copy and base kept', [has(openedF, 'z4l'), has((await cached('dF'))!, 'z4l'), (await getDoc('base:drive:uT:dF'))?.content === base], [true, true, true]);
 
   // Device storage can't be read at all while opening: not opened, nothing on the device replaced
-  await putDoc({ key: 'base:drive:dG', content: base, version: '1' });
-  await putDoc({ key: 'cache:drive:dG', content: JSON.stringify(lostP) });
+  await putDoc({ key: 'base:drive:uT:dG', content: base, version: '1' });
+  await putDoc({ key: 'cache:drive:uT:dG', content: JSON.stringify(lostP) });
   const tx = db.transaction.bind(db);
   (db as unknown as { transaction: unknown }).transaction = () => Promise.reject(new Error('úložiště nedostupné'));
   const errG = await qz.openDrive('dG').then(() => null, (e: unknown) => e).finally(() => ((db as unknown as { transaction: unknown }).transaction = tx));
-  eq('storage unreadable while opening: not opened, copy and base untouched', [errG instanceof Error, has((await cached('dG'))!, 'z4l'), (await getDoc('base:drive:dG'))?.version], [true, true, '1']);
+  eq('storage unreadable while opening: not opened, copy and base untouched', [errG instanceof Error, has((await cached('dG'))!, 'z4l'), (await getDoc('base:drive:uT:dG'))?.version], [true, true, '1']);
 
   // The usual online open: device copy = base, Drive newer – Drive shown, nothing queued
   connectivity.report(false);
-  await putDoc({ key: 'base:drive:dU2', content: base, version: '1' });
-  await putDoc({ key: 'cache:drive:dU2', content: base });
+  await putDoc({ key: 'base:drive:uT:dU2', content: base, version: '1' });
+  await putDoc({ key: 'cache:drive:uT:dU2', content: base });
   version = '4';
   const openedU = await qz.openDrive('dU2');
-  eq('usual online open: Drive shown, nothing queued, copy = base = Drive', [has(openedU, 'z4r'), (await outbox('dU2')).length, (await cached('dU2')) === remote, (await getDoc('base:drive:dU2'))?.content === remote, (await getDoc('base:drive:dU2'))?.version], [true, 0, true, true, '4']);
+  eq('usual online open: Drive shown, nothing queued, copy = base = Drive', [has(openedU, 'z4r'), (await outbox('dU2')).length, (await cached('dU2')) === remote, (await getDoc('base:drive:uT:dU2'))?.content === remote, (await getDoc('base:drive:uT:dU2'))?.version], [true, 0, true, true, '4']);
 
   // A device copy older than the base and different: not taken (Drive shown, nothing queued)
-  await putDoc({ key: 'cache:drive:dO2', content: JSON.stringify(lostP), updatedAt: Date.now() - 120_000 });
-  await putDoc({ key: 'base:drive:dO2', content: base, version: '1' });
+  await putDoc({ key: 'cache:drive:uT:dO2', content: JSON.stringify(lostP), updatedAt: Date.now() - 120_000 });
+  await putDoc({ key: 'base:drive:uT:dO2', content: base, version: '1' });
   const openedO = await qz.openDrive('dO2');
   eq('older different device copy: Drive shown, nothing queued', [has(openedO, 'z4r'), has(openedO, 'z4l'), (await outbox('dO2')).length], [true, false, 0]);
   connectivity.report(true);
@@ -1435,7 +1439,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   copies.length = 0;
   uploads.length = 0;
   connectivity.report(false);
-  await putDoc({ key: 'cache:drive:dK2', content: JSON.stringify(lostP) });
+  await putDoc({ key: 'cache:drive:uT:dK2', content: JSON.stringify(lostP) });
   const openedK = await qz.openDrive('dK2');
   eq('no base, copy differs from Drive: the copy opens and is queued', [has(openedK, 'z4l'), (await outbox('dK2')).length], [true, 1]);
   connectivity.report(true);
@@ -1443,10 +1447,10 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('… Drive\'s version kept as a conflict copy, the device copy uploaded', [copies.length, has(copies[0]?.content ?? '{"blocks":[]}', 'z4r'), has(uploads[uploads.length - 1] ?? '{"blocks":[]}', 'z4l'), await outbox('dK2')], [1, true, true, []]);
 
   // … the same shared content as Drive: Drive's version opens, nothing queued
-  await putDoc({ key: 'cache:drive:dK3', content: remote });
+  await putDoc({ key: 'cache:drive:uT:dK3', content: remote });
   connectivity.report(false);
   await qz.openDrive('dK3');
-  eq('no base, copy same as Drive: nothing queued, base recorded', [(await outbox('dK3')).length, (await getDoc('base:drive:dK3'))?.content === remote], [0, true]);
+  eq('no base, copy same as Drive: nothing queued, base recorded', [(await outbox('dK3')).length, (await getDoc('base:drive:uT:dK3'))?.content === remote], [0, true]);
   connectivity.report(true);
 
   // Opening fails (network) after a delivery merged meanwhile: the merged content opens
@@ -1454,7 +1458,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   uploads.length = 0;
   version = '2';
   failUploads = 1;
-  await putDoc({ key: 'base:drive:dP', content: base, version: '1' });
+  await putDoc({ key: 'base:drive:uT:dP', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dP', mine, true);
   failOpenDrive = true;
   duringOpen = async () => {
@@ -1475,7 +1479,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
 {
   connectivity.report(false);
   await openDriveA();
-  await syncQueue.enqueue('drive-save', 'dA', 'dřívější neodeslaná verze', true);
+  await syncQueue.enqueue('drive-save', 'dA', 'dřívější neodeslaná verze', true, 'uT');
   const add = db.sync_queue.add.bind(db.sync_queue);
   (db.sync_queue as unknown as { add: unknown }).add = () => Promise.reject(new Error('QuotaExceededError'));
   const ok = await userEdits('Úprava při plném úložišti.');
@@ -1587,7 +1591,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   devP.mergeConflicts = [{ id: 'mck1d2', state: 'gone' }];
   const driveP = JSON.parse(JSON.stringify(work)) as Project;
   driveP.mergeConflicts = [{ id: 'mck1d2', state: 'open', kind: 'text', kept: 'A.', other: 'B.' }];
-  await putDoc({ key: 'cache:drive:dK2b', content: JSON.stringify(devP) });
+  await putDoc({ key: 'cache:drive:uT:dK2b', content: JSON.stringify(devP) });
   connectivity.report(false);
   const qk = new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged() {} }, {
     ...ioK,
@@ -1714,7 +1718,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const theirs = JSON.parse(JSON.stringify(bb)) as Project;
   mine.beatBoard.beats[0].image = 'data:image/png;base64,' + 'A'.repeat(300_000);
   theirs.beatBoard.beats[0].image = 'data:image/png;base64,' + 'B'.repeat(300_000);
-  await putDoc({ key: 'base:drive:dImg', content: JSON.stringify(bb), version: '1' });
+  await putDoc({ key: 'base:drive:uT:dImg', content: JSON.stringify(bb), version: '1' });
   let up = '';
   await deliverDriveSnapshot('dImg', JSON.stringify(mine), { version: async () => '2', read: async () => JSON.stringify(theirs), upload: async (_i: string, c: string) => ((up = c), { version: '3' }) });
   const rec = ((JSON.parse(up) as Project).mergeConflicts ?? []).find((c) => c.kind === 'image');
@@ -1722,7 +1726,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await syncQueue.discard('drive-save', 'dImg');
 
   // D-065: the image can't be stored on the device -> nothing uploaded, the merge isn't finished
-  await putDoc({ key: 'base:drive:dImg2', content: JSON.stringify(bb), version: '1' });
+  await putDoc({ key: 'base:drive:uT:dImg2', content: JSON.stringify(bb), version: '1' });
   const put = db.docs.put.bind(db.docs);
   (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
   let up2 = '';
@@ -1733,9 +1737,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     failed = String((e as Error).message);
   }
   (db.docs as unknown as { put: unknown }).put = put;
-  eq('D-065 Drive: image not storable -> the merge fails (tried again), nothing uploaded, the base unchanged', [failed.includes('obrázku'), up2, (await getDoc('base:drive:dImg2'))?.version], [true, '', '1']);
+  eq('D-065 Drive: image not storable -> the merge fails (tried again), nothing uploaded, the base unchanged', [failed.includes('obrázku'), up2, (await getDoc('base:drive:uT:dImg2'))?.version], [true, '', '1']);
   await syncQueue.discard('drive-save', 'dImg2');
-  await deleteDocs('base:drive:dImg2');
+  await deleteDocs('base:drive:uT:dImg2');
 }
 
 // K2c: more conflicts than records on Drive – the version on Drive kept whole as a copy first
@@ -1746,7 +1750,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const theirs = JSON.parse(JSON.stringify(many)) as Project;
   mine.blocks.forEach((b, i) => (b.text = `LEVÁ${i}`));
   theirs.blocks.forEach((b, i) => (b.text = `PRAVÁ${i}`));
-  await putDoc({ key: 'base:drive:dOv', content: JSON.stringify(many), version: '1' });
+  await putDoc({ key: 'base:drive:uT:dOv', content: JSON.stringify(many), version: '1' });
   const copied: string[] = [];
   let up = '';
   await deliverDriveSnapshot('dOv', JSON.stringify(mine), {
@@ -1791,7 +1795,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const qv = new ProjectStore({ project: () => shownV, changed() {}, setRev(rev) { shownV.rev = rev; }, applyMerged(_s, m) { shownV = m; }, mergeNotice: (t) => void notices.push(t) }, ioV);
   qv.set({ kind: 'drive', fileId: 'dV', folderId: null }, 'Hodnota');
   connectivity.report(true);
-  await putDoc({ key: 'base:drive:dV', content: JSON.stringify(bv), version: '1' });
+  await putDoc({ key: 'base:drive:uT:dV', content: JSON.stringify(bv), version: '1' });
   const { setAuthor } = await import('../src/identity');
   setAuthor('Jana');
   await syncQueue.enqueue('drive-save', 'dV', JSON.stringify(mineV), true);
@@ -1879,7 +1883,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await qd.openDrive('dF8', '', () => false).catch((e) => (errD = e));
   eq('F8: Drive opening overtaken -> nothing bound', [errD instanceof StaleOpen, qd.loc.kind], [true, 'memory']);
   // Offline Drive opening overtaken: nothing bound either
-  await putDoc({ key: 'cache:drive:dF8off', content: JSON.stringify(projectNamed('Off', 'O.')) });
+  await putDoc({ key: 'cache:drive:uT:dF8off', content: JSON.stringify(projectNamed('Off', 'O.')) });
   const qo = new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }, { open: async () => { throw new Error('offline'); } } as never);
   let errO: unknown = null;
   await qo.openDrive('dF8off', 'Off', () => false).catch((e) => (errO = e));
@@ -1899,7 +1903,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let errC2: unknown = null;
   await store.createLocal('F8pozde', undefined, () => calls++ === 0).catch((e) => (errC2 = e));
   eq('F8: createLocal overtaken while writing -> written with its own project, not bound', [errC2 instanceof StaleOpen, where(), (JSON.parse(files.get(pathOf('F8pozde')) ?? '{}') as Project).blocks?.[1]?.text], [true, 'F8b.aidraft.json', 'Nový obsah.']);
-  await deleteDocs('cache:drive:dF8off');
+  await deleteDocs('cache:drive:uT:dF8off');
   new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
 }
 
@@ -2940,6 +2944,110 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   }
   writeGate = null;
   onStat = null;
+}
+
+// D-080: a Drive project's device copy, merge base and saves are an account's.
+{
+  const { setCurrentAccount: setAcc, db: qdb, getDoc: gd, putDoc: pd } = await import('../src/local/db');
+  const F = 'dAcc1';
+  const D0 = JSON.stringify(projectNamed('Sdílený soubor', 'Základ.'));
+  let onDrive = D0;
+  let ver = 1;
+  const uploads: string[] = [];
+  const io = {
+    version: async () => String(ver),
+    read: async () => onDrive,
+    upload: async (_id: string, c: string) => {
+      if (!connectivity.online) throw new Error('offline');
+      onDrive = c;
+      ver++;
+      uploads.push(c);
+      return { version: String(ver) };
+    },
+    open: async () => {
+      if (!connectivity.online) throw new Error('offline');
+      return { file: { name: 'Sdileny.aidraft.json', modifiedTime: new Date().toISOString(), version: String(ver) }, content: onDrive, folderId: 'f' };
+    },
+    copy: async () => ({}),
+  };
+  let shown: Project = projectNamed('nic', 'nic');
+  const st = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged(_s, m) { shown = m; } }, io);
+  const texts = (c: string | undefined) => (c ? (JSON.parse(c) as Project).blocks.map((b) => b.text) : []);
+  let typed = 0;
+  const typeIn = (text: string) => {
+    shown = { ...shown, blocks: [...shown.blocks, { id: `acc${++typed}`, type: 'action', text }] };
+  };
+  const drain = async () => {
+    for (let i = 0; i < 8 && (await qdb.sync_queue.where('key').equals(F).count()); i++) await syncQueue.flush();
+  };
+
+  // A opens online, then edits offline: saved only under A.
+  setAcc('uA');
+  connectivity.report(true);
+  shown = normalizeProject(JSON.parse(await st.openDrive(F)));
+  connectivity.report(false);
+  typeIn('Úprava účtu A.');
+  await st.save();
+  eq('D-080: saved under A – A\'s copy and queued item, nothing without an account', [texts((await gd(`cache:drive:uA:${F}`))?.content).includes('Úprava účtu A.'), (await qdb.sync_queue.where('key').equals(F).toArray()).map((i) => i.uid)], [true, ['uA']]);
+
+  // B signs in on the same device and opens the same file online: Drive's version, never A's unsent copy.
+  setAcc('uB');
+  eq('D-080: another account signed in – A\'s project read-only here', [st.accountLocked, st.readOnly], [true, true]);
+  connectivity.report(true);
+  shown = normalizeProject(JSON.parse(await st.openDrive(F)));
+  eq('D-080: B sees the version on Drive, not A\'s unsent edit', texts(JSON.stringify(shown)).includes('Úprava účtu A.'), false);
+  eq('D-080: A\'s copy and base untouched by B', [texts((await gd(`cache:drive:uA:${F}`))?.content).includes('Úprava účtu A.'), (await gd(`base:drive:uA:${F}`))?.version], [true, '1']);
+  typeIn('Úprava účtu B.');
+  await st.save();
+  await drain();
+  eq('D-080: B\'s save uploaded without A\'s edit; A\'s item still waits', [uploads.length, texts(onDrive).includes('Úprava účtu B.'), texts(onDrive).includes('Úprava účtu A.'), (await qdb.sync_queue.where('key').equals(F).toArray()).map((i) => i.uid)], [1, true, false, ['uA']]);
+
+  // A is back: its snapshot merged against ITS base – B's work stays.
+  setAcc('uA');
+  syncQueue.accountChanged();
+  await drain();
+  eq('D-080: A\'s snapshot delivered merged – both edits on Drive, B\'s base untouched', [texts(onDrive).includes('Úprava účtu A.'), texts(onDrive).includes('Úprava účtu B.'), await qdb.sync_queue.where('key').equals(F).count(), (await gd(`base:drive:uB:${F}`))?.version], [true, true, 0, '2']);
+  eq('D-080: no Drive save without an account was ever queued', (await qdb.sync_queue.toArray()).filter((i) => i.kind === 'drive-save' && !i.uid).length, 0);
+
+  // Signed out with a change typed but not saved yet: saved under A first, then read-only.
+  connectivity.report(false);
+  shown = normalizeProject(JSON.parse(await st.openDrive(F)));
+  typeIn('Rozepsáno před odhlášením.');
+  st.changed();
+  setAcc(null);
+  await wait(50);
+  eq('D-080: signed out – the typed change saved under A, the project read-only', [st.readOnly, (await qdb.sync_queue.where('key').equals(F).toArray()).some((i) => i.uid === 'uA' && texts(i.payload as string).includes('Rozepsáno před odhlášením.'))], [true, true]);
+  const before = await qdb.sync_queue.where('key').equals(F).count();
+  await st.save();
+  eq('D-080: signed out – nothing queued without an account', [(await qdb.sync_queue.where('key').equals(F).count()) - before, (await qdb.sync_queue.toArray()).filter((i) => i.kind === 'drive-save' && !i.uid).length], [0, 0]);
+  setAcc('uA');
+  connectivity.report(true);
+  await drain();
+  eq('D-080: A back – the change saved at sign-out reaches Drive', texts(onDrive).includes('Rozepsáno před odhlášením.'), true);
+
+  // Not signed in: a Drive project is not opened (nothing read or written on the device).
+  setAcc(null);
+  const err = await st.openDrive(F).then(() => null, (e: unknown) => e);
+  eq('D-080: not signed in – a Drive project is not opened', err instanceof Error, true);
+
+  // Rows of earlier versions (no account): the account that owns the earlier data reads them, another never.
+  const G = 'dAcc2';
+  const old = JSON.stringify(projectNamed('Starý', 'Stará neodeslaná práce.'));
+  await pd({ key: `cache:drive:${G}`, content: old });
+  await pd({ key: `base:drive:${G}`, content: D0, version: String(ver) });
+  localStorage.setItem('aidraft.cloud.legacyUid', 'uA');
+  connectivity.report(false);
+  setAcc('uB');
+  const eB = await st.openDrive(G).then((c) => c, () => null);
+  eq('D-080 legacy: another account never reads the earlier copy', eB ? texts(eB).includes('Stará neodeslaná práce.') : false, false);
+  setAcc('uA');
+  const eA = await st.openDrive(G).then((c) => c, () => null);
+  eq('D-080 legacy: the account owning the earlier data opens it offline (taken over)', [eA ? texts(eA).includes('Stará neodeslaná práce.') : false, (await gd(`legacy:drive:${G}`))?.content], [true, 'uA']);
+  eq('D-080 legacy: the earlier rows are never changed', [(await gd(`cache:drive:${G}`))?.content === old, (await gd(`base:drive:${G}`))?.content === D0], [true, true]);
+  localStorage.removeItem('aidraft.cloud.legacyUid');
+  await qdb.sync_queue.where('key').anyOf(F, G).delete();
+  connectivity.report(false);
+  setAcc('uT');
 }
 
 eq('no network request was made', network, 0);
