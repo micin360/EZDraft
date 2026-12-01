@@ -31,7 +31,7 @@ import { db, deleteDocs, getDoc, putDoc } from './local/db';
 import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
-import { localRename, localWrite, outcomeError, type Expect } from './local/localfile';
+import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
 import { merge3, mergeNotice, sameShared, sameWork, type MergeReport } from './local/merge';
 import { addConflicts, copyConflictId, unionConflicts, valueHash } from './conflicts';
 
@@ -63,6 +63,12 @@ export interface StoreHost {
   mergeNotice?(text: string, conflicts: number): void;
   /** Keeps a whole version as its own project (a conflict copy); false = could not. */
   saveConflictCopy?(p: Project, why?: string): Promise<boolean>;
+  /**
+   * The project file is damaged (#27). `offer`: a good earlier version of it is known here (this window
+   * or the device read / wrote it) – the user may replace it (`store.replaceDamaged`); otherwise only
+   * Save as. Called once per damaged content, never under a lock.
+   */
+  fileDamaged?(d: FileDamaged, offer: boolean): void;
   /** The location now holds `content`, written by this device (F6b: the owner's file followed the shared project). */
   fileWritten?(loc: string, content: string): void;
   /** Editing went to another window: end what belongs to the editing window (its live session) before it may start (D-071). */
@@ -431,6 +437,33 @@ class FileBusy extends Error {
   constructor() {
     super('soubor projektu se právě mění jinde – zkusím to znovu');
   }
+}
+/**
+ * The project file is not JSON at all – cut short or emptied (a crash, a full disk, #27). Nothing was
+ * written; the user may replace exactly this content (`token`) after it is kept as a copy.
+ */
+export class FileDamaged extends Error {
+  constructor(
+    readonly where: string,
+    readonly token: DamagedToken,
+  ) {
+    super('soubor projektu je poškozený (useknutý nebo prázdný) – nic se nepřepsalo; nahraďte ho verzí z editoru, nebo použijte Uložit jako…');
+  }
+}
+/** What replacing a damaged project file did (#27). */
+export type ReplaceResult = { kind: 'replaced'; copy: string } | { kind: 'copyfailed'; why: string } | { kind: 'changed' } | { kind: 'stale' };
+/** Content that is a project (as opened); null = not (damaged or another file). */
+function tryParse(s: string): Project | null {
+  try {
+    return parse(s);
+  } catch {
+    return null;
+  }
+}
+/** The local time as a file name part: 2026-12-01 14-03-22. */
+function copyLabel(d = new Date()): string {
+  const p = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
 }
 /** How long a local file waits for another window's write before trying again later (#52). */
 const LOCAL_IO_WAIT_MS = 15_000;
@@ -919,6 +952,8 @@ export class ProjectStore {
         // and less often while it stays full (15 s, 30 s, … up to 5 min).
         // The same for a local file another window is writing or that keeps changing (#52).
         if (e instanceof DeviceStorageError || e instanceof IoBusy || e instanceof FileBusy) this.changed(Math.min(STORAGE_RETRY_MS * 2 ** this.storageRetries++, STORAGE_RETRY_MAX_MS));
+        // A damaged file: never retried by itself – the user is asked once (outside any lock).
+        if (e instanceof FileDamaged) void this.offerDamaged(e);
         return false;
       } finally {
         this.saving = null;
@@ -943,6 +978,99 @@ export class ProjectStore {
   async saveCurrent(still: () => boolean = () => true): Promise<boolean> {
     if (this.saving) await this.saving.catch(() => false);
     return still() ? this.save() : false;
+  }
+
+  /** Damaged contents already offered for replacing (asked once each, #27). */
+  private damagedAsked = new Set<string>();
+
+  /** Tells the host about a damaged project file once per content; offered for replacing only when a good earlier version is known here. */
+  private async offerDamaged(d: FileDamaged) {
+    const key = `${d.where}|${d.token.mtime}|${d.token.len}|${d.token.hash}`;
+    if (this.damagedAsked.has(key) || !this.host.fileDamaged) return;
+    this.damagedAsked.add(key);
+    const lk = `local:${d.where}`;
+    const mine = this.bases.get(lk);
+    const offer = !!(mine && tryParse(mine.content)) || !!(await getDoc(`base:${lk}`).then((r) => r?.content && tryParse(r.content)).catch(() => false));
+    if (this.loc.kind === 'local' && `${this.loc.dir}/${this.loc.file}` === d.where) this.host.fileDamaged(d, offer);
+  }
+
+  /**
+   * Replaces the damaged project file with the open project, after the user agreed (#27): only exactly
+   * the damaged content reported (the app's command checks it under the OS lock), kept first as a copy
+   * next to it. Another app instance's newer version known on this device is merged in first – its
+   * changes are never dropped. `changed`: the file changed meanwhile (saved as usual instead).
+   */
+  async replaceDamaged(d: FileDamaged): Promise<ReplaceResult> {
+    while (this.renaming || this.saving) {
+      if (this.renaming) await this.renaming;
+      if (this.saving) await this.saving.catch(() => false);
+    }
+    const loc = this.loc;
+    if (loc.kind !== 'local' || `${loc.dir}/${loc.file}` !== d.where) return { kind: 'stale' };
+    if (this.native === false || !d.token.hash) return { kind: 'copyfailed', why: 'na tomto zařízení to aplikace neumí' };
+    const { dir, file } = loc;
+    const lk = `local:${dir}/${file}`;
+    const key = `base:${lk}`;
+    const r = await this.localIo(dir, file, async () => {
+      const snapshot = this.host.project();
+      snapshot.rev = { updatedAt: Date.now(), version: (snapshot.rev?.version ?? 0) + 1 };
+      this.host.setRev(snapshot.rev);
+      let toWrite = snapshot;
+      const mine = this.bases.get(lk);
+      const shared = await getDoc(key);
+      const minePrj = mine && tryParse(mine.content);
+      const sharedPrj = shared?.content && shared.content !== mine?.content ? tryParse(shared.content) : null;
+      if (minePrj && sharedPrj) {
+        const res = merge3(minePrj, snapshot, sharedPrj, { by: authorTag() });
+        try {
+          await storeDeviceOnly(res.report);
+        } catch {
+          // Its losing values can't be kept on the device: the other version kept whole as a copy instead (D-065).
+          if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(sharedPrj, IMAGE_COPY_WHY))) throw new DeviceStorageError('druhou verzi se nepodařilo uložit');
+        }
+        toWrite = res.project;
+        const more = this.host.applyMerged(snapshot, toWrite) || undefined;
+        if (more?.deviceOnly.length) await storeDeviceOnly(more).catch(() => undefined);
+        if (res.report.total || more?.total) this.notice('file', res.report.total + (more?.total ?? 0), res.report.deviceOnly.length);
+      }
+      const text = JSON.stringify(toWrite);
+      const out = await localWrite(dir, file, text, { kind: 'damaged', ...d.token, label: copyLabel() });
+      const why = outcomeError(out);
+      if (why) throw new Error(why);
+      switch (out.kind) {
+        case 'written':
+          this.bases.set(lk, { content: text, version: out.mtime });
+          await putDoc({ key, content: text, version: out.mtime });
+          return { kind: 'replaced', copy: out.copy ?? '', text } as const;
+        case 'changed':
+        case 'damaged':
+          return { kind: 'changed' } as const;
+        case 'copyfailed':
+          return { kind: 'copyfailed', why: out.why } as const;
+        case 'missing':
+          throw new FileMissing();
+        case 'busy':
+          throw new FileBusy();
+        case 'unsupported':
+          this.native = false;
+          return { kind: 'copyfailed', why: 'na tomto zařízení to aplikace neumí' } as const;
+        default:
+          throw new Error(`neočekávaná odpověď (${out.kind})`);
+      }
+    });
+    if (r.kind === 'replaced') {
+      this.fileWritten(loc, r.text);
+      if (this.loc === loc) {
+        this.pending = false;
+        this.savedAt = Date.now();
+        this.error = null;
+        this.host.changed();
+      }
+      return { kind: 'replaced', copy: r.copy };
+    }
+    // Changed meanwhile (repaired, or damaged otherwise – asked again then): saved as usual.
+    if (r.kind === 'changed' && this.loc === loc) void this.save();
+    return r;
   }
 
   /** Runs `fn` under the short lock of a local file between windows (#52); without locks directly (as before). */
@@ -973,6 +1101,8 @@ export class ProjectStore {
           throw new FileMissing();
         case 'busy':
           throw new FileBusy();
+        case 'damaged':
+          throw new FileDamaged(`${dir}/${file}`, { mtime: r.mtime, len: r.len, hash: r.hash });
         case 'unsupported':
           this.native = false;
           break;
@@ -980,9 +1110,20 @@ export class ProjectStore {
           throw new Error(`neočekávaná odpověď (${r.kind})`);
       }
     }
-    const { writeTextFile, exists } = await import('@tauri-apps/plugin-fs');
+    const { writeTextFile, readTextFile, exists } = await import('@tauri-apps/plugin-fs');
     if (expect.kind !== 'absent' && !(await exists(path))) throw new FileMissing();
     if (expect.kind === 'mtime' && (await fsMtime(path)) !== expect.mtime) return null;
+    if (expect.kind !== 'absent') {
+      // The same checks as the app's command (D-075): never over another file; a damaged one reported (#27).
+      const there = await readTextFile(path);
+      let json: unknown;
+      try {
+        json = JSON.parse(there);
+      } catch {
+        throw new FileDamaged(`${dir}/${file}`, { mtime: await fsMtime(path), len: there.length, hash: '' });
+      }
+      if (!json || typeof json !== 'object' || !Array.isArray((json as { blocks?: unknown }).blocks)) throw new Error(outcomeError({ kind: 'notproject' })!);
+    }
     await writeTextFile(path, text, expect.kind === 'absent' ? { createNew: true } : { create: false });
     return fsMtime(path);
   }
@@ -1017,21 +1158,25 @@ export class ProjectStore {
         const shared = await getDoc(key);
         // This window's own base; none (e.g. restored from the backup at start-up) -> the device's, as before.
         const mine = this.bases.get(lk);
-        const base = mine ?? (shared?.content && shared.version ? { content: shared.content, version: shared.version } : null);
+        const known = mine ?? (shared?.content && shared.version ? { content: shared.content, version: shared.version } : null);
+        // A base that isn't a project (recorded from a damaged file by an older version) can't be merged
+        // against: as if none – a file there is then never overwritten unseen (#27).
+        const base = known && tryParse(known.content) ? known : null;
         const there = await exists(path);
         // The file this window read or wrote is gone (renamed in another window, moved, deleted): never
         // re-created unseen – the project would split into two files (#52). Kept here and in the backup.
         if (!there && (mine || this.movedAway.has(localLockKey(dir, file)))) throw new FileMissing();
         /** The file's time the content to write was decided against (null: nothing to compare). */
         let seen: string | null = null;
-        if (raced && !base && there) {
+        if ((raced || (known && !base)) && !base && there) {
           // No base to merge against and another instance just wrote the file: its version kept whole
           // as a conflict copy (D-065) before this one replaces it – never overwritten unseen (G4).
-          const disk = await readTextFile(path);
-          if (!sameShared(parse(disk), toWrite)) {
-            if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk)))) throw new FileBusy();
-          }
+          // A damaged file: nothing to keep here – the command reports it (#27).
           seen = await fsMtime(path);
+          const disk = tryParse(await readTextFile(path));
+          if (disk && !sameShared(disk, toWrite)) {
+            if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(disk))) throw new FileBusy();
+          }
         }
         if (base?.version && base.content && there) {
           const now = await fsMtime(path);
@@ -1042,7 +1187,8 @@ export class ProjectStore {
           if (now !== base.version || otherWindow) {
             const disk = await readTextFile(path);
             // Only a real difference is merged and reported (not e.g. another window saving the same content).
-            if (disk !== base.content && !sameShared(parse(disk), toWrite)) {
+            // A file that isn't a project (damaged, #27) is never merged: the command reports it.
+            if (disk !== base.content && tryParse(disk) && !sameShared(parse(disk), toWrite)) {
               const snapshot = toWrite;
               const res = merge3(parse(base.content), snapshot, parse(disk), { by: authorTag() });
               toWrite = res.project;
@@ -1267,7 +1413,8 @@ export class ProjectStore {
       // Recorded BEFORE binding: nothing may wait between binding the store to the file and loading
       // its content (main.ts) – a save in between would write the open project into this file. An
       // overtaken opening (F8) records only what really is in the file (harmless for other windows).
-      await putDoc({ key: `base:local:${dir}/${file}`, content, version });
+      // A file that isn't a project (damaged, #27) never replaces the device's last good version.
+      if (tryParse(content)) await putDoc({ key: `base:local:${dir}/${file}`, content, version });
       return { content, version };
     };
     // Read under the file's short lock (#52: never in the middle of another window's write or rename);
@@ -1276,7 +1423,7 @@ export class ProjectStore {
     // Bound only after the lock (no wait between binding and loading the content, see above).
     if (still && !still()) throw new StaleOpen();
     this.set({ kind: 'local', dir, file }, projectNameFromFile(file));
-    this.bases.set(`local:${dir}/${file}`, { content, version });
+    if (tryParse(content)) this.bases.set(`local:${dir}/${file}`, { content, version });
     this.fileOpened(content);
     return content;
   }

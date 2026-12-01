@@ -33,7 +33,7 @@ import { CloudController } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { OpenedFile } from './fileio';
-import { Location, LOCKED_MSG, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, recordWrote, StaleOpen, StoreSnapshot, storeDeviceOnly } from './store';
+import { FileDamaged, Location, LOCKED_MSG, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, recordWrote, StaleOpen, StoreSnapshot, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -462,6 +462,8 @@ const store: ProjectStore = new ProjectStore({
   mergeNotice: (text, conflicts) => showNotice(text, conflicts),
   // The owner's file now holds this content: the shared project may count it as synchronised (F6b).
   fileWritten: (loc, content) => cloud.noteFile(loc, content),
+  // The project file is damaged (#27): replaced only when the user agrees, after a copy is kept.
+  fileDamaged: (d, offer) => void askReplaceDamaged(d, offer),
   lockChanged: () => applyReadOnly(),
   // Editing went to another window: its live copy is that window's – this session ends before it starts
   // (never two owner sessions, D-071).
@@ -1378,6 +1380,26 @@ async function cmdSave() {
 }
 
 /** Soubor → Uložit jako → lokální disk / Google Disk: the project moves there. */
+/** The project file is damaged (#27): replace it with the editor's version (a copy kept first), or Save as. */
+async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
+  const saveAs = async (why: string) => {
+    if (await ask(`${why}\n\nUložit projekt jinam?`, { ok: 'Uložit jako…', cancel: 'Zrušit' })) await cmdSaveAs('local');
+  };
+  if (!offer) return saveAs('Soubor projektu je poškozený (useknutý nebo prázdný) a nic se do něj neuložilo. Vaše práce je v tomto okně a v záloze.');
+  const yes = await ask(
+    'Soubor projektu je poškozený (useknutý nebo prázdný), proto se do něj nic neuložilo. Vaše práce je v tomto okně a v záloze.\n\nNahradit soubor verzí z editoru? Poškozený soubor se předtím uschová vedle něj jako kopie (.txt).',
+    { ok: 'Nahradit', cancel: 'Zrušit' },
+  );
+  if (!yes) return;
+  try {
+    const r = await store.replaceDamaged(d);
+    if (r.kind === 'replaced') void notify(`Projekt je uložený. Poškozený soubor je uschovaný vedle něj jako „${r.copy}“.`);
+    else if (r.kind === 'copyfailed') await saveAs(`Poškozený soubor se nepodařilo uschovat (${r.why}), proto se nepřepsal.`);
+  } catch (e) {
+    void notify(`Projekt se nepodařilo uložit.\n${errMsg(e)}`);
+  }
+}
+
 async function cmdSaveAs(target: 'local' | 'drive') {
   if (target === 'drive' && !cloud.hasDrive) {
     return void notify(cloud.user ? 'Povolte přístup ke Google Disku (účet vpravo nahoře).' : 'Pro ukládání na Google Disk se přihlaste účtem Google (vpravo nahoře).');
