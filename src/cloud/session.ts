@@ -13,7 +13,7 @@ import type { Block, Project } from '../types';
 import { CanvasCollection, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
 import { clientId, NoAccessError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
-import { db, deleteDocs, deviceId, getDoc, updateDoc } from '../local/db';
+import { copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, legacyCopyKey, legacyShareKey, ownsLegacy, shareKey, updateDoc, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 
@@ -29,10 +29,11 @@ const CHUNK_BYTES = 700_000;
 // ------------------------------------------------------------------ outbox delivery for 'yjs'
 
 /**
- * A connected session of this window: its transport, its document and whether its role may write
- * (a viewer's session never delivers: the items stay queued for a session that may – issue #59).
+ * A connected session of this window: its transport, its document, whether its role may write (a
+ * viewer's session never delivers: the items stay queued for a session that may – issue #59) and its
+ * account (only that account's items are delivered – issue #63).
  */
-export type LiveSession = { t: Transport; doc: Y.Doc; canWrite: boolean };
+export type LiveSession = { t: Transport; doc: Y.Doc; canWrite: boolean; uid: string };
 const live = new Map<string, LiveSession>();
 
 const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -46,7 +47,9 @@ const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8
  *    queue (issue #49). A duplicate document is harmless: Yjs updates are idempotent;
  *  - what was sent is applied to this window's document: items queued by another window would
  *    otherwise never show here (the transport skips the documents it sent itself);
- *  - a session without the right to write (viewer) never delivers: NotReady keeps the items (#59).
+ *  - a session without the right to write (viewer) never delivers: NotReady keeps the items (#59);
+ *  - nor does a session of another account: an edit is sent only under the account that made it (#63).
+ *    The queue hands over the items of one account at a time.
  */
 export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueHandler {
   return async (items) => {
@@ -55,6 +58,7 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
     if (!l || !t?.sendBatch) throw new NotReady();
     // Never "delivered" by a viewer: the items would be removed without reaching the server (#59).
     if (!l.canWrite) throw new NotReady('Projekt je otevřený jen pro čtení – změny počkají na právo úprav.');
+    if (items.some((i) => itemOwner(i) !== l.uid)) throw new NotReady('Změny jiného účtu – odešlou se, až se přihlásí.');
     const attempt = randomHex(4);
     // Chronological order is kept; consecutive updates are merged into ≤ 700 kB chunks.
     const out: { id: string; update: Uint8Array }[] = [];
@@ -84,6 +88,9 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
 }
 
 syncQueue.register('yjs', yjsDelivery(live, clientId), { exclusive: true });
+
+/** The queue item is the account's (an earlier version's item: if the account owns that data). */
+const mine = (i: QueueItem, uid: string) => itemOwner(i) === uid;
 
 // ------------------------------------------------------------------ session
 
@@ -119,6 +126,8 @@ export class CollabSession {
   private rowTag: string | null = null;
   private writes = 0;
   private readonly tagBase = `${clientId}:${randomHex(4)}`;
+  /** The account: the local copy and the queued edits are its own (issue #63). */
+  private readonly uid: string;
 
   constructor(
     private transport: Transport,
@@ -129,10 +138,11 @@ export class CollabSession {
     private pid: string | null = null,
   ) {
     this.me = me;
+    this.uid = me.uid;
     this.engine.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {
-          if (this.canWrite) void syncQueue.enqueue('yjs', this.pid!, u);
+          if (this.canWrite) void syncQueue.enqueue('yjs', this.pid!, u, false, this.uid);
         } else this.transport.send(u);
       } else if (origin === REMOTE_ORIGIN) this.scheduleRemote();
       // Never after stop(): its final write is the last one (a copy deleted afterwards stays deleted).
@@ -154,10 +164,18 @@ export class CollabSession {
 
   // ------------------------------------------------------------------ local copy
 
-  /** Loads the local copy of the shared document. Returns true when there is one. */
+  /**
+   * Loads this account's local copy of the shared document (an earlier version's copy for the account
+   * that owns that data – read only, the copy is then written under the account). True = there is one.
+   */
   async loadPersisted(): Promise<boolean> {
     if (!this.pid) return false;
-    const row = await getDoc(`y:${this.pid}`);
+    let row = await getDoc(copyKey(this.uid, this.pid));
+    if (!row && ownsLegacy(this.uid)) {
+      row = await getDoc(legacyCopyKey(this.pid));
+      // Never "the same row": the account's copy is written for the first time (merged, see persist).
+      if (row) row = { ...row, version: undefined };
+    }
     if (this.stopped) return false; // stopped while reading: nothing is applied or written back
     this.hasState = true;
     if (!row?.state) return false;
@@ -186,7 +204,7 @@ export class CollabSession {
     const sv = Y.encodeStateVector(doc); // of the same moment as `mine`
     const tag = `${this.tagBase}:${++this.writes}`;
     let merged = false;
-    const ok = await updateDoc(`y:${this.pid}`, (old) => {
+    const ok = await updateDoc(copyKey(this.uid, this.pid), (old) => {
       // Written by another window since (issue #49): what only that copy has is kept – in the stored
       // bytes only, never applied to this document (a push from the editor would delete what it doesn't show).
       if (!old?.state || (this.rowTag !== null && old.version === this.rowTag)) return { state: mine, version: tag };
@@ -210,20 +228,23 @@ export class CollabSession {
   }
 
   /**
-   * Sharing ended (guest, issue #60): what this device has of the shared document – the local copy,
-   * the queued updates and what an earlier attempt kept – is stored as `gone:<pid>` in ONE transaction,
-   * before forget() removes the copy and the queue. Returns that state (null = there is nothing);
-   * throws when it could not be read or stored – then nothing may be forgotten.
+   * Sharing ended (guest, issue #60): what this device has of the account's shared document – the local
+   * copy, the queued updates and what an earlier attempt kept – is stored as `gone:<uid>:<pid>` in ONE
+   * transaction, before forget() removes the copy and the queue. Returns that state (null = there is
+   * nothing); throws when it could not be read or stored – then nothing may be forgotten.
    */
-  static async rescue(pid: string, title: string): Promise<Uint8Array | null> {
+  static async rescue(pid: string, uid: string, title: string): Promise<Uint8Array | null> {
     let state: Uint8Array | null = null;
+    const legacy = ownsLegacy(uid);
     await db.transaction('rw', db.docs, db.sync_queue, async () => {
       const parts: Uint8Array[] = [];
-      const kept = await db.docs.get(`gone:${pid}`);
+      const kept = await db.docs.get(goneKey(uid, pid));
       if (kept?.state) parts.push(kept.state);
-      const copy = await db.docs.get(`y:${pid}`);
+      const copy = await db.docs.get(copyKey(uid, pid));
       if (copy?.state) parts.push(copy.state);
-      const queued = (await db.sync_queue.where('key').equals(pid).toArray()).filter((i) => i.kind === 'yjs').sort((a, b) => a.seq! - b.seq!);
+      const old = legacy ? await db.docs.get(legacyCopyKey(pid)) : undefined;
+      if (old?.state) parts.push(old.state);
+      const queued = (await db.sync_queue.where('key').equals(pid).toArray()).filter((i) => i.kind === 'yjs' && mine(i, uid)).sort((a, b) => a.seq! - b.seq!);
       for (const it of queued) if (it.payload instanceof Uint8Array) parts.push(it.payload);
       if (!parts.length) return;
       let merged: Uint8Array;
@@ -242,16 +263,21 @@ export class CollabSession {
         merged = Y.encodeStateAsUpdate(d);
         d.destroy();
       }
-      await db.docs.put({ key: `gone:${pid}`, state: merged, info: { title, at: Date.now() }, updatedAt: Date.now() });
+      await db.docs.put({ key: goneKey(uid, pid), state: merged, info: { title, at: Date.now() }, updatedAt: Date.now() });
       state = merged;
     });
     return state;
   }
 
-  /** Forgets the local copy (sharing ended) – and the "canvas unknown" marks of the project. */
-  static async forget(pid: string) {
-    await syncQueue.discard('yjs', pid);
-    await deleteDocs(`y:${pid}`, `share:${pid}`, `synced:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
+  /**
+   * Forgets the account's local copy, cached share info and queued edits (sharing ended) – with the
+   * earlier versions' ones if they are the account's – and the project's "canvas unknown" marks. Another
+   * account's data is never removed (it learns about the end itself, #63).
+   */
+  static async forget(pid: string, uid: string) {
+    await syncQueue.discard('yjs', pid, (i) => mine(i, uid));
+    const legacy = ownsLegacy(uid) ? [legacyCopyKey(pid), legacyShareKey(pid)] : [];
+    await deleteDocs(copyKey(uid, pid), shareKey(uid, pid), ...legacy, `synced:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
   }
 
   // ------------------------------------------------------------------ connection
@@ -290,13 +316,13 @@ export class CollabSession {
       // Everything we have that the server doesn't (offline edits, lost queue entries …).
       const missing = Y.encodeStateAsUpdate(this.engine.doc, Y.encodeStateVector(server));
       server.destroy();
-      if (this.canWrite && missing.length > 2) await syncQueue.enqueue('yjs', this.pid, missing);
+      if (this.canWrite && missing.length > 2) await syncQueue.enqueue('yjs', this.pid, missing, false, this.uid);
       // Stopped while queueing (D-033): stop the transport, never register as live.
       if (this.stopped) {
         await this.transport.stop().catch(() => undefined);
         throw new Error('Relace byla ukončena.');
       }
-      live.set(this.pid, { t: this.transport, doc: this.engine.doc, canWrite: this.canWrite });
+      live.set(this.pid, { t: this.transport, doc: this.engine.doc, canWrite: this.canWrite, uid: this.uid });
       this.hasState = true;
       syncQueue.flushSoon();
       void this.persist();

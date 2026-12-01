@@ -32,7 +32,7 @@ import {
   shareLink,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
-import { db, deleteDocs, getDoc, putDoc } from '../local/db';
+import { claimLegacy, copyKey, db, deleteDocs, getDoc, legacyShareKey, ownsLegacy, putDoc, shareKey } from '../local/db';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
 import { MenuItem, showContextMenu } from '../contextmenu';
@@ -266,7 +266,10 @@ export class CloudController {
     let first = true;
     try {
       await watchUser((u) => {
-        this.user = u;
+        // Another account now (signed in / out here or in another window): this account's session ends –
+        // nothing of it may continue under the new one (#63).
+        if (this.session && !this.info?.local && u?.uid !== this.user?.uid) void this.leave();
+        this.setUser(u);
         this.renderAccount();
         this.renderStatus();
         if (u && first) void this.reconnect();
@@ -275,6 +278,18 @@ export class CloudController {
     } catch (e) {
       this.setStatus('error', errMsg(e));
     }
+  }
+
+  /** The signed-in account; the first one after the update owns the earlier versions' data (#63). */
+  private setUser(u: CloudUser | null) {
+    this.user = u;
+    if (u) claimLegacy(u.uid);
+  }
+
+  /** Cached share info + role of the account (an earlier version's row only for its owner, #63). */
+  private async cachedShare(uid: string, pid: string) {
+    const row = (await getDoc(shareKey(uid, pid))) ?? (ownsLegacy(uid) ? await getDoc(legacyShareKey(pid)) : undefined);
+    return row?.info as { info: CloudProjectInfo; role: Role } | undefined;
   }
 
   /** Reopens the live copy of the open project (owner) or a colleague's project after a restart. */
@@ -329,9 +344,15 @@ export class CloudController {
       return (await listCloudProjects(this.user)).filter((p) => p.owner !== uid);
     } catch {
       try {
-        const rows = await db.docs.where('key').startsWith('share:').toArray();
+        // Only this account's rows (and an earlier version's, if they are its own) – never another's (#63).
+        const legacy = ownsLegacy(uid);
+        const rows = (await db.docs.where('key').startsWith('share:').toArray()).filter((r) =>
+          r.key.startsWith(`share:${uid}:`) || (legacy && !r.key.slice(6).includes(':')),
+        );
+        const seen = new Set<string>();
         return rows
           .map((r) => (r.info as { info: CloudProjectInfo } | undefined)?.info)
+          .filter((p) => !!p && !seen.has(p.id) && !!seen.add(p.id))
           .filter((p): p is CloudProjectInfo => !!p && p.owner !== uid);
       } catch {
         return [];
@@ -459,12 +480,13 @@ export class CloudController {
         const pid = this.info?.pid;
         const own = this.info?.role === 'owner';
         const title = this.info?.title ?? '';
+        const uid = this.user?.uid;
         // The session's project is the open one (no other project loaded since): it keeps the content.
         const showing = this.belongs();
         const loads = this.loads;
         const req = this.requests;
         void this.leave().then(() => {
-          if (pid) void this.sharedGone(pid, own, title, showing, () => this.loads === loads && this.requests === req);
+          if (pid && uid) void this.sharedGone(pid, uid, own, title, showing, () => this.loads === loads && this.requests === req);
         });
       },
     };
@@ -569,13 +591,13 @@ export class CloudController {
     let copied = false;
     try {
       // Share info: from the server when possible, otherwise the cached copy (offline).
-      const cached = (await getDoc(`share:${pid}`))?.info as { info: CloudProjectInfo; role: Role } | undefined;
+      const cached = await this.cachedShare(user.uid, pid);
       let info: CloudProjectInfo;
       let role: Role;
       try {
         if (!connectivity.online) throw new Error('offline');
         ({ info, role } = await joinCloudProject(user, pid));
-        await putDoc({ key: `share:${pid}`, info: { info, role } });
+        await putDoc({ key: shareKey(user.uid, pid), info: { info, role } });
       } catch (e) {
         // Gone / no access: decided by the server. Anything else (offline, a lost connection): the cached copy.
         if (e instanceof SharedGoneError || e instanceof NoAccessError) throw e;
@@ -680,12 +702,12 @@ export class CloudController {
       // A stale opening never touches the newer session or the project open now.
       if (!live()) return this.stale(s);
       await this.leave();
-      if (dropCopy) await deleteDocs(`y:${pid}`);
+      if (dropCopy) await deleteDocs(copyKey(user.uid, pid));
       // Only a project that no longer exists is forgotten (#60) – what this device kept of it is opened
       // instead (the user wanted to open it). No access now = nothing forgotten.
       if (e instanceof SharedGoneError) {
         const loadsNow = this.loads;
-        await this.sharedGone(pid, own, '', false, () => this.loads === loadsNow && this.requests === req);
+        await this.sharedGone(pid, user.uid, own, '', false, () => this.loads === loadsNow && this.requests === req);
       }
       else void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
       return false;
@@ -845,28 +867,28 @@ export class CloudController {
 
   /**
    * The shared copy no longer exists on the server. Owner: the file has the project – the local copy is
-   * forgotten. Guest (#60): the local copy and the unsent queue are kept as `gone:<pid>` first (nothing
+   * forgotten. Guest (#60): the local copy and the unsent queue are kept as `gone:<uid>:<pid>` first (nothing
    * is forgotten when that fails) and shown as an unsaved project – `showing` = the session's project is
    * the open one (changed in place), otherwise it is loaded (an opening the user asked for); only while
    * `still()` holds (no other project loaded or opened meanwhile, D-033) – otherwise it stays stored.
    */
-  private async sharedGone(pid: string, own: boolean, title = '', showing = false, still: () => boolean = () => false) {
+  private async sharedGone(pid: string, uid: string, own: boolean, title = '', showing = false, still: () => boolean = () => false) {
     if (own) {
-      await CollabSession.forget(pid);
+      await CollabSession.forget(pid, uid);
       // Sharing ended elsewhere – keep working with the project file (only if it is still open).
       if (this.host.project().share?.pid === pid) this.host.setShare(null);
       return;
     }
-    const cached = (await getDoc(`share:${pid}`))?.info as { info?: CloudProjectInfo } | undefined;
+    const cached = await this.cachedShare(uid, pid);
     const name = title || cached?.info?.title || 'Sdílený projekt';
     let state: Uint8Array | null;
     try {
-      state = await CollabSession.rescue(pid, name);
+      state = await CollabSession.rescue(pid, uid, name);
     } catch {
       void notify('Sdílení tohoto projektu skončilo (vlastník ho ukončil). Vaše neodeslané úpravy se nepodařilo zachránit do nového úložiště, proto zůstávají v zařízení beze změny. Otevřený projekt si uložte přes Soubor → Uložit jako.');
       return;
     }
-    await CollabSession.forget(pid);
+    await CollabSession.forget(pid, uid);
     let kept: Project | null = null;
     if (state) {
       const eng = new SyncEngine();
@@ -938,6 +960,8 @@ export class CloudController {
     );
     if (!ok) return;
     const pid = info.pid;
+    const uid = this.user?.uid;
+    if (!uid) return;
     // The live copy is deleted first: only then are the project's share and the local copy dropped –
     // a failure leaves everything as it was (#60).
     if (!connectivity.online) return void notify('Ukončit sdílení jde jen s připojením k internetu – živá kopie se musí smazat z Firebase.');
@@ -950,7 +974,7 @@ export class CloudController {
       return;
     }
     this.host.setShare(null);
-    await CollabSession.forget(pid);
+    await CollabSession.forget(pid, uid);
     if (this.dlg.open) this.dlg.close();
   }
 
@@ -1031,7 +1055,7 @@ export class CloudController {
 
   private async doSignIn() {
     try {
-      this.user = await signIn();
+      this.setUser(await signIn());
       this.renderAccount();
       await this.watch();
     } catch (e) {
@@ -1042,7 +1066,7 @@ export class CloudController {
   private async doSignOut() {
     await this.leave();
     await signOutUser().catch(() => undefined);
-    this.user = null;
+    this.setUser(null);
     this.host.stateChanged();
     this.renderAccount();
   }

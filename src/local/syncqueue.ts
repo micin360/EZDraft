@@ -91,12 +91,12 @@ export class SyncQueue {
    * (a full snapshot makes them obsolete – e.g. a Drive save). False = it could not be stored
    * (IndexedDB full / unavailable) – nothing was replaced.
    */
-  async enqueue(kind: QueueKind, key: string, payload: Uint8Array | string, coalesce = false): Promise<boolean> {
+  async enqueue(kind: QueueKind, key: string, payload: Uint8Array | string, coalesce = false, uid?: string): Promise<boolean> {
     let ok = true;
     try {
       await db.transaction('rw', db.sync_queue, async () => {
-        if (coalesce) await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind).delete();
-        await db.sync_queue.add({ kind, key, payload, timestamp: Date.now(), attempts: 0 });
+        if (coalesce) await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && i.uid === uid).delete();
+        await db.sync_queue.add({ kind, key, payload, timestamp: Date.now(), attempts: 0, ...(uid ? { uid } : {}) });
       });
     } catch {
       ok = false; // IndexedDB unavailable: the caller decides (a project file still has the change)
@@ -107,19 +107,24 @@ export class SyncQueue {
     return ok;
   }
 
-  /** Pending items for a target (e.g. the newest Drive snapshot). */
-  async pendingFor(kind: QueueKind, key: string): Promise<QueueItem[]> {
+  /**
+   * Pending items for a target (e.g. the newest Drive snapshot); `uid` given = only that account's
+   * items (undefined = the items without an account – an earlier version's).
+   */
+  async pendingFor(kind: QueueKind, key: string, ...uid: [string | undefined] | []): Promise<QueueItem[]> {
     try {
-      return (await db.sync_queue.where('key').equals(key).toArray()).filter((i) => i.kind === kind).sort((a, b) => a.seq! - b.seq!);
+      return (await db.sync_queue.where('key').equals(key).toArray())
+        .filter((i) => i.kind === kind && (!uid.length || i.uid === uid[0]))
+        .sort((a, b) => a.seq! - b.seq!);
     } catch {
       return [];
     }
   }
 
-  /** Drops everything for a target (e.g. sharing ended). */
-  async discard(kind: QueueKind, key: string) {
+  /** Drops everything for a target (e.g. sharing ended); `which` = only the items it accepts. */
+  async discard(kind: QueueKind, key: string, which: (i: QueueItem) => boolean = () => true) {
     try {
-      await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind).delete();
+      await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && which(i)).delete();
     } catch {
       /* ignore */
     }
@@ -168,10 +173,10 @@ export class SyncQueue {
     this.status.flushing = true;
     this.emit();
 
-    // Chronological groups per target, in the order of their oldest item.
+    // Chronological groups per target and account (#63), in the order of their oldest item.
     const groups = new Map<string, QueueItem[]>();
     for (const it of items) {
-      const g = `${it.kind}\u0000${it.key}`;
+      const g = `${it.kind}\u0000${it.key}\u0000${it.uid ?? ''}`;
       if (!groups.has(g)) groups.set(g, []);
       groups.get(g)!.push(it);
     }
@@ -188,7 +193,7 @@ export class SyncQueue {
         waiting += group.length;
         continue;
       }
-      const r = h.opts.exclusive ? await this.exclusive(kind, key, h.fn) : await this.deliver(h.fn, group);
+      const r = h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn) : await this.deliver(h.fn, group);
       if (r === 'notReady') {
         notReady = true;
         waiting += group.length;
@@ -208,10 +213,13 @@ export class SyncQueue {
     }
   }
 
-  /** Delivers a target under its lock, with the items queued NOW (another window may have sent some). */
-  private async exclusive(kind: QueueKind, key: string, fn: QueueHandler): Promise<Result> {
+  /**
+   * Delivers a target's items of one account under the target's lock, with the items queued NOW
+   * (another window may have sent some).
+   */
+  private async exclusive(kind: QueueKind, key: string, uid: string | undefined, fn: QueueHandler): Promise<Result> {
     const go = async (): Promise<Result> => {
-      const items = await this.pendingFor(kind, key);
+      const items = await this.pendingFor(kind, key, uid);
       return items.length ? this.deliver(fn, items) : 'ok';
     };
     if (!this.locks) return go();

@@ -540,11 +540,11 @@ const seeded = (pr: Project) => {
 };
 async function cacheShare(pid: string, role: 'owner' | 'editor' | 'viewer') {
   const info = { id: pid, title: 'Sdílený film', owner: role === 'owner' ? 'u1' : 'u2', ownerName: 'Jan', link: 'edit', updatedAt: 0 };
-  await putDoc({ key: `share:${pid}`, info: { info, role } });
+  await putDoc({ key: `share:u1:${pid}`, info: { info, role } });
 }
 /** The shared document as stored on this device (y:<pid>) – its real content. */
 async function stored(pid: string) {
-  const row = await getDoc(`y:${pid}`);
+  const row = await getDoc(`y:u1:${pid}`);
   if (!row?.state) return null;
   const d = new Y.Doc();
   Y.applyUpdate(d, row.state as Uint8Array);
@@ -574,7 +574,7 @@ connectivity.report(false); // A–D: offline, opened from the local copy
 {
   const pid = 'pA';
   const S = seeded(sharedProject());
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'editor');
   showOtherProject();
   const before = await stored(pid);
@@ -613,7 +613,7 @@ connectivity.report(false); // A–D: offline, opened from the local copy
   for (let i = 0; i < 60; i++) pr.beatBoard.beats.push({ id: `k${i}`, title: `K${i}`, text: '', color: '', laneId: 'lane1', start: i, length: 4, comments: [] });
   pr.beatBoard.canvas = { pos: { k0: { x: 1, y: 1 } }, type: {} };
   const S = seeded(pr);
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'editor');
   showOtherProject();
   await ctrl.openCloud(pid);
@@ -646,7 +646,7 @@ connectivity.report(false); // A–D: offline, opened from the local copy
 // as last synchronised, and the file as this device wrote it (tests from before F6b set them).
 const { workPrint } = await import('../src/cloud/ownersync');
 async function trust(pid: string) {
-  const row = await getDoc(`y:${pid}`);
+  const row = await getDoc(`y:u1:${pid}`);
   const e = new SyncEngine();
   if (row?.state) Y.applyUpdate(e.doc, row.state);
   await putDoc({ key: `synced:${pid}`, content: workPrint(e.read(newProject())), version: fileLoc! });
@@ -660,7 +660,7 @@ async function trust(pid: string) {
   pr.beatBoard.beats.push({ id: 'k', title: 'K', text: '', color: '', laneId: 'lane1', start: 2, length: 4, comments: [] });
   pr.beatBoard.canvas = { pos: { k: { x: 120, y: -40 } }, type: { k: 'turn' } };
   const S = seeded(pr);
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'owner');
   const f = clone(pr);
   delete (f.beatBoard as { canvas?: unknown }).canvas; // what an old version writes
@@ -697,7 +697,7 @@ const teamCanvas = () => {
 };
 async function seedCanvas(pid: string, pr = teamCanvas()) {
   const S = seeded(pr);
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'owner');
   return S;
 }
@@ -957,7 +957,7 @@ for (const missing of ['type', 'pos'] as const) {
   const pid = 'pK8';
   await putDoc({ key: canvasMarkKey(pid, 'bpos') });
   await putDoc({ key: canvasMarkKey(pid, 'btype') });
-  await CollabSession.forget(pid);
+  await CollabSession.forget(pid, 'u1');
   eq('K8: forget(pid) removes the marks', await markRows(pid), [false, false]);
 }
 
@@ -997,7 +997,7 @@ for (const missing of ['type', 'pos'] as const) {
 {
   const pid = 'pB';
   const S = seeded(sharedProject());
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'editor');
   showOtherProject();
   const before = await stored(pid);
@@ -1026,7 +1026,7 @@ const ownerFile = (pid: string) => {
 for (const failRead of [true, false]) {
   const pid = failRead ? 'pC' : 'pC2';
   const S = seeded(sharedProject());
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'owner');
   local = ownerFile(pid);
   editorBlocks = clone(local.blocks);
@@ -1062,7 +1062,7 @@ for (const failRead of [true, false]) {
 {
   const pid = 'pD';
   const S = seeded(sharedProject());
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'viewer');
   showOtherProject();
   const before = await stored(pid);
@@ -1239,7 +1239,7 @@ function pauseShareInfo(pid: string) {
   const docs = db.docs as unknown as { get: (k: unknown) => unknown };
   const orig = docs.get;
   docs.get = function (this: unknown, k: unknown) {
-    if (k === `share:${pid}`) {
+    if (k === `share:u1:${pid}`) {
       docs.get = orig;
       return g.wait.then(() => orig.call(this, k));
     }
@@ -1280,7 +1280,7 @@ const ownerOf = (pid: string) => {
 };
 async function seedShared(pid: string, role: 'owner' | 'editor') {
   const S = seeded(sharedProject());
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, role);
 }
 /** Nothing of the stale opening happened: shared copy and outbox untouched, B open, no session. */
@@ -1583,7 +1583,7 @@ for (const where of ['local copy', 'connecting'] as const) {
 {
   const pid = 'pL13';
   const S = seeded(sharedProject());
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'editor');
   showOtherProject();
   ctrl.noteLoaded(local);
@@ -1687,7 +1687,7 @@ for (const where of ['local copy', 'connecting'] as const) {
   const mp = mine.read(sharedProject());
   mp.notes[0].text = 'offline úprava';
   mine.pushData(mp);
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(mine.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(mine.doc) });
   await cacheShare(pid, 'editor');
   connectivity.report(true);
   const { syncQueue } = await import('../src/local/syncqueue');
@@ -1915,7 +1915,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
   /** The shared copy on this device (y:) = `shared`; the device's prints; the open file = `file`. */
   async function setup(pid: string, shared: Project, file: Project, prints: { synced?: Project | null; syncedLoc?: string; wrote?: Project | null }) {
     await deleteDocs(`synced:${pid}`, `wrote:${fileLoc}`);
-    await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(seeded(shared).doc) });
+    await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(seeded(shared).doc) });
     await cacheShare(pid, 'owner');
     if (prints.synced) await putDoc({ key: `synced:${pid}`, content: wp(prints.synced), version: prints.syncedLoc ?? fileLoc! });
     if (prints.wrote) await putDoc({ key: `wrote:${fileLoc}`, content: wp(prints.wrote), version: fileLoc! });
@@ -2099,7 +2099,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     server.set(pid, Y.encodeStateAsUpdate(S.doc));
     const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
     await setup(pid, B0(), file, { synced: withBlock(B0(), 'c1', 'Odstavec kolegy.'), wrote: file });
-    await deleteDocs(`y:${pid}`);
+    await deleteDocs(`y:u1:${pid}`);
     await ctrl.openCloud(pid, true);
     await wait(150);
     eq('F6b F11: online, no local copy, only the file changed -> conflict copy with the edit, server state shown', [conflictCopies.length, conflictCopies[0]?.blocks.some((b) => b.id === 'o1'), local.blocks.some((b) => b.id === 'c1'), local.blocks.some((b) => b.id === 'o1')], [1, true, true, false]);
@@ -2107,7 +2107,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     const pid2 = 'pF11b';
     server.set(pid2, Y.encodeStateAsUpdate(seeded(withBlock(B0(), 'c2', 'Další odstavec.')).doc));
     await setup(pid2, B0(), B0(), { synced: B0() });
-    await deleteDocs(`y:${pid2}`);
+    await deleteDocs(`y:u1:${pid2}`);
     await ctrl.openCloud(pid2, true);
     await wait(150);
     eq('F6b F11: online, no local copy, the file unchanged since the print -> shown, no copy', [conflictCopies.length, local.blocks.some((b) => b.id === 'c2')], [0, true]);
@@ -2174,7 +2174,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
   {
     const { CollabSession: CS } = await import('../src/cloud/session');
     await putDoc({ key: 'synced:pF12', content: 'x', version: fileLoc! });
-    await CS.forget('pF12');
+    await CS.forget('pF12', 'u1');
     eq('F6b F12: forget drops the print', !!(await getDoc('synced:pF12')), false);
   }
 }
@@ -2193,8 +2193,8 @@ async function colleagueChange(edit: (cp: Project) => void) {
     const sv = Y.encodeStateVector(mine.doc);
     mp.notes[0].text = text;
     mine.pushData(mp);
-    if (withCopy) await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(mine.doc) });
-    await db.sync_queue.add({ kind: 'yjs', key: pid, payload: full ? Y.encodeStateAsUpdate(mine.doc) : Y.encodeStateAsUpdate(mine.doc, sv), timestamp: Date.now(), attempts: 0 });
+    if (withCopy) await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(mine.doc) });
+    await db.sync_queue.add({ kind: 'yjs', key: pid, payload: full ? Y.encodeStateAsUpdate(mine.doc) : Y.encodeStateAsUpdate(mine.doc, sv), timestamp: Date.now(), attempts: 0, uid: 'u1' });
     await cacheShare(pid, 'editor');
   };
   const failStart = (pid: string, e: Error) => {
@@ -2203,7 +2203,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     ftGate.set(pid, p);
   };
   const goneRow = async (pid: string) => {
-    const row = await getDoc(`gone:${pid}`);
+    const row = await getDoc(`gone:u1:${pid}`);
     if (!row?.state) return null;
     const d = new Y.Doc();
     Y.applyUpdate(d, row.state as Uint8Array);
@@ -2234,7 +2234,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await until(() => alerts.some((a) => a.includes('skončilo')));
     eq('R60a: kept as gone:<pid> with the queued edit', (await goneRow(pid))?.includes('neodeslaná úprava A'), true);
     eq('R60a: opened as an unsaved project (loaded, not in place)', [keptUnsaved.length, keptUnsaved[0]?.replace, keptUnsaved[0]?.text.includes('neodeslaná úprava A'), JSON.stringify(local).includes('neodeslaná úprava A')], [1, false, true, true]);
-    eq('R60a: queue, local copy and share info forgotten', [await outbox(pid), await stored(pid), !!(await getDoc(`share:${pid}`))], [0, null, false]);
+    eq('R60a: queue, local copy and share info forgotten', [await outbox(pid), await stored(pid), !!(await getDoc(`share:u1:${pid}`))], [0, null, false]);
     eq('R60a: the user is told', alerts.some((a) => a.includes('neuložený projekt')), true);
     // Opened again (link from somewhere): what was kept is opened again – idempotent.
     keptUnsaved.length = 0;
@@ -2281,7 +2281,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
       connectivity.report(true);
       await ctrl.openCloud(pid);
       await wait(150);
-      eq(`R60c (${name}, ${withCopy ? 'local copy' : 'queue only'}): queue, copy and share info kept, nothing rescued`, [await outbox(pid), (await stored(pid))?.includes('neodeslaná úprava C') === true, !!(await getDoc(`share:${pid}`)), await goneRow(pid), keptUnsaved.length], [1, withCopy, true, null, 0]);
+      eq(`R60c (${name}, ${withCopy ? 'local copy' : 'queue only'}): queue, copy and share info kept, nothing rescued`, [await outbox(pid), (await stored(pid))?.includes('neodeslaná úprava C') === true, !!(await getDoc(`share:u1:${pid}`)), await goneRow(pid), keptUnsaved.length], [1, withCopy, true, null, 0]);
       await ctrl.leave();
       ftGate.delete(pid);
       connectivity.report(false);
@@ -2291,8 +2291,8 @@ async function colleagueChange(edit: (cp: Project) => void) {
   // R60d. Owner ends sharing, but deleting the live copy fails (offline / server): everything stays.
   {
     const pid = 'pR60d';
-    await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(seeded(sharedProject()).doc) });
-    await db.sync_queue.add({ kind: 'yjs', key: pid, payload: new Uint8Array([0, 0]), timestamp: Date.now(), attempts: 0 });
+    await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(seeded(sharedProject()).doc) });
+    await db.sync_queue.add({ kind: 'yjs', key: pid, payload: new Uint8Array([0, 0]), timestamp: Date.now(), attempts: 0, uid: 'u1' });
     const shares: unknown[] = [];
     const h = host as unknown as { setShare: (sh: unknown) => void };
     const origSetShare = h.setShare;
@@ -2310,8 +2310,26 @@ async function colleagueChange(edit: (cp: Project) => void) {
     h.setShare = origSetShare;
     await ctrl.leave();
     connectivity.report(false);
-    await CollabSession.forget(pid);
+    await CollabSession.forget(pid, 'u1');
   }
+}
+
+// R63. Cached share info / role is the account's (#63): another account's never lists or opens offline.
+{
+  connectivity.report(false);
+  const pid = 'pR63';
+  const S = seeded(sharedProject());
+  const info = { id: pid, title: 'Projekt jiného účtu', owner: 'uX', ownerName: 'Jan', link: 'edit', updatedAt: 0 };
+  await putDoc({ key: `share:u2:${pid}`, info: { info, role: 'owner' } });
+  await putDoc({ key: `y:u2:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  const listed = await ctrl.listShared();
+  eq("R63: another account's shared projects are not listed offline", listed.some((p) => p.id === pid), false);
+  alerts.length = 0;
+  showOtherProject();
+  ctrl.noteLoaded(local);
+  const ok = await ctrl.openCloud(pid);
+  eq("R63: another account's cached role / copy never opens the project", [ok, priv.session === null, local.meta.title, alerts.some((a) => a.includes('není uložený') || a.includes('zatím v zařízení'))], [false, true, 'Můj jiný projekt', true]);
+  eq("R63: the other account's rows untouched", [!!(await getDoc(`share:u2:${pid}`)), !!(await getDoc(`y:u2:${pid}`))], [true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
