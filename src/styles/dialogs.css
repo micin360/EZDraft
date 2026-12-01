@@ -1,0 +1,118 @@
+/* ------------------------------------------------------------------ dialogs */
+dialog {
+  border: 1px solid var(--border);
+  border-radius: var(--r-4);
+  background: var(--bg-elevated);
+  color: var(--text-1);
+  box-shadow: var(--sh-3);
+  padding: var(--sp-5);
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  box-sizing: border-box;
+}
+dialog::backdrop {
+  background: var(--scrim);
+}
+dialog h2 {
+  margin: 0 0 var(--sp-4);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+dialog h3 {
+  margin: 18px 0 8px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+dialog label {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 10px;
+  font-size: var(--fs-mini);
+  font-weight: 500;
+  color: var(--text-2);
+}
+dialog input,
+dialog textarea,
+dialog select {
+  min-height: var(--ctl-h);
+  padding: 5px 10px;
+  border: 1px solid var(--border-ctl);
+  border-radius: var(--r-2);
+  background: var(--bg-input);
+  color: var(--text-1);
+  font: inherit;
+  font-size: var(--fs-sm);
+  box-sizing: border-box;
+}
+dialog input:focus-visible,
+dialog textarea:focus-visible,
+dialog select:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 0;
+}
+dialog input::placeholder,
+dialog textarea::placeholder {
+  color: var(--text-3);
+}
+.dlg-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+.muted {
+  color: var(--ui-muted);
+}
+.small {
+  font-size: 12px;
+}
+.stats-summary {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.stat {
+  display: grid;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--ui-bg);
+}
+.stat strong {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.stat span {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.table-wrap {
+  max-height: 40vh;
+  overflow: auto;
+}
+.stats-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.stats-table th,
+.stats-table td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ui-border);
+}
+.stats-table td:not(:first-child),
+.stats-table th:not(:first-child) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.stats-table td .bar {
+  display: inline-block;
+  height: 8px;
+  max-width: 60px;
+  margin-right: 8px;
+  border-radius: 4px;
+  background: var(--accent);
+  vertical-align: middle;
+}
+

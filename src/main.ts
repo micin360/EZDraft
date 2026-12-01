@@ -1,4 +1,6 @@
 import './styles.css';
+import { applyIcons, setIcon } from './icons';
+import { initTheme } from './theme';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
@@ -48,6 +50,10 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   if (!el) throw new Error(`Missing element ${sel}`);
   return el;
 };
+
+// Look first (issue #81): the chosen theme and the line icons of the static markup.
+initTheme();
+applyIcons();
 
 const ZOOM_KEY = 'aidraft.zoom';
 const SPLIT_KEY = 'aidraft.split';
@@ -783,7 +789,7 @@ function updateRevisionButton() {
 function updateLockButton() {
   const locked = state.project.sceneLock.locked;
   $('#btn-lock').setAttribute('aria-pressed', String(locked));
-  $('#lock-icon').textContent = locked ? '🔒' : '🔓';
+  setIcon($('#lock-icon'), locked ? 'lock' : 'unlock');
   document.body.classList.toggle('scenes-locked', locked);
 }
 

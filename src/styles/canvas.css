@@ -1,0 +1,414 @@
+/* ------------------------------------------------------------------ canvas (Plátno) */
+.bb {
+  --cv-ruler-w: 132px;
+  --cv-ruler-h: 32px;
+}
+.cv {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  contain: strict;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+  cursor: default;
+  background-color: var(--bb-bg);
+  background-image: radial-gradient(var(--bb-dot) 1px, transparent 1.5px);
+  background-size: var(--cv-dot, 24px) var(--cv-dot, 24px);
+}
+.cv[hidden] {
+  display: none;
+}
+.cv:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.cv[data-lod='2'] {
+  background-image: none;
+}
+.cv-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+.cv.is-moving .cv-world {
+  will-change: transform;
+}
+.cv-bands,
+.cv-cards {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+.cv-band {
+  position: absolute;
+  top: 0;
+  border-left: 1px dashed var(--bb-line);
+  box-shadow: inset 0 4px 0 -1px var(--c);
+}
+.cv-band.odd {
+  background: var(--bb-row);
+}
+.cv-laneline {
+  position: absolute;
+  left: 0;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--bb-line);
+}
+.cv-laneline.dim {
+  background: repeating-linear-gradient(45deg, transparent 0 10px, var(--bb-row) 10px 20px);
+}
+.cv-links {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+.cv-card {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 224px; /* CARD_W in canvas.ts */
+  height: 120px; /* CARD_H */
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px 8px 14px;
+  overflow: hidden;
+  background: var(--bb-card);
+  color: var(--ui-text);
+  border: 1px solid var(--bb-edge);
+  border-radius: 8px;
+  box-shadow: var(--bb-shadow);
+  cursor: grab;
+  contain: layout paint style;
+}
+.cv-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  background: var(--c);
+}
+.cv-card[data-type='note'] {
+  border-style: dashed;
+  border-radius: 2px 14px 2px 2px;
+}
+.cv-card[data-type='turn'] {
+  border: 3px double var(--bb-edge);
+  border-radius: 14px 2px 14px 2px;
+}
+.cv.read-only .cv-card {
+  cursor: pointer;
+}
+@media (pointer: fine) {
+  .cv-card:hover {
+    border-color: var(--accent);
+  }
+}
+.cv-card.selected {
+  box-shadow:
+    0 0 0 2px var(--accent),
+    var(--bb-shadow);
+  background: color-mix(in srgb, var(--bb-card) 88%, var(--accent));
+}
+.cv-card:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+.cv-card.dragging {
+  z-index: 20;
+  cursor: grabbing;
+  opacity: 0.92;
+  box-shadow: var(--sh-3);
+}
+.cv-card-head {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+}
+.cv-card-head .bb-ico {
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+}
+.cv-card-title {
+  font-size: 14px;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.cv-card-title.untitled {
+  font-style: italic;
+  font-weight: 400;
+  color: var(--ui-muted);
+}
+.cv-card-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--ui-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  flex: 1;
+}
+.cv-card-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: auto;
+  min-width: 0;
+}
+.cv-badge {
+  font-size: 11px;
+  color: var(--ui-muted);
+}
+.cv-card-img {
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  object-fit: cover;
+  border-radius: 4px;
+}
+/* Level of detail by zoom: less text when far away (the type icon grows). */
+.cv[data-lod='1'] .cv-card-text,
+.cv[data-lod='1'] .cv-card-foot,
+.cv[data-lod='2'] .cv-card-text,
+.cv[data-lod='2'] .cv-card-foot {
+  display: none;
+}
+.cv[data-lod='1'] .cv-card-title {
+  font-size: 22px;
+  -webkit-line-clamp: 3;
+}
+.cv[data-lod='1'] .cv-card,
+.cv[data-lod='2'] .cv-card {
+  box-shadow: none;
+}
+.cv[data-lod='2'] .cv-card-title {
+  display: none;
+}
+.cv[data-lod='1'] .cv-card-head .bb-ico,
+.cv[data-lod='2'] .cv-card-head .bb-ico {
+  width: 28px;
+  height: 28px;
+}
+.cv-ruler {
+  position: absolute;
+  z-index: 3;
+  overflow: hidden;
+  background: var(--ui-panel);
+  background: color-mix(in srgb, var(--ui-panel) 92%, transparent);
+  pointer-events: none;
+}
+.cv-ruler-top {
+  left: var(--cv-ruler-w);
+  right: 0;
+  top: 0;
+  height: var(--cv-ruler-h);
+  border-bottom: 1px solid var(--ui-border);
+}
+.cv-ruler-top .cv-rlabel {
+  margin-left: calc(-1 * var(--cv-ruler-w));
+  top: 0;
+  height: 100%;
+  border-top: 4px solid var(--c);
+}
+.cv-ruler-left {
+  left: 0;
+  top: var(--cv-ruler-h);
+  bottom: 0;
+  width: var(--cv-ruler-w);
+  border-right: 1px solid var(--ui-border);
+}
+.cv-ruler-left .cv-rlabel {
+  margin-top: calc(-1 * var(--cv-ruler-h));
+  left: 0;
+  width: 100%;
+  border-left: 4px solid var(--c);
+}
+.cv-rlabel {
+  position: absolute;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.cv-rlabel.dim {
+  opacity: 0.45;
+}
+.cv-lasso {
+  position: absolute;
+  z-index: 4;
+  border: 1px solid var(--accent);
+  background: var(--accent-weak);
+  opacity: 0.6;
+  pointer-events: none;
+}
+.cv-lasso[hidden],
+.cv-hint[hidden],
+.cv-empty[hidden] {
+  display: none;
+}
+.cv-hud {
+  position: absolute;
+  z-index: 6;
+  left: calc(var(--cv-ruler-w) + 12px);
+  bottom: 12px;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  background: var(--ui-panel);
+  box-shadow: var(--sh-2);
+}
+.cv-hud .btn {
+  min-width: var(--ctl-h);
+}
+/* „Vybrat“ on: dragging empty space draws a lasso (the pressed state comes from .btn[aria-pressed]). */
+.cv.select-mode {
+  cursor: crosshair;
+}
+.cv-zoom {
+  font-variant-numeric: tabular-nums;
+  min-width: 64px;
+}
+.cv-hint,
+.cv-empty {
+  position: absolute;
+  z-index: 5;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: min(460px, 80%);
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-border);
+  box-shadow: var(--sh-2);
+  font-size: 13px;
+  text-align: center;
+}
+.cv-hint {
+  top: calc(var(--cv-ruler-h) + 12px);
+}
+.cv-empty {
+  top: 40%;
+}
+.cv-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+@media (pointer: coarse) {
+  .cv-hud .btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+.views.split .cv,
+.bb.has-inspector .cv {
+  --cv-ruler-w: 96px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cv-world,
+  .cv-card,
+  .bb-notice {
+    transition: none !important;
+  }
+}
+@media print {
+  .cv {
+    display: none;
+  }
+}
+
+.bb-ins-close {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ui-muted);
+  font-size: 20px;
+  cursor: pointer;
+}
+.bb-row {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.bb-label-text {
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+.bb-field {
+  min-height: var(--ctl-h);
+  padding: 0 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-bg);
+  color: inherit;
+  font: inherit;
+  width: 100%;
+  box-sizing: border-box;
+}
+.bb-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bb-swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid var(--ui-border);
+  cursor: pointer;
+  padding: 0;
+}
+.bb-swatch[aria-pressed='true'] {
+  box-shadow:
+    0 0 0 2px var(--ui-panel),
+    0 0 0 4px var(--accent);
+}
+.bb-seg {
+  display: flex;
+  gap: 4px;
+}
+.bb-seg .btn {
+  flex: 1;
+}
+.bb-actions,
+.bb-stack {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bb-stack {
+  flex-direction: column;
+}
+.btn.danger {
+  color: var(--danger);
+}
+

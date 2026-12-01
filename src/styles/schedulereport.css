@@ -1,0 +1,262 @@
+/* ------------------------------------------------------------------ shooting schedule report (print / PDF)
+   Global, not only @media print: the pages are laid out and measured off-screen before printing. */
+.sr-measure {
+  position: fixed;
+  left: -30000px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.sr-page {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 12mm 12mm 0;
+  overflow: hidden;
+  background: #fff;
+  color: #111;
+  font-family: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+  font-size: 9pt;
+  line-height: 1.3;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
+.sr-head {
+  flex: none;
+  padding-bottom: 3mm;
+  margin-bottom: 3mm;
+  border-bottom: 1.5pt solid #111;
+}
+.sr-head-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 8mm;
+}
+.sr-project {
+  font-size: 15pt;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.sr-kind {
+  font-size: 8.5pt;
+  color: #444;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.sr-head-right {
+  text-align: right;
+}
+.sr-heading {
+  font-size: 13pt;
+  font-weight: 800;
+}
+.sr-subheading {
+  font-size: 10pt;
+  text-transform: capitalize;
+}
+.sr-facts {
+  display: flex;
+  margin-top: 3mm;
+  border: 1pt solid #111;
+}
+.sr-fact {
+  flex: 1;
+  display: grid;
+  padding: 1.5mm 2.5mm;
+  border-left: 1pt solid #111;
+}
+.sr-fact:first-child {
+  border-left: 0;
+}
+.sr-fact.call {
+  background: #e9e9e9;
+}
+.sr-fact-k {
+  font-size: 7pt;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #444;
+}
+.sr-fact-v {
+  font-size: 11pt;
+  font-weight: 800;
+}
+.sr-fact.call .sr-fact-v {
+  font-size: 14pt;
+}
+.sr-line {
+  margin-top: 1.5mm;
+}
+.sr-notes {
+  margin-top: 2mm;
+  padding: 1.5mm 2.5mm;
+  border: 1pt dashed #555;
+  white-space: pre-wrap;
+}
+.sr-head-cont {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding-bottom: 1.5mm;
+  margin-bottom: 2mm;
+  border-bottom-width: 1pt;
+}
+.sr-head-cont .sr-project {
+  font-size: 10pt;
+}
+.sr-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.sr-section + .sr-section,
+.sr-empty + .sr-section {
+  margin-top: 4mm;
+}
+.sr-sec-title {
+  margin: 0 0 1.5mm;
+  font-size: 9pt;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.sr-empty {
+  margin: 2mm 0;
+  color: #444;
+  font-style: italic;
+}
+.sr-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.sr-table th {
+  padding: 1.2mm 1.5mm;
+  background: #111;
+  color: #fff;
+  font-size: 7.5pt;
+  text-align: left;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.sr-table td {
+  padding: 1.2mm 1.5mm;
+  border-bottom: 0.6pt solid #999;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.sr-table .c-num {
+  width: 8%;
+  font-family: 'Courier Prime', 'Courier New', monospace;
+  font-weight: 700;
+}
+.sr-table .c-set {
+  width: 21%;
+}
+.sr-table .c-desc {
+  width: 33%;
+}
+.sr-table .c-cast {
+  width: 21%;
+}
+.sr-table .c-pages {
+  width: 7%;
+  text-align: right;
+  white-space: nowrap;
+}
+.sr-table .c-dur {
+  width: 10%;
+  text-align: right;
+  white-space: nowrap;
+}
+.sr-table .c-idx {
+  width: 6%;
+}
+.sr-table .c-name {
+  width: 32%;
+  font-weight: 700;
+}
+.sr-table .c-scenes {
+  width: 30%;
+}
+.sr-table .c-memo {
+  width: 32%;
+}
+.sr-landscape .sr-table .c-desc {
+  width: 38%;
+}
+.sr-sub {
+  font-size: 7.5pt;
+  color: #444;
+  text-transform: uppercase;
+}
+.sr-row.sr-banner td {
+  background: #e6e6e6;
+  text-align: center;
+  letter-spacing: 0.04em;
+}
+.sr-row.sr-missing td {
+  color: #666;
+  font-style: italic;
+}
+.sr-row.sr-daysep td {
+  padding-top: 2.5mm;
+  border-top: 1.5pt solid #111;
+  border-bottom: 1pt solid #111;
+  background: #f1f1f1;
+  font-size: 10pt;
+  text-transform: capitalize;
+}
+.sr-row.sr-total td {
+  border-top: 1pt solid #111;
+  border-bottom: 1.5pt solid #111;
+  font-weight: 700;
+  text-align: right;
+}
+.sr-row.sr-colored td:first-child {
+  box-shadow: inset 2.2mm 0 0 var(--tone);
+  padding-left: 3.6mm;
+}
+.sr-row.sr-colored.tone-int-day td:first-child {
+  box-shadow: inset 2.2mm 0 0 #d8d8d8;
+}
+.sr-page .tone-int-day {
+  --tone: #ffffff;
+}
+.sr-page .tone-ext-day {
+  --tone: #f5d90a;
+}
+.sr-page .tone-int-night {
+  --tone: #3e63dd;
+}
+.sr-page .tone-ext-night {
+  --tone: #30a46c;
+}
+.sr-page .tone-twilight {
+  --tone: #f76b15;
+}
+.sr-page .tone-game {
+  --tone: #8e4ec6;
+}
+.sr-page .tone-cine {
+  --tone: #e54666;
+}
+.sr-page .tone-other {
+  --tone: #8b8d98;
+}
+.sr-foot {
+  flex: none;
+  height: 10mm;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border-top: 0.6pt solid #999;
+  font-size: 7.5pt;
+  color: #444;
+}
+.sr-pageno {
+  font-weight: 700;
+  color: #111;
+}
+

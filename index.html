@@ -9,9 +9,9 @@
     <div id="app">
       <header id="toolbar">
         <div class="group">
-          <button class="btn" data-action="hub" aria-label="Projekty – úvodní stránka">⌂ Projekty</button>
-          <button class="btn" data-action="sidebar" data-keep-focus aria-label="Panel scén (Ctrl+\)">☰</button>
-          <button class="btn" id="btn-file" data-action="fileMenu" aria-haspopup="menu" aria-label="Soubor (Nový, Otevřít, Uložit jako, Přejmenovat, Export)">Soubor ▾</button>
+          <button class="btn" data-action="hub" data-icon="home" aria-label="Projekty – úvodní stránka">Projekty</button>
+          <button class="btn icon-only" data-action="sidebar" data-keep-focus data-icon="sidebar" aria-label="Panel scén (Ctrl+\)"></button>
+          <button class="btn" id="btn-file" data-action="fileMenu" aria-haspopup="menu" data-icon-end="chevron-down" aria-label="Soubor (Nový, Otevřít, Uložit jako, Přejmenovat, Export)">Soubor</button>
         </div>
         <span class="sep"></span>
         <div class="group" role="group" aria-label="Pohled">
@@ -26,28 +26,28 @@
         <div class="group" id="el-buttons" role="group" aria-label="Typ elementu"></div>
         <span class="spacer"></span>
         <div class="group">
-          <button class="btn" data-action="undo" data-keep-focus aria-label="Zpět (Ctrl+Z)">↶</button>
-          <button class="btn" data-action="redo" data-keep-focus aria-label="Znovu (Ctrl+Shift+Z)">↷</button>
-          <button class="btn" data-action="zoomOut" data-keep-focus aria-label="Oddálit">−</button>
+          <button class="btn icon-only" data-action="undo" data-keep-focus data-icon="undo" aria-label="Zpět (Ctrl+Z)"></button>
+          <button class="btn icon-only" data-action="redo" data-keep-focus data-icon="redo" aria-label="Znovu (Ctrl+Shift+Z)"></button>
+          <button class="btn icon-only" data-action="zoomOut" data-keep-focus data-icon="minus" aria-label="Oddálit"></button>
           <span id="zoom-label" class="zoom-label">100 %</span>
-          <button class="btn" data-action="zoomIn" data-keep-focus aria-label="Přiblížit">+</button>
+          <button class="btn icon-only" data-action="zoomIn" data-keep-focus data-icon="plus" aria-label="Přiblížit"></button>
         </div>
         <span class="sep"></span>
         <div class="group">
-          <button class="btn" id="btn-notes" data-action="notes" data-keep-focus aria-pressed="false" aria-label="ScriptNotes (Ctrl+Shift+M přidá poznámku)">
+          <button class="btn" id="btn-notes" data-action="notes" data-keep-focus aria-pressed="false" data-icon="note" aria-label="ScriptNotes (Ctrl+Shift+M přidá poznámku)">
             ScriptNotes <span class="badge" id="notes-count" hidden>0</span>
           </button>
-          <button class="btn" id="btn-breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" aria-label="Rozpis scény – postavy, lokace a rekvizity scény">
+          <button class="btn" id="btn-breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" data-icon="list" aria-label="Rozpis scény – postavy, lokace a rekvizity scény">
             Rozpis scény
           </button>
           <button class="btn" id="btn-rev" data-action="revisions" aria-pressed="false" aria-label="Revizní režim (barevné revize)">
             <span class="rev-dot" id="rev-dot"></span> <span id="rev-label">Revize</span>
           </button>
           <button class="btn" id="btn-lock" data-action="lockScenes" aria-pressed="false" aria-label="Zamknout čísla scén (Script Lock)">
-            <span id="lock-icon">🔓</span> Čísla scén
+            <span id="lock-icon" class="icon-slot" data-icon="unlock"></span>Čísla scén
           </button>
-          <button class="btn" data-action="stats">Statistiky</button>
-          <button class="btn primary" data-action="print" aria-label="Export do PDF / tisk (Ctrl+P)">PDF</button>
+          <button class="btn" data-action="stats" data-icon="chart">Statistiky</button>
+          <button class="btn primary" data-action="print" data-icon="printer" aria-label="Export do PDF / tisk (Ctrl+P)">PDF</button>
         </div>
         <span class="sep"></span>
         <div class="group">
@@ -57,7 +57,7 @@
       </header>
 
       <div id="lock-banner" class="notice notice-info lock-banner" role="status" aria-live="polite" hidden>
-        <span class="lock-icon" aria-hidden="true">🔒</span>
+        <span class="lock-icon icon-slot" aria-hidden="true" data-icon="lock"></span>
         <span id="lock-text" class="notice-text"></span>
         <button id="lock-take" class="btn primary" type="button"></button>
       </div>
@@ -93,7 +93,7 @@
       <div id="notice" class="notice" role="status" aria-live="polite" hidden>
         <span id="notice-text" class="notice-text"></span>
         <button id="notice-show" class="btn primary" type="button">Zobrazit konflikty</button>
-        <button id="notice-close" class="btn icon" type="button" aria-label="Zavřít hlášení">×</button>
+        <button id="notice-close" class="btn icon icon-only" type="button" data-icon="x" aria-label="Zavřít hlášení"></button>
       </div>
 
       <footer id="statusbar">

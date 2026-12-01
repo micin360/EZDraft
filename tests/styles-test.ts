@@ -1,0 +1,166 @@
+// Design tokens and stylesheet rules of the redesign (issue #81): WCAG contrast of the token pairs in
+// both themes (text AA 4.5:1, control boundaries and focus 3:1 – WCAG 1.4.11), the two dark blocks
+// identical, colours only through tokens, no CSS the build targets (Chrome 105 / Safari 15) lack,
+// and the style index imports every part exactly once.
+import { between, contrast, declMap, readProjectFile, readStyle, resolve, rules, stripComments, styleFiles } from './css-util';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+const tokens = readStyle('tokens.css');
+
+// ---- the index imports every part once, in a fixed place
+{
+  const index = readProjectFile('src/styles.css');
+  const imported = [...index.matchAll(/@import '\.\/styles\/([\w-]+\.css)';/g)].map((m) => m[1]);
+  eq('every stylesheet part is imported', [...imported].sort(), styleFiles());
+  eq('no part imported twice', imported.length, new Set(imported).size);
+  eq('tokens come right after the fonts', imported.slice(0, 2), ['fonts.css', 'tokens.css']);
+  eq('the index holds nothing but imports', stripComments(index).replace(/@import[^;]+;/g, '').trim(), '');
+}
+
+// ---- the two dark blocks are the same
+const lightRoot = rules(tokens).find((r) => r.path.length === 1 && r.path[0] === ':root');
+if (!lightRoot) throw new Error(':root not found');
+const light = declMap(lightRoot.body);
+const darkSys = rules(between(tokens, 'DARK-BEGIN (system)', 'DARK-END (system)')).find((r) => r.path[r.path.length - 1] === ":root:not([data-theme='light'])");
+const darkExp = rules(between(tokens, 'DARK-BEGIN (explicit)', 'DARK-END (explicit)')).find((r) => r.path[0] === ":root[data-theme='dark']");
+eq('system dark block is inside prefers-color-scheme: dark', darkSys?.path[0], '@media (prefers-color-scheme: dark)');
+eq('system and explicit dark blocks are identical', darkSys && darkExp ? [...declMap(darkSys.body)] : null, darkExp ? [...declMap(darkExp.body)] : 'missing');
+const dark = new Map([...light, ...declMap(darkSys?.body ?? '')]);
+for (const [k] of declMap(darkSys?.body ?? '')) if (!light.has(k) && k !== 'color-scheme') eq(`dark token ${k} also has a light value`, false, true);
+
+// ---- contrast (both themes)
+const pairs: [string, string, number][] = [
+  ...['--bg-panel', '--bg-app', '--bg-elevated', '--bg-hover', '--bg-active', '--bg-input'].map((b) => ['--text-1', b, 4.5] as [string, string, number]),
+  ...['--bg-panel', '--bg-app', '--bg-elevated', '--bg-hover', '--bg-input'].map((b) => ['--text-2', b, 4.5] as [string, string, number]),
+  ...['--bg-panel', '--bg-app', '--bg-elevated', '--bg-hover', '--bg-active'].map((b) => ['--text-3', b, 4.5] as [string, string, number]),
+  ['--accent-ink', '--accent', 4.5],
+  ['--accent-ink', '--accent-hover', 4.5],
+  ['--accent-ink', '--accent-active', 4.5],
+  ['--accent-text', '--accent-weak', 4.5],
+  ['--accent-text', '--bg-panel', 4.5],
+  ['--danger', '--bg-panel', 4.5],
+  ['--danger', '--bg-app', 4.5],
+  ['--danger', '--conflict-weak', 4.5],
+  ['--success', '--bg-panel', 4.5],
+  ['--warning', '--bg-panel', 4.5],
+  ['--on-solid', '--danger-solid', 4.5],
+  ['--on-solid', '--warning-solid', 4.5],
+  ['--conflict-ink', '--conflict-weak', 4.5],
+  // WCAG 1.4.11: field boundaries, the pressed-toggle outline and the focus ring
+  ['--border-ctl', '--bg-panel', 3],
+  ['--border-ctl', '--bg-app', 3],
+  ['--border-ctl', '--bg-input', 3],
+  ['--accent-text', '--accent-weak', 3], // outline of a pressed toggle
+  ['--focus-ring', '--bg-panel', 3],
+  ['--focus-ring', '--bg-app', 3],
+  ['--focus-ring', '--bg-elevated', 3],
+];
+for (const [theme, map] of [
+  ['light', light],
+  ['dark', dark],
+] as const) {
+  const low: string[] = [];
+  for (const [fg, bg, min] of pairs) {
+    const r = contrast(resolve(map, fg), resolve(map, bg));
+    if (r < min) low.push(`${fg} on ${bg}: ${r.toFixed(2)} < ${min}`);
+  }
+  eq(`${theme}: all ${pairs.length} token pairs reach their contrast`, low, []);
+}
+eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve(light, '--paper')) >= 7, true);
+
+// ---- colours only through tokens
+{
+  // Files that keep literal colours on purpose: the page, print, the call sheet report and the
+  // stripboard (strip colours shared with print). Everything else uses var(--…).
+  const allowFiles = new Set(['tokens.css', 'fonts.css', 'paper.css', 'print.css', 'schedulereport.css', 'schedule.css']);
+  const literal = /#[0-9a-f]{3,8}\b|\b(rgba?|hsla?)\(/i;
+  const found: string[] = [];
+  for (const f of styleFiles()) {
+    if (allowFiles.has(f)) continue;
+    for (const r of rules(readStyle(f))) {
+      if (r.path.some((p) => /\.sr-|@media print/.test(p))) continue; // print report rules
+      for (const [prop, value] of declMapEntries(r.body)) {
+        if (prop.startsWith('--')) continue; // a (component) token definition
+        if (literal.test(value)) found.push(`${f}:${r.line} ${r.path[r.path.length - 1]} { ${prop}: ${value} }`);
+      }
+    }
+  }
+  eq('no literal colour outside tokens (allowed: paper, print, schedule)', found, []);
+}
+
+// ---- a pressed toggle is never a solid accent block (that look belongs to the primary action only)
+{
+  const solid: string[] = [];
+  for (const f of styleFiles())
+    for (const r of rules(readStyle(f))) {
+      const sel = r.path[r.path.length - 1];
+      if (!/aria-pressed='true'/.test(sel)) continue;
+      // Exception: the round "main picture" button lies on a photo, where a weak fill would vanish.
+      if (sel.includes('.bible-thumb-btn')) continue;
+      const bg = declMap(r.body).get('background') ?? declMap(r.body).get('background-color');
+      if (bg && /^var\(--accent\)$/.test(bg)) solid.push(`${f}:${r.line} ${sel}`);
+    }
+  eq('no pressed toggle with the solid accent fill', solid, []);
+}
+
+// ---- cascade guards found in G4 (#81): a global rule must not hide a state of a specific one
+{
+  const layout = rules(readStyle('layout.css'));
+  const field = layout.find((r) => /border-color\s*:\s*var\(--border-ctl\)/.test(r.body) && r.path.length === 1);
+  const sels = (field?.path[0] ?? '').split(',').map((s) => s.trim());
+  eq('the global field border exists', sels.length >= 3, true);
+  eq(
+    'the global field border leaves .invalid (budget error) and focused fields to their own rules',
+    sels.filter((s) => !s.includes(':not(.invalid)') || !s.includes(':not(:focus-visible)')),
+    [],
+  );
+  const budget = rules(readStyle('budget.css')).find((r) => r.path[r.path.length - 1] === '.budget-num.invalid');
+  eq('budget: an invalid amount still gets the danger border', budget ? declMap(budget.body).get('border-color') : null, 'var(--danger)');
+  const floating = rules(readStyle('sortable.css')).find((r) => r.path[r.path.length - 1] === '.drag-floating');
+  eq('a dragged item has its own background (list items are transparent)', /^var\(--bg-/.test(floating ? (declMap(floating.body).get('background') ?? '') : ''), true);
+  eq(
+    'toolbar buttons react to a press (touch has no hover)',
+    layout.some((r) => /#toolbar \.btn[^,{]*:active/.test(r.path[r.path.length - 1]) && /background/.test(r.body)),
+    true,
+  );
+}
+
+// ---- nothing the build targets (chrome105 / safari15) would drop
+{
+  // :has() (Safari 15.4+) and color-mix() (Chrome 111+, Safari 16.2+) were in use before the redesign;
+  // their count may only go down. The rest is not used at all.
+  const all = styleFiles()
+    .map((f) => stripComments(readStyle(f)))
+    .join('\n');
+  const count = (re: RegExp) => (all.match(re) ?? []).length;
+  eq('no oklch / lab / light-dark / @container / @layer / @scope', count(/oklch\(|oklab\(|\blch\(|\blab\(|light-dark\(|@container|@layer|@scope/g), 0);
+  eq(':has() not used more than before (4)', count(/:has\(/g) <= 4, true);
+  eq('color-mix() not used more than before (4)', count(/color-mix\(/g) <= 4, true);
+}
+
+// ---- theme tokens do exist (a typo in var(--…) silently falls back to nothing)
+{
+  const defined = new Set<string>();
+  for (const f of styleFiles()) for (const m of stripComments(readStyle(f)).matchAll(/(--[\w-]+)\s*:/g)) defined.add(m[1]);
+  // Set from code (element.style.setProperty) – not in any stylesheet.
+  for (const name of ['--chip', '--rev-mark', '--rev-paper', '--zoom', '--tail', '--c', '--tag', '--ring', '--kind', '--rev-color', '--tone', '--lane', '--sel', '--beat', '--act', '--strip']) defined.add(name);
+  const unknown = new Set<string>();
+  for (const f of styleFiles())
+    for (const m of stripComments(readStyle(f)).matchAll(/var\((--[\w-]+)(\s*,[^)]*)?\)/g)) {
+      if (!defined.has(m[1]) && !m[2]) unknown.add(`${f}: ${m[1]}`);
+    }
+  eq('every var(--x) without a fallback is defined somewhere', [...unknown], []);
+}
+
+function declMapEntries(body: string): [string, string][] {
+  return [...declMap(body)];
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

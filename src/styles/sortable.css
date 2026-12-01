@@ -1,0 +1,45 @@
+/* ------------------------------------------------------------------ drag & drop (sortable.ts) */
+.scene-item,
+.card {
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.card textarea,
+.card input {
+  user-select: text;
+  -webkit-user-select: text;
+}
+@media (pointer: fine) {
+  .scene-item,
+  .card-head {
+    cursor: grab;
+  }
+}
+.drag-floating {
+  background: var(--bg-elevated);
+  box-shadow:
+    var(--sh-3),
+    0 0 0 2px var(--accent);
+  opacity: 0.97;
+  will-change: transform;
+}
+.sort-placeholder {
+  box-sizing: border-box;
+  list-style: none;
+  border: 2px dashed var(--accent);
+  border-radius: 10px;
+  background: var(--accent-weak);
+  opacity: 0.7;
+}
+.scene-list .sort-placeholder {
+  margin-bottom: 4px;
+  border-radius: 8px;
+}
+body.is-sorting,
+body.is-sorting * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+

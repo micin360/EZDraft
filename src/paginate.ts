@@ -3,7 +3,7 @@ import { Block, ElementType, PageSize } from './types';
 /**
  * Page geometry (inches), Hollywood standard: Courier 12pt = 10 characters per inch,
  * 6 lines per inch, left margin 1.5", text column 6".
- * These values must match the CSS in styles.css.
+ * These values must match the CSS in styles/paper.css (tests/paper-test.ts).
  */
 export const GEOMETRY: Record<ElementType, { indent: number; width: number }> = {
   scene: { indent: 0, width: 6 },
