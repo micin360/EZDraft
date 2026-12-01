@@ -32,7 +32,8 @@ import {
   shareLink,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
-import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, legacyShareKey, ownsLegacy, putDoc, shareKey } from '../local/db';
+import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey } from '../local/db';
+import { syncQueue } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
 import { MenuItem, showContextMenu } from '../contextmenu';
@@ -294,6 +295,8 @@ export class CloudController {
   private setUser(u: CloudUser | null) {
     const changed = (u?.uid ?? null) !== (this.user?.uid ?? null);
     this.user = u;
+    setCurrentAccount(u?.uid ?? null);
+    if (changed) syncQueue.accountChanged();
     if (changed && !this.info?.local) void this.leave();
   }
 

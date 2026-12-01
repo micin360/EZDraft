@@ -8,7 +8,7 @@ import { SyncQueue } from '../src/local/syncqueue';
 import { CollabSession, yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
-import { db, deleteDocs, getDoc, putDoc } from '../src/local/db';
+import { db, deleteDocs, getDoc, putDoc, setCurrentAccount } from '../src/local/db';
 import { lockName } from '../src/local/projectlock';
 import { newProject, type Block, type Project } from '../src/types';
 import type { Transport } from '../src/cloud/transport';
@@ -113,6 +113,7 @@ const upto = (n: number) => Array.from({ length: n }, (_, k) => `e${k + 1} `).jo
 // The items below have no account (as written by earlier versions): they belong to the account that
 // claimed the earlier data on this device (#63) – the sessions here are that account's.
 localStorage.setItem('aidraft.cloud.legacyUid', 'u1');
+setCurrentAccount('u1'); // the account signed in in these windows
 connectivity.report(true);
 await wait(700); // the constructors' own timers pass with an empty queue
 

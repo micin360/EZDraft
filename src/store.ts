@@ -28,7 +28,7 @@ import {
 import { DriveAuthError } from './cloud/auth';
 import { workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
-import { db, deleteDocs, getDoc, putDoc } from './local/db';
+import { currentAccount, db, deleteDocs, driveItem, getDoc, itemForAccount, putDoc } from './local/db';
 import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
@@ -372,7 +372,7 @@ async function newestOnDevice(fileId: string, write = true): Promise<{ content?:
   // A read-only window (D-071) writes nothing: the window that edits the project queues it.
   if (found.queue && write) {
     try {
-      await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: found.content!, timestamp: Date.now(), attempts: 0 });
+      await db.sync_queue.add(driveItem(fileId, found.content!));
     } catch {
       /* storage full: still shown and kept as unsent (the base and the copy stay), saved again later */
     }
@@ -528,7 +528,7 @@ const SAVE_IN_FLIGHT_MS = 10_000;
  */
 async function requeueLostSave(fileId: string, copy: { content?: string; updatedAt: number } | undefined): Promise<boolean> {
   if (!copy?.content || Date.now() - copy.updatedAt < SAVE_IN_FLIGHT_MS) return false;
-  await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: copy.content, timestamp: Date.now(), attempts: 0 });
+  await db.sync_queue.add(driveItem(fileId, copy.content));
   return true;
 }
 
@@ -575,7 +575,7 @@ async function recordDriveMerge(
       const now = Date.now();
       await db.docs.put({ key: `base:drive:${fileId}`, content: remote, version: remoteVersion, updatedAt: now });
       await db.docs.put({ key: `cache:drive:${fileId}`, content: merged, updatedAt: now });
-      return (await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: merged, timestamp: now, attempts: 0 })) as number;
+      return (await db.sync_queue.add(driveItem(fileId, merged, now))) as number;
     });
   } catch {
     return null;
@@ -945,7 +945,7 @@ export class ProjectStore {
           await putDoc({ key: `cache:drive:${loc.fileId}`, content });
           // … and goes to Drive through the outbox (retried until delivered). Not stored there =
           // not saved anywhere: shown as unsaved and saved again with the next change.
-          if (!(await this.queue.enqueue('drive-save', loc.fileId, content, true))) {
+          if (!(await this.queue.enqueue('drive-save', loc.fileId, content, true, currentAccount() ?? undefined))) {
             throw new DeviceStorageError();
           }
           this.fileWritten(loc, content);
@@ -1324,6 +1324,8 @@ export class ProjectStore {
   async deliverQueued(items: QueueItem[]) {
     const last = items[items.length - 1];
     const fileId = last.key;
+    // Another account's snapshots wait for it (the queue hands over one account's items at a time).
+    if (!itemForAccount(last, currentAccount())) throw new NotReady('Uložení jiného účtu – odešle se, až se přihlásí.');
     const L = this.locks;
     if (!L) return this.deliverDrive(fileId, last.payload as string, true);
     const key = `drive:${fileId}`;
@@ -1335,7 +1337,7 @@ export class ProjectStore {
       const mine = L.holds(key) && this.driveKey === key && this.lockState === 'own';
       if (!L.holds(key) && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.');
       // Decided under the lock: what is queued NOW (delivered or replaced meanwhile).
-      const newest = (await this.queue.pendingFor('drive-save', fileId)).pop();
+      const newest = (await this.queue.pendingFor('drive-save', fileId, last.uid)).pop();
       if (!newest) return;
       await this.deliverDrive(fileId, newest.payload as string, mine);
       // Delivered: removed still under the lock (an opening window must not take them for unsent),
@@ -1595,7 +1597,7 @@ export class ProjectStore {
         content = now.content;
         if (write) {
           try {
-            await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: content, timestamp: Date.now(), attempts: 0 });
+            await db.sync_queue.add(driveItem(fileId, content));
           } catch {
             /* storage full: still shown, the copy stays */
           }

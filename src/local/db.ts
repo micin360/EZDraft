@@ -152,6 +152,33 @@ export const ownsLegacy = (uid: string) => !!uid && legacyOwner() === uid;
 /** The account a queue item belongs to (an item of an earlier version: the legacy owner). */
 export const itemOwner = (i: QueueItem): string | null => i.uid ?? legacyOwner();
 
+let account: string | null = null;
+/** The account signed in in this window (set by the cloud controller); null = none. */
+export const currentAccount = () => account;
+export function setCurrentAccount(uid: string | null) {
+  account = uid;
+}
+
+/**
+ * The signed-in account may deliver (and sees as its own) this item: 'yjs' only its own edits (#63);
+ * 'drive-save' its own snapshots and those of earlier versions (no account – Drive itself decides who
+ * may write the file, as before).
+ */
+export function itemForAccount(i: QueueItem, uid: string | null): boolean {
+  if (i.kind === 'drive-save') return !i.uid || i.uid === uid;
+  return !!uid && itemOwner(i) === uid;
+}
+
+/** A new 'drive-save' queue item of the signed-in account. */
+export const driveItem = (fileId: string, payload: string, timestamp = Date.now()): QueueItem => ({
+  kind: 'drive-save',
+  key: fileId,
+  payload,
+  timestamp,
+  attempts: 0,
+  ...(account ? { uid: account } : {}),
+});
+
 /** Stable id of this installation (used for idempotent writes). */
 export const deviceId = (() => {
   try {

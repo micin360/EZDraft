@@ -9,7 +9,7 @@
  *  - an `exclusive` kind is delivered by one window of the device at a time (Web Lock per target,
  *    `ifAvailable`): its items are read again, sent and removed under the lock (issue #49)
  */
-import { db, QueueItem, QueueKind } from './db';
+import { currentAccount, db, itemForAccount, QueueItem, QueueKind } from './db';
 import { connectivity, isNetworkError } from './connectivity';
 import { lockApiFrom, lockName, type LockApi } from './projectlock';
 
@@ -35,6 +35,7 @@ export interface HandlerOptions {
 type Result = 'ok' | 'notReady' | 'failed' | 'busy';
 
 export interface QueueStatus {
+  /** Items of the signed-in account (another account's wait for it and are not counted, #63). */
   pending: number;
   /**
    * Of `pending`: items the last attempt could not hand to their target (NotReady – the project is
@@ -131,6 +132,12 @@ export class SyncQueue {
     await this.refreshCount();
   }
 
+  /** Another account signed in: its items count (and may be delivered) now. */
+  accountChanged() {
+    void this.refreshCount();
+    this.schedule(0);
+  }
+
   /** Try to deliver now (also called when a target connects). */
   flushSoon() {
     this.schedule(0);
@@ -190,13 +197,13 @@ export class SyncQueue {
       const h = this.handlers.get(kind);
       if (!h) {
         notReady = true;
-        waiting += group.length;
+        waiting += group.filter((i) => itemForAccount(i, currentAccount())).length;
         continue;
       }
       const r = h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn) : await this.deliver(h.fn, group);
       if (r === 'notReady') {
         notReady = true;
-        waiting += group.length;
+        waiting += group.filter((i) => itemForAccount(i, currentAccount())).length;
       }
       else if (r === 'busy') busy = true;
       else if (r === 'failed') failed = true;
@@ -270,7 +277,8 @@ export class SyncQueue {
 
   private async refreshCount() {
     try {
-      this.status.pending = await db.sync_queue.count();
+      const acc = currentAccount();
+      this.status.pending = (await db.sync_queue.toArray()).filter((i) => itemForAccount(i, acc)).length;
     } catch {
       this.status.pending = 0;
     }

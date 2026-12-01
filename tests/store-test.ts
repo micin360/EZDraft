@@ -929,6 +929,32 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   for (let i = 0; i < 5 && (await outbox('dQ')).length; i++) await syncQueue.flush(); // a timer's run may be in progress
   eq('K0 queue: the retry uploads the merged snapshot once, outbox empty, base = upload', [uploads.length, uploads[0] === q[1], await outbox('dQ'), (await getDoc('base:drive:dQ'))?.content === uploads[0]], [1, true, [], true]);
 
+  // #63: a snapshot queued under another account waits for it; one of an earlier version (no account)
+  // is delivered under the signed-in account (Drive decides who may write, as before).
+  {
+    const { setCurrentAccount, db: qdb } = await import('../src/local/db');
+    uploads.length = 0;
+    await putDoc({ key: 'base:drive:dU', content: remote, version });
+    setCurrentAccount('uB');
+    await syncQueue.enqueue('drive-save', 'dU', mine, true, 'uA');
+    for (let i = 0; i < 3; i++) await syncQueue.flush();
+    let st = { pending: -1 };
+    const off = syncQueue.subscribe((x) => (st = x));
+    off();
+    eq("#63 Drive: another account's snapshot not uploaded, kept, not counted", [uploads.length, (await outbox('dU')).length, st.pending], [0, 1, 0]);
+    setCurrentAccount('uA');
+    syncQueue.accountChanged();
+    for (let i = 0; i < 5 && (await outbox('dU')).length; i++) await syncQueue.flush();
+    eq('#63 Drive: uploaded once its account is signed in', [uploads.length, await outbox('dU')], [1, []]);
+    uploads.length = 0;
+    await putDoc({ key: 'base:drive:dV', content: remote, version });
+    setCurrentAccount('uB');
+    await qdb.sync_queue.add({ kind: 'drive-save', key: 'dV', payload: mine, timestamp: Date.now(), attempts: 0 });
+    for (let i = 0; i < 5 && (await outbox('dV')).length; i++) await syncQueue.flush();
+    eq('#63 Drive: an earlier version\'s snapshot (no account) is uploaded under the signed-in account', [uploads.length, await outbox('dV')], [1, []]);
+    setCurrentAccount(null);
+  }
+
   // An autosave lands while merging, then the upload fails: the autosave is not lost
   uploads.length = 0;
   failUpload = true;
