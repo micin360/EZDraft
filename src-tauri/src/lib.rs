@@ -98,7 +98,8 @@ fn project_access<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> (impl Fn(&std
 }
 
 /// Writes a project file under the OS lock, atomically, if the expected state still holds
-/// (body: the content; headers: `dir`, `file` URI-encoded, `expect` = absent | exists | mtime:<ms>).
+/// (body: the content; headers: `dir`, `file` URI-encoded, `expect` = absent | exists | mtime:<ms> |
+/// damaged:<ms>:<len>:<hash>:<label> – replace a damaged file, kept first as a copy, #27).
 #[tauri::command]
 async fn local_write<R: tauri::Runtime>(app: tauri::AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<serde_json::Value, String> {
     if cfg!(mobile) {

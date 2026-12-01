@@ -100,13 +100,42 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
           if (failWrites.has(target) || [...failContent].some((t) => text.includes(t))) throw new Error('zápis selhal');
           if (strictParents && !dirs.has(dir)) return { kind: 'missing' };
           const there = files.has(target);
+          const now = String(mtimes.get(target) ?? 0);
           if (expect === 'absent' && there) return { kind: 'exists' };
           if (expect !== 'absent' && !there) return { kind: 'missing' };
-          if (expect.startsWith('mtime:') && expect.slice(6) !== String(mtimes.get(target) ?? 0)) return { kind: 'changed', mtime: String(mtimes.get(target) ?? 0) };
+          if (expect.startsWith('mtime:') && expect.slice(6) !== now) return { kind: 'changed', mtime: now };
+          // As the command (#27): another file never written; a damaged one only exactly as agreed, kept first.
+          let copy: string | null = null;
+          if (there) {
+            const old = files.get(target)!;
+            const found = classify(old);
+            const dmg = /^damaged:(\d+):(\d+):([0-9a-f]{16}):(.+)$/.exec(expect);
+            if (expect.startsWith('damaged:') && !dmg) throw new Error('neplatný požadavek');
+            if (dmg && dmg[1] !== now) return { kind: 'changed', mtime: now };
+            if (found === 'other') return { kind: 'notproject' };
+            if (found === 'project' && dmg) return { kind: 'changed', mtime: now };
+            if (found === 'notjson') {
+              const token = { mtime: now, len: enc.encode(old).length, hash: fnv(old) };
+              if (!dmg) return { kind: 'damaged', ...token };
+              if (Number(dmg[2]) !== token.len || dmg[3] !== token.hash) return { kind: 'changed', mtime: now };
+              if (failCopy) {
+                failCopy = false;
+                return { kind: 'copyfailed', why: 'disk je plný (test)' };
+              }
+              const stem = target.slice(target.lastIndexOf('/') + 1).replace(/\.json$/, '');
+              for (let i = 1; ; i++) {
+                const name = `${stem} (poškozený ${dmg[4]})${i > 1 ? ` (${i})` : ''}.txt`;
+                if (files.has(`${dir}/${name}`)) continue;
+                files.set(`${dir}/${name}`, old);
+                copy = name;
+                break;
+              }
+            }
+          }
           nativeWrites++;
           files.set(target, text);
           mtimes.set(target, freezeMtime && mtimes.has(target) ? mtimes.get(target)! : ++clock);
-          return { kind: 'written', mtime: String(mtimes.get(target)), atomic: true };
+          return { kind: 'written', mtime: String(mtimes.get(target)), atomic: true, copy };
         });
       }
       case 'local_rename': {
@@ -195,6 +224,25 @@ let nativeFs = true;
 let nativeWrites = 0;
 /** The next local_write answers this instead of writing (test-only: busy, readonly …). */
 let forceOutcome: Record<string, unknown> | null = null;
+/** The next copy of a damaged file fails (test-only, #27). */
+let failCopy = false;
+/** As the command's `classify` (src-tauri/src/localfile.rs). */
+function classify(text: string): 'project' | 'other' | 'notjson' {
+  try {
+    const j = JSON.parse(text.replace(/^\uFEFF/, '')) as { blocks?: unknown } | null;
+    return j && typeof j === 'object' && Array.isArray(j.blocks) ? 'project' : 'other';
+  } catch {
+    return 'notjson';
+  }
+}
+/** Kept copies of damaged files in a folder (test-only, #27). */
+const copiesIn = (dir: string) => [...files.keys()].filter((f) => f.startsWith(dir + '/') && f.includes('poškozený')).sort();
+/** FNV-1a 64 of the UTF-8 bytes, hex (as the command's token). */
+function fnv(text: string): string {
+  let h = 0xcbf29ce484222325n;
+  for (const b of enc.encode(text)) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n);
+  return h.toString(16).padStart(16, '0');
+}
 const osLocks = new Map<string, Promise<unknown>>();
 /** The OS lock of a file (one per path, letter case unified, shared by all app instances of the test). */
 function osLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
@@ -216,6 +264,7 @@ const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue, SyncQueue } = await import('../src/local/syncqueue');
 const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, projectNameFromFile, sanitizeName, storeDeviceOnly, StaleOpen } = await import('../src/store');
+type FileDamaged = import('../src/store').FileDamaged;
 type StoreSnapshot = import('../src/store').StoreSnapshot;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
@@ -485,13 +534,14 @@ for (const [label, backup, faults] of [
   eq(`${label} (Drive): detached, editing the sample writes nothing`, [where(), await userEdits('Píšu do ukázky.'), await cached('dG'), await outbox('dG')], ['memory', false, CORRUPT, []]);
 }
 {
-  // control: a usable backup is written to the file on purpose (unchanged behaviour)
+  // control: a usable backup is restored and bound to its file; the damaged file is never overwritten
+  // unasked (#27: the user replaces it – a copy kept – or saves elsewhere)
   open = projectNamed('Ukázkový scénář', 'Ukázka.');
   store.set({ kind: 'memory' }, 'Ukázkový scénář');
   writeFile(pathOf('Gama'), CORRUPT);
   const r = await restoreLast({ kind: 'local', dir: `${ROOT}/Gama`, file: 'Gama.aidraft.json' }, projectNamed('Gama', 'Obsah ze zálohy.'));
-  await store.save();
-  eq('T7 control: a valid backup is restored and written to its file as before', [r.ok, where(), files.get(pathOf('Gama'))!.includes('Obsah ze zálohy.')], [true, 'Gama.aidraft.json', true]);
+  const saved = await store.save();
+  eq('T7 control: a valid backup is restored; the damaged file is reported, not overwritten unasked', [r.ok, where(), saved, /poškozený/.test(store.error ?? ''), files.get(pathOf('Gama'))], [true, 'Gama.aidraft.json', false, true, CORRUPT]);
 }
 
 // ==================================================================== T8: Fountain import
@@ -2587,6 +2637,217 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#69: a protected file -> said, not written', [await A.store.save(), /chráněný proti zápisu/.test(A.store.error ?? ''), n(files.get(path), 'Chráněno.')], [false, true, 0]);
     forceOutcome = { kind: 'notproject' };
     eq('#69: not a project there -> said, not written', [await A.store.save(), /není projekt/.test(A.store.error ?? '')], [false, true]);
+  }
+
+  // #27: a damaged (cut short) project file – never overwritten unseen; replaced after consent, a copy kept
+  {
+    eq('#27: the fake token is FNV-1a 64', fnv('a'), 'af63dc4c8601ec8c');
+    type Asked = { d: FileDamaged; offer: boolean };
+    const asking = (w: W) => {
+      const asked: Asked[] = [];
+      (w.store as unknown as { host: { fileDamaged: (d: FileDamaged, offer: boolean) => void } }).host.fileDamaged = (d, offer) => void asked.push({ d, offer });
+      return asked;
+    };
+    const A = win('D27A');
+    const askedA = asking(A);
+    const path = pathOf('Poskozeny');
+    const good = JSON.stringify(projectNamed('Poskozeny', 'Dobrá verze.'));
+    writeFile(path, good);
+    await openIn(A, path);
+    type(A, 'Psáno po pádu.');
+    const cut = good.slice(0, good.length >> 1);
+    writeFile(path, cut); // the file cut short (a crash while another program / in-place write)
+    const ok = await A.store.save();
+    await wait(0);
+    eq('#27: not saved, said in plain words (no JSON parser error), the file untouched', [ok, /poškozený/.test(A.store.error ?? ''), /JSON|Unexpected/.test(A.store.error ?? ''), files.get(path) === cut, A.store.pending], [false, true, false, true, true]);
+    eq('#27: the user asked once, replacing offered (a good version was read here)', [askedA.length, askedA[0]?.offer], [1, true]);
+    type(A, 'Ještě jedna věta.');
+    await A.store.save();
+    await wait(0);
+    eq('#27: not asked again for the same damaged content, never retried by itself', [askedA.length, (A.store as unknown as { timer: number }).timer], [1, 0]);
+    const r = await A.store.replaceDamaged(askedA[0].d);
+    const copies = copiesIn(`${ROOT}/Poskozeny`);
+    eq('#27: replaced – the editor\'s version in the file, the damaged bytes kept as a .txt copy', [r.kind, copies.length, files.get(copies[0] ?? '') === cut, /^Poskozeny\.aidraft \(poškozený \d{4}-\d\d-\d\d \d\d-\d\d-\d\d\)\.txt$/.test((r as { copy?: string }).copy ?? ''), n(files.get(path), 'Psáno po pádu.'), n(files.get(path), 'Ještě jedna věta.')], ['replaced', 1, true, true, 1, 1]);
+    eq('#27: saved state after replacing; the base is the written file (next save merges nothing)', [A.store.pending, A.store.error, (await getDoc(`base:local:${path}`))?.content === files.get(path)], [false, null, true]);
+    const merges = A.merges;
+    type(A, 'Normálně dál.');
+    eq('#27: then saved as usual', [await A.store.save(), A.merges - merges, n(files.get(path), 'Normálně dál.')], [true, 0, 1]);
+  }
+  {
+    // the same time of change (a coarse clock): the command finds the damage, not the merge
+    const A = win('D27F');
+    const asked: boolean[] = [];
+    (A.store as unknown as { host: { fileDamaged: (d: FileDamaged, o: boolean) => void } }).host.fileDamaged = (_d, o) => void asked.push(o);
+    const path = pathOf('Hruby');
+    const good = JSON.stringify(projectNamed('Hruby', 'Dobrá.'));
+    writeFile(path, good);
+    await openIn(A, path);
+    freezeMtime = true;
+    writeFile(path, '');
+    freezeMtime = false;
+    type(A, 'X.');
+    eq('#27: an emptied file with the same time -> reported as damaged', [await A.store.save(), /poškozený/.test(A.store.error ?? ''), files.get(path)], [false, true, '']);
+    await wait(0);
+    eq('#27: asked, replacing offered', asked, [true]);
+  }
+  {
+    // a crash: opened again from the backup – the damaged file never replaces the device's last good version (bug)
+    const path = pathOf('Pad');
+    const good = JSON.stringify(projectNamed('Pad', 'Poslední dobrá.'));
+    writeFile(path, good);
+    const A = win('D27P');
+    await openIn(A, path);
+    const cut = good.slice(0, 40);
+    writeFile(path, cut);
+    const B = win('D27P2');
+    const askedB: { d: FileDamaged; o: boolean }[] = [];
+    (B.store as unknown as { host: { fileDamaged: (d: FileDamaged, o: boolean) => void } }).host.fileDamaged = (d, o) => void askedB.push({ d, o });
+    const keptB: string[] = [];
+    const hostB = (B.store as unknown as { host: { saveConflictCopy?: (p: Project) => Promise<boolean> } }).host;
+    const opened = await B.store.openLocal(path).then(() => 'opened', (e: Error) => e.message);
+    eq('#27: opening the damaged file keeps the last good base on the device', [opened, (await getDoc(`base:local:${path}`))?.content === good], ['opened', true]);
+    // main.ts: the file can't be loaded -> the backup is shown and saved
+    B.shown = projectNamed('Pad', 'Ze zálohy.');
+    B.store.set({ kind: 'local', dir: `${ROOT}/Pad`, file: 'Pad.aidraft.json' }, 'Pad');
+    B.store.changed();
+    eq('#27: saving the backup -> damaged, not written', [await B.store.save(), files.get(path) === cut], [false, true]);
+    await wait(0);
+    eq('#27: replacing offered after a crash (the device knows a good version)', [askedB.length, askedB[0]?.o], [1, true]);
+    // no base of this window: the device's other version can't be merged – never dropped (D-065)
+    hostB.saveConflictCopy = undefined;
+    const refused = await B.store.replaceDamaged(askedB[0].d).then((r) => r.kind, (e: Error) => e.message);
+    eq('#27: no conflict copy possible -> nothing replaced', [/mění jinde/.test(refused), files.get(path) === cut], [true, true]);
+    hostB.saveConflictCopy = async (p) => (keptB.push(JSON.stringify(p)), true);
+    type(B, 'Po pádu.');
+    await B.store.save();
+    await wait(0);
+    const r = await B.store.replaceDamaged(askedB[askedB.length - 1].d);
+    eq('#27: replaced with the backup; the device\'s other version kept as a conflict copy', [askedB.length, r.kind, n(files.get(path), 'Ze zálohy.'), keptB.length, n(keptB[0], 'Poslední dobrá.')], [2, 'replaced', 1, 1, 1]);
+  }
+  {
+    // no good version known anywhere here: Save as only; another program's JSON: never offered
+    const A = win('D27N', false);
+    const asked: boolean[] = [];
+    (A.store as unknown as { host: { fileDamaged: (d: FileDamaged, o: boolean) => void } }).host.fileDamaged = (_d, o) => void asked.push(o);
+    dirs.add(`${ROOT}/Cizi`);
+    writeFile(`${ROOT}/Cizi/Cizi.aidraft.json`, '{"bl');
+    A.store.set({ kind: 'local', dir: `${ROOT}/Cizi`, file: 'Cizi.aidraft.json' }, 'Cizi');
+    A.shown = projectNamed('Cizi', 'Text.');
+    A.store.changed();
+    await A.store.save();
+    await wait(0);
+    eq('#27: no good version known -> not offered (Save as only)', asked, [false]);
+    writeFile(`${ROOT}/Cizi/Cizi.aidraft.json`, '{"theme":"dark"}');
+    type(A, 'Další.');
+    eq('#27: valid JSON that isn\'t a project -> "not a project", never offered', [await A.store.save(), /není projekt/.test(A.store.error ?? ''), asked.length, files.get(`${ROOT}/Cizi/Cizi.aidraft.json`)], [false, true, 1, '{"theme":"dark"}']);
+  }
+  {
+    // repaired meanwhile -> merged as usual; the copy fails -> nothing written
+    const A = win('D27R');
+    const asked: FileDamaged[] = [];
+    (A.store as unknown as { host: { fileDamaged: (d: FileDamaged) => void } }).host.fileDamaged = (d) => void asked.push(d);
+    const path = pathOf('Opraveny');
+    const good = JSON.stringify(projectNamed('Opraveny', 'Základ.'));
+    writeFile(path, good);
+    await openIn(A, path);
+    writeFile(path, good.slice(0, 30));
+    type(A, 'Moje.');
+    await A.store.save();
+    await wait(0);
+    {
+      const fixed = projectNamed('Opraveny', 'Základ.');
+      fixed.blocks.push({ id: 'oprava', type: 'action', text: 'Oprava jinde.' });
+      writeFile(path, JSON.stringify(fixed));
+    }
+    const r = await A.store.replaceDamaged(asked[0]);
+    await A.store.saveCurrent();
+    eq('#27: repaired meanwhile -> "changed", merged as usual, no copy', [r.kind, n(files.get(path), 'Moje.'), n(files.get(path), 'Oprava jinde.'), copiesIn(`${ROOT}/Opraveny`).length], ['changed', 1, 1, 0]);
+    const cut = files.get(path)!.slice(0, 25);
+    writeFile(path, cut);
+    type(A, 'Znovu.');
+    await A.store.save();
+    await wait(0);
+    failCopy = true;
+    const r2 = await A.store.replaceDamaged(asked[1]);
+    eq('#27: the copy fails -> nothing written, Save as offered (copyfailed)', [asked.length, r2.kind, files.get(path) === cut, copiesIn(`${ROOT}/Opraveny`).length], [2, 'copyfailed', true, 0]);
+  }
+  {
+    // another app instance's newer version known on the device: merged in, never dropped
+    const A = win('D27M');
+    const B = win('D27M2');
+    const askedA: FileDamaged[] = [];
+    (A.store as unknown as { host: { fileDamaged: (d: FileDamaged) => void } }).host.fileDamaged = (d) => void askedA.push(d);
+    const path = pathOf('Dva');
+    await bothOpen(path, A, B, 'Dva');
+    type(B, 'Od B.');
+    await B.store.save();
+    writeFile(path, files.get(path)!.slice(0, 50)); // then cut short
+    type(A, 'Od A.');
+    await A.store.save();
+    await wait(0);
+    const r = await A.store.replaceDamaged(askedA[0]);
+    eq('#27: replaced with both versions merged', [r.kind, n(files.get(path), 'Od A.'), n(files.get(path), 'Od B.')], ['replaced', 1, 1]);
+  }
+  {
+    // a busy file while replacing -> offered again with the next save; editing handed over -> nothing written
+    const A = win('D27B');
+    const asked: FileDamaged[] = [];
+    (A.store as unknown as { host: { fileDamaged: (d: FileDamaged) => void } }).host.fileDamaged = (d) => void asked.push(d);
+    const path = pathOf('Busy27');
+    const good = JSON.stringify(projectNamed('Busy27', 'Základ.'));
+    writeFile(path, good);
+    await openIn(A, path);
+    writeFile(path, good.slice(0, 33));
+    type(A, 'Moje.');
+    await A.store.save();
+    await wait(0);
+    forceOutcome = { kind: 'busy' };
+    const busy = await A.store.replaceDamaged(asked[0]).then((r) => r.kind, (e: Error) => e.message);
+    type(A, 'Další.');
+    await A.store.save();
+    await wait(0);
+    eq('#27: busy while replacing -> said, offered again with the next save', [/mění jinde/.test(busy), asked.length], [true, 2]);
+    Object.defineProperty(A.store, 'lockState', { get: () => 'elsewhere', configurable: true });
+    const r = await A.store.replaceDamaged(asked[1]);
+    delete (A.store as unknown as { lockState?: unknown }).lockState;
+    eq('#27: editing handed over to another window -> nothing written, no copy', [r.kind, files.get(path) === good.slice(0, 33), copiesIn(`${ROOT}/Busy27`).length], ['stale', true, 0]);
+  }
+  {
+    // a stored base that isn't a project (an older version recorded it from a damaged file): never
+    // merged against; another instance's valid file is kept as a conflict copy before it is replaced (D-065)
+    const A = win('D27S', false);
+    const kept: string[] = [];
+    (A.store as unknown as { host: { saveConflictCopy: (p: Project) => Promise<boolean> } }).host.saveConflictCopy = async (p) => (kept.push(JSON.stringify(p)), true);
+    const path = pathOf('Baze27');
+    dirs.add(`${ROOT}/Baze27`);
+    writeFile(path, JSON.stringify(projectNamed('Baze27', 'Jiná instance.')));
+    await putDoc({ key: `base:local:${path}`, content: '{"bl', version: '1' });
+    A.store.set({ kind: 'local', dir: `${ROOT}/Baze27`, file: 'Baze27.aidraft.json' }, 'Baze27');
+    A.shown = projectNamed('Baze27', 'Ze zálohy.');
+    A.store.changed();
+    const ok = await A.store.save();
+    eq('#27: an unreadable stored base -> the file\'s version kept as a conflict copy, then written', [ok, kept.length, n(kept[0], 'Jiná instance.'), n(files.get(path), 'Ze zálohy.')], [true, 1, 1, 1]);
+  }
+  {
+    // iPadOS (no command): the plugin path checks too – damaged reported, replacing -> Save as
+    nativeFs = false;
+    const A = win('D27I');
+    const asked: FileDamaged[] = [];
+    const offers: boolean[] = [];
+    (A.store as unknown as { host: { fileDamaged: (d: FileDamaged, o: boolean) => void } }).host.fileDamaged = (d, o) => void (asked.push(d), offers.push(o));
+    const path = pathOf('Ipad');
+    const good = JSON.stringify(projectNamed('Ipad', 'Základ.'));
+    writeFile(path, good);
+    await openIn(A, path);
+    writeFile(path, good.slice(0, 20));
+    type(A, 'Na iPadu.');
+    eq('#27 iPadOS: damaged -> not written', [await A.store.save(), files.get(path) === good.slice(0, 20)], [false, true]);
+    await wait(0);
+    const r = asked[0] ? await A.store.replaceDamaged(asked[0]) : null;
+    writeFile(path, '{"theme":"dark"}');
+    type(A, 'Dál.');
+    eq('#27 iPadOS: not offered for replacing (Save as only); replacing anyway does nothing; another file never overwritten', [asked.length, offers, r?.kind, await A.store.save(), files.get(path)], [1, [false], 'copyfailed', false, '{"theme":"dark"}']);
+    nativeFs = true;
   }
 
   // G4 B1: renaming a project folder never overwrites a file of the new name inside it

@@ -6,11 +6,21 @@
  */
 import { invoke } from '@tauri-apps/api/core';
 
-/** What the caller decided against: no file, a file, or the file with this time of change. */
-export type Expect = { kind: 'absent' } | { kind: 'exists' } | { kind: 'mtime'; mtime: string };
+/** The exact damaged content the user agrees to replace (#27): its time of change, length, FNV-1a hash. */
+export type DamagedToken = { mtime: string; len: number; hash: string };
+
+/**
+ * What the caller decided against: no file, a file, the file with this time of change – or a damaged
+ * file to replace (only exactly that content; kept first as a copy named with `label`, #27).
+ */
+export type Expect =
+  | { kind: 'absent' }
+  | { kind: 'exists' }
+  | { kind: 'mtime'; mtime: string }
+  | ({ kind: 'damaged'; label: string } & DamagedToken);
 
 export type LocalOutcome =
-  | { kind: 'written'; mtime: string; atomic: boolean }
+  | { kind: 'written'; mtime: string; atomic: boolean; copy?: string | null }
   | { kind: 'renamed'; dir: string; file: string }
   | { kind: 'half'; dir: string; file: string; why: string }
   | { kind: 'changed'; mtime: string | null }
@@ -19,6 +29,8 @@ export type LocalOutcome =
   | { kind: 'busy' }
   | { kind: 'readonly' }
   | { kind: 'notproject' }
+  | ({ kind: 'damaged' } & DamagedToken)
+  | { kind: 'copyfailed'; why: string }
   | { kind: 'forbidden'; why: string }
   | { kind: 'unsupported' };
 
@@ -28,9 +40,15 @@ export function localWrite(dir: string, file: string, text: string, expect: Expe
     headers: {
       dir: encodeURIComponent(dir),
       file: encodeURIComponent(file),
-      expect: expect.kind === 'mtime' ? `mtime:${expect.mtime}` : expect.kind,
+      expect: expectHeader(expect),
     },
   });
+}
+
+function expectHeader(e: Expect): string {
+  if (e.kind === 'mtime') return `mtime:${e.mtime}`;
+  if (e.kind === 'damaged') return `damaged:${e.mtime}:${e.len}:${e.hash}:${e.label}`;
+  return e.kind;
 }
 
 /** `toDir` null = only the file is renamed in its folder. */
