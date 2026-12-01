@@ -185,7 +185,8 @@ export const legacyDriveClaimKey = (fileId: string) => `legacy:drive:${fileId}`;
  * per file when delivered: the account that took over the file's earlier rows, D-080).
  */
 export function itemForAccount(i: QueueItem, uid: string | null): boolean {
-  if (i.kind === 'drive-save') return !!uid && (!i.uid || i.uid === uid);
+  // An earlier version's item: the owner of the earlier data's (none known = any account may need it).
+  if (i.kind === 'drive-save') return !!uid && (i.uid ? i.uid === uid : (legacyOwner() ?? uid) === uid);
   return !!uid && itemOwner(i) === uid;
 }
 

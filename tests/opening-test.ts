@@ -532,6 +532,62 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   eq('D-080: another account – opened unsaved, nothing bound, queued or copied for it', [res.r, B.store.loc.kind, B.w.dirty, (await queued('dAcc')).length, res.note, !!(await db.docs.get('cache:drive:uB:dAcc'))], [true, 'memory', true, 0, detachedMessage('account', 'dAcc'), false]);
   setCurrentAccount('uT');
 }
+// D-080 after G4: not signed in – opened unsaved, never bound; without unsaved work – left in the Hub.
+{
+  const { setCurrentAccount } = await import('../src/local/db');
+  onDrive('dAcc0', proj('Acc0', 'původní'));
+  await crashedWith('Acc0', 'dAcc0', 'práce bez přihlášení');
+  setCurrentAccount(null);
+  const C = win('Acc0b');
+  const res = await C.opener.restoreLast();
+  eq('D-080: not signed in – the backup opened unsaved, never bound', [res.r, C.store.loc.kind, C.w.dirty, res.note], [true, 'memory', true, detachedMessage('account', 'dAcc0')]);
+  setCurrentAccount('uT');
+}
+{
+  const { setCurrentAccount } = await import('../src/local/db');
+  onDrive('dAccClean', proj('Clean', 'původní'));
+  const id = await crashedWith('Clean', 'dAccClean', 'uloženo');
+  const raw = JSON.parse(ls.getItem(slotKey(id))!) as Record<string, unknown>;
+  setCurrentAccount('uB');
+  const C = win('CleanB');
+  const res = await C.opener.openBackupData({ ...(raw as object), pending: false, dirty: false } as never);
+  eq("D-080: another account's backup without unsaved work – not opened (stays in the Hub)", [res.r, C.store.loc.kind, (await queued('dAccClean')).length], [false, 'memory', 0]);
+  setCurrentAccount('uT');
+}
+// A backup of an earlier version (no account): the owner of the earlier data's – bound for it, opened
+// unsaved for another account; nobody known = the signed-in account's (as before).
+{
+  const { setCurrentAccount } = await import('../src/local/db');
+  for (const [owner, acc, bound] of [['uT', 'uT', true], ['uA', 'uT', false], [null, 'uT', true]] as const) {
+    const fid = `dOld${owner ?? 'none'}`;
+    onDrive(fid, proj('Old', 'původní'));
+    const id = await crashedWith(`Old${owner}`, fid, 'stará záloha');
+    const raw = JSON.parse(ls.getItem(slotKey(id))!) as Record<string, unknown>;
+    delete raw.uid;
+    ls.setItem(slotKey(id), JSON.stringify(raw));
+    if (owner === null) localStorage.removeItem('aidraft.cloud.legacyUid');
+    else localStorage.setItem('aidraft.cloud.legacyUid', owner);
+    setCurrentAccount(acc);
+    const D = win(`OldB${owner}`);
+    const res = await D.opener.restoreLast();
+    eq(`D-080: earlier version's backup, owner ${owner ?? 'none'} – ${bound ? 'bound' : 'opened unsaved'}`, [res.r, D.store.loc.kind], [true, bound ? 'drive' : 'memory']);
+    D.store.set({ kind: 'memory' }, 'konec');
+  }
+  localStorage.removeItem('aidraft.cloud.legacyUid');
+}
+// G4 C1: a project opened while the start waits for the account is never replaced by the backup.
+{
+  onDrive('dWait', proj('Wait', 'původní'));
+  onDrive('dMine', proj('Mine', 'otevřeno uživatelem'));
+  const id = await crashedWith('Wait', 'dWait', 'práce v záloze');
+  const before = ls.getItem(slotKey(id));
+  const E = win('WaitB');
+  const res = await E.opener.restoreLast(async () => {
+    await E.opener.openDrive({ id: 'dMine', name: 'dMine.aidraft.json' });
+  });
+  eq('G4 C1: opened while waiting – kept, the backup let go unchanged', [res.r, E.store.loc.kind === 'drive' && E.store.loc.fileId === 'dMine', texts(E.w.shown), ls.getItem(slotKey(id)) === before], ['stale', true, ['otevřeno uživatelem'], true]);
+  E.store.set({ kind: 'memory' }, 'konec');
+}
 {
   onDrive('dD2', proj('D2', 'původní'));
   await crashedWith('D2', 'dD2', 'nová práce');
@@ -733,7 +789,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   // a fake token, test-only – no request leaves the test)
   const { readDriveProject, DriveError } = await import('../src/cloud/drive');
   const realFetch = globalThis.fetch;
-  localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'test-token', exp: Date.now() + 3_600_000 }));
+  localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'test-token', exp: Date.now() + 3_600_000, uid: 'uT' })); // the signed-in account's (D-080)
   const answer = (status: number, body: unknown) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
   const tryWith = async (f: typeof fetch) => {
     globalThis.fetch = f;
@@ -752,6 +808,16 @@ async function crashedWith(name: string, fileId: string, typed: string) {
     await tryWith(answer(403, { error: { message: 'forbidden' } })),
     await tryWith(answer(500, {})),
   ], ['gone', 'gone', 'error 403', 'error 500']);
+  // D-080: Drive tokens of another account (or an earlier version's, not adopted) are never used.
+  localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'other', exp: Date.now() + 3_600_000, uid: 'uX' }));
+  const { DriveAuthError, adoptTokens } = await import('../src/cloud/auth');
+  const other = await readDriveProject('x').then(() => null, (e: unknown) => e);
+  eq("D-080: another account's Drive tokens are not used", other instanceof DriveAuthError, true);
+  localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'old', exp: Date.now() + 3_600_000 }));
+  const old = await readDriveProject('x').then(() => null, (e: unknown) => e);
+  adoptTokens('uT');
+  adoptTokens('uX'); // adopted once
+  eq("D-080: an earlier version's tokens – unused until the account restored at start adopts them, once", [old instanceof DriveAuthError, (JSON.parse(localStorage.getItem('aidraft.google.tokens')!) as { uid?: string }).uid], [true, 'uT']);
   localStorage.removeItem('aidraft.google.tokens');
 }
 

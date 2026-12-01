@@ -14,6 +14,7 @@
 import { cloudConfig } from './config';
 import { firebase, requestCacheClear } from './firebase';
 import { isTauri } from '../fileio';
+import { currentAccount } from '../local/db';
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 
@@ -32,6 +33,27 @@ interface Tokens {
   /** expiry, ms since epoch */
   exp: number;
   refresh?: string;
+  /**
+   * The Firebase account the tokens were given with (D-080): used only while that account is signed
+   * in – never Drive access of another account for this one's data. Missing = an earlier version's.
+   */
+  uid?: string;
+}
+
+/** The stored tokens, only when they are the signed-in account's. */
+function accountTokens(): Tokens | null {
+  const t = loadTokens();
+  const acc = currentAccount();
+  return t && acc && t.uid === acc ? t : null;
+}
+
+/**
+ * Start-up: tokens of an earlier version (no account) become the account restored from the persistent
+ * sign-in then – once (the same account they were given to, as it stayed signed in).
+ */
+export function adoptTokens(uid: string) {
+  const t = loadTokens();
+  if (t && !t.uid) saveTokens({ ...t, uid });
 }
 
 export class DriveAuthError extends Error {
@@ -77,13 +99,14 @@ function saveTokens(t: Tokens | null) {
 
 /** Drive can be used without asking the user again. */
 export function hasDriveAccess(): boolean {
-  const t = loadTokens();
+  const t = accountTokens();
   return !!t && (!!t.refresh || t.exp > Date.now() + 60_000);
 }
 
 /** A valid Drive access token (refreshed when needed). */
 export async function driveToken(forceRefresh = false): Promise<string> {
-  const t = loadTokens();
+  // Another account's tokens (or none signed in): not used – sign in again to give Drive access.
+  const t = accountTokens();
   if (!t) throw new DriveAuthError();
   if (!forceRefresh && t.exp > Date.now() + 60_000) return t.access;
   if (!t.refresh || !isTauri()) throw new DriveAuthError();
@@ -103,7 +126,7 @@ export async function driveToken(forceRefresh = false): Promise<string> {
     if (json.error === 'invalid_grant') saveTokens(null); // revoked by the user
     throw new DriveAuthError();
   }
-  const next: Tokens = { access: json.access_token, exp: Date.now() + (json.expires_in ?? 3600) * 1000, refresh: t.refresh };
+  const next: Tokens = { access: json.access_token, exp: Date.now() + (json.expires_in ?? 3600) * 1000, refresh: t.refresh, uid: t.uid };
   saveTokens(next);
   return next.access;
 }
@@ -125,15 +148,19 @@ export async function signIn(): Promise<CloudUser> {
   let cred: import('firebase/auth').UserCredential;
   if (isTauri()) {
     const t = await desktopGoogleTokens();
-    saveTokens({ access: t.access, exp: Date.now() + t.expiresIn * 1000, refresh: t.refresh ?? loadTokens()?.refresh });
+    // Stored only once signed in, with the account: a failed sign-in never leaves another account's
+    // tokens behind; an earlier refresh token only when it is the same account's (G4 Z2).
     cred = await fb.A.signInWithCredential(fb.auth, fb.A.GoogleAuthProvider.credential(t.idToken));
+    const prev = loadTokens();
+    const uid = cred.user.uid;
+    saveTokens({ access: t.access, exp: Date.now() + t.expiresIn * 1000, refresh: t.refresh ?? (prev?.uid === uid ? prev.refresh : undefined), uid });
   } else {
     const provider = new fb.A.GoogleAuthProvider();
     provider.addScope(DRIVE_SCOPE);
     provider.setCustomParameters({ prompt: 'select_account' });
     cred = await fb.A.signInWithPopup(fb.auth, provider);
     const access = fb.A.GoogleAuthProvider.credentialFromResult(cred)?.accessToken;
-    if (access) saveTokens({ access, exp: Date.now() + 3500 * 1000 });
+    if (access) saveTokens({ access, exp: Date.now() + 3500 * 1000, uid: cred.user.uid });
   }
   remember(true);
   return toUser(cred.user);

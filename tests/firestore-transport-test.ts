@@ -161,6 +161,14 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   await t.stop();
 }
 
+// G4 Z1: the project id deleted and created again by another account – sharing ended, nothing sent.
+{
+  store.set('projects/pRecreated', { owner: 'uIntruder', link: 'edit', visitors: [], stateVersion: '' });
+  const t = new FirestoreTransport('pRecreated', user, true, 'uOwner');
+  const err = await t.start({ update() {}, peers() {}, status() {} }, () => new Uint8Array()).then(() => null, (e: unknown) => e);
+  eq('Z1: another owner than the project was opened with – gone', err instanceof SharedGoneError, true);
+}
+
 // #63 follow-up: the role is reported as the server has it now.
 {
   store.set('projects/pRole', { owner: 'uOwner', link: 'view', visitors: ['u1'], stateVersion: '' });

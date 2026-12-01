@@ -3044,8 +3044,121 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const eA = await st.openDrive(G).then((c) => c, () => null);
   eq('D-080 legacy: the account owning the earlier data opens it offline (taken over)', [eA ? texts(eA).includes('Stará neodeslaná práce.') : false, (await gd(`legacy:drive:${G}`))?.content], [true, 'uA']);
   eq('D-080 legacy: the earlier rows are never changed', [(await gd(`cache:drive:${G}`))?.content === old, (await gd(`base:drive:${G}`))?.content === D0], [true, true]);
+  // T2: after A took them over, B still never reads them.
+  setAcc('uB');
+  const eB2 = await st.openDrive(G).then((c) => c, () => null);
+  eq('D-080 legacy: after A took them over, B still never reads them', eB2 ? texts(eB2).includes('Stará neodeslaná práce.') : false, false);
+
+  // The owner of the earlier data known (uA): another account never takes over an earlier version's
+  // item, even when it delivers first – it waits for A (D-080 after G4).
+  const H = 'dAcc3';
+  await qdb.sync_queue.add({ kind: 'drive-save', key: H, payload: old, timestamp: Date.now(), attempts: 0 });
+  setAcc('uB');
+  connectivity.report(true);
+  const up0 = uploads.length;
+  await syncQueue.flush();
+  eq('D-080 legacy: owner known – B neither delivers nor takes over the earlier item', [uploads.length - up0, await qdb.sync_queue.where('key').equals(H).count(), !!(await gd(`legacy:drive:${H}`))], [0, 1, false]);
+  let stB = { pending: -1 };
+  const offB = syncQueue.subscribe((x) => (stB = x));
+  offB();
+  eq("D-080 legacy: … and doesn't count it as its own", stB.pending, 0);
+  // Nobody owns the earlier data: the account that delivers the earlier item takes it over – exactly one.
+  localStorage.setItem('aidraft.cloud.legacyUid', '');
+  const { driveAcc } = await import('../src/store');
+  const [ra, rb] = await Promise.all([driveAcc(H, 'uA'), driveAcc(H, 'uB')]);
+  eq('D-080 claim race: exactly one account takes it over, the claim names it', [Number(ra.legacy) + Number(rb.legacy), (await gd(`legacy:drive:${H}`))?.content], [1, ra.legacy ? 'uA' : 'uB']);
+  eq('D-080 claim race: decided once', [(await driveAcc(H, 'uA')).legacy, (await driveAcc(H, 'uB')).legacy], [ra.legacy, rb.legacy]);
+  await qdb.sync_queue.where('key').equals(H).delete(); // the fake Drive is one file for all ids
+  // Nobody owns it, a snapshot of A saved by the previous version (with A's uid) against the earlier base:
+  // A takes the earlier base over – merged, no conflict copy (G4 C3).
+  const J = 'dAcc7';
+  await pd({ key: `base:drive:${J}`, content: onDrive, version: String(ver) });
+  const remoteJ = JSON.parse(onDrive) as Project;
+  remoteJ.blocks = [...remoteJ.blocks, { id: 'kolegaJ', type: 'action', text: 'Změna kolegy na Disku.' }];
+  onDrive = JSON.stringify(remoteJ);
+  ver++;
+  const mineJ = JSON.parse(await gd(`base:drive:${J}`).then((r) => r!.content!)) as Project;
+  mineJ.blocks = [...mineJ.blocks, { id: 'mojeJ', type: 'action', text: 'Moje změna z dřívější verze.' }];
+  await qdb.sync_queue.add({ kind: 'drive-save', key: J, payload: JSON.stringify(mineJ), timestamp: Date.now(), attempts: 0, uid: 'uA' });
+  let copies = 0;
+  const copy0 = io.copy;
+  io.copy = async () => {
+    copies++;
+    return {};
+  };
+  setAcc('uA');
+  for (let i = 0; i < 6 && (await qdb.sync_queue.where('key').equals(J).count()); i++) await syncQueue.flush();
+  io.copy = copy0;
+  eq("D-080 legacy: A's snapshot of the previous version merged against the earlier base – both changes, no copy", [texts(onDrive).includes('Změna kolegy na Disku.'), texts(onDrive).includes('Moje změna z dřívější verze.'), copies], [true, true, 0]);
+
+  // T3: another account signed in while the project was read – not bound, nothing written for it.
+  setAcc('uA');
+  const open0 = io.open;
+  io.open = async () => {
+    const r = await open0();
+    setAcc('uB');
+    return r;
+  };
+  const eS = await st.openDrive('dAcc4').then(() => null, (e: unknown) => e).finally(() => (io.open = open0));
+  eq('D-080: account changed while reading – not bound, nothing of it under B', [eS instanceof StaleOpen, st.loc.kind === 'drive' && st.loc.fileId === 'dAcc4', !!(await gd('cache:drive:uB:dAcc4')), await qdb.sync_queue.where('key').equals('dAcc4').count()], [true, false, false, 0]);
+
+  // T4: back to A's project after a failed opening under B: A's, read-only until A is back.
+  setAcc('uA');
+  shown = normalizeProject(JSON.parse(await st.openDrive(F)));
+  const snapA = st.snapshot();
+  setAcc('uB');
+  await st.openDrive('dAcc5');
+  st.restoreAfterFailedOpen(snapA, false);
+  eq("D-080: back to A's project after a failed opening under B – A's, read-only", [st.loc.kind === 'drive' && st.loc.fileId === F, st.driveAccount, st.accountLocked, st.readOnly], [true, 'uA', true, true]);
+  setAcc('uA');
+  eq('D-080: … editable again once A is back', [st.accountLocked, st.readOnly], [false, false]);
+
+  // The account changes during a delivery: nothing uploaded with the other account's access (G4 Z2).
+  const K2 = 'dAcc8';
+  await pd({ key: `base:drive:uA:${K2}`, content: onDrive, version: String(ver) });
+  await syncQueue.enqueue('drive-save', K2, JSON.stringify(projectNamed('K2', 'Z účtu A.')), true, 'uA');
+  const read0 = io.read;
+  io.read = async () => {
+    setAcc('uB');
+    return read0();
+  };
+  const v0 = io.version;
+  io.version = async () => {
+    setAcc('uB');
+    return v0();
+  };
+  const upK = uploads.length;
+  await syncQueue.flush();
+  io.read = read0;
+  io.version = v0;
+  eq('D-080: account changed during the delivery – nothing uploaded, the item kept', [uploads.length - upK, (await qdb.sync_queue.where('key').equals(K2).toArray()).map((i) => i.uid)], [0, ['uA']]);
+  // … also when it changes only while the changed file is read for the merge (just before the upload).
+  setAcc('uA');
+  ver++; // Drive changed since the base: read and merged
+  io.read = async () => {
+    setAcc('uB');
+    return read0();
+  };
+  const upK2 = uploads.length;
+  await syncQueue.flush();
+  io.read = read0;
+  eq('D-080: account changed while merging – nothing uploaded, the item kept', [uploads.length - upK2, (await qdb.sync_queue.where('key').equals(K2).toArray()).every((i) => i.uid === 'uA')], [0, true]);
+
+  // T5: signed out – an earlier version's item neither delivered nor taken over.
+  const K = 'dAcc6';
+  setAcc(null);
+  await qdb.sync_queue.add({ kind: 'drive-save', key: K, payload: old, timestamp: Date.now(), attempts: 0 });
+  const upN = uploads.length;
+  await syncQueue.flush();
+  eq("D-080: signed out – an earlier version's item neither delivered nor taken over", [uploads.length - upN, await qdb.sync_queue.where('key').equals(K).count(), !!(await gd(`legacy:drive:${K}`))], [0, 1, false]);
+
+  // T8: not signed in – no Drive project created, nothing requested.
+  const n0 = network;
+  const eC = await st.createDrive('Bez účtu').then(() => null, (e: unknown) => e);
+  eq('D-080: not signed in – no Drive project created, nothing requested', [(eC as Error | null)?.message, network - n0], ['Pro projekt na Google Disku se přihlaste účtem Google.', 0]);
+
   localStorage.removeItem('aidraft.cloud.legacyUid');
-  await qdb.sync_queue.where('key').anyOf(F, G).delete();
+  await qdb.sync_queue.where('key').anyOf(F, G, H, J, K, K2, 'dAcc4', 'dAcc5').delete();
   connectivity.report(false);
   setAcc('uT');
 }

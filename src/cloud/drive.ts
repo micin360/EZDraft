@@ -8,6 +8,7 @@
  */
 import { driveToken } from './auth';
 import { isTauri } from '../fileio';
+import { onAccountChange } from '../local/db';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -78,6 +79,10 @@ const q = (s: string) => encodeURIComponent(s);
 export const fileTitle = (name: string) => name.replace(/\.aidraft\.json$/i, '').replace(/\.json$/i, '');
 
 let rootPromise: Promise<string> | null = null;
+// Another account: its own folder (the previous account's is not reachable with its token, D-080).
+onAccountChange(() => {
+  rootPromise = null;
+});
 
 /** The "AIDraft" folder in My Drive (created on first use). */
 export function rootFolderId(): Promise<string> {

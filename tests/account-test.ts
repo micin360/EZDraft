@@ -308,5 +308,22 @@ await wait(700);
   connectivity.report(true);
 }
 
+// 9. Not signed in: no Drive item counted (none can be delivered).
+{
+  const { syncQueue: q } = await import('../src/local/syncqueue');
+  connectivity.report(false);
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dCntN', payload: 'x', timestamp: Date.now(), attempts: 0 });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dCntN', payload: 'y', timestamp: Date.now(), attempts: 0, uid: 'uA' });
+  let st = { pending: -1 };
+  const off = q.subscribe((x) => (st = x));
+  setCurrentAccount(null);
+  q.accountChanged();
+  await wait(30);
+  eq('count: not signed in – no Drive item counted', st.pending, 0);
+  off();
+  await db.sync_queue.where('key').equals('dCntN').delete();
+  connectivity.report(true);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -28,7 +28,7 @@ import {
 import { DriveAuthError } from './cloud/auth';
 import { workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
-import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, onAccountChange, ownsLegacy, putDoc } from './local/db';
+import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc } from './local/db';
 import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
@@ -187,6 +187,8 @@ export async function deliverDriveSnapshot(
   // Conflict copies made from this file and not yet uploaded in its list (K1c).
   let notes = await copyNotes(fileId);
   const remoteVersion = await io.version(fileId);
+  // Nothing (conflict copies included) is written to Drive with another account's access (G4 Z2).
+  if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
   // An unreadable base is no base (nothing can be merged against it).
   if (!base?.content || !readable(base.content)) {
     const kept = await keepRemoteAsCopy(fileId, content, remoteVersion, io, a);
@@ -229,6 +231,9 @@ export async function deliverDriveSnapshot(
     onMerged?.(parse(upload), parse(withN));
     upload = withN;
   }
+  // The account signed in now is still the one this snapshot is delivered for: never uploaded with
+  // another account's Drive access (G4 Z2).
+  if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
   const f = await io.upload(fileId, upload);
   await putDoc({ key, content: upload, version: f.version ?? (await io.version(fileId)) });
   await recordWrote(`drive:${fileId}`, upload);
@@ -258,29 +263,32 @@ async function accountFor(fileId: string): Promise<DriveAcc> {
 
 /**
  * Whether `uid` takes over the file's rows and queued snapshots of earlier versions – decided once per
- * file (recorded in one transaction): the account restored at the first start after the update
- * (legacyOwner), or the first to deliver the earlier snapshots still queued (they were made against the
- * earlier base, so they are merged against it). Nothing of earlier versions = nothing to take over.
+ * file (recorded in one transaction; `record` false = a read-only window: decided, nothing written):
+ *  - the account that owns the earlier data (restored at the first start after the update, D-078) – no other;
+ *  - nobody owns it: the account that needs it – it delivers the earlier snapshots still queued (made
+ *    against the earlier base, so merged against it), or has its own unsent snapshots of the file but no
+ *    base of its own (saved by a version before this one, against the earlier base).
+ * Nothing of earlier versions = nothing to take over. Throws when the device storage can't be read.
  */
-export async function driveAcc(fileId: string, uid: string): Promise<DriveAcc> {
-  try {
-    const claimKey = legacyDriveClaimKey(fileId);
-    const claim = (await db.docs.get(claimKey))?.content;
-    if (claim) return { uid, legacy: claim === uid };
-    const [c, b] = await Promise.all([db.docs.get(legacyDriveCacheKey(fileId)), db.docs.get(legacyDriveBaseKey(fileId))]);
-    const oldItems = (await db.sync_queue.where('key').equals(fileId).toArray()).some((i) => i.kind === 'drive-save' && !i.uid);
-    if (!c && !b && !oldItems) return { uid, legacy: false };
-    if (!ownsLegacy(uid) && !oldItems) return { uid, legacy: false };
-    let mine = false;
-    await db.transaction('rw', db.docs, async () => {
-      const now = (await db.docs.get(claimKey))?.content;
-      if (!now) await db.docs.put({ key: claimKey, content: uid, updatedAt: Date.now() });
-      mine = !now || now === uid;
-    });
-    return { uid, legacy: mine };
-  } catch {
-    return { uid, legacy: false };
-  }
+export async function driveAcc(fileId: string, uid: string, record = true): Promise<DriveAcc> {
+  const claimKey = legacyDriveClaimKey(fileId);
+  const claim = (await db.docs.get(claimKey))?.content;
+  if (claim) return { uid, legacy: claim === uid };
+  const [c, b] = await Promise.all([db.docs.get(legacyDriveCacheKey(fileId)), db.docs.get(legacyDriveBaseKey(fileId))]);
+  const items = (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => i.kind === 'drive-save');
+  const oldItems = items.some((i) => !i.uid);
+  if (!c && !b && !oldItems) return { uid, legacy: false };
+  const owner = legacyOwner();
+  const eligible = owner ? owner === uid : oldItems || (items.some((i) => i.uid === uid) && !(await db.docs.get(driveBaseKey(uid, fileId))));
+  if (!eligible) return { uid, legacy: false };
+  if (!record) return { uid, legacy: true };
+  let mine = false;
+  await db.transaction('rw', db.docs, async () => {
+    const now = (await db.docs.get(claimKey))?.content;
+    if (!now) await db.docs.put({ key: claimKey, content: uid, updatedAt: Date.now() });
+    mine = !now || now === uid;
+  });
+  return { uid, legacy: mine };
 }
 
 /** The account's device copy / base of a file (earlier versions' row only as its taken-over fallback). */
@@ -747,7 +755,7 @@ export class ProjectStore {
 
   /** A Drive project of another account than the one signed in now (or none): read-only (D-080). */
   get accountLocked(): boolean {
-    return this.loc.kind === 'drive' && this.driveAccount !== currentAccount();
+    return this.loc.kind === 'drive' && (!this.driveAccount || this.driveAccount !== currentAccount());
   }
 
   // ------------------------------------------------------------------ project lock (D-071)
@@ -766,8 +774,13 @@ export class ProjectStore {
 
   /** Another window edits the project (or editing is being handed over): nothing is written here. */
   get readOnly(): boolean {
+    return this.lockReadOnly || this.accountLocked;
+  }
+
+  /** Read-only because another window edits the project (D-071) – not because of the account. */
+  get lockReadOnly(): boolean {
     const s = this.lockState;
-    return (s !== 'none' && s !== 'own') || this.accountLocked;
+    return s !== 'none' && s !== 'own';
   }
 
   /** Not even a save of what was typed may be written (the lock is not this window's). */
@@ -989,7 +1002,8 @@ export class ProjectStore {
    * down by a collaborator's change).
    */
   changed(delayMs = AUTOSAVE_DELAY) {
-    if (!this.autosaves || this.readOnly) return;
+    // Locked by the account only: what was typed is still saved (retried) under the project's account (G4 C7).
+    if (!this.autosaves || this.lockReadOnly || (this.accountLocked && !this.driveAccount)) return;
     this.pending = true;
     this.quietMs = this.timer ? Math.min(this.quietMs, delayMs) : delayMs;
     clearTimeout(this.timer);
@@ -1413,7 +1427,10 @@ export class ProjectStore {
     // The account signed in now, decided once for this delivery (D-080).
     const uid = currentAccount();
     if (!uid) throw new NotReady('Pro odeslání na Google Disk se přihlaste.');
-    const a = await driveAcc(fileId, uid);
+    // Only an earlier version's snapshot can make it take something over (never another account's group).
+    const a = await driveAcc(fileId, uid, !last.uid).catch(() => {
+      throw new NotReady('Úložiště v zařízení teď nejde přečíst.');
+    });
     // Another account's snapshots wait for it; earlier versions' ones for the account that took them over.
     if (!queuedFor(last, a)) throw new NotReady('Uložení jiného účtu – odešle se, až se přihlásí.');
     const L = this.locks;
@@ -1685,7 +1702,10 @@ export class ProjectStore {
     // The device copy and the base are the signed-in account's (D-080): none = not opened.
     const uid = currentAccount();
     if (!uid) throw new Error('Projekt z Google Disku otevřete po přihlášení účtem Google (vpravo nahoře).');
-    const a = await driveAcc(fileId, uid);
+    // A read-only window (D-071) takes nothing over; unreadable storage = not opened (unsent work could be hidden).
+    const a = await driveAcc(fileId, uid, write).catch(() => {
+      throw new DeviceUnreadable();
+    });
     const before = await newestOnDevice(fileId, a, write);
     try {
       const r = await (this.driveIO.open ?? readDriveProject)(fileId);

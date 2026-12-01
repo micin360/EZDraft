@@ -208,6 +208,8 @@ export class FirestoreTransport implements Transport {
     private pid: string,
     private user: CloudUser,
     private canWrite: boolean,
+    /** The owner the project was opened with: another owner = the id was created anew by someone else. */
+    private owner?: string,
   ) {}
 
   async start(h: TransportHandlers, currentState: () => Uint8Array) {
@@ -233,6 +235,9 @@ export class FirestoreTransport implements Transport {
     }
     if (!proj.exists()) throw new SharedGoneError();
     const pd = proj.data() ?? {};
+    // The project this session belongs to was deleted and its id created again by another account:
+    // sharing ended – nothing is sent into the other account's project (G4 Z1).
+    if (this.owner && pd.owner !== this.owner) throw new SharedGoneError();
     const version = String(pd.stateVersion ?? '');
     // The role as the server has it now (the owner may have changed the link since it was cached).
     const roleNow = roleOf(pd, this.user.uid) ?? 'viewer';

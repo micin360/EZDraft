@@ -1683,8 +1683,7 @@ showView('editor');
 updateTypeIndicator('scene');
 void (async () => {
   // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
-  await cloud.startAccount();
-  const { r: restored, note } = await opener.restoreLast();
+  const { r: restored, note } = await opener.restoreLast(() => cloud.startAccount());
   // Set after loading (loading a project clears it).
   if (restored === true) restoredNote = note;
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
@@ -1693,7 +1692,9 @@ void (async () => {
   await cloud.init();
   // The account was known before the project was restored: its live copy (own shared project) now.
   if (restored === true && !store.readOnly) void cloud.reconnect();
-  if (restored === 'stale') return; // the user is already in a project they opened
+  // The user is already in a project they opened (a backup let go because the account changed while it
+  // was being opened leaves the sample: the Hub is shown then).
+  if (restored === 'stale' && !writer.showingSample) return;
   // Start page (not in the two-window collaboration test mode)
   if (!new URLSearchParams(location.search).has('collab')) hub.show();
   else {
