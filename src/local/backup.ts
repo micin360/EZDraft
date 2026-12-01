@@ -156,6 +156,8 @@ export class WindowBackups {
   private last: string | null = null;
   private started: Promise<Taken | null> | null = null;
   private chain: Promise<unknown> = Promise.resolve();
+  /** Bumped when this window's backup becomes another one (adopt, leave): writes queued before belong to the previous one. */
+  private epoch = 0;
   /** Backups this window holds the lock of right now, besides its own (being restored). */
   private holding = new Set<string>();
   /** Web Locks are there but refuse this window: the single key as before (never no backup at all). */
@@ -284,12 +286,17 @@ export class WindowBackups {
   }
 
   /** A new backup of this window (a new id; its lock is free). */
-  private async fresh(): Promise<boolean> {
+  private async fresh(epoch?: number): Promise<boolean> {
     for (let i = 0; i < 3; i++) {
       const id = (this.o.newId ?? randomId)();
       if (!ID_RE.test(id) || id === LEGACY_ID || this.get(slotKey(id)) !== null) continue;
       const release = await this.hold(lockName.backup(id), { ifAvailable: true });
       if (!release) continue;
+      // Another backup taken over while waiting for the lock: the window stays in that one.
+      if (epoch !== undefined && epoch !== this.epoch) {
+        release();
+        return false;
+      }
       this.bind(id, release, null);
       return true;
     }
@@ -330,7 +337,21 @@ export class WindowBackups {
         const data = parseBackup(raw);
         if (data) {
           void this.cleanup();
-          return { info: describe(hint, data), data, own: true, adopt: () => undefined, abandon: () => this.leave() };
+          let settled = false;
+          return {
+            info: describe(hint, data),
+            data,
+            own: true,
+            adopt: () => {
+              settled = true;
+            },
+            // Once: left twice would start two new backups.
+            abandon: () => {
+              if (settled) return;
+              settled = true;
+              this.leave();
+            },
+          };
         }
       }
     }
@@ -391,11 +412,14 @@ export class WindowBackups {
    * as it was (abandoned – the Hub, another window) and this window continues in a new one.
    */
   private leave() {
+    const epoch = ++this.epoch;
     this.chain = this.chain.then(async () => {
+      // Another backup taken over meanwhile: this window continues in that one.
+      if (epoch !== this.epoch) return;
       const release = this.releaseSlot;
       const id = this.slot;
-      if (await this.fresh()) release?.();
-      else if (id) this.failed = true;
+      if (await this.fresh(epoch)) release?.();
+      else if (id && epoch === this.epoch) this.failed = true;
     });
   }
 
@@ -404,6 +428,7 @@ export class WindowBackups {
    * file's (a project without a file, unsaved changes or the old single key stay – abandoned, never lost).
    */
   private adopt(id: string, release: () => void, raw: string) {
+    this.epoch++;
     const old = this.slot;
     const oldRelease = this.releaseSlot;
     if (old && old !== id) {
@@ -420,12 +445,14 @@ export class WindowBackups {
    * previous one stays); 'off' = no storage, or not started yet.
    */
   write(data: BackupData): Promise<WriteResult> {
-    const run = this.chain.then(() => this.doWrite(data));
+    // Queued before the window took over another backup (or left its own): never written there (#68).
+    const epoch = this.epoch;
+    const run = this.chain.then(() => (epoch === this.epoch ? this.doWrite(data, epoch) : ('off' as const)));
     this.chain = run.catch(() => undefined);
     return run;
   }
 
-  private async doWrite(data: BackupData): Promise<WriteResult> {
+  private async doWrite(data: BackupData, epoch: number): Promise<WriteResult> {
     if (!this.o.storage) return 'off';
     const json = JSON.stringify(data);
     if (!this.supported) return this.put(LEGACY_KEY, json) ? 'ok' : 'quota';
@@ -435,7 +462,7 @@ export class WindowBackups {
     const cur = this.get(slotKey(this.slot));
     if (cur !== null && cur !== this.last) {
       const oldRelease = this.releaseSlot;
-      if (!(await this.fresh())) return 'off';
+      if (!(await this.fresh(epoch))) return 'off';
       oldRelease?.();
     }
     const key = slotKey(this.slot!);
@@ -443,7 +470,7 @@ export class WindowBackups {
       await this.cleanup();
       // The window took over another backup meanwhile: this content belonged to the previous one (the
       // next write goes to the new key).
-      if (slotKey(this.slot!) !== key) return 'off';
+      if (slotKey(this.slot!) !== key || epoch !== this.epoch) return 'off';
       if (!this.put(key, json)) return 'quota';
     }
     this.last = json;

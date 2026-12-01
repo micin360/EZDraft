@@ -17,6 +17,7 @@ import { MergeConflict, normalizeConflicts, normalizeProject, Project } from './
 import { isTauri, notify } from './fileio';
 import {
   createDriveProject,
+  DriveGone,
   driveFileVersion,
   PROJECT_EXT,
   readDriveContent,
@@ -395,6 +396,16 @@ async function lostWithoutBase(fileId: string, copy: string, remote: string): Pr
 const IMAGE_COPY_WHY = 'Druhou verzi obrázku se při slučování nepodařilo uložit v zařízení – druhá verze projektu je proto uložená celá.';
 
 /** An opening overtaken by a newer one (F8): nothing was bound – the newer opening owns the project. */
+/** What is on this device can't be read: a Drive project isn't opened (unsent changes could be replaced). */
+export class DeviceUnreadable extends Error {
+  constructor() {
+    super('Úložiště v zařízení teď nejde přečíst – projekt se neotevřel, aby se nepřepsaly neodeslané změny. Zkuste to znovu.');
+  }
+}
+
+/** A Drive project read to be opened (not bound yet). */
+type DriveRead = { fileId: string; content: string; folderId: string | null; name: string; savedAt: number | null; write: boolean };
+
 export class StaleOpen extends Error {
   constructor() {
     super('Otevírání bylo nahrazeno novějším.');
@@ -1318,6 +1329,8 @@ export class ProjectStore {
     const key = `drive:${fileId}`;
     // Busy (another window delivers or opens it): tried later – the rest of the outbox is not held up.
     const ran = await L.tryIo(key, async () => {
+      // Being opened in this window: delivered once bound and shown (a merge must reach what is shown, #36).
+      if (this.openingKeys.has(key)) throw new NotReady('Projekt se právě otevírá.');
       // A merge is shown (and saved again) only where the project is edited, loaded under the lock.
       const mine = L.holds(key) && this.driveKey === key && this.lockState === 'own';
       if (!L.holds(key) && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.');
@@ -1498,18 +1511,22 @@ export class ProjectStore {
    * Opens a Drive project. Online: from Drive (unsent local changes are kept and merged on
    * delivery). Offline: from the copy in the local database.
    */
-  async openDrive(fileId: string, nameHint = '', still?: () => boolean): Promise<string> {
+  async openDrive(fileId: string, nameHint = '', still?: () => boolean, load?: (content: string) => void): Promise<string> {
     const L = this.locks;
-    if (!L) return this.openDriveAt(fileId, nameHint, still, true);
+    if (!L) return this.bindDrive(await this.readDrive(fileId, nameHint, true), still, load);
     // D-071: edited by another window -> opened read-only (nothing written on the device).
     const key = `drive:${fileId}`;
     this.openingKeys.set(key, (this.openingKeys.get(key) ?? 0) + 1);
     try {
       const had = L.holds(key);
-      if (!had && !(await L.acquire(key, 250))) return await this.openDriveAt(fileId, nameHint, still, false);
+      if (!had && !(await L.acquire(key, 250))) return this.bindDrive(await this.readDrive(fileId, nameHint, false), still, load);
       try {
         // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
-        return await L.withIo(key, () => this.openDriveAt(fileId, nameHint, still, true));
+        const got = await L.withIo(key, () => this.readDrive(fileId, nameHint, true));
+        // Bound only after the io lock (#36): between its release and here the previous project is
+        // still shown – the store must not be bound to this one yet (a backup or a delivery would
+        // take the previous content for this project's). Delivery waits meanwhile (openingKeys).
+        return this.bindDrive(got, still, load);
       } catch (e) {
         // Not bound to it and no other opening of it running here: the lock is given up.
         if (this.driveKey !== key && (this.openingKeys.get(key) ?? 0) <= 1) L.release(key);
@@ -1531,8 +1548,26 @@ export class ProjectStore {
     this.host.changed();
   }
 
-  /** Opening a Drive project; `write` false = read-only (D-071): the device copy, base and outbox untouched. */
-  private async openDriveAt(fileId: string, nameHint: string, still: (() => boolean) | undefined, write: boolean): Promise<string> {
+  /**
+   * The project read: bound and loaded in one synchronous step (nothing may run between binding the
+   * store to it and showing its content – #36). `load` throws = not loaded (the caller undoes the binding).
+   */
+  private bindDrive(r: DriveRead, still?: () => boolean, load?: (content: string) => void): string {
+    if (still && !still()) throw new StaleOpen();
+    this.set({ kind: 'drive', fileId: r.fileId, folderId: r.folderId }, r.name);
+    if (r.savedAt !== null) this.savedAt = r.savedAt;
+    this.fileOpened(r.content);
+    load?.(r.content);
+    // Editable only once its content is shown: not loaded = never edited (or saved) as this project –
+    // the lock is given up by the failed opening (D-040, D-071).
+    this.loadedFor(r.fileId, r.write);
+    // What waited while the project was being opened here is delivered now (a merge reaches what is shown).
+    if (r.write) this.queue.flushSoon();
+    return r.content;
+  }
+
+  /** Reading a Drive project to open it; `write` false = read-only (D-071): the device copy, base and outbox untouched. */
+  private async readDrive(fileId: string, nameHint: string, write: boolean): Promise<DriveRead> {
     const before = await newestOnDevice(fileId, write);
     try {
       const r = await (this.driveIO.open ?? readDriveProject)(fileId);
@@ -1541,7 +1576,7 @@ export class ProjectStore {
       if (!now.known && before.known) now = before; // re-reading failed: what was read before still holds
       // What is on the device can't be read: opening it bound to Drive would let the first save
       // replace unsent changes this device may have – not opened (try again).
-      if (!now.known) throw new Error('Úložiště v zařízení teď nejde přečíst – projekt se neotevřel, aby se nepřepsaly neodeslané změny. Zkuste to znovu.');
+      if (!now.known) throw new DeviceUnreadable();
       let content: string;
       if (now.unsent) {
         // Unsent changes stay on top; the base stays what they were made from, so delivering
@@ -1573,24 +1608,17 @@ export class ProjectStore {
           await putDoc({ key: `cache:drive:${fileId}`, content });
         }
       }
-      if (still && !still()) throw new StaleOpen();
-      this.set({ kind: 'drive', fileId, folderId: r.folderId }, projectNameFromFile(r.file.name));
-      this.loadedFor(fileId, write);
-      this.savedAt = Date.parse(r.file.modifiedTime) || Date.now();
-      this.fileOpened(content);
-      return content;
+      return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write };
     } catch (e) {
-      if (e instanceof StaleOpen) throw e;
+      if (e instanceof DeviceUnreadable) throw e;
+      // Gone from Drive (deleted, in the trash): not opened bound to it – unless this device has work not sent yet (shown, kept in the outbox).
+      if (e instanceof DriveGone && !before.unsent) throw e;
       // Offline: the newest content on this device now (E2; a delivery may have merged meanwhile).
-      if (!before.known) throw e;
+      if (!before.known) throw new DeviceUnreadable();
       const now = before.unsent ? await newestOnDevice(fileId, write) : before;
       const content = now.content ?? before.content;
       if (!content) throw e;
-      if (still && !still()) throw new StaleOpen();
-      this.set({ kind: 'drive', fileId, folderId: null }, nameHint || projectNameFromFile(this.name));
-      this.loadedFor(fileId, write);
-      this.fileOpened(content);
-      return content;
+      return { fileId, content, folderId: null, name: nameHint || projectNameFromFile(this.name), savedAt: null, write };
     }
   }
 

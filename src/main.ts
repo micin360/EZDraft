@@ -1,5 +1,5 @@
 import './styles.css';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -10,7 +10,7 @@ import { formatRuntime, paginate, Pagination } from './paginate';
 import { characterStats, countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
-import { parseFountain, toFountain } from './fountain';
+import { toFountain } from './fountain';
 import { authorTag } from './identity';
 import { openSettings } from './settingsview';
 import { putDoc } from './local/db';
@@ -32,8 +32,7 @@ import { revisionColor } from './types';
 import { CloudController } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { OpenedFile } from './fileio';
-import { FileDamaged, Location, LOCKED_MSG, opensAsProjectFile, ProjectStore, projectNameFromFile, sanitizeName, recordWrote, StaleOpen, StoreSnapshot, storeDeviceOnly } from './store';
+import { FileDamaged, LOCKED_MSG, ProjectStore, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -41,7 +40,8 @@ import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { syncQueue } from './local/syncqueue';
 import { lockApiFrom, lockBusFrom, ProjectLocks } from './local/projectlock';
-import { BackupData, describe as describeBackup, KV, SessionKV, Taken, WindowBackups } from './local/backup';
+import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
+import { BackupWriter, detachedMessage, KEPT_NOTE, OpenAttempts, ProjectOpener } from './opening';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -443,7 +443,7 @@ const store: ProjectStore = new ProjectStore({
   changed: () => {
     updateTitle();
     // Saved (or failed): the backup tells whether it holds changes not yet in the file (D-073).
-    if (store.pending !== backupPending) scheduleAutosave();
+    writer.storeChanged();
   },
   setRev: (rev) => {
     state.project.rev = rev;
@@ -565,18 +565,8 @@ async function cmdTakeOver() {
     }
     // What the other window saved is loaded (never this window's older content). Until it is, the
     // project stays read-only ('taking'); not loaded = the lock given up again.
-    const o = beginOpen();
-    try {
-      const content = await store.openDrive(fileId, name, o.still);
-      if (!o.still()) return store.releaseLock(fileId);
-      loadProject(normalizeProject(JSON.parse(content)));
-      o.done = true;
-      afterOpen();
-    } catch (e) {
-      if (!overtaken(o, e)) failOpen(o);
-      store.releaseLock(fileId); // only while held without the project loaded under it
-      if (!overtaken(o, e)) void notify(`Úpravy se nepodařilo převzít – projekt nejde znovu načíst.\n${errMsg(e)}`);
-    }
+    const msg = await opener.reloadTakenOver(fileId, name);
+    if (msg) void notify(msg);
   } finally {
     takingOver = false;
     applyReadOnly();
@@ -597,16 +587,7 @@ const cloud = new CloudController({
   editor,
   paperWrap: $('#paper-wrap'),
   project: () => state.project,
-  loadShared: (p, title) => {
-    const o = beginOpen();
-    try {
-      loadProject(normalizeProject(p));
-      store.set({ kind: 'memory' }, title);
-    } catch (e) {
-      failOpen(o);
-      throw e;
-    }
-  },
+  loadShared: (p, title) => opener.loadShared(p, title),
   applyRemote: (p) => applyRemoteProject(p),
   setReadOnly: (ro) => {
     cloudReadOnly = ro;
@@ -627,8 +608,8 @@ const cloud = new CloudController({
     if (!cloud.isGuest) store.changed(store.loc.kind === 'drive' ? 5000 : undefined);
   },
   // A file's location; without one, an own shared project's backup (F6b).
-  locKey: () => store.locKey ?? backupKey(),
-  currentFile: () => store.currentFile() ?? (backupFile && backupFile.loc === backupKey() ? backupFile : null),
+  locKey: () => store.locKey ?? writer.key(),
+  currentFile: () => store.currentFile() ?? writer.file(),
   saveConflictCopy: async (p, why) => {
     const kept = await saveConflictCopyFile(p, why);
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
@@ -668,7 +649,7 @@ const hub = new ProjectsHub({
   openSettings: () => openSettings(),
   continueCurrent: () => {
     // The project open now is the choice: an opening still running ends without loading (F8).
-    openGen++;
+    attempts.supersede();
     hub.hide();
     showView(state.view);
     if (state.view === 'editor') editor.focusStart();
@@ -851,24 +832,6 @@ function setDirty(d: boolean) {
 
 // ------------------------------------------------------------------ crash-recovery backup
 
-/**
- * An own shared project without a file (web without Drive): the backup is where it lives (F6b, D-066),
- * so the shared project tells by content what changed since – `backup:<pid>`, like a file's location.
- */
-function backupKey(): string | null {
-  const pid = state.project.share?.pid;
-  return store.loc.kind === 'memory' && pid && !cloud.isGuest ? `backup:${pid}:${backupId}` : null;
-}
-/**
- * Which backup this is: new with every project loaded (a downloaded file opened, a failed opening …),
- * kept only by restoring the backup itself – content from elsewhere is never taken for what this
- * backup held (like a file at another path: a copy, never a replay over the shared project).
- */
-const newBackupId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-let backupId = newBackupId();
-/** What the backup holds as this window knows it (restored / written last). */
-let backupFile: { loc: string; content: string } | null = null;
-
 /** This window's crash-recovery backup (D-073): its own key and lock, abandoned ones in the Hub. */
 function storageOf(name: 'localStorage' | 'sessionStorage'): KV | null {
   try {
@@ -883,51 +846,39 @@ const backups = new WindowBackups({
   session: storageOf('sessionStorage') as SessionKV | null,
   locks: lockApiFrom(window),
 });
-/** The sample shown at startup, never touched: not backed up (it would end up as a backup to restore). */
-let showingSample = false;
-/** The browser storage was full: said once (until a backup fits again). */
-let quotaWarned = false;
-/** `pending` as written into the backup last. */
-let backupPending = false;
-
+/** Every opening has a number: only the latest one may load or bind anything (F8). */
+const attempts: OpenAttempts = new OpenAttempts({ project: () => state.project, store });
+const writer: BackupWriter = new BackupWriter({
+  backups,
+  store,
+  project: () => currentProject(),
+  shown: () => state.project,
+  dirty: () => state.dirty,
+  isGuest: () => cloud.isGuest,
+  guestPid: () => cloud.info?.pid,
+  noteFile: (key, content) => cloud.noteFile(key, content),
+  quotaFull: () => showNotice('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).', 0),
+  attempts,
+});
+const opener: ProjectOpener = new ProjectOpener({
+  store,
+  backups,
+  attempts,
+  writer,
+  load: (p) => loadProject(p),
+  afterOpen: () => afterOpen(),
+  beforeSwitch: () => beforeSwitch(),
+  setDirty: (d) => setDirty(d),
+  setPendingShared: (pid) => {
+    cloud.pendingShared = pid;
+  },
+  notify: (msg) => void notify(msg),
+  addRecent: (path, name) => addRecent(path, name),
+  errMsg: (e) => errMsg(e),
+});
 /** A copy of the open project in the app's local storage (in case the app is closed mid-edit). */
-let backupTimer = 0;
 function scheduleAutosave() {
-  clearTimeout(backupTimer);
-  backupTimer = window.setTimeout(() => void writeBackup(), 1500);
-}
-
-async function writeBackup() {
-  // A read-only window (D-071) never replaces the backup of the window that edits the project.
-  if (store.readOnly) return;
-  if (showingSample && !state.dirty) return;
-  const project = currentProject();
-  const key = backupKey();
-  const pending = store.pending;
-  const r = await backups.write({
-    project,
-    loc: store.loc,
-    name: store.name,
-    dirty: state.dirty,
-    guestPid: cloud.isGuest ? cloud.info?.pid : null,
-    backupId,
-    at: Date.now(),
-    pending,
-  });
-  if (r === 'quota' && !quotaWarned) {
-    quotaWarned = true;
-    showNotice('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).', 0);
-  }
-  if (r !== 'ok') return;
-  quotaWarned = false;
-  backupPending = pending;
-  // Stored: for a shared project without a file, the backup now holds this content (the same project still).
-  if (key && key === backupKey()) {
-    const content = JSON.stringify(project);
-    backupFile = { loc: key, content };
-    void recordWrote(key, content);
-    cloud.noteFile(key, content);
-  }
+  writer.schedule();
 }
 
 /** Shown once the Hub is left: the project came from a backup of a window that ended unexpectedly. */
@@ -937,152 +888,19 @@ function showRestoredNote() {
   restoredNote = null;
 }
 
-/**
- * Startup: reopen the last project of this window (a reload) or of a window that ended (D-073). The saved
- * file is the source of truth; the backup is used when the file can't be read (or the project was never saved).
- */
-async function restoreLast(): Promise<boolean | 'stale'> {
-  // The sample shown until now is not saved anywhere – its pending backup must not replace the
-  // user's backup (or end up there bound to the user's file while it is being opened).
-  clearTimeout(backupTimer);
-  let taken: Taken | null = null;
-  try {
-    taken = await backups.start();
-  } catch {
-    taken = null;
-  }
-  if (!taken) return false;
-  const r = await openBackup(taken);
-  if (r === true && keptBackup) restoredNote = KEPT_NOTE;
-  else if (r === true && !taken.own && usedBackup) restoredNote = restoreMessage(taken);
-  return r;
-}
-
-function restoreMessage(t: Taken): string {
-  return t.info.locKey
-    ? `Obnovena záloha projektu „${t.info.title || 'Bez názvu'}“ po neočekávaném ukončení.`
-    : 'Obnovena záloha po neočekávaném ukončení. Projekt zatím není uložený – uložte ho přes Soubor → Uložit jako.';
-}
-
-/** The last openBackup used the backup's content (not the file). */
-let usedBackup = false;
-/**
- * The last openBackup opened the file, but the backup holds changes that aren't in it (saving had failed):
- * the backup is kept (abandoned, in the Hub) – never replaced by the file's content (D-073).
- */
-let keptBackup = false;
-const KEPT_NOTE = 'Záloha obsahuje změny, které nejsou v souboru. Otevřel jsem soubor; záloha zůstává v přehledu projektů, kde ji můžete stáhnout.';
-
-/** Opens a backup taken over; adopts it when its project is open, otherwise lets it go (it stays as it was). */
-async function openBackup(t: Taken): Promise<boolean | 'stale'> {
-  let r: boolean | 'stale' = false;
-  try {
-    r = await openBackupData(t.data);
-  } finally {
-    if (r === true && !keptBackup) t.adopt();
-    else t.abandon();
-  }
-  return r;
-}
-
-async function openBackupData(data: BackupData): Promise<boolean | 'stale'> {
-  usedBackup = false;
-  keptBackup = false;
-  /** Opened from the file: a backup with unsaved changes that differ from it is kept. */
-  const fromFile = (content: string) => {
-    const p = normalizeProject(JSON.parse(content));
-    if (data.pending) {
-      try {
-        keptBackup = !sameContent(p, normalizeProject(data.project));
-      } catch {
-        keptBackup = true;
-      }
-    }
-    return p;
-  };
-  const l = data.loc as Location | undefined;
-  const loc: Location = l && ['local', 'drive', 'memory'].includes(l.kind) ? l : { kind: 'memory' };
-  const name = data.name || 'Bez názvu';
-  const o = beginOpen();
-  try {
-    if (loc.kind === 'local' && isTauri()) {
-      const { join } = await import('@tauri-apps/api/path');
-      const content = await store.openLocal(await join(loc.dir, loc.file), o.still);
-      if (!o.still()) return 'stale'; // the user opened something else meanwhile: that one stays
-      loadProject(fromFile(content));
-      return true;
-    }
-    if (loc.kind === 'drive') {
-      const content = await store.openDrive(loc.fileId, '', o.still);
-      if (!o.still()) return 'stale';
-      loadProject(fromFile(content));
-      return true;
-    }
-  } catch (e) {
-    keptBackup = false;
-    if (overtaken(o, e)) return 'stale';
-    /* fall back to the backup below */
-  }
-  if (!o.still()) return 'stale';
-  try {
-    loadProject(normalizeProject(data.project));
-    store.set(loc, name);
-    usedBackup = true;
-    // Write the backup to the file when possible – a Drive project only when no other window edits it (D-071).
-    if (loc.kind !== 'memory') {
-      const mine = await store.claimLock();
-      // Another project opened while waiting for the lock: it owns the app now (nothing of this backup).
-      if (!o.still()) return 'stale';
-      if (mine) store.changed();
-    }
-    else {
-      // The backup is where a shared project without a file lives: the same backup again (its id),
-      // and what it holds is known (F6b).
-      if (typeof data.backupId === 'string' && /^[a-z0-9]{1,40}$/.test(data.backupId)) backupId = data.backupId;
-      const key = backupKey();
-      backupFile = key ? { loc: key, content: JSON.stringify(data.project) } : null;
-    }
-    o.done = true;
-    cloud.pendingShared = data.guestPid ?? null;
-    setDirty(!!data.dirty);
-    return true;
-  } catch {
-    // Neither the file nor the backup could be opened: never stay bound to the file (the sample
-    // or a half-loaded project would be saved into it).
-    failOpen(o);
-    return false;
-  }
-}
-
 /** Hub: „Obnovit“ an abandoned backup. A message for its card, or null (done / cancelled). */
 async function restoreBackup(id: string): Promise<string | null> {
-  const info = (await backups.list()).find((b) => b.id === id);
-  if (info?.elsewhere) return 'Tento soubor je otevřený v jiném okně. Stáhněte zálohu jako soubor, nebo ji zahoďte.';
-  const t = await backups.take(id);
-  if (!t) return 'Tuto zálohu už obnovilo nebo zahodilo jiné okno.';
-  // A pending backup of the project open until now must not land while the backup is being opened.
-  clearTimeout(backupTimer);
-  let ok = false;
-  try {
-    ok = await beforeSwitch();
-  } catch {
-    ok = false;
-  }
-  if (!ok) {
-    t.abandon();
-    return null;
-  }
-  const r = await openBackup(t);
-  if (r !== true) return r === 'stale' ? null : 'Zálohu se nepodařilo otevřít.';
-  afterOpen();
+  const { msg, opened } = await opener.restoreBackup(id);
+  if (!opened) return msg;
   // Unsaved work stays unsaved (afterOpen marks an opened project as saved): asked before it is closed.
-  if (usedBackup && t.data.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {
+  if (opened.used && (opened.data.dirty || opened.detached) && store.loc.kind === 'memory' && !cloud.isGuest) {
     state.dirty = true;
     updateTitle();
     scheduleAutosave();
   }
-  if (keptBackup) showNotice(KEPT_NOTE, 0);
-  const pid = t.data.guestPid;
+  if (opened.detached) showNotice(detachedMessage(opened.detached, opened.data.name || ''), 0);
+  else if (opened.kept) showNotice(KEPT_NOTE, 0);
+  const pid = opened.data.guestPid;
   if (pid && cloud.user) void cloud.openCloud(pid);
   return null;
 }
@@ -1106,31 +924,10 @@ function currentProject(): Project {
   return { ...state.project, blocks: editor.getBlocks() };
 }
 
-/**
- * One attempt to open another project. When it fails, the app never stays bound to a file whose
- * content isn't the open project (see ProjectStore.restoreAfterFailedOpen). `done`: the project is
- * loaded and bound – an error after that (UI, recent files) no longer undoes anything.
- */
-type OpenAttempt = { project: Project; store: StoreSnapshot; done: boolean; still: () => boolean };
-/** Every opening has a number: only the latest one may load or bind anything (F8). */
-let openGen = 0;
-const beginOpen = (): OpenAttempt => {
-  const gen = ++openGen;
-  return { project: state.project, store: store.snapshot(), done: false, still: () => gen === openGen };
-};
-function failOpen(o: OpenAttempt) {
-  // Overtaken by a newer opening: that one owns the project and the store now – nothing to undo.
-  if (!o.done && o.still()) store.restoreAfterFailedOpen(o.store, state.project !== o.project);
-}
-/** An opening that ended because a newer one took over: quiet (no message). */
-const overtaken = (o: OpenAttempt, e?: unknown) => e instanceof StaleOpen || !o.still();
-
 function loadProject(p: Project) {
   // Before any edit: an own shared project loaded without the canvas gets the mark (D-060 (1)).
   cloud.noteLoaded(p);
-  backupFile = null;
-  backupId = newBackupId();
-  showingSample = false;
+  writer.projectLoaded();
   restoredNote = null;
   // Another project: the merge message and the highlighted conflict belong to the previous one.
   hideNotice();
@@ -1226,93 +1023,17 @@ function cmdNew() {
 }
 
 async function newFromTemplate(template: TemplateId, title: string, where: 'local' | 'drive') {
-  if (!(await beforeSwitch())) return;
-  const name = sanitizeName(title || 'Bez názvu');
-  const p = templateProject(template, title);
-  const o = beginOpen();
-  try {
-    // Not bound to the previous file while the new content is shown: a save or a merge of the
-    // previous project still running must not reach it (D-037, K0).
-    store.set({ kind: 'memory' }, name);
-    loadProject(p);
-  } catch (e) {
-    failOpen(o);
-    throw e;
-  }
-  try {
-    if (where === 'drive') await store.createDrive(name, o.still);
-    else if (isTauri()) await store.createLocal(name, undefined, o.still);
-    else store.set({ kind: 'memory' }, name);
-  } catch (e) {
-    if (overtaken(o, e)) return;
-    store.set({ kind: 'memory' }, name);
-    void notify(`Projekt se nepodařilo uložit.\n${errMsg(e)}\n\nPracujete s neuloženou verzí – zkuste Soubor → Uložit jako.`);
-  }
-  if (!o.still()) return;
-  afterOpen();
+  if (!(await opener.newProject(templateProject(template, title), sanitizeName(title || 'Bez názvu'), where))) return;
   showView('editor');
   editor.focusStart();
 }
 
-/** Loads a JSON project or imports a Fountain screenplay (imports get their own project folder). */
-async function loadContent(f: OpenedFile, o: OpenAttempt) {
-  const isJson = /\.json$/i.test(f.name) || f.content.trimStart().startsWith('{');
-  if (isJson) {
-    loadProject(normalizeProject(JSON.parse(f.content)));
-    // Only a project file binds the store when it is opened (.txt / .fountain with a project
-    // inside don't): anything else must not stay bound to the previously open file.
-    if (!f.path || !opensAsProjectFile(f.name)) store.set({ kind: 'memory' }, projectNameFromFile(f.name));
-  } else {
-    const { meta, blocks } = parseFountain(f.content);
-    const p = newProject(blocks);
-    p.meta = { ...p.meta, ...meta };
-    const name = sanitizeName(meta.title || projectNameFromFile(f.name));
-    store.set({ kind: 'memory' }, name); // not bound to the previous file (D-037, K0)
-    loadProject(p);
-    if (isTauri()) await store.createLocal(name, undefined, o.still);
-    else store.set({ kind: 'memory' }, name);
-  }
-  if (!o.still()) throw new StaleOpen();
-  o.done = true;
-  afterOpen();
-}
-
 async function openFromPath(path: string) {
-  if (!(await beforeSwitch())) return;
-  const o = beginOpen();
-  try {
-    // The name first: nothing may wait between binding the store to the file and loading its content.
-    const { basename } = await import('@tauri-apps/api/path');
-    const name = await basename(path);
-    if (!o.still()) return;
-    const content = await store.openLocal(path, o.still);
-    // A newer opening took over while waiting: it owns the project (never this content in its file).
-    if (!o.still()) return;
-    await loadContent({ path, name, content }, o);
-    // Projects in Documents/AIDraft are listed in the Hub anyway; remember the others.
-    if (!path.startsWith(await store.localBase())) addRecent(path, name);
-  } catch (e) {
-    if (overtaken(o, e)) return;
-    failOpen(o);
-    void notify(`Soubor se nepodařilo otevřít.\n${errMsg(e)}`);
-    throw e;
-  }
+  await opener.openPath(path);
 }
 
 async function openFromDrive(f: DriveFile) {
-  if (!(await beforeSwitch())) return;
-  const o = beginOpen();
-  try {
-    const content = await store.openDrive(f.id, projectNameFromFile(f.name), o.still);
-    if (!o.still()) return;
-    loadProject(normalizeProject(JSON.parse(content)));
-    o.done = true;
-    afterOpen();
-  } catch (e) {
-    if (overtaken(o, e)) return;
-    failOpen(o);
-    void notify(`Projekt z Google Disku se nepodařilo otevřít.\n${errMsg(e)}`);
-  }
+  await opener.openDrive(f);
 }
 
 async function trashDrive(f: DriveFile): Promise<boolean> {
@@ -1347,22 +1068,7 @@ async function cmdOpen() {
       });
       if (!path || typeof path !== 'string') return;
       await openFromPath(path);
-    } else {
-      if (!(await beforeSwitch())) return;
-      // Chosen first: cancelling the file dialog never cancels another opening still running.
-      let o: OpenAttempt | null = null;
-      try {
-        const f = await openScript();
-        if (!f) return;
-        o = beginOpen();
-        await loadContent(f, o);
-      } catch (e) {
-        if (o && overtaken(o, e)) return;
-        if (o) failOpen(o);
-        void notify(`Soubor se nepodařilo otevřít.\n${errMsg(e)}`);
-        throw e;
-      }
-    }
+    } else await opener.openChosen(() => openScript());
   } catch {
     /* reported */
   }
@@ -1411,8 +1117,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       delete state.project.share;
     } else if (store.pending) await store.save();
     // Another project opened while saving as: it is never bound to this copy (F8).
-    const gen = openGen;
-    const still = () => gen === openGen;
+    const still = attempts.stillFn();
     const ok = target === 'drive' ? await store.saveAsDrive(still) : await store.saveAsLocal(still);
     if (ok && still()) {
       setDirty(false);
@@ -1931,12 +1636,14 @@ try {
   p.meta.title = 'Ukázkový scénář';
   loadProject(p);
   store.set({ kind: 'memory' }, 'Ukázkový scénář');
-  showingSample = true;
+  writer.showingSample = true;
 }
 showView('editor');
 updateTypeIndicator('scene');
 void (async () => {
-  const restored = await restoreLast();
+  const { r: restored, note } = await opener.restoreLast();
+  // Set after loading (loading a project clears it).
+  if (restored === true) restoredNote = note;
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);
