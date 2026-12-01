@@ -12,8 +12,20 @@ type Op = { op: 'set' | 'update' | 'delete'; ref: Ref; d?: Data };
 
 /** All documents by path ("projects/p1/updates/x"). */
 export const store = new Map<string, Data>();
-/** Paths whose `get` is denied (as firestore.rules would for this user). */
+/** Paths whose `get` is denied besides the rule below. */
 export const denyRead = new Set<string>();
+/** The signed-in account (request.auth.uid). */
+export const auth = { uid: 'u1' };
+/**
+ * firestore.rules `allow get` of projects/{pid}: owner, or a link 'view' / 'edit'. It reads
+ * `resource.data`, so a project that does not exist is denied too (not "not found").
+ */
+const denied = (path: string) => {
+  if (denyRead.has(path)) return true;
+  const d = store.get(path);
+  if (/^projects\/[^/]+$/.test(path)) return !d || !(d.owner === auth.uid || d.link === 'view' || d.link === 'edit');
+  return false;
+};
 /** Paths whose `get` fails like a lost connection (code `unavailable`). */
 export const unavailable = new Set<string>();
 /** Number of reads per kind (tests check the extra reads). */
@@ -64,11 +76,11 @@ const F = {
   getDoc: async (r: Ref) => {
     reads.get++;
     if (unavailable.has(r.path)) throw fail('unavailable', 'Failed to get document because the client is offline.');
-    if (denyRead.has(r.path) || !store.has(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
+    if (denied(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
     return snap(r.path);
   },
   getDocFromServer: async (r: Ref) => {
-    if (denyRead.has(r.path) || !store.has(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
+    if (denied(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
     return snap(r.path);
   },
   getDocs: async (q: Col) => {

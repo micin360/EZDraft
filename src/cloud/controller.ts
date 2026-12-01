@@ -17,7 +17,7 @@ import { cloudConfig } from './config';
 import { CloudUser, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
-import { clientId, colorFor, LocalTransport, Peer } from './transport';
+import { clientId, colorFor, LocalTransport, NoAccessError, Peer, SharedGoneError } from './transport';
 import {
   CloudProjectInfo,
   createCloudProject,
@@ -53,6 +53,11 @@ export interface CloudHost {
   /** Owner started / ended sharing: store it in the project (it is then autosaved). */
   setShare(share: { pid: string; owner: string } | null): void;
   openHub(): void;
+  /**
+   * Sharing of a colleague's project ended: `p` (with the edits that were never sent) stays open as an
+   * unsaved project – `replace` = it is the open project (changed in place), otherwise it is loaded.
+   */
+  keepUnsaved(p: Project, title: string, replace: boolean): void;
   /** Keeps a version that can't be merged automatically as a separate project; true = really kept. */
   saveConflictCopy(p: Project, why?: string): Promise<boolean>;
   /** Key of the open project's location (`local:<path>`, `drive:<id>`); none in memory (F6b). */
@@ -453,8 +458,13 @@ export class CloudController {
         if (!current()) return; // a stopped session's "deleted" must never end the current one
         const pid = this.info?.pid;
         const own = this.info?.role === 'owner';
+        const title = this.info?.title ?? '';
+        // The session's project is the open one (no other project loaded since): it keeps the content.
+        const showing = this.belongs();
+        const loads = this.loads;
+        const req = this.requests;
         void this.leave().then(() => {
-          if (pid) void this.sharedGone(pid, own);
+          if (pid) void this.sharedGone(pid, own, title, showing, () => this.loads === loads && this.requests === req);
         });
       },
     };
@@ -567,7 +577,8 @@ export class CloudController {
         ({ info, role } = await joinCloudProject(user, pid));
         await putDoc({ key: `share:${pid}`, info: { info, role } });
       } catch (e) {
-        if (/neexistuje|smazán|vypnul|přístup/.test(errMsg(e))) throw e;
+        // Gone / no access: decided by the server. Anything else (offline, a lost connection): the cached copy.
+        if (e instanceof SharedGoneError || e instanceof NoAccessError) throw e;
         if (!cached) throw new Error('Jste offline a tento sdílený projekt zatím v zařízení uložený není.');
         ({ info, role } = cached);
       }
@@ -670,7 +681,12 @@ export class CloudController {
       if (!live()) return this.stale(s);
       await this.leave();
       if (dropCopy) await deleteDocs(`y:${pid}`);
-      if (/neexistuje|smazán/.test(errMsg(e))) await this.sharedGone(pid, own);
+      // Only a project that no longer exists is forgotten (#60) – what this device kept of it is opened
+      // instead (the user wanted to open it). No access now = nothing forgotten.
+      if (e instanceof SharedGoneError) {
+        const loadsNow = this.loads;
+        await this.sharedGone(pid, own, '', false, () => this.loads === loadsNow && this.requests === req);
+      }
       else void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
       return false;
     }
@@ -827,15 +843,62 @@ export class CloudController {
     return this.syncIO;
   }
 
-  /** The shared copy no longer exists on the server. */
-  private async sharedGone(pid: string, own: boolean) {
-    await CollabSession.forget(pid);
+  /**
+   * The shared copy no longer exists on the server. Owner: the file has the project – the local copy is
+   * forgotten. Guest (#60): the local copy and the unsent queue are kept as `gone:<pid>` first (nothing
+   * is forgotten when that fails) and shown as an unsaved project – `showing` = the session's project is
+   * the open one (changed in place), otherwise it is loaded (an opening the user asked for); only while
+   * `still()` holds (no other project loaded or opened meanwhile, D-033) – otherwise it stays stored.
+   */
+  private async sharedGone(pid: string, own: boolean, title = '', showing = false, still: () => boolean = () => false) {
     if (own) {
+      await CollabSession.forget(pid);
       // Sharing ended elsewhere – keep working with the project file (only if it is still open).
       if (this.host.project().share?.pid === pid) this.host.setShare(null);
-    } else {
-      void notify('Sdílení tohoto projektu skončilo (vlastník ho ukončil). Vaše místní kopie zůstává otevřená – uložit si ji můžete přes Soubor → Uložit jako.');
+      return;
     }
+    const cached = (await getDoc(`share:${pid}`))?.info as { info?: CloudProjectInfo } | undefined;
+    const name = title || cached?.info?.title || 'Sdílený projekt';
+    let state: Uint8Array | null;
+    try {
+      state = await CollabSession.rescue(pid, name);
+    } catch {
+      void notify('Sdílení tohoto projektu skončilo (vlastník ho ukončil). Vaše neodeslané úpravy se nepodařilo zachránit do nového úložiště, proto zůstávají v zařízení beze změny. Otevřený projekt si uložte přes Soubor → Uložit jako.');
+      return;
+    }
+    await CollabSession.forget(pid);
+    let kept: Project | null = null;
+    if (state) {
+      const eng = new SyncEngine();
+      try {
+        Y.applyUpdate(eng.doc, state);
+        // Edits without the document they belong to (its base was only on the server) show nothing.
+        if (!eng.isEmpty()) kept = eng.read(showing ? this.host.project() : newProject());
+      } catch {
+        kept = null; // unreadable: it stays stored in gone:<pid>
+      } finally {
+        eng.doc.destroy();
+      }
+    }
+    let shown = false;
+    if (kept && still()) {
+      try {
+        this.host.keepUnsaved(kept, name, showing);
+        shown = true;
+      } catch {
+        /* stays stored in gone:<pid> */
+      }
+    }
+    const ended = `Sdílení projektu „${name}“ skončilo (vlastník ho ukončil).`;
+    void notify(
+      shown
+        ? `${ended} Vaše verze projektu – včetně úprav, které se nestihly odeslat – je otevřená jako neuložený projekt. Uložte si ji přes Soubor → Uložit jako.`
+        : state
+          ? `${ended} Vaše verze projektu zůstala uložená v tomto zařízení – otevře se jako neuložený projekt, když sdílený odkaz otevřete znovu.`
+          : showing
+            ? `${ended} Projekt zůstává otevřený – uložit si ho můžete přes Soubor → Uložit jako.`
+            : ended,
+    );
   }
 
   /** Owner: share the open project (creates the temporary live copy in Firestore). */
@@ -875,15 +938,20 @@ export class CloudController {
     );
     if (!ok) return;
     const pid = info.pid;
+    // The live copy is deleted first: only then are the project's share and the local copy dropped –
+    // a failure leaves everything as it was (#60).
+    if (!connectivity.online) return void notify('Ukončit sdílení jde jen s připojením k internetu – živá kopie se musí smazat z Firebase.');
+    await this.leave();
     try {
-      await this.leave();
-      this.host.setShare(null);
-      await CollabSession.forget(pid);
       await deleteCloudProject(pid);
-      if (this.dlg.open) this.dlg.close();
     } catch (e) {
-      void notify(`Ukončení sdílení se nepodařilo dokončit.\n${errMsg(e)}`);
+      void notify(`Ukončení sdílení se nepodařilo dokončit – sdílení dál trvá.\n${errMsg(e)}`);
+      void this.reconnect();
+      return;
     }
+    this.host.setShare(null);
+    await CollabSession.forget(pid);
+    if (this.dlg.open) this.dlg.close();
   }
 
   // ------------------------------------------------------------------ UI

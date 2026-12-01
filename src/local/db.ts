@@ -9,6 +9,9 @@
  *                               all windows; for a local file each window keeps its own base in memory
  *                               and this row only signals another window's write – F9, D-070)
  *                cache:<locKey> latest local content of a Drive project (open it offline)
+ *                gone:<pid>     a guest's shared project whose sharing ended: the local copy with the
+ *                               unsent queued updates, kept before they were forgotten (issue #60);
+ *                               info = { title, at }. Never removed automatically.
  *                canvas-unknown:<pid>:<bpos|btype>  own shared project's file was loaded without this
  *                               canvas section – its absence is no deletion (D-060 (1), cloud/controller)
  *  sync_queue  outbox of changes not yet delivered to the server (Firestore / Google Drive),

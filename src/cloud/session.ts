@@ -11,9 +11,9 @@
 import * as Y from 'yjs';
 import type { Block, Project } from '../types';
 import { CanvasCollection, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
-import { clientId, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
+import { clientId, NoAccessError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
-import { deleteDocs, deviceId, getDoc, updateDoc } from '../local/db';
+import { db, deleteDocs, deviceId, getDoc, updateDoc } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 
@@ -209,6 +209,45 @@ export class CollabSession {
     return this.persist();
   }
 
+  /**
+   * Sharing ended (guest, issue #60): what this device has of the shared document – the local copy,
+   * the queued updates and what an earlier attempt kept – is stored as `gone:<pid>` in ONE transaction,
+   * before forget() removes the copy and the queue. Returns that state (null = there is nothing);
+   * throws when it could not be read or stored – then nothing may be forgotten.
+   */
+  static async rescue(pid: string, title: string): Promise<Uint8Array | null> {
+    let state: Uint8Array | null = null;
+    await db.transaction('rw', db.docs, db.sync_queue, async () => {
+      const parts: Uint8Array[] = [];
+      const kept = await db.docs.get(`gone:${pid}`);
+      if (kept?.state) parts.push(kept.state);
+      const copy = await db.docs.get(`y:${pid}`);
+      if (copy?.state) parts.push(copy.state);
+      const queued = (await db.sync_queue.where('key').equals(pid).toArray()).filter((i) => i.kind === 'yjs').sort((a, b) => a.seq! - b.seq!);
+      for (const it of queued) if (it.payload instanceof Uint8Array) parts.push(it.payload);
+      if (!parts.length) return;
+      let merged: Uint8Array;
+      try {
+        merged = parts.length === 1 ? parts[0] : Y.mergeUpdates(parts);
+      } catch {
+        // One unreadable part never costs the others.
+        const d = new Y.Doc();
+        for (const p of parts) {
+          try {
+            Y.applyUpdate(d, p);
+          } catch {
+            /* skipped */
+          }
+        }
+        merged = Y.encodeStateAsUpdate(d);
+        d.destroy();
+      }
+      await db.docs.put({ key: `gone:${pid}`, state: merged, info: { title, at: Date.now() }, updatedAt: Date.now() });
+      state = merged;
+    });
+    return state;
+  }
+
   /** Forgets the local copy (sharing ended) – and the "canvas unknown" marks of the project. */
   static async forget(pid: string) {
     await syncQueue.discard('yjs', pid);
@@ -277,11 +316,14 @@ export class CollabSession {
           return;
         } catch (e) {
           if (this.stopped) return; // left meanwhile: its errors concern nobody any more
-          if (/neexistuje|smazán/.test(e instanceof Error ? e.message : String(e))) {
+          // Only a project that no longer exists ends the session (#60); no access now (link switched
+          // off) is shown and tried again later – nothing is forgotten.
+          if (e instanceof SharedGoneError) {
             this.ev.gone?.();
             return;
           }
-          this.ev.status('offline');
+          if (e instanceof NoAccessError) this.ev.status('error', e.message);
+          else this.ev.status('offline');
         }
       }
       await new Promise<void>((res) => {

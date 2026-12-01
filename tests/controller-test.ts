@@ -7,6 +7,7 @@ import * as Y from 'yjs';
 import { CollabSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
+import { NoAccessError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 import { layout, moveCards } from '../src/canvas';
 import { setCardTypes } from '../src/story';
@@ -165,6 +166,8 @@ let readOnly = false;
 const conflictCopies: Project[] = [];
 let onLoad: ((p: Project) => void) | null = null;
 let loadSharedCalls = 0;
+/** host.keepUnsaved calls (#60): replace = changed in place, text = the project kept open. */
+const keptUnsaved: { replace: boolean; text: string }[] = [];
 let applyRemoteCalls = 0;
 let failAfterLoad = false;
 let conflictOk = true;
@@ -233,6 +236,16 @@ const host = {
   stateChanged() {},
   setShare() {},
   openHub() {},
+  // main.ts: the content stays open, unsaved (#60).
+  keepUnsaved(pp: Project, _title: string, replace: boolean) {
+    keptUnsaved.push({ replace, text: JSON.stringify(pp) });
+    if (replace) host.applyRemote(pp);
+    else {
+      onLoad?.(pp);
+      local = pp;
+      editorBlocks = pp.blocks;
+    }
+  },
   // main.ts: store.locKey / store.currentFile() – the owner's file (F6b).
   locKey: () => fileLoc,
   currentFile: () => (fileLoc && fileAt !== null ? { loc: fileLoc, content: fileAt } : null),
@@ -2163,6 +2176,141 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await putDoc({ key: 'synced:pF12', content: 'x', version: fileLoc! });
     await CS.forget('pF12');
     eq('F6b F12: forget drops the print', !!(await getDoc('synced:pF12')), false);
+  }
+}
+
+// ------------------------------------------------------------------ R60: sharing ended (issue #60)
+// A guest's unsent edits (local copy y:<pid> and queued updates) are kept as gone:<pid> and shown as an
+// unsaved project; a denied read (link switched off) or a lost connection never forgets anything.
+{
+  // full = the queued update holds the whole document (e.g. `missing` against an empty server), else the edit only.
+  const guestEdit = async (pid: string, withCopy: boolean, text: string, full = false) => {
+    const S = seeded(sharedProject());
+    server.set(pid, Y.encodeStateAsUpdate(S.doc));
+    const mine = new SyncEngine();
+    Y.applyUpdate(mine.doc, Y.encodeStateAsUpdate(S.doc));
+    const mp = mine.read(sharedProject());
+    const sv = Y.encodeStateVector(mine.doc);
+    mp.notes[0].text = text;
+    mine.pushData(mp);
+    if (withCopy) await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(mine.doc) });
+    await db.sync_queue.add({ kind: 'yjs', key: pid, payload: full ? Y.encodeStateAsUpdate(mine.doc) : Y.encodeStateAsUpdate(mine.doc, sv), timestamp: Date.now(), attempts: 0 });
+    await cacheShare(pid, 'editor');
+  };
+  const failStart = (pid: string, e: Error) => {
+    const p = Promise.reject(e);
+    p.catch(() => undefined);
+    ftGate.set(pid, p);
+  };
+  const goneRow = async (pid: string) => {
+    const row = await getDoc(`gone:${pid}`);
+    if (!row?.state) return null;
+    const d = new Y.Doc();
+    Y.applyUpdate(d, row.state as Uint8Array);
+    const out = dump(d);
+    d.destroy();
+    return out;
+  };
+  const until = async (c: () => boolean | Promise<boolean>, ms = 3_000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await c()) return true;
+      await wait(10);
+    }
+    return false;
+  };
+
+  // R60a. Opening (no local copy, the edit only queued): the project no longer exists -> kept and opened.
+  {
+    const pid = 'pR60a';
+    await guestEdit(pid, false, 'neodeslaná úprava A', true);
+    failStart(pid, new SharedGoneError());
+    alerts.length = 0;
+    keptUnsaved.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    await ctrl.openCloud(pid);
+    await until(() => alerts.some((a) => a.includes('skončilo')));
+    eq('R60a: kept as gone:<pid> with the queued edit', (await goneRow(pid))?.includes('neodeslaná úprava A'), true);
+    eq('R60a: opened as an unsaved project (loaded, not in place)', [keptUnsaved.length, keptUnsaved[0]?.replace, keptUnsaved[0]?.text.includes('neodeslaná úprava A'), JSON.stringify(local).includes('neodeslaná úprava A')], [1, false, true, true]);
+    eq('R60a: queue, local copy and share info forgotten', [await outbox(pid), await stored(pid), !!(await getDoc(`share:${pid}`))], [0, null, false]);
+    eq('R60a: the user is told', alerts.some((a) => a.includes('neuložený projekt')), true);
+    // Opened again (link from somewhere): what was kept is opened again – idempotent.
+    keptUnsaved.length = 0;
+    alerts.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    await cacheShare(pid, 'editor');
+    await ctrl.openCloud(pid);
+    await until(() => alerts.some((a) => a.includes('skončilo')));
+    eq('R60a: opened again -> the kept version is shown again', [keptUnsaved.length, keptUnsaved[0]?.text.includes('neodeslaná úprava A')], [1, true]);
+    ftGate.delete(pid);
+    connectivity.report(false);
+  }
+
+  // R60b. Shown from the local copy, then the session learns the project is gone -> kept in place.
+  {
+    const pid = 'pR60b';
+    await guestEdit(pid, true, 'neodeslaná úprava B');
+    failStart(pid, new SharedGoneError());
+    alerts.length = 0;
+    keptUnsaved.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    await ctrl.openCloud(pid);
+    await until(() => alerts.some((a) => a.includes('skončilo')));
+    eq('R60b: kept as gone:<pid>', (await goneRow(pid))?.includes('neodeslaná úprava B'), true);
+    eq('R60b: the open project keeps the edit, unsaved (in place)', [keptUnsaved.length, keptUnsaved[0]?.replace, JSON.stringify(local).includes('neodeslaná úprava B'), priv.session === null], [1, true, true, true]);
+    eq('R60b: queue and local copy forgotten', [await outbox(pid), await stored(pid)], [0, null]);
+    ftGate.delete(pid);
+    connectivity.report(false);
+  }
+
+  // R60c. No access now (link switched off) / connection lost: nothing forgotten, nothing replaced.
+  for (const [name, err] of [['no access', new NoAccessError()], ['network', new Error('Failed to get document because the client is offline.')]] as const) {
+    for (const withCopy of [true, false]) {
+      const pid = `pR60c${name === 'network' ? 'n' : 'a'}${withCopy ? 1 : 0}`;
+      await guestEdit(pid, withCopy, 'neodeslaná úprava C');
+      failStart(pid, err);
+      alerts.length = 0;
+      keptUnsaved.length = 0;
+      showOtherProject();
+      ctrl.noteLoaded(local);
+      connectivity.report(true);
+      await ctrl.openCloud(pid);
+      await wait(150);
+      eq(`R60c (${name}, ${withCopy ? 'local copy' : 'queue only'}): queue, copy and share info kept, nothing rescued`, [await outbox(pid), (await stored(pid))?.includes('neodeslaná úprava C') === true, !!(await getDoc(`share:${pid}`)), await goneRow(pid), keptUnsaved.length], [1, withCopy, true, null, 0]);
+      await ctrl.leave();
+      ftGate.delete(pid);
+      connectivity.report(false);
+    }
+  }
+
+  // R60d. Owner ends sharing, but deleting the live copy fails (offline / server): everything stays.
+  {
+    const pid = 'pR60d';
+    await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(seeded(sharedProject()).doc) });
+    await db.sync_queue.add({ kind: 'yjs', key: pid, payload: new Uint8Array([0, 0]), timestamp: Date.now(), attempts: 0 });
+    const shares: unknown[] = [];
+    const h = host as unknown as { setShare: (sh: unknown) => void };
+    const origSetShare = h.setShare;
+    h.setShare = (sh: unknown) => void shares.push(sh);
+    (globalThis as unknown as { confirm: () => boolean }).confirm = () => true;
+    const setInfo = () => (priv.info = { pid, title: 'Sdílený film', role: 'owner', link: 'edit', local: false, ownerName: 'Eva' });
+    for (const online of [false, true]) {
+      setInfo();
+      alerts.length = 0;
+      connectivity.report(online);
+      await (ctrl as unknown as { stopSharing(): Promise<void> }).stopSharing();
+      await wait(50);
+      eq(`R60d (${online ? 'delete fails' : 'offline'}): sharing kept – share, local copy and queue untouched, user told`, [shares.length, !!(await stored(pid)), await outbox(pid), alerts.length > 0], [0, true, 1, true]);
+    }
+    h.setShare = origSetShare;
+    await ctrl.leave();
+    connectivity.report(false);
+    await CollabSession.forget(pid);
   }
 }
 

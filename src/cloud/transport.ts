@@ -39,6 +39,26 @@ export interface Transport {
   sendBatch?(items: { id: string; update: Uint8Array }[]): Promise<void>;
 }
 
+/**
+ * The shared copy no longer exists on the server (sharing ended). Only this error lets a session
+ * forget the local copy and queue of a project (#60) – never a denied read, which may mean that the
+ * owner just switched the link off for a while, nor a lost connection.
+ */
+export class SharedGoneError extends Error {
+  constructor(msg = 'Sdílený projekt neexistuje nebo byl smazán (sdílení skončilo).') {
+    super(msg);
+    this.name = 'SharedGoneError';
+  }
+}
+
+/** The project exists, but this account may not open it now (link switched off). Nothing is forgotten. */
+export class NoAccessError extends Error {
+  constructor(msg = 'K projektu teď nemáte přístup – vlastník sdílení odkazem vypnul. Vaše místní kopie zůstává v zařízení.') {
+    super(msg);
+    this.name = 'NoAccessError';
+  }
+}
+
 export const PEER_COLORS = ['#e5484d', '#3e8ef7', '#30a46c', '#d6409f', '#f5a524', '#8e4ec6', '#12a594', '#e5734d'];
 
 export function colorFor(id: string): string {

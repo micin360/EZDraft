@@ -3,11 +3,12 @@
 //  #62: only the documents this transport sent are skipped – a later session of the same page applies
 //       what an earlier one sent, and compaction never deletes content its snapshot doesn't have.
 //  #59: a viewer's transport never reports a batch as delivered.
+//  #60: a denied read is "gone" only when the project is not in the account's lists any more.
 import './offline-setup';
 import * as Y from 'yjs';
-import { bytes, store } from './fakes/firebase';
-import { FirestoreTransport } from '../src/cloud/firestore';
-import { clientId, type TransportHandlers } from '../src/cloud/transport';
+import { bytes, reads, store, unavailable } from './fakes/firebase';
+import { FirestoreTransport, joinCloudProject } from '../src/cloud/firestore';
+import { clientId, NoAccessError, SharedGoneError, type TransportHandlers } from '../src/cloud/transport';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -115,6 +116,33 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   );
   eq('#59: a viewer never reports a batch as delivered', err instanceof Error, true);
   eq('#59: nothing written by a viewer', store.has('projects/p59/updates/v-1'), false);
+}
+
+// #60: what a failed read of the project document means (the rules deny a deleted project and a
+// switched-off link alike – the fake denies both, as firestore.rules do).
+{
+  const kind = (e: unknown) => (e instanceof SharedGoneError ? 'gone' : e instanceof NoAccessError ? 'noAccess' : e instanceof Error ? 'other' : 'none');
+  const join = (pid: string) => joinCloudProject(user, pid).then(() => 'joined', kind);
+  const start = (pid: string) => new FirestoreTransport(pid, user, true).start({ update() {}, peers() {}, status() {} }, () => new Uint8Array()).then(() => 'started', kind);
+  // A colleague's project the user visited; the owner switched the link off.
+  store.set('projects/p60off', { owner: 'uOwner', ownerName: 'Jan', link: 'off', visitors: ['u1'], title: 'Film', stateVersion: 'v0' });
+  const r0 = reads.list;
+  eq('#60 link off: no access, not gone (join)', await join('p60off'), 'noAccess');
+  eq('#60 link off: the check costs the two list queries only', reads.list - r0, 2);
+  eq('#60 link off: no access, not gone (session start)', await start('p60off'), 'noAccess');
+  // Deleted (sharing ended): not in the lists any more.
+  eq('#60 deleted: gone (join)', await join('p60deleted'), 'gone');
+  eq('#60 deleted: gone (session start)', await start('p60deleted'), 'gone');
+  // Own project with the link off: the owner may read it – joined.
+  store.set('projects/p60own', { owner: 'u1', ownerName: 'Eva', link: 'off', visitors: [], title: 'Můj', stateVersion: 'v0' });
+  eq('#60 own project, link off: opened', await join('p60own'), 'joined');
+  // Connection lost: neither gone nor no access (the cached copy is used, nothing forgotten).
+  unavailable.add('projects/p60off');
+  eq('#60 connection lost: another error', await join('p60off'), 'other');
+  unavailable.delete('projects/p60off');
+  // Link on again: opened.
+  store.set('projects/p60off', { ...store.get('projects/p60off')!, link: 'edit' });
+  eq('#60 link on again: opened', await join('p60off'), 'joined');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

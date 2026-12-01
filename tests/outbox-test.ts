@@ -232,6 +232,7 @@ await wait(700); // the constructors' own timers pass with an empty queue
   const fs = new FakeFS();
   const A = win('A6', fs, 'p6');
   A.live.clear();
+  await wait(600); // the new queue's own start-up timer passes (it would hold the lock during the check)
   await add('p6', edit(1));
   await A.q.flush();
   const rows = await db.sync_queue.where('key').equals('p6').toArray();
@@ -300,6 +301,7 @@ await wait(700); // the constructors' own timers pass with an empty queue
   const fs = new FakeFS();
   const V = win('V11', fs, 'p11');
   V.live.get('p11')!.canWrite = false;
+  await wait(600); // the new queue's own start-up timer passes
   await add('p11', edit(1));
   await add('p11', edit(2));
   await V.q.flush();

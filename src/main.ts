@@ -610,6 +610,19 @@ const cloud = new CloudController({
   // A file's location; without one, an own shared project's backup (F6b).
   locKey: () => store.locKey ?? writer.key(),
   currentFile: () => store.currentFile() ?? writer.file(),
+  // Sharing of a colleague's project ended (#60): its content stays open, unsaved (asked before it is
+  // closed, kept by the window's backup) until the user saves it.
+  keepUnsaved: (p, title, replace) => {
+    if (replace) applyRemoteProject(p);
+    else {
+      opener.loadShared(p, title);
+      hub.hide();
+      showView(state.view);
+    }
+    state.dirty = store.loc.kind === 'memory';
+    updateTitle();
+    scheduleAutosave();
+  },
   saveConflictCopy: async (p, why) => {
     const kept = await saveConflictCopyFile(p, why);
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared

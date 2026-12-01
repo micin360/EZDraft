@@ -13,7 +13,7 @@
 import * as Y from 'yjs';
 import { firebase } from './firebase';
 import type { CloudUser } from './auth';
-import { clientId, Peer, PresenceInfo, Transport, TransportHandlers } from './transport';
+import { clientId, NoAccessError, Peer, PresenceInfo, SharedGoneError, Transport, TransportHandlers } from './transport';
 
 export type LinkAccess = 'off' | 'view' | 'edit';
 export type Role = 'owner' | 'editor' | 'viewer';
@@ -92,17 +92,39 @@ export async function listCloudProjects(user: CloudUser): Promise<CloudProjectIn
   return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-/** Opens a project (own or via shared link) and returns the user's role. */
+const errCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
+
+/**
+ * A read of the project document was denied. The rules deny it for a deleted project and for one whose
+ * link is switched off alike (they read `resource.data`), so the account's own project lists decide
+ * (one query each, only after such an error): listed = the project exists -> NoAccessError, otherwise
+ * SharedGoneError. A failed check is returned as it is (handled like a lost connection – nothing is
+ * forgotten). Issue #60.
+ */
+async function deniedReason(user: CloudUser, pid: string): Promise<Error> {
+  try {
+    const known = await listCloudProjects(user);
+    return known.some((p) => p.id === pid) ? new NoAccessError() : new SharedGoneError();
+  } catch (e) {
+    return e instanceof Error ? e : new Error(String(e));
+  }
+}
+
+/**
+ * Opens a project (own or via shared link) and returns the user's role. SharedGoneError = it no longer
+ * exists, NoAccessError = it exists but may not be opened now; any other error = not reachable now.
+ */
 export async function joinCloudProject(user: CloudUser, pid: string): Promise<{ info: CloudProjectInfo; role: Role }> {
   const { db, F } = await firebase();
   const ref = F.doc(db, 'projects', pid);
   let snap;
   try {
     snap = await F.getDoc(ref);
-  } catch {
-    throw new Error('K tomuto projektu nemáte přístup (sdílení odkazem je vypnuté), nebo neexistuje.');
+  } catch (e) {
+    if (errCode(e) === 'permission-denied') throw await deniedReason(user, pid);
+    throw e;
   }
-  if (!snap.exists()) throw new Error('Projekt neexistuje nebo byl smazán.');
+  if (!snap.exists()) throw new SharedGoneError();
   const x = snap.data();
   const info: CloudProjectInfo = {
     id: pid,
@@ -116,7 +138,7 @@ export async function joinCloudProject(user: CloudUser, pid: string): Promise<{ 
   if (info.owner === user.uid) role = 'owner';
   else if (info.link === 'edit') role = 'editor';
   else if (info.link === 'view') role = 'viewer';
-  else throw new Error('Vlastník projektu sdílení odkazem vypnul.');
+  else throw new NoAccessError();
   if (role !== 'owner' && !(x.visitors ?? []).includes(user.uid)) {
     // Remember the project in "my projects" of the visitor.
     await F.updateDoc(ref, { visitors: F.arrayUnion(user.uid) }).catch(() => undefined);
@@ -186,8 +208,14 @@ export class FirestoreTransport implements Transport {
   private async connect(h: TransportHandlers, currentState: () => Uint8Array) {
     const { db, F } = await firebase();
     // From the server: the project may have been deleted (sharing ended) while we were away.
-    const proj = await F.getDocFromServer(F.doc(db, 'projects', this.pid));
-    if (!proj.exists()) throw new Error('Sdílený projekt neexistuje nebo byl smazán (sdílení skončilo).');
+    let proj;
+    try {
+      proj = await F.getDocFromServer(F.doc(db, 'projects', this.pid));
+    } catch (e) {
+      if (errCode(e) === 'permission-denied') throw await deniedReason(this.user, this.pid);
+      throw e;
+    }
+    if (!proj.exists()) throw new SharedGoneError();
     const version = String(proj.data()?.stateVersion ?? '');
 
     // 1. compacted snapshot
