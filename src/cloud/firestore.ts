@@ -96,15 +96,16 @@ const errCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
 
 /**
  * A read of the project document was denied. The rules deny it for a deleted project and for one whose
- * link is switched off alike (they read `resource.data`), so the account's own project lists decide
- * (one query each, only after such an error): listed = the project exists -> NoAccessError, otherwise
- * SharedGoneError. A failed check is returned as it is (handled like a lost connection – nothing is
- * forgotten). Issue #60.
+ * link is switched off alike (they read `resource.data`); the owner may always read an existing one. So
+ * the projects the account visited decide – one query, from the server only (never the local cache, G4
+ * F4), only after such an error: listed = the project exists -> NoAccessError, otherwise SharedGoneError.
+ * A failed check is returned as it is (handled like a lost connection – nothing is forgotten). Issue #60.
  */
 async function deniedReason(user: CloudUser, pid: string): Promise<Error> {
   try {
-    const known = await listCloudProjects(user);
-    return known.some((p) => p.id === pid) ? new NoAccessError() : new SharedGoneError();
+    const { db, F } = await firebase();
+    const visited = await F.getDocsFromServer(F.query(F.collection(db, 'projects'), F.where('visitors', 'array-contains', user.uid)));
+    return visited.docs.some((d) => d.id === pid) ? new NoAccessError() : new SharedGoneError();
   } catch (e) {
     return e instanceof Error ? e : new Error(String(e));
   }

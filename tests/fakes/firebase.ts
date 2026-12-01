@@ -28,6 +28,8 @@ const denied = (path: string) => {
 };
 /** Paths whose `get` fails like a lost connection (code `unavailable`). */
 export const unavailable = new Set<string>();
+/** Queries (getDocs) fail like a lost connection while on. */
+export const failList = { on: false };
 /** Number of reads per kind (tests check the extra reads). */
 export const reads = { get: 0, list: 0 };
 
@@ -83,8 +85,10 @@ const F = {
     if (denied(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
     return snap(r.path);
   },
+  getDocsFromServer: async (q: Col) => F.getDocs(q),
   getDocs: async (q: Col) => {
     reads.list++;
+    if (failList.on) throw fail('unavailable', 'Failed to get documents because the client is offline.');
     const docs = children(q.col).filter((d) => (q.where?.f === '__name__' ? d.id === q.where.v : matches(d.data(), q.where)));
     return { docs, size: docs.length, empty: !docs.length };
   },

@@ -6,7 +6,7 @@
 //  #60: a denied read is "gone" only when the project is not in the account's lists any more.
 import './offline-setup';
 import * as Y from 'yjs';
-import { bytes, reads, store, unavailable } from './fakes/firebase';
+import { bytes, failList, reads, store, unavailable } from './fakes/firebase';
 import { FirestoreTransport, joinCloudProject } from '../src/cloud/firestore';
 import { clientId, NoAccessError, SharedGoneError, type TransportHandlers } from '../src/cloud/transport';
 
@@ -128,7 +128,7 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   store.set('projects/p60off', { owner: 'uOwner', ownerName: 'Jan', link: 'off', visitors: ['u1'], title: 'Film', stateVersion: 'v0' });
   const r0 = reads.list;
   eq('#60 link off: no access, not gone (join)', await join('p60off'), 'noAccess');
-  eq('#60 link off: the check costs the two list queries only', reads.list - r0, 2);
+  eq('#60 link off: the check costs one query (the visited projects) only', reads.list - r0, 1);
   eq('#60 link off: no access, not gone (session start)', await start('p60off'), 'noAccess');
   // Deleted (sharing ended): not in the lists any more.
   eq('#60 deleted: gone (join)', await join('p60deleted'), 'gone');
@@ -140,6 +140,11 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   unavailable.add('projects/p60off');
   eq('#60 connection lost: another error', await join('p60off'), 'other');
   unavailable.delete('projects/p60off');
+  // Denied, and the check itself fails (connection lost meanwhile): neither gone nor no access.
+  failList.on = true;
+  eq('#60 denied + check unreachable: not gone (join)', await join('p60deleted'), 'other');
+  eq('#60 denied + check unreachable: not gone (session start)', await start('p60deleted'), 'other');
+  failList.on = false;
   // Link on again: opened.
   store.set('projects/p60off', { ...store.get('projects/p60off')!, link: 'edit' });
   eq('#60 link on again: opened', await join('p60off'), 'joined');

@@ -24,6 +24,8 @@ import { connectivity } from '../local/connectivity';
 export const canvasMarkKey = (pid: string, col: CanvasCollection) => `canvas-unknown:${pid}:${col}`;
 
 const PERSIST_ORIGIN = { persisted: true };
+/** How long a session without access (link switched off) waits before trying again. */
+const NO_ACCESS_RETRY_MS = 10 * 60_000;
 const CHUNK_BYTES = 700_000;
 
 // ------------------------------------------------------------------ outbox delivery for 'yjs'
@@ -348,8 +350,12 @@ export class CollabSession {
             this.ev.gone?.();
             return;
           }
-          if (e instanceof NoAccessError) this.ev.status('error', e.message);
-          else this.ev.status('offline');
+          if (e instanceof NoAccessError) {
+            this.ev.status('error', e.message);
+            // The owner switched the link off: tried again rarely (each check reads the visited
+            // projects, G4 F3) – or right away when the connection comes back.
+            delay = Math.max(delay, NO_ACCESS_RETRY_MS);
+          } else this.ev.status('offline');
         }
       }
       await new Promise<void>((res) => {
@@ -361,7 +367,7 @@ export class CollabSession {
           res();
         }
       });
-      delay = Math.min(60_000, delay * 2);
+      delay = Math.min(Math.max(60_000, delay), delay * 2);
     }
   }
 

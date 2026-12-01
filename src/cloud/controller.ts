@@ -81,6 +81,9 @@ export interface CloudHost {
 
 const CANVAS_COLS: readonly CanvasCollection[] = ['bpos', 'btype'];
 
+/** A shared project's id: a Firestore document id without ':' or '/' (they would reach other local keys). */
+const SHARED_PID = /^[A-Za-z0-9_-]{1,100}$/;
+
 /** Why the owner's file was kept as a conflict copy (F6b). */
 const BOTH_CHANGED = 'Vaše verze ze souboru projektu se liší od sdílené kopie – od poslední synchronizace se změnily obě, nebo soubor pochází z jiného zařízení či zálohy – a nešla automaticky spojit.';
 
@@ -266,9 +269,6 @@ export class CloudController {
     let first = true;
     try {
       await watchUser((u) => {
-        // Another account now (signed in / out here or in another window): this account's session ends –
-        // nothing of it may continue under the new one (#63).
-        if (this.session && !this.info?.local && u?.uid !== this.user?.uid) void this.leave();
         this.setUser(u);
         this.renderAccount();
         this.renderStatus();
@@ -280,10 +280,17 @@ export class CloudController {
     }
   }
 
-  /** The signed-in account; the first one after the update owns the earlier versions' data (#63). */
+  /**
+   * The signed-in account; the first one after the update owns the earlier versions' data (#63).
+   * Another account now (signed in / out here, in another window, or another account picked when
+   * signing in again): the previous account's session ends and an opening still running becomes stale –
+   * nothing of it may continue under the new one (G4 F1). A local room (no account data) stays.
+   */
   private setUser(u: CloudUser | null) {
+    const changed = (u?.uid ?? null) !== (this.user?.uid ?? null);
     this.user = u;
     if (u) claimLegacy(u.uid);
+    if (changed && !this.info?.local) void this.leave();
   }
 
   /** Cached share info + role of the account (an earlier version's row only for its owner, #63). */
@@ -416,12 +423,12 @@ export class CloudController {
 
   // ------------------------------------------------------------------ sessions
 
-  private me() {
-    const uid = this.user?.uid ?? clientId;
+  private me(user: CloudUser | null = this.user) {
+    const uid = user?.uid ?? clientId;
     return {
       uid,
-      name: this.user?.name || getAuthor() || 'Host',
-      photo: this.user?.photo ?? null,
+      name: user?.name || getAuthor() || 'Host',
+      photo: user?.photo ?? null,
       color: colorFor(uid + clientId),
     };
   }
@@ -480,13 +487,13 @@ export class CloudController {
         const pid = this.info?.pid;
         const own = this.info?.role === 'owner';
         const title = this.info?.title ?? '';
-        const uid = this.user?.uid;
+        const uid = this.user?.uid; // the session's account (another account would have ended the session)
         // The session's project is the open one (no other project loaded since): it keeps the content.
         const showing = this.belongs();
         const loads = this.loads;
         const req = this.requests;
         void this.leave().then(() => {
-          if (pid && uid) void this.sharedGone(pid, uid, own, title, showing, () => this.loads === loads && this.requests === req);
+          if (pid && uid) void this.sharedGone(pid, uid, own, title, showing, () => this.loads === loads && this.requests === req && this.user?.uid === uid);
         });
       },
     };
@@ -576,6 +583,12 @@ export class CloudController {
       void notify('Nejdřív se přihlaste účtem Google.');
       return false;
     }
+    // A shared project's id (Firestore auto id) – never anything else, e.g. from a project file: it is
+    // part of the local keys (G4 F2).
+    if (!SHARED_PID.test(pid)) {
+      void notify('Sdílený projekt má neplatný identifikátor – nelze ho otevřít.');
+      return false;
+    }
     const user = this.user;
     const req = ++this.requests; // before leave(): a later click wins even if its leave() ends first
     let loads = this.loads; // before leave(): a project loaded while leaving makes this opening stale
@@ -607,7 +620,8 @@ export class CloudController {
       if (!live()) return false;
 
       let mine: CollabSession | null = null;
-      s = new CollabSession(new FirestoreTransport(pid, user, role !== 'viewer'), role, this.me(), this.events(() => mine), pid);
+      // The account the opening started with – for the transport, the role and the local data alike.
+      s = new CollabSession(new FirestoreTransport(pid, user, role !== 'viewer'), role, this.me(user), this.events(() => mine), pid);
       mine = s;
       this.session = s;
       this.sessionLoads = loads;
@@ -707,7 +721,7 @@ export class CloudController {
       // instead (the user wanted to open it). No access now = nothing forgotten.
       if (e instanceof SharedGoneError) {
         const loadsNow = this.loads;
-        await this.sharedGone(pid, user.uid, own, '', false, () => this.loads === loadsNow && this.requests === req);
+        await this.sharedGone(pid, user.uid, own, '', false, () => this.loads === loadsNow && this.requests === req && this.user?.uid === user.uid);
       }
       else void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
       return false;
@@ -911,7 +925,8 @@ export class CloudController {
         /* stays stored in gone:<pid> */
       }
     }
-    const ended = `Sdílení projektu „${name}“ skončilo (vlastník ho ukončil).`;
+    // Never opened on this device (no cached info, nothing kept): maybe just a wrong link (G4 F5).
+    const ended = cached || title || state ? `Sdílení projektu „${name}“ skončilo (vlastník ho ukončil).` : 'Sdílený projekt neexistuje – sdílení skončilo, nebo odkaz není platný.';
     void notify(
       shown
         ? `${ended} Vaše verze projektu – včetně úprav, které se nestihly odeslat – je otevřená jako neuložený projekt. Uložte si ji přes Soubor → Uložit jako.`
