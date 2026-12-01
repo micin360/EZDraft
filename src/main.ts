@@ -613,8 +613,7 @@ const cloud = new CloudController({
   // Sharing of a colleague's project ended (#60): its content stays open, unsaved (asked before it is
   // closed, kept by the window's backup) until the user saves it.
   keepUnsaved: (p, title, replace) => {
-    if (replace) applyRemoteProject(p);
-    else {
+    if (!replace) {
       opener.loadShared(p, title);
       hub.hide();
       showView(state.view);

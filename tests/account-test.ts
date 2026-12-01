@@ -143,6 +143,11 @@ await wait(700);
 
   // A's own copy from x (step above) has no edit; the earlier copy is read only when A has none.
   await db.docs.delete(copyKey('uA', 'pU2'));
+  const keptA = await CollabSession.rescue('pU2', 'uA', 'Film');
+  const kd = new SyncEngine();
+  if (keptA) Y.applyUpdate(kd.doc, keptA);
+  eq("2 A: rescue includes the earlier copy (legacy owner, no own copy)", !!keptA && JSON.stringify(kd.doc.getArray('blocks').toJSON()).includes('Stará neodeslaná'), true);
+  await db.docs.delete('gone:uA:pU2');
   const a = mk(srv, 'pU2', 'uA');
   eq('2 A: reads the earlier copy', [await a.loadPersisted(), has(a, 'Stará neodeslaná')], [true, true]);
   await a.start();

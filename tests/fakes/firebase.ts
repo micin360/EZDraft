@@ -28,6 +28,8 @@ const denied = (path: string) => {
 };
 /** Paths whose `get` fails like a lost connection (code `unavailable`). */
 export const unavailable = new Set<string>();
+/** deleteDoc waits for this promise (a write held up by the network). */
+export const gates: { deleteDoc: Promise<void> | null } = { deleteDoc: null };
 /** Queries (getDocs) fail like a lost connection while on. */
 export const failList = { on: false };
 /** Number of reads per kind (tests check the extra reads). */
@@ -109,7 +111,10 @@ const F = {
   },
   setDoc: async (r: Ref, d: Data) => apply([{ op: 'set', ref: r, d }]),
   updateDoc: async (r: Ref, d: Data) => apply([{ op: 'update', ref: r, d }]),
-  deleteDoc: async (r: Ref) => apply([{ op: 'delete', ref: r }]),
+  deleteDoc: async (r: Ref) => {
+    await gates.deleteDoc;
+    apply([{ op: 'delete', ref: r }]);
+  },
   serverTimestamp: () => Date.now(),
   arrayUnion: (...v: unknown[]) => v,
   Bytes: { fromUint8Array: (u: Uint8Array) => ({ toUint8Array: () => u }) },

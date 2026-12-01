@@ -32,7 +32,7 @@ import {
   shareLink,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
-import { claimLegacy, copyKey, db, deleteDocs, getDoc, legacyShareKey, ownsLegacy, putDoc, shareKey } from '../local/db';
+import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, legacyShareKey, ownsLegacy, putDoc, shareKey } from '../local/db';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
 import { MenuItem, showContextMenu } from '../contextmenu';
@@ -55,7 +55,8 @@ export interface CloudHost {
   openHub(): void;
   /**
    * Sharing of a colleague's project ended: `p` (with the edits that were never sent) stays open as an
-   * unsaved project – `replace` = it is the open project (changed in place), otherwise it is loaded.
+   * unsaved project – `replace` = it is the open project already (only marked unsaved), otherwise it is
+   * loaded.
    */
   keepUnsaved(p: Project, title: string, replace: boolean): void;
   /** Keeps a version that can't be merged automatically as a separate project; true = really kept. */
@@ -720,8 +721,8 @@ export class CloudController {
       // Only a project that no longer exists is forgotten (#60) – what this device kept of it is opened
       // instead (the user wanted to open it). No access now = nothing forgotten.
       if (e instanceof SharedGoneError) {
-        const loadsNow = this.loads;
-        await this.sharedGone(pid, user.uid, own, '', false, () => this.loads === loadsNow && this.requests === req && this.user?.uid === user.uid);
+        // `loads` of this opening (live()): a project loaded while it was leaving is never replaced.
+        await this.sharedGone(pid, user.uid, own, '', false, () => this.loads === loads && this.requests === req && this.user?.uid === user.uid);
       }
       else void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
       return false;
@@ -894,7 +895,8 @@ export class CloudController {
       return;
     }
     const cached = await this.cachedShare(uid, pid);
-    const name = title || cached?.info?.title || 'Sdílený projekt';
+    const before = (await getDoc(goneKey(uid, pid)))?.info as { title?: string } | undefined;
+    const name = title || cached?.info?.title || before?.title || 'Sdílený projekt';
     let state: Uint8Array | null;
     try {
       state = await CollabSession.rescue(pid, uid, name);
@@ -909,7 +911,8 @@ export class CloudController {
       try {
         Y.applyUpdate(eng.doc, state);
         // Edits without the document they belong to (its base was only on the server) show nothing.
-        if (!eng.isEmpty()) kept = eng.read(showing ? this.host.project() : newProject());
+        // The open project (showing) is never replaced: what is typed there now is newer (G4 C4).
+        if (!eng.isEmpty()) kept = showing ? this.host.project() : eng.read(newProject());
       } catch {
         kept = null; // unreadable: it stays stored in gone:<pid>
       } finally {
@@ -988,7 +991,8 @@ export class CloudController {
       void this.reconnect();
       return;
     }
-    this.host.setShare(null);
+    // Only the project whose sharing ended – another one may have been opened during the deletion (D-033).
+    if (this.host.project().share?.pid === pid) this.host.setShare(null);
     await CollabSession.forget(pid, uid);
     if (this.dlg.open) this.dlg.close();
   }

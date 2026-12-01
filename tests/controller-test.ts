@@ -239,8 +239,7 @@ const host = {
   // main.ts: the content stays open, unsaved (#60).
   keepUnsaved(pp: Project, _title: string, replace: boolean) {
     keptUnsaved.push({ replace, text: JSON.stringify(pp) });
-    if (replace) host.applyRemote(pp);
-    else {
+    if (!replace) {
       onLoad?.(pp);
       local = pp;
       editorBlocks = pp.blocks;
@@ -2310,6 +2309,33 @@ async function colleagueChange(edit: (cp: Project) => void) {
     g.open();
     await until(() => alerts.some((a) => a.includes('skončilo')));
     eq('R60e: another project opened meanwhile – not replaced, kept as gone:, user told', [keptUnsaved.length, local.meta.title, (await goneRow(pid))?.includes('neodeslaná úprava E'), alerts.some((a) => a.includes('zůstala uložená'))], [0, 'Můj jiný projekt', true, true]);
+    ftGate.delete(pid);
+    connectivity.report(false);
+  }
+
+  // R60h. The open project is never replaced when the session learns the project is gone: what was
+  // typed after the last write to the shared document stays (G4 C4).
+  {
+    const pid = 'pR60h';
+    await guestEdit(pid, true, 'neodeslaná úprava H');
+    let fail!: (e: Error) => void;
+    const p = new Promise<void>((_, rej) => (fail = rej));
+    p.catch(() => undefined);
+    ftGate.set(pid, p);
+    alerts.length = 0;
+    keptUnsaved.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    await ctrl.openCloud(pid);
+    const g = pauseShareInfo(pid); // sharedGone reads the cached title – after leave()
+    fail(new SharedGoneError());
+    await wait(40);
+    // Typed after the session ended (editable again), while the version is being kept: not in the document.
+    local.blocks = [...local.blocks, B('h9', 'action', 'Píšu dál, ještě neodesláno.')];
+    g.open();
+    await until(() => alerts.some((a) => a.includes('skončilo')));
+    eq('R60h: kept open as it is – the newest typing stays', [keptUnsaved.length, keptUnsaved[0]?.replace, keptUnsaved[0]?.text.includes('Píšu dál'), local.blocks.some((b) => b.id === 'h9')], [1, true, true, true]);
     ftGate.delete(pid);
     connectivity.report(false);
   }
