@@ -17,6 +17,7 @@
   }
 }
 .drag-floating {
+  background: var(--bg-elevated);
   box-shadow:
     var(--sh-3),
     0 0 0 2px var(--accent);

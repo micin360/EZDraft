@@ -38,7 +38,7 @@ for (const [k] of declMap(darkSys?.body ?? '')) if (!light.has(k) && k !== 'colo
 const pairs: [string, string, number][] = [
   ...['--bg-panel', '--bg-app', '--bg-elevated', '--bg-hover', '--bg-active', '--bg-input'].map((b) => ['--text-1', b, 4.5] as [string, string, number]),
   ...['--bg-panel', '--bg-app', '--bg-elevated', '--bg-hover', '--bg-input'].map((b) => ['--text-2', b, 4.5] as [string, string, number]),
-  ...['--bg-panel', '--bg-app', '--bg-elevated', '--bg-hover'].map((b) => ['--text-3', b, 4.5] as [string, string, number]),
+  ...['--bg-panel', '--bg-app', '--bg-elevated', '--bg-hover', '--bg-active'].map((b) => ['--text-3', b, 4.5] as [string, string, number]),
   ['--accent-ink', '--accent', 4.5],
   ['--accent-ink', '--accent-hover', 4.5],
   ['--accent-ink', '--accent-active', 4.5],
@@ -92,6 +92,43 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
     }
   }
   eq('no literal colour outside tokens (allowed: paper, print, schedule)', found, []);
+}
+
+// ---- a pressed toggle is never a solid accent block (that look belongs to the primary action only)
+{
+  const solid: string[] = [];
+  for (const f of styleFiles())
+    for (const r of rules(readStyle(f))) {
+      const sel = r.path[r.path.length - 1];
+      if (!/aria-pressed='true'/.test(sel)) continue;
+      // Exception: the round "main picture" button lies on a photo, where a weak fill would vanish.
+      if (sel.includes('.bible-thumb-btn')) continue;
+      const bg = declMap(r.body).get('background') ?? declMap(r.body).get('background-color');
+      if (bg && /^var\(--accent\)$/.test(bg)) solid.push(`${f}:${r.line} ${sel}`);
+    }
+  eq('no pressed toggle with the solid accent fill', solid, []);
+}
+
+// ---- cascade guards found in G4 (#81): a global rule must not hide a state of a specific one
+{
+  const layout = rules(readStyle('layout.css'));
+  const field = layout.find((r) => /border-color\s*:\s*var\(--border-ctl\)/.test(r.body) && r.path.length === 1);
+  const sels = (field?.path[0] ?? '').split(',').map((s) => s.trim());
+  eq('the global field border exists', sels.length >= 3, true);
+  eq(
+    'the global field border leaves .invalid (budget error) and focused fields to their own rules',
+    sels.filter((s) => !s.includes(':not(.invalid)') || !s.includes(':not(:focus-visible)')),
+    [],
+  );
+  const budget = rules(readStyle('budget.css')).find((r) => r.path[r.path.length - 1] === '.budget-num.invalid');
+  eq('budget: an invalid amount still gets the danger border', budget ? declMap(budget.body).get('border-color') : null, 'var(--danger)');
+  const floating = rules(readStyle('sortable.css')).find((r) => r.path[r.path.length - 1] === '.drag-floating');
+  eq('a dragged item has its own background (list items are transparent)', /^var\(--bg-/.test(floating ? (declMap(floating.body).get('background') ?? '') : ''), true);
+  eq(
+    'toolbar buttons react to a press (touch has no hover)',
+    layout.some((r) => /#toolbar \.btn[^,{]*:active/.test(r.path[r.path.length - 1]) && /background/.test(r.body)),
+    true,
+  );
 }
 
 // ---- nothing the build targets (chrome105 / safari15) would drop

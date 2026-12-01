@@ -12,6 +12,11 @@ const eq = (name: string, a: unknown, b: unknown) => {
 
 eq('default: follow the system', getSetting('theme'), 'system');
 eq('stored under aidraft.theme as the plain value', [setSetting('theme', 'dark'), localStorage.getItem('aidraft.theme')], [true, 'dark']);
+for (const v of ['light', 'dark', 'system'] as const) {
+  setSetting('theme', v);
+  storageChanged('aidraft.theme');
+  eq(`"${v}" is read back after a restart`, getSetting('theme'), v);
+}
 localStorage.setItem('aidraft.theme', 'purple');
 storageChanged('aidraft.theme');
 eq('an unknown stored value falls back to the system', getSetting('theme'), 'system');

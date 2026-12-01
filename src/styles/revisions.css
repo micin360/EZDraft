@@ -4,17 +4,12 @@
   width: 11px;
   height: 11px;
   border-radius: 50%;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border-ctl);
   background: var(--rev-color, transparent);
   vertical-align: -1px;
 }
 #btn-rev[aria-pressed='true'] .rev-dot {
-  border-color: var(--on-solid);
-}
-#btn-lock[aria-pressed='true'] {
-  background: var(--warning-solid);
-  border-color: var(--warning-solid);
-  color: var(--on-solid);
+  border-color: var(--accent-text);
 }
 .rev-dialog {
   width: min(560px, calc(100vw - 32px));

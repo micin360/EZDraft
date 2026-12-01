@@ -12,8 +12,8 @@
   align-items: center;
   gap: 6px 10px;
   padding: 8px 10px;
-  border-bottom: 1px solid var(--ui-border);
-  background: var(--ui-panel);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
 }
 .bb-toolbar .group {
   display: flex;
@@ -29,20 +29,11 @@
 .bb-toolbar .bb-seg .btn {
   flex: none;
 }
-.bb-seg .btn[aria-pressed='true'] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
-}
-.bb-split[aria-pressed='true'] {
-  background: var(--accent-weak);
-  border-color: var(--accent);
-}
 .bb-toolbar .bb-lane-filter {
   width: auto;
   flex: 0 1 180px;
   min-width: 120px;
-  min-height: 36px;
+  min-height: var(--ctl-h);
 }
 .bb-body {
   flex: 1;

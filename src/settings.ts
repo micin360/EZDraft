@@ -27,8 +27,8 @@ const DEFS = {
   inspectorSheet: { key: 'aidraft.board.sheet', def: 'remember', parse: oneOf<SheetStart>('remember', 'low', 'mid'), write: (v: SheetStart) => v } as Def<SheetStart>,
   /** The last height set with the handle (85 % never). */
   inspectorSheetLast: { key: 'aidraft.board.sheetLast', def: 'low', parse: oneOf<'low' | 'mid'>('low', 'mid'), write: (v: 'low' | 'mid') => v } as Def<'low' | 'mid'>,
-  // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
+  // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,
 };
 export type SettingKey = keyof typeof DEFS;

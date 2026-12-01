@@ -101,6 +101,10 @@
     color: var(--text-1);
   }
 }
+#toolbar .btn:not(:disabled):not([aria-pressed='true']):active {
+  background: var(--bg-active);
+  color: var(--text-1);
+}
 .btn[aria-pressed='true'],
 #toolbar .btn[aria-pressed='true'] {
   background: var(--accent-weak);
@@ -156,10 +160,11 @@
   height: 16px;
 }
 /* Form fields everywhere: the boundary must reach 3:1 (WCAG 1.4.11). Borderless inline fields
-   (border: 0) are not affected – only the colour of an existing border changes. */
-input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']),
-textarea,
-select {
+   (border: 0) are not affected – only the colour of an existing border changes. A field marked
+   .invalid and a focused field keep the colour their own rule gives them (e.g. the budget error). */
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not(.invalid):not(:focus-visible),
+textarea:not(.invalid):not(:focus-visible),
+select:not(.invalid):not(:focus-visible) {
   border-color: var(--border-ctl);
 }
 .el-btn {
