@@ -25,6 +25,10 @@ pub enum Expect {
     Exists,
     /// An existing file with this time of change (ms, as the fs plugin reports it).
     Mtime(String),
+    /// Replace a damaged file (#27) – only if it is still exactly the one the user agreed to replace
+    /// (time of change, length, FNV-1a hash) and still not JSON; its bytes are kept first as a copy
+    /// next to it, named with `label` (the local time, from the web view).
+    Damaged { mtime: String, len: u64, hash: String, label: String },
 }
 
 impl Expect {
@@ -32,15 +36,27 @@ impl Expect {
         match s {
             "absent" => Some(Expect::Absent),
             "exists" => Some(Expect::Exists),
-            _ => s.strip_prefix("mtime:").map(|m| Expect::Mtime(m.to_string())),
+            _ => {
+                if let Some(m) = s.strip_prefix("mtime:") {
+                    return Some(Expect::Mtime(m.to_string()));
+                }
+                // damaged:<mtime>:<len>:<hash>:<label>
+                let mut it = s.strip_prefix("damaged:")?.splitn(4, ':');
+                let (mtime, len, hash, label) = (it.next()?, it.next()?.parse().ok()?, it.next()?, it.next()?);
+                let label_ok = !label.is_empty() && label.len() <= 32 && label.chars().all(|c| c.is_ascii_digit() || c == '-' || c == ' ');
+                let hash_ok = hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit());
+                (!mtime.is_empty() && mtime.chars().all(|c| c.is_ascii_digit()) && hash_ok && label_ok)
+                    .then(|| Expect::Damaged { mtime: mtime.into(), len, hash: hash.to_ascii_lowercase(), label: label.into() })
+            }
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
-    /// Written; `atomic` false = written in place (the folder doesn't allow a new file).
-    Written { mtime: String, atomic: bool },
+    /// Written; `atomic` false = written in place (the folder doesn't allow a new file); `copy` = the
+    /// name of the kept copy of a replaced damaged file (#27).
+    Written { mtime: String, atomic: bool, copy: Option<String> },
     /// Renamed (the new path).
     Renamed { dir: String, file: String },
     /// Only the folder renamed and its way back failed: the project is at `dir`/`file` now (#72).
@@ -57,6 +73,11 @@ pub enum Outcome {
     ReadOnly,
     /// The file there (or the content) is not a project: nothing written.
     NotProject,
+    /// The file there is not JSON at all – a damaged project (cut short, emptied): nothing written. The
+    /// caller may ask the user and replace exactly this content with `Expect::Damaged` (#27).
+    Damaged { mtime: String, len: u64, hash: String },
+    /// The damaged file could not be kept as a copy: nothing written (#27).
+    CopyFailed(String),
     /// The path is not allowed (outside the permitted folders, not a project file name …).
     Forbidden(String),
 }
@@ -66,7 +87,7 @@ impl Outcome {
     pub fn to_json(&self) -> serde_json::Value {
         use serde_json::json;
         match self {
-            Outcome::Written { mtime, atomic } => json!({ "kind": "written", "mtime": mtime, "atomic": atomic }),
+            Outcome::Written { mtime, atomic, copy } => json!({ "kind": "written", "mtime": mtime, "atomic": atomic, "copy": copy }),
             Outcome::Renamed { dir, file } => json!({ "kind": "renamed", "dir": dir, "file": file }),
             Outcome::Half { dir, file, why } => json!({ "kind": "half", "dir": dir, "file": file, "why": why }),
             Outcome::Changed { mtime } => json!({ "kind": "changed", "mtime": mtime }),
@@ -75,6 +96,8 @@ impl Outcome {
             Outcome::Busy => json!({ "kind": "busy" }),
             Outcome::ReadOnly => json!({ "kind": "readonly" }),
             Outcome::NotProject => json!({ "kind": "notproject" }),
+            Outcome::Damaged { mtime, len, hash } => json!({ "kind": "damaged", "mtime": mtime, "len": len, "hash": hash }),
+            Outcome::CopyFailed(why) => json!({ "kind": "copyfailed", "why": why }),
             Outcome::Forbidden(why) => json!({ "kind": "forbidden", "why": why }),
         }
     }
@@ -211,23 +234,57 @@ fn lock(locks: &Locks, real: &Path) -> Result<Option<File>, Outcome> {
     }
 }
 
+/// What a file holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Found {
+    Project,
+    /// Valid JSON that isn't a project (another program's file): never replaced.
+    OtherJson,
+    /// Not JSON at all (cut short, emptied, zeros after a power cut …): a damaged project, if it was one (#27).
+    NotJson,
+}
+
+/// A UTF-8 byte order mark (an editor may add it) is ignored, as the web view's text decoder does.
+fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
+pub fn classify(bytes: &[u8]) -> Found {
+    match serde_json::from_slice::<serde_json::Value>(without_bom(bytes)) {
+        Ok(serde_json::Value::Object(o)) if o.get("blocks").is_some_and(|b| b.is_array()) => Found::Project,
+        Ok(_) => Found::OtherJson,
+        Err(_) => Found::NotJson,
+    }
+}
+
 /// Content that is an EZDraft project (a JSON object with a `blocks` array).
 pub fn is_project(bytes: &[u8]) -> bool {
-    matches!(serde_json::from_slice::<serde_json::Value>(bytes), Ok(serde_json::Value::Object(o)) if o.get("blocks").map_or(false, |b| b.is_array()))
+    classify(bytes) == Found::Project
+}
+
+/// The token of a damaged file's content the user agrees to replace (#27).
+fn content_hash(bytes: &[u8]) -> String {
+    format!("{:016x}", fnv1a64(bytes))
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn temp_path(real: &Path) -> PathBuf {
+    temp_named(real, "tmp")
+}
+
+fn temp_named(real: &Path, ext: &str) -> PathBuf {
     let name = real.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
     // Not ending in .json (never taken for a project), not hidden on Windows (the attribute would move to the project).
-    real.with_file_name(format!(".{}.{}-{}-{}.tmp", name, std::process::id(), nanos, COUNTER.fetch_add(1, Ordering::Relaxed)))
+    real.with_file_name(format!(".{}.{}-{}-{}.{}", name, std::process::id(), nanos, COUNTER.fetch_add(1, Ordering::Relaxed), ext))
 }
 
-/// Windows: another program (antivirus, cloud sync) may hold the file for a moment.
+/// Windows: another program (antivirus, cloud sync) may hold the file for a moment (sharing / lock
+/// violation, access denied while it is open; ReplaceFileW: 1175 the old file not removable, 1176 the new
+/// one not movable, 1177 the old one at the backup name – each put back first, see `replace_via`).
 fn transient(e: &io::Error) -> bool {
-    cfg!(windows) && matches!(e.raw_os_error(), Some(5) | Some(32) | Some(33))
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5) | Some(32) | Some(33) | Some(1175) | Some(1176) | Some(1177))
 }
 
 // Tests only: the next write of a temporary / new file fails after part of it is written (a full disk);
@@ -235,6 +292,7 @@ fn transient(e: &io::Error) -> bool {
 #[cfg(test)]
 thread_local! {
     static FAIL_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_RENAME: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
 }
 
@@ -288,10 +346,10 @@ fn sync_dir(_dir: &Path) {
     }
 }
 
-fn written(real: &Path, atomic: bool) -> Outcome {
+fn written(real: &Path, atomic: bool, copy: Option<String>) -> Outcome {
     match fs::metadata(real) {
-        Ok(m) => Outcome::Written { mtime: mtime_ms(&m), atomic },
-        Err(_) => Outcome::Written { mtime: "0".into(), atomic },
+        Ok(m) => Outcome::Written { mtime: mtime_ms(&m), atomic, copy },
+        Err(_) => Outcome::Written { mtime: "0".into(), atomic, copy },
     }
 }
 
@@ -320,8 +378,8 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
     };
     match (expect, &meta) {
         (Expect::Absent, Some(_)) => return Ok(Outcome::Exists),
-        (Expect::Exists | Expect::Mtime(_), None) => return Ok(Outcome::Missing),
-        (Expect::Mtime(v), Some(m)) if *v != mtime_ms(m) => return Ok(Outcome::Changed { mtime: Some(mtime_ms(m)) }),
+        (Expect::Exists | Expect::Mtime(_) | Expect::Damaged { .. }, None) => return Ok(Outcome::Missing),
+        (Expect::Mtime(v) | Expect::Damaged { mtime: v, .. }, Some(m)) if *v != mtime_ms(m) => return Ok(Outcome::Changed { mtime: Some(mtime_ms(m)) }),
         _ => {}
     }
     let parent = real.parent().unwrap_or(Path::new("/")).to_path_buf();
@@ -335,7 +393,7 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
             write_data(&mut t, data)?;
             drop(t);
             match link_new(&tmp, &real) {
-                Ok(true) => Ok(written(&real, true)),
+                Ok(true) => Ok(written(&real, true, None)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Outcome::Exists),
                 Err(e) => Err(e),
                 Ok(false) => {
@@ -350,7 +408,7 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
                         let _ = fs::remove_file(&real);
                         return Err(e);
                     }
-                    Ok(written(&real, false))
+                    Ok(written(&real, false, None))
                 }
             }
         })();
@@ -364,13 +422,28 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
     if meta.permissions().readonly() {
         return Ok(Outcome::ReadOnly);
     }
-    // Never write over something that isn't a project (a wrong path must not destroy another file).
-    {
-        let mut buf = Vec::new();
-        File::open(&real)?.read_to_end(&mut buf)?;
-        if !is_project(&buf) {
-            return Ok(Outcome::NotProject);
+    // Never write over something that isn't a project (a wrong path must not destroy another file);
+    // a damaged project only when the user agreed to replace exactly this content (#27).
+    let orig = File::open(&real)?;
+    let mut old = Vec::new();
+    (&orig).read_to_end(&mut old)?;
+    let damaged = Outcome::Damaged { mtime: mtime_ms(&meta), len: old.len() as u64, hash: content_hash(&old) };
+    let mut copy = None;
+    match (classify(&old), expect) {
+        // Repaired meanwhile (another instance wrote it): decided again, merged as usual.
+        (Found::Project, Expect::Damaged { .. }) => return Ok(Outcome::Changed { mtime: Some(mtime_ms(&meta)) }),
+        (Found::Project, _) => {}
+        (Found::OtherJson, _) => return Ok(Outcome::NotProject),
+        (Found::NotJson, Expect::Damaged { len, hash, label, .. }) => {
+            if *len != old.len() as u64 || *hash != content_hash(&old) {
+                return Ok(Outcome::Changed { mtime: Some(mtime_ms(&meta)) });
+            }
+            match keep_copy(&real, &old, label, allowed) {
+                Ok(name) => copy = Some(name),
+                Err(why) => return Ok(Outcome::CopyFailed(why)),
+            }
         }
+        (Found::NotJson, _) => return Ok(damaged),
     }
 
     let tmp = temp_path(&real);
@@ -383,13 +456,12 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
     }
     let mut t = match opts.open(&tmp) {
         Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && copy.is_none() => {
             // The folder doesn't allow a new file (a shared folder): written in place, as before – the
             // project is saved (decided by the user, D-075), just not atomically.
-            let mut f = OpenOptions::new().write(true).truncate(true).open(&real)?;
-            f.write_all(data)?;
-            f.sync_all()?;
-            return Ok(written(&real, false));
+            drop(orig);
+            write_in_place(&real, &old, data)?;
+            return Ok(written(&real, false, None));
         }
         Err(e) => return Err(e),
     };
@@ -402,32 +474,330 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
                 return Ok(Some(Outcome::ReadOnly));
             }
         }
+        // What the file system keeps beside the content (#73) – before the data: its flush covers it too.
+        copy_meta(&orig, &t, &meta);
         write_data(&mut t, data)?;
         drop(t);
         #[cfg(unix)]
-        fs::set_permissions(&tmp, meta.permissions())?;
-        match rename_retry(&tmp, &real) {
+        fs::set_permissions(&tmp, meta.permissions())?; // last: exactly the original's mode (and ACL mask)
+        match replace(&tmp, &real) {
             Ok(()) => Ok(None),
+            Err(Replace::Missing) => Ok(Some(Outcome::Missing)),
+            // Neither the new nor the old version is at the project's name: both kept, never removed.
+            Err(Replace::Stranded(e)) => Err(e),
             // Windows: access denied even after the retries = protected (ACL), not busy – never retried forever.
-            Err(e) if transient(&e) && e.raw_os_error() == Some(5) => Ok(Some(Outcome::ReadOnly)),
-            Err(e) if transient(&e) => Ok(Some(Outcome::Busy)),
-            Err(e) => Err(e),
+            Err(Replace::Io(e)) if transient(&e) && e.raw_os_error() == Some(5) => Ok(Some(Outcome::ReadOnly)),
+            Err(Replace::Io(e)) if transient(&e) => Ok(Some(Outcome::Busy)),
+            Err(Replace::Io(e)) => Err(e),
         }
     })();
+    drop(orig);
     match done {
         Ok(None) => {
             sync_dir(&parent);
-            Ok(written(&real, true))
+            Ok(written(&real, true, copy))
         }
         Ok(Some(o)) => {
             let _ = fs::remove_file(&tmp);
             Ok(o)
         }
         Err(e) => {
-            let _ = fs::remove_file(&tmp);
+            // A stranded replace keeps its temporary file (it may be the only whole copy).
+            if !e.get_ref().is_some_and(|i| i.is::<StrandedErr>()) {
+                let _ = fs::remove_file(&tmp);
+            }
             Err(e)
         }
     }
+}
+
+/// Keeps a damaged file's bytes next to it before it is replaced (#27): `<name> (poškozený <label>).txt`,
+/// ` (2)` … on a clash – never over an existing file, never a project file name (`.txt`: the app never
+/// takes it for a project, any text editor opens it). The name on success; the reason otherwise.
+fn keep_copy(real: &Path, bytes: &[u8], label: &str, allowed: &dyn Fn(&Path) -> bool) -> Result<String, String> {
+    let name = real.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let stem = name.strip_suffix(".json").or_else(|| name.strip_suffix(".JSON")).unwrap_or(&name).to_string();
+    for n in 1..100 {
+        let copy_name = if n == 1 { format!("{stem} (poškozený {label}).txt") } else { format!("{stem} (poškozený {label}) ({n}).txt") };
+        let path = real.with_file_name(&copy_name);
+        if !allowed(&path) {
+            return Err("sem kopii aplikace uložit nesmí".into());
+        }
+        let mut f = match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        if let Err(e) = write_copy(&mut f, bytes) {
+            drop(f);
+            let _ = fs::remove_file(&path);
+            return Err(e.to_string());
+        }
+        sync_dir(real.parent().unwrap_or(Path::new("/")));
+        return Ok(copy_name);
+    }
+    Err("příliš mnoho kopií".into())
+}
+
+fn write_copy(f: &mut File, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_COPY.with(|c| c.replace(false)) {
+        f.write_all(&bytes[..bytes.len() / 2])?;
+        return Err(io::Error::other("disk je plný (test)"));
+    }
+    f.write_all(bytes)?;
+    f.sync_all()
+}
+
+/// Written in place (a folder without the right to create a file): never emptied first (#27). A longer
+/// version first grows the file by spaces (valid after JSON) – a full disk shows before any content
+/// changes; a failed write puts the old bytes back.
+fn write_in_place(real: &Path, old: &[u8], data: &[u8]) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = OpenOptions::new().write(true).open(real)?;
+    if data.len() > old.len() {
+        let grow = (|| -> io::Result<()> {
+            f.seek(SeekFrom::Start(old.len() as u64))?;
+            write_data(&mut f, &vec![b' '; data.len() - old.len()])
+        })();
+        if let Err(e) = grow {
+            let _ = f.set_len(old.len() as u64).and_then(|_| f.sync_all());
+            return Err(e);
+        }
+    }
+    let res = (|| -> io::Result<()> {
+        f.seek(SeekFrom::Start(0))?;
+        write_data(&mut f, data)?;
+        f.set_len(data.len() as u64)?;
+        f.sync_all()
+    })();
+    if let Err(e) = res {
+        let _ = f.seek(SeekFrom::Start(0)).and_then(|_| f.write_all(old)).and_then(|_| f.set_len(old.len() as u64)).and_then(|_| f.sync_all());
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// A replace that left neither version at the project's name (Windows, both ways back failed).
+#[derive(Debug)]
+struct StrandedErr(String);
+impl std::fmt::Display for StrandedErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for StrandedErr {}
+
+enum Replace {
+    Io(io::Error),
+    /// The project file vanished meanwhile: never re-created (D-074).
+    Missing,
+    Stranded(io::Error),
+}
+
+/// Puts the written temporary file in place of the project. Windows: ReplaceFileW (keeps the file's
+/// ACL, attributes, streams, creation time – #73); elsewhere a rename over it.
+fn replace(tmp: &Path, real: &Path) -> Result<(), Replace> {
+    #[cfg(windows)]
+    {
+        let bak = temp_named(real, "bak.tmp");
+        replace_via(tmp, real, &bak, &mut || sys::replace_file(real, tmp, &bak))
+    }
+    #[cfg(not(windows))]
+    rename_retry(tmp, real).map_err(Replace::Io)
+}
+
+/// What to do after a failed ReplaceFileW (its documented states, the backup name always given).
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Held by another program; nothing moved.
+    Retry,
+    /// 1177: the old file is at the backup name, the new one at its temporary name.
+    Restore,
+    /// The project file isn't there.
+    Missing,
+    /// Not supported here (FAT, some network drives), or the new file couldn't be moved (1176, nothing
+    /// moved with a backup name): both names unchanged – a plain rename, as before #73.
+    Fallback,
+}
+
+fn after_replace(code: Option<i32>) -> Step {
+    match code {
+        Some(5 | 32 | 33 | 1175) => Step::Retry,
+        Some(1177) => Step::Restore,
+        Some(2 | 3) => Step::Missing,
+        _ => Step::Fallback,
+    }
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn replace_via(tmp: &Path, real: &Path, bak: &Path, call: &mut dyn FnMut() -> io::Result<()>) -> Result<(), Replace> {
+    let mut tries = 0;
+    loop {
+        let e = match call() {
+            Ok(()) => {
+                let _ = fs::remove_file(bak);
+                return Ok(());
+            }
+            Err(e) => e,
+        };
+        match after_replace(e.raw_os_error()) {
+            Step::Retry if tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Step::Retry => return Err(Replace::Io(e)),
+            Step::Missing => return Err(Replace::Missing),
+            Step::Fallback => return rename_retry(tmp, real).map_err(Replace::Io),
+            Step::Restore => {
+                // The new version to the project's name (saved, metadata lost) – or else the old one back.
+                if fs::rename(tmp, real).is_ok() {
+                    let _ = fs::remove_file(bak);
+                    return Ok(());
+                }
+                if fs::rename(bak, real).is_ok() {
+                    return Err(Replace::Io(e));
+                }
+                let why = format!("soubor projektu se nepodařilo nahradit; nová verze je v „{}“, původní v „{}“", tmp.display(), bak.display());
+                return Err(Replace::Stranded(io::Error::other(StrandedErr(why))));
+            }
+        }
+    }
+}
+
+/// What the file system keeps beside the content (#73): the group (Linux, macOS), extended attributes
+/// and the ACL (Linux, macOS; Windows: ReplaceFileW). Best effort – never stops a save.
+fn copy_meta(_orig: &File, _tmp: &File, _meta: &fs::Metadata) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(m) = _tmp.metadata() {
+            if m.gid() != _meta.gid() {
+                let _ = std::os::unix::fs::fchown(_tmp, None, Some(_meta.gid()));
+            }
+        }
+    }
+    sys::copy_attrs(_orig, _tmp);
+}
+
+/// Platform calls (#73) – declared here, no extra crate: std links these system libraries anyway.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod sys {
+    use std::ffi::{c_char, c_int, c_void, CString};
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+
+    unsafe extern "C" {
+        fn flistxattr(fd: c_int, list: *mut c_char, size: usize) -> isize;
+        fn fgetxattr(fd: c_int, name: *const c_char, value: *mut c_void, size: usize) -> isize;
+        fn fsetxattr(fd: c_int, name: *const c_char, value: *const c_void, size: usize, flags: c_int) -> c_int;
+    }
+    const ERANGE: i32 = 34;
+
+    /// The user's attributes and the access ACL – never `security.*` (the SELinux label is the folder's
+    /// policy), `trusted.*` (needs privileges) or the default ACL (only folders have one).
+    pub(super) fn wanted(name: &[u8]) -> bool {
+        name.starts_with(b"user.") || name == b"system.posix_acl_access"
+    }
+
+    /// Calls `f(buf)` with a buffer of the size `f(empty)` reports; grown again if the value grew meanwhile.
+    fn sized(mut f: impl FnMut(*mut c_void, usize) -> isize) -> Option<Vec<u8>> {
+        for _ in 0..3 {
+            let n = f(std::ptr::null_mut(), 0);
+            if n < 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; n as usize];
+            if n == 0 {
+                return Some(buf);
+            }
+            let m = f(buf.as_mut_ptr().cast(), buf.len());
+            if m >= 0 {
+                buf.truncate(m as usize);
+                return Some(buf);
+            }
+            if std::io::Error::last_os_error().raw_os_error() != Some(ERANGE) {
+                return None;
+            }
+        }
+        None
+    }
+
+    pub fn copy_attrs(from: &File, to: &File) {
+        let (src, dst) = (from.as_raw_fd(), to.as_raw_fd());
+        // SAFETY: the buffers passed are exactly as long as the sizes given; the fds are open files.
+        let Some(names) = sized(|p, n| unsafe { flistxattr(src, p.cast(), n) }) else { return };
+        for name in names.split(|b| *b == 0).filter(|n| !n.is_empty() && wanted(n)) {
+            let Ok(c) = CString::new(name) else { continue };
+            let Some(value) = sized(|p, n| unsafe { fgetxattr(src, c.as_ptr(), p, n) }) else { continue };
+            // Errors (unsupported here, not permitted, too big) are ignored: metadata never stops a save.
+            unsafe { fsetxattr(dst, c.as_ptr(), value.as_ptr().cast(), value.len(), 0) };
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod sys {
+    use std::ffi::{c_int, c_long, c_void};
+    use std::fs::File;
+    use std::os::fd::AsRawFd;
+
+    unsafe extern "C" {
+        fn fcopyfile(from: c_int, to: c_int, state: *mut c_void, flags: u32) -> c_int;
+        fn fpathconf(fd: c_int, name: c_int) -> c_long;
+    }
+    const COPYFILE_ACL: u32 = 1 << 0;
+    const COPYFILE_XATTR: u32 = 1 << 2;
+    const PC_XATTR_SIZE_BITS: c_int = 26;
+
+    /// Finder tags and comments (extended attributes) and the ACL – never COPYFILE_STAT (it would copy
+    /// the old time of change, which the app compares). Extended attributes only where the volume keeps
+    /// them itself (not as `._` files next to it on FAT, exFAT, some network drives).
+    pub fn copy_attrs(from: &File, to: &File) {
+        // SAFETY: plain calls on open fds; a null state is allowed.
+        unsafe {
+            let native = fpathconf(from.as_raw_fd(), PC_XATTR_SIZE_BITS) > 0;
+            let flags = if native { COPYFILE_ACL | COPYFILE_XATTR } else { COPYFILE_ACL };
+            fcopyfile(from.as_raw_fd(), to.as_raw_fd(), std::ptr::null_mut(), flags);
+        }
+    }
+}
+
+#[cfg(windows)]
+mod sys {
+    use std::ffi::c_void;
+    use std::fs::File;
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ReplaceFileW(replaced: *const u16, replacement: *const u16, backup: *const u16, flags: u32, exclude: *mut c_void, reserved: *mut c_void) -> i32;
+    }
+    const REPLACEFILE_IGNORE_MERGE_ERRORS: u32 = 0x2;
+    const REPLACEFILE_IGNORE_ACL_ERRORS: u32 = 0x4;
+
+    /// ReplaceFileW carries the metadata over (see `replace`).
+    pub fn copy_attrs(_from: &File, _to: &File) {}
+
+    fn wide(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain(Some(0)).collect()
+    }
+
+    /// `real` replaced by `tmp`, the old file at `bak` until it is removed – always given, so every
+    /// failure leaves both versions under a known name.
+    pub fn replace_file(real: &Path, tmp: &Path, bak: &Path) -> io::Result<()> {
+        let (r, t, b) = (wide(real), wide(tmp), wide(bak));
+        // SAFETY: NUL-terminated wide strings that outlive the call; the reserved pointers are null.
+        let ok = unsafe { ReplaceFileW(r.as_ptr(), t.as_ptr(), b.as_ptr(), REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS, std::ptr::null_mut(), std::ptr::null_mut()) };
+        if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", windows)))]
+mod sys {
+    pub fn copy_attrs(_from: &std::fs::File, _to: &std::fs::File) {}
 }
 
 /// Renames a project under the OS lock of its old path (#69): `to_dir` Some = the project folder moves
@@ -592,7 +962,7 @@ mod tests {
         assert!(matches!(write(&l, &t.proj(), "p.json", Q, &Expect::Mtime("1".into()), &any).unwrap(), Outcome::Changed { mtime: Some(ref x) } if *x == m));
         assert_eq!(t.read("p.json"), P);
         match write(&l, &t.proj(), "p.json", Q, &Expect::Mtime(m.clone()), &any).unwrap() {
-            Outcome::Written { mtime, atomic } => {
+            Outcome::Written { mtime, atomic, .. } => {
                 assert!(atomic);
                 assert_eq!(mtime, self::mtime(&t, "p.json"), "the time returned is the file's");
             }
@@ -815,5 +1185,318 @@ mod tests {
             assert!(matches!(o, Outcome::Written { atomic: false, .. }), "{o:?}");
         }
         assert_eq!(t.read("p.json"), Q);
+    }
+
+    /// The token a caller gets for a damaged file (as from `Outcome::Damaged`).
+    fn damaged_token(t: &T, f: &str, label: &str) -> Expect {
+        match write(&t.locks(), &t.proj(), f, P, &Expect::Exists, &any).unwrap() {
+            Outcome::Damaged { mtime, len, hash } => Expect::Damaged { mtime, len, hash, label: label.into() },
+            o => panic!("{o:?}"),
+        }
+    }
+    fn copies(t: &T) -> Vec<String> {
+        let mut v: Vec<_> = fs::read_dir(t.proj()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).filter(|n| n.contains("poškozený")).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn classifies() {
+        assert_eq!(classify(P), Found::Project);
+        assert_eq!(classify(&[b"\xEF\xBB\xBF".as_slice(), P].concat()), Found::Project, "a byte order mark is ignored");
+        assert_eq!(classify(br#"{"theme":"dark"}"#), Found::OtherJson);
+        assert_eq!(classify(br#"{"blocks":"x"}"#), Found::OtherJson);
+        assert_eq!(classify(b"[1,2]"), Found::OtherJson);
+        for bad in [&P[..P.len() / 2], b"".as_slice(), b"   ", &[0u8; 64], &[0xff, 0xfe, 0x00], b"// x\n{}"] {
+            assert_eq!(classify(bad), Found::NotJson, "{bad:?}");
+        }
+        assert!(is_project(&[P, b"      ".as_slice()].concat()), "spaces after the JSON (an in-place write) are fine");
+    }
+
+    #[test]
+    fn parses_damaged_expect() {
+        assert_eq!(
+            Expect::parse("damaged:123:45:00000000000000AB:2026-12-01 14-03-22"),
+            Some(Expect::Damaged { mtime: "123".into(), len: 45, hash: "00000000000000ab".into(), label: "2026-12-01 14-03-22".into() })
+        );
+        for bad in ["damaged:", "damaged:1:2:00000000000000ab:", "damaged::2:00000000000000ab:x1", "damaged:1:x:00000000000000ab:1", "damaged:1:2:ab:1", "damaged:1:2:00000000000000ab:../x", "damaged:1:2:00000000000000ab:a/b"] {
+            assert_eq!(Expect::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_is_reported_never_written_without_consent() {
+        let t = T::new("dmg");
+        let l = t.locks();
+        let cut = &P[..P.len() / 2];
+        fs::write(t.proj().join("p.json"), cut).unwrap();
+        let m = mtime(&t, "p.json");
+        for e in [Expect::Exists, Expect::Mtime(m.clone())] {
+            match write(&l, &t.proj(), "p.json", Q, &e, &any).unwrap() {
+                Outcome::Damaged { mtime, len, hash } => {
+                    assert_eq!((mtime, len, hash), (m.clone(), cut.len() as u64, content_hash(cut)));
+                }
+                o => panic!("{o:?}"),
+            }
+        }
+        assert_eq!(t.read("p.json"), cut, "untouched");
+        assert!(copies(&t).is_empty() && t.leftovers().is_empty(), "no copy without consent");
+        // valid JSON that isn't a project is never offered for replacing – not even with a token
+        fs::write(t.proj().join("s.json"), br#"{"theme":"dark"}"#).unwrap();
+        let e = Expect::Damaged { mtime: mtime(&t, "s.json"), len: 16, hash: content_hash(br#"{"theme":"dark"}"#), label: "1".into() };
+        assert_eq!(write(&l, &t.proj(), "s.json", Q, &e, &any).unwrap(), Outcome::NotProject);
+        assert_eq!(t.read("s.json"), br#"{"theme":"dark"}"#);
+    }
+
+    #[test]
+    fn replaces_a_damaged_file_after_keeping_a_copy() {
+        let t = T::new("rep");
+        let l = t.locks();
+        let cut = &P[..P.len() / 2];
+        fs::write(t.proj().join("Film.aidraft.json"), cut).unwrap();
+        let e = damaged_token(&t, "Film.aidraft.json", "2026-12-01 14-03-22");
+        match write(&l, &t.proj(), "Film.aidraft.json", Q, &e, &any).unwrap() {
+            Outcome::Written { atomic: true, copy: Some(c), mtime } => {
+                assert_eq!(c, "Film.aidraft (poškozený 2026-12-01 14-03-22).txt");
+                assert_eq!(mtime, self::mtime(&t, "Film.aidraft.json"));
+            }
+            o => panic!("{o:?}"),
+        }
+        assert_eq!(t.read("Film.aidraft.json"), Q);
+        assert_eq!(t.read("Film.aidraft (poškozený 2026-12-01 14-03-22).txt"), cut, "the copy is the damaged bytes exactly");
+        assert!(check_name("Film.aidraft (poškozený 2026-12-01 14-03-22).txt").is_err(), "never a project file name");
+        assert!(t.leftovers().is_empty());
+        // the same token again: the file is a project now -> changed, nothing more kept
+        assert!(matches!(write(&l, &t.proj(), "Film.aidraft.json", P, &e, &any).unwrap(), Outcome::Changed { .. }));
+        assert_eq!(copies(&t).len(), 1);
+        // a clash: an existing file of the copy's name stays, the next copy gets (2)
+        fs::write(t.proj().join("Film.aidraft.json"), b"{\"bl").unwrap();
+        let e = damaged_token(&t, "Film.aidraft.json", "2026-12-01 14-03-22");
+        assert!(matches!(write(&l, &t.proj(), "Film.aidraft.json", Q, &e, &any).unwrap(), Outcome::Written { copy: Some(ref c), .. } if c == "Film.aidraft (poškozený 2026-12-01 14-03-22) (2).txt"));
+        assert_eq!(t.read("Film.aidraft (poškozený 2026-12-01 14-03-22).txt"), cut);
+        assert_eq!(t.read("Film.aidraft (poškozený 2026-12-01 14-03-22) (2).txt"), b"{\"bl");
+        // an empty file (a power cut) is damaged too
+        fs::write(t.proj().join("e.json"), b"").unwrap();
+        let e = damaged_token(&t, "e.json", "1");
+        assert!(matches!(write(&l, &t.proj(), "e.json", Q, &e, &any).unwrap(), Outcome::Written { copy: Some(_), .. }));
+        assert_eq!(t.read("e (poškozený 1).txt"), b"");
+    }
+
+    #[test]
+    fn replaces_only_exactly_what_was_agreed() {
+        let t = T::new("agreed");
+        let l = t.locks();
+        fs::write(t.proj().join("p.json"), &P[..10]).unwrap();
+        let e = damaged_token(&t, "p.json", "1");
+        std::thread::sleep(Duration::from_millis(20));
+        // another damaged content meanwhile (a new time)
+        fs::write(t.proj().join("p.json"), &P[..12]).unwrap();
+        assert!(matches!(write(&l, &t.proj(), "p.json", Q, &e, &any).unwrap(), Outcome::Changed { .. }));
+        // the same time, other bytes (a coarse clock): the length / hash still differ
+        let Expect::Damaged { len, hash, label, .. } = e.clone() else { unreachable!() };
+        let same_time = Expect::Damaged { mtime: mtime(&t, "p.json"), len, hash, label };
+        assert!(matches!(write(&l, &t.proj(), "p.json", Q, &same_time, &any).unwrap(), Outcome::Changed { .. }));
+        // repaired meanwhile (another instance wrote a project)
+        let e = damaged_token(&t, "p.json", "1");
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(t.proj().join("p.json"), P).unwrap();
+        assert!(matches!(write(&l, &t.proj(), "p.json", Q, &e, &any).unwrap(), Outcome::Changed { .. }));
+        assert_eq!(t.read("p.json"), P);
+        assert!(copies(&t).is_empty(), "nothing kept, nothing replaced");
+        // gone meanwhile: never re-created
+        fs::write(t.proj().join("p.json"), &P[..10]).unwrap();
+        let e = damaged_token(&t, "p.json", "1");
+        fs::remove_file(t.proj().join("p.json")).unwrap();
+        assert_eq!(write(&l, &t.proj(), "p.json", Q, &e, &any).unwrap(), Outcome::Missing);
+        assert!(!t.proj().join("p.json").exists());
+        // write-protected: no copy either
+        fs::write(t.proj().join("ro.json"), &P[..10]).unwrap();
+        let e = damaged_token(&t, "ro.json", "1");
+        let mut perm = fs::metadata(t.proj().join("ro.json")).unwrap().permissions();
+        perm.set_readonly(true);
+        fs::set_permissions(t.proj().join("ro.json"), perm).unwrap();
+        assert_eq!(write(&l, &t.proj(), "ro.json", Q, &e, &any).unwrap(), Outcome::ReadOnly);
+        assert!(copies(&t).is_empty());
+    }
+
+    #[test]
+    fn a_failed_copy_writes_nothing() {
+        let t = T::new("nocopy");
+        let l = t.locks();
+        let cut = &P[..P.len() / 2];
+        fs::write(t.proj().join("p.json"), cut).unwrap();
+        let e = damaged_token(&t, "p.json", "1");
+        FAIL_COPY.with(|c| c.set(true));
+        assert!(matches!(write(&l, &t.proj(), "p.json", Q, &e, &any).unwrap(), Outcome::CopyFailed(_)));
+        assert_eq!(t.read("p.json"), cut);
+        assert!(copies(&t).is_empty(), "the half copy removed");
+        // the copy's place not allowed (a file picked in a dialog): nothing written
+        let only_project = |p: &Path| p.extension().is_some_and(|x| x == "json");
+        assert!(matches!(write(&l, &t.proj(), "p.json", Q, &e, &only_project).unwrap(), Outcome::CopyFailed(_)));
+        assert_eq!(t.read("p.json"), cut);
+        // the copy made, then the write fails: the old file whole, the copy kept
+        FAIL_WRITE.with(|c| c.set(true));
+        assert!(write(&l, &t.proj(), "p.json", Q, &e, &any).is_err());
+        assert_eq!(t.read("p.json"), cut);
+        assert_eq!(t.read("p (poškozený 1).txt"), cut);
+        assert!(t.leftovers().is_empty());
+    }
+
+    #[test]
+    fn eight_replacers_keep_one_copy() {
+        let t = T::new("race8");
+        fs::write(t.proj().join("p.json"), &P[..10]).unwrap();
+        let e = damaged_token(&t, "p.json", "1");
+        let b = Arc::new(Barrier::new(8));
+        let lock_dir = t.0.join("locks");
+        let proj = t.proj();
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let (b, e, lock_dir, proj) = (b.clone(), e.clone(), lock_dir.clone(), proj.clone());
+                std::thread::spawn(move || {
+                    b.wait();
+                    let l = Locks { dir: Some(&lock_dir), wait: Duration::from_secs(5) };
+                    write(&l, &proj, "p.json", Q, &e, &any).unwrap()
+                })
+            })
+            .collect();
+        let won = handles.into_iter().map(|h| h.join().unwrap()).filter(|o| matches!(o, Outcome::Written { .. })).count();
+        assert_eq!(won, 1);
+        assert_eq!(copies(&t).len(), 1);
+    }
+
+    #[test]
+    fn writes_a_project_with_a_byte_order_mark() {
+        let t = T::new("bom");
+        fs::write(t.proj().join("p.json"), [b"\xEF\xBB\xBF".as_slice(), P].concat()).unwrap();
+        assert!(matches!(write(&t.locks(), &t.proj(), "p.json", Q, &Expect::Exists, &any).unwrap(), Outcome::Written { .. }));
+        assert_eq!(t.read("p.json"), Q);
+    }
+
+    #[test]
+    fn in_place_never_cuts_the_file() {
+        let t = T::new("inpl");
+        let f = t.proj().join("p.json");
+        let long = br#"{"blocks":[{"t":"a much longer version of the project"}]}"#;
+        fs::write(&f, P).unwrap();
+        // longer: the growing fails (a full disk) -> the old version whole
+        FAIL_WRITE.with(|c| c.set(true));
+        assert!(write_in_place(&f, P, long).is_err());
+        assert_eq!(fs::read(&f).unwrap(), P);
+        // the content write fails -> the old bytes back
+        fs::write(&f, long).unwrap();
+        FAIL_WRITE.with(|c| c.set(true));
+        assert!(write_in_place(&f, long, P).is_err());
+        assert_eq!(fs::read(&f).unwrap(), long.as_slice());
+        write_in_place(&f, long, P).unwrap();
+        assert_eq!(fs::read(&f).unwrap(), P, "shorter: cut to the new length");
+        write_in_place(&f, P, long).unwrap();
+        assert_eq!(fs::read(&f).unwrap(), long.as_slice());
+    }
+
+    #[test]
+    fn replace_file_states() {
+        assert_eq!(after_replace(Some(32)), Step::Retry);
+        assert_eq!(after_replace(Some(1175)), Step::Retry);
+        assert_eq!(after_replace(Some(1177)), Step::Restore);
+        assert_eq!(after_replace(Some(2)), Step::Missing);
+        assert_eq!(after_replace(Some(1176)), Step::Fallback);
+        assert_eq!(after_replace(Some(1)), Step::Fallback);
+        let t = T::new("rf");
+        let (real, tmp, bak) = (t.proj().join("p.json"), t.proj().join("n.tmp"), t.proj().join("b.tmp"));
+        let reset = || {
+            fs::write(&real, P).unwrap();
+            fs::write(&tmp, Q).unwrap();
+            let _ = fs::remove_file(&bak);
+        };
+        // 1177: the old file moved to the backup name -> the new one put in place
+        reset();
+        let r = replace_via(&tmp, &real, &bak, &mut || {
+            fs::rename(&real, &bak)?;
+            Err(io::Error::from_raw_os_error(1177))
+        });
+        assert!(r.is_ok());
+        assert_eq!(fs::read(&real).unwrap(), Q);
+        assert!(!bak.exists() && !tmp.exists());
+        // unsupported here: a plain rename
+        reset();
+        assert!(replace_via(&tmp, &real, &bak, &mut || Err(io::Error::from_raw_os_error(1))).is_ok());
+        assert_eq!(fs::read(&real).unwrap(), Q);
+        // vanished: never re-created
+        reset();
+        fs::remove_file(&real).unwrap();
+        assert!(matches!(replace_via(&tmp, &real, &bak, &mut || Err(io::Error::from_raw_os_error(2))), Err(Replace::Missing)));
+        assert!(!real.exists());
+        // 1177 and the new file can't be moved (gone): the old one back
+        reset();
+        let r = replace_via(&tmp, &real, &bak, &mut || {
+            fs::rename(&real, &bak)?;
+            fs::remove_file(&tmp)?;
+            Err(io::Error::from_raw_os_error(1177))
+        });
+        assert!(matches!(r, Err(Replace::Io(_))));
+        assert_eq!(fs::read(&real).unwrap(), P, "the old version back at its name");
+        // success: the backup removed
+        reset();
+        assert!(replace_via(&tmp, &real, &bak, &mut || {
+            fs::write(&bak, P)?;
+            fs::rename(&tmp, &real)
+        })
+        .is_ok());
+        assert!(!bak.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn keeps_extended_attributes() {
+        use std::ffi::{c_char, c_int, c_void, CString};
+        use std::os::unix::ffi::OsStrExt;
+        unsafe extern "C" {
+            fn setxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: usize, flags: c_int) -> c_int;
+            fn getxattr(path: *const c_char, name: *const c_char, value: *mut c_void, size: usize) -> isize;
+        }
+        let t = T::new("xattr");
+        let f = t.proj().join("p.json");
+        fs::write(&f, P).unwrap();
+        let cp = CString::new(f.as_os_str().as_bytes()).unwrap();
+        let bin: Vec<u8> = (0..4096u32).map(|i| (i * 7) as u8).collect();
+        let attrs: [(&str, &[u8]); 3] = [("user.ezdraft.qa", b"hello"), ("user.ezdraft.bin", &bin), ("user.ezdraft.empty", b"")];
+        for (n, v) in attrs {
+            let cn = CString::new(n).unwrap();
+            if unsafe { setxattr(cp.as_ptr(), cn.as_ptr(), v.as_ptr().cast(), v.len(), 0) } != 0 {
+                eprintln!("SKIP: no user xattrs here ({})", io::Error::last_os_error());
+                return;
+            }
+        }
+        let ino = |p: &Path| std::os::unix::fs::MetadataExt::ino(&fs::metadata(p).unwrap());
+        let before = ino(&f);
+        assert!(matches!(write(&t.locks(), &t.proj(), "p.json", Q, &Expect::Exists, &any).unwrap(), Outcome::Written { atomic: true, .. }));
+        assert_ne!(ino(&f), before, "replaced atomically (a new file)");
+        assert_eq!(t.read("p.json"), Q);
+        for (n, v) in attrs {
+            let cn = CString::new(n).unwrap();
+            let mut buf = vec![0u8; 8192];
+            let got = unsafe { getxattr(cp.as_ptr(), cn.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+            assert!(got >= 0, "{n} kept");
+            assert_eq!(&buf[..got as usize], v, "{n}");
+        }
+        assert!(sys::wanted(b"user.x") && sys::wanted(b"system.posix_acl_access"));
+        assert!(!sys::wanted(b"security.selinux") && !sys::wanted(b"trusted.x") && !sys::wanted(b"system.posix_acl_default"));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn keeps_the_group() {
+        use std::os::unix::fs::MetadataExt;
+        let t = T::new("grp");
+        let f = t.proj().join("p.json");
+        fs::write(&f, P).unwrap();
+        let mine = fs::metadata(&f).unwrap().gid();
+        let other = if mine == 12345 { 12346 } else { 12345 };
+        if std::os::unix::fs::chown(&f, None, Some(other)).is_err() {
+            eprintln!("SKIP: may not change the group here");
+            return;
+        }
+        assert!(matches!(write(&t.locks(), &t.proj(), "p.json", Q, &Expect::Exists, &any).unwrap(), Outcome::Written { atomic: true, .. }));
+        assert_eq!(fs::metadata(&f).unwrap().gid(), other, "the shared folder's group kept");
     }
 }
