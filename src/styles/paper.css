@@ -1,0 +1,130 @@
+/* ------------------------------------------------------------------ editor paper */
+#editor-view {
+  background: var(--desk);
+}
+#paper-wrap {
+  zoom: var(--zoom, 1);
+  padding: 24px 16px 120px;
+  position: relative;
+}
+.screenplay {
+  font-family: 'Courier Prime', 'Courier New', Courier, monospace;
+  font-size: 12pt;
+  line-height: var(--line);
+  color: var(--ink);
+  font-variant-ligatures: none;
+}
+.script {
+  box-sizing: border-box;
+  width: var(--page-w);
+  min-height: var(--page-h);
+  margin: 0 auto;
+  padding: 1in calc(var(--page-w) - 7.5in) calc(1in + var(--tail, 0px)) 1.5in;
+  background: var(--paper);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  outline: none;
+  caret-color: #000;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* The six screenplay elements – geometry must match GEOMETRY / SPACE_BEFORE in paginate.ts */
+.el {
+  --indent: 0in;
+  --w: 6in;
+  position: relative;
+  box-sizing: border-box;
+  width: var(--w);
+  min-height: var(--line);
+  margin: var(--line) 0 0 var(--indent);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+.script > .el:first-child,
+.print-body > .el:first-child {
+  margin-top: 0;
+}
+.el[data-type='scene'] {
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.el[data-type='character'] {
+  --indent: 2.2in;
+  --w: 3.8in;
+  text-transform: uppercase;
+}
+.el[data-type='parenthetical'] {
+  --indent: 1.6in;
+  --w: 2.4in;
+  margin-top: 0;
+}
+.el[data-type='dialogue'] {
+  --indent: 1in;
+  --w: 3.5in;
+  margin-top: 0;
+}
+.el[data-type='transition'] {
+  text-transform: uppercase;
+  text-align: right;
+}
+
+/* Scene numbers in the left margin (screen only); data-num is set from sceneLabels(). */
+.script .el[data-type='scene']::after {
+  content: attr(data-num);
+  position: absolute;
+  left: -0.85in;
+  top: var(--brk, 0px);
+  color: var(--paper-muted);
+  font-weight: 700;
+}
+body.scenes-locked .script .el[data-type='scene']::after {
+  color: var(--paper-locked);
+}
+
+/* Revisions: asterisks in the right margin */
+.rev-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.rev-star {
+  position: absolute;
+  font-family: 'Courier Prime', 'Courier New', monospace;
+  font-size: 12pt;
+  font-weight: 700;
+  line-height: var(--line);
+}
+
+/* Page breaks: the element that starts a new page draws the rest of the previous page,
+   the gap between sheets and the top margin with the page number. */
+.script .el[data-break] {
+  --brk: calc(var(--pad, 0px) + 2in + var(--gap));
+  margin-top: 0;
+}
+.script .el[data-break]::before {
+  content: attr(data-break) '.';
+  display: block;
+  box-sizing: border-box;
+  width: var(--page-w);
+  height: var(--brk);
+  margin-left: calc(-1.5in - var(--indent));
+  padding: calc(var(--pad, 0px) + 1.5in + var(--gap) - var(--line)) calc(var(--page-w) - 7.5in) 0 0;
+  text-align: right;
+  font-weight: 400;
+  text-transform: none;
+  color: #000;
+  background: linear-gradient(
+    to bottom,
+    var(--paper) 0,
+    var(--paper) calc(var(--pad, 0px) + 1in),
+    var(--desk) calc(var(--pad, 0px) + 1in),
+    var(--desk) calc(var(--pad, 0px) + 1in + var(--gap)),
+    var(--paper) calc(var(--pad, 0px) + 1in + var(--gap))
+  );
+  user-select: none;
+  -webkit-user-select: none;
+}
+

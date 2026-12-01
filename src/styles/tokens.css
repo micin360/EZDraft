@@ -1,0 +1,273 @@
+/* ------------------------------------------------------------------ tokens
+   Three layers (issue #81):
+   1. primitives  – fixed values, never switched by the theme (--n-*, --d-*, --blue-*);
+   2. semantic    – what components use (--bg-*, --text-*, --border*, --accent*, status colours, shadows);
+                    the ONLY layer the dark theme overrides;
+   3. legacy aliases (--ui-*) so older rules keep working.
+   Paper zone (--paper, --ink, --line, --page-*, --paper-*): never in a theme block – the script page is
+   white with black text in both themes and in print (guarded by tests/paper-test.ts).
+   Theme: no data-theme on <html> = follow the system; data-theme="light" / "dark" = the user's choice
+   (src/theme.ts). The dark block is written twice (system + explicit) and must stay identical
+   (tests/styles-test.ts) – the build targets Safari 15 / Chrome 105, so no light-dark() or color-mix(). */
+:root {
+  /* paper zone – fixed */
+  --line: calc(1in / 6); /* 12pt Courier = 6 lines per inch */
+  --page-w: 8.5in;
+  --page-h: 11in;
+  --gap: 28px;
+  --paper: #ffffff;
+  --ink: #111111;
+  --paper-muted: #9a9aa2;
+  --paper-locked: #b8860b;
+  --paper-conflict-bg: #ece3fb;
+  --paper-conflict-ink: #3d2380;
+  --paper-conflict-line: #6d3fc0;
+  --paper-conflict-active-bg: #d9c6f7;
+  --paper-conflict-active-ink: #2a1660;
+
+  /* primitives – light neutrals (slightly blue grey), dark neutrals, blue */
+  --n-0: #ffffff;
+  --n-50: #f7f7f9;
+  --n-100: #f0f0f4;
+  --n-150: #e7e7ed;
+  --n-200: #dcdce4;
+  --n-300: #c9cad4;
+  --n-500: #7b7c8a;
+  --n-600: #5c5d6c;
+  --n-650: #6b6c7b;
+  --n-900: #1b1c22;
+  --d-0: #121318;
+  --d-50: #18191f;
+  --d-100: #1e1f27;
+  --d-150: #25262f;
+  --d-200: #2d2e39;
+  --d-300: #363744;
+  --d-500: #737486;
+  --d-600: #9c9dae;
+  --d-700: #b9bac8;
+  --d-900: #ecedf2;
+  --blue-100: #e6ebff;
+  --blue-300: #93a8ff;
+  --blue-500: #3e63dd;
+  --blue-600: #3557c6;
+  --blue-700: #2c4bb0;
+  --blue-900: #222b52;
+
+  /* semantic – light */
+  --bg-app: var(--n-50);
+  --bg-panel: var(--n-0);
+  --bg-elevated: var(--n-0);
+  --bg-hover: var(--n-100);
+  --bg-active: var(--n-150);
+  --bg-input: var(--n-0);
+  --border: var(--n-200);
+  --border-ctl: var(--n-500); /* boundary of inputs and outlined buttons: >= 3:1 (WCAG 1.4.11) */
+  --text-1: var(--n-900);
+  --text-2: var(--n-600);
+  --text-3: var(--n-650);
+  --accent: var(--blue-500);
+  --accent-hover: var(--blue-600);
+  --accent-active: var(--blue-700);
+  --accent-ink: #ffffff;
+  --accent-weak: var(--blue-100);
+  --accent-text: var(--blue-700);
+  --focus-ring: var(--blue-500);
+  --on-solid: #ffffff; /* text on a saturated fill (badges, chips, avatars) */
+  /* Destructive actions / errors as text (WCAG AA on panels and conflict backgrounds, D-073). */
+  --danger: #b3261e;
+  --danger-solid: #c62f34;
+  --success: #1a7f4b;
+  --warning: #8a5a00;
+  --warning-solid: #8f6200;
+  --desk: #e3e4ea;
+  --scrim: rgba(17, 18, 26, 0.4);
+  --scrim-strong: rgba(0, 0, 0, 0.55);
+  --hatch: rgba(255, 255, 255, 0.85);
+  --conflict: #6d3fc0;
+  --conflict-weak: #ece3fb;
+  --conflict-ink: #3d2380;
+  --sh-1: 0 1px 2px rgba(0, 0, 0, 0.08);
+  --sh-2: 0 4px 24px rgba(0, 0, 0, 0.16);
+  --sh-3: 0 16px 48px rgba(0, 0, 0, 0.24);
+  --sh-up: 0 -4px 18px rgba(0, 0, 0, 0.14);
+  --sh-panel-l: 4px 0 24px rgba(0, 0, 0, 0.16);
+  --sh-panel-r: -4px 0 24px rgba(0, 0, 0, 0.16);
+  /* component tokens of the views */
+  --bb-bg: #eceef3;
+  --bb-row: rgba(0, 0, 0, 0.035);
+  --bb-line: rgba(0, 0, 0, 0.14);
+  --bb-card: #ffffff;
+  --bb-edge: #767683;
+  --bb-dot: rgba(0, 0, 0, 0.16);
+  --bb-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+  --bar: #2a78d6;
+
+  /* shape, spacing (4 px grid), control heights, type, motion */
+  --r-1: 4px;
+  --r-2: 6px;
+  --r-3: 8px;
+  --r-4: 12px;
+  --r-pill: 999px;
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --touch: 40px;
+  --ctl-h: 32px; /* mouse; 40 px (--touch) for coarse pointers below */
+  --font-ui: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, system-ui, Roboto, sans-serif;
+  --fs-micro: 11px;
+  --fs-mini: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-title: 18px;
+  --dur-fast: 100ms;
+  --dur: 160ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* legacy aliases */
+  --ui-bg: var(--bg-app);
+  --ui-panel: var(--bg-panel);
+  --ui-border: var(--border);
+  --ui-text: var(--text-1);
+  --ui-muted: var(--text-2);
+
+  color-scheme: light;
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+}
+@media (pointer: coarse) {
+  :root {
+    --ctl-h: var(--touch);
+  }
+}
+body[data-page-size='a4'] {
+  --page-w: 8.27in;
+  --page-h: 11.69in;
+}
+/* DARK-BEGIN (system) */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg-app: var(--d-0);
+    --bg-panel: var(--d-50);
+    --bg-elevated: var(--d-100);
+    --bg-hover: var(--d-150);
+    --bg-active: var(--d-200);
+    --bg-input: var(--d-0);
+    --border: var(--d-150);
+    --border-ctl: var(--d-500);
+    --text-1: var(--d-900);
+    --text-2: var(--d-700);
+    --text-3: var(--d-600);
+    --accent: var(--blue-500);
+    --accent-hover: var(--blue-600);
+    --accent-active: var(--blue-700);
+    --accent-ink: #ffffff;
+    --accent-weak: var(--blue-900);
+    --accent-text: var(--blue-300);
+    --focus-ring: var(--blue-300);
+    --on-solid: #ffffff;
+    --danger: #ff8a8e;
+    --danger-solid: #c62f34;
+    --success: #5fd08f;
+    --warning: #f0c04a;
+    --warning-solid: #8f6200;
+    --desk: #0d0e12;
+    --scrim: rgba(0, 0, 0, 0.6);
+    --scrim-strong: rgba(0, 0, 0, 0.6);
+    --hatch: rgba(255, 255, 255, 0.85);
+    --conflict: #b79cf2;
+    --conflict-weak: #3a2c63;
+    --conflict-ink: #e4d9fb;
+    --sh-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --sh-2: 0 4px 24px rgba(0, 0, 0, 0.5);
+    --sh-3: 0 16px 56px rgba(0, 0, 0, 0.6);
+    --sh-up: 0 -4px 18px rgba(0, 0, 0, 0.45);
+    --sh-panel-l: 4px 0 24px rgba(0, 0, 0, 0.45);
+    --sh-panel-r: -4px 0 24px rgba(0, 0, 0, 0.45);
+    --bb-bg: #15161c;
+    --bb-row: rgba(255, 255, 255, 0.035);
+    --bb-line: rgba(255, 255, 255, 0.14);
+    --bb-card: #22232c;
+    --bb-edge: #8b8c9c;
+    --bb-dot: rgba(255, 255, 255, 0.14);
+    --bb-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+    --bar: #3987e5;
+    color-scheme: dark;
+  }
+}
+/* DARK-END (system) */
+/* DARK-BEGIN (explicit) */
+:root[data-theme='dark'] {
+  --bg-app: var(--d-0);
+  --bg-panel: var(--d-50);
+  --bg-elevated: var(--d-100);
+  --bg-hover: var(--d-150);
+  --bg-active: var(--d-200);
+  --bg-input: var(--d-0);
+  --border: var(--d-150);
+  --border-ctl: var(--d-500);
+  --text-1: var(--d-900);
+  --text-2: var(--d-700);
+  --text-3: var(--d-600);
+  --accent: var(--blue-500);
+  --accent-hover: var(--blue-600);
+  --accent-active: var(--blue-700);
+  --accent-ink: #ffffff;
+  --accent-weak: var(--blue-900);
+  --accent-text: var(--blue-300);
+  --focus-ring: var(--blue-300);
+  --on-solid: #ffffff;
+  --danger: #ff8a8e;
+  --danger-solid: #c62f34;
+  --success: #5fd08f;
+  --warning: #f0c04a;
+  --warning-solid: #8f6200;
+  --desk: #0d0e12;
+  --scrim: rgba(0, 0, 0, 0.6);
+  --scrim-strong: rgba(0, 0, 0, 0.6);
+  --hatch: rgba(255, 255, 255, 0.85);
+  --conflict: #b79cf2;
+  --conflict-weak: #3a2c63;
+  --conflict-ink: #e4d9fb;
+  --sh-1: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --sh-2: 0 4px 24px rgba(0, 0, 0, 0.5);
+  --sh-3: 0 16px 56px rgba(0, 0, 0, 0.6);
+  --sh-up: 0 -4px 18px rgba(0, 0, 0, 0.45);
+  --sh-panel-l: 4px 0 24px rgba(0, 0, 0, 0.45);
+  --sh-panel-r: -4px 0 24px rgba(0, 0, 0, 0.45);
+  --bb-bg: #15161c;
+  --bb-row: rgba(255, 255, 255, 0.035);
+  --bb-line: rgba(255, 255, 255, 0.14);
+  --bb-card: #22232c;
+  --bb-edge: #8b8c9c;
+  --bb-dot: rgba(255, 255, 255, 0.14);
+  --bb-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  --bar: #3987e5;
+  color-scheme: dark;
+}
+/* DARK-END (explicit) */
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+}
+body {
+  background: var(--bg-app);
+  color: var(--text-1);
+  overflow: hidden;
+  -webkit-text-size-adjust: 100%;
+}
+[hidden] {
+  display: none !important;
+}
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}

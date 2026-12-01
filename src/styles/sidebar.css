@@ -1,0 +1,129 @@
+/* ------------------------------------------------------------------ sidebar */
+#sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--ui-panel);
+  border-right: 1px solid var(--ui-border);
+}
+.sb-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 10px 12px 4px;
+}
+.sb-count {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.sb-filters {
+  display: grid;
+  gap: 6px;
+  padding: 6px 10px 10px;
+  border-bottom: 1px solid var(--ui-border);
+}
+.sb-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.sb-filters input,
+.sb-filters select {
+  min-height: var(--ctl-h);
+  min-width: 0;
+  padding: 0 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--r-2);
+  background: var(--bg-input);
+  color: inherit;
+  font: inherit;
+}
+.scene-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  flex: 1;
+  -webkit-overflow-scrolling: touch;
+}
+.sb-empty {
+  color: var(--ui-muted);
+  padding: 12px 6px;
+  line-height: 1.4;
+}
+.scene-item {
+  display: flex;
+  align-items: stretch;
+  margin-bottom: 2px;
+  border-radius: var(--r-2);
+  border-left: 3px solid var(--c, transparent);
+  background: transparent;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+@media (hover: hover) {
+  .scene-item:hover {
+    background: var(--bg-hover);
+  }
+}
+.scene-item.active {
+  background: var(--bg-active);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.scene-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  align-content: center;
+  min-height: var(--ctl-h);
+  padding: 8px 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.scene-main .num {
+  font-weight: 500;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.scene-main .heading {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.scene-main .chars {
+  grid-column: 2;
+  font-size: 11px;
+  color: var(--ui-muted);
+}
+.drag-handle {
+  width: 30px;
+  flex: none;
+  border: 0;
+  background: none;
+  color: var(--ui-muted);
+  font-size: 16px;
+  cursor: grab;
+  touch-action: none;
+}
+.reorder {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+}
+.reorder button,
+.reorder-h button {
+  flex: 1;
+  min-width: 34px;
+  min-height: 20px;
+  border: 0;
+  background: none;
+  color: var(--ui-muted);
+  font-size: 11px;
+  cursor: pointer;
+  touch-action: manipulation;
+}

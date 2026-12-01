@@ -1,0 +1,348 @@
+/* ------------------------------------------------------------------ Shooting Schedule (stripboard) */
+#schedule-view {
+  height: 100%;
+  min-height: 0;
+}
+.sched {
+  --strip-int-day: #ffffff;
+  --strip-ext-day: #fff1a1;
+  --strip-int-night: #b9d3ff;
+  --strip-ext-night: #bfe6c3;
+  --strip-twilight: #ffd2ad;
+  --strip-game: #e2d3ff;
+  --strip-cine: #ffd0dc;
+  --strip-other: #e2e3e8;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--ui-bg);
+}
+.sched-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+}
+.sched-title {
+  font-size: 15px;
+}
+.sched-top .spacer {
+  flex: 1;
+}
+.sched-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.sched-legend-item {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #1b1c22;
+  background: var(--tone);
+}
+.sched-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(280px, 360px) 1fr;
+}
+.sched-bank {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+}
+.sched-bank-head {
+  display: grid;
+  gap: 8px;
+  padding: 10px 10px 8px;
+}
+.sched-search {
+  width: 100%;
+}
+.sched-bank-list {
+  flex: 1;
+  overflow: auto;
+  padding: 2px 10px 24px;
+}
+.sched-days {
+  overflow: auto;
+  padding: 12px 14px 40px;
+}
+.sched-day + .sched-day {
+  margin-top: 14px;
+}
+.sched-empty {
+  color: var(--ui-muted);
+  max-width: 520px;
+  line-height: 1.5;
+}
+.sched-day {
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  background: var(--ui-panel);
+  overflow: hidden;
+}
+.sched-day-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 8px 10px;
+}
+.sched-day-num {
+  font-size: 15px;
+  min-width: 56px;
+}
+.sched-date {
+  width: 150px;
+  min-height: 34px;
+  padding: 4px 8px;
+}
+.sched-weekday {
+  min-width: 64px;
+  text-transform: capitalize;
+}
+.sched-day-title {
+  /* own row under the date and the buttons */
+  order: 10;
+  flex: 1 1 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+}
+.sched-weekday {
+  margin-right: auto;
+}
+.sched-day-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 0 12px 6px;
+  font-size: 13px;
+  color: var(--ui-muted);
+}
+.sched-stat b {
+  color: var(--ui-text);
+}
+.sched-day-details {
+  display: grid;
+  gap: 2px;
+  padding: 0 12px 8px;
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+.sched-day-list {
+  padding: 6px 10px 6px;
+  min-height: 46px;
+  border-top: 1px solid var(--ui-border);
+}
+.strip-list {
+  position: relative; /* drag & drop measures strips relative to their list */
+}
+.strip-list:not(:has(> .strip:not([hidden]), > .ms-placeholder))::before {
+  content: attr(data-empty);
+  display: block;
+  padding: 10px 4px;
+  color: var(--ui-muted);
+  font-size: 13px;
+  text-align: center;
+  border: 1px dashed var(--ui-border);
+  border-radius: 6px;
+}
+.sched-call {
+  width: 110px;
+  min-height: 34px;
+  padding: 4px 8px;
+}
+.sched-print-days {
+  display: grid;
+  gap: 2px;
+  max-height: 220px;
+  overflow: auto;
+  padding-left: 22px;
+}
+.sched-print-paper {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.sched-day-end {
+  padding: 6px 12px;
+  background: #15161b;
+  color: #f2f2f5;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+/* Strips */
+.strip,
+.ms-placeholder {
+  margin-bottom: 3px;
+}
+.strip {
+  display: grid;
+  grid-template-columns: 42px 38px minmax(90px, 1.3fr) 20px 52px minmax(60px, 1fr);
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 2px 8px;
+  box-sizing: border-box;
+  border-radius: 5px;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+  color: #1b1c22;
+  background: var(--tone, var(--strip-other));
+  font-size: 13px;
+  cursor: grab;
+  user-select: none;
+  touch-action: pan-y;
+}
+.sched.read-only .strip {
+  cursor: default;
+}
+.tone-int-day {
+  --tone: var(--strip-int-day);
+}
+.tone-ext-day {
+  --tone: var(--strip-ext-day);
+}
+.tone-int-night {
+  --tone: var(--strip-int-night);
+}
+.tone-ext-night {
+  --tone: var(--strip-ext-night);
+}
+.tone-twilight {
+  --tone: var(--strip-twilight);
+}
+.tone-game {
+  --tone: var(--strip-game);
+}
+.tone-cine {
+  --tone: var(--strip-cine);
+}
+.tone-other {
+  --tone: var(--strip-other);
+}
+.strip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.strip-num {
+  font-family: 'Courier Prime', 'Courier New', monospace;
+  font-weight: 700;
+}
+.strip-ie,
+.strip-dn {
+  font-size: 11px;
+  font-weight: 700;
+}
+.strip-set {
+  font-weight: 700;
+  text-transform: uppercase;
+}
+.strip-pages {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.strip-pages.manual {
+  text-decoration: underline dotted;
+}
+.strip-pages-input {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  text-align: right;
+  padding: 1px 3px;
+  border: 1px solid #555;
+  border-radius: 3px;
+}
+.strip-cast {
+  font-size: 12px;
+  color: #3a3c46;
+}
+.strip.banner {
+  display: flex;
+  gap: 8px;
+  color: #fff;
+  border-color: transparent;
+}
+.banner-lunch {
+  background: #c2571a;
+}
+.banner-move {
+  background: #6e56cf;
+}
+.banner-end {
+  background: #15161b;
+}
+.banner-note {
+  background: #4b4f5c;
+}
+.banner-kind {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.banner-label {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.16);
+  color: inherit;
+  font: inherit;
+}
+.banner-label::placeholder {
+  color: rgba(255, 255, 255, 0.6);
+}
+.banner-del {
+  min-width: 26px;
+  min-height: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.25);
+  color: inherit;
+  cursor: pointer;
+}
+.strip.missing {
+  display: flex;
+  justify-content: space-between;
+  background: transparent;
+  color: var(--ui-muted);
+  border-style: dashed;
+  border-color: var(--ui-border);
+}
+.ms-placeholder {
+  box-sizing: border-box;
+  border: 2px dashed var(--accent);
+  border-radius: 5px;
+  background: var(--accent-weak);
+}
+@media (max-width: 900px) {
+  .sched-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(160px, 35%) 1fr;
+  }
+  .sched-bank {
+    border-right: 0;
+    border-bottom: 1px solid var(--ui-border);
+  }
+  .sched-legend {
+    display: none;
+  }
+}
+

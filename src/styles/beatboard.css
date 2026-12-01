@@ -1,0 +1,529 @@
+/* ------------------------------------------------------------------ beat board (timeline + acts) */
+.bb {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  outline: none;
+}
+.bb-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+}
+.bb-toolbar .group {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+.bb-toolbar .spacer {
+  flex: 1;
+}
+.bb-toolbar .btn {
+  white-space: nowrap;
+}
+.bb-toolbar .bb-seg .btn {
+  flex: none;
+}
+.bb-seg .btn[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.bb-split[aria-pressed='true'] {
+  background: var(--accent-weak);
+  border-color: var(--accent);
+}
+.bb-toolbar .bb-lane-filter {
+  width: auto;
+  flex: 0 1 180px;
+  min-width: 120px;
+  min-height: 36px;
+}
+.bb-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+}
+.bb-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  background: var(--bb-bg);
+}
+.tl,
+.ab {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+}
+
+/* Timeline */
+.tl-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+}
+.tl-canvas {
+  position: relative;
+  min-width: 100%;
+  padding-bottom: 24px;
+}
+.tl-top {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bb-bg);
+  box-shadow: 0 1px 0 var(--bb-line);
+}
+.tl-row {
+  display: flex;
+  min-height: 56px;
+}
+.tl-head {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  flex: none;
+  width: 150px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  background: var(--ui-panel);
+  border-right: 1px solid var(--ui-border);
+}
+.tl-track {
+  position: relative;
+  flex: 1;
+}
+.tl-head-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ui-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.tl-ruler {
+  min-height: 24px;
+}
+.tl-ruler .tl-head {
+  background: var(--bb-bg);
+}
+.tl-tick {
+  position: absolute;
+  top: 4px;
+  padding-left: 4px;
+  border-left: 1px solid var(--bb-line);
+  font-size: 11px;
+  color: var(--ui-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.tl-acts {
+  min-height: 40px;
+}
+.tl-act {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--c) 22%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c) 60%, transparent);
+  cursor: pointer;
+  user-select: none;
+}
+.tl-act.selected {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.tl-act-name {
+  font-weight: 700;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.tl-act-time {
+  font-size: 11px;
+  color: var(--ui-muted);
+  white-space: nowrap;
+}
+.tl-act-edge {
+  position: absolute;
+  right: -2px;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  cursor: ew-resize;
+}
+.tl-act-edge::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--c);
+}
+.tl-lane .tl-track {
+  background: var(--bb-row);
+  border-bottom: 1px solid var(--bb-line);
+  min-height: 60px;
+}
+.tl-lane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.tl-lane-head.selected {
+  background: var(--accent-weak);
+}
+.tl-lane-dot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--c);
+}
+.tl-lane-name {
+  font-weight: 600;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tl-actline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed var(--bb-line);
+  pointer-events: none;
+}
+.tl-beat {
+  position: absolute;
+  top: 8px;
+  height: 42px; /* BEAT_H in beatboard.ts */
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 2px 8px;
+  overflow: hidden;
+  border-radius: 6px;
+  box-shadow: var(--sh-1);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+.bb.read-only .tl-beat {
+  cursor: pointer;
+}
+.tl-beat.selected {
+  box-shadow:
+    0 0 0 2px var(--bb-bg),
+    0 0 0 4px var(--accent);
+  z-index: 1;
+}
+.tl-beat-title {
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-beat-meta {
+  font-size: 11px;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+.tl-h {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+}
+.tl-h-l {
+  left: 0;
+}
+.tl-h-r {
+  right: 0;
+}
+.tl-beat.selected .tl-h::after {
+  content: '';
+  position: absolute;
+  top: 30%;
+  bottom: 30%;
+  left: 3px;
+  width: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.6;
+}
+.tl-addlane {
+  min-height: 44px;
+}
+.tl-addlane .tl-head {
+  background: transparent;
+  border-right: 0;
+}
+.tl-script {
+  min-height: 40px;
+}
+.tl-script .tl-track {
+  border-top: 2px solid var(--bb-line);
+}
+.tl-scene {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  box-sizing: border-box;
+  padding: 0 4px;
+  overflow: hidden;
+  border: 1px solid var(--ui-border);
+  border-radius: 4px;
+  background: var(--ui-panel);
+  color: var(--ui-muted);
+  font: 600 11px 'Courier Prime', 'Courier New', monospace;
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.tl-scene.linked {
+  color: var(--ui-text);
+  border-color: var(--accent);
+}
+.tl-hint {
+  position: absolute;
+  left: 170px;
+  right: 20px;
+  top: 120px;
+  max-width: 520px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--ui-panel);
+  border: 1px dashed var(--ui-border);
+  color: var(--ui-muted);
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+/* Acts board */
+.ab-cols {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  gap: 12px;
+  padding: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.ab-col {
+  flex: 0 0 280px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-radius: 10px;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-border);
+  border-top: 4px solid var(--c);
+}
+.ab-col-head {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ab-col-head.selected {
+  background: var(--accent-weak);
+}
+.ab-list {
+  position: relative;
+  flex: 1;
+  min-height: 60px;
+  overflow-y: auto;
+  padding: 4px 10px 10px;
+}
+.ab-list:not(:has(> .ab-card, > .ms-placeholder))::before {
+  content: attr(data-empty);
+  display: block;
+  padding: 14px 6px;
+  border: 1px dashed var(--ui-border);
+  border-radius: 8px;
+  color: var(--ui-muted);
+  font-size: 13px;
+  text-align: center;
+}
+.ab-card,
+.ab-list > .ms-placeholder {
+  margin-bottom: 8px;
+}
+.ab-card {
+  display: grid;
+  gap: 4px;
+  padding: 10px 10px 8px 12px;
+  border-radius: 8px;
+  background: var(--ui-bg);
+  border: 1px solid var(--ui-border);
+  border-left: 5px solid var(--c);
+  cursor: grab;
+  user-select: none;
+  touch-action: pan-y;
+}
+.bb.read-only .ab-card {
+  cursor: pointer;
+}
+.ab-card.selected {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.ab-img {
+  width: 100%;
+  max-height: 120px;
+  object-fit: cover;
+  border-radius: 5px;
+}
+.ab-title {
+  font-size: 14px;
+}
+.ab-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ui-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+}
+.ab-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ab-lane {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.ab-lane::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c);
+}
+.ab-scene {
+  padding: 0 5px;
+  border-radius: 4px;
+  font: 700 11px 'Courier Prime', 'Courier New', monospace;
+  background: var(--accent-weak);
+  color: var(--accent);
+}
+.ab-add {
+  margin: 0 10px 10px;
+}
+
+/* Inspector extras */
+.bb-area {
+  min-height: 110px;
+  padding: 8px 10px;
+  resize: vertical;
+  line-height: 1.45;
+}
+.bb-time {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.bb-inact {
+  margin: -6px 0 12px;
+}
+.bb-swatch.inherit {
+  background-image: linear-gradient(135deg, transparent 45%, var(--hatch) 45%, var(--hatch) 55%, transparent 55%) !important;
+}
+.bb-ins-img {
+  width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+  border-radius: 6px;
+  background: var(--ui-bg);
+}
+.bb-ins-foot {
+  margin-top: 18px;
+}
+
+/* The inspector floats over the board, so selecting a beat never changes the board's layout
+   (a beat must not move away from under the pointer). Extra scroll room keeps everything reachable. */
+.bb-inspector {
+  display: none;
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 5;
+  width: min(300px, 88%);
+  overflow: auto;
+  padding: 12px 14px 24px;
+  background: var(--ui-panel);
+  border-left: 1px solid var(--ui-border);
+  box-shadow: var(--sh-panel-r);
+  box-sizing: border-box;
+}
+.bb.has-inspector .bb-inspector {
+  display: block;
+}
+.bb.has-inspector .tl-canvas {
+  padding-right: 300px;
+}
+.bb.has-inspector .ab-cols::after {
+  content: '';
+  flex: 0 0 290px;
+}
+.views.split .bb-toolbar {
+  gap: 4px;
+  padding: 4px 6px;
+}
+.views.split .bb-toolbar .btn {
+  padding: 0 8px;
+  font-size: 13px;
+}
+.bb-inspector h3 {
+  margin: 4px 30px 12px 0;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.bb-inspector h4 {
+  margin: 18px 0 8px;
+  font-size: 14px;
+}

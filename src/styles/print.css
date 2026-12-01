@@ -1,0 +1,173 @@
+/* ------------------------------------------------------------------ print / PDF */
+#print-root {
+  display: none;
+}
+@media print {
+  html,
+  body {
+    height: auto;
+    overflow: visible;
+    background: #fff;
+  }
+  #app,
+  .ac-popup,
+  dialog {
+    display: none !important;
+  }
+  #print-root {
+    display: block;
+  }
+  .print-page {
+    position: relative;
+    box-sizing: border-box;
+    width: var(--page-w);
+    height: var(--page-h);
+    padding: 1in calc(var(--page-w) - 7.5in) 1in 1.5in;
+    overflow: hidden;
+    break-after: page;
+    page-break-after: always;
+    background: #fff;
+  }
+  .print-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+  #print-root .sr-page {
+    break-after: page;
+    page-break-after: always;
+  }
+  #print-root .sr-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+  .pnum {
+    position: absolute;
+    top: 0.5in;
+    right: calc(var(--page-w) - 7.5in);
+  }
+  .title-page .tp-center {
+    position: absolute;
+    top: 3.3in;
+    left: 1.5in;
+    right: calc(var(--page-w) - 7.5in);
+    text-align: center;
+  }
+  .tp-title {
+    font-weight: 700;
+    text-transform: uppercase;
+    text-decoration: underline;
+    white-space: pre-wrap;
+  }
+  .tp-credit {
+    margin-top: calc(var(--line) * 4);
+  }
+  .tp-author,
+  .tp-source {
+    margin-top: var(--line);
+    white-space: pre-wrap;
+  }
+  .tp-contact {
+    position: absolute;
+    left: 1.5in;
+    bottom: 1in;
+    white-space: pre-wrap;
+  }
+  .tp-date {
+    position: absolute;
+    right: calc(var(--page-w) - 7.5in);
+    bottom: 1in;
+    text-align: right;
+    white-space: pre-wrap;
+  }
+  #print-root {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+  /* Scene numbers in both margins */
+  .psn {
+    position: absolute;
+    top: 0;
+    font-weight: 700;
+  }
+  .psn-l {
+    left: -0.75in;
+  }
+  .psn-r {
+    left: calc(6.25in - var(--indent));
+  }
+  /* Revisions: asterisk in the right margin, coloured stripe or page, header */
+  .prev-star {
+    position: absolute;
+    top: 0;
+    left: calc(6.1in - var(--indent));
+    font-weight: 700;
+  }
+  .psn-r ~ .prev-star {
+    left: calc(6.6in - var(--indent));
+  }
+  .print-page.revised {
+    box-shadow: inset 0.22in 0 0 var(--rev-mark);
+  }
+  #print-root[data-revisions='page'] .print-page.revised {
+    background: var(--rev-paper);
+    box-shadow: none;
+  }
+  .prev-head {
+    position: absolute;
+    top: 0.5in;
+    left: 1.5in;
+    font-size: 10pt;
+    color: #333;
+  }
+  /* ScriptNotes summary for the director / script editor */
+  .print-notes {
+    break-before: page;
+    page-break-before: always;
+    padding: 0.8in 0.9in;
+    font-family: system-ui, 'Segoe UI', sans-serif;
+    font-size: 10.5pt;
+    line-height: 1.4;
+    color: #111;
+  }
+  .pn-title {
+    font-size: 16pt;
+    font-weight: 700;
+  }
+  .pn-sub {
+    color: #555;
+    margin-bottom: 14pt;
+  }
+  .pn-scene {
+    margin: 14pt 0 6pt;
+    font-family: 'Courier Prime', 'Courier New', monospace;
+    font-weight: 700;
+    text-transform: uppercase;
+    border-bottom: 1px solid #ccc;
+    break-after: avoid;
+  }
+  .pn-item {
+    margin: 0 0 8pt;
+    padding: 4pt 8pt;
+    border-left: 4pt solid var(--tag);
+    break-inside: avoid;
+  }
+  .pn-head {
+    font-weight: 700;
+    font-size: 9pt;
+    text-transform: uppercase;
+    color: var(--tag);
+  }
+  .pn-quote {
+    font-family: 'Courier Prime', 'Courier New', monospace;
+    color: #444;
+  }
+  .pn-meta,
+  .pn-reply {
+    font-size: 9pt;
+    color: #555;
+  }
+  .pn-reply {
+    padding-left: 12pt;
+  }
+}
+

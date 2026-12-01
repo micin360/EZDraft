@@ -1,0 +1,63 @@
+/* ------------------------------------------------------------------ team threads */
+.thread-list {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.thread-empty {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.thread-item {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ui-bg);
+}
+.thread-meta {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  font-size: 11px;
+  color: var(--ui-muted);
+}
+.thread-meta strong {
+  color: var(--ui-text);
+}
+.thread-del {
+  margin-left: auto;
+  border: 0;
+  background: none;
+  color: var(--ui-muted);
+  font-size: 16px;
+  cursor: pointer;
+  min-width: 28px;
+  min-height: 28px;
+}
+.thread-text {
+  margin-top: 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.thread-form {
+  display: grid;
+  gap: 6px;
+}
+.thread-form input,
+.thread-form textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-bg);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  resize: vertical;
+}
+.thread-send {
+  justify-self: end;
+}
+

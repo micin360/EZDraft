@@ -8,6 +8,8 @@
 export type SelectLeave = 'ask' | 'off' | 'keep';
 /** The inspector's bottom sheet in a narrow window (D-068): its height when it opens. */
 export type SheetStart = 'remember' | 'low' | 'mid';
+/** Colour theme of the app UI (issue #81); the script page stays white in every theme. */
+export type ThemePref = 'system' | 'light' | 'dark';
 
 interface Def<T> {
   key: string;
@@ -26,6 +28,7 @@ const DEFS = {
   /** The last height set with the handle (85 % never). */
   inspectorSheetLast: { key: 'aidraft.board.sheetLast', def: 'low', parse: oneOf<'low' | 'mid'>('low', 'mid'), write: (v: 'low' | 'mid') => v } as Def<'low' | 'mid'>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
+  theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,
 };
 export type SettingKey = keyof typeof DEFS;

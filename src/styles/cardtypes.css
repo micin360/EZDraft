@@ -1,0 +1,66 @@
+/* ------------------------------------------------------------------ card types (all three views, D-053 / D-058)
+   The type is an icon + the edge (solid / dashed / double), never a colour: colour stays with lanes. */
+.bb-ico {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vertical-align: -2px;
+  margin-right: 5px;
+}
+.tl-beat[data-type='note'] {
+  outline: 1px dashed currentColor;
+  outline-offset: -4px;
+}
+.tl-beat[data-type='turn'] {
+  outline: 3px double currentColor;
+  outline-offset: -5px;
+}
+.ab-card[data-type='note'] {
+  border-style: dashed dashed dashed solid;
+  border-radius: 2px 12px 2px 2px;
+}
+.ab-card[data-type='turn'] {
+  border-width: 3px 3px 3px 5px;
+  border-style: double double double solid;
+  border-radius: 14px 2px 14px 2px;
+}
+.bb-types {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.bb-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.bb-type[aria-pressed='true'] {
+  background: var(--accent-weak);
+  border-color: var(--accent);
+}
+.bb-notice {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  z-index: 20;
+  transform: translateX(-50%);
+  max-width: min(520px, 90%);
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--ui-text);
+  color: var(--ui-panel);
+  font-size: 13px;
+  box-shadow: var(--sh-2);
+}
+.bb-notice[hidden] {
+  display: none;
+}
+.bb {
+  position: relative;
+}
+

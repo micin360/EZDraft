@@ -1,0 +1,32 @@
+/* ------------------------------------------------------------------ project edited in another window (D-071) */
+.notice.lock-banner {
+  padding: 8px max(12px, env(safe-area-inset-right)) 8px max(12px, env(safe-area-inset-left));
+  border-top: 0;
+  border-bottom: 2px solid var(--accent);
+}
+.lock-banner .btn {
+  min-height: 44px;
+  min-width: 44px;
+}
+.lock-banner.flash {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .lock-banner.flash {
+    transition: outline-color 0.2s;
+  }
+}
+@media (max-width: 600px) {
+  .lock-banner .btn {
+    flex: 1 1 100%;
+  }
+}
+body.lock-read-only .script {
+  cursor: default;
+}
+@media print {
+  #lock-banner {
+    display: none !important;
+  }
+}

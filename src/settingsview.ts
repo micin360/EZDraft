@@ -3,7 +3,7 @@
  * „Vybrat“ when the canvas is left – applied at once. And the bar asking about „Vybrat“ on leaving the
  * canvas (non-modal, no time limit).
  */
-import { getSetting, setSetting, type SelectLeave, type SheetStart } from './settings';
+import { getSetting, setSetting, type SelectLeave, type SheetStart, type ThemePref } from './settings';
 import { getAuthor, setAuthor } from './identity';
 
 let dlg: HTMLDialogElement | null = null;
@@ -12,6 +12,12 @@ const SHEETS: [SheetStart, string, string][] = [
   ['remember', 'Pamatovat poslední výšku', 'Panel se otevře ve výšce, kterou jste naposledy nastavili táhlem.'],
   ['low', 'Vždy nízko (30 %)', 'Plátno zůstane co nejvíc vidět.'],
   ['mid', 'Vždy středně (55 %)', 'Víc místa na úpravy kartičky.'],
+];
+
+const THEMES: [ThemePref, string, string][] = [
+  ['system', 'Podle systému', 'Světlý nebo tmavý podle nastavení zařízení.'],
+  ['light', 'Světlý', ''],
+  ['dark', 'Tmavý', 'Stránka scénáře zůstává bílá.'],
 ];
 
 const CHOICES: [SelectLeave, string, string][] = [
@@ -39,6 +45,16 @@ function build(): HTMLDialogElement {
             <input type="text" name="author" maxlength="100" autocomplete="name" aria-describedby="set-author-hint">
           </label>
           <p id="set-author-hint" class="muted small">Zobrazí se u vašich poznámek, komentářů a v seznamu konfliktů; uvidí ho tým. Prázdné pole = bez jména.</p>
+        </section>
+        <section class="set-sec" aria-labelledby="set-h-theme">
+          <h3 id="set-h-theme">Vzhled</h3>
+          <fieldset class="set-radios">
+            <legend>Motiv aplikace</legend>
+            ${THEMES.map(
+              ([v, title, hint]) =>
+                `<label class="set-radio"><input type="radio" name="theme" value="${v}"><span><b>${title}</b>${hint ? `<small>${hint}</small>` : ''}</span></label>`,
+            ).join('')}
+          </fieldset>
         </section>
         <section class="set-sec" aria-labelledby="set-h-canvas">
           <h3 id="set-h-canvas">Plátno Beat Boardu</h3>
@@ -79,6 +95,11 @@ function build(): HTMLDialogElement {
       if (r.checked) stored(setSetting('canvasSelectLeave', r.value as SelectLeave));
     });
   }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="theme"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) stored(setSetting('theme', r.value as ThemePref));
+    });
+  }
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="sheet"]')) {
     r.addEventListener('change', () => {
       if (r.checked) stored(setSetting('inspectorSheet', r.value as SheetStart));
@@ -99,6 +120,8 @@ export function openSettings(focus?: 'selectLeave') {
   d.querySelector<HTMLInputElement>('input[name="author"]')!.value = getAuthor();
   const cur = getSetting('canvasSelectLeave');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="selectLeave"]')) r.checked = r.value === cur;
+  const theme = getSetting('theme');
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="theme"]')) r.checked = r.value === theme;
   const sheet = getSetting('inspectorSheet');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="sheet"]')) r.checked = r.value === sheet;
   d.showModal();
