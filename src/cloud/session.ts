@@ -180,11 +180,47 @@ export class CollabSession {
     }
     if (this.stopped) return false; // stopped while reading: nothing is applied or written back
     this.hasState = true;
-    if (!row?.state) return false;
-    Y.applyUpdate(this.engine.doc, row.state, PERSIST_ORIGIN);
-    this.rowTag = row.version ?? null;
-    this.persistedAt = row.updatedAt;
+    if (row?.state) {
+      Y.applyUpdate(this.engine.doc, row.state, PERSIST_ORIGIN);
+      this.rowTag = row.version ?? null;
+      this.persistedAt = row.updatedAt;
+    }
+    // What was kept when this project's sharing looked ended (#60) goes back into it – the project is
+    // reachable again; sent with what the server is missing at the next connection, then removed.
+    if (this.canWrite && this.queued) {
+      const kept = await getDoc(goneKey(this.uid, this.pid));
+      if (this.stopped) return false;
+      if (kept?.state) {
+        try {
+          Y.applyUpdate(this.engine.doc, kept.state, PERSIST_ORIGIN);
+          this.adoptedRescue = kept.updatedAt;
+          this.rowTag = null; // the stored copy lacks it: merged on the next write
+          this.schedulePersist();
+        } catch {
+          /* unreadable: it stays kept (Hub) */
+        }
+      }
+    }
     return !this.engine.isEmpty();
+  }
+
+  /** updatedAt of the kept version (gone:) taken back into this session; 0 = none (#60). */
+  adoptedRescue = 0;
+
+  /** The kept version reached the queue: removed – unless it was kept again meanwhile. */
+  private async dropAdoptedRescue() {
+    const at = this.adoptedRescue;
+    if (!at || !this.pid) return;
+    const key = goneKey(this.uid, this.pid);
+    try {
+      await db.transaction('rw', db.docs, async () => {
+        const row = await db.docs.get(key);
+        if (row && row.updatedAt === at) await db.docs.delete(key);
+      });
+      this.adoptedRescue = 0;
+    } catch {
+      /* stays kept: taken back again next time (Yjs merges it without duplicates) */
+    }
   }
 
   /** Work with the local copy right away (before / without a connection). Never after stop(). */
@@ -318,7 +354,10 @@ export class CollabSession {
       // Everything we have that the server doesn't (offline edits, lost queue entries …).
       const missing = Y.encodeStateAsUpdate(this.engine.doc, Y.encodeStateVector(server));
       server.destroy();
-      if (this.canWrite && missing.length > 2) await syncQueue.enqueue('yjs', this.pid, missing, false, this.uid);
+      let queuedAll = true;
+      if (this.canWrite && missing.length > 2) queuedAll = await syncQueue.enqueue('yjs', this.pid, missing, false, this.uid);
+      // What was taken back from a kept version is in the queue now (or already on the server).
+      if (queuedAll && this.adoptedRescue) await this.dropAdoptedRescue();
       // Stopped while queueing (D-033): stop the transport, never register as live.
       if (this.stopped) {
         await this.transport.stop().catch(() => undefined);

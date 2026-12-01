@@ -2386,6 +2386,49 @@ async function colleagueChange(edit: (cp: Project) => void) {
     connectivity.report(false);
   }
 
+  // R60i. The project is reachable again (link on again): the kept version goes back into it, is sent
+  // with what the server is missing and then removed – automatically (decision 2026-12-01).
+  {
+    const pid = 'pR60i';
+    const S = seeded(sharedProject());
+    server.set(pid, Y.encodeStateAsUpdate(S.doc));
+    const mine = new SyncEngine();
+    Y.applyUpdate(mine.doc, Y.encodeStateAsUpdate(S.doc));
+    const mp = mine.read(sharedProject());
+    mp.notes[0].text = 'zachráněná úprava I';
+    mine.pushData(mp);
+    await putDoc({ key: `gone:u1:${pid}`, state: Y.encodeStateAsUpdate(mine.doc), info: { title: 'Sdílený film', at: 1 } });
+    await cacheShare(pid, 'editor');
+    alerts.length = 0;
+    sent.delete(pid);
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    eq('R60i: opened', await ctrl.openCloud(pid), true);
+    await until(async () => !(await getDoc(`gone:u1:${pid}`)) && (sent.get(pid) ?? 0) > 0);
+    eq('R60i: the kept edit is shown, sent, the kept version removed, user told', [JSON.stringify(local).includes('zachráněná úprava I'), (sent.get(pid) ?? 0) > 0, !!(await getDoc(`gone:u1:${pid}`)), alerts.some((a) => a.includes('vrátily do projektu'))], [true, true, false, true]);
+    await ctrl.leave();
+    connectivity.report(false);
+  }
+
+  // R60j. A viewer never takes a kept version back (it could not be sent): it stays kept.
+  {
+    const pid = 'pR60j';
+    const S = seeded(sharedProject());
+    server.set(pid, Y.encodeStateAsUpdate(S.doc));
+    await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+    await putDoc({ key: `gone:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc), info: { title: 'Sdílený film', at: 1 } });
+    await cacheShare(pid, 'viewer');
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    await ctrl.openCloud(pid);
+    await wait(150);
+    eq('R60j: viewer – the kept version stays', !!(await getDoc(`gone:u1:${pid}`)), true);
+    await ctrl.leave();
+    connectivity.report(false);
+  }
+
   // R60d. Owner ends sharing, but deleting the live copy fails (offline / server): everything stays.
   {
     const pid = 'pR60d';

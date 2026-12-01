@@ -705,6 +705,8 @@ export class CloudController {
       }
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
+      if (s.adoptedRescue && this.session === s)
+        void notify('Vaše úpravy, které se uchovaly, když sdílení tohoto projektu nebylo dostupné, se vrátily do projektu a odešlou se kolegům.');
       // Records only the open project had (a conflict copy, K1c; the file's list) go to collaborators now.
       if ((copied || own) && this.session === s && this.canSend) s.pushData(this.host.project());
       // Collaborators' changes shown during the opening: now the file follows them (D-034).
