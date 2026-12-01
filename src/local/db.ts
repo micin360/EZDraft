@@ -123,21 +123,25 @@ const LEGACY_OWNER = 'aidraft.cloud.legacyUid';
 
 /**
  * The account the shared-project data of earlier versions (no account in the key or queue item)
- * belongs to: the first account signed in on this device after the update (claimLegacy). No other
- * account ever reads, sends or removes it. Null = not decided yet (nobody uses it meanwhile).
+ * belongs to: the account whose sign-in was restored at the first start after the update (claimLegacy).
+ * No other account ever reads, sends or removes it. Null = nobody (not decided yet, or no account was
+ * restored then – the data stays unused).
  */
 export function legacyOwner(): string | null {
   try {
-    return localStorage.getItem(LEGACY_OWNER);
+    return localStorage.getItem(LEGACY_OWNER) || null;
   } catch {
     return null;
   }
 }
 
-/** The signed-in account: becomes the owner of the earlier versions' data if nobody is yet (once). */
-export function claimLegacy(uid: string) {
+/**
+ * Decided once, at the first start after the update: the account restored from the persistent sign-in
+ * then (null = none – an account signed in interactively later never takes the data over).
+ */
+export function claimLegacy(uid: string | null) {
   try {
-    if (uid && !localStorage.getItem(LEGACY_OWNER)) localStorage.setItem(LEGACY_OWNER, uid);
+    if (localStorage.getItem(LEGACY_OWNER) === null) localStorage.setItem(LEGACY_OWNER, uid ?? '');
   } catch {
     /* storage unavailable: the earlier data stays unused */
   }

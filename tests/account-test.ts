@@ -127,9 +127,10 @@ await wait(700);
   eq('2 unclaimed: the earlier item is not sent', [srv.project().blocks[1].text, await queuedFor('pU2')], ['Původní text.', [null]]);
   await x.stop();
 
-  claimLegacy('uA');
+  claimLegacy('uA'); // the account restored at the first start after the update
   claimLegacy('uB'); // later accounts never take it over
-  eq('2 the first account signed in owns it, once', legacyOwner(), 'uA');
+  claimLegacy(null);
+  eq('2 the account restored at the first start owns it, decided once', legacyOwner(), 'uA');
 
   const b = mk(srv, 'pU2', 'uB');
   await b.loadPersisted();
@@ -203,6 +204,15 @@ await wait(700);
   eq("4 B's session: B's edit sent, A's kept", [texts().includes('Odstavec účtu B, delší.'), texts().includes('Odstavec účtu A.'), await queuedFor('pU4')], [true, false, ['uA']]);
   eq('4 everything B sent is under B', srv.updates.filter((u) => u.id !== 'seed').every((u) => u.by === 'uB'), true);
   await b.stop();
+}
+
+// 5. No sign-in restored at the first start after the update: the earlier data belongs to nobody, for good.
+{
+  localStorage.removeItem('aidraft.cloud.legacyUid');
+  claimLegacy(null);
+  claimLegacy('uB'); // signed in interactively later
+  eq('5 nobody restored: the earlier data stays unused (an interactive sign-in never takes it)', legacyOwner(), null);
+  localStorage.removeItem('aidraft.cloud.legacyUid');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

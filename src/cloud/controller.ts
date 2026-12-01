@@ -261,15 +261,20 @@ export class CloudController {
       await this.startLocal(room, params.has('host'));
       return;
     }
-    if (cloudConfig && wasSignedIn()) await this.watch();
+    if (cloudConfig && wasSignedIn()) await this.watch(true);
+    // No sign-in to restore: the earlier versions' data belongs to nobody (#63, decided once).
+    else claimLegacy(null);
   }
 
-  private async watch() {
+  /** `restoring` = started for the persistent sign-in at start-up (not an interactive sign-in). */
+  private async watch(restoring = false) {
     if (this.watching) return;
     this.watching = true;
     let first = true;
     try {
       await watchUser((u) => {
+        // The account restored at start-up owns the earlier versions' data – decided once (#63).
+        if (first && restoring) claimLegacy(u?.uid ?? null);
         this.setUser(u);
         this.renderAccount();
         this.renderStatus();
@@ -282,15 +287,13 @@ export class CloudController {
   }
 
   /**
-   * The signed-in account; the first one after the update owns the earlier versions' data (#63).
-   * Another account now (signed in / out here, in another window, or another account picked when
+   * The signed-in account. Another account now (signed in / out here, in another window, or another account picked when
    * signing in again): the previous account's session ends and an opening still running becomes stale –
    * nothing of it may continue under the new one (G4 F1). A local room (no account data) stays.
    */
   private setUser(u: CloudUser | null) {
     const changed = (u?.uid ?? null) !== (this.user?.uid ?? null);
     this.user = u;
-    if (u) claimLegacy(u.uid);
     if (changed && !this.info?.local) void this.leave();
   }
 
