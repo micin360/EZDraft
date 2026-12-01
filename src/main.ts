@@ -41,7 +41,7 @@ import { SceneBreakdown } from './breakdown';
 import { syncQueue } from './local/syncqueue';
 import { lockApiFrom, lockBusFrom, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { BackupWriter, KEPT_NOTE, OpenAttempts, ProjectOpener } from './opening';
+import { BackupWriter, detachedMessage, KEPT_NOTE, OpenAttempts, ProjectOpener } from './opening';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -858,6 +858,7 @@ const writer: BackupWriter = new BackupWriter({
   guestPid: () => cloud.info?.pid,
   noteFile: (key, content) => cloud.noteFile(key, content),
   quotaFull: () => showNotice('Záloha v prohlížeči se nevešla – uložte projekt (Soubor → Uložit jako).', 0),
+  attempts,
 });
 const opener: ProjectOpener = new ProjectOpener({
   store,
@@ -892,12 +893,13 @@ async function restoreBackup(id: string): Promise<string | null> {
   const { msg, opened } = await opener.restoreBackup(id);
   if (!opened) return msg;
   // Unsaved work stays unsaved (afterOpen marks an opened project as saved): asked before it is closed.
-  if (opened.used && opened.data.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {
+  if (opened.used && (opened.data.dirty || opened.detached) && store.loc.kind === 'memory' && !cloud.isGuest) {
     state.dirty = true;
     updateTitle();
     scheduleAutosave();
   }
-  if (opened.kept) showNotice(KEPT_NOTE, 0);
+  if (opened.detached) showNotice(detachedMessage(opened.detached, opened.data.name || ''), 0);
+  else if (opened.kept) showNotice(KEPT_NOTE, 0);
   const pid = opened.data.guestPid;
   if (pid && cloud.user) void cloud.openCloud(pid);
   return null;

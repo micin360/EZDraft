@@ -52,9 +52,26 @@ async function gfetch(url: string, init: RequestInit = {}, retry = true): Promis
     } catch {
       /* ignore */
     }
-    throw new Error(`Google Disk: ${msg}`);
+    throw new DriveError(`Google Disk: ${msg}`, res.status);
   }
   return res;
+}
+
+/** A failed Drive request; `status` is the HTTP status (404: the file doesn't exist). */
+export class DriveError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+/** The project file is gone from Drive (deleted, or in the trash) – not a network or sign-in failure. */
+export class DriveGone extends Error {
+  constructor() {
+    super('Google Disk: soubor projektu byl smazán nebo přesunut do koše.');
+  }
 }
 
 const q = (s: string) => encodeURIComponent(s);
@@ -134,8 +151,15 @@ export async function updateDriveProject(id: string, content: string): Promise<D
 }
 
 export async function readDriveProject(id: string): Promise<{ file: DriveFile; content: string; folderId: string | null }> {
-  const [meta, body] = await Promise.all([gfetch(`${API}/files/${id}?fields=${FIELDS}`), gfetch(`${API}/files/${id}?alt=media`)]);
-  const file = (await meta.json()) as DriveFile;
+  let meta: Response;
+  let body: Response;
+  try {
+    [meta, body] = await Promise.all([gfetch(`${API}/files/${id}?fields=${FIELDS},trashed`), gfetch(`${API}/files/${id}?alt=media`)]);
+  } catch (e) {
+    throw e instanceof DriveError && e.status === 404 ? new DriveGone() : e;
+  }
+  const file = (await meta.json()) as DriveFile & { trashed?: boolean };
+  if (file.trashed) throw new DriveGone();
   const root = await rootFolderId().catch(() => null);
   const parent = file.parents?.[0] ?? null;
   return { file, content: await body.text(), folderId: parent && parent !== root ? parent : null };

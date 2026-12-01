@@ -4,9 +4,10 @@
 import { newProject, normalizeProject, Project } from './types';
 import { parseFountain } from './fountain';
 import { isTauri, OpenedFile } from './fileio';
-import { Location, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
+import { DeviceUnreadable, Location, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
 import { BackupData, Taken, WindowBackups } from './local/backup';
+import { DriveGone } from './cloud/drive';
 
 // ------------------------------------------------------------------ openings (F8, D-040)
 
@@ -15,22 +16,43 @@ import { BackupData, Taken, WindowBackups } from './local/backup';
  * content isn't the open project (see ProjectStore.restoreAfterFailedOpen). `done`: the project is
  * loaded and bound – an error after that (UI, recent files) no longer undoes anything.
  */
-export type OpenAttempt = { project: Project; store: StoreSnapshot; done: boolean; still: () => boolean };
+export type OpenAttempt = { project: Project; store: StoreSnapshot; done: boolean; still: () => boolean; locKey: string | null; ended?: boolean };
 
 /** Every opening has a number: only the latest one may load or bind anything (F8). */
 export class OpenAttempts {
   private gen = 0;
+  /** The latest opening. */
+  private cur: OpenAttempt | null = null;
 
-  constructor(private readonly d: { project(): Project; store: Pick<ProjectStore, 'snapshot' | 'restoreAfterFailedOpen'> }) {}
+  constructor(private readonly d: { project(): Project; store: Pick<ProjectStore, 'snapshot' | 'restoreAfterFailedOpen' | 'locKey'> }) {}
 
   begin(): OpenAttempt {
     const gen = ++this.gen;
-    return { project: this.d.project(), store: this.d.store.snapshot(), done: false, still: () => gen === this.gen };
+    const o: OpenAttempt = { project: this.d.project(), store: this.d.store.snapshot(), done: false, still: () => gen === this.gen, locKey: this.d.store.locKey };
+    this.cur = o;
+    return o;
   }
 
   fail(o: OpenAttempt) {
+    o.ended = true;
     // Overtaken by a newer opening: that one owns the project and the store now – nothing to undo.
     if (!o.done && o.still()) this.d.store.restoreAfterFailedOpen(o.store, this.d.project() !== o.project);
+  }
+
+  /** How many openings began (or were superseded) so far. */
+  get generation(): number {
+    return this.gen;
+  }
+
+  /**
+   * The latest opening bound the store to another location while the previous project is still shown
+   * (#36): nothing may be written as that location's backup now – the state settles when the project
+   * is loaded or the opening fails.
+   */
+  midSwitch(): boolean {
+    const o = this.cur;
+    if (!o || o.done || o.ended || !o.still()) return false;
+    return this.d.project() === o.project && this.d.store.locKey !== o.locKey;
   }
 
   /** An opening that ended because a newer one took over: quiet (no message). */
@@ -66,6 +88,7 @@ export interface BackupWriterHost {
   noteFile(key: string, content: string): void;
   /** The browser storage is full (said once). */
   quotaFull(): void;
+  attempts: Pick<OpenAttempts, 'midSwitch' | 'generation'>;
   timers?: { set(fn: () => void, ms: number): number; clear(id: number): void };
 }
 
@@ -88,6 +111,10 @@ export class BackupWriter {
   /** `pending` as written into the backup last. */
   private writtenPending = false;
   private timer = 0;
+  /** Held while a backup is being restored (nothing written until it is adopted or let go – #68). */
+  private holds = 0;
+  /** A write was skipped while held: done once released. */
+  private skipped = false;
   private readonly timers: NonNullable<BackupWriterHost['timers']>;
 
   constructor(private readonly h: BackupWriterHost) {
@@ -136,11 +163,38 @@ export class BackupWriter {
     this.held = key ? { loc: key, content: JSON.stringify(data.project) } : null;
   }
 
+  /**
+   * Nothing is written until the returned function is called: the window's backup may be the one being
+   * restored (a reload) or about to be adopted – a write meanwhile would replace it (#68).
+   */
+  hold(): () => void {
+    this.holds++;
+    this.timers.clear(this.timer);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.holds--;
+      if (this.holds === 0 && this.skipped) {
+        this.skipped = false;
+        this.schedule();
+      }
+    };
+  }
+
   async write() {
     const h = this.h;
     // A read-only window (D-071) never replaces the backup of the window that edits the project.
     if (h.store.readOnly) return;
     if (this.showingSample && !h.dirty()) return;
+    if (this.holds) {
+      this.skipped = true;
+      return;
+    }
+    // #36: an opening bound the store elsewhere while the previous project is still shown – never
+    // written as that location's backup; tried again (loading or a failed opening settles it).
+    if (h.attempts.midSwitch()) return this.schedule();
+    const gen = h.attempts.generation;
     const project = h.project();
     const key = this.key();
     const pending = h.store.pending;
@@ -160,7 +214,8 @@ export class BackupWriter {
     }
     if (r !== 'ok') return;
     this.quotaWarned = false;
-    this.writtenPending = pending;
+    // Another project opened while writing: what it has written (or not) is its own.
+    if (gen === h.attempts.generation) this.writtenPending = pending;
     // Stored: for a shared project without a file, the backup now holds this content (the same project still).
     if (key && key === this.key()) {
       const content = JSON.stringify(project);
@@ -186,7 +241,25 @@ export function restoreMessage(t: Taken): string {
  * holds changes that aren't in it (saving had failed), so the backup is kept (abandoned, in the Hub) –
  * never replaced by the file's content (D-073).
  */
-export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean };
+export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null };
+
+/**
+ * Why a backup of a Drive project was opened unsaved instead of written into its file (D-077): the file
+ * holds no project, this device's storage can't be read (unsent changes could be replaced), or the file
+ * is gone from Drive (deleted, in the trash).
+ */
+export type Detached = 'damaged' | 'device' | 'gone';
+
+export function detachedMessage(why: Detached, title: string): string {
+  const name = title || 'Bez názvu';
+  if (why === 'device') {
+    return `Projekt „${name}“ z Google Disku teď nejde bezpečně otevřít: úložiště v zařízení nejde přečíst a mohly by se přepsat neodeslané změny. Otevřel jsem poslední zálohu jako neuložený projekt – na Disk se nic nezapíše. Uložte ji přes Soubor → Uložit jako, nebo projekt otevřete znovu z přehledu projektů, až úložiště půjde číst.`;
+  }
+  if (why === 'gone') {
+    return `Soubor projektu „${name}“ na Google Disku už není (byl smazán nebo přesunut do koše). Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapíše. Uložte ji přes Soubor → Uložit jako.`;
+  }
+  return `Soubor projektu „${name}“ na Google Disku není platný projekt (je poškozený nebo ho změnil jiný program). Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapíše. Uložte ji přes Soubor → Uložit jako.`;
+}
 
 export interface OpenerHost {
   store: ProjectStore;
@@ -218,18 +291,28 @@ export class ProjectOpener {
    */
   async restoreLast(): Promise<{ r: boolean | 'stale'; note: string | null }> {
     // The sample shown until now is not saved anywhere – its pending backup must not replace the
-    // user's backup (or end up there bound to the user's file while it is being opened).
-    this.h.writer.cancel();
-    let taken: Taken | null = null;
+    // user's backup (or end up there bound to the user's file while it is being opened); nothing typed
+    // into the sample (or opened meanwhile) is written into the window's backup until it is decided (#68).
+    const release = this.h.writer.hold();
     try {
-      taken = await this.h.backups.start();
-    } catch {
-      taken = null;
+      let taken: Taken | null = null;
+      try {
+        taken = await this.h.backups.start();
+      } catch {
+        taken = null;
+      }
+      if (!taken) return { r: false, note: null };
+      const o = await this.openBackup(taken);
+      const note =
+        o.r !== true ? null
+        : o.detached ? detachedMessage(o.detached, taken.data.name || taken.info.title)
+        : o.kept ? KEPT_NOTE
+        : !taken.own && o.used ? restoreMessage(taken)
+        : null;
+      return { r: o.r, note };
+    } finally {
+      release();
     }
-    if (!taken) return { r: false, note: null };
-    const o = await this.openBackup(taken);
-    const note = o.r === true && o.kept ? KEPT_NOTE : o.r === true && !taken.own && o.used ? restoreMessage(taken) : null;
-    return { r: o.r, note };
   }
 
   /** Opens a backup taken over; adopts it when its project is open, otherwise lets it go (it stays as it was). */
@@ -247,7 +330,8 @@ export class ProjectOpener {
   async openBackupData(data: BackupData): Promise<BackupOpen> {
     const { store } = this.h;
     let kept = false;
-    const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept });
+    let detached: Detached | null = null;
+    const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached });
     /** Opened from the file: a backup with unsaved changes that differ from it is kept. */
     const fromFile = (content: string) => {
       const p = normalizeProject(JSON.parse(content));
@@ -273,19 +357,39 @@ export class ProjectOpener {
         return res(true);
       }
       if (loc.kind === 'drive') {
-        const content = await store.openDrive(loc.fileId, '', o.still);
+        // Loaded in the same step it is bound (#36). Its content isn't a project: the backup is opened unsaved (D-077).
+        await store.openDrive(loc.fileId, name, o.still, (content) => {
+          let p: Project;
+          try {
+            p = fromFile(content);
+          } catch (e) {
+            detached = 'damaged';
+            throw e;
+          }
+          this.h.load(p);
+          o.done = true;
+        });
         if (!o.still()) return res('stale');
-        this.h.load(fromFile(content));
         return res(true);
       }
     } catch (e) {
       kept = false;
       if (this.h.attempts.overtaken(o, e)) return res('stale');
+      if (e instanceof DeviceUnreadable) detached = 'device';
+      else if (e instanceof DriveGone) detached = 'gone';
       /* fall back to the backup below */
     }
     if (!o.still()) return res('stale');
     try {
       this.h.load(normalizeProject(data.project));
+      if (detached && loc.kind === 'drive') {
+        // D-077: never written into that file, its device copy or the outbox – unsaved, the user saves it elsewhere.
+        store.set({ kind: 'memory' }, name);
+        o.done = true;
+        this.h.setPendingShared(data.guestPid ?? null);
+        this.h.setDirty(true);
+        return res(true, true);
+      }
       store.set(loc, name);
       // Write the backup to the file when possible – a Drive project only when no other window edits it (D-071).
       if (loc.kind !== 'memory') {
@@ -315,22 +419,27 @@ export class ProjectOpener {
     if (info?.elsewhere) return { msg: 'Tento soubor je otevřený v jiném okně. Stáhněte zálohu jako soubor, nebo ji zahoďte.' };
     const t = await this.h.backups.take(id);
     if (!t) return { msg: 'Tuto zálohu už obnovilo nebo zahodilo jiné okno.' };
-    // A pending backup of the project open until now must not land while the backup is being opened.
-    this.h.writer.cancel();
-    let ok = false;
+    // A backup of the project open until now must not land while the backup is being opened (or be
+    // written after it is adopted as the restored project's – #68): held until it is decided.
+    const release = this.h.writer.hold();
     try {
-      ok = await this.h.beforeSwitch();
-    } catch {
-      ok = false;
+      let ok = false;
+      try {
+        ok = await this.h.beforeSwitch();
+      } catch {
+        ok = false;
+      }
+      if (!ok) {
+        t.abandon();
+        return { msg: null };
+      }
+      const o = await this.openBackup(t);
+      if (o.r !== true) return { msg: o.r === 'stale' ? null : 'Zálohu se nepodařilo otevřít.' };
+      this.h.afterOpen();
+      return { msg: null, opened: { ...o, data: t.data } };
+    } finally {
+      release();
     }
-    if (!ok) {
-      t.abandon();
-      return { msg: null };
-    }
-    const o = await this.openBackup(t);
-    if (o.r !== true) return { msg: o.r === 'stale' ? null : 'Zálohu se nepodařilo otevřít.' };
-    this.h.afterOpen();
-    return { msg: null, opened: { ...o, data: t.data } };
   }
 
   /** A project file (or a Fountain screenplay) on the device. Throws what failed (reported already). */
@@ -361,10 +470,12 @@ export class ProjectOpener {
     if (!(await this.h.beforeSwitch())) return;
     const o = this.h.attempts.begin();
     try {
-      const content = await this.h.store.openDrive(f.id, projectNameFromFile(f.name), o.still);
+      // Loaded in the same step it is bound: never bound without its content (#36).
+      await this.h.store.openDrive(f.id, projectNameFromFile(f.name), o.still, (content) => {
+        this.h.load(normalizeProject(JSON.parse(content)));
+        o.done = true;
+      });
       if (!o.still()) return;
-      this.h.load(normalizeProject(JSON.parse(content)));
-      o.done = true;
       this.h.afterOpen();
     } catch (e) {
       if (this.h.attempts.overtaken(o, e)) return;
@@ -463,13 +574,11 @@ export class ProjectOpener {
     const { store } = this.h;
     const o = this.h.attempts.begin();
     try {
-      const content = await store.openDrive(fileId, name, o.still);
-      if (!o.still()) {
-        store.releaseLock(fileId);
-        return null;
-      }
-      this.h.load(normalizeProject(JSON.parse(content)));
-      o.done = true;
+      await store.openDrive(fileId, name, o.still, (content) => {
+        this.h.load(normalizeProject(JSON.parse(content)));
+        o.done = true;
+      });
+      if (!o.still()) return null;
       this.h.afterOpen();
       return null;
     } catch (e) {

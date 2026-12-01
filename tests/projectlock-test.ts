@@ -433,6 +433,7 @@ onDrive('dA', proj('Začátek.'));
   onDrive('dG', proj('G.'));
   const snap = E.store.snapshot();
   await E.store.openDrive('dG');
+  await wait(0); // released when the new project is bound (after the io lock, #36): the hub frees it a moment later
   eq('F8f: another project bound – the previous one’s lock released', [hub.holder(lockName.edit('drive:dF')), hub.holder(lockName.edit('drive:dG'))], [undefined, 'E']);
   E.store.restoreAfterFailedOpen(snap, false);
   await wait(400);
