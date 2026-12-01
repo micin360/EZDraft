@@ -11,9 +11,9 @@
 import * as Y from 'yjs';
 import type { Block, Project } from '../types';
 import { CanvasCollection, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
-import { clientId, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
+import { clientId, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
-import { deleteDocs, deviceId, getDoc, updateDoc } from '../local/db';
+import { copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, legacyCopyKey, legacyShareKey, ownsLegacy, shareKey, updateDoc, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 
@@ -24,12 +24,18 @@ import { connectivity } from '../local/connectivity';
 export const canvasMarkKey = (pid: string, col: CanvasCollection) => `canvas-unknown:${pid}:${col}`;
 
 const PERSIST_ORIGIN = { persisted: true };
+/** How long a session without access (link switched off) waits before trying again. */
+const NO_ACCESS_RETRY_MS = 10 * 60_000;
 const CHUNK_BYTES = 700_000;
 
 // ------------------------------------------------------------------ outbox delivery for 'yjs'
 
-/** A connected session of this window: its transport and its document. */
-export type LiveSession = { t: Transport; doc: Y.Doc };
+/**
+ * A connected session of this window: its transport, its document, whether its role may write (a
+ * viewer's session never delivers: the items stay queued for a session that may – issue #59) and its
+ * account (only that account's items are delivered – issue #63).
+ */
+export type LiveSession = { t: Transport; doc: Y.Doc; canWrite: boolean; uid: string };
 const live = new Map<string, LiveSession>();
 
 const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -42,13 +48,19 @@ const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8
  *    items were removed, another window, a cleared database – would be rejected for ever and block the
  *    queue (issue #49). A duplicate document is harmless: Yjs updates are idempotent;
  *  - what was sent is applied to this window's document: items queued by another window would
- *    otherwise never show here (the transport skips this window's own documents).
+ *    otherwise never show here (the transport skips the documents it sent itself);
+ *  - a session without the right to write (viewer) never delivers: NotReady keeps the items (#59);
+ *  - nor does a session of another account: an edit is sent only under the account that made it (#63).
+ *    The queue hands over the items of one account at a time.
  */
 export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueHandler {
   return async (items) => {
     const l = live.get(items[0].key);
     const t = l?.t;
     if (!l || !t?.sendBatch) throw new NotReady();
+    // Never "delivered" by a viewer: the items would be removed without reaching the server (#59).
+    if (!l.canWrite) throw new NotReady('Projekt je otevřený jen pro čtení – změny počkají na právo úprav.');
+    if (items.some((i) => itemOwner(i) !== l.uid)) throw new NotReady('Změny jiného účtu – odešlou se, až se přihlásí.');
     const attempt = randomHex(4);
     // Chronological order is kept; consecutive updates are merged into ≤ 700 kB chunks.
     const out: { id: string; update: Uint8Array }[] = [];
@@ -70,14 +82,17 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
     }
     push();
     for (let i = 0; i < out.length; i += 400) await t.sendBatch(out.slice(i, i + 400));
-    // Into the session connected now (a reopened one too – the transport skips this window's own
-    // documents); a no-op for this window's own edits.
+    // Into the session connected now (a reopened one too – a transport skips the documents it sent
+    // itself); a no-op for this window's own edits.
     const now = live.get(items[0].key);
     if (now) for (const o of out) Y.applyUpdate(now.doc, o.update, REMOTE_ORIGIN);
   };
 }
 
 syncQueue.register('yjs', yjsDelivery(live, clientId), { exclusive: true });
+
+/** The queue item is the account's (an earlier version's item: if the account owns that data). */
+const mine = (i: QueueItem, uid: string) => itemOwner(i) === uid;
 
 // ------------------------------------------------------------------ session
 
@@ -88,6 +103,8 @@ export interface SessionEvents {
   status(s: 'online' | 'offline' | 'error', message?: string): void;
   /** The shared copy no longer exists on the server (sharing ended). */
   gone?(): void;
+  /** The owner changed this account's role since the session was opened: it is to be reopened. */
+  roleChanged?(role: Role): void;
 }
 
 export class CollabSession {
@@ -113,6 +130,8 @@ export class CollabSession {
   private rowTag: string | null = null;
   private writes = 0;
   private readonly tagBase = `${clientId}:${randomHex(4)}`;
+  /** The account: the local copy and the queued edits are its own (issue #63). */
+  private readonly uid: string;
 
   constructor(
     private transport: Transport,
@@ -123,10 +142,11 @@ export class CollabSession {
     private pid: string | null = null,
   ) {
     this.me = me;
+    this.uid = me.uid;
     this.engine.doc.on('update', (u: Uint8Array, origin: unknown) => {
       if (origin === LOCAL_ORIGIN) {
         if (this.queued) {
-          if (this.canWrite) void syncQueue.enqueue('yjs', this.pid!, u);
+          if (this.canWrite) void syncQueue.enqueue('yjs', this.pid!, u, false, this.uid);
         } else this.transport.send(u);
       } else if (origin === REMOTE_ORIGIN) this.scheduleRemote();
       // Never after stop(): its final write is the last one (a copy deleted afterwards stays deleted).
@@ -148,17 +168,61 @@ export class CollabSession {
 
   // ------------------------------------------------------------------ local copy
 
-  /** Loads the local copy of the shared document. Returns true when there is one. */
+  /**
+   * Loads this account's local copy of the shared document (an earlier version's copy for the account
+   * that owns that data – read only, the copy is then written under the account). True = there is one.
+   */
   async loadPersisted(): Promise<boolean> {
     if (!this.pid) return false;
-    const row = await getDoc(`y:${this.pid}`);
+    let row = await getDoc(copyKey(this.uid, this.pid));
+    if (!row && ownsLegacy(this.uid)) {
+      row = await getDoc(legacyCopyKey(this.pid));
+      // Never "the same row": the account's copy is written for the first time (merged, see persist).
+      if (row) row = { ...row, version: undefined };
+    }
     if (this.stopped) return false; // stopped while reading: nothing is applied or written back
     this.hasState = true;
-    if (!row?.state) return false;
-    Y.applyUpdate(this.engine.doc, row.state, PERSIST_ORIGIN);
-    this.rowTag = row.version ?? null;
-    this.persistedAt = row.updatedAt;
+    if (row?.state) {
+      Y.applyUpdate(this.engine.doc, row.state, PERSIST_ORIGIN);
+      this.rowTag = row.version ?? null;
+      this.persistedAt = row.updatedAt;
+    }
+    // What was kept when this project's sharing looked ended (#60) goes back into it – the project is
+    // reachable again; sent with what the server is missing at the next connection, then removed.
+    if (this.canWrite && this.queued) {
+      const kept = await getDoc(goneKey(this.uid, this.pid));
+      if (this.stopped) return false;
+      if (kept?.state) {
+        try {
+          Y.applyUpdate(this.engine.doc, kept.state, PERSIST_ORIGIN);
+          this.adoptedRescue = kept.updatedAt;
+          this.rowTag = null; // the stored copy lacks it: merged on the next write
+          this.schedulePersist();
+        } catch {
+          /* unreadable: it stays kept (Hub) */
+        }
+      }
+    }
     return !this.engine.isEmpty();
+  }
+
+  /** updatedAt of the kept version (gone:) taken back into this session; 0 = none (#60). */
+  adoptedRescue = 0;
+
+  /** The kept version reached the queue: removed – unless it was kept again meanwhile. */
+  private async dropAdoptedRescue() {
+    const at = this.adoptedRescue;
+    if (!at || !this.pid) return;
+    const key = goneKey(this.uid, this.pid);
+    try {
+      await db.transaction('rw', db.docs, async () => {
+        const row = await db.docs.get(key);
+        if (row && row.updatedAt === at) await db.docs.delete(key);
+      });
+      this.adoptedRescue = 0;
+    } catch {
+      /* stays kept: taken back again next time (Yjs merges it without duplicates) */
+    }
   }
 
   /** Work with the local copy right away (before / without a connection). Never after stop(). */
@@ -180,7 +244,7 @@ export class CollabSession {
     const sv = Y.encodeStateVector(doc); // of the same moment as `mine`
     const tag = `${this.tagBase}:${++this.writes}`;
     let merged = false;
-    const ok = await updateDoc(`y:${this.pid}`, (old) => {
+    const ok = await updateDoc(copyKey(this.uid, this.pid), (old) => {
       // Written by another window since (issue #49): what only that copy has is kept – in the stored
       // bytes only, never applied to this document (a push from the editor would delete what it doesn't show).
       if (!old?.state || (this.rowTag !== null && old.version === this.rowTag)) return { state: mine, version: tag };
@@ -203,10 +267,57 @@ export class CollabSession {
     return this.persist();
   }
 
-  /** Forgets the local copy (sharing ended) – and the "canvas unknown" marks of the project. */
-  static async forget(pid: string) {
-    await syncQueue.discard('yjs', pid);
-    await deleteDocs(`y:${pid}`, `share:${pid}`, `synced:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
+  /**
+   * Sharing ended (guest, issue #60): what this device has of the account's shared document – the local
+   * copy, the queued updates and what an earlier attempt kept – is stored as `gone:<uid>:<pid>` in ONE
+   * transaction, before forget() removes the copy and the queue. Returns that state (null = there is
+   * nothing); throws when it could not be read or stored – then nothing may be forgotten.
+   */
+  static async rescue(pid: string, uid: string, title: string): Promise<Uint8Array | null> {
+    let state: Uint8Array | null = null;
+    const legacy = ownsLegacy(uid);
+    await db.transaction('rw', db.docs, db.sync_queue, async () => {
+      const parts: Uint8Array[] = [];
+      const kept = await db.docs.get(goneKey(uid, pid));
+      if (kept?.state) parts.push(kept.state);
+      const copy = await db.docs.get(copyKey(uid, pid));
+      if (copy?.state) parts.push(copy.state);
+      const old = legacy ? await db.docs.get(legacyCopyKey(pid)) : undefined;
+      if (old?.state) parts.push(old.state);
+      const queued = (await db.sync_queue.where('key').equals(pid).toArray()).filter((i) => i.kind === 'yjs' && mine(i, uid)).sort((a, b) => a.seq! - b.seq!);
+      for (const it of queued) if (it.payload instanceof Uint8Array) parts.push(it.payload);
+      if (!parts.length) return;
+      let merged: Uint8Array;
+      try {
+        merged = parts.length === 1 ? parts[0] : Y.mergeUpdates(parts);
+      } catch {
+        // One unreadable part never costs the others.
+        const d = new Y.Doc();
+        for (const p of parts) {
+          try {
+            Y.applyUpdate(d, p);
+          } catch {
+            /* skipped */
+          }
+        }
+        merged = Y.encodeStateAsUpdate(d);
+        d.destroy();
+      }
+      await db.docs.put({ key: goneKey(uid, pid), state: merged, info: { title, at: Date.now() }, updatedAt: Date.now() });
+      state = merged;
+    });
+    return state;
+  }
+
+  /**
+   * Forgets the account's local copy, cached share info and queued edits (sharing ended) – with the
+   * earlier versions' ones if they are the account's – and the project's "canvas unknown" marks. Another
+   * account's data is never removed (it learns about the end itself, #63).
+   */
+  static async forget(pid: string, uid: string) {
+    await syncQueue.discard('yjs', pid, (i) => mine(i, uid));
+    const legacy = ownsLegacy(uid) ? [legacyCopyKey(pid), legacyShareKey(pid)] : [];
+    await deleteDocs(copyKey(uid, pid), shareKey(uid, pid), ...legacy, `synced:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
   }
 
   // ------------------------------------------------------------------ connection
@@ -215,8 +326,12 @@ export class CollabSession {
   async start(seed?: Project) {
     // A replica of what the server has, to find what it is missing afterwards.
     const server = this.queued ? new Y.Doc() : null;
+    let serverRole: Role | null = null;
     await this.transport.start(
       {
+        role: (r) => {
+          serverRole = r;
+        },
         update: (u) => {
           if (server) Y.applyUpdate(server, u);
           Y.applyUpdate(this.engine.doc, u, REMOTE_ORIGIN);
@@ -240,18 +355,28 @@ export class CollabSession {
       await this.transport.stop().catch(() => undefined);
       throw new Error('Relace byla ukončena.');
     }
+    // Another role than the session was opened with (cached while offline): nothing is queued or sent
+    // under the old one – the session is reopened (#63 follow-up).
+    if (serverRole && serverRole !== this.role) {
+      server?.destroy();
+      await this.transport.stop().catch(() => undefined);
+      throw new RoleChangedError(serverRole);
+    }
     if (seed && this.engine.isEmpty()) this.engine.seed(seed);
     if (server && this.pid) {
       // Everything we have that the server doesn't (offline edits, lost queue entries …).
       const missing = Y.encodeStateAsUpdate(this.engine.doc, Y.encodeStateVector(server));
       server.destroy();
-      if (this.canWrite && missing.length > 2) await syncQueue.enqueue('yjs', this.pid, missing);
+      let queuedAll = true;
+      if (this.canWrite && missing.length > 2) queuedAll = await syncQueue.enqueue('yjs', this.pid, missing, false, this.uid);
+      // What was taken back from a kept version is in the queue now (or already on the server).
+      if (queuedAll && this.adoptedRescue) await this.dropAdoptedRescue();
       // Stopped while queueing (D-033): stop the transport, never register as live.
       if (this.stopped) {
         await this.transport.stop().catch(() => undefined);
         throw new Error('Relace byla ukončena.');
       }
-      live.set(this.pid, { t: this.transport, doc: this.engine.doc });
+      live.set(this.pid, { t: this.transport, doc: this.engine.doc, canWrite: this.canWrite, uid: this.uid });
       this.hasState = true;
       syncQueue.flushSoon();
       void this.persist();
@@ -271,11 +396,22 @@ export class CollabSession {
           return;
         } catch (e) {
           if (this.stopped) return; // left meanwhile: its errors concern nobody any more
-          if (/neexistuje|smazán/.test(e instanceof Error ? e.message : String(e))) {
+          // Only a project that no longer exists ends the session (#60); no access now (link switched
+          // off) is shown and tried again later – nothing is forgotten.
+          if (e instanceof SharedGoneError) {
             this.ev.gone?.();
             return;
           }
-          this.ev.status('offline');
+          if (e instanceof RoleChangedError) {
+            this.ev.roleChanged?.(e.role);
+            return;
+          }
+          if (e instanceof NoAccessError) {
+            this.ev.status('error', e.message);
+            // The owner switched the link off: tried again rarely (each check reads the visited
+            // projects, G4 F3) – or right away when the connection comes back.
+            delay = Math.max(delay, NO_ACCESS_RETRY_MS);
+          } else this.ev.status('offline');
         }
       }
       await new Promise<void>((res) => {
@@ -287,7 +423,7 @@ export class CollabSession {
           res();
         }
       });
-      delay = Math.min(60_000, delay * 2);
+      delay = Math.min(Math.max(60_000, delay), delay * 2);
     }
   }
 

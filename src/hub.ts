@@ -38,7 +38,11 @@ export interface HubHost {
   downloadBackup(id: string): Promise<string | null>;
   /** „Zahodit“ (confirmed in the card): false = another window has it now, or it changed since shown (`at`). */
   discardBackup(id: string, at: number): Promise<boolean>;
+  /** „Otevřít“ a version kept when a colleague's sharing ended (#60): a message for the card, or null. */
+  openRescued(pid: string): Promise<string | null>;
 }
+
+type Rescued = { pid: string; title: string; at: number };
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -64,6 +68,8 @@ export class ProjectsHub {
   private drive: DriveFile[] | null = null;
   private shared: CloudProjectInfo[] = [];
   private backups: BackupInfo[] = [];
+  /** Versions of colleagues' projects kept when their sharing ended (#60). */
+  private rescued: Rescued[] = [];
   /** Messages shown in a backup's card (by id) until the list is drawn again. */
   private backupMsg = new Map<string, string>();
   /** A backup action is running (the cards' buttons are disabled). */
@@ -112,7 +118,7 @@ export class ProjectsHub {
     const c = this.host.cloud;
     this.loading = true;
     this.render();
-    const [local, drive, shared, backups] = await Promise.all([
+    const [local, drive, shared, backups, rescued] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
       c.hasDrive
         ? listDriveProjects().catch((e) => {
@@ -122,12 +128,14 @@ export class ProjectsHub {
         : Promise.resolve(null),
       c.listShared().catch(() => [] as CloudProjectInfo[]),
       this.host.backups().catch(() => [] as BackupInfo[]),
+      c.listRescued().catch(() => [] as Rescued[]),
     ]);
     if (drive) this.driveError = null;
     this.local = local;
     this.drive = drive;
     this.shared = shared;
     this.backups = backups;
+    this.rescued = rescued;
     this.loading = false;
     if (this.visible) this.render();
   }
@@ -276,6 +284,8 @@ export class ProjectsHub {
 
     // Unsaved backups of windows that ended (D-073): first, never filtered by the search – data first.
     if (this.backups.length) out.push(this.backupSection());
+    // Kept when a colleague's sharing ended (#60): next to the backups, never filtered either.
+    if (this.rescued.length) out.push(this.rescuedSection());
 
     // In the computer
     if (this.host.isDesktop()) {
@@ -419,6 +429,105 @@ export class ProjectsHub {
     actions.append(restore, download, discard);
     card.append(actions);
     return card;
+  }
+
+  private rescuedSection(): HTMLElement {
+    const sec = h('section', 'hub-section hub-recovery');
+    sec.setAttribute('aria-labelledby', 'hub-rescued-h');
+    const head = h('h2', '', 'Zachráněné ze sdílení');
+    head.id = 'hub-rescued-h';
+    sec.append(
+      head,
+      h('p', 'muted small hub-recovery-lead', 'Sdílení těchto projektů skončilo. Vaše verze včetně neodeslaných úprav zůstala v zařízení – otevřete ji a uložte, nebo ji zahoďte.'),
+    );
+    const grid = h('div', 'hub-grid');
+    grid.append(...this.rescued.map((r) => this.rescuedCard(r)));
+    sec.append(grid);
+    return sec;
+  }
+
+  private rescuedCard(r: Rescued): HTMLElement {
+    const id = `rs-${r.pid}`;
+    const card = h('article', 'hub-card hub-backup');
+    card.setAttribute('aria-labelledby', id);
+    const body = h('div', 'hub-backup-body');
+    const t = h('strong', 'hub-title', r.title);
+    t.id = id;
+    const meta = h('span', 'muted small hub-path');
+    const iso = new Date(r.at).toISOString();
+    const when = h('time', '', formatDate(iso));
+    when.dateTime = iso;
+    meta.append(when, ' · sdílený projekt');
+    body.append(t, meta, h('span', 'hub-badge', 'Neuloženo'));
+    card.append(body);
+    const msg = this.backupMsg.get(id);
+    if (msg) {
+      const p = h('p', 'hub-error small', msg);
+      p.setAttribute('role', 'alert');
+      card.append(p);
+    }
+    const actions = h('div', 'hub-backup-actions');
+    const open = btn('btn primary', 'Otevřít', `Otevřít zachráněnou verzi: ${r.title}`);
+    const discard = btn('btn hub-discard', 'Zahodit', `Zahodit zachráněnou verzi: ${r.title}`);
+    for (const x of [open, discard]) x.disabled = this.backupBusy;
+    open.addEventListener('click', () =>
+      void this.rescuedAction(id, async () => {
+        const m = await this.host.openRescued(r.pid);
+        if (m) this.backupMsg.set(id, m);
+      }),
+    );
+    discard.addEventListener('click', () => {
+      const ask = h('div', 'hub-backup-actions hub-backup-confirm');
+      ask.setAttribute('role', 'group');
+      const q = h('p', 'small hub-confirm-text', 'Zahodit zachráněnou verzi? Neodeslané úpravy v ní nepůjde vrátit. Můžete ji nejdřív otevřít a uložit.');
+      q.id = `${id}-q`;
+      ask.setAttribute('aria-labelledby', q.id);
+      const yes = btn('btn hub-discard', 'Zahodit', `Opravdu zahodit zachráněnou verzi: ${r.title}`);
+      const back = btn('btn', 'Zpět');
+      back.setAttribute('aria-describedby', q.id);
+      back.addEventListener('click', () => {
+        ask.replaceWith(actions);
+        discard.focus();
+      });
+      yes.addEventListener('click', () =>
+        void this.rescuedAction(id, async () => {
+          if (!(await this.host.cloud.discardRescued(r.pid, r.at))) this.backupMsg.set(id, 'Verze se mezitím změnila – nic nebylo zahozeno.');
+        }),
+      );
+      ask.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          back.click();
+        }
+      });
+      ask.append(q, yes, back);
+      actions.replaceWith(ask);
+      back.focus();
+    });
+    actions.append(open, discard);
+    card.append(actions);
+    return card;
+  }
+
+  /** One action at a time (shared with the backups); the list is read again afterwards. */
+  private async rescuedAction(id: string, run: () => Promise<void>) {
+    if (this.backupBusy) return;
+    this.backupBusy = true;
+    this.backupMsg.clear();
+    for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
+    try {
+      await run();
+    } catch (e) {
+      this.backupMsg.set(id, errMsg(e));
+    } finally {
+      this.backupBusy = false;
+    }
+    if (!this.visible) return;
+    this.rescued = await this.host.cloud.listRescued().catch(() => [] as Rescued[]);
+    this.renderLists();
+    const card = this.body.querySelector<HTMLElement>(`#${id}`)?.closest('.hub-backup');
+    (card?.querySelector<HTMLButtonElement>('.btn.primary') ?? this.body.querySelector<HTMLElement>('.hub-tools .hub-search'))?.focus();
   }
 
   /** „Zahodit“ asks in the card: the buttons replaced by the question, „Zpět“ focused (the safe choice). */

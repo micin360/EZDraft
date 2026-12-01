@@ -12,7 +12,7 @@
  * never the rest of the user's Drive. It is a non-sensitive scope (no Google verification needed).
  */
 import { cloudConfig } from './config';
-import { firebase } from './firebase';
+import { firebase, requestCacheClear } from './firebase';
 import { isTauri } from '../fileio';
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
@@ -144,6 +144,8 @@ export async function signOutUser() {
   await fb.A.signOut(fb.auth);
   saveTokens(null);
   remember(false);
+  // The account's documents cached by Firestore on this device go at the next start (#63 follow-up).
+  requestCacheClear();
 }
 
 // ------------------------------------------------------------------ desktop OAuth (PKCE + loopback)

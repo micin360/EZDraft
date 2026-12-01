@@ -610,6 +610,9 @@ const cloud = new CloudController({
   // A file's location; without one, an own shared project's backup (F6b).
   locKey: () => store.locKey ?? writer.key(),
   currentFile: () => store.currentFile() ?? writer.file(),
+  // Sharing of a colleague's project ended (#60): its content stays open, unsaved (asked before it is
+  // closed, kept by the window's backup) until the user saves it.
+  keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
   saveConflictCopy: async (p, why) => {
     const kept = await saveConflictCopyFile(p, why);
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
@@ -628,9 +631,12 @@ syncQueue.subscribe((s) => {
     ? s.pending
       ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
       : '⏸ Offline – pracujete lokálně'
-    : s.pending
-      ? `⏳ Odesílám ${s.pending} ${s.pending === 1 ? 'změnu' : s.pending < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
-      : '';
+    : s.pending > s.waiting
+      ? `⏳ Odesílám ${s.pending - s.waiting} ${s.pending - s.waiting === 1 ? 'změnu' : s.pending - s.waiting < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
+      : s.waiting
+        ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59).
+          `⏸ ${s.waiting} ${s.waiting === 1 ? 'změna čeká' : s.waiting < 5 ? 'změny čekají' : 'změn čeká'} – odešlou se, až bude projekt otevřený s právem úprav`
+        : '';
   el.textContent = text;
   el.hidden = !text;
   el.title = s.lastError ?? '';
@@ -683,7 +689,30 @@ const hub = new ProjectsHub({
   restoreBackup: (id) => restoreBackup(id),
   downloadBackup: (id) => downloadBackup(id),
   discardBackup: (id, at) => backups.discard(id, at),
+  openRescued: async (pid) => {
+    if (!(await beforeSwitch())) return null;
+    const r = await cloud.rescuedProject(pid);
+    if (!r) return 'Zachráněnou verzi se nepodařilo načíst.';
+    keepUnsaved(r.project, r.title, false);
+    return null;
+  },
 });
+
+/**
+ * A colleague's shared project whose sharing ended (#60): its content stays open, unsaved (asked
+ * before it is closed, kept by the window's backup) until the user saves it. `replace` = it is the
+ * open project already (only marked unsaved), otherwise it is loaded.
+ */
+function keepUnsaved(p: Project, title: string, replace: boolean) {
+  if (!replace) {
+    opener.loadShared(p, title);
+    hub.hide();
+    showView(state.view);
+  }
+  state.dirty = store.loc.kind === 'memory';
+  updateTitle();
+  scheduleAutosave();
+}
 
 function projectName(): string {
   return cloud.isGuest ? (cloud.info?.title ?? store.name) : store.name;

@@ -24,6 +24,8 @@ export interface Peer extends PresenceInfo {
 
 export interface TransportHandlers {
   update(u: Uint8Array): void;
+  /** The account's role as the server has it now (reported while connecting; optional). */
+  role?(r: 'owner' | 'editor' | 'viewer'): void;
   peers(p: Peer[]): void;
   status(s: 'online' | 'offline' | 'error', message?: string): void;
 }
@@ -37,6 +39,34 @@ export interface Transport {
   /** Outbox transports: local updates go to the sync queue, which delivers them with sendBatch. */
   readonly queued?: boolean;
   sendBatch?(items: { id: string; update: Uint8Array }[]): Promise<void>;
+}
+
+/**
+ * The shared copy no longer exists on the server (sharing ended). Only this error lets a session
+ * forget the local copy and queue of a project (#60) – never a denied read, which may mean that the
+ * owner just switched the link off for a while, nor a lost connection.
+ */
+export class SharedGoneError extends Error {
+  constructor(msg = 'Sdílený projekt neexistuje nebo byl smazán (sdílení skončilo).') {
+    super(msg);
+    this.name = 'SharedGoneError';
+  }
+}
+
+/** The owner changed this account's role since the session was opened (cached role): reopen with it. */
+export class RoleChangedError extends Error {
+  constructor(readonly role: 'owner' | 'editor' | 'viewer') {
+    super('Vlastník změnil vaše oprávnění k projektu.');
+    this.name = 'RoleChangedError';
+  }
+}
+
+/** The project exists, but this account may not open it now (link switched off). Nothing is forgotten. */
+export class NoAccessError extends Error {
+  constructor(msg = 'K projektu teď nemáte přístup – vlastník sdílení odkazem vypnul. Vaše místní kopie zůstává v zařízení.') {
+    super(msg);
+    this.name = 'NoAccessError';
+  }
 }
 
 export const PEER_COLORS = ['#e5484d', '#3e8ef7', '#30a46c', '#d6409f', '#f5a524', '#8e4ec6', '#12a594', '#e5734d'];

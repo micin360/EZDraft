@@ -28,7 +28,7 @@ import {
 import { DriveAuthError } from './cloud/auth';
 import { workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
-import { db, deleteDocs, getDoc, putDoc } from './local/db';
+import { currentAccount, db, deleteDocs, driveItem, getDoc, itemForAccount, putDoc } from './local/db';
 import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
@@ -372,7 +372,7 @@ async function newestOnDevice(fileId: string, write = true): Promise<{ content?:
   // A read-only window (D-071) writes nothing: the window that edits the project queues it.
   if (found.queue && write) {
     try {
-      await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: found.content!, timestamp: Date.now(), attempts: 0 });
+      await db.sync_queue.add(driveItem(fileId, found.content!));
     } catch {
       /* storage full: still shown and kept as unsent (the base and the copy stay), saved again later */
     }
@@ -503,6 +503,16 @@ function withoutShare(content: string): string {
   return JSON.stringify(o);
 }
 
+/**
+ * The Drive snapshots of a file the account may deliver, oldest first (its own and those without an
+ * account – one line of saves, G4 C1). Throws when the queue can't be read (the delivery is retried).
+ */
+async function driveQueued(fileId: string, acc: string | null): Promise<QueueItem[]> {
+  return (await db.sync_queue.where('key').equals(fileId).toArray())
+    .filter((i) => i.kind === 'drive-save' && itemForAccount(i, acc))
+    .sort((a, b) => a.seq! - b.seq!);
+}
+
 /** Newest queued Drive snapshot of a file and the device copy (read inside a transaction). */
 async function driveState(fileId: string) {
   const pending = (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => i.kind === 'drive-save');
@@ -528,7 +538,7 @@ const SAVE_IN_FLIGHT_MS = 10_000;
  */
 async function requeueLostSave(fileId: string, copy: { content?: string; updatedAt: number } | undefined): Promise<boolean> {
   if (!copy?.content || Date.now() - copy.updatedAt < SAVE_IN_FLIGHT_MS) return false;
-  await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: copy.content, timestamp: Date.now(), attempts: 0 });
+  await db.sync_queue.add(driveItem(fileId, copy.content));
   return true;
 }
 
@@ -575,7 +585,7 @@ async function recordDriveMerge(
       const now = Date.now();
       await db.docs.put({ key: `base:drive:${fileId}`, content: remote, version: remoteVersion, updatedAt: now });
       await db.docs.put({ key: `cache:drive:${fileId}`, content: merged, updatedAt: now });
-      return (await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: merged, timestamp: now, attempts: 0 })) as number;
+      return (await db.sync_queue.add(driveItem(fileId, merged, now))) as number;
     });
   } catch {
     return null;
@@ -945,7 +955,7 @@ export class ProjectStore {
           await putDoc({ key: `cache:drive:${loc.fileId}`, content });
           // … and goes to Drive through the outbox (retried until delivered). Not stored there =
           // not saved anywhere: shown as unsaved and saved again with the next change.
-          if (!(await this.queue.enqueue('drive-save', loc.fileId, content, true))) {
+          if (!(await this.queue.enqueue('drive-save', loc.fileId, content, true, currentAccount() ?? undefined))) {
             throw new DeviceStorageError();
           }
           this.fileWritten(loc, content);
@@ -1324,8 +1334,19 @@ export class ProjectStore {
   async deliverQueued(items: QueueItem[]) {
     const last = items[items.length - 1];
     const fileId = last.key;
+    // Another account's snapshots wait for it (the queue hands over one account's items at a time).
+    if (!itemForAccount(last, currentAccount())) throw new NotReady('Uložení jiného účtu – odešle se, až se přihlásí.');
     const L = this.locks;
-    if (!L) return this.deliverDrive(fileId, last.payload as string, true);
+    if (!L) {
+      // One line of saves per file (G4 C1): the newest the account may deliver; the older ones with it.
+      const acc = currentAccount();
+      const queued = await driveQueued(fileId, acc);
+      const newest = queued[queued.length - 1];
+      if (!newest) return; // delivered meanwhile (with an earlier group)
+      await this.deliverDrive(fileId, newest.payload as string, true);
+      await db.sync_queue.bulkDelete(queued.map((i) => i.seq!)).catch(() => undefined);
+      return;
+    }
     const key = `drive:${fileId}`;
     // Busy (another window delivers or opens it): tried later – the rest of the outbox is not held up.
     const ran = await L.tryIo(key, async () => {
@@ -1335,12 +1356,16 @@ export class ProjectStore {
       const mine = L.holds(key) && this.driveKey === key && this.lockState === 'own';
       if (!L.holds(key) && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.');
       // Decided under the lock: what is queued NOW (delivered or replaced meanwhile).
-      const newest = (await this.queue.pendingFor('drive-save', fileId)).pop();
+      // One line of saves per file for the signed-in account: its own snapshots and those without an
+      // account together – only the newest is uploaded, the older ones go with it (G4 C1).
+      const acc = currentAccount();
+      const mineQueued = await driveQueued(fileId, acc);
+      const newest = mineQueued[mineQueued.length - 1];
       if (!newest) return;
       await this.deliverDrive(fileId, newest.payload as string, mine);
       // Delivered: removed still under the lock (an opening window must not take them for unsent),
       // a newer item than the ones handed over too.
-      await db.sync_queue.bulkDelete([...items.map((i) => i.seq!), newest.seq!]).catch(() => undefined);
+      await db.sync_queue.bulkDelete([...items.map((i) => i.seq!), ...mineQueued.map((i) => i.seq!)]).catch(() => undefined);
     });
     if (!ran) throw new NotReady('Projekt se právě odesílá nebo otevírá v jiném okně.');
   }
@@ -1595,7 +1620,7 @@ export class ProjectStore {
         content = now.content;
         if (write) {
           try {
-            await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: content, timestamp: Date.now(), attempts: 0 });
+            await db.sync_queue.add(driveItem(fileId, content));
           } catch {
             /* storage full: still shown, the copy stays */
           }

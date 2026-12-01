@@ -17,7 +17,7 @@ import { cloudConfig } from './config';
 import { CloudUser, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
-import { clientId, colorFor, LocalTransport, Peer } from './transport';
+import { clientId, colorFor, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
 import {
   CloudProjectInfo,
   createCloudProject,
@@ -32,7 +32,8 @@ import {
   shareLink,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
-import { db, deleteDocs, getDoc, putDoc } from '../local/db';
+import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, type QueueItem } from '../local/db';
+import { syncQueue } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
 import { MenuItem, showContextMenu } from '../contextmenu';
@@ -53,6 +54,12 @@ export interface CloudHost {
   /** Owner started / ended sharing: store it in the project (it is then autosaved). */
   setShare(share: { pid: string; owner: string } | null): void;
   openHub(): void;
+  /**
+   * Sharing of a colleague's project ended: `p` (with the edits that were never sent) stays open as an
+   * unsaved project – `replace` = it is the open project already (only marked unsaved), otherwise it is
+   * loaded.
+   */
+  keepUnsaved(p: Project, title: string, replace: boolean): void;
   /** Keeps a version that can't be merged automatically as a separate project; true = really kept. */
   saveConflictCopy(p: Project, why?: string): Promise<boolean>;
   /** Key of the open project's location (`local:<path>`, `drive:<id>`); none in memory (F6b). */
@@ -75,6 +82,9 @@ export interface CloudHost {
 }
 
 const CANVAS_COLS: readonly CanvasCollection[] = ['bpos', 'btype'];
+
+/** A shared project's id: a Firestore document id without ':' or '/' (they would reach other local keys). */
+const SHARED_PID = /^[A-Za-z0-9_-]{1,100}$/;
 
 /** Why the owner's file was kept as a conflict copy (F6b). */
 const BOTH_CHANGED = 'Vaše verze ze souboru projektu se liší od sdílené kopie – od poslední synchronizace se změnily obě, nebo soubor pochází z jiného zařízení či zálohy – a nešla automaticky spojit.';
@@ -252,16 +262,21 @@ export class CloudController {
       await this.startLocal(room, params.has('host'));
       return;
     }
-    if (cloudConfig && wasSignedIn()) await this.watch();
+    if (cloudConfig && wasSignedIn()) await this.watch(true);
+    // No sign-in to restore: the earlier versions' data belongs to nobody (#63, decided once).
+    else claimLegacy(null);
   }
 
-  private async watch() {
+  /** `restoring` = started for the persistent sign-in at start-up (not an interactive sign-in). */
+  private async watch(restoring = false) {
     if (this.watching) return;
     this.watching = true;
     let first = true;
     try {
       await watchUser((u) => {
-        this.user = u;
+        // The account restored at start-up owns the earlier versions' data – decided once (#63).
+        if (first && restoring) claimLegacy(u?.uid ?? null);
+        this.setUser(u);
         this.renderAccount();
         this.renderStatus();
         if (u && first) void this.reconnect();
@@ -270,6 +285,87 @@ export class CloudController {
     } catch (e) {
       this.setStatus('error', errMsg(e));
     }
+  }
+
+  /**
+   * The signed-in account. Another account now (signed in / out here, in another window, or another account picked when
+   * signing in again): the previous account's session ends and an opening still running becomes stale –
+   * nothing of it may continue under the new one (G4 F1). A local room (no account data) stays.
+   */
+  private setUser(u: CloudUser | null) {
+    const changed = (u?.uid ?? null) !== (this.user?.uid ?? null);
+    this.user = u;
+    setCurrentAccount(u?.uid ?? null);
+    if (changed) syncQueue.accountChanged();
+    if (changed && !this.info?.local) void this.leave();
+  }
+
+  /** Cached share info + role of the account (an earlier version's row only for its owner, #63). */
+  private async cachedShare(uid: string, pid: string) {
+    const row = (await getDoc(shareKey(uid, pid))) ?? (ownsLegacy(uid) ? await getDoc(legacyShareKey(pid)) : undefined);
+    return row?.info as { info: CloudProjectInfo; role: Role } | undefined;
+  }
+
+  // ------------------------------------------------------------------ kept versions (#60, Hub)
+
+  /** Versions of colleagues' projects kept when their sharing ended – the signed-in account's only. */
+  async listRescued(): Promise<{ pid: string; title: string; at: number }[]> {
+    const uid = this.user?.uid;
+    if (!uid) return [];
+    try {
+      const prefix = goneKey(uid, '');
+      const rows = await db.docs.where('key').startsWith(prefix).toArray();
+      return rows
+        .filter((r) => r.state)
+        .map((r) => {
+          const info = r.info as { title?: string } | undefined;
+          return { pid: r.key.slice(prefix.length), title: info?.title || 'Sdílený projekt', at: r.updatedAt };
+        })
+        .sort((a, b) => b.at - a.at);
+    } catch {
+      return [];
+    }
+  }
+
+  /** A kept version as a project (shown as an unsaved one by the caller); null = gone or unreadable. */
+  async rescuedProject(pid: string): Promise<{ project: Project; title: string } | null> {
+    const uid = this.user?.uid;
+    if (!uid) return null;
+    const row = await getDoc(goneKey(uid, pid));
+    if (!row?.state) return null;
+    const eng = new SyncEngine();
+    try {
+      Y.applyUpdate(eng.doc, row.state);
+      if (eng.isEmpty()) return null;
+      const project = eng.read(newProject());
+      const title = (row.info as { title?: string } | undefined)?.title || 'Sdílený projekt';
+      if (!project.meta.title.trim()) project.meta.title = title;
+      return { project, title };
+    } catch {
+      return null;
+    } finally {
+      eng.doc.destroy();
+    }
+  }
+
+  /** Removes a kept version – only the one shown (`at`): false = it changed meanwhile (kept again). */
+  async discardRescued(pid: string, at: number): Promise<boolean> {
+    const uid = this.user?.uid;
+    if (!uid) return false;
+    const key = goneKey(uid, pid);
+    let done = false;
+    try {
+      await db.transaction('rw', db.docs, async () => {
+        const row = await db.docs.get(key);
+        if (row && row.updatedAt === at) {
+          await db.docs.delete(key);
+          done = true;
+        }
+      });
+    } catch {
+      return false;
+    }
+    return done;
   }
 
   /** Reopens the live copy of the open project (owner) or a colleague's project after a restart. */
@@ -324,9 +420,15 @@ export class CloudController {
       return (await listCloudProjects(this.user)).filter((p) => p.owner !== uid);
     } catch {
       try {
-        const rows = await db.docs.where('key').startsWith('share:').toArray();
+        // Only this account's rows (and an earlier version's, if they are its own) – never another's (#63).
+        const legacy = ownsLegacy(uid);
+        const rows = (await db.docs.where('key').startsWith('share:').toArray()).filter((r) =>
+          r.key.startsWith(`share:${uid}:`) || (legacy && !r.key.slice(6).includes(':')),
+        );
+        const seen = new Set<string>();
         return rows
           .map((r) => (r.info as { info: CloudProjectInfo } | undefined)?.info)
+          .filter((p) => !!p && !seen.has(p.id) && !!seen.add(p.id))
           .filter((p): p is CloudProjectInfo => !!p && p.owner !== uid);
       } catch {
         return [];
@@ -390,12 +492,12 @@ export class CloudController {
 
   // ------------------------------------------------------------------ sessions
 
-  private me() {
-    const uid = this.user?.uid ?? clientId;
+  private me(user: CloudUser | null = this.user) {
+    const uid = user?.uid ?? clientId;
     return {
       uid,
-      name: this.user?.name || getAuthor() || 'Host',
-      photo: this.user?.photo ?? null,
+      name: user?.name || getAuthor() || 'Host',
+      photo: user?.photo ?? null,
       color: colorFor(uid + clientId),
     };
   }
@@ -449,15 +551,64 @@ export class CloudController {
         else if (this.remoteReadError !== null && st === 'online') this.setStatus('error', REMOTE_READ_FAILED, this.remoteReadError);
         else this.setStatus(st, m);
       },
+      roleChanged: (role: Role) => {
+        if (!current()) return;
+        const pid = this.info?.pid;
+        const uid = this.user?.uid;
+        if (!pid || !uid || this.info?.local) return;
+        void this.reopenWithRole(pid, uid, this.info?.role === 'owner', role);
+      },
       gone: () => {
         if (!current()) return; // a stopped session's "deleted" must never end the current one
         const pid = this.info?.pid;
         const own = this.info?.role === 'owner';
+        const title = this.info?.title ?? '';
+        const uid = this.user?.uid; // the session's account (another account would have ended the session)
+        // The session's project is the open one (no other project loaded since): it keeps the content.
+        const showing = this.belongs();
+        const loads = this.loads;
+        const req = this.requests;
         void this.leave().then(() => {
-          if (pid) void this.sharedGone(pid, own);
+          if (pid && uid) void this.sharedGone(pid, uid, own, title, showing, () => this.loads === loads && this.requests === req && this.user?.uid === uid);
         });
       },
     };
+  }
+
+  /** Kept read-only while a session is reopened with another role (nothing typed in between is lost). */
+  private holdReadOnly = false;
+  /** Reopenings because of a changed role (pid -> times): never a loop. */
+  private roleReopens = new Map<string, number[]>();
+
+  /**
+   * The owner changed this account's role since the session was opened (#63 follow-up): the cached
+   * role follows the server's and the project is reopened with it. Read-only meanwhile – the reopened
+   * session replaces the shown content, so nothing may be typed in between (G4 C4).
+   */
+  private async reopenWithRole(pid: string, uid: string, own: boolean, role: Role) {
+    const now = Date.now();
+    const times = (this.roleReopens.get(pid) ?? []).filter((t) => now - t < 60_000);
+    if (times.length >= 3) {
+      this.setStatus('error', 'Oprávnění k projektu se nepodařilo ověřit – zkuste ho otevřít znovu.');
+      return;
+    }
+    this.roleReopens.set(pid, [...times, now]);
+    try {
+      const cached = await this.cachedShare(uid, pid);
+      if (cached) await putDoc({ key: shareKey(uid, pid), info: { info: cached.info, role } });
+    } catch {
+      /* the reopening asks the server anyway when online */
+    }
+    void notify(role === 'viewer' ? 'Vlastník vám u tohoto projektu nechal jen čtení. Vaše neodeslané úpravy počkají, až vám úpravy znovu povolí.' : 'Vlastník vám u tohoto projektu změnil oprávnění – projekt se znovu otevírá.');
+    this.holdReadOnly = true;
+    this.host.setReadOnly(true);
+    try {
+      await this.openCloud(pid, own);
+    } finally {
+      this.holdReadOnly = false;
+      const s = this.session;
+      this.host.setReadOnly(!!s && (s.role === 'viewer' || this.remoteApplyFailed));
+    }
   }
 
   async leave() {
@@ -485,7 +636,7 @@ export class CloudController {
     await s.stop().catch(() => undefined);
     this.cursors.clear();
     renderAvatars(this.presenceEl, []);
-    this.host.setReadOnly(false);
+    this.host.setReadOnly(this.holdReadOnly);
     this.host.stateChanged();
     this.renderStatus();
     this.renderAccount();
@@ -544,6 +695,12 @@ export class CloudController {
       void notify('Nejdřív se přihlaste účtem Google.');
       return false;
     }
+    // A shared project's id (Firestore auto id) – never anything else, e.g. from a project file: it is
+    // part of the local keys (G4 F2).
+    if (!SHARED_PID.test(pid)) {
+      void notify('Sdílený projekt má neplatný identifikátor – nelze ho otevřít.');
+      return false;
+    }
     const user = this.user;
     const req = ++this.requests; // before leave(): a later click wins even if its leave() ends first
     let loads = this.loads; // before leave(): a project loaded while leaving makes this opening stale
@@ -559,28 +716,30 @@ export class CloudController {
     let copied = false;
     try {
       // Share info: from the server when possible, otherwise the cached copy (offline).
-      const cached = (await getDoc(`share:${pid}`))?.info as { info: CloudProjectInfo; role: Role } | undefined;
+      const cached = await this.cachedShare(user.uid, pid);
       let info: CloudProjectInfo;
       let role: Role;
       try {
         if (!connectivity.online) throw new Error('offline');
         ({ info, role } = await joinCloudProject(user, pid));
-        await putDoc({ key: `share:${pid}`, info: { info, role } });
+        await putDoc({ key: shareKey(user.uid, pid), info: { info, role } });
       } catch (e) {
-        if (/neexistuje|smazán|vypnul|přístup/.test(errMsg(e))) throw e;
+        // Gone / no access: decided by the server. Anything else (offline, a lost connection): the cached copy.
+        if (e instanceof SharedGoneError || e instanceof NoAccessError) throw e;
         if (!cached) throw new Error('Jste offline a tento sdílený projekt zatím v zařízení uložený není.');
         ({ info, role } = cached);
       }
       if (!live()) return false;
 
       let mine: CollabSession | null = null;
-      s = new CollabSession(new FirestoreTransport(pid, user, role !== 'viewer'), role, this.me(), this.events(() => mine), pid);
+      // The account the opening started with – for the transport, the role and the local data alike.
+      s = new CollabSession(new FirestoreTransport(pid, user, role !== 'viewer'), role, this.me(user), this.events(() => mine), pid);
       mine = s;
       this.session = s;
       this.sessionLoads = loads;
       this.loaded = false;
       this.info = { pid, title: info.title, role, link: info.link, local: false, ownerName: info.ownerName };
-      this.host.setReadOnly(role === 'viewer');
+      this.host.setReadOnly(role === 'viewer' || this.holdReadOnly);
 
       // Own project: the "canvas unknown" marks are read alongside the local copy (no extra wait).
       const gen = this.markGen.get(pid) ?? 0;
@@ -651,6 +810,8 @@ export class CloudController {
       }
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
+      if (s.adoptedRescue && this.session === s)
+        void notify('Vaše úpravy, které se uchovaly, když sdílení tohoto projektu nebylo dostupné, se vrátily do projektu – kolegům se odešlou po připojení.');
       // Records only the open project had (a conflict copy, K1c; the file's list) go to collaborators now.
       if ((copied || own) && this.session === s && this.canSend) s.pushData(this.host.project());
       // Collaborators' changes shown during the opening: now the file follows them (D-034).
@@ -669,8 +830,18 @@ export class CloudController {
       // A stale opening never touches the newer session or the project open now.
       if (!live()) return this.stale(s);
       await this.leave();
-      if (dropCopy) await deleteDocs(`y:${pid}`);
-      if (/neexistuje|smazán/.test(errMsg(e))) await this.sharedGone(pid, own);
+      if (dropCopy) await deleteDocs(copyKey(user.uid, pid));
+      // Only a project that no longer exists is forgotten (#60) – what this device kept of it is opened
+      // instead (the user wanted to open it). No access now = nothing forgotten.
+      // Another role than the cached one (the server was not reachable for the share info): reopened with it.
+      if (e instanceof RoleChangedError) {
+        void this.reopenWithRole(pid, user.uid, own, e.role);
+        return false;
+      }
+      if (e instanceof SharedGoneError) {
+        // `loads` of this opening (live()): a project loaded while it was leaving is never replaced.
+        await this.sharedGone(pid, user.uid, own, '', false, () => this.loads === loads && this.requests === req && this.user?.uid === user.uid);
+      }
       else void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
       return false;
     }
@@ -827,15 +998,65 @@ export class CloudController {
     return this.syncIO;
   }
 
-  /** The shared copy no longer exists on the server. */
-  private async sharedGone(pid: string, own: boolean) {
-    await CollabSession.forget(pid);
+  /**
+   * The shared copy no longer exists on the server. Owner: the file has the project – the local copy is
+   * forgotten. Guest (#60): the local copy and the unsent queue are kept as `gone:<uid>:<pid>` first (nothing
+   * is forgotten when that fails) and shown as an unsaved project – `showing` = the session's project is
+   * the open one (changed in place), otherwise it is loaded (an opening the user asked for); only while
+   * `still()` holds (no other project loaded or opened meanwhile, D-033) – otherwise it stays stored.
+   */
+  private async sharedGone(pid: string, uid: string, own: boolean, title = '', showing = false, still: () => boolean = () => false) {
     if (own) {
+      await CollabSession.forget(pid, uid);
       // Sharing ended elsewhere – keep working with the project file (only if it is still open).
       if (this.host.project().share?.pid === pid) this.host.setShare(null);
-    } else {
-      void notify('Sdílení tohoto projektu skončilo (vlastník ho ukončil). Vaše místní kopie zůstává otevřená – uložit si ji můžete přes Soubor → Uložit jako.');
+      return;
     }
+    const cached = await this.cachedShare(uid, pid);
+    const before = (await getDoc(goneKey(uid, pid)))?.info as { title?: string } | undefined;
+    const name = title || cached?.info?.title || before?.title || 'Sdílený projekt';
+    let state: Uint8Array | null;
+    try {
+      state = await CollabSession.rescue(pid, uid, name);
+    } catch {
+      void notify('Sdílení tohoto projektu skončilo (vlastník ho ukončil). Vaše neodeslané úpravy se nepodařilo zachránit do nového úložiště, proto zůstávají v zařízení beze změny. Otevřený projekt si uložte přes Soubor → Uložit jako.');
+      return;
+    }
+    await CollabSession.forget(pid, uid);
+    let kept: Project | null = null;
+    if (state) {
+      const eng = new SyncEngine();
+      try {
+        Y.applyUpdate(eng.doc, state);
+        // Edits without the document they belong to (its base was only on the server) show nothing.
+        // The open project (showing) is never replaced: what is typed there now is newer (G4 C4).
+        if (!eng.isEmpty()) kept = showing ? this.host.project() : eng.read(newProject());
+      } catch {
+        kept = null; // unreadable: it stays stored in gone:<pid>
+      } finally {
+        eng.doc.destroy();
+      }
+    }
+    let shown = false;
+    if (kept && still()) {
+      try {
+        this.host.keepUnsaved(kept, name, showing);
+        shown = true;
+      } catch {
+        /* stays stored in gone:<pid> */
+      }
+    }
+    // Never opened on this device (no cached info, nothing kept): maybe just a wrong link (G4 F5).
+    const ended = cached || title || state ? `Sdílení projektu „${name}“ skončilo (vlastník ho ukončil).` : 'Sdílený projekt neexistuje – sdílení skončilo, nebo odkaz není platný.';
+    void notify(
+      shown
+        ? `${ended} Vaše verze projektu – včetně úprav, které se nestihly odeslat – je otevřená jako neuložený projekt. Uložte si ji přes Soubor → Uložit jako.`
+        : state
+          ? `${ended} Vaše verze projektu zůstala uložená v tomto zařízení – otevře se jako neuložený projekt, když sdílený odkaz otevřete znovu.`
+          : showing
+            ? `${ended} Projekt zůstává otevřený – uložit si ho můžete přes Soubor → Uložit jako.`
+            : ended,
+    );
   }
 
   /** Owner: share the open project (creates the temporary live copy in Firestore). */
@@ -875,15 +1096,23 @@ export class CloudController {
     );
     if (!ok) return;
     const pid = info.pid;
+    const uid = this.user?.uid;
+    if (!uid) return;
+    // The live copy is deleted first: only then are the project's share and the local copy dropped –
+    // a failure leaves everything as it was (#60).
+    if (!connectivity.online) return void notify('Ukončit sdílení jde jen s připojením k internetu – živá kopie se musí smazat z Firebase.');
+    await this.leave();
     try {
-      await this.leave();
-      this.host.setShare(null);
-      await CollabSession.forget(pid);
       await deleteCloudProject(pid);
-      if (this.dlg.open) this.dlg.close();
     } catch (e) {
-      void notify(`Ukončení sdílení se nepodařilo dokončit.\n${errMsg(e)}`);
+      void notify(`Ukončení sdílení se nepodařilo dokončit – sdílení dál trvá.\n${errMsg(e)}`);
+      void this.reconnect();
+      return;
     }
+    // Only the project whose sharing ended – another one may have been opened during the deletion (D-033).
+    if (this.host.project().share?.pid === pid) this.host.setShare(null);
+    await CollabSession.forget(pid, uid);
+    if (this.dlg.open) this.dlg.close();
   }
 
   // ------------------------------------------------------------------ UI
@@ -963,7 +1192,7 @@ export class CloudController {
 
   private async doSignIn() {
     try {
-      this.user = await signIn();
+      this.setUser(await signIn());
       this.renderAccount();
       await this.watch();
     } catch (e) {
@@ -972,9 +1201,13 @@ export class CloudController {
   }
 
   private async doSignOut() {
+    // Unsent changes of this account wait for it (never sent under another, #63) – said before signing out.
+    const uid = this.user?.uid ?? null;
+    const unsent = uid ? (await db.sync_queue.toArray().catch(() => [] as QueueItem[])).filter((i) => itemForAccount(i, uid)).length : 0;
+    if (unsent && !(await ask(`Máte ${unsent} ${unsent === 1 ? 'změnu, která se ještě neodeslala' : unsent < 5 ? 'změny, které se ještě neodeslaly' : 'změn, které se ještě neodeslaly'}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte. Odhlásit se?`))) return;
     await this.leave();
     await signOutUser().catch(() => undefined);
-    this.user = null;
+    this.setUser(null);
     this.host.stateChanged();
     this.renderAccount();
   }
