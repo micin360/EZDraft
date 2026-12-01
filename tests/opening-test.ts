@@ -39,6 +39,8 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 type DFile = { content: string; version: number; uploads: string[]; gone?: boolean };
 const drive = new Map<string, DFile>();
 let driveOffline = false;
+/** Opening a Drive file waits for it (test-only: a request that hangs). */
+let openGate: Promise<void> | null = null;
 const io: DriveIO = {
   version: async (id) => String(drive.get(id)!.version),
   read: async (id) => drive.get(id)!.content,
@@ -50,6 +52,7 @@ const io: DriveIO = {
     return { version: String(f.version) };
   },
   open: async (id) => {
+    if (openGate) await openGate;
     if (driveOffline) throw new Error('offline');
     const f = drive.get(id)!;
     if (f.gone) throw new DriveGone();
@@ -74,11 +77,15 @@ const ls = new FakeStorage();
 let gapHook: (() => Promise<void> | void) | null = null;
 /** Holds a backup lock request until opened (test-only: a write waits for a new backup's lock). */
 let backupLockGate: { prefix: string; open: Promise<void> } | null = null;
+/** Requests of a lock of exactly this name (after `skip` of them) wait until opened (test-only). */
+let lockGate: { name: string; open: Promise<void>; skip?: number } | null = null;
 function gapLocks(api: LockApi): LockApi {
   return {
     query: () => api.query(),
     request: async (name, opts, cb) => {
       if (backupLockGate && name.startsWith(`aidraft:backup:${backupLockGate.prefix}`)) await backupLockGate.open;
+      if (lockGate && name === lockGate.name && lockGate.skip) lockGate.skip--;
+      else if (lockGate && name === lockGate.name) await lockGate.open; // every request until the test opens it
       const v = await api.request(name, opts, cb);
       if (name.startsWith('aidraft:io:') && gapHook) {
         const h = gapHook;
@@ -193,6 +200,20 @@ const slot = (x: Win) => {
 };
 const locOf = (d: BackupData | null) => (d?.loc && 'fileId' in (d.loc as object) ? `drive:${(d.loc as { fileId: string }).fileId}` : (d?.loc as { kind?: string } | undefined)?.kind ?? null);
 
+async function crashedWith(name: string, fileId: string, typed: string) {
+  const A = win(name);
+  await A.backups.start();
+  await A.opener.openDrive({ id: fileId, name: `${fileId}.aidraft.json` });
+  A.type(typed);
+  await A.fire();
+  // Saving failed: the change is in the backup only (pending).
+  const raw = slot(A)!;
+  ls.setItem(slotKey(A.backups.id!), JSON.stringify({ ...raw, pending: true }));
+  await db.sync_queue.clear();
+  A.store.set({ kind: 'memory' }, 'konec'); // no autosave left running in the "crashed" window
+  hub.crash(name);
+  return A.backups.id!;
+}
 // ==================================================================== #36 – the moment between binding and loading
 {
   const A = win('A');
@@ -251,6 +272,7 @@ const locOf = (d: BackupData | null) => (d?.loc && 'fileId' in (d.loc as object)
   await A.opener.openDrive({ id: 'dE2', name: 'E2.aidraft.json' });
   await wait(0);
   eq('B2: unreadable content – E1 bound and shown again, E2’s lock released, reported', [A.store.locKey, texts(A.w.shown), hub.holder(lockName.edit('drive:dE2')), A.w.notes.length], ['drive:dE1', ['E jedna'], undefined, 1]);
+  eq('B2b: E1 stays editable here (its lock)', [A.store.lockState, hub.holder(lockName.edit('drive:dE1'))], ['own', 'A3']);
 }
 
 // ==================================================================== midSwitch / pending (unit)
@@ -347,8 +369,10 @@ const locOf = (d: BackupData | null) => (d?.loc && 'fileId' in (d.loc as object)
   onDrive('dR2', proj('R2', 'v souboru'));
   await A.opener.openDrive({ id: 'dR2', name: 'R2.aidraft.json' });
   A.type('neodesláno');
+  await A.store.save(); // in the device copy and the outbox (offline)
   await A.fire();
-  const own = ls.getItem(slotKey(A.backups.id!));
+  const ownId = A.backups.id!;
+  const own = ls.getItem(slotKey(ownId));
   // The page is reloaded: the same session (hint), the previous page still holds its locks a moment.
   const B = win('R2b', session);
   B.w.shown = proj('Ukázka', 'ukázka');
@@ -360,9 +384,72 @@ const locOf = (d: BackupData | null) => (d?.loc && 'fileId' in (d.loc as object)
   hub.crash('R2');
   const res = await restoring;
   driveOffline = false;
-  eq('R2: the own backup reopened', [res.r, B.backups.id, session.getItem(WINDOW_HINT)], [true, JSON.parse(own!).backupId ? B.backups.id : B.backups.id, B.backups.id]);
-  eq('R2b: the own backup was not replaced by the sample while restoring', ls.getItem(slotKey(B.backups.id!)) === own || texts(slot(B)?.project).includes('neodesláno'), true);
+  eq('R2: the own backup reopened (its project, the same backup)', [res.r, B.backups.id, texts(B.w.shown)], [true, ownId, ['v souboru', 'neodesláno']]);
+  eq('R2b: the own backup byte for byte as before (nothing written while restoring)', ls.getItem(slotKey(ownId)), own);
   eq('R2c: the sample text written nowhere', Object.values(ls.snapshot()).some((v) => v.includes('psáno do ukázky')), false);
+  await db.sync_queue.clear();
+}
+{
+  // R3: the restore at startup hangs (Drive doesn't answer); the user opens another project meanwhile –
+  // the own backup is let go at once (stays as it was) and the new project is backed up right away
+  const session = new FakeStorage();
+  const A = win('R3', session);
+  await A.backups.start();
+  onDrive('dR3', proj('R3', 'R3 soubor'));
+  await A.opener.openDrive({ id: 'dR3', name: 'R3.aidraft.json' });
+  A.type('R3 v záloze');
+  await A.fire();
+  const ownId = A.backups.id!;
+  const own = ls.getItem(slotKey(ownId));
+  A.store.set({ kind: 'memory' }, 'konec'); // no autosave left running in the "crashed" window
+  const B = win('R3b', session);
+  let open!: () => void;
+  openGate = new Promise<void>((r) => (open = r));
+  const restoring = B.opener.restoreLast();
+  hub.crash('R3');
+  await wait(100);
+  await B.opener.openChosen(async () => ({ path: null, name: 'Jiny.aidraft.json', content: JSON.stringify(proj('Jiný', 'jiný projekt')) }));
+  B.type('píšu do jiného');
+  await B.fire();
+  await wait(0);
+  eq('R3: the other project is backed up while the restore still hangs', [B.backups.id !== ownId, texts(slot(B)?.project)], [true, ['jiný projekt', 'píšu do jiného']]);
+  openGate = null;
+  open();
+  const res = await restoring;
+  eq('R3b: the restore ends quietly (overtaken); the own backup byte for byte as it was, abandoned', [res.r, ls.getItem(slotKey(ownId)) === own, texts(B.w.shown)], ['stale', true, ['jiný projekt', 'píšu do jiného']]);
+  await db.sync_queue.clear();
+}
+{
+  // R4: Hub „Obnovit“ of a backup whose file is open in a live window: refused, the backup stays
+  onDrive('dR4', proj('R4', 'R4 soubor'));
+  const id = await crashedWith('R4', 'dR4', 'R4 neuloženo');
+  const raw = ls.getItem(slotKey(id));
+  const L = win('R4live');
+  await L.opener.openDrive({ id: 'dR4', name: 'dR4.aidraft.json' });
+  const C = win('R4c');
+  await C.backups.start();
+  const r = await C.opener.restoreBackup(id);
+  eq('R4: refused – the file is open in another window; nothing taken, the backup byte for byte', [r.msg?.includes('otevřený v jiném okně'), r.opened, hub.holder(lockName.backup(id)), ls.getItem(slotKey(id)) === raw], [true, null, null, true]);
+  await db.sync_queue.clear();
+}
+{
+  // R5: another project opened while the restored backup waits for its file's lock – the backup isn't taken over
+  onDrive('dR5', proj('R5', 'R5 soubor'));
+  const id = await crashedWith('R5', 'dR5', 'R5 neuloženo');
+  const raw = ls.getItem(slotKey(id));
+  await db.docs.delete('cache:drive:dR5');
+  driveOffline = true;
+  const B = win('R5b');
+  let open!: () => void;
+  lockGate = { name: lockName.edit('drive:dR5'), open: new Promise<void>((r) => (open = r)), skip: 1 }; // the opening's own request first, then claimLock's
+  const restoring = B.opener.restoreLast();
+  await wait(50);
+  B.attempts.supersede(); // Hub „Pokračovat“ (or another project opened)
+  lockGate = null;
+  open();
+  const res = await restoring;
+  driveOffline = false;
+  eq('R5: overtaken while claiming the lock – not taken over, the backup byte for byte, not marked unsaved', [res.r, B.backups.id !== id, ls.getItem(slotKey(id)) === raw, B.w.dirty], ['stale', true, true, false]);
   await db.sync_queue.clear();
 }
 
@@ -416,19 +503,6 @@ const locOf = (d: BackupData | null) => (d?.loc && 'fileId' in (d.loc as object)
 }
 
 // ==================================================================== D-077 – a Drive file that can't take the backup
-async function crashedWith(name: string, fileId: string, typed: string) {
-  const A = win(name);
-  await A.backups.start();
-  await A.opener.openDrive({ id: fileId, name: `${fileId}.aidraft.json` });
-  A.type(typed);
-  await A.fire();
-  // Saving failed: the change is in the backup only (pending).
-  const raw = slot(A)!;
-  ls.setItem(slotKey(A.backups.id!), JSON.stringify({ ...raw, pending: true }));
-  await db.sync_queue.clear();
-  hub.crash(name);
-  return A.backups.id!;
-}
 {
   onDrive('dD1', proj('D1', 'původní'));
   const id = await crashedWith('D1', 'dD1', 'jen v záloze');
@@ -491,6 +565,179 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   driveOffline = false;
   eq('D5: the device copy opened, the differing backup kept byte for byte', [res.r, texts(B.w.shown), ls.getItem(slotKey(id)) === kept, B.backups.id !== id], [true, ['kopie v zařízení'], true, true]);
   await db.sync_queue.clear();
+}
+
+{
+  // D3b: offline and the device storage unreadable – unsaved too (nothing replaces what may be queued)
+  onDrive('dD6', proj('D6', 'původní'));
+  await crashedWith('D6', 'dD6', 'D6 napsáno');
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dD6', payload: JSON.stringify(proj('D6', 'neodesláno')), timestamp: 6, attempts: 0 });
+  const before = JSON.stringify((await queued('dD6')).map((i) => i.payload));
+  driveOffline = true;
+  const B = win('D6b');
+  const tx = db.transaction.bind(db);
+  (db as unknown as { transaction: unknown }).transaction = () => Promise.reject(new Error('úložiště nedostupné'));
+  const res = await B.opener.restoreLast().finally(() => ((db as unknown as { transaction: unknown }).transaction = tx));
+  driveOffline = false;
+  eq('D3b: offline + device unreadable – opened unsaved, the outbox kept byte for byte', [res.r, B.store.loc.kind, B.w.dirty, JSON.stringify((await queued('dD6')).map((i) => i.payload)), res.note], [true, 'memory', true, before, detachedMessage('device', 'dD6')]);
+  await db.sync_queue.clear();
+}
+{
+  // D7: deleted on Drive, but this device has work not sent yet – opened as before (the unsent work shown)
+  onDrive('dD7', proj('D7', 'původní'));
+  await crashedWith('D7', 'dD7', 'D7 v záloze');
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dD7', payload: JSON.stringify(proj('D7', 'neodesláno D7')), timestamp: Date.now() + 1000, attempts: 0 });
+  drive.get('dD7')!.gone = true;
+  const B = win('D7b');
+  const res = await B.opener.restoreLast();
+  eq('D7: gone with unsent work on the device – bound as before, the unsent snapshot shown, no D-077 message', [res.r, B.store.locKey, texts(B.w.shown), res.note === detachedMessage('gone', 'dD7'), (await queued('dD7')).length], [true, 'drive:dD7', ['neodesláno D7'], false, 1]);
+  await db.sync_queue.clear();
+}
+{
+  // D8: opening a project gone from Drive from the Hub – reported, the open project stays
+  const A = win('D8');
+  onDrive('dD8a', proj('D8a', 'zůstává'));
+  onDrive('dD8', proj('D8', 'smazaný'));
+  drive.get('dD8')!.gone = true;
+  await A.opener.openDrive({ id: 'dD8a', name: 'dD8a.aidraft.json' });
+  await A.opener.openDrive({ id: 'dD8', name: 'dD8.aidraft.json' });
+  await wait(0);
+  eq('D8: a deleted file isn’t opened – reported, the previous project stays bound and editable, no lock left', [A.store.locKey, texts(A.w.shown), A.store.lockState, hub.holder(lockName.edit('drive:dD8')), /nejde najít/.test(A.w.notes[0] ?? '')], ['drive:dD8a', ['zůstává'], 'own', undefined, true]);
+}
+{
+  // TK: taking over editing (D-071) – what the other window saved can't be loaded: never edited here, lock free
+  onDrive('dTK', proj('TK', 'TK obsah'));
+  const N = win('TKn');
+  const O = win('TKo');
+  await N.opener.openDrive({ id: 'dTK', name: 'dTK.aidraft.json' });
+  await O.opener.openDrive({ id: 'dTK', name: 'dTK.aidraft.json' });
+  const r = await O.store.takeOver();
+  drive.get('dTK')!.content = '{ nic';
+  await db.docs.delete('cache:drive:dTK');
+  await db.docs.delete('base:drive:dTK');
+  const msg = await O.opener.reloadTakenOver('dTK', 'dTK');
+  const q = (await queued('dTK')).length;
+  O.type('O zastaralé');
+  await O.store.save();
+  eq('TK: not loaded – reported, read-only, the lock free, nothing of the older content queued', [r.ok, !!msg, O.store.readOnly, hub.holder(lockName.edit('drive:dTK')), (await queued('dTK')).length - q], [true, true, true, undefined, 0]);
+  // TK2: overtaken while reloading – quiet, the lock free
+  drive.get('dTK')!.content = JSON.stringify(proj('TK', 'TK znovu'));
+  const P = win('TKp');
+  await P.opener.openDrive({ id: 'dTK', name: 'dTK.aidraft.json' });
+  const r2 = await O.store.takeOver();
+  gapHook = () => O.attempts.supersede();
+  const msg2 = await O.opener.reloadTakenOver('dTK', 'dTK');
+  await wait(0);
+  eq('TK2: taking over overtaken – quiet, the lock free again', [r2.ok, msg2, hub.holder(lockName.edit('drive:dTK'))], [true, null, undefined]);
+  await db.sync_queue.clear();
+}
+{
+  // W1: BackupWriter – mid-switch: nothing written, tried again
+  let writes = 0;
+  let scheduled = 0;
+  const wr = new BackupWriter({
+    backups: {
+      write: async () => {
+        writes++;
+        return 'ok';
+      },
+    },
+    store: { readOnly: false, pending: false, loc: { kind: 'memory' }, name: 'P' } as never,
+    project: () => newProject(),
+    shown: () => newProject(),
+    dirty: () => false,
+    isGuest: () => false,
+    guestPid: () => null,
+    noteFile() {},
+    quotaFull() {},
+    attempts: { midSwitch: () => true, generation: 0 },
+    timers: { set: () => ++scheduled, clear() {} },
+  });
+  await wr.write();
+  eq('W1: mid-switch – not written, scheduled again', [writes, scheduled], [0, 1]);
+  // W2: held – skipped, written (scheduled) once released
+  const wr2 = new BackupWriter({
+    backups: {
+      write: async () => {
+        writes++;
+        return 'ok';
+      },
+    },
+    store: { readOnly: false, pending: false, loc: { kind: 'memory' }, name: 'P' } as never,
+    project: () => newProject(),
+    shown: () => newProject(),
+    dirty: () => false,
+    isGuest: () => false,
+    guestPid: () => null,
+    noteFile() {},
+    quotaFull() {},
+    attempts: { midSwitch: () => false, generation: 0 },
+    timers: { set: () => ++scheduled, clear() {} },
+  });
+  const release = wr2.hold();
+  await wr2.write();
+  const s0 = scheduled;
+  release();
+  release();
+  eq('W2: held – nothing written; released (twice) – scheduled once', [writes, scheduled - s0], [0, 1]);
+}
+{
+  // C3: a backup taken over and then let go by mistake stays this window's; let go twice – one new backup
+  const X = win('C3x');
+  await X.backups.start();
+  X.w.shown = proj('C3', 'c3');
+  X.w.dirty = true;
+  await X.writer.write();
+  const xId = X.backups.id!;
+  const session = X.session;
+  hub.crash('C3x');
+  const B = win('C3b', session);
+  const t = await B.backups.start();
+  t!.adopt();
+  t!.abandon();
+  await B.backups.write(JSON.parse(ls.getItem(slotKey(xId))!));
+  eq('C3: adopted, then abandon – no effect (the window keeps its backup and its lock)', [t!.own, B.backups.id, hub.holder(lockName.backup(xId))], [true, xId, 'C3b']);
+  const Y = win('C3y');
+  await Y.backups.start();
+  Y.w.shown = proj('C3y', 'y');
+  Y.w.dirty = true;
+  await Y.writer.write();
+  const yId = Y.backups.id!;
+  hub.crash('C3y');
+  const C = win('C3c', Y.session);
+  const t2 = await C.backups.start();
+  t2!.abandon();
+  await C.backups.write(JSON.parse(ls.getItem(slotKey(yId))!));
+  const id1 = C.backups.id;
+  t2!.abandon();
+  await C.backups.write(JSON.parse(ls.getItem(slotKey(yId))!));
+  eq('C3b: let go twice – the window stays in its one new backup', [id1 !== yId, C.backups.id], [true, id1]);
+}
+{
+  // DG: readDriveProject – 404 and a file in the trash are „gone“; other errors stay errors (fake fetch and
+  // a fake token, test-only – no request leaves the test)
+  const { readDriveProject, DriveError } = await import('../src/cloud/drive');
+  const realFetch = globalThis.fetch;
+  localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'test-token', exp: Date.now() + 3_600_000 }));
+  const answer = (status: number, body: unknown) => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
+  const tryWith = async (f: typeof fetch) => {
+    globalThis.fetch = f;
+    try {
+      await readDriveProject('x');
+      return 'ok';
+    } catch (e) {
+      return e instanceof DriveGone ? 'gone' : e instanceof DriveError ? `error ${e.status}` : 'other';
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  };
+  eq('DG: 404 -> gone; in the trash -> gone; 403 / 500 -> an error', [
+    await tryWith(answer(404, { error: { message: 'File not found' } })),
+    await tryWith(answer(200, { id: 'x', name: 'x.aidraft.json', trashed: true, modifiedTime: '2026-01-01T00:00:00Z' })),
+    await tryWith(answer(403, { error: { message: 'forbidden' } })),
+    await tryWith(answer(500, {})),
+  ], ['gone', 'gone', 'error 403', 'error 500']);
+  localStorage.removeItem('aidraft.google.tokens');
 }
 
 eq('no network request was made', network, 0);

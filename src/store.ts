@@ -1555,10 +1555,12 @@ export class ProjectStore {
   private bindDrive(r: DriveRead, still?: () => boolean, load?: (content: string) => void): string {
     if (still && !still()) throw new StaleOpen();
     this.set({ kind: 'drive', fileId: r.fileId, folderId: r.folderId }, r.name);
-    this.loadedFor(r.fileId, r.write);
     if (r.savedAt !== null) this.savedAt = r.savedAt;
     this.fileOpened(r.content);
     load?.(r.content);
+    // Editable only once its content is shown: not loaded = never edited (or saved) as this project –
+    // the lock is given up by the failed opening (D-040, D-071).
+    this.loadedFor(r.fileId, r.write);
     // What waited while the project was being opened here is delivered now (a merge reaches what is shown).
     if (r.write) this.queue.flushSoon();
     return r.content;

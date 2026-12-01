@@ -30,6 +30,7 @@ export class OpenAttempts {
     const gen = ++this.gen;
     const o: OpenAttempt = { project: this.d.project(), store: this.d.store.snapshot(), done: false, still: () => gen === this.gen, locKey: this.d.store.locKey };
     this.cur = o;
+    this.notify();
     return o;
   }
 
@@ -63,6 +64,22 @@ export class OpenAttempts {
   /** The project open now is the choice (Hub „continue“): an opening still running ends without loading. */
   supersede() {
     this.gen++;
+    this.notify();
+  }
+
+  private next: (() => void)[] = [];
+  /** `fn` runs once when the next opening begins (or the open project is chosen) – the current one is overtaken then. */
+  onNext(fn: () => void): () => void {
+    this.next.push(fn);
+    return () => {
+      this.next = this.next.filter((f) => f !== fn);
+    };
+  }
+
+  private notify() {
+    const fns = this.next;
+    this.next = [];
+    for (const fn of fns) fn();
   }
 
   /** Still the latest opening since now (Save as: another project opened meanwhile is never bound to the copy). */
@@ -253,10 +270,10 @@ export type Detached = 'damaged' | 'device' | 'gone';
 export function detachedMessage(why: Detached, title: string): string {
   const name = title || 'Bez názvu';
   if (why === 'device') {
-    return `Projekt „${name}“ z Google Disku teď nejde bezpečně otevřít: úložiště v zařízení nejde přečíst a mohly by se přepsat neodeslané změny. Otevřel jsem poslední zálohu jako neuložený projekt – na Disk se nic nezapíše. Uložte ji přes Soubor → Uložit jako, nebo projekt otevřete znovu z přehledu projektů, až úložiště půjde číst.`;
+    return `Projekt „${name}“ z Google Disku teď nejde bezpečně otevřít: úložiště v zařízení nejde přečíst a mohly by se přepsat neodeslané změny. Otevřel jsem poslední zálohu jako neuložený projekt – na Disk se nic nezapíše. Uložte ji přes Soubor → Uložit jako; dokud ji neuložíte, je jen v tomto okně a v záloze.`;
   }
   if (why === 'gone') {
-    return `Soubor projektu „${name}“ na Google Disku už není (byl smazán nebo přesunut do koše). Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapíše. Uložte ji přes Soubor → Uložit jako.`;
+    return `Soubor projektu „${name}“ na Google Disku nejde najít (byl smazán, je v koši, nebo k němu tento účet nemá přístup). Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapíše. Uložte ji přes Soubor → Uložit jako.`;
   }
   return `Soubor projektu „${name}“ na Google Disku není platný projekt (je poškozený nebo ho změnil jiný program). Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapíše. Uložte ji přes Soubor → Uložit jako.`;
 }
@@ -302,7 +319,7 @@ export class ProjectOpener {
         taken = null;
       }
       if (!taken) return { r: false, note: null };
-      const o = await this.openBackup(taken);
+      const o = await this.openBackup(taken, release);
       const note =
         o.r !== true ? null
         : o.detached ? detachedMessage(o.detached, taken.data.name || taken.info.title)
@@ -316,11 +333,23 @@ export class ProjectOpener {
   }
 
   /** Opens a backup taken over; adopts it when its project is open, otherwise lets it go (it stays as it was). */
-  async openBackup(t: Taken): Promise<BackupOpen> {
+  /**
+   * Opens a backup taken over; adopts it when its project is open, otherwise lets it go (it stays as it was).
+   * `release` ends holding the window's backup back: as soon as another project is opened meanwhile, the
+   * backup is let go at once and the window backs up that project (an opening that hangs – a network
+   * request, another window's lock – never stops the backup).
+   */
+  async openBackup(t: Taken, release?: () => void): Promise<BackupOpen> {
     let o: BackupOpen = { r: false, used: false, kept: false };
+    const run = this.openBackupData(t.data); // its opening begins right away (synchronously)
+    const off = this.h.attempts.onNext(() => {
+      t.abandon();
+      release?.();
+    });
     try {
-      o = await this.openBackupData(t.data);
+      o = await run;
     } finally {
+      off();
       if (o.r === true && !o.kept) t.adopt();
       else t.abandon();
     }
@@ -433,7 +462,7 @@ export class ProjectOpener {
         t.abandon();
         return { msg: null };
       }
-      const o = await this.openBackup(t);
+      const o = await this.openBackup(t, release);
       if (o.r !== true) return { msg: o.r === 'stale' ? null : 'Zálohu se nepodařilo otevřít.' };
       this.h.afterOpen();
       return { msg: null, opened: { ...o, data: t.data } };

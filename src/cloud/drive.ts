@@ -67,10 +67,10 @@ export class DriveError extends Error {
   }
 }
 
-/** The project file is gone from Drive (deleted, or in the trash) – not a network or sign-in failure. */
+/** The project file is gone from Drive (deleted, in the trash, or not available to this account: 404) – not a network or sign-in failure. */
 export class DriveGone extends Error {
   constructor() {
-    super('Google Disk: soubor projektu byl smazán nebo přesunut do koše.');
+    super('Google Disk: soubor projektu nejde najít (byl smazán, je v koši, nebo k němu tento účet nemá přístup).');
   }
 }
 
