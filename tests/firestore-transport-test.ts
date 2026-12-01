@@ -6,7 +6,7 @@
 //  #60: a denied read is "gone" only when the project is not in the account's lists any more.
 import './offline-setup';
 import * as Y from 'yjs';
-import { afterGetFromServer, bytes, failList, reads, store, unavailable } from './fakes/firebase';
+import { afterGetFromServer, bytes, failList, reads, rules, store, unavailable } from './fakes/firebase';
 import { FirestoreTransport, joinCloudProject } from '../src/cloud/firestore';
 import { clientId, NoAccessError, SharedGoneError, type TransportHandlers } from '../src/cloud/transport';
 
@@ -161,6 +161,14 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   await t.stop();
 }
 
+// G4 Z1: the project id deleted and created again by another account – sharing ended, nothing sent.
+{
+  store.set('projects/pRecreated', { owner: 'uIntruder', link: 'edit', visitors: [], stateVersion: '' });
+  const t = new FirestoreTransport('pRecreated', user, true, 'uOwner');
+  const err = await t.start({ update() {}, peers() {}, status() {} }, () => new Uint8Array()).then(() => null, (e: unknown) => e);
+  eq('Z1: another owner than the project was opened with – gone', err instanceof SharedGoneError, true);
+}
+
 // #63 follow-up: the role is reported as the server has it now.
 {
   store.set('projects/pRole', { owner: 'uOwner', link: 'view', visitors: ['u1'], stateVersion: '' });
@@ -238,6 +246,16 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   eq('#60 denied + check unreachable: not gone (join)', await join('p60deleted'), 'other');
   eq('#60 denied + check unreachable: not gone (session start)', await start('p60deleted'), 'other');
   failList.on = false;
+  // A visitor not in `visitors` (adding failed once), link switched off – earlier rules: taken for
+  // gone (as before); rules allowing a missing project to be read: no access, deleted = gone.
+  store.set('projects/p60novisit', { owner: 'uOwner', ownerName: 'Jan', link: 'off', visitors: [], title: 'Film', stateVersion: 'v0' });
+  eq('#60 not a visitor, link off, earlier rules: gone (as before)', await join('p60novisit'), 'gone');
+  rules.getMissing = true;
+  eq('#60 not a visitor, link off, rules published: no access (join)', await join('p60novisit'), 'noAccess');
+  eq('#60 not a visitor, link off, rules published: no access (session start)', await start('p60novisit'), 'noAccess');
+  eq('#60 deleted, rules published: gone (join)', await join('p60deleted'), 'gone');
+  eq('#60 deleted, rules published: gone (session start)', await start('p60deleted'), 'gone');
+  rules.getMissing = false;
   // Link on again: opened.
   store.set('projects/p60off', { ...store.get('projects/p60off')!, link: 'edit' });
   eq('#60 link on again: opened', await join('p60off'), 'joined');

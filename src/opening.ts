@@ -4,6 +4,7 @@
 import { newProject, normalizeProject, Project } from './types';
 import { parseFountain } from './fountain';
 import { isTauri, OpenedFile } from './fileio';
+import { currentAccount, legacyOwner } from './local/db';
 import { DeviceUnreadable, Location, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
 import { BackupData, Taken, WindowBackups } from './local/backup';
@@ -93,7 +94,7 @@ export class OpenAttempts {
 
 export interface BackupWriterHost {
   backups: Pick<WindowBackups, 'write'>;
-  store: Pick<ProjectStore, 'readOnly' | 'pending' | 'loc' | 'name'>;
+  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'pending' | 'loc' | 'name' | 'driveAccount'>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
   /** The open project object (state.project). */
@@ -201,8 +202,9 @@ export class BackupWriter {
 
   async write() {
     const h = this.h;
-    // A read-only window (D-071) never replaces the backup of the window that edits the project.
-    if (h.store.readOnly) return;
+    // A read-only window (D-071) never replaces the backup of the window that edits the project (one
+    // locked only by the account keeps its own backup – what was typed before the change, G4 C7).
+    if (h.store.lockReadOnly) return;
     if (this.showingSample && !h.dirty()) return;
     if (this.holds) {
       this.skipped = true;
@@ -221,6 +223,7 @@ export class BackupWriter {
       name: h.store.name,
       dirty: h.dirty(),
       guestPid: h.isGuest() ? h.guestPid() : null,
+      ...(h.store.loc.kind === 'drive' ? { uid: h.store.driveAccount } : {}),
       backupId: this.id,
       at: Date.now(),
       pending,
@@ -265,12 +268,15 @@ export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; d
  * holds no project, this device's storage can't be read (unsent changes could be replaced), or the file
  * is gone from Drive (deleted, in the trash).
  */
-export type Detached = 'damaged' | 'device' | 'gone';
+export type Detached = 'damaged' | 'device' | 'gone' | 'account';
 
 export function detachedMessage(why: Detached, title: string): string {
   const name = title || 'Bez názvu';
   if (why === 'device') {
     return `Projekt „${name}“ z Google Disku teď nejde bezpečně otevřít: úložiště v zařízení nejde přečíst a mohly by se přepsat neodeslané změny. Otevřel jsem poslední zálohu jako neuložený projekt – na Disk se nic nezapíše. Uložte ji přes Soubor → Uložit jako; dokud ji neuložíte, je jen v tomto okně a v záloze.`;
+  }
+  if (why === 'account') {
+    return `Záloha projektu „${name}“ z Google Disku patří jinému účtu, než je teď přihlášený (nebo nejste přihlášení). Otevřel jsem ji jako neuložený projekt – na Disk ani do kopie toho účtu se nic nezapíše. Uložte ji přes Soubor → Uložit jako, nebo se přihlaste tím účtem a projekt otevřete z Hubu.`;
   }
   if (why === 'gone') {
     return `Soubor projektu „${name}“ na Google Disku nejde najít (byl smazán, je v koši, nebo k němu tento účet nemá přístup). Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapíše. Uložte ji přes Soubor → Uložit jako.`;
@@ -306,12 +312,16 @@ export class ProjectOpener {
    * file is the source of truth; the backup is used when the file can't be read (or the project was never saved).
    * `note`: what to tell once the Hub is left.
    */
-  async restoreLast(): Promise<{ r: boolean | 'stale'; note: string | null }> {
+  async restoreLast(before?: () => Promise<void>): Promise<{ r: boolean | 'stale'; note: string | null }> {
     // The sample shown until now is not saved anywhere – its pending backup must not replace the
     // user's backup (or end up there bound to the user's file while it is being opened); nothing typed
     // into the sample (or opened meanwhile) is written into the window's backup until it is decided (#68).
     const release = this.h.writer.hold();
+    const gen = this.h.attempts.generation;
     try {
+      // E.g. the signed-in account being known first (D-080): held from the very start, so a project the
+      // user opens meanwhile is never replaced by the backup and nothing overwrites the backup (G4 C1).
+      if (before) await before().catch(() => undefined);
       let taken: Taken | null = null;
       try {
         taken = await this.h.backups.start();
@@ -319,6 +329,11 @@ export class ProjectOpener {
         taken = null;
       }
       if (!taken) return { r: false, note: null };
+      // Another project opened while waiting: it stays – the backup is let go as it was (in the Hub).
+      if (this.h.attempts.generation !== gen) {
+        taken.abandon();
+        return { r: 'stale', note: null };
+      }
       const o = await this.openBackup(taken, release);
       const note =
         o.r !== true ? null
@@ -361,6 +376,16 @@ export class ProjectOpener {
     let kept = false;
     let detached: Detached | null = null;
     const res = (r: boolean | 'stale', used = false): BackupOpen => ({ r, used, kept, detached });
+    /**
+     * The backup's Drive project is the signed-in account's: its `uid`, or for a backup of an earlier
+     * version (no `uid`) the account that owns the earlier data (none known = the signed-in one, as before).
+     */
+    const backupIsMine = () => {
+      const acc = currentAccount();
+      if (!acc) return false;
+      const owner = typeof data.uid === 'string' ? data.uid : (legacyOwner() ?? acc);
+      return owner === acc;
+    };
     /** Opened from the file: a backup with unsaved changes that differ from it is kept. */
     const fromFile = (content: string) => {
       const p = normalizeProject(JSON.parse(content));
@@ -385,7 +410,15 @@ export class ProjectOpener {
         this.h.load(fromFile(content));
         return res(true);
       }
-      if (loc.kind === 'drive') {
+      // A Drive project's backup of another account (or none signed in): never bound to its file (D-080).
+      // Without unsaved work it is not opened at all – it stays in the Hub for its account.
+      if (loc.kind === 'drive' && !backupIsMine()) {
+        if (!data.pending && !data.dirty) {
+          this.h.attempts.fail(o); // nothing bound or loaded: the open project stays as it was
+          return res(false);
+        }
+        detached = 'account';
+      } else if (loc.kind === 'drive') {
         // Loaded in the same step it is bound (#36). Its content isn't a project: the backup is opened unsaved (D-077).
         await store.openDrive(loc.fileId, name, o.still, (content) => {
           let p: Project;
@@ -417,6 +450,15 @@ export class ProjectOpener {
         o.done = true;
         this.h.setPendingShared(data.guestPid ?? null);
         this.h.setDirty(true);
+        return res(true, true);
+      }
+      // Bound only under its account – checked again now (the account may have changed meanwhile, G4 C2).
+      if (loc.kind === 'drive' && !backupIsMine()) {
+        store.set({ kind: 'memory' }, name);
+        o.done = true;
+        this.h.setPendingShared(null);
+        this.h.setDirty(true);
+        detached = 'account';
         return res(true, true);
       }
       store.set(loc, name);

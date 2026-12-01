@@ -14,7 +14,7 @@ import { newProject, normalizeProject, Project } from '../types';
 import { decideOwner, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
-import { CloudUser, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
+import { adoptTokens, CloudUser, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
 import { clientId, colorFor, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
@@ -267,6 +267,22 @@ export class CloudController {
     else claimLegacy(null);
   }
 
+  /**
+   * Start-up, before any project is restored: the account of the persistent sign-in is known first, so
+   * a restored Drive project is never saved without it (D-080). Waits for Firebase's first answer (at most
+   * a few seconds). Not signed in: nothing to wait for. Not for the local collaboration test room.
+   */
+  async startAccount(): Promise<void> {
+    if (new URLSearchParams(location.search).get('collab')) return;
+    if (!(cloudConfig && wasSignedIn())) return;
+    const known = new Promise<void>((r) => (this.firstAuth = r));
+    // Never longer than this, whatever hangs (loading Firebase, its first answer).
+    await Promise.race([Promise.all([this.watch(true), known]), new Promise<void>((r) => setTimeout(r, 8_000))]);
+  }
+
+  /** Resolved by Firebase's first answer about the account (startAccount). */
+  private firstAuth: (() => void) | null = null;
+
   /** `restoring` = started for the persistent sign-in at start-up (not an interactive sign-in). */
   private async watch(restoring = false) {
     if (this.watching) return;
@@ -274,9 +290,15 @@ export class CloudController {
     let first = true;
     try {
       await watchUser((u) => {
-        // The account restored at start-up owns the earlier versions' data – decided once (#63).
-        if (first && restoring) claimLegacy(u?.uid ?? null);
+        // The account restored at start-up owns the earlier versions' data – decided once (#63) – and the
+        // Drive tokens of an earlier version (D-080).
+        if (first && restoring) {
+          claimLegacy(u?.uid ?? null);
+          if (u) adoptTokens(u.uid);
+        }
         this.setUser(u);
+        this.firstAuth?.();
+        this.firstAuth = null;
         this.renderAccount();
         this.renderStatus();
         if (u && first) void this.reconnect();
@@ -284,6 +306,9 @@ export class CloudController {
       });
     } catch (e) {
       this.setStatus('error', errMsg(e));
+      // No answer will come: start-up doesn't wait for one.
+      this.firstAuth?.();
+      this.firstAuth = null;
     }
   }
 
@@ -732,8 +757,12 @@ export class CloudController {
       if (!live()) return false;
 
       let mine: CollabSession | null = null;
+      // The same project as before: an own one opened as the owner, a colleague's with the owner it had
+      // (its id deleted and created again by another account = sharing ended, G4 Z1).
+      if (own && role !== 'owner') throw new SharedGoneError();
+      if (cached?.info.owner && info.owner !== cached.info.owner) throw new SharedGoneError();
       // The account the opening started with – for the transport, the role and the local data alike.
-      s = new CollabSession(new FirestoreTransport(pid, user, role !== 'viewer'), role, this.me(user), this.events(() => mine), pid);
+      s = new CollabSession(new FirestoreTransport(pid, user, role !== 'viewer', info.owner || undefined), role, this.me(user), this.events(() => mine), pid);
       mine = s;
       this.session = s;
       this.sessionLoads = loads;

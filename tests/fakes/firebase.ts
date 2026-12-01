@@ -20,10 +20,12 @@ export const auth = { uid: 'u1' };
  * firestore.rules `allow get` of projects/{pid}: owner, or a link 'view' / 'edit'. It reads
  * `resource.data`, so a project that does not exist is denied too (not "not found").
  */
+/** The published rules: `getMissing` = a project that does not exist may be read (firestore.rules now). */
+export const rules = { getMissing: false };
 const denied = (path: string) => {
   if (denyRead.has(path)) return true;
   const d = store.get(path);
-  if (/^projects\/[^/]+$/.test(path)) return !d || !(d.owner === auth.uid || d.link === 'view' || d.link === 'edit');
+  if (/^projects\/[^/]+$/.test(path)) return !d ? !rules.getMissing : !(d.owner === auth.uid || d.link === 'view' || d.link === 'edit');
   return false;
 };
 /** Paths whose `get` fails like a lost connection (code `unavailable`). */

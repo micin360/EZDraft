@@ -153,30 +153,51 @@ export const ownsLegacy = (uid: string) => !!uid && legacyOwner() === uid;
 export const itemOwner = (i: QueueItem): string | null => i.uid ?? legacyOwner();
 
 let account: string | null = null;
+const accountListeners = new Set<(uid: string | null) => void>();
 /** The account signed in in this window (set by the cloud controller); null = none. */
 export const currentAccount = () => account;
 export function setCurrentAccount(uid: string | null) {
+  if (uid === account) return;
   account = uid;
+  for (const fn of accountListeners) fn(uid);
 }
+/** Called when another account (or none) is signed in in this window. */
+export function onAccountChange(fn: (uid: string | null) => void): () => void {
+  accountListeners.add(fn);
+  return () => accountListeners.delete(fn);
+}
+
+// ------------------------------------------------------------------ Drive rows of an account (D-080)
+
+/** Latest local content of a Drive project, of an account. */
+export const driveCacheKey = (uid: string, fileId: string) => `cache:drive:${uid}:${fileId}`;
+/** Merge base of a Drive project (last version synchronised), of an account. */
+export const driveBaseKey = (uid: string, fileId: string) => `base:drive:${uid}:${fileId}`;
+/** Rows of earlier versions (no account). */
+export const legacyDriveCacheKey = (fileId: string) => `cache:drive:${fileId}`;
+export const legacyDriveBaseKey = (fileId: string) => `base:drive:${fileId}`;
+/** The account that took over a file's rows of earlier versions (content = uid, decided once). */
+export const legacyDriveClaimKey = (fileId: string) => `legacy:drive:${fileId}`;
 
 /**
  * The signed-in account may deliver (and sees as its own) this item: 'yjs' only its own edits (#63);
- * 'drive-save' its own snapshots and those of earlier versions (no account – Drive itself decides who
- * may write the file, as before).
+ * 'drive-save' its own snapshots and those of earlier versions (no account – whose they are is decided
+ * per file when delivered: the account that took over the file's earlier rows, D-080).
  */
 export function itemForAccount(i: QueueItem, uid: string | null): boolean {
-  if (i.kind === 'drive-save') return !i.uid || i.uid === uid;
+  // An earlier version's item: the owner of the earlier data's (none known = any account may need it).
+  if (i.kind === 'drive-save') return !!uid && (i.uid ? i.uid === uid : (legacyOwner() ?? uid) === uid);
   return !!uid && itemOwner(i) === uid;
 }
 
-/** A new 'drive-save' queue item of the signed-in account. */
-export const driveItem = (fileId: string, payload: string, timestamp = Date.now()): QueueItem => ({
+/** A new 'drive-save' queue item – always of an account (D-080). */
+export const driveItem = (fileId: string, payload: string, uid: string, timestamp = Date.now()): QueueItem => ({
   kind: 'drive-save',
   key: fileId,
   payload,
   timestamp,
   attempts: 0,
-  ...(account ? { uid: account } : {}),
+  uid,
 });
 
 /** Stable id of this installation (used for idempotent writes). */
