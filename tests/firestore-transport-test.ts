@@ -1,0 +1,121 @@
+// The real FirestoreTransport (src/cloud/firestore.ts) against an in-memory Firestore
+// (tests/fakes/firebase.ts, swapped in by tests/run.mjs for firestore-* suites).
+//  #62: only the documents this transport sent are skipped – a later session of the same page applies
+//       what an earlier one sent, and compaction never deletes content its snapshot doesn't have.
+//  #59: a viewer's transport never reports a batch as delivered.
+import './offline-setup';
+import * as Y from 'yjs';
+import { bytes, store } from './fakes/firebase';
+import { FirestoreTransport } from '../src/cloud/firestore';
+import { clientId, type TransportHandlers } from '../src/cloud/transport';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function until(c: () => boolean, ms = 2_000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (c()) return true;
+    await wait(5);
+  }
+  return false;
+}
+
+const user = { uid: 'u1', name: 'Eva', email: '', photo: null } as never;
+const text = (d: Y.Doc) => d.getText('t').toString();
+function project(pid: string, base: Uint8Array) {
+  store.set(`projects/${pid}`, { owner: 'u1', link: 'edit', visitors: [], stateVersion: 'v0' });
+  store.set(`projects/${pid}/state/v0_0`, { v: 'v0', i: 0, n: 1, data: bytes(base) });
+}
+async function connect(t: FirestoreTransport, doc: Y.Doc) {
+  let n = 0;
+  const h: TransportHandlers = {
+    update: (u) => {
+      n++;
+      Y.applyUpdate(doc, u);
+    },
+    peers() {},
+    status() {},
+  };
+  await t.start(h, () => Y.encodeStateAsUpdate(doc));
+  return () => n;
+}
+
+// Base "základ ", X = "X" appended by this page in an earlier session, Y = "Y " prepended by someone else.
+const author = new Y.Doc();
+author.getText('t').insert(0, 'základ ');
+const base = Y.encodeStateAsUpdate(author);
+const sv = Y.encodeStateVector(author);
+author.getText('t').insert(7, 'X');
+const x = Y.encodeStateAsUpdate(author, sv);
+const other = new Y.Doc();
+Y.applyUpdate(other, base);
+const sv2 = Y.encodeStateVector(other);
+other.getText('t').insert(0, 'Y ');
+const y = Y.encodeStateAsUpdate(other, sv2);
+
+// a) A document this page wrote in an earlier session (client = clientId, not sent by this transport).
+{
+  project('p62a', base);
+  store.set('projects/p62a/updates/dev-W1-7-abcd', { u: bytes(x), by: 'u1', client: clientId, at: 1 });
+  const doc = new Y.Doc();
+  const t = new FirestoreTransport('p62a', user, true);
+  await connect(t, doc);
+  eq("#62 a: a later session of this page applies the earlier session's document", text(doc), 'základ X');
+  await t.stop();
+}
+
+// b) Compaction (>150 documents) never deletes what its snapshot does not contain.
+{
+  project('p62b', base);
+  const empty = Y.encodeStateAsUpdate(new Y.Doc());
+  for (let i = 0; i < 151; i++) store.set(`projects/p62b/updates/o${String(i).padStart(3, '0')}`, { u: bytes(empty), by: 'u2', client: 'jine', at: i });
+  store.set('projects/p62b/updates/dev-W1-7-abcd', { u: bytes(x), by: 'u1', client: clientId, at: 200 });
+  const doc = new Y.Doc();
+  const t = new FirestoreTransport('p62b', user, true);
+  await connect(t, doc);
+  await until(() => store.get('projects/p62b')!.stateVersion !== 'v0' && ![...store.keys()].some((k) => k.startsWith('projects/p62b/updates/')));
+  const v = store.get('projects/p62b')!.stateVersion;
+  const chunks = [...store.entries()].filter(([k, d]) => k.startsWith('projects/p62b/state/') && d.v === v).map(([, d]) => d);
+  eq('#62 b: precondition – compacted into one new chunk, update documents deleted', [v !== 'v0', chunks.length], [true, 1]);
+  const snapDoc = new Y.Doc();
+  if (chunks[0]) Y.applyUpdate(snapDoc, (chunks[0].data as { toUint8Array(): Uint8Array }).toUint8Array());
+  eq('#62 b: the snapshot keeps the content of the documents it deleted', text(snapDoc), 'základ X');
+  await t.stop();
+}
+
+// c) Own batches stay skipped; another transport (session) of this page is applied live.
+{
+  project('p62c', base);
+  const doc = new Y.Doc();
+  const t = new FirestoreTransport('p62c', user, true);
+  const calls = await connect(t, doc);
+  const before = calls();
+  await t.sendBatch([{ id: 'mine-1', update: x }]);
+  await wait(10);
+  eq('#62 c: own batch written', store.has('projects/p62c/updates/mine-1'), true);
+  eq('#62 c: own batch not delivered back to the transport that sent it', calls() - before, 0);
+  await new FirestoreTransport('p62c', user, true).sendBatch([{ id: 'other-session-1', update: y }]);
+  await wait(10);
+  eq("#62 c: another session's document of this page is applied", text(doc), 'Y základ ');
+  await t.stop();
+}
+
+// #59: a viewer's transport fails instead of resolving (the queue would remove the items).
+{
+  project('p59', base);
+  const t = new FirestoreTransport('p59', user, false);
+  const err = await t.sendBatch([{ id: 'v-1', update: x }]).then(
+    () => null,
+    (e: unknown) => e,
+  );
+  eq('#59: a viewer never reports a batch as delivered', err instanceof Error, true);
+  eq('#59: nothing written by a viewer', store.has('projects/p59/updates/v-1'), false);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

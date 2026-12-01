@@ -216,7 +216,9 @@ export class FirestoreTransport implements Transport {
             if (ch.type !== 'added' || this.seen.has(ch.doc.id)) continue;
             this.seen.add(ch.doc.id);
             const d = ch.doc.data();
-            if (d.client === clientId) continue;
+            // Only the documents this transport sent are skipped (`seen`, sendBatch) – never by the
+            // page-wide clientId: an earlier session of this page may have sent what this one's
+            // document lacks, and compaction would delete it without it in the snapshot (#62).
             h.update((d.u as import('firebase/firestore').Bytes).toUint8Array());
           }
           h.status(snap.metadata.fromCache ? 'offline' : 'online');
@@ -266,7 +268,9 @@ export class FirestoreTransport implements Transport {
    * Resolves only when the server confirmed the batch (times out when offline -> retried later).
    */
   async sendBatch(items: { id: string; update: Uint8Array }[]) {
-    if (!this.canWrite || !items.length) return;
+    // A viewer never "delivers": resolving would let the queue remove items the server never got (#59).
+    if (!this.canWrite) throw new Error('Projekt máte jen pro čtení – změny nelze odeslat.');
+    if (!items.length) return;
     const { db, F } = await firebase();
     const batch = F.writeBatch(db);
     for (const it of items) {

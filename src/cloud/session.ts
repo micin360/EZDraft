@@ -28,8 +28,11 @@ const CHUNK_BYTES = 700_000;
 
 // ------------------------------------------------------------------ outbox delivery for 'yjs'
 
-/** A connected session of this window: its transport and its document. */
-export type LiveSession = { t: Transport; doc: Y.Doc };
+/**
+ * A connected session of this window: its transport, its document and whether its role may write
+ * (a viewer's session never delivers: the items stay queued for a session that may – issue #59).
+ */
+export type LiveSession = { t: Transport; doc: Y.Doc; canWrite: boolean };
 const live = new Map<string, LiveSession>();
 
 const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
@@ -42,13 +45,16 @@ const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8
  *    items were removed, another window, a cleared database – would be rejected for ever and block the
  *    queue (issue #49). A duplicate document is harmless: Yjs updates are idempotent;
  *  - what was sent is applied to this window's document: items queued by another window would
- *    otherwise never show here (the transport skips this window's own documents).
+ *    otherwise never show here (the transport skips the documents it sent itself);
+ *  - a session without the right to write (viewer) never delivers: NotReady keeps the items (#59).
  */
 export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueHandler {
   return async (items) => {
     const l = live.get(items[0].key);
     const t = l?.t;
     if (!l || !t?.sendBatch) throw new NotReady();
+    // Never "delivered" by a viewer: the items would be removed without reaching the server (#59).
+    if (!l.canWrite) throw new NotReady('Projekt je otevřený jen pro čtení – změny počkají na právo úprav.');
     const attempt = randomHex(4);
     // Chronological order is kept; consecutive updates are merged into ≤ 700 kB chunks.
     const out: { id: string; update: Uint8Array }[] = [];
@@ -70,8 +76,8 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
     }
     push();
     for (let i = 0; i < out.length; i += 400) await t.sendBatch(out.slice(i, i + 400));
-    // Into the session connected now (a reopened one too – the transport skips this window's own
-    // documents); a no-op for this window's own edits.
+    // Into the session connected now (a reopened one too – a transport skips the documents it sent
+    // itself); a no-op for this window's own edits.
     const now = live.get(items[0].key);
     if (now) for (const o of out) Y.applyUpdate(now.doc, o.update, REMOTE_ORIGIN);
   };
@@ -251,7 +257,7 @@ export class CollabSession {
         await this.transport.stop().catch(() => undefined);
         throw new Error('Relace byla ukončena.');
       }
-      live.set(this.pid, { t: this.transport, doc: this.engine.doc });
+      live.set(this.pid, { t: this.transport, doc: this.engine.doc, canWrite: this.canWrite });
       this.hasState = true;
       syncQueue.flushSoon();
       void this.persist();

@@ -36,6 +36,11 @@ type Result = 'ok' | 'notReady' | 'failed' | 'busy';
 
 export interface QueueStatus {
   pending: number;
+  /**
+   * Of `pending`: items the last attempt could not hand to their target (NotReady – the project is
+   * not open in this window, or only for reading, #59). They wait; nothing is being sent for them.
+   */
+  waiting: number;
   online: boolean;
   flushing: boolean;
   lastError: string | null;
@@ -50,7 +55,7 @@ export class SyncQueue {
   private timer = 0;
   private backoff = 0;
   private listeners = new Set<(s: QueueStatus) => void>();
-  private status: QueueStatus = { pending: 0, online: connectivity.online, flushing: false, lastError: null };
+  private status: QueueStatus = { pending: 0, waiting: 0, online: connectivity.online, flushing: false, lastError: null };
 
   /**
    * `locks`: Web Locks of the device (null = none: every window delivers, as before – the handlers'
@@ -156,7 +161,10 @@ export class SyncQueue {
     } catch {
       return;
     }
-    if (!items.length) return;
+    if (!items.length) {
+      this.status.waiting = 0;
+      return;
+    }
     this.status.flushing = true;
     this.emit();
 
@@ -171,18 +179,24 @@ export class SyncQueue {
     let failed = false;
     let notReady = false;
     let busy = false;
+    let waiting = 0;
     for (const group of groups.values()) {
       const { kind, key } = group[0];
       const h = this.handlers.get(kind);
       if (!h) {
         notReady = true;
+        waiting += group.length;
         continue;
       }
       const r = h.opts.exclusive ? await this.exclusive(kind, key, h.fn) : await this.deliver(h.fn, group);
-      if (r === 'notReady') notReady = true;
+      if (r === 'notReady') {
+        notReady = true;
+        waiting += group.length;
+      }
       else if (r === 'busy') busy = true;
       else if (r === 'failed') failed = true;
     }
+    this.status.waiting = waiting;
     await this.refreshCount();
     if (failed) {
       this.backoff = Math.min(60_000, this.backoff ? this.backoff * 2 : 2_000);
@@ -252,6 +266,7 @@ export class SyncQueue {
     } catch {
       this.status.pending = 0;
     }
+    this.status.waiting = Math.min(this.status.waiting, this.status.pending);
     this.emit();
   }
 

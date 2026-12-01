@@ -628,9 +628,12 @@ syncQueue.subscribe((s) => {
     ? s.pending
       ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
       : '⏸ Offline – pracujete lokálně'
-    : s.pending
-      ? `⏳ Odesílám ${s.pending} ${s.pending === 1 ? 'změnu' : s.pending < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
-      : '';
+    : s.pending > s.waiting
+      ? `⏳ Odesílám ${s.pending - s.waiting} ${s.pending - s.waiting === 1 ? 'změnu' : s.pending - s.waiting < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
+      : s.waiting
+        ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59).
+          `⏸ ${s.waiting} ${s.waiting === 1 ? 'změna čeká' : s.waiting < 5 ? 'změny čekají' : 'změn čeká'} – odešlou se, až bude projekt otevřený s právem úprav`
+        : '';
   el.textContent = text;
   el.hidden = !text;
   el.title = s.lastError ?? '';

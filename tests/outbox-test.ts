@@ -89,7 +89,7 @@ const hub = new FakeLockHub();
 function win(id: string, fs: FakeFS, pid: string, locks = true): Win {
   const q = new SyncQueue({ locks: locks ? hub.client(id) : null, busyMs: () => 20 });
   const doc = new Y.Doc();
-  const live = new Map<string, LiveSession>([[pid, { t: transport(fs), doc }]]);
+  const live = new Map<string, LiveSession>([[pid, { t: transport(fs), doc, canWrite: true }]]);
   q.register('yjs', yjsDelivery(live, id), { exclusive: true });
   return { q, doc, live };
 }
@@ -244,7 +244,7 @@ await wait(700); // the constructors' own timers pass with an empty queue
 }
 
 // 9. The session is reopened while its window delivers: the new session gets what was sent
-// (the transport skips this window's own documents, so nothing else would bring it).
+// (the transport skips the documents it sent itself, so nothing else would bring it).
 {
   newAuthor();
   const fs = new FakeFS();
@@ -255,7 +255,7 @@ await wait(700); // the constructors' own timers pass with an empty queue
   const pA = A.q.flush();
   await until(() => fs.calls === 1);
   const reopened = new Y.Doc();
-  A.live.set('p9', { t: transport(fs), doc: reopened });
+  A.live.set('p9', { t: transport(fs), doc: reopened, canWrite: true });
   open();
   await pA;
   eq('9 reopened: the new session shows what was delivered', reopened.getText('t').toString(), upto(1));
@@ -271,8 +271,8 @@ await wait(700); // the constructors' own timers pass with an empty queue
   const mk = (id: string) => {
     const q = new SyncQueue({ locks: hub.client(id), busyMs: () => 20 });
     const live = new Map<string, LiveSession>([
-      ['pX', { t: transport(fsX), doc: new Y.Doc() }],
-      ['pY', { t: transport(fsY), doc: new Y.Doc() }],
+      ['pX', { t: transport(fsX), doc: new Y.Doc(), canWrite: true }],
+      ['pY', { t: transport(fsY), doc: new Y.Doc(), canWrite: true }],
     ]);
     q.register('yjs', yjsDelivery(live, id), { exclusive: true });
     return q;
@@ -292,6 +292,31 @@ await wait(700); // the constructors' own timers pass with an empty queue
   await pB;
   eq('10 re-read: B does not send what A delivered meanwhile', fsY.calls, 1);
   eq('10 re-read: queue empty', [...(await queued('pX')), ...(await queued('pY'))], []);
+}
+
+// 11. A viewer's window (issue #59): never delivers – the items stay, uncounted, for a window that may write.
+{
+  newAuthor();
+  const fs = new FakeFS();
+  const V = win('V11', fs, 'p11');
+  V.live.get('p11')!.canWrite = false;
+  await add('p11', edit(1));
+  await add('p11', edit(2));
+  await V.q.flush();
+  const rows = await db.sync_queue.where('key').equals('p11').toArray();
+  eq('11 viewer: the queued edits are kept', rows.length, 2);
+  eq('11 viewer: not counted as a failure', rows.every((i) => i.attempts === 0), true);
+  eq('11 viewer: nothing written', fs.calls, 0);
+  eq("11 viewer: nothing applied to the viewer's document", V.doc.getText('t').toString(), '');
+  let st = { pending: 0, waiting: 0 };
+  const off = V.q.subscribe((s) => (st = s));
+  eq('11 viewer: shown as waiting, not as being sent', st.waiting >= 2 && st.waiting <= st.pending, true);
+  off();
+  eq('11 viewer: lock released', hub.holder(lockName.outbox('yjs', 'p11')), undefined);
+  const E = win('E11', fs, 'p11'); // a window with the right to edit opens the project
+  await E.q.flush();
+  eq('11 viewer: the editing window delivers them', await drained('p11'), true);
+  eq('11 viewer: server has both edits', fs.text(), upto(2));
 }
 
 // ------------------------------------------------------------------ local copy y:<pid> from two windows
