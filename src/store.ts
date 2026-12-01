@@ -17,6 +17,7 @@ import { MergeConflict, normalizeConflicts, normalizeProject, Project } from './
 import { isTauri, notify } from './fileio';
 import {
   createDriveProject,
+  DriveGone,
   driveFileVersion,
   PROJECT_EXT,
   readDriveContent,
@@ -1608,6 +1609,8 @@ export class ProjectStore {
       return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write };
     } catch (e) {
       if (e instanceof DeviceUnreadable) throw e;
+      // Gone from Drive (deleted, in the trash): not opened bound to it – unless this device has work not sent yet (shown, kept in the outbox).
+      if (e instanceof DriveGone && !before.unsent) throw e;
       // Offline: the newest content on this device now (E2; a delivery may have merged meanwhile).
       if (!before.known) throw new DeviceUnreadable();
       const now = before.unsent ? await newestOnDevice(fileId, write) : before;
