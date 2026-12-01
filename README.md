@@ -92,7 +92,9 @@ Cloud je volitelný. Bez konfigurace AIDraft běží offline. Nastavení (jednor
 1. Na https://console.firebase.google.com založte projekt.
 2. **Authentication → Sign-in method → Google**: zapněte.
 3. **Firestore Database → Create database** (produkční režim), pak v záložce **Rules** vložte obsah
-   souboru [`firestore.rules`](firestore.rules) a publikujte.
+   souboru [`firestore.rules`](firestore.rules) a publikujte. **Po každé změně `firestore.rules` v repozitáři
+   je publikujte znovu** (naposledy D-080: čtení neexistujícího projektu, aby aplikace rozlišila smazaný
+   projekt od vypnutého odkazu; se staršími pravidly aplikace funguje jako dřív).
 4. **Project settings → Your apps → Web app (</>)**: zaregistrujte webovou aplikaci a zkopírujte hodnoty
    `apiKey`, `authDomain`, `projectId`, `appId`.
 5. Na https://console.cloud.google.com (stejný projekt) → **APIs & Services → Credentials → Create
