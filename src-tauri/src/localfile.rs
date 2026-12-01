@@ -151,6 +151,9 @@ pub fn resolve(dir: &Path, file: &str) -> Result<PathBuf, Outcome> {
             let real = fs::canonicalize(&target).map_err(|_| Outcome::Missing)?;
             let name = real.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             check_name(&name).map_err(Outcome::Forbidden)?;
+            if !real.is_file() {
+                return Err(Outcome::Forbidden("není to soubor".into()));
+            }
             Ok(real)
         }
         Ok(m) if !m.is_file() => Err(Outcome::Forbidden("není to soubor".into())),
@@ -227,6 +230,43 @@ fn transient(e: &io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5) | Some(32) | Some(33))
 }
 
+// Tests only: the next write of a temporary / new file fails after part of it is written (a full disk);
+// a project rename fails at its 2nd step (the file in the moved folder) and, if set, its way back too.
+#[cfg(test)]
+thread_local! {
+    static FAIL_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_RENAME: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
+}
+
+fn injected(_back: bool) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_RENAME.with(|c| if _back { c.get().1 } else { c.get().0 }) {
+        return Err(io::Error::other("přejmenování selhalo (test)"));
+    }
+    Ok(())
+}
+
+fn write_data(f: &mut File, data: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_WRITE.with(|c| c.replace(false)) {
+        f.write_all(&data[..data.len() / 2])?;
+        return Err(io::Error::other("disk je plný (test)"));
+    }
+    f.write_all(data)?;
+    f.sync_all()
+}
+
+/// A new file put in place whole: a link to the written temporary file – fails if a file is there
+/// (never overwritten, unlike rename). Ok(false) = links not supported here (FAT, some network drives).
+fn link_new(tmp: &Path, real: &Path) -> io::Result<bool> {
+    match fs::hard_link(tmp, real) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+        Err(e) if matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied) || e.raw_os_error().is_some_and(|c| [1, 18, 38, 45, 50, 95].contains(&c)) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 fn rename_retry(from: &Path, to: &Path) -> io::Result<()> {
     let mut tries = 0;
     loop {
@@ -287,24 +327,45 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
     let parent = real.parent().unwrap_or(Path::new("/")).to_path_buf();
 
     let Some(meta) = meta else {
-        // A new file: created only if still none is there; nothing to keep whole.
-        let mut f = match OpenOptions::new().write(true).create_new(true).open(&real) {
-            Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(Outcome::Exists),
-            Err(e) => return Err(e),
-        };
-        f.write_all(data)?;
-        f.sync_all()?;
-        sync_dir(&parent);
-        return Ok(written(&real, false));
+        // A new file: written whole into a temporary file, then linked in place – only if still none
+        // is there; a failed write leaves nothing behind (never a half file that isn't a project).
+        let tmp = temp_path(&real);
+        let res = (|| -> io::Result<Outcome> {
+            let mut t = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            write_data(&mut t, data)?;
+            drop(t);
+            match link_new(&tmp, &real) {
+                Ok(true) => Ok(written(&real, true)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Outcome::Exists),
+                Err(e) => Err(e),
+                Ok(false) => {
+                    // No links here: created directly, removed again if writing fails.
+                    let mut f = match OpenOptions::new().write(true).create_new(true).open(&real) {
+                        Ok(f) => f,
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(Outcome::Exists),
+                        Err(e) => return Err(e),
+                    };
+                    if let Err(e) = write_data(&mut f, data) {
+                        drop(f);
+                        let _ = fs::remove_file(&real);
+                        return Err(e);
+                    }
+                    Ok(written(&real, false))
+                }
+            }
+        })();
+        let _ = fs::remove_file(&tmp);
+        if matches!(res, Ok(Outcome::Written { .. })) {
+            sync_dir(&parent);
+        }
+        return res;
     };
 
     if meta.permissions().readonly() {
         return Ok(Outcome::ReadOnly);
     }
     // Never write over something that isn't a project (a wrong path must not destroy another file).
-    // Skipped for a file whose time the caller knows (it read it as a project).
-    if !matches!(expect, Expect::Mtime(_)) {
+    {
         let mut buf = Vec::new();
         File::open(&real)?.read_to_end(&mut buf)?;
         if !is_project(&buf) {
@@ -341,13 +402,14 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
                 return Ok(Some(Outcome::ReadOnly));
             }
         }
-        t.write_all(data)?;
-        t.sync_all()?;
+        write_data(&mut t, data)?;
         drop(t);
         #[cfg(unix)]
         fs::set_permissions(&tmp, meta.permissions())?;
         match rename_retry(&tmp, &real) {
             Ok(()) => Ok(None),
+            // Windows: access denied even after the retries = protected (ACL), not busy – never retried forever.
+            Err(e) if transient(&e) && e.raw_os_error() == Some(5) => Ok(Some(Outcome::ReadOnly)),
             Err(e) if transient(&e) => Ok(Some(Outcome::Busy)),
             Err(e) => Err(e),
         }
@@ -370,14 +432,28 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
 
 /// Renames a project under the OS lock of its old path (#69): `to_dir` Some = the project folder moves
 /// to `to_dir` (and the file in it is renamed to `to_file`), None = only the file is renamed in its
-/// folder. A folder renamed but its file not: the folder goes back; that failing too -> Half (#72).
+/// folder. Never over an existing file or folder; never through a symbolic link (the link's target –
+/// possibly someone else's folder – would move); only a real project folder (its file named after it)
+/// is moved. A folder renamed but its file not: the folder goes back; that failing too -> Half (#72).
 pub fn rename(locks: &Locks, dir: &Path, file: &str, to_dir: Option<&Path>, to_file: &str, allowed: &dyn Fn(&Path) -> bool) -> io::Result<Outcome> {
-    let real = match resolve(dir, file) {
-        Ok(r) => r,
-        Err(o) => return Ok(o),
-    };
-    if let Err(why) = check_name(to_file) {
+    if let Err(why) = check_dir(dir).and_then(|_| check_name(file)).and_then(|_| check_name(to_file)) {
         return Ok(Outcome::Forbidden(why));
+    }
+    const LINK: &str = "projekt je za symbolickým odkazem – přejmenujte ho ve správci souborů";
+    let is_link = |p: &Path| fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+    if to_dir.is_some() && is_link(dir) {
+        return Ok(Outcome::Forbidden(LINK.into()));
+    }
+    let real_dir = match fs::canonicalize(dir) {
+        Ok(d) => d,
+        Err(_) => return Ok(Outcome::Missing),
+    };
+    let real = real_dir.join(file);
+    match fs::symlink_metadata(&real) {
+        Err(_) => return Ok(Outcome::Missing),
+        Ok(m) if m.file_type().is_symlink() => return Ok(Outcome::Forbidden(LINK.into())),
+        Ok(m) if !m.is_file() => return Ok(Outcome::Forbidden("není to soubor".into())),
+        Ok(_) => {}
     }
     if !allowed(&real) {
         return Ok(Outcome::Forbidden("mimo povolené složky".into()));
@@ -386,27 +462,39 @@ pub fn rename(locks: &Locks, dir: &Path, file: &str, to_dir: Option<&Path>, to_f
         Ok(g) => g,
         Err(o) => return Ok(o),
     };
-    if !real.exists() {
+    if !real.is_file() {
         return Ok(Outcome::Missing);
     }
-    let real_dir = real.parent().unwrap_or(Path::new("/")).to_path_buf();
-    let real_file = real.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
     match to_dir {
         None => {
             let target = real_dir.join(to_file);
             if !allowed(&target) {
                 return Ok(Outcome::Forbidden("mimo povolené složky".into()));
             }
-            if fs::symlink_metadata(&target).is_ok() {
+            if fs::symlink_metadata(&target).is_ok() && !same(file, to_file) {
                 return Ok(Outcome::Exists);
             }
-            fs::rename(&real, &target)?;
+            // A link first (fails if a file appeared meanwhile – never overwritten), then the old name removed.
+            match link_new(&real, &target) {
+                Ok(true) => fs::remove_file(&real)?,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(Outcome::Exists),
+                Err(e) => return Err(e),
+                Ok(false) => fs::rename(&real, &target)?,
+            }
             sync_dir(&real_dir);
             Ok(Outcome::Renamed { dir: real_dir.to_string_lossy().into(), file: to_file.into() })
         }
         Some(to_dir) => {
             if let Err(why) = check_dir(to_dir) {
                 return Ok(Outcome::Forbidden(why));
+            }
+            // Only a project folder: its file is named after it (never e.g. Documents with a project in it).
+            let folder = real_dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let mut buf = Vec::new();
+            File::open(&real)?.read_to_end(&mut buf)?;
+            if !same(file, &format!("{folder}.aidraft.json")) || !is_project(&buf) {
+                return Ok(Outcome::Forbidden("není to složka projektu".into()));
             }
             // The folder moves within its parent only.
             let (Some(parent), Some(name)) = (real_dir.parent(), to_dir.file_name()) else {
@@ -416,18 +504,33 @@ pub fn rename(locks: &Locks, dir: &Path, file: &str, to_dir: Option<&Path>, to_f
             if !allowed(&new_dir.join(to_file)) {
                 return Ok(Outcome::Forbidden("mimo povolené složky".into()));
             }
-            if fs::symlink_metadata(&new_dir).is_ok() {
+            // Neither the new folder nor a file of the new name inside the folder may be there already.
+            if fs::symlink_metadata(&new_dir).is_ok() && !same(&folder, &name.to_string_lossy()) {
+                return Ok(Outcome::Exists);
+            }
+            if !same(file, to_file) && fs::symlink_metadata(real_dir.join(to_file)).is_ok() {
                 return Ok(Outcome::Exists);
             }
             fs::rename(&real_dir, &new_dir)?;
-            match fs::rename(new_dir.join(&real_file), new_dir.join(to_file)) {
+            let renamed = if let Err(e) = injected(false) {
+                Err(e)
+            } else if same(file, to_file) {
+                fs::rename(new_dir.join(file), new_dir.join(to_file))
+            } else {
+                match link_new(&new_dir.join(file), &new_dir.join(to_file)) {
+                    Ok(true) => fs::remove_file(new_dir.join(file)),
+                    Ok(false) => fs::rename(new_dir.join(file), new_dir.join(to_file)),
+                    Err(e) => Err(e),
+                }
+            };
+            match renamed {
                 Ok(()) => {
                     sync_dir(parent);
                     Ok(Outcome::Renamed { dir: new_dir.to_string_lossy().into(), file: to_file.into() })
                 }
-                Err(e) => match fs::rename(&new_dir, &real_dir) {
+                Err(e) => match injected(true).and_then(|_| fs::rename(&new_dir, &real_dir)) {
                     Ok(()) => Err(e),
-                    Err(_) => Ok(Outcome::Half { dir: new_dir.to_string_lossy().into(), file: real_file, why: e.to_string() }),
+                    Err(_) => Ok(Outcome::Half { dir: new_dir.to_string_lossy().into(), file: file.into(), why: e.to_string() }),
                 },
             }
         }
@@ -538,8 +641,12 @@ mod tests {
         assert!(matches!(write(&l, &t.proj(), "link.json", P, &Expect::Exists, &any).unwrap(), Outcome::Written { .. }));
         assert!(fs::symlink_metadata(t.proj().join("link.json")).unwrap().file_type().is_symlink(), "the link stays");
         assert_eq!(t.read("p.json"), P, "its target was written");
-        std::os::unix::fs::symlink("/etc/hostname", t.proj().join("out.json")).unwrap();
+        fs::write(t.0.join("notes.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(t.0.join("notes.txt"), t.proj().join("out.json")).unwrap();
         assert!(matches!(write(&l, &t.proj(), "out.json", P, &Expect::Exists, &any).unwrap(), Outcome::Forbidden(_)));
+        fs::create_dir_all(t.0.join("adir.json")).unwrap();
+        std::os::unix::fs::symlink(t.0.join("adir.json"), t.proj().join("todir.json")).unwrap();
+        assert!(matches!(write(&l, &t.proj(), "todir.json", P, &Expect::Exists, &any).unwrap(), Outcome::Forbidden(_)), "a link to a folder");
     }
 
     #[test]
@@ -608,11 +715,105 @@ mod tests {
         fs::write(t.proj().join("z.json"), P).unwrap();
         assert_eq!(rename(&l, &t.proj(), "y.json", None, "z.json", &any).unwrap(), Outcome::Exists, "never over another file");
         assert!(matches!(rename(&l, &t.proj(), "y.json", None, "y.txt", &any).unwrap(), Outcome::Forbidden(_)));
-        // a folder whose file can't be renamed: back as it was
+        // never over a file of the new name inside the folder (G4)
+        let v = t.proj().join("V");
+        fs::create_dir_all(&v).unwrap();
+        fs::write(v.join("V.aidraft.json"), P).unwrap();
+        fs::write(v.join("W.aidraft.json"), Q).unwrap();
+        assert_eq!(rename(&l, &v, "V.aidraft.json", Some(&t.proj().join("W")), "W.aidraft.json", &any).unwrap(), Outcome::Exists);
+        assert_eq!((fs::read(v.join("V.aidraft.json")).unwrap(), fs::read(v.join("W.aidraft.json")).unwrap()), (P.to_vec(), Q.to_vec()));
+        // never onto an existing folder
+        fs::create_dir_all(t.proj().join("Taken")).unwrap();
+        assert_eq!(rename(&l, &v, "V.aidraft.json", Some(&t.proj().join("Taken")), "Taken.aidraft.json", &any).unwrap(), Outcome::Exists);
+        assert!(v.join("V.aidraft.json").exists());
+        // only a project folder moves (never e.g. Documents with a project file in it)
+        fs::write(t.proj().join("loose.aidraft.json"), P).unwrap();
+        assert!(matches!(rename(&l, &t.proj(), "loose.aidraft.json", Some(&t.0.join("Moved")), "Moved.aidraft.json", &any).unwrap(), Outcome::Forbidden(_)));
+        assert!(t.proj().join("loose.aidraft.json").exists() && !t.0.join("Moved").exists());
+    }
+
+    #[test]
+    fn rename_goes_back_or_reports_half() {
+        let t = T::new("half");
+        let l = t.locks();
         let a = t.proj().join("A");
-        fs::create_dir_all(a.join("A.aidraft.json")).unwrap(); // the target name taken by a folder inside
-        fs::write(a.join("A.json"), P).unwrap();
-        assert!(rename(&l, &a, "A.json", Some(&t.proj().join("B")), "A.aidraft.json", &any).is_err());
-        assert!(a.join("A.json").exists() && !t.proj().join("B").exists(), "the folder went back");
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join("A.aidraft.json"), P).unwrap();
+        FAIL_RENAME.with(|c| c.set((true, false)));
+        assert!(rename(&l, &a, "A.aidraft.json", Some(&t.proj().join("B")), "B.aidraft.json", &any).is_err());
+        assert!(a.join("A.aidraft.json").exists() && !t.proj().join("B").exists(), "the folder went back");
+        FAIL_RENAME.with(|c| c.set((true, true)));
+        let o = rename(&l, &a, "A.aidraft.json", Some(&t.proj().join("B")), "B.aidraft.json", &any).unwrap();
+        FAIL_RENAME.with(|c| c.set((false, false)));
+        assert!(matches!(o, Outcome::Half { ref file, .. } if file == "A.aidraft.json"), "{o:?}");
+        assert!(t.proj().join("B").join("A.aidraft.json").exists() && !a.exists(), "where it really is: the new folder, the old file name");
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_old_file_whole() {
+        let t = T::new("fail");
+        let l = t.locks();
+        fs::write(t.proj().join("p.json"), P).unwrap();
+        FAIL_WRITE.with(|c| c.set(true));
+        assert!(write(&l, &t.proj(), "p.json", Q, &Expect::Exists, &any).is_err());
+        assert_eq!(t.read("p.json"), P, "the old version whole");
+        assert!(t.leftovers().is_empty(), "the temporary file removed");
+        // a new file: nothing left behind (never a half file that isn't a project)
+        FAIL_WRITE.with(|c| c.set(true));
+        assert!(write(&l, &t.proj(), "new.json", Q, &Expect::Absent, &any).is_err());
+        assert!(!t.proj().join("new.json").exists() && t.leftovers().is_empty());
+        assert!(matches!(write(&l, &t.proj(), "new.json", Q, &Expect::Absent, &any).unwrap(), Outcome::Written { atomic: true, .. }));
+        assert_eq!(t.read("new.json"), Q);
+    }
+
+    #[test]
+    fn mtime_does_not_skip_the_project_check() {
+        let t = T::new("mt");
+        let l = t.locks();
+        fs::write(t.proj().join("settings.json"), br#"{"theme":"dark"}"#).unwrap();
+        let m = mtime(&t, "settings.json");
+        assert_eq!(write(&l, &t.proj(), "settings.json", P, &Expect::Mtime(m), &any).unwrap(), Outcome::NotProject);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rename_never_through_a_link() {
+        let t = T::new("rlink");
+        let l = t.locks();
+        let other = t.0.join("Docs");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("X.aidraft.json"), P).unwrap();
+        let p = t.proj().join("P");
+        fs::create_dir_all(&p).unwrap();
+        std::os::unix::fs::symlink(other.join("X.aidraft.json"), p.join("P.aidraft.json")).unwrap();
+        assert!(matches!(rename(&l, &p, "P.aidraft.json", Some(&t.proj().join("R")), "R.aidraft.json", &any).unwrap(), Outcome::Forbidden(_)));
+        assert!(other.join("X.aidraft.json").exists() && p.exists(), "nothing moved");
+        // a linked project folder
+        let real = t.0.join("RealFolder");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("L.aidraft.json"), P).unwrap();
+        std::os::unix::fs::symlink(&real, t.proj().join("L")).unwrap();
+        assert!(matches!(rename(&l, &t.proj().join("L"), "L.aidraft.json", Some(&t.proj().join("M")), "M.aidraft.json", &any).unwrap(), Outcome::Forbidden(_)));
+        assert!(real.join("L.aidraft.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn written_in_place_where_no_new_file_may_be_created() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = T::new("inplace");
+        let l = t.locks();
+        fs::write(t.proj().join("p.json"), P).unwrap();
+        fs::set_permissions(t.proj(), fs::Permissions::from_mode(0o555)).unwrap();
+        // root may create files anyway: the case can't happen there
+        let probe = t.proj().join(".probe");
+        let root = fs::write(&probe, b"").is_ok();
+        let _ = fs::remove_file(&probe);
+        let o = write(&l, &t.proj(), "p.json", Q, &Expect::Exists, &any).unwrap();
+        fs::set_permissions(t.proj(), fs::Permissions::from_mode(0o755)).unwrap();
+        if !root {
+            assert!(matches!(o, Outcome::Written { atomic: false, .. }), "{o:?}");
+        }
+        assert_eq!(t.read("p.json"), Q);
     }
 }

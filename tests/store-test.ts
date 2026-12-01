@@ -86,6 +86,11 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         const text = dec.decode(args as unknown as Uint8Array);
         const expect = String(h.expect);
         return osLock(target, async () => {
+          if (forceOutcome) {
+            const o = forceOutcome;
+            forceOutcome = null;
+            return o;
+          }
           const gate = writeGate;
           if (gate?.when(target, text)) {
             writeGate = null;
@@ -119,6 +124,7 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
           }
           const nd = norm(a.toDir);
           if (busy(nd)) return { kind: 'exists' };
+          if (a.toFile !== a.file && busy(norm(`${a.dir}/${a.toFile}`))) return { kind: 'exists' };
           renamePath(norm(a.dir), nd);
           try {
             renamePath(`${nd}/${a.file}`, `${nd}/${a.toFile}`);
@@ -187,6 +193,8 @@ function renamePath(from: string, to: string) {
 let nativeFs = true;
 /** Writes done by the app's command (test-only). */
 let nativeWrites = 0;
+/** The next local_write answers this instead of writing (test-only: busy, readonly …). */
+let forceOutcome: Record<string, unknown> | null = null;
 const osLocks = new Map<string, Promise<unknown>>();
 /** The OS lock of a file (one per path, letter case unified, shared by all app instances of the test). */
 function osLock<T>(path: string, fn: () => Promise<T>): Promise<T> {
@@ -2562,6 +2570,78 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#69: without the command: written by the plugin, both changes once', [l.r, n(f, 'Plugin A.'), n(f, 'Plugin B.'), nativeWrites - before], [[true, true], 1, 1, 0]);
     await A.store.rename('Plugin2');
     eq('#69: without the command: renamed by the plugin', [files.has(pathOf('Plugin2')), files.has(path)], [true, false]);
+    nativeFs = true;
+  }
+  // G4: outcomes of the app's command – busy is retried, a protected file is said and never written
+  {
+    const A = win('OA2');
+    const path = pathOf('Vysledky');
+    writeFile(path, JSON.stringify(projectNamed('Vysledky', 'Základ.')));
+    await openIn(A, path);
+    type(A, 'Zaneprázdněno.');
+    forceOutcome = { kind: 'busy' };
+    eq('#69: busy -> not saved, tried later', [await A.store.save(), A.store.pending, /mění jinde/.test(A.store.error ?? ''), (A.store as unknown as { timer: number }).timer !== 0], [false, true, true, true]);
+    eq('#69: the next attempt writes it', [await A.store.save(), n(files.get(path), 'Zaneprázdněno.')], [true, 1]);
+    type(A, 'Chráněno.');
+    forceOutcome = { kind: 'readonly' };
+    eq('#69: a protected file -> said, not written', [await A.store.save(), /chráněný proti zápisu/.test(A.store.error ?? ''), n(files.get(path), 'Chráněno.')], [false, true, 0]);
+    forceOutcome = { kind: 'notproject' };
+    eq('#69: not a project there -> said, not written', [await A.store.save(), /není projekt/.test(A.store.error ?? '')], [false, true]);
+  }
+
+  // G4 B1: renaming a project folder never overwrites a file of the new name inside it
+  {
+    const A = win('RB1');
+    const path = pathOf('Verze');
+    writeFile(path, JSON.stringify(projectNamed('Verze', 'Hlavní.')));
+    writeFile(`${ROOT}/Verze/Verze B.aidraft.json`, JSON.stringify(projectNamed('Verze B', 'Jiná verze.')));
+    await openIn(A, path);
+    const r = await A.store.rename('Verze B').then(() => 'ok', (e: Error) => e.message);
+    eq('#69: refused; both files untouched', [r, n(files.get(path), 'Hlavní.'), n(files.get(`${ROOT}/Verze/Verze B.aidraft.json`), 'Jiná verze.'), files.has(pathOf('Verze B'))], ['Složka „Verze B“ už existuje.', 1, 1, false]);
+  }
+
+  // G4 B3: two app instances, no base, the file vanished – the second one never overwrites the first unseen
+  {
+    const A = win('BA', false);
+    const B = win('BB', false);
+    const path = pathOf('BezBaze');
+    dirs.add(`${ROOT}/BezBaze`);
+    const copies: string[] = [];
+    (B.store as unknown as { host: { saveConflictCopy: (p: Project) => Promise<boolean> } }).host.saveConflictCopy = async (p) => (copies.push(JSON.stringify(p)), true);
+    A.store.set({ kind: 'local', dir: `${ROOT}/BezBaze`, file: 'BezBaze.aidraft.json' }, 'BezBaze');
+    B.store.set({ kind: 'local', dir: `${ROOT}/BezBaze`, file: 'BezBaze.aidraft.json' }, 'BezBaze');
+    A.shown = projectNamed('BezBaze', 'Ze zálohy A.');
+    B.shown = projectNamed('BezBaze', 'Ze zálohy B.');
+    // B decides on "no file"; A creates it meanwhile
+    onStat = null;
+    const g = gateWrite((p, t) => p === path && t.includes('Ze zálohy B.'));
+    const pB = B.store.save();
+    await g.atWrite;
+    writeFile(path, JSON.stringify(projectNamed('BezBaze', 'Ze zálohy A.')));
+    g.release();
+    await pB;
+    eq('#69 B3: A\'s version kept as a conflict copy before B wrote', [copies.length, copies.some((c) => c.includes('Ze zálohy A.')), n(files.get(path), 'Ze zálohy B.')], [1, true, 1]);
+  }
+
+  // G4: without the command (iPadOS) and without shared locks – the time check of the fallback merges
+  {
+    nativeFs = false;
+    const A = win('KA', false);
+    const B = win('KB', false);
+    const path = pathOf('Bez');
+    await bothOpen(path, A, B, 'Bez');
+    type(B, 'Záložní B.');
+    onStat = (p) => {
+      const d = JSON.parse(files.get(p)!) as Project;
+      d.blocks.push({ id: 'zk', type: 'action', text: 'Mezitím A.' });
+      writeFile(p, JSON.stringify(d));
+    };
+    // the first stat of B's save is its time check; A's write lands right after it
+    eq('#69 fallback: saved; the write in between merged', [await B.store.save(), n(files.get(path), 'Mezitím A.'), n(files.get(path), 'Záložní B.')], [true, 1, 1]);
+    onStat = null;
+    files.delete(path);
+    type(B, 'Pryč.');
+    eq('#69 fallback: a vanished file is reported, not re-created', [await B.store.save(), files.has(path), B.store.error], [false, false, FILE_MISSING_MSG]);
     nativeFs = true;
   }
   writeGate = null;

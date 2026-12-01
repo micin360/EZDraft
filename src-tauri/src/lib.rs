@@ -17,10 +17,10 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_oauth::init());
 
     let builder = builder.setup(|app| {
-        app.manage(ProjectScope(tauri::scope::fs::Scope::new(
-            app,
-            &tauri::utils::config::FsScope::AllowedPaths(PROJECT_SCOPE.iter().map(Into::into).collect()),
-        )?));
+        // Unusable patterns (e.g. an odd folder name): nothing allowed but picked paths – never a failed start.
+        let fixed = tauri::scope::fs::Scope::new(app, &tauri::utils::config::FsScope::AllowedPaths(PROJECT_SCOPE.iter().map(Into::into).collect()))
+            .or_else(|_| tauri::scope::fs::Scope::new(app, &tauri::utils::config::FsScope::AllowedPaths(Vec::new())))?;
+        app.manage(ProjectScope(fixed));
         #[cfg(desktop)]
         if let Some(win) = app.get_webview_window("main") {
             fit_to_work_area(&win);

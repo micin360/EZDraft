@@ -980,7 +980,8 @@ export class ProjectStore {
           throw new Error(`neočekávaná odpověď (${r.kind})`);
       }
     }
-    const { writeTextFile } = await import('@tauri-apps/plugin-fs');
+    const { writeTextFile, exists } = await import('@tauri-apps/plugin-fs');
+    if (expect.kind !== 'absent' && !(await exists(path))) throw new FileMissing();
     if (expect.kind === 'mtime' && (await fsMtime(path)) !== expect.mtime) return null;
     await writeTextFile(path, text, expect.kind === 'absent' ? { createNew: true } : { create: false });
     return fsMtime(path);
@@ -1010,6 +1011,8 @@ export class ProjectStore {
         return text;
       }
       let toWrite = p;
+      /** The last round found a file that wasn't there / had changed (another app instance wrote it). */
+      let raced = false;
       for (let round = 0; ; round++) {
         const shared = await getDoc(key);
         // This window's own base; none (e.g. restored from the backup at start-up) -> the device's, as before.
@@ -1021,6 +1024,15 @@ export class ProjectStore {
         if (!there && (mine || this.movedAway.has(localLockKey(dir, file)))) throw new FileMissing();
         /** The file's time the content to write was decided against (null: nothing to compare). */
         let seen: string | null = null;
+        if (raced && !base && there) {
+          // No base to merge against and another instance just wrote the file: its version kept whole
+          // as a conflict copy (D-065) before this one replaces it – never overwritten unseen (G4).
+          const disk = await readTextFile(path);
+          if (!sameShared(parse(disk), toWrite)) {
+            if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk)))) throw new FileBusy();
+          }
+          seen = await fsMtime(path);
+        }
         if (base?.version && base.content && there) {
           const now = await fsMtime(path);
           seen = now;
@@ -1083,6 +1095,7 @@ export class ProjectStore {
         const text = JSON.stringify(toWrite);
         const version = await this.putFile(dir, file, path, text, !there ? { kind: 'absent' } : seen !== null ? { kind: 'mtime', mtime: seen } : { kind: 'exists' });
         if (version === null) {
+          raced = true;
           if (round < 2) continue;
           throw new FileBusy();
         }
@@ -1464,10 +1477,11 @@ export class ProjectStore {
       if (r.kind === 'exists') throw new Error(taken);
       if (r.kind === 'missing') throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
       if (r.kind === 'busy') throw new Error('Projekt právě ukládá jiné spuštění aplikace – zkuste to znovu.');
-      if (r.kind === 'renamed') this.loc = { kind: 'local', dir: newDir, file: newFile };
+      // Where the command says it is now (it may name the folder as the system writes it).
+      if (r.kind === 'renamed') this.loc = { kind: 'local', dir: r.dir, file: r.file };
       else if (r.kind === 'half') {
         half = r.why;
-        this.loc = { kind: 'local', dir: newDir, file: loc.file };
+        this.loc = { kind: 'local', dir: r.dir, file: r.file };
       } else if (r.kind !== 'unsupported') throw new Error(`neočekávaná odpověď (${r.kind})`);
       if (r.kind === 'unsupported') this.native = false;
       else done = true;
@@ -1507,6 +1521,7 @@ export class ProjectStore {
     this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name, from: `${loc.dir}/${loc.file}` });
     if (half) {
       this.name = name;
+      this.host.changed();
       throw new Error(`Složka projektu se přejmenovala, ale soubor v ní ne (${errMsg(half)}). Projekt se dál ukládá do nové složky pod původním názvem souboru.`);
     }
   }
