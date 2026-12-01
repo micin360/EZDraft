@@ -1379,7 +1379,6 @@ async function cmdSave() {
   await cmdSaveAs('local');
 }
 
-/** Soubor → Uložit jako → lokální disk / Google Disk: the project moves there. */
 /** The project file is damaged (#27): replace it with the editor's version (a copy kept first), or Save as. */
 async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
   const saveAs = async (why: string) => {
@@ -1400,6 +1399,7 @@ async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
   }
 }
 
+/** Soubor → Uložit jako → lokální disk / Google Disk: the project moves there. */
 async function cmdSaveAs(target: 'local' | 'drive') {
   if (target === 'drive' && !cloud.hasDrive) {
     return void notify(cloud.user ? 'Povolte přístup ke Google Disku (účet vpravo nahoře).' : 'Pro ukládání na Google Disk se přihlaste účtem Google (vpravo nahoře).');

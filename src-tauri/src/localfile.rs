@@ -293,6 +293,7 @@ fn transient(e: &io::Error) -> bool {
 thread_local! {
     static FAIL_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_RESTORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_RENAME: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
 }
 
@@ -428,7 +429,8 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
     let mut old = Vec::new();
     (&orig).read_to_end(&mut old)?;
     let damaged = Outcome::Damaged { mtime: mtime_ms(&meta), len: old.len() as u64, hash: content_hash(&old) };
-    let mut copy = None;
+    // The label of the copy to keep (the user agreed to replace exactly this damaged content).
+    let mut keep = None;
     match (classify(&old), expect) {
         // Repaired meanwhile (another instance wrote it): decided again, merged as usual.
         (Found::Project, Expect::Damaged { .. }) => return Ok(Outcome::Changed { mtime: Some(mtime_ms(&meta)) }),
@@ -438,10 +440,7 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
             if *len != old.len() as u64 || *hash != content_hash(&old) {
                 return Ok(Outcome::Changed { mtime: Some(mtime_ms(&meta)) });
             }
-            match keep_copy(&real, &old, label, allowed) {
-                Ok(name) => copy = Some(name),
-                Err(why) => return Ok(Outcome::CopyFailed(why)),
-            }
+            keep = Some(label.as_str());
         }
         (Found::NotJson, _) => return Ok(damaged),
     }
@@ -456,7 +455,9 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
     }
     let mut t = match opts.open(&tmp) {
         Ok(t) => t,
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && copy.is_none() => {
+        // Replacing a damaged file: never in place (no copy could be kept here either).
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied && keep.is_some() => return Ok(Outcome::CopyFailed(e.to_string())),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
             // The folder doesn't allow a new file (a shared folder): written in place, as before – the
             // project is saved (decided by the user, D-075), just not atomically.
             drop(orig);
@@ -465,17 +466,28 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
         }
         Err(e) => return Err(e),
     };
+    let mut copy = None;
+    let mut orig = Some(orig);
     let done = (|| -> io::Result<Option<Outcome>> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            // Another user's file is never replaced by one of ours.
+            // Another user's file is never replaced by one of ours (checked before any copy is kept).
             if t.metadata()?.uid() != meta.uid() {
                 return Ok(Some(Outcome::ReadOnly));
             }
         }
+        if let Some(label) = keep {
+            match keep_copy(&real, &old, label, allowed) {
+                Ok(name) => copy = Some(name),
+                Err(why) => return Ok(Some(Outcome::CopyFailed(why))),
+            }
+        }
         // What the file system keeps beside the content (#73) – before the data: its flush covers it too.
-        copy_meta(&orig, &t, &meta);
+        // The original closed then: nothing of ours holds it while it is replaced (Windows).
+        if let Some(o) = orig.take() {
+            copy_meta(&o, &t, &meta);
+        }
         write_data(&mut t, data)?;
         drop(t);
         #[cfg(unix)]
@@ -523,7 +535,14 @@ fn keep_copy(real: &Path, bytes: &[u8], label: &str, allowed: &dyn Fn(&Path) -> 
         if !allowed(&path) {
             return Err("sem kopii aplikace uložit nesmí".into());
         }
-        let mut f = match OpenOptions::new().write(true).create_new(true).open(&path) {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600); // the project's content: readable only by its owner
+        }
+        let mut f = match opts.open(&path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.to_string()),
@@ -572,6 +591,10 @@ fn write_in_place(real: &Path, old: &[u8], data: &[u8]) -> io::Result<()> {
         f.sync_all()
     })();
     if let Err(e) = res {
+        #[cfg(test)]
+        if FAIL_RESTORE.with(|c| c.replace(false)) {
+            return Err(e);
+        }
         let _ = f.seek(SeekFrom::Start(0)).and_then(|_| f.write_all(old)).and_then(|_| f.set_len(old.len() as u64)).and_then(|_| f.sync_all());
         return Err(e);
     }
@@ -1377,7 +1400,9 @@ mod tests {
     fn in_place_never_cuts_the_file() {
         let t = T::new("inpl");
         let f = t.proj().join("p.json");
-        let long = br#"{"blocks":[{"t":"a much longer version of the project"}]}"#;
+        let long = format!(r#"{{"blocks":[{{"t":"{}"}}]}}"#, "a longer version ".repeat(20)).into_bytes();
+        let long = long.as_slice();
+        assert!(long.len() > P.len());
         fs::write(&f, P).unwrap();
         // longer: the growing fails (a full disk) -> the old version whole
         FAIL_WRITE.with(|c| c.set(true));
@@ -1387,11 +1412,11 @@ mod tests {
         fs::write(&f, long).unwrap();
         FAIL_WRITE.with(|c| c.set(true));
         assert!(write_in_place(&f, long, P).is_err());
-        assert_eq!(fs::read(&f).unwrap(), long.as_slice());
+        assert_eq!(fs::read(&f).unwrap(), long);
         write_in_place(&f, long, P).unwrap();
         assert_eq!(fs::read(&f).unwrap(), P, "shorter: cut to the new length");
         write_in_place(&f, P, long).unwrap();
-        assert_eq!(fs::read(&f).unwrap(), long.as_slice());
+        assert_eq!(fs::read(&f).unwrap(), long);
     }
 
     #[test]
@@ -1459,12 +1484,14 @@ mod tests {
         let f = t.proj().join("p.json");
         fs::write(&f, P).unwrap();
         let cp = CString::new(f.as_os_str().as_bytes()).unwrap();
-        let bin: Vec<u8> = (0..4096u32).map(|i| (i * 7) as u8).collect();
+        let bin: Vec<u8> = (0..1000u32).map(|i| (i * 7) as u8).collect(); // ext4 keeps all of a file's xattrs in one block
         let attrs: [(&str, &[u8]); 3] = [("user.ezdraft.qa", b"hello"), ("user.ezdraft.bin", &bin), ("user.ezdraft.empty", b"")];
         for (n, v) in attrs {
             let cn = CString::new(n).unwrap();
             if unsafe { setxattr(cp.as_ptr(), cn.as_ptr(), v.as_ptr().cast(), v.len(), 0) } != 0 {
-                eprintln!("SKIP: no user xattrs here ({})", io::Error::last_os_error());
+                let e = io::Error::last_os_error();
+                assert_eq!(e.raw_os_error(), Some(95), "setting {n}: {e}"); // only "not supported here" skips
+                eprintln!("SKIP: no user xattrs here ({e})");
                 return;
             }
         }
@@ -1498,5 +1525,64 @@ mod tests {
         }
         assert!(matches!(write(&t.locks(), &t.proj(), "p.json", Q, &Expect::Exists, &any).unwrap(), Outcome::Written { atomic: true, .. }));
         assert_eq!(fs::metadata(&f).unwrap().gid(), other, "the shared folder's group kept");
+    }
+    #[test]
+    fn in_place_grows_before_touching_the_content() {
+        let t = T::new("grow");
+        let f = t.proj().join("p.json");
+        let long = format!(r#"{{"blocks":[{{"t":"{}"}}]}}"#, "a longer version ".repeat(20)).into_bytes();
+        let long = long.as_slice();
+        assert!(long.len() > P.len());
+        fs::write(&f, P).unwrap();
+        // the disk fills while growing; putting old bytes back would fail too: the content was never touched
+        FAIL_WRITE.with(|c| c.set(true));
+        FAIL_RESTORE.with(|c| c.set(true));
+        assert!(write_in_place(&f, P, long).is_err());
+        FAIL_RESTORE.with(|c| c.set(false));
+        assert_eq!(fs::read(&f).unwrap(), P);
+    }
+
+    #[test]
+    fn a_stranded_replace_keeps_both_versions() {
+        let t = T::new("strand");
+        let (real, tmp, bak) = (t.proj().join("p.json"), t.proj().join("n.tmp"), t.proj().join("b.tmp"));
+        fs::write(&real, P).unwrap();
+        fs::write(&tmp, Q).unwrap();
+        // 1177, and neither way back works (a folder took the project's name meanwhile)
+        let r = replace_via(&tmp, &real, &bak, &mut || {
+            fs::rename(&real, &bak)?;
+            fs::create_dir(&real)?;
+            fs::write(real.join("x"), b"x")?;
+            Err(io::Error::from_raw_os_error(1177))
+        });
+        assert!(matches!(r, Err(Replace::Stranded(ref e)) if e.to_string().contains("n.tmp") && e.to_string().contains("b.tmp")));
+        assert_eq!((fs::read(&tmp).unwrap(), fs::read(&bak).unwrap()), (Q.to_vec(), P.to_vec()), "both versions kept");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_users_damaged_file_gets_no_copy() {
+        let t = T::new("owner");
+        let f = t.proj().join("p.json");
+        fs::write(&f, &P[..10]).unwrap();
+        let e = damaged_token(&t, "p.json", "1");
+        if std::os::unix::fs::chown(&f, Some(12345), None).is_err() {
+            eprintln!("SKIP: may not change the owner here");
+            return;
+        }
+        assert_eq!(write(&t.locks(), &t.proj(), "p.json", Q, &e, &any).unwrap(), Outcome::ReadOnly);
+        assert!(copies(&t).is_empty() && t.leftovers().is_empty(), "no copy, no temporary file");
+        assert_eq!(t.read("p.json"), &P[..10]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_copy_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = T::new("priv");
+        fs::write(t.proj().join("p.json"), &P[..10]).unwrap();
+        let e = damaged_token(&t, "p.json", "1");
+        assert!(matches!(write(&t.locks(), &t.proj(), "p.json", Q, &e, &any).unwrap(), Outcome::Written { copy: Some(_), .. }));
+        assert_eq!(fs::metadata(t.proj().join("p (poškozený 1).txt")).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }

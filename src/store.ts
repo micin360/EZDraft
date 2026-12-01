@@ -460,6 +460,8 @@ function tryParse(s: string): Project | null {
     return null;
   }
 }
+/** One damaged content of one file (asked once each). */
+const damagedKey = (d: FileDamaged) => `${d.where}|${d.token.mtime}|${d.token.len}|${d.token.hash}`;
 /** The local time as a file name part: 2026-12-01 14-03-22. */
 function copyLabel(d = new Date()): string {
   const p = (n: number) => String(n).padStart(2, '0');
@@ -985,12 +987,14 @@ export class ProjectStore {
 
   /** Tells the host about a damaged project file once per content; offered for replacing only when a good earlier version is known here. */
   private async offerDamaged(d: FileDamaged) {
-    const key = `${d.where}|${d.token.mtime}|${d.token.len}|${d.token.hash}`;
+    const key = damagedKey(d);
     if (this.damagedAsked.has(key) || !this.host.fileDamaged) return;
     this.damagedAsked.add(key);
     const lk = `local:${d.where}`;
     const mine = this.bases.get(lk);
-    const offer = !!(mine && tryParse(mine.content)) || !!(await getDoc(`base:${lk}`).then((r) => r?.content && tryParse(r.content)).catch(() => false));
+    // Without the app's command (iPadOS, no token) it can't be replaced: Save as only.
+    const known = !!(mine && tryParse(mine.content)) || !!(await getDoc(`base:${lk}`).then((r) => r?.content && tryParse(r.content)).catch(() => false));
+    const offer = known && !!d.token.hash && this.native !== false;
     if (this.loc.kind === 'local' && `${this.loc.dir}/${this.loc.file}` === d.where) this.host.fileDamaged(d, offer);
   }
 
@@ -1006,12 +1010,15 @@ export class ProjectStore {
       if (this.saving) await this.saving.catch(() => false);
     }
     const loc = this.loc;
-    if (loc.kind !== 'local' || `${loc.dir}/${loc.file}` !== d.where) return { kind: 'stale' };
+    // Another project, or editing handed over to another window meanwhile (D-071): nothing written here.
+    if (loc.kind !== 'local' || `${loc.dir}/${loc.file}` !== d.where || !this.autosaves || this.locked) return { kind: 'stale' };
     if (this.native === false || !d.token.hash) return { kind: 'copyfailed', why: 'na tomto zařízení to aplikace neumí' };
     const { dir, file } = loc;
     const lk = `local:${dir}/${file}`;
     const key = `base:${lk}`;
+    // Not done (busy, gone, failed): offered again with the next save – never left without a way back.
     const r = await this.localIo(dir, file, async () => {
+      if (!this.autosaves || this.locked) return { kind: 'stale' } as const;
       const snapshot = this.host.project();
       snapshot.rev = { updatedAt: Date.now(), version: (snapshot.rev?.version ?? 0) + 1 };
       this.host.setRev(snapshot.rev);
@@ -1057,6 +1064,9 @@ export class ProjectStore {
         default:
           throw new Error(`neočekávaná odpověď (${out.kind})`);
       }
+    }).catch((e: unknown) => {
+      this.damagedAsked.delete(damagedKey(d));
+      throw e;
     });
     if (r.kind === 'replaced') {
       this.fileWritten(loc, r.text);

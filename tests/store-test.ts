@@ -2779,11 +2779,52 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#27: replaced with both versions merged', [r.kind, n(files.get(path), 'Od A.'), n(files.get(path), 'Od B.')], ['replaced', 1, 1]);
   }
   {
+    // a busy file while replacing -> offered again with the next save; editing handed over -> nothing written
+    const A = win('D27B');
+    const asked: FileDamaged[] = [];
+    (A.store as unknown as { host: { fileDamaged: (d: FileDamaged) => void } }).host.fileDamaged = (d) => void asked.push(d);
+    const path = pathOf('Busy27');
+    const good = JSON.stringify(projectNamed('Busy27', 'Základ.'));
+    writeFile(path, good);
+    await openIn(A, path);
+    writeFile(path, good.slice(0, 33));
+    type(A, 'Moje.');
+    await A.store.save();
+    await wait(0);
+    forceOutcome = { kind: 'busy' };
+    const busy = await A.store.replaceDamaged(asked[0]).then((r) => r.kind, (e: Error) => e.message);
+    type(A, 'Další.');
+    await A.store.save();
+    await wait(0);
+    eq('#27: busy while replacing -> said, offered again with the next save', [/mění jinde/.test(busy), asked.length], [true, 2]);
+    Object.defineProperty(A.store, 'lockState', { get: () => 'elsewhere', configurable: true });
+    const r = await A.store.replaceDamaged(asked[1]);
+    delete (A.store as unknown as { lockState?: unknown }).lockState;
+    eq('#27: editing handed over to another window -> nothing written, no copy', [r.kind, files.get(path) === good.slice(0, 33), copiesIn(`${ROOT}/Busy27`).length], ['stale', true, 0]);
+  }
+  {
+    // a stored base that isn't a project (an older version recorded it from a damaged file): never
+    // merged against; another instance's valid file is kept as a conflict copy before it is replaced (D-065)
+    const A = win('D27S', false);
+    const kept: string[] = [];
+    (A.store as unknown as { host: { saveConflictCopy: (p: Project) => Promise<boolean> } }).host.saveConflictCopy = async (p) => (kept.push(JSON.stringify(p)), true);
+    const path = pathOf('Baze27');
+    dirs.add(`${ROOT}/Baze27`);
+    writeFile(path, JSON.stringify(projectNamed('Baze27', 'Jiná instance.')));
+    await putDoc({ key: `base:local:${path}`, content: '{"bl', version: '1' });
+    A.store.set({ kind: 'local', dir: `${ROOT}/Baze27`, file: 'Baze27.aidraft.json' }, 'Baze27');
+    A.shown = projectNamed('Baze27', 'Ze zálohy.');
+    A.store.changed();
+    const ok = await A.store.save();
+    eq('#27: an unreadable stored base -> the file\'s version kept as a conflict copy, then written', [ok, kept.length, n(kept[0], 'Jiná instance.'), n(files.get(path), 'Ze zálohy.')], [true, 1, 1, 1]);
+  }
+  {
     // iPadOS (no command): the plugin path checks too – damaged reported, replacing -> Save as
     nativeFs = false;
     const A = win('D27I');
     const asked: FileDamaged[] = [];
-    (A.store as unknown as { host: { fileDamaged: (d: FileDamaged) => void } }).host.fileDamaged = (d) => void asked.push(d);
+    const offers: boolean[] = [];
+    (A.store as unknown as { host: { fileDamaged: (d: FileDamaged, o: boolean) => void } }).host.fileDamaged = (d, o) => void (asked.push(d), offers.push(o));
     const path = pathOf('Ipad');
     const good = JSON.stringify(projectNamed('Ipad', 'Základ.'));
     writeFile(path, good);
@@ -2795,7 +2836,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const r = asked[0] ? await A.store.replaceDamaged(asked[0]) : null;
     writeFile(path, '{"theme":"dark"}');
     type(A, 'Dál.');
-    eq('#27 iPadOS: replacing -> Save as; another file never overwritten', [asked.length, r?.kind, await A.store.save(), files.get(path)], [1, 'copyfailed', false, '{"theme":"dark"}']);
+    eq('#27 iPadOS: not offered for replacing (Save as only); replacing anyway does nothing; another file never overwritten', [asked.length, offers, r?.kind, await A.store.save(), files.get(path)], [1, [false], 'copyfailed', false, '{"theme":"dark"}']);
     nativeFs = true;
   }
 
