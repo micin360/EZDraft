@@ -612,16 +612,7 @@ const cloud = new CloudController({
   currentFile: () => store.currentFile() ?? writer.file(),
   // Sharing of a colleague's project ended (#60): its content stays open, unsaved (asked before it is
   // closed, kept by the window's backup) until the user saves it.
-  keepUnsaved: (p, title, replace) => {
-    if (!replace) {
-      opener.loadShared(p, title);
-      hub.hide();
-      showView(state.view);
-    }
-    state.dirty = store.loc.kind === 'memory';
-    updateTitle();
-    scheduleAutosave();
-  },
+  keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
   saveConflictCopy: async (p, why) => {
     const kept = await saveConflictCopyFile(p, why);
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
@@ -698,7 +689,30 @@ const hub = new ProjectsHub({
   restoreBackup: (id) => restoreBackup(id),
   downloadBackup: (id) => downloadBackup(id),
   discardBackup: (id, at) => backups.discard(id, at),
+  openRescued: async (pid) => {
+    if (!(await beforeSwitch())) return null;
+    const r = await cloud.rescuedProject(pid);
+    if (!r) return 'Zachráněnou verzi se nepodařilo načíst.';
+    keepUnsaved(r.project, r.title, false);
+    return null;
+  },
 });
+
+/**
+ * A colleague's shared project whose sharing ended (#60): its content stays open, unsaved (asked
+ * before it is closed, kept by the window's backup) until the user saves it. `replace` = it is the
+ * open project already (only marked unsaved), otherwise it is loaded.
+ */
+function keepUnsaved(p: Project, title: string, replace: boolean) {
+  if (!replace) {
+    opener.loadShared(p, title);
+    hub.hide();
+    showView(state.view);
+  }
+  state.dirty = store.loc.kind === 'memory';
+  updateTitle();
+  scheduleAutosave();
+}
 
 function projectName(): string {
   return cloud.isGuest ? (cloud.info?.title ?? store.name) : store.name;

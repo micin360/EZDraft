@@ -306,6 +306,68 @@ export class CloudController {
     return row?.info as { info: CloudProjectInfo; role: Role } | undefined;
   }
 
+  // ------------------------------------------------------------------ kept versions (#60, Hub)
+
+  /** Versions of colleagues' projects kept when their sharing ended – the signed-in account's only. */
+  async listRescued(): Promise<{ pid: string; title: string; at: number }[]> {
+    const uid = this.user?.uid;
+    if (!uid) return [];
+    try {
+      const prefix = goneKey(uid, '');
+      const rows = await db.docs.where('key').startsWith(prefix).toArray();
+      return rows
+        .filter((r) => r.state)
+        .map((r) => {
+          const info = r.info as { title?: string } | undefined;
+          return { pid: r.key.slice(prefix.length), title: info?.title || 'Sdílený projekt', at: r.updatedAt };
+        })
+        .sort((a, b) => b.at - a.at);
+    } catch {
+      return [];
+    }
+  }
+
+  /** A kept version as a project (shown as an unsaved one by the caller); null = gone or unreadable. */
+  async rescuedProject(pid: string): Promise<{ project: Project; title: string } | null> {
+    const uid = this.user?.uid;
+    if (!uid) return null;
+    const row = await getDoc(goneKey(uid, pid));
+    if (!row?.state) return null;
+    const eng = new SyncEngine();
+    try {
+      Y.applyUpdate(eng.doc, row.state);
+      if (eng.isEmpty()) return null;
+      const project = eng.read(newProject());
+      const title = (row.info as { title?: string } | undefined)?.title || 'Sdílený projekt';
+      if (!project.meta.title.trim()) project.meta.title = title;
+      return { project, title };
+    } catch {
+      return null;
+    } finally {
+      eng.doc.destroy();
+    }
+  }
+
+  /** Removes a kept version – only the one shown (`at`): false = it changed meanwhile (kept again). */
+  async discardRescued(pid: string, at: number): Promise<boolean> {
+    const uid = this.user?.uid;
+    if (!uid) return false;
+    const key = goneKey(uid, pid);
+    let done = false;
+    try {
+      await db.transaction('rw', db.docs, async () => {
+        const row = await db.docs.get(key);
+        if (row && row.updatedAt === at) {
+          await db.docs.delete(key);
+          done = true;
+        }
+      });
+    } catch {
+      return false;
+    }
+    return done;
+  }
+
   /** Reopens the live copy of the open project (owner) or a colleague's project after a restart. */
   async reconnect() {
     // A session that belongs to an earlier project (switched meanwhile) doesn't block it.

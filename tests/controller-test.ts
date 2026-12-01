@@ -2429,6 +2429,22 @@ async function colleagueChange(edit: (cp: Project) => void) {
     connectivity.report(false);
   }
 
+  // R60k. Hub: the account's kept versions are listed, opened as a project and discarded – only the one shown.
+  {
+    const S = seeded(sharedProject());
+    await putDoc({ key: 'gone:u1:pR60k', state: Y.encodeStateAsUpdate(S.doc), info: { title: 'Zachráněný film', at: 1 } });
+    await putDoc({ key: 'gone:u2:pR60k2', state: Y.encodeStateAsUpdate(S.doc), info: { title: 'Cizí', at: 1 } });
+    const list = await ctrl.listRescued();
+    eq("R60k: the account's kept versions listed, never another account's", [list.some((r) => r.pid === 'pR60k' && r.title === 'Zachráněný film'), list.some((r) => r.pid === 'pR60k2')], [true, false]);
+    const r = await ctrl.rescuedProject('pR60k');
+    eq('R60k: opened as a project with its content', [r?.title, r?.project.blocks.some((b) => b.text === 'Jana čeká na vlak.')], ['Zachráněný film', true]);
+    eq("R60k: another account's kept version never opens", await ctrl.rescuedProject('pR60k2'), null);
+    const at = list.find((x) => x.pid === 'pR60k')!.at;
+    eq('R60k: changed since shown – not discarded', [await ctrl.discardRescued('pR60k', at - 1), !!(await getDoc('gone:u1:pR60k'))], [false, true]);
+    eq('R60k: discarded', [await ctrl.discardRescued('pR60k', at), !!(await getDoc('gone:u1:pR60k'))], [true, false]);
+    eq("R60k: another account's kept version can't be discarded", [await ctrl.discardRescued('pR60k2', 0), !!(await getDoc('gone:u2:pR60k2'))], [false, true]);
+  }
+
   // R60d. Owner ends sharing, but deleting the live copy fails (offline / server): everything stays.
   {
     const pid = 'pR60d';
