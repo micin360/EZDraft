@@ -24,6 +24,8 @@ export interface Peer extends PresenceInfo {
 
 export interface TransportHandlers {
   update(u: Uint8Array): void;
+  /** The account's role as the server has it now (reported while connecting; optional). */
+  role?(r: 'owner' | 'editor' | 'viewer'): void;
   peers(p: Peer[]): void;
   status(s: 'online' | 'offline' | 'error', message?: string): void;
 }
@@ -48,6 +50,14 @@ export class SharedGoneError extends Error {
   constructor(msg = 'Sdílený projekt neexistuje nebo byl smazán (sdílení skončilo).') {
     super(msg);
     this.name = 'SharedGoneError';
+  }
+}
+
+/** The owner changed this account's role since the session was opened (cached role): reopen with it. */
+export class RoleChangedError extends Error {
+  constructor(readonly role: 'owner' | 'editor' | 'viewer') {
+    super('Vlastník změnil vaše oprávnění k projektu.');
+    this.name = 'RoleChangedError';
   }
 }
 

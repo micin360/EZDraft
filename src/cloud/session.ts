@@ -11,7 +11,7 @@
 import * as Y from 'yjs';
 import type { Block, Project } from '../types';
 import { CanvasCollection, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
-import { clientId, NoAccessError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
+import { clientId, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
 import { copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, legacyCopyKey, legacyShareKey, ownsLegacy, shareKey, updateDoc, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
@@ -103,6 +103,8 @@ export interface SessionEvents {
   status(s: 'online' | 'offline' | 'error', message?: string): void;
   /** The shared copy no longer exists on the server (sharing ended). */
   gone?(): void;
+  /** The owner changed this account's role since the session was opened: it is to be reopened. */
+  roleChanged?(role: Role): void;
 }
 
 export class CollabSession {
@@ -324,8 +326,12 @@ export class CollabSession {
   async start(seed?: Project) {
     // A replica of what the server has, to find what it is missing afterwards.
     const server = this.queued ? new Y.Doc() : null;
+    let serverRole: Role | null = null;
     await this.transport.start(
       {
+        role: (r) => {
+          serverRole = r;
+        },
         update: (u) => {
           if (server) Y.applyUpdate(server, u);
           Y.applyUpdate(this.engine.doc, u, REMOTE_ORIGIN);
@@ -348,6 +354,13 @@ export class CollabSession {
       server?.destroy();
       await this.transport.stop().catch(() => undefined);
       throw new Error('Relace byla ukončena.');
+    }
+    // Another role than the session was opened with (cached while offline): nothing is queued or sent
+    // under the old one – the session is reopened (#63 follow-up).
+    if (serverRole && serverRole !== this.role) {
+      server?.destroy();
+      await this.transport.stop().catch(() => undefined);
+      throw new RoleChangedError(serverRole);
     }
     if (seed && this.engine.isEmpty()) this.engine.seed(seed);
     if (server && this.pid) {
@@ -387,6 +400,10 @@ export class CollabSession {
           // off) is shown and tried again later – nothing is forgotten.
           if (e instanceof SharedGoneError) {
             this.ev.gone?.();
+            return;
+          }
+          if (e instanceof RoleChangedError) {
+            this.ev.roleChanged?.(e.role);
             return;
           }
           if (e instanceof NoAccessError) {

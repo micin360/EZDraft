@@ -502,11 +502,15 @@ const sent = new Map<string, number>();
 const FT = FirestoreTransport.prototype as unknown as Record<string, unknown>;
 /** A gate per pid: FT.start waits for it (an opening paused while connecting). */
 const ftGate = new Map<string, Promise<void>>();
+/** The role the server reports for a pid when the transport connects (none = not reported). */
+const ftRole = new Map<string, 'owner' | 'editor' | 'viewer'>();
 const ftStarts = new Map<string, number>();
 const ftStops = new Map<string, number>();
 FT.start = async function (this: { pid: string }, h: TransportHandlers) {
   ftStarts.set(this.pid, (ftStarts.get(this.pid) ?? 0) + 1);
   await ftGate.get(this.pid);
+  const r = ftRole.get(this.pid);
+  if (r) h.role?.(r);
   const st = server.get(this.pid);
   if (st) h.update(st);
   h.status('online');
@@ -2443,6 +2447,24 @@ async function colleagueChange(edit: (cp: Project) => void) {
     eq('R60k: changed since shown – not discarded', [await ctrl.discardRescued('pR60k', at - 1), !!(await getDoc('gone:u1:pR60k'))], [false, true]);
     eq('R60k: discarded', [await ctrl.discardRescued('pR60k', at), !!(await getDoc('gone:u1:pR60k'))], [true, false]);
     eq("R60k: another account's kept version can't be discarded", [await ctrl.discardRescued('pR60k2', 0), !!(await getDoc('gone:u2:pR60k2'))], [false, true]);
+  }
+
+  // R6x. The owner made this editor a viewer while it was offline: the session is reopened read-only,
+  // the cached role follows, the user is told; the unsent edit stays queued.
+  {
+    const pid = 'pRole6';
+    await guestEdit(pid, true, 'offline úprava role');
+    ftRole.set(pid, 'viewer');
+    alerts.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    await ctrl.openCloud(pid);
+    await until(() => readOnly && (priv.info as { role?: string } | null)?.role === 'viewer');
+    eq('R6x: reopened read-only with the new role, cached role updated, user told, edit kept', [readOnly, (priv.info as { role?: string } | null)?.role, ((await getDoc(`share:u1:${pid}`))?.info as { role?: string })?.role, alerts.some((a) => a.includes('jen čtení')), await outbox(pid)], [true, 'viewer', 'viewer', true, 1]);
+    ftRole.delete(pid);
+    await ctrl.leave();
+    connectivity.report(false);
   }
 
   // R60d. Owner ends sharing, but deleting the live copy fails (offline / server): everything stays.

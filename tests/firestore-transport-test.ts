@@ -89,6 +89,58 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   await t.stop();
 }
 
+// d) A snapshot being replaced while read (chunks missing): never connected without its base.
+{
+  project('p62d', base);
+  store.set('projects/p62d/state/v0_0', { v: 'v0', i: 0, n: 2, data: bytes(base) }); // chunk 2 of 2 deleted meanwhile
+  const t = new FirestoreTransport('p62d', user, true);
+  const err = await t.start({ update() {}, peers() {}, status() {} }, () => new Uint8Array()).then(() => null, (e: unknown) => e);
+  eq('#62 d: an incomplete snapshot is an error (tried again), not gone', [err instanceof Error, err instanceof SharedGoneError], [true, false]);
+}
+
+// e) Another writer replaced the snapshot during this compaction: it gives up – its own chunks
+// deleted, the update documents and the other writer's (newer) snapshot untouched.
+{
+  project('p62e', base);
+  const empty = Y.encodeStateAsUpdate(new Y.Doc());
+  for (let i = 0; i < 151; i++) store.set(`projects/p62e/updates/o${String(i).padStart(3, '0')}`, { u: bytes(empty), by: 'u2', client: 'jine', at: i });
+  const doc = new Y.Doc();
+  const t = new FirestoreTransport('p62e', user, true);
+  await connect(t, doc);
+  // The other writer, right after this session read the project (before its compaction's transaction).
+  store.set('projects/p62e/state/vzzzzzzzz_0', { v: 'vzzzzzzzz', i: 0, n: 1, data: bytes(base) });
+  store.set('projects/p62e', { ...store.get('projects/p62e')!, stateVersion: 'vzzzzzzzz' });
+  await wait(100);
+  const chunks = [...store.entries()].filter(([k]) => k.startsWith('projects/p62e/state/')).map(([, d]) => d.v);
+  const updates = [...store.keys()].filter((k) => k.startsWith('projects/p62e/updates/')).length;
+  eq('#62 e: lost the race – own chunks deleted, the other snapshot and the updates kept', [store.get('projects/p62e')!.stateVersion, chunks.sort(), updates], ['vzzzzzzzz', ['v0', 'vzzzzzzzz'], 151]);
+  await t.stop();
+}
+
+// f) A compaction that wins deletes only older snapshots – never a newer one being written.
+{
+  project('p62f', base);
+  const empty = Y.encodeStateAsUpdate(new Y.Doc());
+  for (let i = 0; i < 151; i++) store.set(`projects/p62f/updates/o${String(i).padStart(3, '0')}`, { u: bytes(empty), by: 'u2', client: 'jine', at: i });
+  store.set('projects/p62f/state/vzzzzzzzz_0', { v: 'vzzzzzzzz', i: 0, n: 1, data: bytes(base) }); // another writer's, not set yet
+  const doc = new Y.Doc();
+  const t = new FirestoreTransport('p62f', user, true);
+  await connect(t, doc);
+  await until(() => store.get('projects/p62f')!.stateVersion !== 'v0' && !store.has('projects/p62f/state/v0_0'));
+  eq("#62 f: the newer snapshot being written by another writer is kept", store.has('projects/p62f/state/vzzzzzzzz_0'), true);
+  await t.stop();
+}
+
+// #63 follow-up: the role is reported as the server has it now.
+{
+  store.set('projects/pRole', { owner: 'uOwner', link: 'view', visitors: ['u1'], stateVersion: '' });
+  let role = '';
+  const t = new FirestoreTransport('pRole', user, true);
+  await t.start({ update() {}, peers() {}, status() {}, role: (r) => (role = r) }, () => new Uint8Array());
+  eq('role: reported from the project document (link view -> viewer)', role, 'viewer');
+  await t.stop();
+}
+
 // c) Own batches stay skipped; another transport (session) of this page is applied live.
 {
   project('p62c', base);

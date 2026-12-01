@@ -217,13 +217,20 @@ export class FirestoreTransport implements Transport {
       throw e;
     }
     if (!proj.exists()) throw new SharedGoneError();
-    const version = String(proj.data()?.stateVersion ?? '');
+    const pd = proj.data() ?? {};
+    const version = String(pd.stateVersion ?? '');
+    // The role as the server has it now (the owner may have changed the link since it was cached).
+    h.role?.(pd.owner === this.user.uid ? 'owner' : pd.link === 'edit' ? 'editor' : 'viewer');
 
     // 1. compacted snapshot
     const chunks = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs
       .map((d) => d.data())
       .sort((a, b) => a.i - b.i);
-    if (chunks.length && chunks.length === chunks[0].n) {
+    // Never on without the base: a snapshot replaced (and its chunks deleted) by another writer while
+    // it was read is read again – a session (and its compaction) without it would lose its content.
+    if (version && !(chunks.length && chunks.length === chunks[0].n && chunks.every((c, i) => c.i === i)))
+      throw new Error('Snímek sdíleného projektu se právě mění – zkusím to znovu.');
+    if (chunks.length) {
       const parts = chunks.map((c) => (c.data as import('firebase/firestore').Bytes).toUint8Array());
       const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
       let o = 0;
@@ -254,7 +261,7 @@ export class FirestoreTransport implements Transport {
           if (first) {
             first = false;
             resolve();
-            if (this.canWrite && snap.size > COMPACT_AFTER) void this.compact(currentState(), snap.docs.map((d) => d.id));
+            if (this.canWrite && snap.size > COMPACT_AFTER) void this.compact(currentState(), snap.docs.map((d) => d.id), version);
           }
         },
         (err) => {
@@ -339,20 +346,38 @@ export class FirestoreTransport implements Transport {
     await F.setDoc(F.doc(db, 'projects', this.pid, 'presence', clientId), { ...this.me, at: Date.now() }).catch(() => undefined);
   }
 
-  /** Writes the full state as a new snapshot and deletes the update documents it contains. */
-  private async compact(state: Uint8Array, ids: string[]) {
+  /**
+   * Writes the full state as a new snapshot and deletes the update documents it contains. The new
+   * snapshot replaces `base` (the one this session read) only if no other writer replaced it meanwhile
+   * (transaction, +1 read); otherwise its own chunks are deleted and nothing else is touched.
+   */
+  private async compact(state: Uint8Array, ids: string[], base: string) {
     try {
       const { db, F } = await firebase();
       const version = 'v' + Date.now().toString(36);
       await writeSnapshot(this.pid, version, state);
-      await F.updateDoc(F.doc(db, 'projects', this.pid), { stateVersion: version, updatedAt: F.serverTimestamp() });
+      const ref = F.doc(db, 'projects', this.pid);
+      const won = await F.runTransaction(db, async (tx) => {
+        const cur = await tx.get(ref);
+        if (!cur.exists() || String(cur.data()?.stateVersion ?? '') !== base) return false;
+        tx.update(ref, { stateVersion: version, updatedAt: F.serverTimestamp() });
+        return true;
+      });
+      if (!won) {
+        const mine = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs;
+        const batch = F.writeBatch(db);
+        for (const d of mine) batch.delete(d.ref);
+        await batch.commit();
+        return;
+      }
       for (let i = 0; i < ids.length; i += 400) {
         const batch = F.writeBatch(db);
         for (const id of ids.slice(i, i + 400)) batch.delete(F.doc(db, 'projects', this.pid, 'updates', id));
         await batch.commit();
       }
-      // Old snapshot chunks
-      const old = (await F.getDocs(F.collection(db, 'projects', this.pid, 'state'))).docs.filter((d) => d.data().v !== version);
+      // Older snapshot chunks only: a newer one may be another writer's, still being written (its
+      // transaction fails then and it deletes it itself). Versions are 'v' + time (same length).
+      const old = (await F.getDocs(F.collection(db, 'projects', this.pid, 'state'))).docs.filter((d) => String(d.data().v) < version);
       if (old.length) {
         const batch = F.writeBatch(db);
         for (const d of old.slice(0, 400)) batch.delete(d.ref);

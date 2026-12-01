@@ -109,6 +109,18 @@ const F = {
       commit: async () => apply(ops),
     };
   },
+  /** Reads see the store; writes are applied together when the function returned (as committed). */
+  runTransaction: async <T>(_db: unknown, fn: (tx: unknown) => Promise<T>): Promise<T> => {
+    const ops: Op[] = [];
+    const r = await fn({
+      get: async (x: Ref) => snap(x.path),
+      update: (x: Ref, d: Data) => void ops.push({ op: 'update', ref: x, d }),
+      set: (x: Ref, d: Data) => void ops.push({ op: 'set', ref: x, d }),
+      delete: (x: Ref) => void ops.push({ op: 'delete', ref: x }),
+    });
+    apply(ops);
+    return r;
+  },
   setDoc: async (r: Ref, d: Data) => apply([{ op: 'set', ref: r, d }]),
   updateDoc: async (r: Ref, d: Data) => apply([{ op: 'update', ref: r, d }]),
   deleteDoc: async (r: Ref) => {

@@ -215,5 +215,33 @@ await wait(700);
   localStorage.removeItem('aidraft.cloud.legacyUid');
 }
 
+// 6. The owner switched the link to "view" while this editor's session was offline (cached role): on
+// connecting nothing is queued or sent under the old role – the session reports the change.
+{
+  const srv = server();
+  class RoleT extends T {
+    async start(h: TransportHandlers) {
+      h.role?.('viewer');
+      await super.start(h);
+    }
+  }
+  const changed: string[] = [];
+  const s = new CollabSession(new RoleT(srv, 'uA'), 'editor', { uid: 'uA', name: 'uA', photo: null, color: '#000' }, { ...ev, roleChanged: (r: string) => changed.push(r) }, 'pU6');
+  await s.loadPersisted();
+  connectivity.report(false);
+  s.markReady();
+  const blocks = s.read(base).blocks.map((b) => ({ ...b }));
+  blocks.push(B('r6', 'action', 'Offline úprava editora.'));
+  s.pushBlocks(blocks);
+  await wait(100);
+  const before = srv.updates.length;
+  connectivity.report(true);
+  await s.connectInBackground();
+  await settle();
+  eq('6 role changed: reported, the session not connected, nothing sent', [changed, s.isConnected, srv.updates.length - before], [['viewer'], false, 0]);
+  eq('6 role changed: the offline edit stays queued', (await queuedFor('pU6')).length > 0, true);
+  await s.stop();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

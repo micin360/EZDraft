@@ -551,6 +551,21 @@ export class CloudController {
         else if (this.remoteReadError !== null && st === 'online') this.setStatus('error', REMOTE_READ_FAILED, this.remoteReadError);
         else this.setStatus(st, m);
       },
+      roleChanged: (role: Role) => {
+        if (!current()) return;
+        const pid = this.info?.pid;
+        const uid = this.user?.uid;
+        if (!pid || !uid || this.info?.local) return;
+        const own = this.info?.role === 'owner';
+        void (async () => {
+          // The cached role follows the server's, so the reopening (offline too) uses it.
+          const cached = await this.cachedShare(uid, pid);
+          if (cached) await putDoc({ key: shareKey(uid, pid), info: { info: cached.info, role } });
+          if (!current()) return;
+          void notify(role === 'viewer' ? 'Vlastník vám u tohoto projektu nechal jen čtení. Vaše neodeslané úpravy počkají, až vám úpravy znovu povolí.' : 'Vlastník vám u tohoto projektu změnil oprávnění – projekt se znovu otevírá.');
+          await this.openCloud(pid, own);
+        })();
+      },
       gone: () => {
         if (!current()) return; // a stopped session's "deleted" must never end the current one
         const pid = this.info?.pid;
