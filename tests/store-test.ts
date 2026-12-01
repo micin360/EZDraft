@@ -4,11 +4,10 @@
 //
 // ProjectStore runs its real file and Drive code here: a fake Tauri (in-memory file system + path
 // API, test-only) stands in for the desktop app and Drive works from its local copy (offline, no
-// account – no request ever leaves the test). The opening steps of main.ts are mirrored 1:1 below
-// (main.ts itself starts the whole UI and can't be loaded in Node).
+// account – no request ever leaves the test). The opening steps are the real ones (src/opening.ts,
+// ProjectOpener); only main.ts's UI steps (loading into the editor, messages) are stand-ins (#37).
 import './offline-setup';
 import { newProject, normalizeProject, Project } from '../src/types';
-import { parseFountain } from '../src/fountain';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -263,9 +262,8 @@ const { connectivity } = await import('../src/local/connectivity');
 const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue, SyncQueue } = await import('../src/local/syncqueue');
 const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
-const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, projectNameFromFile, sanitizeName, storeDeviceOnly, StaleOpen } = await import('../src/store');
+const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen } = await import('../src/store');
 type FileDamaged = import('../src/store').FileDamaged;
-type StoreSnapshot = import('../src/store').StoreSnapshot;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
 let fails = 0;
@@ -291,15 +289,13 @@ const store = new ProjectStore({
   },
 });
 
-// Mirrors of main.ts (same steps, same order).
-type OpenAttempt = { project: Project; store: StoreSnapshot; done: boolean };
-const beginOpen = (): OpenAttempt => ({ project: open, store: store.snapshot(), done: false });
-function failOpen(o: OpenAttempt) {
-  if (!o.done) store.restoreAfterFailedOpen(o.store, open !== o.project);
-}
+// The real opening steps (src/opening.ts) with main.ts's UI steps as test stand-ins.
+const { OpenAttempts, ProjectOpener, BackupWriter } = await import('../src/opening');
 type Faults = { midway?: boolean; afterOpen?: boolean };
+/** Faults of the next opening (test-only). */
+let faults: Faults = {};
 /** loadProject: `midway` = an error after the open project was replaced (editor / Beat Board / UI). */
-function loadProject(p: Project, f: Faults = {}) {
+function loadProject(p: Project, f: Faults = faults) {
   const before = open;
   open = p;
   if (f.midway) {
@@ -307,82 +303,85 @@ function loadProject(p: Project, f: Faults = {}) {
     throw new Error('vykreslení selhalo');
   }
 }
-function afterOpen(f: Faults) {
-  if (f.afterOpen) throw new Error('chyba UI po otevření');
-}
-async function loadContent(fl: { path?: string; name: string; content: string }, o: OpenAttempt, f: Faults) {
-  const isJson = /\.json$/i.test(fl.name) || fl.content.trimStart().startsWith('{');
-  if (isJson) {
-    loadProject(normalizeProject(JSON.parse(fl.content)), f);
-    if (!fl.path || !opensAsProjectFile(fl.name)) store.set({ kind: 'memory' }, projectNameFromFile(fl.name));
-  } else {
-    const { meta, blocks } = parseFountain(fl.content);
-    const p = newProject(blocks);
-    p.meta = { ...p.meta, ...meta };
-    const name = sanitizeName(meta.title || projectNameFromFile(fl.name));
-    store.set({ kind: 'memory' }, name);
-    loadProject(p, f);
-    await store.createLocal(name);
-  }
-  o.done = true;
-  afterOpen(f);
-}
-async function openFromPath(path: string, f: Faults = {}): Promise<unknown> {
-  const o = beginOpen();
+const attempts = new OpenAttempts({ project: () => open, store });
+const noBackups = { write: async () => 'off' as const, start: async () => null, take: async () => null, list: async () => [] };
+const writer = new BackupWriter({
+  backups: noBackups,
+  store,
+  project: () => open,
+  shown: () => open,
+  dirty: () => false,
+  isGuest: () => false,
+  guestPid: () => null,
+  noteFile() {},
+  quotaFull() {},
+  attempts,
+  timers: { set: () => 0, clear() {} },
+});
+/** Messages of the opener (main.ts shows them as dialogs). */
+const opened: string[] = [];
+const opener = new ProjectOpener({
+  store,
+  backups: noBackups,
+  attempts,
+  writer,
+  load: (p) => loadProject(p),
+  afterOpen: () => {
+    if (faults.afterOpen) throw new Error('chyba UI po otevření');
+  },
+  beforeSwitch: async () => true,
+  setDirty() {},
+  setPendingShared() {},
+  notify: (m) => void opened.push(m),
+  addRecent() {},
+  errMsg: (e) => String(e),
+});
+/** Runs one opening with these faults; the error it ended with (null = opened). */
+async function withFaults(f: Faults, run: () => Promise<unknown>): Promise<unknown> {
+  faults = f;
   try {
-    const content = await store.openLocal(path);
-    await loadContent({ path, name: path.split('/').pop()!, content }, o, f);
+    await run();
     return null;
   } catch (e) {
-    failOpen(o);
     return e;
+  } finally {
+    faults = {};
   }
 }
+const openFromPath = (path: string, f: Faults = {}) => withFaults(f, () => opener.openPath(path));
 async function openFromDrive(id: string, f: Faults = {}): Promise<unknown> {
-  const o = beginOpen();
-  try {
-    const content = await store.openDrive(id, id);
-    loadProject(normalizeProject(JSON.parse(content)), f);
-    o.done = true;
-    afterOpen(f);
-    return null;
-  } catch (e) {
-    failOpen(o);
-    return e;
-  }
+  // ProjectOpener reports a failed Drive opening (it doesn't throw): the message is the result.
+  const n = opened.length;
+  const e = await withFaults(f, () => opener.openDrive({ id, name: `${id}.aidraft.json` }));
+  return e ?? (opened.length > n ? new Error(opened[opened.length - 1]) : null);
 }
 function loadShared(p: unknown, title: string, f: Faults = {}): unknown {
-  const o = beginOpen();
+  faults = f;
   try {
-    loadProject(normalizeProject(p), f);
-    store.set({ kind: 'memory' }, title);
+    opener.loadShared(p, title);
     return null;
   } catch (e) {
-    failOpen(o);
     return e;
+  } finally {
+    faults = {};
   }
 }
-/** restoreLast: the last file (or Drive project) first, then the backup. */
+/** restoreLast: the last file (or Drive project) first, then the backup (ProjectOpener.openBackupData). `bound`: where the file had bound the store. */
 async function restoreLast(loc: { kind: 'local'; dir: string; file: string } | { kind: 'drive'; fileId: string; folderId: null }, backup: unknown, f: Faults = {}) {
-  const o = beginOpen();
-  let bound: string | null = null;
+  const bound: string[] = [];
+  const set = store.set.bind(store);
+  // Where the store gets bound (test-only spy).
+  store.set = (l, name) => {
+    set(l, name);
+    bound.push(where());
+  };
+  faults = f; // the file's content never loads here (damaged): the faults hit loading the backup
   try {
-    const content = loc.kind === 'local' ? await store.openLocal(`${loc.dir}/${loc.file}`) : await store.openDrive(loc.fileId);
-    bound = where();
-    loadProject(normalizeProject(JSON.parse(content)));
-    return { ok: true, bound };
-  } catch {
-    bound ??= where();
-  }
-  try {
-    loadProject(normalizeProject(backup), f);
-    store.set(loc, 'Záloha');
-    store.changed();
-    o.done = true;
-    return { ok: true, bound };
-  } catch {
-    failOpen(o);
-    return { ok: false, bound };
+    const r = await opener.openBackupData({ project: backup, loc, name: 'Záloha', dirty: false, guestPid: null, backupId: 'x', at: 1, pending: false } as never);
+    return { ok: r.r === true, bound: bound.find((l) => l !== 'memory') ?? null };
+  } finally {
+    store.set = set;
+    faults = {};
   }
 }
 
@@ -605,7 +604,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq(`D2 ${name}: opened, but not bound to A (unsaved)`, [ok, open.meta.title, where()], [null, 'Ukrytý', 'memory']);
     eq(`D2 ${name}: edits never overwrite A or the text file`, [await userEdits('Úprava.'), files.get(pathOf('Alfa')) === fileA, files.get(`/Stažené/${name}`) === inside], [false, true, true]);
   }
-  // The rule in main.ts is the same one openLocal binds by.
+  // The rule ProjectOpener.loadContent (src/opening.ts) is the same one openLocal binds by.
   const names = ['x.aidraft.json', 'X.JSON', 'x.json', 'x.txt', 'x.fountain'];
   const bindsTo: string[] = [];
   for (const n of names) {
@@ -1071,8 +1070,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   connectivity.report(false);
 }
 
-// K0: a new project is created while the open local project still has a pending save (mirror of
-// newFromTemplate in main.ts: detach, show the new content, create its folder and file)
+// K0: a new project is created while the open local project still has a pending save
+// (ProjectOpener.newProject: detach, show the new content, create its folder and file)
 {
   writeFile(pathOf('Puvodni'), JSON.stringify(projectNamed('Puvodni', 'Původní.')));
   open = newProject();
@@ -1081,18 +1080,14 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const before = files.get(pathOf('Puvodni'));
   let release = () => {};
   mkdirGate = new Promise<void>((r) => (release = r));
-  const o = beginOpen();
-  store.set({ kind: 'memory' }, 'Novy2');
-  loadProject(projectNamed('Novy2', 'Nový obsah.'));
-  const creating = store.createLocal('Novy2');
+  const creating = opener.newProject(projectNamed('Novy2', 'Nový obsah.'), 'Novy2', 'local');
   await wait(10);
   open.blocks = [...open.blocks, { id: 'n2', type: 'action', text: 'Psáno během zakládání.' }];
   store.changed();
   await store.save();
   mkdirGate = null;
   release();
-  await creating;
-  o.done = true;
+  eq('K0: the new project is created', await creating, true);
   eq('K0: new project while creating its folder – the previous file is untouched', files.get(pathOf('Puvodni')) === before, true);
   eq('K0: … the new project is in its own file', [where(), files.get(pathOf('Novy2'))?.includes('Nový obsah.')], ['Novy2.aidraft.json', true]);
 }
@@ -2035,8 +2030,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const w9 = read('Prejm2nove');
   eq('F9 W9: renamed after B wrote – B\'s change merged into the renamed file, A\'s change too', [count(w9, 'Před přejmenováním B.'), count(w9, 'Po přejmenování A.')], [1, 1]);
 
-  // W10: nothing waits between binding the store to the file and returning it (main.ts loads the
-  // content right after) – a save while opening never writes the open project into the new file
+  // W10: nothing waits between binding the store to the file and returning it (ProjectOpener loads
+  // the content right after) – a save while opening never writes the open project into the new file
   {
     writeFile(pathOf('Mezera1'), JSON.stringify(projectNamed('Mezera1', 'První.')));
     writeFile(pathOf('Mezera2'), JSON.stringify(projectNamed('Mezera2', 'Druhý.')));
@@ -2706,7 +2701,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const hostB = (B.store as unknown as { host: { saveConflictCopy?: (p: Project) => Promise<boolean> } }).host;
     const opened = await B.store.openLocal(path).then(() => 'opened', (e: Error) => e.message);
     eq('#27: opening the damaged file keeps the last good base on the device', [opened, (await getDoc(`base:local:${path}`))?.content === good], ['opened', true]);
-    // main.ts: the file can't be loaded -> the backup is shown and saved
+    // ProjectOpener.openBackupData: the file can't be loaded -> the backup is shown and saved
     B.shown = projectNamed('Pad', 'Ze zálohy.');
     B.store.set({ kind: 'local', dir: `${ROOT}/Pad`, file: 'Pad.aidraft.json' }, 'Pad');
     B.store.changed();
