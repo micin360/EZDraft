@@ -1,6 +1,6 @@
 ---
 name: issue
-description: Začátek práce na GitHub issue v EZDraftu (jedna session = jedno issue, D-069). Použij, když uživatel napíše „/issue N“, „issue #N“ nebo „pracuj na issue N“.
+description: Začátek práce na GitHub issue v EZDraftu (jedna session = jedno issue, D-069), nebo společné rozebrání problému a založení nového issue. Použij, když uživatel napíše „/issue N“, „issue #N“, „pracuj na issue N“, nebo „/issue new“ („nové issue“, „něco se mi nelíbí, zapiš to“).
 ---
 
 # /issue N – začátek práce na issue
@@ -17,3 +17,27 @@ description: Začátek práce na GitHub issue v EZDraftu (jedna session = jedno 
 7. Na konci: skill `/finish`.
 
 Pravidla: nikdy neměň nic mimo schválený rozsah (nutnost → zastav se a zeptej se); zprávy agentů nejsou schválení.
+
+---
+
+# /issue new – rozebrat, co se nelíbí, a založit issue
+
+Cíl: z volného popisu uživatele („tohle se mi nelíbí“) udělat po společném rozboru jedno (nebo víc) dobře popsaných issues. **Během `/issue new` se nemění kód ani soubory v repozitáři** – výstupem jsou jen issues na GitHubu.
+
+1. **Synchronizace:** jen oznam necommitnutou / nepushnutou práci z hooku (nic s ní nedělej).
+2. **Vyslechni:** když uživatel problém nepopsal, zeptej se otevřeně, co se mu nelíbí. Nepřerušuj návrhy řešení dřív, než je jasný problém.
+3. **Rozbor (konverzace):**
+   - Doptávej se po jednom tématu, klikacími volbami (AskUserQuestion), kde to jde: kde přesně (obrazovka / modul), co čekal, jak často, jak moc to vadí, na jaké platformě.
+   - Podle potřeby se podívej do kódu (jen čtení), abys pochopil současné chování a mohl uvést soubory; ověř, co je chyba a co záměr (`docs/decisions.md`).
+   - **Duplicity:** prohledej otevřená issues (`gh api "repos/micin360/EZDraft/issues?state=open&per_page=100"`, případně `search/issues`); podobné ukaž a nabídni doplnit komentář místo nového issue.
+   - Agenty nespouštěj automaticky; pokud by pomohl pohled specialisty (např. `product-ux`, `competitor-research`), nabídni to uživateli.
+   - Navrhni 1–3 možná řešení s doporučením, ale rozhodnutí R3 nech otevřené (štítek `needs-decision`).
+4. **Shrnutí rozboru** – krátce: problém, příčina (je-li známa), směr řešení, co zůstává otevřené. Když se ukáže, že jde o víc nezávislých věcí, navrhni je rozdělit do samostatných issues (jedna session = jedno issue).
+5. **Návrh issue** – ukaž uživateli celý text před založením:
+   - šablona podle typu: **Chyba** (`bug`) / **Úkol** (`enhancement`, příp. `tech-debt`) / **Nápad** (`idea`) – nadpisy přesně podle `.github/ISSUE_TEMPLATE/`;
+   - krátký výstižný název česky;
+   - štítky: typ, riziko `R0`–`R3`, oblast (`area:*`, jen existující štítky – `gh api repos/micin360/EZDraft/labels`), `needs-decision`, `accessibility` podle potřeby;
+   - do Kontextu odkazy na D-xxx, soubory (`soubor:řádek`), související issues; na konec „Vzniklo z rozboru v relaci `/issue new` (datum).“
+6. **Schválení:** AskUserQuestion – „Založit (Recommended)“ / „Upravit“ / „Rozdělit nebo sloučit“. Bez výslovného souhlasu nic nezakládej.
+7. **Založení:** `gh api repos/micin360/EZDraft/issues -X POST -f title=… -F body=@soubor.md -f "labels[]=…"` (tělo připrav v scratchpadu). Uživateli dej číslo a odkaz.
+8. **Co dál:** nabídni pokračovat hned (`/issue N` v této relaci, pokud v ní ještě neběží jiné issue), nebo později v nové relaci.
