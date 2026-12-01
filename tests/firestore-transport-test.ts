@@ -6,7 +6,7 @@
 //  #60: a denied read is "gone" only when the project is not in the account's lists any more.
 import './offline-setup';
 import * as Y from 'yjs';
-import { bytes, failList, reads, store, unavailable } from './fakes/firebase';
+import { afterGetFromServer, bytes, failList, reads, store, unavailable } from './fakes/firebase';
 import { FirestoreTransport, joinCloudProject } from '../src/cloud/firestore';
 import { clientId, NoAccessError, SharedGoneError, type TransportHandlers } from '../src/cloud/transport';
 
@@ -89,13 +89,30 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   await t.stop();
 }
 
-// d) A snapshot being replaced while read (chunks missing): never connected without its base.
+// d) A snapshot being replaced while read (chunks missing, the version changed): read again later.
+// Still incomplete with the same version (damaged): connected without it, never compacted (G4 C3).
 {
   project('p62d', base);
-  store.set('projects/p62d/state/v0_0', { v: 'v0', i: 0, n: 2, data: bytes(base) }); // chunk 2 of 2 deleted meanwhile
+  store.set('projects/p62d/state/v0_0', { v: 'v0', i: 0, n: 2, data: bytes(base) }); // chunk 2 of 2 missing
   const t = new FirestoreTransport('p62d', user, true);
+  afterGetFromServer.fn = () => {
+    // answered for the first read; the re-read after the incomplete snapshot sees another version
+    afterGetFromServer.fn = () => store.set('projects/p62d', { ...store.get('projects/p62d')!, stateVersion: 'v1' });
+  };
   const err = await t.start({ update() {}, peers() {}, status() {} }, () => new Uint8Array()).then(() => null, (e: unknown) => e);
-  eq('#62 d: an incomplete snapshot is an error (tried again), not gone', [err instanceof Error, err instanceof SharedGoneError], [true, false]);
+  afterGetFromServer.fn = null;
+  eq('#62 d: replaced while read – an error (tried again), not gone', [err instanceof Error, err instanceof SharedGoneError], [true, false]);
+
+  project('p62d2', base);
+  store.set('projects/p62d2/state/v0_0', { v: 'v0', i: 0, n: 2, data: bytes(base) });
+  const empty = Y.encodeStateAsUpdate(new Y.Doc());
+  for (let i = 0; i < 151; i++) store.set(`projects/p62d2/updates/o${String(i).padStart(3, '0')}`, { u: bytes(empty), by: 'u2', client: 'jine', at: i });
+  const doc = new Y.Doc();
+  const t2 = new FirestoreTransport('p62d2', user, true);
+  const ok = await connect(t2, doc).then(() => true, () => false);
+  await wait(100);
+  eq('#62 d: damaged for good – connected without the base, no compaction (nothing deleted)', [ok, store.get('projects/p62d2')!.stateVersion, [...store.keys()].filter((k) => k.startsWith('projects/p62d2/updates/')).length], [true, 'v0', 151]);
+  await t2.stop();
 }
 
 // e) Another writer replaced the snapshot during this compaction: it gives up – its own chunks
@@ -131,6 +148,19 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   await t.stop();
 }
 
+// g) A session whose cached role still says "editor", but the server says "viewer": never compacts.
+{
+  store.set('projects/p62g', { owner: 'uOwner', link: 'view', visitors: ['u1'], stateVersion: 'v0' });
+  store.set('projects/p62g/state/v0_0', { v: 'v0', i: 0, n: 1, data: bytes(base) });
+  const empty = Y.encodeStateAsUpdate(new Y.Doc());
+  for (let i = 0; i < 151; i++) store.set(`projects/p62g/updates/o${String(i).padStart(3, '0')}`, { u: bytes(empty), by: 'u2', client: 'jine', at: i });
+  const t = new FirestoreTransport('p62g', user, true);
+  await connect(t, new Y.Doc());
+  await wait(100);
+  eq('#62 g: viewer on the server – no compaction under the old role', [store.get('projects/p62g')!.stateVersion, [...store.keys()].filter((k) => k.startsWith('projects/p62g/updates/')).length], ['v0', 151]);
+  await t.stop();
+}
+
 // #63 follow-up: the role is reported as the server has it now.
 {
   store.set('projects/pRole', { owner: 'uOwner', link: 'view', visitors: ['u1'], stateVersion: '' });
@@ -139,6 +169,17 @@ const y = Y.encodeStateAsUpdate(other, sv2);
   await t.start({ update() {}, peers() {}, status() {}, role: (r) => (role = r) }, () => new Uint8Array());
   eq('role: reported from the project document (link view -> viewer)', role, 'viewer');
   await t.stop();
+}
+{
+  store.set('projects/pRoleO', { owner: 'u1', link: 'off', visitors: [], stateVersion: '' });
+  store.set('projects/pRoleE', { owner: 'uX', link: 'edit', visitors: ['u1'], stateVersion: '' });
+  const got: string[] = [];
+  for (const pid of ['pRoleO', 'pRoleE']) {
+    const t = new FirestoreTransport(pid, user, true);
+    await t.start({ update() {}, peers() {}, status() {}, role: (r) => got.push(r) }, () => new Uint8Array());
+    await t.stop();
+  }
+  eq('role: owner and editor reported as the server has them', got, ['owner', 'editor']);
 }
 
 // c) Own batches stay skipped; another transport (session) of this page is applied live.

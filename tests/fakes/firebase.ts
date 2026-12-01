@@ -28,6 +28,8 @@ const denied = (path: string) => {
 };
 /** Paths whose `get` fails like a lost connection (code `unavailable`). */
 export const unavailable = new Set<string>();
+/** Runs once before the next getDocFromServer is answered (another writer acting in between). */
+export const afterGetFromServer: { fn: (() => void) | null } = { fn: null };
 /** deleteDoc waits for this promise (a write held up by the network). */
 export const gates: { deleteDoc: Promise<void> | null } = { deleteDoc: null };
 /** Queries (getDocs) fail like a lost connection while on. */
@@ -68,7 +70,9 @@ function apply(ops: Op[]) {
 const matches = (d: Data, w?: Where) => {
   if (!w) return true;
   const x = d[w.f];
-  return w.op === 'array-contains' ? Array.isArray(x) && x.includes(w.v) : x === w.v;
+  if (w.op === 'array-contains') return Array.isArray(x) && x.includes(w.v);
+  if (w.op === '!=') return x !== w.v;
+  return x === w.v;
 };
 
 const F = {
@@ -84,6 +88,9 @@ const F = {
     return snap(r.path);
   },
   getDocFromServer: async (r: Ref) => {
+    const hook = afterGetFromServer.fn;
+    afterGetFromServer.fn = null;
+    hook?.();
     if (denied(r.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
     return snap(r.path);
   },

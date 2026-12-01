@@ -29,6 +29,31 @@ function clearRequested(): boolean {
   }
 }
 
+/** Held (shared) by every window that uses Firestore – the cache is cleared only when no other one does. */
+const APP_LOCK = 'aidraft:firestore-window';
+type Locks = { request(n: string, o: { mode: 'shared' }, cb: () => Promise<void>): Promise<void>; query?(): Promise<{ held?: { name?: string }[] }> };
+
+/**
+ * True when no other window of the app uses Firestore now: clearing the cache would terminate
+ * Firestore in such a window (G4 C2). This window registers itself first. Without Web Locks: false.
+ */
+async function onlyFirestoreWindow(): Promise<boolean> {
+  const locks = (globalThis.navigator as { locks?: Locks } | undefined)?.locks;
+  if (!locks?.query) return false;
+  try {
+    await new Promise<void>((granted) => {
+      void locks.request(APP_LOCK, { mode: 'shared' }, () => {
+        granted();
+        return new Promise<void>(() => undefined); // held while the window lives
+      });
+    });
+    const q = await locks.query();
+    return (q.held ?? []).filter((l) => l.name === APP_LOCK).length === 1;
+  } catch {
+    return false;
+  }
+}
+
 export function requestCacheClear() {
   try {
     localStorage.setItem(CLEAR_CACHE_KEY, '1');
@@ -54,8 +79,10 @@ export function firebase(): Promise<FirebaseBundle> {
     } catch {
       db = F.getFirestore(app);
     }
-    // Signed out last time: the cache is cleared before Firestore is used (only allowed then).
-    if (clearRequested()) {
+    // Signed out last time: the cache is cleared before Firestore is used (only allowed then), and only
+    // when no other window uses Firestore – it would be terminated there (tried again next start).
+    const only = await onlyFirestoreWindow();
+    if (clearRequested() && only) {
       try {
         await F.clearIndexedDbPersistence(db);
         localStorage.removeItem(CLEAR_CACHE_KEY);

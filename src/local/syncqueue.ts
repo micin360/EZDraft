@@ -96,13 +96,20 @@ export class SyncQueue {
     let ok = true;
     try {
       await db.transaction('rw', db.sync_queue, async () => {
-        if (coalesce) await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && i.uid === uid).delete();
+        // The account's own older items – and, for Drive, those without an account (one line of saves
+        // per file: an older snapshot must never be uploaded after a newer one, G4 C1).
+        if (coalesce) await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && (i.uid === uid || (kind === 'drive-save' && !i.uid))).delete();
         await db.sync_queue.add({ kind, key, payload, timestamp: Date.now(), attempts: 0, ...(uid ? { uid } : {}) });
       });
     } catch {
       ok = false; // IndexedDB unavailable: the caller decides (a project file still has the change)
     }
-    await this.refreshCount();
+    // One item added (every keystroke of a shared project): counted without reading the whole queue
+    // (G4 M5); a coalesced save or a failure is counted again.
+    if (ok && !coalesce) {
+      if (itemForAccount({ kind, key, payload, timestamp: 0, attempts: 0, uid }, currentAccount())) this.status.pending++;
+      this.emit();
+    } else await this.refreshCount();
     // Nothing new to deliver when it wasn't stored: the queue's own back-off is kept.
     if (ok) this.schedule(kind === 'yjs' ? 150 : 0);
     return ok;

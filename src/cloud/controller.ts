@@ -17,7 +17,7 @@ import { cloudConfig } from './config';
 import { CloudUser, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
-import { clientId, colorFor, LocalTransport, NoAccessError, Peer, SharedGoneError } from './transport';
+import { clientId, colorFor, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
 import {
   CloudProjectInfo,
   createCloudProject,
@@ -32,7 +32,7 @@ import {
   shareLink,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
-import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey } from '../local/db';
+import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, type QueueItem } from '../local/db';
 import { syncQueue } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
@@ -556,15 +556,7 @@ export class CloudController {
         const pid = this.info?.pid;
         const uid = this.user?.uid;
         if (!pid || !uid || this.info?.local) return;
-        const own = this.info?.role === 'owner';
-        void (async () => {
-          // The cached role follows the server's, so the reopening (offline too) uses it.
-          const cached = await this.cachedShare(uid, pid);
-          if (cached) await putDoc({ key: shareKey(uid, pid), info: { info: cached.info, role } });
-          if (!current()) return;
-          void notify(role === 'viewer' ? 'Vlastník vám u tohoto projektu nechal jen čtení. Vaše neodeslané úpravy počkají, až vám úpravy znovu povolí.' : 'Vlastník vám u tohoto projektu změnil oprávnění – projekt se znovu otevírá.');
-          await this.openCloud(pid, own);
-        })();
+        void this.reopenWithRole(pid, uid, this.info?.role === 'owner', role);
       },
       gone: () => {
         if (!current()) return; // a stopped session's "deleted" must never end the current one
@@ -581,6 +573,42 @@ export class CloudController {
         });
       },
     };
+  }
+
+  /** Kept read-only while a session is reopened with another role (nothing typed in between is lost). */
+  private holdReadOnly = false;
+  /** Reopenings because of a changed role (pid -> times): never a loop. */
+  private roleReopens = new Map<string, number[]>();
+
+  /**
+   * The owner changed this account's role since the session was opened (#63 follow-up): the cached
+   * role follows the server's and the project is reopened with it. Read-only meanwhile – the reopened
+   * session replaces the shown content, so nothing may be typed in between (G4 C4).
+   */
+  private async reopenWithRole(pid: string, uid: string, own: boolean, role: Role) {
+    const now = Date.now();
+    const times = (this.roleReopens.get(pid) ?? []).filter((t) => now - t < 60_000);
+    if (times.length >= 3) {
+      this.setStatus('error', 'Oprávnění k projektu se nepodařilo ověřit – zkuste ho otevřít znovu.');
+      return;
+    }
+    this.roleReopens.set(pid, [...times, now]);
+    try {
+      const cached = await this.cachedShare(uid, pid);
+      if (cached) await putDoc({ key: shareKey(uid, pid), info: { info: cached.info, role } });
+    } catch {
+      /* the reopening asks the server anyway when online */
+    }
+    void notify(role === 'viewer' ? 'Vlastník vám u tohoto projektu nechal jen čtení. Vaše neodeslané úpravy počkají, až vám úpravy znovu povolí.' : 'Vlastník vám u tohoto projektu změnil oprávnění – projekt se znovu otevírá.');
+    this.holdReadOnly = true;
+    this.host.setReadOnly(true);
+    try {
+      await this.openCloud(pid, own);
+    } finally {
+      this.holdReadOnly = false;
+      const s = this.session;
+      this.host.setReadOnly(!!s && (s.role === 'viewer' || this.remoteApplyFailed));
+    }
   }
 
   async leave() {
@@ -608,7 +636,7 @@ export class CloudController {
     await s.stop().catch(() => undefined);
     this.cursors.clear();
     renderAvatars(this.presenceEl, []);
-    this.host.setReadOnly(false);
+    this.host.setReadOnly(this.holdReadOnly);
     this.host.stateChanged();
     this.renderStatus();
     this.renderAccount();
@@ -711,7 +739,7 @@ export class CloudController {
       this.sessionLoads = loads;
       this.loaded = false;
       this.info = { pid, title: info.title, role, link: info.link, local: false, ownerName: info.ownerName };
-      this.host.setReadOnly(role === 'viewer');
+      this.host.setReadOnly(role === 'viewer' || this.holdReadOnly);
 
       // Own project: the "canvas unknown" marks are read alongside the local copy (no extra wait).
       const gen = this.markGen.get(pid) ?? 0;
@@ -783,7 +811,7 @@ export class CloudController {
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
       if (s.adoptedRescue && this.session === s)
-        void notify('Vaše úpravy, které se uchovaly, když sdílení tohoto projektu nebylo dostupné, se vrátily do projektu a odešlou se kolegům.');
+        void notify('Vaše úpravy, které se uchovaly, když sdílení tohoto projektu nebylo dostupné, se vrátily do projektu – kolegům se odešlou po připojení.');
       // Records only the open project had (a conflict copy, K1c; the file's list) go to collaborators now.
       if ((copied || own) && this.session === s && this.canSend) s.pushData(this.host.project());
       // Collaborators' changes shown during the opening: now the file follows them (D-034).
@@ -805,6 +833,11 @@ export class CloudController {
       if (dropCopy) await deleteDocs(copyKey(user.uid, pid));
       // Only a project that no longer exists is forgotten (#60) – what this device kept of it is opened
       // instead (the user wanted to open it). No access now = nothing forgotten.
+      // Another role than the cached one (the server was not reachable for the share info): reopened with it.
+      if (e instanceof RoleChangedError) {
+        void this.reopenWithRole(pid, user.uid, own, e.role);
+        return false;
+      }
       if (e instanceof SharedGoneError) {
         // `loads` of this opening (live()): a project loaded while it was leaving is never replaced.
         await this.sharedGone(pid, user.uid, own, '', false, () => this.loads === loads && this.requests === req && this.user?.uid === user.uid);
@@ -1168,6 +1201,10 @@ export class CloudController {
   }
 
   private async doSignOut() {
+    // Unsent changes of this account wait for it (never sent under another, #63) – said before signing out.
+    const uid = this.user?.uid ?? null;
+    const unsent = uid ? (await db.sync_queue.toArray().catch(() => [] as QueueItem[])).filter((i) => itemForAccount(i, uid)).length : 0;
+    if (unsent && !(await ask(`Máte ${unsent} ${unsent === 1 ? 'změnu, která se ještě neodeslala' : unsent < 5 ? 'změny, které se ještě neodeslaly' : 'změn, které se ještě neodeslaly'}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte. Odhlásit se?`))) return;
     await this.leave();
     await signOutUser().catch(() => undefined);
     this.setUser(null);

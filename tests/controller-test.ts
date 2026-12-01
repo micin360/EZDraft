@@ -2461,7 +2461,39 @@ async function colleagueChange(edit: (cp: Project) => void) {
     connectivity.report(true);
     await ctrl.openCloud(pid);
     await until(() => readOnly && (priv.info as { role?: string } | null)?.role === 'viewer');
+    eq('R6x: nothing sent under the old role', sent.get(pid) ?? 0, 0);
     eq('R6x: reopened read-only with the new role, cached role updated, user told, edit kept', [readOnly, (priv.info as { role?: string } | null)?.role, ((await getDoc(`share:u1:${pid}`))?.info as { role?: string })?.role, alerts.some((a) => a.includes('jen čtení')), await outbox(pid)], [true, 'viewer', 'viewer', true, 1]);
+    ftRole.delete(pid);
+    await ctrl.leave();
+    connectivity.report(false);
+  }
+
+  // R6y. A viewer made an editor: reopened editable, the cached role follows, the user told. Read-only
+  // while it reopens (G4 C4) – nothing typed in between is lost.
+  {
+    const pid = 'pRole7';
+    const S = seeded(sharedProject());
+    server.set(pid, Y.encodeStateAsUpdate(S.doc));
+    await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+    await cacheShare(pid, 'viewer');
+    ftRole.set(pid, 'editor');
+    alerts.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    const ro: boolean[] = [];
+    const h = host as unknown as { setReadOnly: (r: boolean) => void };
+    const origRO = h.setReadOnly;
+    h.setReadOnly = (r: boolean) => {
+      ro.push(r);
+      origRO(r);
+    };
+    await ctrl.openCloud(pid);
+    await until(() => !readOnly && (priv.info as { role?: string } | null)?.role === 'editor');
+    h.setReadOnly = origRO;
+    const firstEditable = ro.indexOf(false);
+    eq('R6y: reopened editable as editor, cached role updated, user told', [readOnly, (priv.info as { role?: string } | null)?.role, ((await getDoc(`share:u1:${pid}`))?.info as { role?: string })?.role, alerts.some((a) => a.includes('změnil oprávnění'))], [false, 'editor', 'editor', true]);
+    eq('R6y: never editable before the reopened session shows its content', firstEditable === ro.length - 1 || ro.slice(firstEditable).every((x) => !x), true);
     ftRole.delete(pid);
     await ctrl.leave();
     connectivity.report(false);
@@ -2543,9 +2575,19 @@ async function colleagueChange(edit: (cp: Project) => void) {
   const A = { uid: 'u1', name: 'Eva', email: '', photo: null };
   await open('editor', project());
   (priv.info as { local: boolean }).local = false; // a cloud session (open() makes a local room)
+  const { currentAccount } = await import('../src/local/db');
+  const { syncQueue: sq } = await import('../src/local/syncqueue');
+  const origAC = sq.accountChanged;
+  let acN = 0;
+  sq.accountChanged = function (this: typeof sq) {
+    acN++;
+    return origAC.call(this);
+  };
   setUser({ ...A }); // the same account again: nothing ends
-  eq('F1: the same account again – the session stays', priv.session !== null, true);
+  eq('F1: the same account again – the session stays, no recount', [priv.session !== null, acN], [true, 0]);
   setUser({ uid: 'u9', name: 'Jiný', email: '', photo: null });
+  eq('F1: another account – it is the current account, the queue recounted', [currentAccount(), acN], ['u9', 1]);
+  sq.accountChanged = origAC;
   await wait(20);
   eq('F1: another account – the session of the previous one ended', priv.session === null, true);
   setUser(A);

@@ -952,6 +952,18 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await qdb.sync_queue.add({ kind: 'drive-save', key: 'dV', payload: mine, timestamp: Date.now(), attempts: 0 });
     for (let i = 0; i < 5 && (await outbox('dV')).length; i++) await syncQueue.flush();
     eq('#63 Drive: an earlier version\'s snapshot (no account) is uploaded under the signed-in account', [uploads.length, await outbox('dV')], [1, []]);
+    // G4 C1: one line of saves per file – an older snapshot without an account never goes after a newer one.
+    uploads.length = 0;
+    const older = JSON.stringify({ ...JSON.parse(mine), meta: { ...JSON.parse(mine).meta, title: 'Starší verze' } });
+    await putDoc({ key: 'base:drive:dW', content: remote, version });
+    await qdb.sync_queue.add({ kind: 'drive-save', key: 'dW', payload: older, timestamp: Date.now(), attempts: 0 });
+    await syncQueue.enqueue('drive-save', 'dW', mine, true, 'uB');
+    eq('C1 Drive: a new save replaces the older one without an account', (await outbox('dW')).length, 1);
+    await putDoc({ key: 'base:drive:dX', content: remote, version });
+    await qdb.sync_queue.add({ kind: 'drive-save', key: 'dX', payload: older, timestamp: Date.now(), attempts: 0 });
+    await qdb.sync_queue.add({ kind: 'drive-save', key: 'dX', payload: mine, timestamp: Date.now(), attempts: 0, uid: 'uB' });
+    for (let i = 0; i < 6 && ((await outbox('dX')).length || (await outbox('dW')).length); i++) await syncQueue.flush();
+    eq('C1 Drive: only the newest snapshot uploaded (each file once), the older one never after it', [uploads.filter((u) => u === older).length, uploads.filter((u) => u === mine).length, await outbox('dX'), await outbox('dW')], [0, 2, [], []]);
     setCurrentAccount(null);
   }
 

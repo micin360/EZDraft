@@ -92,6 +92,14 @@ export async function listCloudProjects(user: CloudUser): Promise<CloudProjectIn
   return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
+/** The account's role from the project document (the one rule for opening and for connecting); null = none. */
+export function roleOf(d: { owner?: unknown; link?: unknown }, uid: string): Role | null {
+  if (d.owner === uid) return 'owner';
+  if (d.link === 'edit') return 'editor';
+  if (d.link === 'view') return 'viewer';
+  return null;
+}
+
 const errCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
 
 /**
@@ -135,11 +143,8 @@ export async function joinCloudProject(user: CloudUser, pid: string): Promise<{ 
     link: (x.link ?? 'off') as LinkAccess,
     updatedAt: tsToMs(x.updatedAt),
   };
-  let role: Role;
-  if (info.owner === user.uid) role = 'owner';
-  else if (info.link === 'edit') role = 'editor';
-  else if (info.link === 'view') role = 'viewer';
-  else throw new NoAccessError();
+  const role = roleOf(x, user.uid);
+  if (!role) throw new NoAccessError();
   if (role !== 'owner' && !(x.visitors ?? []).includes(user.uid)) {
     // Remember the project in "my projects" of the visitor.
     await F.updateDoc(ref, { visitors: F.arrayUnion(user.uid) }).catch(() => undefined);
@@ -220,17 +225,23 @@ export class FirestoreTransport implements Transport {
     const pd = proj.data() ?? {};
     const version = String(pd.stateVersion ?? '');
     // The role as the server has it now (the owner may have changed the link since it was cached).
-    h.role?.(pd.owner === this.user.uid ? 'owner' : pd.link === 'edit' ? 'editor' : 'viewer');
+    const roleNow = roleOf(pd, this.user.uid) ?? 'viewer';
+    h.role?.(roleNow);
 
     // 1. compacted snapshot
     const chunks = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs
       .map((d) => d.data())
       .sort((a, b) => a.i - b.i);
-    // Never on without the base: a snapshot replaced (and its chunks deleted) by another writer while
-    // it was read is read again – a session (and its compaction) without it would lose its content.
-    if (version && !(chunks.length && chunks.length === chunks[0].n && chunks.every((c, i) => c.i === i)))
-      throw new Error('Snímek sdíleného projektu se právě mění – zkusím to znovu.');
-    if (chunks.length) {
+    // A snapshot replaced (and its chunks deleted) by another writer while it was read: read again.
+    // Still incomplete with the same version (damaged by an earlier version's compaction): the session
+    // goes on without it – the local copies send what the server lacks (`missing`) – but never compacts,
+    // which would turn the missing base into lost content (G4 C3).
+    const complete = !version || (chunks.length > 0 && chunks.length === chunks[0].n && chunks.every((c, i) => c.i === i));
+    if (!complete) {
+      const again = await F.getDocFromServer(F.doc(db, 'projects', this.pid));
+      if (String(again.data()?.stateVersion ?? '') !== version) throw new Error('Snímek sdíleného projektu se právě mění – zkusím to znovu.');
+    }
+    if (complete && chunks.length) {
       const parts = chunks.map((c) => (c.data as import('firebase/firestore').Bytes).toUint8Array());
       const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
       let o = 0;
@@ -261,7 +272,8 @@ export class FirestoreTransport implements Transport {
           if (first) {
             first = false;
             resolve();
-            if (this.canWrite && snap.size > COMPACT_AFTER) void this.compact(currentState(), snap.docs.map((d) => d.id), version);
+            // Never under a role the server no longer gives (the session is reopened with the new one).
+            if (this.canWrite && roleNow !== 'viewer' && complete && snap.size > COMPACT_AFTER) void this.compact(currentState(), snap.docs.map((d) => d.id), version);
           }
         },
         (err) => {
@@ -375,9 +387,9 @@ export class FirestoreTransport implements Transport {
         for (const id of ids.slice(i, i + 400)) batch.delete(F.doc(db, 'projects', this.pid, 'updates', id));
         await batch.commit();
       }
-      // Older snapshot chunks only: a newer one may be another writer's, still being written (its
-      // transaction fails then and it deletes it itself). Versions are 'v' + time (same length).
-      const old = (await F.getDocs(F.collection(db, 'projects', this.pid, 'state'))).docs.filter((d) => String(d.data().v) < version);
+      // Only the chunks of the snapshot this one replaced: any other may be another writer's, still being
+      // written or already current (its transaction decides) – never decided by the clocks (G4 C3).
+      const old = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', base)))).docs;
       if (old.length) {
         const batch = F.writeBatch(db);
         for (const d of old.slice(0, 400)) batch.delete(d.ref);

@@ -503,6 +503,16 @@ function withoutShare(content: string): string {
   return JSON.stringify(o);
 }
 
+/**
+ * The Drive snapshots of a file the account may deliver, oldest first (its own and those without an
+ * account – one line of saves, G4 C1). Throws when the queue can't be read (the delivery is retried).
+ */
+async function driveQueued(fileId: string, acc: string | null): Promise<QueueItem[]> {
+  return (await db.sync_queue.where('key').equals(fileId).toArray())
+    .filter((i) => i.kind === 'drive-save' && itemForAccount(i, acc))
+    .sort((a, b) => a.seq! - b.seq!);
+}
+
 /** Newest queued Drive snapshot of a file and the device copy (read inside a transaction). */
 async function driveState(fileId: string) {
   const pending = (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => i.kind === 'drive-save');
@@ -1327,7 +1337,16 @@ export class ProjectStore {
     // Another account's snapshots wait for it (the queue hands over one account's items at a time).
     if (!itemForAccount(last, currentAccount())) throw new NotReady('Uložení jiného účtu – odešle se, až se přihlásí.');
     const L = this.locks;
-    if (!L) return this.deliverDrive(fileId, last.payload as string, true);
+    if (!L) {
+      // One line of saves per file (G4 C1): the newest the account may deliver; the older ones with it.
+      const acc = currentAccount();
+      const queued = await driveQueued(fileId, acc);
+      const newest = queued[queued.length - 1];
+      if (!newest) return; // delivered meanwhile (with an earlier group)
+      await this.deliverDrive(fileId, newest.payload as string, true);
+      await db.sync_queue.bulkDelete(queued.map((i) => i.seq!)).catch(() => undefined);
+      return;
+    }
     const key = `drive:${fileId}`;
     // Busy (another window delivers or opens it): tried later – the rest of the outbox is not held up.
     const ran = await L.tryIo(key, async () => {
@@ -1337,12 +1356,16 @@ export class ProjectStore {
       const mine = L.holds(key) && this.driveKey === key && this.lockState === 'own';
       if (!L.holds(key) && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.');
       // Decided under the lock: what is queued NOW (delivered or replaced meanwhile).
-      const newest = (await this.queue.pendingFor('drive-save', fileId, last.uid)).pop();
+      // One line of saves per file for the signed-in account: its own snapshots and those without an
+      // account together – only the newest is uploaded, the older ones go with it (G4 C1).
+      const acc = currentAccount();
+      const mineQueued = await driveQueued(fileId, acc);
+      const newest = mineQueued[mineQueued.length - 1];
       if (!newest) return;
       await this.deliverDrive(fileId, newest.payload as string, mine);
       // Delivered: removed still under the lock (an opening window must not take them for unsent),
       // a newer item than the ones handed over too.
-      await db.sync_queue.bulkDelete([...items.map((i) => i.seq!), newest.seq!]).catch(() => undefined);
+      await db.sync_queue.bulkDelete([...items.map((i) => i.seq!), ...mineQueued.map((i) => i.seq!)]).catch(() => undefined);
     });
     if (!ran) throw new NotReady('Projekt se právě odesílá nebo otevírá v jiném okně.');
   }

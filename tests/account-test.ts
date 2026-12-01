@@ -9,7 +9,7 @@ import { SyncEngine } from '../src/cloud/engine';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { syncQueue } from '../src/local/syncqueue';
 import { connectivity } from '../src/local/connectivity';
-import { claimLegacy, copyKey, db, getDoc, legacyCopyKey, legacyOwner, putDoc } from '../src/local/db';
+import { claimLegacy, copyKey, db, getDoc, goneKey, legacyCopyKey, legacyOwner, putDoc, setCurrentAccount } from '../src/local/db';
 import { newProject, type Block, type Project } from '../src/types';
 
 let fails = 0;
@@ -241,6 +241,71 @@ await wait(700);
   eq('6 role changed: reported, the session not connected, nothing sent', [changed, s.isConnected, srv.updates.length - before], [['viewer'], false, 0]);
   eq('6 role changed: the offline edit stays queued', (await queuedFor('pU6')).length > 0, true);
   await s.stop();
+}
+
+// 7. A kept version (gone:) taken back is removed only once queued – and only if it was not kept again.
+{
+  const kept = (srv: Srv, text: string) => {
+    const k = new SyncEngine();
+    Y.applyUpdate(k.doc, srv.updates[0].u);
+    const kp = k.read(base);
+    kp.blocks[1] = { ...kp.blocks[1], text };
+    k.pushBlocks(kp.blocks);
+    return Y.encodeStateAsUpdate(k.doc);
+  };
+  // a) kept again meanwhile: stays
+  const srv = server();
+  await putDoc({ key: goneKey('uA', 'pU7'), state: kept(srv, 'Zachráněná úprava 7.'), info: { title: 'X' } });
+  const s = mk(srv, 'pU7', 'uA');
+  eq('7 taken back into the session', [await s.loadPersisted(), has(s, 'Zachráněná úprava 7.'), s.adoptedRescue > 0], [true, true, true]);
+  await wait(5);
+  await putDoc({ key: goneKey('uA', 'pU7'), state: kept(srv, 'Zachráněná úprava 7.'), info: { title: 'X2' } });
+  await s.start();
+  await settle();
+  eq('7 sent; the version kept again meanwhile stays', [srv.project().blocks[1].text, !!(await getDoc(goneKey('uA', 'pU7')))], ['Zachráněná úprava 7.', true]);
+  await s.stop();
+  // b) could not be queued: stays, taken back next time
+  const srv2 = server();
+  await putDoc({ key: goneKey('uA', 'pU8'), state: kept(srv2, 'Zachráněná úprava 8.'), info: { title: 'X' } });
+  const q = db.sync_queue as unknown as { add: (...a: unknown[]) => unknown };
+  const origAdd = q.add;
+  q.add = () => Promise.reject(new Error('QuotaExceededError'));
+  const s2 = mk(srv2, 'pU8', 'uA');
+  await s2.loadPersisted();
+  await s2.start();
+  q.add = origAdd;
+  eq('8 not queued: the kept version stays', !!(await getDoc(goneKey('uA', 'pU8'))), true);
+  await s2.stop();
+  const s3 = mk(srv2, 'pU8', 'uA');
+  await s3.loadPersisted();
+  await s3.start();
+  await settle();
+  eq('8 next time: sent, then removed', [srv2.project().blocks[1].text, !!(await getDoc(goneKey('uA', 'pU8')))], ['Zachráněná úprava 8.', false]);
+  await s3.stop();
+}
+
+// 8. The status counts only the signed-in account's items – recounted right after the account changes.
+{
+  const { syncQueue: q } = await import('../src/local/syncqueue');
+  connectivity.report(false);
+  setCurrentAccount('uB');
+  await q.enqueue('drive-save', 'dCnt', 'x', false, 'uA');
+  let st = { pending: -1 };
+  const off = q.subscribe((x) => (st = x));
+  const otherNow = (await db.sync_queue.toArray()).filter((i) => i.uid === 'uB' || (!i.uid && i.kind === 'drive-save')).length;
+  eq("count: another account's items not counted", st.pending, otherNow);
+  setCurrentAccount('uA');
+  q.accountChanged();
+  await wait(30);
+  const mineNow = (await db.sync_queue.toArray()).filter((i) => i.uid === 'uA' || (!i.uid && i.kind === 'drive-save')).length;
+  eq('count: recounted right after the account change', [st.pending, mineNow > 0], [mineNow, true]);
+  await q.enqueue('drive-save', 'dCnt2', 'y', false, 'uA');
+  eq("count: the account's new item counted at once (without a recount)", st.pending, mineNow + 1);
+  await db.sync_queue.where('key').equals('dCnt2').delete();
+  off();
+  await db.sync_queue.where('key').equals('dCnt').delete();
+  setCurrentAccount(null);
+  connectivity.report(true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
