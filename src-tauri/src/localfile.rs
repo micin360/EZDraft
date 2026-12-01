@@ -294,6 +294,7 @@ thread_local! {
     static FAIL_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_RESTORE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_CUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_RENAME: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
 }
 
@@ -586,7 +587,17 @@ fn write_in_place(real: &Path, old: &[u8], data: &[u8]) -> io::Result<()> {
     }
     let res = (|| -> io::Result<()> {
         f.seek(SeekFrom::Start(0))?;
-        write_data(&mut f, data)?;
+        // A shorter version padded with spaces to the old length first: interrupted before the cut, the
+        // file is still the whole new JSON (with spaces after it).
+        if data.len() < old.len() {
+            write_data(&mut f, &[data, &vec![b' '; old.len() - data.len()]].concat())?;
+        } else {
+            write_data(&mut f, data)?;
+        }
+        #[cfg(test)]
+        if FAIL_CUT.with(|c| c.replace(false)) {
+            return Err(io::Error::other("přerušeno (test)"));
+        }
         f.set_len(data.len() as u64)?;
         f.sync_all()
     })();
@@ -761,27 +772,23 @@ mod sys {
 
 #[cfg(target_os = "macos")]
 mod sys {
-    use std::ffi::{c_int, c_long, c_void};
+    use std::ffi::{c_int, c_void};
     use std::fs::File;
     use std::os::fd::AsRawFd;
 
     unsafe extern "C" {
         fn fcopyfile(from: c_int, to: c_int, state: *mut c_void, flags: u32) -> c_int;
-        fn fpathconf(fd: c_int, name: c_int) -> c_long;
     }
     const COPYFILE_ACL: u32 = 1 << 0;
     const COPYFILE_XATTR: u32 = 1 << 2;
-    const PC_XATTR_SIZE_BITS: c_int = 26;
 
     /// Finder tags and comments (extended attributes) and the ACL – never COPYFILE_STAT (it would copy
-    /// the old time of change, which the app compares). Extended attributes only where the volume keeps
-    /// them itself (not as `._` files next to it on FAT, exFAT, some network drives).
+    /// the old time of change, which the app compares). On volumes without native extended attributes
+    /// (FAT, exFAT, some network drives) macOS keeps them in `._` files – only the ones already there.
     pub fn copy_attrs(from: &File, to: &File) {
-        // SAFETY: plain calls on open fds; a null state is allowed.
+        // SAFETY: a plain call on open fds; a null state is allowed.
         unsafe {
-            let native = fpathconf(from.as_raw_fd(), PC_XATTR_SIZE_BITS) > 0;
-            let flags = if native { COPYFILE_ACL | COPYFILE_XATTR } else { COPYFILE_ACL };
-            fcopyfile(from.as_raw_fd(), to.as_raw_fd(), std::ptr::null_mut(), flags);
+            fcopyfile(from.as_raw_fd(), to.as_raw_fd(), std::ptr::null_mut(), COPYFILE_ACL | COPYFILE_XATTR);
         }
     }
 }
@@ -1326,6 +1333,14 @@ mod tests {
         assert!(matches!(write(&l, &t.proj(), "p.json", Q, &e, &any).unwrap(), Outcome::Changed { .. }));
         assert_eq!(t.read("p.json"), P);
         assert!(copies(&t).is_empty(), "nothing kept, nothing replaced");
+        // repaired within the same time of change (a coarse clock): still never replaced
+        fs::write(t.proj().join("p.json"), &P[..10]).unwrap();
+        let e = damaged_token(&t, "p.json", "1");
+        let at = fs::metadata(t.proj().join("p.json")).unwrap().modified().unwrap();
+        fs::write(t.proj().join("p.json"), P).unwrap();
+        File::options().write(true).open(t.proj().join("p.json")).unwrap().set_modified(at).unwrap();
+        assert!(matches!(write(&l, &t.proj(), "p.json", Q, &e, &any).unwrap(), Outcome::Changed { .. }));
+        assert_eq!(t.read("p.json"), P);
         // gone meanwhile: never re-created
         fs::write(t.proj().join("p.json"), &P[..10]).unwrap();
         let e = damaged_token(&t, "p.json", "1");
@@ -1413,6 +1428,12 @@ mod tests {
         FAIL_WRITE.with(|c| c.set(true));
         assert!(write_in_place(&f, long, P).is_err());
         assert_eq!(fs::read(&f).unwrap(), long);
+        // shorter, interrupted after the content (the old bytes can't be put back either): still valid JSON
+        FAIL_WRITE.with(|c| c.set(false));
+        FAIL_RESTORE.with(|c| c.set(true));
+        FAIL_CUT.with(|c| c.set(true));
+        assert!(write_in_place(&f, long, P).is_err());
+        assert!(is_project(&fs::read(&f).unwrap()), "padded with spaces: the whole new version");
         write_in_place(&f, long, P).unwrap();
         assert_eq!(fs::read(&f).unwrap(), P, "shorter: cut to the new length");
         write_in_place(&f, P, long).unwrap();

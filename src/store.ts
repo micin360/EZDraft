@@ -982,6 +982,15 @@ export class ProjectStore {
     return still() ? this.save() : false;
   }
 
+  /** The last base content found to be a project (each autosave needn't parse it again). */
+  private okBase = '';
+  private validBase(content: string): boolean {
+    if (content === this.okBase) return true;
+    if (!tryParse(content)) return false;
+    this.okBase = content;
+    return true;
+  }
+
   /** Damaged contents already offered for replacing (asked once each, #27). */
   private damagedAsked = new Set<string>();
 
@@ -989,13 +998,15 @@ export class ProjectStore {
   private async offerDamaged(d: FileDamaged) {
     const key = damagedKey(d);
     if (this.damagedAsked.has(key) || !this.host.fileDamaged) return;
-    this.damagedAsked.add(key);
     const lk = `local:${d.where}`;
     const mine = this.bases.get(lk);
     // Without the app's command (iPadOS, no token) it can't be replaced: Save as only.
     const known = !!(mine && tryParse(mine.content)) || !!(await getDoc(`base:${lk}`).then((r) => r?.content && tryParse(r.content)).catch(() => false));
     const offer = known && !!d.token.hash && this.native !== false;
-    if (this.loc.kind === 'local' && `${this.loc.dir}/${this.loc.file}` === d.where) this.host.fileDamaged(d, offer);
+    // Asked only while this file is open here (another project opened meanwhile: asked when it is saved again).
+    if (this.loc.kind !== 'local' || `${this.loc.dir}/${this.loc.file}` !== d.where || this.damagedAsked.has(key)) return;
+    this.damagedAsked.add(key);
+    this.host.fileDamaged(d, offer);
   }
 
   /**
@@ -1027,18 +1038,42 @@ export class ProjectStore {
       const shared = await getDoc(key);
       const minePrj = mine && tryParse(mine.content);
       const sharedPrj = shared?.content && shared.content !== mine?.content ? tryParse(shared.content) : null;
-      if (minePrj && sharedPrj) {
-        const res = merge3(minePrj, snapshot, sharedPrj, { by: authorTag() });
+      // The device's version counts only when it is newer than this window's base (a device record left
+      // behind by a full storage is never taken for another instance's changes). Without a base of this
+      // window (restored from the backup after a crash) any other version counts: it can't be told apart.
+      const newer = !!sharedPrj && (!minePrj || (sharedPrj.rev?.updatedAt ?? 0) > (minePrj.rev?.updatedAt ?? 0));
+      const keepWhole = (why?: string) => (this.host.saveConflictCopy ? this.host.saveConflictCopy(sharedPrj!, why) : Promise.resolve(false));
+      if (newer && !minePrj) {
+        // No base of this window (restored from the backup after a crash): another instance's newer
+        // version can't be merged – kept whole as a conflict copy before the file is replaced (D-065).
+        if (!sameShared(sharedPrj!, snapshot) && !(await keepWhole())) throw new FileBusy();
+      } else if (newer && minePrj) {
+        const res = merge3(minePrj, snapshot, sharedPrj!, { by: authorTag() });
+        // As a save's merge (writeLocal): what can't be kept on the device or recorded (D-063) -> the
+        // other version kept whole as a conflict copy; that failing too -> nothing written.
+        let copied = false;
         try {
           await storeDeviceOnly(res.report);
         } catch {
-          // Its losing values can't be kept on the device: the other version kept whole as a copy instead (D-065).
-          if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(sharedPrj, IMAGE_COPY_WHY))) throw new DeviceStorageError('druhou verzi se nepodařilo uložit');
+          if (!(await keepWhole(IMAGE_COPY_WHY))) throw new DeviceStorageError('druhou verzi se nepodařilo uložit');
+          copied = true;
+        }
+        if (res.report.overflow && !copied) {
+          if (!(await keepWhole())) throw new DeviceStorageError('druhou verzi se nepodařilo uložit jako konfliktní kopii');
+          copied = true;
         }
         toWrite = res.project;
+        // Merged in from now on: the next attempt doesn't merge the same change again (D-037, K0).
+        if (shared?.content && shared.version) this.bases.set(lk, { content: shared.content, version: shared.version });
         const more = this.host.applyMerged(snapshot, toWrite) || undefined;
-        if (more?.deviceOnly.length) await storeDeviceOnly(more).catch(() => undefined);
-        if (res.report.total || more?.total) this.notice('file', res.report.total + (more?.total ?? 0), res.report.deviceOnly.length);
+        if (more?.deviceOnly.length) {
+          try {
+            await storeDeviceOnly(more);
+          } catch {
+            if (!copied && !(await keepWhole(IMAGE_COPY_WHY))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
+          }
+        }
+        if (res.report.total || more?.total) this.notice('file', res.report.total + (more?.total ?? 0), copied ? 0 : res.report.deviceOnly.length);
       }
       const text = JSON.stringify(toWrite);
       const out = await localWrite(dir, file, text, { kind: 'damaged', ...d.token, label: copyLabel() });
@@ -1171,7 +1206,7 @@ export class ProjectStore {
         const known = mine ?? (shared?.content && shared.version ? { content: shared.content, version: shared.version } : null);
         // A base that isn't a project (recorded from a damaged file by an older version) can't be merged
         // against: as if none – a file there is then never overwritten unseen (#27).
-        const base = known && tryParse(known.content) ? known : null;
+        const base = known && this.validBase(known.content) ? known : null;
         const there = await exists(path);
         // The file this window read or wrote is gone (renamed in another window, moved, deleted): never
         // re-created unseen – the project would split into two files (#52). Kept here and in the backup.

@@ -2702,6 +2702,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const B = win('D27P2');
     const askedB: { d: FileDamaged; o: boolean }[] = [];
     (B.store as unknown as { host: { fileDamaged: (d: FileDamaged, o: boolean) => void } }).host.fileDamaged = (d, o) => void askedB.push({ d, o });
+    const keptB: string[] = [];
+    const hostB = (B.store as unknown as { host: { saveConflictCopy?: (p: Project) => Promise<boolean> } }).host;
     const opened = await B.store.openLocal(path).then(() => 'opened', (e: Error) => e.message);
     eq('#27: opening the damaged file keeps the last good base on the device', [opened, (await getDoc(`base:local:${path}`))?.content === good], ['opened', true]);
     // main.ts: the file can't be loaded -> the backup is shown and saved
@@ -2711,8 +2713,16 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#27: saving the backup -> damaged, not written', [await B.store.save(), files.get(path) === cut], [false, true]);
     await wait(0);
     eq('#27: replacing offered after a crash (the device knows a good version)', [askedB.length, askedB[0]?.o], [1, true]);
-    const r = await B.store.replaceDamaged(askedB[0].d);
-    eq('#27: replaced with the backup', [r.kind, n(files.get(path), 'Ze zálohy.')], ['replaced', 1]);
+    // no base of this window: the device's other version can't be merged – never dropped (D-065)
+    hostB.saveConflictCopy = undefined;
+    const refused = await B.store.replaceDamaged(askedB[0].d).then((r) => r.kind, (e: Error) => e.message);
+    eq('#27: no conflict copy possible -> nothing replaced', [/mění jinde/.test(refused), files.get(path) === cut], [true, true]);
+    hostB.saveConflictCopy = async (p) => (keptB.push(JSON.stringify(p)), true);
+    type(B, 'Po pádu.');
+    await B.store.save();
+    await wait(0);
+    const r = await B.store.replaceDamaged(askedB[askedB.length - 1].d);
+    eq('#27: replaced with the backup; the device\'s other version kept as a conflict copy', [askedB.length, r.kind, n(files.get(path), 'Ze zálohy.'), keptB.length, n(keptB[0], 'Poslední dobrá.')], [2, 'replaced', 1, 1, 1]);
   }
   {
     // no good version known anywhere here: Save as only; another program's JSON: never offered
