@@ -113,7 +113,17 @@ async function deniedReason(user: CloudUser, pid: string): Promise<Error> {
   try {
     const { db, F } = await firebase();
     const visited = await F.getDocsFromServer(F.query(F.collection(db, 'projects'), F.where('visitors', 'array-contains', user.uid)));
-    return visited.docs.some((d) => d.id === pid) ? new NoAccessError() : new SharedGoneError();
+    if (visited.docs.some((d) => d.id === pid)) return new NoAccessError();
+    // Not among the visited projects (adding the account to `visitors` may have failed once): the rules
+    // published since let a project that does not exist be read – then a deleted one would not have been
+    // denied, so the link is switched off. Which rules apply is seen on an id nobody uses (+1 read).
+    try {
+      await F.getDocFromServer(F.doc(db, 'projects', `zz${Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')}`));
+      return new NoAccessError();
+    } catch (e) {
+      if (errCode(e) === 'permission-denied') return new SharedGoneError(); // the earlier rules: as before
+      throw e;
+    }
   } catch (e) {
     return e instanceof Error ? e : new Error(String(e));
   }
