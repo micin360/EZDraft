@@ -15,6 +15,10 @@
  *
  * Without Web Locks (old web views, no secure context) or BroadcastChannel nothing changes:
  * `supported` is false and the store behaves as before (every window edits).
+ *
+ * A local file (issue #52) has no edit lock – every window edits and merges (D-070) – only the short
+ * `aidraft:io:local:<path>` around reading the base, merging and writing (`localLockKey`), and a
+ * `moved` message when a window renames the project (the others follow it to the new path).
  */
 
 /** The part of `navigator.locks` used here (replaceable in tests). */
@@ -65,6 +69,41 @@ export const lockName = {
   backup: (id: string) => `aidraft:backup:${id}`,
 };
 
+/**
+ * Lock key of a local project file: separators, Unicode form and letter case unified, so two windows
+ * naming one file differently share the lock. Only for locks – the device's `base:local:*` rows keep
+ * their raw keys (D-070, no migration). Two different files sharing a key only make their writes wait.
+ */
+export function localLockKey(dir: string, file: string): string {
+  let p = `${dir}/${file}`.normalize('NFC').replace(/\\/g, '/');
+  if (p.startsWith('//?/UNC/')) p = '//' + p.slice(8);
+  else if (p.startsWith('//?/')) p = p.slice(4);
+  const unc = p.startsWith('//');
+  const out: string[] = [];
+  for (const seg of p.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..' && out.length && out[out.length - 1] !== '..') out.pop();
+    else out.push(seg);
+  }
+  return `local:${unc ? '//' : p.startsWith('/') ? '/' : ''}${out.join('/')}`.toLowerCase();
+}
+
+/** Waiting for the short lock took too long (another window holds it and doesn't finish). */
+export class IoBusy extends Error {
+  constructor() {
+    super('soubor právě ukládá jiné okno, které neodpovídá – zkusím to znovu');
+  }
+}
+
+/** Where a renamed local project is now (sent to the other windows, issue #52). */
+export interface MovedTo {
+  dir: string;
+  file: string;
+  name: string;
+  /** The exact old path (the key may also match a different file whose name differs only in letter case). */
+  from: string;
+}
+
 export type TakeOverResult = { ok: true } | { ok: false; why: string };
 /** The holder is asked to hand editing over: save what is typed (ok) or say why not. */
 export type HandOver = (key: string) => Promise<TakeOverResult>;
@@ -78,11 +117,17 @@ type Msg =
   | { t: 'ack'; key: string; req: string }
   | { t: 'ready'; key: string; req: string }
   | { t: 'refuse'; key: string; req: string; why: string }
-  | { t: 'taken'; key: string; req: string };
+  | { t: 'taken'; key: string; req: string }
+  | { t: 'moved'; key: string; req: string; to: MovedTo };
 
 const isMsg = (m: unknown): m is Msg => {
   const o = m as Partial<Msg> | null;
-  return !!o && typeof o === 'object' && typeof o.key === 'string' && typeof o.req === 'string' && ['ask', 'ack', 'ready', 'refuse', 'taken'].includes(o.t as string);
+  if (!o || typeof o !== 'object' || typeof o.key !== 'string' || typeof o.req !== 'string') return false;
+  if (o.t === 'moved') {
+    const to = (o as { to?: Partial<MovedTo> }).to;
+    return !!to && typeof to === 'object' && typeof to.dir === 'string' && typeof to.file === 'string' && typeof to.name === 'string' && typeof to.from === 'string';
+  }
+  return ['ask', 'ack', 'ready', 'refuse', 'taken'].includes(o.t as string);
 };
 
 export interface LockTimes {
@@ -108,6 +153,7 @@ export class ProjectLocks {
   private handOver: HandOver | null = null;
   private handedOver: ((key: string) => Promise<void> | void) | null = null;
   private taken: ((key: string) => void) | null = null;
+  private onMoved: ((key: string, to: MovedTo) => void) | null = null;
   /** Edit locks being requested by this window (a second request of the same key joins it). */
   private acquiring = new Map<string, Promise<boolean>>();
   private seq = 0;
@@ -134,6 +180,16 @@ export class ProjectLocks {
     this.handOver = fn;
     this.handedOver = after;
     this.taken = taken ?? null;
+  }
+
+  /** What a window does when another one renamed a local project (`key` = its old `localLockKey`). */
+  setMoved(fn: (key: string, to: MovedTo) => void) {
+    this.onMoved = fn;
+  }
+
+  /** Tells the other windows that the local project `key` was renamed to `to`. */
+  moved(key: string, to: MovedTo) {
+    if (this.supported) this.bus!.post({ t: 'moved', key, req: this.id, to } satisfies Msg);
   }
 
   holds(key: string): boolean {
@@ -204,10 +260,24 @@ export class ProjectLocks {
     }
   }
 
-  /** Runs `fn` under the project's short exclusive lock (waits for it). */
-  async withIo<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  /**
+   * Runs `fn` under the project's short exclusive lock (waits for it). `waitMs` > 0: waits at most that
+   * long, then IoBusy (`fn` not run). Not reentrant: `fn` must never take the same lock or wait for the user.
+   */
+  async withIo<T>(key: string, fn: () => Promise<T>, waitMs = 0): Promise<T> {
     if (!this.api || !this.bus) return fn();
-    return (await this.api.request(lockName.io(key), {}, () => fn())) as T;
+    const ctrl = waitMs ? new AbortController() : null;
+    const timer = ctrl ? window.setTimeout(() => ctrl.abort(), waitMs) : 0;
+    try {
+      return (await this.api.request(lockName.io(key), ctrl ? { signal: ctrl.signal } : {}, () => {
+        clearTimeout(timer);
+        return fn();
+      })) as T;
+    } catch (e) {
+      throw ctrl?.signal.aborted && (e as { name?: string })?.name === 'AbortError' ? new IoBusy() : e;
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Runs `fn` under the short lock only when it is free now; false = busy (not run). */
@@ -296,6 +366,10 @@ export class ProjectLocks {
 
   private async onMessage(m: unknown) {
     if (!isMsg(m)) return;
+    if (m.t === 'moved') {
+      this.onMoved?.(m.key, m.to);
+      return;
+    }
     if (m.t === 'taken') {
       if (!this.held.has(m.key)) this.taken?.(m.key);
       return;

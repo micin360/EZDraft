@@ -1,0 +1,53 @@
+/**
+ * The app's own commands for a local project file (src-tauri/src/localfile.rs, #69, #70, D-075):
+ * a write under a lock of the operating system shared by all running instances of the app, only
+ * if the file is still as the caller decided, atomically (a temporary file renamed over it); a
+ * rename under the same lock. `unsupported` (iPadOS): the caller writes through the fs plugin.
+ */
+import { invoke } from '@tauri-apps/api/core';
+
+/** What the caller decided against: no file, a file, or the file with this time of change. */
+export type Expect = { kind: 'absent' } | { kind: 'exists' } | { kind: 'mtime'; mtime: string };
+
+export type LocalOutcome =
+  | { kind: 'written'; mtime: string; atomic: boolean }
+  | { kind: 'renamed'; dir: string; file: string }
+  | { kind: 'half'; dir: string; file: string; why: string }
+  | { kind: 'changed'; mtime: string | null }
+  | { kind: 'exists' }
+  | { kind: 'missing' }
+  | { kind: 'busy' }
+  | { kind: 'readonly' }
+  | { kind: 'notproject' }
+  | { kind: 'forbidden'; why: string }
+  | { kind: 'unsupported' };
+
+/** The content goes as the raw body (projects with images can be large), the rest in headers. */
+export function localWrite(dir: string, file: string, text: string, expect: Expect): Promise<LocalOutcome> {
+  return invoke<LocalOutcome>('local_write', new TextEncoder().encode(text), {
+    headers: {
+      dir: encodeURIComponent(dir),
+      file: encodeURIComponent(file),
+      expect: expect.kind === 'mtime' ? `mtime:${expect.mtime}` : expect.kind,
+    },
+  });
+}
+
+/** `toDir` null = only the file is renamed in its folder. */
+export function localRename(dir: string, file: string, toDir: string | null, toFile: string): Promise<LocalOutcome> {
+  return invoke<LocalOutcome>('local_rename', { dir, file, toDir, toFile });
+}
+
+/** The user's message for an outcome that stops a write or rename (null = none of those). */
+export function outcomeError(o: LocalOutcome): string | null {
+  switch (o.kind) {
+    case 'readonly':
+      return 'soubor projektu je chráněný proti zápisu nebo patří jinému uživateli – použijte Uložit jako…';
+    case 'notproject':
+      return 'na tomto místě je soubor, který není projekt EZDraftu – nic se nepřepsalo';
+    case 'forbidden':
+      return `sem aplikace nesmí ukládat (${o.why}) – použijte Uložit jako…`;
+    default:
+      return null;
+  }
+}

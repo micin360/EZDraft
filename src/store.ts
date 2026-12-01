@@ -30,7 +30,8 @@ import { authorTag, formatDate } from './identity';
 import { db, deleteDocs, getDoc, putDoc } from './local/db';
 import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
-import type { ProjectLocks } from './local/projectlock';
+import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
+import { localRename, localWrite, outcomeError, type Expect } from './local/localfile';
 import { merge3, mergeNotice, sameShared, sameWork, type MergeReport } from './local/merge';
 import { addConflicts, copyConflictId, unionConflicts, valueHash } from './conflicts';
 
@@ -73,6 +74,8 @@ export interface StoreHost {
    * return null, or say why not (e.g. a Bible entry being edited) – then nothing changes here.
    */
   prepareHandOver?(): string | null;
+  /** Another window renamed the local project (issue #52): this window follows it to the new path. */
+  locationMoved?(name: string): void;
 }
 
 /**
@@ -90,6 +93,8 @@ export interface StoreOptions {
   locks?: ProjectLocks | null;
   /** The outbox (tests: one per window). */
   queue?: SyncQueue;
+  /** How long a local file waits for another window's write (ms; tests shorten it). */
+  localIoWaitMs?: number;
 }
 
 const AUTOSAVE_DELAY = 1500;
@@ -414,6 +419,21 @@ class DeviceStorageError extends Error {
     super(msg);
   }
 }
+/** The file this window read / wrote is no longer there (renamed, moved or deleted elsewhere, #52). */
+export const FILE_MISSING_MSG = 'soubor projektu už na původním místě není (přejmenovaný, přesunutý nebo smazaný) – změny jsou v tomto okně a v záloze, použijte Uložit jako…';
+class FileMissing extends Error {
+  constructor() {
+    super(FILE_MISSING_MSG);
+  }
+}
+/** The file kept changing while this window was about to write it (another program / app instance). */
+class FileBusy extends Error {
+  constructor() {
+    super('soubor projektu se právě mění jinde – zkusím to znovu');
+  }
+}
+/** How long a local file waits for another window's write before trying again later (#52). */
+const LOCAL_IO_WAIT_MS = 15_000;
 /** How soon a Drive save that could not be stored on the device is tried again. */
 const STORAGE_RETRY_MS = 15_000;
 const STORAGE_RETRY_MAX_MS = 5 * 60_000;
@@ -565,6 +585,15 @@ export class ProjectStore {
 
   private locks: ProjectLocks | null;
   private queue: SyncQueue;
+  private localIoWaitMs: number;
+  /** A local rename running in this window: saves wait for it (they then write to the new path, #52). */
+  private renaming: Promise<void> | null = null;
+  /** Local files renamed meanwhile (by this or another window): old location key -> where it is now (#52). */
+  private moves = new Map<string, { loc: Location; name: string }>();
+  /** Lock keys of local files another window reported renamed: never re-created here (#52). */
+  private movedAway = new Set<string>();
+  /** The app's own file commands (D-075): unknown until tried, false = not here (iPadOS) – the fs plugin writes. */
+  private native: boolean | undefined;
   /** Editing is being handed over to another window: nothing new is accepted (D-071). */
   private handing = false;
   /** The window that edited the project left – editing can continue here (D-071). */
@@ -583,6 +612,7 @@ export class ProjectStore {
   ) {
     this.locks = opts.locks?.supported ? opts.locks : null;
     this.queue = opts.queue ?? syncQueue;
+    this.localIoWaitMs = opts.localIoWaitMs ?? LOCAL_IO_WAIT_MS;
     // Outbox delivery of Drive saves (latest snapshot per file, with conflict merge).
     this.queue.register('drive-save', (items) => this.deliverQueued(items));
     this.locks?.setHandOver(
@@ -590,6 +620,7 @@ export class ProjectStore {
       (key) => this.handedOver(key),
       (key) => this.lockTaken(key),
     );
+    this.locks?.setMoved((key, to) => void this.localMoved(key, to));
   }
 
   // ------------------------------------------------------------------ project lock (D-071)
@@ -793,8 +824,10 @@ export class ProjectStore {
       this.locks.release(cur);
       this.locks.stopWatch(cur);
     }
-    this.loc = s.loc;
-    this.name = s.name;
+    // Renamed meanwhile (#52): back to where the file is now, never to the old path.
+    const moved = locKeyOf(s.loc) ? this.moves.get(locKeyOf(s.loc)!) : undefined;
+    this.loc = moved?.loc ?? s.loc;
+    this.name = moved?.name ?? s.name;
     this.savedAt = s.savedAt;
     this.error = s.error;
     this.pending = false;
@@ -843,6 +876,11 @@ export class ProjectStore {
     clearTimeout(this.timer);
     this.timer = 0;
     if (!this.autosaves || this.locked) return false;
+    // A rename in this window first: this save then writes to the new path (#52).
+    if (this.renaming) {
+      while (this.renaming) await this.renaming;
+      if (!this.autosaves || this.locked) return false;
+    }
     if (this.saving) {
       this.again = true;
       return this.saving;
@@ -879,7 +917,8 @@ export class ProjectStore {
         this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : errMsg(e);
         // Device storage may free up (another tab closed, space cleared): tried again later, less
         // and less often while it stays full (15 s, 30 s, … up to 5 min).
-        if (e instanceof DeviceStorageError) this.changed(Math.min(STORAGE_RETRY_MS * 2 ** this.storageRetries++, STORAGE_RETRY_MAX_MS));
+        // The same for a local file another window is writing or that keeps changing (#52).
+        if (e instanceof DeviceStorageError || e instanceof IoBusy || e instanceof FileBusy) this.changed(Math.min(STORAGE_RETRY_MS * 2 ** this.storageRetries++, STORAGE_RETRY_MAX_MS));
         return false;
       } finally {
         this.saving = null;
@@ -906,78 +945,165 @@ export class ProjectStore {
     return still() ? this.save() : false;
   }
 
-  /** Writes a local file; merges first when someone else changed it since we last read / wrote it. */
-  private async writeLocal(dir: string, file: string, p: Project) {
-    const { writeTextFile, readTextFile, exists } = await import('@tauri-apps/plugin-fs');
+  /** Runs `fn` under the short lock of a local file between windows (#52); without locks directly (as before). */
+  private localIo<T>(dir: string, file: string, fn: () => Promise<T>): Promise<T> {
+    return this.locks ? this.locks.withIo(localLockKey(dir, file), fn, this.localIoWaitMs) : fn();
+  }
+
+  /**
+   * Writes the file if it is still as `expect` says: through the app's command – under the OS lock
+   * shared by all running app instances, atomically (#69, #70, D-075) – or, where there is none
+   * (iPadOS), through the fs plugin with the same checks (not atomic, no lock between instances).
+   * The file's new time; null = not as expected (decide again). A file that vanished: FileMissing –
+   * an existing file is never re-created.
+   */
+  private async putFile(dir: string, file: string, path: string, text: string, expect: Expect): Promise<string | null> {
+    if (this.native !== false) {
+      const r = await localWrite(dir, file, text, expect);
+      const why = outcomeError(r);
+      if (why) throw new Error(why);
+      switch (r.kind) {
+        case 'written':
+          this.native = true;
+          return r.mtime;
+        case 'changed':
+        case 'exists':
+          return null;
+        case 'missing':
+          throw new FileMissing();
+        case 'busy':
+          throw new FileBusy();
+        case 'unsupported':
+          this.native = false;
+          break;
+        default:
+          throw new Error(`neočekávaná odpověď (${r.kind})`);
+      }
+    }
+    const { writeTextFile, exists } = await import('@tauri-apps/plugin-fs');
+    if (expect.kind !== 'absent' && !(await exists(path))) throw new FileMissing();
+    if (expect.kind === 'mtime' && (await fsMtime(path)) !== expect.mtime) return null;
+    await writeTextFile(path, text, expect.kind === 'absent' ? { createNew: true } : { create: false });
+    return fsMtime(path);
+  }
+
+  /**
+   * Writes a local file; merges first when someone else changed it since we last read / wrote it.
+   * From reading the base to recording the written file under the file's short lock (#52): two windows
+   * never both pass the time check before either has written. Inside only file / IndexedDB calls and
+   * synchronous host calls – never a dialog awaited, never another save, write or rename (not reentrant).
+   */
+  private async writeLocal(dir: string, file: string, p: Project, fresh = false) {
+    const { readTextFile, exists } = await import('@tauri-apps/plugin-fs');
     const { join } = await import('@tauri-apps/api/path');
     const path = await join(dir, file);
     const lk = `local:${dir}/${file}`;
     const key = `base:${lk}`;
-    const shared = await getDoc(key);
-    // This window's own base; none (e.g. restored from the backup at start-up) -> the device's, as before.
-    const mine = this.bases.get(lk);
-    const base = mine ?? (shared?.content && shared.version ? { content: shared.content, version: shared.version } : null);
-    let toWrite = p;
-    if (base?.version && base.content && (await exists(path))) {
-      const now = await fsMtime(path);
-      // Another window wrote the file since this one did (F9): the device's base is no longer ours –
-      // also within one mtime tick. The file is read and merged, never overwritten unseen.
-      const otherWindow = !!mine && !!shared && (shared.version !== mine.version || shared.content !== mine.content);
-      if (now !== base.version || otherWindow) {
-        const disk = await readTextFile(path);
-        // Only a real difference is merged and reported (not e.g. another window saving the same content).
-        if (disk !== base.content && !sameShared(parse(disk), p)) {
-          const res = merge3(parse(base.content), p, parse(disk), { by: authorTag() });
-          toWrite = res.project;
-          // The other image can't be kept on the device (storage full / unavailable): the file's version
-          // kept whole as a conflict copy instead and the merge finished (D-065); that failing too ->
-          // nothing written (tried again with the next save).
-          let copied = false;
-          try {
-            await storeDeviceOnly(res.report);
-          } catch (e) {
-            if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), IMAGE_COPY_WHY))) throw e;
-            copied = true;
+    const content = await this.localIo(dir, file, async () => {
+      if (fresh) {
+        // A new project file (createLocal): no base of an earlier file here counts; one already there
+        // (another window / app instance created it meanwhile) is never overwritten.
+        const text = JSON.stringify(p);
+        const version = await this.putFile(dir, file, path, text, { kind: 'absent' });
+        if (version === null) throw new Error('soubor s tímto názvem mezitím vznikl – nic se nepřepsalo');
+        this.bases.set(lk, { content: text, version });
+        await putDoc({ key, content: text, version });
+        return text;
+      }
+      let toWrite = p;
+      /** The last round found a file that wasn't there / had changed (another app instance wrote it). */
+      let raced = false;
+      for (let round = 0; ; round++) {
+        const shared = await getDoc(key);
+        // This window's own base; none (e.g. restored from the backup at start-up) -> the device's, as before.
+        const mine = this.bases.get(lk);
+        const base = mine ?? (shared?.content && shared.version ? { content: shared.content, version: shared.version } : null);
+        const there = await exists(path);
+        // The file this window read or wrote is gone (renamed in another window, moved, deleted): never
+        // re-created unseen – the project would split into two files (#52). Kept here and in the backup.
+        if (!there && (mine || this.movedAway.has(localLockKey(dir, file)))) throw new FileMissing();
+        /** The file's time the content to write was decided against (null: nothing to compare). */
+        let seen: string | null = null;
+        if (raced && !base && there) {
+          // No base to merge against and another instance just wrote the file: its version kept whole
+          // as a conflict copy (D-065) before this one replaces it – never overwritten unseen (G4).
+          const disk = await readTextFile(path);
+          if (!sameShared(parse(disk), toWrite)) {
+            if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk)))) throw new FileBusy();
           }
-          // More conflicts than records (D-063): the other version kept whole as its own project
-          // first; if that fails nothing is written (tried again with the next save).
-          // Images kept in the copy aren't on the device (the message must not say they are).
-          const imagesCopied = copied;
-          if (res.report.overflow && !copied && this.host.saveConflictCopy) {
-            if (!(await this.host.saveConflictCopy(parse(disk)))) throw new DeviceStorageError('druhou verzi se nepodařilo uložit jako konfliktní kopii');
-            copied = true;
-          }
-          // From now on the file's content is merged in: it is the base. If writing fails, the next
-          // save writes the merged project without merging the same change again (D-037, K0).
-          const more = this.host.applyMerged(p, toWrite) || undefined;
-          // Already shown (a retry would not find it again): not stored -> the file's version kept
-          // whole as a conflict copy before the file is overwritten; that failing too -> not written.
-          // (The file's version already kept whole as a copy: nothing more needed.)
-          let moreCopied = copied;
-          if (more?.deviceOnly.length) {
-            try {
-              await storeDeviceOnly(more);
-              moreCopied = false;
-            } catch {
-              if (!copied && (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), IMAGE_COPY_WHY)))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
-              moreCopied = true;
+          seen = await fsMtime(path);
+        }
+        if (base?.version && base.content && there) {
+          const now = await fsMtime(path);
+          seen = now;
+          // Another window wrote the file since this one did (F9): the device's base is no longer ours –
+          // also within one mtime tick. The file is read and merged, never overwritten unseen.
+          const otherWindow = !!mine && !!shared && (shared.version !== mine.version || shared.content !== mine.content);
+          if (now !== base.version || otherWindow) {
+            const disk = await readTextFile(path);
+            // Only a real difference is merged and reported (not e.g. another window saving the same content).
+            if (disk !== base.content && !sameShared(parse(disk), toWrite)) {
+              const snapshot = toWrite;
+              const res = merge3(parse(base.content), snapshot, parse(disk), { by: authorTag() });
+              toWrite = res.project;
+              // The other image can't be kept on the device (storage full / unavailable): the file's version
+              // kept whole as a conflict copy instead and the merge finished (D-065); that failing too ->
+              // nothing written (tried again with the next save).
+              let copied = false;
+              try {
+                await storeDeviceOnly(res.report);
+              } catch (e) {
+                if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), IMAGE_COPY_WHY))) throw e;
+                copied = true;
+              }
+              // More conflicts than records (D-063): the other version kept whole as its own project
+              // first; if that fails nothing is written (tried again with the next save).
+              // Images kept in the copy aren't on the device (the message must not say they are).
+              const imagesCopied = copied;
+              if (res.report.overflow && !copied && this.host.saveConflictCopy) {
+                if (!(await this.host.saveConflictCopy(parse(disk)))) throw new DeviceStorageError('druhou verzi se nepodařilo uložit jako konfliktní kopii');
+                copied = true;
+              }
+              // From now on the file's content is merged in: it is the base. If writing fails, the next
+              // save writes the merged project without merging the same change again (D-037, K0).
+              const more = this.host.applyMerged(snapshot, toWrite) || undefined;
+              // Already shown (a retry would not find it again): not stored -> the file's version kept
+              // whole as a conflict copy before the file is overwritten; that failing too -> not written.
+              // (The file's version already kept whole as a copy: nothing more needed.)
+              let moreCopied = copied;
+              if (more?.deviceOnly.length) {
+                try {
+                  await storeDeviceOnly(more);
+                  moreCopied = false;
+                } catch {
+                  if (!copied && (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), IMAGE_COPY_WHY)))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
+                  moreCopied = true;
+                }
+              }
+              this.bases.set(lk, { content: disk, version: now });
+              await putDoc({ key, content: disk, version: now });
+              // Only the conflict lists joined (nothing new found): quietly. New conflicts are always
+              // reported, also when this side's version stayed everywhere (a value, an image, D-064).
+              const onDevice = (imagesCopied ? 0 : res.report.deviceOnly.length) + (moreCopied ? 0 : more?.deviceOnly.length ?? 0);
+              const found = res.report.total + (more?.total ?? 0);
+              if (found || !sameWork(snapshot, toWrite)) this.notice('file', found, onDevice);
             }
           }
-          this.bases.set(lk, { content: disk, version: now });
-          await putDoc({ key, content: disk, version: now });
-          // Only the conflict lists joined (nothing new found): quietly. New conflicts are always
-          // reported, also when this side's version stayed everywhere (a value, an image, D-064).
-          const onDevice = (imagesCopied ? 0 : res.report.deviceOnly.length) + (moreCopied ? 0 : more?.deviceOnly.length ?? 0);
-          const found = res.report.total + (more?.total ?? 0);
-          if (found || !sameWork(p, toWrite)) this.notice('file', found, onDevice);
         }
+        // Written only if the file is still as decided – another program or app instance may have
+        // written meanwhile (#52, #69). Changed -> decided (merged) again; still changing -> later.
+        const text = JSON.stringify(toWrite);
+        const version = await this.putFile(dir, file, path, text, !there ? { kind: 'absent' } : seen !== null ? { kind: 'mtime', mtime: seen } : { kind: 'exists' });
+        if (version === null) {
+          raced = true;
+          if (round < 2) continue;
+          throw new FileBusy();
+        }
+        this.bases.set(lk, { content: text, version });
+        await putDoc({ key, content: text, version });
+        return text;
       }
-    }
-    const content = JSON.stringify(toWrite);
-    await writeTextFile(path, content);
-    const version = await fsMtime(path);
-    this.bases.set(lk, { content, version });
-    await putDoc({ key, content, version });
+    });
     this.fileWritten(this.loc.kind === 'local' && this.loc.dir === dir && this.loc.file === file ? this.loc : { kind: 'local', dir, file }, content);
   }
 
@@ -1052,13 +1178,28 @@ export class ProjectStore {
     return join(await documentDir(), 'AIDraft');
   }
 
-  private async uniqueDir(parent: string, name: string): Promise<{ dir: string; name: string }> {
+  /**
+   * A new folder <parent>/<name> (or „<name> (2)“ …) created here – never one that exists: created
+   * without `recursive`, so another window / app instance creating the same name at the same moment
+   * makes this one take the next name (#71). `still` (F8) is checked before anything is created.
+   */
+  async claimDir(parent: string, name: string, still?: () => boolean): Promise<{ dir: string; name: string }> {
     const { exists, mkdir } = await import('@tauri-apps/plugin-fs');
     const { join } = await import('@tauri-apps/api/path');
     if (!(await exists(parent))) await mkdir(parent, { recursive: true });
-    let n = name;
-    for (let i = 2; await exists(await join(parent, n)); i++) n = `${name} (${i})`;
-    return { dir: await join(parent, n), name: n };
+    for (let i = 1; i < 1000; i++) {
+      const n = i === 1 ? name : `${name} (${i})`;
+      const dir = await join(parent, n);
+      if (await exists(dir)) continue;
+      if (still && !still()) throw new StaleOpen();
+      try {
+        await mkdir(dir);
+        return { dir, name: n };
+      } catch (e) {
+        if (!(await exists(dir))) throw e; // not a name clash
+      }
+    }
+    throw new Error(`Pro „${name}“ se nepodařilo najít volný název složky.`);
   }
 
   /** New project folder <parent>/<name>/<name>.aidraft.json, becomes the location. */
@@ -1069,13 +1210,11 @@ export class ProjectStore {
    */
   async createLocal(name: string, parent?: string, still?: () => boolean): Promise<void> {
     const p = this.host.project();
-    const { mkdir } = await import('@tauri-apps/plugin-fs');
     const base = parent ?? (await this.localBase());
-    const u = await this.uniqueDir(base, sanitizeName(name));
-    if (still && !still()) throw new StaleOpen();
-    await mkdir(u.dir, { recursive: true });
+    const u = await this.claimDir(base, sanitizeName(name), still);
     const file = u.name + PROJECT_EXT;
-    await this.writeLocal(u.dir, file, p);
+    // A new file: never merged into whatever was there before (#52 G4) – and never written over one.
+    await this.writeLocal(u.dir, file, p, true);
     if (still && !still()) throw new StaleOpen();
     this.set({ kind: 'local', dir: u.dir, file }, u.name);
   }
@@ -1112,22 +1251,29 @@ export class ProjectStore {
     const { dirname, basename } = await import('@tauri-apps/api/path');
     const file = await basename(path);
     if (!opensAsProjectFile(file)) return readTextFile(path);
-    // The time of change BEFORE the content, and again after: a write in between (another program,
-    // window) is never recorded as the base with the newer time (it would be overwritten unseen).
-    let version = await fsMtime(path);
-    let content = await readTextFile(path);
-    for (let i = 0; i < 3; i++) {
-      const after = await fsMtime(path);
-      if (after === version) break;
-      version = after;
-      content = await readTextFile(path);
-    }
-    // (A file still changing after that: the time from before the last read – never newer than the content.)
     const dir = await dirname(path);
-    // Recorded BEFORE binding: nothing may wait between binding the store to the file and loading
-    // its content (main.ts) – a save in between would write the open project into this file. An
-    // overtaken opening (F8) records only what really is in the file (harmless for other windows).
-    await putDoc({ key: `base:local:${dir}/${file}`, content, version });
+    const read = async () => {
+      // The time of change BEFORE the content, and again after: a write in between (another program,
+      // window) is never recorded as the base with the newer time (it would be overwritten unseen).
+      let version = await fsMtime(path);
+      let content = await readTextFile(path);
+      for (let i = 0; i < 3; i++) {
+        const after = await fsMtime(path);
+        if (after === version) break;
+        version = after;
+        content = await readTextFile(path);
+      }
+      // (A file still changing after that: the time from before the last read – never newer than the content.)
+      // Recorded BEFORE binding: nothing may wait between binding the store to the file and loading
+      // its content (main.ts) – a save in between would write the open project into this file. An
+      // overtaken opening (F8) records only what really is in the file (harmless for other windows).
+      await putDoc({ key: `base:local:${dir}/${file}`, content, version });
+      return { content, version };
+    };
+    // Read under the file's short lock (#52: never in the middle of another window's write or rename);
+    // another window not finishing it -> read without the lock, as before (the base never newer than the content).
+    const { content, version } = await this.localIo(dir, file, read).catch((e) => (e instanceof IoBusy ? read() : Promise.reject(e)));
+    // Bound only after the lock (no wait between binding and loading the content, see above).
     if (still && !still()) throw new StaleOpen();
     this.set({ kind: 'local', dir, file }, projectNameFromFile(file));
     this.bases.set(`local:${dir}/${file}`, { content, version });
@@ -1288,38 +1434,128 @@ export class ProjectStore {
     if (name === this.name) return;
     const loc = this.loc;
     if (loc.kind === 'local') {
-      const { rename, exists } = await import('@tauri-apps/plugin-fs');
-      const { join, dirname, basename } = await import('@tauri-apps/api/path');
-      const oldBase = await getDoc(`base:local:${loc.dir}/${loc.file}`);
-      const isProjectFolder = (await basename(loc.dir)) === this.name && loc.file === this.name + PROJECT_EXT;
-      if (isProjectFolder) {
-        const newDir = await join(await dirname(loc.dir), name);
-        if (await exists(newDir)) throw new Error(`Složka „${name}“ už existuje.`);
-        await rename(loc.dir, newDir);
-        const newFile = name + PROJECT_EXT;
-        await rename(await join(newDir, loc.file), await join(newDir, newFile));
-        this.loc = { kind: 'local', dir: newDir, file: newFile };
-      } else {
-        // A file outside its own project folder: rename only the file, never the folder around it.
-        const ext = /\.aidraft\.json$/i.test(loc.file) ? PROJECT_EXT : '.json';
-        const newFile = name + ext;
-        const target = await join(loc.dir, newFile);
-        if (await exists(target)) throw new Error(`Soubor „${newFile}“ už existuje.`);
-        await rename(await join(loc.dir, loc.file), target);
-        this.loc = { kind: 'local', dir: loc.dir, file: newFile };
+      // Saves of this window wait (they then write to the new path); one already running finishes
+      // first – never awaited under the lock (not reentrant, #52).
+      let done!: () => void;
+      this.renaming = new Promise<void>((r) => (done = r));
+      try {
+        while (this.saving) await this.saving.catch(() => false);
+        await this.localIo(loc.dir, loc.file, () => this.renameLocal(loc, name)).catch((e) => {
+          throw e instanceof IoBusy ? new Error('Projekt právě ukládá jiné okno – zkuste to znovu.') : e;
+        });
+      } finally {
+        this.renaming = null;
+        done();
       }
-      // The sync base follows the file (this window's and the device's).
-      const nl = this.loc;
-      const mine = this.bases.get(`local:${loc.dir}/${loc.file}`);
-      this.bases.delete(`local:${loc.dir}/${loc.file}`);
-      if (mine) this.bases.set(`local:${nl.dir}/${nl.file}`, mine);
-      if (oldBase) await putDoc({ ...oldBase, key: `base:local:${nl.dir}/${nl.file}` });
-      await deleteDocs(`base:local:${loc.dir}/${loc.file}`);
     } else if (loc.kind === 'drive') {
       await renameDriveProject(loc.fileId, loc.folderId, name);
     }
     this.name = name;
     this.host.changed();
+  }
+
+  /** The local part of a rename, under the old file's short lock (#52). */
+  private async renameLocal(loc: Location & { kind: 'local' }, name: string) {
+    const { rename, exists } = await import('@tauri-apps/plugin-fs');
+    const { join, dirname, basename } = await import('@tauri-apps/api/path');
+    // Another window may have renamed it meanwhile (this one followed it, or the file is gone).
+    if (this.loc !== loc) throw new Error('Projekt se mezitím přejmenoval nebo zavřel – zkuste to znovu.');
+    if (!(await exists(await join(loc.dir, loc.file)))) throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
+    const oldBase = await getDoc(`base:local:${loc.dir}/${loc.file}`);
+    let half: unknown = null;
+    const isProjectFolder = (await basename(loc.dir)) === this.name && loc.file === this.name + PROJECT_EXT;
+    // A file outside its own project folder: rename only the file, never the folder around it.
+    const newDir = isProjectFolder ? await join(await dirname(loc.dir), name) : loc.dir;
+    const newFile = isProjectFolder ? name + PROJECT_EXT : name + (/\.aidraft\.json$/i.test(loc.file) ? PROJECT_EXT : '.json');
+    const taken = isProjectFolder ? `Složka „${name}“ už existuje.` : `Soubor „${newFile}“ už existuje.`;
+    let done = false;
+    if (this.native !== false) {
+      // Under the OS lock of the old path: another app instance's write never re-creates it (#69).
+      const r = await localRename(loc.dir, loc.file, isProjectFolder ? newDir : null, newFile);
+      const why = outcomeError(r);
+      if (why) throw new Error(why.charAt(0).toUpperCase() + why.slice(1) + '.');
+      if (r.kind === 'exists') throw new Error(taken);
+      if (r.kind === 'missing') throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
+      if (r.kind === 'busy') throw new Error('Projekt právě ukládá jiné spuštění aplikace – zkuste to znovu.');
+      // Where the command says it is now (it may name the folder as the system writes it).
+      if (r.kind === 'renamed') this.loc = { kind: 'local', dir: r.dir, file: r.file };
+      else if (r.kind === 'half') {
+        half = r.why;
+        this.loc = { kind: 'local', dir: r.dir, file: r.file };
+      } else if (r.kind !== 'unsupported') throw new Error(`neočekávaná odpověď (${r.kind})`);
+      if (r.kind === 'unsupported') this.native = false;
+      else done = true;
+    }
+    if (!done && isProjectFolder) {
+      if (await exists(newDir)) throw new Error(taken);
+      await rename(loc.dir, newDir);
+      try {
+        await rename(await join(newDir, loc.file), await join(newDir, newFile));
+        this.loc = { kind: 'local', dir: newDir, file: newFile };
+      } catch (e) {
+        // The folder renamed, its file not (#72): the folder back – nothing changed. That failing too:
+        // the project is where it really is now (the new folder, the old file name) – followed, then said.
+        try {
+          await rename(newDir, loc.dir);
+        } catch {
+          half = e;
+          this.loc = { kind: 'local', dir: newDir, file: loc.file };
+        }
+        if (!half) throw e;
+      }
+    } else if (!done) {
+      const target = await join(loc.dir, newFile);
+      if (await exists(target)) throw new Error(taken);
+      await rename(await join(loc.dir, loc.file), target);
+      this.loc = { kind: 'local', dir: loc.dir, file: newFile };
+    }
+    // The sync base follows the file (this window's and the device's).
+    const nl = this.loc;
+    const mine = this.bases.get(`local:${loc.dir}/${loc.file}`);
+    this.bases.delete(`local:${loc.dir}/${loc.file}`);
+    if (mine) this.bases.set(`local:${nl.dir}/${nl.file}`, mine);
+    if (oldBase) await putDoc({ ...oldBase, key: `base:local:${nl.dir}/${nl.file}` });
+    await deleteDocs(`base:local:${loc.dir}/${loc.file}`);
+    this.moves.set(locKeyOf(loc)!, { loc: nl, name });
+    // Still under the lock: the other windows with this project follow it before anything is written there.
+    this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name, from: `${loc.dir}/${loc.file}` });
+    if (half) {
+      this.name = name;
+      this.host.changed();
+      throw new Error(`Složka projektu se přejmenovala, ale soubor v ní ne (${errMsg(half)}). Projekt se dál ukládá do nové složky pod původním názvem souboru.`);
+    }
+  }
+
+  /**
+   * Another window renamed a local project (#52). Its old file is never re-created here; when it is the
+   * project open here (the same path) and its old path really is gone, this window follows it – its location, its merge base (a rename
+   * keeps the content) and name; what is unsaved is saved to the new path.
+   */
+  private async localMoved(key: string, to: MovedTo) {
+    this.movedAway.add(key);
+    const loc = this.loc;
+    if (loc.kind !== 'local' || localLockKey(loc.dir, loc.file) !== key) return;
+    // Only the very same path (separators aside) is followed – a file whose name differs only in letter
+    // case may be another project (Linux); not followed -> at worst „file missing“ here, never a wrong file.
+    const sep = (x: string) => x.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+    if (sep(`${loc.dir}/${loc.file}`) !== sep(to.from)) return;
+    const { exists } = await import('@tauri-apps/plugin-fs');
+    const { join } = await import('@tauri-apps/api/path');
+    if (await exists(await join(loc.dir, loc.file)).catch(() => true)) return;
+    if (this.loc !== loc) return; // another project opened meanwhile
+    const from = `local:${loc.dir}/${loc.file}`;
+    const next: Location = { kind: 'local', dir: to.dir, file: to.file };
+    const mine = this.bases.get(from);
+    this.bases.delete(from);
+    if (mine) this.bases.set(`local:${to.dir}/${to.file}`, mine);
+    this.moves.set(from, { loc: next, name: to.name });
+    // Not set(): what is unsaved stays unsaved (and is saved below).
+    this.loc = next;
+    this.name = to.name;
+    if (this.error === FILE_MISSING_MSG) this.error = null;
+    this.host.locationMoved?.(to.name);
+    if (this.pending) this.changed();
+    else this.host.changed();
   }
 
   describeModified(ms: number): string {

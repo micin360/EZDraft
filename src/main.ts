@@ -471,6 +471,11 @@ const store: ProjectStore = new ProjectStore({
     refresh(); // what was typed into the project before it is saved
     return null;
   },
+  // Renamed in another window (#52): the backup records the new location; the user is told.
+  locationMoved: (name) => {
+    scheduleAutosave();
+    showNotice(`Projekt byl v jiném okně přejmenován na „${name}“.`, 0);
+  },
 }, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
 
 // ------------------------------------------------------------------ project edited in another window (D-071)
@@ -1150,11 +1155,12 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
     delete copy.share;
     if (isTauri()) {
       const { join } = await import('@tauri-apps/api/path');
-      const { mkdir, writeTextFile } = await import('@tauri-apps/plugin-fs');
-      const dir = await join(await store.localBase(), sanitizeName(name));
-      await mkdir(dir, { recursive: true });
-      await writeTextFile(await join(dir, sanitizeName(name) + '.aidraft.json'), JSON.stringify(copy));
-      void notify(`${why} Uložil jsem ji jako samostatný projekt „${sanitizeName(name)}“ (Dokumenty › AIDraft).`);
+      const { writeTextFile } = await import('@tauri-apps/plugin-fs');
+      // Its own new folder (never an existing one) and a new file – two copies in the same second never overwrite each other (#71).
+      const u = await store.claimDir(await store.localBase(), sanitizeName(name));
+      await writeTextFile(await join(u.dir, u.name + '.aidraft.json'), JSON.stringify(copy), { createNew: true });
+      void notify(`${why} Uložil jsem ji jako samostatný projekt „${u.name}“ (Dokumenty › AIDraft).`);
+      return { name: u.name, content: JSON.stringify(copy) };
     } else {
       // A download can't be checked (a browser may block it): kept on this device too (D-066).
       // Not stored -> not kept (the own version stays shown, nothing is overwritten).

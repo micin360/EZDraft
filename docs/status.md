@@ -7,7 +7,7 @@ Poslední aktualizace: 2026-11-30 · `main` = `origin/main`
 ## Hotovo (v `main`)
 
 - Ochrana dat: validace synchronizovaných dat (D-020, D-021), CloudController (D-030 – D-032), neúspěšné otevírání (D-040), zrušitelné otevírání a relace patřící k projektu (F7, F8), soubor vlastníka a sdílený projekt (F6a, F6b – D-066).
-- Slučování a konflikty: merge3 (D-035), báze slučování (K0), seznam konfliktů K1–K5 (D-036, D-037, D-062 – D-065), „⚠ Neuloženo“ u Disku; báze lokálního souboru patří oknu (F9, D-070); zámek projektu na Disku mezi okny (F9b, D-071, #48); odesílání Yjs z více oken bez zaseknutí fronty (D-072, #49); záloha po pádu patří oknu, opuštěné zálohy v Hubu (D-073, #50).
+- Slučování a konflikty: merge3 (D-035), báze slučování (K0), seznam konfliktů K1–K5 (D-036, D-037, D-062 – D-065), „⚠ Neuloženo“ u Disku; báze lokálního souboru patří oknu (F9, D-070); zámek projektu na Disku mezi okny (F9b, D-071, #48); odesílání Yjs z více oken bez zaseknutí fronty (D-072, #49); záloha po pádu patří oknu, opuštěné zálohy v Hubu (D-073, #50). Lokální soubor: krátký zámek mezi okny (D-074, #52), zápis příkazem aplikace pod zámkem OS a atomicky, nové složky bez přepsání, přejmenování s návratem (D-075, #69 – #72).
 - Beat Board – Plátno, etapa 1 (D-050 – D-061, D-067, D-068): data a sync, historie po klíčích, myš a klávesnice, dotyk a pero, „Vybrat“, posun u okraje, spodní list, nápověda, prázdné stavy.
 - Nastavení zařízení (D-067), systém agentů a skills (D-010, D-011, D-069), CI (D-012).
 
@@ -21,4 +21,5 @@ Další etapy Beat Boardu: 2 Kauzální vazby → 3 Napojení na scénář (D-05
 - Kontrola synchronizace při startu relace: `.claude/hooks/sync-check.mjs` (jen čte a hlásí); zapojení v `.claude/settings.json` (`hooks.SessionStart`).
 - Cloudové prostředí „EZDraft“ (Claude Code na webu): setup script instaluje knihovny pro Tauri, `npm ci` a předstahuje Rust crates; síť jen registry balíčků; bez proměnných a secrets.
 - Specializovaní agenti, skills a `CLAUDE.md` se načítají jen při startu relace.
+- Rust testy příkazů aplikace: `npm run test:rust` (potřebuje knihovny Tauri; v CI se instalují).
 - Vždy spouštět `npm test` (kontrolovat exit kód a řádek „Problems“) **i** `npm run build` – aplikace se překládá na ES2021, testy na ES2022.
