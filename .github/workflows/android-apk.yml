@@ -70,6 +70,28 @@ jobs:
       - name: Build installable Android APK
         run: npm run tauri android build -- --debug --apk --target aarch64 --ci
 
+      - name: Inspect Android package metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)
+          mkdir -p diagnostics
+          AAPT="$ANDROID_HOME/build-tools/36.0.0/aapt"
+          APKANALYZER="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          "$AAPT" dump badging "$APK_PATH" > diagnostics/aapt-badging.txt
+          "$APKANALYZER" manifest application-id "$APK_PATH" > diagnostics/application-id.txt
+          "$APKANALYZER" manifest min-sdk "$APK_PATH" > diagnostics/min-sdk.txt
+          "$APKANALYZER" manifest target-sdk "$APK_PATH" > diagnostics/target-sdk.txt
+          "$APKANALYZER" manifest print "$APK_PATH" > diagnostics/AndroidManifest.xml
+          echo "=== APK metadata ==="
+          cat diagnostics/aapt-badging.txt
+          echo "=== Application ID ==="
+          cat diagnostics/application-id.txt
+          echo "=== Min SDK ==="
+          cat diagnostics/min-sdk.txt
+          echo "=== Target SDK ==="
+          cat diagnostics/target-sdk.txt
+
       - name: Verify APK signature and 16 KB alignment
         shell: bash
         run: |
@@ -86,5 +108,13 @@ jobs:
         with:
           name: EZDraft-Android-APK-OPPO
           path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Android package diagnostics
+        uses: actions/upload-artifact@v4
+        with:
+          name: EZDraft-Android-Diagnostics
+          path: diagnostics/
           if-no-files-found: error
           retention-days: 14
