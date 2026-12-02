@@ -1,6 +1,7 @@
 import './styles.css';
 import { applyIcons, setIcon } from './icons';
 import { initTheme } from './theme';
+import { applyTools, barVisible, historyOwner, layoutOf, scriptOnScreen, workspaceForKey, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
@@ -58,7 +59,6 @@ applyIcons();
 const ZOOM_KEY = 'aidraft.zoom';
 const SPLIT_KEY = 'aidraft.split';
 
-type View = 'editor' | 'board' | 'beats' | 'bible' | 'schedule' | 'budget';
 
 const state = {
   project: newProject(),
@@ -171,7 +171,7 @@ const scriptNotes = new ScriptNotes({
     $('#btn-notes').setAttribute('aria-pressed', String(open));
     if (open && breakdown.isOpen) breakdown.open(false);
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
-    if (open && state.view !== 'editor' && !(state.view === 'beats' && state.split)) showView('editor');
+    if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
   count: (n) => {
     const badge = $('#notes-count');
@@ -273,7 +273,7 @@ const breakdown = new SceneBreakdown($('#breakdown-panel'), {
     $('#btn-breakdown').setAttribute('aria-pressed', String(open));
     if (open && scriptNotes.isOpen) scriptNotes.open(false);
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
-    if (open && state.view !== 'editor' && !(state.view === 'beats' && state.split)) showView('editor');
+    if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
   readOnly: isReadOnly,
 });
@@ -1375,7 +1375,8 @@ async function cmdExportTeam() {
 
 function showView(v: View) {
   state.view = v;
-  const split = v === 'beats' && state.split;
+  const layout = layoutOf(v, state.split);
+  const split = layout === 'beats+script';
   document.body.dataset.view = v;
   $('.views').classList.toggle('split', split);
   $('#editor-view').hidden = !(v === 'editor' || split);
@@ -1383,13 +1384,8 @@ function showView(v: View) {
   $('#beat-view').hidden = v !== 'beats';
   $('#bible-view').hidden = v !== 'bible';
   $('#schedule-view').hidden = v !== 'schedule';
-  $('#btn-view-schedule').setAttribute('aria-pressed', String(v === 'schedule'));
   $('#budget-view').hidden = v !== 'budget';
-  $('#btn-view-budget').setAttribute('aria-pressed', String(v === 'budget'));
-  $('#btn-view-editor').setAttribute('aria-pressed', String(v === 'editor'));
-  $('#btn-view-board').setAttribute('aria-pressed', String(v === 'board'));
-  $('#btn-view-beats').setAttribute('aria-pressed', String(v === 'beats'));
-  $('#btn-view-bible').setAttribute('aria-pressed', String(v === 'bible'));
+  applyWorkspaceTools(layout);
   bibleView.setVisible(v === 'bible');
   stripboard.setVisible(v === 'schedule');
   budgetView.setVisible(v === 'budget');
@@ -1407,6 +1403,26 @@ function showView(v: View) {
     scriptNotes.layout();
     cloud.layout();
   });
+}
+
+/** The toolbar for the layout (issue #83, D-081): switcher state, tools shown / disabled, context bar. */
+function applyWorkspaceTools(layout: Layout) {
+  for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-workspace]'))) {
+    b.setAttribute('aria-pressed', String(b.dataset.workspace === state.view));
+  }
+  applyTools(Array.from(document.querySelectorAll<HTMLElement>('#toolbar [data-tool]')), layout);
+  $('#context-bar').hidden = !barVisible('context', layout);
+  // Focus on a tool that has just been hidden or disabled would fall to <body>: keep it in the switcher.
+  const a = document.activeElement;
+  if (a instanceof HTMLElement && a.closest('#toolbar') && (a.closest('[hidden]') || (a as HTMLButtonElement).disabled)) {
+    document.querySelector<HTMLElement>(`[data-workspace="${state.view}"]`)?.focus({ preventScroll: true });
+  }
+}
+
+/** A workspace chosen by the user (switcher, Alt+1–6): back in the Editor the caret returns. */
+function switchWorkspace(v: View) {
+  showView(v);
+  if (v === 'editor') editor.restoreCaret();
 }
 
 function setSplit(on: boolean) {
@@ -1535,7 +1551,7 @@ elButtons.replaceChildren(
     b.setAttribute('aria-label', `${ELEMENT_LABELS[t]} (Ctrl/⌘+${i + 1})`);
     keepFocus(b);
     b.addEventListener('click', () => {
-      showView('editor');
+      if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor'); // never ends the split
       editor.setTypeAtCaret(t);
     });
     return b;
@@ -1551,12 +1567,12 @@ const actions: Record<string, () => void> = {
   print: cmdPrint,
   title: openTitleDialog,
   stats: openStatsDialog,
-  viewEditor: () => showView('editor'),
-  viewBoard: () => showView('board'),
-  viewBeats: () => showView('beats'),
-  viewBible: () => showView('bible'),
-  viewSchedule: () => showView('schedule'),
-  viewBudget: () => showView('budget'),
+  viewEditor: () => switchWorkspace('editor'),
+  viewBoard: () => switchWorkspace('board'),
+  viewBeats: () => switchWorkspace('beats'),
+  viewBible: () => switchWorkspace('bible'),
+  viewSchedule: () => switchWorkspace('schedule'),
+  viewBudget: () => switchWorkspace('budget'),
   breakdown: () => breakdown.toggle(),
   notes: () => scriptNotes.toggle(),
   hub: () => hub.show(),
@@ -1569,9 +1585,18 @@ const actions: Record<string, () => void> = {
   sidebar: () => document.body.classList.toggle('sidebar-hidden'),
   zoomIn: () => setZoom(zoom + 0.1),
   zoomOut: () => setZoom(zoom - 0.1),
-  // ↶ / ↷ in the toolbar: the Beat Board has its own history (unless the script is shown next to it).
-  undo: () => (state.view === 'beats' && !state.split ? beatBoard.undo() : editor.undo()),
-  redo: () => (state.view === 'beats' && !state.split ? beatBoard.redo() : editor.redo()),
+  // ↶ / ↷ in the toolbar: the Beat Board has its own history (unless the script is shown next to it);
+  // the Nástěnka uses the editor's (deleting / moving scenes); elsewhere nothing to undo (D-081).
+  undo: () => {
+    const owner = historyOwner(layoutOf(state.view, state.split));
+    if (owner === 'beatBoard') beatBoard.undo();
+    else if (owner === 'editor') editor.undo();
+  },
+  redo: () => {
+    const owner = historyOwner(layoutOf(state.view, state.split));
+    if (owner === 'beatBoard') beatBoard.redo();
+    else if (owner === 'editor') editor.redo();
+  },
 };
 
 for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]'))) {
@@ -1586,6 +1611,20 @@ for (const dlg of Array.from(document.querySelectorAll<HTMLDialogElement>('dialo
 }
 
 window.addEventListener('keydown', (e) => {
+  // Alt+1–6 – workspaces (issue #83, D-081); never in fields, under the hub, a dialog or a menu.
+  if (e.altKey && !e.defaultPrevented) {
+    const target = e.target instanceof Element ? e.target : null;
+    const ws = workspaceForKey(e, {
+      inField: !!target?.closest('input, textarea, select'),
+      hubOpen: document.body.classList.contains('hub-open'),
+      modalOpen: !!document.querySelector('dialog[open], .ctx-menu'),
+    });
+    if (ws) {
+      e.preventDefault();
+      switchWorkspace(ws);
+      return;
+    }
+  }
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {
     e.preventDefault();
     void cmdRename();
@@ -1607,7 +1646,7 @@ window.addEventListener('keydown', (e) => {
   if (e.shiftKey && e.code === 'KeyM') {
     // Ctrl/⌘+Shift+M – flag the selected text with a ScriptNote.
     e.preventDefault();
-    if (state.view === 'editor' || (state.view === 'beats' && state.split)) scriptNotes.addFromSelection();
+    if (scriptOnScreen(layoutOf(state.view, state.split))) scriptNotes.addFromSelection();
     return;
   }
   const fn = map[e.code];

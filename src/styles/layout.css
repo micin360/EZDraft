@@ -22,17 +22,81 @@
   grid-row: 5;
 }
 
+/* Two bars in one header (issue #83, D-081): the global bar (projects, name + saving, workspace
+   switcher, ↶ ↷, file, presence, account) and the context bar with the tools of the workspace.
+   The registry (src/workspaces.ts) hides tools with [hidden]; an empty context bar is hidden too. */
 #toolbar {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sp-1);
-  padding: 6px max(10px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left));
-  padding-top: max(6px, env(safe-area-inset-top));
+  flex-direction: column;
+  min-width: 0; /* never wider than the window */
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
   user-select: none;
   -webkit-user-select: none;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  padding: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+}
+.bar-global {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  min-height: var(--bar-h);
+  padding-top: env(safe-area-inset-top);
+}
+.bar .bar-start {
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden; /* the project name gives way first (ellipsis) */
+}
+.bar .bar-end {
+  flex-wrap: nowrap;
+  justify-self: end;
+  gap: var(--sp-1);
+}
+.doc-id {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+  margin-left: var(--sp-2);
+  font-size: var(--fs-mini);
+}
+.doc-id .save-status,
+.doc-id .cloud-status {
+  white-space: nowrap;
+}
+.bar .ws-switch {
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+/* The context bar scrolls sideways when it does not fit (no wrapping: the page must not jump);
+   the primary action (PDF) stays at the right edge. */
+.bar-ctx {
+  min-height: var(--ctxbar-h);
+  padding-block: 3px; /* room for the focus ring inside the scroll box */
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.bar-ctx::-webkit-scrollbar {
+  display: none;
+}
+.bar-ctx > *,
+.bar-ctx .group {
+  flex: none;
+  flex-wrap: nowrap;
+}
+.bar-ctx > .spacer {
+  flex: 1 0 var(--sp-2);
+}
+.bar-ctx > .btn.primary {
+  position: sticky;
+  right: 0;
 }
 .group {
   display: flex;

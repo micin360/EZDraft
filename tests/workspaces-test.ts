@@ -1,0 +1,243 @@
+// Workspaces (issue #83, D-081): the registry of the six workspaces, the tool table per layout, Alt+1–6,
+// applying the table to elements, and that index.html, the registry and main.ts agree.
+import './offline-setup';
+import {
+  applyTools,
+  barVisible,
+  historyOwner,
+  isWorkspaceId,
+  layoutOf,
+  scriptOnScreen,
+  TOOLS,
+  toolState,
+  workspaceForKey,
+  workspaceLabel,
+  WORKSPACES,
+  type KeyLike,
+  type Layout,
+  type ToolElement,
+  type ToolId,
+} from '../src/workspaces';
+import { declMap, readProjectFile, readStyle, rules } from './css-util';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 'schedule', 'budget'];
+
+// ---- registry
+{
+  // The ids are the `view` sent with presence: other clients read them, never rename.
+  eq('workspace ids and order are fixed', WORKSPACES.map((w) => w.id), ['editor', 'board', 'beats', 'bible', 'schedule', 'budget']);
+  eq('labels', WORKSPACES.map((w) => w.label), ['Editor', 'Nástěnka', 'Beat Board', 'Bible', 'Natáčení', 'Rozpočet']);
+  eq('Alt+key = position', WORKSPACES.map((w) => w.key), [1, 2, 3, 4, 5, 6]);
+  eq('actions are unique', new Set(WORKSPACES.map((w) => w.action)).size, 6);
+  eq('isWorkspaceId', [isWorkspaceId('bible'), isWorkspaceId('beats+script'), isWorkspaceId(undefined), isWorkspaceId('toString')], [true, false, false, false]);
+  eq('label of an untrusted value', [workspaceLabel('schedule'), workspaceLabel('nope'), workspaceLabel(42)], ['Natáčení', null, null]);
+  eq('tool ids are unique', new Set(TOOLS.map((t) => t.id)).size, TOOLS.length);
+}
+
+// ---- layouts
+{
+  eq(
+    'split counts only in the Beat Board',
+    [layoutOf('beats', true), layoutOf('beats', false), layoutOf('editor', true), layoutOf('bible', true)],
+    ['beats+script', 'beats', 'editor', 'bible'],
+  );
+  eq('script on screen', LAYOUTS.filter(scriptOnScreen), ['editor', 'beats+script']);
+  eq(
+    'history owner: Nástěnka undoes through the editor (deleting / moving scenes), the Beat Board alone has its own',
+    LAYOUTS.map(historyOwner),
+    ['editor', 'editor', 'beatBoard', 'editor', null, null, null],
+  );
+}
+
+// ---- tool table (D-081): V = visible + enabled, Z = visible + disabled, - = hidden
+{
+  const code = (t: ToolId, l: Layout) => {
+    const s = toolState(t, l);
+    return s.visible ? (s.enabled ? 'V' : 'Z') : '-';
+  };
+  //                                  editor board beats b+s bible sched budget
+  const table: Record<ToolId, string> = {
+    hub: '                            V V V V V V V',
+    file: '                           V V V V V V V',
+    workspaces: '                     V V V V V V V',
+    history: '                        V V V V Z Z Z',
+    sidebar: '                        V V V V - - -',
+    elements: '                       V - - V - - -',
+    zoom: '                           V - - V - - -',
+    notes: '                          V - - V - - -',
+    breakdown: '                      V - - V - - -',
+    revisions: '                      V - - V - - -',
+    sceneLock: '                      V - - V - - -',
+    stats: '                          V - - V - - -',
+    print: '                          V V - V - - -',
+  };
+  eq('the table covers every tool', Object.keys(table).sort(), TOOLS.map((t) => t.id).sort());
+  for (const t of TOOLS) {
+    eq(`tool "${t.id}" per layout`, LAYOUTS.map((l) => code(t.id, l)).join(' '), table[t.id].trim());
+  }
+  eq('global bar always visible', LAYOUTS.every((l) => barVisible('global', l)), true);
+  eq('context bar only where it has a tool', LAYOUTS.filter((l) => barVisible('context', l)), ['editor', 'board', 'beats', 'beats+script']);
+}
+
+// ---- Alt+1–6
+{
+  const key = (code: string, mods: Partial<KeyLike> = {}, altGraph = false): KeyLike => ({
+    code,
+    altKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    getModifierState: (k: string) => altGraph && k === 'AltGraph',
+    ...mods,
+  });
+  eq(
+    'Alt+Digit1–6 → the workspaces in order',
+    [1, 2, 3, 4, 5, 6].map((n) => workspaceForKey(key(`Digit${n}`))),
+    ['editor', 'board', 'beats', 'bible', 'schedule', 'budget'],
+  );
+  // Czech layout: the digit row gives "+ěščřž" – the physical key decides.
+  eq('by the physical key, not the character', workspaceForKey({ ...key('Digit2'), key: 'ě' } as KeyLike), 'board');
+  eq('AltGr on Windows (Ctrl+Alt) – typing ~ ˇ ^ … never switches', workspaceForKey(key('Digit1', { ctrlKey: true })), null);
+  eq('AltGr reported as a modifier state', workspaceForKey(key('Digit3', {}, true)), null);
+  eq('numpad (Alt codes on Windows)', workspaceForKey(key('Numpad1')), null);
+  eq('with Shift / ⌘', [workspaceForKey(key('Digit1', { shiftKey: true })), workspaceForKey(key('Digit1', { metaKey: true }))], [null, null]);
+  eq('Ctrl+digit without Alt stays the element type', workspaceForKey(key('Digit1', { altKey: false, ctrlKey: true })), null);
+  eq('a digit without Alt', workspaceForKey(key('Digit1', { altKey: false })), null);
+  eq('outside 1–6', ['Digit0', 'Digit7', 'Digit9', 'AltLeft', 'KeyE'].map((c) => workspaceForKey(key(c))), [null, null, null, null, null]);
+  eq('a held key does not repeat the switch', workspaceForKey(key('Digit2', { repeat: true })), null);
+  eq('IME composition', workspaceForKey(key('Digit2', { isComposing: true })), null);
+  eq('no getModifierState (plain object) still works', workspaceForKey({ code: 'Digit4', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }), 'bible');
+  eq(
+    'never in a field, under the hub or a dialog / menu',
+    [{ inField: true }, { hubOpen: true }, { modalOpen: true }].map((ctx) => workspaceForKey(key('Digit2'), ctx)),
+    [null, null, null],
+  );
+  eq('in the script (no field) it switches', workspaceForKey(key('Digit5'), { inField: false, hubOpen: false, modalOpen: false }), 'schedule');
+}
+
+// ---- applying the table to elements
+{
+  class FakeButton implements ToolElement {
+    hidden = false;
+    disabled = false;
+    attrs = new Map<string, string>();
+    constructor(public dataset: { tool?: string }) {}
+    setAttribute(n: string, v: string) {
+      this.attrs.set(n, v);
+    }
+    removeAttribute(n: string) {
+      this.attrs.delete(n);
+    }
+  }
+  class FakeSpan {
+    hidden = false;
+    attrs = new Map<string, string>();
+    constructor(public dataset: { tool?: string }) {}
+    setAttribute(n: string, v: string) {
+      this.attrs.set(n, v);
+    }
+    removeAttribute(n: string) {
+      this.attrs.delete(n);
+    }
+  }
+  const undo = new FakeButton({ tool: 'history' });
+  const stats = new FakeButton({ tool: 'stats' });
+  const span = new FakeSpan({ tool: 'history' });
+  const odd = new FakeButton({ tool: 'nope' });
+  const warn = console.warn;
+  const warned: unknown[] = [];
+  console.warn = (...a: unknown[]) => warned.push(a);
+  applyTools([undo, stats, span, odd], 'bible');
+  console.warn = warn;
+  eq('a disabled button gets disabled, stays visible', [undo.hidden, undo.disabled], [false, true]);
+  eq('a hidden tool is hidden', stats.hidden, true);
+  eq('an element without `disabled` gets aria-disabled', span.attrs.get('aria-disabled'), 'true');
+  eq('an unknown tool is left alone and reported', [odd.hidden, odd.disabled, warned.length], [false, false, 1]);
+  applyTools([undo, stats, span], 'editor');
+  eq('back in the Editor everything is on again', [undo.hidden, undo.disabled, stats.hidden, span.attrs.has('aria-disabled')], [false, false, false, false]);
+}
+
+// ---- index.html ↔ registry ↔ main.ts
+{
+  const html = readProjectFile('index.html');
+  const main = readProjectFile('src/main.ts');
+  const head = html.slice(html.indexOf('<header id="toolbar">'), html.indexOf('</header>'));
+  const g = head.indexOf('id="global-bar"');
+  const c = head.indexOf('id="context-bar"');
+  eq('the header holds the global bar, then the context bar', g > 0 && c > g, true);
+
+  const buttons = [...head.matchAll(/<button\b[^>]*>/g)].map((m) => m[0]);
+  eq('the toolbar has buttons', buttons.length > 15, true);
+  eq('every toolbar button names its tool (data-tool)', buttons.filter((b) => !/\bdata-tool="/.test(b)), []);
+
+  const tagged = [...head.matchAll(/data-tool="([\w]+)"/g)].map((m) => ({ id: m[1], at: m.index! }));
+  const ids = new Set(TOOLS.map((t) => t.id as string));
+  eq('every data-tool is a registry tool', tagged.filter((t) => !ids.has(t.id)).map((t) => t.id), []);
+  eq('every registry tool is in index.html', [...ids].filter((id) => !tagged.some((t) => t.id === id)), []);
+  eq(
+    'each tool sits in its own bar',
+    tagged.filter((t) => (TOOLS.find((x) => x.id === t.id)!.bar === 'global') !== (t.at < c)).map((t) => t.id),
+    [],
+  );
+  // The registry owns `hidden` of [data-tool] elements: never on one whose `hidden` other code sets.
+  const taggedTags = [...head.matchAll(/<[a-z]+\b[^>]*\bdata-tool="[^"]*"[^>]*>/g)].map((m) => m[0]);
+  const taggedIds = taggedTags.map((t) => /\bid="([\w-]+)"/.exec(t)?.[1]).filter((x): x is string => !!x);
+  const hiddenElsewhere = taggedIds.filter((id) => new RegExp(`\\$\\(\\s*'#${id}'\\s*\\)\\.hidden\\s*=`).test(main));
+  eq('no data-tool element is hidden by main.ts too', hiddenElsewhere, []);
+  eq('presence, account and the notes badge are not registry tools', ['presence', 'account', 'notes-count'].filter((id) => taggedIds.includes(id)), []);
+
+  const sw = [...head.matchAll(/<button\b[^>]*\bdata-workspace="(\w+)"[^>]*>([\s\S]*?)<\/button>/g)];
+  eq('switcher buttons in registry order', sw.map((m) => m[1]), WORKSPACES.map((w) => w.id));
+  for (const [i, w] of WORKSPACES.entries()) {
+    const tag = sw[i]?.[0] ?? '';
+    eq(
+      `switcher "${w.id}": action, Alt+${w.key}, label, id`,
+      [
+        /data-action="(\w+)"/.exec(tag)?.[1],
+        /aria-keyshortcuts="([^"]+)"/.exec(tag)?.[1],
+        (sw[i]?.[2] ?? '').replace(/<[^>]+>/g, '').trim(),
+        /\bid="([\w-]+)"/.exec(tag)?.[1],
+      ],
+      [w.action, `Alt+${w.key}`, w.label, `btn-view-${w.id}`],
+    );
+    eq(`main.ts switches to "${w.id}" from its action`, main.includes(`  ${w.action}: () => switchWorkspace('${w.id}'),`), true);
+  }
+
+  eq('main.ts takes View from the registry', /import \{[^}]*\btype View\b[^}]*\} from '\.\/workspaces'/.test(main) && !/^type View =/m.test(main), true);
+  const show = main.slice(main.indexOf('function showView('), main.indexOf('function setSplit('));
+  eq('showView applies the registry', /applyWorkspaceTools\(layout\)/.test(show) && /applyTools\(/.test(show) && /barVisible\('context'/.test(show), true);
+  eq('the keydown handler asks the registry for Alt+1–6', /workspaceForKey\(e,/.test(main), true);
+  eq('↶ ↷ follow the registry', (main.match(/historyOwner\(layoutOf\(state\.view, state\.split\)\)/g) ?? []).length, 2);
+  eq('the old hand-written switcher state is gone', /\$\('#btn-view-\w+'\)\.setAttribute\('aria-pressed'/.test(main), false);
+
+  // Name and save state moved from the status bar to the global bar (same ids, D-081).
+  const global = head.slice(g, c);
+  eq('name, save and sync state are in the global bar', ['doc-name', 'save-status', 'sync-status', 'cloud-status'].filter((id) => !global.includes(`id="${id}"`)), []);
+  const status = html.slice(html.indexOf('<footer id="statusbar">'), html.indexOf('</footer>'));
+  eq('… and no longer in the status bar', /id="(doc-name|save-status|sync-status|cloud-status)"/.test(status), false);
+
+  // Print: the bars live in #app, which print hides (print.css).
+  eq('the bars are inside #app', html.indexOf('<div id="app">') < html.indexOf('id="global-bar"') && html.indexOf('id="context-bar"') < html.indexOf('<div id="main">'), true);
+}
+
+// ---- stylesheet bits the bars rely on
+{
+  const layout = rules(readStyle('layout.css'));
+  const find = (sel: string) => layout.find((r) => r.path.length === 1 && r.path[0] === sel);
+  const ctx = declMap(find('.bar-ctx')?.body ?? '');
+  eq('the context bar scrolls sideways (no wrapping)', [ctx.get('overflow-x'), /wrap/.test(find('.bar-ctx')?.body ?? '')], ['auto', false]);
+  const toolbar = layout.filter((r) => r.path.length === 1 && r.path[0] === '#toolbar').map((r) => r.body).join('\n');
+  eq('the toolbar stacks its two bars', declMap(toolbar).get('flex-direction'), 'column');
+  const tokens = readStyle('tokens.css');
+  eq('bar heights are tokens', /--bar-h:/.test(tokens) && /--ctxbar-h:/.test(tokens), true);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
