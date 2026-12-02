@@ -87,7 +87,7 @@ Na zprávu agenta lze navázat (`SendMessage`) místo nového spuštění.
 
 Platí pro každou relaci – cloudovou i lokální, na jakémkoli zařízení. **Jedna relace = jedno issue** (kontext konverzace se nezahlcuje).
 
-**Začátek** (skill `/issue N`; bez čísla issue nabídni `/backlog`):
+**Začátek** (skill `/issue N`; bez čísla issue nabídni `/backlog`; `/issue new` = společně rozebrat, co se uživateli nelíbí, a výsledek po souhlasu založit jako nové issue – bez změn kódu):
 1. Přečti výstup kontroly synchronizace (hook `sync-check.mjs`); když chybí, spusť `git fetch origin main` a `git status`.
 2. Necommitnuté změny nebo nepushnuté commity z minula **nepřepisuj ani nezahazuj** – oznam je uživateli a zeptej se, co s nimi.
 3. Novou práci začni od aktuálního `origin/main` ve větvi `claude/…` (rozpracovanou větev z jiného zařízení převezmi z GitHubu).
