@@ -18,8 +18,15 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Android APK (ARM64)
+    name: Build Android APK (ARM64, 16 KB compatible)
     runs-on: ubuntu-latest
+    env:
+      # Keep the debug build type (automatically signed with Android's debug key),
+      # but remove Rust debug symbols to avoid an unnecessarily huge APK.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: symbols
+      CARGO_PROFILE_DEV_OPT_LEVEL: s
+      RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -43,8 +50,8 @@ jobs:
 
       - name: Install Android SDK components
         run: |
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;36.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
@@ -60,19 +67,24 @@ jobs:
       - name: Initialize Tauri Android project
         run: npm run tauri android init -- --ci
 
-      - name: Build APK
+      - name: Build installable Android APK
         run: npm run tauri android build -- --debug --apk --target aarch64 --ci
 
-      - name: Verify APK signature
+      - name: Verify APK signature and 16 KB alignment
+        shell: bash
         run: |
+          set -euo pipefail
           APK_PATH=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)
           test -n "$APK_PATH"
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK_PATH"
+          echo "Checking: $APK_PATH"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK_PATH"
+          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 "$APK_PATH"
+          echo "APK signature and 16 KB ZIP alignment verified."
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: EZDraft-Android-APK
+          name: EZDraft-Android-APK-OPPO
           path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
