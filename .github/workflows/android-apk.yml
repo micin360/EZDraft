@@ -61,7 +61,13 @@ jobs:
         run: npm run tauri android init -- --ci
 
       - name: Build APK
-        run: npm run tauri android build -- --apk --target aarch64 --ci
+        run: npm run tauri android build -- --debug --apk --target aarch64 --ci
+
+      - name: Verify APK signature
+        run: |
+          APK_PATH=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)
+          test -n "$APK_PATH"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK_PATH"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
