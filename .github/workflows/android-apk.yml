@@ -118,3 +118,5 @@ jobs:
           path: diagnostics/
           if-no-files-found: error
           retention-days: 14
+
+# Rebuild requested for ColorOS install test
