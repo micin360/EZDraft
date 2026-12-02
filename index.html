@@ -8,51 +8,55 @@
   <body data-page-size="a4" data-view="editor">
     <div id="app">
       <header id="toolbar">
-        <div class="group">
-          <button class="btn" data-action="hub" data-icon="home" aria-label="Projekty – úvodní stránka">Projekty</button>
-          <button class="btn icon-only" data-action="sidebar" data-keep-focus data-icon="sidebar" aria-label="Panel scén (Ctrl+\)"></button>
-          <button class="btn" id="btn-file" data-action="fileMenu" aria-haspopup="menu" data-icon-end="chevron-down" aria-label="Soubor (Nový, Otevřít, Uložit jako, Přejmenovat, Export)">Soubor</button>
+        <div id="global-bar" class="bar bar-global">
+          <div class="group bar-start">
+            <button class="btn" data-tool="hub" data-action="hub" data-icon="home" aria-label="Projekty – úvodní stránka">Projekty</button>
+            <div class="doc-id">
+              <span id="doc-name" class="doc-name">Bez názvu</span>
+              <span id="save-status" class="save-status" hidden></span>
+              <span id="sync-status" class="save-status" hidden></span>
+              <span id="cloud-status" class="cloud-status" hidden></span>
+            </div>
+          </div>
+          <nav class="group ws-switch" aria-label="Pracoviště">
+            <button class="btn ws" id="btn-view-editor" data-tool="workspaces" data-workspace="editor" data-action="viewEditor" data-icon="file-text" aria-pressed="true" aria-keyshortcuts="Alt+1" title="Editor (Alt+1)"><span class="ws-label">Editor</span></button>
+            <button class="btn ws" id="btn-view-board" data-tool="workspaces" data-workspace="board" data-action="viewBoard" data-icon="grid" aria-pressed="false" aria-keyshortcuts="Alt+2" title="Nástěnka (Alt+2)"><span class="ws-label">Nástěnka</span></button>
+            <button class="btn ws" id="btn-view-beats" data-tool="workspaces" data-workspace="beats" data-action="viewBeats" data-icon="columns" aria-pressed="false" aria-keyshortcuts="Alt+3" title="Beat Board (Alt+3)"><span class="ws-label">Beat Board</span></button>
+            <button class="btn ws" id="btn-view-bible" data-tool="workspaces" data-workspace="bible" data-action="viewBible" data-icon="book" aria-pressed="false" aria-keyshortcuts="Alt+4" title="Project Bible – postavy, lokace, rekvizity (Alt+4)"><span class="ws-label">Bible</span></button>
+            <button class="btn ws" id="btn-view-schedule" data-tool="workspaces" data-workspace="schedule" data-action="viewSchedule" data-icon="clapper" aria-pressed="false" aria-keyshortcuts="Alt+5" title="Natáčecí plán a stripboard (Alt+5)"><span class="ws-label">Natáčení</span></button>
+            <button class="btn ws" id="btn-view-budget" data-tool="workspaces" data-workspace="budget" data-action="viewBudget" data-icon="coins" aria-pressed="false" aria-keyshortcuts="Alt+6" title="Rozpočet produkce (Alt+6)"><span class="ws-label">Rozpočet</span></button>
+          </nav>
+          <div class="group bar-end">
+            <button class="btn icon-only" data-tool="history" data-action="undo" data-keep-focus data-icon="undo" aria-label="Zpět (Ctrl+Z)"></button>
+            <button class="btn icon-only" data-tool="history" data-action="redo" data-keep-focus data-icon="redo" aria-label="Znovu (Ctrl+Shift+Z)"></button>
+            <button class="btn" id="btn-file" data-tool="file" data-action="fileMenu" aria-haspopup="menu" data-icon-end="chevron-down" aria-label="Soubor (Nový, Otevřít, Uložit jako, Přejmenovat, Export)">Soubor</button>
+            <span id="presence" class="presence" aria-label="Kdo je právě v dokumentu" hidden></span>
+            <span id="account"></span>
+          </div>
         </div>
-        <span class="sep"></span>
-        <div class="group" role="group" aria-label="Pohled">
-          <button class="btn" id="btn-view-editor" data-action="viewEditor" aria-pressed="true">Editor</button>
-          <button class="btn" id="btn-view-board" data-action="viewBoard" aria-pressed="false">Nástěnka</button>
-          <button class="btn" id="btn-view-beats" data-action="viewBeats" aria-pressed="false">Beat Board</button>
-          <button class="btn" id="btn-view-bible" data-action="viewBible" aria-pressed="false" aria-label="Project Bible – postavy, lokace, rekvizity">Bible</button>
-          <button class="btn" id="btn-view-schedule" data-action="viewSchedule" aria-pressed="false" aria-label="Natáčecí plán a stripboard">Natáčení</button>
-          <button class="btn" id="btn-view-budget" data-action="viewBudget" aria-pressed="false" aria-label="Rozpočet produkce">Rozpočet</button>
-        </div>
-        <span class="sep"></span>
-        <div class="group" id="el-buttons" role="group" aria-label="Typ elementu"></div>
-        <span class="spacer"></span>
-        <div class="group">
-          <button class="btn icon-only" data-action="undo" data-keep-focus data-icon="undo" aria-label="Zpět (Ctrl+Z)"></button>
-          <button class="btn icon-only" data-action="redo" data-keep-focus data-icon="redo" aria-label="Znovu (Ctrl+Shift+Z)"></button>
-          <button class="btn icon-only" data-action="zoomOut" data-keep-focus data-icon="minus" aria-label="Oddálit"></button>
-          <span id="zoom-label" class="zoom-label">100 %</span>
-          <button class="btn icon-only" data-action="zoomIn" data-keep-focus data-icon="plus" aria-label="Přiblížit"></button>
-        </div>
-        <span class="sep"></span>
-        <div class="group">
-          <button class="btn" id="btn-notes" data-action="notes" data-keep-focus aria-pressed="false" data-icon="note" aria-label="ScriptNotes (Ctrl+Shift+M přidá poznámku)">
+        <div id="context-bar" class="bar bar-ctx" role="group" aria-label="Nástroje pracoviště">
+          <button class="btn icon-only" data-tool="sidebar" data-action="sidebar" data-keep-focus data-icon="sidebar" aria-label="Panel scén (Ctrl+\)"></button>
+          <div class="group" id="el-buttons" data-tool="elements" role="group" aria-label="Typ elementu"></div>
+          <span class="spacer"></span>
+          <div class="group" data-tool="zoom">
+            <button class="btn icon-only" data-tool="zoom" data-action="zoomOut" data-keep-focus data-icon="minus" aria-label="Oddálit (Ctrl+−)"></button>
+            <span id="zoom-label" class="zoom-label">100 %</span>
+            <button class="btn icon-only" data-tool="zoom" data-action="zoomIn" data-keep-focus data-icon="plus" aria-label="Přiblížit (Ctrl+=)"></button>
+          </div>
+          <button class="btn" id="btn-notes" data-tool="notes" data-action="notes" data-keep-focus aria-pressed="false" data-icon="note" aria-label="ScriptNotes (Ctrl+Shift+M přidá poznámku)">
             ScriptNotes <span class="badge" id="notes-count" hidden>0</span>
           </button>
-          <button class="btn" id="btn-breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" data-icon="list" aria-label="Rozpis scény – postavy, lokace a rekvizity scény">
+          <button class="btn" id="btn-breakdown" data-tool="breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" data-icon="list" aria-label="Rozpis scény – postavy, lokace a rekvizity scény">
             Rozpis scény
           </button>
-          <button class="btn" id="btn-rev" data-action="revisions" aria-pressed="false" aria-label="Revizní režim (barevné revize)">
+          <button class="btn" id="btn-rev" data-tool="revisions" data-action="revisions" aria-pressed="false" aria-label="Revizní režim (barevné revize)">
             <span class="rev-dot" id="rev-dot"></span> <span id="rev-label">Revize</span>
           </button>
-          <button class="btn" id="btn-lock" data-action="lockScenes" aria-pressed="false" aria-label="Zamknout čísla scén (Script Lock)">
+          <button class="btn" id="btn-lock" data-tool="sceneLock" data-action="lockScenes" aria-pressed="false" aria-label="Zamknout čísla scén (Script Lock)">
             <span id="lock-icon" class="icon-slot" data-icon="unlock"></span>Čísla scén
           </button>
-          <button class="btn" data-action="stats" data-icon="chart">Statistiky</button>
-          <button class="btn primary" data-action="print" data-icon="printer" aria-label="Export do PDF / tisk (Ctrl+P)">PDF</button>
-        </div>
-        <span class="sep"></span>
-        <div class="group">
-          <span id="presence" class="presence" aria-label="Kdo je právě v dokumentu" hidden></span>
-          <span id="account"></span>
+          <button class="btn" data-tool="stats" data-action="stats" data-icon="chart">Statistiky</button>
+          <button class="btn primary" data-tool="print" data-action="print" data-icon="printer" aria-label="Export do PDF / tisk (Ctrl+P)">PDF</button>
         </div>
       </header>
 
@@ -97,17 +101,13 @@
       </div>
 
       <footer id="statusbar">
-        <span id="doc-name" class="doc-name">Bez názvu</span>
-        <span id="save-status" class="save-status" hidden></span>
-        <span id="sync-status" class="save-status" hidden></span>
-        <span id="cloud-status" class="cloud-status" hidden></span>
         <button id="conflict-status" class="conflict-status" type="button" hidden></button>
         <span class="st"><span class="st-k">Element</span> <b id="st-type">Scéna</b></span>
         <span class="st"><span class="st-k">Stran</span> <b id="st-pages">1</b></span>
         <span class="st"><span class="st-k">Scén</span> <b id="st-scenes">0</b></span>
         <span class="st"><span class="st-k">Slov</span> <b id="st-words">0</b></span>
         <span class="st"><span class="st-k">Stopáž</span> <b id="st-time">0 min</b></span>
-        <span class="hint">Tab = typ · Enter = další · Ctrl/⌘+1–6 = element</span>
+        <span class="hint">Tab = typ · Enter = další · Ctrl/⌘+1–6 = element · Alt+1–6 = pracoviště</span>
       </footer>
     </div>
 

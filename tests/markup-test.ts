@@ -45,7 +45,9 @@ const ids = new Set([...html.matchAll(/\bid="([\w-]+)"/g)].map((m) => m[1]));
   const iconOnly = [...html.matchAll(/<button\b[^>]*\bicon-only\b[^>]*>/g)].map((m) => m[0]);
   eq('icon-only buttons exist', iconOnly.length > 3, true);
   eq('every icon-only button has an aria-label', iconOnly.filter((b) => !/aria-label="[^"]+"/.test(b)), []);
-  eq('no emoji left in the toolbar markup', /[\u{1F300}-\u{1FAFF}]/u.test(html.slice(html.indexOf('<header id="toolbar">'), html.indexOf('</header>'))), false);
+  const head = [html.indexOf('<header id="toolbar">'), html.indexOf('</header>')];
+  eq('the toolbar header is found (the emoji check below never runs on an empty slice)', head[0] >= 0 && head[1] > head[0] + 1000, true);
+  eq('no emoji left in the toolbar markup', /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(html.slice(head[0], head[1])), false);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -166,6 +166,19 @@ export class ScriptEditor {
     if (first) this.focusEl(first, textOf(first).length);
   }
 
+  /**
+   * Back to the script (issue #83): the caret returns to where it last was, without scrolling;
+   * true when it did (false = no earlier caret or nothing to focus – the caller decides).
+   */
+  restoreCaret(): boolean {
+    if (!this.lastCaret) return false;
+    const els = this.els();
+    const el = els[Math.min(this.lastCaret.index, els.length - 1)];
+    if (!el) return false;
+    this.focusEl(el, Math.min(this.lastCaret.offset, textOf(el).length), false);
+    return true;
+  }
+
   undo() {
     if (this.root.contentEditable === 'false') return; // read-only (viewer, another window edits it)
     this.endBurst();

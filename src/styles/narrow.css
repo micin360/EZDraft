@@ -31,5 +31,49 @@
   .hint {
     display: none;
   }
+  /* Workspace switcher (issue #83): icons only; the label stays for screen readers and the active
+     workspace keeps its visible name. */
+  .ws-switch .btn:not([aria-pressed='true']) {
+    padding: 0;
+    min-width: var(--ctl-h);
+  }
+  .ws-switch .btn:not([aria-pressed='true']) .ws-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .doc-id .doc-name {
+    max-width: 16ch;
+  }
+}
+@media (max-width: 640px) {
+  /* Phone width: the project name gives way to the switcher; the save state stays visible. */
+  .bar-global {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .doc-id .doc-name {
+    display: none;
+  }
+  .ws-switch {
+    justify-self: center;
+  }
+  .ws-switch .btn .ws-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .ws-switch .btn {
+    padding: 0;
+    min-width: var(--ctl-h);
+  }
+  .bar-end #btn-file {
+    padding: 0 6px;
+  }
 }
 

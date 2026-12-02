@@ -116,6 +116,8 @@
   --sp-6: 24px;
   --touch: 40px;
   --ctl-h: 32px; /* mouse; 40 px (--touch) for coarse pointers below */
+  --bar-h: 44px; /* global bar (issue #83): control + 6 px around */
+  --ctxbar-h: 40px; /* context bar */
   --font-ui: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, system-ui, Roboto, sans-serif;
   --fs-micro: 11px;
   --fs-mini: 12px;
@@ -141,6 +143,8 @@
 @media (pointer: coarse) {
   :root {
     --ctl-h: var(--touch);
+    --bar-h: 52px;
+    --ctxbar-h: 48px;
   }
 }
 body[data-page-size='a4'] {
