@@ -11,6 +11,9 @@
  *   npm test              type check of the tests + run all suites
  *   npm run test:run      run all suites
  *   npm run test:run -- story budget      only suites whose file name contains "story" or "budget"
+ *
+ * Suites named firestore-*-test.ts get tests/fakes/firebase.ts (in-memory Firestore) instead of
+ * src/cloud/firebase.ts, so the real src/cloud/firestore.ts runs without the Firebase SDK.
  */
 import { build } from 'esbuild';
 import { spawnSync } from 'node:child_process';
@@ -31,6 +34,15 @@ if (!suites.length) {
   process.exit(1);
 }
 
+const fakeFirebase = {
+  name: 'fake-firebase',
+  setup(b) {
+    b.onResolve({ filter: /^\.\/firebase$/ }, (a) =>
+      a.importer === join(here, '..', 'src', 'cloud', 'firestore.ts') ? { path: join(here, 'fakes', 'firebase.ts') } : undefined,
+    );
+  },
+};
+
 const SUITE_TIMEOUT_MS = 120_000;
 const out = mkdtempSync(join(tmpdir(), 'ezdraft-tests-'));
 let passed = 0;
@@ -50,6 +62,7 @@ try {
         target: 'node20',
         outfile: bundle,
         logLevel: 'silent',
+        plugins: suite.startsWith('firestore-') ? [fakeFirebase] : [],
       });
     } catch (e) {
       problems.push(`${name}: could not be built`);

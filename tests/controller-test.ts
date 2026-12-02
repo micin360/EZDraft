@@ -7,6 +7,7 @@ import * as Y from 'yjs';
 import { CollabSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
+import { NoAccessError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 import { layout, moveCards } from '../src/canvas';
 import { setCardTypes } from '../src/story';
@@ -165,6 +166,8 @@ let readOnly = false;
 const conflictCopies: Project[] = [];
 let onLoad: ((p: Project) => void) | null = null;
 let loadSharedCalls = 0;
+/** host.keepUnsaved calls (#60): replace = changed in place, text = the project kept open. */
+const keptUnsaved: { replace: boolean; text: string }[] = [];
 let applyRemoteCalls = 0;
 let failAfterLoad = false;
 let conflictOk = true;
@@ -233,6 +236,15 @@ const host = {
   stateChanged() {},
   setShare() {},
   openHub() {},
+  // main.ts: the content stays open, unsaved (#60).
+  keepUnsaved(pp: Project, _title: string, replace: boolean) {
+    keptUnsaved.push({ replace, text: JSON.stringify(pp) });
+    if (!replace) {
+      onLoad?.(pp);
+      local = pp;
+      editorBlocks = pp.blocks;
+    }
+  },
   // main.ts: store.locKey / store.currentFile() – the owner's file (F6b).
   locKey: () => fileLoc,
   currentFile: () => (fileLoc && fileAt !== null ? { loc: fileLoc, content: fileAt } : null),
@@ -490,11 +502,15 @@ const sent = new Map<string, number>();
 const FT = FirestoreTransport.prototype as unknown as Record<string, unknown>;
 /** A gate per pid: FT.start waits for it (an opening paused while connecting). */
 const ftGate = new Map<string, Promise<void>>();
+/** The role the server reports for a pid when the transport connects (none = not reported). */
+const ftRole = new Map<string, 'owner' | 'editor' | 'viewer'>();
 const ftStarts = new Map<string, number>();
 const ftStops = new Map<string, number>();
 FT.start = async function (this: { pid: string }, h: TransportHandlers) {
   ftStarts.set(this.pid, (ftStarts.get(this.pid) ?? 0) + 1);
   await ftGate.get(this.pid);
+  const r = ftRole.get(this.pid);
+  if (r) h.role?.(r);
   const st = server.get(this.pid);
   if (st) h.update(st);
   h.status('online');
@@ -527,11 +543,11 @@ const seeded = (pr: Project) => {
 };
 async function cacheShare(pid: string, role: 'owner' | 'editor' | 'viewer') {
   const info = { id: pid, title: 'Sdílený film', owner: role === 'owner' ? 'u1' : 'u2', ownerName: 'Jan', link: 'edit', updatedAt: 0 };
-  await putDoc({ key: `share:${pid}`, info: { info, role } });
+  await putDoc({ key: `share:u1:${pid}`, info: { info, role } });
 }
 /** The shared document as stored on this device (y:<pid>) – its real content. */
 async function stored(pid: string) {
-  const row = await getDoc(`y:${pid}`);
+  const row = await getDoc(`y:u1:${pid}`);
   if (!row?.state) return null;
   const d = new Y.Doc();
   Y.applyUpdate(d, row.state as Uint8Array);
@@ -561,7 +577,7 @@ connectivity.report(false); // A–D: offline, opened from the local copy
 {
   const pid = 'pA';
   const S = seeded(sharedProject());
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'editor');
   showOtherProject();
   const before = await stored(pid);
@@ -600,7 +616,7 @@ connectivity.report(false); // A–D: offline, opened from the local copy
   for (let i = 0; i < 60; i++) pr.beatBoard.beats.push({ id: `k${i}`, title: `K${i}`, text: '', color: '', laneId: 'lane1', start: i, length: 4, comments: [] });
   pr.beatBoard.canvas = { pos: { k0: { x: 1, y: 1 } }, type: {} };
   const S = seeded(pr);
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'editor');
   showOtherProject();
   await ctrl.openCloud(pid);
@@ -633,7 +649,7 @@ connectivity.report(false); // A–D: offline, opened from the local copy
 // as last synchronised, and the file as this device wrote it (tests from before F6b set them).
 const { workPrint } = await import('../src/cloud/ownersync');
 async function trust(pid: string) {
-  const row = await getDoc(`y:${pid}`);
+  const row = await getDoc(`y:u1:${pid}`);
   const e = new SyncEngine();
   if (row?.state) Y.applyUpdate(e.doc, row.state);
   await putDoc({ key: `synced:${pid}`, content: workPrint(e.read(newProject())), version: fileLoc! });
@@ -647,7 +663,7 @@ async function trust(pid: string) {
   pr.beatBoard.beats.push({ id: 'k', title: 'K', text: '', color: '', laneId: 'lane1', start: 2, length: 4, comments: [] });
   pr.beatBoard.canvas = { pos: { k: { x: 120, y: -40 } }, type: { k: 'turn' } };
   const S = seeded(pr);
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'owner');
   const f = clone(pr);
   delete (f.beatBoard as { canvas?: unknown }).canvas; // what an old version writes
@@ -684,7 +700,7 @@ const teamCanvas = () => {
 };
 async function seedCanvas(pid: string, pr = teamCanvas()) {
   const S = seeded(pr);
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'owner');
   return S;
 }
@@ -944,7 +960,7 @@ for (const missing of ['type', 'pos'] as const) {
   const pid = 'pK8';
   await putDoc({ key: canvasMarkKey(pid, 'bpos') });
   await putDoc({ key: canvasMarkKey(pid, 'btype') });
-  await CollabSession.forget(pid);
+  await CollabSession.forget(pid, 'u1');
   eq('K8: forget(pid) removes the marks', await markRows(pid), [false, false]);
 }
 
@@ -984,7 +1000,7 @@ for (const missing of ['type', 'pos'] as const) {
 {
   const pid = 'pB';
   const S = seeded(sharedProject());
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'editor');
   showOtherProject();
   const before = await stored(pid);
@@ -1013,7 +1029,7 @@ const ownerFile = (pid: string) => {
 for (const failRead of [true, false]) {
   const pid = failRead ? 'pC' : 'pC2';
   const S = seeded(sharedProject());
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'owner');
   local = ownerFile(pid);
   editorBlocks = clone(local.blocks);
@@ -1049,7 +1065,7 @@ for (const failRead of [true, false]) {
 {
   const pid = 'pD';
   const S = seeded(sharedProject());
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'viewer');
   showOtherProject();
   const before = await stored(pid);
@@ -1226,7 +1242,7 @@ function pauseShareInfo(pid: string) {
   const docs = db.docs as unknown as { get: (k: unknown) => unknown };
   const orig = docs.get;
   docs.get = function (this: unknown, k: unknown) {
-    if (k === `share:${pid}`) {
+    if (k === `share:u1:${pid}`) {
       docs.get = orig;
       return g.wait.then(() => orig.call(this, k));
     }
@@ -1267,7 +1283,7 @@ const ownerOf = (pid: string) => {
 };
 async function seedShared(pid: string, role: 'owner' | 'editor') {
   const S = seeded(sharedProject());
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, role);
 }
 /** Nothing of the stale opening happened: shared copy and outbox untouched, B open, no session. */
@@ -1570,7 +1586,7 @@ for (const where of ['local copy', 'connecting'] as const) {
 {
   const pid = 'pL13';
   const S = seeded(sharedProject());
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
   await cacheShare(pid, 'editor');
   showOtherProject();
   ctrl.noteLoaded(local);
@@ -1674,7 +1690,7 @@ for (const where of ['local copy', 'connecting'] as const) {
   const mp = mine.read(sharedProject());
   mp.notes[0].text = 'offline úprava';
   mine.pushData(mp);
-  await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(mine.doc) });
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(mine.doc) });
   await cacheShare(pid, 'editor');
   connectivity.report(true);
   const { syncQueue } = await import('../src/local/syncqueue');
@@ -1902,7 +1918,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
   /** The shared copy on this device (y:) = `shared`; the device's prints; the open file = `file`. */
   async function setup(pid: string, shared: Project, file: Project, prints: { synced?: Project | null; syncedLoc?: string; wrote?: Project | null }) {
     await deleteDocs(`synced:${pid}`, `wrote:${fileLoc}`);
-    await putDoc({ key: `y:${pid}`, state: Y.encodeStateAsUpdate(seeded(shared).doc) });
+    await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(seeded(shared).doc) });
     await cacheShare(pid, 'owner');
     if (prints.synced) await putDoc({ key: `synced:${pid}`, content: wp(prints.synced), version: prints.syncedLoc ?? fileLoc! });
     if (prints.wrote) await putDoc({ key: `wrote:${fileLoc}`, content: wp(prints.wrote), version: fileLoc! });
@@ -2086,7 +2102,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     server.set(pid, Y.encodeStateAsUpdate(S.doc));
     const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
     await setup(pid, B0(), file, { synced: withBlock(B0(), 'c1', 'Odstavec kolegy.'), wrote: file });
-    await deleteDocs(`y:${pid}`);
+    await deleteDocs(`y:u1:${pid}`);
     await ctrl.openCloud(pid, true);
     await wait(150);
     eq('F6b F11: online, no local copy, only the file changed -> conflict copy with the edit, server state shown', [conflictCopies.length, conflictCopies[0]?.blocks.some((b) => b.id === 'o1'), local.blocks.some((b) => b.id === 'c1'), local.blocks.some((b) => b.id === 'o1')], [1, true, true, false]);
@@ -2094,7 +2110,7 @@ async function colleagueChange(edit: (cp: Project) => void) {
     const pid2 = 'pF11b';
     server.set(pid2, Y.encodeStateAsUpdate(seeded(withBlock(B0(), 'c2', 'Další odstavec.')).doc));
     await setup(pid2, B0(), B0(), { synced: B0() });
-    await deleteDocs(`y:${pid2}`);
+    await deleteDocs(`y:u1:${pid2}`);
     await ctrl.openCloud(pid2, true);
     await wait(150);
     eq('F6b F11: online, no local copy, the file unchanged since the print -> shown, no copy', [conflictCopies.length, local.blocks.some((b) => b.id === 'c2')], [0, true]);
@@ -2161,9 +2177,450 @@ async function colleagueChange(edit: (cp: Project) => void) {
   {
     const { CollabSession: CS } = await import('../src/cloud/session');
     await putDoc({ key: 'synced:pF12', content: 'x', version: fileLoc! });
-    await CS.forget('pF12');
+    await CS.forget('pF12', 'u1');
     eq('F6b F12: forget drops the print', !!(await getDoc('synced:pF12')), false);
   }
+}
+
+// ------------------------------------------------------------------ R60: sharing ended (issue #60)
+// A guest's unsent edits (local copy y:<pid> and queued updates) are kept as gone:<pid> and shown as an
+// unsaved project; a denied read (link switched off) or a lost connection never forgets anything.
+{
+  // full = the queued update holds the whole document (e.g. `missing` against an empty server), else the edit only.
+  const guestEdit = async (pid: string, withCopy: boolean, text: string, full = false) => {
+    const S = seeded(sharedProject());
+    server.set(pid, Y.encodeStateAsUpdate(S.doc));
+    const mine = new SyncEngine();
+    Y.applyUpdate(mine.doc, Y.encodeStateAsUpdate(S.doc));
+    const mp = mine.read(sharedProject());
+    const sv = Y.encodeStateVector(mine.doc);
+    mp.notes[0].text = text;
+    mine.pushData(mp);
+    if (withCopy) await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(mine.doc) });
+    await db.sync_queue.add({ kind: 'yjs', key: pid, payload: full ? Y.encodeStateAsUpdate(mine.doc) : Y.encodeStateAsUpdate(mine.doc, sv), timestamp: Date.now(), attempts: 0, uid: 'u1' });
+    await cacheShare(pid, 'editor');
+  };
+  const failStart = (pid: string, e: Error) => {
+    const p = Promise.reject(e);
+    p.catch(() => undefined);
+    ftGate.set(pid, p);
+  };
+  const goneRow = async (pid: string) => {
+    const row = await getDoc(`gone:u1:${pid}`);
+    if (!row?.state) return null;
+    const d = new Y.Doc();
+    Y.applyUpdate(d, row.state as Uint8Array);
+    const out = dump(d);
+    d.destroy();
+    return out;
+  };
+  const until = async (c: () => boolean | Promise<boolean>, ms = 3_000) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (await c()) return true;
+      await wait(10);
+    }
+    return false;
+  };
+
+  // R60a. Opening (no local copy, the edit only queued): the project no longer exists -> kept and opened.
+  {
+    const pid = 'pR60a';
+    await guestEdit(pid, false, 'neodeslaná úprava A', true);
+    failStart(pid, new SharedGoneError());
+    alerts.length = 0;
+    keptUnsaved.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    await ctrl.openCloud(pid);
+    await until(() => alerts.some((a) => a.includes('skončilo')));
+    eq('R60a: kept as gone:<pid> with the queued edit', (await goneRow(pid))?.includes('neodeslaná úprava A'), true);
+    eq('R60a: opened as an unsaved project (loaded, not in place)', [keptUnsaved.length, keptUnsaved[0]?.replace, keptUnsaved[0]?.text.includes('neodeslaná úprava A'), JSON.stringify(local).includes('neodeslaná úprava A')], [1, false, true, true]);
+    eq('R60a: queue, local copy and share info forgotten', [await outbox(pid), await stored(pid), !!(await getDoc(`share:u1:${pid}`))], [0, null, false]);
+    eq('R60a: the user is told', alerts.some((a) => a.includes('neuložený projekt')), true);
+    // Opened again (link from somewhere): what was kept is opened again – idempotent.
+    keptUnsaved.length = 0;
+    alerts.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    await cacheShare(pid, 'editor');
+    await ctrl.openCloud(pid);
+    await until(() => alerts.some((a) => a.includes('skončilo')));
+    eq('R60a: opened again -> the kept version is shown again', [keptUnsaved.length, keptUnsaved[0]?.text.includes('neodeslaná úprava A')], [1, true]);
+    ftGate.delete(pid);
+    connectivity.report(false);
+  }
+
+  // R60b. Shown from the local copy, then the session learns the project is gone -> kept in place.
+  {
+    const pid = 'pR60b';
+    await guestEdit(pid, true, 'neodeslaná úprava B');
+    failStart(pid, new SharedGoneError());
+    alerts.length = 0;
+    keptUnsaved.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    await ctrl.openCloud(pid);
+    await until(() => alerts.some((a) => a.includes('skončilo')));
+    eq('R60b: kept as gone:<pid>', (await goneRow(pid))?.includes('neodeslaná úprava B'), true);
+    eq('R60b: the open project keeps the edit, unsaved (in place)', [keptUnsaved.length, keptUnsaved[0]?.replace, JSON.stringify(local).includes('neodeslaná úprava B'), priv.session === null], [1, true, true, true]);
+    eq('R60b: queue and local copy forgotten', [await outbox(pid), await stored(pid)], [0, null]);
+    ftGate.delete(pid);
+    connectivity.report(false);
+  }
+
+  // R60c. No access now (link switched off) / connection lost: nothing forgotten, nothing replaced.
+  for (const [name, err] of [['no access', new NoAccessError()], ['network', new Error('Failed to get document because the client is offline.')]] as const) {
+    for (const withCopy of [true, false]) {
+      const pid = `pR60c${name === 'network' ? 'n' : 'a'}${withCopy ? 1 : 0}`;
+      await guestEdit(pid, withCopy, 'neodeslaná úprava C');
+      failStart(pid, err);
+      alerts.length = 0;
+      keptUnsaved.length = 0;
+      showOtherProject();
+      ctrl.noteLoaded(local);
+      connectivity.report(true);
+      await ctrl.openCloud(pid);
+      await wait(150);
+      eq(`R60c (${name}, ${withCopy ? 'local copy' : 'queue only'}): queue, copy and share info kept, nothing rescued`, [await outbox(pid), (await stored(pid))?.includes('neodeslaná úprava C') === true, !!(await getDoc(`share:u1:${pid}`)), await goneRow(pid), keptUnsaved.length], [1, withCopy, true, null, 0]);
+      await ctrl.leave();
+      ftGate.delete(pid);
+      connectivity.report(false);
+    }
+  }
+
+  // R60e. Another project opened while the guest's version is being kept: never replaced (D-033).
+  {
+    const pid = 'pR60e';
+    await guestEdit(pid, true, 'neodeslaná úprava E');
+    let fail!: (e: Error) => void;
+    const p = new Promise<void>((_, rej) => (fail = rej));
+    p.catch(() => undefined);
+    ftGate.set(pid, p);
+    alerts.length = 0;
+    keptUnsaved.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    await ctrl.openCloud(pid); // shown from the local copy, connecting in the background
+    const g = pauseShareInfo(pid); // sharedGone reads the cached title
+    fail(new SharedGoneError());
+    await wait(40);
+    showOtherProject();
+    ctrl.noteLoaded(local); // the user opened another project meanwhile
+    g.open();
+    await until(() => alerts.some((a) => a.includes('skončilo')));
+    eq('R60e: another project opened meanwhile – not replaced, kept as gone:, user told', [keptUnsaved.length, local.meta.title, (await goneRow(pid))?.includes('neodeslaná úprava E'), alerts.some((a) => a.includes('zůstala uložená'))], [0, 'Můj jiný projekt', true, true]);
+    ftGate.delete(pid);
+    connectivity.report(false);
+  }
+
+  // R60h. The open project is never replaced when the session learns the project is gone: what was
+  // typed after the last write to the shared document stays (G4 C4).
+  {
+    const pid = 'pR60h';
+    await guestEdit(pid, true, 'neodeslaná úprava H');
+    let fail!: (e: Error) => void;
+    const p = new Promise<void>((_, rej) => (fail = rej));
+    p.catch(() => undefined);
+    ftGate.set(pid, p);
+    alerts.length = 0;
+    keptUnsaved.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    await ctrl.openCloud(pid);
+    const g = pauseShareInfo(pid); // sharedGone reads the cached title – after leave()
+    fail(new SharedGoneError());
+    await wait(40);
+    // Typed after the session ended (editable again), while the version is being kept: not in the document.
+    local.blocks = [...local.blocks, B('h9', 'action', 'Píšu dál, ještě neodesláno.')];
+    g.open();
+    await until(() => alerts.some((a) => a.includes('skončilo')));
+    eq('R60h: kept open as it is – the newest typing stays', [keptUnsaved.length, keptUnsaved[0]?.replace, keptUnsaved[0]?.text.includes('Píšu dál'), local.blocks.some((b) => b.id === 'h9')], [1, true, true, true]);
+    ftGate.delete(pid);
+    connectivity.report(false);
+  }
+
+  // R60f. Keeping the guest's version fails (storage): nothing is forgotten.
+  {
+    const pid = 'pR60f';
+    await guestEdit(pid, true, 'neodeslaná úprava F');
+    failStart(pid, new SharedGoneError());
+    const docs = db.docs as unknown as { put: (r: { key: string }) => unknown };
+    const orig = docs.put;
+    docs.put = function (this: unknown, r: { key: string }) {
+      return r.key.startsWith('gone:') ? Promise.reject(new Error('QuotaExceededError')) : orig.call(this, r);
+    };
+    alerts.length = 0;
+    keptUnsaved.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    await ctrl.openCloud(pid);
+    await until(() => alerts.some((a) => a.includes('nepodařilo zachránit')));
+    docs.put = orig;
+    eq('R60f: keeping failed – queue, copy and share info kept', [await outbox(pid), (await stored(pid))?.includes('neodeslaná úprava F'), !!(await getDoc(`share:u1:${pid}`)), await goneRow(pid)], [1, true, true, null]);
+    await ctrl.leave();
+    ftGate.delete(pid);
+    connectivity.report(false);
+  }
+
+  // R60g. The owner's project is gone: forgotten, the file is detached – nothing kept as gone:.
+  {
+    const pid = 'pR60g';
+    await seedShared(pid, 'owner');
+    local = ownerFile(pid);
+    editorBlocks = clone(local.blocks);
+    ctrl.noteLoaded(local);
+    failStart(pid, new SharedGoneError());
+    const shares: unknown[] = [];
+    const h = host as unknown as { setShare: (sh: unknown) => void };
+    const origSetShare = h.setShare;
+    h.setShare = (sh: unknown) => void shares.push(sh);
+    keptUnsaved.length = 0;
+    connectivity.report(true);
+    await ctrl.openCloud(pid, true);
+    await until(async () => shares.length > 0);
+    h.setShare = origSetShare;
+    eq('R60g: owner – forgotten, share removed, nothing kept', [shares, await stored(pid), !!(await getDoc(`share:u1:${pid}`)), await goneRow(pid), keptUnsaved.length], [[null], null, false, null, 0]);
+    ftGate.delete(pid);
+    connectivity.report(false);
+  }
+
+  // R60i. The project is reachable again (link on again): the kept version goes back into it, is sent
+  // with what the server is missing and then removed – automatically (decision 2026-12-01).
+  {
+    const pid = 'pR60i';
+    const S = seeded(sharedProject());
+    server.set(pid, Y.encodeStateAsUpdate(S.doc));
+    const mine = new SyncEngine();
+    Y.applyUpdate(mine.doc, Y.encodeStateAsUpdate(S.doc));
+    const mp = mine.read(sharedProject());
+    mp.notes[0].text = 'zachráněná úprava I';
+    mine.pushData(mp);
+    await putDoc({ key: `gone:u1:${pid}`, state: Y.encodeStateAsUpdate(mine.doc), info: { title: 'Sdílený film', at: 1 } });
+    await cacheShare(pid, 'editor');
+    alerts.length = 0;
+    sent.delete(pid);
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    eq('R60i: opened', await ctrl.openCloud(pid), true);
+    await until(async () => !(await getDoc(`gone:u1:${pid}`)) && (sent.get(pid) ?? 0) > 0);
+    eq('R60i: the kept edit is shown, sent, the kept version removed, user told', [JSON.stringify(local).includes('zachráněná úprava I'), (sent.get(pid) ?? 0) > 0, !!(await getDoc(`gone:u1:${pid}`)), alerts.some((a) => a.includes('vrátily do projektu'))], [true, true, false, true]);
+    await ctrl.leave();
+    connectivity.report(false);
+  }
+
+  // R60j. A viewer never takes a kept version back (it could not be sent): it stays kept.
+  {
+    const pid = 'pR60j';
+    const S = seeded(sharedProject());
+    server.set(pid, Y.encodeStateAsUpdate(S.doc));
+    await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+    await putDoc({ key: `gone:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc), info: { title: 'Sdílený film', at: 1 } });
+    await cacheShare(pid, 'viewer');
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    await ctrl.openCloud(pid);
+    await wait(150);
+    eq('R60j: viewer – the kept version stays', !!(await getDoc(`gone:u1:${pid}`)), true);
+    await ctrl.leave();
+    connectivity.report(false);
+  }
+
+  // R60k. Hub: the account's kept versions are listed, opened as a project and discarded – only the one shown.
+  {
+    const S = seeded(sharedProject());
+    await putDoc({ key: 'gone:u1:pR60k', state: Y.encodeStateAsUpdate(S.doc), info: { title: 'Zachráněný film', at: 1 } });
+    await putDoc({ key: 'gone:u2:pR60k2', state: Y.encodeStateAsUpdate(S.doc), info: { title: 'Cizí', at: 1 } });
+    const list = await ctrl.listRescued();
+    eq("R60k: the account's kept versions listed, never another account's", [list.some((r) => r.pid === 'pR60k' && r.title === 'Zachráněný film'), list.some((r) => r.pid === 'pR60k2')], [true, false]);
+    const r = await ctrl.rescuedProject('pR60k');
+    eq('R60k: opened as a project with its content', [r?.title, r?.project.blocks.some((b) => b.text === 'Jana čeká na vlak.')], ['Zachráněný film', true]);
+    eq("R60k: another account's kept version never opens", await ctrl.rescuedProject('pR60k2'), null);
+    const at = list.find((x) => x.pid === 'pR60k')!.at;
+    eq('R60k: changed since shown – not discarded', [await ctrl.discardRescued('pR60k', at - 1), !!(await getDoc('gone:u1:pR60k'))], [false, true]);
+    eq('R60k: discarded', [await ctrl.discardRescued('pR60k', at), !!(await getDoc('gone:u1:pR60k'))], [true, false]);
+    eq("R60k: another account's kept version can't be discarded", [await ctrl.discardRescued('pR60k2', 0), !!(await getDoc('gone:u2:pR60k2'))], [false, true]);
+  }
+
+  // R6x. The owner made this editor a viewer while it was offline: the session is reopened read-only,
+  // the cached role follows, the user is told; the unsent edit stays queued.
+  {
+    const pid = 'pRole6';
+    await guestEdit(pid, true, 'offline úprava role');
+    ftRole.set(pid, 'viewer');
+    alerts.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    await ctrl.openCloud(pid);
+    await until(() => readOnly && (priv.info as { role?: string } | null)?.role === 'viewer');
+    eq('R6x: nothing sent under the old role', sent.get(pid) ?? 0, 0);
+    eq('R6x: reopened read-only with the new role, cached role updated, user told, edit kept', [readOnly, (priv.info as { role?: string } | null)?.role, ((await getDoc(`share:u1:${pid}`))?.info as { role?: string })?.role, alerts.some((a) => a.includes('jen čtení')), await outbox(pid)], [true, 'viewer', 'viewer', true, 1]);
+    ftRole.delete(pid);
+    await ctrl.leave();
+    connectivity.report(false);
+  }
+
+  // R6y. A viewer made an editor: reopened editable, the cached role follows, the user told. Read-only
+  // while it reopens (G4 C4) – nothing typed in between is lost.
+  {
+    const pid = 'pRole7';
+    const S = seeded(sharedProject());
+    server.set(pid, Y.encodeStateAsUpdate(S.doc));
+    await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+    await cacheShare(pid, 'viewer');
+    ftRole.set(pid, 'editor');
+    alerts.length = 0;
+    showOtherProject();
+    ctrl.noteLoaded(local);
+    connectivity.report(true);
+    const ro: boolean[] = [];
+    const h = host as unknown as { setReadOnly: (r: boolean) => void };
+    const origRO = h.setReadOnly;
+    h.setReadOnly = (r: boolean) => {
+      ro.push(r);
+      origRO(r);
+    };
+    await ctrl.openCloud(pid);
+    await until(() => !readOnly && (priv.info as { role?: string } | null)?.role === 'editor');
+    h.setReadOnly = origRO;
+    const firstEditable = ro.indexOf(false);
+    eq('R6y: reopened editable as editor, cached role updated, user told', [readOnly, (priv.info as { role?: string } | null)?.role, ((await getDoc(`share:u1:${pid}`))?.info as { role?: string })?.role, alerts.some((a) => a.includes('změnil oprávnění'))], [false, 'editor', 'editor', true]);
+    eq('R6y: never editable before the reopened session shows its content', firstEditable === ro.length - 1 || ro.slice(firstEditable).every((x) => !x), true);
+    ftRole.delete(pid);
+    await ctrl.leave();
+    connectivity.report(false);
+  }
+
+  // R60d. Owner ends sharing, but deleting the live copy fails (offline / server): everything stays.
+  {
+    const pid = 'pR60d';
+    await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(seeded(sharedProject()).doc) });
+    await db.sync_queue.add({ kind: 'yjs', key: pid, payload: new Uint8Array([0, 0]), timestamp: Date.now(), attempts: 0, uid: 'u1' });
+    const shares: unknown[] = [];
+    const h = host as unknown as { setShare: (sh: unknown) => void };
+    const origSetShare = h.setShare;
+    h.setShare = (sh: unknown) => void shares.push(sh);
+    (globalThis as unknown as { confirm: () => boolean }).confirm = () => true;
+    const setInfo = () => (priv.info = { pid, title: 'Sdílený film', role: 'owner', link: 'edit', local: false, ownerName: 'Eva' });
+    for (const online of [false, true]) {
+      setInfo();
+      alerts.length = 0;
+      connectivity.report(online);
+      await (ctrl as unknown as { stopSharing(): Promise<void> }).stopSharing();
+      await wait(50);
+      eq(`R60d (${online ? 'delete fails' : 'offline'}): sharing kept – share, local copy and queue untouched, user told`, [shares.length, !!(await stored(pid)), await outbox(pid), alerts.length > 0], [0, true, 1, true]);
+    }
+    h.setShare = origSetShare;
+    await ctrl.leave();
+    connectivity.report(false);
+    await CollabSession.forget(pid, 'u1');
+  }
+}
+
+// R63. Cached share info / role is the account's (#63): another account's never lists or opens offline.
+{
+  connectivity.report(false);
+  const pid = 'pR63';
+  const S = seeded(sharedProject());
+  const info = { id: pid, title: 'Projekt jiného účtu', owner: 'uX', ownerName: 'Jan', link: 'edit', updatedAt: 0 };
+  await putDoc({ key: `share:u2:${pid}`, info: { info, role: 'owner' } });
+  await putDoc({ key: `y:u2:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  const listed = await ctrl.listShared();
+  eq("R63: another account's shared projects are not listed offline", listed.some((p) => p.id === pid), false);
+  alerts.length = 0;
+  showOtherProject();
+  ctrl.noteLoaded(local);
+  const ok = await ctrl.openCloud(pid);
+  eq("R63: another account's cached role / copy never opens the project", [ok, priv.session === null, local.meta.title, alerts.some((a) => a.includes('není uložený') || a.includes('zatím v zařízení'))], [false, true, 'Můj jiný projekt', true]);
+  eq("R63: the other account's rows untouched", [!!(await getDoc(`share:u2:${pid}`)), !!(await getDoc(`y:u2:${pid}`))], [true, true]);
+}
+
+// R63b. Rows of earlier versions (no account) are only the legacy owner's – listed and opened by it alone.
+{
+  connectivity.report(false);
+  const inf = { id: 'pLegacy01', title: 'Starý sdílený', owner: 'u2', ownerName: 'Jan', link: 'edit', updatedAt: 0 };
+  await putDoc({ key: 'share:pLegacy01', info: { info: inf, role: 'owner' } });
+  await putDoc({ key: 'y:pLegacy01', state: Y.encodeStateAsUpdate(seeded(sharedProject()).doc) });
+  const prevLegacy = localStorage.getItem('aidraft.cloud.legacyUid');
+  localStorage.setItem('aidraft.cloud.legacyUid', 'uOther');
+  eq("R63b: another account's earlier row not listed offline", (await ctrl.listShared()).some((p) => p.id === 'pLegacy01'), false);
+  connectivity.report(true); // join fails (no Firebase here) like a lost connection -> the cache decides
+  server.set('pLegacy01', Y.encodeStateAsUpdate(seeded(sharedProject()).doc));
+  showOtherProject();
+  ctrl.noteLoaded(local);
+  eq("R63b: another account's earlier role never opens the project", [await ctrl.openCloud('pLegacy01'), priv.session === null], [false, true]);
+  connectivity.report(false);
+  localStorage.setItem('aidraft.cloud.legacyUid', 'u1');
+  await putDoc({ key: 'share:u1:pLegacy01', info: { info: inf, role: 'editor' } });
+  eq('R63b: legacy owner – listed once (own row + earlier row)', (await ctrl.listShared()).filter((p) => p.id === 'pLegacy01').length, 1);
+  await deleteDocs('share:u1:pLegacy01');
+  eq('R63b: legacy owner – the earlier row listed', (await ctrl.listShared()).some((p) => p.id === 'pLegacy01'), true);
+  if (prevLegacy === null) localStorage.removeItem('aidraft.cloud.legacyUid');
+  else localStorage.setItem('aidraft.cloud.legacyUid', prevLegacy);
+  server.delete('pLegacy01');
+}
+
+// G4 F1. Another account signed in (here, in another window, or picked when signing in again): the
+// previous account's session ends, an opening still running becomes stale (#63).
+{
+  const setUser = (u: unknown) => (ctrl as unknown as { setUser(u: unknown): void }).setUser(u);
+  const A = { uid: 'u1', name: 'Eva', email: '', photo: null };
+  await open('editor', project());
+  (priv.info as { local: boolean }).local = false; // a cloud session (open() makes a local room)
+  const { currentAccount } = await import('../src/local/db');
+  const { syncQueue: sq } = await import('../src/local/syncqueue');
+  const origAC = sq.accountChanged;
+  let acN = 0;
+  sq.accountChanged = function (this: typeof sq) {
+    acN++;
+    return origAC.call(this);
+  };
+  setUser({ ...A }); // the same account again: nothing ends
+  eq('F1: the same account again – the session stays, no recount', [priv.session !== null, acN], [true, 0]);
+  setUser({ uid: 'u9', name: 'Jiný', email: '', photo: null });
+  eq('F1: another account – it is the current account, the queue recounted', [currentAccount(), acN], ['u9', 1]);
+  sq.accountChanged = origAC;
+  await wait(20);
+  eq('F1: another account – the session of the previous one ended', priv.session === null, true);
+  setUser(A);
+  await wait(20);
+  // An opening waiting for its share info while the account changes: never opened under either.
+  const pid = 'pF1open';
+  const S = seeded(sharedProject());
+  server.set(pid, Y.encodeStateAsUpdate(S.doc));
+  await cacheShare(pid, 'editor');
+  await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+  showOtherProject();
+  ctrl.noteLoaded(local);
+  const g = pauseShareInfo(pid);
+  const opening = ctrl.openCloud(pid);
+  await wait(20); // waiting for its share info
+  setUser({ uid: 'u9', name: 'Jiný', email: '', photo: null });
+  g.open();
+  const ok = await opening;
+  eq('F1: account changed during the opening – stale, nothing opened', [ok, priv.session === null, local.meta.title], [false, true, 'Můj jiný projekt']);
+  setUser(A);
+  await wait(20);
+}
+
+// G4 F2. A shared project id must be a Firestore id: a project file's `share.pid` with anything else
+// (e.g. "<uid>:<pid>" – another account's local keys) is never opened, nothing is read or removed.
+{
+  const bad = 'u2:pR63';
+  await putDoc({ key: `y:${bad}`, state: Y.encodeStateAsUpdate(seeded(sharedProject()).doc) });
+  alerts.length = 0;
+  connectivity.report(true);
+  const ok = await ctrl.openCloud(bad, false);
+  eq('F2: an invalid shared project id is refused, nothing removed', [ok, priv.session === null, !!(await getDoc(`y:${bad}`)), alerts.some((a) => a.includes('neplatný'))], [false, true, true, true]);
+  connectivity.report(false);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

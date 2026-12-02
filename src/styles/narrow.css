@@ -1,0 +1,91 @@
+/* ------------------------------------------------------------------ narrow screens (iPad portrait / split view) */
+@media (max-width: 1180px) {
+  /* Workspace switcher (issue #83): icons only; the label stays for screen readers and the active
+     workspace keeps its visible name. */
+  .ws-switch .btn:not([aria-pressed='true']) {
+    padding: 0;
+    min-width: var(--ctl-h);
+  }
+  .ws-switch .btn:not([aria-pressed='true']) .ws-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .doc-id .doc-name {
+    max-width: 16ch;
+  }
+}
+@media (max-width: 1100px) {
+  .views.split {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .views.split #editor-view {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .views.split #beat-view {
+    border-right: 0;
+    border-bottom: 1px solid var(--ui-border);
+  }
+}
+@media (max-width: 900px) {
+  #notes-panel {
+    position: absolute;
+    z-index: 20;
+    inset: 0 0 0 auto;
+    width: min(360px, 90vw);
+    box-shadow: var(--sh-panel-r);
+  }
+  #sidebar {
+    position: absolute;
+    z-index: 20;
+    inset: 0 auto 0 0;
+    width: min(320px, 85vw);
+    box-shadow: var(--sh-panel-l);
+  }
+  .hint {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  /* Phone width: the switcher gets its own row under projects / file / account; the project name
+     gives way, the save state stays visible. */
+  .bar-global {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: 'start end' 'switch switch';
+    padding-bottom: 4px;
+  }
+  .bar-start {
+    grid-area: start;
+  }
+  .bar-end {
+    grid-area: end;
+  }
+  .bar .ws-switch {
+    grid-area: switch;
+    justify-self: center;
+  }
+  .doc-id .doc-name {
+    display: none;
+  }
+  .ws-switch .btn .ws-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+  .ws-switch .btn {
+    padding: 0;
+    min-width: var(--ctl-h);
+  }
+  .bar-end #btn-file {
+    padding: 0 6px;
+  }
+}
+

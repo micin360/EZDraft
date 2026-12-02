@@ -1,0 +1,25 @@
+/* ------------------------------------------------------------------ fonts
+   Courier Prime (SIL OFL) is used when installed on the system or when the TTF files are placed
+   in /public/fonts (see public/fonts/README.txt). Otherwise falls back to Courier New. */
+@font-face {
+  font-family: 'Courier Prime';
+  src: local('Courier Prime'), local('CourierPrime-Regular'), url('/fonts/CourierPrime-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Courier Prime';
+  src: local('Courier Prime Bold'), local('CourierPrime-Bold'), url('/fonts/CourierPrime-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Courier Prime';
+  src: local('Courier Prime Italic'), local('CourierPrime-Italic'), url('/fonts/CourierPrime-Italic.ttf') format('truetype');
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+

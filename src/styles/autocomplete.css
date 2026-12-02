@@ -1,0 +1,33 @@
+/* ------------------------------------------------------------------ autocomplete */
+.ac-popup {
+  position: fixed;
+  z-index: 1000;
+  min-width: 200px;
+  max-width: 420px;
+  padding: 4px;
+  background: var(--ui-panel);
+  color: var(--ui-text);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  box-shadow: var(--sh-2);
+  font-family: 'Courier Prime', 'Courier New', monospace;
+  font-size: 14px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.ac-item {
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ac-item.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+

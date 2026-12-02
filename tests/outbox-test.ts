@@ -8,7 +8,7 @@ import { SyncQueue } from '../src/local/syncqueue';
 import { CollabSession, yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
-import { db, deleteDocs, getDoc, putDoc } from '../src/local/db';
+import { db, deleteDocs, getDoc, putDoc, setCurrentAccount } from '../src/local/db';
 import { lockName } from '../src/local/projectlock';
 import { newProject, type Block, type Project } from '../src/types';
 import type { Transport } from '../src/cloud/transport';
@@ -89,7 +89,7 @@ const hub = new FakeLockHub();
 function win(id: string, fs: FakeFS, pid: string, locks = true): Win {
   const q = new SyncQueue({ locks: locks ? hub.client(id) : null, busyMs: () => 20 });
   const doc = new Y.Doc();
-  const live = new Map<string, LiveSession>([[pid, { t: transport(fs), doc }]]);
+  const live = new Map<string, LiveSession>([[pid, { t: transport(fs), doc, canWrite: true, uid: 'u1' }]]);
   q.register('yjs', yjsDelivery(live, id), { exclusive: true });
   return { q, doc, live };
 }
@@ -110,6 +110,10 @@ const add = (pid: string, payload: Uint8Array) => db.sync_queue.add({ kind: 'yjs
 const queued = async (pid: string) => (await db.sync_queue.where('key').equals(pid).toArray()).map((i) => i.seq);
 const upto = (n: number) => Array.from({ length: n }, (_, k) => `e${k + 1} `).join('');
 
+// The items below have no account (as written by earlier versions): they belong to the account that
+// claimed the earlier data on this device (#63) – the sessions here are that account's.
+localStorage.setItem('aidraft.cloud.legacyUid', 'u1');
+setCurrentAccount('u1'); // the account signed in in these windows
 connectivity.report(true);
 await wait(700); // the constructors' own timers pass with an empty queue
 
@@ -232,6 +236,7 @@ await wait(700); // the constructors' own timers pass with an empty queue
   const fs = new FakeFS();
   const A = win('A6', fs, 'p6');
   A.live.clear();
+  await wait(600); // the new queue's own start-up timer passes (it would hold the lock during the check)
   await add('p6', edit(1));
   await A.q.flush();
   const rows = await db.sync_queue.where('key').equals('p6').toArray();
@@ -244,7 +249,7 @@ await wait(700); // the constructors' own timers pass with an empty queue
 }
 
 // 9. The session is reopened while its window delivers: the new session gets what was sent
-// (the transport skips this window's own documents, so nothing else would bring it).
+// (the transport skips the documents it sent itself, so nothing else would bring it).
 {
   newAuthor();
   const fs = new FakeFS();
@@ -255,7 +260,7 @@ await wait(700); // the constructors' own timers pass with an empty queue
   const pA = A.q.flush();
   await until(() => fs.calls === 1);
   const reopened = new Y.Doc();
-  A.live.set('p9', { t: transport(fs), doc: reopened });
+  A.live.set('p9', { t: transport(fs), doc: reopened, canWrite: true, uid: 'u1' });
   open();
   await pA;
   eq('9 reopened: the new session shows what was delivered', reopened.getText('t').toString(), upto(1));
@@ -271,8 +276,8 @@ await wait(700); // the constructors' own timers pass with an empty queue
   const mk = (id: string) => {
     const q = new SyncQueue({ locks: hub.client(id), busyMs: () => 20 });
     const live = new Map<string, LiveSession>([
-      ['pX', { t: transport(fsX), doc: new Y.Doc() }],
-      ['pY', { t: transport(fsY), doc: new Y.Doc() }],
+      ['pX', { t: transport(fsX), doc: new Y.Doc(), canWrite: true, uid: 'u1' }],
+      ['pY', { t: transport(fsY), doc: new Y.Doc(), canWrite: true, uid: 'u1' }],
     ]);
     q.register('yjs', yjsDelivery(live, id), { exclusive: true });
     return q;
@@ -292,6 +297,32 @@ await wait(700); // the constructors' own timers pass with an empty queue
   await pB;
   eq('10 re-read: B does not send what A delivered meanwhile', fsY.calls, 1);
   eq('10 re-read: queue empty', [...(await queued('pX')), ...(await queued('pY'))], []);
+}
+
+// 11. A viewer's window (issue #59): never delivers – the items stay, uncounted, for a window that may write.
+{
+  newAuthor();
+  const fs = new FakeFS();
+  const V = win('V11', fs, 'p11');
+  V.live.get('p11')!.canWrite = false;
+  await wait(600); // the new queue's own start-up timer passes
+  await add('p11', edit(1));
+  await add('p11', edit(2));
+  await V.q.flush();
+  const rows = await db.sync_queue.where('key').equals('p11').toArray();
+  eq('11 viewer: the queued edits are kept', rows.length, 2);
+  eq('11 viewer: not counted as a failure', rows.every((i) => i.attempts === 0), true);
+  eq('11 viewer: nothing written', fs.calls, 0);
+  eq("11 viewer: nothing applied to the viewer's document", V.doc.getText('t').toString(), '');
+  let st = { pending: 0, waiting: 0 };
+  const off = V.q.subscribe((s) => (st = s));
+  eq('11 viewer: shown as waiting, not as being sent', st.waiting >= 2 && st.waiting <= st.pending, true);
+  off();
+  eq('11 viewer: lock released', hub.holder(lockName.outbox('yjs', 'p11')), undefined);
+  const E = win('E11', fs, 'p11'); // a window with the right to edit opens the project
+  await E.q.flush();
+  eq('11 viewer: the editing window delivers them', await drained('p11'), true);
+  eq('11 viewer: server has both edits', fs.text(), upto(2));
 }
 
 // ------------------------------------------------------------------ local copy y:<pid> from two windows
@@ -350,16 +381,16 @@ const ev = { remote() {}, peers() {}, status() {} };
   other.seed(base);
   Y.applyUpdate(late.engine.doc, Y.encodeStateAsUpdate(other.doc), REMOTE_ORIGIN); // arrives while stopping
   await stopping;
-  await deleteDocs('y:p8');
+  await deleteDocs('y:u1:p8');
   await wait(600);
-  eq('8 stopped: the deleted copy is not written back', await getDoc('y:p8'), undefined);
+  eq('8 stopped: the deleted copy is not written back', await getDoc('y:u1:p8'), undefined);
   // The same window writing again: its own row is simply replaced (no merge needed).
-  const before = (await getDoc('y:p7'))!.version;
+  const before = (await getDoc('y:u1:p7'))!.version;
   await wA.persistNow();
-  const after = (await getDoc('y:p7'))!.version;
+  const after = (await getDoc('y:u1:p7'))!.version;
   eq('7 copy: writer tag changes with each write', before !== after && !!after, true);
   // An unreadable stored copy never blocks writing.
-  await putDoc({ key: 'y:p7', state: new Uint8Array([255, 255, 255]), version: 'other' });
+  await putDoc({ key: 'y:u1:p7', state: new Uint8Array([255, 255, 255]), version: 'other' });
   eq('7 copy: unreadable stored copy – still stored', await wB.persistNow(), true);
   for (const s of [wA, wB, r, r2]) await s.stop();
 }

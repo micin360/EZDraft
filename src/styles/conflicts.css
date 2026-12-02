@@ -1,0 +1,218 @@
+/* ------------------------------------------------------------------ merge conflicts (D-064, K3) */
+/* Marker in the script: paper stays white in dark mode – fixed light colours. */
+::highlight(conflict-other) {
+  background-color: var(--paper-conflict-bg);
+  color: var(--paper-conflict-ink);
+  text-decoration: underline wavy var(--paper-conflict-line);
+}
+::highlight(conflict-active) {
+  background-color: var(--paper-conflict-active-bg);
+  color: var(--paper-conflict-active-ink);
+  text-decoration: underline wavy var(--paper-conflict-line) 2px;
+}
+@media print {
+  ::highlight(conflict-other),
+  ::highlight(conflict-active) {
+    background: none;
+    text-decoration: none;
+  }
+  #notice,
+  #conflict-status {
+    display: none !important;
+  }
+}
+#conflicts-panel {
+  width: 340px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--ui-panel);
+  border-left: 1px solid var(--ui-border);
+}
+#conflicts-panel[hidden] {
+  display: none;
+}
+.cf-title {
+  font-size: 15px;
+  margin: 0;
+  flex: 1;
+}
+.cf-close {
+  min-width: 44px;
+  min-height: 44px;
+}
+.cf-filters {
+  display: flex;
+  gap: 6px;
+  padding: 0 10px 10px;
+  border-bottom: 1px solid var(--ui-border);
+}
+.cf-chip {
+  min-height: 44px;
+  border-left: 1px solid var(--ui-border);
+}
+.cf-filters {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.cf-bulk {
+  margin-left: auto;
+  min-height: 44px;
+}
+.cf-undo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  margin: 8px 10px;
+  border: 1px dashed var(--ui-border);
+  border-radius: 6px;
+}
+.cf-undo .btn {
+  min-height: 44px;
+}
+.cf-chip[aria-pressed='true'] {
+  background: var(--conflict);
+  border-color: var(--conflict);
+  color: var(--on-solid);
+}
+.cf-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+.cf-list {
+  list-style: none;
+  margin: 0;
+  padding: 8px 10px 16px;
+  overflow: auto;
+  flex: 1;
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+.cf-item {
+  border: 1px solid var(--ui-border);
+  border-left: 4px solid var(--conflict);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--ui-bg);
+}
+.cf-item.resolved {
+  opacity: 0.65;
+  border-left-color: var(--ui-muted);
+}
+.cf-go {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-height: 44px;
+  text-align: left;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.cf-go:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.cf-kind {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--conflict);
+}
+.cf-place {
+  font-weight: 600;
+}
+.cf-meta,
+.cf-note {
+  font-size: 12px;
+  color: var(--ui-muted);
+  margin: 4px 0 0;
+}
+.cf-versions {
+  margin: 6px 0 0;
+  display: grid;
+  gap: 2px;
+}
+.cf-versions dt {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ui-muted);
+}
+.cf-versions dd {
+  margin: 0 0 4px;
+  padding-left: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 6.2em;
+  overflow: auto;
+}
+.cf-mine {
+  border-left: 3px solid var(--ui-text);
+}
+.cf-other {
+  border-left: 3px solid var(--conflict);
+}
+.cf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+.cf-actions .btn {
+  min-height: 44px;
+}
+.conflict-status {
+  border: 1px solid var(--conflict);
+  color: var(--conflict);
+  background: transparent;
+  border-radius: 999px;
+  padding: 2px 10px;
+  min-height: 32px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.conflict-status[hidden] {
+  display: none;
+}
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  background: var(--conflict-weak);
+  color: var(--conflict-ink);
+  border-top: 2px solid var(--conflict);
+}
+.notice[hidden] {
+  display: none;
+}
+.notice-text {
+  flex: 1;
+  min-width: 200px;
+}
+.notice .btn {
+  min-height: 44px;
+}
+@media (max-width: 900px) {
+  #conflicts-panel {
+    position: absolute;
+    z-index: 20;
+    inset: 0 0 0 auto;
+    width: min(360px, 90vw);
+    box-shadow: var(--sh-panel-r);
+  }
+}
+

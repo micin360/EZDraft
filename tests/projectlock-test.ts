@@ -26,6 +26,8 @@ globalThis.fetch = (() => {
 
 const { connectivity } = await import('../src/local/connectivity');
 const { db, getDoc, putDoc } = await import('../src/local/db');
+// Drive rows and saves are an account's (D-080): the tests run signed in as a test account.
+(await import('../src/local/db')).setCurrentAccount('uT');
 const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
 const { IoBusy, localLockKey, lockApiFrom, lockName, NO_ANSWER, ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore, StaleOpen } = await import('../src/store');
@@ -141,9 +143,9 @@ async function deliver(w: Win, fileId: string): Promise<unknown> {
   }
 }
 async function rows(fileId: string) {
-  const base = await getDoc(`base:drive:${fileId}`);
+  const base = await getDoc(`base:drive:uT:${fileId}`);
   return {
-    cache: (await getDoc(`cache:drive:${fileId}`))?.content ?? null,
+    cache: (await getDoc(`cache:drive:uT:${fileId}`))?.content ?? null,
     base: base?.content ?? null,
     baseVersion: base?.version ?? null,
     queue: (await queued(fileId)).map((i) => [i.seq, i.payload, i.attempts]),
@@ -290,9 +292,9 @@ onDrive('dA', proj('Začátek.'));
   const holder = new ProjectLocks(hub.client('H7'), bus.client('H7'));
   await holder.acquire('drive:d7');
   onDrive('d7', proj('Na Disku.'));
-  await putDoc({ key: 'base:drive:d7', content: JSON.stringify(proj('Na Disku.')), version: '1' });
+  await putDoc({ key: 'base:drive:uT:d7', content: JSON.stringify(proj('Na Disku.')), version: '1' });
   await wait(15);
-  await putDoc({ key: 'cache:drive:d7', content: JSON.stringify(proj('Na Disku.', 'Novější kopie.')) });
+  await putDoc({ key: 'cache:drive:uT:d7', content: JSON.stringify(proj('Na Disku.', 'Novější kopie.')) });
   const C = win('C7');
   const before = await rows('d7');
   driveOffline = true;
@@ -303,7 +305,7 @@ onDrive('dA', proj('Začátek.'));
   // No base and a copy that differs from Drive: still nothing queued or written in the read-only window
   onDrive('d9', proj('Disk.'));
   await holder.acquire('drive:d9');
-  await putDoc({ key: 'cache:drive:d9', content: JSON.stringify(proj('Jiná kopie.')) });
+  await putDoc({ key: 'cache:drive:uT:d9', content: JSON.stringify(proj('Jiná kopie.')) });
   const b9 = await rows('d9');
   await openIn(C, 'd9');
   eq('DL9: read-only without a base – nothing queued, the base not written', JSON.stringify(await rows('d9')) === JSON.stringify(b9), true);
@@ -392,7 +394,7 @@ onDrive('dA', proj('Začátek.'));
 {
   // OR3b: two items queued – the newest is delivered, both removed
   onDrive('dO3', proj('O3.'));
-  await putDoc({ key: 'base:drive:dO3', content: JSON.stringify(proj('O3.')), version: '1' });
+  await putDoc({ key: 'base:drive:uT:dO3', content: JSON.stringify(proj('O3.')), version: '1' });
   await db.sync_queue.add({ kind: 'drive-save', key: 'dO3', payload: JSON.stringify(proj('O3.', 'starší')), timestamp: 1, attempts: 0 });
   const first = await queued('dO3');
   await db.sync_queue.add({ kind: 'drive-save', key: 'dO3', payload: JSON.stringify(proj('O3.', 'novější')), timestamp: 2, attempts: 0 });
@@ -403,7 +405,7 @@ onDrive('dA', proj('Začátek.'));
 {
   // OR4: a leftover being delivered while another window opens the project – the opening waits
   onDrive('dO4', proj('O4.'));
-  await putDoc({ key: 'base:drive:dO4', content: JSON.stringify(proj('O4.')), version: '1' });
+  await putDoc({ key: 'base:drive:uT:dO4', content: JSON.stringify(proj('O4.')), version: '1' });
   await db.sync_queue.add({ kind: 'drive-save', key: 'dO4', payload: JSON.stringify(proj('O4.', 'zbytek')), timestamp: 3, attempts: 0 });
   const Y = win('Y');
   const Z = win('Z');
@@ -510,7 +512,7 @@ onDrive('dA', proj('Začátek.'));
 {
   // OR4b: a leftover with a change on Drive delivered while another window opens – the opening waits and shows both
   onDrive('dO5', proj('O5.'));
-  await putDoc({ key: 'base:drive:dO5', content: JSON.stringify(proj('O5.')), version: '1' });
+  await putDoc({ key: 'base:drive:uT:dO5', content: JSON.stringify(proj('O5.')), version: '1' });
   await db.sync_queue.add({ kind: 'drive-save', key: 'dO5', payload: JSON.stringify(proj('O5.', 'zbytek O5')), timestamp: 5, attempts: 0 });
   const remote5 = proj('O5.');
   remote5.blocks.push({ id: 'r5', type: 'action', text: 'vzdálená O5' } as Project['blocks'][number]);
@@ -540,7 +542,7 @@ onDrive('dA', proj('Začátek.'));
   // OR4c: the opening runs while the leftover's delivery is about to merge (Drive changed): it waits
   // for it – never shows (and later saves) the leftover without the Drive change over the merged version.
   onDrive('dO6', proj('O6.'));
-  await putDoc({ key: 'base:drive:dO6', content: JSON.stringify(proj('O6.')), version: '1' });
+  await putDoc({ key: 'base:drive:uT:dO6', content: JSON.stringify(proj('O6.')), version: '1' });
   await db.sync_queue.add({ kind: 'drive-save', key: 'dO6', payload: JSON.stringify(proj('O6.', 'zbytek O6')), timestamp: 6, attempts: 0 });
   const remote6 = proj('O6.');
   remote6.blocks.push({ id: 'r6', type: 'action', text: 'vzdálená O6' } as Project['blocks'][number]);
@@ -572,7 +574,7 @@ onDrive('dA', proj('Začátek.'));
   typeIn(S1, 'neodesláno');
   await S1.store.save();
   // An older device copy (its time before the snapshot's – a newer one would count as a save in flight)
-  await db.docs.put({ key: 'cache:drive:dMc', content: JSON.stringify(proj('Mc.', 'starší kopie')), updatedAt: 1 });
+  await db.docs.put({ key: 'cache:drive:uT:dMc', content: JSON.stringify(proj('Mc.', 'starší kopie')), updatedAt: 1 });
   const before = await rows('dMc');
   const shown = await openIn(S2, 'dMc');
   eq('M-c: read-only shows the unsent snapshot, writes no copy', [has(shown, 'neodesláno'), JSON.stringify(await rows('dMc')) === JSON.stringify(before)], [true, true]);

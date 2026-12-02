@@ -28,7 +28,7 @@ import {
 import { DriveAuthError } from './cloud/auth';
 import { workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
-import { db, deleteDocs, getDoc, putDoc } from './local/db';
+import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc } from './local/db';
 import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
@@ -127,6 +127,8 @@ export const opensAsProjectFile = (file: string) => /\.json$/i.test(file);
 /** Where the open project is bound and the state of its saving – taken before opening another one. */
 export interface StoreSnapshot {
   loc: Location;
+  /** The account a Drive project was opened under (D-080). */
+  driveAccount?: string | null;
   /** The project was edited here (its lock held, its content loaded under it – D-071). */
   ownLock?: boolean;
   name: string;
@@ -174,24 +176,28 @@ export async function deliverDriveSnapshot(
   content: string,
   io: DriveIO,
   onMerged?: (snapshot: Project, merged: Project, report?: MergeReport) => void,
+  acc?: DriveAcc,
 ): Promise<void> {
-  const key = `base:drive:${fileId}`;
-  const base = await getDoc(key);
+  const a = acc ?? (await accountFor(fileId));
+  const key = driveBaseKey(a.uid, fileId);
+  const base = await readDriveRow('base', fileId, a).catch(() => undefined);
   let upload = content;
   let queued: number | 'stale' | null = null;
   let report: MergeReport | undefined;
   // Conflict copies made from this file and not yet uploaded in its list (K1c).
   let notes = await copyNotes(fileId);
   const remoteVersion = await io.version(fileId);
+  // Nothing (conflict copies included) is written to Drive with another account's access (G4 Z2).
+  if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
   // An unreadable base is no base (nothing can be merged against it).
   if (!base?.content || !readable(base.content)) {
-    const kept = await keepRemoteAsCopy(fileId, content, remoteVersion, io);
+    const kept = await keepRemoteAsCopy(fileId, content, remoteVersion, io, a);
     notes = unionConflicts(await copyNotes(fileId), kept.note ? [kept.note] : undefined) ?? [];
     if (kept.joined) {
       // Conflict lists joined: recorded like a merge (base, device copy, queue), so a failed upload
       // is retried with the joined list even when the project is not open; the open one shows it.
       upload = withNotes(kept.joined, notes);
-      queued = await recordDriveMerge(fileId, content, kept.remote, remoteVersion, upload);
+      queued = await recordDriveMerge(fileId, content, kept.remote, remoteVersion, upload, a);
       if (queued === 'stale') throw new NotReady('Mezitím se uložila novější verze.');
       onMerged?.(parse(content), parse(upload));
     }
@@ -211,7 +217,7 @@ export async function deliverDriveSnapshot(
         if (note) notes = unionConflicts(notes, [note]) ?? notes;
       }
       upload = withNotes(JSON.stringify(merged), notes);
-      queued = await recordDriveMerge(fileId, content, remote, remoteVersion, upload);
+      queued = await recordDriveMerge(fileId, content, remote, remoteVersion, upload, a);
       // A newer snapshot was saved while merging: it is merged on the next run instead (this one
       // would drop it – the outbox sends its newest item, D-037 K0).
       if (queued === 'stale') throw new NotReady('Mezitím se uložila novější verze.');
@@ -225,6 +231,9 @@ export async function deliverDriveSnapshot(
     onMerged?.(parse(upload), parse(withN));
     upload = withN;
   }
+  // The account signed in now is still the one this snapshot is delivered for: never uploaded with
+  // another account's Drive access (G4 Z2).
+  if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
   const f = await io.upload(fileId, upload);
   await putDoc({ key, content: upload, version: f.version ?? (await io.version(fileId)) });
   await recordWrote(`drive:${fileId}`, upload);
@@ -234,8 +243,63 @@ export async function deliverDriveSnapshot(
   }
   // The merged snapshot queued for a retry is delivered now (the outbox removes the items it ran with).
   if (typeof queued === 'number') await db.sync_queue.delete(queued).catch(() => undefined);
-  await repairDriveCopy(fileId, content, upload);
+  await repairDriveCopy(fileId, content, upload, a);
 }
+
+/**
+ * The account a Drive file's rows are read and written for (D-080): each account has its own device
+ * copy and merge base (`cache:` / `base:drive:<uid>:<fileId>`) – another account's never shown, sent or
+ * merged against. `legacy` = it also reads the file's rows of earlier versions (no account), as a
+ * fallback when it has none of its own: the account that took them over (`legacy:drive:<fileId>`).
+ */
+export type DriveAcc = { uid: string; legacy: boolean };
+
+/** The signed-in account for a file; not signed in = nothing is read or written (NotReady). */
+async function accountFor(fileId: string): Promise<DriveAcc> {
+  const uid = currentAccount();
+  if (!uid) throw new NotReady('Pro projekt z Google Disku se přihlaste.');
+  return driveAcc(fileId, uid);
+}
+
+/**
+ * Whether `uid` takes over the file's rows and queued snapshots of earlier versions – decided once per
+ * file (recorded in one transaction; `record` false = a read-only window: decided, nothing written):
+ *  - the account that owns the earlier data (restored at the first start after the update, D-078) – no other;
+ *  - nobody owns it: the account that needs it – it delivers the earlier snapshots still queued (made
+ *    against the earlier base, so merged against it), or has its own unsent snapshots of the file but no
+ *    base of its own (saved by a version before this one, against the earlier base).
+ * Nothing of earlier versions = nothing to take over. Throws when the device storage can't be read.
+ */
+export async function driveAcc(fileId: string, uid: string, record = true): Promise<DriveAcc> {
+  const claimKey = legacyDriveClaimKey(fileId);
+  const claim = (await db.docs.get(claimKey))?.content;
+  if (claim) return { uid, legacy: claim === uid };
+  const [c, b] = await Promise.all([db.docs.get(legacyDriveCacheKey(fileId)), db.docs.get(legacyDriveBaseKey(fileId))]);
+  const items = (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => i.kind === 'drive-save');
+  const oldItems = items.some((i) => !i.uid);
+  if (!c && !b && !oldItems) return { uid, legacy: false };
+  const owner = legacyOwner();
+  const eligible = owner ? owner === uid : oldItems || (items.some((i) => i.uid === uid) && !(await db.docs.get(driveBaseKey(uid, fileId))));
+  if (!eligible) return { uid, legacy: false };
+  if (!record) return { uid, legacy: true };
+  let mine = false;
+  await db.transaction('rw', db.docs, async () => {
+    const now = (await db.docs.get(claimKey))?.content;
+    if (!now) await db.docs.put({ key: claimKey, content: uid, updatedAt: Date.now() });
+    mine = !now || now === uid;
+  });
+  return { uid, legacy: mine };
+}
+
+/** The account's device copy / base of a file (earlier versions' row only as its taken-over fallback). */
+async function readDriveRow(kind: 'cache' | 'base', fileId: string, a: DriveAcc) {
+  const own = await db.docs.get(kind === 'cache' ? driveCacheKey(a.uid, fileId) : driveBaseKey(a.uid, fileId));
+  if (own || !a.legacy) return own;
+  return db.docs.get(kind === 'cache' ? legacyDriveCacheKey(fileId) : legacyDriveBaseKey(fileId));
+}
+
+/** A queued Drive snapshot is the account's: its own, or one of earlier versions it took over. */
+const queuedFor = (i: QueueItem, a: DriveAcc) => i.kind === 'drive-save' && (i.uid === a.uid || (!i.uid && a.legacy));
 
 /**
  * Other versions too big for the project (images over 256 kB) kept on this device (`cimg:<record id>`)
@@ -303,7 +367,7 @@ function withNotes(content: string, notes: MergeConflict[]): string {
  * version on Drive is kept as a separate project ("konflikt") before this snapshot replaces it –
  * nothing is lost (D-037, decision 2026-11-29). Throws when the copy can't be made (retried later).
  */
-async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO): Promise<{ remote: string; joined?: string; note?: MergeConflict }> {
+async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO, a: DriveAcc): Promise<{ remote: string; joined?: string; note?: MergeConflict }> {
   const remote = await io.read(fileId);
   let rp: Project | null = null;
   try {
@@ -335,7 +399,7 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
   }
   // The Drive version is known now (kept or the same): a retry after a failed upload makes no
   // second copy; a later change on Drive is merged against it.
-  if (remoteVersion) await putDoc({ key: `base:drive:${fileId}`, content: remote, version: remoteVersion });
+  if (remoteVersion) await putDoc({ key: driveBaseKey(a.uid, fileId), content: remote, version: remoteVersion });
   // Drive's conflict list is joined into this one, also when its version was kept as a copy: a
   // state never goes back and other devices' records stay – only when it adds something.
   const mine = parse(content);
@@ -352,17 +416,17 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
  * when that is newer (its snapshot never reached the outbox – it is queued now), or the copy
  * alone. `unsent` = waiting in the outbox (E2).
  */
-async function newestOnDevice(fileId: string, write = true): Promise<{ content?: string; unsent: boolean; known: boolean }> {
+async function newestOnDevice(fileId: string, a: DriveAcc, write = true): Promise<{ content?: string; unsent: boolean; known: boolean }> {
   let found: { content?: string; unsent: boolean; queue: boolean };
   try {
     found = await db.transaction('r', db.docs, db.sync_queue, async () => {
-      const { newest, copy } = await driveState(fileId);
+      const { newest, copy } = await driveState(fileId, a);
       // Strictly newer: a copy written in the same millisecond as the snapshot is that same save.
       if (newest && saveInFlight(newest, copy) && copy!.updatedAt > newest.timestamp) return { content: copy!.content, unsent: true, queue: true };
       if (newest) return { content: newest.payload as string, unsent: true, queue: false };
       // Nothing queued, but the copy is newer than the last delivered / merged version: its
       // snapshot never reached the outbox.
-      const base = await db.docs.get(`base:drive:${fileId}`);
+      const base = await readDriveRow('base', fileId, a);
       if (copy?.content && base?.content && copy.content !== base.content && copy.updatedAt > base.updatedAt) return { content: copy.content, unsent: true, queue: true };
       return { content: copy?.content, unsent: false, queue: false };
     });
@@ -372,7 +436,7 @@ async function newestOnDevice(fileId: string, write = true): Promise<{ content?:
   // A read-only window (D-071) writes nothing: the window that edits the project queues it.
   if (found.queue && write) {
     try {
-      await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: found.content!, timestamp: Date.now(), attempts: 0 });
+      await db.sync_queue.add(driveItem(fileId, found.content!, a.uid));
     } catch {
       /* storage full: still shown and kept as unsent (the base and the copy stay), saved again later */
     }
@@ -382,8 +446,8 @@ async function newestOnDevice(fileId: string, write = true): Promise<{ content?:
 }
 
 /** The device copy has no base to merge with and differs from Drive's version (both readable). */
-async function lostWithoutBase(fileId: string, copy: string, remote: string): Promise<boolean> {
-  if ((await getDoc(`base:drive:${fileId}`))?.content) return false;
+async function lostWithoutBase(fileId: string, copy: string, remote: string, a: DriveAcc): Promise<boolean> {
+  if ((await readDriveRow('base', fileId, a).catch(() => undefined))?.content) return false;
   try {
     // Any difference, the conflict list too (it is joined on delivery, never dropped).
     return !sameShared(parse(copy), parse(remote));
@@ -404,7 +468,7 @@ export class DeviceUnreadable extends Error {
 }
 
 /** A Drive project read to be opened (not bound yet). */
-type DriveRead = { fileId: string; content: string; folderId: string | null; name: string; savedAt: number | null; write: boolean };
+type DriveRead = { fileId: string; content: string; folderId: string | null; name: string; savedAt: number | null; write: boolean; uid: string };
 
 export class StaleOpen extends Error {
   constructor() {
@@ -503,11 +567,18 @@ function withoutShare(content: string): string {
   return JSON.stringify(o);
 }
 
-/** Newest queued Drive snapshot of a file and the device copy (read inside a transaction). */
-async function driveState(fileId: string) {
-  const pending = (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => i.kind === 'drive-save');
-  const newest = pending.sort((a, b) => a.seq! - b.seq!).pop();
-  const copy = await db.docs.get(`cache:drive:${fileId}`);
+/**
+ * The Drive snapshots of a file the account may deliver, oldest first (its own and the earlier
+ * versions' it took over – one line of saves, G4 C1). Throws when the queue can't be read (retried).
+ */
+async function driveQueued(fileId: string, a: DriveAcc): Promise<QueueItem[]> {
+  return (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => queuedFor(i, a)).sort((x, y) => x.seq! - y.seq!);
+}
+
+/** The account's newest queued Drive snapshot of a file and its device copy (read inside a transaction). */
+async function driveState(fileId: string, a: DriveAcc) {
+  const newest = (await driveQueued(fileId, a)).pop();
+  const copy = await readDriveRow('cache', fileId, a);
   return { newest, copy };
 }
 
@@ -526,9 +597,9 @@ const SAVE_IN_FLIGHT_MS = 10_000;
  * A newer device copy whose snapshot never reached the outbox is queued now (inside the caller's
  * transaction), so it is delivered (and merged) instead of being stuck or overwritten.
  */
-async function requeueLostSave(fileId: string, copy: { content?: string; updatedAt: number } | undefined): Promise<boolean> {
+async function requeueLostSave(fileId: string, copy: { content?: string; updatedAt: number } | undefined, a: DriveAcc): Promise<boolean> {
   if (!copy?.content || Date.now() - copy.updatedAt < SAVE_IN_FLIGHT_MS) return false;
-  await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: copy.content, timestamp: Date.now(), attempts: 0 });
+  await db.sync_queue.add(driveItem(fileId, copy.content, a.uid));
   return true;
 }
 
@@ -536,17 +607,17 @@ async function requeueLostSave(fileId: string, copy: { content?: string; updated
  * After an upload the device copy = what was uploaded, unless a newer snapshot is saved or being
  * saved (the copy must never go back to older content – it is what opens offline).
  */
-async function repairDriveCopy(fileId: string, content: string, upload: string) {
+async function repairDriveCopy(fileId: string, content: string, upload: string, a: DriveAcc) {
   try {
     await db.transaction('rw', db.docs, db.sync_queue, async () => {
-      const { newest, copy } = await driveState(fileId);
+      const { newest, copy } = await driveState(fileId, a);
       if (copy?.content === upload) return;
       if (newest ? newest.payload !== content && newest.payload !== upload : !!copy) return;
       if (saveInFlight(newest, copy)) {
-        await requeueLostSave(fileId, copy);
+        await requeueLostSave(fileId, copy, a);
         return;
       }
-      await db.docs.put({ key: `cache:drive:${fileId}`, content: upload, updatedAt: Date.now() });
+      await db.docs.put({ key: driveCacheKey(a.uid, fileId), content: upload, updatedAt: Date.now() });
     });
   } catch {
     /* storage unavailable */
@@ -563,19 +634,20 @@ async function recordDriveMerge(
   remote: string,
   remoteVersion: string,
   merged: string,
+  a: DriveAcc,
 ): Promise<number | 'stale' | null> {
   try {
     return await db.transaction('rw', db.docs, db.sync_queue, async () => {
-      const { newest, copy } = await driveState(fileId);
+      const { newest, copy } = await driveState(fileId, a);
       if (newest && newest.payload !== snapshot) return 'stale' as const;
       if (saveInFlight(newest, copy)) {
-        await requeueLostSave(fileId, copy);
+        await requeueLostSave(fileId, copy, a);
         return 'stale' as const;
       }
       const now = Date.now();
-      await db.docs.put({ key: `base:drive:${fileId}`, content: remote, version: remoteVersion, updatedAt: now });
-      await db.docs.put({ key: `cache:drive:${fileId}`, content: merged, updatedAt: now });
-      return (await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: merged, timestamp: now, attempts: 0 })) as number;
+      await db.docs.put({ key: driveBaseKey(a.uid, fileId), content: remote, version: remoteVersion, updatedAt: now });
+      await db.docs.put({ key: driveCacheKey(a.uid, fileId), content: merged, updatedAt: now });
+      return (await db.sync_queue.add(driveItem(fileId, merged, a.uid, now))) as number;
     });
   } catch {
     return null;
@@ -650,6 +722,12 @@ export class ProjectStore {
   private loadedOwn = false;
   /** Openings of a Drive project running in this window (a newer one keeps the lock of an overtaken one). */
   private openingKeys = new Map<string, number>();
+  /**
+   * The account a Drive project was opened (or created) under: its device copy, base and saves are that
+   * account's (D-080). Another account signed in now = read-only until it is back (what was typed is saved
+   * under it first).
+   */
+  driveAccount: string | null = null;
 
   constructor(
     private host: StoreHost,
@@ -667,6 +745,17 @@ export class ProjectStore {
       (key) => this.lockTaken(key),
     );
     this.locks?.setMoved((key, to) => void this.localMoved(key, to));
+    onAccountChange(() => {
+      if (this.loc.kind !== 'drive') return;
+      // Typed but not saved yet: saved now – under the account the project belongs to (sent when it is back).
+      if (this.pending && this.accountLocked) void this.saveCurrent(() => this.loc.kind === 'drive');
+      this.lockChanged();
+    });
+  }
+
+  /** A Drive project of another account than the one signed in now (or none): read-only (D-080). */
+  get accountLocked(): boolean {
+    return this.loc.kind === 'drive' && (!this.driveAccount || this.driveAccount !== currentAccount());
   }
 
   // ------------------------------------------------------------------ project lock (D-071)
@@ -685,6 +774,11 @@ export class ProjectStore {
 
   /** Another window edits the project (or editing is being handed over): nothing is written here. */
   get readOnly(): boolean {
+    return this.lockReadOnly || this.accountLocked;
+  }
+
+  /** Read-only because another window edits the project (D-071) – not because of the account. */
+  get lockReadOnly(): boolean {
     const s = this.lockState;
     return s !== 'none' && s !== 'own';
   }
@@ -832,6 +926,7 @@ export class ProjectStore {
     this.pending = false;
     this.error = null;
     this.savedAt = loc.kind === 'memory' ? 0 : Date.now();
+    this.driveAccount = loc.kind === 'drive' ? currentAccount() : null;
     if (prevKey !== nextKey) {
       this.lockFree = false;
       this.lockNote = 'opened';
@@ -844,7 +939,7 @@ export class ProjectStore {
   }
 
   snapshot(): StoreSnapshot {
-    return { loc: this.loc, ownLock: this.lockState === 'own', name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error };
+    return { loc: this.loc, driveAccount: this.driveAccount, ownLock: this.lockState === 'own', name: this.name, pending: this.pending, savedAt: this.savedAt, error: this.error };
   }
 
   /**
@@ -874,6 +969,7 @@ export class ProjectStore {
     const moved = locKeyOf(s.loc) ? this.moves.get(locKeyOf(s.loc)!) : undefined;
     this.loc = moved?.loc ?? s.loc;
     this.name = moved?.name ?? s.name;
+    this.driveAccount = s.driveAccount ?? null;
     this.savedAt = s.savedAt;
     this.error = s.error;
     this.pending = false;
@@ -906,7 +1002,8 @@ export class ProjectStore {
    * down by a collaborator's change).
    */
   changed(delayMs = AUTOSAVE_DELAY) {
-    if (!this.autosaves || this.readOnly) return;
+    // Locked by the account only: what was typed is still saved (retried) under the project's account (G4 C7).
+    if (!this.autosaves || this.lockReadOnly || (this.accountLocked && !this.driveAccount)) return;
     this.pending = true;
     this.quietMs = this.timer ? Math.min(this.quietMs, delayMs) : delayMs;
     clearTimeout(this.timer);
@@ -941,11 +1038,14 @@ export class ProjectStore {
         if (loc.kind === 'local') await this.writeLocal(loc.dir, loc.file, p);
         else if (loc.kind === 'drive') {
           const content = JSON.stringify(p);
+          // Under the account the project was opened with (D-080) – never under none or another one.
+          const uid = this.driveAccount;
+          if (!uid) throw new Error('přihlaste se účtem Google, se kterým jste projekt otevřeli');
           // Local first: the newest content is in the device (opens offline) …
-          await putDoc({ key: `cache:drive:${loc.fileId}`, content });
+          await putDoc({ key: driveCacheKey(uid, loc.fileId), content });
           // … and goes to Drive through the outbox (retried until delivered). Not stored there =
           // not saved anywhere: shown as unsaved and saved again with the next change.
-          if (!(await this.queue.enqueue('drive-save', loc.fileId, content, true))) {
+          if (!(await this.queue.enqueue('drive-save', loc.fileId, content, true, uid))) {
             throw new DeviceStorageError();
           }
           this.fileWritten(loc, content);
@@ -1324,29 +1424,50 @@ export class ProjectStore {
   async deliverQueued(items: QueueItem[]) {
     const last = items[items.length - 1];
     const fileId = last.key;
+    // The account signed in now, decided once for this delivery (D-080).
+    const uid = currentAccount();
+    if (!uid) throw new NotReady('Pro odeslání na Google Disk se přihlaste.');
+    // Only an earlier version's snapshot can make it take something over (never another account's group).
+    const a = await driveAcc(fileId, uid, !last.uid).catch(() => {
+      throw new NotReady('Úložiště v zařízení teď nejde přečíst.');
+    });
+    // Another account's snapshots wait for it; earlier versions' ones for the account that took them over.
+    if (!queuedFor(last, a)) throw new NotReady('Uložení jiného účtu – odešle se, až se přihlásí.');
     const L = this.locks;
-    if (!L) return this.deliverDrive(fileId, last.payload as string, true);
+    if (!L) {
+      // One line of saves per file (G4 C1): the newest the account may deliver; the older ones with it.
+      const queued = await driveQueued(fileId, a);
+      const newest = queued[queued.length - 1];
+      if (!newest) return; // delivered meanwhile (with an earlier group)
+      await this.deliverDrive(fileId, newest.payload as string, this.driveAccount === uid, a);
+      await db.sync_queue.bulkDelete(queued.map((i) => i.seq!)).catch(() => undefined);
+      return;
+    }
     const key = `drive:${fileId}`;
     // Busy (another window delivers or opens it): tried later – the rest of the outbox is not held up.
     const ran = await L.tryIo(key, async () => {
       // Being opened in this window: delivered once bound and shown (a merge must reach what is shown, #36).
       if (this.openingKeys.has(key)) throw new NotReady('Projekt se právě otevírá.');
       // A merge is shown (and saved again) only where the project is edited, loaded under the lock.
-      const mine = L.holds(key) && this.driveKey === key && this.lockState === 'own';
+      // … and only when it was opened under the account delivering now (G4 Z5).
+      const mine = L.holds(key) && this.driveKey === key && this.lockState === 'own' && this.driveAccount === uid;
       if (!L.holds(key) && (await L.heldElsewhere(key))) throw new NotReady('Projekt upravuje jiné okno – odešle ho to okno.');
       // Decided under the lock: what is queued NOW (delivered or replaced meanwhile).
-      const newest = (await this.queue.pendingFor('drive-save', fileId)).pop();
+      // One line of saves per file for the signed-in account: its own snapshots and those without an
+      // account together – only the newest is uploaded, the older ones go with it (G4 C1).
+      const mineQueued = await driveQueued(fileId, a);
+      const newest = mineQueued[mineQueued.length - 1];
       if (!newest) return;
-      await this.deliverDrive(fileId, newest.payload as string, mine);
+      await this.deliverDrive(fileId, newest.payload as string, mine, a);
       // Delivered: removed still under the lock (an opening window must not take them for unsent),
       // a newer item than the ones handed over too.
-      await db.sync_queue.bulkDelete([...items.map((i) => i.seq!), newest.seq!]).catch(() => undefined);
+      await db.sync_queue.bulkDelete([...items.map((i) => i.seq!), ...mineQueued.map((i) => i.seq!)]).catch(() => undefined);
     });
     if (!ran) throw new NotReady('Projekt se právě odesílá nebo otevírá v jiném okně.');
   }
 
   /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge). */
-  private async deliverDrive(fileId: string, content: string, shown: boolean) {
+  private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc) {
     await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged, report) => {
       if (shown && this.loc.kind === 'drive' && this.loc.fileId === fileId) {
         const more = this.host.applyMerged(snapshot, merged) || undefined;
@@ -1360,7 +1481,7 @@ export class ProjectStore {
         void this.saveCurrent(() => this.loc.kind === 'drive' && this.loc.fileId === fileId);
         if (!quiet) this.notice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0));
       }
-    });
+    }, a);
   }
 
   /** Short status text for the status bar. */
@@ -1494,13 +1615,21 @@ export class ProjectStore {
     p.rev = { updatedAt: Date.now(), version: (p.rev?.version ?? 0) + 1 };
     this.host.setRev(p.rev);
     const content = JSON.stringify(p);
+    // Under the signed-in account (D-080) – without one nothing is created.
+    const uid = currentAccount();
+    if (!uid) throw new Error('Pro projekt na Google Disku se přihlaste účtem Google.');
     const r = await createDriveProject(sanitizeName(name), content);
-    await putDoc({ key: `base:drive:${r.file.id}`, content, version: r.file.version ?? '' });
-    await putDoc({ key: `cache:drive:${r.file.id}`, content });
+    await putDoc({ key: driveBaseKey(uid, r.file.id), content, version: r.file.version ?? '' });
+    await putDoc({ key: driveCacheKey(uid, r.file.id), content });
     // A new file: nobody else edits it (D-071).
     if (this.locks) await this.locks.acquire(`drive:${r.file.id}`, 300);
     if (still && !still()) {
       if (this.driveKey !== `drive:${r.file.id}`) this.locks?.release(`drive:${r.file.id}`);
+      throw new StaleOpen();
+    }
+    // Another account signed in meanwhile: the new file is the creating account's (D-080).
+    if (currentAccount() !== uid) {
+      this.locks?.release(`drive:${r.file.id}`);
       throw new StaleOpen();
     }
     this.set({ kind: 'drive', fileId: r.file.id, folderId: r.folderId }, r.name);
@@ -1554,6 +1683,8 @@ export class ProjectStore {
    */
   private bindDrive(r: DriveRead, still?: () => boolean, load?: (content: string) => void): string {
     if (still && !still()) throw new StaleOpen();
+    // Another account signed in while it was read: its rows are not this one's (D-080).
+    if (currentAccount() !== r.uid) throw new StaleOpen();
     this.set({ kind: 'drive', fileId: r.fileId, folderId: r.folderId }, r.name);
     if (r.savedAt !== null) this.savedAt = r.savedAt;
     this.fileOpened(r.content);
@@ -1568,11 +1699,18 @@ export class ProjectStore {
 
   /** Reading a Drive project to open it; `write` false = read-only (D-071): the device copy, base and outbox untouched. */
   private async readDrive(fileId: string, nameHint: string, write: boolean): Promise<DriveRead> {
-    const before = await newestOnDevice(fileId, write);
+    // The device copy and the base are the signed-in account's (D-080): none = not opened.
+    const uid = currentAccount();
+    if (!uid) throw new Error('Projekt z Google Disku otevřete po přihlášení účtem Google (vpravo nahoře).');
+    // A read-only window (D-071) takes nothing over; unreadable storage = not opened (unsent work could be hidden).
+    const a = await driveAcc(fileId, uid, write).catch(() => {
+      throw new DeviceUnreadable();
+    });
+    const before = await newestOnDevice(fileId, a, write);
     try {
       const r = await (this.driveIO.open ?? readDriveProject)(fileId);
       // Delivery may have run while opening: decide on what is on the device now.
-      let now = before.unsent ? await newestOnDevice(fileId, write) : before;
+      let now = before.unsent ? await newestOnDevice(fileId, a, write) : before;
       if (!now.known && before.known) now = before; // re-reading failed: what was read before still holds
       // What is on the device can't be read: opening it bound to Drive would let the first save
       // replace unsent changes this device may have – not opened (try again).
@@ -1583,19 +1721,19 @@ export class ProjectStore {
         // them merges what changed on Drive meanwhile instead of overwriting it (Z4).
         content = now.content!;
         if (write) {
-          await putDoc({ key: `cache:drive:${fileId}`, content });
+          await putDoc({ key: driveCacheKey(uid, fileId), content });
           this.queue.flushSoon();
         }
       } else if (before.unsent && now.content) {
         content = now.content; // delivered while opening: the device copy is what was uploaded
-      } else if (now.content && (await lostWithoutBase(fileId, now.content, r.content))) {
+      } else if (now.content && (await lostWithoutBase(fileId, now.content, r.content, a))) {
         // A device copy with no base and nothing queued that differs from Drive (storage failed
         // before): kept and sent; delivery keeps Drive's version as a conflict copy first
         // (decision 2026-11-29).
         content = now.content;
         if (write) {
           try {
-            await db.sync_queue.add({ kind: 'drive-save', key: fileId, payload: content, timestamp: Date.now(), attempts: 0 });
+            await db.sync_queue.add(driveItem(fileId, content, uid));
           } catch {
             /* storage full: still shown, the copy stays */
           }
@@ -1604,21 +1742,21 @@ export class ProjectStore {
       } else {
         content = r.content;
         if (write) {
-          await putDoc({ key: `base:drive:${fileId}`, content: r.content, version: r.file.version ?? '' });
-          await putDoc({ key: `cache:drive:${fileId}`, content });
+          await putDoc({ key: driveBaseKey(uid, fileId), content: r.content, version: r.file.version ?? '' });
+          await putDoc({ key: driveCacheKey(uid, fileId), content });
         }
       }
-      return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write };
+      return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write, uid };
     } catch (e) {
       if (e instanceof DeviceUnreadable) throw e;
       // Gone from Drive (deleted, in the trash): not opened bound to it – unless this device has work not sent yet (shown, kept in the outbox).
       if (e instanceof DriveGone && !before.unsent) throw e;
       // Offline: the newest content on this device now (E2; a delivery may have merged meanwhile).
       if (!before.known) throw new DeviceUnreadable();
-      const now = before.unsent ? await newestOnDevice(fileId, write) : before;
+      const now = before.unsent ? await newestOnDevice(fileId, a, write) : before;
       const content = now.content ?? before.content;
       if (!content) throw e;
-      return { fileId, content, folderId: null, name: nameHint || projectNameFromFile(this.name), savedAt: null, write };
+      return { fileId, content, folderId: null, name: nameHint || projectNameFromFile(this.name), savedAt: null, write, uid };
     }
   }
 

@@ -1,0 +1,95 @@
+/* ------------------------------------------------------------------ Scene Breakdown panel */
+#breakdown-panel {
+  width: 340px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--ui-panel);
+  border-left: 1px solid var(--ui-border);
+}
+.bd-title {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 0 12px 10px;
+  border-bottom: 1px solid var(--ui-border);
+  font-family: 'Courier Prime', 'Courier New', monospace;
+  font-size: 13px;
+}
+.bd-num {
+  color: var(--ui-muted);
+  font-weight: 700;
+}
+.bd-body {
+  flex: 1;
+  overflow: auto;
+  padding: 10px 12px 20px;
+  display: grid;
+  align-content: start;
+  gap: 16px;
+}
+.bd-section h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+.bd-chips,
+.bd-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.bd-suggest {
+  margin-top: 8px;
+}
+.bd-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 16px;
+  background: var(--ui-bg);
+  border: 1px solid var(--ui-border);
+}
+.bd-chip-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 4px 0 6px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.bd-chip-x {
+  min-width: 28px;
+  min-height: 32px;
+  border: 0;
+  background: none;
+  color: var(--ui-muted);
+  font-size: 16px;
+  cursor: pointer;
+}
+.bd-add {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.bd-add .bible-input {
+  flex: 1;
+}
+@media (max-width: 900px) {
+  #breakdown-panel {
+    position: absolute;
+    z-index: 20;
+    inset: 0 0 0 auto;
+    width: min(360px, 90vw);
+    box-shadow: var(--sh-panel-r);
+  }
+  .bible-body {
+    grid-template-columns: 1fr;
+  }
+}
+

@@ -1,14 +1,18 @@
 /**
  * Local database (IndexedDB via Dexie) – the local-first layer under the project files.
  *
- *  docs        key-value rows:
- *                y:<pid>        Yjs state of a shared project (works offline, merges on reconnect);
+ *  docs        key-value rows (shared projects per account – `<uid>` = Firebase account, issue #63;
+ *              rows without it were written by earlier versions and belong to legacyOwner()):
+ *                y:<uid>:<pid>  Yjs state of a shared project (works offline, merges on reconnect);
  *                               version = tag of the window that wrote it last (issue #49)
- *                share:<pid>    cached share info + role (open a shared project offline)
+ *                share:<uid>:<pid>  cached share info + role (open a shared project offline)
  *                base:<locKey>  last content synchronised with a file / Drive + its version (shared by
  *                               all windows; for a local file each window keeps its own base in memory
  *                               and this row only signals another window's write – F9, D-070)
  *                cache:<locKey> latest local content of a Drive project (open it offline)
+ *                gone:<uid>:<pid>  a guest's shared project whose sharing ended: the local copy with the
+ *                               unsent queued updates, kept before they were forgotten (issue #60);
+ *                               info = { title, at }. Never removed automatically.
  *                canvas-unknown:<pid>:<bpos|btype>  own shared project's file was loaded without this
  *                               canvas section – its absence is no deletion (D-060 (1), cloud/controller)
  *  sync_queue  outbox of changes not yet delivered to the server (Firestore / Google Drive),
@@ -25,6 +29,11 @@ export interface QueueItem {
   key: string;
   /** Yjs update (binary) or full project JSON. */
   payload: Uint8Array | string;
+  /**
+   * 'yjs': the account whose edit it is – delivered only by that account's session (issue #63).
+   * Missing = written by an earlier version: belongs to legacyOwner().
+   */
+  uid?: string;
   /** Unix ms – ordering and diagnostics. */
   timestamp: number;
   attempts: number;
@@ -97,6 +106,99 @@ export async function deleteDocs(...keys: string[]) {
     /* ignore */
   }
 }
+
+// ------------------------------------------------------------------ data of an account (issue #63)
+
+/** Local copy of a shared project's document for an account. */
+export const copyKey = (uid: string, pid: string) => `y:${uid}:${pid}`;
+/** Cached share info + role of a shared project for an account. */
+export const shareKey = (uid: string, pid: string) => `share:${uid}:${pid}`;
+/** What a guest kept of a project whose sharing ended (#60), for an account. */
+export const goneKey = (uid: string, pid: string) => `gone:${uid}:${pid}`;
+/** Rows of earlier versions (no account in the key). */
+export const legacyCopyKey = (pid: string) => `y:${pid}`;
+export const legacyShareKey = (pid: string) => `share:${pid}`;
+
+const LEGACY_OWNER = 'aidraft.cloud.legacyUid';
+
+/**
+ * The account the shared-project data of earlier versions (no account in the key or queue item)
+ * belongs to: the account whose sign-in was restored at the first start after the update (claimLegacy).
+ * No other account ever reads, sends or removes it. Null = nobody (not decided yet, or no account was
+ * restored then – the data stays unused).
+ */
+export function legacyOwner(): string | null {
+  try {
+    return localStorage.getItem(LEGACY_OWNER) || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Decided once, at the first start after the update: the account restored from the persistent sign-in
+ * then (null = none – an account signed in interactively later never takes the data over).
+ */
+export function claimLegacy(uid: string | null) {
+  try {
+    if (localStorage.getItem(LEGACY_OWNER) === null) localStorage.setItem(LEGACY_OWNER, uid ?? '');
+  } catch {
+    /* storage unavailable: the earlier data stays unused */
+  }
+}
+
+export const ownsLegacy = (uid: string) => !!uid && legacyOwner() === uid;
+
+/** The account a queue item belongs to (an item of an earlier version: the legacy owner). */
+export const itemOwner = (i: QueueItem): string | null => i.uid ?? legacyOwner();
+
+let account: string | null = null;
+const accountListeners = new Set<(uid: string | null) => void>();
+/** The account signed in in this window (set by the cloud controller); null = none. */
+export const currentAccount = () => account;
+export function setCurrentAccount(uid: string | null) {
+  if (uid === account) return;
+  account = uid;
+  for (const fn of accountListeners) fn(uid);
+}
+/** Called when another account (or none) is signed in in this window. */
+export function onAccountChange(fn: (uid: string | null) => void): () => void {
+  accountListeners.add(fn);
+  return () => accountListeners.delete(fn);
+}
+
+// ------------------------------------------------------------------ Drive rows of an account (D-080)
+
+/** Latest local content of a Drive project, of an account. */
+export const driveCacheKey = (uid: string, fileId: string) => `cache:drive:${uid}:${fileId}`;
+/** Merge base of a Drive project (last version synchronised), of an account. */
+export const driveBaseKey = (uid: string, fileId: string) => `base:drive:${uid}:${fileId}`;
+/** Rows of earlier versions (no account). */
+export const legacyDriveCacheKey = (fileId: string) => `cache:drive:${fileId}`;
+export const legacyDriveBaseKey = (fileId: string) => `base:drive:${fileId}`;
+/** The account that took over a file's rows of earlier versions (content = uid, decided once). */
+export const legacyDriveClaimKey = (fileId: string) => `legacy:drive:${fileId}`;
+
+/**
+ * The signed-in account may deliver (and sees as its own) this item: 'yjs' only its own edits (#63);
+ * 'drive-save' its own snapshots and those of earlier versions (no account – whose they are is decided
+ * per file when delivered: the account that took over the file's earlier rows, D-080).
+ */
+export function itemForAccount(i: QueueItem, uid: string | null): boolean {
+  // An earlier version's item: the owner of the earlier data's (none known = any account may need it).
+  if (i.kind === 'drive-save') return !!uid && (i.uid ? i.uid === uid : (legacyOwner() ?? uid) === uid);
+  return !!uid && itemOwner(i) === uid;
+}
+
+/** A new 'drive-save' queue item – always of an account (D-080). */
+export const driveItem = (fileId: string, payload: string, uid: string, timestamp = Date.now()): QueueItem => ({
+  kind: 'drive-save',
+  key: fileId,
+  payload,
+  timestamp,
+  attempts: 0,
+  uid,
+});
 
 /** Stable id of this installation (used for idempotent writes). */
 export const deviceId = (() => {

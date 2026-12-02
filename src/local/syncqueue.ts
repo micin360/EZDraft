@@ -9,7 +9,7 @@
  *  - an `exclusive` kind is delivered by one window of the device at a time (Web Lock per target,
  *    `ifAvailable`): its items are read again, sent and removed under the lock (issue #49)
  */
-import { db, QueueItem, QueueKind } from './db';
+import { currentAccount, db, itemForAccount, QueueItem, QueueKind } from './db';
 import { connectivity, isNetworkError } from './connectivity';
 import { lockApiFrom, lockName, type LockApi } from './projectlock';
 
@@ -35,7 +35,13 @@ export interface HandlerOptions {
 type Result = 'ok' | 'notReady' | 'failed' | 'busy';
 
 export interface QueueStatus {
+  /** Items of the signed-in account (another account's wait for it and are not counted, #63). */
   pending: number;
+  /**
+   * Of `pending`: items the last attempt could not hand to their target (NotReady – the project is
+   * not open in this window, or only for reading, #59). They wait; nothing is being sent for them.
+   */
+  waiting: number;
   online: boolean;
   flushing: boolean;
   lastError: string | null;
@@ -50,7 +56,7 @@ export class SyncQueue {
   private timer = 0;
   private backoff = 0;
   private listeners = new Set<(s: QueueStatus) => void>();
-  private status: QueueStatus = { pending: 0, online: connectivity.online, flushing: false, lastError: null };
+  private status: QueueStatus = { pending: 0, waiting: 0, online: connectivity.online, flushing: false, lastError: null };
 
   /**
    * `locks`: Web Locks of the device (null = none: every window delivers, as before – the handlers'
@@ -86,39 +92,57 @@ export class SyncQueue {
    * (a full snapshot makes them obsolete – e.g. a Drive save). False = it could not be stored
    * (IndexedDB full / unavailable) – nothing was replaced.
    */
-  async enqueue(kind: QueueKind, key: string, payload: Uint8Array | string, coalesce = false): Promise<boolean> {
+  async enqueue(kind: QueueKind, key: string, payload: Uint8Array | string, coalesce = false, uid?: string): Promise<boolean> {
     let ok = true;
     try {
       await db.transaction('rw', db.sync_queue, async () => {
-        if (coalesce) await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind).delete();
-        await db.sync_queue.add({ kind, key, payload, timestamp: Date.now(), attempts: 0 });
+        // The account's own older items (earlier versions' ones, of the account that takes them over,
+        // go with its next delivery – the newest is uploaded, G4 C1, D-080).
+        if (coalesce) await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && i.uid === uid).delete();
+        await db.sync_queue.add({ kind, key, payload, timestamp: Date.now(), attempts: 0, ...(uid ? { uid } : {}) });
       });
     } catch {
       ok = false; // IndexedDB unavailable: the caller decides (a project file still has the change)
     }
-    await this.refreshCount();
+    // One item added (every keystroke of a shared project): counted without reading the whole queue
+    // (G4 M5); a coalesced save or a failure is counted again.
+    if (ok && !coalesce) {
+      if (itemForAccount({ kind, key, payload, timestamp: 0, attempts: 0, uid }, currentAccount())) this.status.pending++;
+      this.emit();
+    } else await this.refreshCount();
     // Nothing new to deliver when it wasn't stored: the queue's own back-off is kept.
     if (ok) this.schedule(kind === 'yjs' ? 150 : 0);
     return ok;
   }
 
-  /** Pending items for a target (e.g. the newest Drive snapshot). */
-  async pendingFor(kind: QueueKind, key: string): Promise<QueueItem[]> {
+  /**
+   * Pending items for a target (e.g. the newest Drive snapshot); `uid` given = only that account's
+   * items (undefined = the items without an account – an earlier version's).
+   */
+  async pendingFor(kind: QueueKind, key: string, ...uid: [string | undefined] | []): Promise<QueueItem[]> {
     try {
-      return (await db.sync_queue.where('key').equals(key).toArray()).filter((i) => i.kind === kind).sort((a, b) => a.seq! - b.seq!);
+      return (await db.sync_queue.where('key').equals(key).toArray())
+        .filter((i) => i.kind === kind && (!uid.length || i.uid === uid[0]))
+        .sort((a, b) => a.seq! - b.seq!);
     } catch {
       return [];
     }
   }
 
-  /** Drops everything for a target (e.g. sharing ended). */
-  async discard(kind: QueueKind, key: string) {
+  /** Drops everything for a target (e.g. sharing ended); `which` = only the items it accepts. */
+  async discard(kind: QueueKind, key: string, which: (i: QueueItem) => boolean = () => true) {
     try {
-      await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind).delete();
+      await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && which(i)).delete();
     } catch {
       /* ignore */
     }
     await this.refreshCount();
+  }
+
+  /** Another account signed in: its items count (and may be delivered) now. */
+  accountChanged() {
+    void this.refreshCount();
+    this.schedule(0);
   }
 
   /** Try to deliver now (also called when a target connects). */
@@ -156,14 +180,17 @@ export class SyncQueue {
     } catch {
       return;
     }
-    if (!items.length) return;
+    if (!items.length) {
+      this.status.waiting = 0;
+      return;
+    }
     this.status.flushing = true;
     this.emit();
 
-    // Chronological groups per target, in the order of their oldest item.
+    // Chronological groups per target and account (#63), in the order of their oldest item.
     const groups = new Map<string, QueueItem[]>();
     for (const it of items) {
-      const g = `${it.kind}\u0000${it.key}`;
+      const g = `${it.kind}\u0000${it.key}\u0000${it.uid ?? ''}`;
       if (!groups.has(g)) groups.set(g, []);
       groups.get(g)!.push(it);
     }
@@ -171,18 +198,24 @@ export class SyncQueue {
     let failed = false;
     let notReady = false;
     let busy = false;
+    let waiting = 0;
     for (const group of groups.values()) {
       const { kind, key } = group[0];
       const h = this.handlers.get(kind);
       if (!h) {
         notReady = true;
+        waiting += group.filter((i) => itemForAccount(i, currentAccount())).length;
         continue;
       }
-      const r = h.opts.exclusive ? await this.exclusive(kind, key, h.fn) : await this.deliver(h.fn, group);
-      if (r === 'notReady') notReady = true;
+      const r = h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn) : await this.deliver(h.fn, group);
+      if (r === 'notReady') {
+        notReady = true;
+        waiting += group.filter((i) => itemForAccount(i, currentAccount())).length;
+      }
       else if (r === 'busy') busy = true;
       else if (r === 'failed') failed = true;
     }
+    this.status.waiting = waiting;
     await this.refreshCount();
     if (failed) {
       this.backoff = Math.min(60_000, this.backoff ? this.backoff * 2 : 2_000);
@@ -194,10 +227,13 @@ export class SyncQueue {
     }
   }
 
-  /** Delivers a target under its lock, with the items queued NOW (another window may have sent some). */
-  private async exclusive(kind: QueueKind, key: string, fn: QueueHandler): Promise<Result> {
+  /**
+   * Delivers a target's items of one account under the target's lock, with the items queued NOW
+   * (another window may have sent some).
+   */
+  private async exclusive(kind: QueueKind, key: string, uid: string | undefined, fn: QueueHandler): Promise<Result> {
     const go = async (): Promise<Result> => {
-      const items = await this.pendingFor(kind, key);
+      const items = await this.pendingFor(kind, key, uid);
       return items.length ? this.deliver(fn, items) : 'ok';
     };
     if (!this.locks) return go();
@@ -248,10 +284,12 @@ export class SyncQueue {
 
   private async refreshCount() {
     try {
-      this.status.pending = await db.sync_queue.count();
+      const acc = currentAccount();
+      this.status.pending = (await db.sync_queue.toArray()).filter((i) => itemForAccount(i, acc)).length;
     } catch {
       this.status.pending = 0;
     }
+    this.status.waiting = Math.min(this.status.waiting, this.status.pending);
     this.emit();
   }
 

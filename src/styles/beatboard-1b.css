@@ -1,0 +1,156 @@
+/* ------------------------------------------------------------------ Beat Board 1b D (D-068) */
+.bb-sheet-grip {
+  display: none;
+}
+/* The help panel of the canvas: next to the controls, non-modal. */
+.cv-help-btn {
+  font-weight: 700;
+}
+.cv-help {
+  position: absolute;
+  z-index: 7;
+  left: calc(var(--cv-ruler-w) + 12px);
+  bottom: calc(76px + var(--cv-sheet-h, 0px));
+  width: min(360px, calc(100% - var(--cv-ruler-w) - 24px));
+  max-height: calc(100% - var(--cv-sheet-h, 0px) - 100px);
+  overflow: auto;
+  padding: 10px 14px 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  background: var(--ui-panel);
+  color: var(--ui-text);
+  box-shadow: var(--sh-2);
+  font-size: 13px;
+}
+.cv-help[hidden] {
+  display: none;
+}
+.cv-help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cv-help h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.cv-help h4 {
+  margin: 10px 0 4px;
+  font-size: 13px;
+}
+.cv-help ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.cv-help li {
+  margin: 2px 0;
+}
+/* Empty canvas: a card with the button; the area around it still takes double clicks / lassos. */
+.cv-empty {
+  top: calc((100% - var(--cv-sheet-h, 0px)) * 0.4);
+  pointer-events: none;
+  padding: 16px 20px;
+  max-width: min(380px, 86%);
+}
+.cv-empty .btn {
+  pointer-events: auto;
+  min-height: 44px;
+}
+.cv-empty-title {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.cv-empty-text {
+  margin: 0 0 12px;
+  color: var(--ui-muted);
+}
+/* Controls above the bottom sheet; hidden when it covers 85 %. */
+.cv-hud {
+  bottom: calc(12px + var(--cv-sheet-h, 0px));
+}
+.cv.sheet-high .cv-hud,
+.cv.sheet-high .cv-help {
+  display: none;
+}
+@media (max-width: 900px) {
+  /* The inspector is a bottom sheet over the board (all three views). */
+  .bb .bb-inspector {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    height: 55%;
+    display: none;
+    flex-direction: column;
+    padding: 0;
+    overflow: hidden;
+    border-left: 0;
+    border-top: 1px solid var(--ui-border);
+    border-radius: 14px 14px 0 0;
+    box-shadow: var(--sh-up);
+  }
+  .bb.has-inspector .bb-inspector {
+    display: flex;
+  }
+  .bb .bb-inspector[data-snap='low'] {
+    height: 30%;
+  }
+  .bb .bb-inspector[data-snap='mid'] {
+    height: 55%;
+  }
+  .bb .bb-inspector[data-snap='high'] {
+    height: 85%;
+  }
+  .bb-sheet-grip {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    height: 44px;
+    cursor: ns-resize;
+    touch-action: none;
+  }
+  .bb-sheet-grip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .bb-sheet-handle {
+    width: 40px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--ui-border);
+  }
+  .bb-sheet-body {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 0 14px calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+  .bb.has-inspector .tl-canvas {
+    padding-right: 0;
+    padding-bottom: var(--bb-sheet-h, 0px);
+  }
+  .bb.has-inspector .ab-cols::after {
+    flex: 0 0 0;
+  }
+  .bb.has-inspector .ab-cols {
+    padding-bottom: var(--bb-sheet-h, 0px);
+  }
+  .bb .bb-ins-close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (max-width: 900px) {
+  .bb .bb-inspector {
+    transition: height 0.16s ease-out;
+  }
+  .bb .bb-inspector.dragging {
+    transition: none;
+  }
+}
+

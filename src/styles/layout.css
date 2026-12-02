@@ -1,0 +1,335 @@
+/* ------------------------------------------------------------------ layout */
+#app {
+  display: grid;
+  /* toolbar, read-only bar (D-071), main, merge notice, status bar – hidden rows take no space */
+  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  height: 100vh;
+  height: 100dvh;
+}
+#toolbar {
+  grid-row: 1;
+}
+#lock-banner {
+  grid-row: 2;
+}
+#main {
+  grid-row: 3;
+}
+#notice {
+  grid-row: 4;
+}
+#statusbar {
+  grid-row: 5;
+}
+
+/* Two bars in one header (issue #83, D-081): the global bar (projects, name + saving, workspace
+   switcher, ↶ ↷, file, presence, account) and the context bar with the tools of the workspace.
+   The registry (src/workspaces.ts) hides tools with [hidden]; an empty context bar is hidden too. */
+#toolbar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0; /* never wider than the window */
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 0;
+  padding: 0 max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+}
+.bar-global {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  min-height: var(--bar-h);
+  padding-top: env(safe-area-inset-top);
+}
+.bar .bar-start {
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden; /* the project name gives way first (ellipsis) */
+}
+.bar .bar-end {
+  flex-wrap: nowrap;
+  justify-self: end;
+  gap: var(--sp-1);
+}
+.doc-id {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+  margin-left: var(--sp-2);
+  font-size: var(--fs-mini);
+}
+.doc-id .save-status,
+.doc-id .cloud-status {
+  white-space: nowrap;
+}
+.bar .ws-switch {
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+/* The context bar scrolls sideways when it does not fit (no wrapping: the page must not jump);
+   the primary action (PDF) stays at the right edge. */
+.bar-ctx {
+  min-height: var(--ctxbar-h);
+  padding-block: 3px; /* room for the focus ring inside the scroll box */
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.bar-ctx::-webkit-scrollbar {
+  display: none;
+}
+.bar-ctx > *,
+.bar-ctx .group {
+  flex: none;
+  flex-wrap: nowrap;
+}
+.bar-ctx > .spacer {
+  flex: 1 0 var(--sp-2);
+}
+.bar-ctx > .btn.primary {
+  position: sticky;
+  right: 0;
+}
+.group {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.sep {
+  width: 1px;
+  align-self: stretch;
+  background: var(--border);
+  margin: 6px 4px;
+}
+.spacer {
+  flex: 1;
+}
+
+/* Buttons (issue #81): secondary by default – panel fill, hairline border, small shadow; the label
+   identifies the control. Toolbar buttons are "ghost". A pressed toggle gets the weak accent fill, an
+   accent text and an accent outline (>= 3:1); only a primary action has the solid accent fill. */
+.btn {
+  min-height: var(--ctl-h);
+  min-width: var(--ctl-h);
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-panel);
+  box-shadow: var(--sh-1);
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+@media (hover: hover) {
+  .btn:not(:disabled):not([aria-pressed='true']):hover {
+    background: var(--bg-hover);
+  }
+}
+.btn:not(:disabled):not([aria-pressed='true']):active {
+  background: var(--bg-active);
+}
+.btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+#toolbar .btn {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+}
+@media (hover: hover) {
+  #toolbar .btn:not(:disabled):not([aria-pressed='true']):hover {
+    background: var(--bg-hover);
+    color: var(--text-1);
+  }
+}
+#toolbar .btn:not(:disabled):not([aria-pressed='true']):active {
+  background: var(--bg-active);
+  color: var(--text-1);
+}
+.btn[aria-pressed='true'],
+#toolbar .btn[aria-pressed='true'] {
+  background: var(--accent-weak);
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+  box-shadow: none;
+}
+.btn.primary,
+#toolbar .btn.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  box-shadow: var(--sh-1);
+}
+@media (hover: hover) {
+  .btn.primary:not(:disabled):hover,
+  #toolbar .btn.primary:not(:disabled):hover {
+    background: var(--accent-hover);
+    color: var(--accent-ink);
+  }
+}
+.btn.primary:not(:disabled):active {
+  background: var(--accent-active);
+}
+.btn .icon-svg {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  vertical-align: -3px;
+  flex: none;
+}
+@media (pointer: coarse) {
+  .btn .icon-svg {
+    width: 20px;
+    height: 20px;
+    vertical-align: -5px;
+  }
+}
+.btn.icon-only {
+  padding: 0;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.icon-slot {
+  display: inline-flex;
+}
+.icon-slot .icon-svg {
+  width: 16px;
+  height: 16px;
+}
+/* Form fields everywhere: the boundary must reach 3:1 (WCAG 1.4.11). Borderless inline fields
+   (border: 0) are not affected – only the colour of an existing border changes. A field marked
+   .invalid and a focused field keep the colour their own rule gives them (e.g. the budget error). */
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not(.invalid):not(:focus-visible),
+textarea:not(.invalid):not(:focus-visible),
+select:not(.invalid):not(:focus-visible) {
+  border-color: var(--border-ctl);
+}
+.el-btn {
+  padding: 0 8px;
+}
+.zoom-label {
+  min-width: 48px;
+  text-align: center;
+  color: var(--ui-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#main {
+  display: flex;
+  min-height: 0;
+  min-width: 0; /* never wider than the window: the script scrolls inside, side panels stay on screen */
+  position: relative;
+}
+#sidebar {
+  width: 290px;
+  flex: none;
+}
+body.sidebar-hidden #sidebar {
+  display: none;
+}
+.views {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  position: relative;
+}
+.views.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+}
+.views.split #beat-view {
+  grid-column: 1;
+  grid-row: 1;
+  border-right: 1px solid var(--ui-border);
+}
+.views.split #editor-view {
+  grid-column: 2;
+  grid-row: 1;
+}
+#beat-view {
+  height: 100%;
+  min-height: 0;
+}
+.badge {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: var(--r-pill);
+  background: var(--danger-solid);
+  color: var(--on-solid);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.scroll {
+  height: 100%;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+#statusbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  align-items: center;
+  min-height: 26px;
+  padding: 3px max(12px, env(safe-area-inset-right)) max(3px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: var(--fs-mini);
+  user-select: none;
+  -webkit-user-select: none;
+}
+.doc-name {
+  color: var(--text-1);
+  font-weight: 500;
+  max-width: 30ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-k {
+  color: var(--ui-muted);
+}
+.st b {
+  color: var(--text-1);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.hint {
+  margin-left: auto;
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+

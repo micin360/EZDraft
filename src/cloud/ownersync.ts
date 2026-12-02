@@ -3,7 +3,7 @@
  * the same, decided by content – never by time.
  *
  * - `synced:<pid>` (IndexedDB): the work print of the content last verified to be the same in the
- *   project's location and in the shared copy on this device (`y:<pid>`), with that location.
+ *   project's location and in the shared copy on this device (`y:<uid>:<pid>`), with that location.
  * - `wrote:<location>`: the work print of what this device last wrote to a location (a save, a queued
  *   Drive save, an upload). A file that differs from it came from elsewhere (another device, a backup).
  */

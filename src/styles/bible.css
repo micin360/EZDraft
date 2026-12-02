@@ -1,0 +1,320 @@
+/* ------------------------------------------------------------------ Project Bible */
+#bible-view {
+  height: 100%;
+  min-height: 0;
+}
+.bible {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--ui-bg);
+}
+.bible-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 10px 12px 0;
+  border-bottom: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+}
+.bible-tab {
+  min-height: var(--ctl-h);
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  color: var(--ui-muted);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.bible-tab[aria-selected='true'] {
+  color: var(--ui-text);
+  border-bottom-color: var(--kind);
+}
+.bible-tools {
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+  flex-wrap: wrap;
+}
+.bible-input {
+  min-height: var(--ctl-h);
+  padding: 6px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-panel);
+  color: inherit;
+  font: inherit;
+  box-sizing: border-box;
+  min-width: 0;
+}
+textarea.bible-input {
+  resize: vertical;
+  line-height: 1.45;
+}
+.bible-search {
+  flex: 1;
+  min-width: 200px;
+}
+.bible-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 0 12px 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--accent-weak);
+}
+.bible-suggest-text {
+  font-size: 13px;
+  font-weight: 600;
+}
+.bible-chip {
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 16px;
+  border: 1px dashed var(--accent);
+  background: var(--ui-panel);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.bible-chip.new {
+  border-style: dotted;
+}
+.bible-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(240px, 340px) 1fr;
+  gap: 0;
+  border-top: 1px solid var(--ui-border);
+}
+.bible-list {
+  overflow: auto;
+  padding: 8px;
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  border-right: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+}
+.bible-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bible-item.selected {
+  background: var(--accent-weak);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+.bible-item-text {
+  display: grid;
+  min-width: 0;
+}
+.bible-item-text strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bible-avatar {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  overflow: hidden;
+  background: var(--kind);
+  color: var(--on-solid);
+  font-weight: 700;
+  font-size: 13px;
+}
+.bible-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.bible-avatar.big {
+  width: 72px;
+  height: 72px;
+  font-size: 22px;
+}
+.bible-avatar.small {
+  width: 22px;
+  height: 22px;
+  font-size: 9px;
+}
+.bible-detail {
+  overflow: auto;
+  padding: 16px 20px 32px;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  max-width: 760px;
+}
+.bible-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.bible-kind {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ui-muted);
+}
+.bible-field {
+  display: grid;
+  gap: 4px;
+}
+.bible-field > span {
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+.bible-empty {
+  color: var(--ui-muted);
+  padding: 12px;
+  line-height: 1.45;
+}
+.bible-gallery {
+  position: relative; /* drag & drop measures thumbnails relative to the gallery */
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.bible-thumb {
+  position: relative;
+  margin: 0;
+  width: 112px;
+  height: 112px;
+  box-sizing: border-box;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+}
+.bible-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.bible-thumb.add {
+  display: grid;
+  place-items: center;
+  color: var(--ui-muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  border-style: dashed;
+}
+.bible-thumb-btn {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--scrim-strong);
+  color: var(--on-solid);
+  cursor: pointer;
+}
+.bible-thumb-btn.del {
+  left: auto;
+  right: 4px;
+}
+.bible-thumb.img {
+  cursor: grab;
+  touch-action: pan-y;
+}
+.bible-thumb-btn.avatar-btn {
+  display: grid;
+  place-items: center;
+  padding: 0;
+  opacity: 0.75;
+}
+.bible-thumb-btn.avatar-btn[aria-pressed='true'] {
+  background: var(--accent);
+  opacity: 1;
+  cursor: default;
+}
+.bible-gallery > .sort-placeholder {
+  /* The placeholder is a <figure> like the thumbnails – drop the browser's default figure margins. */
+  margin: 0;
+  width: 112px;
+  height: 112px;
+  flex: none;
+}
+.bible-savebar {
+  position: sticky;
+  /* Sticky offsets count from inside the scroll padding: -32px = the detail's bottom padding,
+     so the bar sits flush on the bottom edge instead of floating above it. */
+  bottom: -32px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 -20px;
+  padding: 10px 20px;
+  background: var(--ui-bg);
+  border-top: 1px solid var(--ui-border);
+  box-shadow: var(--sh-up);
+}
+.bible-savebar[hidden] {
+  display: none;
+}
+.bible-save-status {
+  font-size: 13px;
+  color: var(--accent);
+  font-weight: 700;
+}
+.bible-savebar .spacer {
+  flex: 1;
+}
+.bible-scenes {
+  display: grid;
+  gap: 4px;
+}
+.bible-scene {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bible-scene-open {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-panel);
+  color: inherit;
+  font-family: 'Courier Prime', 'Courier New', monospace;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.small-btn {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+

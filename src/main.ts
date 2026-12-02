@@ -1,4 +1,7 @@
 import './styles.css';
+import { applyIcons, setIcon } from './icons';
+import { initTheme } from './theme';
+import { applyTools, barVisible, historyOwner, layoutOf, scriptOnScreen, workspaceForKey, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
@@ -49,10 +52,13 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   return el;
 };
 
+// Look first (issue #81): the chosen theme and the line icons of the static markup.
+initTheme();
+applyIcons();
+
 const ZOOM_KEY = 'aidraft.zoom';
 const SPLIT_KEY = 'aidraft.split';
 
-type View = 'editor' | 'board' | 'beats' | 'bible' | 'schedule' | 'budget';
 
 const state = {
   project: newProject(),
@@ -165,7 +171,7 @@ const scriptNotes = new ScriptNotes({
     $('#btn-notes').setAttribute('aria-pressed', String(open));
     if (open && breakdown.isOpen) breakdown.open(false);
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
-    if (open && state.view !== 'editor' && !(state.view === 'beats' && state.split)) showView('editor');
+    if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
   count: (n) => {
     const badge = $('#notes-count');
@@ -267,7 +273,7 @@ const breakdown = new SceneBreakdown($('#breakdown-panel'), {
     $('#btn-breakdown').setAttribute('aria-pressed', String(open));
     if (open && scriptNotes.isOpen) scriptNotes.open(false);
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
-    if (open && state.view !== 'editor' && !(state.view === 'beats' && state.split)) showView('editor');
+    if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
   readOnly: isReadOnly,
 });
@@ -354,7 +360,7 @@ function goToConflict(c: MergeConflict) {
  * a change of the script text counts as a revision (only „Použít druhou“, D-065).
  */
 function applyFromPanel(change: (p: Project) => string | null, revision: boolean, focus?: string): string | null {
-  if (isReadOnly()) return store.readOnly ? LOCKED_MSG : 'Projekt je jen pro čtení.';
+  if (isReadOnly()) return store.accountLocked ? 'Projekt patří účtu, který tu teď není přihlášený – přihlaste se jím.' : store.readOnly ? LOCKED_MSG : 'Projekt je jen pro čtení.';
   // Typing not yet tracked is attributed as typing, before the action.
   refresh();
   const before = currentProject();
@@ -512,6 +518,18 @@ function renderLockBanner() {
   const s = store.lockState;
   const bar = $('#lock-banner');
   const btn = $<HTMLButtonElement>('#lock-take');
+  // A Drive project of another account than the one signed in now (D-080): read-only, no taking over here.
+  if (!takingOver && store.accountLocked) {
+    const text = 'Tento projekt z Google Disku patří účtu, který tu teď není přihlášený. Přihlaste se tím účtem (vpravo nahoře), nebo projekt uložte jinam přes Soubor → Uložit jako.';
+    btn.hidden = true;
+    const wasHidden = bar.hidden;
+    bar.hidden = false;
+    lockText = text;
+    const el = $('#lock-text');
+    if (wasHidden) requestAnimationFrame(() => (el.textContent = lockText));
+    else if (el.textContent !== text) el.textContent = text;
+    return;
+  }
   if (!takingOver && (s === 'none' || s === 'own')) {
     bar.hidden = true;
     return;
@@ -610,6 +628,9 @@ const cloud = new CloudController({
   // A file's location; without one, an own shared project's backup (F6b).
   locKey: () => store.locKey ?? writer.key(),
   currentFile: () => store.currentFile() ?? writer.file(),
+  // Sharing of a colleague's project ended (#60): its content stays open, unsaved (asked before it is
+  // closed, kept by the window's backup) until the user saves it.
+  keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
   saveConflictCopy: async (p, why) => {
     const kept = await saveConflictCopyFile(p, why);
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
@@ -628,9 +649,12 @@ syncQueue.subscribe((s) => {
     ? s.pending
       ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
       : '⏸ Offline – pracujete lokálně'
-    : s.pending
-      ? `⏳ Odesílám ${s.pending} ${s.pending === 1 ? 'změnu' : s.pending < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
-      : '';
+    : s.pending > s.waiting
+      ? `⏳ Odesílám ${s.pending - s.waiting} ${s.pending - s.waiting === 1 ? 'změnu' : s.pending - s.waiting < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
+      : s.waiting
+        ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59).
+          `⏸ ${s.waiting} ${s.waiting === 1 ? 'změna čeká' : s.waiting < 5 ? 'změny čekají' : 'změn čeká'} – odešlou se, až bude projekt otevřený s právem úprav`
+        : '';
   el.textContent = text;
   el.hidden = !text;
   el.title = s.lastError ?? '';
@@ -683,7 +707,30 @@ const hub = new ProjectsHub({
   restoreBackup: (id) => restoreBackup(id),
   downloadBackup: (id) => downloadBackup(id),
   discardBackup: (id, at) => backups.discard(id, at),
+  openRescued: async (pid) => {
+    if (!(await beforeSwitch())) return null;
+    const r = await cloud.rescuedProject(pid);
+    if (!r) return 'Zachráněnou verzi se nepodařilo načíst.';
+    keepUnsaved(r.project, r.title, false);
+    return null;
+  },
 });
+
+/**
+ * A colleague's shared project whose sharing ended (#60): its content stays open, unsaved (asked
+ * before it is closed, kept by the window's backup) until the user saves it. `replace` = it is the
+ * open project already (only marked unsaved), otherwise it is loaded.
+ */
+function keepUnsaved(p: Project, title: string, replace: boolean) {
+  if (!replace) {
+    opener.loadShared(p, title);
+    hub.hide();
+    showView(state.view);
+  }
+  state.dirty = store.loc.kind === 'memory';
+  updateTitle();
+  scheduleAutosave();
+}
 
 function projectName(): string {
   return cloud.isGuest ? (cloud.info?.title ?? store.name) : store.name;
@@ -742,7 +789,7 @@ function updateRevisionButton() {
 function updateLockButton() {
   const locked = state.project.sceneLock.locked;
   $('#btn-lock').setAttribute('aria-pressed', String(locked));
-  $('#lock-icon').textContent = locked ? '🔒' : '🔓';
+  setIcon($('#lock-icon'), locked ? 'lock' : 'unlock');
   document.body.classList.toggle('scenes-locked', locked);
 }
 
@@ -1328,7 +1375,8 @@ async function cmdExportTeam() {
 
 function showView(v: View) {
   state.view = v;
-  const split = v === 'beats' && state.split;
+  const layout = layoutOf(v, state.split);
+  const split = layout === 'beats+script';
   document.body.dataset.view = v;
   $('.views').classList.toggle('split', split);
   $('#editor-view').hidden = !(v === 'editor' || split);
@@ -1336,13 +1384,8 @@ function showView(v: View) {
   $('#beat-view').hidden = v !== 'beats';
   $('#bible-view').hidden = v !== 'bible';
   $('#schedule-view').hidden = v !== 'schedule';
-  $('#btn-view-schedule').setAttribute('aria-pressed', String(v === 'schedule'));
   $('#budget-view').hidden = v !== 'budget';
-  $('#btn-view-budget').setAttribute('aria-pressed', String(v === 'budget'));
-  $('#btn-view-editor').setAttribute('aria-pressed', String(v === 'editor'));
-  $('#btn-view-board').setAttribute('aria-pressed', String(v === 'board'));
-  $('#btn-view-beats').setAttribute('aria-pressed', String(v === 'beats'));
-  $('#btn-view-bible').setAttribute('aria-pressed', String(v === 'bible'));
+  applyWorkspaceTools(layout);
   bibleView.setVisible(v === 'bible');
   stripboard.setVisible(v === 'schedule');
   budgetView.setVisible(v === 'budget');
@@ -1360,6 +1403,26 @@ function showView(v: View) {
     scriptNotes.layout();
     cloud.layout();
   });
+}
+
+/** The toolbar for the layout (issue #83, D-081): switcher state, tools shown / disabled, context bar. */
+function applyWorkspaceTools(layout: Layout) {
+  for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-workspace]'))) {
+    b.setAttribute('aria-pressed', String(b.dataset.workspace === state.view));
+  }
+  applyTools(Array.from(document.querySelectorAll<HTMLElement>('#toolbar [data-tool]')), layout);
+  $('#context-bar').hidden = !barVisible('context', layout);
+  // Focus on a tool that has just been hidden or disabled would fall to <body>: keep it in the switcher.
+  const a = document.activeElement;
+  if (a instanceof HTMLElement && a.closest('#toolbar') && (a.closest('[hidden]') || (a as HTMLButtonElement).disabled)) {
+    document.querySelector<HTMLElement>(`[data-workspace="${state.view}"]`)?.focus({ preventScroll: true });
+  }
+}
+
+/** A workspace chosen by the user (switcher, Alt+1–6): back in the Editor the caret returns. */
+function switchWorkspace(v: View) {
+  showView(v);
+  if (v === 'editor') editor.restoreCaret();
 }
 
 function setSplit(on: boolean) {
@@ -1488,7 +1551,7 @@ elButtons.replaceChildren(
     b.setAttribute('aria-label', `${ELEMENT_LABELS[t]} (Ctrl/⌘+${i + 1})`);
     keepFocus(b);
     b.addEventListener('click', () => {
-      showView('editor');
+      if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor'); // never ends the split
       editor.setTypeAtCaret(t);
     });
     return b;
@@ -1504,12 +1567,12 @@ const actions: Record<string, () => void> = {
   print: cmdPrint,
   title: openTitleDialog,
   stats: openStatsDialog,
-  viewEditor: () => showView('editor'),
-  viewBoard: () => showView('board'),
-  viewBeats: () => showView('beats'),
-  viewBible: () => showView('bible'),
-  viewSchedule: () => showView('schedule'),
-  viewBudget: () => showView('budget'),
+  viewEditor: () => switchWorkspace('editor'),
+  viewBoard: () => switchWorkspace('board'),
+  viewBeats: () => switchWorkspace('beats'),
+  viewBible: () => switchWorkspace('bible'),
+  viewSchedule: () => switchWorkspace('schedule'),
+  viewBudget: () => switchWorkspace('budget'),
   breakdown: () => breakdown.toggle(),
   notes: () => scriptNotes.toggle(),
   hub: () => hub.show(),
@@ -1522,9 +1585,18 @@ const actions: Record<string, () => void> = {
   sidebar: () => document.body.classList.toggle('sidebar-hidden'),
   zoomIn: () => setZoom(zoom + 0.1),
   zoomOut: () => setZoom(zoom - 0.1),
-  // ↶ / ↷ in the toolbar: the Beat Board has its own history (unless the script is shown next to it).
-  undo: () => (state.view === 'beats' && !state.split ? beatBoard.undo() : editor.undo()),
-  redo: () => (state.view === 'beats' && !state.split ? beatBoard.redo() : editor.redo()),
+  // ↶ / ↷ in the toolbar: the Beat Board has its own history (unless the script is shown next to it);
+  // the Nástěnka uses the editor's (deleting / moving scenes); elsewhere nothing to undo (D-081).
+  undo: () => {
+    const owner = historyOwner(layoutOf(state.view, state.split));
+    if (owner === 'beatBoard') beatBoard.undo();
+    else if (owner === 'editor') editor.undo();
+  },
+  redo: () => {
+    const owner = historyOwner(layoutOf(state.view, state.split));
+    if (owner === 'beatBoard') beatBoard.redo();
+    else if (owner === 'editor') editor.redo();
+  },
 };
 
 for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]'))) {
@@ -1539,6 +1611,20 @@ for (const dlg of Array.from(document.querySelectorAll<HTMLDialogElement>('dialo
 }
 
 window.addEventListener('keydown', (e) => {
+  // Alt+1–6 – workspaces (issue #83, D-081); never in fields, under the hub, a dialog or a menu.
+  if (e.altKey && !e.defaultPrevented) {
+    const target = e.target instanceof Element ? e.target : null;
+    const ws = workspaceForKey(e, {
+      inField: !!target?.closest('input, textarea, select'),
+      hubOpen: document.body.classList.contains('hub-open'),
+      modalOpen: !!document.querySelector('dialog[open], .ctx-menu'),
+    });
+    if (ws) {
+      e.preventDefault();
+      switchWorkspace(ws);
+      return;
+    }
+  }
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {
     e.preventDefault();
     void cmdRename();
@@ -1560,7 +1646,7 @@ window.addEventListener('keydown', (e) => {
   if (e.shiftKey && e.code === 'KeyM') {
     // Ctrl/⌘+Shift+M – flag the selected text with a ScriptNote.
     e.preventDefault();
-    if (state.view === 'editor' || (state.view === 'beats' && state.split)) scriptNotes.addFromSelection();
+    if (scriptOnScreen(layoutOf(state.view, state.split))) scriptNotes.addFromSelection();
     return;
   }
   const fn = map[e.code];
@@ -1641,14 +1727,19 @@ try {
 showView('editor');
 updateTypeIndicator('scene');
 void (async () => {
-  const { r: restored, note } = await opener.restoreLast();
+  // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
+  const { r: restored, note } = await opener.restoreLast(() => cloud.startAccount());
   // Set after loading (loading a project clears it).
   if (restored === true) restoredNote = note;
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);
   await cloud.init();
-  if (restored === 'stale') return; // the user is already in a project they opened
+  // The account was known before the project was restored: its live copy (own shared project) now.
+  if (restored === true && !store.readOnly) void cloud.reconnect();
+  // The user is already in a project they opened (a backup let go because the account changed while it
+  // was being opened leaves the sample: the Hub is shown then).
+  if (restored === 'stale' && !writer.showingSample) return;
   // Start page (not in the two-window collaboration test mode)
   if (!new URLSearchParams(location.search).has('collab')) hub.show();
   else {

@@ -1,0 +1,111 @@
+// CloudController against the in-memory Firestore (tests/fakes/firebase.ts via tests/run.mjs):
+// "Ukončit sdílení" deletes the live copy first, then drops the share of THAT project only – another
+// project opened during the deletion keeps its own share (D-033, G4 C1) – and forgets the local data.
+import './offline-setup';
+import * as Y from 'yjs';
+import { gates, store } from './fakes/firebase';
+import { SyncEngine } from '../src/cloud/engine';
+import { db, getDoc, putDoc } from '../src/local/db';
+import { connectivity } from '../src/local/connectivity';
+import { newProject, type Project } from '../src/types';
+
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type FakeEl = Record<string, unknown>;
+function fakeEl(): FakeEl {
+  const t: FakeEl = { dataset: {}, style: {}, hidden: false, textContent: '', title: '', classList: { add() {}, remove() {}, toggle() {}, contains: () => false } };
+  return new Proxy(t, {
+    get: (o, k) => (k in o ? o[k as string] : typeof k === 'symbol' || k === 'then' ? undefined : () => fakeEl()),
+    set: (o, k, v) => ((o[k as string] = v), true),
+  });
+}
+(globalThis as unknown as { document: unknown }).document = {
+  getElementById: () => fakeEl(),
+  createElement: () => fakeEl(),
+  createTextNode: (t: string) => ({ textContent: t }),
+  body: fakeEl(),
+};
+const alerts: string[] = [];
+(globalThis as unknown as { alert: (m: unknown) => void }).alert = (m) => alerts.push(String(m));
+(globalThis as unknown as { confirm: () => boolean }).confirm = () => true;
+
+const { CloudController } = await import('../src/cloud/controller');
+
+const pid = 'pStop0001';
+const other = 'pOther0001';
+const projectOf = (sharePid: string, title: string): Project => {
+  const p = newProject();
+  p.meta.title = title;
+  p.share = { pid: sharePid, owner: 'u1' };
+  return p;
+};
+let open: Project = projectOf(pid, 'Sdílený A');
+const shares: unknown[] = [];
+const host = {
+  editor: { getBlocks: () => open.blocks, selectionInfo: () => null },
+  paperWrap: fakeEl(),
+  project: () => open,
+  loadShared() {},
+  applyRemote() {},
+  setReadOnly() {},
+  stateChanged() {},
+  setShare: (sh: unknown) => {
+    shares.push(sh);
+    if (sh) open.share = sh as Project['share'];
+    else delete open.share;
+  },
+  openHub() {},
+  keepUnsaved() {},
+  saveConflictCopy: async () => true,
+  locKey: () => null,
+  currentFile: () => null,
+  fileChanged() {},
+  saveCurrent: async () => true,
+};
+const ctrl = new CloudController(host as unknown as ConstructorParameters<typeof CloudController>[0]);
+const priv = ctrl as unknown as { user: unknown; info: unknown; stopSharing(): Promise<void> };
+priv.user = { uid: 'u1', name: 'Eva', email: '', photo: null };
+
+// The live copy on the server and the local data of the project.
+const S = new SyncEngine();
+S.seed(open);
+store.set(`projects/${pid}`, { owner: 'u1', ownerName: 'Eva', link: 'edit', visitors: [], title: 'Sdílený A', stateVersion: 'v0' });
+store.set(`projects/${pid}/updates/u1`, { u: { toUint8Array: () => Y.encodeStateAsUpdate(S.doc) }, by: 'u1' });
+await putDoc({ key: `y:u1:${pid}`, state: Y.encodeStateAsUpdate(S.doc) });
+await putDoc({ key: `share:u1:${pid}`, info: { info: { id: pid }, role: 'owner' } });
+await db.sync_queue.add({ kind: 'yjs', key: pid, payload: new Uint8Array([0, 0]), timestamp: Date.now(), attempts: 0, uid: 'u1' });
+connectivity.report(true);
+
+// The project document's deletion is held up; meanwhile the user opens another own shared project.
+let release!: () => void;
+gates.deleteDoc = new Promise<void>((r) => (release = r));
+priv.info = { pid, title: 'Sdílený A', role: 'owner', link: 'edit', local: false, ownerName: 'Eva' };
+const stopping = priv.stopSharing();
+await wait(30);
+open = projectOf(other, 'Jiný sdílený B');
+release();
+await stopping;
+gates.deleteDoc = null;
+
+eq('stop: the live copy is deleted', [store.has(`projects/${pid}`), [...store.keys()].some((k) => k.startsWith(`projects/${pid}/`))], [false, false]);
+eq('stop: the project opened meanwhile keeps its share', [open.share?.pid, shares.length], [other, 0]);
+eq('stop: the local data of the ended project is forgotten', [!!(await getDoc(`y:u1:${pid}`)), !!(await getDoc(`share:u1:${pid}`)), await db.sync_queue.where('key').equals(pid).count()], [false, false, 0]);
+
+// Without a switch: the share of the project is dropped.
+const pid2 = 'pStop0002';
+open = projectOf(pid2, 'Sdílený C');
+store.set(`projects/${pid2}`, { owner: 'u1', ownerName: 'Eva', link: 'edit', visitors: [], title: 'Sdílený C', stateVersion: 'v0' });
+priv.info = { pid: pid2, title: 'Sdílený C', role: 'owner', link: 'edit', local: false, ownerName: 'Eva' };
+await priv.stopSharing();
+eq('stop: the share of the project is dropped', [open.share, shares], [undefined, [null]]);
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

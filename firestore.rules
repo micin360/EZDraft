@@ -29,7 +29,9 @@ service cloud.firestore {
     }
 
     match /projects/{pid} {
-      allow get: if signedIn() && (resource.data.owner == request.auth.uid || resource.data.link in ['view', 'edit']);
+      // A project that does not exist may be read (as "not found"): a deleted project (sharing ended) is
+      // then told apart from one whose link is switched off (denied) – reveals only that a random id is unused.
+      allow get: if signedIn() && (resource == null || resource.data.owner == request.auth.uid || resource.data.link in ['view', 'edit']);
       // "My projects": own ones + those opened via a link (visitors)
       allow list: if signedIn() && (resource.data.owner == request.auth.uid || request.auth.uid in resource.data.visitors);
 

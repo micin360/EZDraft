@@ -13,7 +13,7 @@
 import * as Y from 'yjs';
 import { firebase } from './firebase';
 import type { CloudUser } from './auth';
-import { clientId, Peer, PresenceInfo, Transport, TransportHandlers } from './transport';
+import { clientId, NoAccessError, Peer, PresenceInfo, SharedGoneError, Transport, TransportHandlers } from './transport';
 
 export type LinkAccess = 'off' | 'view' | 'edit';
 export type Role = 'owner' | 'editor' | 'viewer';
@@ -92,17 +92,58 @@ export async function listCloudProjects(user: CloudUser): Promise<CloudProjectIn
   return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
-/** Opens a project (own or via shared link) and returns the user's role. */
+/** The account's role from the project document (the one rule for opening and for connecting); null = none. */
+export function roleOf(d: { owner?: unknown; link?: unknown }, uid: string): Role | null {
+  if (d.owner === uid) return 'owner';
+  if (d.link === 'edit') return 'editor';
+  if (d.link === 'view') return 'viewer';
+  return null;
+}
+
+const errCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
+
+/**
+ * A read of the project document was denied. The rules deny it for a deleted project and for one whose
+ * link is switched off alike (they read `resource.data`); the owner may always read an existing one. So
+ * the projects the account visited decide – one query, from the server only (never the local cache, G4
+ * F4), only after such an error: listed = the project exists -> NoAccessError, otherwise SharedGoneError.
+ * A failed check is returned as it is (handled like a lost connection – nothing is forgotten). Issue #60.
+ */
+async function deniedReason(user: CloudUser, pid: string): Promise<Error> {
+  try {
+    const { db, F } = await firebase();
+    const visited = await F.getDocsFromServer(F.query(F.collection(db, 'projects'), F.where('visitors', 'array-contains', user.uid)));
+    if (visited.docs.some((d) => d.id === pid)) return new NoAccessError();
+    // Not among the visited projects (adding the account to `visitors` may have failed once): the rules
+    // published since let a project that does not exist be read – then a deleted one would not have been
+    // denied, so the link is switched off. Which rules apply is seen on an id nobody uses (+1 read).
+    try {
+      await F.getDocFromServer(F.doc(db, 'projects', `zz${Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('')}`));
+      return new NoAccessError();
+    } catch (e) {
+      if (errCode(e) === 'permission-denied') return new SharedGoneError(); // the earlier rules: as before
+      throw e;
+    }
+  } catch (e) {
+    return e instanceof Error ? e : new Error(String(e));
+  }
+}
+
+/**
+ * Opens a project (own or via shared link) and returns the user's role. SharedGoneError = it no longer
+ * exists, NoAccessError = it exists but may not be opened now; any other error = not reachable now.
+ */
 export async function joinCloudProject(user: CloudUser, pid: string): Promise<{ info: CloudProjectInfo; role: Role }> {
   const { db, F } = await firebase();
   const ref = F.doc(db, 'projects', pid);
   let snap;
   try {
     snap = await F.getDoc(ref);
-  } catch {
-    throw new Error('K tomuto projektu nemáte přístup (sdílení odkazem je vypnuté), nebo neexistuje.');
+  } catch (e) {
+    if (errCode(e) === 'permission-denied') throw await deniedReason(user, pid);
+    throw e;
   }
-  if (!snap.exists()) throw new Error('Projekt neexistuje nebo byl smazán.');
+  if (!snap.exists()) throw new SharedGoneError();
   const x = snap.data();
   const info: CloudProjectInfo = {
     id: pid,
@@ -112,11 +153,8 @@ export async function joinCloudProject(user: CloudUser, pid: string): Promise<{ 
     link: (x.link ?? 'off') as LinkAccess,
     updatedAt: tsToMs(x.updatedAt),
   };
-  let role: Role;
-  if (info.owner === user.uid) role = 'owner';
-  else if (info.link === 'edit') role = 'editor';
-  else if (info.link === 'view') role = 'viewer';
-  else throw new Error('Vlastník projektu sdílení odkazem vypnul.');
+  const role = roleOf(x, user.uid);
+  if (!role) throw new NoAccessError();
   if (role !== 'owner' && !(x.visitors ?? []).includes(user.uid)) {
     // Remember the project in "my projects" of the visitor.
     await F.updateDoc(ref, { visitors: F.arrayUnion(user.uid) }).catch(() => undefined);
@@ -170,6 +208,8 @@ export class FirestoreTransport implements Transport {
     private pid: string,
     private user: CloudUser,
     private canWrite: boolean,
+    /** The owner the project was opened with: another owner = the id was created anew by someone else. */
+    private owner?: string,
   ) {}
 
   async start(h: TransportHandlers, currentState: () => Uint8Array) {
@@ -186,15 +226,37 @@ export class FirestoreTransport implements Transport {
   private async connect(h: TransportHandlers, currentState: () => Uint8Array) {
     const { db, F } = await firebase();
     // From the server: the project may have been deleted (sharing ended) while we were away.
-    const proj = await F.getDocFromServer(F.doc(db, 'projects', this.pid));
-    if (!proj.exists()) throw new Error('Sdílený projekt neexistuje nebo byl smazán (sdílení skončilo).');
-    const version = String(proj.data()?.stateVersion ?? '');
+    let proj;
+    try {
+      proj = await F.getDocFromServer(F.doc(db, 'projects', this.pid));
+    } catch (e) {
+      if (errCode(e) === 'permission-denied') throw await deniedReason(this.user, this.pid);
+      throw e;
+    }
+    if (!proj.exists()) throw new SharedGoneError();
+    const pd = proj.data() ?? {};
+    // The project this session belongs to was deleted and its id created again by another account:
+    // sharing ended – nothing is sent into the other account's project (G4 Z1).
+    if (this.owner && pd.owner !== this.owner) throw new SharedGoneError();
+    const version = String(pd.stateVersion ?? '');
+    // The role as the server has it now (the owner may have changed the link since it was cached).
+    const roleNow = roleOf(pd, this.user.uid) ?? 'viewer';
+    h.role?.(roleNow);
 
     // 1. compacted snapshot
     const chunks = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs
       .map((d) => d.data())
       .sort((a, b) => a.i - b.i);
-    if (chunks.length && chunks.length === chunks[0].n) {
+    // A snapshot replaced (and its chunks deleted) by another writer while it was read: read again.
+    // Still incomplete with the same version (damaged by an earlier version's compaction): the session
+    // goes on without it – the local copies send what the server lacks (`missing`) – but never compacts,
+    // which would turn the missing base into lost content (G4 C3).
+    const complete = !version || (chunks.length > 0 && chunks.length === chunks[0].n && chunks.every((c, i) => c.i === i));
+    if (!complete) {
+      const again = await F.getDocFromServer(F.doc(db, 'projects', this.pid));
+      if (String(again.data()?.stateVersion ?? '') !== version) throw new Error('Snímek sdíleného projektu se právě mění – zkusím to znovu.');
+    }
+    if (complete && chunks.length) {
       const parts = chunks.map((c) => (c.data as import('firebase/firestore').Bytes).toUint8Array());
       const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
       let o = 0;
@@ -216,14 +278,17 @@ export class FirestoreTransport implements Transport {
             if (ch.type !== 'added' || this.seen.has(ch.doc.id)) continue;
             this.seen.add(ch.doc.id);
             const d = ch.doc.data();
-            if (d.client === clientId) continue;
+            // Only the documents this transport sent are skipped (`seen`, sendBatch) – never by the
+            // page-wide clientId: an earlier session of this page may have sent what this one's
+            // document lacks, and compaction would delete it without it in the snapshot (#62).
             h.update((d.u as import('firebase/firestore').Bytes).toUint8Array());
           }
           h.status(snap.metadata.fromCache ? 'offline' : 'online');
           if (first) {
             first = false;
             resolve();
-            if (this.canWrite && snap.size > COMPACT_AFTER) void this.compact(currentState(), snap.docs.map((d) => d.id));
+            // Never under a role the server no longer gives (the session is reopened with the new one).
+            if (this.canWrite && roleNow !== 'viewer' && complete && snap.size > COMPACT_AFTER) void this.compact(currentState(), snap.docs.map((d) => d.id), version);
           }
         },
         (err) => {
@@ -266,7 +331,9 @@ export class FirestoreTransport implements Transport {
    * Resolves only when the server confirmed the batch (times out when offline -> retried later).
    */
   async sendBatch(items: { id: string; update: Uint8Array }[]) {
-    if (!this.canWrite || !items.length) return;
+    // A viewer never "delivers": resolving would let the queue remove items the server never got (#59).
+    if (!this.canWrite) throw new Error('Projekt máte jen pro čtení – změny nelze odeslat.');
+    if (!items.length) return;
     const { db, F } = await firebase();
     const batch = F.writeBatch(db);
     for (const it of items) {
@@ -306,20 +373,38 @@ export class FirestoreTransport implements Transport {
     await F.setDoc(F.doc(db, 'projects', this.pid, 'presence', clientId), { ...this.me, at: Date.now() }).catch(() => undefined);
   }
 
-  /** Writes the full state as a new snapshot and deletes the update documents it contains. */
-  private async compact(state: Uint8Array, ids: string[]) {
+  /**
+   * Writes the full state as a new snapshot and deletes the update documents it contains. The new
+   * snapshot replaces `base` (the one this session read) only if no other writer replaced it meanwhile
+   * (transaction, +1 read); otherwise its own chunks are deleted and nothing else is touched.
+   */
+  private async compact(state: Uint8Array, ids: string[], base: string) {
     try {
       const { db, F } = await firebase();
       const version = 'v' + Date.now().toString(36);
       await writeSnapshot(this.pid, version, state);
-      await F.updateDoc(F.doc(db, 'projects', this.pid), { stateVersion: version, updatedAt: F.serverTimestamp() });
+      const ref = F.doc(db, 'projects', this.pid);
+      const won = await F.runTransaction(db, async (tx) => {
+        const cur = await tx.get(ref);
+        if (!cur.exists() || String(cur.data()?.stateVersion ?? '') !== base) return false;
+        tx.update(ref, { stateVersion: version, updatedAt: F.serverTimestamp() });
+        return true;
+      });
+      if (!won) {
+        const mine = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs;
+        const batch = F.writeBatch(db);
+        for (const d of mine) batch.delete(d.ref);
+        await batch.commit();
+        return;
+      }
       for (let i = 0; i < ids.length; i += 400) {
         const batch = F.writeBatch(db);
         for (const id of ids.slice(i, i + 400)) batch.delete(F.doc(db, 'projects', this.pid, 'updates', id));
         await batch.commit();
       }
-      // Old snapshot chunks
-      const old = (await F.getDocs(F.collection(db, 'projects', this.pid, 'state'))).docs.filter((d) => d.data().v !== version);
+      // Only the chunks of the snapshot this one replaced: any other may be another writer's, still being
+      // written or already current (its transaction decides) – never decided by the clocks (G4 C3).
+      const old = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', base)))).docs;
       if (old.length) {
         const batch = F.writeBatch(db);
         for (const d of old.slice(0, 400)) batch.delete(d.ref);
