@@ -6,7 +6,7 @@
   flex-direction: column;
   min-height: 0;
   background: var(--ui-panel);
-  border-left: 1px solid var(--ui-border);
+  border-right: 1px solid var(--ui-border);
 }
 .sn-head {
   display: flex;

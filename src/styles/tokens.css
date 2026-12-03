@@ -266,6 +266,7 @@ body {
   background: var(--bg-app);
   color: var(--text-1);
   overflow: hidden;
+  touch-action: pan-x pan-y;
   -webkit-text-size-adjust: 100%;
 }
 [hidden] {

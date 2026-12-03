@@ -1,49 +1,78 @@
-/* ------------------------------------------------------------------ sidebar */
+/* ------------------------------------------------------------------ sidebar (bottom timeline) */
 #sidebar {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
   background: var(--ui-panel);
-  border-right: 1px solid var(--ui-border);
+  border-top: 1px solid var(--ui-border);
+}
+.sb-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--ui-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.sb-top::-webkit-scrollbar {
+  display: none;
 }
 .sb-head {
   display: flex;
-  justify-content: space-between;
   align-items: baseline;
-  padding: 10px 12px 4px;
+  gap: 6px;
+  flex: none;
 }
 .sb-count {
   color: var(--ui-muted);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .sb-filters {
-  display: grid;
+  display: flex;
+  align-items: center;
   gap: 6px;
-  padding: 6px 10px 10px;
-  border-bottom: 1px solid var(--ui-border);
+  flex: 1;
+  min-width: 0;
 }
 .sb-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
   gap: 6px;
+  flex: none;
 }
 .sb-filters input,
 .sb-filters select {
-  min-height: var(--ctl-h);
+  min-height: 30px;
   min-width: 0;
-  padding: 0 10px;
+  padding: 0 8px;
   border: 1px solid var(--ui-border);
   border-radius: var(--r-2);
   background: var(--bg-input);
   color: inherit;
   font: inherit;
+  font-size: 13px;
+}
+.sb-filters .sb-q {
+  flex: 1 1 140px;
+  min-width: 110px;
+  max-width: 260px;
+}
+.sb-filters select {
+  max-width: 160px;
 }
 .scene-list {
   list-style: none;
   margin: 0;
-  padding: 8px;
-  overflow: auto;
-  flex: 1;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  gap: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
   -webkit-overflow-scrolling: touch;
 }
 .sb-empty {
@@ -52,12 +81,14 @@
   line-height: 1.4;
 }
 .scene-item {
+  flex: 0 0 auto;
+  width: 200px;
   display: flex;
-  align-items: stretch;
-  margin-bottom: 2px;
+  flex-direction: column;
+  border: 1px solid var(--ui-border);
+  border-top: 3px solid var(--c, var(--ui-border));
   border-radius: var(--r-2);
-  border-left: 3px solid var(--c, transparent);
-  background: transparent;
+  background: var(--bg-panel);
   transition: background-color var(--dur-fast) var(--ease);
 }
 @media (hover: hover) {
@@ -69,61 +100,90 @@
   background: var(--bg-active);
   box-shadow: inset 0 0 0 1px var(--accent);
 }
+.scene-clip-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 0;
+  border-bottom: 1px solid var(--ui-border);
+}
+.scene-clip-top .num {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  margin-right: auto;
+}
 .scene-main {
   flex: 1;
   min-width: 0;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 2px 8px;
-  align-content: center;
-  min-height: var(--ctl-h);
-  padding: 8px 4px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 2px;
+  min-height: 44px;
+  padding: 6px 8px 8px;
   border: 0;
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 13px;
+  font-size: 12px;
   text-align: left;
   cursor: pointer;
 }
-.scene-main .num {
-  font-weight: 500;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-}
 .scene-main .heading {
   font-weight: 500;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   overflow-wrap: anywhere;
 }
 .scene-main .chars {
-  grid-column: 2;
   font-size: 11px;
   color: var(--ui-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .drag-handle {
-  width: 30px;
+  width: 24px;
+  height: 24px;
   flex: none;
   border: 0;
   background: none;
   color: var(--ui-muted);
-  font-size: 16px;
+  font-size: 14px;
+  line-height: 1;
   cursor: grab;
   touch-action: none;
 }
-.reorder {
+.reorder,
+.reorder-h {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   flex: none;
 }
 .reorder button,
 .reorder-h button {
-  flex: 1;
-  min-width: 34px;
-  min-height: 20px;
+  min-width: 24px;
+  min-height: 24px;
   border: 0;
   background: none;
   color: var(--ui-muted);
-  font-size: 11px;
+  font-size: 10px;
   cursor: pointer;
   touch-action: manipulation;
+}
+@media (max-width: 640px) {
+  .scene-item {
+    width: 170px;
+  }
+  .sb-filters .sb-q {
+    min-width: 100px;
+  }
+  .sb-filters select {
+    max-width: 120px;
+  }
 }

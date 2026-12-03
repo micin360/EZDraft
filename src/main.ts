@@ -98,7 +98,6 @@ const sidebar = new Sidebar($('#sidebar'), {
   select: (id) => {
     showView('editor');
     editor.focusBlock(id);
-    if (window.innerWidth < 900) document.body.classList.add('sidebar-hidden');
   },
   move: (from, to) => moveScenes(from, to),
   remove: (index) => void removeScene(index),
@@ -169,7 +168,6 @@ const scriptNotes = new ScriptNotes({
   showPanel: (open) => {
     $('#notes-panel').hidden = !open;
     $('#btn-notes').setAttribute('aria-pressed', String(open));
-    if (open && breakdown.isOpen) breakdown.open(false);
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
     if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
@@ -271,7 +269,6 @@ const breakdown = new SceneBreakdown($('#breakdown-panel'), {
   showPanel: (open) => {
     $('#breakdown-panel').hidden = !open;
     $('#btn-breakdown').setAttribute('aria-pressed', String(open));
-    if (open && scriptNotes.isOpen) scriptNotes.open(false);
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
     if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
@@ -1385,6 +1382,7 @@ function showView(v: View) {
   $('#bible-view').hidden = v !== 'bible';
   $('#schedule-view').hidden = v !== 'schedule';
   $('#budget-view').hidden = v !== 'budget';
+  $('#export-view').hidden = v !== 'export';
   applyWorkspaceTools(layout);
   bibleView.setVisible(v === 'bible');
   stripboard.setVisible(v === 'schedule');
@@ -1410,7 +1408,7 @@ function applyWorkspaceTools(layout: Layout) {
   for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-workspace]'))) {
     b.setAttribute('aria-pressed', String(b.dataset.workspace === state.view));
   }
-  applyTools(Array.from(document.querySelectorAll<HTMLElement>('#toolbar [data-tool]')), layout);
+  applyTools(Array.from(document.querySelectorAll<HTMLElement>('[data-tool]')), layout);
   $('#context-bar').hidden = !barVisible('context', layout);
   // Focus on a tool that has just been hidden or disabled would fall to <body>: keep it in the switcher.
   const a = document.activeElement;
@@ -1517,7 +1515,7 @@ function openStatsDialog() {
 
 let zoom = 1;
 function setZoom(z: number) {
-  zoom = Math.min(2, Math.max(0.5, Math.round(z * 10) / 10));
+  zoom = Math.min(2, Math.max(0.5, Math.round(z * 100) / 100));
   $('#paper-wrap').style.setProperty('--zoom', String(zoom));
   $('#zoom-label').textContent = `${Math.round(zoom * 100)} %`;
   requestAnimationFrame(() => {
@@ -1529,6 +1527,50 @@ function setZoom(z: number) {
   } catch {
     /* ignore */
   }
+}
+const stepZoom = (delta: number) => setZoom(Math.round((zoom + delta) * 10) / 10);
+
+{
+  const editorView = $('#editor-view');
+  editorView.addEventListener(
+    'wheel',
+    (e) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      setZoom(zoom * Math.exp(-e.deltaY * 0.004));
+    },
+    { passive: false },
+  );
+
+  let pinchDist = 0;
+  let pinchZoom = 1;
+  const touchDist = (t: TouchList) => Math.hypot(t[1].clientX - t[0].clientX, t[1].clientY - t[0].clientY);
+  editorView.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length === 2) {
+        pinchDist = touchDist(e.touches);
+        pinchZoom = zoom;
+      } else {
+        pinchDist = 0;
+      }
+    },
+    { passive: true },
+  );
+  editorView.addEventListener(
+    'touchmove',
+    (e) => {
+      if (e.touches.length !== 2 || !pinchDist) return;
+      e.preventDefault();
+      setZoom(pinchZoom * (touchDist(e.touches) / pinchDist));
+    },
+    { passive: false },
+  );
+  const endPinch = (e: TouchEvent) => {
+    if (e.touches.length < 2) pinchDist = 0;
+  };
+  editorView.addEventListener('touchend', endPinch, { passive: true });
+  editorView.addEventListener('touchcancel', endPinch, { passive: true });
 }
 
 // ------------------------------------------------------------------ wiring
@@ -1573,6 +1615,7 @@ const actions: Record<string, () => void> = {
   viewBible: () => switchWorkspace('bible'),
   viewSchedule: () => switchWorkspace('schedule'),
   viewBudget: () => switchWorkspace('budget'),
+  viewExport: () => switchWorkspace('export'),
   breakdown: () => breakdown.toggle(),
   notes: () => scriptNotes.toggle(),
   hub: () => hub.show(),
@@ -1583,8 +1626,8 @@ const actions: Record<string, () => void> = {
     }),
   lockScenes: () => void toggleSceneLock(),
   sidebar: () => document.body.classList.toggle('sidebar-hidden'),
-  zoomIn: () => setZoom(zoom + 0.1),
-  zoomOut: () => setZoom(zoom - 0.1),
+  zoomIn: () => stepZoom(0.1),
+  zoomOut: () => stepZoom(-0.1),
   // ↶ / ↷ in the toolbar: the Beat Board has its own history (unless the script is shown next to it);
   // the Nástěnka uses the editor's (deleting / moving scenes); elsewhere nothing to undo (D-081).
   undo: () => {
@@ -1640,8 +1683,8 @@ window.addEventListener('keydown', (e) => {
     KeyE: () => showView(state.view === 'editor' ? 'board' : state.view === 'board' ? 'beats' : 'editor'),
     Backslash: () => document.body.classList.toggle('sidebar-hidden'),
     Comma: () => openSettings(),
-    Equal: () => setZoom(zoom + 0.1),
-    Minus: () => setZoom(zoom - 0.1),
+    Equal: () => stepZoom(0.1),
+    Minus: () => stepZoom(-0.1),
   };
   if (e.shiftKey && e.code === 'KeyM') {
     // Ctrl/⌘+Shift+M – flag the selected text with a ScriptNote.
@@ -1679,6 +1722,17 @@ window.addEventListener('resize', () => {
     cloud.layout();
   }, 120);
 });
+const syncViewportHeight = () => {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  document.documentElement.style.setProperty('--app-h', `${vv.height}px`);
+  if (window.scrollY) window.scrollTo(0, 0);
+};
+if (window.visualViewport) {
+  syncViewportHeight();
+  window.visualViewport.addEventListener('resize', syncViewportHeight);
+  window.visualViewport.addEventListener('scroll', syncViewportHeight);
+}
 window.addEventListener('beforeunload', (e) => {
   // Also a project on Drive whose last save failed ("⚠ Neuloženo").
   if ((state.dirty || bibleView.isDirty() || (store.pending && store.error)) && !isTauri()) e.preventDefault();

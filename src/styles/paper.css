@@ -1,6 +1,7 @@
 /* ------------------------------------------------------------------ editor paper */
 #editor-view {
   background: var(--desk);
+  touch-action: pan-x pan-y;
 }
 #paper-wrap {
   zoom: var(--zoom, 1);
