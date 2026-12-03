@@ -32,8 +32,3 @@ Každá proměnná má Web code syntax = CSS proměnnou z kódu (např. `var(--b
 2. Obrazovky na stránce **Screens – Light** (`4:133`) z komponent: Hub, Editor, Beat Board, Bible, Natáčení (případně Nástěnka, Rozpočet).
 3. Kopie na **Screens – Dark** (`4:134`) s přepojením proměnných z Color/Light na stejnojmenné v Color/Dark.
 
-## Omezení tarifu Starter
-
-- 1 režim na kolekci proměnných → světlá a tmavá sada jsou dvě kolekce místo jedné se dvěma režimy.
-- Nejvýš 3 stránky → základy i komponenty jsou na jedné stránce.
-- Limit volání Figma MCP – práce se zastavila po jeho vyčerpání; pokračovat po obnovení limitu nebo s vyšším tarifem (Professional + Full/Dev místo).
