@@ -23,12 +23,14 @@ export class Sidebar {
 
   constructor(host: HTMLElement, private ev: SidebarEvents) {
     host.innerHTML = `
-      <div class="sb-head"><strong>Scény</strong><span class="sb-count"></span></div>
-      <div class="sb-filters">
-        <input type="search" class="sb-q" placeholder="Hledat ve scénách…" aria-label="Hledat ve scénách" />
-        <div class="sb-row">
-          <select class="sb-char" aria-label="Filtrovat podle postavy"><option value="">Všechny postavy</option></select>
-          <select class="sb-loc" aria-label="Filtrovat podle lokace"><option value="">Všechny lokace</option></select>
+      <div class="sb-top">
+        <div class="sb-head"><strong>Scény</strong><span class="sb-count"></span></div>
+        <div class="sb-filters">
+          <input type="search" class="sb-q" placeholder="Hledat ve scénách…" aria-label="Hledat ve scénách" />
+          <div class="sb-row">
+            <select class="sb-char" aria-label="Filtrovat podle postavy"><option value="">Všechny postavy</option></select>
+            <select class="sb-loc" aria-label="Filtrovat podle lokace"><option value="">Všechny lokace</option></select>
+          </div>
         </div>
       </div>
       <ul class="scene-list" aria-label="Seznam scén"></ul>`;
@@ -61,7 +63,7 @@ export class Sidebar {
       item: '.scene-item',
       handle: '.drag-handle',
       ignore: '.reorder button',
-      layout: 'list',
+      layout: 'grid',
       scroller: this.list,
       onDrop: (fp, tp) => {
         const f = this.visible[fp]?.index;
@@ -106,7 +108,7 @@ export class Sidebar {
     for (const li of Array.from(this.list.children) as HTMLElement[]) {
       const on = Number(li.dataset.index) === index;
       li.classList.toggle('active', on);
-      if (on) li.scrollIntoView({ block: 'nearest' });
+      if (on) li.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
   }
 
@@ -152,19 +154,23 @@ export class Sidebar {
         const color = this.plot.find((p) => p.id === s.color)?.color;
         if (color) li.style.setProperty('--c', color);
 
+        const top = document.createElement('div');
+        top.className = 'scene-clip-top';
         const handle = button('drag-handle', '⠿', 'Přetáhnout scénu');
+        const num = span('num', s.label);
+        const reorder = document.createElement('div');
+        reorder.className = 'reorder';
+        reorder.append(button('up', '◀', 'Posunout doleva'), button('down', '▶', 'Posunout doprava'));
+        top.append(handle, num, reorder);
+
         const main = document.createElement('button');
         main.type = 'button';
         main.className = 'scene-main';
-        const num = span('num', s.label);
         const heading = span('heading', s.heading);
-        main.append(num, heading);
+        main.append(heading);
         if (s.characters.length) main.append(span('chars', s.characters.join(', ')));
 
-        const reorder = document.createElement('div');
-        reorder.className = 'reorder';
-        reorder.append(button('up', '▲', 'Posunout nahoru'), button('down', '▼', 'Posunout dolů'));
-        li.append(handle, main, reorder);
+        li.append(top, main);
         return li;
       }),
     );

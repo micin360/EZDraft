@@ -2,7 +2,7 @@
 <html lang="cs">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>AIDraft</title>
   </head>
   <body data-page-size="a4" data-view="editor">
@@ -25,6 +25,7 @@
             <button class="btn ws" id="btn-view-bible" data-tool="workspaces" data-workspace="bible" data-action="viewBible" data-icon="book" aria-pressed="false" aria-keyshortcuts="Alt+4" title="Project Bible – postavy, lokace, rekvizity (Alt+4)"><span class="ws-label">Bible</span></button>
             <button class="btn ws" id="btn-view-schedule" data-tool="workspaces" data-workspace="schedule" data-action="viewSchedule" data-icon="clapper" aria-pressed="false" aria-keyshortcuts="Alt+5" title="Natáčecí plán a stripboard (Alt+5)"><span class="ws-label">Natáčení</span></button>
             <button class="btn ws" id="btn-view-budget" data-tool="workspaces" data-workspace="budget" data-action="viewBudget" data-icon="coins" aria-pressed="false" aria-keyshortcuts="Alt+6" title="Rozpočet produkce (Alt+6)"><span class="ws-label">Rozpočet</span></button>
+            <button class="btn ws" id="btn-view-export" data-tool="workspaces" data-workspace="export" data-action="viewExport" data-icon="export" aria-pressed="false" aria-keyshortcuts="Alt+7" title="Export (Alt+7)"><span class="ws-label">Export</span></button>
           </nav>
           <div class="group bar-end">
             <button class="btn icon-only" data-tool="history" data-action="undo" data-keep-focus data-icon="undo" aria-label="Zpět (Ctrl+Z)"></button>
@@ -35,7 +36,9 @@
           </div>
         </div>
         <div id="context-bar" class="bar bar-ctx" role="group" aria-label="Nástroje pracoviště">
-          <button class="btn icon-only" data-tool="sidebar" data-action="sidebar" data-keep-focus data-icon="sidebar" aria-label="Panel scén (Ctrl+\)"></button>
+          <button class="btn" id="btn-notes" data-tool="notes" data-action="notes" data-keep-focus aria-pressed="false" data-icon="note" aria-label="ScriptNotes (Ctrl+Shift+M přidá poznámku)">
+            ScriptNotes <span class="badge" id="notes-count" hidden>0</span>
+          </button>
           <div class="group" id="el-buttons" data-tool="elements" role="group" aria-label="Typ elementu"></div>
           <span class="spacer"></span>
           <div class="group" data-tool="zoom">
@@ -43,12 +46,6 @@
             <span id="zoom-label" class="zoom-label">100 %</span>
             <button class="btn icon-only" data-tool="zoom" data-action="zoomIn" data-keep-focus data-icon="plus" aria-label="Přiblížit (Ctrl+=)"></button>
           </div>
-          <button class="btn" id="btn-notes" data-tool="notes" data-action="notes" data-keep-focus aria-pressed="false" data-icon="note" aria-label="ScriptNotes (Ctrl+Shift+M přidá poznámku)">
-            ScriptNotes <span class="badge" id="notes-count" hidden>0</span>
-          </button>
-          <button class="btn" id="btn-breakdown" data-tool="breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" data-icon="list" aria-label="Rozpis scény – postavy, lokace a rekvizity scény">
-            Rozpis scény
-          </button>
           <button class="btn" id="btn-rev" data-tool="revisions" data-action="revisions" aria-pressed="false" aria-label="Revizní režim (barevné revize)">
             <span class="rev-dot" id="rev-dot"></span> <span id="rev-label">Revize</span>
           </button>
@@ -56,7 +53,9 @@
             <span id="lock-icon" class="icon-slot" data-icon="unlock"></span>Čísla scén
           </button>
           <button class="btn" data-tool="stats" data-action="stats" data-icon="chart">Statistiky</button>
-          <button class="btn primary" data-tool="print" data-action="print" data-icon="printer" aria-label="Export do PDF / tisk (Ctrl+P)">PDF</button>
+          <button class="btn" id="btn-breakdown" data-tool="breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" data-icon="list" aria-label="Rozpis scény – postavy, lokace a rekvizity scény">
+            Rozpis scény
+          </button>
         </div>
       </header>
 
@@ -68,6 +67,7 @@
 
       <div id="main">
         <aside id="sidebar" aria-label="Scény"></aside>
+        <aside id="notes-panel" aria-label="ScriptNotes" hidden></aside>
         <section class="views">
           <div id="editor-view" class="scroll">
             <div id="paper-wrap">
@@ -88,8 +88,16 @@
           <div id="bible-view" hidden></div>
           <div id="schedule-view" hidden></div>
           <div id="budget-view" hidden></div>
+          <div id="export-view" class="scroll" hidden>
+            <div class="export-wrap">
+              <div class="export-card">
+                <h2>Export</h2>
+                <p class="muted">Exportujte scénář do PDF nebo vytiskněte včetně titulní strany, revizí a poznámek.</p>
+                <button class="btn primary" data-action="print" data-icon="printer" aria-label="Export do PDF / tisk (Ctrl+P)">PDF</button>
+              </div>
+            </div>
+          </div>
         </section>
-        <aside id="notes-panel" aria-label="ScriptNotes" hidden></aside>
         <aside id="breakdown-panel" class="side-panel" aria-label="Rozpis scény" hidden></aside>
         <aside id="conflicts-panel" class="side-panel" aria-label="Konflikty sloučení" hidden></aside>
       </div>
@@ -102,6 +110,7 @@
 
       <footer id="statusbar">
         <button id="conflict-status" class="conflict-status" type="button" hidden></button>
+        <button class="btn icon-only" data-tool="sidebar" data-action="sidebar" data-keep-focus data-icon="sidebar" aria-label="Panel scén (Ctrl+\)"></button>
         <span class="st"><span class="st-k">Element</span> <b id="st-type">Scéna</b></span>
         <span class="st"><span class="st-k">Stran</span> <b id="st-pages">1</b></span>
         <span class="st"><span class="st-k">Scén</span> <b id="st-scenes">0</b></span>

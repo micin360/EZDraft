@@ -285,13 +285,18 @@ function startDrag(
     if (sc && !done) {
       const r = sc.getBoundingClientRect();
       const edge = 56;
-      let v = 0;
-      if (py < r.top + edge) v = -Math.min(20, Math.ceil((r.top + edge - py) / 3));
-      else if (py > r.bottom - edge) v = Math.min(20, Math.ceil((py - (r.bottom - edge)) / 3));
-      if (v) {
-        const before = sc.scrollTop;
-        sc.scrollTop += v;
-        if (sc.scrollTop !== before) placeAt(targetIndex());
+      let vx = 0;
+      let vy = 0;
+      if (px < r.left + edge) vx = -Math.min(20, Math.ceil((r.left + edge - px) / 3));
+      else if (px > r.right - edge) vx = Math.min(20, Math.ceil((px - (r.right - edge)) / 3));
+      if (py < r.top + edge) vy = -Math.min(20, Math.ceil((r.top + edge - py) / 3));
+      else if (py > r.bottom - edge) vy = Math.min(20, Math.ceil((py - (r.bottom - edge)) / 3));
+      if (vx || vy) {
+        const bx = sc.scrollLeft;
+        const by = sc.scrollTop;
+        if (vx) sc.scrollLeft += vx;
+        if (vy) sc.scrollTop += vy;
+        if (sc.scrollLeft !== bx || sc.scrollTop !== by) placeAt(targetIndex());
       }
     }
     if (!done) raf = requestAnimationFrame(tick);

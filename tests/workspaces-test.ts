@@ -27,15 +27,15 @@ const eq = (name: string, a: unknown, b: unknown) => {
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
 
-const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 'schedule', 'budget'];
+const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 'schedule', 'budget', 'export'];
 
 // ---- registry
 {
   // The ids are the `view` sent with presence: other clients read them, never rename.
-  eq('workspace ids and order are fixed', WORKSPACES.map((w) => w.id), ['editor', 'board', 'beats', 'bible', 'schedule', 'budget']);
-  eq('labels', WORKSPACES.map((w) => w.label), ['Editor', 'Nástěnka', 'Beat Board', 'Bible', 'Natáčení', 'Rozpočet']);
-  eq('Alt+key = position', WORKSPACES.map((w) => w.key), [1, 2, 3, 4, 5, 6]);
-  eq('actions are unique', new Set(WORKSPACES.map((w) => w.action)).size, 6);
+  eq('workspace ids and order are fixed', WORKSPACES.map((w) => w.id), ['editor', 'board', 'beats', 'bible', 'schedule', 'budget', 'export']);
+  eq('labels', WORKSPACES.map((w) => w.label), ['Editor', 'Nástěnka', 'Beat Board', 'Bible', 'Natáčení', 'Rozpočet', 'Export']);
+  eq('Alt+key = position', WORKSPACES.map((w) => w.key), [1, 2, 3, 4, 5, 6, 7]);
+  eq('actions are unique', new Set(WORKSPACES.map((w) => w.action)).size, 7);
   eq('isWorkspaceId', [isWorkspaceId('bible'), isWorkspaceId('beats+script'), isWorkspaceId(undefined), isWorkspaceId('toString')], [true, false, false, false]);
   eq('label of an untrusted value', [workspaceLabel('schedule'), workspaceLabel('nope'), workspaceLabel(42)], ['Natáčení', null, null]);
   eq('tool ids are unique', new Set(TOOLS.map((t) => t.id)).size, TOOLS.length);
@@ -52,7 +52,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq(
     'history owner: Nástěnka undoes through the editor (deleting / moving scenes), the Beat Board alone has its own',
     LAYOUTS.map(historyOwner),
-    ['editor', 'editor', 'beatBoard', 'editor', null, null, null],
+    ['editor', 'editor', 'beatBoard', 'editor', null, null, null, null],
   );
 }
 
@@ -62,28 +62,27 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     const s = toolState(t, l);
     return s.visible ? (s.enabled ? 'V' : 'Z') : '-';
   };
-  //                                  editor board beats b+s bible sched budget
+  //                                  editor board beats b+s bible sched budget export
   const table: Record<ToolId, string> = {
-    hub: '                            V V V V V V V',
-    file: '                           V V V V V V V',
-    workspaces: '                     V V V V V V V',
-    history: '                        V V V V Z Z Z',
-    sidebar: '                        V V V V - - -',
-    elements: '                       V - - V - - -',
-    zoom: '                           V - - V - - -',
-    notes: '                          V - - V - - -',
-    breakdown: '                      V - - V - - -',
-    revisions: '                      V - - V - - -',
-    sceneLock: '                      V - - V - - -',
-    stats: '                          V - - V - - -',
-    print: '                          V V - V - - -',
+    hub: '                            V V V V V V V V',
+    file: '                           V V V V V V V V',
+    workspaces: '                     V V V V V V V V',
+    history: '                        V V V V Z Z Z Z',
+    sidebar: '                        V V V V - - - -',
+    elements: '                       V - - V - - - -',
+    zoom: '                           V - - V - - - -',
+    notes: '                          V - - V - - - -',
+    breakdown: '                      V - - V - - - -',
+    revisions: '                      V - - V - - - -',
+    sceneLock: '                      V - - V - - - -',
+    stats: '                          V - - V - - - -',
   };
   eq('the table covers every tool', Object.keys(table).sort(), TOOLS.map((t) => t.id).sort());
   for (const t of TOOLS) {
     eq(`tool "${t.id}" per layout`, LAYOUTS.map((l) => code(t.id, l)).join(' '), table[t.id].trim());
   }
   eq('global bar always visible', LAYOUTS.every((l) => barVisible('global', l)), true);
-  eq('context bar only where it has a tool', LAYOUTS.filter((l) => barVisible('context', l)), ['editor', 'board', 'beats', 'beats+script']);
+  eq('context bar only where it has a tool', LAYOUTS.filter((l) => barVisible('context', l)), ['editor', 'beats+script']);
 }
 
 // ---- Alt+1–6
@@ -98,9 +97,9 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     ...mods,
   });
   eq(
-    'Alt+Digit1–6 → the workspaces in order',
-    [1, 2, 3, 4, 5, 6].map((n) => workspaceForKey(key(`Digit${n}`))),
-    ['editor', 'board', 'beats', 'bible', 'schedule', 'budget'],
+    'Alt+Digit1–7 → the workspaces in order',
+    [1, 2, 3, 4, 5, 6, 7].map((n) => workspaceForKey(key(`Digit${n}`))),
+    ['editor', 'board', 'beats', 'bible', 'schedule', 'budget', 'export'],
   );
   // Czech layout: the digit row gives "+ěščřž" – the physical key decides.
   eq('by the physical key, not the character', workspaceForKey({ ...key('Digit2'), key: 'ě' } as KeyLike), 'board');
@@ -110,7 +109,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('with Shift / ⌘', [workspaceForKey(key('Digit1', { shiftKey: true })), workspaceForKey(key('Digit1', { metaKey: true }))], [null, null]);
   eq('Ctrl+digit without Alt stays the element type', workspaceForKey(key('Digit1', { altKey: false, ctrlKey: true })), null);
   eq('a digit without Alt', workspaceForKey(key('Digit1', { altKey: false })), null);
-  eq('outside 1–6', ['Digit0', 'Digit7', 'Digit9', 'AltLeft', 'KeyE'].map((c) => workspaceForKey(key(c))), [null, null, null, null, null]);
+  eq('outside 1–7', ['Digit0', 'Digit8', 'Digit9', 'AltLeft', 'KeyE'].map((c) => workspaceForKey(key(c))), [null, null, null, null, null]);
   eq('a held key does not repeat the switch', workspaceForKey(key('Digit2', { repeat: true })), null);
   eq('IME composition', workspaceForKey(key('Digit2', { isComposing: true })), null);
   eq('no getModifierState (plain object) still works', workspaceForKey({ code: 'Digit4', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }), 'bible');
@@ -177,10 +176,17 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('the toolbar has buttons', buttons.length > 15, true);
   eq('every toolbar button names its tool (data-tool)', buttons.filter((b) => !/\bdata-tool="/.test(b)), []);
 
+  const statusHtml = html.slice(html.indexOf('<footer id="statusbar">'), html.indexOf('</footer>'));
   const tagged = [...head.matchAll(/data-tool="([\w]+)"/g)].map((m) => ({ id: m[1], at: m.index! }));
+  const statusTagged = [...statusHtml.matchAll(/data-tool="([\w]+)"/g)].map((m) => m[1]);
   const ids = new Set(TOOLS.map((t) => t.id as string));
-  eq('every data-tool is a registry tool', tagged.filter((t) => !ids.has(t.id)).map((t) => t.id), []);
-  eq('every registry tool is in index.html', [...ids].filter((id) => !tagged.some((t) => t.id === id)), []);
+  const headIds = new Set(TOOLS.filter((t) => t.bar !== 'status').map((t) => t.id as string));
+  const statusIds = new Set(TOOLS.filter((t) => t.bar === 'status').map((t) => t.id as string));
+  eq('every data-tool is a registry tool', [...tagged.map((t) => t.id), ...statusTagged].filter((id) => !ids.has(id)), []);
+  eq('every registry tool is in index.html', [
+    ...[...headIds].filter((id) => !tagged.some((t) => t.id === id)),
+    ...[...statusIds].filter((id) => !statusTagged.includes(id)),
+  ], []);
   eq(
     'each tool sits in its own bar',
     tagged.filter((t) => (TOOLS.find((x) => x.id === t.id)!.bar === 'global') !== (t.at < c)).map((t) => t.id),

@@ -6,7 +6,7 @@
  * Keep to ES2021 here (the app build target): no `.at()`, no `Object.hasOwn`.
  */
 
-export type WorkspaceId = 'editor' | 'board' | 'beats' | 'bible' | 'schedule' | 'budget';
+export type WorkspaceId = 'editor' | 'board' | 'beats' | 'bible' | 'schedule' | 'budget' | 'export';
 export type View = WorkspaceId;
 
 export interface Workspace {
@@ -26,6 +26,7 @@ export const WORKSPACES: readonly Workspace[] = [
   { id: 'bible', label: 'Bible', action: 'viewBible', key: 4 },
   { id: 'schedule', label: 'Natáčení', action: 'viewSchedule', key: 5 },
   { id: 'budget', label: 'Rozpočet', action: 'viewBudget', key: 6 },
+  { id: 'export', label: 'Export', action: 'viewExport', key: 7 },
 ];
 
 export function isWorkspaceId(v: unknown): v is WorkspaceId {
@@ -61,7 +62,7 @@ export function historyOwner(l: Layout): 'editor' | 'beatBoard' | null {
   return null;
 }
 
-export type Bar = 'global' | 'context';
+export type Bar = 'global' | 'context' | 'status';
 type Where = 'all' | readonly Layout[];
 interface ToolDef {
   readonly id: string;
@@ -80,7 +81,7 @@ export const TOOLS = [
   { id: 'file', bar: 'global', show: 'all' },
   { id: 'workspaces', bar: 'global', show: 'all' },
   { id: 'history', bar: 'global', show: 'all', enable: ['editor', 'board', 'beats', 'beats+script'] },
-  { id: 'sidebar', bar: 'context', show: ['editor', 'board', 'beats', 'beats+script'] },
+  { id: 'sidebar', bar: 'status', show: ['editor', 'board', 'beats', 'beats+script'] },
   { id: 'elements', bar: 'context', show: SCRIPT },
   { id: 'zoom', bar: 'context', show: SCRIPT },
   { id: 'notes', bar: 'context', show: SCRIPT },
@@ -88,7 +89,6 @@ export const TOOLS = [
   { id: 'revisions', bar: 'context', show: SCRIPT },
   { id: 'sceneLock', bar: 'context', show: SCRIPT },
   { id: 'stats', bar: 'context', show: SCRIPT },
-  { id: 'print', bar: 'context', show: ['editor', 'board', 'beats+script'] },
 ] as const satisfies readonly ToolDef[];
 
 export type ToolId = (typeof TOOLS)[number]['id'];
@@ -143,7 +143,7 @@ export interface KeyContext {
  * a held key or IME composition.
  */
 export function workspaceForKey(e: KeyLike, ctx: KeyContext = {}): WorkspaceId | null {
-  const m = /^Digit([1-6])$/.exec(e.code);
+  const m = /^Digit([1-7])$/.exec(e.code);
   if (!m || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return null;
   if (e.repeat || e.isComposing) return null;
   if (e.getModifierState && e.getModifierState('AltGraph')) return null;
