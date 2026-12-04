@@ -3,12 +3,14 @@
 // with the real ProjectStore and WindowBackups.
 import { newProject, normalizeProject, Project } from './types';
 import { parseFountain } from './fountain';
+import { looksLikeCausality, parseCausality } from './causality';
 import { isTauri, OpenedFile } from './fileio';
 import { currentAccount, legacyOwner } from './local/db';
-import { DeviceUnreadable, Location, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
+import { DeviceUnreadable, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
 import { BackupData, Taken, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
+import { rememberNetworkDir } from './network';
 
 // ------------------------------------------------------------------ openings (F8, D-040)
 
@@ -556,8 +558,18 @@ export class ProjectOpener {
   }
 
   /** A new project from a template. False when not created here (cancelled, overtaken). */
-  async newProject(p: Project, name: string, where: 'local' | 'drive'): Promise<boolean> {
+  async newProject(p: Project, name: string, where: NewProjectTarget): Promise<boolean> {
     const { store } = this.h;
+    // A network project asks for its folder before anything is switched: cancelling changes nothing.
+    let networkParent: string | null = null;
+    if (where === 'network') {
+      if (!isTauri()) {
+        this.h.notify('Síťovou složku lze vybrat jen v desktopové aplikaci.');
+        return false;
+      }
+      networkParent = await store.pickFolder('Vyberte složku na síti pro nový projekt');
+      if (!networkParent) return false;
+    }
     if (!(await this.h.beforeSwitch())) return false;
     const o = this.h.attempts.begin();
     try {
@@ -571,7 +583,10 @@ export class ProjectOpener {
     }
     try {
       if (where === 'drive') await store.createDrive(name, o.still);
-      else if (isTauri()) await store.createLocal(name, undefined, o.still);
+      else if (where === 'network') {
+        await store.createLocal(name, networkParent ?? undefined, o.still);
+        if (networkParent) rememberNetworkDir(networkParent);
+      } else if (isTauri()) await store.createLocal(name, undefined, o.still);
       else store.set({ kind: 'memory' }, name);
     } catch (e) {
       if (this.h.attempts.overtaken(o, e)) return false;
@@ -601,11 +616,21 @@ export class ProjectOpener {
     }
   }
 
-  /** Loads a JSON project or imports a Fountain screenplay (imports get their own project folder). */
+  /** Loads a JSON project, imports a Fountain screenplay, or imports a Causality (.cau) project. */
   async loadContent(f: OpenedFile, o: OpenAttempt) {
     const { store } = this.h;
+    const isCausality = looksLikeCausality(f.name, f.content);
     const isJson = /\.json$/i.test(f.name) || f.content.trimStart().startsWith('{');
-    if (isJson) {
+    if (isCausality) {
+      const { meta, blocks } = parseCausality(f.content);
+      const p = newProject(blocks);
+      p.meta = { ...p.meta, ...meta };
+      const name = sanitizeName(meta.title || projectNameFromFile(f.name));
+      store.set({ kind: 'memory' }, name); // an import: never bound to the .cau file
+      this.h.load(p);
+      if (isTauri()) await store.createLocal(name, undefined, o.still);
+      else store.set({ kind: 'memory' }, name);
+    } else if (isJson) {
       this.h.load(normalizeProject(JSON.parse(f.content)));
       // Only a project file binds the store when it is opened (.txt / .fountain with a project
       // inside don't): anything else must not stay bound to the previously open file.

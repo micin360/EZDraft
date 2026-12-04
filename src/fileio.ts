@@ -15,7 +15,7 @@ export interface OpenedFile {
 
 export const baseName = (p: string): string => p.split(/[\\/]/).pop() || p;
 
-const OPEN_FILTERS = [{ name: 'Scénáře (Fountain, AIDraft)', extensions: ['fountain', 'json', 'txt'] }];
+const OPEN_FILTERS = [{ name: 'Scénáře (AIDraft, Fountain, Causality)', extensions: ['json', 'fountain', 'txt', 'cau'] }];
 
 function saveFilters(kind: FileKind) {
   const json = { name: 'Projekt AIDraft (.json)', extensions: ['json'] };
@@ -35,7 +35,7 @@ export async function openScript(): Promise<OpenedFile | null> {
   return new Promise((resolve) => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = '.fountain,.json,.txt,text/plain,application/json';
+    input.accept = '.fountain,.json,.txt,.cau,text/plain,application/json';
     input.addEventListener('change', async () => {
       const f = input.files?.[0];
       resolve(f ? { path: null, name: f.name, content: await f.text() } : null);
