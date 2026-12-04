@@ -7,11 +7,12 @@ import type { CloudController } from './cloud/controller';
 import { DriveFile, fileTitle, listDriveProjects } from './cloud/drive';
 import type { CloudProjectInfo } from './cloud/firestore';
 import { DriveAuthError } from './cloud/auth';
-import type { LocalProject, ProjectStore } from './store';
+import type { LocalProject, NewProjectTarget, ProjectStore } from './store';
 import { RecentFile, TemplateId, TEMPLATES } from './templates';
 import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
 import type { BackupInfo } from './local/backup';
+import { networkDirs } from './network';
 
 export interface HubHost {
   cloud: CloudController;
@@ -20,7 +21,7 @@ export interface HubHost {
   continueCurrent(): void;
   /** The device's settings (D-067). */
   openSettings(): void;
-  newProject(template: TemplateId, title: string, where: 'local' | 'drive'): Promise<void>;
+  newProject(template: TemplateId, title: string, where: NewProjectTarget): Promise<void>;
   openFile(): Promise<void>;
   openLocal(p: LocalProject): Promise<void>;
   openDrive(f: DriveFile): Promise<void>;
@@ -44,6 +45,15 @@ export interface HubHost {
 
 type Rescued = { pid: string; title: string; at: number };
 
+/** Header filters of the project lists (not the storage choice of a new project). */
+type HubFilter = 'all' | 'local' | 'network' | 'cloud';
+const FILTERS: { id: HubFilter; label: string }[] = [
+  { id: 'all', label: 'Všechno' },
+  { id: 'local', label: 'Lokální' },
+  { id: 'network', label: 'Network' },
+  { id: 'cloud', label: 'Cloud' },
+];
+
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -64,7 +74,10 @@ export class ProjectsHub {
   private root: HTMLElement;
   private body: HTMLElement;
   private query = '';
+  private filter: HubFilter = 'all';
   private local: LocalProject[] = [];
+  private network: LocalProject[] = [];
+  private netDirs = networkDirs();
   private drive: DriveFile[] | null = null;
   private shared: CloudProjectInfo[] = [];
   private backups: BackupInfo[] = [];
@@ -77,7 +90,7 @@ export class ProjectsHub {
   private driveError: string | null = null;
   private loading = false;
   private template: TemplateId = 'film';
-  private target: 'local' | 'drive' = 'local';
+  private target: NewProjectTarget = 'local';
   visible = false;
 
   constructor(private host: HubHost) {
@@ -103,6 +116,7 @@ export class ProjectsHub {
     this.visible = true;
     this.root.hidden = false;
     document.body.classList.add('hub-open');
+    this.netDirs = networkDirs();
     this.render();
     void this.reload();
     requestAnimationFrame(() => this.root.querySelector<HTMLElement>('.hub-primary')?.focus());
@@ -118,7 +132,7 @@ export class ProjectsHub {
     const c = this.host.cloud;
     this.loading = true;
     this.render();
-    const [local, drive, shared, backups, rescued] = await Promise.all([
+    const [local, drive, shared, backups, rescued, network] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
       c.hasDrive
         ? listDriveProjects().catch((e) => {
@@ -129,9 +143,15 @@ export class ProjectsHub {
       c.listShared().catch(() => [] as CloudProjectInfo[]),
       this.host.backups().catch(() => [] as BackupInfo[]),
       c.listRescued().catch(() => [] as Rescued[]),
+      this.netDirs.length
+        ? Promise.all(this.netDirs.map((d) => this.host.store.listLocal(d).catch(() => [] as LocalProject[]))).then((x) =>
+            x.flat().sort((a, b) => b.modified - a.modified),
+          )
+        : Promise.resolve([] as LocalProject[]),
     ]);
     if (drive) this.driveError = null;
     this.local = local;
+    this.network = network;
     this.drive = drive;
     this.shared = shared;
     this.backups = backups;
@@ -148,7 +168,7 @@ export class ProjectsHub {
 
     const head = h('header', 'hub-head');
     const brand = h('div', 'hub-brand');
-    brand.append(h('strong', '', 'AIDraft'), h('span', 'muted', 'Projekty'));
+    brand.append(h('strong', '', 'EZDraft'), h('span', 'muted', 'Projekty'));
     const acct = h('div', 'hub-account');
     const gear = btn('btn icon', '⚙');
     gear.setAttribute('aria-label', 'Nastavení');
@@ -175,7 +195,19 @@ export class ProjectsHub {
         acct.append(s);
       }
     }
-    head.append(brand, acct);
+    const nav = h('nav', 'hub-seg hub-nav');
+    nav.setAttribute('aria-label', 'Filtr projektů');
+    for (const f of FILTERS) {
+      const b = btn('hub-seg-btn', f.label);
+      b.setAttribute('aria-pressed', String(this.filter === f.id));
+      b.addEventListener('click', () => {
+        this.filter = f.id;
+        for (const x of Array.from(nav.children)) x.setAttribute('aria-pressed', String(x === b));
+        this.renderLists();
+      });
+      nav.append(b);
+    }
+    head.append(brand, nav, acct);
     parts.push(head);
 
     const top = h('div', 'hub-top');
@@ -209,16 +241,26 @@ export class ProjectsHub {
     create.append(tpl);
     const row = h('div', 'hub-row');
     const where = h('div', 'hub-seg');
-    const options: ['local' | 'drive', string, boolean][] = [
-      ['local', '💻 V počítači', this.host.isDesktop()],
-      ['drive', '☁ Na Google Disku', c.hasDrive],
+    const options: [NewProjectTarget, string, boolean][] = [
+      ['local', 'Lokální', true],
+      ['network', 'Network', this.host.isDesktop()],
+      ['drive', 'Cloud', c.hasDrive],
     ];
-    if (!options.find(([v, , ok]) => v === this.target && ok)) this.target = this.host.isDesktop() ? 'local' : c.hasDrive ? 'drive' : 'local';
+    if (!options.find(([v, , ok]) => v === this.target && ok)) this.target = 'local';
+    const titles: Record<NewProjectTarget, string> = {
+      local: 'Dokumenty › AIDraft › <název projektu>',
+      network: 'Vyberete složku na síti (např. sdílený disk)',
+      drive: 'Google Disk › AIDraft › <název projektu>',
+    };
     for (const [v, label, ok] of options) {
       const b = btn('hub-seg-btn', label);
       b.disabled = !ok;
       b.setAttribute('aria-pressed', String(this.target === v));
-      b.title = v === 'local' ? 'Dokumenty › AIDraft › <název projektu>' : 'Google Disk › AIDraft › <název projektu>';
+      b.title = ok
+        ? titles[v]
+        : v === 'drive'
+          ? 'Nejprve se přihlaste účtem Google s přístupem na Disk'
+          : 'Síťovou složku lze vybrat v desktopové aplikaci';
       b.addEventListener('click', () => {
         this.target = v;
         for (const x of Array.from(where.children)) x.setAttribute('aria-pressed', String(x === b));
@@ -275,33 +317,89 @@ export class ProjectsHub {
     return sec;
   }
 
+  /** A list panel: a card like „Pokračovat“, where the detected projects are listed. */
+  private panel(title: string, cards: HTMLElement[], empty?: string): HTMLElement {
+    const panel = h('div', 'hub-card hub-continue');
+    panel.append(h('h2', 'hub-title', title));
+    if (!cards.length && empty) panel.append(h('p', 'muted', empty));
+    if (cards.length) {
+      const grid = h('div', 'hub-grid');
+      grid.append(...cards);
+      panel.append(grid);
+    }
+    return panel;
+  }
+
   private renderLists() {
     const lists = this.body.querySelector<HTMLElement>('.hub-lists');
     if (!lists) return;
     const c = this.host.cloud;
     const store = this.host.store;
     const out: HTMLElement[] = [];
+    const showLocal = this.filter === 'all' || this.filter === 'local';
+    const showNetwork = this.filter === 'all' || this.filter === 'network';
+    const showCloud = this.filter === 'all' || this.filter === 'cloud';
 
-    // Unsaved backups of windows that ended (D-073): first, never filtered by the search – data first.
+    // Unsaved backups of windows that ended (D-073): first, never filtered by the search or the tabs – data first.
     if (this.backups.length) out.push(this.backupSection());
     // Kept when a colleague's sharing ended (#60): next to the backups, never filtered either.
     if (this.rescued.length) out.push(this.rescuedSection());
 
-    // In the computer
-    if (this.host.isDesktop()) {
-      const cards = this.local
+    // The „Všechno“ view: one heading above all the lists.
+    if (this.filter === 'all') {
+      const all = this.panel('Všechno', [], 'Všechny projekty na jednom místě');
+      all.classList.add('hub-all');
+      out.push(all);
+    }
+
+    // Local disk (Documents/AIDraft)
+    if (showLocal && (this.host.isDesktop() || this.filter === 'local')) {
+      const cards: HTMLElement[] = this.host.isDesktop()
+        ? this.local
+            .filter((p) => this.matches(p.name))
+            .map((p) => {
+              const isOpen = store.loc.kind === 'local' && store.loc.dir === p.dir;
+              return this.card(p.name, `${formatDate(new Date(p.modified).toISOString())}${isOpen ? ' · otevřený' : ''}`, () =>
+                isOpen ? this.host.continueCurrent() : void this.host.openLocal(p),
+              );
+            })
+        : [];
+      const empty = !this.host.isDesktop()
+        ? 'Projekty v počítači jsou dostupné v desktopové aplikaci.'
+        : this.loading
+          ? 'Načítám…'
+          : this.query
+            ? 'Nic nenalezeno.'
+            : 'Zatím žádné projekty.';
+      out.push(this.panel('Lokální (Dokumenty › AIDraft)', cards, empty));
+    }
+
+    // Network folders (chosen when a network project was created)
+    if (showNetwork && (this.filter === 'network' || this.network.length)) {
+      const cards = this.network
         .filter((p) => this.matches(p.name))
         .map((p) => {
           const isOpen = store.loc.kind === 'local' && store.loc.dir === p.dir;
-          return this.card(p.name, `${formatDate(new Date(p.modified).toISOString())}${isOpen ? ' · otevřený' : ''}`, () =>
-            isOpen ? this.host.continueCurrent() : void this.host.openLocal(p),
+          return this.card(
+            p.name,
+            `${formatDate(new Date(p.modified).toISOString())} · ${p.dir}${isOpen ? ' · otevřený' : ''}`,
+            () => (isOpen ? this.host.continueCurrent() : void this.host.openLocal(p)),
           );
         });
-      out.push(this.section('V počítači (Dokumenty › AIDraft)', cards, this.loading ? 'Načítám…' : this.query ? 'Nic nenalezeno.' : 'Zatím žádné projekty.'));
+      const empty = !this.host.isDesktop()
+        ? 'Síťové složky jsou dostupné v desktopové aplikaci.'
+        : this.loading
+          ? 'Načítám…'
+          : this.query
+            ? 'Nic nenalezeno.'
+            : this.netDirs.length
+              ? 'V síťových složkách nejsou žádné projekty.'
+              : 'Zatím žádné projekty na síti. Nový projekt uložte do síťové složky přes tab Network u „Nový projekt“.';
+      out.push(this.panel('Na síti', cards, empty));
     }
 
-    // Google Drive
-    if (c.configured) {
+    // Google Drive (Cloud)
+    if (showCloud && c.configured) {
       let empty = '';
       let cards: HTMLElement[] = [];
       if (!c.user) empty = 'Po přihlášení účtem Google sem můžete projekty ukládat (Soubor → Uložit jako → Uložit na Google Disk).';
@@ -312,12 +410,20 @@ export class ProjectsHub {
         cards = this.drive.filter((f) => this.matches(fileTitle(f.name))).map((f) => this.driveCard(f));
         if (!cards.length) empty = this.query ? 'Nic nenalezeno.' : 'Zatím žádné projekty na Disku.';
       }
-      out.push(this.section('Na Google Disku', cards, empty));
+      out.push(this.panel('Cloud (Google Disk)', cards, empty));
+    } else if (showCloud && this.filter === 'cloud') {
+      out.push(
+        this.panel(
+          'Cloud (Google Disk)',
+          [],
+          'Cloud není nakonfigurovaný. Doplňte Firebase a Google OAuth do .env.local, nebo projekty ukládejte lokálně.',
+        ),
+      );
     }
 
     // Shared with me
     const shared = this.shared.filter((p) => this.matches(p.title));
-    if (shared.length) {
+    if (showCloud && shared.length) {
       out.push(
         this.section(
           'Sdíleno se mnou',
@@ -334,9 +440,9 @@ export class ProjectsHub {
       );
     }
 
-    // Other recent files (outside Documents/AIDraft)
-    if (this.host.isDesktop()) {
-      const known = new Set(this.local.map((p) => p.dir));
+    // Other recent files (outside Documents/AIDraft and the network folders)
+    if (this.host.isDesktop() && (this.filter === 'all' || this.filter === 'local')) {
+      const known = new Set([...this.local, ...this.network].map((p) => p.dir));
       const recent = this.host.recent().filter((r) => this.matches(r.name) && ![...known].some((d) => r.path.startsWith(d)));
       if (recent.length) {
         out.push(

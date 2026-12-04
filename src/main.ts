@@ -35,7 +35,7 @@ import { revisionColor } from './types';
 import { CloudController } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { FileDamaged, LOCKED_MSG, ProjectStore, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
+import { FileDamaged, LOCKED_MSG, NewProjectTarget, ProjectStore, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -58,6 +58,8 @@ applyIcons();
 
 const ZOOM_KEY = 'aidraft.zoom';
 const SPLIT_KEY = 'aidraft.split';
+/** Colours for new plot lines; the first one not used yet is picked. */
+const PLOT_COLORS = ['#d6409f', '#e5734d', '#3e8ef7', '#46a758', '#f5a524', '#8e4ec6', '#12a594', '#e5484d', '#3e63dd', '#30a46c'];
 
 
 const state = {
@@ -96,18 +98,17 @@ const editor = new ScriptEditor($('#script'), {
 
 const sidebar = new Sidebar($('#sidebar'), {
   select: (id) => {
-    showView('editor');
-    editor.focusBlock(id);
+    openSceneEnd(id);
   },
   move: (from, to) => moveScenes(from, to),
   remove: (index) => void removeScene(index),
+  insert: (index) => insertSceneAt(index),
 });
 
 const board = new Board($('#board-view'), {
   remove: (index) => void removeScene(index),
   open: (id) => {
-    showView('editor');
-    editor.focusBlock(id);
+    openSceneEnd(id);
   },
   move: (from, to) => moveScenes(from, to),
   synopsis: (id, text) => {
@@ -130,6 +131,39 @@ const board = new Board($('#board-view'), {
     setDirty(true);
     scheduleRefresh();
   },
+  addPlotLine: () => {
+    if (refused()) return '';
+    const plot = state.project.plotLines;
+    const used = new Set(plot.map((p) => p.color.toLowerCase()));
+    const color = PLOT_COLORS.find((c) => !used.has(c.toLowerCase())) ?? `hsl(${(plot.length * 47) % 360} 65% 55%)`;
+    const line = { id: uid(), name: 'Nová linka', color };
+    plot.push(line);
+    setDirty(true);
+    board.render(state.scenes, state.project.plotLines);
+    scheduleRefresh();
+    return line.id;
+  },
+  removePlotLine: (id) => {
+    if (refused()) return;
+    const plot = state.project.plotLines;
+    const i = plot.findIndex((p) => p.id === id);
+    if (i < 0) return;
+    plot.splice(i, 1);
+    // Scenes keep their text; only the (now missing) plot-line colour is dropped.
+    for (const b of editor.getBlocks()) if (b.color === id) editor.setMeta(b.id, { color: '' });
+    setDirty(true);
+    refresh();
+    board.render(state.scenes, state.project.plotLines);
+  },
+  setPlotLineColor: (id, color) => {
+    if (refused()) return;
+    const pl = state.project.plotLines.find((p) => p.id === id);
+    if (!pl || pl.color === color) return;
+    pl.color = color;
+    setDirty(true);
+    board.render(state.scenes, state.project.plotLines);
+    scheduleRefresh();
+  },
 });
 
 const beatBoard = new BeatBoard($('#beat-view'), {
@@ -139,7 +173,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
   },
   openScene: (id) => {
     if (!state.split) showView('editor');
-    editor.focusBlock(id);
+    focusSceneEnd(id);
   },
   exportTeam: () => void cmdExportTeam(),
   toggleSplit: () => setSplit(!state.split),
@@ -205,10 +239,7 @@ const bibleView = new BibleView($('#bible-view'), {
     scheduleAutosave();
     breakdown.refresh(true);
   },
-  openScene: (id) => {
-    showView('editor');
-    editor.focusBlock(id);
-  },
+  openScene: (id) => openSceneEnd(id),
   readOnly: isReadOnly,
 });
 
@@ -219,10 +250,7 @@ const stripboard = new Stripboard($('#schedule-view'), {
     setDirty(true);
     scheduleAutosave();
   },
-  openScene: (id) => {
-    showView('editor');
-    editor.focusBlock(id);
-  },
+  openScene: (id) => openSceneEnd(id),
   readOnly: isReadOnly,
   exportPdf: (dayId) => {
     refresh();
@@ -1066,7 +1094,7 @@ function cmdNew() {
   requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.hub-new .hub-input')?.focus());
 }
 
-async function newFromTemplate(template: TemplateId, title: string, where: 'local' | 'drive') {
+async function newFromTemplate(template: TemplateId, title: string, where: NewProjectTarget) {
   if (!(await opener.newProject(templateProject(template, title), sanitizeName(title || 'Bez názvu'), where))) return;
   showView('editor');
   editor.focusStart();
@@ -1093,7 +1121,7 @@ async function trashDrive(f: DriveFile): Promise<boolean> {
   }
 }
 
-/** Soubor → Otevřít… (a project .json, or a .fountain to import). */
+/** Soubor → Otevřít… (a project .json, or a .fountain / .cau screenplay to import). */
 async function cmdOpen() {
   try {
     if (isTauri()) {
@@ -1108,7 +1136,7 @@ async function cmdOpen() {
         multiple: false,
         directory: false,
         defaultPath,
-        filters: [{ name: 'Projekty a scénáře (AIDraft, Fountain)', extensions: ['json', 'fountain', 'txt'] }],
+        filters: [{ name: 'Projekty a scénáře (AIDraft, Fountain, Causality)', extensions: ['json', 'fountain', 'txt', 'cau'] }],
       });
       if (!path || typeof path !== 'string') return;
       await openFromPath(path);
@@ -1334,13 +1362,52 @@ $<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
   }, 50);
 });
 
+/** Opens a scene in the editor with the caret at the end of its last block (not just the heading). */
+function openSceneEnd(id: string) {
+  showView('editor');
+  focusSceneEnd(id);
+}
+
+/** Puts the caret at the end of a scene's last block (the editor must be visible). */
+function focusSceneEnd(id: string) {
+  const scene = state.scenes.find((s) => s.id === id);
+  const blocks = editor.getBlocks();
+  const lastId = scene ? blocks[scene.end - 1]?.id : null;
+  editor.focusBlockEnd(lastId ?? id);
+}
+
+/** Inserts a new empty scene before scene `index` (or after the last one). */
+function insertSceneAt(index: number) {
+  if (refused()) return;
+  const blocks = editor.getBlocks();
+  const at = state.scenes[index]?.start ?? blocks.length;
+  const id = uid();
+  editor.replaceBlocks([
+    ...blocks.slice(0, at),
+    { id, type: 'scene', text: '' },
+    { id: uid(), type: 'action', text: '' },
+    ...blocks.slice(at),
+  ]);
+  if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
+  refresh();
+  // The caret goes into the new heading, ready for "INT. …".
+  editor.focusBlockEnd(id);
+}
+
 function moveScenes(from: number, to: number) {
   if (refused()) return;
   const blocks = editor.getBlocks();
+  const caretId = blocks[state.caretIndex]?.id;
   const moved = moveScene(blocks, from, to);
   if (moved === blocks) return;
+  // The caret (and the sidebar's active scene) follows the same content to its new position.
+  if (caretId) {
+    const at = moved.findIndex((b) => b.id === caretId);
+    if (at >= 0) state.caretIndex = at;
+  }
   editor.replaceBlocks(moved);
   refresh();
+  if (state.view === 'editor' && caretId) editor.focusBlockEnd(caretId);
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 

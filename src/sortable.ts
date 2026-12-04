@@ -15,12 +15,14 @@ export interface SortableOptions {
   handle?: string;
   /** Elements inside an item that must keep their own behaviour (inputs, buttons…). */
   ignore?: string;
-  /** 'list' = vertical list, 'grid' = wrapping grid of cards. */
-  layout: 'list' | 'grid';
+  /** 'list' = vertical list, 'row' = horizontal list, 'grid' = wrapping grid of cards. */
+  layout: 'list' | 'row' | 'grid';
   /** Scrollable ancestor that auto-scrolls while dragging near its edges. */
   scroller?: HTMLElement;
   /** Positions are indices within the rendered items; `toPos` is the final position. */
   onDrop(fromPos: number, toPos: number): void;
+  /** Called once the drag really starts (after the threshold / long-press). */
+  onStart?(fromPos: number, touch: boolean): void;
   /** Touch long-press released without moving (the touch equivalent of a right click). */
   onPress?(pos: number, x: number, y: number): void;
 }
@@ -170,6 +172,7 @@ function startDrag(
   const ph = document.createElement(item.tagName);
   ph.className = 'sort-placeholder';
   ph.style.height = `${rect.height}px`;
+  if (opts.layout === 'row') ph.style.width = `${rect.width}px`;
   container.insertBefore(ph, item);
 
   // Lift the item out of the flow; it now follows the pointer.
@@ -188,6 +191,9 @@ function startDrag(
   container.dataset.sorting = '1';
   document.body.classList.add('is-sorting');
   activeDrag = true;
+  // The owner can highlight / open the dragged item now; touch is skipped so the editor
+  // keyboard doesn't pop up in the middle of a long-press drag.
+  opts.onStart?.(from, touch);
 
   const lift = opts.layout === 'grid' ? ' rotate(1.5deg) scale(1.04)' : ' scale(1.03)';
   let px = x0;
@@ -232,6 +238,19 @@ function startDrag(
         let mid = o.offsetTop + o.offsetHeight / 2;
         if (i >= p) mid -= shift;
         if (y > mid) idx = i + 1;
+      });
+      return idx;
+    }
+    if (opts.layout === 'row') {
+      // Horizontal list: the same midpoint rule as the vertical one, along x.
+      const p = phIndex();
+      const gap = parseFloat(getComputedStyle(container).columnGap) || 0;
+      const shift = ph.offsetWidth + gap;
+      let idx = 0;
+      others.forEach((o, i) => {
+        let mid = o.offsetLeft + o.offsetWidth / 2;
+        if (i >= p) mid -= shift;
+        if (x > mid) idx = i + 1;
       });
       return idx;
     }

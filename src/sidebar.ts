@@ -8,6 +8,8 @@ export interface SidebarEvents {
   /** Scene indices (see moveScene). */
   move(from: number, to: number): void;
   remove(index: number): void;
+  /** Inserts a new scene before scene `index` (the scene index from SceneInfo). */
+  insert(index: number): void;
 }
 
 export class Sidebar {
@@ -46,16 +48,25 @@ export class Sidebar {
 
     this.list.addEventListener('click', (e) => {
       const t = e.target as HTMLElement;
+      const add = t.closest<HTMLElement>('.scene-add');
+      if (add) {
+        this.ev.insert(Number(add.dataset.before));
+        return;
+      }
       const li = t.closest<HTMLElement>('.scene-item');
       if (!li) return;
       const idx = Number(li.dataset.index);
       const pos = this.visible.findIndex((s) => s.index === idx);
+      const scene = this.scenes[idx];
       if (t.closest('.up')) {
         if (pos > 0) this.ev.move(idx, this.visible[pos - 1].index);
+        if (scene) this.ev.select(scene.id);
       } else if (t.closest('.down')) {
         if (pos >= 0 && pos < this.visible.length - 1) this.ev.move(idx, this.visible[pos + 1].index);
-      } else if (t.closest('.scene-main')) {
-        this.ev.select(this.scenes[idx].id);
+        if (scene) this.ev.select(scene.id);
+      } else if (!t.closest('.reorder')) {
+        // Anywhere on the card (top bar included) opens the scene, not just the text button.
+        if (scene) this.ev.select(scene.id);
       }
     });
 
@@ -63,12 +74,19 @@ export class Sidebar {
       item: '.scene-item',
       handle: '.drag-handle',
       ignore: '.reorder button',
-      layout: 'grid',
+      layout: 'row',
       scroller: this.list,
+      onStart: (pos, touch) => {
+        const s = this.visible[pos];
+        if (s && !touch) this.ev.select(s.id);
+      },
       onDrop: (fp, tp) => {
-        const f = this.visible[fp]?.index;
+        const s = this.visible[fp];
         const to = this.visible[tp]?.index;
-        if (f !== undefined && to !== undefined && f !== to) this.ev.move(f, to);
+        if (s && to !== undefined && s.index !== to) {
+          this.ev.move(s.index, to);
+          this.ev.select(s.id);
+        }
       },
       onPress: (pos, x, y) => {
         const s = this.visible[pos];
@@ -146,34 +164,47 @@ export class Sidebar {
       return;
     }
 
-    this.list.replaceChildren(
-      ...this.visible.map((s) => {
-        const li = document.createElement('li');
-        li.className = 'scene-item' + (s.index === this.activeIndex ? ' active' : '');
-        li.dataset.index = String(s.index);
-        const color = this.plot.find((p) => p.id === s.color)?.color;
-        if (color) li.style.setProperty('--c', color);
+    const items: HTMLElement[] = [];
+    const slot = (before: number, label: string) => {
+      const li = document.createElement('li');
+      li.className = 'scene-ins';
+      const add = button('scene-add', '+', label);
+      add.dataset.before = String(before);
+      li.append(add);
+      items.push(li);
+    };
 
-        const top = document.createElement('div');
-        top.className = 'scene-clip-top';
-        const handle = button('drag-handle', '⠿', 'Přetáhnout scénu');
-        const num = span('num', s.label);
-        const reorder = document.createElement('div');
-        reorder.className = 'reorder';
-        reorder.append(button('up', '◀', 'Posunout doleva'), button('down', '▶', 'Posunout doprava'));
-        top.append(handle, num, reorder);
+    this.visible.forEach((s, i) => {
+      // The + is a list item of its own: before the first scene, between each pair, after the last.
+      if (i === 0) slot(s.index, 'Vložit novou scénu na začátek');
+      const li = document.createElement('li');
+      li.className = 'scene-item' + (s.index === this.activeIndex ? ' active' : '');
+      li.dataset.index = String(s.index);
+      const color = this.plot.find((p) => p.id === s.color)?.color;
+      if (color) li.style.setProperty('--c', color);
 
-        const main = document.createElement('button');
-        main.type = 'button';
-        main.className = 'scene-main';
-        const heading = span('heading', s.heading);
-        main.append(heading);
-        if (s.characters.length) main.append(span('chars', s.characters.join(', ')));
+      const top = document.createElement('div');
+      top.className = 'scene-clip-top';
+      const handle = button('drag-handle', '⠿', 'Přetáhnout scénu');
+      const num = span('num', s.label);
+      const reorder = document.createElement('div');
+      reorder.className = 'reorder';
+      reorder.append(button('up', '◀', 'Posunout doleva'), button('down', '▶', 'Posunout doprava'));
+      top.append(handle, num, reorder);
 
-        li.append(top, main);
-        return li;
-      }),
-    );
+      const main = document.createElement('button');
+      main.type = 'button';
+      main.className = 'scene-main';
+      const heading = span('heading', s.heading);
+      main.append(heading);
+      if (s.characters.length) main.append(span('chars', s.characters.join(', ')));
+      if (s.synopsis) main.append(span('scene-synopsis', s.synopsis));
+
+      li.append(top, main);
+      items.push(li);
+      slot(s.index + 1, `Vložit novou scénu za scénu ${s.label}`);
+    });
+    this.list.replaceChildren(...items);
   }
 }
 

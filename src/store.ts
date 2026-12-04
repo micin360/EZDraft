@@ -41,6 +41,9 @@ export type Location =
   | { kind: 'drive'; fileId: string; folderId: string | null }
   | { kind: 'memory' };
 
+/** Where the Hub / Ctrl+N creates a project: Documents, a chosen network folder, or Google Drive. */
+export type NewProjectTarget = 'local' | 'network' | 'drive';
+
 export interface LocalProject {
   name: string;
   dir: string;
@@ -119,7 +122,7 @@ export function sanitizeName(s: string): string {
 }
 
 export const projectNameFromFile = (file: string) =>
-  file.replace(/\.aidraft\.json$/i, '').replace(/\.(json|fountain|txt)$/i, '') || 'Bez názvu';
+  file.replace(/\.aidraft\.json$/i, '').replace(/\.(json|fountain|txt|cau)$/i, '') || 'Bez názvu';
 
 /** Opening this file binds the store to it (`openLocal`); other files (Fountain, text) are imports. */
 export const opensAsProjectFile = (file: string) => /\.json$/i.test(file);
@@ -1544,12 +1547,15 @@ export class ProjectStore {
     this.set({ kind: 'local', dir: u.dir, file }, u.name);
   }
 
-  /** Projects in Documents/AIDraft (each folder with <folder>.aidraft.json). */
-  async listLocal(): Promise<LocalProject[]> {
+  /**
+   * Projects in a project folder (default Documents/AIDraft): each subfolder with
+   * <folder>.aidraft.json. A network folder uses the same layout.
+   */
+  async listLocal(root?: string): Promise<LocalProject[]> {
     if (!isTauri()) return [];
     const { exists, readDir, stat } = await import('@tauri-apps/plugin-fs');
     const { join } = await import('@tauri-apps/api/path');
-    const base = await this.localBase();
+    const base = root ?? (await this.localBase());
     if (!(await exists(base))) return [];
     const out: LocalProject[] = [];
     for (const e of await readDir(base)) {
@@ -1762,6 +1768,20 @@ export class ProjectStore {
 
   // ------------------------------------------------------------------ save as / rename
 
+  /**
+   * Asks for a parent folder (Uložit jako, a new network project). null = cancelled / no dialog here.
+   * The dialog starts in Documents/AIDraft; a network share is reached by navigating there.
+   */
+  async pickFolder(title: string): Promise<string | null> {
+    if (!isTauri()) return null;
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const base = await this.localBase();
+    const { exists, mkdir } = await import('@tauri-apps/plugin-fs');
+    if (!(await exists(base))) await mkdir(base, { recursive: true });
+    const parent = await open({ directory: true, recursive: true, defaultPath: base, title });
+    return typeof parent === 'string' ? parent : null;
+  }
+
   /** Uložit jako → lokální disk: asks for a parent folder, creates the project folder there. */
   async saveAsLocal(still?: () => boolean): Promise<boolean> {
     if (!isTauri()) {
@@ -1769,12 +1789,8 @@ export class ProjectStore {
       downloadText(this.name + PROJECT_EXT, JSON.stringify(this.host.project(), null, 2));
       return true;
     }
-    const { open } = await import('@tauri-apps/plugin-dialog');
-    const base = await this.localBase();
-    const { exists, mkdir } = await import('@tauri-apps/plugin-fs');
-    if (!(await exists(base))) await mkdir(base, { recursive: true });
-    const parent = await open({ directory: true, recursive: true, defaultPath: base, title: 'Kam uložit složku projektu' });
-    if (!parent || typeof parent !== 'string') return false;
+    const parent = await this.pickFolder('Kam uložit složku projektu');
+    if (!parent) return false;
     await this.createLocal(this.name, parent, still);
     return true;
   }

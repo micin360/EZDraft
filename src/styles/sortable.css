@@ -33,8 +33,9 @@
   opacity: 0.7;
 }
 .scene-list .sort-placeholder {
-  margin-bottom: 4px;
-  border-radius: 8px;
+  flex: none;
+  margin: 0;
+  border-radius: calc(var(--r-3) + 2px);
 }
 body.is-sorting,
 body.is-sorting * {

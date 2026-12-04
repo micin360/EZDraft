@@ -161,6 +161,14 @@ export class ScriptEditor {
     el.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
+  /** Focuses a block, puts the caret at its end and scrolls it into view (e.g. after reordering scenes). */
+  focusBlockEnd(id: string) {
+    const el = this.blockEl(id);
+    if (!el) return;
+    this.focusEl(el, textOf(el).length, false);
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
   focusStart() {
     const first = this.els()[0];
     if (first) this.focusEl(first, textOf(first).length);

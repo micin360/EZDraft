@@ -27,11 +27,207 @@
   font: inherit;
   min-height: 32px;
 }
+.legend-add {
+  /* The same box as a legend item: swatch 16 + gaps + input 9em (+ its padding) + trash 24 + item padding/border. */
+  width: calc(9em + 74px);
+  box-sizing: border-box;
+  min-height: var(--ctl-h);
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-panel);
+  color: var(--ui-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.legend-add-plus {
+  font-size: 18px;
+  line-height: 1;
+}
+/* The delete (trash) button on the right of a plot line – always visible. */
+.legend-del {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ui-muted);
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease);
+}
+.legend-del .icon-svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.legend-del:hover {
+  color: var(--danger);
+  background: var(--bg-hover);
+}
+@media (hover: hover) {
+  .legend-add:hover {
+    background: var(--bg-hover);
+    color: var(--ui-text);
+  }
+}
 .swatch {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
   flex: none;
+  cursor: pointer;
+  transition: transform var(--dur-fast) var(--ease);
+}
+.swatch:hover {
+  transform: scale(1.15);
+}
+.swatch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* ------------------------------------------------------------------ colour popover */
+.color-pop {
+  position: fixed;
+  z-index: 1500;
+  width: 278px;
+  padding: 12px;
+  box-sizing: border-box;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--r-3);
+  background: var(--ui-panel);
+  box-shadow: var(--sh-2);
+  color: var(--ui-text);
+}
+.color-pop-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 6px;
+}
+.color-pop-swatch {
+  width: 100%;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+.color-pop-swatch[aria-pressed='true'] {
+  box-shadow:
+    0 0 0 2px var(--ui-panel),
+    0 0 0 4px var(--accent);
+}
+.color-pop-swatch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+.color-pop-modes {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ui-border);
+}
+.color-pop-mode {
+  flex: 1;
+  min-height: var(--ctl-h);
+  padding: 0 8px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--r-2);
+  background: var(--ui-bg);
+  color: var(--ui-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.color-pop-mode[aria-pressed='true'] {
+  background: var(--bg-active);
+  border-color: var(--accent);
+  color: var(--ui-text);
+}
+.color-pop-wheelwrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.color-pop-wheel {
+  position: relative;
+  width: 190px;
+  height: 190px;
+  border-radius: 50%;
+  cursor: crosshair;
+  touch-action: none;
+  box-shadow: inset 0 0 0 1px var(--ui-border);
+}
+.color-pop-wheel:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.color-pop-thumb {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  border: 2px solid var(--ui-panel);
+  border-radius: 50%;
+  box-shadow:
+    0 0 0 1px var(--ui-border),
+    var(--sh-1);
+  pointer-events: none;
+}
+.color-pop-wheelinfo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.color-pop-preview {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border: 1px solid var(--ui-border);
+  border-radius: 50%;
+}
+.color-pop-hex {
+  width: 7.5em;
+  min-height: 28px;
+  padding: 0 6px;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--r-1);
+  background: none;
+  color: var(--ui-text);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.color-pop-hex:hover {
+  border-color: var(--ui-border);
+}
+.color-pop-hex:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.color-pop-light {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.color-pop-light input[type='range'] {
+  flex: 1;
+  accent-color: var(--accent);
 }
 .board-grid {
   display: grid;
@@ -46,10 +242,10 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px;
-  border-radius: 10px;
+  /* Inner radius 8px (the control radius) + 2px border, so the corners match the fields inside. */
+  border-radius: calc(var(--r-3) + 2px);
   background: var(--ui-panel);
-  border: 1px solid var(--ui-border);
-  border-top: 6px solid var(--c, var(--ui-border));
+  border: 2px solid var(--c, var(--ui-border));
   box-shadow: var(--sh-1);
 }
 .card-head {
