@@ -172,7 +172,8 @@ function startDrag(
   const ph = document.createElement(item.tagName);
   ph.className = 'sort-placeholder';
   ph.style.height = `${rect.height}px`;
-  if (opts.layout === 'row') ph.style.width = `${rect.width}px`;
+  // Row and grid items keep the dragged item's width (grid is also used by flex card rows).
+  if (opts.layout !== 'list') ph.style.width = `${rect.width}px`;
   container.insertBefore(ph, item);
 
   // Lift the item out of the flow; it now follows the pointer.
@@ -195,7 +196,7 @@ function startDrag(
   // keyboard doesn't pop up in the middle of a long-press drag.
   opts.onStart?.(from, touch);
 
-  const lift = opts.layout === 'grid' ? ' rotate(1.5deg) scale(1.04)' : ' scale(1.03)';
+  const lift = opts.layout === 'grid' ? ' scale(1.04)' : ' scale(1.03)';
   let px = x0;
   let py = y0;
   let done = false;

@@ -163,7 +163,6 @@ textarea.bible-input {
   display: grid;
   align-content: start;
   gap: 12px;
-  max-width: 760px;
 }
 .bible-detail-head {
   display: flex;

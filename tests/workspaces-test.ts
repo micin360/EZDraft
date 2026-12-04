@@ -8,6 +8,7 @@ import {
   isWorkspaceId,
   layoutOf,
   scriptOnScreen,
+  sidebarOnScreen,
   TOOLS,
   toolState,
   workspaceForKey,
@@ -49,6 +50,11 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     ['beats+script', 'beats', 'editor', 'bible'],
   );
   eq('script on screen', LAYOUTS.filter(scriptOnScreen), ['editor', 'beats+script']);
+  eq(
+    'scene panel only in the Editor, Board and Beat Board (D-081)',
+    LAYOUTS.filter(sidebarOnScreen),
+    ['editor', 'board', 'beats', 'beats+script'],
+  );
   eq(
     'history owner: Nástěnka undoes through the editor (deleting / moving scenes), the Beat Board alone has its own',
     LAYOUTS.map(historyOwner),
@@ -219,6 +225,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('main.ts takes View from the registry', /import \{[^}]*\btype View\b[^}]*\} from '\.\/workspaces'/.test(main) && !/^type View =/m.test(main), true);
   const show = main.slice(main.indexOf('function showView('), main.indexOf('function setSplit('));
   eq('showView applies the registry', /applyWorkspaceTools\(layout\)/.test(show) && /applyTools\(/.test(show) && /barVisible\('context'/.test(show), true);
+  eq('showView hides the scene panel outside the layouts that own it', /\$\('#sidebar'\)\.hidden = !sidebarOnScreen\(layout\)/.test(show), true);
   eq('the keydown handler asks the registry for Alt+1–6', /workspaceForKey\(e,/.test(main), true);
   eq('↶ ↷ follow the registry', (main.match(/historyOwner\(layoutOf\(state\.view, state\.split\)\)/g) ?? []).length, 2);
   eq('the old hand-written switcher state is gone', /\$\('#btn-view-\w+'\)\.setAttribute\('aria-pressed'/.test(main), false);

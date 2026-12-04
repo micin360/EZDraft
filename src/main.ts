@@ -1,7 +1,7 @@
 import './styles.css';
 import { applyIcons, setIcon } from './icons';
 import { initTheme } from './theme';
-import { applyTools, barVisible, historyOwner, layoutOf, scriptOnScreen, workspaceForKey, type Layout, type View } from './workspaces';
+import { applyTools, barVisible, historyOwner, layoutOf, scriptOnScreen, sidebarOnScreen, workspaceForKey, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
@@ -107,6 +107,7 @@ const sidebar = new Sidebar($('#sidebar'), {
 
 const board = new Board($('#board-view'), {
   remove: (index) => void removeScene(index),
+  insert: (index) => insertSceneAt(index),
   open: (id) => {
     openSceneEnd(id);
   },
@@ -1450,6 +1451,9 @@ function showView(v: View) {
   $('#schedule-view').hidden = v !== 'schedule';
   $('#budget-view').hidden = v !== 'budget';
   $('#export-view').hidden = v !== 'export';
+  // The scene panel belongs to the Editor, the Board and the Beat Board (D-081); the other
+  // workspaces use the full height and keep their own lists.
+  $('#sidebar').hidden = !sidebarOnScreen(layout);
   applyWorkspaceTools(layout);
   bibleView.setVisible(v === 'bible');
   stripboard.setVisible(v === 'schedule');
