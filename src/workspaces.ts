@@ -52,6 +52,11 @@ export function scriptOnScreen(l: Layout): boolean {
   return l === 'editor' || l === 'beats+script';
 }
 
+/** Whether the scene panel (bottom timeline) belongs to the layout (D-081: Editor, Board, Beat Board). */
+export function sidebarOnScreen(l: Layout): boolean {
+  return toolState('sidebar', l).visible;
+}
+
 /**
  * Whose history ↶ ↷ use; null = nothing to undo here. The Nástěnka uses the editor's history:
  * deleting and moving scenes there goes through it (D-081).

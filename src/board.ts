@@ -5,6 +5,15 @@ import { showContextMenu } from './contextmenu';
 import { icon } from './icons';
 import { openColorPop } from './colorpop';
 
+/** Board layout: 5 cards + 6 "+" slots per row. */
+const MAX_COLS = 5;
+/** The measured card width at A4 / 100 % zoom – the cards never grow beyond it. */
+const CARD_MAX = 148.375;
+/** Cards never get narrower than this – below it a row drops to fewer cards. */
+const CARD_MIN = 120;
+/** One insert slot (5px) plus the gap before it (4px): the space a leading slot takes. */
+const SLOT_LEAD = 9;
+
 export interface BoardEvents {
   open(id: string): void;
   move(from: number, to: number): void;
@@ -13,6 +22,8 @@ export interface BoardEvents {
   renamePlotLine(id: string, name: string): void;
   /** Adds a new (empty-named) plot line and returns its id. */
   addPlotLine(): string;
+  /** Inserts a new scene before scene `index` (the scene index from SceneInfo). */
+  insert(index: number): void;
   /** Removes a plot line and clears its colour from the scenes. */
   removePlotLine(id: string): void;
   /** Changes the colour of a plot line (the scenes pick it up through their colour id). */
@@ -26,6 +37,8 @@ export class Board {
   private grid: HTMLElement;
   private scenes: SceneInfo[] = [];
   private plot: PlotLine[] = [];
+  /** Cards per row in the current layout; the row-break insert slots depend on it. */
+  private cols = 1;
 
   constructor(host: HTMLElement, private ev: BoardEvents) {
     host.innerHTML = `
@@ -33,6 +46,15 @@ export class Board {
       <div class="board-grid"></div>`;
     this.legend = host.querySelector('.board-legend')!;
     this.grid = host.querySelector('.board-grid')!;
+    // The cards keep one width in every row – a lone card on the last row must not stretch.
+    // When the column count changes, the extra "+" slots at the row breaks must be rebuilt.
+    new ResizeObserver(() => {
+      const before = this.cols;
+      this.updateLayout();
+      // Only a different number of cards per row changes the "+" slots at the row breaks.
+      if (this.cols !== before && this.scenes.length) this.render(this.scenes, this.plot);
+      // Border-box: the centring padding changes the content box, not the space available.
+    }).observe(this.grid, { box: 'border-box' });
 
     // Pressing anywhere on the board outside a synopsis drops the textarea focus right away
     // (clicking a plain div would otherwise leave the caret in the field).
@@ -44,6 +66,11 @@ export class Board {
 
     this.grid.addEventListener('click', (e) => {
       const t = e.target as HTMLElement;
+      const add = t.closest<HTMLElement>('.card-add');
+      if (add) {
+        this.ev.insert(Number(add.dataset.before));
+        return;
+      }
       const card = t.closest<HTMLElement>('.card');
       if (!card) return;
       const idx = Number(card.dataset.index);
@@ -65,7 +92,7 @@ export class Board {
 
     this.grid.addEventListener('dblclick', (e) => {
       const t = e.target as HTMLElement;
-      if (t.closest('textarea, input')) return;
+      if (t.closest('textarea, input, .card-add')) return;
       const card = t.closest<HTMLElement>('.card');
       if (!card) return;
       const scene = this.scenes[Number(card.dataset.index)];
@@ -109,7 +136,7 @@ export class Board {
     enableSortable(this.grid, {
       item: '.card',
       handle: '.drag-handle',
-      ignore: 'textarea, input, .chip, .reorder-h button',
+      ignore: 'textarea, input, .chip, .card-ins, .reorder-h button',
       layout: 'grid',
       scroller: host,
       onDrop: (from, to) => this.ev.move(from, to),
@@ -120,7 +147,7 @@ export class Board {
       const t = e.target as HTMLElement;
       const card = t.closest<HTMLElement>('.card');
       // Keep the native menu (copy/paste) inside the synopsis.
-      if (!card || t.closest('textarea, input') || isSorting(this.grid) || (e as PointerEvent).pointerType === 'touch') return;
+      if (!card || t.closest('textarea, input, .card-add') || isSorting(this.grid) || (e as PointerEvent).pointerType === 'touch') return;
       e.preventDefault();
       this.openMenu(Number(card.dataset.index), e.clientX, e.clientY);
     });
@@ -135,6 +162,52 @@ export class Board {
     ]);
   }
 
+  /**
+   * One card width for every row. A full row holds N cards, N+1 insert slots (5px) – one before
+   * each card and one after the last card – and 2N column gaps (4px): N * (card + 13) + 5.
+   * The board column is one card wider than the editor paper, centred in the view. The cards keep
+   * their measured width, so a full row leaves half a card of empty space on each side; only when
+   * the window is narrower than the column does the column shrink to the available width.
+   * The zero-height break element after each trailing slot forces the next row to start with its
+   * own slot even though the wider column has room for it.
+   */
+  private updateLayout(): number {
+    const w = this.grid.clientWidth;
+    if (!w) return this.cols; // hidden view – the ResizeObserver fires once it is shown
+    // The column is the paper plus one card width; the cards themselves stay paper-wide.
+    const column = Math.min(this.paperWidth() + CARD_MAX, w);
+    // As many cards as fit in the column, at most 5; each card then grows up to CARD_MAX.
+    const cols = Math.max(1, Math.min(MAX_COLS, Math.floor((column - 5) / (CARD_MIN + 13))));
+    const cardW = Math.min(CARD_MAX, (column - 5) / cols - 13);
+    const rowW = cols * (cardW + 13) + 5;
+    // The cards keep the paper width inside the wider column: every row starts at the same
+    // offset (the row-leading slot's margin), so a full row leaves equal empty space on both sides.
+    const offset = Math.max(0, (column - rowW) / 2);
+    const pad = Math.max(0, (w - column) / 2);
+    this.grid.style.setProperty('--board-card-w', `${cardW}px`);
+    // Every row starts at the same offset inside the wider column (the cards stay paper-wide).
+    this.grid.style.setProperty('--board-row-offset', `${offset}px`);
+    // The padding narrows the grid to the column (the cards live in it) and centres it.
+    this.grid.style.paddingInline = `${pad}px`;
+    // The legend lines up with the card edges, not with the wider empty column.
+    this.legend.style.paddingInline = `${pad + offset + SLOT_LEAD}px`;
+    this.cols = cols;
+    return cols;
+  }
+
+  /** Width of the editor paper in window pixels – the board keeps the same column. */
+  private paperWidth(): number {
+    const cs = getComputedStyle(document.body);
+    const raw = cs.getPropertyValue('--page-w').trim() || '8.5in';
+    const n = parseFloat(raw) || 8.5;
+    const unit = raw.replace(/^[-\d.]+/, '');
+    // CSS reference pixel: 1in = 96px, 1pt = 96/72px.
+    const page = unit === 'px' ? n : unit === 'pt' ? (n * 96) / 72 : n * 96;
+    const wrap = document.getElementById('paper-wrap');
+    const zoom = wrap ? parseFloat(getComputedStyle(wrap).getPropertyValue('--zoom')) || 1 : 1;
+    return page * zoom;
+  }
+
   /** Focuses the name field of a plot line (after adding one). */
   focusPlotLine(id: string) {
     const input = this.legend.querySelector<HTMLInputElement>(`input[data-plot="${CSS.escape(id)}"]`);
@@ -147,6 +220,7 @@ export class Board {
     if (isSorting(this.grid)) return; // re-rendered after the drop
     this.scenes = scenes;
     this.plot = plot;
+    const cols = this.updateLayout();
 
     this.legend.replaceChildren(
       ...plot.map((p) => {
@@ -183,55 +257,78 @@ export class Board {
       return;
     }
 
-    this.grid.replaceChildren(
-      ...scenes.map((s) => {
-        const card = document.createElement('article');
-        card.className = 'card';
-        card.dataset.index = String(s.index);
-        const color = plot.find((p) => p.id === s.color)?.color;
-        if (color) card.style.setProperty('--c', color);
+    const items: HTMLElement[] = [];
+    scenes.forEach((s, i) => {
+      // The "+" slot sits in the gap before the card; the last card gets one after it as well.
+      const lead = insertSlot(s.index, `Vložit novou scénu před scénu ${s.label}`);
+      // The first slot of a row carries the offset that keeps every row on the same card column.
+      if (i % cols === 0) lead.classList.add('card-ins-row');
+      items.push(lead);
+      const card = document.createElement('article');
+      card.className = 'card';
+      card.dataset.index = String(s.index);
+      const color = plot.find((p) => p.id === s.color)?.color;
+      if (color) card.style.setProperty('--c', color);
 
-        const head = document.createElement('div');
-        head.className = 'card-head';
-        const handle = btn('drag-handle', '⠿', 'Přetáhnout kartičku');
-        const num = document.createElement('span');
-        num.className = 'num';
-        num.textContent = s.label;
-        const title = btn('card-title', s.heading, 'Otevřít scénu v editoru');
-        head.append(handle, num, title);
+      const head = document.createElement('div');
+      head.className = 'card-head';
+      const handle = btn('drag-handle', '⠿', 'Přetáhnout kartičku');
+      const num = document.createElement('span');
+      num.className = 'num';
+      num.textContent = s.label;
+      const title = btn('card-title', s.heading, 'Otevřít scénu v editoru');
+      head.append(handle, num, title);
 
-        const syn = document.createElement('textarea');
-        syn.className = 'synopsis';
-        syn.rows = 4;
-        syn.placeholder = s.preview || 'Synopse scény (netiskne se)…';
-        syn.value = s.synopsis;
-        syn.setAttribute('aria-label', `Synopse scény ${s.label}`);
+      const syn = document.createElement('textarea');
+      syn.className = 'synopsis';
+      syn.rows = 4;
+      syn.placeholder = s.preview || 'Synopse scény (netiskne se)…';
+      syn.value = s.synopsis;
+      syn.setAttribute('aria-label', `Synopse scény ${s.label}`);
 
-        const chars = document.createElement('div');
-        chars.className = 'card-chars';
-        chars.textContent = s.characters.join(' · ');
+      const chars = document.createElement('div');
+      chars.className = 'card-chars';
+      chars.textContent = s.characters.join(' · ');
 
-        const foot = document.createElement('div');
-        foot.className = 'card-foot';
-        const chips = document.createElement('div');
-        chips.className = 'chips';
-        for (const p of plot) {
-          const c = btn('chip', '', p.name);
-          c.dataset.plot = p.id;
-          c.style.setProperty('--chip', p.color);
-          c.setAttribute('aria-pressed', String(s.color === p.id));
-          c.title = p.name;
-          chips.append(c);
-        }
-        const nav = document.createElement('div');
-        nav.className = 'reorder-h';
-        nav.append(btn('left', '◀', 'Posunout dříve'), btn('right', '▶', 'Posunout později'));
-        foot.append(chips, nav);
+      const foot = document.createElement('div');
+      foot.className = 'card-foot';
+      const chips = document.createElement('div');
+      chips.className = 'chips';
+      for (const p of plot) {
+        const c = btn('chip', '', p.name);
+        c.dataset.plot = p.id;
+        c.style.setProperty('--chip', p.color);
+        c.setAttribute('aria-pressed', String(s.color === p.id));
+        c.title = p.name;
+        chips.append(c);
+      }
+      const nav = document.createElement('div');
+      nav.className = 'reorder-h';
+      nav.append(btn('left', '◀', 'Posunout dříve'), btn('right', '▶', 'Posunout později'));
+      foot.append(chips, nav);
 
-        card.append(head, chars, syn, foot);
-        return card;
-      }),
-    );
+      card.append(head, chars, syn, foot);
+      if (i === scenes.length - 1) {
+        // The append slot sits on the right edge of the last card – as a separate flex item it
+        // would wrap alone into an empty row whenever the last row is exactly full.
+        card.append(insertSlot(s.index + 1, 'Vložit novou scénu na konec', true));
+      }
+      items.push(card);
+      // At a row break there is a "+" at the end of the upper row and another at the start of
+      // the lower row (the next iteration adds the leading slot), exactly like
+      // slot, card, slot | slot, card.
+      if ((i + 1) % cols === 0 && i < scenes.length - 1) {
+        const next = scenes[i + 1];
+        items.push(insertSlot(next.index, `Vložit novou scénu před scénu ${next.label}`));
+        // A full-width zero-height line break: the wider column would otherwise let the next
+        // row's leading slot join this row, and the "+" would end up at the wrong edge.
+        const br = document.createElement('div');
+        br.className = 'card-break';
+        br.setAttribute('aria-hidden', 'true');
+        items.push(br);
+      }
+    });
+    this.grid.replaceChildren(...items);
   }
 }
 
@@ -242,6 +339,16 @@ function btn(cls: string, text: string, label: string): HTMLButtonElement {
   b.textContent = text;
   b.setAttribute('aria-label', label);
   return b;
+}
+
+/** Insert slot between cards; `end` places it on the right edge of the last card. */
+function insertSlot(before: number, label: string, end = false): HTMLDivElement {
+  const wrap = document.createElement('div');
+  wrap.className = 'card-ins' + (end ? ' card-ins-end' : '');
+  const add = btn('card-add', '+', label);
+  add.dataset.before = String(before);
+  wrap.append(add);
+  return wrap;
 }
 
 function plusButton(): HTMLButtonElement {
