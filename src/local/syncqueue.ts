@@ -55,6 +55,12 @@ export class SyncQueue {
   private again = false;
   private timer = 0;
   private backoff = 0;
+  /**
+   * When this queue itself reported the connection down (a network error while delivering): the time
+   * of the next delivery attempt as a probe (D-082). Without it the outbox would wait for the browser's
+   * `online` event, which never comes while the device stays connected (only Drive in use). 0 = none.
+   */
+  private probeAt = 0;
   private listeners = new Set<(s: QueueStatus) => void>();
   private status: QueueStatus = { pending: 0, waiting: 0, online: connectivity.online, flushing: false, lastError: null };
 
@@ -173,7 +179,16 @@ export class SyncQueue {
   }
 
   private async run() {
-    if (!connectivity.online) return;
+    if (!connectivity.online) {
+      // Down by another report, or no network at all: waits for the connection to come back.
+      if (!this.probeAt || !connectivity.browser) return;
+      const wait = this.probeAt - Date.now();
+      if (wait > 0) {
+        this.schedule(wait);
+        return;
+      }
+      // Probe: tried as when online (a success reports the connection back).
+    }
     let items: QueueItem[];
     try {
       items = await db.sync_queue.orderBy('seq').toArray();
@@ -219,9 +234,12 @@ export class SyncQueue {
     await this.refreshCount();
     if (failed) {
       this.backoff = Math.min(60_000, this.backoff ? this.backoff * 2 : 2_000);
+      // Reported down by this run (network error): probed again after the backoff.
+      this.probeAt = connectivity.online ? 0 : Date.now() + this.backoff;
       this.schedule(this.backoff);
     } else {
       this.backoff = 0;
+      this.probeAt = 0;
       if (busy) this.schedule(this.busyMs());
       else if (notReady && this.status.pending) this.schedule(5_000);
     }
