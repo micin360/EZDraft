@@ -395,5 +395,35 @@ const ev = { remote() {}, peers() {}, status() {} };
   for (const s of [wA, wB, r, r2]) await s.stop();
 }
 
+// D-082: a network error while delivering marks the connection down – the outbox probes again after
+// its backoff (no browser `online` event comes while the device stays connected, e.g. only Drive in use).
+// Reported down by someone else (no failed delivery of its own): it waits, as before.
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let tries = 0;
+  const delivered: string[] = [];
+  q.register('drive-save', async (items) => {
+    tries++;
+    if (tries === 1) throw new Error('error sending request');
+    delivered.push(...items.map((i) => i.payload as string));
+  });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'probe1', payload: 'P1', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  eq('probe: the network error marked the connection down', [tries, connectivity.online, delivered], [1, false, []]);
+  const back = await until(() => delivered.length === 1, 6_000);
+  eq('probe: retried after the backoff without an online event – delivered, connection back', [back, tries, connectivity.online, await queued('probe1')], [true, 2, true, []]);
+
+  // Down by another report (not this queue's failure): nothing is tried until the connection is back
+  connectivity.report(false);
+  await db.sync_queue.add({ kind: 'drive-save', key: 'probe2', payload: 'P2', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  await wait(2_500);
+  eq('probe: reported down by someone else – waits (nothing tried)', [tries, (await queued('probe2')).length], [2, 1]);
+  connectivity.report(true);
+  await until(() => delivered.length === 2, 3_000);
+  eq('probe: connection back – delivered', delivered, ['P1', 'P2']);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

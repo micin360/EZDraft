@@ -262,7 +262,7 @@ globalThis.fetch = (() => {
 
 const { connectivity } = await import('../src/local/connectivity');
 const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
-const { syncQueue, SyncQueue } = await import('../src/local/syncqueue');
+const { syncQueue, SyncQueue, NotReady } = await import('../src/local/syncqueue');
 const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen } = await import('../src/store');
 type FileDamaged = import('../src/store').FileDamaged;
@@ -865,6 +865,180 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const last = JSON.parse(uploads[uploads.length - 1]) as Project;
   eq('K0 Drive: upload works – merged once, both changes uploaded, nothing left queued', [merges, last.blocks.some((b) => b.id === 'k0r2'), last.blocks.some((b) => b.id === 'k0m2'), await outbox('dK')], [2, true, true, []]);
   eq('K0 Drive: after the upload the base is what was uploaded', (await getDoc('base:drive:uT:dK'))?.content === uploads[uploads.length - 1], true);
+}
+
+// D-082 (#28, #54): Drive has no conditional update – the version is read again right before uploading
+// (another device's write between the merge and the upload is merged, never overwritten); an upload
+// that timed out but Drive carried out is recognised (no false conflict, no duplicated text).
+{
+  const B = projectNamed('Souběh', 'Základ.');
+  const withBlock = (p: Project, id: string, text: string) => {
+    const c = JSON.parse(JSON.stringify(p)) as Project;
+    c.blocks.push({ id, type: 'action', text });
+    return c;
+  };
+  /** A file on a fake Drive; `after` hooks let "another device" write at a chosen moment. */
+  const fake = (content: string, version: number) => {
+    const d = { content, version, uploads: [] as string[], versionCalls: 0, onVersion: null as null | ((n: number) => void), onRead: null as null | (() => void), uploadFails: null as null | 'before' | 'after' };
+    const io = {
+      version: async () => {
+        d.versionCalls++;
+        d.onVersion?.(d.versionCalls);
+        return String(d.version);
+      },
+      read: async () => {
+        const c = d.content;
+        const f = d.onRead;
+        d.onRead = null;
+        f?.();
+        return c;
+      },
+      upload: async (_id: string, c: string) => {
+        if (d.uploadFails === 'before') throw new Error('Google Disk neodpověděl do 60 s – zkusí se to znovu.');
+        d.content = c;
+        d.version++;
+        d.uploads.push(c);
+        if (d.uploadFails === 'after') throw new Error('Google Disk neodpověděl do 60 s – zkusí se to znovu.');
+        return { version: String(d.version) };
+      },
+      copies: 0,
+      copy: async () => {
+        io.copies++;
+      },
+    };
+    return { d, io };
+  };
+  const count = (c: string, id: string) => (JSON.parse(c) as Project).blocks.filter((b) => b.id === id).length;
+
+  // T28-1: no merge needed when read; another device writes right after – merged in the same run, not overwritten
+  {
+    const { d, io } = fake(JSON.stringify(B), 1);
+    await putDoc({ key: 'base:drive:uT:d82v1', content: JSON.stringify(B), version: '1' });
+    const S = JSON.stringify(withBlock(B, 'c1m', 'Moje.'));
+    d.onVersion = (n) => {
+      if (n === 1) {
+        d.content = JSON.stringify(withBlock(B, 'c1r', 'Z druhého zařízení.'));
+        d.version = 2;
+      }
+    };
+    let merges = 0;
+    await deliverDriveSnapshot('d82v1', S, io, () => merges++);
+    eq('T28-1: written meanwhile – one upload with both changes once each (nothing overwritten)', [d.uploads.length, count(d.content, 'c1r'), count(d.content, 'c1m'), merges], [1, 1, 1, 1]);
+    eq('T28-1: base = what was uploaded, with its version', [(await getDoc('base:drive:uT:d82v1'))?.content === d.content, (await getDoc('base:drive:uT:d82v1'))?.version], [true, '3']);
+  }
+
+  // T28-2: written again while merging – merged a second time against the newer version, every change once
+  {
+    const R = withBlock(B, 'c2r', 'První z druhého zařízení.');
+    const { d, io } = fake(JSON.stringify(R), 2);
+    await putDoc({ key: 'base:drive:uT:d82v2', content: JSON.stringify(B), version: '1' });
+    const S = JSON.stringify(withBlock(B, 'c2m', 'Moje.'));
+    await syncQueue.enqueue('drive-save', 'd82v2', S, true);
+    d.onRead = () => {
+      d.content = JSON.stringify(withBlock(R, 'c2r2', 'Druhá z druhého zařízení.'));
+      d.version = 3;
+    };
+    let merges = 0;
+    await deliverDriveSnapshot('d82v2', S, io, () => merges++);
+    eq('T28-2: changed while merging – merged again, one upload, every change exactly once', [d.uploads.length, count(d.content, 'c2r'), count(d.content, 'c2r2'), count(d.content, 'c2m'), merges], [1, 1, 1, 1, 2]);
+    eq('T28-2: the merged snapshots queued meanwhile are removed (only the delivered item is left for the outbox)', await outbox('d82v2'), [S]);
+    await syncQueue.discard('drive-save', 'd82v2');
+  }
+
+  // T28-3: Drive keeps changing – no upload after DRIVE_ROUNDS; a plain error (retried with backoff), not NotReady
+  {
+    const { d, io } = fake(JSON.stringify(B), 1);
+    await putDoc({ key: 'base:drive:uT:d82v3', content: JSON.stringify(B), version: '1' });
+    let k = 0;
+    d.onVersion = () => {
+      d.content = JSON.stringify(withBlock(JSON.parse(d.content) as Project, `c3r${++k}`, `Změna ${k}.`));
+      d.version++;
+    };
+    const S = JSON.stringify(withBlock(B, 'c3m', 'Moje.'));
+    await syncQueue.enqueue('drive-save', 'd82v3', S, true);
+    const err = await deliverDriveSnapshot('d82v3', S, io).catch((e: unknown) => e);
+    eq('T28-3: still changing – nothing uploaded, a plain error (not NotReady)', [d.uploads.length, err instanceof Error, err instanceof NotReady], [0, true, false]);
+    d.onVersion = null;
+    const queued = await outbox('d82v3');
+    await deliverDriveSnapshot('d82v3', queued[queued.length - 1], io);
+    const ids = (JSON.parse(d.content) as Project).blocks.map((b) => b.id).filter((id) => id.startsWith('c3'));
+    eq('T28-3: the next run uploads everything, each change once', [d.uploads.length, ids.length === new Set(ids).size, count(d.content, 'c3m'), ids.length >= 3], [1, true, 1, true]);
+    await syncQueue.discard('drive-save', 'd82v3');
+  }
+
+  // T28-4: nothing changes – one upload, the version read twice (before and right before uploading)
+  {
+    const { d, io } = fake(JSON.stringify(B), 5);
+    await putDoc({ key: 'base:drive:uT:d82v4', content: JSON.stringify(B), version: '5' });
+    await deliverDriveSnapshot('d82v4', JSON.stringify(withBlock(B, 'c4m', 'Moje.')), io);
+    eq('T28-4: no concurrent write – one upload, two version reads', [d.uploads.length, d.versionCalls], [1, 2]);
+  }
+
+  // T28-5: Drive gives no version – uploaded (no endless rounds)
+  {
+    const { d, io } = fake(JSON.stringify(B), 1);
+    io.version = async () => '';
+    await putDoc({ key: 'base:drive:uT:d82v5', content: JSON.stringify(B), version: '1' });
+    await deliverDriveSnapshot('d82v5', JSON.stringify(withBlock(B, 'c5m', 'Moje.')), io);
+    eq('T28-5: no version from Drive – uploaded once', d.uploads.length, 1);
+  }
+
+  // Z4: the upload timed out but Drive carried it out; the same sentence edited again before the retry
+  // – no false conflict (no "second version" mark, no conflict record), the sentence once
+  {
+    const { d, io } = fake(JSON.stringify(B), 1);
+    await putDoc({ key: 'base:drive:uT:d82z', content: JSON.stringify(B), version: '1' });
+    const S1p = withBlock(B, 'z4m', 'Ahoj světe.');
+    d.uploadFails = 'after';
+    const err = await deliverDriveSnapshot('d82z', JSON.stringify(S1p), io).catch((e: unknown) => e);
+    d.uploadFails = null;
+    const S2p = JSON.parse(JSON.stringify(S1p)) as Project;
+    S2p.blocks.find((b) => b.id === 'z4m')!.text = 'Ahoj krásný světe.';
+    let merges = 0;
+    await deliverDriveSnapshot('d82z', JSON.stringify(S2p), io, () => merges++);
+    const fin = JSON.parse(d.content) as Project;
+    eq('Z4: timed out but carried out – the retry uploads the edit as it is (no merge, no conflict mark)', [
+      err instanceof Error,
+      merges,
+      fin.blocks.find((b) => b.id === 'z4m')?.text,
+      d.content.includes('druhá verze'),
+      (fin.mergeConflicts ?? []).length,
+    ], [true, 0, 'Ahoj krásný světe.', false, 0]);
+    eq('Z4: after the upload the note of what was sent is gone; base = upload', [await getDoc('sent:drive:uT:d82z'), (await getDoc('base:drive:uT:d82z'))?.content === d.content], [undefined, true]);
+  }
+
+  // Z4b: the same with no base on the device (first upload timed out) – no conflict copy of its own content
+  {
+    const { d, io } = fake(JSON.stringify(withBlock(B, 'z4x', 'Na Disku.')), 1);
+    const S1 = JSON.stringify(withBlock(B, 'z4bm', 'Moje.'));
+    await putDoc({ key: 'sent:drive:uT:d82zb', content: S1 });
+    d.content = S1;
+    d.version = 2;
+    const S2p = JSON.parse(S1) as Project;
+    S2p.blocks.find((b) => b.id === 'z4bm')!.text = 'Moje, upravené.';
+    await deliverDriveSnapshot('d82zb', JSON.stringify(S2p), io);
+    eq('Z4b: no base, Drive has what was sent – no conflict copy, uploaded as it is', [io.copies, d.uploads.length, (JSON.parse(d.content) as Project).blocks.find((b) => b.id === 'z4bm')?.text], [0, 1, 'Moje, upravené.']);
+  }
+
+  // A recorded merge is shown even when the check right before uploading fails (the open project's
+  // next save contains the merge – it never overwrites the other device's change)
+  {
+    const R = withBlock(B, 'c6r', 'Z druhého zařízení.');
+    const { d, io } = fake(JSON.stringify(R), 2);
+    await putDoc({ key: 'base:drive:uT:d82v6', content: JSON.stringify(B), version: '1' });
+    const v0 = io.version;
+    io.version = async () => {
+      if (d.versionCalls >= 1) {
+        d.versionCalls++;
+        throw new Error('Google Disk neodpověděl do 30 s – zkusí se to znovu.');
+      }
+      return v0();
+    };
+    let shown: Project | null = null;
+    const err = await deliverDriveSnapshot('d82v6', JSON.stringify(withBlock(B, 'c6m', 'Moje.')), io, (_s, m) => (shown = m)).catch((e: unknown) => e);
+    eq('C6: the check before uploading times out – the merge is still shown, nothing uploaded', [err instanceof Error, !!shown && count(JSON.stringify(shown), 'c6r'), d.uploads.length], [true, 1, 0]);
+    await syncQueue.discard('drive-save', 'd82v6');
+  }
 }
 
 // K0 local: the file changes again between the failed write and the retry – merged against the new base

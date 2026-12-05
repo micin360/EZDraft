@@ -48,6 +48,8 @@ type DFile = { content: string; version: number; uploads: { by: string; content:
 const drive = new Map<string, DFile>();
 let driveOffline = false;
 let uploadGate: Promise<void> | null = null;
+/** The upload ends like gfetch after its deadline (D-082) – test-only. */
+let uploadTimesOut = false;
 /** Reading Drive's content waits for it (test-only: an opening runs in the middle of a delivery). */
 let readGate: Promise<void> | null = null;
 const io = (by: string): DriveIO => ({
@@ -58,6 +60,7 @@ const io = (by: string): DriveIO => ({
   },
   upload: async (id, content) => {
     if (uploadGate) await uploadGate;
+    if (uploadTimesOut) throw new Error('Google Disk neodpověděl do 60 s – zkusí se to znovu.');
     const f = drive.get(id)!;
     f.content = content;
     f.version++;
@@ -419,6 +422,36 @@ onDrive('dA', proj('Začátek.'));
   uploadGate = null;
   const [err, shown] = await Promise.all([delivering, opening]);
   eq('OR4: the opening waited – it shows the delivered content, one upload, nothing queued', [err, has(shown, 'zbytek'), uploads('dO4').length, (await queued('dO4')).length, Z.store.lockState], [null, true, 1, 0, 'own']);
+}
+
+{
+  // T54-L1 (#54): the delivery's upload times out while another window opens the project – the io lock is
+  // released, the opening goes on with Drive's content, the snapshot stays queued and is delivered later once
+  onDrive('dT54', proj('T54.'));
+  await putDoc({ key: 'base:drive:uT:dT54', content: JSON.stringify(proj('T54.')), version: '1' });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dT54', payload: JSON.stringify(proj('T54.', 'zbytek')), timestamp: 4, attempts: 0 });
+  const Y = win('YT');
+  const Z = win('ZT');
+  let open!: () => void;
+  uploadGate = new Promise<void>((r) => (open = r));
+  uploadTimesOut = true;
+  const delivering = deliver(Y, 'dT54');
+  await wait(10);
+  const opening = openIn(Z, 'dT54');
+  await wait(10);
+  open();
+  uploadGate = null;
+  const [err, shown] = await Promise.all([delivering, opening]);
+  uploadTimesOut = false;
+  eq('T54-L1: upload timed out – io lock free, the opening finished, the snapshot still queued', [
+    err instanceof Error && /neodpověděl/.test(err.message),
+    hub.holder(lockName.io('drive:dT54')),
+    has(shown, 'T54.'),
+    Z.store.lockState,
+    (await queued('dT54')).length,
+    uploads('dT54').length,
+  ], [true, undefined, true, 'own', 1, 0]);
+  eq('T54-L1: delivered later by the window that edits it – once', [await deliver(Z, 'dT54'), uploads('dT54').length, has(drive.get('dT54')!.content, 'zbytek'), (await queued('dT54')).length], [null, 1, true, 0]);
 }
 
 // ==================================================================== F8: overtaken / failed openings
