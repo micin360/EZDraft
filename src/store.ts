@@ -1696,7 +1696,9 @@ export class ProjectStore {
     // Under the signed-in account (D-080) – without one nothing is created.
     const uid = currentAccount();
     if (!uid) throw new Error('Pro projekt na Google Disku se přihlaste účtem Google.');
-    const r = await createDriveProject(sanitizeName(name), content);
+    // One creation, one tag (D-082): an attempt that timed out is tried again and finds what it created.
+    const tag = `new:${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
+    const r = await createDriveProject(sanitizeName(name), content, tag);
     await putDoc({ key: driveBaseKey(uid, r.file.id), content, version: r.file.version ?? '' });
     await putDoc({ key: driveCacheKey(uid, r.file.id), content });
     // A new file: nobody else edits it (D-071).

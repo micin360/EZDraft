@@ -122,13 +122,22 @@ export async function driveToken(forceRefresh = false): Promise<string> {
     }).toString(),
   });
   const json = (await res.json()) as { access_token?: string; expires_in?: number; error?: string };
+  // The refresh may finish late (a Drive request's deadline ran out meanwhile, D-082): when the stored
+  // tokens are no longer the ones it started from (another account signed in, signed out), they stay.
+  const current = refreshFor(t, loadTokens());
   if (!json.access_token) {
-    if (json.error === 'invalid_grant') saveTokens(null); // revoked by the user
+    if (json.error === 'invalid_grant' && current) saveTokens(null); // revoked by the user
     throw new DriveAuthError();
   }
+  if (!current) throw new DriveAuthError();
   const next: Tokens = { access: json.access_token, exp: Date.now() + (json.expires_in ?? 3600) * 1000, refresh: t.refresh, uid: t.uid };
   saveTokens(next);
   return next.access;
+}
+
+/** A refresh started from `before` still applies to the stored tokens `now` (same account and refresh token). */
+export function refreshFor(before: { uid?: string; refresh?: string }, now: { uid?: string; refresh?: string } | null): boolean {
+  return !!now && now.uid === before.uid && now.refresh === before.refresh;
 }
 
 function toUser(u: import('firebase/auth').User): CloudUser {

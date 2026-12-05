@@ -7,6 +7,7 @@ import './offline-setup';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { setCurrentAccount } = await import('../src/local/db');
 const { isNetworkError } = await import('../src/local/connectivity');
+const { refreshFor } = await import('../src/cloud/auth');
 const {
   createDriveProject,
   driveFileVersion,
@@ -16,6 +17,7 @@ const {
   readDriveContent,
   readDriveProject,
   scaleDriveTimeouts,
+  RESUMABLE_FROM,
   SIMPLE_UPLOAD_MAX,
   updateDriveProject,
   uploadMs,
@@ -38,7 +40,7 @@ type Handler = (url: string, init: RequestInit) => Promise<Response>;
 let handler: Handler = async () => new Response('{}');
 const calls: { url: string; method: string; body?: string; signal?: AbortSignal }[] = [];
 globalThis.fetch = ((url: string, init: RequestInit = {}) => {
-  calls.push({ url, method: init.method ?? 'GET', body: typeof init.body === 'string' ? init.body : undefined, signal: init.signal ?? undefined });
+  calls.push({ url, method: init.method ?? 'GET', body: typeof init.body === 'string' ? init.body : init.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : undefined, signal: init.signal ?? undefined });
   return handler(url, init);
 }) as typeof fetch;
 
@@ -101,18 +103,19 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
 }
 
 {
-  // N6 (5 MB): content above the simple-upload limit goes as a resumable session (metadata, then the content)
+  // N6 (5 MB): content above RESUMABLE_FROM goes as a resumable session (metadata, then the content)
   const big = JSON.stringify({ text: 'x'.repeat(SIMPLE_UPLOAD_MAX + 10) });
+  const session = 'https://www.googleapis.com/upload/drive/v3/files/x?upload_id=S1';
   calls.length = 0;
   handler = async (url, init) => {
-    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: 'https://www.googleapis.com/upload/drive/v3/files/x?upload_id=S1' } });
-    if (url.includes('upload_id=S1') && init.method === 'PUT') return json({ id: 'x', name: 'x.aidraft.json', modifiedTime: '', version: '9' });
+    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: session } });
+    if (url === session && init.method === 'PUT') return json({ id: 'x', name: 'x.aidraft.json', modifiedTime: '', version: '9' });
     return json({ error: { message: 'unexpected' } }, 400);
   };
   const f = await updateDriveProject('x', big);
   eq('5MB: resumable – PATCH starts the session, PUT sends the whole content; no simple upload', [
     f.version,
-    calls.map((c) => `${c.method} ${c.url.includes('uploadType=resumable') ? 'session' : c.url.includes('upload_id') ? 'content' : 'other'}`),
+    calls.map((c) => `${c.method} ${c.url.includes('uploadType=resumable') ? 'session' : c.url === session ? 'content' : 'other'}`),
     calls[1]?.body === big,
   ], ['9', ['PATCH session', 'PUT content'], true]);
 
@@ -121,22 +124,106 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   await updateDriveProject('x', '{"small":true}');
   eq('5MB: small content still a simple upload (one request)', calls.map((c) => c.url.includes('uploadType=media')), [true]);
 
-  // The limit is in bytes (UTF-8): fewer characters than 4 MiB but more bytes -> resumable
-  const multi = JSON.stringify({ text: 'ž'.repeat(Math.ceil(SIMPLE_UPLOAD_MAX / 2) + 10) });
+  // The limit is in bytes (UTF-8): fewer characters than RESUMABLE_FROM but more bytes -> resumable
+  const multi = JSON.stringify({ text: 'ž'.repeat(Math.ceil(RESUMABLE_FROM / 2) + 10) });
   calls.length = 0;
   handler = async (url, init) => {
-    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: 'https://www.googleapis.com/upload/drive/v3/files/x?upload_id=S2' } });
-    if (url.includes('upload_id=S2') && init.method === 'PUT') return json({ id: 'x', name: 'x', modifiedTime: '', version: '10' });
+    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: session } });
+    if (url === session && init.method === 'PUT') return json({ id: 'x', name: 'x', modifiedTime: '', version: '10' });
     return json({ error: { message: 'unexpected' } }, 400);
   };
   await updateDriveProject('x', multi);
-  eq('5MB: measured in bytes – Czech text under 4 MiB characters but over in bytes goes resumable', [multi.length < SIMPLE_UPLOAD_MAX, calls.map((c) => c.method)], [true, ['PATCH', 'PUT']]);
-  eq('5MB: the simple-upload limit stays under Drive\'s 5 MB', SIMPLE_UPLOAD_MAX < 5 * 1024 * 1024, true);
+  eq('5MB: measured in bytes – Czech text under the limit in characters but over in bytes goes resumable', [multi.length < RESUMABLE_FROM, calls.map((c) => c.method)], [true, ['PATCH', 'PUT']]);
+  eq("5MB: the limits stay under Drive's 5 MB", [SIMPLE_UPLOAD_MAX < 5 * 1024 * 1024, RESUMABLE_FROM <= SIMPLE_UPLOAD_MAX], [true, true]);
 
+  // No session address (the web: Location not readable through CORS): up to 4 MB a simple upload instead
+  const mid = JSON.stringify({ text: 'x'.repeat(2 * RESUMABLE_FROM) });
+  calls.length = 0;
+  handler = async (url, init) => {
+    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200 });
+    if (url.includes('uploadType=media') && init.method === 'PATCH') return json({ id: 'x', name: 'x', modifiedTime: '', version: '11' });
+    return json({ error: { message: 'unexpected' } }, 400);
+  };
+  const fb = await updateDriveProject('x', mid);
+  eq('web: no session address – up to 4 MB uploaded simply instead', [fb.version, calls.map((c) => (c.url.includes('uploadType=media') ? 'simple' : 'session'))], ['11', ['session', 'simple']]);
   calls.length = 0;
   handler = async () => new Response(null, { status: 200 });
   const noSession = await outcome(updateDriveProject('x', big));
-  eq('5MB: no upload session given -> an error, nothing sent', [noSession.kind, calls.filter((c) => c.method === 'PUT').length], ['error', 0]);
+  eq('5MB: no upload session given above 4 MB -> an error, nothing sent', [noSession.kind, calls.filter((c) => c.method === 'PUT').length], ['error', 0]);
+
+  // Resumed (large projects, slow connection): the attempt times out, Drive has the first 1 000 000
+  // bytes – the rest is sent from there
+  const two = JSON.stringify({ text: 'y'.repeat(2 * RESUMABLE_FROM) });
+  calls.length = 0;
+  let puts = 0;
+  handler = async (url, init) => {
+    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: session } });
+    const h = (init.headers ?? {}) as Record<string, string>;
+    if (url === session && h['Content-Range'] === `bytes */${two.length}`) return new Response(null, { status: 308, headers: { Range: 'bytes=0-999999' } });
+    if (url === session && init.method === 'PUT') return ++puts === 1 ? hangs(url, init) : json({ id: 'x', name: 'x', modifiedTime: '', version: '12', range: h['Content-Range'], size: (init.body as Uint8Array).length });
+    return json({ error: { message: 'unexpected' } }, 400);
+  };
+  const res = (await updateDriveProject('x', two)) as unknown as { version: string; range: string; size: number };
+  eq('resume: after a timed-out attempt the rest is sent from what Drive has', [res.version, res.range, res.size], ['12', `bytes 1000000-${two.length - 1}/${two.length}`, two.length - 1_000_000]);
+
+  // Drive finished it meanwhile (the answer was lost): the status gives the file, nothing sent again
+  calls.length = 0;
+  puts = 0;
+  handler = async (url, init) => {
+    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: session } });
+    const h = (init.headers ?? {}) as Record<string, string>;
+    if (h['Content-Range']?.startsWith('bytes */')) return json({ id: 'x', name: 'x', modifiedTime: '', version: '13' });
+    if (init.method === 'PUT') return ++puts === 1 ? hangs(url, init) : json({}, 400);
+    return json({}, 400);
+  };
+  eq('resume: finished meanwhile – the file from the status, nothing sent again', [(await updateDriveProject('x', two)).version, puts], ['13', 1]);
+
+  // No progress three times in a row: given up with the timeout (the outbox tries again later)
+  handler = async (url, init) => {
+    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: session } });
+    const h = (init.headers ?? {}) as Record<string, string>;
+    if (h['Content-Range']?.startsWith('bytes */')) return new Response(null, { status: 308 });
+    puts++;
+    return hangs(url, init);
+  };
+  puts = 0;
+  eq('resume: no progress – given up with DriveTimeout after 3 attempts', [(await outcome(updateDriveProject('x', two))).kind, puts], ['timeout', 3]);
+}
+
+{
+  // Download: the deadline counts from the last data – a slow but moving download goes on, a stalled one ends
+  const slow = (pieces: number, stallAfter = Infinity): Handler => async () =>
+    new Response(
+      new ReadableStream({
+        async start(c) {
+          for (let i = 0; i < pieces; i++) {
+            if (i >= stallAfter) return; // never closed
+            await new Promise((r) => setTimeout(r, 40));
+            c.enqueue(new TextEncoder().encode('ab'));
+          }
+          c.close();
+        },
+      }),
+      { status: 200 },
+    );
+  handler = slow(10); // 400 ms in all > 240 ms (READ_MS), a piece every 40 ms < 60 ms (idle)
+  const moving = await outcome(readDriveContent('x'));
+  handler = slow(10, 2);
+  const stalled = await outcome(readDriveContent('x'));
+  handler = slow(10);
+  const text = await readDriveContent('x');
+  eq('download: slow but moving -> read whole; stalled -> DriveTimeout', [moving.kind, text.length, stalled.kind], ['ok', 20, 'timeout']);
+}
+
+{
+  // A token refresh that finishes after the account's tokens were replaced is dropped (D-082)
+  const t = { uid: 'uA', refresh: 'r1' };
+  eq('token: a late refresh applies only to the same account and refresh token', [
+    refreshFor(t, { uid: 'uA', refresh: 'r1' }),
+    refreshFor(t, { uid: 'uB', refresh: 'r2' }),
+    refreshFor(t, { uid: 'uA', refresh: 'r9' }),
+    refreshFor(t, null),
+  ], [true, false, false, false]);
 }
 
 {
@@ -164,10 +251,10 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
       return json({ ...it, modifiedTime: '', version: '1' });
     }
     if (q.includes("name='AIDraft'")) return json({ files: [{ id: 'root1' }] });
-    const tag = /key='aidraftCopy' and value='([^']*)'/.exec(q)?.[1];
+    const tag = /key='aidraftTag' and value='([^']*)'/.exec(q)?.[1];
     if (tag) {
       const folder = q.includes('mimeType = ');
-      return json({ files: drive.filter((i) => i.folder === folder && i.appProperties.aidraftCopy === tag) });
+      return json({ files: drive.filter((i) => i.folder === folder && i.appProperties.aidraftTag === tag) });
     }
     if (q.includes("'root1' in parents")) return json({ files: drive.filter((i) => i.folder && i.parents[0] === 'root1') });
     return json({ error: { message: 'unexpected' } }, 400);
@@ -189,6 +276,21 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   // Without a tag (a new project) nothing is looked up: the name is made unique as before
   const plain = await createDriveProject('Kopie', '{"b":1}');
   eq('Z9b: a project without a tag -> "Kopie (2)" as before', plain.name, 'Kopie (2)');
+
+  // One creation with a tag: the attempt that timed out is tried again in the same call – one folder, one file
+  const before = drive.length;
+  let hangsOnce = true;
+  const h0 = handler;
+  handler = async (url, init) => {
+    if (init.method === 'POST' && new URL(url).searchParams.get('uploadType') === 'multipart' && hangsOnce) {
+      hangsOnce = false;
+      return hangs(url, init);
+    }
+    return h0(url, init);
+  };
+  uploadHangs = false;
+  const once = await createDriveProject('Nový', '{"c":1}', 'new:abc');
+  eq('create: timed out once – tried again in the same call, one folder and one file', [once.name, drive.length - before, drive.filter((i) => i.appProperties.aidraftTag === 'new:abc').length], ['Nový', 2, 2]);
 }
 
 localStorage.removeItem('aidraft.google.tokens');

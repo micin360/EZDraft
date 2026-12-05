@@ -18,15 +18,20 @@ const FOLDER_MIME = 'application/vnd.google-apps.folder';
 const FIELDS = 'id,name,modifiedTime,appProperties,parents,version';
 export const PROJECT_EXT = '.aidraft.json';
 
-/** Deadlines: metadata (lists, versions, folders, renames), a project's content downloaded. */
+/**
+ * Deadlines: metadata (lists, versions, folders, renames); a content download until its answer starts,
+ * then while it arrives: READ_IDLE_MS without data (a slow but moving download goes on).
+ */
 const META_MS = 30_000;
 const READ_MS = 120_000;
-/** Simple / multipart uploads accept at most 5 MB; above this a resumable upload is used. */
+const READ_IDLE_MS = 30_000;
+/** Simple / multipart uploads accept at most 5 MB (Drive): above this only a resumable upload. */
 export const SIMPLE_UPLOAD_MAX = 4 * 1024 * 1024;
-/** Upload deadline by size: 60 s + 1 s per 25 kB (≥ 25 kB/s), at most `max`. */
+/** Above this a resumable upload: a timed-out attempt goes on from what Drive received. */
+export const RESUMABLE_FROM = 1024 * 1024;
+/** Upload deadline by size: 60 s + 1 s per 25 kB (≥ 25 kB/s), at most 5 min (a resumable one goes on after it). */
 export const uploadMs = (bytes: number, max = 300_000) => Math.min(max, 60_000 + Math.ceil(bytes / 25_000) * 1000);
-const RESUMABLE_MAX_MS = 900_000;
-const byteLength = (s: string) => new TextEncoder().encode(s).length;
+const encode = (s: string) => new TextEncoder().encode(s);
 
 let timeScale = 1;
 /** Test-only: every deadline multiplied by `f` (tests never wait 30 s). */
@@ -51,44 +56,78 @@ export async function driveFileVersion(id: string): Promise<string> {
 }
 
 export async function readDriveContent(id: string): Promise<string> {
-  return gfetch(`${API}/files/${id}?alt=media`, {}, text, READ_MS);
+  return gfetch(`${API}/files/${id}?alt=media`, {}, text, READ_MS, { idleMs: READ_IDLE_MS });
 }
 
-type Read<T> = (r: Response) => Promise<T>;
+/** Reads an answer's body; `tick` = some data arrived (an idle deadline starts again). */
+type Read<T> = (r: Response, tick: () => void) => Promise<T>;
 const json = <T>(r: Response) => r.json() as Promise<T>;
-const text = (r: Response) => r.text();
+/** The body as text, piece by piece (each piece is progress for an idle deadline). */
+const text: Read<string> = async (r, tick) => {
+  if (!r.body) return r.text();
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let out = '';
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    out += dec.decode(value, { stream: true });
+    tick();
+  }
+  return out + dec.decode();
+};
 /** Answers whose body is not needed: the body is released (the Tauri HTTP plugin keeps it until read or cancelled). */
 const nothing = async (r: Response) => void (await r.body?.cancel().catch(() => undefined));
+
+interface GOpts {
+  /** From the answer on, the deadline is this long without data (`read` reports progress). */
+  idleMs?: number;
+  /** Statuses besides 2xx handed to `read` (308 of a resumable upload's status). */
+  accept?: (status: number) => boolean;
+}
 
 /**
  * One Drive request within `ms`: the token, the answer and reading its body (`read`) – a body that
  * stops arriving times out too. Late = DriveTimeout, also when a step ignores the abort signal.
  */
-async function gfetch<T>(url: string, init: RequestInit, read: Read<T>, ms = META_MS): Promise<T> {
+async function gfetch<T>(url: string, init: RequestInit, read: Read<T>, ms = META_MS, o: GOpts = {}): Promise<T> {
   const ctrl = new AbortController();
-  let timedOut = false;
+  let timedOut = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      timedOut = true;
-      ctrl.abort();
-      reject(new DriveTimeout(ms));
-    }, ms * timeScale);
-  });
+  let fail!: (e: unknown) => void;
+  const late = new Promise<never>((_, reject) => (fail = reject));
   late.catch(() => undefined);
-  const req = attempt(url, init, read, ctrl.signal, true);
+  const arm = (t: number) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOut = t;
+      ctrl.abort();
+      fail(new DriveTimeout(t));
+    }, t * timeScale);
+  };
+  arm(ms);
+  const tick = o.idleMs ? () => arm(o.idleMs!) : () => undefined;
+  const req = attempt(url, init, read, ctrl.signal, true, tick, o.accept);
   req.catch(() => undefined); // settles after the deadline: nobody waits for it any more
   try {
     return await Promise.race([req, late]);
   } catch (e) {
     // The HTTP plugin rejects an aborted request with Error('Request cancelled'), not AbortError.
-    throw timedOut ? new DriveTimeout(ms) : e;
+    throw timedOut ? new DriveTimeout(timedOut) : e;
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function attempt<T>(url: string, init: RequestInit, read: Read<T>, signal: AbortSignal, retry: boolean): Promise<T> {
+async function attempt<T>(
+  url: string,
+  init: RequestInit,
+  read: Read<T>,
+  signal: AbortSignal,
+  retry: boolean,
+  tick: () => void,
+  accept?: (status: number) => boolean,
+): Promise<T> {
   const token = await driveToken();
   // In Tauri the request goes through the HTTP plugin (no CORS, no webview cookies).
   const f = isTauri() ? (await import('@tauri-apps/plugin-http')).fetch : window.fetch.bind(window);
@@ -96,9 +135,9 @@ async function attempt<T>(url: string, init: RequestInit, read: Read<T>, signal:
   if (res.status === 401 && retry) {
     await res.body?.cancel().catch(() => undefined);
     await driveToken(true);
-    return attempt(url, init, read, signal, false);
+    return attempt(url, init, read, signal, false, tick, accept);
   }
-  if (!res.ok) {
+  if (!res.ok && !accept?.(res.status)) {
     let msg = `${res.status}`;
     try {
       const j = (await res.json()) as { error?: { message?: string } };
@@ -108,7 +147,8 @@ async function attempt<T>(url: string, init: RequestInit, read: Read<T>, signal:
     }
     throw new DriveError(`Google Disk: ${msg}`, res.status);
   }
-  return read(res);
+  tick(); // the answer came: an idle deadline counts from now
+  return read(res, tick);
 }
 
 /** A failed Drive request; `status` is the HTTP status (404: the file doesn't exist; 0: no answer). */
@@ -189,11 +229,13 @@ function multipart(meta: object, content: string): { body: string; type: string 
 }
 
 /**
- * Content above the simple-upload limit (5 MB): a resumable upload session (metadata first, then the
- * content in one request). `url` without uploadType.
+ * A resumable upload session (metadata first, then the content): a timed-out attempt goes on from what
+ * Drive received (asked with `Content-Range: bytes *\/N`). `simple`: used when the session's address
+ * can't be read (the web: CORS) and the content fits a simple upload. `url` without uploadType.
  */
-async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, content: string): Promise<DriveFile> {
-  const n = byteLength(content);
+async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, content: string, simple?: () => Promise<DriveFile>): Promise<DriveFile> {
+  const bytes = encode(content);
+  const n = bytes.length;
   const session = await gfetch(
     `${url}${url.includes('?') ? '&' : '?'}uploadType=resumable`,
     {
@@ -207,8 +249,39 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
       return at;
     },
   );
-  if (!session) throw new DriveError('Google Disk: nahrávání se nepodařilo zahájit.', 0);
-  return gfetch(session, { method: 'PUT', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: content }, json<DriveFile>, uploadMs(n, RESUMABLE_MAX_MS));
+  if (!session) {
+    if (simple && n <= SIMPLE_UPLOAD_MAX) return simple();
+    throw new DriveError('Google Disk: nahrávání se nepodařilo zahájit.', 0);
+  }
+  let from = 0;
+  let stuck = 0;
+  for (;;) {
+    try {
+      const part: Record<string, string> = from ? { 'Content-Range': `bytes ${from}-${n - 1}/${n}` } : {};
+      return await gfetch(session, { method: 'PUT', headers: { 'Content-Type': 'application/json; charset=UTF-8', ...part }, body: from ? bytes.slice(from) : bytes }, json<DriveFile>, uploadMs(n - from));
+    } catch (e) {
+      if (!(e instanceof DriveTimeout)) throw e;
+      // How much Drive has: 308 + Range "bytes=0-<last>", or the finished file (it completed meanwhile).
+      const st = await gfetch(
+        session,
+        { method: 'PUT', headers: { 'Content-Range': `bytes */${n}` } },
+        async (r) => {
+          if (r.status !== 308) return { file: (await r.json()) as DriveFile, got: n };
+          const range = r.headers.get('Range');
+          await nothing(r);
+          return { file: null, got: range ? Number(/bytes=0-(\d+)/.exec(range)?.[1] ?? -1) + 1 : 0 };
+        },
+        META_MS,
+        { accept: (s) => s === 308 },
+      );
+      if (st.file) return st.file;
+      // No progress three times in a row: given up (the outbox tries again later).
+      if (st.got > from) {
+        from = st.got;
+        stuck = 0;
+      } else if (++stuck >= 3) throw e;
+    }
+  }
 }
 
 export async function listDriveProjects(): Promise<DriveFile[]> {
@@ -228,19 +301,31 @@ async function uniqueFolderName(name: string, root: string): Promise<string> {
 
 /** Files (or folders) marked with `tag` by an earlier attempt of the same createDriveProject. */
 async function tagged(tag: string, folder: boolean): Promise<DriveFile | undefined> {
-  const query = `appProperties has { key='aidraftCopy' and value='${quote(tag)}' } and trashed=false and mimeType ${folder ? '=' : '!='} '${FOLDER_MIME}'`;
+  const query = `appProperties has { key='aidraftTag' and value='${quote(tag)}' } and trashed=false and mimeType ${folder ? '=' : '!='} '${FOLDER_MIME}'`;
   const r = await gfetch(`${API}/files?q=${q(query)}&fields=files(${FIELDS})&spaces=drive`, {}, json<{ files: DriveFile[] }>);
   return r.files[0];
 }
 
 /**
- * Creates AIDraft/<name>/<name>.aidraft.json. `tag` (a conflict copy of one remote version) makes it
- * repeatable: a retry after a timed-out attempt finds what that attempt created instead of making
- * "<name> (2)" or leaving an empty folder.
+ * Creates AIDraft/<name>/<name>.aidraft.json. `tag` (one creation: a new project, a conflict copy of
+ * one remote version) makes it repeatable: an attempt that timed out is tried again (up to
+ * CREATE_TRIES), and every attempt finds what an earlier one created instead of making "<name> (2)" or
+ * leaving an empty folder.
  */
 export async function createDriveProject(name: string, content: string, tag?: string): Promise<{ file: DriveFile; folderId: string; name: string }> {
+  for (let i = 1; ; i++) {
+    try {
+      return await createOnce(name, content, tag);
+    } catch (e) {
+      if (!tag || !(e instanceof DriveTimeout) || i >= CREATE_TRIES) throw e;
+    }
+  }
+}
+const CREATE_TRIES = 3;
+
+async function createOnce(name: string, content: string, tag?: string): Promise<{ file: DriveFile; folderId: string; name: string }> {
   const root = await rootFolderId();
-  const mark: Record<string, string> = tag ? { aidraftCopy: tag } : {};
+  const mark: Record<string, string> = tag ? { aidraftTag: tag } : {};
   if (tag) {
     const done = await tagged(tag, false);
     if (done) return { file: done, folderId: done.parents?.[0] ?? root, name: fileTitle(done.name) };
@@ -249,23 +334,26 @@ export async function createDriveProject(name: string, content: string, tag?: st
   const finalName = folder ? folder.name : await uniqueFolderName(name, root);
   const folderId = folder ? folder.id : await createFolder(finalName, root, { aidraft: 'projectFolder', ...mark });
   const meta = { name: finalName + PROJECT_EXT, parents: [folderId], mimeType: 'application/json', appProperties: { aidraft: 'project', ...mark } };
-  const n = byteLength(content);
-  if (n > SIMPLE_UPLOAD_MAX) return { file: await resumable(`${UPLOAD}/files?fields=${FIELDS}`, 'POST', meta, content), folderId, name: finalName };
-  const m = multipart(meta, content);
-  const file = await gfetch(`${UPLOAD}/files?uploadType=multipart&fields=${FIELDS}`, { method: 'POST', headers: { 'Content-Type': m.type }, body: m.body }, json<DriveFile>, uploadMs(n));
+  const n = encode(content).length;
+  const simple = async () => {
+    const m = multipart(meta, content);
+    return gfetch(`${UPLOAD}/files?uploadType=multipart&fields=${FIELDS}`, { method: 'POST', headers: { 'Content-Type': m.type }, body: m.body }, json<DriveFile>, uploadMs(n));
+  };
+  const file = n > RESUMABLE_FROM ? await resumable(`${UPLOAD}/files?fields=${FIELDS}`, 'POST', meta, content, simple) : await simple();
   return { file, folderId, name: finalName };
 }
 
 /** Overwrites the content (name stays). */
 export async function updateDriveProject(id: string, content: string): Promise<DriveFile> {
-  const n = byteLength(content);
-  if (n > SIMPLE_UPLOAD_MAX) return resumable(`${UPLOAD}/files/${id}?fields=${FIELDS}`, 'PATCH', {}, content);
-  return gfetch(
-    `${UPLOAD}/files/${id}?uploadType=media&fields=${FIELDS}`,
-    { method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: content },
-    json<DriveFile>,
-    uploadMs(n),
-  );
+  const n = encode(content).length;
+  const simple = () =>
+    gfetch(
+      `${UPLOAD}/files/${id}?uploadType=media&fields=${FIELDS}`,
+      { method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: content },
+      json<DriveFile>,
+      uploadMs(n),
+    );
+  return n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files/${id}?fields=${FIELDS}`, 'PATCH', {}, content, simple) : simple();
 }
 
 export async function readDriveProject(id: string): Promise<{ file: DriveFile; content: string; folderId: string | null }> {
@@ -274,7 +362,7 @@ export async function readDriveProject(id: string): Promise<{ file: DriveFile; c
   try {
     [file, content] = await Promise.all([
       gfetch(`${API}/files/${id}?fields=${FIELDS},trashed`, {}, json<DriveFile & { trashed?: boolean }>),
-      gfetch(`${API}/files/${id}?alt=media`, {}, text, READ_MS),
+      gfetch(`${API}/files/${id}?alt=media`, {}, text, READ_MS, { idleMs: READ_IDLE_MS }),
     ]);
   } catch (e) {
     throw e instanceof DriveError && e.status === 404 ? new DriveGone() : e;
