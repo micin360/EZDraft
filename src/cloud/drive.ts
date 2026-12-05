@@ -10,7 +10,7 @@
  */
 import { driveToken } from './auth';
 import { isTauri } from '../fileio';
-import { onAccountChange } from '../local/db';
+import { currentAccount, onAccountChange } from '../local/db';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -165,6 +165,32 @@ export class DriveError extends Error {
  * Drive didn't answer in time; the request was cancelled (it may still have been carried out). Not a
  * "no connection" error: the message never matches isNetworkError (the outbox is not paused).
  */
+/** The signed-in account changed during a multi-step write: stopped before writing under the new one (D-080). */
+export class DriveAccountChanged extends DriveError {
+  constructor() {
+    super('Mezitím se změnil účet Google – nic dalšího se neodeslalo.', 0);
+  }
+}
+
+/** Throws when the account is no longer the one a write started under (each request uses the current account's token). */
+function sameAccount(): () => void {
+  const uid = currentAccount();
+  return () => {
+    if (currentAccount() !== uid) throw new DriveAccountChanged();
+  };
+}
+
+/** Only Drive's own upload address gets the token (the session address comes from the Location header). */
+function driveSession(at: string | null): string | null {
+  if (!at) return null;
+  try {
+    const u = new URL(at);
+    return u.protocol === 'https:' && u.host === 'www.googleapis.com' && u.pathname.startsWith('/upload/drive/v3/') ? at : null;
+  } catch {
+    return null;
+  }
+}
+
 export class DriveTimeout extends DriveError {
   constructor(readonly ms: number) {
     super(`Google Disk neodpověděl do ${Math.round(ms / 1000)} s – zkusí se to znovu.`, 0);
@@ -234,6 +260,7 @@ function multipart(meta: object, content: string): { body: string; type: string 
  * can't be read (the web: CORS) and the content fits a simple upload. `url` without uploadType.
  */
 async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, content: string, simple?: () => Promise<DriveFile>): Promise<DriveFile> {
+  const same = sameAccount();
   const bytes = encode(content);
   const n = bytes.length;
   const session = await gfetch(
@@ -244,7 +271,7 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
       body: JSON.stringify(meta),
     },
     async (r) => {
-      const at = r.headers.get('Location');
+      const at = driveSession(r.headers.get('Location'));
       await nothing(r);
       return at;
     },
@@ -256,11 +283,13 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
   let from = 0;
   let stuck = 0;
   for (;;) {
+    same();
     try {
       const part: Record<string, string> = from ? { 'Content-Range': `bytes ${from}-${n - 1}/${n}` } : {};
       return await gfetch(session, { method: 'PUT', headers: { 'Content-Type': 'application/json; charset=UTF-8', ...part }, body: from ? bytes.slice(from) : bytes }, json<DriveFile>, uploadMs(n - from));
     } catch (e) {
       if (!(e instanceof DriveTimeout)) throw e;
+      same(); // the status query carries the token too
       // How much Drive has: 308 + Range "bytes=0-<last>", or the finished file (it completed meanwhile).
       const st = await gfetch(
         session,
@@ -276,10 +305,11 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
       );
       if (st.file) return st.file;
       // No progress three times in a row: given up (the outbox tries again later).
-      if (st.got > from) {
-        from = st.got;
-        stuck = 0;
-      } else if (++stuck >= 3) throw e;
+      // Drive's count is what counts (even below what was sent); never past the last byte.
+      const got = Math.min(Math.max(st.got, 0), n - 1);
+      if (got > from) stuck = 0;
+      else if (++stuck >= 3) throw e;
+      from = got;
     }
   }
 }
@@ -301,7 +331,7 @@ async function uniqueFolderName(name: string, root: string): Promise<string> {
 
 /** Files (or folders) marked with `tag` by an earlier attempt of the same createDriveProject. */
 async function tagged(tag: string, folder: boolean): Promise<DriveFile | undefined> {
-  const query = `appProperties has { key='aidraftTag' and value='${quote(tag)}' } and trashed=false and mimeType ${folder ? '=' : '!='} '${FOLDER_MIME}'`;
+  const query = `appProperties has { key='aidraftTag' and value='${quote(tag)}' } and 'me' in owners and trashed=false and mimeType ${folder ? '=' : '!='} '${FOLDER_MIME}'`;
   const r = await gfetch(`${API}/files?q=${q(query)}&fields=files(${FIELDS})&spaces=drive`, {}, json<{ files: DriveFile[] }>);
   return r.files[0];
 }
@@ -313,9 +343,10 @@ async function tagged(tag: string, folder: boolean): Promise<DriveFile | undefin
  * leaving an empty folder.
  */
 export async function createDriveProject(name: string, content: string, tag?: string): Promise<{ file: DriveFile; folderId: string; name: string }> {
+  const same = sameAccount();
   for (let i = 1; ; i++) {
     try {
-      return await createOnce(name, content, tag);
+      return await createOnce(name, content, tag, same);
     } catch (e) {
       if (!tag || !(e instanceof DriveTimeout) || i >= CREATE_TRIES) throw e;
     }
@@ -323,7 +354,8 @@ export async function createDriveProject(name: string, content: string, tag?: st
 }
 const CREATE_TRIES = 3;
 
-async function createOnce(name: string, content: string, tag?: string): Promise<{ file: DriveFile; folderId: string; name: string }> {
+async function createOnce(name: string, content: string, tag: string | undefined, same: () => void): Promise<{ file: DriveFile; folderId: string; name: string }> {
+  same();
   const root = await rootFolderId();
   const mark: Record<string, string> = tag ? { aidraftTag: tag } : {};
   if (tag) {
@@ -332,9 +364,11 @@ async function createOnce(name: string, content: string, tag?: string): Promise<
   }
   const folder = tag ? await tagged(tag, true) : undefined;
   const finalName = folder ? folder.name : await uniqueFolderName(name, root);
+  same();
   const folderId = folder ? folder.id : await createFolder(finalName, root, { aidraft: 'projectFolder', ...mark });
   const meta = { name: finalName + PROJECT_EXT, parents: [folderId], mimeType: 'application/json', appProperties: { aidraft: 'project', ...mark } };
   const n = encode(content).length;
+  same();
   const simple = async () => {
     const m = multipart(meta, content);
     return gfetch(`${UPLOAD}/files?uploadType=multipart&fields=${FIELDS}`, { method: 'POST', headers: { 'Content-Type': m.type }, body: m.body }, json<DriveFile>, uploadMs(n));

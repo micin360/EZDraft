@@ -191,6 +191,96 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
 }
 
 {
+  // The session address must be Drive's own (the token goes there): another one is treated as none
+  const mid = JSON.stringify({ text: 'x'.repeat(2 * RESUMABLE_FROM) });
+  calls.length = 0;
+  handler = async (url, init) => {
+    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: 'https://evil.example/upload/drive/v3/files/x?upload_id=S' } });
+    if (url.includes('uploadType=media') && init.method === 'PATCH') return json({ id: 'x', name: 'x', modifiedTime: '', version: '14' });
+    return json({ error: { message: 'unexpected' } }, 400);
+  };
+  const f = await updateDriveProject('x', mid);
+  eq('session: a foreign address gets nothing – simple upload instead', [f.version, calls.some((c) => c.url.startsWith('https://evil.example'))], ['14', false]);
+
+  // Resumed Czech text: what Drive keeps + what is sent after = the content byte for byte, even when
+  // Drive's count goes back below what was already sent and splits a "ž"
+  const session = 'https://www.googleapis.com/upload/drive/v3/files/x?upload_id=S2';
+  const cz = JSON.stringify({ text: 'ž'.repeat(RESUMABLE_FROM) });
+  const all = new TextEncoder().encode(cz);
+  const stored = new Uint8Array(all.length);
+  const ranges: string[] = [];
+  let put = 0;
+  const kept = [1_000_001, 700_001]; // odd: in the middle of a 2-byte "ž"; then lower than before
+  handler = async (url, init) => {
+    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: session } });
+    const h = (init.headers ?? {}) as Record<string, string>;
+    if (url === session && h['Content-Range']?.startsWith('bytes */')) return new Response(null, { status: 308, headers: { Range: `bytes=0-${kept.shift()! - 1}` } });
+    if (url === session && init.method === 'PUT') {
+      const body = init.body as Uint8Array;
+      const start = h['Content-Range'] ? Number(/bytes (\d+)-/.exec(h['Content-Range'])![1]) : 0;
+      ranges.push(h['Content-Range'] ?? 'whole');
+      stored.set(body, start);
+      return ++put <= 2 ? hangs(url, init) : json({ id: 'x', name: 'x', modifiedTime: '', version: '15' });
+    }
+    return json({ error: { message: 'unexpected' } }, 400);
+  };
+  const done = await updateDriveProject('x', cz);
+  eq('resume: bytes on Drive = the content (multibyte split, count going back)', [
+    done.version,
+    ranges,
+    new TextDecoder().decode(stored) === cz,
+  ], ['15', ['whole', `bytes 1000001-${all.length - 1}/${all.length}`, `bytes 700001-${all.length - 1}/${all.length}`], true]);
+}
+
+{
+  // The account changes during a resumable upload: no further part goes under the new account
+  const session = 'https://www.googleapis.com/upload/drive/v3/files/x?upload_id=S3';
+  const two = JSON.stringify({ text: 'q'.repeat(2 * RESUMABLE_FROM) });
+  let parts = 0;
+  handler = async (url, init) => {
+    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: session } });
+    const h = (init.headers ?? {}) as Record<string, string>;
+    if (h['Content-Range']?.startsWith('bytes */')) return new Response(null, { status: 308, headers: { Range: 'bytes=0-999' } });
+    parts++;
+    setCurrentAccount('uOther');
+    return hangs(url, init);
+  };
+  const o = await outcome(updateDriveProject('x', two));
+  setCurrentAccount('uT');
+  eq('resume: account changed – no further part sent', [(o.err as Error)?.constructor?.name, parts], ['DriveAccountChanged', 1]);
+  // … or while Drive is asked how much it has
+  parts = 0;
+  handler = async (url, init) => {
+    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: session } });
+    const h = (init.headers ?? {}) as Record<string, string>;
+    if (h['Content-Range']?.startsWith('bytes */')) {
+      setCurrentAccount('uOther');
+      return new Response(null, { status: 308, headers: { Range: 'bytes=0-999' } });
+    }
+    parts++;
+    return hangs(url, init);
+  };
+  const o2 = await outcome(updateDriveProject('x', two));
+  setCurrentAccount('uT');
+  eq('resume: account changed during the status query – no further part sent', [(o2.err as Error)?.constructor?.name, parts], ['DriveAccountChanged', 1]);
+}
+
+{
+  // A download broken after part of the data is an error, never the partial text
+  handler = async () =>
+    new Response(
+      new ReadableStream({
+        start(c) {
+          c.enqueue(new TextEncoder().encode('{"text":"pů'));
+          setTimeout(() => c.error(new Error('connection reset')), 20);
+        },
+      }),
+      { status: 200 },
+    );
+  eq('download: broken mid-way -> an error, no partial content', (await outcome(readDriveContent('x'))).kind !== 'ok', true);
+}
+
+{
   // Download: the deadline counts from the last data – a slow but moving download goes on, a stalled one ends
   const slow = (pieces: number, stallAfter = Infinity): Handler => async () =>
     new Response(
@@ -253,6 +343,8 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
     if (q.includes("name='AIDraft'")) return json({ files: [{ id: 'root1' }] });
     const tag = /key='aidraftTag' and value='([^']*)'/.exec(q)?.[1];
     if (tag) {
+      // Only the user's own files: a file shared by someone else with the same tag is never taken
+      if (!q.includes("'me' in owners")) return json({ files: [{ id: 'foreign', name: 'cizí', parents: ['x'], appProperties: { aidraftTag: tag } }] });
       const folder = q.includes('mimeType = ');
       return json({ files: drive.filter((i) => i.folder === folder && i.appProperties.aidraftTag === tag) });
     }
@@ -291,6 +383,38 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   uploadHangs = false;
   const once = await createDriveProject('Nový', '{"c":1}', 'new:abc');
   eq('create: timed out once – tried again in the same call, one folder and one file', [once.name, drive.length - before, drive.filter((i) => i.appProperties.aidraftTag === 'new:abc').length], ['Nový', 2, 2]);
+
+  // The account changes while an attempt hangs: nothing more is written (no project of account A on B's Drive)
+  const writes = () => drive.length;
+  const w0 = writes();
+  let posts = 0;
+  handler = async (url, init) => {
+    if (init.method === 'POST') posts++;
+    if (init.method === 'POST' && new URL(url).searchParams.get('uploadType') === 'multipart') {
+      setCurrentAccount('uOther');
+      return hangs(url, init);
+    }
+    return h0(url, init);
+  };
+  const switched = await outcome(createDriveProject('Účet', '{"d":1}', 'new:acc'));
+  setCurrentAccount('uT');
+  eq('create: account changed during an attempt – stopped, no further write', [switched.kind, (switched.err as Error)?.constructor?.name, drive.length - w0, posts], ['error', 'DriveAccountChanged', 1, 2]);
+  // … or while the folder name is checked (no folder), or while the folder is created (no upload)
+  for (const [at, tag, expect] of [['list', 'new:acc2', 0], ['folder', 'new:acc3', 1]] as const) {
+    const d0 = drive.length;
+    let uploads = 0;
+    handler = async (url, init) => {
+      const u = new URL(url);
+      if (u.searchParams.get('uploadType')) uploads++;
+      const res = await h0(url, init);
+      if ((at === 'list' && (u.searchParams.get('q') ?? '').includes("'root1' in parents")) || (at === 'folder' && init.method === 'POST' && u.pathname === '/drive/v3/files')) setCurrentAccount('uOther');
+      return res;
+    };
+    const o = await outcome(createDriveProject('Účet', '{"d":1}', tag));
+    setCurrentAccount('uT');
+    eq(`create: account changed during ${at} – stopped before the next write`, [(o.err as Error)?.constructor?.name, drive.length - d0, uploads], ['DriveAccountChanged', expect, 0]);
+  }
+  handler = h0;
 }
 
 localStorage.removeItem('aidraft.google.tokens');
