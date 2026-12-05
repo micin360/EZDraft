@@ -4,7 +4,7 @@
 // copy `y:<pid>` written by two windows keeps the edits of both.
 import './offline-setup';
 import * as Y from 'yjs';
-import { SyncQueue } from '../src/local/syncqueue';
+import { NotReady, SyncQueue } from '../src/local/syncqueue';
 import { CollabSession, yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
@@ -404,6 +404,8 @@ const ev = { remote() {}, peers() {}, status() {} };
   let tries = 0;
   const delivered: string[] = [];
   q.register('drive-save', async (items) => {
+    // Other tests' items are not this queue's (all queues of the test share the outbox).
+    if (!items[0].key.startsWith('probe')) throw new NotReady('jiný test');
     tries++;
     if (tries === 1) throw new Error('error sending request');
     delivered.push(...items.map((i) => i.payload as string));
@@ -437,6 +439,7 @@ const ev = { remote() {}, peers() {}, status() {} };
   let maxSame = 0;
   q.register('drive-save', async (items) => {
     const it = items[0];
+    if (!it.key.startsWith('lane-')) throw new NotReady('jiný test');
     if (it.key === 'lane-slow') await gate;
     if (it.key === 'lane-same') {
       active++;
@@ -446,14 +449,13 @@ const ev = { remote() {}, peers() {}, status() {} };
     }
     done.push(`${it.key}:${it.uid ?? ''}`);
   });
-  q.register('yjs', async (items) => void done.push(`yjs:${items[0].key}`));
   await db.sync_queue.add({ kind: 'drive-save', key: 'lane-slow', payload: 'S', timestamp: Date.now(), attempts: 0 });
-  await db.sync_queue.add({ kind: 'yjs', key: 'lane-fast', payload: new Uint8Array([1]), timestamp: Date.now(), attempts: 0 });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'lane-fast', payload: 'F', timestamp: Date.now(), attempts: 0 });
   await db.sync_queue.add({ kind: 'drive-save', key: 'lane-same', payload: 'A', timestamp: Date.now(), attempts: 0, uid: 'uA' });
   await db.sync_queue.add({ kind: 'drive-save', key: 'lane-same', payload: 'B', timestamp: Date.now(), attempts: 0, uid: 'uB' });
   const flushing = q.flush();
-  const fast = await until(() => done.includes('yjs:lane-fast'), 2_000);
-  eq('lanes: a stuck upload of one project does not hold up the live collaboration', [fast, done.includes('lane-slow:')], [true, false]);
+  const fast = await until(() => done.includes('lane-fast:'), 2_000);
+  eq('lanes: a stuck upload of one project does not hold up another target', [fast, done.includes('lane-slow:')], [true, false]);
   open();
   await flushing;
   eq('lanes: one target\'s groups one after another, in order', [done.filter((d) => d.startsWith('lane-same')), maxSame], [['lane-same:uA', 'lane-same:uB'], 1]);
