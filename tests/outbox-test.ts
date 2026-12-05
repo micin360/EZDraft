@@ -425,5 +425,40 @@ const ev = { remote() {}, peers() {}, status() {} };
   eq('probe: connection back – delivered', delivered, ['P1', 'P2']);
 }
 
+// D-082: targets are delivered side by side – a long Drive upload never holds up another target (the
+// live collaboration); one target's groups (accounts, #63) stay one after another, in order.
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  const done: string[] = [];
+  let active = 0;
+  let maxSame = 0;
+  q.register('drive-save', async (items) => {
+    const it = items[0];
+    if (it.key === 'lane-slow') await gate;
+    if (it.key === 'lane-same') {
+      active++;
+      maxSame = Math.max(maxSame, active);
+      await wait(30);
+      active--;
+    }
+    done.push(`${it.key}:${it.uid ?? ''}`);
+  });
+  q.register('yjs', async (items) => void done.push(`yjs:${items[0].key}`));
+  await db.sync_queue.add({ kind: 'drive-save', key: 'lane-slow', payload: 'S', timestamp: Date.now(), attempts: 0 });
+  await db.sync_queue.add({ kind: 'yjs', key: 'lane-fast', payload: new Uint8Array([1]), timestamp: Date.now(), attempts: 0 });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'lane-same', payload: 'A', timestamp: Date.now(), attempts: 0, uid: 'uA' });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'lane-same', payload: 'B', timestamp: Date.now(), attempts: 0, uid: 'uB' });
+  const flushing = q.flush();
+  const fast = await until(() => done.includes('yjs:lane-fast'), 2_000);
+  eq('lanes: a stuck upload of one project does not hold up the live collaboration', [fast, done.includes('lane-slow:')], [true, false]);
+  open();
+  await flushing;
+  eq('lanes: one target\'s groups one after another, in order', [done.filter((d) => d.startsWith('lane-same')), maxSame], [['lane-same:uA', 'lane-same:uB'], 1]);
+  await db.sync_queue.where('key').anyOf('lane-slow', 'lane-fast', 'lane-same').delete();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

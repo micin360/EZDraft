@@ -47,6 +47,9 @@ export interface QueueStatus {
   lastError: string | null;
 }
 
+/** Targets delivered at the same time (D-082). */
+const LANES = 4;
+
 export class SyncQueue {
   private handlers = new Map<QueueKind, { fn: QueueHandler; opts: HandlerOptions }>();
   private locks: LockApi | null;
@@ -214,13 +217,13 @@ export class SyncQueue {
     let notReady = false;
     let busy = false;
     let waiting = 0;
-    for (const group of groups.values()) {
+    const one = async (group: QueueItem[]) => {
       const { kind, key } = group[0];
       const h = this.handlers.get(kind);
       if (!h) {
         notReady = true;
         waiting += group.filter((i) => itemForAccount(i, currentAccount())).length;
-        continue;
+        return;
       }
       const r = h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn) : await this.deliver(h.fn, group);
       if (r === 'notReady') {
@@ -229,7 +232,21 @@ export class SyncQueue {
       }
       else if (r === 'busy') busy = true;
       else if (r === 'failed') failed = true;
+    };
+    // Targets side by side (at most LANES at once): a long upload of one project never holds up
+    // another project or the live collaboration (D-082). One target's groups (accounts, #63) stay one
+    // after another, in their order.
+    const lanes = new Map<string, QueueItem[][]>();
+    for (const group of groups.values()) {
+      const t = `${group[0].kind}\u0000${group[0].key}`;
+      if (!lanes.has(t)) lanes.set(t, []);
+      lanes.get(t)!.push(group);
     }
+    const todo = [...lanes.values()];
+    const lane = async () => {
+      for (let next = todo.shift(); next; next = todo.shift()) for (const group of next) await one(group);
+    };
+    await Promise.all(Array.from({ length: Math.min(LANES, todo.length) }, lane));
     this.status.waiting = waiting;
     await this.refreshCount();
     if (failed) {
