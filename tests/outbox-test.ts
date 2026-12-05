@@ -509,5 +509,32 @@ const ev = { remote() {}, peers() {}, status() {} };
   eq('probe: NotReady on the probe – probed again, delivered without an online event', [back, tries, connectivity.online], [true, 3, true]);
 }
 
+// C1 (G4): a failed target waits for its own backoff – a write to another target (e.g. the live
+// collaboration) never makes it try the failing one again at once
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let triesA = 0;
+  const got: string[] = [];
+  q.register('drive-save', async (items) => {
+    const k = items[0].key;
+    if (!k.startsWith('gate-')) throw new NotReady('jiný test');
+    if (k === 'gate-a') {
+      triesA++;
+      throw new Error('Google Disk: chyba serveru');
+    }
+    got.push(k);
+  });
+  await wait(600); // the new queue's own start-up passes go first
+  await db.sync_queue.add({ kind: 'drive-save', key: 'gate-a', payload: 'A', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  const after = triesA;
+  await q.enqueue('drive-save', 'gate-b', 'B');
+  await until(() => got.includes('gate-b'), 2_000);
+  await wait(100);
+  eq('backoff per target: another target delivered, the failed one not tried again before its backoff', [after, triesA, got], [1, 1, ['gate-b']]);
+  await db.sync_queue.where('key').anyOf('gate-a', 'gate-b').delete();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
