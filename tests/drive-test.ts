@@ -323,22 +323,35 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   const drive: Item[] = [{ id: 'root1', name: 'AIDraft', folder: true, parents: ['root'], appProperties: {} }];
   let n = 0;
   let uploadHangs = true;
+  let answerLost = 0; // the next N creations are made, but their answer never comes
+  // Drive with generated IDs: a creation with an ID that exists answers 409 (no duplicate)
+  const conflict = () => json({ error: { message: 'A file already exists with the provided ID.' } }, 409);
   handler = async (url, init) => {
     const u = new URL(url);
     const q = u.searchParams.get('q') ?? '';
+    if (u.pathname === '/drive/v3/files/generateIds') return json({ ids: [`g${++n}`, `g${++n}`], space: 'drive', kind: 'drive#generatedIds' });
     if (init.method === 'POST' && u.pathname === '/drive/v3/files') {
-      const meta = JSON.parse(init.body as string) as { name: string; parents: string[]; appProperties: Record<string, string> };
-      const it = { id: `f${++n}`, name: meta.name, folder: true, parents: meta.parents, appProperties: meta.appProperties };
+      const meta = JSON.parse(init.body as string) as { id?: string; name: string; parents: string[]; appProperties: Record<string, string> };
+      if (meta.id && drive.some((i) => i.id === meta.id)) return conflict();
+      const it = { id: meta.id ?? `f${++n}`, name: meta.name, folder: true, parents: meta.parents, appProperties: meta.appProperties };
       drive.push(it);
+      if (answerLost > 0 && answerLost--) return hangs(url, init);
       return json({ id: it.id });
     }
     if (init.method === 'POST' && u.searchParams.get('uploadType') === 'multipart') {
       if (uploadHangs) return hangs(url, init);
       const body = init.body as string;
-      const meta = JSON.parse(body.split('\r\n\r\n')[1].split('\r\n--')[0]) as { name: string; parents: string[]; appProperties: Record<string, string> };
-      const it = { id: `p${++n}`, name: meta.name, folder: false, parents: meta.parents, appProperties: meta.appProperties };
+      const meta = JSON.parse(body.split('\r\n\r\n')[1].split('\r\n--')[0]) as { id?: string; name: string; parents: string[]; appProperties: Record<string, string> };
+      if (meta.id && drive.some((i) => i.id === meta.id)) return conflict();
+      const it = { id: meta.id ?? `p${++n}`, name: meta.name, folder: false, parents: meta.parents, appProperties: meta.appProperties };
       drive.push(it);
+      if (answerLost > 0 && answerLost--) return hangs(url, init);
       return json({ ...it, modifiedTime: '', version: '1' });
+    }
+    const byId = /^\/drive\/v3\/files\/([^/]+)$/.exec(u.pathname)?.[1];
+    if (init.method === undefined && byId) {
+      const it = drive.find((i) => i.id === byId);
+      return it ? json({ ...it, modifiedTime: '', version: '1' }) : json({ error: { message: 'not found' } }, 404);
     }
     if (q.includes("name='AIDraft'")) return json({ files: [{ id: 'root1' }] });
     const tag = /key='aidraftTag' and value='([^']*)'/.exec(q)?.[1];
@@ -369,7 +382,7 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   const plain = await createDriveProject('Kopie', '{"b":1}');
   eq('Z9b: a project without a tag -> "Kopie (2)" as before', plain.name, 'Kopie (2)');
 
-  // One creation with a tag: the attempt that timed out is tried again in the same call – one folder, one file
+  // One creation (a new project, no tag): the attempt that timed out is tried again in the same call
   const before = drive.length;
   let hangsOnce = true;
   const h0 = handler;
@@ -381,8 +394,34 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
     return h0(url, init);
   };
   uploadHangs = false;
-  const once = await createDriveProject('Nový', '{"c":1}', 'new:abc');
-  eq('create: timed out once – tried again in the same call, one folder and one file', [once.name, drive.length - before, drive.filter((i) => i.appProperties.aidraftTag === 'new:abc').length], ['Nový', 2, 2]);
+  const once = await createDriveProject('Nový', '{"c":1}');
+  eq('create: timed out once – tried again in the same call, one folder and one file', [once.name, drive.length - before], ['Nový', 2]);
+  handler = h0;
+
+  // Drive made the folder (or the file), but the answer never came: the retry takes it by its ID (409) –
+  // no "(2)" folder, nothing twice
+  for (const lost of ['folder', 'file'] as const) {
+    const b0 = drive.length;
+    let fileLost = lost === 'file';
+    answerLost = lost === 'folder' ? 1 : 0;
+    handler = async (url, init) => {
+      if (fileLost && init.method === 'POST' && new URL(url).searchParams.get('uploadType') === 'multipart') {
+        fileLost = false;
+        answerLost = 1;
+      }
+      return h0(url, init);
+    };
+    const name = `Ztracená ${lost}`;
+    const made = await createDriveProject(name, '{"e":1}');
+    const mine = drive.slice(b0);
+    eq(`create: the ${lost} was made but its answer lost – taken by ID, nothing twice`, [
+      mine.map((i) => `${i.folder ? 'folder' : 'file'} ${i.name}`),
+      made.file.id === mine.find((i) => !i.folder)?.id,
+      made.name,
+    ], [[`folder ${name}`, `file ${name}.aidraft.json`], true, name]);
+  }
+  handler = h0;
+  answerLost = 0;
 
   // The account changes while an attempt hangs: nothing more is written (no project of account A on B's Drive)
   const writes = () => drive.length;

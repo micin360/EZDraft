@@ -231,13 +231,13 @@ export function rootFolderId(): Promise<string> {
   return rootPromise;
 }
 
-async function createFolder(name: string, parent: string | null, appProperties: Record<string, string>): Promise<string> {
+async function createFolder(name: string, parent: string | null, appProperties: Record<string, string>, id?: string): Promise<string> {
   const created = await gfetch(
     `${API}/files?fields=id`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, mimeType: FOLDER_MIME, ...(parent ? { parents: [parent] } : {}), appProperties }),
+      body: JSON.stringify({ ...(id ? { id } : {}), name, mimeType: FOLDER_MIME, ...(parent ? { parents: [parent] } : {}), appProperties }),
     },
     json<{ id: string }>,
   );
@@ -337,24 +337,44 @@ async function tagged(tag: string, folder: boolean): Promise<DriveFile | undefin
 }
 
 /**
- * Creates AIDraft/<name>/<name>.aidraft.json. `tag` (one creation: a new project, a conflict copy of
- * one remote version) makes it repeatable: an attempt that timed out is tried again (up to
- * CREATE_TRIES), and every attempt finds what an earlier one created instead of making "<name> (2)" or
- * leaving an empty folder.
+ * Creates AIDraft/<name>/<name>.aidraft.json. Repeatable (D-082): the folder and the file get IDs
+ * generated up front, so an attempt that timed out is tried again (up to CREATE_TRIES) and what an
+ * earlier attempt created answers 409 and is taken (no "<name> (2)", no empty folder). `tag` (a conflict
+ * copy of one remote version) also finds a copy made by an earlier call (the outbox's next run).
  */
 export async function createDriveProject(name: string, content: string, tag?: string): Promise<{ file: DriveFile; folderId: string; name: string }> {
   const same = sameAccount();
+  let ids: Ids | undefined;
   for (let i = 1; ; i++) {
     try {
-      return await createOnce(name, content, tag, same);
+      ids ??= await newIds();
+      return await createOnce(name, content, tag, same, ids);
     } catch (e) {
-      if (!tag || !(e instanceof DriveTimeout) || i >= CREATE_TRIES) throw e;
+      if (!(e instanceof DriveTimeout) || i >= CREATE_TRIES) throw e;
     }
   }
 }
 const CREATE_TRIES = 3;
 
-async function createOnce(name: string, content: string, tag: string | undefined, same: () => void): Promise<{ file: DriveFile; folderId: string; name: string }> {
+type Ids = { folder: string; file: string };
+async function newIds(): Promise<Ids> {
+  const r = await gfetch(`${API}/files/generateIds?count=2&space=drive&type=files`, {}, json<{ ids?: string[] }>);
+  const [folder, file] = r.ids ?? [];
+  if (!folder || !file) throw new DriveError('Google Disk nevydal identifikátory nových souborů.', 0);
+  return { folder, file };
+}
+
+/** Created already (409 for a generated ID): what is there. */
+async function taken<T>(make: () => Promise<T>, existing: () => Promise<T>): Promise<T> {
+  try {
+    return await make();
+  } catch (e) {
+    if (e instanceof DriveError && e.status === 409) return existing();
+    throw e;
+  }
+}
+
+async function createOnce(name: string, content: string, tag: string | undefined, same: () => void, ids: Ids): Promise<{ file: DriveFile; folderId: string; name: string }> {
   same();
   const root = await rootFolderId();
   const mark: Record<string, string> = tag ? { aidraftTag: tag } : {};
@@ -363,18 +383,31 @@ async function createOnce(name: string, content: string, tag: string | undefined
     if (done) return { file: done, folderId: done.parents?.[0] ?? root, name: fileTitle(done.name) };
   }
   const folder = tag ? await tagged(tag, true) : undefined;
-  const finalName = folder ? folder.name : await uniqueFolderName(name, root);
+  let finalName = folder ? folder.name : await uniqueFolderName(name, root);
   same();
-  const folderId = folder ? folder.id : await createFolder(finalName, root, { aidraft: 'projectFolder', ...mark });
-  const meta = { name: finalName + PROJECT_EXT, parents: [folderId], mimeType: 'application/json', appProperties: { aidraft: 'project', ...mark } };
+  const folderId = folder
+    ? folder.id
+    : await taken(
+        () => createFolder(finalName, root, { aidraft: 'projectFolder', ...mark }, ids.folder),
+        async () => {
+          // An earlier attempt made it (the name check above then saw it as taken): its name stays.
+          finalName = (await gfetch(`${API}/files/${ids.folder}?fields=name`, {}, json<{ name: string }>)).name;
+          return ids.folder;
+        },
+      );
+  same();
+  const meta = { id: ids.file, name: finalName + PROJECT_EXT, parents: [folderId], mimeType: 'application/json', appProperties: { aidraft: 'project', ...mark } };
   const n = encode(content).length;
   same();
   const simple = async () => {
     const m = multipart(meta, content);
     return gfetch(`${UPLOAD}/files?uploadType=multipart&fields=${FIELDS}`, { method: 'POST', headers: { 'Content-Type': m.type }, body: m.body }, json<DriveFile>, uploadMs(n));
   };
-  const file = n > RESUMABLE_FROM ? await resumable(`${UPLOAD}/files?fields=${FIELDS}`, 'POST', meta, content, simple) : await simple();
-  return { file, folderId, name: finalName };
+  const file = await taken(
+    () => (n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files?fields=${FIELDS}`, 'POST', meta, content, simple) : simple()),
+    () => gfetch(`${API}/files/${ids.file}?fields=${FIELDS}`, {}, json<DriveFile>),
+  );
+  return { file, folderId, name: fileTitle(file.name) };
 }
 
 /** Overwrites the content (name stays). */

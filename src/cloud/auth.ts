@@ -109,27 +109,87 @@ export async function driveToken(forceRefresh = false): Promise<string> {
   const t = accountTokens();
   if (!t) throw new DriveAuthError();
   if (!forceRefresh && t.exp > Date.now() + 60_000) return t.access;
-  if (!t.refresh || !isTauri()) throw new DriveAuthError();
-  const { fetch } = await import('@tauri-apps/plugin-http');
-  const res = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      client_id: cloudConfig!.desktopClientId,
-      client_secret: cloudConfig!.desktopClientSecret,
-      refresh_token: t.refresh,
-      grant_type: 'refresh_token',
-    }).toString(),
+  if (!t.refresh) throw new DriveAuthError();
+  const http = await refreshHttp();
+  if (!http) throw new DriveAuthError();
+  // One refresh at a time per account and refresh token: concurrent requests share it.
+  const key = `${t.uid ?? ''}
+${t.refresh}`;
+  let p = refreshing.get(key);
+  if (!p) {
+    p = refreshToken(t, http).finally(() => refreshing.delete(key));
+    refreshing.set(key, p);
+  }
+  return p;
+}
+
+type Http = (url: string, init: RequestInit) => Promise<Response>;
+const refreshing = new Map<string, Promise<string>>();
+let REFRESH_MS = 30_000;
+let testHttp: Http | null = null;
+
+/** Tests: the token endpoint's transport and the refresh deadline. */
+export function setRefreshForTests(http: Http | null, ms = 30_000) {
+  testHttp = http;
+  REFRESH_MS = ms;
+}
+
+async function refreshHttp(): Promise<Http | null> {
+  if (testHttp) return testHttp;
+  if (!isTauri()) return null;
+  return (await import('@tauri-apps/plugin-http')).fetch;
+}
+
+export class RefreshTimeout extends Error {
+  constructor() {
+    super('Google neodpověděl na obnovu přihlášení – zkusí se to znovu.');
+  }
+}
+
+async function refreshToken(t: Tokens, http: Http): Promise<string> {
+  // A deadline of its own (D-082): a stuck refresh ends and the next request starts a new one.
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      ctrl.abort();
+      reject(new RefreshTimeout());
+    }, REFRESH_MS);
   });
-  const json = (await res.json()) as { access_token?: string; expires_in?: number; error?: string };
+  late.catch(() => undefined);
+  const req = (async () => {
+    const res = await http('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: cloudConfig!.desktopClientId,
+        client_secret: cloudConfig!.desktopClientSecret,
+        refresh_token: t.refresh!,
+        grant_type: 'refresh_token',
+      }).toString(),
+      signal: ctrl.signal,
+    });
+    return (await res.json()) as { access_token?: string; expires_in?: number; error?: string };
+  })();
+  req.catch(() => undefined);
+  let json: { access_token?: string; expires_in?: number; error?: string };
+  try {
+    json = await Promise.race([req, late]);
+  } finally {
+    clearTimeout(timer);
+  }
   // The refresh may finish late (a Drive request's deadline ran out meanwhile, D-082): when the stored
   // tokens are no longer the ones it started from (another account signed in, signed out), they stay.
-  const current = refreshFor(t, loadTokens());
-  if (!json.access_token) {
-    if (json.error === 'invalid_grant' && current) saveTokens(null); // revoked by the user
+  if (!refreshFor(t, loadTokens())) {
+    // The same account signed in again meanwhile: its new tokens are used.
+    const now = accountTokens();
+    if (now && now.uid === t.uid && now.exp > Date.now() + 60_000) return now.access;
     throw new DriveAuthError();
   }
-  if (!current) throw new DriveAuthError();
+  if (!json.access_token) {
+    if (json.error === 'invalid_grant') saveTokens(null); // revoked by the user
+    throw new DriveAuthError();
+  }
   const next: Tokens = { access: json.access_token, exp: Date.now() + (json.expires_in ?? 3600) * 1000, refresh: t.refresh, uid: t.uid };
   saveTokens(next);
   return next.access;
