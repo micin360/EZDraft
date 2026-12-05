@@ -454,6 +454,30 @@ onDrive('dA', proj('Začátek.'));
   eq('T54-L1: delivered later by the window that edits it – once', [await deliver(Z, 'dT54'), uploads('dT54').length, has(drive.get('dT54')!.content, 'zbytek'), (await queued('dT54')).length], [null, 1, true, 0]);
 }
 
+{
+  // T54-L2 (D-082): opening waits for a delivery of the project at most driveIoWaitMs – then a message,
+  // the edit lock given up, nothing bound; the delivery finishes on its own
+  onDrive('dT54w', proj('W.'));
+  await putDoc({ key: 'base:drive:uT:dT54w', content: JSON.stringify(proj('W.')), version: '1' });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dT54w', payload: JSON.stringify(proj('W.', 'zbytek W')), timestamp: 6, attempts: 0 });
+  const Y = win('YW');
+  const Z = win('ZW');
+  (Z.store as unknown as { driveIoWaitMs: number }).driveIoWaitMs = 80;
+  let open!: () => void;
+  uploadGate = new Promise<void>((r) => (open = r));
+  const delivering = deliver(Y, 'dT54w');
+  await wait(10);
+  const err = await Z.store.openDrive('dT54w').catch((e: unknown) => e);
+  eq('T54-L2: opening gave up after its wait – message, edit lock released, not bound', [
+    err instanceof Error && /zkuste to znovu/.test(err.message),
+    hub.holder(lockName.edit('drive:dT54w')),
+    Z.store.lockState === 'own',
+  ], [true, undefined, false]);
+  open();
+  uploadGate = null;
+  eq('T54-L2: the delivery finished meanwhile', [await delivering, uploads('dT54w').length], [null, 1]);
+}
+
 // ==================================================================== F8: overtaken / failed openings
 {
   const E = win('E');

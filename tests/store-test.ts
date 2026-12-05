@@ -916,14 +916,14 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await putDoc({ key: 'base:drive:uT:d82v1', content: JSON.stringify(B), version: '1' });
     const S = JSON.stringify(withBlock(B, 'c1m', 'Moje.'));
     d.onVersion = (n) => {
-      if (n === 1) {
+      if (n === 2) {
         d.content = JSON.stringify(withBlock(B, 'c1r', 'Z druhého zařízení.'));
         d.version = 2;
       }
     };
     let merges = 0;
     await deliverDriveSnapshot('d82v1', S, io, () => merges++);
-    eq('T28-1: written meanwhile – one upload with both changes once each (nothing overwritten)', [d.uploads.length, count(d.content, 'c1r'), count(d.content, 'c1m'), merges], [1, 1, 1, 1]);
+    eq('T28-1: written meanwhile – one upload with both changes once each (nothing overwritten)', [d.uploads.length, count(d.content, 'c1r'), count(d.content, 'c1m'), merges, d.versionCalls], [1, 1, 1, 1, 4]);
     eq('T28-1: base = what was uploaded, with its version', [(await getDoc('base:drive:uT:d82v1'))?.content === d.content, (await getDoc('base:drive:uT:d82v1'))?.version], [true, '3']);
   }
 
@@ -943,6 +943,35 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('T28-2: changed while merging – merged again, one upload, every change exactly once', [d.uploads.length, count(d.content, 'c2r'), count(d.content, 'c2r2'), count(d.content, 'c2m'), merges], [1, 1, 1, 1, 2]);
     eq('T28-2: the merged snapshots queued meanwhile are removed (only the delivered item is left for the outbox)', await outbox('d82v2'), [S]);
     await syncQueue.discard('drive-save', 'd82v2');
+  }
+
+  // Z1 (G4): a recorded merge is shown before anything waits on the network – a save of the open project
+  // (or the window closed) during the check before uploading never queues a snapshot without the merge
+  {
+    const R = withBlock(B, 'z1r', 'Z druhého zařízení.');
+    const { d, io } = fake(JSON.stringify(R), 2);
+    await putDoc({ key: 'base:drive:uT:d82z1', content: JSON.stringify(B), version: '1' });
+    let merges = 0;
+    let shownAtCheck = -1;
+    d.onVersion = (n) => {
+      if (n === 2) shownAtCheck = merges;
+    };
+    await deliverDriveSnapshot('d82z1', JSON.stringify(withBlock(B, 'z1m', 'Moje.')), io, () => merges++);
+    eq('Z1: the merge is shown before the version is checked again (no network wait in between)', [shownAtCheck, d.uploads.length], [1, 1]);
+  }
+
+  // Z9/Z4 (G4): a conflict copy is created with the tag <fileId>@<version> (a retry finds it), and the
+  // record names the copy as it is on Drive (a retry's copy keeps the first attempt's name)
+  {
+    const { d, io } = fake(JSON.stringify(withBlock(B, 'tgr', 'Jen na Disku.')), 3);
+    const tags: (string | undefined)[] = [];
+    (io as unknown as { copy: (n: string, c: string, tag?: string) => Promise<unknown> }).copy = async (_n, _c, tag) => {
+      tags.push(tag);
+      return { name: 'Souběh (konflikt z prvního pokusu)' };
+    };
+    await deliverDriveSnapshot('d82tag', JSON.stringify(withBlock(B, 'tgm', 'Moje.')), io);
+    const up = JSON.parse(d.content) as Project;
+    eq('Z9: the copy is tagged <fileId>@<version>; the record has the name on Drive', [tags, (up.mergeConflicts ?? []).filter((c) => c.kind === 'copy').map((c) => c.copy?.file)], [['d82tag@3'], ['Souběh (konflikt z prvního pokusu)']]);
   }
 
   // T28-3: Drive keeps changing – no upload after DRIVE_ROUNDS; a plain error (retried with backoff), not NotReady
@@ -1161,8 +1190,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const up = uploads[uploads.length - 1] ?? '{"blocks":[]}';
   eq('K0 queue: autosave during the merge kept – uploaded with the remote and my changes, outbox empty', [has(up, 'q0e'), has(up, 'q0r'), has(up, 'q0m'), await outbox('dR')], [true, true, true, []]);
 
-  // An autosave from before the merge is queued after it (while uploading): the open project is
-  // saved again right after the merge, so the remote changes are not overwritten
+  // An autosave from before the merge is queued right after it (D-082: while the version is checked
+  // again before uploading – the first moment that waits on the network after the merge is shown): the
+  // open project is saved again right after the merge, so the remote changes are not overwritten
   uploads.length = 0;
   failUpload = false;
   version = '2';
@@ -1171,11 +1201,15 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   qs.set({ kind: 'drive', fileId: 'dS', folderId: null }, 'Fronta');
   await putDoc({ key: 'base:drive:uT:dS', content: base, version: '1' });
   await syncQueue.enqueue('drive-save', 'dS', mine, true);
-  const upload0 = io.upload;
-  io.upload = async (id: string, c: string) => {
-    io.upload = upload0;
-    await syncQueue.enqueue('drive-save', 'dS', mine, true); // stale: from before the merge
-    return upload0(id, c);
+  const version0 = io.version;
+  let vcalls = 0;
+  io.version = async () => {
+    // The second read of this delivery is the check before uploading (after the merge was recorded and shown).
+    if (++vcalls === 2) {
+      io.version = version0;
+      await syncQueue.enqueue('drive-save', 'dS', mine, true); // stale: from before the merge
+    }
+    return version0();
   };
   for (let i = 0; i < 5 && (await outbox('dS')).length; i++) await syncQueue.flush();
   const fin = uploads[uploads.length - 1] ?? '{"blocks":[]}';

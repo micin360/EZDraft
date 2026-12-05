@@ -121,6 +121,19 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   await updateDriveProject('x', '{"small":true}');
   eq('5MB: small content still a simple upload (one request)', calls.map((c) => c.url.includes('uploadType=media')), [true]);
 
+  // The limit is in bytes (UTF-8): fewer characters than 4 MiB but more bytes -> resumable
+  const multi = JSON.stringify({ text: 'ž'.repeat(Math.ceil(SIMPLE_UPLOAD_MAX / 2) + 10) });
+  calls.length = 0;
+  handler = async (url, init) => {
+    if (url.includes('uploadType=resumable')) return new Response(null, { status: 200, headers: { Location: 'https://www.googleapis.com/upload/drive/v3/files/x?upload_id=S2' } });
+    if (url.includes('upload_id=S2') && init.method === 'PUT') return json({ id: 'x', name: 'x', modifiedTime: '', version: '10' });
+    return json({ error: { message: 'unexpected' } }, 400);
+  };
+  await updateDriveProject('x', multi);
+  eq('5MB: measured in bytes – Czech text under 4 MiB characters but over in bytes goes resumable', [multi.length < SIMPLE_UPLOAD_MAX, calls.map((c) => c.method)], [true, ['PATCH', 'PUT']]);
+  eq('5MB: the simple-upload limit stays under Drive\'s 5 MB', SIMPLE_UPLOAD_MAX < 5 * 1024 * 1024, true);
+
+  calls.length = 0;
   handler = async () => new Response(null, { status: 200 });
   const noSession = await outcome(updateDriveProject('x', big));
   eq('5MB: no upload session given -> an error, nothing sent', [noSession.kind, calls.filter((c) => c.method === 'PUT').length], ['error', 0]);

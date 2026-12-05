@@ -5,7 +5,8 @@
  *  - when online, items are taken in chronological order, grouped per target and handed to the
  *    registered handler, which sends them in one transactional batch
  *  - after the server confirmed the write, the items are deleted from the queue
- *  - failures are retried with exponential backoff; going online triggers an immediate flush
+ *  - targets are delivered side by side (one lane per target, at most LANES); a failed target is
+ *    retried with its own exponential backoff; going online triggers an immediate flush (D-082)
  *  - an `exclusive` kind is delivered by one window of the device at a time (Web Lock per target,
  *    `ifAvailable`): its items are read again, sent and removed under the lock (issue #49)
  */
@@ -54,10 +55,23 @@ export class SyncQueue {
   private handlers = new Map<QueueKind, { fn: QueueHandler; opts: HandlerOptions }>();
   private locks: LockApi | null;
   private busyMs: () => number;
-  private flushing: Promise<void> | null = null;
-  private again = false;
+  /** Deliveries running, per target (`kind\u0000key`, D-082): a target is delivered by one lane at a time. */
+  private active = new Map<string, Promise<Result>>();
+  /** Per target after a failure: retried (by a scheduled pass) not before this time. */
+  private retryAt = new Map<string, number>();
+  private backoffs = new Map<string, number>();
+  /** Items per target that could not be handed over (NotReady), for `status.waiting`. */
+  private waitingBy = new Map<string, number>();
+  /** Passes (reading the queue, starting lanes) run one after another. */
+  private passes: Promise<unknown> = Promise.resolve();
+  /** Targets waiting for a free lane, in order (each target once; its groups read when queued). */
+  private todo = new Map<string, { groups: QueueItem[][]; done: Promise<Result>; settle: (r: Result) => void }>();
   private timer = 0;
-  private backoff = 0;
+  private timerAt = 0;
+  /** Something new to deliver or a target ready since a flush() started (it tries waiting targets again). */
+  private dirty = false;
+  /** When a delivery of this queue last reported the connection down (a network error). */
+  private netFailAt = 0;
   /**
    * When this queue itself reported the connection down (a network error while delivering): the time
    * of the next delivery attempt as a probe (D-082). Without it the outbox would wait for the browser's
@@ -78,7 +92,9 @@ export class SyncQueue {
       this.status.online = online;
       this.emit();
       if (online) {
-        this.backoff = 0;
+        this.dirty = true;
+        this.retryAt.clear();
+        this.backoffs.clear();
         this.schedule(0);
       }
     });
@@ -87,6 +103,7 @@ export class SyncQueue {
 
   register(kind: QueueKind, handler: QueueHandler, opts: HandlerOptions = {}) {
     this.handlers.set(kind, { fn: handler, opts });
+    this.dirty = true;
     this.schedule(0);
   }
 
@@ -120,7 +137,10 @@ export class SyncQueue {
       this.emit();
     } else await this.refreshCount();
     // Nothing new to deliver when it wasn't stored: the queue's own back-off is kept.
-    if (ok) this.schedule(kind === 'yjs' ? 150 : 0);
+    if (ok) {
+      this.dirty = true;
+      this.schedule(kind === 'yjs' ? 150 : 0);
+    }
     return ok;
   }
 
@@ -151,44 +171,71 @@ export class SyncQueue {
   /** Another account signed in: its items count (and may be delivered) now. */
   accountChanged() {
     void this.refreshCount();
+    this.dirty = true;
     this.schedule(0);
   }
 
-  /** Try to deliver now (also called when a target connects). */
+  /** Try to deliver now (also called when a target connects): also targets waiting after a failure. */
   flushSoon() {
-    this.schedule(0);
+    this.dirty = true;
+    void this.pass(true);
   }
 
+  /** A scheduled pass in `ms` – the earliest one asked for wins. */
   private schedule(ms: number) {
+    const at = Date.now() + ms;
+    if (this.timer && this.timerAt <= at) return;
     clearTimeout(this.timer);
-    this.timer = window.setTimeout(() => void this.flush(), ms);
+    this.timerAt = at;
+    this.timer = window.setTimeout(() => {
+      this.timer = 0;
+      void this.pass(false);
+    }, ms);
   }
 
+  /**
+   * Delivers what is queued now – every target once, also one waiting after a failure – and waits for
+   * every delivery running (and what was queued meanwhile for a target that was delivered).
+   */
   async flush(): Promise<void> {
-    if (this.flushing) {
-      this.again = true;
-      return this.flushing;
-    }
-    this.flushing = this.run().finally(() => {
-      this.flushing = null;
-      this.status.flushing = false;
-      this.emit();
-    });
-    await this.flushing;
-    if (this.again) {
-      this.again = false;
-      await this.flush();
+    const tried = new Map<string, Promise<Result>>();
+    this.dirty = false;
+    let started = await this.pass(true);
+    for (let round = 0; round < 20 && started.size; round++) {
+      for (const [t, p] of started) tried.set(t, p);
+      await Promise.all(started.values());
+      // Again: targets delivered (more may have been queued meanwhile); one that could not be handed
+      // over only when something changed meanwhile; a failed one not (its backoff – one attempt per flush).
+      const dirty = this.dirty;
+      this.dirty = false;
+      const skip = new Set<string>();
+      for (const [t, p] of tried) {
+        const r = await p;
+        if (r === 'failed' || (r !== 'ok' && !dirty)) skip.add(t);
+      }
+      started = await this.pass(true, skip);
     }
   }
 
-  private async run() {
+  /**
+   * Starts a lane for every target with items that is not being delivered (at most LANES at once).
+   * `force`: also targets waiting after a failure; `skip`: targets not started. Returns the lanes started.
+   */
+  private pass(force: boolean, skip: Set<string> = new Set()): Promise<Map<string, Promise<Result>>> {
+    const p = this.passes.then(() => this.startLanes(force, skip));
+    this.passes = p.catch(() => undefined);
+    return p;
+  }
+
+  private async startLanes(force: boolean, skip: Set<string>): Promise<Map<string, Promise<Result>>> {
+    const started = new Map<string, Promise<Result>>();
     if (!connectivity.online) {
       // Down by another report, or no network at all: waits for the connection to come back.
-      if (!this.probeAt || !connectivity.browser) return;
+      if (!this.probeAt || !connectivity.browser) return started;
       const wait = this.probeAt - Date.now();
       if (wait > 0) {
         this.schedule(wait);
-        return;
+        return started;
       }
       // Probe: tried as when online (a success reports the connection back).
     }
@@ -196,70 +243,111 @@ export class SyncQueue {
     try {
       items = await db.sync_queue.orderBy('seq').toArray();
     } catch {
-      return;
+      return started;
     }
-    if (!items.length) {
-      this.status.waiting = 0;
-      return;
-    }
-    this.status.flushing = true;
-    this.emit();
-
-    // Chronological groups per target and account (#63), in the order of their oldest item.
-    const groups = new Map<string, QueueItem[]>();
+    // Chronological groups per target and account (#63), in the order of their oldest item; a target's
+    // groups go one after another in one lane.
+    const lanes = new Map<string, Map<string, QueueItem[]>>();
     for (const it of items) {
-      const g = `${it.kind}\u0000${it.key}\u0000${it.uid ?? ''}`;
-      if (!groups.has(g)) groups.set(g, []);
-      groups.get(g)!.push(it);
+      const t = `${it.kind}\u0000${it.key}`;
+      if (!lanes.has(t)) lanes.set(t, new Map());
+      const g = lanes.get(t)!;
+      const u = it.uid ?? '';
+      if (!g.has(u)) g.set(u, []);
+      g.get(u)!.push(it);
     }
+    for (const t of [...this.waitingBy.keys()]) if (!lanes.has(t)) this.waitingBy.delete(t);
+    this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
+    const now = Date.now();
+    for (const [t, groups] of lanes) {
+      if (skip.has(t)) continue;
+      // Being delivered: waited for (what was queued meanwhile goes with the next pass).
+      const running = this.active.get(t);
+      if (running) {
+        started.set(t, running);
+        continue;
+      }
+      const at = this.retryAt.get(t) ?? 0;
+      if (!force && at > now) {
+        this.schedule(at - now);
+        continue;
+      }
+      const queued = this.todo.get(t);
+      if (queued) {
+        queued.groups = [...groups.values()];
+        started.set(t, queued.done);
+        continue;
+      }
+      let settle!: (r: Result) => void;
+      const done = new Promise<Result>((r) => (settle = r));
+      this.todo.set(t, { groups: [...groups.values()], done, settle });
+      started.set(t, done);
+    }
+    this.fill();
+    return started;
+  }
 
+  /** Starts waiting targets while a lane is free (at most LANES at once, in their order). */
+  private fill() {
+    for (const [t, job] of this.todo) {
+      if (this.active.size >= LANES) break;
+      this.todo.delete(t);
+      const lane = this.lane(t, job.groups).catch(() => 'failed' as const);
+      this.active.set(t, lane);
+      void lane.then((r) => {
+        job.settle(r);
+        this.fill();
+      });
+    }
+    this.status.flushing = this.active.size > 0 || this.todo.size > 0;
+    this.emit();
+  }
+
+  /** One target's groups, one after another; then its retry is planned. */
+  private async lane(t: string, groups: QueueItem[][]): Promise<Result> {
+    const began = Date.now();
     let failed = false;
     let notReady = false;
     let busy = false;
     let waiting = 0;
-    const one = async (group: QueueItem[]) => {
-      const { kind, key } = group[0];
-      const h = this.handlers.get(kind);
-      if (!h) {
-        notReady = true;
-        waiting += group.filter((i) => itemForAccount(i, currentAccount())).length;
-        return;
+    try {
+      for (const group of groups) {
+        const { kind, key } = group[0];
+        const h = this.handlers.get(kind);
+        const r: Result = !h ? 'notReady' : h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn) : await this.deliver(h.fn, group);
+        if (r === 'notReady') {
+          notReady = true;
+          waiting += group.filter((i) => itemForAccount(i, currentAccount())).length;
+        }
+        else if (r === 'busy') busy = true;
+        else if (r === 'failed') failed = true;
       }
-      const r = h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn) : await this.deliver(h.fn, group);
-      if (r === 'notReady') {
-        notReady = true;
-        waiting += group.filter((i) => itemForAccount(i, currentAccount())).length;
-      }
-      else if (r === 'busy') busy = true;
-      else if (r === 'failed') failed = true;
-    };
-    // Targets side by side (at most LANES at once): a long upload of one project never holds up
-    // another project or the live collaboration (D-082). One target's groups (accounts, #63) stay one
-    // after another, in their order.
-    const lanes = new Map<string, QueueItem[][]>();
-    for (const group of groups.values()) {
-      const t = `${group[0].kind}\u0000${group[0].key}`;
-      if (!lanes.has(t)) lanes.set(t, []);
-      lanes.get(t)!.push(group);
+    } finally {
+      this.active.delete(t);
     }
-    const todo = [...lanes.values()];
-    const lane = async () => {
-      for (let next = todo.shift(); next; next = todo.shift()) for (const group of next) await one(group);
-    };
-    await Promise.all(Array.from({ length: Math.min(LANES, todo.length) }, lane));
-    this.status.waiting = waiting;
+    if (waiting) this.waitingBy.set(t, waiting);
+    else this.waitingBy.delete(t);
+    this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
+    this.status.flushing = this.active.size > 0 || this.todo.size > 0;
     await this.refreshCount();
     if (failed) {
-      this.backoff = Math.min(60_000, this.backoff ? this.backoff * 2 : 2_000);
-      // Reported down by this run (network error): probed again after the backoff.
-      this.probeAt = connectivity.online ? 0 : Date.now() + this.backoff;
-      this.schedule(this.backoff);
+      const b = Math.min(60_000, (this.backoffs.get(t) ?? 0) ? this.backoffs.get(t)! * 2 : 2_000);
+      this.backoffs.set(t, b);
+      this.retryAt.set(t, Date.now() + b);
+      // Reported down by this delivery (network error): probed again after the backoff. Down by
+      // another report only: waits for the connection, as before.
+      if (!connectivity.online && this.netFailAt >= began) this.probeAt = Date.now() + b;
+      this.schedule(b);
     } else {
-      this.backoff = 0;
-      this.probeAt = 0;
+      this.backoffs.delete(t);
+      this.retryAt.delete(t);
       if (busy) this.schedule(this.busyMs());
       else if (notReady && this.status.pending) this.schedule(5_000);
+      // Delivered: what was queued for it meanwhile goes now.
+      else this.schedule(0);
     }
+    if (connectivity.online) this.probeAt = 0;
+    return failed ? 'failed' : notReady ? 'notReady' : busy ? 'busy' : 'ok';
   }
 
   /**
@@ -295,7 +383,10 @@ export class SyncQueue {
       if (e instanceof NotReady) return 'notReady';
       const msg = e instanceof Error ? e.message : String(e);
       this.status.lastError = msg;
-      if (isNetworkError(e)) connectivity.report(false);
+      if (isNetworkError(e)) {
+        this.netFailAt = Date.now();
+        connectivity.report(false);
+      }
       await this.countAttempt(items, msg);
       return 'failed';
     }

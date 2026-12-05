@@ -105,6 +105,8 @@ export interface StoreOptions {
   queue?: SyncQueue;
   /** How long a local file waits for another window's write (ms; tests shorten it). */
   localIoWaitMs?: number;
+  /** How long opening a Drive project waits for a delivery of it (ms; tests shorten it, D-082). */
+  driveIoWaitMs?: number;
 }
 
 const AUTOSAVE_DELAY = 1500;
@@ -225,8 +227,6 @@ async function deliverDriveRound(
   /** The merged snapshot recorded in the outbox (K0) – what a next round starts from. */
   let recorded = content;
   let report: MergeReport | undefined;
-  /** Merges shown to the open project (onMerged) – right before uploading. */
-  const shows: (() => void)[] = [];
   // Conflict copies made from this file and not yet uploaded in its list (K1c).
   let notes = await copyNotes(fileId);
   const remoteVersion = await io.version(fileId);
@@ -250,8 +250,7 @@ async function deliverDriveRound(
         queued = await recordDriveMerge(fileId, content, kept.remote, remoteVersion, upload, a);
         if (queued === 'stale') throw new NotReady('Mezitím se uložila novější verze.');
         recorded = upload;
-        const shown = upload;
-        shows.push(() => onMerged?.(parse(content), parse(shown)));
+        onMerged?.(parse(content), parse(upload));
       }
     }
   }
@@ -276,39 +275,32 @@ async function deliverDriveRound(
       // A newer snapshot was saved while merging: it is merged on the next run instead (this one
       // would drop it – the outbox sends its newest item, D-037 K0).
       if (queued === 'stale') throw new NotReady('Mezitím se uložila novější verze.');
-      const shown = upload;
-      shows.push(() => onMerged?.(snapshot, parse(shown), report));
+      onMerged?.(snapshot, parse(upload), report);
     }
   }
   // … joined into every upload until one has them – a failed upload or a newer snapshot never loses
   // the record.
   const withN = withNotes(upload, notes);
   if (withN !== upload) {
-    const before = upload;
-    shows.push(() => onMerged?.(parse(before), parse(withN)));
+    onMerged?.(parse(upload), parse(withN));
     upload = withN;
   }
   const q = typeof queued === 'number' ? queued : null;
-  // The merge is shown (the open project saved again) right before uploading, as before D-082: what
-  // is shown is queued after a snapshot from before the merge (D-037, K0). Also when the check below
-  // fails: a recorded merge is always shown, so the open project's next save contains it.
-  try {
-    // Changed on Drive since it was read (another device wrote): not overwritten – merged again (#28).
-    if (remoteVersion) {
-      const now = await io.version(fileId);
-      if (now && now !== remoteVersion) return { done: false, next: recorded, queued: q };
-    }
-    // Noted before uploading: when the upload times out but Drive carries it out, the next run knows it.
-    await putDoc({ key: driveSentKey(a.uid, fileId), content: upload });
-  } finally {
-    for (const f of shows) f();
+  // (A merge was shown right when it was recorded – onMerged above, D-037 K0: from then on every save
+  // of the open project contains it; nothing that can wait on the network comes between.)
+  // Changed on Drive since it was read (another device wrote): not overwritten – merged again (#28).
+  if (remoteVersion) {
+    const now = await io.version(fileId);
+    if (now && now !== remoteVersion) return { done: false, next: recorded, queued: q };
   }
+  // Noted before uploading: when the upload times out but Drive carries it out, the next run knows it.
+  await putDoc({ key: driveSentKey(a.uid, fileId), content: upload });
   // The account signed in now is still the one this snapshot is delivered for: never uploaded with
   // another account's Drive access (G4 Z2).
   if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
   const f = await io.upload(fileId, upload);
-  await putDoc({ key, content: upload, version: f.version ?? (await io.version(fileId)) });
-  await deleteDocs(driveSentKey(a.uid, fileId));
+  // The note goes only with the base written (else the next run still knows Drive has this upload).
+  if (await putDoc({ key, content: upload, version: f.version ?? (await io.version(fileId)) })) await deleteDocs(driveSentKey(a.uid, fileId));
   await recordWrote(`drive:${fileId}`, upload);
   if (notes.length) {
     await deleteDocs(`cnote:drive:${fileId}`);
@@ -388,6 +380,12 @@ export async function storeDeviceOnly(report: MergeReport): Promise<void> {
   }
 }
 
+/** The name of a conflict copy as created on Drive (createDriveProject's `name`), else the one asked for. */
+function copyName(got: unknown, asked: string): string {
+  const n = (got as { name?: unknown } | null | undefined)?.name;
+  return typeof n === 'string' && n ? n : asked;
+}
+
 /** The version on Drive kept whole as a conflict copy (more conflicts than records), once per version. */
 async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: string, io: DriveIO): Promise<MergeConflict | undefined> {
   const made = `${fileId}@${remoteVersion}`;
@@ -398,8 +396,10 @@ async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: s
   } catch {
     /* kept as it is */
   }
-  const name = sanitizeName(`${title} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
-  await (io.copy ?? createDriveProject)(name, withoutShare(remote), remoteVersion ? made : undefined);
+  let name = sanitizeName(`${title} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
+  const got = await (io.copy ?? createDriveProject)(name, withoutShare(remote), remoteVersion ? made : undefined);
+  // A retry finds the copy an earlier attempt made (D-082): its name is the one on Drive.
+  name = copyName(got, name);
   conflictCopies.add(made);
   // Into the conflict list (K1c) like any conflict copy; told to the user.
   const note: MergeConflict = { id: copyConflictId('drive', fileId, remoteVersion || valueHash(remote)), state: 'open', kind: 'copy', copy: { file: name, src: 'drive' }, at: new Date().toISOString(), ...(authorTag() ? { by: authorTag() } : {}) };
@@ -449,8 +449,10 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
   const made = `${fileId}@${remoteVersion}`;
   let madeNote: MergeConflict | undefined;
   if (remote !== content && remote.trim() && !(rp && sameWork(rp, parse(content))) && !conflictCopies.has(made)) {
-    const title = sanitizeName(`${rp?.meta?.title || 'Projekt'} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
-    await (io.copy ?? createDriveProject)(title, rp ? withoutShare(remote) : remote, remoteVersion ? made : undefined);
+    let title = sanitizeName(`${rp?.meta?.title || 'Projekt'} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
+    const got = await (io.copy ?? createDriveProject)(title, rp ? withoutShare(remote) : remote, remoteVersion ? made : undefined);
+    // A retry finds the copy an earlier attempt made (D-082): its name is the one on Drive.
+    title = copyName(got, title);
     // Even if recording the base below fails, this version is not copied again in this session.
     if (remoteVersion) conflictCopies.add(made);
     // The copy goes into the project's conflict list (other devices see it): noted on the device
@@ -775,6 +777,7 @@ export class ProjectStore {
   private locks: ProjectLocks | null;
   private queue: SyncQueue;
   private localIoWaitMs: number;
+  private driveIoWaitMs: number;
   /** A local rename running in this window: saves wait for it (they then write to the new path, #52). */
   private renaming: Promise<void> | null = null;
   /** Local files renamed meanwhile (by this or another window): old location key -> where it is now (#52). */
@@ -808,6 +811,7 @@ export class ProjectStore {
     this.locks = opts.locks?.supported ? opts.locks : null;
     this.queue = opts.queue ?? syncQueue;
     this.localIoWaitMs = opts.localIoWaitMs ?? LOCAL_IO_WAIT_MS;
+    this.driveIoWaitMs = opts.driveIoWaitMs ?? DRIVE_IO_WAIT_MS;
     // Outbox delivery of Drive saves (latest snapshot per file, with conflict merge).
     this.queue.register('drive-save', (items) => this.deliverQueued(items));
     this.locks?.setHandOver(
@@ -1726,8 +1730,8 @@ export class ProjectStore {
       try {
         // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
         // Waited for at most DRIVE_IO_WAIT_MS (a delivery's requests all have deadlines, D-082).
-        const got = await L.withIo(key, () => this.readDrive(fileId, nameHint, true), DRIVE_IO_WAIT_MS).catch((e) => {
-          throw e instanceof IoBusy ? new Error('Projekt právě odesílá na Google Disk jiné okno – zkuste to znovu.') : e;
+        const got = await L.withIo(key, () => this.readDrive(fileId, nameHint, true), this.driveIoWaitMs).catch((e) => {
+          throw e instanceof IoBusy ? new Error('Projekt se právě odesílá na Google Disk – zkuste to znovu.') : e;
         });
         // Bound only after the io lock (#36): between its release and here the previous project is
         // still shown – the store must not be bound to this one yet (a backup or a delivery would

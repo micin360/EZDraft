@@ -57,7 +57,8 @@ export async function readDriveContent(id: string): Promise<string> {
 type Read<T> = (r: Response) => Promise<T>;
 const json = <T>(r: Response) => r.json() as Promise<T>;
 const text = (r: Response) => r.text();
-const nothing = async () => undefined;
+/** Answers whose body is not needed: the body is released (the Tauri HTTP plugin keeps it until read or cancelled). */
+const nothing = async (r: Response) => void (await r.body?.cancel().catch(() => undefined));
 
 /**
  * One Drive request within `ms`: the token, the answer and reading its body (`read`) – a body that
@@ -93,6 +94,7 @@ async function attempt<T>(url: string, init: RequestInit, read: Read<T>, signal:
   const f = isTauri() ? (await import('@tauri-apps/plugin-http')).fetch : window.fetch.bind(window);
   const res = await f(url, { ...init, signal, headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${token}` } });
   if (res.status === 401 && retry) {
+    await res.body?.cancel().catch(() => undefined);
     await driveToken(true);
     return attempt(url, init, read, signal, false);
   }
@@ -199,7 +201,11 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
       headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/json', 'X-Upload-Content-Length': String(n) },
       body: JSON.stringify(meta),
     },
-    async (r) => r.headers.get('Location'),
+    async (r) => {
+      const at = r.headers.get('Location');
+      await nothing(r);
+      return at;
+    },
   );
   if (!session) throw new DriveError('Google Disk: nahrávání se nepodařilo zahájit.', 0);
   return gfetch(session, { method: 'PUT', headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: content }, json<DriveFile>, uploadMs(n, RESUMABLE_MAX_MS));

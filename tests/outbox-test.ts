@@ -254,6 +254,7 @@ await wait(700); // the constructors' own timers pass with an empty queue
   newAuthor();
   const fs = new FakeFS();
   const A = win('A9', fs, 'p9');
+  await wait(600); // the new queue's own start-up passes go first (the gate is for the flush below)
   await add('p9', edit(1));
   let open!: () => void;
   fs.gateNext = new Promise<void>((r) => (open = r));
@@ -453,13 +454,59 @@ const ev = { remote() {}, peers() {}, status() {} };
   await db.sync_queue.add({ kind: 'drive-save', key: 'lane-fast', payload: 'F', timestamp: Date.now(), attempts: 0 });
   await db.sync_queue.add({ kind: 'drive-save', key: 'lane-same', payload: 'A', timestamp: Date.now(), attempts: 0, uid: 'uA' });
   await db.sync_queue.add({ kind: 'drive-save', key: 'lane-same', payload: 'B', timestamp: Date.now(), attempts: 0, uid: 'uB' });
-  const flushing = q.flush();
+  void q.flush();
   const fast = await until(() => done.includes('lane-fast:'), 2_000);
   eq('lanes: a stuck upload of one project does not hold up another target', [fast, done.includes('lane-slow:')], [true, false]);
+  // C1 (G4): queued while the long delivery runs – delivered at once, not after it
+  await q.enqueue('drive-save', 'lane-late', 'L');
+  const late = await until(() => done.includes('lane-late:'), 2_000);
+  eq('lanes: an item queued during a long delivery goes at once', [late, done.includes('lane-slow:')], [true, false]);
   open();
-  await flushing;
+  await until(() => done.includes('lane-slow:') && done.filter((d) => d.startsWith('lane-same')).length === 2, 3_000);
   eq('lanes: one target\'s groups one after another, in order', [done.filter((d) => d.startsWith('lane-same')), maxSame], [['lane-same:uA', 'lane-same:uB'], 1]);
-  await db.sync_queue.where('key').anyOf('lane-slow', 'lane-fast', 'lane-same').delete();
+  await db.sync_queue.where('key').anyOf('lane-slow', 'lane-fast', 'lane-same', 'lane-late').delete();
+}
+
+// D-082: at most LANES (4) targets at once; the others wait for a free lane and all are delivered
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let running = 0;
+  let most = 0;
+  const done: string[] = [];
+  q.register('drive-save', async (items) => {
+    if (!items[0].key.startsWith('cap-')) throw new NotReady('jiný test');
+    running++;
+    most = Math.max(most, running);
+    await wait(40);
+    running--;
+    done.push(items[0].key);
+  });
+  for (let i = 0; i < 7; i++) await db.sync_queue.add({ kind: 'drive-save', key: `cap-${i}`, payload: 'x', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  await until(() => done.length === 7, 3_000);
+  // Other tests' items share the outbox (they take a lane for a moment): side by side, never above 4.
+  eq('lanes: side by side, at most 4 at once, all 7 delivered', [most >= 2 && most <= 4, done.length], [true, 7]);
+}
+
+// Z2 (G4): the probe gets NotReady (e.g. the project is being opened) – the next probe still comes,
+// no `online` event needed
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let tries = 0;
+  const got: string[] = [];
+  q.register('drive-save', async (items) => {
+    if (items[0].key !== 'probe3') throw new NotReady('jiný test');
+    tries++;
+    if (tries === 1) throw new Error('error sending request');
+    if (tries === 2) throw new NotReady('Projekt se právě otevírá.');
+    got.push(items[0].payload as string);
+  });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'probe3', payload: 'P3', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  const back = await until(() => got.length === 1, 10_000);
+  eq('probe: NotReady on the probe – probed again, delivered without an online event', [back, tries, connectivity.online], [true, 3, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
