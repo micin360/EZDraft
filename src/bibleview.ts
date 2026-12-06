@@ -108,6 +108,8 @@ export class BibleView {
   constructor(
     private root: HTMLElement,
     private host: BibleViewHost,
+    /** Where the view's own bar goes (a slot of the app's context bar – D-088); none = above the view. */
+    bar?: HTMLElement,
   ) {
     root.classList.add('bible');
     this.tabsEl = h('div', 'bible-tabs');
@@ -115,7 +117,9 @@ export class BibleView {
     const tools = h('div', 'bible-tools');
     this.search = h('input', 'bible-input bible-search');
     this.search.type = 'search';
-    this.search.placeholder = 'Hledat (jméno, popis, kategorie, alias)…';
+    // Short enough for the context bar; what it searches is in the tooltip.
+    this.search.placeholder = 'Hledat v Bibli…';
+    this.search.title = 'Hledá ve jménech, popisech, kategoriích a aliasech';
     this.search.setAttribute('aria-label', 'Hledat v Bibli');
     this.search.addEventListener('input', () => {
       this.query = this.search.value;
@@ -147,7 +151,10 @@ export class BibleView {
       this.save();
     });
     body.append(this.listEl, this.detailEl);
-    root.replaceChildren(this.tabsEl, tools, this.suggestEl, body);
+    if (bar) {
+      bar.replaceChildren(this.tabsEl, tools);
+      root.replaceChildren(this.suggestEl, body);
+    } else root.replaceChildren(this.tabsEl, tools, this.suggestEl, body);
   }
 
   private get bible() {

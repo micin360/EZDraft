@@ -11,7 +11,7 @@ Poslední aktualizace: 2026-12-07 · `main` = `origin/main`
 - Beat Board – Plátno, etapa 1 (D-050 – D-061, D-067, D-068): data a sync, historie po klíčích, myš a klávesnice, dotyk a pero, „Vybrat“, posun u okraje, spodní list, nápověda, prázdné stavy. Známá omezení značky „canvas-unknown“: smazaná kartička bere pozici a typ s sebou, záloha jako uložení projektu bez souboru, zamčené plátno do zobrazení sdíleného stavu, slučování zachová neznámé plátno (D-087, #31 – ve větvi, čeká na G4).
 - Nastavení zařízení (D-067), systém agentů a skills (D-010, D-011, D-069), CI (D-012).
 - Sdílený projekt v limitech Firestore: velké změny po částech, fronta neuvízne na limitu dokumentu ani denní kvótě, kompakce jen podle serveru; obrázky ve sdíleném projektu jednou podle obsahu (fáze 2 zapnutá, převod až po zápisu vlastníka, odložený úklid 24 h); přísnější `firestore.rules` (D-083, D-084, #61, #30). Testy pravidel v emulátoru zatím neběžely (#93).
-- Redesign UI: etapa 1 vzhled a motiv (#81), etapa 2 pracoviště – globální pás, kontextová lišta, Alt+1–6 (D-081, #83; sloučeno bez nezávislé kontroly G4 na pokyn uživatele).
+- Redesign UI: etapa 1 vzhled a motiv (#81), etapa 2 pracoviště – globální pás, kontextová lišta (D-081, #83); etapy 3–4 (#85, po sloučení PR): sedmé pracoviště Export, Ctrl+P podle pracoviště, lišty modulů v kontextové liště, stavový řádek a panel scén podle pracoviště, dotaz při odchodu z rozpracované Bible, Inter, 44 px na dotyku, zvětšení obsahu jen v Editoru, Nástěnce a Beat Boardu, měřítko časové osy v zařízení (D-087 – D-089).
 
 Další etapy Beat Boardu: 2 Kauzální vazby → 3 Napojení na scénář (D-054), každá s vlastním G1/G2 (issues).
 

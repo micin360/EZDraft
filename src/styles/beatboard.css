@@ -501,14 +501,6 @@
   content: '';
   flex: 0 0 290px;
 }
-.views.split .bb-toolbar {
-  gap: 4px;
-  padding: 4px 6px;
-}
-.views.split .bb-toolbar .btn {
-  padding: 0 8px;
-  font-size: 13px;
-}
 .bb-inspector h3 {
   margin: 4px 30px 12px 0;
   font-size: 16px;

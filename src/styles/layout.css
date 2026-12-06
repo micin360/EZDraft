@@ -35,28 +35,6 @@
   user-select: none;
   -webkit-user-select: none;
 }
-#statusbar [data-tool='sidebar'] {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-2);
-  min-height: 24px;
-  min-width: 24px;
-  padding: 0 4px;
-}
-@media (hover: hover) {
-  #statusbar [data-tool='sidebar']:hover {
-    background: var(--bg-hover);
-    color: var(--text-1);
-  }
-}
-#statusbar [data-tool='sidebar']:active {
-  background: var(--bg-active);
-  color: var(--text-1);
-}
-#statusbar [data-tool='sidebar'] .icon-svg {
-  transform: rotate(-90deg);
-}
 .bar {
   display: flex;
   align-items: center;
@@ -96,8 +74,7 @@
   flex-wrap: nowrap;
   gap: 2px;
 }
-/* The context bar scrolls sideways when it does not fit (no wrapping: the page must not jump);
-   the primary action (PDF) stays at the right edge. */
+/* The context bar scrolls sideways when it does not fit (no wrapping: the page must not jump). */
 .bar-ctx {
   min-height: var(--ctxbar-h);
   padding-block: 3px; /* room for the focus ring inside the scroll box */
@@ -109,6 +86,19 @@
 .bar-ctx::-webkit-scrollbar {
   display: none;
 }
+/* Faded edges where the scrolled bar hides tools (set by main.ts). */
+.bar-ctx.fade-end {
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 32px), transparent);
+}
+.bar-ctx.fade-start {
+  -webkit-mask-image: linear-gradient(to left, black calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to left, black calc(100% - 32px), transparent);
+}
+.bar-ctx.fade-start.fade-end {
+  -webkit-mask-image: linear-gradient(to right, transparent, black 32px, black calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, transparent, black 32px, black calc(100% - 32px), transparent);
+}
 .bar-ctx > *,
 .bar-ctx .group {
   flex: none;
@@ -117,9 +107,95 @@
 .bar-ctx > .spacer {
   flex: 1 0 var(--sp-2);
 }
-.bar-ctx > .btn.primary {
-  position: sticky;
-  right: 0;
+/* The views' own bars drawn into the context bar (D-088): one look, one row, scrolled with the bar.
+   The modules keep building them; only the frame is shared. */
+/* 44 px controls on touch (D-089): the 48 px context bar keeps 2 px for the focus ring. */
+@media (pointer: coarse) {
+  .bar-ctx {
+    padding-block: 2px;
+  }
+  /* Small buttons in the panels reach the touch size too (D-089). */
+  .sn-chip,
+  .sn-actions .btn {
+    min-height: var(--ctl-h);
+  }
+  .bd-chip-x,
+  .bb-ins-close {
+    min-width: var(--ctl-h);
+    min-height: var(--ctl-h);
+  }
+  .sn-filters input,
+  .sn-filters select,
+  .bd-chip-open,
+  .bible-chip {
+    min-height: var(--ctl-h);
+  }
+  /* iPadOS / iOS zoom the whole page into a field whose text is under 16 px – even with
+     user-scalable=no – and the bars would no longer fit. Text fields on touch are 16 px at least. */
+  input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']),
+  select,
+  textarea {
+    font-size: max(16px, 1em) !important;
+  }
+}
+#context-bar .ctx-slot,
+#context-bar .ctx-slot > .bb-toolbar,
+#context-bar .ctx-slot > .bible-tools,
+#context-bar .ctx-slot > .bible-tabs {
+  display: flex;
+  flex: none;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+#context-bar .ctx-slot > .bb-toolbar,
+#context-bar .ctx-slot > .bible-tools,
+#context-bar .ctx-slot > .bible-tabs {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  min-height: 0;
+}
+#context-bar .ctx-slot .group,
+#context-bar .ctx-slot .bb-seg {
+  flex-wrap: nowrap;
+}
+#context-bar .ctx-slot .spacer {
+  flex: none;
+  width: var(--sp-2);
+}
+#context-bar .ctx-slot input,
+#context-bar .ctx-slot select {
+  height: var(--ctl-h);
+  min-height: 0;
+  padding-block: 0;
+  border: 1px solid var(--border-ctl, var(--border));
+  border-radius: var(--r-2);
+  background: var(--bg-input, var(--bg-panel));
+  font-size: var(--fs-sm, 13px);
+}
+#context-bar .ctx-slot .bible-search {
+  flex: none;
+  width: 240px;
+  min-width: 160px;
+}
+#context-bar .ctx-slot .bb-lane-filter {
+  flex: none;
+  width: 180px;
+}
+/* Bible tabs inside the bar: the kind colour underlines the selected one. */
+#context-bar .ctx-slot .bible-tab {
+  align-self: stretch;
+  min-height: var(--ctl-h);
+  padding: 0 var(--sp-3, 12px);
+}
+#context-bar .ctx-slot > .bible-tabs + .bible-tools {
+  padding-left: var(--sp-2);
+  border-left: 1px solid var(--border);
+}
+#context-bar .ctx-slot .sched-legend {
+  flex-wrap: nowrap;
 }
 .group {
   display: flex;
@@ -284,6 +360,31 @@ body.sidebar-hidden #sidebar {
   grid-column: 1;
   grid-row: 1;
 }
+/* The side panels share one frame (D-088): width, header, close button. */
+#notes-panel,
+#breakdown-panel,
+#conflicts-panel {
+  width: var(--panel-w);
+}
+#notes-panel > .sn-head,
+#breakdown-panel > .sn-head,
+#conflicts-panel .sn-head {
+  min-height: var(--ctxbar-h);
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3);
+  gap: var(--sp-2);
+}
+#notes-panel > .sn-head > strong,
+#breakdown-panel > .sn-head > strong,
+#conflicts-panel .cf-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.panel-close {
+  min-width: var(--ctl-h);
+  min-height: var(--ctl-h);
+  font-size: 18px;
+  line-height: 1;
+}
 .views {
   grid-column: 2;
   grid-row: 1;
@@ -397,6 +498,19 @@ body.sidebar-hidden #sidebar {
 }
 #statusbar [data-tool='sidebar'] .icon-svg {
   transform: rotate(-90deg);
+}
+@media (pointer: coarse) {
+  #statusbar [data-tool='sidebar'] {
+    min-height: var(--ctl-h);
+    min-width: var(--ctl-h);
+  }
+}
+#st-workspace {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .doc-name {
   color: var(--text-1);

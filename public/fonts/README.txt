@@ -8,3 +8,7 @@ Pokud font není nainstalovaný v systému, stáhněte ho z https://quoteunquote
   CourierPrime-Italic.ttf
 
 Aplikace je pak přibalí do instalačky (a do iPad buildu). Bez nich se použije Courier New.
+
+Inter (SIL Open Font License 1.1, The Inter Project Authors – licence v OFL-Inter.txt) je přibalené
+písmo rozhraní (D-089): Inter-latin.woff2 a Inter-latin-ext.woff2 (proměnná tloušťka 400–700,
+latinka a rozšířená latinka – čeština), staženo z Google Fonts 2026-12-06.

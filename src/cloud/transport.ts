@@ -1,5 +1,7 @@
 /** Transport = how Yjs updates and presence travel between collaborators. */
 
+import { isWorkspaceId } from '../workspaces';
+
 export interface Cursor {
   blockId: string;
   start: number;
@@ -91,7 +93,6 @@ export function colorFor(id: string): string {
   return PEER_COLORS[h % PEER_COLORS.length];
 }
 
-const VIEWS = ['editor', 'board', 'beats'];
 const PHOTO = /^https:\/\/lh[3-6]\.googleusercontent\.com\/[^\s"'()\\<>]*$/i;
 const nonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 
@@ -118,7 +119,8 @@ export function readPresence(id: string, x: unknown): Peer | null {
     photo: typeof d.photo === 'string' && d.photo.length <= 2_000 && PHOTO.test(d.photo) ? d.photo : null,
     color: typeof d.color === 'string' && PEER_COLORS.includes(d.color) ? d.color : colorFor(d.uid + id),
     cursor,
-    view: typeof d.view === 'string' && VIEWS.includes(d.view) ? d.view : 'editor',
+    // Any workspace (D-087); an unknown one (a newer client) is shown as the Editor.
+    view: isWorkspaceId(d.view) ? d.view : 'editor',
     // A time in the future would keep a presence that never expires: taken as none.
     at: typeof d.at === 'number' && Number.isFinite(d.at) && d.at <= Date.now() + 60_000 ? d.at : 0,
   };

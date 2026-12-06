@@ -88,5 +88,16 @@ const eq = (name: string, a: unknown, b: unknown) => {
   eq('sheet setting: 85 % is never a remembered height (invalid -> default)', getSetting('inspectorSheetLast'), 'low');
 }
 
+{
+  // D-088: the scene panel per workspace, on the device only
+  eq('scene panel: open by default in each workspace', [getSetting('scenePanelEditor'), getSetting('scenePanelBoard'), getSetting('scenePanelBeats')], ['open', 'open', 'open']);
+  setSetting('scenePanelBoard', 'closed');
+  eq('scene panel: each workspace under its own key', [localStorage.getItem('aidraft.scenePanel.board'), localStorage.getItem('aidraft.scenePanel.editor'), getSetting('scenePanelEditor')], ['closed', null, 'open']);
+  localStorage.setItem('aidraft.scenePanel.beats', 'maybe');
+  storageChanged('aidraft.scenePanel.beats');
+  eq('scene panel: an invalid value -> open', getSetting('scenePanelBeats'), 'open');
+  for (const k of ['board', 'beats']) localStorage.removeItem(`aidraft.scenePanel.${k}`);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

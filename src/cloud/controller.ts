@@ -158,6 +158,8 @@ export class CloudController {
   user: CloudUser | null = null;
   session: CollabSession | null = null;
   info: SessionInfo | null = null;
+  /** The workspace on screen (presence), also for a session that starts later. */
+  private view = 'editor';
   private cursors: CursorLayer;
   private dataTimer = 0;
   private status: 'online' | 'offline' | 'error' = 'online';
@@ -545,7 +547,9 @@ export class CloudController {
     this.session?.setCursor(this.host.editor.selectionInfo());
   }
 
+  /** The workspace on screen: kept for a session that starts later (it would say "Editor" until the next switch). */
   setView(v: string) {
+    this.view = v;
     this.session?.setView(v);
   }
 
@@ -805,6 +809,7 @@ export class CloudController {
       s = new CollabSession(new FirestoreTransport(pid, user, role !== 'viewer', info.owner || undefined), role, this.me(user), this.events(() => mine), pid);
       mine = s;
       this.session = s;
+      s.setView(this.view);
       this.sessionLoads = loads;
       this.loaded = false;
       this.info = { pid, title: info.title, role, link: info.link, local: false, ownerName: info.ownerName };
@@ -1331,13 +1336,21 @@ export class CloudController {
       f.append(label);
       const actions = h('div', 'dlg-actions');
       const cancel = h('button', 'btn', 'Zrušit');
+      cancel.type = 'button'; // Enter in the link field must not cancel (it is the first button)
       cancel.value = 'cancel';
+      cancel.addEventListener('click', () => this.dlg.close());
       const go = btn('btn primary', 'Otevřít');
       go.addEventListener('click', () => {
         const pid = parseShareLink(input.value);
         if (!pid) return input.focus();
         this.dlg.close();
         void this.openCloud(pid);
+      });
+      // Enter in the link field opens it (both buttons are plain buttons).
+      input.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.isComposing) return;
+        e.preventDefault();
+        go.click();
       });
       actions.append(cancel, go);
       f.append(actions);

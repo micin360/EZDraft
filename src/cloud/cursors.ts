@@ -1,6 +1,7 @@
 /** Collaborators' cursors and selections in the script, plus avatars in the toolbar. */
 import type { ScriptEditor } from '../editor';
 import type { Peer } from './transport';
+import { presenceNote } from '../workspaces';
 
 function div(cls: string, text?: string): HTMLDivElement {
   const d = document.createElement('div');
@@ -81,7 +82,7 @@ export function renderAvatars(host: HTMLElement, peers: Peer[]) {
       const a = document.createElement('span');
       a.className = 'avatar';
       a.style.setProperty('--ring', p.color);
-      a.title = `${p.name}${p.view === 'editor' ? '' : p.view === 'beats' ? ' (Beat Board)' : ' (nástěnka)'}`;
+      a.title = `${p.name}${presenceNote(p.view)}`;
       if (p.photo) {
         const img = document.createElement('img');
         img.src = p.photo;
