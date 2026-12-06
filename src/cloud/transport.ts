@@ -91,6 +91,38 @@ export function colorFor(id: string): string {
   return PEER_COLORS[h % PEER_COLORS.length];
 }
 
+const VIEWS = ['editor', 'board', 'beats'];
+const PHOTO = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.googleusercontent\.com\/[^\s"'()\<>]*$/i;
+const nonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+
+/**
+ * A collaborator's presence document as this page may use it – written by anyone in the project, so
+ * nothing is taken as it is: a photo only from Google's profile picture host (never a URL that would
+ * tell another server who opened the project), a colour only from the palette (it goes into CSS), a
+ * name as short text, a cursor only with sane positions. Null: not a presence (no account id).
+ */
+export function readPresence(id: string, x: unknown): Peer | null {
+  if (!x || typeof x !== 'object') return null;
+  const d = x as Record<string, unknown>;
+  if (typeof d.uid !== 'string' || !d.uid || d.uid.length > 128) return null;
+  const name = typeof d.name === 'string' ? d.name.trim().slice(0, 80) : '';
+  const c = d.cursor as Record<string, unknown> | null | undefined;
+  const cursor =
+    c && typeof c === 'object' && typeof c.blockId === 'string' && c.blockId.length <= 200 && nonNegInt(c.start) && nonNegInt(c.end) && c.end >= c.start
+      ? { blockId: c.blockId, start: c.start, end: c.end }
+      : null;
+  return {
+    id,
+    uid: d.uid,
+    name: name || 'Spolupracovník',
+    photo: typeof d.photo === 'string' && d.photo.length <= 2_000 && PHOTO.test(d.photo) ? d.photo : null,
+    color: typeof d.color === 'string' && PEER_COLORS.includes(d.color) ? d.color : colorFor(d.uid + id),
+    cursor,
+    view: typeof d.view === 'string' && VIEWS.includes(d.view) ? d.view : 'editor',
+    at: typeof d.at === 'number' && Number.isFinite(d.at) ? d.at : 0,
+  };
+}
+
 export const clientId = (() => {
   const a = new Uint8Array(8);
   crypto.getRandomValues(a);

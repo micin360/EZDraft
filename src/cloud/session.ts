@@ -16,7 +16,7 @@ import type { Role } from './firestore';
 import { copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, legacyCopyKey, legacyShareKey, ownsLegacy, shareKey, updateDoc, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
-import { DOC_BYTES } from './updatelog';
+import { DOC_BYTES, UPDATE_BYTES } from './updatelog';
 
 /**
  * IndexedDB key (table `docs`) of the mark "this own shared project's file was loaded without this
@@ -72,8 +72,10 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
     if (total > DOC_BYTES && items.length > 1) {
       const lean = leanUpdate(l.doc, payloads);
       // Only when it saves at least half: otherwise the items go as they are, in commits the queue can
-      // confirm one by one (a failure later in a large delivery retries only the rest).
-      if (lean && lean.length * 2 < total) out =[{ id: idOf(items[0].seq!), update: lean, seqs: items.map((i) => i.seq!) }];
+      // confirm one by one (a failure later in a large delivery retries only the rest). And only when it
+      // goes whole, or some item would go in parts anyway: whole updates earlier versions read at once.
+      const whole = (n: number) => n <= UPDATE_BYTES;
+      if (lean && lean.length * 2 < total && (whole(lean.length) || !payloads.every((u) => whole(u.length)))) out =[{ id: idOf(items[0].seq!), update: lean, seqs: items.map((i) => i.seq!) }];
     }
     if (!out.length) {
       // Chronological order is kept; consecutive updates are merged into ≤ 700 kB chunks (a larger one

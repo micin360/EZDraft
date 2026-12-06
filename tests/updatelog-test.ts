@@ -1,6 +1,6 @@
 // Issues #61, #30 (D-083): the pure size logic of the Firestore update log – planning documents and
 // commits within Firestore's limits, assembling the parts of a large update, delete batches.
-import { commitTimeoutMs, COMMIT_BYTES, COMMIT_DOCS, deleteBatches, DOC_BYTES, PartAssembler, partId, planCommits } from '../src/cloud/updatelog';
+import { STALE_GROUP_MS, UPDATE_BYTES, commitTimeoutMs, COMMIT_BYTES, COMMIT_DOCS, deleteBatches, DOC_BYTES, PartAssembler, partId, planCommits } from '../src/cloud/updatelog';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -36,11 +36,11 @@ const same = (a: Uint8Array | null, b: Uint8Array) => !!a && a.length === b.leng
   eq('1 small: one commit, two update documents', c.map((x) => [x.docs.map((d) => [d.kind, d.id]), x.completes]), [[[['update', 'a'], ['update', 'b']], ['a', 'b']]]);
 }
 
-// 2. Exactly DOC_BYTES stays one document; one byte more becomes two parts.
+// 2. Exactly UPDATE_BYTES stays one document (as earlier versions sent it); one byte more becomes parts of ≤ DOC_BYTES.
 {
-  eq('2 limit: DOC_BYTES = one update document', planCommits([{ id: 'a', update: bytes(DOC_BYTES) }])[0].docs.map((d) => d.kind), ['update']);
-  const c = planCommits([{ id: 'a', update: bytes(DOC_BYTES + 1) }]);
-  eq('2 limit: DOC_BYTES + 1 = two parts', c[0].docs.map((d) => (d.kind === 'part' ? [d.id, d.part, d.parts, d.len] : d.kind)), [[partId('a', 0), 0, 2, DOC_BYTES + 1], [partId('a', 1), 1, 2, DOC_BYTES + 1]]);
+  eq('2 limit: UPDATE_BYTES = one update document', planCommits([{ id: 'a', update: bytes(UPDATE_BYTES) }])[0].docs.map((d) => d.kind), ['update']);
+  const c = planCommits([{ id: 'a', update: bytes(UPDATE_BYTES + 1) }]);
+  eq('2 limit: UPDATE_BYTES + 1 = two parts', c[0].docs.map((d) => (d.kind === 'part' ? [d.id, d.part, d.parts, d.len, d.data.length] : d.kind)), [[partId('a', 0), 0, 2, UPDATE_BYTES + 1, DOC_BYTES], [partId('a', 1), 1, 2, UPDATE_BYTES + 1, UPDATE_BYTES + 1 - DOC_BYTES]]);
 }
 
 // 3. 25 MB: several commits, each within the byte limit; the item completes with the last one only.
@@ -149,6 +149,24 @@ const same = (a: Uint8Array | null, b: Uint8Array) => !!a && a.length === b.leng
     for (const d of [...docs, ...second]) if (b.add(d.id, meta(d))) n++;
     eq('5 asm: two groups of one content – both complete', [n, b.completedGroups().length], [2, 2]);
   }
+}
+
+// 5b. Stale groups: only incomplete ones nothing was added to for STALE_GROUP_MS; a part without a time
+// (not written by the server yet) keeps its group; never a damaged or a complete one.
+{
+  const now = 1_000 * STALE_GROUP_MS;
+  const old = now - STALE_GROUP_MS - 1;
+  const b = new PartAssembler();
+  const one = bytes(10);
+  b.add(partId('old', 0), { group: 'old', part: 0, parts: 2, len: 20, data: one, at: old });
+  b.add(partId('fresh', 0), { group: 'fresh', part: 0, parts: 2, len: 20, data: one, at: old });
+  b.add(partId('fresh', 1), { group: 'fresh', part: 1, parts: 3, len: 20, data: one, at: now }); // inconsistent: bad
+  b.add(partId('mixed', 0), { group: 'mixed', part: 0, parts: 2, len: 20, data: one, at: old });
+  b.add(partId('mixed', 1), { group: 'mixed', part: 1, parts: 2, len: 20, data: bytes(5), at: { toMillis: () => now } }); // sum ≠ len: bad
+  b.add(partId('notime', 0), { group: 'notime', part: 0, parts: 2, len: 20, data: one });
+  b.add(partId('ts', 0), { group: 'ts', part: 0, parts: 2, len: 20, data: one, at: { toMillis: () => old } });
+  b.add(partId('done', 0), { group: 'done', part: 0, parts: 1, len: 10, data: one, at: old });
+  eq('5b stale: only the old incomplete ones (number or Timestamp)', b.staleGroups(now).sort(), [[partId('old', 0)], [partId('ts', 0)]]);
 }
 
 // 6. Delete batches keep a group's parts together.

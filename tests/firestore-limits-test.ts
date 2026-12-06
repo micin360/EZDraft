@@ -209,6 +209,26 @@ await wait(700); // the constructors' own timers pass with an empty queue
   await R.t.stop();
 }
 
+// L4b. Whole updates stay whole: when the compacted form would need parts (which earlier versions read
+// only after a compaction) and every item fits one document, the items go as they are (data-sync G4).
+{
+  project('pL4b');
+  const S = sender('pL4b', 'W');
+  const us: Uint8Array[] = [];
+  const onU = (x: Uint8Array) => us.push(x);
+  S.doc.on('update', onU);
+  for (let i = 0; i < 5; i++) {
+    S.doc.getMap('m').set('a', image(600_000));
+    S.doc.getMap('m').set('b', image(600_000));
+  }
+  S.doc.off('update', onU);
+  commits.length = 0;
+  await enqueueAll('pL4b', us);
+  await S.q.flush();
+  eq('L4b precondition: each item fits one document', us.every((u) => u.length <= 1_000_000), true);
+  eq('L4b delivered as whole update documents, no parts', [(await queued('pL4b')).length, keys('pL4b', 'state').filter((k) => k.includes('/yp-')).length, keys('pL4b', 'updates').length > 0], [0, 0, true]);
+}
+
 // L5. Parts written by others: in any order, incomplete, inconsistent, undecodable.
 {
   project('pL5');
@@ -276,10 +296,12 @@ await wait(700); // the constructors' own timers pass with an empty queue
   author.getMap('m').set('big', image(1_500_000));
   const n = Math.ceil(big.length / DOC_BYTES);
   for (let i = 0; i < n; i++) store.set(`projects/pL7/state/yp-G-${i}`, { y: 'part', group: 'G', part: i, parts: n, len: big.length, data: bytes(big.subarray(i * DOC_BYTES, (i + 1) * DOC_BYTES)), by: 'u2' });
-  store.set('projects/pL7/state/yp-H-0', { y: 'part', group: 'H', part: 0, parts: 2, len: 2_000_000, data: bytes(big.subarray(0, DOC_BYTES)), by: 'u2' });
+  store.set('projects/pL7/state/yp-H-0', { y: 'part', group: 'H', part: 0, parts: 2, len: 2_000_000, data: bytes(big.subarray(0, DOC_BYTES)), by: 'u2', at: Date.now() - 3_600_000 });
+  // Abandoned 8 days ago (a write interrupted for good): removed with the compaction.
+  store.set('projects/pL7/state/yp-S-0', { y: 'part', group: 'S', part: 0, parts: 2, len: 2_000_000, data: bytes(big.subarray(0, DOC_BYTES)), by: 'u2', at: { toMillis: () => Date.now() - 8 * 24 * 3_600_000 } });
   const R = await reader('pL7');
   eq('L7 compacted: new version, updates and the complete group deleted', await until(() => store.get('projects/pL7')!.stateVersion !== '' && keys('pL7', 'updates').length === 0 && !store.has('projects/pL7/state/yp-G-0')), true);
-  eq('L7 the incomplete group stays', store.has('projects/pL7/state/yp-H-0'), true);
+  eq('L7 a recent incomplete group stays, an abandoned one is removed', [store.has('projects/pL7/state/yp-H-0'), store.has('projects/pL7/state/yp-S-0')], [true, false]);
   await R.t.stop();
   const R2 = await reader('pL7');
   eq('L7 a later reader has everything from the snapshot', [val(R2.doc, 's150'), val(R2.doc, 'big') === author.getMap('m').get('big')], [150, true]);
@@ -410,7 +432,8 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   await S.t.stop();
 }
 
-// L11. A document that cannot be read: no compaction (its bytes may be read by a newer version).
+// L11. A document that cannot be read never stops compaction for good, and is never deleted by it (its
+// bytes may be read by a newer version).
 {
   project('pL11');
   const author = new Y.Doc();
@@ -422,8 +445,12 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   const R = await reader('pL11');
   await wait(300);
   eq('L11 the readable ones applied, error shown', [val(R.doc, 's150'), R.st.some((s) => s.startsWith('error'))], [150, true]);
-  eq('L11 never compacted', [store.get('projects/pL11')!.stateVersion, keys('pL11', 'updates').length], ['', 152]);
+  eq('L11 compacted, the unreadable document kept', await until(() => store.get('projects/pL11')!.stateVersion !== '' && keys('pL11', 'updates').length === 1), true);
+  eq('L11 the one kept is the unreadable one', keys('pL11', 'updates'), ['projects/pL11/updates/zz-junk']);
   await R.t.stop();
+  const R2 = await reader('pL11');
+  eq('L11 a later reader: everything from the snapshot, the error still shown', [val(R2.doc, 's150'), R2.st.some((s) => s.startsWith('error'))], [150, true]);
+  await R2.t.stop();
 }
 
 // L12. Writing the compaction's snapshot fails halfway: none of its chunks stays, nothing is deleted.
@@ -480,6 +507,19 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   cache.on = false;
   eq('L14 from the cache: offline', R.st[R.st.length - 1], 'offline');
   await R.t.stop();
+}
+
+// L15. Presence documents go through readPresence: a collaborator's photo URL on another host and a
+// colour that is CSS never reach the page (security G4 N6).
+{
+  project('pL15');
+  store.set('projects/pL15/presence/c9', { uid: 'u9', name: 'Cizí', photo: 'https://evil.example/p.png', color: 'url(https://evil.example/c)', cursor: null, view: 'editor', at: Date.now() });
+  let seen: { photo: unknown; color: unknown }[] = [];
+  const t = new FirestoreTransport('pL15', user, true);
+  await t.start({ update() {}, peers: (p) => (seen = p.map((x) => ({ photo: x.photo, color: x.color }))), status() {} } as TransportHandlers, () => new Uint8Array());
+  await until(() => seen.length > 0, 1_000);
+  eq('L15 the peer arrives with no foreign photo and a palette colour', seen.map((x) => [x.photo, typeof x.color === 'string' && (x.color as string).startsWith('#')]), [[null, true]]);
+  await t.stop();
 }
 
 limits.on = false;

@@ -3,8 +3,8 @@
  *
  * Firestore rejects a document over 1 MiB and a request (commit) over 10 MiB; such a write fails for
  * ever and would block the project's outbox. So:
- *  - a Yjs update ≤ DOC_BYTES travels as one document of `updates` (unchanged format, any version
- *    of the app reads it);
+ *  - a Yjs update ≤ UPDATE_BYTES travels as one document of `updates` (unchanged format, any version
+ *    of the app reads it at once);
  *  - a larger one is split into parts of ≤ DOC_BYTES, stored in `state` as `{ y: 'part', group, part,
  *    parts, len, data }` WITHOUT the field `v`: earlier versions only read and delete snapshot chunks by
  *    `v`, so they never see a part (no torn update) and never delete one. A reader applies a group
@@ -14,6 +14,8 @@
  */
 
 export const DOC_BYTES = 900_000;
+/** Largest update sent whole (as earlier versions did – they read only whole ones): 1 MiB less room for the fields. */
+export const UPDATE_BYTES = 1_000_000;
 export const COMMIT_BYTES = 4 * 1024 * 1024;
 export const COMMIT_DOCS = 200;
 /** A group never has more parts than this (≈ 1 GiB, the free storage quota) – anything above is damaged. */
@@ -34,6 +36,8 @@ export interface Commit {
 }
 export interface Limits {
   doc: number;
+  /** Largest update sent as one document (default: `doc`). */
+  update?: number;
   commit: number;
   docs: number;
 }
@@ -42,7 +46,7 @@ export interface Limits {
 export const partId = (group: string, i: number) => `yp-${group}-${i}`;
 
 /** The documents and commits that deliver `items` in their order within Firestore's limits. */
-export function planCommits(items: Outgoing[], lim: Limits = { doc: DOC_BYTES, commit: COMMIT_BYTES, docs: COMMIT_DOCS }): Commit[] {
+export function planCommits(items: Outgoing[], lim: Limits = { doc: DOC_BYTES, update: UPDATE_BYTES, commit: COMMIT_BYTES, docs: COMMIT_DOCS }): Commit[] {
   const out: Commit[] = [];
   let cur: Commit = { docs: [], completes: [], bytes: 0 };
   const add = (d: PlannedDoc, size: number) => {
@@ -54,7 +58,7 @@ export function planCommits(items: Outgoing[], lim: Limits = { doc: DOC_BYTES, c
     cur.bytes += size;
   };
   for (const it of items) {
-    if (it.update.length <= lim.doc) add({ kind: 'update', id: it.id, u: it.update }, it.update.length);
+    if (it.update.length <= (lim.update ?? lim.doc)) add({ kind: 'update', id: it.id, u: it.update }, it.update.length);
     else {
       const n = Math.ceil(it.update.length / lim.doc);
       // A group that fits one commit starts one rather than being split over two: a failure between
@@ -74,7 +78,21 @@ export function planCommits(items: Outgoing[], lim: Limits = { doc: DOC_BYTES, c
   return out;
 }
 
-type Group = { n: number; len: number; parts: Map<number, Uint8Array>; ids: Set<string>; state: 'open' | 'done' | 'bad' };
+type Group = { n: number; len: number; parts: Map<number, Uint8Array>; ids: Set<string>; state: 'open' | 'done' | 'bad'; last: number };
+
+/** An incomplete group nothing was added to for this long is abandoned: its writer sends again with a new one. */
+export const STALE_GROUP_MS = 7 * 24 * 3600_000;
+
+/** Milliseconds of a document's `at` (a Firestore Timestamp, or a number); 0 when unknown. */
+const millis = (v: unknown): number => {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  const f = (v as { toMillis?: unknown } | null)?.toMillis;
+  if (typeof f === 'function') {
+    const n = Number((f as () => unknown).call(v));
+    return Number.isFinite(n) ? n : 0;
+  }
+  return 0;
+};
 
 /**
  * Collects the parts of large updates as they arrive (in any order, over several snapshots) and returns
@@ -97,10 +115,12 @@ export class PartAssembler {
     if (i < 0 || i >= (n as number) || docId !== partId(group, i)) return null;
     let g = this.groups.get(group);
     if (!g) {
-      g = { n: n as number, len: len as number, parts: new Map(), ids: new Set(), state: 'open' };
+      g = { n: n as number, len: len as number, parts: new Map(), ids: new Set(), state: 'open', last: 0 };
       this.groups.set(group, g);
     }
     g.ids.add(docId);
+    // A part without a time (not written by the server yet) keeps the group fresh.
+    g.last = Math.max(g.last, millis(d.at) || Infinity);
     if (g.state !== 'open') return null;
     // Never trusted for an allocation: a part is ≤ 1 MiB (a document), the length fits the parts.
     const sane = g.n >= 1 && g.n <= MAX_PARTS && g.len >= g.n && g.len <= g.n * DOC_LIMIT && data.length <= DOC_LIMIT;
@@ -155,6 +175,15 @@ export class PartAssembler {
    */
   completedGroups(): string[][] {
     return [...this.groups.values()].filter((g) => g.state === 'done').map((g) => [...g.ids]);
+  }
+
+  /**
+   * Incomplete groups no part was added to for `STALE_GROUP_MS` (a write interrupted for good – its
+   * items stayed queued and went again as a new group): a compaction deletes them, all parts together.
+   * Never a damaged group (a newer version may read it), never a complete one (`completedGroups`).
+   */
+  staleGroups(now: number, maxAge = STALE_GROUP_MS): string[][] {
+    return [...this.groups.values()].filter((g) => g.state === 'open' && g.last + maxAge < now).map((g) => [...g.ids]);
   }
 }
 

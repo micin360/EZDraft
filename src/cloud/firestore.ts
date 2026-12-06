@@ -16,7 +16,7 @@
 import * as Y from 'yjs';
 import { firebase } from './firebase';
 import type { CloudUser } from './auth';
-import { clientId, EarlierWriteArrived, NoAccessError, Peer, PresenceInfo, SharedGoneError, Transport, TransportHandlers } from './transport';
+import { clientId, EarlierWriteArrived, NoAccessError, Peer, PresenceInfo, readPresence, SharedGoneError, Transport, TransportHandlers } from './transport';
 import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommits } from './updatelog';
 
 export type LinkAccess = 'off' | 'view' | 'edit';
@@ -239,7 +239,7 @@ export class FirestoreTransport implements Transport {
   private lastPresenceWrite = 0;
   /** Parts of large updates read so far (D-083). */
   private asm = new PartAssembler();
-  /** A document could not be applied: this session never compacts (the bytes may be read by a newer version). */
+  /** A document could not be applied: shown as an error; compaction keeps it (a newer version may read it). */
   private unreadable = false;
   /**
    * The last commit that was not confirmed in time: the SDK keeps sending it (persistent cache), so the
@@ -313,12 +313,15 @@ export class FirestoreTransport implements Transport {
 
     // 2. incremental updates and the parts of large ones (the first snapshots deliver all existing ones)
     /** One document that can't be applied never stops the others nor the connection (#61). */
-    const apply = (u: unknown): boolean => {
+    /** Update documents that could not be applied: a compaction never deletes them (G4). */
+    const unreadableIds = new Set<string>();
+    const apply = (u: unknown, docId?: string): boolean => {
       try {
         h.update((u as import('firebase/firestore').Bytes).toUint8Array());
         return true;
       } catch {
         this.unreadable = true;
+        if (docId) unreadableIds.add(docId);
         return false;
       }
     };
@@ -335,12 +338,15 @@ export class FirestoreTransport implements Transport {
         if (firstUpdates || firstParts) return;
         resolve();
         // Never under a role the server no longer gives (the session is reopened with the new one), never
-        // with a damaged base or a document it could not read. Only what is in the current state goes:
-        // update documents read now and complete groups – an incomplete group's parts stay (D-083).
-        const groups = this.asm.completedGroups();
-        const count = updateIds.length + groups.reduce((n, g) => n + g.length, 0);
-        if (this.canWrite && roleNow !== 'viewer' && complete && !this.unreadable && count > COMPACT_AFTER) {
-          void this.compact(currentState(), updateIds, groups, version);
+        // with a damaged base. Only what is in the current state goes: update documents applied now and
+        // complete groups. A document it could not read stays (a newer version may read it) – and never
+        // stops compaction for good (D-083, G4); an incomplete group's parts stay too.
+        // Abandoned incomplete groups go with it (they are in no state: nothing of them was applied).
+        const groups = [...this.asm.completedGroups(), ...this.asm.staleGroups(Date.now())];
+        const ids = updateIds.filter((id) => !unreadableIds.has(id));
+        const count = ids.length + groups.reduce((n, g) => n + g.length, 0);
+        if (this.canWrite && roleNow !== 'viewer' && complete && count > COMPACT_AFTER) {
+          void this.compact(currentState(), ids, groups, version);
         }
       };
       const onErr = (first: () => boolean) => (err: Error) => {
@@ -358,7 +364,7 @@ export class FirestoreTransport implements Transport {
               // Only the documents this transport sent are skipped (`seenUpdates`, sendBatch) – never by the
               // page-wide clientId: an earlier session of this page may have sent what this one's
               // document lacks, and compaction would delete it without it in the snapshot (#62).
-              apply(ch.doc.data().u);
+              apply(ch.doc.data().u, ch.doc.id);
             }
             report(snap.metadata.fromCache);
             if (firstUpdates) {
@@ -404,9 +410,9 @@ export class FirestoreTransport implements Transport {
         const peers: Peer[] = [];
         for (const d of snap.docs) {
           if (d.id === clientId) continue;
-          const x = d.data() as PresenceInfo & { at: number };
-          if (now - (x.at ?? 0) > PRESENCE_TTL) continue;
-          peers.push({ ...x, id: d.id, at: x.at });
+          const x = readPresence(d.id, d.data());
+          if (!x || now - x.at > PRESENCE_TTL) continue;
+          peers.push(x);
         }
         h.peers(peers);
       }),
