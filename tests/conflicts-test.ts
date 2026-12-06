@@ -1,6 +1,6 @@
 // Merge conflict list (D-036, D-037, K1): validation, ids, union, shared document, merge.
 import * as Y from 'yjs';
-import { addConflicts, conflictId, copyConflictId, sharedCopyConflict, unionConflicts, valueConflictId, applySharedConflicts } from '../src/conflicts';
+import { addConflicts, conflictId, copyConflictId, fileCopyConflict, sharedCopyConflict, unionConflicts, unseenCopies, valueConflictId, applySharedConflicts } from '../src/conflicts';
 import { SyncEngine } from '../src/cloud/engine';
 import { merge3, sameShared, sameWork } from '../src/local/merge';
 import { MergeConflict, newProject, normalizeConflicts, normalizeProject, Project } from '../src/types';
@@ -65,6 +65,21 @@ const withList = (list: MergeConflict[] | undefined) => {
   const sc1 = sharedCopyConflict('p1', 'Film (konflikt 1)', '{"a":1}');
   const sc2 = sharedCopyConflict('p1', 'Film (konflikt 2)', '{"a":1}');
   eq('shared conflict copy record: kind copy, src shared, the same content -> the same id, passes validation', [sc1.kind, sc1.copy?.src, sc1.id === sc2.id, sc1.id === sharedCopyConflict('p1', 'x', '{"a":2}').id, normalizeConflicts([sc1])?.length], ['copy', 'shared', true, false, 1]);
+// #29: a local file's copy (src 'file') – passes validation as it is; unknown sources stay 'drive'
+{
+  const f1 = fileCopyConflict('C:/Dokumenty/Film/Film.aidraft.json', 'Film (konflikt)', '{"a":1}');
+  const back = normalizeConflicts([f1, { ...f1, id: 'mcother1', copy: { file: 'X', src: 'jinde' } }]);
+  eq('file copy record: src file kept, the same content -> the same id; an unknown source -> drive', [back?.[0]?.copy, f1.id === fileCopyConflict('C:/Dokumenty/Film/Film.aidraft.json', 'Jiný název', '{"a":1}').id, f1.id === copyConflictId('drive', 'C:/Dokumenty/Film/Film.aidraft.json', 'x'), back?.[1]?.copy?.src], [{ file: 'Film (konflikt)', src: 'file' }, true, false, 'drive']);
+  const list: MergeConflict[] = [
+    { id: 'mcc1', state: 'open', kind: 'copy', copy: { file: 'A', src: 'drive' }, at: '2026-12-01T10:00:00.000Z' },
+    { id: 'mcc2', state: 'resolved', kind: 'copy', copy: { file: 'B', src: 'file' }, at: '2026-12-02T10:00:00.000Z' },
+    { id: 'mcc3', state: 'open', kind: 'copy', copy: { file: 'C', src: 'drive' }, at: '2026-11-01T10:00:00.000Z' },
+    { id: 'mcc4', state: 'open', kind: 'copy', copy: { file: 'D', src: 'drive' } },
+    { id: 'mcc5', state: 'gone' },
+    { id: 'mcc6', state: 'open', kind: 'value', at: '2026-12-02T10:00:00.000Z' },
+  ];
+  eq('unseenCopies: copies not known, found after the device started keeping them (resolved too); not older / without time / traces / other kinds', unseenCopies(list, { since: '2026-11-15T00:00:00.000Z', ids: ['mcc1'] }).map((c) => c.id), ['mcc2']);
+}
 }
 
 // ------------------------------------------------------------------ union
