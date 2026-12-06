@@ -319,11 +319,12 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
 {
   // Z9: a conflict copy created with a tag is repeatable – a retry after a timed-out attempt finds
   // the folder / file that attempt created (no "(2)", no empty folder)
-  type Item = { id: string; name: string; folder: boolean; parents: string[]; appProperties: Record<string, string> };
+  type Item = { id: string; name: string; folder: boolean; parents: string[]; appProperties: Record<string, string>; trashed?: boolean };
   const drive: Item[] = [{ id: 'root1', name: 'AIDraft', folder: true, parents: ['root'], appProperties: {} }];
   let n = 0;
   let uploadHangs = true;
   let answerLost = 0; // the next N creations are made, but their answer never comes
+  const sessions = new Map<string, { id?: string; name: string; parents: string[]; appProperties: Record<string, string> }>();
   // Drive with generated IDs: a creation with an ID that exists answers 409 (no duplicate)
   const conflict = () => json({ error: { message: 'A file already exists with the provided ID.' } }, 409);
   handler = async (url, init) => {
@@ -342,6 +343,22 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
       if (uploadHangs) return hangs(url, init);
       const body = init.body as string;
       const meta = JSON.parse(body.split('\r\n\r\n')[1].split('\r\n--')[0]) as { id?: string; name: string; parents: string[]; appProperties: Record<string, string> };
+      if (meta.id && drive.some((i) => i.id === meta.id)) return conflict();
+      const it = { id: meta.id ?? `p${++n}`, name: meta.name, folder: false, parents: meta.parents, appProperties: meta.appProperties };
+      drive.push(it);
+      if (answerLost > 0 && answerLost--) return hangs(url, init);
+      return json({ ...it, modifiedTime: '', version: '1' });
+    }
+    // Resumable creation: the metadata (with the ID) starts a session, the PUT makes the file
+    if (init.method === 'POST' && u.searchParams.get('uploadType') === 'resumable') {
+      const meta = JSON.parse(init.body as string) as { id?: string; name: string; parents: string[]; appProperties: Record<string, string> };
+      if (meta.id && drive.some((i) => i.id === meta.id)) return conflict();
+      sessions.set(`s${++n}`, meta);
+      return new Response(null, { status: 200, headers: { Location: `https://www.googleapis.com/upload/drive/v3/files?upload_id=s${n}` } });
+    }
+    const sid = u.searchParams.get('upload_id');
+    if (init.method === 'PUT' && sid && sessions.has(sid)) {
+      const meta = sessions.get(sid)!;
       if (meta.id && drive.some((i) => i.id === meta.id)) return conflict();
       const it = { id: meta.id ?? `p${++n}`, name: meta.name, folder: false, parents: meta.parents, appProperties: meta.appProperties };
       drive.push(it);
@@ -452,6 +469,93 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
     const o = await outcome(createDriveProject('Účet', '{"d":1}', tag));
     setCurrentAccount('uT');
     eq(`create: account changed during ${at} – stopped before the next write`, [(o.err as Error)?.constructor?.name, drive.length - d0, uploads], ['DriveAccountChanged', expect, 0]);
+  }
+
+  // Only a timeout is tried again: a refusal (403) ends at once, with its status
+  {
+    let folderPosts = 0;
+    handler = async (url, init) => {
+      if (init.method === 'POST' && new URL(url).pathname === '/drive/v3/files') {
+        folderPosts++;
+        return json({ error: { message: 'forbidden' } }, 403);
+      }
+      return h0(url, init);
+    };
+    const o = await outcome(createDriveProject('Zakázaný', '{"f":1}'));
+    eq('create: a refusal is not tried again', [o.status, folderPosts], [403, 1]);
+  }
+
+  // Up to three attempts in one call, then the timeout
+  {
+    let uploads = 0;
+    handler = async (url, init) => {
+      if (init.method === 'POST' && new URL(url).searchParams.get('uploadType') === 'multipart') {
+        uploads++;
+        return hangs(url, init);
+      }
+      return h0(url, init);
+    };
+    const o = await outcome(createDriveProject('Visí', '{"g":1}'));
+    eq('create: at most 3 attempts, then the timeout', [o.kind, uploads], ['timeout', 3]);
+  }
+
+  // IDs: an answer without two IDs is an error (nothing created); a timed-out request is asked again
+  {
+    const d0 = drive.length;
+    handler = async (url, init) => (new URL(url).pathname.endsWith('/generateIds') ? json({ ids: ['only-one'] }) : h0(url, init));
+    const o = await outcome(createDriveProject('Bez ID', '{"h":1}'));
+    let asked = 0;
+    handler = async (url, init) => (new URL(url).pathname.endsWith('/generateIds') && ++asked === 1 ? hangs(url, init) : h0(url, init));
+    const ok = await outcome(createDriveProject('ID znovu', '{"h":2}'));
+    eq('create: no IDs -> error and nothing made; a timed-out ID request asked again', [o.kind, drive.length - d0, ok.kind, asked], ['error', 2, 'ok', 2]);
+  }
+
+  // A large project (resumable): its answer lost after Drive made it – the retry's session gets 409 and takes it
+  {
+    const b0 = drive.length;
+    let lose = true;
+    handler = async (url, init) => {
+      if (lose && init.method === 'PUT' && new URL(url).searchParams.get('upload_id')) {
+        lose = false;
+        answerLost = 1;
+      }
+      return h0(url, init);
+    };
+    const big = JSON.stringify({ text: 'r'.repeat(RESUMABLE_FROM + 10) });
+    const made = await createDriveProject('Velký', big);
+    const mine = drive.slice(b0);
+    eq('create: large project made but its answer lost – taken by ID (409 at the session)', [
+      mine.map((i) => `${i.folder ? 'folder' : 'file'} ${i.name}`),
+      made.file.id === mine.find((i) => !i.folder)?.id,
+    ], [['folder Velký', 'file Velký.aidraft.json'], true]);
+    answerLost = 0;
+  }
+
+  // What an earlier attempt made was trashed meanwhile: not taken over (409 -> error, nothing more made)
+  {
+    const b0 = drive.length;
+    answerLost = 1; // the folder is made, its answer lost
+    handler = async (url, init) => {
+      const res = await h0(url, init);
+      if (init.method === 'POST' && new URL(url).pathname === '/drive/v3/files') drive[drive.length - 1].trashed = true;
+      return res;
+    };
+    const o = await outcome(createDriveProject('V koši', '{"i":1}'));
+    eq('create: the earlier folder was trashed – not taken over, no file made', [o.status, drive.slice(b0).filter((i) => !i.folder).length], [409, 0]);
+    answerLost = 0;
+  }
+
+  // A new project (no tag) while the account changes: stopped too
+  {
+    const d0 = drive.length;
+    handler = async (url, init) => {
+      const res = await h0(url, init);
+      if ((new URL(url).searchParams.get('q') ?? '').includes("'root1' in parents")) setCurrentAccount('uOther');
+      return res;
+    };
+    const o = await outcome(createDriveProject('Bez značky', '{"j":1}'));
+    setCurrentAccount('uT');
+    eq('create: a new project stops when the account changes', [(o.err as Error)?.constructor?.name, drive.length - d0], ['DriveAccountChanged', 0]);
   }
   handler = h0;
 }

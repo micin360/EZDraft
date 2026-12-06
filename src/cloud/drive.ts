@@ -329,7 +329,7 @@ async function uniqueFolderName(name: string, root: string): Promise<string> {
   return n;
 }
 
-/** Files (or folders) marked with `tag` by an earlier attempt of the same createDriveProject. */
+/** The file (or folder) marked with `tag` by an earlier createDriveProject call (a conflict copy the outbox retries). */
 async function tagged(tag: string, folder: boolean): Promise<DriveFile | undefined> {
   const query = `appProperties has { key='aidraftTag' and value='${quote(tag)}' } and 'me' in owners and trashed=false and mimeType ${folder ? '=' : '!='} '${FOLDER_MIME}'`;
   const r = await gfetch(`${API}/files?q=${q(query)}&fields=files(${FIELDS})&spaces=drive`, {}, json<{ files: DriveFile[] }>);
@@ -374,6 +374,13 @@ async function taken<T>(make: () => Promise<T>, existing: () => Promise<T>): Pro
   }
 }
 
+/** What an earlier attempt created under a generated ID – only when it is still where it was made. */
+async function takenOver(id: string, parent: string): Promise<DriveFile> {
+  const f = await gfetch(`${API}/files/${id}?fields=${FIELDS},trashed`, {}, json<DriveFile & { trashed?: boolean }>);
+  if (f.trashed || !f.parents?.includes(parent)) throw new DriveError('Google Disk: rozpracovaný projekt mezitím zmizel – zkusí se to znovu.', 409);
+  return f;
+}
+
 async function createOnce(name: string, content: string, tag: string | undefined, same: () => void, ids: Ids): Promise<{ file: DriveFile; folderId: string; name: string }> {
   same();
   const root = await rootFolderId();
@@ -391,7 +398,7 @@ async function createOnce(name: string, content: string, tag: string | undefined
         () => createFolder(finalName, root, { aidraft: 'projectFolder', ...mark }, ids.folder),
         async () => {
           // An earlier attempt made it (the name check above then saw it as taken): its name stays.
-          finalName = (await gfetch(`${API}/files/${ids.folder}?fields=name`, {}, json<{ name: string }>)).name;
+          finalName = (await takenOver(ids.folder, root)).name;
           return ids.folder;
         },
       );
@@ -405,7 +412,7 @@ async function createOnce(name: string, content: string, tag: string | undefined
   };
   const file = await taken(
     () => (n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files?fields=${FIELDS}`, 'POST', meta, content, simple) : simple()),
-    () => gfetch(`${API}/files/${ids.file}?fields=${FIELDS}`, {}, json<DriveFile>),
+    () => takenOver(ids.file, folderId),
   );
   return { file, folderId, name: fileTitle(file.name) };
 }

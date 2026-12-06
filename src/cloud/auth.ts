@@ -113,11 +113,13 @@ export async function driveToken(forceRefresh = false): Promise<string> {
   const http = await refreshHttp();
   if (!http) throw new DriveAuthError();
   // One refresh at a time per account and refresh token: concurrent requests share it.
-  const key = `${t.uid ?? ''}
-${t.refresh}`;
+  const key = `${t.uid ?? ''}\n${t.refresh}`;
   let p = refreshing.get(key);
   if (!p) {
-    p = refreshToken(t, http).finally(() => refreshing.delete(key));
+    const mine: Promise<string> = refreshToken(t, http).finally(() => {
+      if (refreshing.get(key) === mine) refreshing.delete(key);
+    });
+    p = mine;
     refreshing.set(key, p);
   }
   return p;
@@ -146,6 +148,16 @@ export class RefreshTimeout extends Error {
   }
 }
 
+/** A passing failure of the refresh (Google busy, an unreadable answer): the tokens stay, tried again later. */
+export class RefreshFailed extends Error {
+  constructor() {
+    super('Obnova přihlášení u Googlu se teď nezdařila – zkusí se to znovu.');
+  }
+}
+
+/** Token endpoint errors that mean the access is gone (sign in again); any other one is passing. */
+const SIGN_IN_AGAIN = new Set(['invalid_grant', 'invalid_client', 'unauthorized_client', 'invalid_scope']);
+
 async function refreshToken(t: Tokens, http: Http): Promise<string> {
   // A deadline of its own (D-082): a stuck refresh ends and the next request starts a new one.
   const ctrl = new AbortController();
@@ -169,7 +181,11 @@ async function refreshToken(t: Tokens, http: Http): Promise<string> {
       }).toString(),
       signal: ctrl.signal,
     });
-    return (await res.json()) as { access_token?: string; expires_in?: number; error?: string };
+    try {
+      return (await res.json()) as { access_token?: string; expires_in?: number; error?: string };
+    } catch {
+      throw new RefreshFailed(); // not JSON (a proxy's or an outage page)
+    }
   })();
   req.catch(() => undefined);
   let json: { access_token?: string; expires_in?: number; error?: string };
@@ -183,12 +199,17 @@ async function refreshToken(t: Tokens, http: Http): Promise<string> {
   if (!refreshFor(t, loadTokens())) {
     // The same account signed in again meanwhile: its new tokens are used.
     const now = accountTokens();
-    if (now && now.uid === t.uid && now.exp > Date.now() + 60_000) return now.access;
+    if (now && now.uid === t.uid) {
+      if (now.exp > Date.now() + 60_000) return now.access;
+      // Its token runs out soon, but it has its own refresh token: refreshed with that one.
+      if (now.refresh && now.refresh !== t.refresh) return driveToken(true);
+    }
     throw new DriveAuthError();
   }
   if (!json.access_token) {
     if (json.error === 'invalid_grant') saveTokens(null); // revoked by the user
-    throw new DriveAuthError();
+    if (json.error && SIGN_IN_AGAIN.has(json.error)) throw new DriveAuthError();
+    throw new RefreshFailed();
   }
   const next: Tokens = { access: json.access_token, exp: Date.now() + (json.expires_in ?? 3600) * 1000, refresh: t.refresh, uid: t.uid };
   saveTokens(next);

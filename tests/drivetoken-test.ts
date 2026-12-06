@@ -10,7 +10,7 @@ Object.assign((import.meta as unknown as { env: Record<string, string> }).env, {
 });
 const { setCurrentAccount } = await import('../src/local/db');
 const { isNetworkError } = await import('../src/local/connectivity');
-const { driveToken, setRefreshForTests, DriveAuthError, RefreshTimeout } = await import('../src/cloud/auth');
+const { driveToken, setRefreshForTests, DriveAuthError, RefreshFailed, RefreshTimeout } = await import('../src/cloud/auth');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -34,7 +34,7 @@ function gated() {
   setRefreshForTests(async (_url, init) => {
     calls.push({ body: String(init.body), signal: init.signal instanceof AbortSignal });
     return new Response(JSON.stringify(await answer));
-  }, 100);
+  }, 5000);
   return release;
 }
 const settle = async <V>(p: Promise<V>) => p.then((v) => ({ ok: v as unknown }), (e: unknown) => ({ err: (e as Error).constructor.name }));
@@ -56,15 +56,19 @@ eq('shared: stored for the same account, refresh token kept', [stored()?.access,
 // 2. A stuck refresh ends at its deadline (not as "offline"); the next request starts a new one
 store(expired('uA', 'rA'));
 calls = [];
-setRefreshForTests(() => new Promise(() => undefined), 100); // never answers, ignores the abort
+let aborted = false;
+setRefreshForTests((_url, init) => {
+  init.signal?.addEventListener('abort', () => (aborted = true), { once: true });
+  return new Promise(() => undefined); // never answers, ignores the abort
+}, 100);
 const t0 = Date.now();
 const stuck = await driveToken().then(
   () => null,
   (e: unknown) => e,
 );
 const took = Date.now() - t0;
-eq('deadline: a stuck refresh ends with RefreshTimeout, not an offline error, tokens kept', [
-  stuck instanceof RefreshTimeout,
+eq('deadline: a stuck refresh ends with RefreshTimeout (request aborted), not an offline error, tokens kept', [
+  stuck instanceof RefreshTimeout && aborted,
   took < 1000,
   isNetworkError(stuck),
   stored()?.access,
@@ -115,13 +119,56 @@ store({ access: 'fresh-A', exp: Date.now() + 3_600_000, refresh: 'rA2', uid: 'uA
 release({ access_token: 'late-A', expires_in: 3600 });
 eq('late: same account signed in again – its new token, stored as is', [await late, stored()?.access, stored()?.refresh], [{ ok: 'fresh-A' }, 'fresh-A', 'rA2']);
 
-// 7. Another error (temporary): the tokens stay – the next request refreshes again
+// 6b. … and the old refresh token, revoked by that sign-in, answers invalid_grant: the new tokens stay
 store(expired('uA', 'rA'));
 release = gated();
 late = settle(driveToken());
 await tick();
-release({ error: 'temporarily_unavailable' });
-eq('other error: the tokens are kept', [await late, stored()?.refresh], [{ err: 'DriveAuthError' }, 'rA']);
+store({ access: 'fresh-A', exp: Date.now() + 3_600_000, refresh: 'rA2', uid: 'uA' });
+release({ error: 'invalid_grant' });
+eq('late: revoked old refresh after signing in again – the new tokens are used and kept', [await late, stored()?.access, stored()?.refresh], [{ ok: 'fresh-A' }, 'fresh-A', 'rA2']);
+
+// 6c. Signed in again, but that token runs out within a minute: refreshed with the new refresh token
+store(expired('uA', 'rA'));
+let gate = gated();
+const bodies: string[] = [];
+setRefreshForTests(async (_url, init) => {
+  const body = String(init.body);
+  bodies.push(body);
+  if (body.includes('refresh_token=rA&') || body.endsWith('refresh_token=rA')) {
+    await new Promise<void>((r) => (gate = () => r()));
+    return new Response(JSON.stringify({ access_token: 'late-A', expires_in: 3600 }));
+  }
+  return new Response(JSON.stringify({ access_token: 'from-rA2', expires_in: 3600 }));
+}, 5000);
+late = settle(driveToken());
+await tick();
+store({ access: 'short-A', exp: Date.now() + 30_000, refresh: 'rA2', uid: 'uA' });
+gate({});
+eq('late: the new sign-in about to expire – refreshed with its own refresh token', [await late, stored()?.access, stored()?.refresh, bodies.length], [{ ok: 'from-rA2' }, 'from-rA2', 'rA2', 2]);
+
+// 7. A passing error (Google busy, an unreadable answer): no sign-in prompt, the tokens stay
+for (const [what, answer] of [
+  ['temporarily_unavailable', () => new Response(JSON.stringify({ error: 'temporarily_unavailable' }))],
+  ['an unreadable answer', () => new Response('<html>Bad gateway</html>', { status: 502 })],
+] as const) {
+  store(expired('uA', 'rA'));
+  setRefreshForTests(async () => answer(), 5000);
+  const r = await driveToken().then(() => null, (e: unknown) => e);
+  eq(`passing error (${what}): RefreshFailed, no sign-in prompt, tokens kept`, [r instanceof RefreshFailed, r instanceof DriveAuthError, stored()?.refresh], [true, false, 'rA']);
+}
+// … a network failure stays one (the outbox waits for the connection)
+store(expired('uA', 'rA'));
+setRefreshForTests(async () => {
+  throw new TypeError('Failed to fetch');
+}, 5000);
+const net = await driveToken().then(() => null, (e: unknown) => e);
+eq('network failure: recognised as offline, tokens kept', [isNetworkError(net), stored()?.refresh], [true, 'rA']);
+// … an error that means the access is gone (a wrong client) asks to sign in, the tokens stay
+store(expired('uA', 'rA'));
+setRefreshForTests(async () => new Response(JSON.stringify({ error: 'invalid_client' })), 5000);
+const cl = await driveToken().then(() => null, (e: unknown) => e);
+eq('invalid_client: sign in again, tokens not deleted', [cl instanceof DriveAuthError, stored()?.refresh], [true, 'rA']);
 
 // 8. Revoked (the tokens it started from): deleted – sign in again
 store(expired('uA', 'rA'));
