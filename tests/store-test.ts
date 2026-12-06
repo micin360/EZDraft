@@ -264,7 +264,7 @@ const { connectivity } = await import('../src/local/connectivity');
 const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue, SyncQueue, NotReady } = await import('../src/local/syncqueue');
 const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
-const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen } = await import('../src/store');
+const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged } = await import('../src/store');
 type FileDamaged = import('../src/store').FileDamaged;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
@@ -1413,9 +1413,12 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let onDrive = remote;
   let duringOpen: (() => Promise<void>) | null = null;
   let failOpenDrive = false;
+  /** What opening reads (else the same as `read`): its metadata newer than its content (#78). */
+  let openContent: string | null = null;
+  let reads = 0;
   const io = {
     version: async () => version,
-    read: async () => onDrive,
+    read: async () => (reads++, onDrive),
     upload: async (_id: string, c: string) => {
       if (failUploads > 0 && failUploads--) throw new Error('Disk nedostupný');
       uploads.push(c);
@@ -1427,7 +1430,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       duringOpen = null;
       if (f) await f();
       if (failOpenDrive) throw new Error('Disk nedostupný');
-      return { file: { name: 'Online.aidraft.json', modifiedTime: new Date().toISOString(), version }, content: onDrive, folderId: 'f' };
+      return { file: { name: 'Online.aidraft.json', modifiedTime: new Date().toISOString(), version }, content: openContent ?? onDrive, folderId: 'f' };
     },
     copy: async (name: string, content: string) => {
       if (failCopy) throw new Error('Disk nedostupný');
@@ -1528,11 +1531,249 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   for (let i = 0; i < 5 && (await outbox('dS2')).length; i++) await syncQueue.flush();
   eq('no base, same shared content: no copy, uploaded', [copies.length, mineUp(uploads[uploads.length - 1], false), await outbox('dS2')], [0, true, []]);
 
-  // No base, an unreadable file on Drive: kept as a copy as it is, mine uploaded (not stuck)
-  onDrive = 'tohle není projekt';
+  // #78: no base, an unreadable file on Drive (not a project, emptied): never kept as a copy nor
+  // replaced – mine waits, nothing written on the device; told as refused (not "sending")
+  let qst: { refused: { key: string } | null; lastError: string | null; online: boolean } | null = null;
+  const offQ = syncQueue.subscribe((x) => (qst = x));
+  for (const [i, bad] of ['tohle není projekt', '', '   ', '{}', '[]', '{"format":"aidraft","version":1}'].entries()) {
+    const id = `dB2${i}`;
+    copies.length = 0;
+    uploads.length = 0;
+    onDrive = bad;
+    await syncQueue.enqueue('drive-save', id, mine, true);
+    for (let k = 0; k < 3; k++) await syncQueue.flush();
+    eq(`#78 no base, unreadable Drive file ${JSON.stringify(bad)}: no copy, nothing uploaded, mine waits, no base`, [copies.length, uploads.length, await outbox(id), (await getDoc(`base:drive:uT:${id}`)) ?? null, await getDoc(`cnote:drive:${id}`) ?? null], [0, 0, [mine], null, null]);
+    await syncQueue.discard('drive-save', id);
+  }
+  // … refused in the status (online, the target named), retried later; the Drive file restored: delivered
+  copies.length = 0;
+  uploads.length = 0;
+  onDrive = '{"blocks":[';
+  version = '2';
   await syncQueue.enqueue('drive-save', 'dB2', mine, true);
-  for (let i = 0; i < 5 && (await outbox('dB2')).length; i++) await syncQueue.flush();
-  eq('no base, unreadable Drive file: kept as a copy, mine uploaded', [copies.length, copies[0]?.content, mineUp(uploads[uploads.length - 1], true), await outbox('dB2')], [1, 'tohle není projekt', true, []]);
+  await syncQueue.flush();
+  const st78 = qst as unknown as { refused: { key: string } | null; lastError: string | null; online: boolean };
+  eq('#78 refused: status names the file, online, a plain message', [st78.refused?.key, st78.online, /poškozený/.test(st78.lastError ?? '') && /Spravovat verze/.test(st78.lastError ?? '')], ['dB2', true, true]);
+  reads = 0;
+  for (let k = 0; k < 3; k++) await syncQueue.flush();
+  eq('#78 the same damaged version is not downloaded again', [reads, uploads.length], [0, 0]);
+  onDrive = remote;
+  version = '3';
+  for (let k = 0; k < 5 && (await outbox('dB2')).length; k++) await syncQueue.flush();
+  eq('#78 Drive file restored (new version): delivered as usual (copy + mine), refusal gone', [copies.length, mineUp(uploads[uploads.length - 1], true), await outbox('dB2'), (qst as unknown as { refused: unknown }).refused], [1, true, [], null]);
+
+  // #78: a good base, Drive damaged meanwhile: nothing uploaded or written, mine waits; restored → merged
+  copies.length = 0;
+  uploads.length = 0;
+  await putDoc({ key: 'base:drive:uT:dDb', content: base, version: '1', updatedAt: 1000 });
+  const baseRow = JSON.stringify(await getDoc('base:drive:uT:dDb'));
+  onDrive = '{"format":"aidraft","blocks":[{"id":';
+  version = '2';
+  await syncQueue.enqueue('drive-save', 'dDb', mine, true);
+  for (let k = 0; k < 3; k++) await syncQueue.flush();
+  eq('#78 good base, damaged Drive: nothing uploaded, base unchanged, no sent note, mine waits', [uploads.length, copies.length, JSON.stringify(await getDoc('base:drive:uT:dDb')), (await getDoc('sent:drive:uT:dDb')) ?? null, await outbox('dDb')], [0, 0, baseRow, null, [mine]]);
+  onDrive = remote;
+  version = '4';
+  for (let k = 0; k < 5 && (await outbox('dDb')).length; k++) await syncQueue.flush();
+  const finDb = uploads[uploads.length - 1] ?? '{"blocks":[]}';
+  eq('#78 … restored on Drive: merged (remote and mine), delivered', [has(finDb, 'z4r'), has(finDb, 'z4m'), copies.length, await outbox('dDb')], [true, true, 0, []]);
+  // … damaged again later: refused again (the remembered version was forgotten when readable)
+  onDrive = 'x';
+  version = String(Number(version) + 1);
+  uploads.length = 0;
+  await syncQueue.enqueue('drive-save', 'dDb', mine, true);
+  for (let k = 0; k < 3; k++) await syncQueue.flush();
+  eq('#78 damaged again: refused again', [uploads.length, (await outbox('dDb')).length], [0, 1]);
+  await syncQueue.discard('drive-save', 'dDb');
+  eq('#78 discarded: the refusal is gone', (qst as unknown as { refused: unknown }).refused, null);
+
+  // #78: the base's version unknown – Drive is read (never uploaded blindly): damaged = waits
+  uploads.length = 0;
+  await putDoc({ key: 'base:drive:uT:dBv', content: base, version: '' });
+  onDrive = '';
+  await syncQueue.enqueue('drive-save', 'dBv', mine, true);
+  for (let k = 0; k < 3; k++) await syncQueue.flush();
+  eq('#78 unknown base version, emptied Drive file: nothing uploaded', [uploads.length, await outbox('dBv')], [0, [mine]]);
+  await syncQueue.discard('drive-save', 'dBv');
+  onDrive = base;
+  version = '9';
+  await syncQueue.enqueue('drive-save', 'dBv', mine, true);
+  for (let k = 0; k < 5 && (await outbox('dBv')).length; k++) await syncQueue.flush();
+  eq('#78 unknown base version, Drive = base: uploaded as before', [mineUp(uploads[uploads.length - 1], false), await outbox('dBv')], [true, []]);
+  // #78: „Zahodit“ unsent changes of a damaged file – exactly what was shown, kept as a discarded version
+  {
+    uploads.length = 0;
+    const F = 'dX78';
+    await putDoc({ key: `base:drive:uT:${F}`, content: base, version: '1', updatedAt: 1000 });
+    onDrive = '{"blocks":[';
+    version = '40';
+    const other = JSON.stringify(projectNamed('Jiný účet', 'cizí'));
+    await syncQueue.enqueue('drive-save', F, other, true, 'uX');
+    await syncQueue.enqueue('drive-save', F, mine, true, 'uT');
+    await putDoc({ key: `cache:drive:uT:${F}`, content: mine });
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const list = await qz.unsentDamaged();
+    const u = list.find((x) => x.fileId === F);
+    eq('#78 discard: the damaged file is offered with my newest content', [!!u, u?.content === mine, u?.count], [true, true, 1]);
+    // something new saved after it was shown: nothing dropped
+    await syncQueue.enqueue('drive-save', F, mine.replace('Neodeslaná úprava.', 'Ještě novější.'), true, 'uT');
+    eq('#78 discard: changed since shown – nothing dropped', [await qz.discardDamaged(u!.token), (await outbox(F)).length], ['changed', 2]);
+    const u2 = (await qz.unsentDamaged()).find((x) => x.fileId === F)!;
+    // restored on Drive meanwhile: nothing dropped, delivered as usual
+    onDrive = remote;
+    version = '41';
+    eq('#78 discard: Drive repaired – nothing dropped', [await qz.discardDamaged(u2.token), (await syncQueue.pendingFor('drive-save', F, 'uT')).length], ['repaired', 1]);
+    onDrive = 'x';
+    version = '42';
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const u3 = (await qz.unsentDamaged()).find((x) => x.fileId === F)!;
+    const before = Date.now();
+    eq('#78 discard: dropped', await qz.discardDamaged(u3.token), 'discarded');
+    eq('#78 discard: the refusal gone although another account’s items of the file wait', (qst as unknown as { refused: unknown }).refused, null);
+    const dropped = (await qz.listDropped()).filter((d) => d.fileId === F);
+    eq('#78 discard: my items gone, the other account’s stay, copy = base, base kept, no sent note, the version kept', [
+      (await syncQueue.pendingFor('drive-save', F, 'uT')).length,
+      (await syncQueue.pendingFor('drive-save', F, 'uX')).length,
+      (await getDoc(`cache:drive:uT:${F}`))?.content === base,
+      (await getDoc(`base:drive:uT:${F}`))?.version,
+      (await getDoc(`sent:drive:uT:${F}`)) ?? null,
+      dropped.length,
+      (await qz.droppedContent(dropped[0]?.key ?? '')) === u3.content,
+      (await qz.droppedAt(F)) >= before,
+    ], [0, 1, true, '1', null, 1, true, true]);
+    // nothing comes back: delivery uploads nothing, opening doesn't queue the copy again
+    uploads.length = 0;
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const err = await qz.openDrive(F).then(() => null, (e) => e);
+    eq('#78 discard: nothing comes back (no upload, opening the damaged file refused, nothing queued)', [uploads.length, err instanceof DriveDamaged, (await syncQueue.pendingFor('drive-save', F, 'uT')).length, (await qz.unsentDamaged()).some((x) => x.fileId === F)], [0, true, 0, false]);
+    eq('#78 discard: deleting a discarded version – only the one shown', [await qz.deleteDropped(dropped[0].key, dropped[0].at + 1), await qz.deleteDropped(dropped[0].key, dropped[0].at), (await qz.listDropped()).some((d) => d.fileId === F)], [false, true, false]);
+    await syncQueue.discard('drive-save', F);
+  }
+  // #78 (G4): what a discard keeps and checks – earlier versions' data not taken over, other rows,
+  // a change of the device copy only, the sent note, the account
+  {
+    const F = 'dY78';
+    onDrive = '{"blocks":';
+    version = '50';
+    await putDoc({ key: `base:drive:uT:${F}`, content: base, version: '1', updatedAt: 1000 });
+    await putDoc({ key: `sent:drive:uT:${F}`, content: 'zahajeno' });
+    await putDoc({ key: `cnote:drive:${F}`, content: '[]' });
+    await putDoc({ key: `wrote:drive:${F}`, content: 'w' });
+    // an earlier version's item (no account), claimed by another account: never dropped by uT
+    await putDoc({ key: `legacy:drive:${F}`, content: 'uZ' });
+    await db.sync_queue.add({ kind: 'drive-save', key: F, payload: 'stará verze', timestamp: Date.now(), attempts: 0 });
+    await syncQueue.enqueue('drive-save', F, mine, true, 'uT');
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const u = (await qz.unsentDamaged()).find((x) => x.fileId === F)!;
+    // only the device copy changed since shown (a save before its snapshot is queued): nothing dropped
+    await putDoc({ key: `cache:drive:uT:${F}`, content: mine.replace('Neodeslaná úprava.', 'Jen v kopii.') });
+    eq('#78 discard: only the device copy changed since shown – nothing dropped', [await qz.discardDamaged(u.token), (await syncQueue.pendingFor('drive-save', F, 'uT')).length], ['changed', 1]);
+    const u2 = (await qz.unsentDamaged()).find((x) => x.fileId === F)!;
+    eq('#78 discard: another account signed in – nothing dropped', await qz.discardDamaged({ ...u2.token, uid: 'uQ' }), 'account');
+    eq('#78 discard: dropped', await qz.discardDamaged(u2.token), 'discarded');
+    eq('#78 discard: the sent note gone; earlier data claimed by another account, cnote and wrote kept', [
+      (await getDoc(`sent:drive:uT:${F}`)) ?? null,
+      (await syncQueue.pendingFor('drive-save', F, undefined)).map((i) => i.payload),
+      (await getDoc(`cnote:drive:${F}`))?.content,
+      (await getDoc(`wrote:drive:${F}`))?.content,
+    ], [null, ['stará verze'], '[]', 'w']);
+    await syncQueue.discard('drive-save', F);
+    await deleteDocs(`legacy:drive:${F}`, `cnote:drive:${F}`, `wrote:drive:${F}`);
+    for (const d of (await qz.listDropped()).filter((x) => x.fileId === F)) await qz.deleteDropped(d.key, d.at);
+  }
+
+  // #78: opened while the file was restored on Drive – the metadata (new version) with the old damaged
+  // content: that version is not remembered as damaged – the delivery reads it and delivers
+  {
+    const F = 'dM78';
+    uploads.length = 0;
+    await putDoc({ key: `base:drive:uT:${F}`, content: base, version: '1' });
+    await syncQueue.enqueue('drive-save', F, mine, true, 'uT');
+    connectivity.report(false);
+    onDrive = remote;
+    version = '91';
+    openContent = '{"blocks":';
+    const opened = await qz.openDrive(F);
+    openContent = null;
+    connectivity.report(true);
+    for (let k = 0; k < 5 && (await outbox(F)).length; k++) await syncQueue.flush();
+    eq('#78 opened with newer metadata than content: the unsent version shown, then delivered', [has(opened, 'z4m'), await outbox(F), has(uploads[uploads.length - 1] ?? '{"blocks":[]}', 'z4m')], [true, [], true]);
+  }
+
+  // #78: a live-shared project – the discarded version kept without its sharing (never bound to it again)
+  {
+    const F = 'dS78';
+    onDrive = '{"blocks":';
+    version = '95';
+    const sharedMine = JSON.parse(mine) as Project;
+    sharedMine.share = { pid: 'p78', owner: 'uT' };
+    await putDoc({ key: `base:drive:uT:${F}`, content: base, version: '1' });
+    await syncQueue.enqueue('drive-save', F, JSON.stringify(sharedMine), true, 'uT');
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const u = (await qz.unsentDamaged()).find((x) => x.fileId === F)!;
+    eq('#78 shared: offered as shared', u.shared, true);
+    eq('#78 shared: dropped', await qz.discardDamaged(u.token), 'discarded');
+    const d = (await qz.listDropped()).find((x) => x.fileId === F)!;
+    const kept = JSON.parse((await qz.droppedContent(d.key)) ?? '{}') as Project;
+    eq('#78 shared: the discarded version has my work but no sharing', ['share' in kept, kept.blocks.some((b) => b.id === 'z4m')], [false, true]);
+    await qz.deleteDropped(d.key, d.at);
+  }
+
+  // #78 (G4): remembered as damaged, but the file is readable now with the same version (restored
+  // while it was being read): the discard downloads it again – nothing dropped
+  {
+    const F = 'dR78';
+    onDrive = '{"blocks":';
+    version = '80';
+    await putDoc({ key: `base:drive:uT:${F}`, content: base, version: '1' });
+    await syncQueue.enqueue('drive-save', F, mine, true, 'uT');
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const u = (await qz.unsentDamaged()).find((x) => x.fileId === F)!;
+    onDrive = remote; // same version
+    eq('#78 discard: checked by its content now – readable = nothing dropped', [await qz.discardDamaged(u.token), (await qz.listDropped()).some((d) => d.fileId === F)], ['repaired', false]);
+    for (let k = 0; k < 5 && (await outbox(F)).length; k++) await syncQueue.flush();
+    eq('#78 … and delivered', await outbox(F), []);
+  }
+
+  // #78 (G4): Drive's version unknown and the content damaged – waits; `{"blocks":[]}` is a project
+  {
+    uploads.length = 0;
+    await putDoc({ key: 'base:drive:uT:dV78', content: base, version: '1' });
+    onDrive = '';
+    version = '';
+    await syncQueue.enqueue('drive-save', 'dV78', mine, true, 'uT');
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    eq('#78 Drive version unknown, emptied file: nothing uploaded, mine waits', [uploads.length, (await outbox('dV78')).length], [0, 1]);
+    await syncQueue.discard('drive-save', 'dV78');
+    version = '60';
+    onDrive = '{"blocks":[]}';
+    await putDoc({ key: 'base:drive:uT:dE78b', content: base, version: '1' });
+    await syncQueue.enqueue('drive-save', 'dE78b', mine, true, 'uT');
+    for (let k = 0; k < 5 && (await outbox('dE78b')).length; k++) await syncQueue.flush();
+    eq('#78 {"blocks":[]} on Drive is a project: merged and delivered', [has(uploads[uploads.length - 1] ?? '{"blocks":[]}', 'z4m'), await outbox('dE78b')], [true, []]);
+  }
+
+  // #78 (G4): the open project's file damaged – told once per damaged version (not on every retry)
+  {
+    const F = 'dT78';
+    onDrive = 'x';
+    version = '70';
+    await putDoc({ key: `base:drive:uT:${F}`, content: base, version: '1' });
+    await syncQueue.enqueue('drive-save', F, mine, true, 'uT');
+    connectivity.report(false);
+    await qz.openDrive(F); // opens the unsent version (offline)
+    connectivity.report(true);
+    const d0 = dialogs.length;
+    for (let k = 0; k < 3; k++) await syncQueue.flush();
+    const told = dialogs.slice(d0).filter((m) => /není platný projekt/.test(m)).length;
+    version = '71';
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const told2 = dialogs.slice(d0).filter((m) => /není platný projekt/.test(m)).length;
+    eq('#78 the open project: told once per damaged version', [told, told2], [1, 2]);
+    await syncQueue.discard('drive-save', F);
+  }
+  offQ();
+  onDrive = remote;
 
   // No base: copy made, upload failed, then Drive changes again – the retry merges (no second copy)
   copies.length = 0;

@@ -31,6 +31,21 @@ const REFUSED: Record<string, string> = {
 };
 const REFUSED_RETRY_MS = 30 * 60_000;
 
+/**
+ * A handler's lasting refusal (the target answered, the write can't go now – e.g. the Drive file is
+ * damaged, #78): never reported as offline, nothing removed, retried after `retryMs`. `short` is the
+ * status bar text, the message the detail.
+ */
+export class Refused extends Error {
+  constructor(
+    message: string,
+    readonly retryMs = REFUSED_RETRY_MS,
+    readonly short = message,
+  ) {
+    super(message);
+  }
+}
+
 /** Thrown by a handler when the target can't be reached right now (not counted as a failure). */
 export class NotReady extends Error {
   constructor(msg = 'Cíl zatím není připojený.') {
@@ -60,6 +75,8 @@ export interface QueueStatus {
   online: boolean;
   flushing: boolean;
   lastError: string | null;
+  /** A target refusing its items for good (a Refused handler error, #78) – the first one; null = none. */
+  refused: { kind: QueueKind; key: string; short: string; detail: string } | null;
 }
 
 /** Targets delivered at the same time (D-082). */
@@ -76,6 +93,8 @@ export class SyncQueue {
   private backoffs = new Map<string, number>();
   /** Items per target that could not be handed over (NotReady), for `status.waiting`. */
   private waitingBy = new Map<string, number>();
+  /** Targets whose last delivery was refused by the handler (Refused), for `status.refused`. */
+  private refusedBy = new Map<string, NonNullable<QueueStatus['refused']>>();
   /** Passes (reading the queue, starting lanes) run one after another. */
   private passes: Promise<unknown> = Promise.resolve();
   /** Targets waiting for a free lane, in order (each target once; its groups read when queued). */
@@ -93,7 +112,7 @@ export class SyncQueue {
    */
   private probeAt = 0;
   private listeners = new Set<(s: QueueStatus) => void>();
-  private status: QueueStatus = { pending: 0, waiting: 0, online: connectivity.online, flushing: false, lastError: null };
+  private status: QueueStatus = { pending: 0, waiting: 0, online: connectivity.online, flushing: false, lastError: null, refused: null };
 
   /**
    * `locks`: Web Locks of the device (null = none: every window delivers, as before – the handlers'
@@ -176,6 +195,16 @@ export class SyncQueue {
   async discard(kind: QueueKind, key: string, which: (i: QueueItem) => boolean = () => true) {
     try {
       await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && which(i)).delete();
+      // Nothing of the target left for the signed-in account: its refusal and back-off are gone too
+      // (another account's items wait for it, #78).
+      const acc = currentAccount();
+      if (!(await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && itemForAccount(i, acc)).count())) {
+        const t = `${kind}\u0000${key}`;
+        this.refusedBy.delete(t);
+        this.retryAt.delete(t);
+        this.backoffs.delete(t);
+        this.status.refused = this.refusedBy.values().next().value ?? null;
+      }
     } catch {
       /* ignore */
     }
@@ -184,6 +213,9 @@ export class SyncQueue {
 
   /** Another account signed in: its items count (and may be delivered) now. */
   accountChanged() {
+    // Refusals were the previous account's deliveries: found again for this one's.
+    this.refusedBy.clear();
+    this.status.refused = null;
     void this.refreshCount();
     this.dirty = true;
     this.schedule(0);
@@ -271,6 +303,8 @@ export class SyncQueue {
       g.get(u)!.push(it);
     }
     for (const t of [...this.waitingBy.keys()]) if (!lanes.has(t)) this.waitingBy.delete(t);
+    for (const t of [...this.refusedBy.keys()]) if (!lanes.has(t)) this.refusedBy.delete(t);
+    this.status.refused = this.refusedBy.values().next().value ?? null;
     this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
     const now = Date.now();
     for (const [t, groups] of lanes) {
@@ -325,11 +359,12 @@ export class SyncQueue {
     let notReady = false;
     let busy = false;
     let waiting = 0;
+    const out: { refusal?: Refused } = {};
     try {
       for (const group of groups) {
         const { kind, key } = group[0];
         const h = this.handlers.get(kind);
-        const r: Result = !h ? 'notReady' : h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn) : await this.deliver(h.fn, group);
+        const r: Result = !h ? 'notReady' : h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn, out) : await this.deliver(h.fn, group, out);
         if (r === 'notReady') {
           notReady = true;
           waiting += group.filter((i) => itemForAccount(i, currentAccount())).length;
@@ -343,11 +378,16 @@ export class SyncQueue {
     }
     if (waiting) this.waitingBy.set(t, waiting);
     else this.waitingBy.delete(t);
+    if (out.refusal) {
+      const [kind, key] = t.split('\u0000') as [QueueKind, string];
+      this.refusedBy.set(t, { kind, key, short: out.refusal.short, detail: out.refusal.message });
+    } else if (!failed && !busy && !notReady) this.refusedBy.delete(t); // delivered (another window delivering = still refused)
+    this.status.refused = this.refusedBy.values().next().value ?? null;
     this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
     this.status.flushing = this.active.size > 0 || this.todo.size > 0;
     await this.refreshCount();
     if (failed) {
-      const b = refused ? REFUSED_RETRY_MS : Math.min(60_000, (this.backoffs.get(t) ?? 0) ? this.backoffs.get(t)! * 2 : 2_000);
+      const b = refused ? (out.refusal?.retryMs ?? REFUSED_RETRY_MS) : Math.min(60_000, (this.backoffs.get(t) ?? 0) ? this.backoffs.get(t)! * 2 : 2_000);
       this.backoffs.set(t, b);
       this.retryAt.set(t, Date.now() + b);
       // Reported down by this delivery (network error): probed again after the backoff. Down by
@@ -370,10 +410,10 @@ export class SyncQueue {
    * Delivers a target's items of one account under the target's lock, with the items queued NOW
    * (another window may have sent some).
    */
-  private async exclusive(kind: QueueKind, key: string, uid: string | undefined, fn: QueueHandler): Promise<Result> {
+  private async exclusive(kind: QueueKind, key: string, uid: string | undefined, fn: QueueHandler, out: { refusal?: Refused }): Promise<Result> {
     const go = async (): Promise<Result> => {
       const items = await this.pendingFor(kind, key, uid);
-      return items.length ? this.deliver(fn, items) : 'ok';
+      return items.length ? this.deliver(fn, items, out) : 'ok';
     };
     if (!this.locks) return go();
     let r: Result | null = null;
@@ -388,7 +428,7 @@ export class SyncQueue {
     return r ?? go();
   }
 
-  private async deliver(fn: QueueHandler, items: QueueItem[]): Promise<Result> {
+  private async deliver(fn: QueueHandler, items: QueueItem[], out: { refusal?: Refused } = {}): Promise<Result> {
     try {
       await fn(items, (seqs) => db.sync_queue.bulkDelete(seqs));
       await db.sync_queue.bulkDelete(items.map((i) => i.seq!));
@@ -397,6 +437,14 @@ export class SyncQueue {
       return 'ok';
     } catch (e) {
       if (e instanceof NotReady) return 'notReady';
+      if (e instanceof Refused) {
+        // The target answered (e.g. Drive with a damaged file): the connection is fine – nothing is removed.
+        this.status.lastError = e.message;
+        out.refusal = e;
+        connectivity.report(true);
+        await this.countAttempt(items, e.message);
+        return 'refused';
+      }
       const code = String((e as { code?: unknown } | null)?.code ?? '');
       if (REFUSED[code]) {
         // The server answered: the connection is fine, the write is not – nothing is removed.

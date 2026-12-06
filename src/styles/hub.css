@@ -239,6 +239,17 @@ body.hub-open #app {
 .hub-recovery-lead {
   margin: 0 0 10px;
 }
+/* The result of a recovery action whose card is gone (#78). */
+.hub-note {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--conflict-ink);
+  background: var(--conflict-weak);
+}
+.hub-note:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
 .hub-backup {
   display: grid;
   gap: 10px;

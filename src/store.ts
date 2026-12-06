@@ -32,7 +32,7 @@ import { DriveAuthError } from './cloud/auth';
 import { workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
 import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, updateDoc } from './local/db';
-import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
+import { NotReady, Refused, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
@@ -92,6 +92,8 @@ export interface StoreHost {
   prepareHandOver?(): string | null;
   /** Another window renamed the local project (issue #52): this window follows it to the new path. */
   locationMoved?(name: string): void;
+  /** Another window discarded the unsent changes of the project shown here (#78): it is an unsaved project now. */
+  droppedElsewhere?(): void;
 }
 
 /**
@@ -238,6 +240,89 @@ function parsePending(row: { content?: string } | undefined): { name: string; id
 }
 /** Merge rounds of one delivery while Drive keeps changing between the merge and the upload. */
 const DRIVE_ROUNDS = 3;
+
+/** How to get the last good version back (#78). */
+export const DRIVE_RESTORE_HINT =
+  'Poslední nepoškozenou verzi obnovíte na drive.google.com: u souboru zvolte Informace o souboru → Spravovat verze, nejnovější nepoškozenou verzi stáhněte a nahrajte zpět („Nahrát novou verzi“). Nebo projekt uložte jinam přes Soubor → Uložit jako.';
+/** A delivery to a damaged Drive file is tried again after this long (only its version is read meanwhile). */
+const DRIVE_DAMAGED_RETRY_MS = 5 * 60_000;
+
+/**
+ * The Drive file holds no project (cut short, emptied, another program's content – #78): nothing on
+ * the device is replaced by it and it is never replaced automatically – unsent changes wait.
+ */
+export class DriveDamaged extends Refused {
+  constructor(when: 'open' | 'deliver') {
+    super(
+      when === 'open'
+        ? `Soubor projektu na Google Disku není platný projekt (je poškozený, useknutý nebo prázdný). Projekt se neotevřel a verze v tomto zařízení zůstala beze změny. ${DRIVE_RESTORE_HINT}`
+        : `Soubor projektu na Google Disku není platný projekt (je poškozený, useknutý nebo prázdný) – nic se do něj nezapisuje, změny zůstávají v tomto zařízení. ${DRIVE_RESTORE_HINT}`,
+      DRIVE_DAMAGED_RETRY_MS,
+      'soubor na Google Disku je poškozený – změny čekají v zařízení',
+    );
+  }
+}
+
+/** Drive versions found unreadable in this session (`uid:fileId` -> version): not downloaded again until the version changes. */
+const damagedSeen = new Map<string, string>();
+/** Damaged versions the user was told about (once each). */
+const damagedTold = new Set<string>();
+
+/** Notes what was read from Drive: an unreadable version is remembered (not downloaded again), a readable one forgets it. */
+function noteRemote(uid: string, fileId: string, version: string, readable: boolean) {
+  const k = `${uid}:${fileId}`;
+  if (readable) damagedSeen.delete(k);
+  else if (version) damagedSeen.set(k, version);
+}
+
+/**
+ * Drive's content for a merge or a conflict copy, checked (#78): not a project (damaged, emptied) ->
+ * DriveDamaged, remembered for its version. `sent` = this device's own upload (always taken).
+ */
+async function readRemote(fileId: string, version: string, io: DriveIO, a: DriveAcc, sent?: string): Promise<string> {
+  if (version && damagedSeen.get(`${a.uid}:${fileId}`) === version) throw new DriveDamaged('deliver');
+  const remote = await io.read(fileId);
+  const ok = (sent !== undefined && remote === sent) || !!tryParse(remote);
+  noteRemote(a.uid, fileId, version, ok);
+  if (!ok) throw new DriveDamaged('deliver');
+  return remote;
+}
+
+/** What `discardDamaged` may drop: exactly the items and device copy shown (#78). */
+export type UnsentToken = { uid: string; fileId: string; seqs: number[]; copy: { at: number; hash: string } | null };
+/** A Drive project's changes that can't be sent because its file on Drive is damaged (#78). */
+export type UnsentDamaged = { fileId: string; title: string; at: number; count: number; content: string; token: UnsentToken; /** Shared live: its changes are in the shared copy too. */ shared: boolean };
+/**
+ * discarded; changed = something new since shown (nothing dropped); repaired = the file on Drive is
+ * readable again (delivered as usual); elsewhere = another window edits the project; busy = being
+ * delivered or opened; account = another account signed in; open = bound in this window (detach first);
+ * storage = the device storage failed (nothing dropped).
+ */
+export type DiscardResult = 'discarded' | 'changed' | 'repaired' | 'elsewhere' | 'busy' | 'account' | 'open' | 'storage';
+/** A discarded version kept until the user deletes it (#78). */
+export type DroppedVersion = { key: string; fileId: string; title: string; at: number };
+const droppedPrefix = (uid: string) => `dropped:drive:${uid}:`;
+const titleOf = (content: string, fallback: string) => tryParse(content)?.meta?.title || fallback;
+/** The account for dropping: earlier versions' data only when it already took them over (never claimed by a discard, D-080). */
+async function dropAcc(fileId: string, uid: string): Promise<DriveAcc> {
+  return { uid, legacy: (await db.docs.get(legacyDriveClaimKey(fileId)))?.content === uid };
+}
+
+/** The account's unsent changes of a file (read in a transaction): the newest content, its items and the device copy. */
+async function unsentOf(fileId: string, a: DriveAcc): Promise<{ content: string; at: number; seqs: number[]; copy: { at: number; hash: string } | null } | null> {
+  const queued = await driveQueued(fileId, a);
+  const newest = queued[queued.length - 1];
+  if (!newest) return null;
+  const copy = await readDriveRow('cache', fileId, a);
+  // As newestOnDevice: a device copy newer than the newest snapshot is what was saved last.
+  const newer = !!copy?.content && copy.content !== newest.payload && copy.updatedAt > newest.timestamp;
+  return {
+    content: newer ? copy!.content! : (newest.payload as string),
+    at: newer ? copy!.updatedAt : newest.timestamp,
+    seqs: queued.map((i) => i.seq!),
+    copy: copy?.content !== undefined ? { at: copy.updatedAt, hash: valueHash(copy.content) } : null,
+  };
+}
 /** The content this device last started uploading to a Drive file (D-082): a timed-out upload Drive carried out is recognised. */
 const driveSentKey = (uid: string, fileId: string) => `sent:drive:${uid}:${fileId}`;
 
@@ -268,10 +353,12 @@ async function deliverDriveRound(
   const sent = (await getDoc(driveSentKey(a.uid, fileId)))?.content;
   // An unreadable base is no base (nothing can be merged against it).
   if (!base?.content || !readable(base.content)) {
-    const remote = sent && remoteVersion ? await io.read(fileId) : undefined;
-    if (remote !== undefined && remote === sent) await putDoc({ key, content: remote, version: remoteVersion });
+    // Read and checked before anything is kept or replaced: an unreadable file (damaged, emptied) is
+    // never replaced automatically – the snapshot waits (#78).
+    const remote = await readRemote(fileId, remoteVersion, io, a, sent);
+    if (sent && remoteVersion && remote === sent) await putDoc({ key, content: remote, version: remoteVersion });
     else {
-      const kept = await keepRemoteAsCopy(fileId, content, remoteVersion, io, a);
+      const kept = await keepRemoteAsCopy(fileId, content, remoteVersion, io, a, remote);
       notes = unionConflicts(await copyNotes(fileId), kept.note ? [kept.note] : undefined) ?? [];
       if (kept.joined) {
         // Conflict lists joined: recorded like a merge (base, device copy, queue), so a failed upload
@@ -284,8 +371,9 @@ async function deliverDriveRound(
       }
     }
   }
-  else if (base.version && remoteVersion && remoteVersion !== base.version) {
-    const remote = await io.read(fileId);
+  // An unknown version (either side) is read too – never uploaded blindly over what Drive has (#78).
+  else if (!base.version || !remoteVersion || remoteVersion !== base.version) {
+    const remote = await readRemote(fileId, remoteVersion, io, a, sent);
     if (sent === remote && remote !== base.content) await putDoc({ key, content: remote, version: remoteVersion });
     else if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
       const snapshot = parse(content);
@@ -538,8 +626,8 @@ function withNotes(content: string, notes: MergeConflict[]): string {
  * version on Drive is kept as a separate project ("konflikt") before this snapshot replaces it –
  * nothing is lost (D-037, decision 2026-11-29). Throws when the copy can't be made (retried later).
  */
-async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO, a: DriveAcc): Promise<{ remote: string; joined?: string; note?: MergeConflict }> {
-  const remote = await io.read(fileId);
+async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO, a: DriveAcc, given?: string): Promise<{ remote: string; joined?: string; note?: MergeConflict }> {
+  const remote = given ?? (await io.read(fileId));
   let rp: Project | null = null;
   try {
     rp = parse(remote);
@@ -922,6 +1010,7 @@ export class ProjectStore {
       (key) => this.lockTaken(key),
     );
     this.locks?.setMoved((key, to) => void this.localMoved(key, to));
+    this.locks?.setDropped((key) => void this.droppedElsewhere(key));
     onAccountChange(() => {
       if (this.loc.kind !== 'drive') return;
       // Typed but not saved yet: saved now – under the account the project belongs to (sent when it is back).
@@ -1728,6 +1817,20 @@ export class ProjectStore {
 
   /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge). */
   private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc) {
+    await this.deliverDriveMerged(fileId, content, shown, a).catch((e) => {
+      // The open project's file is damaged on Drive (#78): told once per damaged version.
+      if (e instanceof DriveDamaged && shown && this.loc.kind === 'drive' && this.loc.fileId === fileId) {
+        const k = `${a.uid}:${fileId}:${damagedSeen.get(`${a.uid}:${fileId}`) ?? ''}`;
+        if (!damagedTold.has(k)) {
+          damagedTold.add(k);
+          void notify(e.message);
+        }
+      }
+      throw e;
+    });
+  }
+
+  private async deliverDriveMerged(fileId: string, content: string, shown: boolean, a: DriveAcc) {
     await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged, report) => {
       if (shown && this.loc.kind === 'drive' && this.loc.fileId === fileId) {
         const more = this.host.applyMerged(snapshot, merged) || undefined;
@@ -1745,6 +1848,178 @@ export class ProjectStore {
         if (!quiet) this.notice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0), ProjectStore.detail(report, more));
       }
     }, a);
+  }
+
+  // ------------------------------------------------------------------ unsent changes of a damaged Drive file (#78)
+
+  /** Drive projects of the signed-in account whose changes wait because the file on Drive is damaged. */
+  async unsentDamaged(): Promise<UnsentDamaged[]> {
+    const uid = currentAccount();
+    if (!uid) return [];
+    const out: UnsentDamaged[] = [];
+    for (const k of damagedSeen.keys()) {
+      if (!k.startsWith(`${uid}:`)) continue;
+      const fileId = k.slice(uid.length + 1);
+      try {
+        const a = await dropAcc(fileId, uid);
+        const u = await db.transaction('r', db.docs, db.sync_queue, () => unsentOf(fileId, a));
+        if (!u) continue;
+        out.push({ fileId, title: titleOf(u.content, 'Projekt z Google Disku'), at: u.at, count: u.seqs.length, content: u.content, token: { uid, fileId, seqs: u.seqs, copy: u.copy }, shared: !!tryParse(u.content)?.share });
+      } catch {
+        /* storage unreadable: not offered */
+      }
+    }
+    return out.sort((x, y) => y.at - x.at);
+  }
+
+  /** The project bound here is the damaged file: kept open as an unsaved project (D-077), never written into the file. */
+  async detachDamaged(fileId: string): Promise<boolean> {
+    if (this.loc.kind !== 'drive' || this.loc.fileId !== fileId) return false;
+    // Another window edits it (D-071): this one stays as it is (that window decides).
+    const k = `drive:${fileId}`;
+    if (this.locks && !this.locks.holds(k) && (await this.locks.heldElsewhere(k))) return false;
+    while (this.renaming) await this.renaming.catch(() => undefined);
+    while (this.saving) await this.saving.catch(() => false);
+    if (this.loc.kind !== 'drive' || this.loc.fileId !== fileId) return false;
+    this.set({ kind: 'memory' }, this.name);
+    this.host.changed();
+    return true;
+  }
+
+  /**
+   * Drops the unsent changes shown (`t`) of a file that is still damaged on Drive (checked online):
+   * the items, the device copy back to the last good version (the base) – never the base, another
+   * account's or not taken-over earlier data. What is dropped is kept first (`dropped:`), in the same
+   * transaction: nothing is dropped when it can't be kept.
+   */
+  async discardDamaged(t: UnsentToken): Promise<DiscardResult> {
+    const { uid, fileId } = t;
+    if (currentAccount() !== uid) return 'account';
+    const key = `drive:${fileId}`;
+    if (this.driveKey === key) return 'open';
+    if (this.openingKeys.has(key)) return 'busy';
+    const L = this.locks;
+    const had = !!L?.holds(key);
+    // Waited for briefly: a lock just given up (this window detached it) is released asynchronously.
+    if (L && !had && !(await L.acquire(key, 300))) return 'elsewhere';
+    try {
+      const run = () => this.dropUnsent(t);
+      if (!L) return await run();
+      const r = await L.withIo(key, run, this.driveIoWaitMs).catch((e) => {
+        if (e instanceof IoBusy) return 'busy' as const;
+        throw e;
+      });
+      // Windows showing it read-only keep what they show as an unsaved project.
+      if (r === 'discarded') L.dropped(key);
+      return r;
+    } finally {
+      if (L && !had && this.driveKey !== key) L.release(key);
+    }
+  }
+
+  /** Another window discarded this project's unsent changes (#78): shown here read-only, kept as an unsaved project. */
+  private async droppedElsewhere(key: string) {
+    if (this.driveKey !== key || this.locks?.holds(key)) return;
+    while (this.saving) await this.saving.catch(() => false);
+    if (this.driveKey !== key || this.locks?.holds(key)) return;
+    this.set({ kind: 'memory' }, this.name);
+    this.host.droppedElsewhere?.();
+    this.host.changed();
+  }
+
+  /**
+   * The file on Drive checked now (online, its content downloaded – never what was remembered): false =
+   * readable again (its changes are delivered as usual). Throws offline; DriveGone when it is gone.
+   */
+  async stillDamaged(fileId: string): Promise<boolean> {
+    const uid = currentAccount();
+    const version = await this.driveIO.version(fileId);
+    const ok = !!tryParse(await this.driveIO.read(fileId));
+    if (uid) noteRemote(uid, fileId, version, ok);
+    if (ok) this.queue.flushSoon();
+    return !ok;
+  }
+
+  private async dropUnsent(t: UnsentToken): Promise<DiscardResult> {
+    const { uid, fileId } = t;
+    // Still damaged on Drive (checked now): a file restored meanwhile is delivered as usual instead.
+    if (!(await this.stillDamaged(fileId))) return 'repaired';
+    if (currentAccount() !== uid) return 'account';
+    const a = await dropAcc(fileId, uid);
+    let res = 'changed' as DiscardResult;
+    try {
+      await db.transaction('rw', db.docs, db.sync_queue, async () => {
+        const u = await unsentOf(fileId, a);
+        const copyNow = u?.copy ?? null;
+        if (!u || u.seqs.join() !== t.seqs.join() || JSON.stringify(copyNow) !== JSON.stringify(t.copy)) return;
+        const at = Date.now();
+        // Never bound to the live sharing when opened later (the shared copy keeps its changes – F6b).
+        const kept = tryParse(u.content)?.share ? withoutShare(u.content) : u.content;
+        await db.docs.put({ key: `${droppedPrefix(uid)}${fileId}:${at}`, content: kept, info: { fileId, title: titleOf(u.content, 'Projekt z Google Disku') }, updatedAt: at });
+        await db.sync_queue.bulkDelete(u.seqs);
+        // The device copy back to the last good version: a copy newer than the base would be queued again.
+        const base = await readDriveRow('base', fileId, a);
+        await db.docs.put({ key: driveCacheKey(uid, fileId), content: base?.content && tryParse(base.content) ? base.content : '', updatedAt: at });
+        await db.docs.delete(driveSentKey(uid, fileId));
+        res = 'discarded';
+      });
+    } catch {
+      return 'storage';
+    }
+    // The queue's state of the target (refusal, back-off) forgotten here; other windows on their next pass.
+    if (res === 'discarded') await this.queue.discard('drive-save', fileId, () => false);
+    return res;
+  }
+
+  /** Discarded versions of the signed-in account, newest first. */
+  async listDropped(): Promise<DroppedVersion[]> {
+    const uid = currentAccount();
+    if (!uid) return [];
+    try {
+      const rows = await db.docs.where('key').startsWith(droppedPrefix(uid)).toArray();
+      return rows
+        .map((r) => {
+          const info = r.info as { fileId?: string; title?: string } | undefined;
+          return { key: r.key, fileId: info?.fileId ?? '', title: info?.title || 'Projekt z Google Disku', at: r.updatedAt };
+        })
+        .sort((x, y) => y.at - x.at);
+    } catch {
+      return [];
+    }
+  }
+
+  /** A discarded version's content; null = gone. */
+  async droppedContent(key: string): Promise<string | null> {
+    return (await getDoc(key))?.content ?? null;
+  }
+
+  /** Deletes a discarded version – only the one shown (`at`). */
+  async deleteDropped(key: string, at: number): Promise<boolean> {
+    let done = false;
+    try {
+      await db.transaction('rw', db.docs, async () => {
+        const row = await db.docs.get(key);
+        if (row && row.updatedAt === at) {
+          await db.docs.delete(key);
+          done = true;
+        }
+      });
+    } catch {
+      return false;
+    }
+    return done;
+  }
+
+  /** The newest time this account discarded a file's unsent changes (0 = never): an older backup isn't bound to it again. */
+  async droppedAt(fileId: string): Promise<number> {
+    const uid = currentAccount();
+    if (!uid) return 0;
+    try {
+      const rows = await db.docs.where('key').startsWith(`${droppedPrefix(uid)}${fileId}:`).toArray();
+      return Math.max(0, ...rows.map((r) => r.updatedAt));
+    } catch {
+      return 0;
+    }
   }
 
   /** Short status text for the status bar. */
@@ -2017,6 +2292,12 @@ export class ProjectStore {
     const before = await newestOnDevice(fileId, a, write);
     try {
       const r = await (this.driveIO.open ?? readDriveProject)(fileId);
+      // Not a project (damaged, emptied – #78): never the device copy or the base; remembered, so a
+      // delivery doesn't download it again.
+      const damaged = !tryParse(r.content);
+      // Only forgotten here, never remembered: the version comes with the metadata, read alongside the
+      // content – it may be newer than what was read (restored meanwhile). A delivery reads it in order.
+      if (!damaged) noteRemote(uid, fileId, r.file.version ?? '', true);
       // Delivery may have run while opening: decide on what is on the device now.
       let now = before.unsent ? await newestOnDevice(fileId, a, write) : before;
       if (!now.known && before.known) now = before; // re-reading failed: what was read before still holds
@@ -2034,6 +2315,8 @@ export class ProjectStore {
         }
       } else if (before.unsent && now.content) {
         content = now.content; // delivered while opening: the device copy is what was uploaded
+      } else if (damaged) {
+        throw new DriveDamaged('open');
       } else if (now.content && (await lostWithoutBase(fileId, now.content, r.content, a))) {
         // A device copy with no base and nothing queued that differs from Drive (storage failed
         // before): kept and sent; delivery keeps Drive's version as a conflict copy first
@@ -2056,7 +2339,8 @@ export class ProjectStore {
       }
       return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write, uid };
     } catch (e) {
-      if (e instanceof DeviceUnreadable) throw e;
+      // Damaged on Drive (#78): not opened from the device copy as if offline.
+      if (e instanceof DeviceUnreadable || e instanceof DriveDamaged) throw e;
       // Gone from Drive (deleted, in the trash): not opened bound to it – unless this device has work not sent yet (shown, kept in the outbox).
       if (e instanceof DriveGone && !before.unsent) throw e;
       // Offline: the newest content on this device now (E2; a delivery may have merged meanwhile).

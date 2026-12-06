@@ -6,7 +6,7 @@ import { parseFountain } from './fountain';
 import { looksLikeCausality, parseCausality } from './causality';
 import { isTauri, OpenedFile } from './fileio';
 import { currentAccount, legacyOwner } from './local/db';
-import { DeviceUnreadable, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
+import { DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
 import { BackupData, Taken, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
@@ -270,7 +270,7 @@ export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; d
  * holds no project, this device's storage can't be read (unsent changes could be replaced), or the file
  * is gone from Drive (deleted, in the trash).
  */
-export type Detached = 'damaged' | 'device' | 'gone' | 'account';
+export type Detached = 'damaged' | 'device' | 'gone' | 'account' | 'discarded';
 
 export function detachedMessage(why: Detached, title: string): string {
   const name = title || 'Bez názvu';
@@ -279,6 +279,9 @@ export function detachedMessage(why: Detached, title: string): string {
   }
   if (why === 'account') {
     return `Záloha projektu „${name}“ z Google Disku patří jinému účtu, než je teď přihlášený (nebo nejste přihlášení). Otevřel jsem ji jako neuložený projekt – na Disk ani do kopie toho účtu se nic nezapíše. Uložte ji přes Soubor → Uložit jako, nebo se přihlaste tím účtem a projekt otevřete z Hubu.`;
+  }
+  if (why === 'discarded') {
+    return `Neodeslané změny projektu „${name}“ do poškozeného souboru na Google Disku jste zahodili. Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapíše. Uložte ji přes Soubor → Uložit jako, nebo ji zavřete.`;
   }
   if (why === 'gone') {
     return `Soubor projektu „${name}“ na Google Disku nejde najít (byl smazán, je v koši, nebo k němu tento účet nemá přístup). Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapíše. Uložte ji přes Soubor → Uložit jako.`;
@@ -420,6 +423,10 @@ export class ProjectOpener {
           return res(false);
         }
         detached = 'account';
+      } else if (loc.kind === 'drive' && (await store.droppedAt(loc.fileId)) >= Math.max(1, data.at ?? 0)) {
+        // Its unsent changes were discarded after this backup (#78): never bound to the file again
+        // (offline it would be queued again) – opened unsaved.
+        detached = 'discarded';
       } else if (loc.kind === 'drive') {
         // Loaded in the same step it is bound (#36). Its content isn't a project: the backup is opened unsaved (D-077).
         await store.openDrive(loc.fileId, name, o.still, (content) => {
@@ -441,6 +448,8 @@ export class ProjectOpener {
       if (this.h.attempts.overtaken(o, e)) return res('stale');
       if (e instanceof DeviceUnreadable) detached = 'device';
       else if (e instanceof DriveGone) detached = 'gone';
+      // Damaged on Drive (#78): found before loading – the backup is opened unsaved, never into the file (D-077).
+      else if (e instanceof DriveDamaged) detached = 'damaged';
       /* fall back to the backup below */
     }
     if (!o.still()) return res('stale');

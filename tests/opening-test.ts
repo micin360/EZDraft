@@ -276,6 +276,65 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   eq('B2: unreadable content – E1 bound and shown again, E2’s lock released, reported', [A.store.locKey, texts(A.w.shown), hub.holder(lockName.edit('drive:dE2')), A.w.notes.length], ['drive:dE1', ['E jedna'], undefined, 1]);
   eq('B2b: E1 stays editable here (its lock)', [A.store.lockState, hub.holder(lockName.edit('drive:dE1'))], ['own', 'A3']);
 }
+{
+  // #78: a project opened before, damaged on Drive since: not opened, the device copy and base stay
+  // the last good version, nothing queued, a plain message (not the parser's)
+  const A = win('A78');
+  await A.backups.start();
+  onDrive('dE78', proj('E78', 'dobrá verze'));
+  onDrive('dO78', proj('O78', 'jiný projekt'));
+  await A.opener.openDrive({ id: 'dE78', name: 'E78.aidraft.json' });
+  await A.opener.openDrive({ id: 'dO78', name: 'O78.aidraft.json' });
+  await wait(0);
+  const rows = async () => JSON.stringify([await db.docs.get('base:drive:uT:dE78'), await db.docs.get('cache:drive:uT:dE78')]);
+  const before = await rows();
+  for (const bad of ['{"format":"aidraft","blocks":[{"id', '', 'null', '{"format":"aidraft","version":1}']) {
+    drive.get('dE78')!.content = bad;
+    drive.get('dE78')!.version++;
+    const n = A.w.notes.length;
+    await A.opener.openDrive({ id: 'dE78', name: 'E78.aidraft.json' });
+    await wait(0);
+    const note = A.w.notes[A.w.notes.length - 1] ?? '';
+    eq(`#78 damaged ${JSON.stringify(bad)}: not opened, base+copy unchanged, nothing queued, the other project stays`, [await rows() === before, (await queued('dE78')).length, A.store.locKey, texts(A.w.shown), hub.holder(lockName.edit('drive:dE78'))], [true, 0, 'drive:dO78', ['jiný projekt'], undefined]);
+    eq(`#78 damaged ${JSON.stringify(bad)}: one plain message with the way back`, [A.w.notes.length - n, /není platný projekt/.test(note), /Spravovat verze/.test(note), /JSON|Unexpected|position/.test(note)], [1, true, true, false]);
+  }
+  // offline afterwards: the last good version from the device
+  driveOffline = true;
+  await A.opener.openDrive({ id: 'dE78', name: 'E78.aidraft.json' });
+  await wait(0);
+  eq('#78 offline afterwards: the last good version opens from the device', [A.store.locKey, texts(A.w.shown)], ['drive:dE78', ['dobrá verze']]);
+  driveOffline = false;
+  // restored on Drive: opened, the base is the restored version
+  await A.opener.openDrive({ id: 'dO78', name: 'O78.aidraft.json' });
+  drive.get('dE78')!.content = JSON.stringify(proj('E78', 'obnovená'));
+  drive.get('dE78')!.version++;
+  await A.opener.openDrive({ id: 'dE78', name: 'E78.aidraft.json' });
+  await wait(0);
+  eq('#78 restored on Drive: opened, base = the restored version', [texts(A.w.shown), (await db.docs.get('base:drive:uT:dE78'))?.version], [['obnovená'], String(drive.get('dE78')!.version)]);
+  // a file never opened here, damaged: nothing written on the device
+  onDrive('dN78', '{{');
+  await A.opener.openDrive({ id: 'dN78', name: 'N78.aidraft.json' });
+  await wait(0);
+  eq('#78 never opened here, damaged: no base, no copy', [await db.docs.get('base:drive:uT:dN78') ?? null, await db.docs.get('cache:drive:uT:dN78') ?? null], [null, null]);
+  // a device copy without a base (storage failed before) and a damaged file: the copy is kept
+  const own = JSON.stringify(proj('C78', 'jen v zařízení'));
+  await db.docs.put({ key: 'cache:drive:uT:dC78', content: own, updatedAt: 1000 });
+  onDrive('dC78', '{{');
+  await A.opener.openDrive({ id: 'dC78', name: 'C78.aidraft.json' });
+  await wait(0);
+  eq('#78 copy without a base, damaged file: the copy kept, nothing queued', [(await db.docs.get('cache:drive:uT:dC78'))?.content === own, (await queued('dC78')).length], [true, 0]);
+  // unsent changes and a damaged file: opened from the device as before (bound, editable), base kept
+  const unsent = proj('E78', 'obnovená', 'neodesláno');
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dE78', payload: JSON.stringify(unsent), timestamp: Date.now(), attempts: 0, uid: 'uT' });
+  const baseNow = JSON.stringify(await db.docs.get('base:drive:uT:dE78'));
+  await A.opener.openDrive({ id: 'dO78', name: 'O78.aidraft.json' });
+  drive.get('dE78')!.content = '{{';
+  drive.get('dE78')!.version++;
+  await A.opener.openDrive({ id: 'dE78', name: 'E78.aidraft.json' });
+  await wait(0);
+  eq('#78 unsent changes, damaged file: the unsent version opened, the base kept', [A.store.locKey, texts(A.w.shown), JSON.stringify(await db.docs.get('base:drive:uT:dE78'))], ['drive:dE78', ['obnovená', 'neodesláno'], baseNow]);
+  await db.sync_queue.clear();
+}
 
 // ==================================================================== midSwitch / pending (unit)
 {
@@ -508,16 +567,55 @@ async function crashedWith(name: string, fileId: string, typed: string) {
 {
   onDrive('dD1', proj('D1', 'původní'));
   const id = await crashedWith('D1', 'dD1', 'jen v záloze');
+  const rowsD1 = JSON.stringify([await db.docs.get('base:drive:uT:dD1'), await db.docs.get('cache:drive:uT:dD1')]);
   drive.get('dD1')!.content = '{{{';
+  drive.get('dD1')!.version++;
   const B = win('D1b');
   const res = await B.opener.restoreLast();
   await wait(0);
   eq('D1: damaged file – the backup opened unsaved', [res.r, B.store.loc.kind, B.w.dirty, texts(B.w.shown)], [true, 'memory', true, ['původní', 'jen v záloze']]);
   eq('D1b: nothing for the file: outbox empty, Drive untouched, its lock free', [(await queued('dD1')).length, drive.get('dD1')!.content, drive.get('dD1')!.uploads.length, hub.holder(lockName.edit('drive:dD1'))], [0, '{{{', 0, undefined]);
   eq('D1c: the message says why', res.note, detachedMessage('damaged', 'dD1'));
+  eq('#78 D1: the device copy and base of the file unchanged (never replaced by the damaged content)', JSON.stringify([await db.docs.get('base:drive:uT:dD1'), await db.docs.get('cache:drive:uT:dD1')]), rowsD1);
   eq('D1d: the window continues in the backup', B.backups.id, id);
   await B.fire();
   eq('D1e: the backup is now an unsaved project without a file (stays in the Hub until saved)', [locOf(slot(B)), slot(B)?.dirty, texts(slot(B)?.project)], ['memory', true, ['původní', 'jen v záloze']]);
+}
+// #78: discarded in the window that edits the project: a window showing it read-only keeps what it
+// shows as an unsaved project (never written into the file); while another window edits it, a read-only
+// window is never detached by its own discard
+{
+  onDrive('dP78', proj('P78', 'dobrá'));
+  const A = win('P78a');
+  const B = win('P78b');
+  await A.opener.openDrive({ id: 'dP78', name: 'P78.aidraft.json' });
+  await B.opener.openDrive({ id: 'dP78', name: 'P78.aidraft.json' });
+  await wait(0);
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dP78', payload: JSON.stringify(proj('P78', 'dobrá', 'neodesláno')), timestamp: Date.now(), attempts: 0, uid: 'uT' });
+  drive.get('dP78')!.content = '{"blocks":';
+  drive.get('dP78')!.version++;
+  eq('#78 two windows: A edits, B read-only; B is not detached while A edits', [A.store.lockState, B.store.readOnly, await B.store.detachDamaged('dP78'), B.store.loc.kind], ['own', true, false, 'drive']);
+  eq('#78 two windows: still damaged (checked by its content)', await A.store.stillDamaged('dP78'), true);
+  const u = (await A.store.unsentDamaged()).find((x) => x.fileId === 'dP78')!;
+  eq('#78 two windows: A detached (unsaved), its changes dropped', [await A.store.detachDamaged('dP78'), A.store.loc.kind, await A.store.discardDamaged(u.token), (await queued('dP78')).length], [true, 'memory', 'discarded', 0]);
+  await wait(50);
+  eq('#78 two windows: B keeps what it shows as an unsaved project', [B.store.loc.kind, texts(B.w.shown), B.store.readOnly], ['memory', ['dobrá'], false]);
+  for (const r of await db.docs.where('key').startsWith('dropped:drive:uT:dP78:').toArray()) await db.docs.delete(r.key);
+}
+// #78: a backup from before its unsent changes were discarded (damaged file on Drive): restored offline
+// it is opened unsaved – never bound to the file (it would queue the discarded changes again)
+{
+  onDrive('dQ78', proj('Q78', 'původní'));
+  await crashedWith('Q78', 'dQ78', 'zahozené v záloze');
+  const at = Date.now() + 1000;
+  await db.docs.put({ key: `dropped:drive:uT:dQ78:${at}`, content: JSON.stringify(proj('Q78', 'zahozeno')), info: { fileId: 'dQ78', title: 'Q78' }, updatedAt: at });
+  driveOffline = true;
+  const B = win('Q78b');
+  const res = await B.opener.restoreLast();
+  await wait(0);
+  driveOffline = false;
+  eq('#78 backup after a discard: opened unsaved, nothing queued, says why', [res.r, B.store.loc.kind, (await queued('dQ78')).length, res.note], [true, 'memory', 0, detachedMessage('discarded', 'dQ78')]);
+  await db.docs.delete(`dropped:drive:uT:dQ78:${at}`);
 }
 // D-080: a Drive project's backup carries its account; restored under another one (or none) it is opened
 // unsaved – never bound to the file, its copy or the outbox of the account signed in now.
