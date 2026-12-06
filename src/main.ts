@@ -2,7 +2,7 @@ import './styles.css';
 import { applyIcons, setIcon } from './icons';
 import { initTheme } from './theme';
 import { applyTools, barVisible, historyOwner, layoutOf, scriptOnScreen, sidebarOnScreen, workspaceForKey, type Layout, type View } from './workspaces';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, PageSize, Project, TitleMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -35,9 +35,9 @@ import { revisionColor } from './types';
 import { CloudController } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { FileDamaged, LOCKED_MSG, NewProjectTarget, noteCopiesSeen, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
+import { FileDamaged, LOCKED_MSG, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
-import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
+import { DriveFile, DriveGone, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
@@ -529,6 +529,14 @@ const store: ProjectStore = new ProjectStore({
     scheduleAutosave();
     showNotice(`Projekt byl v jiném okně přejmenován na „${name}“.`, 0);
   },
+  // Its unsent changes were discarded in another window (#78): what is shown stays, unsaved.
+  droppedElsewhere: () => {
+    state.dirty = true;
+    updateTitle();
+    applyReadOnly();
+    scheduleAutosave();
+    showNotice('Neodeslané změny tohoto projektu byly v jiném okně zahozeny (soubor na Google Disku je poškozený). Obsah tu zůstal jako neuložený projekt – do souboru se nic nezapíše; uložte ho přes Soubor → Uložit jako, nebo ho zavřete.', 0);
+  },
 }, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
 
 // ------------------------------------------------------------------ project edited in another window (D-071)
@@ -695,7 +703,13 @@ const cloud = new CloudController({
 // Background sync status (outbox + connection) in the status bar.
 syncQueue.subscribe((s) => {
   const el = $('#sync-status');
-  const text = !s.online
+  // A target refusing its changes for good (a damaged file on Drive, #78): said plainly, not as "sending".
+  const refused = s.online && s.refused
+    ? `⚠ Neodesláno – ${s.refused.short}${s.refused.kind === 'drive-save' && !(store.loc.kind === 'drive' && store.loc.fileId === s.refused.key) ? ' (jiný projekt na Google Disku)' : ''}`
+    : '';
+  const text = refused
+    ? '⚠ Neodesláno'
+    : !s.online
     ? s.pending
       ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
       : '⏸ Offline – pracujete lokálně'
@@ -705,9 +719,32 @@ syncQueue.subscribe((s) => {
         ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59).
           `⏸ ${s.waiting} ${s.waiting === 1 ? 'změna čeká' : s.waiting < 5 ? 'změny čekají' : 'změn čeká'} – odešlou se, až bude projekt otevřený s právem úprav`
         : '';
-  el.textContent = text;
+  // Rebuilt only when it changes: the status is emitted often, a focused „Co s tím?“ must stay (#78).
+  const sig = `${text}\u0000${refused}`;
+  if (el.dataset.sig !== sig) {
+    el.dataset.sig = sig;
+    el.textContent = text;
+    el.dataset.state = refused ? 'error' : '';
+    if (refused) {
+      // The reason after „⚠ Neodesláno“ (left out on a narrow window – the Hub explains it).
+      const why = document.createElement('span');
+      why.className = 'sync-why';
+      why.textContent = refused.replace(/^⚠ Neodesláno/, '');
+      el.append(why);
+    }
+    // A damaged Drive file: the way out (restore on Drive, open / save elsewhere, discard) is in the Hub.
+    if (refused && s.refused!.kind === 'drive-save') {
+      const fix = document.createElement('button');
+      fix.type = 'button';
+      fix.className = 'sync-fix';
+      fix.textContent = 'Co s tím?';
+      fix.setAttribute('aria-label', 'Co s tím? Neodeslané změny v Projektech');
+      fix.addEventListener('click', () => void hub.showUnsent());
+      el.append(' ', fix);
+    }
+  }
   el.hidden = !text;
-  el.title = s.lastError ?? '';
+  el.title = refused ? s.refused!.detail : (s.lastError ?? '');
 });
 
 const hub = new ProjectsHub({
@@ -764,7 +801,91 @@ const hub = new ProjectsHub({
     keepUnsaved(r.project, r.title, false);
     return null;
   },
+  unsentDamaged: () => store.unsentDamaged(),
+  openUnsent: async (u) => {
+    // Open here, bound to the damaged file: kept open as an unsaved project (never written into the file).
+    if (await detachDamaged(u.fileId)) {
+      hub.hide();
+      showView(state.view);
+      return null;
+    }
+    return openAsUnsaved(u.content, u.title);
+  },
+  downloadUnsent: (u) => downloadContent(u.content, `${u.title} (neodesláno)`),
+  discardUnsent: (u) => discardUnsent(u),
+  droppedVersions: () => store.listDropped(),
+  openDropped: async (d) => {
+    const c = await store.droppedContent(d.key);
+    return c === null ? 'Zahozené změny už tu nejsou (smazalo je jiné okno).' : openAsUnsaved(c, d.title);
+  },
+  downloadDropped: async (d) => {
+    const c = await store.droppedContent(d.key);
+    return c === null ? 'Zahozené změny už tu nejsou (smazalo je jiné okno).' : downloadContent(c, `${d.title} (zahozeno)`);
+  },
+  deleteDropped: (d) => store.deleteDropped(d.key, d.at),
 });
+
+/** The project bound here is the damaged Drive file (#78): kept open, unsaved (asked before it is closed). */
+async function detachDamaged(fileId: string): Promise<boolean> {
+  if (!(await store.detachDamaged(fileId))) return false;
+  state.dirty = true;
+  updateTitle();
+  scheduleAutosave();
+  return true;
+}
+
+/** Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. */
+async function openAsUnsaved(content: string, title: string): Promise<string | null> {
+  let p: Project;
+  try {
+    p = normalizeProject(JSON.parse(content));
+  } catch {
+    return 'Obsah se nepodařilo přečíst jako projekt – stáhněte ho jako soubor.';
+  }
+  if (!(await beforeSwitch())) return null;
+  keepUnsaved(p, title, false);
+  return null;
+}
+
+async function downloadContent(content: string, title: string): Promise<string | null> {
+  try {
+    await saveTextFile(`${sanitizeName(title)}.aidraft.json`, content, { name: 'Projekt AIDraft (.json)', extensions: ['json'] });
+    return null;
+  } catch (e) {
+    return `Soubor se nepodařilo uložit: ${errMsg(e)}`;
+  }
+}
+
+const DISCARD_MSG: Record<Exclude<DiscardResult, 'discarded' | 'open'>, string> = {
+  changed: 'Mezitím přibyly další změny – nic nebylo zahozeno. Zkontrolujte je a zkuste to znovu.',
+  repaired: 'Soubor na Google Disku je teď v pořádku – změny se odešlou samy, nic nebylo zahozeno.',
+  elsewhere: 'Projekt upravuje jiné okno – zahoďte změny tam, nebo ho tam zavřete.',
+  busy: 'Projekt se právě odesílá nebo otevírá – zkuste to za chvíli znovu.',
+  account: 'Přihlášený účet se změnil – nic nebylo zahozeno.',
+  storage: 'Úložiště v zařízení teď nejde zapsat – nic nebylo zahozeno.',
+};
+
+/** Hub: „Zahodit“ unsent changes of a damaged Drive file (#78). A message for the card, or null (done). */
+async function discardUnsent(u: UnsentDamaged): Promise<string | null> {
+  let r: DiscardResult;
+  try {
+    // Bound here: kept open as an unsaved project first (another keystroke would queue the changes
+    // again) – only once the file is known to be still damaged (checked again when dropping).
+    if (store.loc.kind === 'drive' && store.loc.fileId === u.fileId) {
+      if (!(await store.stillDamaged(u.fileId))) return DISCARD_MSG.repaired;
+      if (!(await detachDamaged(u.fileId))) return DISCARD_MSG.elsewhere;
+    }
+    r = await store.discardDamaged(u.token);
+  } catch (e) {
+    if (e instanceof DriveGone) return 'Soubor na Google Disku už neexistuje (byl smazán nebo je v koši) – nic nebylo zahozeno. Otevřete změny jako neuložený projekt a uložte je přes Soubor → Uložit jako.';
+    return `Zahodit lze jen online (ověří se, že je soubor na Disku pořád poškozený): ${errMsg(e)}`;
+  }
+  // Shown in the Hub (the card is gone; the window's notice is hidden under the Hub).
+  if (r === 'discarded') {
+    return `Neodeslané změny projektu „${u.title}“ byly zahozeny a uloženy mezi zahozené změny níže. Soubor na Google Disku zůstal beze změny.${u.shared ? ' Sdílená kopie projektu (a kolegové) o změny nepřišla.' : ''}`;
+  }
+  return r === 'open' ? DISCARD_MSG.busy : DISCARD_MSG[r];
+}
 
 /**
  * A colleague's shared project whose sharing ended (#60): its content stays open, unsaved (asked

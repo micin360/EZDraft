@@ -7,7 +7,7 @@ import type { CloudController } from './cloud/controller';
 import { DriveFile, fileTitle, listDriveProjects } from './cloud/drive';
 import type { CloudProjectInfo } from './cloud/firestore';
 import { DriveAuthError } from './cloud/auth';
-import type { LocalProject, NewProjectTarget, ProjectStore } from './store';
+import type { DroppedVersion, LocalProject, NewProjectTarget, ProjectStore, UnsentDamaged } from './store';
 import { RecentFile, TemplateId, TEMPLATES } from './templates';
 import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
@@ -41,6 +41,19 @@ export interface HubHost {
   discardBackup(id: string, at: number): Promise<boolean>;
   /** „Otevřít“ a version kept when a colleague's sharing ended (#60): a message for the card, or null. */
   openRescued(pid: string): Promise<string | null>;
+  /** Unsent changes of Drive projects whose file on Drive is damaged (#78). */
+  unsentDamaged(): Promise<UnsentDamaged[]>;
+  /** „Otevřít jako neuložený“: a message for the card, or null. */
+  openUnsent(u: UnsentDamaged): Promise<string | null>;
+  /** „Stáhnout“: a message for the card, or null. Nothing is dropped. */
+  downloadUnsent(u: UnsentDamaged): Promise<string | null>;
+  /** „Zahodit“ (confirmed in the card): a message for the card, or null (done). */
+  discardUnsent(u: UnsentDamaged): Promise<string | null>;
+  /** Discarded versions kept until deleted (#78). */
+  droppedVersions(): Promise<DroppedVersion[]>;
+  openDropped(d: DroppedVersion): Promise<string | null>;
+  downloadDropped(d: DroppedVersion): Promise<string | null>;
+  deleteDropped(d: DroppedVersion): Promise<boolean>;
 }
 
 type Rescued = { pid: string; title: string; at: number };
@@ -83,6 +96,10 @@ export class ProjectsHub {
   private backups: BackupInfo[] = [];
   /** Versions of colleagues' projects kept when their sharing ended (#60). */
   private rescued: Rescued[] = [];
+  private unsent: UnsentDamaged[] = [];
+  private dropped: DroppedVersion[] = [];
+  /** The result of a recovery action whose card is gone (discarded, repaired): shown above the lists. */
+  private recoveryNote: string | null = null;
   /** Messages shown in a backup's card (by id) until the list is drawn again. */
   private backupMsg = new Map<string, string>();
   /** A backup action is running (the cards' buttons are disabled). */
@@ -112,14 +129,16 @@ export class ProjectsHub {
     });
   }
 
-  show() {
+  /** `focus` false: the caller places the focus once the lists are read (showUnsent). */
+  show(focus = true): Promise<void> {
     this.visible = true;
     this.root.hidden = false;
     document.body.classList.add('hub-open');
     this.netDirs = networkDirs();
     this.render();
-    void this.reload();
-    requestAnimationFrame(() => this.root.querySelector<HTMLElement>('.hub-primary')?.focus());
+    const loaded = this.reload();
+    if (focus) requestAnimationFrame(() => this.root.querySelector<HTMLElement>('.hub-primary')?.focus());
+    return loaded;
   }
 
   hide() {
@@ -132,6 +151,9 @@ export class ProjectsHub {
     const c = this.host.cloud;
     this.loading = true;
     this.render();
+    const [unsent, dropped] = await Promise.all([this.host.unsentDamaged().catch(() => []), this.host.droppedVersions().catch(() => [])]);
+    this.unsent = unsent;
+    this.dropped = dropped;
     const [local, drive, shared, backups, rescued, network] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
       c.hasDrive
@@ -344,6 +366,16 @@ export class ProjectsHub {
     if (this.backups.length) out.push(this.backupSection());
     // Kept when a colleague's sharing ended (#60): next to the backups, never filtered either.
     if (this.rescued.length) out.push(this.rescuedSection());
+    // Changes waiting for a damaged Drive file and the discarded ones (#78): data first, never filtered.
+    if (this.recoveryNote) {
+      const note = h('p', 'hub-note small', this.recoveryNote);
+      note.id = 'hub-recovery-note';
+      note.setAttribute('role', 'status');
+      note.tabIndex = -1;
+      out.push(note);
+    }
+    if (this.unsent.length) out.push(this.unsentSection());
+    if (this.dropped.length) out.push(this.droppedSection());
 
     // The „Všechno“ view: one heading above all the lists.
     if (this.filter === 'all') {
@@ -614,6 +646,189 @@ export class ProjectsHub {
     actions.append(open, discard);
     card.append(actions);
     return card;
+  }
+
+  /** Shows the Hub at the unsent changes of a damaged Drive file (the status bar's warning). */
+  async showUnsent() {
+    this.recoveryNote = null;
+    await this.show(false);
+    // The heading first (its explanation is read next); none (repaired meanwhile): the Hub as usual.
+    const head = this.body.querySelector<HTMLElement>('#hub-unsent-h') ?? this.body.querySelector<HTMLElement>('#hub-dropped-h');
+    if (!head) {
+      this.root.querySelector<HTMLElement>('.hub-primary')?.focus();
+      return;
+    }
+    head.tabIndex = -1;
+    head.scrollIntoView({ block: 'start' });
+    head.focus();
+  }
+
+  private unsentSection(): HTMLElement {
+    const sec = h('section', 'hub-section hub-recovery');
+    sec.setAttribute('aria-labelledby', 'hub-unsent-h');
+    const head = h('h2', '', 'Neodeslané změny – soubor na Disku je poškozený');
+    head.id = 'hub-unsent-h';
+    sec.append(
+      head,
+      h(
+        'p',
+        'muted small hub-recovery-lead',
+        'Soubor projektu na Google Disku není platný projekt, proto se do něj nic nezapisuje a změny čekají v tomto zařízení. Obnovte poslední nepoškozenou verzi na Disku (Informace o souboru → Spravovat verze) – změny se pak odešlou samy. Nebo je otevřete a uložte jinam přes Soubor → Uložit jako, případně je zahoďte.',
+      ),
+    );
+    const grid = h('div', 'hub-grid');
+    grid.append(...this.unsent.map((u) => this.unsentCard(u)));
+    sec.append(grid);
+    return sec;
+  }
+
+  private unsentCard(u: UnsentDamaged): HTMLElement {
+    const id = `un-${u.fileId}`;
+    const card = h('article', 'hub-card hub-backup');
+    card.setAttribute('aria-labelledby', id);
+    const body = h('div', 'hub-backup-body');
+    const t = h('strong', 'hub-title', u.title);
+    t.id = id;
+    const meta = h('span', 'muted small hub-path');
+    const iso = new Date(u.at).toISOString();
+    const when = h('time', '', formatDate(iso));
+    when.dateTime = iso;
+    meta.append(when, ' · Google Disk');
+    body.append(t, meta, h('span', 'hub-badge', 'Neodesláno'));
+    card.append(body);
+    this.cardMsg(card, id);
+    const actions = h('div', 'hub-backup-actions');
+    const open = btn('btn primary', 'Otevřít jako neuložený', `Otevřít jako neuložený: ${u.title}`);
+    const download = btn('btn', 'Stáhnout', `Stáhnout neodeslané změny: ${u.title}`);
+    const discard = btn('btn hub-discard', 'Zahodit', `Zahodit neodeslané změny: ${u.title}`);
+    for (const x of [open, download, discard]) x.disabled = this.backupBusy;
+    open.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.openUnsent(u))));
+    download.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.downloadUnsent(u))));
+    if (u.shared) body.append(h('span', 'muted small', 'Živě sdílený – změny jsou i ve sdílené kopii.'));
+    discard.addEventListener('click', () =>
+      this.confirmIn(actions, discard, id, `Zahodit neodeslané změny projektu „${u.title}“? Uloží se mezi zahozené změny níže (dokud je nesmažete); do souboru na Disku se nic nezapíše.${u.shared ? ' Zahodí se jen odesílání do souboru na Disku – sdílená kopie a kolegové o změny nepřijdou.' : ''}`, `Opravdu zahodit neodeslané změny: ${u.title}`, () =>
+        void this.recoveryAction(id, async () => this.note(id, await this.host.discardUnsent(u))),
+      ),
+    );
+    actions.append(open, download, discard);
+    card.append(actions);
+    return card;
+  }
+
+  private droppedSection(): HTMLElement {
+    const sec = h('section', 'hub-section hub-recovery');
+    sec.setAttribute('aria-labelledby', 'hub-dropped-h');
+    const head = h('h2', '', 'Zahozené změny');
+    head.id = 'hub-dropped-h';
+    sec.append(head, h('p', 'muted small hub-recovery-lead', 'Neodeslané změny, které jste zahodili. Zůstávají v tomto zařízení, dokud je nesmažete.'));
+    const grid = h('div', 'hub-grid');
+    grid.append(...this.dropped.map((d) => this.droppedCard(d)));
+    sec.append(grid);
+    return sec;
+  }
+
+  private droppedCard(d: DroppedVersion): HTMLElement {
+    const id = `dr-${d.at}-${d.fileId}`;
+    const card = h('article', 'hub-card hub-backup');
+    card.setAttribute('aria-labelledby', id);
+    const body = h('div', 'hub-backup-body');
+    const t = h('strong', 'hub-title', d.title);
+    t.id = id;
+    const meta = h('span', 'muted small hub-path');
+    const iso = new Date(d.at).toISOString();
+    const when = h('time', '', formatDate(iso));
+    when.dateTime = iso;
+    meta.append('zahozeno ', when);
+    body.append(t, meta);
+    card.append(body);
+    this.cardMsg(card, id);
+    const actions = h('div', 'hub-backup-actions');
+    const open = btn('btn primary', 'Otevřít', `Otevřít zahozené změny: ${d.title}`);
+    const download = btn('btn', 'Stáhnout', `Stáhnout zahozené změny: ${d.title}`);
+    const del = btn('btn hub-discard', 'Smazat', `Smazat zahozené změny: ${d.title}`);
+    for (const x of [open, download, del]) x.disabled = this.backupBusy;
+    open.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.openDropped(d))));
+    download.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.downloadDropped(d))));
+    del.addEventListener('click', () =>
+      this.confirmIn(actions, del, id, 'Smazat zahozené změny? Nepůjde je vrátit. Můžete je nejdřív otevřít a uložit.', `Opravdu smazat zahozené změny: ${d.title}`, () =>
+        void this.recoveryAction(id, async () => {
+          if (!(await this.host.deleteDropped(d))) this.backupMsg.set(id, 'Verze se mezitím změnila – nic nebylo smazáno.');
+        }),
+        'Smazat',
+      ),
+    );
+    actions.append(open, download, del);
+    card.append(actions);
+    return card;
+  }
+
+  private note(id: string, m: string | null) {
+    if (m) this.backupMsg.set(id, m);
+  }
+
+  private cardMsg(card: HTMLElement, id: string) {
+    const msg = this.backupMsg.get(id);
+    if (!msg) return;
+    const p = h('p', 'hub-error small', msg);
+    p.setAttribute('role', 'alert');
+    card.append(p);
+  }
+
+  /** A destructive action asks in the card: the buttons replaced by the question, „Zpět“ focused (the safe choice). */
+  private confirmIn(actions: HTMLElement, from: HTMLButtonElement, id: string, question: string, label: string, yesDo: () => void, yesText = 'Zahodit') {
+    const ask = h('div', 'hub-backup-actions hub-backup-confirm');
+    ask.setAttribute('role', 'group');
+    const q = h('p', 'small hub-confirm-text', question);
+    q.id = `${id}-q`;
+    ask.setAttribute('aria-labelledby', q.id);
+    const yes = btn('btn hub-discard', yesText, label);
+    const back = btn('btn', 'Zpět');
+    back.setAttribute('aria-describedby', q.id);
+    back.addEventListener('click', () => {
+      ask.replaceWith(actions);
+      from.focus();
+    });
+    yes.addEventListener('click', yesDo);
+    ask.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        back.click();
+      }
+    });
+    ask.append(q, yes, back);
+    actions.replaceWith(ask);
+    back.focus();
+  }
+
+  /** One recovery action at a time (shared with the backups); the unsent and discarded lists are read again. */
+  private async recoveryAction(id: string, run: () => Promise<void>) {
+    if (this.backupBusy) return;
+    this.backupBusy = true;
+    this.backupMsg.clear();
+    this.recoveryNote = null;
+    for (const b of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) b.disabled = true;
+    try {
+      await run();
+    } catch (e) {
+      this.backupMsg.set(id, errMsg(e));
+    } finally {
+      this.backupBusy = false;
+    }
+    if (!this.visible) return;
+    [this.unsent, this.dropped] = await Promise.all([this.host.unsentDamaged().catch(() => []), this.host.droppedVersions().catch(() => [])]);
+    // The card is gone (discarded, repaired, deleted): its message shown above the lists instead.
+    const gone = !this.unsent.some((u) => `un-${u.fileId}` === id) && !this.dropped.some((d) => `dr-${d.at}-${d.fileId}` === id);
+    if (gone && this.backupMsg.has(id)) {
+      this.recoveryNote = this.backupMsg.get(id)!;
+      this.backupMsg.delete(id);
+    }
+    this.renderLists();
+    const card = this.body.querySelector<HTMLElement>(`#${CSS.escape(id)}`)?.closest('.hub-backup');
+    (card?.querySelector<HTMLButtonElement>('.btn.primary') ??
+      this.body.querySelector<HTMLElement>('#hub-recovery-note') ??
+      this.body.querySelector<HTMLElement>('.hub-recovery .btn.primary') ??
+      this.body.querySelector<HTMLElement>('.hub-tools .hub-search'))?.focus();
   }
 
   /** One action at a time (shared with the backups); the list is read again afterwards. */

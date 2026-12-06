@@ -118,7 +118,8 @@ type Msg =
   | { t: 'ready'; key: string; req: string }
   | { t: 'refuse'; key: string; req: string; why: string }
   | { t: 'taken'; key: string; req: string }
-  | { t: 'moved'; key: string; req: string; to: MovedTo };
+  | { t: 'moved'; key: string; req: string; to: MovedTo }
+  | { t: 'dropped'; key: string; req: string };
 
 const isMsg = (m: unknown): m is Msg => {
   const o = m as Partial<Msg> | null;
@@ -127,7 +128,7 @@ const isMsg = (m: unknown): m is Msg => {
     const to = (o as { to?: Partial<MovedTo> }).to;
     return !!to && typeof to === 'object' && typeof to.dir === 'string' && typeof to.file === 'string' && typeof to.name === 'string' && typeof to.from === 'string';
   }
-  return ['ask', 'ack', 'ready', 'refuse', 'taken'].includes(o.t as string);
+  return ['ask', 'ack', 'ready', 'refuse', 'taken', 'dropped'].includes(o.t as string);
 };
 
 export interface LockTimes {
@@ -154,6 +155,7 @@ export class ProjectLocks {
   private handedOver: ((key: string) => Promise<void> | void) | null = null;
   private taken: ((key: string) => void) | null = null;
   private onMoved: ((key: string, to: MovedTo) => void) | null = null;
+  private onDropped: ((key: string) => void) | null = null;
   /** Edit locks being requested by this window (a second request of the same key joins it). */
   private acquiring = new Map<string, Promise<boolean>>();
   private seq = 0;
@@ -185,6 +187,16 @@ export class ProjectLocks {
   /** What a window does when another one renamed a local project (`key` = its old `localLockKey`). */
   setMoved(fn: (key: string, to: MovedTo) => void) {
     this.onMoved = fn;
+  }
+
+  /** What a window does when another one discarded a project's unsent changes (#78). */
+  setDropped(fn: (key: string) => void) {
+    this.onDropped = fn;
+  }
+
+  /** Tells the other windows that the unsent changes of `key` were discarded here (#78). */
+  dropped(key: string) {
+    if (this.supported) this.bus!.post({ t: 'dropped', key, req: this.id } satisfies Msg);
   }
 
   /** Tells the other windows that the local project `key` was renamed to `to`. */
@@ -368,6 +380,10 @@ export class ProjectLocks {
     if (!isMsg(m)) return;
     if (m.t === 'moved') {
       this.onMoved?.(m.key, m.to);
+      return;
+    }
+    if (m.t === 'dropped') {
+      if (m.req !== this.id) this.onDropped?.(m.key);
       return;
     }
     if (m.t === 'taken') {

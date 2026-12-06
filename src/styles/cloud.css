@@ -41,6 +41,26 @@
 .save-status[data-state='error'] {
   color: var(--danger);
 }
+/* „Co s tím?“ next to a refused delivery (#78): a link-like button, a 24 px target. */
+.save-status .sync-fix {
+  min-height: 24px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+@media (max-width: 640px) {
+  .save-status .sync-why {
+    display: none;
+  }
+}
+.save-status .sync-fix:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
 .prompt-dialog {
   width: min(440px, calc(100vw - 32px));
 }
