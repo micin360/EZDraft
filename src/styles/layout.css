@@ -35,28 +35,6 @@
   user-select: none;
   -webkit-user-select: none;
 }
-#statusbar [data-tool='sidebar'] {
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-2);
-  min-height: 24px;
-  min-width: 24px;
-  padding: 0 4px;
-}
-@media (hover: hover) {
-  #statusbar [data-tool='sidebar']:hover {
-    background: var(--bg-hover);
-    color: var(--text-1);
-  }
-}
-#statusbar [data-tool='sidebar']:active {
-  background: var(--bg-active);
-  color: var(--text-1);
-}
-#statusbar [data-tool='sidebar'] .icon-svg {
-  transform: rotate(-90deg);
-}
 .bar {
   display: flex;
   align-items: center;
@@ -494,6 +472,19 @@ body.sidebar-hidden #sidebar {
 }
 #statusbar [data-tool='sidebar'] .icon-svg {
   transform: rotate(-90deg);
+}
+@media (pointer: coarse) {
+  #statusbar [data-tool='sidebar'] {
+    min-height: var(--ctl-h);
+    min-width: var(--ctl-h);
+  }
+}
+#st-workspace {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .doc-name {
   color: var(--text-1);

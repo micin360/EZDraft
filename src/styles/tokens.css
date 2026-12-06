@@ -17,7 +17,7 @@
   --gap: 28px;
   --paper: #ffffff;
   --ink: #111111;
-  --paper-muted: #767683; /* scene numbers: >= 4.5:1 on the white page (D-089) */
+  --paper-muted: #70707d; /* scene numbers: >= 4.5:1 on the white page (D-089) */
   --paper-locked: #8f6200; /* locked scene numbers: dark gold, >= 4.5:1 (D-089) */
   --paper-conflict-bg: #ece3fb;
   --paper-conflict-ink: #3d2380;
@@ -116,7 +116,7 @@
   --sp-6: 24px;
   --touch: 44px; /* D-089 */
   --panel-w: 340px;
-  --ctl-h: 32px; /* mouse; 40 px (--touch) for coarse pointers below */
+  --ctl-h: 32px; /* mouse; 44 px (--touch) for coarse pointers below */
   --bar-h: 44px; /* global bar (issue #83): control + 6 px around */
   --ctxbar-h: 40px; /* context bar */
   --font-ui: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', -apple-system, system-ui, Roboto, sans-serif;

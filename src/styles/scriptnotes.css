@@ -1,6 +1,6 @@
 /* ------------------------------------------------------------------ ScriptNotes */
 #notes-panel {
-  width: 340px;
+  width: var(--panel-w);
   flex: none;
   display: flex;
   flex-direction: column;

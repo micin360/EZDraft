@@ -78,3 +78,20 @@ export function attachPinch(el: HTMLElement, t: PinchTarget): () => void {
     el.removeEventListener('wheel', wheel);
   };
 }
+
+/**
+ * The effective CSS `zoom` of an element (its own and its ancestors'). Inside a zoomed workspace
+ * `getBoundingClientRect` and pointer coordinates are in screen px while lengths written to `style`,
+ * `offsetTop` and `scrollTop` are in the element's own px – drag code divides by this (issue #85).
+ */
+export function cssZoomOf(el: Element | null): number {
+  if (!el) return 1;
+  const cur = (el as Element & { currentCSSZoom?: number }).currentCSSZoom;
+  if (typeof cur === 'number' && cur > 0) return cur;
+  let z = 1;
+  for (let e: Element | null = el; e; e = e.parentElement) {
+    const v = parseFloat(getComputedStyle(e).zoom);
+    if (v > 0) z *= v;
+  }
+  return z;
+}

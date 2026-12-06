@@ -3,7 +3,7 @@ import { applyIcons, setIcon } from './icons';
 import { initTheme } from './theme';
 import { getSetting, setSetting, type SettingKey } from './settings';
 import { attachPinch } from './contentzoom';
-import { applyTools, barVisible, historyOwner, keyContext, layoutOf, panesFor, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
+import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, panesFor, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
@@ -318,7 +318,7 @@ const conflictMarks = new ConflictMarks(editor);
 const conflictPanel: ConflictPanel = new ConflictPanel({
   panel: $('#conflicts-panel'),
   project: () => currentProject(),
-  goTo: (c) => goToConflict(c),
+  goTo: (c) => void goToConflictAsked(c),
   resolve: (id, how) => resolveFromPanel(id, how),
   removeMarker: (id) => resolveFromPanel(id, 'marker'),
   bulk: (ids, action) => bulkFromPanel(ids, action),
@@ -379,6 +379,12 @@ function dropNotices() {
 }
 
 /** Shows where a record is: the view, the element, the marker highlighted. */
+/** Leaving the Bible for a conflict asks first, like the switcher (D-088). */
+async function goToConflictAsked(c: MergeConflict) {
+  const to = c.place?.col === 'bible' || c.place?.col === 'blinks' ? 'bible' : 'editor';
+  if (await mayLeave(state.view, to, bibleView)) goToConflict(c);
+}
+
 function goToConflict(c: MergeConflict) {
   const pl = c.place;
   if (!pl) return;
@@ -1497,6 +1503,8 @@ function loadPrintOptions(): PrintOptions {
 /** Ctrl+P: the PDF of what is on screen (D-087) – the schedule, the budget, otherwise the script. */
 function cmdPrintHere() {
   const t = printTarget(layoutOf(state.view, state.split));
+  // A field still being typed in commits its value first (change on blur).
+  if (t !== 'script' && document.activeElement instanceof HTMLElement) document.activeElement.blur();
   if (t === 'schedule') exportSchedulePdf();
   else if (t === 'budget') void budgetView.exportPdf();
   else cmdPrint();
@@ -1958,7 +1966,9 @@ window.addEventListener('keydown', (e) => {
   // Esc in ScriptNotes or the Rozpis scény closes the panel (D-088; the Konflikty panel closes itself).
   if (e.key === 'Escape' && !e.defaultPrevented && e.target instanceof Element && !keyContext(document, null).modalOpen) {
     const panel = e.target.closest('#notes-panel, #breakdown-panel');
-    if (panel) {
+    // A half-written note or reply stays: Esc in a filled field doesn't close the panel.
+    const typed = (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) && e.target.value.trim() !== '';
+    if (panel && !typed) {
       e.preventDefault();
       if (panel.id === 'notes-panel') scriptNotes.open(false);
       else breakdown.open(false);

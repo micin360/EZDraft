@@ -415,11 +415,13 @@ export class ScriptNotes {
         <label>Poznámka <textarea name="text" rows="4" placeholder="Co je potřeba udělat, změnit nebo probrat?"></textarea></label>
         <label class="sn-dlg-author">Vaše jméno (uvidí ho tým u poznámek i v seznamu konfliktů) <input name="author" autocomplete="name" /></label>
         <div class="dlg-actions">
-          <button class="btn" value="cancel">Zrušit</button>
+          <button type="button" class="btn" value="cancel">Zrušit</button>
           <button class="btn primary" value="save">Uložit</button>
         </div>
       </form>`;
     d.addEventListener('click', (e) => e.target === d && d.close());
+    // Zrušit is a plain button (Enter in a field saves, never cancels).
+    d.querySelector('button[value="cancel"]')?.addEventListener('click', () => d.close('cancel'));
     document.body.append(d);
     return d;
   }

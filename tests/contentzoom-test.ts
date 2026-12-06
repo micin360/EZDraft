@@ -1,7 +1,7 @@
 // Zooming a workspace's content (issue #85, D-089): limits, stored values, two fingers and Ctrl+wheel,
 // and gestures that belong to someone else (already handled, or starting in a field).
 import './offline-setup';
-import { attachPinch, clampZoom, parseZoom, pinchZoom, wheelZoom, ZOOM_MAX, ZOOM_MIN } from '../src/contentzoom';
+import { attachPinch, clampZoom, cssZoomOf, parseZoom, pinchZoom, wheelZoom, ZOOM_MAX, ZOOM_MIN } from '../src/contentzoom';
 import { getSetting, setSetting, storageChanged } from '../src/settings';
 import { readProjectFile } from './css-util';
 
@@ -86,6 +86,22 @@ const vp = /<meta name="viewport" content="([^"]+)"/.exec(readProjectFile('index
 eq('viewport: the page does not zoom', /user-scalable=no/.test(vp) && /maximum-scale=1(,|$)/.test(vp), true);
 const main = readProjectFile('src/main.ts');
 eq('main.ts zooms the content of the six workspaces without a zoom of their own', ['zoomBoard', 'zoomActs', 'zoomBible', 'zoomSchedule', 'zoomBudget', 'zoomExport'].filter((k) => !main.includes(`key: '${k}'`)), []);
+
+// Drag code divides by the effective zoom (sortable / multisort under a zoomed workspace).
+{
+  eq('cssZoomOf: the browser value when there is one', cssZoomOf({ currentCSSZoom: 1.5 } as unknown as Element), 1.5);
+  const g = globalThis as { getComputedStyle?: unknown };
+  const saved = g.getComputedStyle;
+  g.getComputedStyle = (e: { z: string }) => ({ zoom: e.z });
+  const parent = { z: '2', parentElement: null };
+  const child = { z: 'normal', parentElement: { z: '0.75', parentElement: parent } };
+  eq("cssZoomOf: else the product of own and ancestors' zoom", [cssZoomOf(child as unknown as Element), cssZoomOf(null)], [1.5, 1]);
+  g.getComputedStyle = saved;
+  const sortable = readProjectFile('src/sortable.ts');
+  const multisort = readProjectFile('src/multisort.ts');
+  const scaled = (src: string) => (src.match(/\/ z\b/g) ?? []).length;
+  eq('sortable and multisort scale what they write by the zoom', [/const z = cssZoomOf\(container\)/.test(sortable), scaled(sortable), /const z = cssZoomOf\(root\)/.test(multisort), scaled(multisort)], [true, 14, true, 12]);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

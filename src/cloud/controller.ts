@@ -1282,13 +1282,21 @@ export class CloudController {
       f.append(label);
       const actions = h('div', 'dlg-actions');
       const cancel = h('button', 'btn', 'Zrušit');
+      cancel.type = 'button'; // Enter in the link field must not cancel (it is the first button)
       cancel.value = 'cancel';
+      cancel.addEventListener('click', () => this.dlg.close());
       const go = btn('btn primary', 'Otevřít');
       go.addEventListener('click', () => {
         const pid = parseShareLink(input.value);
         if (!pid) return input.focus();
         this.dlg.close();
         void this.openCloud(pid);
+      });
+      // Enter in the link field opens it (both buttons are plain buttons).
+      input.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.isComposing) return;
+        e.preventDefault();
+        go.click();
       });
       actions.append(cancel, go);
       f.append(actions);

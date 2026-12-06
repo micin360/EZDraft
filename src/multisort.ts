@@ -8,6 +8,8 @@
  *  - items of the affected lists glide out of the way (FLIP); lists auto-scroll near their edges
  *  - mouse / pen: drag after a few pixels; touch: long-press; Escape cancels
  */
+import { cssZoomOf } from './contentzoom';
+
 export interface MultiSortOptions {
   /** Draggable items (direct children of a list). */
   item: string;
@@ -128,19 +130,21 @@ function startDrag(root: HTMLElement, item: HTMLElement, opts: MultiSortOptions,
   const itemsOf = (list: HTMLElement) => (Array.from(list.children) as HTMLElement[]).filter((c) => c !== item && c.matches(opts.item));
   const fromIndex = itemsOf(from).filter((c) => c.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING).length;
   const rect = item.getBoundingClientRect();
+  // Rects are in screen px; inside a zoomed workspace written lengths are not (D-089).
+  const z = cssZoomOf(root);
   const saved = item.getAttribute('style');
 
   const ph = document.createElement('div');
   ph.className = 'ms-placeholder';
-  ph.style.height = `${rect.height}px`;
+  ph.style.height = `${rect.height / z}px`;
   from.insertBefore(ph, item);
 
   Object.assign(item.style, {
     position: 'fixed',
-    left: `${rect.left}px`,
-    top: `${rect.top}px`,
-    width: `${rect.width}px`,
-    height: `${rect.height}px`,
+    left: `${rect.left / z}px`,
+    top: `${rect.top / z}px`,
+    width: `${rect.width / z}px`,
+    height: `${rect.height / z}px`,
     margin: '0',
     zIndex: '1000',
     pointerEvents: 'none',
@@ -152,7 +156,7 @@ function startDrag(root: HTMLElement, item: HTMLElement, opts: MultiSortOptions,
   let px = x0;
   let py = y0;
   let done = false;
-  const follow = () => (item.style.transform = `translate(${px - x0}px, ${py - y0}px) scale(1.02)`);
+  const follow = () => (item.style.transform = `translate(${(px - x0) / z}px, ${(py - y0) / z}px) scale(1.02)`);
   follow();
 
   const listUnder = (x: number, y: number): HTMLElement | null => {
@@ -169,7 +173,7 @@ function startDrag(root: HTMLElement, item: HTMLElement, opts: MultiSortOptions,
   const indexIn = (list: HTMLElement): number => {
     const others = itemsOf(list);
     const lr = list.getBoundingClientRect();
-    const cy = rect.top + rect.height / 2 + (py - y0) - lr.top - list.clientTop + list.scrollTop;
+    const cy = (rect.top + rect.height / 2 + (py - y0) - lr.top) / z - list.clientTop + list.scrollTop;
     const kids = Array.from(list.children);
     const phPos = ph.parentElement === list ? kids.indexOf(ph) : -1;
     const shift = phPos === -1 ? 0 : ph.offsetHeight + (parseFloat(getComputedStyle(ph).marginBottom) || 0);
@@ -211,8 +215,8 @@ function startDrag(root: HTMLElement, item: HTMLElement, opts: MultiSortOptions,
         if (!f) continue;
         const r = o.getBoundingClientRect();
         for (const a of o.getAnimations()) a.cancel();
-        const dx = f.x - (r.left - b.left);
-        const dy = f.y - (r.top - b.top);
+        const dx = (f.x - (r.left - b.left)) / z;
+        const dy = (f.y - (r.top - b.top)) / z;
         if (dx || dy) o.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: ANIM_MS, easing: EASE });
       }
     }
@@ -274,7 +278,7 @@ function startDrag(root: HTMLElement, item: HTMLElement, opts: MultiSortOptions,
       const index = phIndex();
       const t = ph.getBoundingClientRect();
       item.style.transition = `transform ${ANIM_MS}ms ${EASE}`;
-      item.style.transform = `translate(${t.left - rect.left}px, ${t.top - rect.top}px)`;
+      item.style.transform = `translate(${(t.left - rect.left) / z}px, ${(t.top - rect.top) / z}px)`;
       window.setTimeout(() => {
         if (saved === null) item.removeAttribute('style');
         else item.setAttribute('style', saved);
