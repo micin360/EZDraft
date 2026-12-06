@@ -28,6 +28,11 @@ class Connectivity {
     return this.browserOnline && this.serverOnline !== false;
   }
 
+  /** The device has a network (only a server reported the connection down, if offline). */
+  get browser(): boolean {
+    return this.browserOnline;
+  }
+
   /** A server request succeeded / failed because of the network. */
   report(ok: boolean) {
     this.serverOnline = ok;

@@ -4,7 +4,7 @@
 // copy `y:<pid>` written by two windows keeps the edits of both.
 import './offline-setup';
 import * as Y from 'yjs';
-import { SyncQueue } from '../src/local/syncqueue';
+import { NotReady, SyncQueue } from '../src/local/syncqueue';
 import { CollabSession, yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
@@ -254,6 +254,7 @@ await wait(700); // the constructors' own timers pass with an empty queue
   newAuthor();
   const fs = new FakeFS();
   const A = win('A9', fs, 'p9');
+  await wait(600); // the new queue's own start-up passes go first (the gate is for the flush below)
   await add('p9', edit(1));
   let open!: () => void;
   fs.gateNext = new Promise<void>((r) => (open = r));
@@ -393,6 +394,146 @@ const ev = { remote() {}, peers() {}, status() {} };
   await putDoc({ key: 'y:u1:p7', state: new Uint8Array([255, 255, 255]), version: 'other' });
   eq('7 copy: unreadable stored copy – still stored', await wB.persistNow(), true);
   for (const s of [wA, wB, r, r2]) await s.stop();
+}
+
+// D-082: a network error while delivering marks the connection down – the outbox probes again after
+// its backoff (no browser `online` event comes while the device stays connected, e.g. only Drive in use).
+// Reported down by someone else (no failed delivery of its own): it waits, as before.
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let tries = 0;
+  const delivered: string[] = [];
+  q.register('drive-save', async (items) => {
+    // Other tests' items are not this queue's (all queues of the test share the outbox).
+    if (!items[0].key.startsWith('probe')) throw new NotReady('jiný test');
+    tries++;
+    if (tries === 1) throw new Error('error sending request');
+    delivered.push(...items.map((i) => i.payload as string));
+  });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'probe1', payload: 'P1', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  eq('probe: the network error marked the connection down', [tries, connectivity.online, delivered], [1, false, []]);
+  const back = await until(() => delivered.length === 1, 6_000);
+  eq('probe: retried after the backoff without an online event – delivered, connection back', [back, tries, connectivity.online, await queued('probe1')], [true, 2, true, []]);
+
+  // Down by another report (not this queue's failure): nothing is tried until the connection is back
+  connectivity.report(false);
+  await db.sync_queue.add({ kind: 'drive-save', key: 'probe2', payload: 'P2', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  await wait(2_500);
+  eq('probe: reported down by someone else – waits (nothing tried)', [tries, (await queued('probe2')).length], [2, 1]);
+  connectivity.report(true);
+  await until(() => delivered.length === 2, 3_000);
+  eq('probe: connection back – delivered', delivered, ['P1', 'P2']);
+}
+
+// D-082: targets are delivered side by side – a long Drive upload never holds up another target (the
+// live collaboration); one target's groups (accounts, #63) stay one after another, in order.
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let open!: () => void;
+  const gate = new Promise<void>((r) => (open = r));
+  const done: string[] = [];
+  let active = 0;
+  let maxSame = 0;
+  q.register('drive-save', async (items) => {
+    const it = items[0];
+    if (!it.key.startsWith('lane-')) throw new NotReady('jiný test');
+    if (it.key === 'lane-slow') await gate;
+    if (it.key === 'lane-same') {
+      active++;
+      maxSame = Math.max(maxSame, active);
+      await wait(30);
+      active--;
+    }
+    done.push(`${it.key}:${it.uid ?? ''}`);
+  });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'lane-slow', payload: 'S', timestamp: Date.now(), attempts: 0 });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'lane-fast', payload: 'F', timestamp: Date.now(), attempts: 0 });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'lane-same', payload: 'A', timestamp: Date.now(), attempts: 0, uid: 'uA' });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'lane-same', payload: 'B', timestamp: Date.now(), attempts: 0, uid: 'uB' });
+  void q.flush();
+  const fast = await until(() => done.includes('lane-fast:'), 2_000);
+  eq('lanes: a stuck upload of one project does not hold up another target', [fast, done.includes('lane-slow:')], [true, false]);
+  // C1 (G4): queued while the long delivery runs – delivered at once, not after it
+  await q.enqueue('drive-save', 'lane-late', 'L');
+  const late = await until(() => done.includes('lane-late:'), 2_000);
+  eq('lanes: an item queued during a long delivery goes at once', [late, done.includes('lane-slow:')], [true, false]);
+  open();
+  await until(() => done.includes('lane-slow:') && done.filter((d) => d.startsWith('lane-same')).length === 2, 3_000);
+  eq('lanes: one target\'s groups one after another, in order', [done.filter((d) => d.startsWith('lane-same')), maxSame], [['lane-same:uA', 'lane-same:uB'], 1]);
+  await db.sync_queue.where('key').anyOf('lane-slow', 'lane-fast', 'lane-same', 'lane-late').delete();
+}
+
+// D-082: at most LANES (4) targets at once; the others wait for a free lane and all are delivered
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let running = 0;
+  let most = 0;
+  const done: string[] = [];
+  q.register('drive-save', async (items) => {
+    if (!items[0].key.startsWith('cap-')) throw new NotReady('jiný test');
+    running++;
+    most = Math.max(most, running);
+    await wait(40);
+    running--;
+    done.push(items[0].key);
+  });
+  for (let i = 0; i < 7; i++) await db.sync_queue.add({ kind: 'drive-save', key: `cap-${i}`, payload: 'x', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  await until(() => done.length === 7, 3_000);
+  // Other tests' items share the outbox (they take a lane for a moment): side by side, never above 4.
+  eq('lanes: side by side, at most 4 at once, all 7 delivered', [most >= 2 && most <= 4, done.length], [true, 7]);
+}
+
+// Z2 (G4): the probe gets NotReady (e.g. the project is being opened) – the next probe still comes,
+// no `online` event needed
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let tries = 0;
+  const got: string[] = [];
+  q.register('drive-save', async (items) => {
+    if (items[0].key !== 'probe3') throw new NotReady('jiný test');
+    tries++;
+    if (tries === 1) throw new Error('error sending request');
+    if (tries === 2) throw new NotReady('Projekt se právě otevírá.');
+    got.push(items[0].payload as string);
+  });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'probe3', payload: 'P3', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  const back = await until(() => got.length === 1, 10_000);
+  eq('probe: NotReady on the probe – probed again, delivered without an online event', [back, tries, connectivity.online], [true, 3, true]);
+}
+
+// C1 (G4): a failed target waits for its own backoff – a write to another target (e.g. the live
+// collaboration) never makes it try the failing one again at once
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let triesA = 0;
+  const got: string[] = [];
+  q.register('drive-save', async (items) => {
+    const k = items[0].key;
+    if (!k.startsWith('gate-')) throw new NotReady('jiný test');
+    if (k === 'gate-a') {
+      triesA++;
+      throw new Error('Google Disk: chyba serveru');
+    }
+    got.push(k);
+  });
+  await wait(600); // the new queue's own start-up passes go first
+  await db.sync_queue.add({ kind: 'drive-save', key: 'gate-a', payload: 'A', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  const after = triesA;
+  await q.enqueue('drive-save', 'gate-b', 'B');
+  await until(() => got.includes('gate-b'), 2_000);
+  await wait(100);
+  eq('backoff per target: another target delivered, the failed one not tried again before its backoff', [after, triesA, got], [1, 1, ['gate-b']]);
+  await db.sync_queue.where('key').anyOf('gate-a', 'gate-b').delete();
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
