@@ -371,6 +371,69 @@ eq('notice: no conflict -> nothing lost', mergeNotice('file', 0), 'Soubor projek
 eq('notice: 1 / 3 places (Czech plural), the marker named', [/na 1 místě/.test(mergeNotice('drive', 1)), /na 3 místech/.test(mergeNotice('drive', 3)), /seznamu konfliktů/.test(mergeNotice('drive', 1))], [true, true, true]);
 eq('notice: an image only on this device -> never "nothing was lost"', [/nic se neztratilo/i.test(mergeNotice('file', 1, 1)), /jen v tomto zařízení/.test(mergeNotice('file', 1, 1))], [false, true]);
 
+// ------------------------------------------------------------------ #29: copies another device made, deleted vs edited
+{
+  const cp = (id: string, file: string, src: 'drive' | 'shared' | 'file', state: 'open' | 'resolved' = 'open') => ({ id, state, kind: 'copy' as const, copy: { file, src }, at: NOW });
+  const b0 = clone(base);
+  const l0 = clone(base);
+  l0.blocks.push(B('n1', 'action', 'Nový od B.'));
+  const r0 = clone(base);
+  r0.blocks = r0.blocks.filter((b) => b.id !== 'd1');
+  r0.mergeConflicts = [cp('mccopy1', 'Film (konflikt)', 'drive'), cp('mccopy2', 'Vyřešená', 'drive', 'resolved'), { id: 'mcgone1', state: 'gone' }, { id: 'mcval1', state: 'open', kind: 'value', place: { col: 'meta', item: 'meta', field: 'title' }, kept: '"a"', other: '"b"' }, { id: 'mcxyz1', state: 'open', kind: 'xyz' as never }];
+  const m0 = merge3(b0, l0, r0, { now: NOW });
+  eq('#29 merge3: the other side\'s new copy records (open and resolved), not traces / values / unknown kinds', m0.report.copies.map((c) => c.id), ['mccopy1', 'mccopy2']);
+  eq('#29 merge3: … no conflict counted, the records in the project once', [m0.report.total, (m0.project.mergeConflicts ?? []).filter((c) => c.kind === 'copy').length], [0, 2]);
+  const inBase = clone(b0);
+  inBase.mergeConflicts = [cp('mccopy1', 'Film (konflikt)', 'drive')];
+  eq('#29 merge3: a copy record already in the base is not new', merge3(inBase, l0, r0, { now: NOW }).report.copies.map((c) => c.id), ['mccopy2']);
+  const inLocal = clone(l0);
+  inLocal.mergeConflicts = [cp('mccopy1', 'Film (konflikt)', 'drive'), cp('mccopy2', 'Vyřešená', 'drive', 'resolved')];
+  eq('#29 merge3: copy records this side has (made here) are not new', merge3(b0, inLocal, r0, { now: NOW }).report.copies.length, 0);
+  // Deleted on the other side, edited here -> lostEdits; the other way round -> not
+  const le = clone(base);
+  le.blocks[1].text = 'Petr sedí u okna. Čeká dlouho.';
+  const rd = clone(base);
+  rd.blocks = rd.blocks.filter((b) => b.id !== 'a1');
+  const lost = merge3(base, le, rd, { now: NOW });
+  eq('#29 merge3: edited here, deleted there – stays deleted, counted as lost here, no marker', [txt(lost.project, 'a1'), lost.report.total, lost.report.lostEdits, lost.report.marked], [undefined, 1, 1, 0]);
+  const back = merge3(base, rd, le, { now: NOW });
+  eq('#29 merge3: deleted here, edited there – recorded, not lost here', [txt(back.project, 'a1'), back.report.total, back.report.lostEdits], [undefined, 1, 0]);
+  const tl = clone(base);
+  const tr = clone(base);
+  tl.blocks[1].text = 'Petr sedí u okna. Čeká na Janu.';
+  tr.blocks[1].text = 'Petr sedí u okna. Čeká na vlak.';
+  const ls = clone(base);
+  ls.blocks[1].text = 'Petr sedí u okna. Čeká pořád.';
+  ls.blocks[1].synopsis = 'Nová synopse.';
+  const both = merge3(base, ls, rd, { now: NOW });
+  eq('#29 merge3: text and synopsis of one deleted block – 2 records, 1 block', [both.report.total, both.report.lostEdits, both.report.lostBlocks], [2, 2, 1]);
+  const tb = mergeNotice('drive', both.report.total, 0, { lostEdits: both.report.lostEdits, lostBlocks: both.report.lostBlocks, marked: both.report.marked });
+  eq('#29 notice: … told as one block, nothing "kept as yours"', [/Blok, který jste upravili/.test(tb), /2 bloky/.test(tb), /zůstala vaše verze/.test(tb)], [true, false, false]);
+  eq('#29 merge3: a text conflict is marked', merge3(base, tl, tr, { now: NOW }).report.marked, 1);
+}
+{
+  const cp = (file: string, src: 'drive' | 'shared' | 'file') => ({ id: `mc${file.length}${src}`, state: 'open' as const, kind: 'copy' as const, copy: { file, src } });
+  const t0 = mergeNotice('drive', 0, 0, { copies: [cp('Film (konflikt)', 'drive')] });
+  eq('#29 notice: a copy, no conflict – named, where, never "both merged / nothing lost"', [/„Film \(konflikt\)“/.test(t0), /Google Disku vedle projektu/.test(t0), /Obě verze byly sloučeny|nic se neztratilo/i.test(t0), /něco chybí/.test(t0)], [true, true, false, true]);
+  const ts = mergeNotice('file', 0, 0, { copies: [cp('Sdílená', 'shared')] });
+  const tf = mergeNotice('file', 0, 0, { copies: [cp('Soubor', 'file')] });
+  eq('#29 notice: a device copy (shared / local file) – on the device, never "on Google Drive"', [/v zařízení/.test(ts), /Google Disk/.test(ts), /v zařízení/.test(tf), /Google Disk/.test(tf)], [true, false, true, false]);
+  const tn = mergeNotice('drive', 0, 0, { copies: [{ id: 'mcnoname', state: 'open', kind: 'copy' }] });
+  eq('#29 notice: a copy without a name – no empty quotes / undefined', [/„“|undefined/.test(tn), /konfliktní kopie/.test(tn)], [false, true]);
+  const tl = mergeNotice('drive', 1, 0, { lostEdits: 1, marked: 0 });
+  eq('#29 notice: an edited block deleted by the other version – said so; not "yours kept", no marker', [/druhá verze smazala/.test(tl), /zůstala vaše verze/.test(tl), /⟦/.test(tl), /nic se neztratilo/i.test(tl)], [true, false, false, true]);
+  const tm = mergeNotice('drive', 3, 0, { lostEdits: 1, marked: 0, copies: [cp('K', 'drive')] });
+  eq('#29 notice: 3 conflicts, 1 of them lost here, a copy – "na 2 místech", no marker, the copy, no "nothing lost"', [/na 2 místech/.test(tm), /⟦/.test(tm), /Blok, který jste upravili/.test(tm), /„K“/.test(tm), /nic se neztratilo/i.test(tm)], [true, false, true, true, false]);
+  const tv = mergeNotice('drive', 2, 0, { marked: 1 });
+  eq('#29 notice: a marker named only when a text has one', [/⟦/.test(tv), /⟦/.test(mergeNotice('drive', 2, 0, { marked: 0 }))], [true, false]);
+  eq('#29 notice: 2 / 6 edited blocks deleted (Czech plural)', [/2 bloky/.test(mergeNotice('drive', 2, 0, { lostEdits: 2 })), /6 bloků/.test(mergeNotice('drive', 6, 0, { lostEdits: 6 }))], [true, true]);
+  const many = mergeNotice('drive', 0, 0, { copies: ['A', 'BB', 'CCC', 'DDDD', 'EEEEE', 'FFFFFF'].map((f) => cp(f, 'drive')) });
+  eq('#29 notice: many copies – 3 names and the rest counted', [/„A“, „BB“, „CCC“ a 3 dalších/.test(many), /DDDD/.test(many)], [true, false]);
+  const two = mergeNotice('drive', 0, 0, { copies: [cp('A', 'drive'), cp('BB', 'shared')] });
+  eq('#29 notice: two copies in different places – both names, pointed to the list', [/„A“ a „BB“/.test(two), /seznam konfliktů/.test(two)], [true, true]);
+  eq('#29 notice: no details – as before', mergeNotice('drive', 1), mergeNotice('drive', 1, 0, {}));
+}
+
 // ------------------------------------------------------------------ K2c: print / export without markers, revisions
 {
   const p = clone(base);

@@ -477,8 +477,8 @@ export interface MergeConflict {
   cut?: true;
   /** The other version is only on the device that found the conflict (image over the limit). */
   onDevice?: true;
-  /** Kind 'copy': the name of the conflict copy and where it was made. */
-  copy?: { file: string; src: 'drive' | 'shared' };
+  /** Kind 'copy': the name of the conflict copy and where it was made ('file': a local file's copy, on the device that made it). */
+  copy?: { file: string; src: 'drive' | 'shared' | 'file' };
   /** When / who found it (ISO time, author name) – not part of the id. */
   at?: string;
   by?: string;
@@ -938,7 +938,8 @@ export function normalizeConflicts(raw: unknown): MergeConflict[] | undefined {
     if (x.onDevice === true) c.onDevice = true;
     if (isObj(x.copy)) {
       const file = short(x.copy.file);
-      if (file !== undefined) c.copy = { file, src: x.copy.src === 'shared' ? 'shared' : 'drive' };
+      // A local file's copy is known by its id too (#29): an older version may have rewritten its source to 'drive'.
+      if (file !== undefined) c.copy = { file, src: x.copy.src === 'shared' || x.copy.src === 'file' ? x.copy.src : c.id.endsWith('-file') ? 'file' : 'drive' };
     }
     if (typeof x.at === 'string' && ISO_RE.test(x.at)) c.at = x.at;
     const by = short(x.by);

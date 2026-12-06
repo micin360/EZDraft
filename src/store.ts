@@ -31,13 +31,13 @@ import {
 import { DriveAuthError } from './cloud/auth';
 import { workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
-import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc } from './local/db';
+import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, updateDoc } from './local/db';
 import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
-import { merge3, mergeNotice, sameShared, sameWork, type MergeReport } from './local/merge';
-import { addConflicts, copyConflictId, unionConflicts, valueHash } from './conflicts';
+import { merge3, mergeNotice, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
+import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 
 export type Location =
   | { kind: 'local'; dir: string; file: string }
@@ -66,10 +66,13 @@ export interface StoreHost {
    * many new conflicts that second merge found (and stores what they keep on the device only).
    */
   applyMerged(snapshot: Project, merged: Project): MergeReport | void;
-  /** Shows the message after a merge (D-064: a bar that stays); without it a dialog. */
-  mergeNotice?(text: string, conflicts: number): void;
-  /** Keeps a whole version as its own project (a conflict copy); false = could not. */
-  saveConflictCopy?(p: Project, why?: string): Promise<boolean>;
+  /** Shows the message after a merge (D-064: a bar that stays); without it a dialog. `copies`: conflict copies it names (#29). */
+  mergeNotice?(text: string, conflicts: number, copies?: number): void;
+  /**
+   * Keeps a whole version as its own project (a conflict copy); false = could not. Its name and the
+   * content written: the copy is recorded in the project's conflict list (#29).
+   */
+  saveConflictCopy?(p: Project, why?: string): Promise<boolean | { name: string; content: string }>;
   /**
    * The project file is damaged (#27). `offer`: a good earlier version of it is known here (this window
    * or the device read / wrote it) – the user may replace it (`store.replaceDamaged`); otherwise only
@@ -407,6 +410,74 @@ export async function storeDeviceOnly(report: MergeReport): Promise<void> {
   }
 }
 
+/** The conflict copies this device knows (#29): announced here or made here – each told once. */
+const SEEN_KEY = 'cseen';
+const SEEN_MAX = 2000;
+
+function parseSeen(row: { content?: string } | undefined): SeenCopies | null {
+  try {
+    const v = row?.content ? (JSON.parse(row.content) as { since?: unknown; ids?: unknown }) : null;
+    if (v && typeof v.since === 'string' && Array.isArray(v.ids)) return { since: v.since, ids: v.ids.filter((x): x is string => typeof x === 'string') };
+  } catch {
+    /* unreadable: started again */
+  }
+  return null;
+}
+
+/**
+ * Reads the known copies and adds `ids`, in ONE transaction (another window's ids are never lost);
+ * none kept yet -> started now (older records are never announced). null = storage unusable.
+ */
+async function updateSeen(ids: string[] = []): Promise<SeenCopies | null> {
+  let out: SeenCopies | null = null;
+  const ok = await updateDoc(SEEN_KEY, (old) => {
+    const s = parseSeen(old) ?? { since: new Date().toISOString(), ids: [] };
+    const add = ids.filter((id) => !s.ids.includes(id));
+    out = add.length ? { since: s.since, ids: [...s.ids, ...add].slice(-SEEN_MAX) } : s;
+    return { content: JSON.stringify(out) };
+  });
+  return ok ? out : null;
+}
+
+/** Starts keeping known copies (at the app's start): a copy another device makes from now on is told when it is first seen. */
+export function startCopyLog(): Promise<void> {
+  return updateSeen().then(() => undefined);
+}
+
+/** Conflict copies made or announced on this device (#29): never announced (again) here. */
+export function noteCopiesSeen(copies: MergeConflict[]): Promise<void> {
+  if (!copies.length) return Promise.resolve();
+  return updateSeen(copies.map((c) => c.id)).then(() => undefined);
+}
+
+/**
+ * Of the copies a merge brought, the ones not yet announced here – known from now on, if still
+ * shown (`still`). Storage unusable: all (never hidden).
+ */
+async function takeMergedCopies(copies: MergeConflict[], still: () => boolean): Promise<MergeConflict[]> {
+  if (!copies.length) return [];
+  const s = await updateSeen();
+  if (!s) return still() ? copies : [];
+  const known = new Set(s.ids);
+  const fresh = copies.filter((c) => !known.has(c.id));
+  if (!still()) return [];
+  await updateSeen(fresh.map((c) => c.id));
+  return fresh;
+}
+
+/**
+ * Copies in an opened project this device doesn't know yet (#29) – known from now on, if it is still
+ * open (`still`). Storage unusable: none (never announced repeatedly).
+ */
+export async function takeUnseenCopies(p: Project, still: () => boolean = () => true): Promise<MergeConflict[]> {
+  const s = await updateSeen();
+  if (!s) return [];
+  const fresh = unseenCopies(p.mergeConflicts, s);
+  if (!fresh.length || !still()) return [];
+  await updateSeen(fresh.map((c) => c.id));
+  return fresh;
+}
+
 /** The name of a conflict copy as created on Drive (createDriveProject's `name`), else the one asked for. */
 function copyName(got: unknown, asked: string): string {
   const n = (got as { name?: unknown } | null | undefined)?.name;
@@ -432,6 +503,8 @@ async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: s
   const note: MergeConflict = { id: copyConflictId('drive', fileId, remoteVersion || valueHash(remote)), state: 'open', kind: 'copy', copy: { file: name, src: 'drive' }, at: new Date().toISOString(), ...(authorTag() ? { by: authorTag() } : {}) };
   pendingNotes.set(fileId, unionConflicts(pendingNotes.get(fileId), [note]) ?? []);
   await putDoc({ key: `cnote:drive:${fileId}`, content: JSON.stringify(await copyNotes(fileId)) });
+  // Made here: never announced to this device as another device's copy (#29).
+  await noteCopiesSeen([note]);
   void notify(`Projekt na Google Disku mezitím upravilo jiné zařízení a konfliktů bylo víc, než seznam pojme. Verze z Disku je uložena celá jako samostatný projekt „${name}“ – nic se neztratilo.`);
   return note;
 }
@@ -494,6 +567,8 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
     };
     pendingNotes.set(fileId, unionConflicts(pendingNotes.get(fileId), [note]) ?? []);
     await putDoc({ key: `cnote:drive:${fileId}`, content: JSON.stringify(await copyNotes(fileId)) });
+    // Made here: never announced to this device as another device's copy (#29).
+    await noteCopiesSeen([note]);
     madeNote = note;
     void notify(`Verzi projektu na Google Disku nešlo porovnat s verzí v tomto zařízení. Verze z Disku je uložena jako samostatný projekt „${title}“ – nic se neztratilo.`);
   }
@@ -1255,7 +1330,9 @@ export class ProjectStore {
       // behind by a full storage is never taken for another instance's changes). Without a base of this
       // window (restored from the backup after a crash) any other version counts: it can't be told apart.
       const newer = !!sharedPrj && (!minePrj || (sharedPrj.rev?.updatedAt ?? 0) > (minePrj.rev?.updatedAt ?? 0));
-      const keepWhole = (why?: string) => (this.host.saveConflictCopy ? this.host.saveConflictCopy(sharedPrj!, why) : Promise.resolve(false));
+      /** Copies of the other version made here (#29: recorded in the file written). */
+      const made: MergeConflict[] = [];
+      const keepWhole = (why?: string) => this.keepFileCopy(d.where, sharedPrj!, made, why);
       if (newer && !minePrj) {
         // No base of this window (restored from the backup after a crash): another instance's newer
         // version can't be merged – kept whole as a conflict copy before the file is replaced (D-065).
@@ -1275,7 +1352,7 @@ export class ProjectStore {
           if (!(await keepWhole())) throw new DeviceStorageError('druhou verzi se nepodařilo uložit jako konfliktní kopii');
           copied = true;
         }
-        toWrite = res.project;
+        toWrite = ProjectStore.withCopies(res.project, made);
         // Merged in from now on: the next attempt doesn't merge the same change again (D-037, K0).
         if (shared?.content && shared.version) this.bases.set(lk, { content: shared.content, version: shared.version });
         const more = this.host.applyMerged(snapshot, toWrite) || undefined;
@@ -1286,8 +1363,11 @@ export class ProjectStore {
             if (!copied && !(await keepWhole(IMAGE_COPY_WHY))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
           }
         }
-        if (res.report.total || more?.total) this.notice('file', res.report.total + (more?.total ?? 0), copied ? 0 : res.report.deviceOnly.length);
+        // Conflicts, or a copy another device made while the work here changed (#29).
+        if (res.report.total || more?.total || (res.report.copies.length && !sameWork(snapshot, toWrite))) this.notice('file', res.report.total + (more?.total ?? 0), copied ? 0 : res.report.deviceOnly.length, ProjectStore.detail(res.report, more));
+        else void noteCopiesSeen(res.report.copies);
       }
+      toWrite = this.recordCopies(toWrite, made, dir, file);
       const text = JSON.stringify(toWrite);
       const out = await localWrite(dir, file, text, { kind: 'damaged', ...d.token, label: copyLabel() });
       const why = outcomeError(out);
@@ -1412,6 +1492,9 @@ export class ProjectStore {
       let toWrite = p;
       /** The last round found a file that wasn't there / had changed (another app instance wrote it). */
       let raced = false;
+      /** Copies of the file's other version made here (#29: recorded in the file written). */
+      const made: MergeConflict[] = [];
+      const keep = (q: Project, why?: string) => this.keepFileCopy(`${dir}/${file}`, q, made, why);
       for (let round = 0; ; round++) {
         const shared = await getDoc(key);
         // This window's own base; none (e.g. restored from the backup at start-up) -> the device's, as before.
@@ -1433,7 +1516,7 @@ export class ProjectStore {
           seen = await fsMtime(path);
           const disk = tryParse(await readTextFile(path));
           if (disk && !sameShared(disk, toWrite)) {
-            if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(disk))) throw new FileBusy();
+            if (!(await keep(disk))) throw new FileBusy();
           }
         }
         if (base?.version && base.content && there) {
@@ -1457,7 +1540,7 @@ export class ProjectStore {
               try {
                 await storeDeviceOnly(res.report);
               } catch (e) {
-                if (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), IMAGE_COPY_WHY))) throw e;
+                if (!(await keep(parse(disk), IMAGE_COPY_WHY))) throw e;
                 copied = true;
               }
               // More conflicts than records (D-063): the other version kept whole as its own project
@@ -1465,9 +1548,10 @@ export class ProjectStore {
               // Images kept in the copy aren't on the device (the message must not say they are).
               const imagesCopied = copied;
               if (res.report.overflow && !copied && this.host.saveConflictCopy) {
-                if (!(await this.host.saveConflictCopy(parse(disk)))) throw new DeviceStorageError('druhou verzi se nepodařilo uložit jako konfliktní kopii');
+                if (!(await keep(parse(disk)))) throw new DeviceStorageError('druhou verzi se nepodařilo uložit jako konfliktní kopii');
                 copied = true;
               }
+              toWrite = ProjectStore.withCopies(toWrite, made);
               // From now on the file's content is merged in: it is the base. If writing fails, the next
               // save writes the merged project without merging the same change again (D-037, K0).
               const more = this.host.applyMerged(snapshot, toWrite) || undefined;
@@ -1480,7 +1564,7 @@ export class ProjectStore {
                   await storeDeviceOnly(more);
                   moreCopied = false;
                 } catch {
-                  if (!copied && (!this.host.saveConflictCopy || !(await this.host.saveConflictCopy(parse(disk), IMAGE_COPY_WHY)))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
+                  if (!copied && !(await keep(parse(disk), IMAGE_COPY_WHY))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
                   moreCopied = true;
                 }
               }
@@ -1490,10 +1574,13 @@ export class ProjectStore {
               // reported, also when this side's version stayed everywhere (a value, an image, D-064).
               const onDevice = (imagesCopied ? 0 : res.report.deviceOnly.length) + (moreCopied ? 0 : more?.deviceOnly.length ?? 0);
               const found = res.report.total + (more?.total ?? 0);
-              if (found || !sameWork(snapshot, toWrite)) this.notice('file', found, onDevice);
+              if (found || !sameWork(snapshot, toWrite)) this.notice('file', found, onDevice, ProjectStore.detail(res.report, more));
+              else void noteCopiesSeen(res.report.copies);
             }
           }
         }
+        // Copies made in this round not yet in the project (no merge shown them): recorded and shown.
+        toWrite = this.recordCopies(toWrite, made, dir, file);
         // Written only if the file is still as decided – another program or app instance may have
         // written meanwhile (#52, #69). Changed -> decided (merged) again; still changing -> later.
         const text = JSON.stringify(toWrite);
@@ -1511,10 +1598,81 @@ export class ProjectStore {
     this.fileWritten(this.loc.kind === 'local' && this.loc.dir === dir && this.loc.file === file ? this.loc : { kind: 'local', dir, file }, content);
   }
 
-  /** The message after a merge: the host's bar, or a dialog. */
-  private notice(where: 'file' | 'drive', conflicts: number, deviceOnly: number) {
-    const text = mergeNotice(where, conflicts, deviceOnly);
-    if (this.host.mergeNotice) this.host.mergeNotice(text, conflicts);
+  /**
+   * Keeps a local file's other version whole as a conflict copy (D-065). Its record is collected in
+   * `made` – it goes into the project written, so another device using the file learns of it (#29).
+   * false = not kept.
+   */
+  private async keepFileCopy(path: string, p: Project, made: MergeConflict[], why?: string): Promise<boolean> {
+    const kept = this.host.saveConflictCopy ? await this.host.saveConflictCopy(p, why) : false;
+    if (!kept) return false;
+    if (typeof kept === 'object') {
+      const rec = fileCopyConflict(path, kept.name, kept.content, authorTag());
+      made.push(rec);
+      // Made here: never announced to this device as another device's copy.
+      await noteCopiesSeen([rec]);
+    }
+    return true;
+  }
+
+  /** `p` with the records of the copies in `made` (a new object – the shown one is the host's); `made` emptied. */
+  private static withCopies(p: Project, made: MergeConflict[]): Project {
+    if (!made.length) return p;
+    const out = parse(JSON.stringify(p));
+    addConflicts(out, made.splice(0));
+    return out;
+  }
+
+  /**
+   * The copies' records into the project to write, shown by the host too when it still shows that
+   * file (the next save keeps them; another project shown meanwhile never gets them).
+   */
+  private recordCopies(p: Project, made: MergeConflict[], dir: string, file: string): Project {
+    if (!made.length) return p;
+    const out = ProjectStore.withCopies(p, made);
+    if (this.loc.kind !== 'local' || this.loc.dir !== dir || this.loc.file !== file) return out;
+    const more = this.host.applyMerged(p, out) || undefined;
+    if (more?.deviceOnly.length) void storeDeviceOnly(more).catch(() => undefined);
+    return out;
+  }
+
+  /**
+   * The message after a merge: the host's bar, or a dialog. Conflict copies another device made are
+   * named once per device (#29); with one the bar stays until closed, as with conflicts.
+   */
+  private notice(where: 'file' | 'drive', conflicts: number, deviceOnly: number, d: NoticeDetail = {}) {
+    const show = (copies: MergeConflict[]) => {
+      const text = mergeNotice(where, conflicts, deviceOnly, { ...d, copies, hadCopies: !!d.copies?.length });
+      if (this.host.mergeNotice) this.host.mergeNotice(text, conflicts + copies.length, copies.length);
+      else void notify(text);
+    };
+    if (!d.copies?.length) return show([]);
+    // Told about the project shown when it merged – another one shown meanwhile: not told there.
+    const loc = this.loc;
+    void takeMergedCopies(d.copies, () => this.loc === loc).then((copies) => {
+      if (this.loc === loc) show(copies);
+    });
+  }
+
+  /** The details of a merge's message: the first merge's copies (a second merge finds them again), both merges' counts. */
+  private static detail(report: MergeReport | undefined, more: MergeReport | undefined): NoticeDetail {
+    return { copies: report?.copies ?? [], lostEdits: (report?.lostEdits ?? 0) + (more?.lostEdits ?? 0), lostBlocks: (report?.lostBlocks ?? 0) + (more?.lostBlocks ?? 0), marked: (report?.marked ?? 0) + (more?.marked ?? 0) };
+  }
+
+  /**
+   * An opened project with conflict copies another device made that this device doesn't know yet
+   * (#29: opened without a merge shown here – taken over from Drive, merged in the background): told
+   * once, in the bar.
+   */
+  async announceCopies(p: Project): Promise<void> {
+    if (this.loc.kind !== 'drive' && this.loc.kind !== 'local') return;
+    if (!(p.mergeConflicts ?? []).some((c) => c.kind === 'copy')) return;
+    const loc = this.loc;
+    // Known from now on only when told (another project opened meanwhile: told when this one is opened again).
+    const copies = await takeUnseenCopies(p, () => this.loc === loc);
+    if (!copies.length) return;
+    const text = copySentence(copies);
+    if (this.host.mergeNotice) this.host.mergeNotice(text, copies.length, copies.length);
     else void notify(text);
   }
 
@@ -1575,13 +1733,16 @@ export class ProjectStore {
         const more = this.host.applyMerged(snapshot, merged) || undefined;
         // What the second merge keeps on the device only (typed meanwhile vs merged).
         if (more?.deviceOnly.length) void storeDeviceOnly(more).catch(() => void notify('Druhou verzi obrázku se nepodařilo uložit v zařízení – zkontrolujte kartičky s obrázky.'));
-        // Only the conflict lists joined (nothing new found): quietly. New conflicts are always reported.
+        // Only the conflict lists joined (nothing new found, nothing here changed): quietly – a copy
+        // another device made is then only in the list (#29: nothing of this device's work is gone).
+        // New conflicts are always reported.
         const quiet = !(report?.total || more?.total) && sameWork(snapshot, merged);
+        if (quiet) void noteCopiesSeen(report?.copies ?? []);
         // Save what is shown now (merged + typed meanwhile): it replaces any snapshot from before the
         // merge still queued, which would otherwise be uploaded over the merge (D-037, K0).
         this.pending = true;
         void this.saveCurrent(() => this.loc.kind === 'drive' && this.loc.fileId === fileId);
-        if (!quiet) this.notice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0));
+        if (!quiet) this.notice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0), ProjectStore.detail(report, more));
       }
     }, a);
   }

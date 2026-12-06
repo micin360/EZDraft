@@ -16,7 +16,7 @@
  */
 import * as Y from 'yjs';
 import { CONFLICT_LIMITS, type ConflictPlace, type MergeConflict, type Project } from '../types';
-import { addConflicts, conflictId, unionConflicts, valueConflictId, valueHash } from '../conflicts';
+import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { mergeMarked, mergeShort } from './mergetext';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
@@ -176,19 +176,51 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
 
 // ------------------------------------------------------------------ project
 
+/** What a merge message says besides the number of conflicts (#29); left out = as before. */
+export interface NoticeDetail {
+  /** Conflict copies another device made, new here (MergeReport.copies). */
+  copies?: MergeConflict[];
+  /** Of the conflicts: records of elements edited here that the other version deleted (MergeReport.lostEdits). */
+  lostEdits?: number;
+  /** How many elements those are (MergeReport.lostBlocks); default = lostEdits. */
+  lostBlocks?: number;
+  /** Of the conflicts: texts with the other version in a marker (MergeReport.marked). */
+  marked?: number;
+  /** The merge brought copies this device was already told about: never "nothing was lost" (#29). */
+  hadCopies?: boolean;
+}
+
 /**
  * The message after a merge (D-063): with conflicts it says where the other versions are; never
- * "nothing was lost" when an other version is only on this device.
+ * "nothing was lost" when an other version is only on this device, or when another device kept a
+ * version as a conflict copy (#29 – what is missing here may be only there).
  */
-export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOnly = 0): string {
+export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOnly = 0, d: NoticeDetail = {}): string {
   const head =
     where === 'file' ? 'Soubor projektu mezitím změnil jiný program nebo zařízení.' : 'Projekt na Google Disku mezitím upravilo jiné zařízení.';
-  if (!conflicts) return `${head} Obě verze byly sloučeny – nic se neztratilo.`;
-  const at = conflicts === 1 ? 'na 1 místě' : `na ${conflicts} místech`;
-  const tail = deviceOnly
-    ? 'Druhá verze obrázku je uložená jen v tomto zařízení.'
-    : 'Nic se neztratilo, ale zkontrolujte to.';
-  return `${head} Sloučení nebylo ${at} jednoznačné: zůstala vaše verze, druhou najdete v seznamu konfliktů (v textu za větou jako „⟦druhá verze: …⟧“). ${tail}`;
+  const copies = copySentence(d.copies ?? []);
+  if (!conflicts) return `${head} ${copies || (d.hadCopies ? 'Obě verze byly sloučeny.' : 'Obě verze byly sloučeny – nic se neztratilo.')}`;
+  const lost = Math.min(Math.max(d.lostEdits ?? 0, 0), conflicts);
+  const kept = conflicts - lost;
+  const parts: string[] = [head];
+  if (kept) {
+    const at = kept === 1 ? 'na 1 místě' : `na ${kept} místech`;
+    // The marker is named only when a text has one (a value / image record has none); unknown = as before.
+    const marker = d.marked === undefined || d.marked > 0 ? ' (v textu za větou jako „⟦druhá verze: …⟧“)' : '';
+    parts.push(`Sloučení nebylo ${at} jednoznačné: zůstala vaše verze, druhou najdete v seznamu konfliktů${marker}.`);
+  }
+  if (lost) {
+    const blocks = Math.min(Math.max(d.lostBlocks ?? lost, 1), lost);
+    parts.push(
+      blocks === 1
+        ? 'Blok, který jste upravili, druhá verze smazala: zůstal smazaný, váš upravený text najdete v seznamu konfliktů.'
+        : `${blocks} ${blocks < 5 ? 'bloky, které jste upravili, druhá verze smazala: zůstaly smazané' : 'bloků, které jste upravili, druhá verze smazala: zůstaly smazané'}, váš upravený text najdete v seznamu konfliktů.`,
+    );
+  }
+  if (copies) parts.push(copies);
+  if (deviceOnly) parts.push('Druhá verze obrázku je uložená jen v tomto zařízení.');
+  else if (!copies && !d.hadCopies) parts.push('Nic se neztratilo, ale zkontrolujte to.');
+  return parts.join(' ');
 }
 
 /** What a merge found (D-063), besides the merged project. */
@@ -201,6 +233,17 @@ export interface MergeReport {
   deviceOnly: { id: string; value: string }[];
   /** More conflicts than records allow: some non-text other values have no record (K2c keeps a copy). */
   overflow: boolean;
+  /**
+   * Conflict-copy records the other side brought, new here (in neither the base nor the local list,
+   * #29): another device kept a version as its own project – what this merge drops may be only there.
+   */
+  copies: MergeConflict[];
+  /** Of `found`: records of elements edited here that the other side deleted (they stay deleted, #29). */
+  lostEdits: number;
+  /** How many elements those records are (text and synopsis of one element = one). */
+  lostBlocks: number;
+  /** Of `found`: texts whose other version is in a marker. */
+  marked: number;
 }
 export interface MergeResult {
   project: Project;
@@ -341,10 +384,13 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   // An element deleted on one side and edited on the other: stays deleted, the edited text is kept as
   // a record (D-063).
   // Kept whole as a value record (up to 16 kB – no marker can hold it, the element is gone).
+  /** Elements edited here that the other side deleted (#29: the message says they stayed deleted). */
+  const lostHere = new Set<string>();
   for (const [id, o] of B) {
     if (M.has(id)) continue;
     const edited = [L.get(id), R.get(id)].find((x) => x && (x.text !== o.text || (x.synopsis ?? '') !== (o.synopsis ?? '')));
     if (!edited) continue;
+    if (edited === L.get(id)) lostHere.add(id);
     for (const field of ['text', 'synopsis'] as const) {
       const v = edited[field] ?? '';
       if (v === (o[field] ?? '') || !v) continue; // unchanged, or emptied (nothing to keep)
@@ -354,6 +400,12 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   }
 
   const report = recordConflicts(merged, cands, opts, known);
+  // Conflict copies another device made, new here (#29): in neither the base nor the local list.
+  const had = new Set([...(base.mergeConflicts ?? []), ...(local.mergeConflicts ?? [])].map((c) => c.id));
+  report.copies = (merged.mergeConflicts ?? []).filter((c) => c.kind === 'copy' && c.state !== 'gone' && !had.has(c.id));
+  const lostRecs = report.found.filter((c) => c.place?.col === 'blocks' && lostHere.has(c.place.item));
+  report.lostEdits = lostRecs.length;
+  report.lostBlocks = new Set(lostRecs.map((c) => c.place!.item)).size;
   merged.rev = {
     updatedAt: Date.now(),
     version: Math.max(local.rev?.version ?? 0, remote.rev?.version ?? 0) + 1,
@@ -408,7 +460,7 @@ function recordConflicts(p: Project, cands: Candidate[], opts: MergeOptions, kno
     });
   }
   if (records.length) addConflicts(p, records);
-  return { found: records, total: all.length, deviceOnly, overflow: over.some((r) => r.kind !== 'text') };
+  return { found: records, total: all.length, deviceOnly, overflow: over.some((r) => r.kind !== 'text'), copies: [], lostEdits: 0, lostBlocks: 0, marked: all.filter((r) => r.kind === 'text').length };
 }
 
 /** Content equality of two projects (ignores the revision stamp). */

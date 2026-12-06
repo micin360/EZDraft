@@ -1877,7 +1877,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       applyMerged(_s, m) {
         shownC = m;
       },
-      saveConflictCopy: async (cp, why) => (failCopy ? false : (copies.push({ p: cp, why }), true)),
+      // Named (#29): the copy is recorded in the file written.
+      saveConflictCopy: async (cp, why) => (failCopy ? false : (copies.push({ p: cp, why }), { name: 'ObrKop (konflikt)', content: JSON.stringify(cp) })),
     });
     shownC = normalizeProject(JSON.parse(await qc.openLocal(pathOf('ObrKop'))));
     const dk = JSON.parse(files.get(pathOf('ObrKop'))!) as Project;
@@ -1903,6 +1904,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     qc.changed();
     await qc.save();
     eq('… saved again: no new copy, the change written', [copies.length, (JSON.parse(files.get(pathOf('ObrKop'))!) as Project).blocks[1].text], [1, 'Y.']);
+    const copyRecs = (c: string | undefined) => ((JSON.parse(c ?? '{"blocks":[]}') as Project).mergeConflicts ?? []).filter((x) => x.kind === 'copy');
+    eq('#29: the image copy recorded once in the file (src file), in the open project, kept by the next save', [(savedC.mergeConflicts ?? []).filter((x) => x.kind === 'copy').map((x) => x.copy), copyRecs(files.get(pathOf('ObrKop'))).length, (shownC.mergeConflicts ?? []).filter((x) => x.kind === 'copy').length], [[{ file: 'ObrKop (konflikt)', src: 'file' }], 1, 1]);
     // The copy can't be saved either: nothing written, the base unchanged, unsaved with the reason
     const dk2 = JSON.parse(files.get(pathOf('ObrKop'))!) as Project;
     dk2.beatBoard.beats[0].image = 'data:image/png;base64,' + 'G'.repeat(300_000);
@@ -2013,6 +2016,190 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('K5: the record names who merged (the author on this device)', shownV.mergeConflicts?.[0]?.by, 'Jana');
   connectivity.report(false);
   await syncQueue.discard('drive-save', 'dV');
+  new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
+}
+
+// ==================================================================== #29: a conflict copy another device made is told, once
+{
+  /** The device starts keeping known copies at `since` (as after an update) – nothing known yet. */
+  const resetSeen = (since = '2000-01-01T00:00:00.000Z') => putDoc({ key: 'cseen', content: JSON.stringify({ since, ids: [] }) });
+  const mk = (blocks: [string, string][]) => {
+    const p = newProject(blocks.map(([id, text]) => ({ id, type: 'action' as const, text })));
+    p.meta.title = 'Film';
+    return p;
+  };
+  const V1 = mk([['c1', 'Společný začátek.'], ['c2', 'Druhý blok.'], ['c3', 'Třetí blok.']]);
+  // What device A uploaded with no base: its own version + the record of the copy it made of V1.
+  const fromA = mk([['c1', 'Společný začátek.'], ['ca', 'Nový blok od A.']]);
+  fromA.mergeConflicts = [{ id: 'mccopya29', state: 'open', kind: 'copy', copy: { file: 'Film (konflikt 1)', src: 'drive' }, at: new Date().toISOString() }];
+  let shownC = mk([]);
+  const noticesC: [string, number][] = [];
+  let verC = '2';
+  let onDriveC = JSON.stringify(fromA);
+  const ioC = { version: async () => verC, read: async () => onDriveC, upload: async (_i: string, c: string) => ((onDriveC = c), (verC = String(Number(verC) + 1)), { version: verC }) };
+  const qc = new ProjectStore({ project: () => shownC, changed() {}, setRev(rev) { shownC.rev = rev; }, applyMerged(_s, m) { shownC = m; }, mergeNotice: (t, n) => void noticesC.push([t, n]) }, ioC);
+  qc.set({ kind: 'drive', fileId: 'd29', folderId: null }, 'Film');
+  const deliver = async (snap: Project) => {
+    shownC = snap;
+    connectivity.report(true);
+    await syncQueue.enqueue('drive-save', 'd29', JSON.stringify(snap), true);
+    for (let i = 0; i < 5 && (await outbox('d29')).length; i++) await syncQueue.flush();
+    await wait(0);
+    await wait(0);
+    connectivity.report(false);
+  };
+  const copiesIn = (c: string) => ((JSON.parse(c) as Project).mergeConflicts ?? []).filter((x) => x.kind === 'copy').length;
+
+  // B2: device B only added a block; what A's version lacks is gone here – only in A's copy
+  await resetSeen();
+  await putDoc({ key: 'base:drive:uT:d29', content: JSON.stringify(V1), version: '1' });
+  await deliver(mk([['c1', 'Společný začátek.'], ['c2', 'Druhý blok.'], ['c3', 'Třetí blok.'], ['cb', 'Nový blok od B.']]));
+  const up1 = JSON.parse(onDriveC) as Project;
+  eq('#29 B2: merged as before – A\'s version + B\'s new block; the copy record once', [up1.blocks.map((b) => b.id), copiesIn(onDriveC)], [['c1', 'ca', 'cb'], 1]);
+  eq('#29 B2: one message naming the copy, never "both merged / nothing lost"; the bar stays (count > 0)', [noticesC.length, /„Film \(konflikt 1\)“/.test(noticesC[0]?.[0] ?? ''), /Google Disku vedle projektu/.test(noticesC[0]?.[0] ?? ''), /Obě verze byly sloučeny|nic se neztratilo/i.test(noticesC[0]?.[0] ?? ''), (noticesC[0]?.[1] ?? 0) > 0], [1, true, true, false, true]);
+
+  // Told once: a later merge (Drive changed again) doesn't name it again; opening it doesn't either
+  const later = JSON.parse(onDriveC) as Project;
+  later.blocks.push({ id: 'cz', type: 'action', text: 'Ještě jiné zařízení.' });
+  onDriveC = JSON.stringify(later);
+  verC = String(Number(verC) + 1);
+  const mine2 = JSON.parse(JSON.stringify(shownC)) as Project;
+  mine2.blocks.push({ id: 'cy', type: 'action', text: 'Další od B.' });
+  await deliver(mine2);
+  eq('#29: a later merge doesn\'t name the copy again', [noticesC.length, /konflikt 1/.test(noticesC[1]?.[0] ?? '')], [2, false]);
+  await qc.announceCopies(shownC);
+  eq('#29: … opening the project doesn\'t either', noticesC.length, 2);
+
+  // B1: B edited a block A's version lacks: it stays deleted, the message says so (not "yours kept")
+  noticesC.length = 0;
+  await resetSeen();
+  onDriveC = JSON.stringify(fromA);
+  verC = '20';
+  await putDoc({ key: 'base:drive:uT:d29', content: JSON.stringify(V1), version: '1' });
+  await deliver(mk([['c1', 'Společný začátek.'], ['c2', 'Druhý blok, upravený na B.'], ['c3', 'Třetí blok.']]));
+  const t1 = noticesC[0]?.[0] ?? '';
+  const up2 = JSON.parse(onDriveC) as Project;
+  eq('#29 B1: the edited block stays deleted, its text in a record', [up2.blocks.some((b) => b.id === 'c2'), (up2.mergeConflicts ?? []).some((c) => c.other === 'Druhý blok, upravený na B.')], [false, true]);
+  eq('#29 B1: the message: deleted by the other version, the copy named, no "yours kept", no marker', [noticesC.length, /druhá verze smazala/.test(t1), /konflikt 1/.test(t1), /zůstala vaše verze/.test(t1), /⟦/.test(t1)], [1, true, true, false, false]);
+
+  // Only the record arrives and nothing here changed: quiet (the badge shows it), not told later on opening
+  noticesC.length = 0;
+  await resetSeen();
+  const sameAsB = mk([['c1', 'Společný začátek.']]);
+  const withRec = JSON.parse(JSON.stringify(sameAsB)) as Project;
+  withRec.mergeConflicts = [{ id: 'mccopyq29', state: 'resolved', kind: 'copy', copy: { file: 'Tichá kopie', src: 'drive' }, at: new Date().toISOString() }];
+  onDriveC = JSON.stringify(withRec);
+  verC = '40';
+  await putDoc({ key: 'base:drive:uT:d29', content: JSON.stringify(sameAsB), version: '1' });
+  const bSame = JSON.parse(JSON.stringify(sameAsB)) as Project;
+  bSame.meta.title = 'Film 2';
+  await deliver(bSame);
+  eq('#29: only a copy record joined (nothing of this device gone): no message', noticesC.length, 0);
+  await qc.announceCopies(shownC);
+  eq('#29: … and not on opening either (known now)', noticesC.length, 0);
+
+  // Opening a project with a copy another device made (taken over without a merge shown here): told once
+  await resetSeen();
+  const opened = mk([['c1', 'X.']]);
+  opened.mergeConflicts = [
+    { id: 'mccopyo29', state: 'resolved', kind: 'copy', copy: { file: 'Otevřená kopie', src: 'shared' }, at: new Date().toISOString() },
+    { id: 'mcvalo29', state: 'open', kind: 'value', place: { col: 'blocks', item: 'c1', field: 'type' }, kept: '"a"', other: '"b"' },
+    { id: 'mcgone29', state: 'gone' },
+  ];
+  await qc.announceCopies(opened);
+  await qc.announceCopies(opened);
+  eq('#29 open: a copy this device doesn\'t know is told once (resolved too), where it is (a device copy)', [noticesC.length, /„Otevřená kopie“/.test(noticesC[0]?.[0] ?? ''), /v zařízení/.test(noticesC[0]?.[0] ?? ''), noticesC[0]?.[1]], [1, true, true, 1]);
+  // Records older than the device started keeping them (before the update): never told late
+  noticesC.length = 0;
+  await resetSeen(new Date().toISOString());
+  const old = mk([['c1', 'X.']]);
+  old.mergeConflicts = [{ id: 'mccopyold29', state: 'open', kind: 'copy', copy: { file: 'Stará', src: 'drive' }, at: new Date(Date.now() - 60_000).toISOString() }];
+  await qc.announceCopies(old);
+  eq('#29 open: a copy from before the device kept them: not told', noticesC.length, 0);
+  // No record of known copies yet (first start of this version): started now, the old copy not told
+  await deleteDocs('cseen');
+  await qc.announceCopies(old);
+  eq('#29 open: first start – started now, nothing told', [noticesC.length, !!(await getDoc('cseen'))], [0, true]);
+  // Started at the app's start: a copy another device makes later is told on the first opening that has it
+  await deleteDocs('cseen');
+  const { startCopyLog } = await import('../src/store');
+  await startCopyLog();
+  await wait(5);
+  const fresh = mk([['c1', 'X.']]);
+  fresh.mergeConflicts = [{ id: 'mccopyfresh29', state: 'open', kind: 'copy', copy: { file: 'Čerstvá', src: 'drive' }, at: new Date().toISOString() }];
+  await qc.announceCopies(fresh);
+  eq('#29 open: started at the start of the app – a later copy is told on the first opening', [noticesC.length, /„Čerstvá“/.test(noticesC[0]?.[0] ?? '')], [1, true]);
+  // Another project opened while reading the known copies: not told, not marked known
+  noticesC.length = 0;
+  await resetSeen();
+  const getRow2 = db.docs.get.bind(db.docs);
+  (db.docs as unknown as { get: unknown }).get = async (k: unknown) => {
+    const r = await getRow2(k as never);
+    if (k === 'cseen') qc.set({ kind: 'drive', fileId: 'd29other', folderId: null }, 'Jiný');
+    return r;
+  };
+  const pending = qc.announceCopies(opened);
+  await pending;
+  (db.docs as unknown as { get: unknown }).get = getRow2;
+  const ids2 = (JSON.parse((await getDoc('cseen'))?.content ?? '{}') as { ids?: string[] }).ids ?? [];
+  eq('#29 open: switched meanwhile – not told, still unknown (told when opened again)', [noticesC.length, ids2.includes('mccopyo29')], [0, false]);
+  qc.set({ kind: 'drive', fileId: 'd29', folderId: null }, 'Film');
+  // A merge bringing a copy this device already knows (told on opening before): not named again
+  noticesC.length = 0;
+  await putDoc({ key: 'cseen', content: JSON.stringify({ since: '2000-01-01T00:00:00.000Z', ids: ['mccopya29'] }) });
+  onDriveC = JSON.stringify(fromA);
+  verC = '60';
+  await putDoc({ key: 'base:drive:uT:d29', content: JSON.stringify(V1), version: '1' });
+  await deliver(mk([['c1', 'Společný začátek.'], ['c2', 'Druhý blok.'], ['c3', 'Třetí blok.'], ['cb', 'Nový blok od B.']]));
+  eq('#29: a copy this device knows is not named by a merge, and "nothing lost" is not said', [noticesC.length, /konflikt 1/.test(noticesC[0]?.[0] ?? ''), /Obě verze byly sloučeny\./.test(noticesC[0]?.[0] ?? ''), /nic se neztratilo/.test(noticesC[0]?.[0] ?? '')], [1, false, true, false]);
+  // The known copies can't be read (storage unusable): a merge still names the copy (never hidden), opening tells nothing (never repeated)
+  noticesC.length = 0;
+  const getRow = db.docs.get.bind(db.docs);
+  (db.docs as unknown as { get: unknown }).get = (k: unknown) => (k === 'cseen' ? Promise.reject(new Error('nedostupné')) : getRow(k as never));
+  onDriveC = JSON.stringify(fromA);
+  verC = '70';
+  await putDoc({ key: 'base:drive:uT:d29', content: JSON.stringify(V1), version: '1' });
+  await deliver(mk([['c1', 'Společný začátek.'], ['c2', 'Druhý blok.'], ['c3', 'Třetí blok.'], ['cb', 'Nový blok od B.']]));
+  await qc.announceCopies(opened);
+  (db.docs as unknown as { get: unknown }).get = getRow;
+  eq('#29: storage unusable – the merge names the copy, opening tells nothing', [noticesC.length, /konflikt 1/.test(noticesC[0]?.[0] ?? '')], [1, true]);
+  // A memory project (sample): nothing told
+  noticesC.length = 0;
+  await resetSeen();
+  qc.set({ kind: 'memory' }, 'Ukázka');
+  await qc.announceCopies(opened);
+  eq('#29 open: not for a project with no location', noticesC.length, 0);
+  await syncQueue.discard('drive-save', 'd29');
+  new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
+}
+
+// #29: device A (no base) makes the copy itself – told by its own dialog only, never again as "another device's"
+{
+  await putDoc({ key: 'cseen', content: JSON.stringify({ since: '2000-01-01T00:00:00.000Z', ids: [] }) });
+  const remoteA = JSON.stringify(projectNamed('Sam', 'Na Disku.'));
+  const mineA = projectNamed('Sam', 'Moje bez báze.');
+  let shownA = mineA;
+  const noticesA: string[] = [];
+  let verA = '2';
+  let onDriveA = remoteA;
+  const madeA: string[] = [];
+  const ioA = {
+    version: async () => verA,
+    read: async () => onDriveA,
+    upload: async (_i: string, c: string) => ((onDriveA = c), (verA = String(Number(verA) + 1)), { version: verA }),
+    copy: async (name: string) => (madeA.push(name), { name }),
+  };
+  const qa = new ProjectStore({ project: () => shownA, changed() {}, setRev(rev) { shownA.rev = rev; }, applyMerged(_s, m) { shownA = m; }, mergeNotice: (t) => void noticesA.push(t) }, ioA);
+  qa.set({ kind: 'drive', fileId: 'd29a', folderId: null }, 'Sam');
+  const d0 = dialogs.length;
+  connectivity.report(true);
+  await syncQueue.enqueue('drive-save', 'd29a', JSON.stringify(mineA), true);
+  for (let i = 0; i < 5 && (await outbox('d29a')).length; i++) await syncQueue.flush();
+  await wait(0);
+  connectivity.report(false);
+  await qa.announceCopies(normalizeProject(JSON.parse(onDriveA)));
+  eq('#29 A: the copy made, its record uploaded; one dialog, no bar, not told again on opening', [madeA.length, ((JSON.parse(onDriveA) as Project).mergeConflicts ?? []).filter((c) => c.kind === 'copy').length, dialogs.length - d0, noticesA.length], [1, 1, 1, 0]);
+  await syncQueue.discard('drive-save', 'd29a');
   new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
 }
 
@@ -2919,6 +3106,32 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#27: then saved as usual', [await A.store.save(), A.merges - merges, n(files.get(path), 'Normálně dál.')], [true, 0, 1]);
   }
   {
+    // #29: replacing a damaged file merges another instance's newer version that brings a copy another device made – told
+    await putDoc({ key: 'cseen', content: JSON.stringify({ since: '2000-01-01T00:00:00.000Z', ids: [] }) });
+    const A = win('D29R');
+    const asked: FileDamaged[] = [];
+    (A.store as unknown as { host: { fileDamaged: (d: FileDamaged) => void } }).host.fileDamaged = (d) => void asked.push(d);
+    const path = pathOf('Poskozeny29');
+    const good = JSON.stringify(projectNamed('Poskozeny29', 'Dobrá verze.'));
+    writeFile(path, good);
+    await openIn(A, path);
+    type(A, 'Psáno po pádu.');
+    writeFile(path, good.slice(0, good.length >> 1));
+    await A.store.save();
+    await wait(0);
+    // Another app instance on this device recorded a newer version: a block gone, a copy record added
+    const newer = JSON.parse(good) as Project;
+    newer.blocks = newer.blocks.filter((b) => b.id !== 'b2');
+    newer.blocks.push({ id: 'x29', type: 'action', text: 'Jiná instance.' });
+    newer.mergeConflicts = [{ id: 'mccopyr29', state: 'open', kind: 'copy', copy: { file: 'Poskozeny29 (konflikt)', src: 'drive' }, at: new Date().toISOString() }];
+    newer.rev = { updatedAt: Date.now() + 60_000, version: 99 };
+    await putDoc({ key: `base:local:${path}`, content: JSON.stringify(newer), version: 'jinde' });
+    const r = await A.store.replaceDamaged(asked[0]);
+    await wait(0);
+    await wait(0);
+    eq('#29 replace: merged (the other instance\'s block in), the copy named in the message', [r.kind, n(files.get(path), 'Jiná instance.'), A.notices.length, /„Poskozeny29 \(konflikt\)“/.test(A.notices[0] ?? '')], ['replaced', 1, 1, true]);
+  }
+  {
     // the same time of change (a coarse clock): the command finds the damage, not the merge
     const A = win('D27F');
     const asked: boolean[] = [];
@@ -2962,12 +3175,14 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     hostB.saveConflictCopy = undefined;
     const refused = await B.store.replaceDamaged(askedB[0].d).then((r) => r.kind, (e: Error) => e.message);
     eq('#27: no conflict copy possible -> nothing replaced', [/mění jinde/.test(refused), files.get(path) === cut], [true, true]);
-    hostB.saveConflictCopy = async (p) => (keptB.push(JSON.stringify(p)), true);
+    // Named (#29): the copy is recorded in the file that replaces the damaged one.
+    (hostB as unknown as { saveConflictCopy: (p: Project) => Promise<{ name: string; content: string }> }).saveConflictCopy = async (p) => (keptB.push(JSON.stringify(p)), { name: 'Pad (konflikt)', content: JSON.stringify(p) });
     type(B, 'Po pádu.');
     await B.store.save();
     await wait(0);
     const r = await B.store.replaceDamaged(askedB[askedB.length - 1].d);
     eq('#27: replaced with the backup; the device\'s other version kept as a conflict copy', [askedB.length, r.kind, n(files.get(path), 'Ze zálohy.'), keptB.length, n(keptB[0], 'Poslední dobrá.')], [2, 'replaced', 1, 1, 1]);
+    eq('#29: … the copy recorded in the replacing file (src file) and in the open project', [((JSON.parse(files.get(path)!) as Project).mergeConflicts ?? []).filter((c) => c.kind === 'copy').map((c) => c.copy), (B.shown.mergeConflicts ?? []).some((c) => c.kind === 'copy')], [[{ file: 'Pad (konflikt)', src: 'file' }], true]);
   }
   {
     // no good version known anywhere here: Save as only; another program's JSON: never offered
@@ -3072,6 +3287,40 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     A.store.changed();
     const ok = await A.store.save();
     eq('#27: an unreadable stored base -> the file\'s version kept as a conflict copy, then written', [ok, kept.length, n(kept[0], 'Jiná instance.'), n(files.get(path), 'Ze zálohy.')], [true, 1, 1, 1]);
+  }
+  {
+    // #29: a local file's conflict copy is recorded in the file written (src 'file'); another device using the file is told
+    const A = win('L29A', false);
+    (A.store as unknown as { host: { saveConflictCopy: (p: Project) => Promise<{ name: string; content: string }> } }).host.saveConflictCopy = async (p) => ({ name: 'Baze29 (konflikt)', content: JSON.stringify(p) });
+    const path = pathOf('Baze29');
+    dirs.add(`${ROOT}/Baze29`);
+    const other = projectNamed('Baze29', 'Jiná instance.');
+    writeFile(path, JSON.stringify(other));
+    await putDoc({ key: `base:local:${path}`, content: '{"bl', version: '1' });
+    const loc = { kind: 'local' as const, dir: `${ROOT}/Baze29`, file: 'Baze29.aidraft.json' };
+    A.store.set(loc, 'Baze29');
+    A.shown = projectNamed('Baze29', 'Ze zálohy.');
+    A.store.changed();
+    const ok = await A.store.save();
+    const recs = (c: string | undefined) => (c ? ((JSON.parse(c) as Project).mergeConflicts ?? []).filter((x) => x.kind === 'copy') : []);
+    eq('#29 local: the copy recorded in the file written (src file) and in the open project; no bar on this device', [ok, recs(files.get(path)).length, recs(files.get(path))[0]?.copy, (A.shown.mergeConflicts ?? []).some((c) => c.kind === 'copy'), A.notices.length], [true, 1, { file: 'Baze29 (konflikt)', src: 'file' }, true, 0]);
+    type(A, 'Další od A.');
+    await A.store.save();
+    eq('#29 local: the next save keeps the record', recs(files.get(path)).length, 1);
+    await A.store.announceCopies(A.shown);
+    eq('#29 local: made here – not told on opening', A.notices.length, 0);
+    // Another device: its base is the version before A wrote, it added a block; it merges A's file
+    await putDoc({ key: 'cseen', content: JSON.stringify({ since: '2000-01-01T00:00:00.000Z', ids: [] }) });
+    const B = win('L29B', false);
+    await putDoc({ key: `base:local:${path}`, content: JSON.stringify(other), version: 'jinde' });
+    B.store.set(loc, 'Baze29');
+    B.shown = JSON.parse(JSON.stringify(other)) as Project;
+    type(B, 'Od B.');
+    await B.store.save();
+    await wait(0);
+    await wait(0);
+    const tB = B.notices[0] ?? '';
+    eq('#29 local: the other device is told – the copy named, where it is, never "nothing lost"', [B.notices.length, /„Baze29 \(konflikt\)“/.test(tB), /v zařízení, kde vznikla/.test(tB), /nic se neztratilo/i.test(tB), n(files.get(path), 'Od B.'), recs(files.get(path)).length], [1, true, true, false, 1, 1]);
   }
   {
     // iPadOS (no command): the plugin path checks too – damaged reported, replacing -> Save as
