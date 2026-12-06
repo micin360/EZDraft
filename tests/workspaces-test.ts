@@ -341,6 +341,9 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('showView applies the remembered scene panel', /applyScenePanel\(layout\)/.test(show), true);
   eq('Ctrl+E switches like the switcher', /KeyE: \(\) => void switchWorkspace\(/.test(main), true);
   eq('Ctrl+P prints what is on screen (D-087)', /KeyP: cmdPrint\b/.test(main) === false && /printTarget\(layoutOf\(state\.view, state\.split\)\)/.test(main), true);
+  eq('Ctrl+P runs the workspace print outside the hub and dialogs', /if \(!c\.hubOpen && !c\.modalOpen\) cmdPrintHere\(\);/.test(main), true);
+  eq('a narrow window keeps the scene panel closed', /toggle\('sidebar-hidden', scenePanelNarrow \|\| getSetting\(key\) === 'closed'\)/.test(main), true);
+  eq('Esc closes ScriptNotes and the Rozpis scény', /closest\('#notes-panel, #breakdown-panel'\)/.test(main), true);
   eq('zoom keys ask the registry first', /zoomKeyStep\(e, layoutOf\(state\.view, state\.split\)\)/.test(main) && !/Equal: \(\) => stepZoom/.test(main), true);
   eq('↶ ↷ follow the registry', (main.match(/historyOwner\(layoutOf\(state\.view, state\.split\)\)/g) ?? []).length, 2);
   eq('the old hand-written switcher state is gone', /\$\('#btn-view-\w+'\)\.setAttribute\('aria-pressed'/.test(main), false);
