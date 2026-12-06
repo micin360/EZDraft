@@ -47,7 +47,7 @@ import { MenuItem, showContextMenu } from './contextmenu';
 import { getSetting } from './settings';
 import { askSelectLeave, dismissSelectLeave } from './settingsview';
 
-/** The canvas is locked (D-087 (4)): what it says and the way out it offers. */
+/** The canvas is locked (D-090 (4)): what it says and the way out it offers. */
 export interface CanvasLockInfo {
   text: string;
   action?: { label: string; run(): void };
@@ -59,7 +59,7 @@ export interface BoardHost {
   scenes(): SceneInfo[];
   readOnly(): boolean;
   /**
-   * Positions and types may not be changed now (D-087 (4)) – moving, typing, „Uspořádat“ and new cards
+   * Positions and types may not be changed now (D-090 (4)) – moving, typing, „Uspořádat“ and new cards
    * at a place are off; deleting and looking around stay. Null = not locked (always null when read-only).
    */
   canvasLock(): CanvasLockInfo | null;
@@ -164,7 +164,7 @@ export class CanvasView {
   /** The leaving question was asked since „Vybrat“ was turned on (asked at most once, D-067). */
   private selectAsked = false;
   private hintEl: HTMLElement;
-  /** Bar of the locked canvas (D-087 (4)). */
+  /** Bar of the locked canvas (D-090 (4)). */
   private lockEl: HTMLElement;
   private emptyEl: HTMLElement;
   private live: HTMLElement;
@@ -850,12 +850,12 @@ export class CanvasView {
     this.live.textContent = text;
   }
 
-  /** Positions and types may not be changed: read-only or the canvas locked (D-087 (4)). */
+  /** Positions and types may not be changed: read-only or the canvas locked (D-090 (4)). */
   private frozen(): boolean {
     return this.host.readOnly() || !!this.host.canvasLock();
   }
 
-  /** The bar of the locked canvas (D-087 (4)): drawn again only when its text changes. */
+  /** The bar of the locked canvas (D-090 (4)): drawn again only when its text changes. */
   private renderLock(lock: CanvasLockInfo | null) {
     const was = this.lockEl.dataset.text ?? '';
     const now = lock?.text ?? '';
@@ -966,7 +966,7 @@ export class CanvasView {
   private menu(x: number, y: number, hit: string | null) {
     const r = this.el.getBoundingClientRect();
     const ro = this.host.readOnly();
-    // Positions and types locked (D-087 (4)); deleting stays.
+    // Positions and types locked (D-090 (4)); deleting stays.
     const frozen = this.frozen();
     const sel = [...this.host.selection()];
     const items: MenuItem[] = [];

@@ -190,7 +190,7 @@ async function wroteFile(content: string) {
 }
 /** main.ts: !store.readOnly – false while another window of this device edits the project (D-071). */
 let mayOpenOwn = true;
-/** host.canvasLockChanged calls (D-087 (4)). */
+/** host.canvasLockChanged calls (D-090 (4)). */
 let lockCalls = 0;
 const host = {
   editor: { getBlocks: () => editorBlocks.map((b) => ({ ...b })), selectionInfo: () => null },
@@ -845,7 +845,7 @@ const EXPECT = () => ({
   await ctrl.leave();
 }
 
-// L1–L7 (D-087 (4)). The canvas of an own shared project's file without it is locked from the load
+// L1–L7 (D-090 (4)). The canvas of an own shared project's file without it is locked from the load
 // until the shared state of that load is shown; deciding by account, sharing and later loads
 {
   const pid = 'pL1';

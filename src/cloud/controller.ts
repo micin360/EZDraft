@@ -79,12 +79,12 @@ export interface CloudHost {
    * opened here as the owner (that window keeps the file and the shared copy in step). Missing = true.
    */
   mayOpenOwn?(): boolean;
-  /** `canvasLock()` changed (D-087 (4)). */
+  /** `canvasLock()` changed (D-090 (4)). */
   canvasLockChanged?(): void;
 }
 
 /**
- * Why the canvas of the open project may not be edited now (D-087 (4)): its file may hold only part of
+ * Why the canvas of the open project may not be edited now (D-090 (4)): its file may hold only part of
  * the shared canvas until the shared state is shown. 'signin' = nobody signed in, 'account' = another
  * account than the one sharing it, 'connect' = the shared state isn't shown yet (opening, offline, failed).
  */
@@ -342,7 +342,7 @@ export class CloudController {
     this.canvasLockChanged();
   }
 
-  /** Why the open project's canvas may not be edited now; null = it may (D-087 (4)). */
+  /** Why the open project's canvas may not be edited now; null = it may (D-090 (4)). */
   canvasLock(): CanvasLockWhy | null {
     const c = this.canvasLoad;
     if (!c || c.loads !== this.loads || this.canvasShownAt === this.loads) return null;
@@ -884,7 +884,7 @@ export class CloudController {
       }
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
-      // … and the complete shared canvas: it may be edited now (D-087 (4)).
+      // … and the complete shared canvas: it may be edited now (D-090 (4)).
       if (own && this.session === s && !this.remoteApplyFailed && this.belongs()) {
         this.canvasShownAt = this.loads;
         this.canvasLockChanged();
@@ -950,7 +950,7 @@ export class CloudController {
     if (!p.beatBoard.canvas.type) unknown.add('btype');
     this.markGen.set(pid, (this.markGen.get(pid) ?? 0) + 1);
     this.addMarks(pid, unknown);
-    // Locked at once – before any edit can make the section known but incomplete (D-087 (4)).
+    // Locked at once – before any edit can make the section known but incomplete (D-090 (4)).
     this.canvasLockChanged();
     this.markIO = this.markIO.then(async () => {
       for (const col of unknown) await putDoc({ key: canvasMarkKey(pid, col) });

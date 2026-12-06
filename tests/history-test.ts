@@ -260,7 +260,7 @@ function setup() {
   eq('applyEntries: no prototype keys, no orphans', [Object.keys(b.canvas.pos!), Object.keys(b.canvas.type!), ({} as Record<string, unknown>).x], [[], [], undefined]);
 }
 
-// D-087 (4): while the canvas is locked, a step changing a position or a type is refused and kept;
+// D-090 (4): while the canvas is locked, a step changing a position or a type is refused and kept;
 // steps without the canvas go through; once unlocked, the kept step can be undone
 {
   const { b, h, X, change, beat } = setup();

@@ -340,7 +340,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   // Per-user things that are not part of the shared document (board view …) come from local.
   const merged = a.read(local);
   // A canvas part neither side knows (both saved by a version without the canvas) stays unknown: the
-  // merge never turns it into a known but possibly incomplete one (D-087 (5), #31).
+  // merge never turns it into a known but possibly incomplete one (D-090 (5), #31).
   for (const part of ['pos', 'type'] as const) {
     if (!local.beatBoard.canvas?.[part] && !remote.beatBoard.canvas?.[part]) delete merged.beatBoard.canvas[part];
   }

@@ -116,7 +116,7 @@ base.meta.title = 'Film';
     eq('canvas merge: base without canvas + incomplete local + complete remote -> union, nothing lost', m.beatBoard.canvas, { pos: { x: { x: 90, y: 9 }, y: { x: 10, y: 10 } }, type: { x: 'note' } });
   }
   {
-    // D-087 (5): a canvas part neither side knows stays unknown (never a known, empty / incomplete one)
+    // D-090 (5): a canvas part neither side knows stays unknown (never a known, empty / incomplete one)
     const old = (p: Project, ...parts: ('pos' | 'type')[]) => {
       const c = clone(p);
       if (!parts.length) delete (c.beatBoard as { canvas?: unknown }).canvas;

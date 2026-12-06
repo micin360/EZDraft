@@ -311,7 +311,7 @@
 .cv-empty {
   top: 40%;
 }
-/* Locked canvas (D-087 (4)): a bar at the top, the reason in words (never colour alone) + a way out. */
+/* Locked canvas (D-090 (4)): a bar at the top, the reason in words (never colour alone) + a way out. */
 .cv-lock {
   position: absolute;
   z-index: 6;

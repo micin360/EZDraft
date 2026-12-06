@@ -566,7 +566,7 @@ let cloudReadOnly = false;
 /** Editing is being taken over here (the project is loaded again before anything can be typed). */
 let takingOver = false;
 
-/** What the locked canvas says and offers (D-087 (4)); null = not locked. */
+/** What the locked canvas says and offers (D-090 (4)); null = not locked. */
 function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
   const lead = 'Plátno je zamčené, dokud se nenačte sdílená verze projektu – kolegům se tak nepřepíšou pozice a typy kartiček.';
   const rest = 'Text kartiček, osu i mazání můžete používat dál.';
@@ -711,7 +711,7 @@ const cloud = new CloudController({
   saveCurrent: async (still) =>
     store.loc.kind !== 'memory' ? store.saveCurrent(still) : still() && !!writer.key() && (await writer.write()) && still(),
   mayOpenOwn: () => !store.readOnly,
-  // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-087 (4)).
+  // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
   // a local edit still saves after the usual 1.5 s).

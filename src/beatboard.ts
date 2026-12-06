@@ -136,7 +136,7 @@ export class BeatBoard {
   private noticeTimer = 0;
   private visible = false;
   private readOnly = false;
-  /** Positions and types of the canvas may not be changed now (D-087 (4)); null = they may. */
+  /** Positions and types of the canvas may not be changed now (D-090 (4)); null = they may. */
   private canvasLock: CanvasLockInfo | null = null;
   private pendingExternal = false;
   private scroll: HTMLElement | null = null;
@@ -258,7 +258,7 @@ export class BeatBoard {
   }
 
   /**
-   * The canvas is locked until the shared state is shown (D-087 (4)): positions and types stay as they
+   * The canvas is locked until the shared state is shown (D-090 (4)): positions and types stay as they
    * are; the timeline, texts and deleting stay. Kept over `load()` (the controller decides per load).
    */
   setCanvasLock(lock: CanvasLockInfo | null) {

@@ -101,7 +101,7 @@ export interface UndoResult {
   applied: number;
   /** Entries left alone because a collaborator changed them in the meantime. */
   skipped: number;
-  /** The step changes a frozen entry (the locked canvas, D-087 (4)): nothing applied, the step kept. */
+  /** The step changes a frozen entry (the locked canvas, D-090 (4)): nothing applied, the step kept. */
   refused?: boolean;
 }
 
