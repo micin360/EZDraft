@@ -2151,7 +2151,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   verC = '60';
   await putDoc({ key: 'base:drive:uT:d29', content: JSON.stringify(V1), version: '1' });
   await deliver(mk([['c1', 'Společný začátek.'], ['c2', 'Druhý blok.'], ['c3', 'Třetí blok.'], ['cb', 'Nový blok od B.']]));
-  eq('#29: a copy this device knows is not named by a merge', [noticesC.length, /konflikt 1/.test(noticesC[0]?.[0] ?? '')], [1, false]);
+  eq('#29: a copy this device knows is not named by a merge, and "nothing lost" is not said', [noticesC.length, /konflikt 1/.test(noticesC[0]?.[0] ?? ''), /Obě verze byly sloučeny\./.test(noticesC[0]?.[0] ?? ''), /nic se neztratilo/.test(noticesC[0]?.[0] ?? '')], [1, false, true, false]);
   // The known copies can't be read (storage unusable): a merge still names the copy (never hidden), opening tells nothing (never repeated)
   noticesC.length = 0;
   const getRow = db.docs.get.bind(db.docs);
@@ -3104,6 +3104,32 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const merges = A.merges;
     type(A, 'Normálně dál.');
     eq('#27: then saved as usual', [await A.store.save(), A.merges - merges, n(files.get(path), 'Normálně dál.')], [true, 0, 1]);
+  }
+  {
+    // #29: replacing a damaged file merges another instance's newer version that brings a copy another device made – told
+    await putDoc({ key: 'cseen', content: JSON.stringify({ since: '2000-01-01T00:00:00.000Z', ids: [] }) });
+    const A = win('D29R');
+    const asked: FileDamaged[] = [];
+    (A.store as unknown as { host: { fileDamaged: (d: FileDamaged) => void } }).host.fileDamaged = (d) => void asked.push(d);
+    const path = pathOf('Poskozeny29');
+    const good = JSON.stringify(projectNamed('Poskozeny29', 'Dobrá verze.'));
+    writeFile(path, good);
+    await openIn(A, path);
+    type(A, 'Psáno po pádu.');
+    writeFile(path, good.slice(0, good.length >> 1));
+    await A.store.save();
+    await wait(0);
+    // Another app instance on this device recorded a newer version: a block gone, a copy record added
+    const newer = JSON.parse(good) as Project;
+    newer.blocks = newer.blocks.filter((b) => b.id !== 'b2');
+    newer.blocks.push({ id: 'x29', type: 'action', text: 'Jiná instance.' });
+    newer.mergeConflicts = [{ id: 'mccopyr29', state: 'open', kind: 'copy', copy: { file: 'Poskozeny29 (konflikt)', src: 'drive' }, at: new Date().toISOString() }];
+    newer.rev = { updatedAt: Date.now() + 60_000, version: 99 };
+    await putDoc({ key: `base:local:${path}`, content: JSON.stringify(newer), version: 'jinde' });
+    const r = await A.store.replaceDamaged(asked[0]);
+    await wait(0);
+    await wait(0);
+    eq('#29 replace: merged (the other instance\'s block in), the copy named in the message', [r.kind, n(files.get(path), 'Jiná instance.'), A.notices.length, /„Poskozeny29 \(konflikt\)“/.test(A.notices[0] ?? '')], ['replaced', 1, 1, true]);
   }
   {
     // the same time of change (a coarse clock): the command finds the damage, not the merge
