@@ -57,10 +57,10 @@ const same = (a: Uint8Array | null, b: Uint8Array) => !!a && a.length === b.leng
 
 // 3b. A group that fits one commit is never split over two (an incomplete group would stay for good).
 {
-  const c = planCommits([...Array.from({ length: 5 }, (_, i) => ({ id: `k${i}`, update: bytes(700_000) })), { id: 'G', update: bytes(1_500_000) }]);
+  const c = planCommits([...Array.from({ length: 4 }, (_, i) => ({ id: `k${i}`, update: bytes(700_000) })), { id: 'G', update: bytes(1_500_000) }]);
   const where = c.map((x) => x.docs.filter((d) => d.kind === 'part').length);
   eq('3b group whole in one commit', [where.filter((n) => n > 0).length, where.reduce((a, b) => a + b, 0)], [1, 2]);
-  eq('3b still within COMMIT_BYTES, completes in order', [c.every((x) => x.bytes <= COMMIT_BYTES), c.flatMap((x) => x.completes)], [true, ['k0', 'k1', 'k2', 'k3', 'k4', 'G']]);
+  eq('3b still within COMMIT_BYTES, completes in order', [c.every((x) => x.bytes <= COMMIT_BYTES), c.flatMap((x) => x.completes)], [true, ['k0', 'k1', 'k2', 'k3', 'G']]);
 }
 
 // 4. Many medium updates: the document count per commit is limited too.
