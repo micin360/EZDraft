@@ -938,7 +938,8 @@ export function normalizeConflicts(raw: unknown): MergeConflict[] | undefined {
     if (x.onDevice === true) c.onDevice = true;
     if (isObj(x.copy)) {
       const file = short(x.copy.file);
-      if (file !== undefined) c.copy = { file, src: x.copy.src === 'shared' || x.copy.src === 'file' ? x.copy.src : 'drive' };
+      // A local file's copy is known by its id too (#29): an older version may have rewritten its source to 'drive'.
+      if (file !== undefined) c.copy = { file, src: x.copy.src === 'shared' || x.copy.src === 'file' ? x.copy.src : c.id.endsWith('-file') ? 'file' : 'drive' };
     }
     if (typeof x.at === 'string' && ISO_RE.test(x.at)) c.at = x.at;
     const by = short(x.by);

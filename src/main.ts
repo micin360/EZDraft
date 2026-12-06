@@ -341,12 +341,13 @@ $('#notice-close').addEventListener('click', () => hideNotice());
 /** The message after a merge as a bar (D-064): with conflicts it stays until closed, else 8 s. */
 let noticeTimer = 0;
 let noticeFilter: 'open' | 'all' = 'open';
+/** Messages waiting while one that stays is shown (#29): each shown after the one before is closed. */
+const noticeQueue: { text: string; conflicts: number; copies: number }[] = [];
 function showNotice(text: string, conflicts: number, copies = 0) {
-  // A message that stays (conflicts, a conflict copy) still showing: a passing one is added to it,
-  // never replaces it (#29: e.g. a copy told on opening, then a merge without conflicts).
-  if (!conflicts && !$('#notice').hidden && !$('#notice-show').hidden) {
-    const prev = $('#notice-text').textContent ?? '';
-    requestAnimationFrame(() => ($('#notice-text').textContent = `${prev} ${text}`));
+  // A message that stays (conflicts, a conflict copy) still showing: the next one waits until it is
+  // closed – never replaces it unread (e.g. a copy told on opening, then a merge).
+  if (!$('#notice').hidden && !$('#notice-show').hidden) {
+    noticeQueue.push({ text, conflicts, copies });
     return;
   }
   clearTimeout(noticeTimer);
@@ -360,6 +361,13 @@ function showNotice(text: string, conflicts: number, copies = 0) {
 function hideNotice() {
   clearTimeout(noticeTimer);
   $('#notice').hidden = true;
+  const next = noticeQueue.shift();
+  if (next) showNotice(next.text, next.conflicts, next.copies);
+}
+/** Another project: the messages of the previous one (shown and waiting) are dropped. */
+function dropNotices() {
+  noticeQueue.length = 0;
+  hideNotice();
 }
 
 /** Shows where a record is: the view, the element, the marker highlighted. */
@@ -1019,7 +1027,7 @@ function loadProject(p: Project) {
   writer.projectLoaded();
   restoredNote = null;
   // Another project: the merge message and the highlighted conflict belong to the previous one.
-  hideNotice();
+  dropNotices();
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
   conflictPanel.discardPending();

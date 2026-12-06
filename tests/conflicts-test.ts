@@ -69,6 +69,8 @@ const withList = (list: MergeConflict[] | undefined) => {
 {
   const f1 = fileCopyConflict('C:/Dokumenty/Film/Film.aidraft.json', 'Film (konflikt)', '{"a":1}');
   const back = normalizeConflicts([f1, { ...f1, id: 'mcother1', copy: { file: 'X', src: 'jinde' } }]);
+  const olderWrote = normalizeConflicts([{ ...f1, copy: { file: 'Film (konflikt)', src: 'drive' } }]);
+  eq('file copy record: the id ends "-file" (valid); a "drive" from an older version is read as file again', [f1.id.endsWith('-file'), normalizeConflicts([f1])?.length, olderWrote?.[0]?.copy?.src], [true, 1, 'file']);
   eq('file copy record: src file kept, the same content -> the same id; an unknown source -> drive', [back?.[0]?.copy, f1.id === fileCopyConflict('C:/Dokumenty/Film/Film.aidraft.json', 'Jiný název', '{"a":1}').id, f1.id === copyConflictId('drive', 'C:/Dokumenty/Film/Film.aidraft.json', 'x'), back?.[1]?.copy?.src], [{ file: 'Film (konflikt)', src: 'file' }, true, false, 'drive']);
   const list: MergeConflict[] = [
     { id: 'mcc1', state: 'open', kind: 'copy', copy: { file: 'A', src: 'drive' }, at: '2026-12-01T10:00:00.000Z' },

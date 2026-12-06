@@ -45,9 +45,13 @@ export function copyConflictId(src: 'drive' | 'shared' | 'file', key: string, ve
   return conflictId(['copy', src, key, version]);
 }
 
+/** Ends the id of a local file's copy record (generated ids never contain '-'). */
+export const FILE_COPY_SUFFIX = '-file';
+
 /** Record of a conflict copy of a local project file (the file's other version kept as its own project, #29). */
 export function fileCopyConflict(path: string, file: string, copyContent: string, by?: string): MergeConflict {
-  return { id: copyConflictId('file', path, valueHash(copyContent)), state: 'open', kind: 'copy', copy: { file, src: 'file' }, at: new Date().toISOString(), ...(by ? { by } : {}) };
+  // The id says it is a local file's copy: an older version that rewrites the source to 'drive' keeps the id (#29).
+  return { id: copyConflictId('file', path, valueHash(copyContent)) + FILE_COPY_SUFFIX, state: 'open', kind: 'copy', copy: { file, src: 'file' }, at: new Date().toISOString(), ...(by ? { by } : {}) };
 }
 
 /** Conflict copies a device already knows (#29): announced or made here; `since` = when it started keeping them. */
