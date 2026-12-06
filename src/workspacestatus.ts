@@ -1,5 +1,5 @@
 /**
- * The workspace part of the status bar (issue #85, D-087): a short summary for the workspaces whose
+ * The workspace part of the status bar (issue #85, D-088): a short summary for the workspaces whose
  * numbers are not the script's – Beat Board, Bible, Natáčení, Rozpočet. The Editor, the Nástěnka and
  * the Export show the script's own counters (pages, scenes, runtime). Pure: tested in Node.
  */

@@ -12,7 +12,7 @@ export type SelectLeave = 'ask' | 'off' | 'keep';
 export type SheetStart = 'remember' | 'low' | 'mid';
 /** Colour theme of the app UI (issue #81); the script page stays white in every theme. */
 export type ThemePref = 'system' | 'light' | 'dark';
-/** The scene panel per workspace (D-087): remembered on the device only. */
+/** The scene panel per workspace (D-088): remembered on the device only. */
 export type PanelState = 'open' | 'closed';
 
 interface Def<T> {
@@ -26,7 +26,7 @@ const oneOf =
   (raw: string): T | undefined =>
     (vals as string[]).includes(raw) ? (raw as T) : undefined;
 
-/** A workspace's content zoom (D-088): remembered on the device only. */
+/** A workspace's content zoom (D-089): remembered on the device only. */
 const zoom = (key: string) => ({ key, def: 1, parse: parseZoom, write: (v: number) => String(v) }) as Def<number>;
 const panel = (key: string) => ({ key, def: 'open', parse: oneOf<PanelState>('open', 'closed'), write: (v: PanelState) => v }) as Def<PanelState>;
 

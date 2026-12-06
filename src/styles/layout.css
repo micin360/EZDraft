@@ -116,14 +116,14 @@
 .bar-ctx > .spacer {
   flex: 1 0 var(--sp-2);
 }
-/* The views' own bars drawn into the context bar (D-087): one look, one row, scrolled with the bar.
+/* The views' own bars drawn into the context bar (D-088): one look, one row, scrolled with the bar.
    The modules keep building them; only the frame is shared. */
-/* 44 px controls on touch (D-088): the 48 px context bar keeps 2 px for the focus ring. */
+/* 44 px controls on touch (D-089): the 48 px context bar keeps 2 px for the focus ring. */
 @media (pointer: coarse) {
   .bar-ctx {
     padding-block: 2px;
   }
-  /* Small buttons in the panels reach the touch size too (D-088). */
+  /* Small buttons in the panels reach the touch size too (D-089). */
   .sn-chip,
   .sn-actions .btn {
     min-height: var(--ctl-h);
@@ -356,7 +356,7 @@ body.sidebar-hidden #sidebar {
   grid-column: 1;
   grid-row: 1;
 }
-/* The side panels share one frame (D-087): width, header, close button. */
+/* The side panels share one frame (D-088): width, header, close button. */
 #notes-panel,
 #breakdown-panel,
 #conflicts-panel {

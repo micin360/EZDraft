@@ -1,4 +1,4 @@
-// The workspace part of the status bar (issue #85, D-087): Beat Board, Bible, Natáčení and Rozpočet
+// The workspace part of the status bar (issue #85, D-088): Beat Board, Bible, Natáčení and Rozpočet
 // summarise their own data; the script layouts show the script counters (empty text here).
 import './offline-setup';
 import { newProject, type Block, type BibleEntity } from '../src/types';

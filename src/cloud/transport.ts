@@ -119,7 +119,7 @@ export function readPresence(id: string, x: unknown): Peer | null {
     photo: typeof d.photo === 'string' && d.photo.length <= 2_000 && PHOTO.test(d.photo) ? d.photo : null,
     color: typeof d.color === 'string' && PEER_COLORS.includes(d.color) ? d.color : colorFor(d.uid + id),
     cursor,
-    // Any workspace (D-086); an unknown one (a newer client) is shown as the Editor.
+    // Any workspace (D-087); an unknown one (a newer client) is shown as the Editor.
     view: isWorkspaceId(d.view) ? d.view : 'editor',
     // A time in the future would keep a presence that never expires: taken as none.
     at: typeof d.at === 'number' && Number.isFinite(d.at) && d.at <= Date.now() + 60_000 ? d.at : 0,

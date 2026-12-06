@@ -261,7 +261,7 @@ const stripboard = new Stripboard($('#schedule-view'), {
   exportPdf: (dayId) => exportSchedulePdf(dayId),
 }, $('#ctx-schedule'));
 
-/** The shooting schedule as PDF (its own button, Ctrl+P in the Natáčení, File → Export – D-086). */
+/** The shooting schedule as PDF (its own button, Ctrl+P in the Natáčení, File → Export – D-087). */
 function exportSchedulePdf(dayId?: string) {
   refresh();
   openScheduleExport(
@@ -938,7 +938,7 @@ function setDirty(d: boolean) {
 }
 
 let wsStatusQueued = false;
-/** The workspace summary in the status bar (Beat Board, Bible, Natáčení, Rozpočet – D-087), once a frame. */
+/** The workspace summary in the status bar (Beat Board, Bible, Natáčení, Rozpočet – D-088), once a frame. */
 function updateWorkspaceStatus() {
   if (wsStatusQueued) return;
   wsStatusQueued = true;
@@ -1373,7 +1373,7 @@ function loadPrintOptions(): PrintOptions {
   }
 }
 
-/** Ctrl+P: the PDF of what is on screen (D-086) – the schedule, the budget, otherwise the script. */
+/** Ctrl+P: the PDF of what is on screen (D-087) – the schedule, the budget, otherwise the script. */
 function cmdPrintHere() {
   const t = printTarget(layoutOf(state.view, state.split));
   if (t === 'schedule') exportSchedulePdf();
@@ -1543,7 +1543,7 @@ function applyWorkspaceTools(layout: Layout) {
   }
 }
 
-/** A workspace chosen by the user (switcher, Alt+1–7, Ctrl+E): the Bible may ask first (D-087). */
+/** A workspace chosen by the user (switcher, Alt+1–7, Ctrl+E): the Bible may ask first (D-088). */
 const switchWorkspace = workspaceSwitcher({
   current: () => state.view,
   bible: bibleView,
@@ -1551,7 +1551,7 @@ const switchWorkspace = workspaceSwitcher({
   restoreCaret: () => editor.restoreCaret(),
 });
 
-/** The scene panel as remembered for the workspace on this device (D-087). */
+/** The scene panel as remembered for the workspace on this device (D-088). */
 function applyScenePanel(layout: Layout) {
   const key = scenePanelSetting(layout);
   if (!key) return;
@@ -1717,7 +1717,7 @@ const stepZoom = (delta: number) => setZoom(Math.round((zoom + delta) * 10) / 10
   editorView.addEventListener('touchcancel', endPinch, { passive: true });
 }
 
-// ------------------------------------------------------------------ content zoom (D-088)
+// ------------------------------------------------------------------ content zoom (D-089)
 
 /**
  * Two fingers (or a touchpad pinch / Ctrl+wheel) zoom the content of the workspaces that have no zoom of
@@ -1834,7 +1834,7 @@ for (const dlg of Array.from(document.querySelectorAll<HTMLDialogElement>('dialo
 }
 
 window.addEventListener('keydown', (e) => {
-  // Esc in ScriptNotes or the Rozpis scény closes the panel (D-087; the Konflikty panel closes itself).
+  // Esc in ScriptNotes or the Rozpis scény closes the panel (D-088; the Konflikty panel closes itself).
   if (e.key === 'Escape' && !e.defaultPrevented && e.target instanceof Element && !keyContext(document, null).modalOpen) {
     const panel = e.target.closest('#notes-panel, #breakdown-panel');
     if (panel) {
@@ -1845,7 +1845,7 @@ window.addEventListener('keydown', (e) => {
       return;
     }
   }
-  // Alt+1–7 – workspaces (issue #83, D-081, D-086); never in fields, under the hub, a dialog or a menu.
+  // Alt+1–7 – workspaces (issue #83, D-081, D-087); never in fields, under the hub, a dialog or a menu.
   if (e.altKey && !e.defaultPrevented) {
     const ws = workspaceForKey(e, keyContext(document, e.target instanceof Element ? e.target : null));
     if (ws) {
@@ -1854,7 +1854,7 @@ window.addEventListener('keydown', (e) => {
       return;
     }
   }
-  // Ctrl/⌘ + = / − zoom the paper only where it is on screen (D-087); elsewhere the key stays free.
+  // Ctrl/⌘ + = / − zoom the paper only where it is on screen (D-088); elsewhere the key stays free.
   const zoomStep = zoomKeyStep(e, layoutOf(state.view, state.split));
   if (zoomStep !== null) {
     e.preventDefault();

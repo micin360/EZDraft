@@ -89,7 +89,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
 }
 
 {
-  // D-087: the scene panel per workspace, on the device only
+  // D-088: the scene panel per workspace, on the device only
   eq('scene panel: open by default in each workspace', [getSetting('scenePanelEditor'), getSetting('scenePanelBoard'), getSetting('scenePanelBeats')], ['open', 'open', 'open']);
   setSetting('scenePanelBoard', 'closed');
   eq('scene panel: each workspace under its own key', [localStorage.getItem('aidraft.scenePanel.board'), localStorage.getItem('aidraft.scenePanel.editor'), getSetting('scenePanelEditor')], ['closed', null, 'open']);

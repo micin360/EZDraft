@@ -108,7 +108,7 @@ export class BibleView {
   constructor(
     private root: HTMLElement,
     private host: BibleViewHost,
-    /** Where the view's own bar goes (a slot of the app's context bar – D-087); none = above the view. */
+    /** Where the view's own bar goes (a slot of the app's context bar – D-088); none = above the view. */
     bar?: HTMLElement,
   ) {
     root.classList.add('bible');

@@ -1,5 +1,5 @@
 /**
- * Zooming a workspace's content with two fingers or a touchpad pinch (issue #85, D-088): the page itself
+ * Zooming a workspace's content with two fingers or a touchpad pinch (issue #85, D-089): the page itself
  * never zooms (`user-scalable=no`), so the bars, panels and status bar keep their size; the content of
  * the workspace does. The Editor zooms its paper and the canvas its own view (their own code); the
  * Beat Board timeline its time scale; the rest scale with CSS `zoom`, remembered per workspace on the

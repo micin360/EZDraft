@@ -143,7 +143,7 @@ export class BeatBoard {
   constructor(
     private host: HTMLElement,
     private ev: BeatBoardEvents,
-    /** Where the view's own bar goes (a slot of the app's context bar – D-087); none = above the view. */
+    /** Where the view's own bar goes (a slot of the app's context bar – D-088); none = above the view. */
     private bar?: HTMLElement,
   ) {
     host.classList.add('bb');
@@ -554,7 +554,7 @@ export class BeatBoard {
     this.zoomTo(this.zoom() * f, anchorX);
   }
 
-  /** Two fingers on the timeline scale its time axis (D-088); the base is taken when the pinch starts. */
+  /** Two fingers on the timeline scale its time axis (D-089); the base is taken when the pinch starts. */
   private pinchBase = 1;
   private attachTimelinePinch() {
     attachPinch(this.timelineHost, {

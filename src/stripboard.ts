@@ -76,7 +76,7 @@ export class Stripboard {
   constructor(
     private root: HTMLElement,
     private host: StripboardHost,
-    /** Where the view's own bar goes (a slot of the app's context bar – D-087); none = above the view. */
+    /** Where the view's own bar goes (a slot of the app's context bar – D-088); none = above the view. */
     private bar?: HTMLElement,
   ) {
     root.classList.add('sched');
@@ -156,7 +156,7 @@ export class Stripboard {
     const planned = scenes.length - bank.length;
     let total = 0;
     for (const d of sched.days) for (const it of d.items) if (it.sceneId && byId.has(it.sceneId)) total += it.pageCountEighths ?? this.facts.get(it.sceneId)!.eighths;
-    // In the context bar the workspace name is in the switcher and the summary in the status bar (D-087).
+    // In the context bar the workspace name is in the switcher and the summary in the status bar (D-088).
     if (!this.bar) {
       top.append(
         h('strong', 'sched-title', 'Natáčecí plán'),

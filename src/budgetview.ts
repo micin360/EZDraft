@@ -48,7 +48,7 @@ export class BudgetView {
   constructor(
     private root: HTMLElement,
     private host: BudgetViewHost,
-    /** Where the view's own bar goes (a slot of the app's context bar – D-087); none = above the view. */
+    /** Where the view's own bar goes (a slot of the app's context bar – D-088); none = above the view. */
     private bar?: HTMLElement,
   ) {
     root.classList.add('budget');
@@ -105,7 +105,7 @@ export class BudgetView {
 
     // Top bar
     const top = h('div', 'budget-top');
-    // In the context bar the workspace name is in the switcher (D-087).
+    // In the context bar the workspace name is in the switcher (D-088).
     if (!this.bar) top.append(h('strong', 'sched-title', 'Rozpočet produkce'), h('span', 'spacer'));
     const curLabel = h('label', 'budget-cur');
     curLabel.append('Měna ');

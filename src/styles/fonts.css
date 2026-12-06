@@ -25,7 +25,7 @@
 
 
 /* Inter (SIL OFL 1.1, public/fonts/OFL-Inter.txt) – the UI font, bundled so every platform looks the
-   same and it works offline (D-088). Variable weight 400–700, Latin and Latin Extended (Czech). */
+   same and it works offline (D-089). Variable weight 400–700, Latin and Latin Extended (Czech). */
 @font-face {
   font-family: 'Inter';
   src: url('/fonts/Inter-latin-ext.woff2') format('woff2');

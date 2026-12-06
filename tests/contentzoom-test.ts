@@ -1,4 +1,4 @@
-// Zooming a workspace's content (issue #85, D-088): limits, stored values, two fingers and Ctrl+wheel,
+// Zooming a workspace's content (issue #85, D-089): limits, stored values, two fingers and Ctrl+wheel,
 // and gestures that belong to someone else (already handled, or starting in a field).
 import './offline-setup';
 import { attachPinch, clampZoom, parseZoom, pinchZoom, wheelZoom, ZOOM_MAX, ZOOM_MIN } from '../src/contentzoom';
@@ -81,7 +81,7 @@ storageChanged('aidraft.zoom.budget');
 eq('an impossible stored zoom -> 100 %', getSetting('zoomBudget'), 1);
 localStorage.removeItem('aidraft.zoom.budget');
 
-// The page itself never zooms: the bars keep their size, the content zooms (D-088).
+// The page itself never zooms: the bars keep their size, the content zooms (D-089).
 const vp = /<meta name="viewport" content="([^"]+)"/.exec(readProjectFile('index.html'))?.[1] ?? '';
 eq('viewport: the page does not zoom', /user-scalable=no/.test(vp) && /maximum-scale=1(,|$)/.test(vp), true);
 const main = readProjectFile('src/main.ts');

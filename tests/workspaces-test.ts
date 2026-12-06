@@ -1,4 +1,4 @@
-// Workspaces (issue #83, #85, D-081, D-086, D-087): the registry of the seven workspaces, the tool table
+// Workspaces (issue #83, #85, D-081, D-087, D-088): the registry of the seven workspaces, the tool table
 // per layout, Alt+1–7, Ctrl+P / zoom per layout, leaving the Bible, applying the table to elements, and
 // that index.html, the registry and main.ts agree.
 import './offline-setup';
@@ -56,13 +56,13 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   );
 }
 
-// ---- what each layout shows, prints and zooms (#85, D-086, D-087)
+// ---- what each layout shows, prints and zooms (#85, D-087, D-088)
 {
   const shown = (l: Layout) => panesFor(l).filter((p) => p.visible).map((p) => p.pane);
   eq('panes per layout', LAYOUTS.map(shown), [
     ['editor-view'], ['board-view'], ['beat-view'], ['editor-view', 'beat-view'], ['bible-view'], ['schedule-view'], ['budget-view'], ['export-view'],
   ]);
-  eq('the scene panel is remembered per workspace that has it (D-087)', LAYOUTS.map(scenePanelSetting), [
+  eq('the scene panel is remembered per workspace that has it (D-088)', LAYOUTS.map(scenePanelSetting), [
     'scenePanelEditor', 'scenePanelBoard', 'scenePanelBeats', 'scenePanelBeats', null, null, null, null,
   ]);
   eq('every pane is named once', new Set(panesFor('editor').map((p) => p.pane)).size, WORKSPACES.length);
@@ -103,7 +103,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   ], [true, true, true, true]);
 }
 
-// ---- leaving the Bible and switching (#85, D-087)
+// ---- leaving the Bible and switching (#85, D-088)
 {
   const guard = (dirty: boolean, answer: boolean) => {
     const g = { asked: 0, isDirty: () => dirty, confirmLeave: async () => (g.asked++, answer) };
@@ -195,7 +195,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     eq(`tool "${t.id}" per layout`, LAYOUTS.map((l) => code(t.id, l)).join(' '), table[t.id].trim());
   }
   eq('global bar always visible', LAYOUTS.every((l) => barVisible('global', l)), true);
-  eq('context bar where it has a tool (the views draw theirs into it – D-087)', LAYOUTS.filter((l) => barVisible('context', l)), ['editor', 'beats', 'beats+script', 'bible', 'schedule', 'budget']);
+  eq('context bar where it has a tool (the views draw theirs into it – D-088)', LAYOUTS.filter((l) => barVisible('context', l)), ['editor', 'beats', 'beats+script', 'bible', 'schedule', 'budget']);
   eq('the status bar shows something everywhere', LAYOUTS.every((l) => barVisible('status', l)), true);
 }
 
@@ -340,7 +340,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('the panel button and Ctrl+\ toggle the remembered scene panel', /sidebar: \(\) => toggleScenePanel\(\)/.test(main) && /Backslash: \(\) => toggleScenePanel\(\)/.test(main) && !/classList\.toggle\('sidebar-hidden'\)\s*,/.test(main), true);
   eq('showView applies the remembered scene panel', /applyScenePanel\(layout\)/.test(show), true);
   eq('Ctrl+E switches like the switcher', /KeyE: \(\) => void switchWorkspace\(/.test(main), true);
-  eq('Ctrl+P prints what is on screen (D-086)', /KeyP: cmdPrint\b/.test(main) === false && /printTarget\(layoutOf\(state\.view, state\.split\)\)/.test(main), true);
+  eq('Ctrl+P prints what is on screen (D-087)', /KeyP: cmdPrint\b/.test(main) === false && /printTarget\(layoutOf\(state\.view, state\.split\)\)/.test(main), true);
   eq('zoom keys ask the registry first', /zoomKeyStep\(e, layoutOf\(state\.view, state\.split\)\)/.test(main) && !/Equal: \(\) => stepZoom/.test(main), true);
   eq('↶ ↷ follow the registry', (main.match(/historyOwner\(layoutOf\(state\.view, state\.split\)\)/g) ?? []).length, 2);
   eq('the old hand-written switcher state is gone', /\$\('#btn-view-\w+'\)\.setAttribute\('aria-pressed'/.test(main), false);
