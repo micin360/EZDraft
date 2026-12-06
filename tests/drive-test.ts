@@ -392,7 +392,9 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
     const byId = /^\/drive\/v3\/files\/([^/]+)$/.exec(u.pathname)?.[1];
     if (init.method === undefined && byId) {
       const it = drive.find((i) => i.id === byId);
-      return it ? json({ ...it, modifiedTime: '', version: '1' }) : json({ error: { message: 'not found' } }, 404);
+      if (!it) return json({ error: { message: 'not found' } }, 404);
+      const sum = it.content === undefined ? undefined : Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(it.content))).toString('hex');
+      return json({ ...it, modifiedTime: '', version: '1', ...(sum ? { sha256Checksum: sum } : {}) });
     }
     if (q.includes("name='AIDraft'")) return json({ files: [{ id: 'root1' }] });
     const tag = /key='aidraftTag' and value='([^']*)'/.exec(q)?.[1];
@@ -583,32 +585,45 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   }
 
   // Tried again by hand with the IDs of an unfinished call: its folder and file are taken over (no
-  // "(2)") and the file gets this call's content (the earlier one may be older)
-  {
+  // "(2)") and the file gets this call's content – only while it holds what that call sent
+  const handHang = (on: () => boolean): Handler => async (url, init) => {
+    const u = new URL(url);
+    if (on() && init.method === 'POST' && u.searchParams.get('uploadType') === 'multipart') {
+      const res = await h0(url, init);
+      if (res.status === 200) return hangs(url, init); // made, the answer lost
+      return res;
+    }
+    if (on() && init.method === undefined && /^\/drive\/v3\/files\/[^/]+$/.test(u.pathname) && !u.pathname.endsWith('generateIds')) return hangs(url, init);
+    return h0(url, init);
+  };
+  for (const edited of [false, true]) {
     const b0 = drive.length;
     let hang = true;
     let given: { folder: string; file: string } | undefined;
-    handler = async (url, init) => {
-      const u = new URL(url);
-      if (hang && init.method === 'POST' && u.searchParams.get('uploadType') === 'multipart') {
-        const res = await h0(url, init);
-        if (res.status === 200) return hangs(url, init); // made, the answer lost
-        return res;
-      }
-      if (hang && init.method === undefined && /^\/drive\/v3\/files\/[^/]+$/.test(u.pathname) && !u.pathname.endsWith('generateIds')) return hangs(url, init);
-      return h0(url, init);
-    };
-    const first = await outcome(createDriveProject('Ruční', '{"v":1}', undefined, { onIds: (ids) => (given = ids) }));
+    const sums: string[] = [];
+    handler = handHang(() => hang);
+    const name = edited ? 'Upravená' : 'Ruční';
+    const first = await outcome(
+      createDriveProject(name, '{"v":1}', undefined, {
+        onPending: (ids, sum) => {
+          given = ids;
+          sums.push(sum);
+        },
+      }),
+    );
     hang = false;
-    const again = await createDriveProject('Ruční', '{"v":2}', undefined, { ids: given });
+    // Opened and edited elsewhere meanwhile: no longer what the attempt sent
+    const made = drive.find((i) => i.id === given?.file);
+    if (edited && made) made.content = '{"v":"elsewhere"}';
+    const again = await createDriveProject(name, '{"v":2}', undefined, { ids: given, known: sums });
     const mine = drive.slice(b0);
-    eq('create by hand: the earlier folder and file taken over, with this content', [
-      first.kind,
-      mine.map((i) => `${i.folder ? 'folder' : 'file'} ${i.name}`),
-      again.name,
-      again.file.id === given?.file,
-      mine.find((i) => !i.folder)?.content,
-    ], ['timeout', ['folder Ruční', 'file Ruční.aidraft.json'], 'Ruční', true, '{"v":2}']);
+    eq(
+      edited ? 'create by hand: the earlier file changed meanwhile – untouched, a new "(2)" instead' : 'create by hand: the earlier folder and file taken over, with this content',
+      [first.kind, mine.map((i) => `${i.folder ? 'folder' : 'file'} ${i.name} ${i.content ?? ''}`.trim()), again.name, again.file.id === given?.file],
+      edited
+        ? ['timeout', [`folder ${name}`, `file ${name}.aidraft.json {"v":"elsewhere"}`, `folder ${name} (2)`, `file ${name} (2).aidraft.json {"v":2}`], `${name} (2)`, false]
+        : ['timeout', [`folder ${name}`, `file ${name}.aidraft.json {"v":2}`], name, true],
+    );
   }
   handler = h0;
 }

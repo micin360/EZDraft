@@ -3375,21 +3375,28 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
 // that attempt's generated IDs – what it made on Drive is taken over, no second "<name> (2)"
 {
   const { DriveTimeout, DriveError } = await import('../src/cloud/drive');
-  type Reuse = { ids?: { folder: string; file: string }; onIds?: (ids: { folder: string; file: string }) => unknown };
-  const seen: (Reuse['ids'] | undefined)[] = [];
-  let outcome: 'timeout' | 'offline' | 'refused' | 'ok' = 'timeout';
+  type Ids = { folder: string; file: string };
+  type Reuse = { ids?: Ids; known?: string[]; onPending?: (ids: Ids, sum: string) => unknown };
+  const seen: { file: string; known: string[] }[] = [];
+  let outcome: 'timeout' | 'offline' | 'refused' | 'gone' | 'ok' = 'timeout';
   let n = 0;
+  let gate: Promise<void> | null = null;
+  const order: string[] = [];
   const io = {
     version: async () => '1',
     read: async () => '{}',
     upload: async () => ({ version: '1' }),
-    create: async (name: string, _c: string, _t?: string, reuse: Reuse = {}) => {
-      seen.push(reuse.ids);
+    create: async (name: string, content: string, _t?: string, reuse: Reuse = {}) => {
+      order.push(`start ${name}`);
+      seen.push({ file: reuse.ids?.file ?? 'new', known: reuse.known ?? [] });
       const ids = reuse.ids ?? { folder: `cf${++n}`, file: `cp${n}` };
-      if (!reuse.ids) await reuse.onIds?.(ids);
+      await reuse.onPending?.(ids, `sum:${content.length}:${n}`);
+      if (gate) await gate;
+      order.push(`end ${name}`);
       if (outcome === 'timeout') throw new DriveTimeout(60_000);
       if (outcome === 'offline') throw new Error('Failed to fetch');
       if (outcome === 'refused') throw new DriveError('403', 403);
+      if (outcome === 'gone') throw new DriveError('zmizel', 409);
       return { file: { id: ids.file, version: '1' }, folderId: ids.folder, name };
     },
   };
@@ -3401,30 +3408,55 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const a = await fail(qc.createDrive('Ručně'));
   outcome = 'offline';
   const b = await fail(qc.createDrive('Ručně'));
+  outcome = 'refused';
+  const b2 = await fail(qc.createDrive('Ručně'));
   outcome = 'ok';
   const c = await fail(qc.createDrive('Ručně'));
-  eq('create by hand: the unfinished attempt\'s IDs are used again until it succeeds, then forgotten', [
+  eq("create by hand: the unfinished attempt's IDs (and what its attempts sent) used again until it succeeds, then forgotten", [
     a,
     b,
+    b2,
     c,
-    seen.map((s) => s?.file ?? 'new'),
+    seen.map((s) => `${s.file}/${s.known.length}`),
     await pend(),
-  ], ['DriveTimeout', 'Error', 'ok', ['new', 'cp1', 'cp1'], undefined]);
+  ], ['DriveTimeout', 'Error', 'DriveError', 'ok', ['new/0', 'cp1/1', 'cp1/2', 'cp1/3'], undefined]);
 
-  // Another name, a refusal, or a day later: new IDs
+  // Another name, IDs gone on Drive (409), a day later, or a file this device knows: new IDs
   seen.length = 0;
   outcome = 'timeout';
   await fail(qc.createDrive('Ručně'));
   await fail(qc.createDrive('Jiný název'));
-  outcome = 'refused';
+  outcome = 'gone';
   await fail(qc.createDrive('Jiný název'));
-  const afterRefusal = await pend();
+  const afterGone = await pend();
   outcome = 'timeout';
   await fail(qc.createDrive('Starý'));
   const old = JSON.parse((await pend()) ?? '{}') as { at: number };
   await putDoc({ key: 'pending:drive:uT', content: JSON.stringify({ ...old, at: Date.now() - 25 * 3600_000 }) });
   await fail(qc.createDrive('Starý'));
-  eq('create by hand: another name, after a refusal, or a day later -> new IDs', [seen.map((s) => s?.file ?? 'new'), afterRefusal], [['new', 'new', 'cp3', 'new', 'new'], undefined]);
+  const known = (JSON.parse((await pend()) ?? '{}') as { ids: Ids }).ids.file;
+  await putDoc({ key: `cache:drive:uT:${known}`, content: '{}' });
+  await fail(qc.createDrive('Starý'));
+  eq('create by hand: another name, IDs gone, a day later, or a file known here -> new IDs', [seen.map((s) => s.file), afterGone], [['new', 'new', 'cp3', 'new', 'new', 'new'], undefined]);
+  await deleteDocs('pending:drive:uT', `cache:drive:uT:${known}`);
+
+  // Two windows creating at once: one after the other (the second never runs on the first's IDs mid-way)
+  const lh = new FakeLockHub();
+  const lb = new FakeBusHub();
+  const w1 = new ProjectStore({ project: () => P, changed() {}, setRev() {}, applyMerged() {} }, io, { locks: new ProjectLocks(lh.client('c1'), lb.client('c1')) });
+  const w2 = new ProjectStore({ project: () => P, changed() {}, setRev() {}, applyMerged() {} }, io, { locks: new ProjectLocks(lh.client('c2'), lb.client('c2')) });
+  order.length = 0;
+  outcome = 'ok';
+  let open!: () => void;
+  gate = new Promise<void>((r) => (open = r));
+  const p1 = fail(w1.createDrive('Okna'));
+  await new Promise((r) => setTimeout(r, 30));
+  const p2 = fail(w2.createDrive('Okna'));
+  await new Promise((r) => setTimeout(r, 30));
+  const during = [...order];
+  open();
+  gate = null;
+  eq('create: two windows – the second starts only after the first ends', [during, await p1, await p2, order], [['start Okna'], 'ok', 'ok', ['start Okna', 'end Okna', 'start Okna', 'end Okna']]);
   await deleteDocs('pending:drive:uT');
 }
 

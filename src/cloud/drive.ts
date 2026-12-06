@@ -349,27 +349,50 @@ export async function createDriveProject(
   reuse: CreateReuse = {},
 ): Promise<{ file: DriveFile; folderId: string; name: string }> {
   const same = sameAccount();
+  const sum = await sha256(content);
   let ids = reuse.ids;
-  // IDs of an earlier call (tried again by hand): what it made may hold older content – overwritten.
-  const earlier = !!ids;
+  // IDs of an earlier call (tried again by hand): its file is overwritten only while it holds what an
+  // attempt of ours sent (`known`); changed since (opened, edited elsewhere) -> new IDs, "<name> (2)".
+  let earlier = !!ids;
+  let noted = false;
   for (let i = 1; ; i++) {
     try {
-      if (!ids) {
-        ids = await newIds();
-        await reuse.onIds?.(ids);
+      if (!ids) ids = await newIds();
+      if (!noted) {
+        await reuse.onPending?.(ids, sum);
+        noted = true;
       }
-      return await createOnce(name, content, tag, same, ids, earlier);
+      return await createOnce(name, content, tag, same, ids, earlier ? (reuse.known ?? []) : null);
     } catch (e) {
+      if (e instanceof NotOurs) {
+        ids = undefined;
+        earlier = false;
+        noted = false;
+        i--; // not a failed attempt
+        continue;
+      }
       if (!(e instanceof DriveTimeout) || i >= CREATE_TRIES) throw e;
     }
   }
+}
+
+/** The earlier call's file holds something none of its attempts sent: not ours to overwrite. */
+class NotOurs extends Error {}
+
+/** SHA-256 (hex) of the UTF-8 content, as Drive's `sha256Checksum`. */
+async function sha256(s: string): Promise<string> {
+  const d = await crypto.subtle.digest('SHA-256', encode(s) as Uint8Array<ArrayBuffer>);
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 const CREATE_TRIES = 3;
 
 export type DriveIds = { folder: string; file: string };
 type Ids = DriveIds;
-/** `ids`: an earlier, unfinished call's IDs (its folder and file are taken over); `onIds`: new IDs are given (kept until done). */
-export type CreateReuse = { ids?: DriveIds; onIds?: (ids: DriveIds) => unknown };
+/**
+ * `ids`: an earlier, unfinished call's IDs (its folder and file are taken over); `known`: SHA-256 of what
+ * its attempts sent; `onPending`: the IDs this call uses and its content's SHA-256 (kept until done).
+ */
+export type CreateReuse = { ids?: DriveIds; known?: string[]; onPending?: (ids: DriveIds, sum: string) => unknown };
 async function newIds(): Promise<Ids> {
   const r = await gfetch(`${API}/files/generateIds?count=2&space=drive&type=files`, {}, json<{ ids?: string[] }>);
   const [folder, file] = r.ids ?? [];
@@ -388,13 +411,13 @@ async function taken<T>(make: () => Promise<T>, existing: () => Promise<T>): Pro
 }
 
 /** What an earlier attempt created under a generated ID – only when it is still where it was made. */
-async function takenOver(id: string, parent: string): Promise<DriveFile> {
-  const f = await gfetch(`${API}/files/${id}?fields=${FIELDS},trashed`, {}, json<DriveFile & { trashed?: boolean }>);
+async function takenOver(id: string, parent: string): Promise<DriveFile & { sha256Checksum?: string }> {
+  const f = await gfetch(`${API}/files/${id}?fields=${FIELDS},trashed,sha256Checksum`, {}, json<DriveFile & { trashed?: boolean; sha256Checksum?: string }>);
   if (f.trashed || !f.parents?.includes(parent)) throw new DriveError('Google Disk: rozpracovaný projekt mezitím zmizel – zkusí se to znovu.', 409);
   return f;
 }
 
-async function createOnce(name: string, content: string, tag: string | undefined, same: () => void, ids: Ids, earlier = false): Promise<{ file: DriveFile; folderId: string; name: string }> {
+async function createOnce(name: string, content: string, tag: string | undefined, same: () => void, ids: Ids, known: string[] | null = null): Promise<{ file: DriveFile; folderId: string; name: string }> {
   same();
   const root = await rootFolderId();
   const mark: Record<string, string> = tag ? { aidraftTag: tag } : {};
@@ -427,7 +450,8 @@ async function createOnce(name: string, content: string, tag: string | undefined
     () => (n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files?fields=${FIELDS}`, 'POST', meta, content, simple) : simple()),
     async () => {
       const f = await takenOver(ids.file, folderId);
-      if (!earlier) return f; // this call's content
+      if (!known) return f; // this call's content
+      if (!f.sha256Checksum || !known.includes(f.sha256Checksum)) throw new NotOurs();
       same();
       return updateDriveProject(f.id, content);
     },

@@ -19,8 +19,8 @@ import {
   createDriveProject,
   type CreateReuse,
   type DriveIds,
+  DriveError,
   DriveGone,
-  DriveTimeout,
   driveFileVersion,
   PROJECT_EXT,
   readDriveContent,
@@ -33,7 +33,6 @@ import { workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
 import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc } from './local/db';
 import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
-import { isNetworkError } from './local/connectivity';
 import type { QueueItem } from './local/db';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
@@ -217,11 +216,11 @@ const DRIVE_IO_WAIT_MS = 60_000;
 /** An unfinished creation of a Drive project (its generated IDs), per account; reused for a day. */
 const drivePendingKey = (uid: string) => `pending:drive:${uid}`;
 const PENDING_CREATE_MS = 24 * 3600_000;
-function parsePending(row: { content?: string } | undefined): { name: string; ids: DriveIds; at: number } | null {
+function parsePending(row: { content?: string } | undefined): { name: string; ids: DriveIds; at: number; sums: string[] } | null {
   try {
-    const p = row?.content ? (JSON.parse(row.content) as { name?: unknown; ids?: { folder?: unknown; file?: unknown }; at?: unknown }) : null;
+    const p = row?.content ? (JSON.parse(row.content) as { name?: unknown; ids?: { folder?: unknown; file?: unknown }; at?: unknown; sums?: unknown }) : null;
     return p && typeof p.name === 'string' && typeof p.at === 'number' && typeof p.ids?.folder === 'string' && typeof p.ids.file === 'string'
-      ? { name: p.name, ids: { folder: p.ids.folder, file: p.ids.file }, at: p.at }
+      ? { name: p.name, ids: { folder: p.ids.folder, file: p.ids.file }, at: p.at, sums: Array.isArray(p.sums) ? p.sums.filter((x): x is string => typeof x === 'string') : [] }
       : null;
   } catch {
     return null;
@@ -1719,22 +1718,39 @@ export class ProjectStore {
     if (!uid) throw new Error('Pro projekt na Google Disku se přihlaste účtem Google.');
     // An earlier attempt under this name that did not finish (timed out, offline): its IDs again, so
     // what it made on Drive is taken over instead of a second "<name> (2)" (D-082).
+    // Drive itself overwrites the earlier file only while it holds what those attempts sent.
     const clean = sanitizeName(name);
     const pendingKey = drivePendingKey(uid);
-    const pending = parsePending(await getDoc(pendingKey));
-    const ids = pending && pending.name === clean && Date.now() - pending.at < PENDING_CREATE_MS ? pending.ids : undefined;
-    let r: Awaited<ReturnType<NonNullable<DriveIO['create']>>>;
-    try {
-      r = await (this.driveIO.create ?? createDriveProject)(clean, content, undefined, {
-        ids,
-        onIds: (got: DriveIds) => putDoc({ key: pendingKey, content: JSON.stringify({ name: clean, ids: got, at: Date.now() }) }),
-      });
-    } catch (e) {
-      // Kept only while Drive may have made something (no answer); a refusal starts afresh next time.
-      if (!(e instanceof DriveTimeout) && !isNetworkError(e)) await deleteDocs(pendingKey);
-      throw e;
-    }
-    await deleteDocs(pendingKey);
+    const create = async () => {
+      const pending = parsePending(await getDoc(pendingKey));
+      let reuse = pending && pending.name === clean && Date.now() - pending.at < PENDING_CREATE_MS ? pending : null;
+      // A file this device knows (opened, saved, queued) is never taken over.
+      if (reuse && ((await getDoc(driveBaseKey(uid, reuse.ids.file))) || (await getDoc(driveCacheKey(uid, reuse.ids.file))))) reuse = null;
+      if (currentAccount() !== uid) throw new StaleOpen();
+      try {
+        const made = await (this.driveIO.create ?? createDriveProject)(clean, content, undefined, {
+          ids: reuse?.ids,
+          known: reuse?.sums ?? [],
+          onPending: async (got: DriveIds, sum: string) => {
+            if (currentAccount() !== uid) return;
+            const sums = reuse && got.file === reuse.ids.file ? reuse.sums : [];
+            await putDoc({ key: pendingKey, content: JSON.stringify({ name: clean, ids: got, at: Date.now(), sums: [...sums, sum].slice(-8) }) });
+          },
+        });
+        await deleteDocs(pendingKey);
+        return made;
+      } catch (e) {
+        // IDs no longer usable (gone, trashed): forgotten; any other failure keeps them (Drive may have made something).
+        if (e instanceof DriveError && (e.status === 404 || e.status === 409)) await deleteDocs(pendingKey);
+        throw e;
+      }
+    };
+    // One creation at a time per account across windows: never two windows on one earlier attempt's IDs.
+    const r = this.locks
+      ? await this.locks.withIo(`create:drive:${uid}`, create, this.driveIoWaitMs).catch((e: unknown) => {
+          throw e instanceof IoBusy ? new Error('Jiné okno právě vytváří projekt na Google Disku – zkuste to znovu.') : e;
+        })
+      : await create();
     await putDoc({ key: driveBaseKey(uid, r.file.id), content, version: r.file.version ?? '' });
     await putDoc({ key: driveCacheKey(uid, r.file.id), content });
     // A new file: nobody else edits it (D-071).
