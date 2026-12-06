@@ -636,6 +636,52 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   await S.t.stop();
 }
 
+// L20. An abandoned group is aged by the server's clock (the project's last write), never only by the
+// device's: a group 8 days old on the device's clock but newer than the project's last write + 7 days
+// is still being written – never deleted (security G4b).
+{
+  const now = Date.now();
+  store.set('projects/pL20', { owner: 'u1', link: 'edit', visitors: [], stateVersion: '', updatedAt: now - 2 * 24 * 3_600_000 });
+  const author = new Y.Doc();
+  const us: Uint8Array[] = [];
+  author.on('update', (x: Uint8Array) => us.push(x));
+  for (let i = 0; i < 151; i++) author.getMap('m').set(`s${i}`, i);
+  us.forEach((u, i) => store.set(`projects/pL20/updates/o${String(i).padStart(3, '0')}`, { u: bytes(u), by: 'u2', client: 'x', at: i }));
+  store.set('projects/pL20/state/yp-S-0', { y: 'part', group: 'S', part: 0, parts: 2, len: 2, data: bytes(new Uint8Array(1)), by: 'u2', at: now - 8 * 24 * 3_600_000 });
+  const R = await reader('pL20');
+  eq('L20 compacted', await until(() => store.get('projects/pL20')!.stateVersion !== ''), true);
+  eq('L20 the group newer than the server time limit stays', store.has('projects/pL20/state/yp-S-0'), true);
+  await R.t.stop();
+}
+
+// L21. A small write left unconfirmed while this session compacts (its own large writes hold the link)
+// is a slow link, never the daily quota (G4b).
+{
+  project('pL21');
+  const author = new Y.Doc();
+  const us: Uint8Array[] = [];
+  author.on('update', (x: Uint8Array) => us.push(x));
+  for (let i = 0; i < 151; i++) author.getMap('m').set(`s${i}`, i);
+  us.forEach((u, i) => store.set(`projects/pL21/updates/o${String(i).padStart(3, '0')}`, { u: bytes(u), by: 'u2', client: 'x', at: i }));
+  const realTimeout = window.setTimeout;
+  (window as { setTimeout: unknown }).setTimeout = (f: () => void, ms = 0) => realTimeout(f, ms >= 20_000 ? ms / 1000 : ms);
+  try {
+    commitHook.n = 0;
+    commitHook.fn = () => 'hang';
+    const R = await reader('pL21');
+    await wait(100);
+    const e = await R.t.sendBatch([{ id: 'maly', update: new Uint8Array(10).fill(1) }]).then(() => null, (x: { code?: string; message: string }) => x.code ?? x.message);
+    eq('L21 while compacting: a timeout, not the quota', [commitHook.n >= 2, /timeout/.test(String(e))], [true, true]);
+    commitHook.fn = null;
+    held.release();
+    await wait(50);
+    await R.t.stop();
+  } finally {
+    (window as { setTimeout: unknown }).setTimeout = realTimeout;
+    commitHook.fn = null;
+  }
+}
+
 limits.on = false;
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

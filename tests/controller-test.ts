@@ -2653,5 +2653,18 @@ async function colleagueChange(edit: (cp: Project) => void) {
   connectivity.report(false);
 }
 
+// P1. The owner's session lets phase 2 convert from its first real write (D-084): the mark is set then,
+// never by an editor's session (an owner on an older version could not read converted items).
+for (const role of ['owner', 'editor'] as const) {
+  const s = new CollabSession(new QuietTransport(), role, { uid: 'u1', name: 'Eva', photo: null, color: '#000' }, { remote() {}, peers() {}, status() {} });
+  const pr = project();
+  await s.start(clone(pr));
+  const changed = clone(pr);
+  changed.notes.push({ ...changed.notes[0], id: 'pn1', text: 'nová poznámka' });
+  s.pushData(changed);
+  eq(`P1 ${role}: conversion mark after the first write`, [s.engine.doc.getMap('layout').get('img'), s.read(clone(pr)).notes.length], [role === 'owner' ? 1 : undefined, 2]);
+  await s.stop();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

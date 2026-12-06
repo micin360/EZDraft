@@ -169,6 +169,18 @@ const same = (a: Uint8Array | null, b: Uint8Array) => !!a && a.length === b.leng
   eq('5b stale: only the old incomplete ones (number or Timestamp)', b.staleGroups(now).sort(), [[partId('old', 0)], [partId('ts', 0)]]);
 }
 
+// 5c. A group is its author's: another account's part naming it (other metadata) never damages it.
+{
+  const big = bytes(2_000_000);
+  const docs = planCommits([{ id: 'A', update: big }]).flatMap((x) => x.docs);
+  const b = new PartAssembler();
+  const d0 = docs[0];
+  if (d0.kind === 'part') b.add(d0.id, { group: d0.group, part: 0, parts: d0.parts + 1, len: d0.len, data: d0.data, by: 'evil' });
+  let whole: Uint8Array | null = null;
+  for (const d of docs) if (d.kind === 'part') whole = b.add(d.id, { group: d.group, part: d.part, parts: d.parts, len: d.len, data: d.data, by: 'author' }) ?? whole;
+  eq('5c the author’s group completes despite a foreign part', [same(whole, big), b.completedGroups().length], [true, 1]);
+}
+
 // 6. Delete batches keep a group's parts together.
 {
   const groups = [Array.from({ length: 150 }, (_, i) => `a${i}`), Array.from({ length: 300 }, (_, i) => `b${i}`)];

@@ -517,5 +517,22 @@ for (const order of ['AB', 'BA']) {
   eq('T27 moving the beat keeps it', [a.doc.getMap('img').get(h) === I4, a.doc.getMap<string>('beatimg').get('b1')], [true, JSON.stringify(h)]);
 }
 
+// T28. Unique images never count against the budget (their bytes are in the document): a project with
+// more than MAX_JOIN_BYTES of different images shows them all (G4b C2).
+{
+  const a = splitEngine();
+  const base = image(1_000_000);
+  const n = Math.ceil(MAX_JOIN_BYTES / 1_000_000) + 4;
+  for (let i = 0; i < n; i++) {
+    const s = base + i.toString(36);
+    const h = imageAddress(s);
+    a.doc.getMap('img').set(h, s);
+    a.doc.getMap('bible').set(`u${i}`, JSON.stringify({ kind: 'character', name: `U${i}`, description: '', category: '', aliases: [], updatedAt: 1 }));
+    a.doc.getMap('bimg').set(`u${i}`, JSON.stringify([h]));
+  }
+  const r = a.read(newProject());
+  eq('T28 every unique image shown', r.bible.entities.filter((e) => e.images.length === 1).length, n);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -25,5 +25,9 @@ const cursors = [{ blockId: 'b', start: -1, end: 2 }, { blockId: 'b', start: 3, 
 eq('an impossible cursor is dropped', cursors.map((cursor) => readPresence('c', { ...good, cursor })?.cursor), cursors.map(() => null));
 eq('an unknown view or time', [readPresence('c', { ...good, view: '<b>' })?.view, readPresence('c', { ...good, at: 'now' })?.at], ['editor', 0]);
 
+eq('a time in the future is taken as none (it would never expire)', readPresence('c', { ...good, at: Date.now() + 3_600_000 })?.at, 0);
+eq('a photo with a backslash is dropped', readPresence('c', { ...good, photo: 'https://lh3.googleusercontent.com/a\\b' })?.photo, null);
+eq('a photo from another googleusercontent host is dropped', readPresence('c', { ...good, photo: 'https://storage.googleusercontent.com/x/y.png' })?.photo, null);
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

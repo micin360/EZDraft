@@ -92,7 +92,7 @@ export function colorFor(id: string): string {
 }
 
 const VIEWS = ['editor', 'board', 'beats'];
-const PHOTO = /^https:\/\/lh[3-6]\.googleusercontent\.com\/[^\s"'()\<>]*$/i;
+const PHOTO = /^https:\/\/lh[3-6]\.googleusercontent\.com\/[^\s"'()\\<>]*$/i;
 const nonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 
 /**
