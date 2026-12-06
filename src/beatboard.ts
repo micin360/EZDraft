@@ -526,7 +526,7 @@ export class BeatBoard {
       inn.addEventListener('click', () => this.zoomBy(1.3));
       const fit = btn('btn', 'Vše', 'Celý příběh na šířku okna');
       fit.addEventListener('click', () => {
-        this.data.view.zoom = 0;
+        setSetting('timelineZoom', 0);
         this.renderMain();
       });
       z.append(out, inn, fit);
@@ -543,8 +543,17 @@ export class BeatBoard {
 
   // ------------------------------------------------------------------ timeline view
 
+  /**
+   * The timeline scale is a device preference (D-089). A project saved by an older version may carry
+   * one: it applies until this device sets its own; the project's value is never written any more.
+   */
+  private zoomPref(): number {
+    const d = getSetting('timelineZoom');
+    return d >= 0 ? d : this.data.view.zoom;
+  }
+
   private zoom(): number {
-    const z = this.data.view.zoom;
+    const z = this.zoomPref();
     if (z) return z;
     const w = (this.timelineHost.clientWidth || this.host.clientWidth || 900) - HEAD_W - 40;
     return clamp(w / Math.max(1, totalLength(this.data)), MIN_ZOOM, MAX_ZOOM);
@@ -572,7 +581,7 @@ export class BeatBoard {
     const z1 = clamp(z, MIN_ZOOM, MAX_ZOOM);
     const ax = anchorX ?? (sc ? sc.clientWidth / 2 : 0);
     const t = sc ? (sc.scrollLeft + ax - HEAD_W) / z0 : 0;
-    this.data.view.zoom = z1;
+    setSetting('timelineZoom', z1);
     this.renderMain();
     if (this.scroll) this.scroll.scrollLeft = Math.max(0, t * z1 + HEAD_W - ax);
   }
@@ -986,7 +995,7 @@ export class BeatBoard {
     if (!(await ask(msg))) return;
     this.record();
     applyTemplate(this.data, tpl);
-    this.data.view.zoom = 0;
+    setSetting('timelineZoom', 0); // the new structure fits the window
     this.sel = null;
     this.changed();
   }

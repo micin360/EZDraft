@@ -44,9 +44,9 @@
     display: none;
   }
 }
-@media (max-width: 640px) {
-  /* Phone width: the switcher gets its own row under projects / file / account; the project name
-     gives way, the save state stays visible. */
+@media (max-width: 640px), (pointer: coarse) and (max-width: 900px) {
+  /* Phone width, and a tablet in portrait or split view (touch up to 900 px): the switcher gets its
+     own row under projects / file / account; the project name gives way, the save state stays visible. */
   .bar-global {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: 'start end' 'switch switch';

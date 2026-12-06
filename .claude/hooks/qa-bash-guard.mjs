@@ -13,15 +13,16 @@ const fromSettings = process.argv.includes('--from-settings');
 const ALLOWED = [
   /^npm test$/,
   /^npm run (build|typecheck|test:run)$/,
-  /^npx tsc( -p tests)?( --noEmit)?( --pretty false)?$/,
+  /^npx tsc( -p tests| --noEmit| --pretty false)*$/,
   /^node tests\/run\.mjs( [\w-]+)?$/,
-  // Read-only git; arguments from a narrow charset (no quotes, pipes, $ or \), checked further below.
-  /^git (status|diff|log|show)( [\w./:@^~=,%+-]+)*$/,
+  // Read-only git; arguments from a narrow charset (no quotes, pipes, $ or \; letters with diacritics
+  // allowed), checked further below.
+  /^git (status|diff|log|show|grep)( [\p{L}\p{N}_./:@^~=,%+-]+)*$/u,
 ];
 /** Filters that may follow a pipe – they read the pipe only: no file operands, no -r / -f / -e. */
-const FILTERS = [/^(head|tail)( -n ?\d+| -\d+)?$/, /^grep( -[EiFvcnwo]+)* ("[^"]*"|'[^']*'|[\w.:=+-]+)$/];
-/** git arguments that write a file, read outside the work tree or run a program. */
-const GIT_BAD_ARG = /^(--ou|--no-i|--ext|--textc|\/|~|[A-Za-z]:)|(^|[/:])\.\.(\/|$)/;
+const FILTERS = [/^(head|tail)( -n ?\+?\d+| -\d+)?$/, /^grep( -[EiFvcnwo]+| -[ABC] ?\d+)* ("[^"]*"|'[^']*'|[\w.:=+-]+)$/];
+/** git arguments that write a file, read outside the work tree or run a program (`grep -O` = a pager). */
+const GIT_BAD_ARG = /^(--ou|--no-i|--ext|--textc|--op|-O|\/|~|[A-Za-z]:)|(^|[/:])\.\.(\/|$)/;
 
 function block(reason) {
   process.stderr.write(

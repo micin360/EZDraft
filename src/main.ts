@@ -1855,10 +1855,6 @@ const stepZoom = (delta: number) => setZoom(Math.round((zoom + delta) * 10) / 10
 const CONTENT_ZOOM: { el: HTMLElement | null; key: SettingKey & `zoom${string}` }[] = [
   { el: document.querySelector<HTMLElement>('#board-view'), key: 'zoomBoard' },
   { el: document.querySelector<HTMLElement>('#beat-view .ab'), key: 'zoomActs' },
-  { el: document.querySelector<HTMLElement>('#bible-view'), key: 'zoomBible' },
-  { el: document.querySelector<HTMLElement>('#schedule-view'), key: 'zoomSchedule' },
-  { el: document.querySelector<HTMLElement>('#budget-view'), key: 'zoomBudget' },
-  { el: document.querySelector<HTMLElement>('#export-view'), key: 'zoomExport' },
 ];
 for (const { el, key } of CONTENT_ZOOM) {
   if (!el) continue;

@@ -73,19 +73,38 @@ for (const fn of listeners2.get('touchmove') ?? []) fn({ touches: [t(0), t(200)]
 eq('a pinch starting where skip() says is not ours', z2, 1);
 
 // the device settings
-eq('content zoom settings default to 100 %', [getSetting('zoomBoard'), getSetting('zoomBible'), getSetting('zoomActs')], [1, 1, 1]);
-setSetting('zoomBudget', 1.4);
-eq('stored under its own key', [localStorage.getItem('aidraft.zoom.budget'), getSetting('zoomBudget')], ['1.4', 1.4]);
-localStorage.setItem('aidraft.zoom.budget', '9');
-storageChanged('aidraft.zoom.budget');
-eq('an impossible stored zoom -> 100 %', getSetting('zoomBudget'), 1);
-localStorage.removeItem('aidraft.zoom.budget');
+eq('content zoom settings default to 100 %', [getSetting('zoomBoard'), getSetting('zoomActs')], [1, 1]);
+setSetting('zoomBoard', 1.4);
+eq('stored under its own key', [localStorage.getItem('aidraft.zoom.board'), getSetting('zoomBoard')], ['1.4', 1.4]);
+localStorage.setItem('aidraft.zoom.board', '9');
+storageChanged('aidraft.zoom.board');
+eq('an impossible stored zoom -> 100 %', getSetting('zoomBoard'), 1);
+localStorage.removeItem('aidraft.zoom.board');
+storageChanged('aidraft.zoom.board');
+
+// The Beat Board timeline scale lives on the device (D-089); -1 = not set, the project's value applies.
+eq('timeline scale: not set on a new device', getSetting('timelineZoom'), -1);
+setSetting('timelineZoom', 0);
+eq('timeline scale: 0 = the whole story, stored as text', [getSetting('timelineZoom'), localStorage.getItem('aidraft.zoom.timeline')], [0, '0']);
+setSetting('timelineZoom', 12.5);
+eq('timeline scale: px per unit kept', getSetting('timelineZoom'), 12.5);
+for (const bad of ['-3', 'abc', '', '5000']) {
+  localStorage.setItem('aidraft.zoom.timeline', bad);
+  storageChanged('aidraft.zoom.timeline');
+  eq(`timeline scale: "${bad}" stored -> not set`, getSetting('timelineZoom'), -1);
+}
+localStorage.removeItem('aidraft.zoom.timeline');
+storageChanged('aidraft.zoom.timeline');
+const bb = readProjectFile('src/beatboard.ts');
+eq('beatboard.ts never writes the scale into the project any more', /view\.zoom\s*=/.test(bb), false);
+eq('beatboard.ts reads the device scale first, the project value only when unset', /const d = getSetting\('timelineZoom'\);\s*return d >= 0 \? d : this\.data\.view\.zoom;/.test(bb), true);
 
 // The page itself never zooms: the bars keep their size, the content zooms (D-089).
 const vp = /<meta name="viewport" content="([^"]+)"/.exec(readProjectFile('index.html'))?.[1] ?? '';
 eq('viewport: the page does not zoom', /user-scalable=no/.test(vp) && /maximum-scale=1(,|$)/.test(vp), true);
 const main = readProjectFile('src/main.ts');
-eq('main.ts zooms the content of the six workspaces without a zoom of their own', ['zoomBoard', 'zoomActs', 'zoomBible', 'zoomSchedule', 'zoomBudget', 'zoomExport'].filter((k) => !main.includes(`key: '${k}'`)), []);
+eq('main.ts zooms the content of Nástěnka and the acts (their own zoom elsewhere)', ['zoomBoard', 'zoomActs'].filter((k) => !main.includes(`key: '${k}'`)), []);
+eq('Bible, Natáčení, Rozpočet and Export have no content zoom (fixed layout)', ['#bible-view', '#schedule-view', '#budget-view', '#export-view'].filter((s) => main.includes(`querySelector<HTMLElement>('${s}'), key:`)), []);
 
 // Drag code divides by the effective zoom (sortable / multisort under a zoomed workspace).
 {

@@ -1,9 +1,10 @@
 /**
  * Zooming a workspace's content with two fingers or a touchpad pinch (issue #85, D-089): the page itself
  * never zooms (`user-scalable=no`), so the bars, panels and status bar keep their size; the content of
- * the workspace does. The Editor zooms its paper and the canvas its own view (their own code); the
- * Beat Board timeline its time scale; the rest scale with CSS `zoom`, remembered per workspace on the
- * device. Pure maths + one small DOM helper; tested in Node.
+ * the workspace does where one moves around in it: the Editor zooms its paper and the canvas its own
+ * view (their own code), the Beat Board timeline its time scale, Nástěnka and the acts scale with CSS
+ * `zoom`. Bible, Natáčení, Rozpočet and Export keep a fixed size (their layout adapts instead). All
+ * remembered on the device only. Pure maths + small DOM helpers; tested in Node.
  */
 
 export const ZOOM_MIN = 0.5;

@@ -111,6 +111,19 @@
     min-width: var(--ctl-h);
     min-height: var(--ctl-h);
   }
+  .sn-filters input,
+  .sn-filters select,
+  .bd-chip-open,
+  .bible-chip {
+    min-height: var(--ctl-h);
+  }
+  /* iPadOS / iOS zoom the whole page into a field whose text is under 16 px – even with
+     user-scalable=no – and the bars would no longer fit. Text fields on touch are 16 px at least. */
+  input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file']),
+  select,
+  textarea {
+    font-size: max(16px, 1em) !important;
+  }
 }
 #context-bar .ctx-slot,
 #context-bar .ctx-slot > .bb-toolbar,

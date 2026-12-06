@@ -31,6 +31,11 @@ const allowed = [
   'git diff main..HEAD -- src tests',
   'git show HEAD~1:src/types.ts',
   'git log -3 --format=%H%x20%s',
+  'npx tsc --noEmit -p tests',
+  'npm test 2>&1 | grep -A3 -B 2 FAIL',
+  'npm test | tail -n +20',
+  'git grep -n cssZoomOf src',
+  'git log --oneline -- src/styles/narrow.css docs/rozhodnutí.md',
 ];
 eq('allowed commands', allowed.map((c) => [c, cmd(c)]), allowed.map((c) => [c, 0]));
 
@@ -54,6 +59,10 @@ const blocked = [
   'git log -1 --format=$HOME',
   'git diff --output=x',
   'git diff --ext-diff',
+  'git grep -Ocat x',
+  'git grep --open-files-in-pager=sh x',
+  'git grep -n x -- ../outside',
+  'npm test | grep -A3 x src',
   'npm test | grep "a',
   'npm test |',
   'npm test > out.txt',

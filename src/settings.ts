@@ -30,6 +30,11 @@ const oneOf =
 const zoom = (key: string) => ({ key, def: 1, parse: parseZoom, write: (v: number) => String(v) }) as Def<number>;
 const panel = (key: string) => ({ key, def: 'open', parse: oneOf<PanelState>('open', 'closed'), write: (v: PanelState) => v }) as Def<PanelState>;
 
+function parseTimelineZoom(raw: string): number | undefined {
+  const n = Number(raw);
+  return raw.trim() !== '' && Number.isFinite(n) && n >= 0 && n <= 1000 ? n : undefined;
+}
+
 const DEFS = {
   canvasSelectLeave: { key: 'aidraft.canvas.selectLeave', def: 'ask', parse: oneOf<SelectLeave>('ask', 'off', 'keep'), write: (v: SelectLeave) => v } as Def<SelectLeave>,
   inspectorSheet: { key: 'aidraft.board.sheet', def: 'remember', parse: oneOf<SheetStart>('remember', 'low', 'mid'), write: (v: SheetStart) => v } as Def<SheetStart>,
@@ -40,10 +45,11 @@ const DEFS = {
   scenePanelBeats: panel('aidraft.scenePanel.beats'),
   zoomBoard: zoom('aidraft.zoom.board'),
   zoomActs: zoom('aidraft.zoom.acts'),
-  zoomBible: zoom('aidraft.zoom.bible'),
-  zoomSchedule: zoom('aidraft.zoom.schedule'),
-  zoomBudget: zoom('aidraft.zoom.budget'),
-  zoomExport: zoom('aidraft.zoom.export'),
+  /**
+   * The Beat Board timeline scale in px per unit of story time (D-089): 0 = the whole story fits,
+   * -1 = never set on this device (the value a project carries applies until the first change).
+   */
+  timelineZoom: { key: 'aidraft.zoom.timeline', def: -1, parse: parseTimelineZoom, write: (v: number) => String(v) } as Def<number>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,

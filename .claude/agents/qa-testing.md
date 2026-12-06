@@ -22,7 +22,7 @@ Jsi **QA & Testing Agent** projektu EZDraft. Hlídáš kvalitu celé aplikace: a
 
 ## Co smíš spouštět
 
-Bash je omezen hookem `.claude/hooks/qa-bash-guard.mjs` na: `npm test`, `npm run build`, `npm run typecheck`, `npx tsc …`, `node tests/run.mjs [sada]` a čtecí `git status | diff | log | show`, jen v popředí (ne `run_in_background`), za rourou jen `head` / `tail` / `grep` bez souborů; bez `$`, `\`, přesměrování a `.env`. Cokoli jiného je zablokováno – pokud to potřebuješ, napiš to do zprávy (koordinátor rozhodne). Soubory neměníš.
+Bash je omezen hookem `.claude/hooks/qa-bash-guard.mjs` na: `npm test`, `npm run build`, `npm run typecheck`, `npx tsc …`, `node tests/run.mjs [sada]` a čtecí `git status | diff | log | show | grep`, jen v popředí (ne `run_in_background`), za rourou jen `head` / `tail` (i `-n +N`) / `grep` (i `-A` / `-B` / `-C`) bez souborů; bez `$`, `\`, přesměrování a `.env`. Cokoli jiného je zablokováno – pokud to potřebuješ, napiš to do zprávy (koordinátor rozhodne). Soubory neměníš.
 
 ## Testovací infrastruktura
 
