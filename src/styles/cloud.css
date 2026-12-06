@@ -52,6 +52,11 @@
   text-decoration: underline;
   cursor: pointer;
 }
+@media (max-width: 640px) {
+  .save-status .sync-why {
+    display: none;
+  }
+}
 .save-status .sync-fix:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;

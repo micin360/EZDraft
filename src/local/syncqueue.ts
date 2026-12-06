@@ -195,9 +195,14 @@ export class SyncQueue {
   async discard(kind: QueueKind, key: string, which: (i: QueueItem) => boolean = () => true) {
     try {
       await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && which(i)).delete();
-      // Nothing of the target left: its refusal is gone too.
-      if (!(await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind).count())) {
-        this.refusedBy.delete(`${kind} ${key}`);
+      // Nothing of the target left for the signed-in account: its refusal and back-off are gone too
+      // (another account's items wait for it, #78).
+      const acc = currentAccount();
+      if (!(await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && itemForAccount(i, acc)).count())) {
+        const t = `${kind}\u0000${key}`;
+        this.refusedBy.delete(t);
+        this.retryAt.delete(t);
+        this.backoffs.delete(t);
         this.status.refused = this.refusedBy.values().next().value ?? null;
       }
     } catch {
@@ -208,6 +213,9 @@ export class SyncQueue {
 
   /** Another account signed in: its items count (and may be delivered) now. */
   accountChanged() {
+    // Refusals were the previous account's deliveries: found again for this one's.
+    this.refusedBy.clear();
+    this.status.refused = null;
     void this.refreshCount();
     this.dirty = true;
     this.schedule(0);
@@ -371,9 +379,9 @@ export class SyncQueue {
     if (waiting) this.waitingBy.set(t, waiting);
     else this.waitingBy.delete(t);
     if (out.refusal) {
-      const [kind, key] = t.split(' ') as [QueueKind, string];
+      const [kind, key] = t.split('\u0000') as [QueueKind, string];
       this.refusedBy.set(t, { kind, key, short: out.refusal.short, detail: out.refusal.message });
-    } else if (!failed) this.refusedBy.delete(t);
+    } else if (!failed && !busy && !notReady) this.refusedBy.delete(t); // delivered (another window delivering = still refused)
     this.status.refused = this.refusedBy.values().next().value ?? null;
     this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
     this.status.flushing = this.active.size > 0 || this.todo.size > 0;

@@ -1816,7 +1816,7 @@ export class ProjectStore {
   private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc) {
     await this.deliverDriveMerged(fileId, content, shown, a).catch((e) => {
       // The open project's file is damaged on Drive (#78): told once per damaged version.
-      if (e instanceof DriveDamaged && shown) {
+      if (e instanceof DriveDamaged && shown && this.loc.kind === 'drive' && this.loc.fileId === fileId) {
         const k = `${a.uid}:${fileId}:${damagedSeen.get(`${a.uid}:${fileId}`) ?? ''}`;
         if (!damagedTold.has(k)) {
           damagedTold.add(k);
@@ -1871,7 +1871,8 @@ export class ProjectStore {
 
   /** The project bound here is the damaged file: kept open as an unsaved project (D-077), never written into the file. */
   async detachDamaged(fileId: string): Promise<boolean> {
-    if (this.loc.kind !== 'drive' || this.loc.fileId !== fileId) return false;
+    // A read-only window (D-071) writes nothing anyway: it stays as it is.
+    if (this.loc.kind !== 'drive' || this.loc.fileId !== fileId || this.readOnly) return false;
     while (this.renaming) await this.renaming.catch(() => undefined);
     while (this.saving) await this.saving.catch(() => false);
     if (this.loc.kind !== 'drive' || this.loc.fileId !== fileId) return false;
@@ -1907,19 +1908,23 @@ export class ProjectStore {
     }
   }
 
+  /**
+   * The file on Drive checked now (online, its content downloaded – never what was remembered): false =
+   * readable again (its changes are delivered as usual). Throws offline; DriveGone when it is gone.
+   */
+  async stillDamaged(fileId: string): Promise<boolean> {
+    const uid = currentAccount();
+    const version = await this.driveIO.version(fileId);
+    const ok = !!tryParse(await this.driveIO.read(fileId));
+    if (uid) noteRemote(uid, fileId, version, ok);
+    if (ok) this.queue.flushSoon();
+    return !ok;
+  }
+
   private async dropUnsent(t: UnsentToken): Promise<DiscardResult> {
     const { uid, fileId } = t;
-    // Still damaged on Drive (online): a file restored meanwhile is delivered as usual instead.
-    const version = await this.driveIO.version(fileId);
-    if (!(version && damagedSeen.get(`${uid}:${fileId}`) === version)) {
-      const remote = await this.driveIO.read(fileId);
-      const ok = !!tryParse(remote);
-      noteRemote(uid, fileId, version, ok);
-      if (ok) {
-        this.queue.flushSoon();
-        return 'repaired';
-      }
-    }
+    // Still damaged on Drive (checked now): a file restored meanwhile is delivered as usual instead.
+    if (!(await this.stillDamaged(fileId))) return 'repaired';
     if (currentAccount() !== uid) return 'account';
     const a = await dropAcc(fileId, uid);
     let res = 'changed' as DiscardResult;

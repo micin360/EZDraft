@@ -570,6 +570,14 @@ const ev = { remote() {}, peers() {}, status() {} };
   eq('#78 refused again: named', now().refused?.key, 'ref-a');
   await q.discard('drive-save', 'ref-a');
   eq('#78 refused, then discarded: the refusal is gone', now().refused, null);
+  // items removed by another window (straight from the shared queue): gone with the next pass here
+  await db.sync_queue.add({ kind: 'drive-save', key: 'ref-a', payload: 'C', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  eq('#78 refused once more', now().refused?.key, 'ref-a');
+  await db.sync_queue.where('key').equals('ref-a').delete();
+  q.flushSoon();
+  await until(() => now().refused === null);
+  eq('#78 removed by another window: the refusal is gone after the next pass', now().refused, null);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
