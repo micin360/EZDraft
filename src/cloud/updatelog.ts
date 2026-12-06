@@ -16,8 +16,10 @@
 export const DOC_BYTES = 900_000;
 export const COMMIT_BYTES = 4 * 1024 * 1024;
 export const COMMIT_DOCS = 200;
-/** A group never has more parts than this (≈ 9 GB) – anything above is damaged metadata. */
-const MAX_PARTS = 10_000;
+/** A group never has more parts than this (≈ 1 GiB, the free storage quota) – anything above is damaged. */
+const MAX_PARTS = 1_200;
+/** Firestore's document limit: no part read from the server can be larger (a later version may use other part sizes). */
+const DOC_LIMIT = 1_048_576;
 
 export type Outgoing = { id: string; update: Uint8Array };
 export type PlannedDoc =
@@ -91,7 +93,9 @@ export class PartAssembler {
     g.ids.add(docId);
     if (g.state !== 'open') return null;
     const i = part as number;
-    if (g.n !== n || g.len !== len || g.n < 1 || g.n > MAX_PARTS || i < 0 || i >= g.n || docId !== partId(group, i)) {
+    // Never trusted for an allocation: a part is ≤ 1 MiB (a document), the length fits the parts.
+    const sane = g.n >= 1 && g.n <= MAX_PARTS && g.len >= g.n && g.len <= g.n * DOC_LIMIT && data.length <= DOC_LIMIT;
+    if (!sane || g.n !== n || g.len !== len || i < 0 || i >= g.n || docId !== partId(group, i)) {
       g.state = 'bad';
       g.parts.clear();
       return null;
@@ -106,25 +110,29 @@ export class PartAssembler {
     }
     g.parts.set(i, data);
     if (g.parts.size < g.n) return null;
+    // Allocated only for exactly the bytes received.
+    let sum = 0;
+    for (const p of g.parts.values()) sum += p.length;
+    if (sum !== g.len) {
+      g.state = 'bad';
+      g.parts.clear();
+      return null;
+    }
     const all = new Uint8Array(g.len);
     let o = 0;
     for (let k = 0; k < g.n; k++) {
       const p = g.parts.get(k)!;
-      if (o + p.length > g.len) {
-        g.state = 'bad';
-        g.parts.clear();
-        return null;
-      }
       all.set(p, o);
       o += p.length;
     }
     g.parts.clear();
-    if (o !== g.len) {
-      g.state = 'bad';
-      return null;
-    }
     g.state = 'done';
     return all;
+  }
+
+  /** A group was found damaged (never applied; its parts stay for a version that may read them). */
+  hasBad(): boolean {
+    return [...this.groups.values()].some((g) => g.state === 'bad');
   }
 
   /** Marks a complete group whose update could not be applied: it is never reported as delivered. */

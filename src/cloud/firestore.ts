@@ -319,7 +319,7 @@ export class FirestoreTransport implements Transport {
       }
     };
     const report = (fromCache: boolean) =>
-      this.unreadable
+      this.unreadable || this.asm.hasBad()
         ? h.status('error', 'Některou změnu sdíleného projektu nejde přečíst – ostatní se používají dál.')
         : h.status(fromCache ? 'offline' : 'online');
     let updateIds: string[] = [];
@@ -373,10 +373,15 @@ export class FirestoreTransport implements Transport {
             for (const ch of snap.docChanges()) {
               if (ch.type !== 'added' || this.seen.has(ch.doc.id)) continue;
               this.seen.add(ch.doc.id);
-              const whole = this.asm.add(ch.doc.id, ch.doc.data());
+              let whole: Uint8Array | null = null;
+              try {
+                whole = this.asm.add(ch.doc.id, ch.doc.data());
+              } catch {
+                this.asm.reject(ch.doc.id); // never stops the other documents nor the connection
+              }
               if (whole && !apply({ toUint8Array: () => whole })) this.asm.reject(ch.doc.id);
             }
-            if (this.unreadable) report(snap.metadata.fromCache);
+            if (this.unreadable || this.asm.hasBad()) report(snap.metadata.fromCache);
             if (firstParts) {
               firstParts = false;
               bothRead();

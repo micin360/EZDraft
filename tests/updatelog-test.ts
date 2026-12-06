@@ -97,6 +97,25 @@ const same = (a: Uint8Array | null, b: Uint8Array) => !!a && a.length === b.leng
     eq('5 asm bad: one part with other bytes – never applied', b.add(docs[2].id, meta(docs[2])), null);
   }
   {
+    // Hostile metadata never drives an allocation (security A1): huge / negative length, huge part.
+    const b = new PartAssembler();
+    const one = bytes(1);
+    const tries: [string, Record<string, unknown>][] = [
+      [partId('X', 0), { group: 'X', part: 0, parts: 1, len: 2 ** 40, data: one }],
+      [partId('Y', 0), { group: 'Y', part: 0, parts: 1, len: -1, data: one }],
+      [partId('Z', 0), { group: 'Z', part: 0, parts: 1, len: 2_000_000, data: bytes(2_000_000) }],
+      [partId('W', 0), { group: 'W', part: 0, parts: 1_000_000, len: 1_000_000, data: one }],
+    ];
+    let threw = false;
+    let got: unknown[] = [];
+    try {
+      got = tries.map(([id, m]) => b.add(id, m));
+    } catch {
+      threw = true;
+    }
+    eq('5 asm hostile: no exception, nothing applied, reported bad', [threw, got, b.hasBad(), b.completedGroups()], [false, [null, null, null, null], true, []]);
+  }
+  {
     const b = new PartAssembler();
     for (const d of docs) b.add(d.id, meta(d));
     b.reject(docs[0].id);

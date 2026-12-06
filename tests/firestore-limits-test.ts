@@ -227,6 +227,8 @@ await wait(700); // the constructors' own timers pass with an empty queue
   const junk = new Uint8Array(1_200_000).fill(7);
   store.set('projects/pL5/state/yp-J-0', { y: 'part', group: 'J', part: 0, parts: 2, len: junk.length, data: bytes(junk.subarray(0, 600_000)), by: 'u2' });
   store.set('projects/pL5/state/yp-J-1', { y: 'part', group: 'J', part: 1, parts: 2, len: junk.length, data: bytes(junk.subarray(600_000)), by: 'u2' });
+  // Hostile: a tiny document announcing a huge length (security A1) – never an exception or allocation.
+  store.set('projects/pL5/state/yp-X-0', { y: 'part', group: 'X', part: 0, parts: 1, len: 2 ** 40, data: bytes(new Uint8Array(1)), by: 'u2' });
   const small = new Y.Doc();
   small.getMap('m').set('b', 'malý');
   store.set('projects/pL5/updates/old-1', { u: bytes(Y.encodeStateAsUpdate(small)), by: 'u2', client: 'x', at: 1 });
