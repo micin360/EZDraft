@@ -30,6 +30,7 @@ import { teamReport } from './report';
 import { saveTextFile } from './fileio';
 import { applyEdit, Revisions } from './revisions';
 import { lockScenes } from './scenes';
+import { workspaceStatus } from './workspacestatus';
 import { DEFAULT_PRINT, PrintOptions } from './print';
 import { revisionColor } from './types';
 import { CloudController } from './cloud/controller';
@@ -189,7 +190,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
     refresh();
     return id;
   },
-});
+}, $('#ctx-beats'));
 
 const scriptNotes = new ScriptNotes({
   editor,
@@ -242,7 +243,7 @@ const bibleView = new BibleView($('#bible-view'), {
   },
   openScene: (id) => openSceneEnd(id),
   readOnly: isReadOnly,
-});
+}, $('#ctx-bible'));
 
 const stripboard = new Stripboard($('#schedule-view'), {
   project: () => state.project,
@@ -254,7 +255,7 @@ const stripboard = new Stripboard($('#schedule-view'), {
   openScene: (id) => openSceneEnd(id),
   readOnly: isReadOnly,
   exportPdf: (dayId) => exportSchedulePdf(dayId),
-});
+}, $('#ctx-schedule'));
 
 /** The shooting schedule as PDF (its own button, Ctrl+P in the Natáčení, File → Export – D-086). */
 function exportSchedulePdf(dayId?: string) {
@@ -283,7 +284,7 @@ const budgetView = new BudgetView($('#budget-view'), {
     void bibleView.focus(id);
   },
   openSchedule: () => showView('schedule'),
-});
+}, $('#ctx-budget'));
 
 const breakdown = new SceneBreakdown($('#breakdown-panel'), {
   project: () => state.project,
@@ -899,6 +900,7 @@ function refresh() {
   breakdown.refresh();
   stripboard.refresh();
   budgetView.refresh();
+  updateWorkspaceStatus();
   scheduleAutosave();
 }
 
@@ -928,6 +930,19 @@ function setDirty(d: boolean) {
   }
   state.dirty = d && store.loc.kind === 'memory';
   updateTitle();
+  if (d) updateWorkspaceStatus();
+}
+
+let wsStatusQueued = false;
+/** The workspace summary in the status bar (Beat Board, Bible, Natáčení, Rozpočet – D-087), once a frame. */
+function updateWorkspaceStatus() {
+  if (wsStatusQueued) return;
+  wsStatusQueued = true;
+  requestAnimationFrame(() => {
+    wsStatusQueued = false;
+    const el = $('#st-workspace');
+    if (!el.hidden) el.textContent = workspaceStatus(layoutOf(state.view, state.split), state.project, state.scenes);
+  });
 }
 
 // ------------------------------------------------------------------ crash-recovery backup
@@ -1489,6 +1504,7 @@ function showView(v: View) {
   // workspaces use the full height and keep their own lists.
   $('#sidebar').hidden = !sidebarOnScreen(layout);
   applyWorkspaceTools(layout);
+  updateWorkspaceStatus();
   bibleView.setVisible(v === 'bible');
   stripboard.setVisible(v === 'schedule');
   budgetView.setVisible(v === 'budget');

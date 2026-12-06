@@ -142,6 +142,8 @@ export class BeatBoard {
   constructor(
     private host: HTMLElement,
     private ev: BeatBoardEvents,
+    /** Where the view's own bar goes (a slot of the app's context bar – D-087); none = above the view. */
+    private bar?: HTMLElement,
   ) {
     host.classList.add('bb');
     this.toolbar = h('div', 'bb-toolbar');
@@ -183,7 +185,10 @@ export class BeatBoard {
     this.notice.setAttribute('role', 'status');
     this.notice.setAttribute('aria-live', 'polite');
     this.notice.hidden = true;
-    host.replaceChildren(this.toolbar, body, this.notice);
+    if (bar) {
+      bar.replaceChildren(this.toolbar);
+      host.replaceChildren(body, this.notice);
+    } else host.replaceChildren(this.toolbar, body, this.notice);
     host.tabIndex = -1;
 
     this.timelineHost.addEventListener('pointerdown', (e) => this.onTimelineDown(e));

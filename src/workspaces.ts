@@ -102,6 +102,8 @@ interface ToolDef {
 }
 
 const SCRIPT: readonly Layout[] = ['editor', 'beats+script'];
+/** Where the status bar shows the script's counters (pages, scenes, runtime – D-087). */
+const SCRIPT_COUNTS: readonly Layout[] = ['editor', 'board', 'beats+script', 'export'];
 
 /** Every toolbar tool; index.html marks its elements with data-tool="<id>" (checked by a test). */
 export const TOOLS = [
@@ -117,6 +119,17 @@ export const TOOLS = [
   { id: 'revisions', bar: 'context', show: SCRIPT },
   { id: 'sceneLock', bar: 'context', show: SCRIPT },
   { id: 'stats', bar: 'context', show: SCRIPT },
+  // The views' own bars, drawn by their modules into slots of the context bar (D-087).
+  { id: 'beatTools', bar: 'context', show: ['beats', 'beats+script'] },
+  { id: 'bibleTools', bar: 'context', show: ['bible'] },
+  { id: 'scheduleTools', bar: 'context', show: ['schedule'] },
+  { id: 'budgetTools', bar: 'context', show: ['budget'] },
+  // The status bar: the script's counters, or the workspace's own summary (D-087).
+  { id: 'stElement', bar: 'status', show: SCRIPT },
+  { id: 'stScript', bar: 'status', show: SCRIPT_COUNTS },
+  { id: 'stWords', bar: 'status', show: SCRIPT },
+  { id: 'stWorkspace', bar: 'status', show: ['beats', 'bible', 'schedule', 'budget'] },
+  { id: 'hint', bar: 'status', show: SCRIPT },
 ] as const satisfies readonly ToolDef[];
 
 export type ToolId = (typeof TOOLS)[number]['id'];

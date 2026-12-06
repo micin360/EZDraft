@@ -116,6 +116,67 @@
 .bar-ctx > .spacer {
   flex: 1 0 var(--sp-2);
 }
+/* The views' own bars drawn into the context bar (D-087): one look, one row, scrolled with the bar.
+   The modules keep building them; only the frame is shared. */
+#context-bar .ctx-slot,
+#context-bar .ctx-slot > .bb-toolbar,
+#context-bar .ctx-slot > .bible-tools,
+#context-bar .ctx-slot > .bible-tabs {
+  display: flex;
+  flex: none;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+#context-bar .ctx-slot > .bb-toolbar,
+#context-bar .ctx-slot > .bible-tools,
+#context-bar .ctx-slot > .bible-tabs {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  min-height: 0;
+}
+#context-bar .ctx-slot .group,
+#context-bar .ctx-slot .bb-seg {
+  flex-wrap: nowrap;
+}
+#context-bar .ctx-slot .spacer {
+  flex: none;
+  width: var(--sp-2);
+}
+#context-bar .ctx-slot input,
+#context-bar .ctx-slot select {
+  height: var(--ctl-h);
+  min-height: 0;
+  padding-block: 0;
+  border: 1px solid var(--border-ctl, var(--border));
+  border-radius: var(--r-2);
+  background: var(--bg-input, var(--bg-panel));
+  font-size: var(--fs-sm, 13px);
+}
+#context-bar .ctx-slot .bible-search {
+  flex: none;
+  width: 240px;
+  min-width: 160px;
+}
+#context-bar .ctx-slot .bb-lane-filter {
+  flex: none;
+  width: 180px;
+}
+/* Bible tabs inside the bar: the kind colour underlines the selected one. */
+#context-bar .ctx-slot .bible-tab {
+  align-self: stretch;
+  min-height: var(--ctl-h);
+  padding: 0 var(--sp-3, 12px);
+}
+#context-bar .ctx-slot > .bible-tabs + .bible-tools {
+  padding-left: var(--sp-2);
+  border-left: 1px solid var(--border);
+}
+#context-bar .ctx-slot .sched-legend {
+  flex-wrap: nowrap;
+}
 .group {
   display: flex;
   gap: 2px;

@@ -45,6 +45,10 @@
           </div>
         </div>
         <div id="context-bar" class="bar bar-ctx" role="group" aria-label="Nástroje pracoviště">
+          <div id="ctx-beats" class="ctx-slot" data-tool="beatTools" role="group" aria-label="Nástroje Beat Boardu" hidden></div>
+          <div id="ctx-bible" class="ctx-slot" data-tool="bibleTools" role="group" aria-label="Nástroje Bible" hidden></div>
+          <div id="ctx-schedule" class="ctx-slot" data-tool="scheduleTools" role="group" aria-label="Nástroje natáčecího plánu" hidden></div>
+          <div id="ctx-budget" class="ctx-slot" data-tool="budgetTools" role="group" aria-label="Nástroje rozpočtu" hidden></div>
           <button class="btn" id="btn-notes" data-tool="notes" data-action="notes" data-keep-focus aria-pressed="false" data-icon="note" aria-label="ScriptNotes (Ctrl+Shift+M přidá poznámku)">
             ScriptNotes <span class="badge" id="notes-count" hidden>0</span>
           </button>
@@ -120,12 +124,13 @@
       <footer id="statusbar">
         <button id="conflict-status" class="conflict-status" type="button" hidden></button>
         <button class="btn icon-only" data-tool="sidebar" data-action="sidebar" data-keep-focus data-icon="sidebar" aria-label="Panel scén (Ctrl+\)"></button>
-        <span class="st"><span class="st-k">Element</span> <b id="st-type">Scéna</b></span>
-        <span class="st"><span class="st-k">Stran</span> <b id="st-pages">1</b></span>
-        <span class="st"><span class="st-k">Scén</span> <b id="st-scenes">0</b></span>
-        <span class="st"><span class="st-k">Slov</span> <b id="st-words">0</b></span>
-        <span class="st"><span class="st-k">Stopáž</span> <b id="st-time">0 min</b></span>
-        <span class="hint">Tab = typ · Enter = další · Ctrl/⌘+1–6 = element · Alt+1–7 = pracoviště</span>
+        <span class="st" data-tool="stElement"><span class="st-k">Element</span> <b id="st-type">Scéna</b></span>
+        <span class="st" data-tool="stScript"><span class="st-k">Stran</span> <b id="st-pages">1</b></span>
+        <span class="st" data-tool="stScript"><span class="st-k">Scén</span> <b id="st-scenes">0</b></span>
+        <span class="st" data-tool="stWords"><span class="st-k">Slov</span> <b id="st-words">0</b></span>
+        <span class="st" data-tool="stScript"><span class="st-k">Stopáž</span> <b id="st-time">0 min</b></span>
+        <span class="st" data-tool="stWorkspace" id="st-workspace" hidden></span>
+        <span class="hint" data-tool="hint">Tab = typ · Enter = další · Ctrl/⌘+1–6 = element · Alt+1–7 = pracoviště</span>
       </footer>
     </div>
 

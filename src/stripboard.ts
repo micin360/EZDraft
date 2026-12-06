@@ -76,6 +76,8 @@ export class Stripboard {
   constructor(
     private root: HTMLElement,
     private host: StripboardHost,
+    /** Where the view's own bar goes (a slot of the app's context bar – D-087); none = above the view. */
+    private bar?: HTMLElement,
   ) {
     root.classList.add('sched');
     this.dnd = enableMultiSort(root, {
@@ -154,17 +156,20 @@ export class Stripboard {
     const planned = scenes.length - bank.length;
     let total = 0;
     for (const d of sched.days) for (const it of d.items) if (it.sceneId && byId.has(it.sceneId)) total += it.pageCountEighths ?? this.facts.get(it.sceneId)!.eighths;
-    top.append(
-      h('strong', 'sched-title', 'Natáčecí plán'),
-      h('span', 'muted small', `${plural(sched.days.length, 'den', 'dny', 'dnů')} · naplánováno ${planned} z ${plural(scenes.length, 'scény', 'scén', 'scén')} · ${formatEighths(total)} str.`),
-      h('span', 'spacer'),
-    );
+    // In the context bar the workspace name is in the switcher and the summary in the status bar (D-087).
+    if (!this.bar) {
+      top.append(
+        h('strong', 'sched-title', 'Natáčecí plán'),
+        h('span', 'muted small', `${plural(sched.days.length, 'den', 'dny', 'dnů')} · naplánováno ${planned} z ${plural(scenes.length, 'scény', 'scén', 'scén')} · ${formatEighths(total)} str.`),
+        h('span', 'spacer'),
+      );
+    }
     const legend = h('span', 'sched-legend');
     for (const [tone, label] of TONE_LABELS) {
       legend.append(h('span', `sched-legend-item tone-${tone}`, label));
     }
     top.append(legend);
-    const pdf = btn('btn', 'Export PDF', 'Exportovat natáčecí plán do PDF (call sheety nebo přehled)');
+    const pdf = btn('btn', 'Export PDF', 'Exportovat natáčecí plán do PDF – call sheety nebo přehled (Ctrl+P)');
     pdf.addEventListener('click', () => this.host.exportPdf());
     top.append(pdf);
     if (!ro) {
@@ -206,7 +211,10 @@ export class Stripboard {
 
     const body = h('div', 'sched-body');
     body.append(bankZone, this.daysEl);
-    this.root.replaceChildren(top, body);
+    if (this.bar) {
+      this.bar.replaceChildren(...Array.from(top.childNodes));
+      this.root.replaceChildren(body);
+    } else this.root.replaceChildren(top, body);
     this.root.classList.toggle('read-only', ro);
     this.bankEl.scrollTop = bankScroll;
     this.daysEl.scrollTop = daysScroll;

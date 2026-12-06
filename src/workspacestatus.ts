@@ -1,0 +1,40 @@
+/**
+ * The workspace part of the status bar (issue #85, D-087): a short summary for the workspaces whose
+ * numbers are not the script's – Beat Board, Bible, Natáčení, Rozpočet. The Editor, the Nástěnka and
+ * the Export show the script's own counters (pages, scenes, runtime). Pure: tested in Node.
+ */
+import { budgetLines, formatMoney, shootingDayCount, summarize } from './budget';
+import { bankScenes } from './schedule';
+import type { SceneInfo } from './scenes';
+import type { Project } from './types';
+import type { Layout } from './workspaces';
+
+/** Czech plural: 1 / 2–4 / 0, 5+. */
+export function plural(n: number, one: string, few: string, many: string): string {
+  return `${n} ${n === 1 ? one : n >= 2 && n <= 4 ? few : many}`;
+}
+
+/** The text of the workspace summary; '' = the layout shows the script counters instead. */
+export function workspaceStatus(l: Layout, p: Project, scenes: SceneInfo[]): string {
+  switch (l) {
+    case 'beats': {
+      const b = p.beatBoard;
+      return [plural(b.beats.length, 'beat', 'beaty', 'beatů'), plural(b.acts.length, 'akt', 'akty', 'aktů'), plural(b.lanes.length, 'linka', 'linky', 'linek')].join(' · ');
+    }
+    case 'bible': {
+      const n = (k: string) => p.bible.entities.filter((e) => e.kind === k).length;
+      return [plural(n('character'), 'postava', 'postavy', 'postav'), plural(n('location'), 'lokace', 'lokace', 'lokací'), plural(n('prop'), 'rekvizita', 'rekvizity', 'rekvizit')].join(' · ');
+    }
+    case 'schedule': {
+      const planned = scenes.length - bankScenes(scenes, p.schedule).length;
+      return `${plural(p.schedule.days.length, 'natáčecí den', 'natáčecí dny', 'natáčecích dnů')} · naplánováno ${planned} z ${plural(scenes.length, 'scény', 'scén', 'scén')}`;
+    }
+    case 'budget': {
+      const lines = budgetLines(p, scenes);
+      const sum = summarize(lines, shootingDayCount(p));
+      return `${plural(lines.length, 'položka', 'položky', 'položek')} · celkem ${formatMoney(sum.total, p.budget.currency)}`;
+    }
+    default:
+      return '';
+  }
+}

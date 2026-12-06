@@ -176,16 +176,26 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     revisions: '                      V - - V - - - -',
     sceneLock: '                      V - - V - - - -',
     stats: '                          V - - V - - - -',
+    beatTools: '                      - - V V - - - -',
+    bibleTools: '                     - - - - V - - -',
+    scheduleTools: '                  - - - - - V - -',
+    budgetTools: '                    - - - - - - V -',
+    stElement: '                      V - - V - - - -',
+    stScript: '                       V V - V - - - V',
+    stWords: '                        V - - V - - - -',
+    stWorkspace: '                    - - V - V V V -',
+    hint: '                           V - - V - - - -',
   };
   eq('the table covers every tool', Object.keys(table).sort(), TOOLS.map((t) => t.id).sort());
   for (const t of TOOLS) {
     eq(`tool "${t.id}" per layout`, LAYOUTS.map((l) => code(t.id, l)).join(' '), table[t.id].trim());
   }
   eq('global bar always visible', LAYOUTS.every((l) => barVisible('global', l)), true);
-  eq('context bar only where it has a tool', LAYOUTS.filter((l) => barVisible('context', l)), ['editor', 'beats+script']);
+  eq('context bar where it has a tool (the views draw theirs into it – D-087)', LAYOUTS.filter((l) => barVisible('context', l)), ['editor', 'beats', 'beats+script', 'bible', 'schedule', 'budget']);
+  eq('the status bar shows something everywhere', LAYOUTS.every((l) => barVisible('status', l)), true);
 }
 
-// ---- Alt+1–6
+// ---- Alt+1–7
 {
   const key = (code: string, mods: Partial<KeyLike> = {}, altGraph = false): KeyLike => ({
     code,

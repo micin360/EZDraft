@@ -108,6 +108,8 @@ export class BibleView {
   constructor(
     private root: HTMLElement,
     private host: BibleViewHost,
+    /** Where the view's own bar goes (a slot of the app's context bar – D-087); none = above the view. */
+    bar?: HTMLElement,
   ) {
     root.classList.add('bible');
     this.tabsEl = h('div', 'bible-tabs');
@@ -147,7 +149,10 @@ export class BibleView {
       this.save();
     });
     body.append(this.listEl, this.detailEl);
-    root.replaceChildren(this.tabsEl, tools, this.suggestEl, body);
+    if (bar) {
+      bar.replaceChildren(this.tabsEl, tools);
+      root.replaceChildren(this.suggestEl, body);
+    } else root.replaceChildren(this.tabsEl, tools, this.suggestEl, body);
   }
 
   private get bible() {
