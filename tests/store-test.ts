@@ -1413,6 +1413,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let onDrive = remote;
   let duringOpen: (() => Promise<void>) | null = null;
   let failOpenDrive = false;
+  /** What opening reads (else the same as `read`): its metadata newer than its content (#78). */
+  let openContent: string | null = null;
   let reads = 0;
   const io = {
     version: async () => version,
@@ -1428,7 +1430,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       duringOpen = null;
       if (f) await f();
       if (failOpenDrive) throw new Error('Disk nedostupný');
-      return { file: { name: 'Online.aidraft.json', modifiedTime: new Date().toISOString(), version }, content: onDrive, folderId: 'f' };
+      return { file: { name: 'Online.aidraft.json', modifiedTime: new Date().toISOString(), version }, content: openContent ?? onDrive, folderId: 'f' };
     },
     copy: async (name: string, content: string) => {
       if (failCopy) throw new Error('Disk nedostupný');
@@ -1678,6 +1680,43 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await syncQueue.discard('drive-save', F);
     await deleteDocs(`legacy:drive:${F}`, `cnote:drive:${F}`, `wrote:drive:${F}`);
     for (const d of (await qz.listDropped()).filter((x) => x.fileId === F)) await qz.deleteDropped(d.key, d.at);
+  }
+
+  // #78: opened while the file was restored on Drive – the metadata (new version) with the old damaged
+  // content: that version is not remembered as damaged – the delivery reads it and delivers
+  {
+    const F = 'dM78';
+    uploads.length = 0;
+    await putDoc({ key: `base:drive:uT:${F}`, content: base, version: '1' });
+    await syncQueue.enqueue('drive-save', F, mine, true, 'uT');
+    connectivity.report(false);
+    onDrive = remote;
+    version = '91';
+    openContent = '{"blocks":';
+    const opened = await qz.openDrive(F);
+    openContent = null;
+    connectivity.report(true);
+    for (let k = 0; k < 5 && (await outbox(F)).length; k++) await syncQueue.flush();
+    eq('#78 opened with newer metadata than content: the unsent version shown, then delivered', [has(opened, 'z4m'), await outbox(F), has(uploads[uploads.length - 1] ?? '{"blocks":[]}', 'z4m')], [true, [], true]);
+  }
+
+  // #78: a live-shared project – the discarded version kept without its sharing (never bound to it again)
+  {
+    const F = 'dS78';
+    onDrive = '{"blocks":';
+    version = '95';
+    const sharedMine = JSON.parse(mine) as Project;
+    sharedMine.share = { pid: 'p78', owner: 'uT' };
+    await putDoc({ key: `base:drive:uT:${F}`, content: base, version: '1' });
+    await syncQueue.enqueue('drive-save', F, JSON.stringify(sharedMine), true, 'uT');
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const u = (await qz.unsentDamaged()).find((x) => x.fileId === F)!;
+    eq('#78 shared: offered as shared', u.shared, true);
+    eq('#78 shared: dropped', await qz.discardDamaged(u.token), 'discarded');
+    const d = (await qz.listDropped()).find((x) => x.fileId === F)!;
+    const kept = JSON.parse((await qz.droppedContent(d.key)) ?? '{}') as Project;
+    eq('#78 shared: the discarded version has my work but no sharing', ['share' in kept, kept.blocks.some((b) => b.id === 'z4m')], [false, true]);
+    await qz.deleteDropped(d.key, d.at);
   }
 
   // #78 (G4): remembered as damaged, but the file is readable now with the same version (restored

@@ -704,8 +704,9 @@ export class ProjectsHub {
     for (const x of [open, download, discard]) x.disabled = this.backupBusy;
     open.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.openUnsent(u))));
     download.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.downloadUnsent(u))));
+    if (u.shared) body.append(h('span', 'muted small', 'Živě sdílený – změny jsou i ve sdílené kopii.'));
     discard.addEventListener('click', () =>
-      this.confirmIn(actions, discard, id, `Zahodit neodeslané změny projektu „${u.title}“? Uloží se mezi zahozené změny níže (dokud je nesmažete); do souboru na Disku se nic nezapíše.`, `Opravdu zahodit neodeslané změny: ${u.title}`, () =>
+      this.confirmIn(actions, discard, id, `Zahodit neodeslané změny projektu „${u.title}“? Uloží se mezi zahozené změny níže (dokud je nesmažete); do souboru na Disku se nic nezapíše.${u.shared ? ' Zahodí se jen odesílání do souboru na Disku – sdílená kopie a kolegové o změny nepřijdou.' : ''}`, `Opravdu zahodit neodeslané změny: ${u.title}`, () =>
         void this.recoveryAction(id, async () => this.note(id, await this.host.discardUnsent(u))),
       ),
     );

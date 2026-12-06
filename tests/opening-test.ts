@@ -581,6 +581,27 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await B.fire();
   eq('D1e: the backup is now an unsaved project without a file (stays in the Hub until saved)', [locOf(slot(B)), slot(B)?.dirty, texts(slot(B)?.project)], ['memory', true, ['původní', 'jen v záloze']]);
 }
+// #78: discarded in the window that edits the project: a window showing it read-only keeps what it
+// shows as an unsaved project (never written into the file); while another window edits it, a read-only
+// window is never detached by its own discard
+{
+  onDrive('dP78', proj('P78', 'dobrá'));
+  const A = win('P78a');
+  const B = win('P78b');
+  await A.opener.openDrive({ id: 'dP78', name: 'P78.aidraft.json' });
+  await B.opener.openDrive({ id: 'dP78', name: 'P78.aidraft.json' });
+  await wait(0);
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dP78', payload: JSON.stringify(proj('P78', 'dobrá', 'neodesláno')), timestamp: Date.now(), attempts: 0, uid: 'uT' });
+  drive.get('dP78')!.content = '{"blocks":';
+  drive.get('dP78')!.version++;
+  eq('#78 two windows: A edits, B read-only; B is not detached while A edits', [A.store.lockState, B.store.readOnly, await B.store.detachDamaged('dP78'), B.store.loc.kind], ['own', true, false, 'drive']);
+  eq('#78 two windows: still damaged (checked by its content)', await A.store.stillDamaged('dP78'), true);
+  const u = (await A.store.unsentDamaged()).find((x) => x.fileId === 'dP78')!;
+  eq('#78 two windows: A detached (unsaved), its changes dropped', [await A.store.detachDamaged('dP78'), A.store.loc.kind, await A.store.discardDamaged(u.token), (await queued('dP78')).length], [true, 'memory', 'discarded', 0]);
+  await wait(50);
+  eq('#78 two windows: B keeps what it shows as an unsaved project', [B.store.loc.kind, texts(B.w.shown), B.store.readOnly], ['memory', ['dobrá'], false]);
+  for (const r of await db.docs.where('key').startsWith('dropped:drive:uT:dP78:').toArray()) await db.docs.delete(r.key);
+}
 // #78: a backup from before its unsent changes were discarded (damaged file on Drive): restored offline
 // it is opened unsaved – never bound to the file (it would queue the discarded changes again)
 {

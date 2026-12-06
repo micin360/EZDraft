@@ -92,6 +92,8 @@ export interface StoreHost {
   prepareHandOver?(): string | null;
   /** Another window renamed the local project (issue #52): this window follows it to the new path. */
   locationMoved?(name: string): void;
+  /** Another window discarded the unsent changes of the project shown here (#78): it is an unsaved project now. */
+  droppedElsewhere?(): void;
 }
 
 /**
@@ -289,7 +291,7 @@ async function readRemote(fileId: string, version: string, io: DriveIO, a: Drive
 /** What `discardDamaged` may drop: exactly the items and device copy shown (#78). */
 export type UnsentToken = { uid: string; fileId: string; seqs: number[]; copy: { at: number; hash: string } | null };
 /** A Drive project's changes that can't be sent because its file on Drive is damaged (#78). */
-export type UnsentDamaged = { fileId: string; title: string; at: number; count: number; content: string; token: UnsentToken };
+export type UnsentDamaged = { fileId: string; title: string; at: number; count: number; content: string; token: UnsentToken; /** Shared live: its changes are in the shared copy too. */ shared: boolean };
 /**
  * discarded; changed = something new since shown (nothing dropped); repaired = the file on Drive is
  * readable again (delivered as usual); elsewhere = another window edits the project; busy = being
@@ -1008,6 +1010,7 @@ export class ProjectStore {
       (key) => this.lockTaken(key),
     );
     this.locks?.setMoved((key, to) => void this.localMoved(key, to));
+    this.locks?.setDropped((key) => void this.droppedElsewhere(key));
     onAccountChange(() => {
       if (this.loc.kind !== 'drive') return;
       // Typed but not saved yet: saved now – under the account the project belongs to (sent when it is back).
@@ -1861,7 +1864,7 @@ export class ProjectStore {
         const a = await dropAcc(fileId, uid);
         const u = await db.transaction('r', db.docs, db.sync_queue, () => unsentOf(fileId, a));
         if (!u) continue;
-        out.push({ fileId, title: titleOf(u.content, 'Projekt z Google Disku'), at: u.at, count: u.seqs.length, content: u.content, token: { uid, fileId, seqs: u.seqs, copy: u.copy } });
+        out.push({ fileId, title: titleOf(u.content, 'Projekt z Google Disku'), at: u.at, count: u.seqs.length, content: u.content, token: { uid, fileId, seqs: u.seqs, copy: u.copy }, shared: !!tryParse(u.content)?.share });
       } catch {
         /* storage unreadable: not offered */
       }
@@ -1871,8 +1874,10 @@ export class ProjectStore {
 
   /** The project bound here is the damaged file: kept open as an unsaved project (D-077), never written into the file. */
   async detachDamaged(fileId: string): Promise<boolean> {
-    // A read-only window (D-071) writes nothing anyway: it stays as it is.
-    if (this.loc.kind !== 'drive' || this.loc.fileId !== fileId || this.readOnly) return false;
+    if (this.loc.kind !== 'drive' || this.loc.fileId !== fileId) return false;
+    // Another window edits it (D-071): this one stays as it is (that window decides).
+    const k = `drive:${fileId}`;
+    if (this.locks && !this.locks.holds(k) && (await this.locks.heldElsewhere(k))) return false;
     while (this.renaming) await this.renaming.catch(() => undefined);
     while (this.saving) await this.saving.catch(() => false);
     if (this.loc.kind !== 'drive' || this.loc.fileId !== fileId) return false;
@@ -1895,17 +1900,31 @@ export class ProjectStore {
     if (this.openingKeys.has(key)) return 'busy';
     const L = this.locks;
     const had = !!L?.holds(key);
-    if (L && !had && !(await L.acquire(key, 0))) return 'elsewhere';
+    // Waited for briefly: a lock just given up (this window detached it) is released asynchronously.
+    if (L && !had && !(await L.acquire(key, 300))) return 'elsewhere';
     try {
       const run = () => this.dropUnsent(t);
       if (!L) return await run();
-      return await L.withIo(key, run, this.driveIoWaitMs).catch((e) => {
+      const r = await L.withIo(key, run, this.driveIoWaitMs).catch((e) => {
         if (e instanceof IoBusy) return 'busy' as const;
         throw e;
       });
+      // Windows showing it read-only keep what they show as an unsaved project.
+      if (r === 'discarded') L.dropped(key);
+      return r;
     } finally {
       if (L && !had && this.driveKey !== key) L.release(key);
     }
+  }
+
+  /** Another window discarded this project's unsent changes (#78): shown here read-only, kept as an unsaved project. */
+  private async droppedElsewhere(key: string) {
+    if (this.driveKey !== key || this.locks?.holds(key)) return;
+    while (this.saving) await this.saving.catch(() => false);
+    if (this.driveKey !== key || this.locks?.holds(key)) return;
+    this.set({ kind: 'memory' }, this.name);
+    this.host.droppedElsewhere?.();
+    this.host.changed();
   }
 
   /**
@@ -1934,7 +1953,9 @@ export class ProjectStore {
         const copyNow = u?.copy ?? null;
         if (!u || u.seqs.join() !== t.seqs.join() || JSON.stringify(copyNow) !== JSON.stringify(t.copy)) return;
         const at = Date.now();
-        await db.docs.put({ key: `${droppedPrefix(uid)}${fileId}:${at}`, content: u.content, info: { fileId, title: titleOf(u.content, 'Projekt z Google Disku') }, updatedAt: at });
+        // Never bound to the live sharing when opened later (the shared copy keeps its changes – F6b).
+        const kept = tryParse(u.content)?.share ? withoutShare(u.content) : u.content;
+        await db.docs.put({ key: `${droppedPrefix(uid)}${fileId}:${at}`, content: kept, info: { fileId, title: titleOf(u.content, 'Projekt z Google Disku') }, updatedAt: at });
         await db.sync_queue.bulkDelete(u.seqs);
         // The device copy back to the last good version: a copy newer than the base would be queued again.
         const base = await readDriveRow('base', fileId, a);
@@ -2274,7 +2295,9 @@ export class ProjectStore {
       // Not a project (damaged, emptied – #78): never the device copy or the base; remembered, so a
       // delivery doesn't download it again.
       const damaged = !tryParse(r.content);
-      noteRemote(uid, fileId, r.file.version ?? '', !damaged);
+      // Only forgotten here, never remembered: the version comes with the metadata, read alongside the
+      // content – it may be newer than what was read (restored meanwhile). A delivery reads it in order.
+      if (!damaged) noteRemote(uid, fileId, r.file.version ?? '', true);
       // Delivery may have run while opening: decide on what is on the device now.
       let now = before.unsent ? await newestOnDevice(fileId, a, write) : before;
       if (!now.known && before.known) now = before; // re-reading failed: what was read before still holds

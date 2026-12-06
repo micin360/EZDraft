@@ -529,6 +529,14 @@ const store: ProjectStore = new ProjectStore({
     scheduleAutosave();
     showNotice(`Projekt byl v jiném okně přejmenován na „${name}“.`, 0);
   },
+  // Its unsent changes were discarded in another window (#78): what is shown stays, unsaved.
+  droppedElsewhere: () => {
+    state.dirty = true;
+    updateTitle();
+    applyReadOnly();
+    scheduleAutosave();
+    showNotice('Neodeslané změny tohoto projektu byly v jiném okně zahozeny (soubor na Google Disku je poškozený). Obsah tu zůstal jako neuložený projekt – do souboru se nic nezapíše; uložte ho přes Soubor → Uložit jako, nebo ho zavřete.', 0);
+  },
 }, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
 
 // ------------------------------------------------------------------ project edited in another window (D-071)
@@ -865,7 +873,7 @@ async function discardUnsent(u: UnsentDamaged): Promise<string | null> {
     // again) – only once the file is known to be still damaged (checked again when dropping).
     if (store.loc.kind === 'drive' && store.loc.fileId === u.fileId) {
       if (!(await store.stillDamaged(u.fileId))) return DISCARD_MSG.repaired;
-      await detachDamaged(u.fileId);
+      if (!(await detachDamaged(u.fileId))) return DISCARD_MSG.elsewhere;
     }
     r = await store.discardDamaged(u.token);
   } catch (e) {
@@ -873,7 +881,9 @@ async function discardUnsent(u: UnsentDamaged): Promise<string | null> {
     return `Zahodit lze jen online (ověří se, že je soubor na Disku pořád poškozený): ${errMsg(e)}`;
   }
   // Shown in the Hub (the card is gone; the window's notice is hidden under the Hub).
-  if (r === 'discarded') return `Neodeslané změny projektu „${u.title}“ byly zahozeny a uloženy mezi zahozené změny níže. Soubor na Google Disku zůstal beze změny.`;
+  if (r === 'discarded') {
+    return `Neodeslané změny projektu „${u.title}“ byly zahozeny a uloženy mezi zahozené změny níže. Soubor na Google Disku zůstal beze změny.${u.shared ? ' Sdílená kopie projektu (a kolegové) o změny nepřišla.' : ''}`;
+  }
   return r === 'open' ? DISCARD_MSG.busy : DISCARD_MSG[r];
 }
 
