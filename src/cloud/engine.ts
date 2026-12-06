@@ -521,6 +521,13 @@ export class SyncEngine {
     if (!canvas?.type) keep.add('btype');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
+    // A beat this push deletes takes its canvas records along – also from an unknown / protected
+    // section: a missing beat is a deletion, not an unknown (#31). Only records this window has seen
+    // (the shadow); a colleague's concurrent write stays.
+    const goneBeats = new Set<string>();
+    if (keep.has('bpos') || keep.has('btype')) {
+      for (const k of this.shadowKV.keys()) if (k.startsWith('beats/') && !cur.has(k)) goneBeats.add(k.slice(6));
+    }
     /** Addresses an item stopped referencing in this push (candidates of phase 2's cleanup). */
     const dropped = new Set<string>();
     this.doc.transact((tr) => {
@@ -554,7 +561,7 @@ export class SyncEngine {
       for (const k of [...this.shadowKV.keys()]) {
         if (cur.has(k)) continue;
         const [col, key] = splitKey(k);
-        if (keep.has(col)) continue;
+        if (keep.has(col) && !((col === 'bpos' || col === 'btype') && goneBeats.has(key))) continue;
         this.map(col).delete(key);
         this.shadowKV.delete(k);
         // A split item goes with its references (its images: phase 2's cleanup below).

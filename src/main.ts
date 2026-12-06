@@ -671,7 +671,9 @@ const cloud = new CloudController({
     setDirty(true);
   },
   openHub: () => hub.show(),
-  saveCurrent: (still) => store.saveCurrent(still),
+  // Without a file, an own shared project lives in the window's backup (F6b): writing it is its save (#31).
+  saveCurrent: async (still) =>
+    store.loc.kind !== 'memory' ? store.saveCurrent(still) : still() && !!writer.key() && (await writer.write()) && still(),
   mayOpenOwn: () => !store.readOnly,
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
   // a local edit still saves after the usual 1.5 s).

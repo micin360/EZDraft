@@ -11,7 +11,7 @@ import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { NoAccessError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 import { layout, moveCards } from '../src/canvas';
-import { setCardTypes } from '../src/story';
+import { deleteBeats, setCardTypes } from '../src/story';
 
 // controller.ts reads the Vite environment (cloud config) when it is loaded; the tests run without Vite.
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -811,6 +811,30 @@ const EXPECT = () => ({
   await ctrl.openCloud(pid, true);
   await wait(150);
   eq('K5b: marks gone -> the owner’s own type removal reaches the document', [priv.session!.engine.doc.getMap('btype').has('k2'), priv.session!.engine.doc.getMap('bpos').size], [false, 3]);
+  await ctrl.leave();
+}
+
+// K10 (#31). Same as K4, but the owner also deletes card k2 offline: under the protection the deleted
+// card's position and type go with it (no invisible orphans), the colleagues' others survive
+{
+  const pid = 'pK10';
+  await seedCanvas(pid);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  savedFiles.length = 0;
+  saveOk = true;
+  ctrl.noteLoaded(local);
+  await wait(30);
+  editOffline(local);
+  deleteBeats(local.beatBoard, ['k2']);
+  await trust(pid);
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  const doc = priv.session!.engine.doc;
+  const exp = EXPECT();
+  delete (exp.bpos as Record<string, string>).k2;
+  delete (exp.btype as Record<string, string>).k2;
+  eq('K10: deleted card k2 – beat, position and type gone; k1 / k3 as expected', [doc.getMap('beats').has('k2'), canvasOf(doc)], [false, exp]);
   await ctrl.leave();
 }
 

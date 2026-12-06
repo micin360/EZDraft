@@ -926,7 +926,10 @@ export class CloudController {
    * The open project shows the complete shared canvas: once it is saved to the file, the marks are
    * not needed any more. Not saved (error, no location) -> the marks stay (safe direction). Nothing
    * saved and nothing cleared when the session or project changed or the project was loaded again.
-   * Known limit: another window of the same project may still hold the old partial content.
+   * Another window of the same project keeps its own marks in memory, and its saves merge against its
+   * own base (no canvas) – a union, nothing deleted. Accepted limit (#31): a window restored from an
+   * abandoned backup after its marks were dropped here merges against the device's base and may lose
+   * the other positions. Without a file, the window's backup is the save (main.ts, F6b).
    */
   private async canvasSynced(s: CollabSession, pid: string, gen: number) {
     // Same session and project, not loaded again meanwhile – checked before saving (never write this

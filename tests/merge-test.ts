@@ -105,6 +105,17 @@ base.meta.title = 'Film';
     eq('canvas merge: local from an old version, remote moved and typed -> remote kept, nothing lost', m.beatBoard.canvas, { pos: { x: { x: 0, y: 0 }, y: { x: 10, y: 10 }, z: { x: 3, y: 3 } }, type: { x: 'note', y: 'turn' } });
   }
   {
+    // #31 (1): a window whose base has no canvas (its file was saved by an old version) saves a known
+    // but incomplete canvas while another window wrote the complete one -> union, nothing deleted.
+    const old = clone(b0);
+    delete (old.beatBoard as { canvas?: unknown }).canvas;
+    const l = clone(b0);
+    l.beatBoard.canvas = { pos: { x: { x: 90, y: 9 } } };
+    const r = clone(b0);
+    const m = merge3(old, l, r).project;
+    eq('canvas merge: base without canvas + incomplete local + complete remote -> union, nothing lost', m.beatBoard.canvas, { pos: { x: { x: 90, y: 9 }, y: { x: 10, y: 10 } }, type: { x: 'note' } });
+  }
+  {
     const l = clone(b0);
     const r = clone(b0);
     delete l.beatBoard.canvas.pos!.y; // local: back to the automatic layout

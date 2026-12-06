@@ -202,19 +202,26 @@ export class BackupWriter {
     };
   }
 
-  async write() {
+  /**
+   * Writes the backup. True only when it now holds the shown content as the backup of a shared project
+   * without a file (its location, F6b) – what `saveCurrent` means for such a project (#31).
+   */
+  async write(): Promise<boolean> {
     const h = this.h;
     // A read-only window (D-071) never replaces the backup of the window that edits the project (one
     // locked only by the account keeps its own backup – what was typed before the change, G4 C7).
-    if (h.store.lockReadOnly) return;
-    if (this.showingSample && !h.dirty()) return;
+    if (h.store.lockReadOnly) return false;
+    if (this.showingSample && !h.dirty()) return false;
     if (this.holds) {
       this.skipped = true;
-      return;
+      return false;
     }
     // #36: an opening bound the store elsewhere while the previous project is still shown – never
     // written as that location's backup; tried again (loading or a failed opening settles it).
-    if (h.attempts.midSwitch()) return this.schedule();
+    if (h.attempts.midSwitch()) {
+      this.schedule();
+      return false;
+    }
     const gen = h.attempts.generation;
     const project = h.project();
     const key = this.key();
@@ -234,7 +241,7 @@ export class BackupWriter {
       this.quotaWarned = true;
       h.quotaFull();
     }
-    if (r !== 'ok') return;
+    if (r !== 'ok') return false;
     this.quotaWarned = false;
     // Another project opened while writing: what it has written (or not) is its own.
     if (gen === h.attempts.generation) this.writtenPending = pending;
@@ -244,7 +251,9 @@ export class BackupWriter {
       this.held = { loc: key, content };
       void recordWrote(key, content);
       h.noteFile(key, content);
+      return gen === h.attempts.generation;
     }
+    return false;
   }
 }
 
