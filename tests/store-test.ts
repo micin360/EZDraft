@@ -3371,6 +3371,63 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   setAcc('uT');
 }
 
+// D-082: a new Drive project tried again by hand after an unfinished attempt (timed out, offline) reuses
+// that attempt's generated IDs – what it made on Drive is taken over, no second "<name> (2)"
+{
+  const { DriveTimeout, DriveError } = await import('../src/cloud/drive');
+  type Reuse = { ids?: { folder: string; file: string }; onIds?: (ids: { folder: string; file: string }) => unknown };
+  const seen: (Reuse['ids'] | undefined)[] = [];
+  let outcome: 'timeout' | 'offline' | 'refused' | 'ok' = 'timeout';
+  let n = 0;
+  const io = {
+    version: async () => '1',
+    read: async () => '{}',
+    upload: async () => ({ version: '1' }),
+    create: async (name: string, _c: string, _t?: string, reuse: Reuse = {}) => {
+      seen.push(reuse.ids);
+      const ids = reuse.ids ?? { folder: `cf${++n}`, file: `cp${n}` };
+      if (!reuse.ids) await reuse.onIds?.(ids);
+      if (outcome === 'timeout') throw new DriveTimeout(60_000);
+      if (outcome === 'offline') throw new Error('Failed to fetch');
+      if (outcome === 'refused') throw new DriveError('403', 403);
+      return { file: { id: ids.file, version: '1' }, folderId: ids.folder, name };
+    },
+  };
+  const P = projectNamed('Ručně', 'Text.');
+  const qc = new ProjectStore({ project: () => P, changed() {}, setRev() {}, applyMerged() {} }, io);
+  const pend = async () => (await getDoc('pending:drive:uT'))?.content;
+  const fail = (p: Promise<unknown>) => p.then(() => 'ok', (e: unknown) => (e as Error).constructor.name);
+
+  const a = await fail(qc.createDrive('Ručně'));
+  outcome = 'offline';
+  const b = await fail(qc.createDrive('Ručně'));
+  outcome = 'ok';
+  const c = await fail(qc.createDrive('Ručně'));
+  eq('create by hand: the unfinished attempt\'s IDs are used again until it succeeds, then forgotten', [
+    a,
+    b,
+    c,
+    seen.map((s) => s?.file ?? 'new'),
+    await pend(),
+  ], ['DriveTimeout', 'Error', 'ok', ['new', 'cp1', 'cp1'], undefined]);
+
+  // Another name, a refusal, or a day later: new IDs
+  seen.length = 0;
+  outcome = 'timeout';
+  await fail(qc.createDrive('Ručně'));
+  await fail(qc.createDrive('Jiný název'));
+  outcome = 'refused';
+  await fail(qc.createDrive('Jiný název'));
+  const afterRefusal = await pend();
+  outcome = 'timeout';
+  await fail(qc.createDrive('Starý'));
+  const old = JSON.parse((await pend()) ?? '{}') as { at: number };
+  await putDoc({ key: 'pending:drive:uT', content: JSON.stringify({ ...old, at: Date.now() - 25 * 3600_000 }) });
+  await fail(qc.createDrive('Starý'));
+  eq('create by hand: another name, after a refusal, or a day later -> new IDs', [seen.map((s) => s?.file ?? 'new'), afterRefusal], [['new', 'new', 'cp3', 'new', 'new'], undefined]);
+  await deleteDocs('pending:drive:uT');
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

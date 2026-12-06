@@ -134,7 +134,7 @@ async function attempt<T>(
   const res = await f(url, { ...init, signal, headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${token}` } });
   if (res.status === 401 && retry) {
     await res.body?.cancel().catch(() => undefined);
-    await driveToken(true);
+    await driveToken(true, token);
     return attempt(url, init, read, signal, false, tick, accept);
   }
   if (!res.ok && !accept?.(res.status)) {
@@ -342,13 +342,23 @@ async function tagged(tag: string, folder: boolean): Promise<DriveFile | undefin
  * earlier attempt created answers 409 and is taken (no "<name> (2)", no empty folder). `tag` (a conflict
  * copy of one remote version) also finds a copy made by an earlier call (the outbox's next run).
  */
-export async function createDriveProject(name: string, content: string, tag?: string): Promise<{ file: DriveFile; folderId: string; name: string }> {
+export async function createDriveProject(
+  name: string,
+  content: string,
+  tag?: string,
+  reuse: CreateReuse = {},
+): Promise<{ file: DriveFile; folderId: string; name: string }> {
   const same = sameAccount();
-  let ids: Ids | undefined;
+  let ids = reuse.ids;
+  // IDs of an earlier call (tried again by hand): what it made may hold older content – overwritten.
+  const earlier = !!ids;
   for (let i = 1; ; i++) {
     try {
-      ids ??= await newIds();
-      return await createOnce(name, content, tag, same, ids);
+      if (!ids) {
+        ids = await newIds();
+        await reuse.onIds?.(ids);
+      }
+      return await createOnce(name, content, tag, same, ids, earlier);
     } catch (e) {
       if (!(e instanceof DriveTimeout) || i >= CREATE_TRIES) throw e;
     }
@@ -356,7 +366,10 @@ export async function createDriveProject(name: string, content: string, tag?: st
 }
 const CREATE_TRIES = 3;
 
-type Ids = { folder: string; file: string };
+export type DriveIds = { folder: string; file: string };
+type Ids = DriveIds;
+/** `ids`: an earlier, unfinished call's IDs (its folder and file are taken over); `onIds`: new IDs are given (kept until done). */
+export type CreateReuse = { ids?: DriveIds; onIds?: (ids: DriveIds) => unknown };
 async function newIds(): Promise<Ids> {
   const r = await gfetch(`${API}/files/generateIds?count=2&space=drive&type=files`, {}, json<{ ids?: string[] }>);
   const [folder, file] = r.ids ?? [];
@@ -381,7 +394,7 @@ async function takenOver(id: string, parent: string): Promise<DriveFile> {
   return f;
 }
 
-async function createOnce(name: string, content: string, tag: string | undefined, same: () => void, ids: Ids): Promise<{ file: DriveFile; folderId: string; name: string }> {
+async function createOnce(name: string, content: string, tag: string | undefined, same: () => void, ids: Ids, earlier = false): Promise<{ file: DriveFile; folderId: string; name: string }> {
   same();
   const root = await rootFolderId();
   const mark: Record<string, string> = tag ? { aidraftTag: tag } : {};
@@ -412,7 +425,12 @@ async function createOnce(name: string, content: string, tag: string | undefined
   };
   const file = await taken(
     () => (n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files?fields=${FIELDS}`, 'POST', meta, content, simple) : simple()),
-    () => takenOver(ids.file, folderId),
+    async () => {
+      const f = await takenOver(ids.file, folderId);
+      if (!earlier) return f; // this call's content
+      same();
+      return updateDriveProject(f.id, content);
+    },
   );
   return { file, folderId, name: fileTitle(file.name) };
 }

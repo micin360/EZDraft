@@ -266,6 +266,23 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
 }
 
 {
+  // A 401 after another request already got a new token: retried with that token, no refresh of its own
+  const auth: string[] = [];
+  handler = async (_url, init) => {
+    const h = (init.headers ?? {}) as Record<string, string>;
+    auth.push(h.Authorization);
+    if (h.Authorization === 'Bearer test-token') {
+      localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'test-token-2', exp: Date.now() + 3_600_000, uid: 'uT' }));
+      return json({ error: { message: 'expired' } }, 401);
+    }
+    return json({ version: '7' });
+  };
+  const v = await outcome(driveFileVersion('x'));
+  eq('401: retried with the token another request got meanwhile', [v.kind, auth], ['ok', ['Bearer test-token', 'Bearer test-token-2']]);
+  localStorage.setItem('aidraft.google.tokens', JSON.stringify({ access: 'test-token', exp: Date.now() + 3_600_000, uid: 'uT' }));
+}
+
+{
   // A download broken after part of the data is an error, never the partial text
   handler = async () =>
     new Response(
@@ -319,7 +336,7 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
 {
   // Z9: a conflict copy created with a tag is repeatable – a retry after a timed-out attempt finds
   // the folder / file that attempt created (no "(2)", no empty folder)
-  type Item = { id: string; name: string; folder: boolean; parents: string[]; appProperties: Record<string, string>; trashed?: boolean };
+  type Item = { id: string; name: string; folder: boolean; parents: string[]; appProperties: Record<string, string>; trashed?: boolean; content?: string };
   const drive: Item[] = [{ id: 'root1', name: 'AIDraft', folder: true, parents: ['root'], appProperties: {} }];
   let n = 0;
   let uploadHangs = true;
@@ -344,10 +361,17 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
       const body = init.body as string;
       const meta = JSON.parse(body.split('\r\n\r\n')[1].split('\r\n--')[0]) as { id?: string; name: string; parents: string[]; appProperties: Record<string, string> };
       if (meta.id && drive.some((i) => i.id === meta.id)) return conflict();
-      const it = { id: meta.id ?? `p${++n}`, name: meta.name, folder: false, parents: meta.parents, appProperties: meta.appProperties };
+      const it = { id: meta.id ?? `p${++n}`, name: meta.name, folder: false, parents: meta.parents, appProperties: meta.appProperties, content: body.split('\r\n\r\n')[2]?.split('\r\n--')[0] };
       drive.push(it);
       if (answerLost > 0 && answerLost--) return hangs(url, init);
       return json({ ...it, modifiedTime: '', version: '1' });
+    }
+    const media = /^\/upload\/drive\/v3\/files\/([^/]+)$/.exec(u.pathname)?.[1];
+    if (init.method === 'PATCH' && media && u.searchParams.get('uploadType') === 'media') {
+      const it = drive.find((i) => i.id === media);
+      if (!it) return json({ error: { message: 'not found' } }, 404);
+      it.content = init.body as string;
+      return json({ ...it, modifiedTime: '', version: '2' });
     }
     // Resumable creation: the metadata (with the ID) starts a session, the PUT makes the file
     if (init.method === 'POST' && u.searchParams.get('uploadType') === 'resumable') {
@@ -556,6 +580,35 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
     const o = await outcome(createDriveProject('Bez značky', '{"j":1}'));
     setCurrentAccount('uT');
     eq('create: a new project stops when the account changes', [(o.err as Error)?.constructor?.name, drive.length - d0], ['DriveAccountChanged', 0]);
+  }
+
+  // Tried again by hand with the IDs of an unfinished call: its folder and file are taken over (no
+  // "(2)") and the file gets this call's content (the earlier one may be older)
+  {
+    const b0 = drive.length;
+    let hang = true;
+    let given: { folder: string; file: string } | undefined;
+    handler = async (url, init) => {
+      const u = new URL(url);
+      if (hang && init.method === 'POST' && u.searchParams.get('uploadType') === 'multipart') {
+        const res = await h0(url, init);
+        if (res.status === 200) return hangs(url, init); // made, the answer lost
+        return res;
+      }
+      if (hang && init.method === undefined && /^\/drive\/v3\/files\/[^/]+$/.test(u.pathname) && !u.pathname.endsWith('generateIds')) return hangs(url, init);
+      return h0(url, init);
+    };
+    const first = await outcome(createDriveProject('Ruční', '{"v":1}', undefined, { onIds: (ids) => (given = ids) }));
+    hang = false;
+    const again = await createDriveProject('Ruční', '{"v":2}', undefined, { ids: given });
+    const mine = drive.slice(b0);
+    eq('create by hand: the earlier folder and file taken over, with this content', [
+      first.kind,
+      mine.map((i) => `${i.folder ? 'folder' : 'file'} ${i.name}`),
+      again.name,
+      again.file.id === given?.file,
+      mine.find((i) => !i.folder)?.content,
+    ], ['timeout', ['folder Ruční', 'file Ruční.aidraft.json'], 'Ruční', true, '{"v":2}']);
   }
   handler = h0;
 }

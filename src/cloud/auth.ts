@@ -103,12 +103,15 @@ export function hasDriveAccess(): boolean {
   return !!t && (!!t.refresh || t.exp > Date.now() + 60_000);
 }
 
-/** A valid Drive access token (refreshed when needed). */
-export async function driveToken(forceRefresh = false): Promise<string> {
+/**
+ * A valid Drive access token (refreshed when needed). `forceRefresh` with `rejected` (the token Drive
+ * answered 401 to): when another request refreshed meanwhile, its newer token is used, no new refresh.
+ */
+export async function driveToken(forceRefresh = false, rejected?: string): Promise<string> {
   // Another account's tokens (or none signed in): not used – sign in again to give Drive access.
   const t = accountTokens();
   if (!t) throw new DriveAuthError();
-  if (!forceRefresh && t.exp > Date.now() + 60_000) return t.access;
+  if (t.exp > Date.now() + 60_000 && (!forceRefresh || (rejected !== undefined && t.access !== rejected))) return t.access;
   if (!t.refresh) throw new DriveAuthError();
   const http = await refreshHttp();
   if (!http) throw new DriveAuthError();

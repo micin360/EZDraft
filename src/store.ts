@@ -17,7 +17,10 @@ import { MergeConflict, normalizeConflicts, normalizeProject, Project } from './
 import { isTauri, notify } from './fileio';
 import {
   createDriveProject,
+  type CreateReuse,
+  type DriveIds,
   DriveGone,
+  DriveTimeout,
   driveFileVersion,
   PROJECT_EXT,
   readDriveContent,
@@ -30,6 +33,7 @@ import { workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
 import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc } from './local/db';
 import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
+import { isNetworkError } from './local/connectivity';
 import type { QueueItem } from './local/db';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
@@ -159,6 +163,8 @@ export interface DriveIO {
   open?(id: string): Promise<{ file: { name: string; modifiedTime: string; version?: string }; content: string; folderId: string | null }>;
   /** A new project next to the others (the conflict copy); `tag` makes a retry find an earlier attempt's copy (D-082). */
   copy?(name: string, content: string, tag?: string): Promise<unknown>;
+  /** A new Drive project (createDrive); `reuse` takes over what an unfinished earlier attempt made (D-082). */
+  create?(name: string, content: string, tag?: string, reuse?: CreateReuse): Promise<{ file: { id: string; version?: string }; folderId: string; name: string }>;
 }
 const DRIVE_IO: DriveIO = {
   version: driveFileVersion,
@@ -166,6 +172,7 @@ const DRIVE_IO: DriveIO = {
   upload: updateDriveProject,
   open: readDriveProject,
   copy: createDriveProject,
+  create: createDriveProject,
 };
 
 /**
@@ -206,6 +213,20 @@ export async function deliverDriveSnapshot(
 
 /** How long opening a Drive project waits for a delivery of it (another window) to finish. */
 const DRIVE_IO_WAIT_MS = 60_000;
+
+/** An unfinished creation of a Drive project (its generated IDs), per account; reused for a day. */
+const drivePendingKey = (uid: string) => `pending:drive:${uid}`;
+const PENDING_CREATE_MS = 24 * 3600_000;
+function parsePending(row: { content?: string } | undefined): { name: string; ids: DriveIds; at: number } | null {
+  try {
+    const p = row?.content ? (JSON.parse(row.content) as { name?: unknown; ids?: { folder?: unknown; file?: unknown }; at?: unknown }) : null;
+    return p && typeof p.name === 'string' && typeof p.at === 'number' && typeof p.ids?.folder === 'string' && typeof p.ids.file === 'string'
+      ? { name: p.name, ids: { folder: p.ids.folder, file: p.ids.file }, at: p.at }
+      : null;
+  } catch {
+    return null;
+  }
+}
 /** Merge rounds of one delivery while Drive keeps changing between the merge and the upload. */
 const DRIVE_ROUNDS = 3;
 /** The content this device last started uploading to a Drive file (D-082): a timed-out upload Drive carried out is recognised. */
@@ -1696,7 +1717,24 @@ export class ProjectStore {
     // Under the signed-in account (D-080) – without one nothing is created.
     const uid = currentAccount();
     if (!uid) throw new Error('Pro projekt na Google Disku se přihlaste účtem Google.');
-    const r = await createDriveProject(sanitizeName(name), content);
+    // An earlier attempt under this name that did not finish (timed out, offline): its IDs again, so
+    // what it made on Drive is taken over instead of a second "<name> (2)" (D-082).
+    const clean = sanitizeName(name);
+    const pendingKey = drivePendingKey(uid);
+    const pending = parsePending(await getDoc(pendingKey));
+    const ids = pending && pending.name === clean && Date.now() - pending.at < PENDING_CREATE_MS ? pending.ids : undefined;
+    let r: Awaited<ReturnType<NonNullable<DriveIO['create']>>>;
+    try {
+      r = await (this.driveIO.create ?? createDriveProject)(clean, content, undefined, {
+        ids,
+        onIds: (got: DriveIds) => putDoc({ key: pendingKey, content: JSON.stringify({ name: clean, ids: got, at: Date.now() }) }),
+      });
+    } catch (e) {
+      // Kept only while Drive may have made something (no answer); a refusal starts afresh next time.
+      if (!(e instanceof DriveTimeout) && !isNetworkError(e)) await deleteDocs(pendingKey);
+      throw e;
+    }
+    await deleteDocs(pendingKey);
     await putDoc({ key: driveBaseKey(uid, r.file.id), content, version: r.file.version ?? '' });
     await putDoc({ key: driveCacheKey(uid, r.file.id), content });
     // A new file: nobody else edits it (D-071).

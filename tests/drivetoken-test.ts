@@ -179,6 +179,16 @@ release({ error: 'invalid_grant' });
 eq('revoked: the same tokens are deleted', [await late, stored()], [{ err: 'DriveAuthError' }, null]);
 eq('revoked: the error asks to sign in again', new DriveAuthError().message.includes('přihlásit'), true);
 
+// 9. A 401 to a token that another request has already replaced: the newer token, no second refresh
+store({ access: 'tok-new', exp: Date.now() + 3_600_000, refresh: 'rA', uid: 'uA' });
+calls = [];
+release = gated();
+const newer = await settle(driveToken(true, 'tok-old'));
+const same = settle(driveToken(true, 'tok-new'));
+await tick();
+release({ access_token: 'tok-newer', expires_in: 3600 });
+eq('401: a token already replaced -> the newer one, no refresh; the current one rejected -> refreshed', [newer, await same, calls.length], [{ ok: 'tok-new' }, { ok: 'tok-newer' }, 1]);
+
 setRefreshForTests(null);
 localStorage.removeItem(KEY);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
