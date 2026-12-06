@@ -3422,6 +3422,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     seen.map((s) => `${s.file}/${s.known.length}`),
     await pend(),
   ], ['DriveTimeout', 'Error', 'DriveError', 'ok', ['new/0', 'cp1/1', 'cp1/2', 'cp1/3'], undefined]);
+  eq('create: the new file is known on this device (base and copy written)', [!!(await getDoc('base:drive:uT:cp1'))?.content, !!(await getDoc('cache:drive:uT:cp1'))?.content], [true, true]);
 
   // Another name, IDs gone on Drive (409) or refused for good (403), a day later, a file this device
   // knows, or another project with the same name (no block in common): new IDs
@@ -3462,6 +3463,19 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   outcome = 'bad';
   await fail(qc.createDrive('Ručně'));
   eq('create by hand: IDs refused as invalid (400) -> forgotten', await pend(), undefined);
+
+  // Projects whose block IDs were filled in on load (block~0 …, the same in any such file): never taken
+  // as "the same project"
+  const filled = (text: string) => {
+    const f = newProject([{ id: 'block~0', type: 'scene', text }]);
+    return new ProjectStore({ project: () => f, changed() {}, setRev() {}, applyMerged() {} }, io);
+  };
+  seen.length = 0;
+  outcome = 'timeout';
+  await fail(filled('INT. A').createDrive('Import'));
+  await fail(filled('INT. B').createDrive('Import'));
+  eq('create by hand: filled-in block IDs never match another project', seen.map((s) => s.file), ['new', 'new']);
+  await deleteDocs('pending:drive:uT');
 
   // Two windows creating at once: one after the other (the second never runs on the first's IDs mid-way)
   const lh = new FakeLockHub();

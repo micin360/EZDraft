@@ -404,7 +404,7 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
       const folder = q.includes('mimeType = ');
       return json({ files: drive.filter((i) => i.folder === folder && i.appProperties.aidraftTag === tag) });
     }
-    if (q.includes("'root1' in parents")) return json({ files: drive.filter((i) => i.folder && i.parents[0] === 'root1') });
+    if (q.includes("'root1' in parents")) return json({ files: drive.filter((i) => i.folder && i.parents[0] === 'root1' && !(q.includes('trashed=false') && i.trashed)) });
     return json({ error: { message: 'unexpected' } }, 400);
   };
   const first = await outcome(createDriveProject('Kopie', '{"a":1}', 'dX@4'));
@@ -664,7 +664,7 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
     const { given, sums } = await leftover('Koš');
     drive.find((i) => i.id === given.folder)!.trashed = true;
     const r = await createDriveProject('Koš', '{"v":2}', undefined, { ids: given, known: sums });
-    eq('create by hand: earlier folder trashed – untouched, "(2)" made', [shape(b0), r.name], [['folder Koš (trashed)', 'file Koš.aidraft.json {"v":1}', 'folder Koš (2)', 'file Koš (2).aidraft.json {"v":2}'], 'Koš (2)']);
+    eq('create by hand: earlier folder trashed – untouched, a new project (the name is free again)', [shape(b0), r.name], [['folder Koš (trashed)', 'file Koš.aidraft.json {"v":1}', 'folder Koš', 'file Koš.aidraft.json {"v":2}'], 'Koš']);
   }
 
   // Drive gives no checksum for the earlier file: not taken over (it can't be shown to be untouched)
@@ -675,6 +675,21 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
     f.content = undefined;
     const r = await createDriveProject('Bez součtu', '{"v":2}', undefined, { ids: given, known: sums });
     eq('create by hand: no checksum – earlier file untouched, "(2)" made', [shape(b0).length, r.name, r.file.id === given.file], [4, 'Bez součtu (2)', false]);
+  }
+
+  // The earlier file was deleted for good (Drive still refuses its ID with 409, reading it gives 404):
+  // a new project, no error to click again
+  {
+    const b0 = drive.length;
+    const { given, sums } = await leftover('Smazaný');
+    drive.splice(drive.findIndex((i) => i.id === given.file), 1);
+    handler = async (url, init) => {
+      if (init.method === 'POST' && new URL(url).searchParams.get('uploadType') === 'multipart' && String(init.body).includes(`"id":"${given.file}"`)) return conflict();
+      return h0(url, init);
+    };
+    const r = await outcome(createDriveProject('Smazaný', '{"v":2}', undefined, { ids: given, known: sums }));
+    handler = h0;
+    eq('create by hand: earlier file deleted for good – a new project, no error', [r.kind, shape(b0)], ['ok', ['folder Smazaný', 'folder Smazaný (2)', 'file Smazaný (2).aidraft.json {"v":2}']]);
   }
   handler = h0;
 }

@@ -217,6 +217,8 @@ const DRIVE_IO_WAIT_MS = 60_000;
 const drivePendingKey = (uid: string) => `pending:drive:${uid}`;
 const PENDING_CREATE_MS = 24 * 3600_000;
 const PENDING_BLOCKS = 200;
+/** Block IDs filled in for a file without them (normalizeProject: block~0, block~1 …) – the same in any such project. */
+const FILLED_ID = /^block~\d+$/;
 /** Drive refused for good (not a rate limit / quota): the same IDs would fail again. */
 const lastingRefusal = (e: { status: number; message: string }) =>
   [400, 404, 409].includes(e.status) || (e.status === 403 && !/rate|limit|quota/i.test(e.message));
@@ -1729,7 +1731,7 @@ export class ProjectStore {
     const create = async () => {
       const pending = parsePending(await getDoc(pendingKey));
       // The same project (it shares blocks with what was sent – block IDs are random), the same name, within a day.
-      let reuse = pending && pending.name === clean && Date.now() - pending.at < PENDING_CREATE_MS && p.blocks.some((b) => pending.blocks.includes(b.id)) ? pending : null;
+      let reuse = pending && pending.name === clean && Date.now() - pending.at < PENDING_CREATE_MS && p.blocks.some((b) => !FILLED_ID.test(b.id) && pending.blocks.includes(b.id)) ? pending : null;
       // A file this device knows (opened, saved, queued) is never taken over.
       if (reuse && ((await getDoc(driveBaseKey(uid, reuse.ids.file))) || (await getDoc(driveCacheKey(uid, reuse.ids.file))))) reuse = null;
       if (currentAccount() !== uid) throw new StaleOpen();
@@ -1746,7 +1748,10 @@ export class ProjectStore {
             });
           },
         });
-        await deleteDocs(pendingKey).catch(() => undefined); // a leftover is never used: the file is known here then
+        // Known on this device before the lock is let go: a leftover record is never used for it.
+        await putDoc({ key: driveBaseKey(uid, made.file.id), content, version: made.file.version ?? '' });
+        await putDoc({ key: driveCacheKey(uid, made.file.id), content });
+        await deleteDocs(pendingKey).catch(() => undefined);
         return made;
       } catch (e) {
         // A lasting refusal (bad or gone IDs, no permission): forgotten; a passing failure keeps them (Drive may have made something).
@@ -1760,8 +1765,6 @@ export class ProjectStore {
           throw e instanceof IoBusy ? new Error('Jiné okno právě vytváří projekt na Google Disku – zkuste to znovu.') : e;
         })
       : await create();
-    await putDoc({ key: driveBaseKey(uid, r.file.id), content, version: r.file.version ?? '' });
-    await putDoc({ key: driveCacheKey(uid, r.file.id), content });
     // A new file: nobody else edits it (D-071).
     if (this.locks) await this.locks.acquire(`drive:${r.file.id}`, 300);
     if (still && !still()) {

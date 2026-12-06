@@ -414,7 +414,10 @@ async function taken<T>(make: () => Promise<T>, existing: () => Promise<T>): Pro
 
 /** What an earlier attempt created under a generated ID – only when it is still where it was made. */
 async function takenOver(id: string, parent: string, earlier = false): Promise<DriveFile & { sha256Checksum?: string }> {
-  const f = await gfetch(`${API}/files/${id}?fields=${FIELDS},trashed,sha256Checksum`, {}, json<DriveFile & { trashed?: boolean; sha256Checksum?: string }>);
+  const f = await gfetch(`${API}/files/${id}?fields=${FIELDS},trashed,sha256Checksum`, {}, json<DriveFile & { trashed?: boolean; sha256Checksum?: string }>).catch((e: unknown) => {
+    // An earlier call's item deleted for good meanwhile: a new project instead.
+    throw earlier && e instanceof DriveError && e.status === 404 ? new NotOurs() : e;
+  });
   if (f.trashed || !f.parents?.includes(parent)) {
     // An earlier call's item trashed or moved meanwhile: left alone, a new project instead.
     if (earlier) throw new NotOurs();
