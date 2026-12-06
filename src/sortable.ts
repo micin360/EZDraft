@@ -8,6 +8,8 @@
  *  - touch: long-press the item (so normal scrolling still works), or drag the handle right away
  *  - Escape cancels the drag
  */
+import { cssZoomOf } from './contentzoom';
+
 export interface SortableOptions {
   /** Selector of the sortable items (direct children of the container). */
   item: string;
@@ -166,23 +168,25 @@ function startDrag(
   const from = all.indexOf(item);
   const others = all.filter((el) => el !== item);
   const rect = item.getBoundingClientRect();
+  // Rects are in screen px; inside a zoomed workspace written lengths are not (D-089).
+  const z = cssZoomOf(container);
   const savedStyle = item.getAttribute('style');
 
   // Placeholder keeps the slot.
   const ph = document.createElement(item.tagName);
   ph.className = 'sort-placeholder';
-  ph.style.height = `${rect.height}px`;
+  ph.style.height = `${rect.height / z}px`;
   // Row and grid items keep the dragged item's width (grid is also used by flex card rows).
-  if (opts.layout !== 'list') ph.style.width = `${rect.width}px`;
+  if (opts.layout !== 'list') ph.style.width = `${rect.width / z}px`;
   container.insertBefore(ph, item);
 
   // Lift the item out of the flow; it now follows the pointer.
   Object.assign(item.style, {
     position: 'fixed',
-    left: `${rect.left}px`,
-    top: `${rect.top}px`,
-    width: `${rect.width}px`,
-    height: `${rect.height}px`,
+    left: `${rect.left / z}px`,
+    top: `${rect.top / z}px`,
+    width: `${rect.width / z}px`,
+    height: `${rect.height / z}px`,
     margin: '0',
     zIndex: '1000',
     pointerEvents: 'none',
@@ -203,7 +207,7 @@ function startDrag(
   let travelled = 0;
 
   const follow = () => {
-    item.style.transform = `translate(${px - x0}px, ${py - y0}px)${lift}`;
+    item.style.transform = `translate(${(px - x0) / z}px, ${(py - y0) / z}px)${lift}`;
   };
   follow();
 
@@ -223,8 +227,8 @@ function startDrag(
     const vx = opts.layout === 'grid' ? rect.left + rect.width / 2 + (px - x0) : px;
     const vy = opts.layout === 'grid' ? rect.top + rect.height / 2 + (py - y0) : py;
     return {
-      x: vx - cr.left - container.clientLeft + container.scrollLeft,
-      y: vy - cr.top - container.clientTop + container.scrollTop,
+      x: (vx - cr.left) / z - container.clientLeft + container.scrollLeft,
+      y: (vy - cr.top) / z - container.clientTop + container.scrollTop,
     };
   };
 
@@ -290,8 +294,8 @@ function startDrag(
     for (const o of others) {
       const f = firsts.get(o)!;
       const l = o.getBoundingClientRect();
-      const dx = f.left - l.left;
-      const dy = f.top - l.top;
+      const dx = (f.left - l.left) / z;
+      const dy = (f.top - l.top) / z;
       if (dx || dy) {
         o.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: ANIM_MS, easing: EASE });
       }
@@ -334,7 +338,7 @@ function startDrag(
     // Settle the floating item into the placeholder.
     const t = ph.getBoundingClientRect();
     item.style.transition = `transform ${ANIM_MS}ms ${EASE}`;
-    item.style.transform = `translate(${t.left - rect.left}px, ${t.top - rect.top}px)`;
+    item.style.transform = `translate(${(t.left - rect.left) / z}px, ${(t.top - rect.top) / z}px)`;
 
     window.setTimeout(() => {
       if (savedStyle === null) item.removeAttribute('style');

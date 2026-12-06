@@ -48,6 +48,8 @@ export class BudgetView {
   constructor(
     private root: HTMLElement,
     private host: BudgetViewHost,
+    /** Where the view's own bar goes (a slot of the app's context bar – D-088); none = above the view. */
+    private bar?: HTMLElement,
   ) {
     root.classList.add('budget');
     root.addEventListener('focusout', () =>
@@ -103,7 +105,8 @@ export class BudgetView {
 
     // Top bar
     const top = h('div', 'budget-top');
-    top.append(h('strong', 'sched-title', 'Rozpočet produkce'), h('span', 'spacer'));
+    // In the context bar the workspace name is in the switcher (D-088).
+    if (!this.bar) top.append(h('strong', 'sched-title', 'Rozpočet produkce'), h('span', 'spacer'));
     const curLabel = h('label', 'budget-cur');
     curLabel.append('Měna ');
     const cur = h('select', 'bible-input');
@@ -117,7 +120,7 @@ export class BudgetView {
     curLabel.append(cur);
     const csv = btn('btn', 'Export CSV / Excel', 'Uložit rozpočet jako CSV (otevře se v Excelu)');
     csv.addEventListener('click', () => void this.exportCsv());
-    const pdf = btn('btn', 'Export PDF', 'Rozpočet do PDF (systémový tisk → Uložit jako PDF)');
+    const pdf = btn('btn', 'Export PDF', 'Rozpočet do PDF – systémový tisk → Uložit jako PDF (Ctrl+P)');
     pdf.addEventListener('click', () => void this.exportPdf());
     top.append(curLabel, csv, pdf);
 
@@ -156,7 +159,10 @@ export class BudgetView {
     const grid = h('div', 'budget-grid');
     grid.append(kpis, chart);
     scrollEl.append(grid, tables, note);
-    this.root.replaceChildren(top, scrollEl);
+    if (this.bar) {
+      this.bar.replaceChildren(...Array.from(top.childNodes));
+      this.root.replaceChildren(scrollEl);
+    } else this.root.replaceChildren(top, scrollEl);
     this.root.classList.toggle('read-only', ro);
     scrollEl.scrollTop = scroll;
     this.paintNumbers(lines, sum);
@@ -526,7 +532,7 @@ export class BudgetView {
     return [{ first, cont, blocks }];
   }
 
-  private async exportPdf() {
+  async exportPdf() {
     const p = withoutMarkers(this.host.project()); // printed without conflict markers (D-063)
     await printPages(this.pdfDocs(), {
       paper: p.pageSize === 'letter' ? 'letter' : 'a4',

@@ -23,7 +23,19 @@
       "Bash(npm i *)"
     ]
   },
-    "hooks": {
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/qa-bash-guard.mjs\" --from-settings || exit 2",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [

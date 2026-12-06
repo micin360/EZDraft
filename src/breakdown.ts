@@ -73,7 +73,7 @@ export class SceneBreakdown {
     const scene = this.host.scenes()[this.host.currentScene()];
     const head = h('div', 'sn-head');
     head.append(h('strong', '', 'Rozpis scény'), h('span', 'spacer'));
-    const close = btn('btn', '×', 'Zavřít panel');
+    const close = btn('btn icon panel-close', '×', 'Zavřít panel (Esc)');
     close.addEventListener('click', () => this.open(false));
     head.append(close);
     if (!scene) {

@@ -15,13 +15,14 @@
 import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, PageSize, StoryAct, StoryLane } from './types';
 import { CanvasView, typeIcon } from './canvasview';
 import { SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type SheetSnap } from './canvas';
-import { getSetting, setSetting } from './settings';
+import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
 import { MenuItem, showContextMenu } from './contextmenu';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
+import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries } from './boardhistory';
 import {
   actIndexAt,
@@ -142,6 +143,8 @@ export class BeatBoard {
   constructor(
     private host: HTMLElement,
     private ev: BeatBoardEvents,
+    /** Where the view's own bar goes (a slot of the app's context bar – D-088); none = above the view. */
+    private bar?: HTMLElement,
   ) {
     host.classList.add('bb');
     this.toolbar = h('div', 'bb-toolbar');
@@ -175,6 +178,11 @@ export class BeatBoard {
       },
     });
     main.append(this.timelineHost, this.actsHost, this.canvas.el);
+    this.attachTimelinePinch();
+    // The scale changed in another window of this device: the timeline follows (D-089).
+    onSetting('timelineZoom', () => {
+      if (!this.ownZoom && this.mode === 'timeline') this.renderMain();
+    });
     this.inspector = h('aside', 'bb-inspector');
     this.inspector.setAttribute('aria-label', 'Vlastnosti');
     this.buildSheet();
@@ -183,7 +191,10 @@ export class BeatBoard {
     this.notice.setAttribute('role', 'status');
     this.notice.setAttribute('aria-live', 'polite');
     this.notice.hidden = true;
-    host.replaceChildren(this.toolbar, body, this.notice);
+    if (bar) {
+      bar.replaceChildren(this.toolbar);
+      host.replaceChildren(body, this.notice);
+    } else host.replaceChildren(this.toolbar, body, this.notice);
     host.tabIndex = -1;
 
     this.timelineHost.addEventListener('pointerdown', (e) => this.onTimelineDown(e));
@@ -519,7 +530,7 @@ export class BeatBoard {
       inn.addEventListener('click', () => this.zoomBy(1.3));
       const fit = btn('btn', 'Vše', 'Celý příběh na šířku okna');
       fit.addEventListener('click', () => {
-        this.data.view.zoom = 0;
+        this.setZoomPref(0);
         this.renderMain();
       });
       z.append(out, inn, fit);
@@ -536,20 +547,56 @@ export class BeatBoard {
 
   // ------------------------------------------------------------------ timeline view
 
+  /**
+   * The timeline scale is a device preference (D-089). A project saved by an older version may carry
+   * one: it applies until this device sets its own; the project's value is never written any more.
+   */
+  /** Set while this board writes the scale itself (it renders on its own then). */
+  private ownZoom = false;
+  private setZoomPref(v: number) {
+    this.ownZoom = true;
+    try {
+      setSetting('timelineZoom', v);
+    } finally {
+      this.ownZoom = false;
+    }
+  }
+
+  private zoomPref(): number {
+    const d = getSetting('timelineZoom');
+    return d >= 0 ? d : this.data.view.zoom;
+  }
+
   private zoom(): number {
-    const z = this.data.view.zoom;
-    if (z) return z;
+    const z = this.zoomPref();
+    if (z) return clamp(z, MIN_ZOOM, MAX_ZOOM);
     const w = (this.timelineHost.clientWidth || this.host.clientWidth || 900) - HEAD_W - 40;
     return clamp(w / Math.max(1, totalLength(this.data)), MIN_ZOOM, MAX_ZOOM);
   }
 
   private zoomBy(f: number, anchorX?: number) {
+    this.zoomTo(this.zoom() * f, anchorX);
+  }
+
+  /** Two fingers on the timeline scale its time axis (D-089); the base is taken when the pinch starts. */
+  private pinchBase = 1;
+  private attachTimelinePinch() {
+    attachPinch(this.timelineHost, {
+      get: () => {
+        this.pinchBase = this.zoom();
+        return 1;
+      },
+      set: (f, x) => this.zoomTo(this.pinchBase * f, this.scroll ? x - this.scroll.getBoundingClientRect().left : undefined),
+    });
+  }
+
+  private zoomTo(z: number, anchorX?: number) {
     const sc = this.scroll;
     const z0 = this.zoom();
-    const z1 = clamp(z0 * f, MIN_ZOOM, MAX_ZOOM);
+    const z1 = clamp(z, MIN_ZOOM, MAX_ZOOM);
     const ax = anchorX ?? (sc ? sc.clientWidth / 2 : 0);
     const t = sc ? (sc.scrollLeft + ax - HEAD_W) / z0 : 0;
-    this.data.view.zoom = z1;
+    this.setZoomPref(z1);
     this.renderMain();
     if (this.scroll) this.scroll.scrollLeft = Math.max(0, t * z1 + HEAD_W - ax);
   }
@@ -963,7 +1010,7 @@ export class BeatBoard {
     if (!(await ask(msg))) return;
     this.record();
     applyTemplate(this.data, tpl);
-    this.data.view.zoom = 0;
+    this.setZoomPref(0); // the new structure fits the window
     this.sel = null;
     this.changed();
   }

@@ -4,12 +4,16 @@
  * A value that can't be stored still applies until the app closes (cache); `setSetting` says so.
  */
 
+import { parseZoom } from './contentzoom';
+
 /** What happens to „Vybrat“ on the canvas when the canvas is left. */
 export type SelectLeave = 'ask' | 'off' | 'keep';
 /** The inspector's bottom sheet in a narrow window (D-068): its height when it opens. */
 export type SheetStart = 'remember' | 'low' | 'mid';
 /** Colour theme of the app UI (issue #81); the script page stays white in every theme. */
 export type ThemePref = 'system' | 'light' | 'dark';
+/** The scene panel per workspace (D-088): remembered on the device only. */
+export type PanelState = 'open' | 'closed';
 
 interface Def<T> {
   key: string;
@@ -22,11 +26,30 @@ const oneOf =
   (raw: string): T | undefined =>
     (vals as string[]).includes(raw) ? (raw as T) : undefined;
 
+/** A workspace's content zoom (D-089): remembered on the device only. */
+const zoom = (key: string) => ({ key, def: 1, parse: parseZoom, write: (v: number) => String(v) }) as Def<number>;
+const panel = (key: string) => ({ key, def: 'open', parse: oneOf<PanelState>('open', 'closed'), write: (v: PanelState) => v }) as Def<PanelState>;
+
+function parseTimelineZoom(raw: string): number | undefined {
+  const n = Number(raw);
+  return raw.trim() !== '' && Number.isFinite(n) && n >= 0 && n <= 1000 ? n : undefined;
+}
+
 const DEFS = {
   canvasSelectLeave: { key: 'aidraft.canvas.selectLeave', def: 'ask', parse: oneOf<SelectLeave>('ask', 'off', 'keep'), write: (v: SelectLeave) => v } as Def<SelectLeave>,
   inspectorSheet: { key: 'aidraft.board.sheet', def: 'remember', parse: oneOf<SheetStart>('remember', 'low', 'mid'), write: (v: SheetStart) => v } as Def<SheetStart>,
   /** The last height set with the handle (85 % never). */
   inspectorSheetLast: { key: 'aidraft.board.sheetLast', def: 'low', parse: oneOf<'low' | 'mid'>('low', 'mid'), write: (v: 'low' | 'mid') => v } as Def<'low' | 'mid'>,
+  scenePanelEditor: panel('aidraft.scenePanel.editor'),
+  scenePanelBoard: panel('aidraft.scenePanel.board'),
+  scenePanelBeats: panel('aidraft.scenePanel.beats'),
+  zoomBoard: zoom('aidraft.zoom.board'),
+  zoomActs: zoom('aidraft.zoom.acts'),
+  /**
+   * The Beat Board timeline scale in px per unit of story time (D-089): 0 = the whole story fits,
+   * -1 = never set on this device (the value a project carries applies until the first change).
+   */
+  timelineZoom: { key: 'aidraft.zoom.timeline', def: -1, parse: parseTimelineZoom, write: (v: number) => String(v) } as Def<number>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,

@@ -627,7 +627,11 @@ connectivity.report(false); // A–D: offline, opened from the local copy
 {
   const pid = 'pA';
   showOtherProject();
+  // The workspace chosen before the session started is the one its presence says (#85, D-087).
+  ctrl.setView('bible');
   await ctrl.openCloud(pid);
+  eq('E: the new session knows the workspace on screen', (priv.session as unknown as { view: string }).view, 'bible');
+  ctrl.setView('editor');
   eq('E: reopened – the shared project is shown', [priv.session !== null, priv.loaded, local.meta.title, editorBlocks.map((b) => b.text)], [true, true, 'Sdílený film', ['EXT. NÁDRAŽÍ - NOC', 'Jana čeká na vlak.']]);
   const queuedBefore = await outbox(pid);
   editorBlocks = editorBlocks.map((b) => (b.id === 'x2' ? { ...b, text: 'Jana čeká na vlak, který nepřijede.' } : b));
