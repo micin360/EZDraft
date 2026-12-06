@@ -1,7 +1,8 @@
 import './styles.css';
 import { applyIcons, setIcon } from './icons';
 import { initTheme } from './theme';
-import { applyTools, barVisible, historyOwner, keyContext, layoutOf, panesFor, printTarget, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
+import { getSetting, setSetting } from './settings';
+import { applyTools, barVisible, historyOwner, keyContext, layoutOf, panesFor, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
@@ -62,6 +63,8 @@ const SPLIT_KEY = 'aidraft.split';
 /** Colours for new plot lines; the first one not used yet is picked. */
 const PLOT_COLORS = ['#d6409f', '#e5734d', '#3e8ef7', '#46a758', '#f5a524', '#8e4ec6', '#12a594', '#e5484d', '#3e63dd', '#30a46c'];
 
+/** A narrow window starts with the scene panel closed (not stored) until the user opens it. */
+let scenePanelNarrow = window.innerWidth < 900;
 
 const state = {
   project: newProject(),
@@ -1503,6 +1506,7 @@ function showView(v: View) {
   // The scene panel belongs to the Editor, the Board and the Beat Board (D-081); the other
   // workspaces use the full height and keep their own lists.
   $('#sidebar').hidden = !sidebarOnScreen(layout);
+  applyScenePanel(layout);
   applyWorkspaceTools(layout);
   updateWorkspaceStatus();
   bibleView.setVisible(v === 'bible');
@@ -1545,6 +1549,22 @@ const switchWorkspace = workspaceSwitcher({
   show: showView,
   restoreCaret: () => editor.restoreCaret(),
 });
+
+/** The scene panel as remembered for the workspace on this device (D-087). */
+function applyScenePanel(layout: Layout) {
+  const key = scenePanelSetting(layout);
+  if (!key) return;
+  document.body.classList.toggle('sidebar-hidden', scenePanelNarrow || getSetting(key) === 'closed');
+}
+
+/** The panel button and Ctrl+\: only where the workspace has the scene panel; remembered per workspace. */
+function toggleScenePanel() {
+  const key = scenePanelSetting(layoutOf(state.view, state.split));
+  if (!key) return;
+  const open = document.body.classList.toggle('sidebar-hidden') === false;
+  scenePanelNarrow = false;
+  setSetting(key, open ? 'open' : 'closed');
+}
 
 function setSplit(on: boolean) {
   state.split = on;
@@ -1748,7 +1768,7 @@ const actions: Record<string, () => void> = {
       refresh();
     }),
   lockScenes: () => void toggleSceneLock(),
-  sidebar: () => document.body.classList.toggle('sidebar-hidden'),
+  sidebar: () => toggleScenePanel(),
   zoomIn: () => stepZoom(0.1),
   zoomOut: () => stepZoom(-0.1),
   // ↶ / ↷ in the toolbar: the Beat Board has its own history (unless the script is shown next to it);
@@ -1777,6 +1797,17 @@ for (const dlg of Array.from(document.querySelectorAll<HTMLDialogElement>('dialo
 }
 
 window.addEventListener('keydown', (e) => {
+  // Esc in ScriptNotes or the Rozpis scény closes the panel (D-087; the Konflikty panel closes itself).
+  if (e.key === 'Escape' && !e.defaultPrevented && e.target instanceof Element && !keyContext(document, null).modalOpen) {
+    const panel = e.target.closest('#notes-panel, #breakdown-panel');
+    if (panel) {
+      e.preventDefault();
+      if (panel.id === 'notes-panel') scriptNotes.open(false);
+      else breakdown.open(false);
+      if (scriptOnScreen(layoutOf(state.view, state.split))) editor.restoreCaret();
+      return;
+    }
+  }
   // Alt+1–7 – workspaces (issue #83, D-081, D-086); never in fields, under the hub, a dialog or a menu.
   if (e.altKey && !e.defaultPrevented) {
     const ws = workspaceForKey(e, keyContext(document, e.target instanceof Element ? e.target : null));
@@ -1810,7 +1841,7 @@ window.addEventListener('keydown', (e) => {
       if (!c.hubOpen && !c.modalOpen) cmdPrintHere();
     },
     KeyE: () => void switchWorkspace(state.view === 'editor' ? 'board' : state.view === 'board' ? 'beats' : 'editor'),
-    Backslash: () => document.body.classList.toggle('sidebar-hidden'),
+    Backslash: () => toggleScenePanel(),
     Comma: () => openSettings(),
   };
   if (e.shiftKey && e.code === 'KeyM') {
@@ -1890,7 +1921,6 @@ try {
 } catch {
   setZoom(1);
 }
-if (window.innerWidth < 900) document.body.classList.add('sidebar-hidden');
 try {
   state.split = localStorage.getItem(SPLIT_KEY) === '1';
 } catch {

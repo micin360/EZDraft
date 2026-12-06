@@ -118,6 +118,12 @@
 }
 /* The views' own bars drawn into the context bar (D-087): one look, one row, scrolled with the bar.
    The modules keep building them; only the frame is shared. */
+/* 44 px controls on touch (D-088): the 48 px context bar keeps 2 px for the focus ring. */
+@media (pointer: coarse) {
+  .bar-ctx {
+    padding-block: 2px;
+  }
+}
 #context-bar .ctx-slot,
 #context-bar .ctx-slot > .bb-toolbar,
 #context-bar .ctx-slot > .bible-tools,
@@ -339,6 +345,31 @@ body.sidebar-hidden #sidebar {
 #notes-panel {
   grid-column: 1;
   grid-row: 1;
+}
+/* The side panels share one frame (D-087): width, header, close button. */
+#notes-panel,
+#breakdown-panel,
+#conflicts-panel {
+  width: var(--panel-w);
+}
+#notes-panel > .sn-head,
+#breakdown-panel > .sn-head,
+#conflicts-panel .sn-head {
+  min-height: var(--ctxbar-h);
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3);
+  gap: var(--sp-2);
+}
+#notes-panel > .sn-head > strong,
+#breakdown-panel > .sn-head > strong,
+#conflicts-panel .cf-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.panel-close {
+  min-width: var(--ctl-h);
+  min-height: var(--ctl-h);
+  font-size: 18px;
+  line-height: 1;
 }
 .views {
   grid-column: 2;

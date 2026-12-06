@@ -81,6 +81,15 @@ export function sidebarOnScreen(l: Layout): boolean {
 }
 
 /**
+ * The device setting that remembers the scene panel for the layout (D-087): one per workspace that has
+ * the panel (the split remembers it with the Beat Board); null = no scene panel here.
+ */
+export function scenePanelSetting(l: Layout): 'scenePanelEditor' | 'scenePanelBoard' | 'scenePanelBeats' | null {
+  if (!sidebarOnScreen(l)) return null;
+  return l === 'editor' ? 'scenePanelEditor' : l === 'board' ? 'scenePanelBoard' : 'scenePanelBeats';
+}
+
+/**
  * Whose history ↶ ↷ use; null = nothing to undo here. The Nástěnka uses the editor's history:
  * deleting and moving scenes there goes through it (D-081).
  */

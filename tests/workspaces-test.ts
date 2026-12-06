@@ -12,6 +12,7 @@ import {
   mayLeave,
   panesFor,
   presenceNote,
+  scenePanelSetting,
   printTarget,
   scriptOnScreen,
   sidebarOnScreen,
@@ -60,6 +61,9 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   const shown = (l: Layout) => panesFor(l).filter((p) => p.visible).map((p) => p.pane);
   eq('panes per layout', LAYOUTS.map(shown), [
     ['editor-view'], ['board-view'], ['beat-view'], ['editor-view', 'beat-view'], ['bible-view'], ['schedule-view'], ['budget-view'], ['export-view'],
+  ]);
+  eq('the scene panel is remembered per workspace that has it (D-087)', LAYOUTS.map(scenePanelSetting), [
+    'scenePanelEditor', 'scenePanelBoard', 'scenePanelBeats', 'scenePanelBeats', null, null, null, null,
   ]);
   eq('every pane is named once', new Set(panesFor('editor').map((p) => p.pane)).size, WORKSPACES.length);
   eq('Ctrl+P: the schedule and the budget print their own PDF, the rest the script', LAYOUTS.map(printTarget), [
@@ -333,6 +337,8 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('the keydown handler asks the registry for Alt+1–7', /workspaceForKey\(e, keyContext\(document, /.test(main), true);
   eq('showView shows the panes of the registry', /for \(const p of panesFor\(layout\)\) \$\(`#\$\{p\.pane\}`\)\.hidden = !p\.visible;/.test(show), true);
   eq('switching goes through the registry switcher (Bible guard, caret)', /const switchWorkspace = workspaceSwitcher\(\{/.test(main) && /restoreCaret: \(\) => editor\.restoreCaret\(\)/.test(main), true);
+  eq('the panel button and Ctrl+\ toggle the remembered scene panel', /sidebar: \(\) => toggleScenePanel\(\)/.test(main) && /Backslash: \(\) => toggleScenePanel\(\)/.test(main) && !/classList\.toggle\('sidebar-hidden'\)\s*,/.test(main), true);
+  eq('showView applies the remembered scene panel', /applyScenePanel\(layout\)/.test(show), true);
   eq('Ctrl+E switches like the switcher', /KeyE: \(\) => void switchWorkspace\(/.test(main), true);
   eq('Ctrl+P prints what is on screen (D-086)', /KeyP: cmdPrint\b/.test(main) === false && /printTarget\(layoutOf\(state\.view, state\.split\)\)/.test(main), true);
   eq('zoom keys ask the registry first', /zoomKeyStep\(e, layoutOf\(state\.view, state\.split\)\)/.test(main) && !/Equal: \(\) => stepZoom/.test(main), true);

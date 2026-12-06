@@ -114,7 +114,8 @@
   --sp-4: 16px;
   --sp-5: 20px;
   --sp-6: 24px;
-  --touch: 40px;
+  --touch: 44px; /* D-088 */
+  --panel-w: 340px;
   --ctl-h: 32px; /* mouse; 40 px (--touch) for coarse pointers below */
   --bar-h: 44px; /* global bar (issue #83): control + 6 px around */
   --ctxbar-h: 40px; /* context bar */

@@ -88,7 +88,7 @@ export class ScriptNotes {
         <strong>ScriptNotes</strong><span class="sn-count"></span><span class="spacer"></span>
         <button type="button" class="btn primary sn-add">+ Poznámka</button>
         <button type="button" class="btn sn-tags">Štítky</button>
-        <button type="button" class="btn sn-close" aria-label="Zavřít panel">×</button>
+        <button type="button" class="btn icon sn-close panel-close" aria-label="Zavřít panel (Esc)">×</button>
       </div>
       <div class="sn-filters">
         <div class="sn-chips" role="group" aria-label="Filtrovat podle štítku"></div>

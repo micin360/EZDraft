@@ -92,7 +92,7 @@ export class ConflictPanel {
     this.countEl = h('span', 'sn-count');
     this.live = h('span', 'cf-live');
     this.live.setAttribute('aria-live', 'polite');
-    const close = h('button', 'btn icon cf-close', '×');
+    const close = h('button', 'btn icon cf-close panel-close', '×');
     close.type = 'button';
     close.setAttribute('aria-label', 'Zavřít panel konfliktů');
     close.addEventListener('click', () => this.open(false));

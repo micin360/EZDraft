@@ -10,6 +10,8 @@ export type SelectLeave = 'ask' | 'off' | 'keep';
 export type SheetStart = 'remember' | 'low' | 'mid';
 /** Colour theme of the app UI (issue #81); the script page stays white in every theme. */
 export type ThemePref = 'system' | 'light' | 'dark';
+/** The scene panel per workspace (D-087): remembered on the device only. */
+export type PanelState = 'open' | 'closed';
 
 interface Def<T> {
   key: string;
@@ -22,11 +24,16 @@ const oneOf =
   (raw: string): T | undefined =>
     (vals as string[]).includes(raw) ? (raw as T) : undefined;
 
+const panel = (key: string) => ({ key, def: 'open', parse: oneOf<PanelState>('open', 'closed'), write: (v: PanelState) => v }) as Def<PanelState>;
+
 const DEFS = {
   canvasSelectLeave: { key: 'aidraft.canvas.selectLeave', def: 'ask', parse: oneOf<SelectLeave>('ask', 'off', 'keep'), write: (v: SelectLeave) => v } as Def<SelectLeave>,
   inspectorSheet: { key: 'aidraft.board.sheet', def: 'remember', parse: oneOf<SheetStart>('remember', 'low', 'mid'), write: (v: SheetStart) => v } as Def<SheetStart>,
   /** The last height set with the handle (85 % never). */
   inspectorSheetLast: { key: 'aidraft.board.sheetLast', def: 'low', parse: oneOf<'low' | 'mid'>('low', 'mid'), write: (v: 'low' | 'mid') => v } as Def<'low' | 'mid'>,
+  scenePanelEditor: panel('aidraft.scenePanel.editor'),
+  scenePanelBoard: panel('aidraft.scenePanel.board'),
+  scenePanelBeats: panel('aidraft.scenePanel.beats'),
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,
