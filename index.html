@@ -4,6 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>AIDraft</title>
+    <meta name="color-scheme" content="light dark" />
+    <!-- The chosen theme before the first paint (no flash of the system one); mirrors themeAttr() and
+         the device setting 'aidraft.theme' (src/theme.ts, src/settings.ts – checked by tests/theme-test.ts). -->
+    <script>
+      try {
+        var t = localStorage.getItem('aidraft.theme');
+        if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+      } catch (e) {}
+    </script>
   </head>
   <body data-page-size="a4" data-view="editor">
     <div id="app">
@@ -116,7 +125,7 @@
         <span class="st"><span class="st-k">Scén</span> <b id="st-scenes">0</b></span>
         <span class="st"><span class="st-k">Slov</span> <b id="st-words">0</b></span>
         <span class="st"><span class="st-k">Stopáž</span> <b id="st-time">0 min</b></span>
-        <span class="hint">Tab = typ · Enter = další · Ctrl/⌘+1–6 = element · Alt+1–6 = pracoviště</span>
+        <span class="hint">Tab = typ · Enter = další · Ctrl/⌘+1–6 = element · Alt+1–7 = pracoviště</span>
       </footer>
     </div>
 

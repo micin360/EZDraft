@@ -1,6 +1,6 @@
 /**
- * Workspaces (issue #83, D-081): the six views, the switcher, Alt+1–6 and which toolbar tools each
- * layout shows or disables. Pure data + functions, no DOM access at import time (tested in Node).
+ * Workspaces (issue #83, D-081, D-086): the seven views, the switcher, Alt+1–7 and which toolbar
+ * tools each layout shows or disables. Pure data + functions, no DOM access at import time (tested in Node).
  *
  * The workspace ids are also the `view` sent with presence (cloud.setView) – never rename them.
  * Keep to ES2021 here (the app build target): no `.at()`, no `Object.hasOwn`.
@@ -17,16 +17,18 @@ export interface Workspace {
   readonly action: string;
   /** Alt+key; equals the position in WORKSPACES. */
   readonly key: number;
+  /** id of the view element in index.html. */
+  readonly pane: string;
 }
 
 export const WORKSPACES: readonly Workspace[] = [
-  { id: 'editor', label: 'Editor', action: 'viewEditor', key: 1 },
-  { id: 'board', label: 'Nástěnka', action: 'viewBoard', key: 2 },
-  { id: 'beats', label: 'Beat Board', action: 'viewBeats', key: 3 },
-  { id: 'bible', label: 'Bible', action: 'viewBible', key: 4 },
-  { id: 'schedule', label: 'Natáčení', action: 'viewSchedule', key: 5 },
-  { id: 'budget', label: 'Rozpočet', action: 'viewBudget', key: 6 },
-  { id: 'export', label: 'Export', action: 'viewExport', key: 7 },
+  { id: 'editor', label: 'Editor', action: 'viewEditor', key: 1, pane: 'editor-view' },
+  { id: 'board', label: 'Nástěnka', action: 'viewBoard', key: 2, pane: 'board-view' },
+  { id: 'beats', label: 'Beat Board', action: 'viewBeats', key: 3, pane: 'beat-view' },
+  { id: 'bible', label: 'Bible', action: 'viewBible', key: 4, pane: 'bible-view' },
+  { id: 'schedule', label: 'Natáčení', action: 'viewSchedule', key: 5, pane: 'schedule-view' },
+  { id: 'budget', label: 'Rozpočet', action: 'viewBudget', key: 6, pane: 'budget-view' },
+  { id: 'export', label: 'Export', action: 'viewExport', key: 7, pane: 'export-view' },
 ];
 
 export function isWorkspaceId(v: unknown): v is WorkspaceId {
@@ -37,6 +39,16 @@ export function isWorkspaceId(v: unknown): v is WorkspaceId {
 export function workspaceLabel(v: unknown): string | null {
   const w = WORKSPACES.find((x) => x.id === v);
   return w ? w.label : null;
+}
+
+/**
+ * Title suffix of a collaborator's avatar for the workspace they are in (a value from another client,
+ * maybe an older or a newer one): nothing for the Editor and for anything unknown.
+ */
+export function presenceNote(view: unknown): string {
+  if (view === 'editor') return '';
+  const l = workspaceLabel(view);
+  return l ? ` (${l})` : '';
 }
 
 /** What is on screen: a workspace, or the Beat Board with the script beside it (split). */
@@ -50,6 +62,17 @@ export function layoutOf(view: WorkspaceId, split: boolean): Layout {
 /** Whether the script page is visible (Editor, or the Beat Board split). */
 export function scriptOnScreen(l: Layout): boolean {
   return l === 'editor' || l === 'beats+script';
+}
+
+/** Which view elements are shown for the layout (the split shows the script beside the Beat Board). */
+export function panesFor(l: Layout): { pane: string; visible: boolean }[] {
+  return WORKSPACES.map((w) => ({ pane: w.pane, visible: w.id === l || (l === 'beats+script' && (w.id === 'beats' || w.id === 'editor')) }));
+}
+
+/** What Ctrl+P prints (D-086): the Natáčení and the Rozpočet their own PDF, everywhere else the script. */
+export type PrintTarget = 'script' | 'schedule' | 'budget';
+export function printTarget(l: Layout): PrintTarget {
+  return l === 'schedule' ? 'schedule' : l === 'budget' ? 'budget' : 'script';
 }
 
 /** Whether the scene panel (bottom timeline) belongs to the layout (D-081: Editor, Board, Beat Board). */
@@ -143,7 +166,7 @@ export interface KeyContext {
 }
 
 /**
- * Alt+1–6 → workspace, by the physical key (`e.code`: a Czech layout gives "+ěščřž" in `e.key`).
+ * Alt+1–7 → workspace, by the physical key (`e.code`: a Czech layout gives "+ěščřž" in `e.key`).
  * Never with AltGr (Ctrl+Alt on Windows), Ctrl, ⌘, Shift, the numpad (Alt codes on Windows),
  * a held key or IME composition.
  */
@@ -154,6 +177,74 @@ export function workspaceForKey(e: KeyLike, ctx: KeyContext = {}): WorkspaceId |
   if (e.getModifierState && e.getModifierState('AltGraph')) return null;
   if (ctx.inField || ctx.hubOpen || ctx.modalOpen) return null;
   return WORKSPACES[Number(m[1]) - 1].id;
+}
+
+/**
+ * Paper zoom step for Ctrl/⌘ + = / − ; null = not ours (the paper is not on screen, or another key):
+ * the key is then left to the workspace or the WebView.
+ */
+export function zoomKeyStep(e: KeyLike, l: Layout): number | null {
+  if (!scriptOnScreen(l) || !(e.ctrlKey || e.metaKey) || e.altKey) return null;
+  if (e.code === 'Equal' || e.code === 'NumpadAdd') return 0.1;
+  if (e.code === 'Minus' || e.code === 'NumpadSubtract') return -0.1;
+  return null;
+}
+
+/** The parts of the page a shortcut looks at (document in the app, fakes in Node). */
+export interface PageLike {
+  readonly body: { readonly classList: { contains(c: string): boolean } };
+  querySelector(sel: string): unknown;
+}
+export interface TargetLike {
+  closest(sel: string): unknown;
+}
+
+/** The KeyContext of a key press: a field, the hub, a modal dialog or a context menu block shortcuts. */
+export function keyContext(page: PageLike, target: TargetLike | null): KeyContext {
+  return {
+    inField: !!target?.closest('input, textarea, select'),
+    hubOpen: page.body.classList.contains('hub-open'),
+    modalOpen: !!page.querySelector('dialog[open], .ctx-menu'),
+  };
+}
+
+/** Something that may hold unsaved input (the Bible's item being edited). */
+export interface LeaveGuard {
+  isDirty(): boolean;
+  /** Asks to save or discard; false = stay (saving was refused). */
+  confirmLeave(): Promise<boolean>;
+}
+
+/** Leaving the Bible with an item being edited asks first (D-087); other moves never wait. */
+export async function mayLeave(from: WorkspaceId, to: WorkspaceId, bible: LeaveGuard): Promise<boolean> {
+  if (from !== 'bible' || to === 'bible' || !bible.isDirty()) return true;
+  return bible.confirmLeave();
+}
+
+export interface SwitchDeps {
+  readonly current: () => WorkspaceId;
+  readonly bible: LeaveGuard;
+  readonly show: (v: WorkspaceId) => void;
+  readonly restoreCaret: () => void;
+}
+
+/**
+ * A workspace chosen by the user (switcher, Alt+1–7, Ctrl+E): the Bible may ask first, back in the
+ * Editor the caret returns. A second switch while the first one asks is ignored.
+ */
+export function workspaceSwitcher(deps: SwitchDeps): (v: WorkspaceId) => Promise<void> {
+  let busy = false;
+  return async (v) => {
+    if (busy) return;
+    busy = true;
+    try {
+      if (!(await mayLeave(deps.current(), v, deps.bible))) return;
+      deps.show(v);
+      if (v === 'editor') deps.restoreCaret();
+    } finally {
+      busy = false;
+    }
+  };
 }
 
 /** Minimal element shape (fakes in Node). The registry owns `hidden` / `disabled` of [data-tool] elements. */

@@ -1,19 +1,27 @@
-// Workspaces (issue #83, D-081): the registry of the six workspaces, the tool table per layout, Alt+1–6,
-// applying the table to elements, and that index.html, the registry and main.ts agree.
+// Workspaces (issue #83, #85, D-081, D-086, D-087): the registry of the seven workspaces, the tool table
+// per layout, Alt+1–7, Ctrl+P / zoom per layout, leaving the Bible, applying the table to elements, and
+// that index.html, the registry and main.ts agree.
 import './offline-setup';
 import {
   applyTools,
   barVisible,
   historyOwner,
   isWorkspaceId,
+  keyContext,
   layoutOf,
+  mayLeave,
+  panesFor,
+  presenceNote,
+  printTarget,
   scriptOnScreen,
   sidebarOnScreen,
   TOOLS,
   toolState,
   workspaceForKey,
   workspaceLabel,
+  workspaceSwitcher,
   WORKSPACES,
+  zoomKeyStep,
   type KeyLike,
   type Layout,
   type ToolElement,
@@ -40,6 +48,92 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('isWorkspaceId', [isWorkspaceId('bible'), isWorkspaceId('beats+script'), isWorkspaceId(undefined), isWorkspaceId('toString')], [true, false, false, false]);
   eq('label of an untrusted value', [workspaceLabel('schedule'), workspaceLabel('nope'), workspaceLabel(42)], ['Natáčení', null, null]);
   eq('tool ids are unique', new Set(TOOLS.map((t) => t.id)).size, TOOLS.length);
+  eq(
+    'avatar note of an untrusted view (#85)',
+    ['editor', 'board', 'beats', 'bible', 'schedule', 'budget', 'export', 'beats+script', 'toString', '__proto__', 42, null, undefined, '<b>'].map(presenceNote),
+    ['', ' (Nástěnka)', ' (Beat Board)', ' (Bible)', ' (Natáčení)', ' (Rozpočet)', ' (Export)', '', '', '', '', '', '', ''],
+  );
+}
+
+// ---- what each layout shows, prints and zooms (#85, D-086, D-087)
+{
+  const shown = (l: Layout) => panesFor(l).filter((p) => p.visible).map((p) => p.pane);
+  eq('panes per layout', LAYOUTS.map(shown), [
+    ['editor-view'], ['board-view'], ['beat-view'], ['editor-view', 'beat-view'], ['bible-view'], ['schedule-view'], ['budget-view'], ['export-view'],
+  ]);
+  eq('every pane is named once', new Set(panesFor('editor').map((p) => p.pane)).size, WORKSPACES.length);
+  eq('Ctrl+P: the schedule and the budget print their own PDF, the rest the script', LAYOUTS.map(printTarget), [
+    'script', 'script', 'script', 'script', 'script', 'schedule', 'budget', 'script',
+  ]);
+  const k = (code: string, m: Partial<KeyLike> = {}): KeyLike => ({ code, altKey: false, ctrlKey: true, metaKey: false, shiftKey: false, ...m });
+  eq('paper zoom keys only where the paper is', LAYOUTS.map((l) => zoomKeyStep(k('Equal'), l)), [0.1, null, null, 0.1, null, null, null, null]);
+  eq(
+    'paper zoom keys: = + − on both rows, ⌘ too; not with Alt or without a modifier; other keys not',
+    [
+      zoomKeyStep(k('Equal'), 'editor'),
+      zoomKeyStep(k('NumpadAdd'), 'editor'),
+      zoomKeyStep(k('Minus'), 'editor'),
+      zoomKeyStep(k('NumpadSubtract'), 'beats+script'),
+      zoomKeyStep(k('Equal', { ctrlKey: false, metaKey: true }), 'editor'),
+      zoomKeyStep(k('Equal', { shiftKey: true }), 'editor'),
+      zoomKeyStep(k('Equal', { altKey: true }), 'editor'),
+      zoomKeyStep(k('Equal', { ctrlKey: false }), 'editor'),
+      zoomKeyStep(k('KeyP'), 'editor'),
+    ],
+    [0.1, 0.1, -0.1, -0.1, 0.1, 0.1, null, null, null],
+  );
+
+  // keyContext reads the page as main.ts passes it (Alt+N and Ctrl+P rely on it).
+  const page = (classes: string[], found: string[]) => ({
+    body: { classList: { contains: (c: string) => classes.includes(c) } },
+    querySelector: (sel: string) => (sel.split(',').some((x) => found.includes(x.trim())) ? {} : null),
+  });
+  const field = { closest: (sel: string) => (sel.includes('textarea') ? {} : null) };
+  const plain = { closest: () => null };
+  eq('key context: nothing open', keyContext(page([], []), plain), { inField: false, hubOpen: false, modalOpen: false });
+  eq('key context: a field, the hub, a dialog, a context menu', [
+    keyContext(page([], []), field).inField,
+    keyContext(page(['hub-open'], []), null).hubOpen,
+    keyContext(page([], ['dialog[open]']), null).modalOpen,
+    keyContext(page([], ['.ctx-menu']), null).modalOpen,
+  ], [true, true, true, true]);
+}
+
+// ---- leaving the Bible and switching (#85, D-087)
+{
+  const guard = (dirty: boolean, answer: boolean) => {
+    const g = { asked: 0, isDirty: () => dirty, confirmLeave: async () => (g.asked++, answer) };
+    return g;
+  };
+  const clean = guard(false, true);
+  eq('a clean Bible: no question', [await mayLeave('bible', 'editor', clean), clean.asked], [true, 0]);
+  const saved = guard(true, true);
+  eq('an item being edited: asked, then leaves', [await mayLeave('bible', 'budget', saved), saved.asked], [true, 1]);
+  const refused = guard(true, false);
+  eq('saving refused: stays', [await mayLeave('bible', 'editor', refused), refused.asked], [false, 1]);
+  const stay = guard(true, false);
+  eq('into the Bible, or from another workspace: never asks', [await mayLeave('bible', 'bible', stay), await mayLeave('editor', 'schedule', stay), stay.asked], [true, true, 0]);
+
+  const run = async (from: 'bible' | 'board', dirty: boolean, answer: boolean, to: 'editor' | 'budget') => {
+    const log: string[] = [];
+    let release: () => void = () => {};
+    const g = {
+      isDirty: () => dirty,
+      confirmLeave: () => new Promise<boolean>((r) => { log.push('ask'); release = () => r(answer); }),
+    };
+    let cur: string = from;
+    const sw = workspaceSwitcher({ current: () => cur as 'bible', bible: g, show: (v) => { cur = v; log.push(`show ${v}`); }, restoreCaret: () => log.push('caret') });
+    const first = sw(to);
+    const second = sw('schedule'); // while the first asks
+    release();
+    await first;
+    await second;
+    return log;
+  };
+  eq('switch to the Editor: shown, then the caret returns', await run('board', false, true, 'editor'), ['show editor', 'caret']);
+  eq('switch elsewhere: no caret', await run('board', false, true, 'budget'), ['show budget']);
+  eq('from an edited Bible: asks once, a second switch meanwhile is ignored', await run('bible', true, true, 'budget'), ['ask', 'show budget']);
+  eq('saving refused: stays in the Bible', await run('bible', true, false, 'editor'), ['ask']);
 }
 
 // ---- layouts
@@ -226,7 +320,12 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   const show = main.slice(main.indexOf('function showView('), main.indexOf('function setSplit('));
   eq('showView applies the registry', /applyWorkspaceTools\(layout\)/.test(show) && /applyTools\(/.test(show) && /barVisible\('context'/.test(show), true);
   eq('showView hides the scene panel outside the layouts that own it', /\$\('#sidebar'\)\.hidden = !sidebarOnScreen\(layout\)/.test(show), true);
-  eq('the keydown handler asks the registry for Alt+1–6', /workspaceForKey\(e,/.test(main), true);
+  eq('the keydown handler asks the registry for Alt+1–7', /workspaceForKey\(e, keyContext\(document, /.test(main), true);
+  eq('showView shows the panes of the registry', /for \(const p of panesFor\(layout\)\) \$\(`#\$\{p\.pane\}`\)\.hidden = !p\.visible;/.test(show), true);
+  eq('switching goes through the registry switcher (Bible guard, caret)', /const switchWorkspace = workspaceSwitcher\(\{/.test(main) && /restoreCaret: \(\) => editor\.restoreCaret\(\)/.test(main), true);
+  eq('Ctrl+E switches like the switcher', /KeyE: \(\) => void switchWorkspace\(/.test(main), true);
+  eq('Ctrl+P prints what is on screen (D-086)', /KeyP: cmdPrint\b/.test(main) === false && /printTarget\(layoutOf\(state\.view, state\.split\)\)/.test(main), true);
+  eq('zoom keys ask the registry first', /zoomKeyStep\(e, layoutOf\(state\.view, state\.split\)\)/.test(main) && !/Equal: \(\) => stepZoom/.test(main), true);
   eq('↶ ↷ follow the registry', (main.match(/historyOwner\(layoutOf\(state\.view, state\.split\)\)/g) ?? []).length, 2);
   eq('the old hand-written switcher state is gone', /\$\('#btn-view-\w+'\)\.setAttribute\('aria-pressed'/.test(main), false);
 

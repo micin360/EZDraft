@@ -96,8 +96,7 @@
   flex-wrap: nowrap;
   gap: 2px;
 }
-/* The context bar scrolls sideways when it does not fit (no wrapping: the page must not jump);
-   the primary action (PDF) stays at the right edge. */
+/* The context bar scrolls sideways when it does not fit (no wrapping: the page must not jump). */
 .bar-ctx {
   min-height: var(--ctxbar-h);
   padding-block: 3px; /* room for the focus ring inside the scroll box */
@@ -116,10 +115,6 @@
 }
 .bar-ctx > .spacer {
   flex: 1 0 var(--sp-2);
-}
-.bar-ctx > .btn.primary {
-  position: sticky;
-  right: 0;
 }
 .group {
   display: flex;

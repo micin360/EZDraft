@@ -526,7 +526,7 @@ export class BudgetView {
     return [{ first, cont, blocks }];
   }
 
-  private async exportPdf() {
+  async exportPdf() {
     const p = withoutMarkers(this.host.project()); // printed without conflict markers (D-063)
     await printPages(this.pdfDocs(), {
       paper: p.pageSize === 'letter' ? 'letter' : 'a4',

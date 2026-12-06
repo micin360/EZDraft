@@ -1,7 +1,7 @@
 import './styles.css';
 import { applyIcons, setIcon } from './icons';
 import { initTheme } from './theme';
-import { applyTools, barVisible, historyOwner, layoutOf, scriptOnScreen, sidebarOnScreen, workspaceForKey, type Layout, type View } from './workspaces';
+import { applyTools, barVisible, historyOwner, keyContext, layoutOf, panesFor, printTarget, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
@@ -253,19 +253,22 @@ const stripboard = new Stripboard($('#schedule-view'), {
   },
   openScene: (id) => openSceneEnd(id),
   readOnly: isReadOnly,
-  exportPdf: (dayId) => {
-    refresh();
-    openScheduleExport(
-      () => {
-        // Without conflict markers (D-063) – the scenes' descriptions too.
-        const out = withoutMarkers(currentProject());
-        return { project: out, scenes: getScenes(out.blocks, out.sceneLock) };
-      },
-      (m) => void notify(m),
-      dayId,
-    );
-  },
+  exportPdf: (dayId) => exportSchedulePdf(dayId),
 });
+
+/** The shooting schedule as PDF (its own button, Ctrl+P in the Natáčení, File → Export – D-086). */
+function exportSchedulePdf(dayId?: string) {
+  refresh();
+  openScheduleExport(
+    () => {
+      // Without conflict markers (D-063) – the scenes' descriptions too.
+      const out = withoutMarkers(currentProject());
+      return { project: out, scenes: getScenes(out.blocks, out.sceneLock) };
+    },
+    (m) => void notify(m),
+    dayId,
+  );
+}
 
 const budgetView = new BudgetView($('#budget-view'), {
   project: () => state.project,
@@ -1319,7 +1322,9 @@ function fileMenu(): MenuItem[] {
     {
       label: 'Exportovat',
       submenu: [
-        { label: 'PDF / tisk…', hint: 'Ctrl+P', action: () => cmdPrint() },
+        { label: 'PDF scénáře / tisk…', hint: printTarget(layoutOf(state.view, state.split)) === 'script' ? 'Ctrl+P' : undefined, action: () => cmdPrint() },
+        { label: 'PDF natáčecího plánu…', hint: state.view === 'schedule' ? 'Ctrl+P' : undefined, action: () => exportSchedulePdf() },
+        { label: 'PDF rozpočtu…', hint: state.view === 'budget' ? 'Ctrl+P' : undefined, action: () => void budgetView.exportPdf() },
         { label: 'Fountain (.fountain)…', action: () => void cmdExportFountain() },
         { label: 'Podklady pro tým (.md)…', action: () => void cmdExportTeam() },
       ],
@@ -1347,6 +1352,14 @@ function loadPrintOptions(): PrintOptions {
   } catch {
     return { ...DEFAULT_PRINT };
   }
+}
+
+/** Ctrl+P: the PDF of what is on screen (D-086) – the schedule, the budget, otherwise the script. */
+function cmdPrintHere() {
+  const t = printTarget(layoutOf(state.view, state.split));
+  if (t === 'schedule') exportSchedulePdf();
+  else if (t === 'budget') void budgetView.exportPdf();
+  else cmdPrint();
 }
 
 /** Opens the print options; printing starts from the dialog. */
@@ -1471,13 +1484,7 @@ function showView(v: View) {
   const split = layout === 'beats+script';
   document.body.dataset.view = v;
   $('.views').classList.toggle('split', split);
-  $('#editor-view').hidden = !(v === 'editor' || split);
-  $('#board-view').hidden = v !== 'board';
-  $('#beat-view').hidden = v !== 'beats';
-  $('#bible-view').hidden = v !== 'bible';
-  $('#schedule-view').hidden = v !== 'schedule';
-  $('#budget-view').hidden = v !== 'budget';
-  $('#export-view').hidden = v !== 'export';
+  for (const p of panesFor(layout)) $(`#${p.pane}`).hidden = !p.visible;
   // The scene panel belongs to the Editor, the Board and the Beat Board (D-081); the other
   // workspaces use the full height and keep their own lists.
   $('#sidebar').hidden = !sidebarOnScreen(layout);
@@ -1510,16 +1517,18 @@ function applyWorkspaceTools(layout: Layout) {
   $('#context-bar').hidden = !barVisible('context', layout);
   // Focus on a tool that has just been hidden or disabled would fall to <body>: keep it in the switcher.
   const a = document.activeElement;
-  if (a instanceof HTMLElement && a.closest('#toolbar') && (a.closest('[hidden]') || (a as HTMLButtonElement).disabled)) {
+  if (a instanceof HTMLElement && a.closest('#toolbar, #statusbar') && (a.closest('[hidden]') || (a as HTMLButtonElement).disabled)) {
     document.querySelector<HTMLElement>(`[data-workspace="${state.view}"]`)?.focus({ preventScroll: true });
   }
 }
 
-/** A workspace chosen by the user (switcher, Alt+1–6): back in the Editor the caret returns. */
-function switchWorkspace(v: View) {
-  showView(v);
-  if (v === 'editor') editor.restoreCaret();
-}
+/** A workspace chosen by the user (switcher, Alt+1–7, Ctrl+E): the Bible may ask first (D-087). */
+const switchWorkspace = workspaceSwitcher({
+  current: () => state.view,
+  bible: bibleView,
+  show: showView,
+  restoreCaret: () => editor.restoreCaret(),
+});
 
 function setSplit(on: boolean) {
   state.split = on;
@@ -1752,19 +1761,21 @@ for (const dlg of Array.from(document.querySelectorAll<HTMLDialogElement>('dialo
 }
 
 window.addEventListener('keydown', (e) => {
-  // Alt+1–6 – workspaces (issue #83, D-081); never in fields, under the hub, a dialog or a menu.
+  // Alt+1–7 – workspaces (issue #83, D-081, D-086); never in fields, under the hub, a dialog or a menu.
   if (e.altKey && !e.defaultPrevented) {
-    const target = e.target instanceof Element ? e.target : null;
-    const ws = workspaceForKey(e, {
-      inField: !!target?.closest('input, textarea, select'),
-      hubOpen: document.body.classList.contains('hub-open'),
-      modalOpen: !!document.querySelector('dialog[open], .ctx-menu'),
-    });
+    const ws = workspaceForKey(e, keyContext(document, e.target instanceof Element ? e.target : null));
     if (ws) {
       e.preventDefault();
-      switchWorkspace(ws);
+      void switchWorkspace(ws);
       return;
     }
+  }
+  // Ctrl/⌘ + = / − zoom the paper only where it is on screen (D-087); elsewhere the key stays free.
+  const zoomStep = zoomKeyStep(e, layoutOf(state.view, state.split));
+  if (zoomStep !== null) {
+    e.preventDefault();
+    stepZoom(zoomStep);
+    return;
   }
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {
     e.preventDefault();
@@ -1777,12 +1788,14 @@ window.addEventListener('keydown', (e) => {
     KeyS: () => void (e.shiftKey ? cmdSaveAs('local') : cmdSave()),
     KeyO: () => void cmdOpen(),
     KeyN: () => cmdNew(),
-    KeyP: cmdPrint,
-    KeyE: () => showView(state.view === 'editor' ? 'board' : state.view === 'board' ? 'beats' : 'editor'),
+    KeyP: () => {
+      // Not under a dialog, a menu or the hub (a second showModal() would throw).
+      const c = keyContext(document, null);
+      if (!c.hubOpen && !c.modalOpen) cmdPrintHere();
+    },
+    KeyE: () => void switchWorkspace(state.view === 'editor' ? 'board' : state.view === 'board' ? 'beats' : 'editor'),
     Backslash: () => document.body.classList.toggle('sidebar-hidden'),
     Comma: () => openSettings(),
-    Equal: () => stepZoom(0.1),
-    Minus: () => stepZoom(-0.1),
   };
   if (e.shiftKey && e.code === 'KeyM') {
     // Ctrl/⌘+Shift+M – flag the selected text with a ScriptNote.
