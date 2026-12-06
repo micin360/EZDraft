@@ -7,6 +7,9 @@
  *  - `f`: shared settings (meta, plot lines, page size, note tags, revision list, scene lock flag)
  *  - `beats`, `acts`, `lanes`, `notes`, `revmarks`, `scenenums`, …: one JSON value per item (last writer wins per item)
  *
+ *  - images of Bible items and beats may be stored apart from their item (`bimg`, `beatimg`, `img` –
+ *    doclayout.ts, D-084); `read` joins them back, so the project never sees that layout
+ *
  * The editor DOM stays the source of truth locally. A "shadow" copy remembers what was last
  * synchronised, so a local push only sends what the writer actually changed and never reverts
  * a collaborator's edit that has not been shown yet.
@@ -14,6 +17,25 @@
 import * as Y from 'yjs';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, normalizeProject, Project, ShootingSchedule, StripItem } from '../types';
 import { textDiff } from '../revisions';
+import {
+  DEFAULT_IMAGE_MODE,
+  IMG_MAP,
+  imageAddress,
+  imagesByAddress,
+  isAddress,
+  isImageData,
+  REF_COLLECTIONS,
+  refCollection,
+  refList,
+  rotateAddresses,
+  validImage,
+  type ImageMode,
+  GONE_MAP,
+  IMG_GRACE_MS,
+  LAYOUT_MAP,
+  MAX_JOIN_BYTES,
+  reinsert,
+} from './doclayout';
 
 export const LOCAL_ORIGIN = { local: true };
 export const REMOTE_ORIGIN = { remote: true };
@@ -169,8 +191,32 @@ function splitKey(k: string): [string, string] {
   return [k.slice(0, i), k.slice(i + 1)];
 }
 
+/** What a read learned about the split images (committed with the read). */
+interface ImageState {
+  /** Item key ('bible/<id>', 'beats/<id>') -> its references as the document has them. */
+  refs: Map<string, string[]>;
+  /** References that could not be resolved (no valid image, not in the local project), with their position. */
+  unresolved: Map<string, { pos: number; h: string }[]>;
+  /** Images the document lacks (or has damaged), taken from the local project – written back by the next push. */
+  repairs: Map<string, string>;
+  /** Seen unused at this read (phase 2 removes them when still unused at its write). */
+  orphanImgs: Set<string>;
+  orphanRefs: Set<string>;
+}
+const noImages = (): ImageState => ({ refs: new Map(), unresolved: new Map(), repairs: new Map(), orphanImgs: new Set(), orphanRefs: new Set() });
+
 export class SyncEngine {
   readonly doc = new Y.Doc();
+  private img: ImageState = noImages();
+  /** Validated images by address; an image is checked again only when its stored string changed. */
+  private checked = new Map<string, string>();
+  /** Addresses this engine already wrote back once (repairs are not repeated). */
+  private repaired = new Set<string>();
+  /** Time for the image cleanup's grace period (tests set it). */
+  clock: () => number = () => Date.now();
+
+  /** `mode`: how images are written (doclayout.ts) – merges always inline. */
+  constructor(readonly mode: ImageMode = DEFAULT_IMAGE_MODE) {}
   private shadowText = new Map<string, string>();
   private shadowOrder = '';
   private shadowIds = new Set<string>();
@@ -192,6 +238,7 @@ export class SyncEngine {
       this.blocks.push(p.blocks.map(blockToMap));
       for (const [k, v] of projectEntries(p)) {
         const [col, key] = splitKey(k);
+        if ((col === 'bible' || col === 'beats') && this.writeSplit(col, key, v)) continue;
         this.map(col).set(key, v);
       }
     }, LOCAL_ORIGIN);
@@ -250,13 +297,16 @@ export class SyncEngine {
     const kv = new Map<string, string>();
     const f = this.map('f');
     for (const [k, v] of f.entries()) if (typeof v === 'string') kv.set(`f/${k}`, v);
-    for (const col of COLLECTIONS) for (const [k, v] of this.map(col).entries()) if (typeof v === 'string') kv.set(`${col}/${k}`, v);
+    for (const col of [...COLLECTIONS, ...REF_COLLECTIONS]) for (const [k, v] of this.map(col).entries()) if (typeof v === 'string') kv.set(`${col}/${k}`, v);
 
     let result: Project;
     let hasActsOrLanes: boolean;
     let values: Map<string, unknown>;
+    let images: ImageState;
+    let entries = new Map<string, string>();
     try {
       values = this.parseEntries(kv);
+      images = this.joinImages(kv, values, base);
       const get = (k: string, d: unknown): unknown => (values.has(k) ? values.get(k) : d);
       /** Items of a collection; the id is always the key the item is stored under. */
       const items = <T>(col: string): T[] => {
@@ -335,12 +385,16 @@ export class SyncEngine {
         share: base.share,
         rev: base.rev,
       });
+      // Inside the try: a project too large to serialise is a read error, never an uncaught one (G4 Z1).
+      if (commit) entries = projectEntries(result);
     } catch (e) {
       throw new SyncReadError(e);
     }
 
     if (!commit) return result;
     // Commit the synchronised state only after everything above succeeded.
+    this.img = images;
+    rotateAddresses();
     this.shadowText = new Map(blocks.map((b) => [b.id, b.text]));
     this.shadowIds = new Set(blocks.map((b) => b.id));
     this.shadowOrder = blocks.map((b) => b.id).join('\n');
@@ -349,7 +403,7 @@ export class SyncEngine {
     // entry that was left out (broken / invalid) is neither rewritten nor deleted. Entries missing
     // in the document are not in the shadow and get written, as before.
     const shadow = new Map<string, string>();
-    for (const [k, v] of projectEntries(result)) if (kv.has(k)) shadow.set(k, v);
+    for (const [k, v] of entries) if (kv.has(k)) shadow.set(k, v);
     // Exception: an old document (freeform Beat Board, no acts / lanes yet) is upgraded on purpose,
     // identically on every client: its old beats keep their old value in the shadow, so the converted
     // beats are written, and act banners (now acts, no longer beats) are removed. Only entries that
@@ -467,7 +521,9 @@ export class SyncEngine {
     if (!canvas?.type) keep.add('btype');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
-    this.doc.transact(() => {
+    /** Addresses an item stopped referencing in this push (candidates of phase 2's cleanup). */
+    const dropped = new Set<string>();
+    this.doc.transact((tr) => {
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
         const [col, key] = splitKey(k);
@@ -488,6 +544,10 @@ export class SyncEngine {
           this.shadowKV.set(k, trace);
           continue;
         }
+        if ((col === 'bible' || col === 'beats') && this.writeSplit(col, key, v, dropped)) {
+          this.shadowKV.set(k, v);
+          continue;
+        }
         this.map(col).set(key, v);
         this.shadowKV.set(k, v);
       }
@@ -497,14 +557,249 @@ export class SyncEngine {
         if (keep.has(col)) continue;
         this.map(col).delete(key);
         this.shadowKV.delete(k);
+        // A split item goes with its references (its images: phase 2's cleanup below).
+        if (col === 'bible' || col === 'beats') {
+          this.map(refCollection(col)).delete(key);
+          for (const h of this.img.refs.get(k) ?? []) dropped.add(h);
+          this.img.refs.delete(k);
+          this.img.unresolved.delete(k);
+        }
       }
+      this.repairImages(p);
+      if (this.converting) this.cleanImages(p, dropped);
       // A deleted conflict's record is dropped on purpose (its `cgone` mark stays and wins).
       for (const c of p.mergeConflicts ?? []) {
         if (c.state !== 'gone' || !this.map('conflicts').has(c.id)) continue;
         this.map('conflicts').delete(c.id);
         this.shadowKV.delete(`conflicts/${c.id}`);
       }
+      // The owner's first real write says its version reads the split layout (never a write of its own:
+      // opening a project writes nothing). Conversion starts with the next push.
+      if (this.owner && !this.converting && tr.changed.size) this.doc.getMap<unknown>(LAYOUT_MAP).set('img', 1);
     }, LOCAL_ORIGIN);
+  }
+
+  // ------------------------------------------------------------------ images (D-084)
+
+  /** Phase 2 converts items only once the owner's version reads the split layout (D-084). */
+  private get converting(): boolean {
+    return this.mode === 'split' && this.doc.getMap<unknown>(LAYOUT_MAP).get('img') === 1;
+  }
+
+  /** The owner's session (a version that reads the split layout): its first write lets phase 2 convert. */
+  ownerReady() {
+    if (this.mode === 'split') this.owner = true;
+  }
+  private owner = false;
+
+  /** Images the last read took from the local project: the next push writes them back. */
+  hasRepairs(): boolean {
+    return this.img.repairs.size > 0;
+  }
+
+  /** The valid image stored under `h` (its content gives `h`), or undefined. */
+  private image(h: string): string | undefined {
+    const raw = this.doc.getMap<unknown>(IMG_MAP).get(h);
+    if (typeof raw !== 'string') return undefined;
+    if (this.checked.get(h) === raw) return raw;
+    if (!validImage(h, raw)) return undefined;
+    this.checked.set(h, raw);
+    return raw;
+  }
+
+  /**
+   * Joins split images back into their items (in `values`, never in the parse cache): Bible images in
+   * the order of `bimg`, then images still inside the item that no reference has (added by an earlier
+   * version); a beat's image inside its item wins (an earlier version set it last), else `beatimg`. A
+   * reference without a valid image takes the image from the local project (a repair) or stays
+   * unresolved – never shown, never deleted.
+   */
+  private joinImages(kv: Map<string, string>, values: Map<string, unknown>, base: Project): ImageState {
+    const st = noImages();
+    let local: Map<string, string> | null = null;
+    const resolve = (h: string): string | undefined => {
+      const d = this.image(h);
+      if (d) return d;
+      if (!isAddress(h)) return undefined;
+      local ??= imagesByAddress(base);
+      const own = local.get(h);
+      // Once per address and session: a collaborator deleting an image over and over never makes every
+      // editor upload it again each time (G4 Z5) – it is still shown from the local copy.
+      if (own && !this.repaired.has(h)) st.repairs.set(h, own);
+      return own;
+    };
+    const used = new Set<string>();
+    /** Addresses joined once already: a first occurrence costs nothing (its bytes are in the document). */
+    const once = new Set<string>();
+    let joined = 0;
+    /** How often each address appears in the local project's own version of an item (its fallback). */
+    const baseOf = (col: 'bible' | 'beats', id: string): Map<string, number> => {
+      const list =
+        col === 'bible'
+          ? (base.bible.entities.find((e) => e.id === id)?.images ?? [])
+          : [base.beatBoard.beats.find((b) => b.id === id)?.image].filter((x): x is string => typeof x === 'string');
+      const m = new Map<string, number>();
+      for (const x of list) if (isImageData(x)) m.set(imageAddress(x), (m.get(imageAddress(x)) ?? 0) + 1);
+      return m;
+    };
+    for (const col of ['bible', 'beats'] as const) {
+      const refCol = refCollection(col);
+      for (const [k] of this.map(refCol).entries()) if (!kv.has(`${col}/${k}`)) st.orphanRefs.add(k);
+      for (const [k, v] of values) {
+        if (!k.startsWith(col + '/') || !isObj(v)) continue;
+        const id = k.slice(col.length + 1);
+        if (!kv.has(`${refCol}/${id}`)) continue; // inline item
+        const refs = refList(refCol, values.get(`${refCol}/${id}`));
+        st.refs.set(k, refs);
+        for (const h of refs) used.add(h);
+        const unresolved: { pos: number; h: string }[] = [];
+        const found: string[] = [];
+        let fallback: Map<string, number> | null = null;
+        refs.forEach((h, pos) => {
+          const d = resolve(h);
+          if (!d) return void unresolved.push({ pos, h });
+          // Repeated references count against a budget: a few bytes of them never multiply one image
+          // into hundreds of megabytes (G4 Z1). Beyond it an image the local project has in this very
+          // item is still shown (as often as it is there) – nothing the user had ever disappears (G4b C2);
+          // others stay unresolved (not shown, never removed).
+          if (!once.has(h)) once.add(h);
+          else if (joined + d.length <= MAX_JOIN_BYTES) joined += d.length;
+          else {
+            fallback ??= baseOf(col, id);
+            const n = fallback.get(h) ?? 0;
+            if (!n) return void unresolved.push({ pos, h });
+            fallback.set(h, n - 1);
+          }
+          found.push(d);
+        });
+        if (unresolved.length) st.unresolved.set(k, unresolved);
+        if (col === 'bible') {
+          // Images inside the item that no RESOLVED reference shows stay (an earlier version added them,
+          // or the reference's image is missing – this copy is then the only one; G4b C7).
+          const known = new Set(found.map(imageAddress));
+          const inner = Array.isArray(v.images) ? v.images.filter((x) => !isImageData(x) || !known.has(imageAddress(x))) : [];
+          values.set(k, { ...v, images: [...found, ...inner] });
+        } else if (!isImageData(v.image) && found.length) {
+          values.set(k, { ...v, image: found[0] });
+        }
+      }
+    }
+    const imgs = this.doc.getMap<unknown>(IMG_MAP);
+    for (const h of imgs.keys()) if (isAddress(h) && !used.has(h)) st.orphanImgs.add(h);
+    for (const h of [...this.checked.keys()]) if (!imgs.has(h)) this.checked.delete(h);
+    return st;
+  }
+
+  /**
+   * Writes a Bible item / beat split when the document has it split (both phases) or – phase 2 – when
+   * it has a data: URL image. Always the item AND its references (a concurrent delete of the item then
+   * loses against this edit, images included); an image only for an address new to the item, in the
+   * same transaction (a concurrent cleanup can't orphan it). False = written inline by the caller.
+   */
+  private writeSplit(col: 'bible' | 'beats', key: string, v: string, dropped?: Set<string>): boolean {
+    if (this.mode === 'inline') return false;
+    const refCol = refCollection(col);
+    const split = this.map(refCol).has(key);
+    if (!split && !this.converting) return false;
+    let item: Record<string, unknown>;
+    try {
+      const x: unknown = JSON.parse(v);
+      if (!isObj(x)) return false;
+      item = { ...x };
+    } catch {
+      return false;
+    }
+    const k = `${col}/${key}`;
+    const pairs: [string, string][] = [];
+    if (col === 'bible') {
+      const list = Array.isArray(item.images) ? item.images : [];
+      for (const s of list) if (isImageData(s)) pairs.push([imageAddress(s), s]);
+      const rest = list.filter((s) => !isImageData(s));
+      if (!split && !pairs.length) return false;
+      if (rest.length) item.images = rest;
+      else delete item.images;
+    } else {
+      if (isImageData(item.image)) {
+        pairs.push([imageAddress(item.image), item.image]);
+        delete item.image;
+      } else if (!split) return false;
+    }
+    let refs = pairs.map(([h]) => h);
+    // References the user never saw (no image here) go back to where they were: never removed unseen.
+    // A beat has one image: an unseen one stays only while no image is set locally.
+    const unseen = this.img.unresolved.get(k) ?? [];
+    if (unseen.length && !(col === 'beats' && refs.length)) refs = reinsert(refs, unseen);
+    const before = this.img.refs.get(k) ?? [];
+    const known = new Set(before);
+    const imgs = this.doc.getMap<string>(IMG_MAP);
+    for (const [h, s] of pairs) if (!known.has(h) || !this.image(h)) imgs.set(h, s);
+    this.map(col).set(key, stableStringify(item));
+    this.map(refCol).set(key, col === 'bible' ? JSON.stringify(refs) : JSON.stringify(refs[0] ?? null));
+    const kept = new Set(refs);
+    for (const h of before) if (!kept.has(h)) dropped?.add(h);
+    this.img.refs.set(k, refs);
+    return true;
+  }
+
+  /** Images the document lacks that the local project still has (taken by the last read) are written back. */
+  private repairImages(p: Project) {
+    if (!this.img.repairs.size) return;
+    const local = imagesByAddress(p);
+    const imgs = this.doc.getMap<string>(IMG_MAP);
+    for (const [h, s] of this.img.repairs) {
+      this.repaired.add(h);
+      if (local.has(h) && !this.image(h)) imgs.set(h, s);
+    }
+    this.img.repairs.clear();
+  }
+
+  /**
+   * Phase 2: unused images are removed in two steps (D-084). An image no existing item references (in
+   * the document now, after this push's writes and with collaborators' changes applied) that this device
+   * saw dropped or unused – and that the local project does not have – is first only marked
+   * `imggone/<h>` = now; a later push removes it when it is still unused and the mark is `IMG_GRACE_MS`
+   * old. Used again meanwhile (a concurrent edit kept its item, someone added it again) – the mark goes.
+   * References whose item is gone are removed at once. Never an address of another schema.
+   */
+  private cleanImages(p: Project, dropped: Set<string>) {
+    const gone = this.doc.getMap<unknown>(GONE_MAP);
+    const candidates = new Set([...dropped, ...this.img.orphanImgs, ...gone.keys()]);
+    const orphanRefs = this.img.orphanRefs;
+    this.img.orphanImgs = new Set();
+    this.img.orphanRefs = new Set();
+    for (const col of ['bible', 'beats'] as const) {
+      const refs = this.map(refCollection(col));
+      for (const key of orphanRefs) if (refs.has(key) && !this.map(col).has(key)) refs.delete(key);
+    }
+    if (!candidates.size) return;
+    const used = new Set<string>();
+    for (const col of ['bible', 'beats'] as const) {
+      const refCol = refCollection(col);
+      for (const [key, raw] of this.map(refCol).entries()) {
+        if (!this.map(col).has(key)) continue;
+        try {
+          for (const h of refList(refCol, JSON.parse(raw))) used.add(h);
+        } catch {
+          /* unreadable references: nothing counted – but nothing they might name is deleted either */
+          return;
+        }
+      }
+    }
+    const local = imagesByAddress(p);
+    const imgs = this.doc.getMap<unknown>(IMG_MAP);
+    const now = this.clock();
+    for (const h of candidates) {
+      const mark = gone.get(h);
+      if (!isAddress(h) || !imgs.has(h) || used.has(h) || local.has(h)) {
+        if (mark !== undefined) gone.delete(h);
+        continue;
+      }
+      if (typeof mark !== 'number' || !Number.isFinite(mark)) gone.set(h, now);
+      else if (now - mark >= IMG_GRACE_MS) {
+        imgs.delete(h);
+        gone.delete(h);
+      }
+    }
   }
 }
 

@@ -11,11 +11,12 @@
 import * as Y from 'yjs';
 import type { Block, Project } from '../types';
 import { CanvasCollection, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
-import { clientId, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
+import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
 import { copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, legacyCopyKey, legacyShareKey, ownsLegacy, shareKey, updateDoc, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
+import { DOC_BYTES, UPDATE_BYTES } from './updatelog';
 
 /**
  * IndexedDB key (table `docs`) of the mark "this own shared project's file was loaded without this
@@ -54,7 +55,7 @@ const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8
  *    The queue hands over the items of one account at a time.
  */
 export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueHandler {
-  return async (items) => {
+  return async (items, ack) => {
     const l = live.get(items[0].key);
     const t = l?.t;
     if (!l || !t?.sendBatch) throw new NotReady();
@@ -62,31 +63,88 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
     if (!l.canWrite) throw new NotReady('Projekt je otevřený jen pro čtení – změny počkají na právo úprav.');
     if (items.some((i) => itemOwner(i) !== l.uid)) throw new NotReady('Změny jiného účtu – odešlou se, až se přihlásí.');
     const attempt = randomHex(4);
-    // Chronological order is kept; consecutive updates are merged into ≤ 700 kB chunks.
-    const out: { id: string; update: Uint8Array }[] = [];
-    let cur: Uint8Array[] = [];
-    let size = 0;
-    let firstSeq = items[0].seq!;
-    const push = () => {
-      if (!cur.length) return;
-      out.push({ id: `${deviceId}-${win}-${firstSeq}-${attempt}`, update: cur.length === 1 ? cur[0] : Y.mergeUpdates(cur) });
-      cur = [];
-      size = 0;
-    };
-    for (const it of items) {
-      const u = it.payload as Uint8Array;
-      if (size + u.length > CHUNK_BYTES) push();
-      if (!cur.length) firstSeq = it.seq!;
-      cur.push(u);
-      size += u.length;
+    const idOf = (seq: number) => `${deviceId}-${win}-${seq}-${attempt}`;
+    const payloads = items.map((i) => i.payload as Uint8Array);
+    const total = payloads.reduce((n, u) => n + u.length, 0);
+    let out: { id: string; update: Uint8Array; seqs: number[] }[] = [];
+    // Many versions of the same content (an entity with its images saved again and again) – sent as what
+    // the document holds now, when that is smaller: the replaced versions are not sent at all (#30).
+    if (total > DOC_BYTES && items.length > 1) {
+      const lean = leanUpdate(l.doc, payloads);
+      // Only when it saves at least half: otherwise the items go as they are, in commits the queue can
+      // confirm one by one (a failure later in a large delivery retries only the rest). And only when it
+      // goes whole, or some item would go in parts anyway: whole updates earlier versions read at once.
+      const whole = (n: number) => n <= UPDATE_BYTES;
+      if (lean && lean.length * 2 < total && (whole(lean.length) || !payloads.every((u) => whole(u.length)))) out =[{ id: idOf(items[0].seq!), update: lean, seqs: items.map((i) => i.seq!) }];
     }
-    push();
-    for (let i = 0; i < out.length; i += 400) await t.sendBatch(out.slice(i, i + 400));
-    // Into the session connected now (a reopened one too – a transport skips the documents it sent
-    // itself); a no-op for this window's own edits.
-    const now = live.get(items[0].key);
-    if (now) for (const o of out) Y.applyUpdate(now.doc, o.update, REMOTE_ORIGIN);
+    if (!out.length) {
+      // Chronological order is kept; consecutive updates are merged into ≤ 700 kB chunks (a larger one
+      // travels alone – the transport splits it into parts, D-083).
+      let cur: QueueItem[] = [];
+      let size = 0;
+      const push = () => {
+        if (!cur.length) return;
+        const us = cur.map((i) => i.payload as Uint8Array);
+        out.push({ id: idOf(cur[0].seq!), update: us.length === 1 ? us[0] : Y.mergeUpdates(us), seqs: cur.map((i) => i.seq!) });
+        cur = [];
+        size = 0;
+      };
+      for (const it of items) {
+        const u = it.payload as Uint8Array;
+        if (size + u.length > CHUNK_BYTES) push();
+        cur.push(it);
+        size += u.length;
+      }
+      push();
+    }
+    // What was sent goes into the session connected now (a reopened one too – a transport skips the
+    // documents it sent itself); a no-op for this window's own edits.
+    const applied = new Set<string>();
+    const into = (ids: string[]) => {
+      const now = live.get(items[0].key);
+      for (const o of out) {
+        if (!ids.includes(o.id) || applied.has(o.id)) continue;
+        applied.add(o.id);
+        if (now) Y.applyUpdate(now.doc, o.update, REMOTE_ORIGIN);
+      }
+    };
+    // Each confirmed commit removes its items from the queue at once: a failure later in a large
+    // delivery only retries the rest (#61).
+    try {
+      await t.sendBatch(
+        out.map(({ id, update }) => ({ id, update })),
+        async (ids) => {
+          const seqs = out.filter((o) => ids.includes(o.id)).flatMap((o) => o.seqs);
+          if (seqs.length) await ack?.(seqs);
+          into(ids);
+        },
+      );
+    } catch (e) {
+      // Not a failure: an earlier write arrived and removed some of these items – read the rest again.
+      if (e instanceof EarlierWriteArrived) throw new NotReady('Dřívější zápis dorazil na server – zbytek se odešle znovu.');
+      throw e;
+    }
+    into(out.map((o) => o.id));
   };
+}
+
+/**
+ * The content of `payloads` as the document has it now: applied to it (they are this account's queued
+ * edits), then encoded from the earliest clock they start at for each of their clients – deleted
+ * versions travel as small GC records instead of their content. A superset of the payloads; null when
+ * they can't be read (the caller sends them as they are).
+ */
+export function leanUpdate(doc: Y.Doc, payloads: Uint8Array[]): Uint8Array | null {
+  try {
+    const merged = Y.mergeUpdates(payloads);
+    Y.applyUpdate(doc, merged, REMOTE_ORIGIN);
+    const { from } = Y.parseUpdateMeta(merged);
+    const sv = Y.decodeStateVector(Y.encodeStateVector(doc));
+    for (const [client, clock] of from) sv.set(client, Math.min(clock, sv.get(client) ?? clock));
+    return Y.encodeStateAsUpdate(doc, Y.encodeStateVector(sv));
+  } catch {
+    return null;
+  }
 }
 
 syncQueue.register('yjs', yjsDelivery(live, clientId), { exclusive: true });
@@ -362,6 +420,8 @@ export class CollabSession {
       await this.transport.stop().catch(() => undefined);
       throw new RoleChangedError(serverRole);
     }
+    // The owner's version reads the split layout: phase 2 may convert items from now on (D-084).
+    if (this.role === 'owner' && this.canWrite) this.engine.ownerReady();
     if (seed && this.engine.isEmpty()) this.engine.seed(seed);
     if (server && this.pid) {
       // Everything we have that the server doesn't (offline edits, lost queue entries …).
@@ -446,6 +506,11 @@ export class CollabSession {
 
   pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
     if (this.ready && this.canWrite) this.engine.pushData(p, keepCanvas);
+  }
+
+  /** The last read took images the shared document lacks from the local project: a push writes them back (D-084). */
+  needsPush(): boolean {
+    return this.canWrite && this.engine.hasRepairs();
   }
 
   setCursor(c: Cursor | null) {

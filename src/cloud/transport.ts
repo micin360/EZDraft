@@ -36,9 +36,12 @@ export interface Transport {
   send(update: Uint8Array): void;
   presence(p: PresenceInfo): void;
   stop(): Promise<void>;
-  /** Outbox transports: local updates go to the sync queue, which delivers them with sendBatch. */
+  /**
+   * Outbox transports: local updates go to the sync queue, which delivers them with sendBatch. A transport
+   * that writes in several steps reports the ids complete with each confirmed step (`onCommitted`).
+   */
   readonly queued?: boolean;
-  sendBatch?(items: { id: string; update: Uint8Array }[]): Promise<void>;
+  sendBatch?(items: { id: string; update: Uint8Array }[], onCommitted?: (ids: string[]) => Promise<void> | void): Promise<void>;
 }
 
 /**
@@ -46,6 +49,17 @@ export interface Transport {
  * forget the local copy and queue of a project (#60) – never a denied read, which may mean that the
  * owner just switched the link off for a while, nor a lost connection.
  */
+/**
+ * A write that timed out reached the server later and its items were acknowledged then: the delivery
+ * holding them again stops before sending a copy – the queue reads what is left (G4 C1).
+ */
+export class EarlierWriteArrived extends Error {
+  constructor() {
+    super('An earlier write reached the server – the rest is read again.');
+    this.name = 'EarlierWriteArrived';
+  }
+}
+
 export class SharedGoneError extends Error {
   constructor(msg = 'Sdílený projekt neexistuje nebo byl smazán (sdílení skončilo).') {
     super(msg);
@@ -75,6 +89,39 @@ export function colorFor(id: string): string {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
   return PEER_COLORS[h % PEER_COLORS.length];
+}
+
+const VIEWS = ['editor', 'board', 'beats'];
+const PHOTO = /^https:\/\/lh[3-6]\.googleusercontent\.com\/[^\s"'()\\<>]*$/i;
+const nonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+
+/**
+ * A collaborator's presence document as this page may use it – written by anyone in the project, so
+ * nothing is taken as it is: a photo only from Google's profile picture host (never a URL that would
+ * tell another server who opened the project), a colour only from the palette (it goes into CSS), a
+ * name as short text, a cursor only with sane positions. Null: not a presence (no account id).
+ */
+export function readPresence(id: string, x: unknown): Peer | null {
+  if (!x || typeof x !== 'object') return null;
+  const d = x as Record<string, unknown>;
+  if (typeof d.uid !== 'string' || !d.uid || d.uid.length > 128) return null;
+  const name = typeof d.name === 'string' ? d.name.trim().slice(0, 80) : '';
+  const c = d.cursor as Record<string, unknown> | null | undefined;
+  const cursor =
+    c && typeof c === 'object' && typeof c.blockId === 'string' && c.blockId.length <= 200 && nonNegInt(c.start) && nonNegInt(c.end) && c.end >= c.start
+      ? { blockId: c.blockId, start: c.start, end: c.end }
+      : null;
+  return {
+    id,
+    uid: d.uid,
+    name: name || 'Spolupracovník',
+    photo: typeof d.photo === 'string' && d.photo.length <= 2_000 && PHOTO.test(d.photo) ? d.photo : null,
+    color: typeof d.color === 'string' && PEER_COLORS.includes(d.color) ? d.color : colorFor(d.uid + id),
+    cursor,
+    view: typeof d.view === 'string' && VIEWS.includes(d.view) ? d.view : 'editor',
+    // A time in the future would keep a presence that never expires: taken as none.
+    at: typeof d.at === 'number' && Number.isFinite(d.at) && d.at <= Date.now() + 60_000 ? d.at : 0,
+  };
 }
 
 export const clientId = (() => {

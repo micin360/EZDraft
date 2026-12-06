@@ -14,8 +14,22 @@ import { currentAccount, db, itemForAccount, QueueItem, QueueKind } from './db';
 import { connectivity, isNetworkError } from './connectivity';
 import { lockApiFrom, lockName, type LockApi } from './projectlock';
 
-/** Sends a chronological group of items for one target. Throw to keep them for a retry. */
-export type QueueHandler = (items: QueueItem[]) => Promise<void>;
+/**
+ * Sends a chronological group of items for one target. Throw to keep them for a retry. `ack` removes
+ * items the server already confirmed while the rest is still being sent (a large delivery in several
+ * commits, #61): a later failure then only retries what was not confirmed.
+ */
+export type QueueHandler = (items: QueueItem[], ack: (seqs: number[]) => Promise<void>) => Promise<void>;
+
+/**
+ * Rejections the server repeats whatever the connection (too large a write, the free daily quota used
+ * up): never reported as offline, retried after a long pause, nothing is removed (#61).
+ */
+const REFUSED: Record<string, string> = {
+  'invalid-argument': 'Změny sdíleného projektu server odmítl (příliš velký zápis). Zůstávají uložené v zařízení, zkusím to znovu za 30 minut.',
+  'resource-exhausted': 'Server teď změny sdíleného projektu nepřijímá (nejspíš je vyčerpaný denní limit cloudu). Změny zůstávají uložené v zařízení a odešlou se později.',
+};
+const REFUSED_RETRY_MS = 30 * 60_000;
 
 /** Thrown by a handler when the target can't be reached right now (not counted as a failure). */
 export class NotReady extends Error {
@@ -33,7 +47,7 @@ export interface HandlerOptions {
   exclusive?: boolean;
 }
 
-type Result = 'ok' | 'notReady' | 'failed' | 'busy';
+type Result = 'ok' | 'notReady' | 'failed' | 'refused' | 'busy';
 
 export interface QueueStatus {
   /** Items of the signed-in account (another account's wait for it and are not counted, #63). */
@@ -211,7 +225,7 @@ export class SyncQueue {
       const skip = new Set<string>();
       for (const [t, p] of tried) {
         const r = await p;
-        if (r === 'failed' || (r !== 'ok' && !dirty)) skip.add(t);
+        if (r === 'failed' || r === 'refused' || (r !== 'ok' && !dirty)) skip.add(t);
       }
       started = await this.pass(true, skip);
     }
@@ -307,6 +321,7 @@ export class SyncQueue {
   private async lane(t: string, groups: QueueItem[][]): Promise<Result> {
     const began = Date.now();
     let failed = false;
+    let refused = false;
     let notReady = false;
     let busy = false;
     let waiting = 0;
@@ -321,6 +336,7 @@ export class SyncQueue {
         }
         else if (r === 'busy') busy = true;
         else if (r === 'failed') failed = true;
+        else if (r === 'refused') refused = failed = true;
       }
     } finally {
       this.active.delete(t);
@@ -331,7 +347,7 @@ export class SyncQueue {
     this.status.flushing = this.active.size > 0 || this.todo.size > 0;
     await this.refreshCount();
     if (failed) {
-      const b = Math.min(60_000, (this.backoffs.get(t) ?? 0) ? this.backoffs.get(t)! * 2 : 2_000);
+      const b = refused ? REFUSED_RETRY_MS : Math.min(60_000, (this.backoffs.get(t) ?? 0) ? this.backoffs.get(t)! * 2 : 2_000);
       this.backoffs.set(t, b);
       this.retryAt.set(t, Date.now() + b);
       // Reported down by this delivery (network error): probed again after the backoff. Down by
@@ -347,7 +363,7 @@ export class SyncQueue {
       else this.schedule(0);
     }
     if (connectivity.online) this.probeAt = 0;
-    return failed ? 'failed' : notReady ? 'notReady' : busy ? 'busy' : 'ok';
+    return refused ? 'refused' : failed ? 'failed' : notReady ? 'notReady' : busy ? 'busy' : 'ok';
   }
 
   /**
@@ -374,13 +390,21 @@ export class SyncQueue {
 
   private async deliver(fn: QueueHandler, items: QueueItem[]): Promise<Result> {
     try {
-      await fn(items);
+      await fn(items, (seqs) => db.sync_queue.bulkDelete(seqs));
       await db.sync_queue.bulkDelete(items.map((i) => i.seq!));
       this.status.lastError = null;
       connectivity.report(true);
       return 'ok';
     } catch (e) {
       if (e instanceof NotReady) return 'notReady';
+      const code = String((e as { code?: unknown } | null)?.code ?? '');
+      if (REFUSED[code]) {
+        // The server answered: the connection is fine, the write is not – nothing is removed.
+        this.status.lastError = REFUSED[code];
+        connectivity.report(true);
+        await this.countAttempt(items, e instanceof Error ? e.message : String(e));
+        return 'refused';
+      }
       const msg = e instanceof Error ? e.message : String(e);
       this.status.lastError = msg;
       if (isNetworkError(e)) {

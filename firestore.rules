@@ -27,6 +27,17 @@ service cloud.firestore {
       let p = project(pid);
       return signedIn() && (p.owner == request.auth.uid || p.link == 'edit');
     }
+    // A part of a large Yjs update (D-083): `state/yp-<group>-<part>`, written once by its author.
+    function validPart(c) {
+      let d = request.resource.data;
+      return d.by == request.auth.uid
+        && d.at == request.time && !('v' in d)
+        && d.group is string && d.group.size() > 0 && d.group.size() <= 200
+        && d.part is int && d.parts is int && d.len is int
+        && d.part >= 0 && d.part < d.parts && d.parts <= 1200
+        && d.data is bytes && d.data.size() <= 1000000
+        && c == 'yp-' + d.group + '-' + string(d.part);
+    }
 
     match /projects/{pid} {
       // A project that does not exist may be read (as "not found"): a deleted project (sharing ended) is
@@ -42,9 +53,13 @@ service cloud.firestore {
       allow update: if signedIn() && (
         // owner: anything (title, link permission, …)
         resource.data.owner == request.auth.uid
-        // editors: bookkeeping only
+        // editors: bookkeeping only – a snapshot version is always 'v' + base36 (never emptied: an empty
+        // version with `creating` would mark an unfinished copy the owner's app removes)
         || (resource.data.link == 'edit'
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'updatedAt', 'stateVersion']))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'updatedAt', 'stateVersion'])
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['stateVersion'])
+                || (request.resource.data.stateVersion is string
+                    && request.resource.data.stateVersion.matches('^v[0-9a-z]{1,20}$'))))
         // anyone with the link may add themselves to visitors (so the project shows in their list)
         || (resource.data.link in ['view', 'edit']
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visitors'])
@@ -56,14 +71,18 @@ service cloud.firestore {
       // Yjs updates (append-only log, compacted by writers)
       match /updates/{u} {
         allow read: if canRead(pid);
-        allow create: if canWrite(pid) && request.resource.data.by == request.auth.uid;
+        allow create: if canWrite(pid) && request.resource.data.by == request.auth.uid && request.resource.data.u is bytes;
         allow delete: if canWrite(pid);
       }
 
-      // Compacted document snapshot (chunks)
+      // Compacted document snapshot (chunks) and parts of large updates (y == 'part', D-083). A part is
+      // created once by its author and never changed (a reader would otherwise get a group it can't use);
+      // writers may delete any (compaction). Chunks as before.
       match /state/{c} {
         allow read: if canRead(pid);
-        allow create, update, delete: if canWrite(pid);
+        allow create: if canWrite(pid) && (request.resource.data.get('y', '') != 'part' || validPart(c));
+        allow update: if canWrite(pid) && resource.data.get('y', '') != 'part' && request.resource.data.get('y', '') != 'part';
+        allow delete: if canWrite(pid);
       }
 
       // Who is in the document + cursors (viewers too)

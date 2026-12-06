@@ -701,6 +701,9 @@ interface LegacyBeat {
   comments?: unknown;
 }
 
+/** Only an embedded image, as in the Bible: a URL would be fetched from another server when shown. */
+const isEmbeddedImage = (v: unknown) => str(v).startsWith('data:image/');
+
 const LEGACY_LANES: Partial<Record<BeatKind, string>> = { plot: 'Děj', character: 'Postavy', location: 'Lokace', note: 'Poznámky', image: 'Poznámky' };
 
 /** Freeform canvas -> timeline: act banners become acts (left to right), other beats keep their left-to-right order in lanes by kind. */
@@ -743,7 +746,7 @@ function migrateLegacyBoard(old: LegacyBeat[]): BeatBoardData {
         length: 4,
         comments: normalizeComments(x.comments, id),
       };
-      if (x.image) beat.image = str(x.image);
+      if (isEmbeddedImage(x.image)) beat.image = str(x.image);
       if (x.sceneId) beat.sceneId = str(x.sceneId);
       return beat;
     });
@@ -792,7 +795,7 @@ export function normalizeBoard(raw: unknown): BeatBoardData {
         length: Math.max(0.5, num(x.length, 4)),
         comments: normalizeComments(x.comments, id),
       };
-      if (x.image) beat.image = str(x.image);
+      if (isEmbeddedImage(x.image)) beat.image = str(x.image);
       if (x.sceneId) beat.sceneId = str(x.sceneId);
       return beat;
     });

@@ -5,6 +5,9 @@
  *                                      visitors: uid[], stateVersion, createdAt, updatedAt }
  *  projects/{pid}/updates/{auto}     { u: Bytes (Yjs update), by: uid, client, at }
  *  projects/{pid}/state/{version_i}  { v, i, n, data: Bytes }   compacted snapshot in ≤ 900 kB chunks
+ *  projects/{pid}/state/yp-{g}-{i}   { y: 'part', group, part, parts, len, data: Bytes, by, client, at }
+ *                                    a part of a Yjs update over 900 kB (no `v`: earlier versions
+ *                                    neither read nor delete it – D-083, updatelog.ts)
  *  projects/{pid}/presence/{client}  { uid, name, photo, color, cursor, view, at }
  *
  * Yjs updates are commutative and idempotent, so every client simply applies all update
@@ -13,7 +16,8 @@
 import * as Y from 'yjs';
 import { firebase } from './firebase';
 import type { CloudUser } from './auth';
-import { clientId, NoAccessError, Peer, PresenceInfo, SharedGoneError, Transport, TransportHandlers } from './transport';
+import { clientId, EarlierWriteArrived, NoAccessError, Peer, PresenceInfo, readPresence, SharedGoneError, Transport, TransportHandlers } from './transport';
+import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommits, STALL_PROBE_BYTES } from './updatelog';
 
 export type LinkAccess = 'off' | 'view' | 'edit';
 export type Role = 'owner' | 'editor' | 'viewer';
@@ -41,33 +45,78 @@ export async function createCloudProject(user: CloudUser, title: string, state: 
   const { db, F } = await firebase();
   const ref = F.doc(F.collection(db, 'projects'));
   const version = 'v' + Date.now().toString(36);
+  // The version is set only once every chunk is written (a snapshot may take several commits): until
+  // then the project has no snapshot – never one that points at missing chunks (#61).
   await F.setDoc(ref, {
     title,
     owner: user.uid,
     ownerName: user.name,
     link: 'off',
     visitors: [],
-    stateVersion: version,
+    stateVersion: '',
+    // Marks a copy being created (only the owner may change it): nothing else is ever taken for unfinished.
+    creating: true,
     createdAt: F.serverTimestamp(),
     updatedAt: F.serverTimestamp(),
   });
-  await writeSnapshot(ref.id, version, state);
+  try {
+    await writeSnapshot(ref.id, version, state);
+    await F.updateDoc(ref, { stateVersion: version, creating: false, updatedAt: F.serverTimestamp() });
+  } catch (e) {
+    // Nobody else knows the id yet: the unfinished copy is removed (best effort), the error reported.
+    await deleteCloudProject(ref.id).catch(() => undefined);
+    throw e;
+  }
   return ref.id;
 }
 
+/**
+ * Writes a snapshot's chunks in commits of ≤ COMMIT_BYTES (one commit is limited to 10 MiB). Readers
+ * only use the chunks of `stateVersion`, which is switched after this returned – so a snapshot written
+ * over several commits is never seen half written.
+ */
 async function writeSnapshot(pid: string, version: string, state: Uint8Array) {
   const { db, F } = await firebase();
   const n = Math.max(1, Math.ceil(state.length / CHUNK));
-  const batch = F.writeBatch(db);
-  for (let i = 0; i < n; i++) {
-    batch.set(F.doc(db, 'projects', pid, 'state', `${version}_${i}`), {
-      v: version,
-      i,
-      n,
-      data: F.Bytes.fromUint8Array(state.subarray(i * CHUNK, (i + 1) * CHUNK)),
-    });
+  const perCommit = Math.max(1, Math.floor(COMMIT_BYTES / CHUNK));
+  for (let first = 0; first < n; first += perCommit) {
+    const batch = F.writeBatch(db);
+    for (let i = first; i < Math.min(n, first + perCommit); i++) {
+      batch.set(F.doc(db, 'projects', pid, 'state', `${version}_${i}`), {
+        v: version,
+        i,
+        n,
+        data: F.Bytes.fromUint8Array(state.subarray(i * CHUNK, (i + 1) * CHUNK)),
+      });
+    }
+    await batch.commit();
   }
-  await batch.commit();
+}
+
+/** How long an unfinished share may still be being written (createCloudProject of a large project). */
+export const UNFINISHED_AFTER_MS = 3_600_000;
+
+/**
+ * The account's own project whose creation never finished: still marked `creating` (set and cleared by
+ * the owner only – an editor can empty `stateVersion`, never this), no snapshot version, link still off
+ * and no visitors (nobody was given it), created long enough ago. Earlier versions never mark a project.
+ */
+export function unfinished(x: Record<string, unknown>, uid: string, now = Date.now()): boolean {
+  const created = tsToMs(x.createdAt);
+  const visitors = Array.isArray(x.visitors) ? x.visitors.length : 0;
+  return x.owner === uid && x.creating === true && x.stateVersion === '' && x.link === 'off' && !visitors && created > 0 && now - created > UNFINISHED_AFTER_MS;
+}
+
+/**
+ * Removes an unfinished share – only after the SERVER confirmed it still is one (the list may come from
+ * the device's cache, and another device of the owner may have finished it since; offline this fails
+ * and nothing is queued; G4b C5).
+ */
+async function removeUnfinished(pid: string, uid: string) {
+  const { db, F } = await firebase();
+  const now = await F.getDocFromServer(F.doc(db, 'projects', pid));
+  if (!now.exists() || !unfinished(now.data() ?? {}, uid)) return;
+  await deleteCloudProject(pid);
 }
 
 export async function listCloudProjects(user: CloudUser): Promise<CloudProjectInfo[]> {
@@ -80,6 +129,12 @@ export async function listCloudProjects(user: CloudUser): Promise<CloudProjectIn
   const map = new Map<string, CloudProjectInfo>();
   for (const d of [...own.docs, ...shared.docs]) {
     const x = d.data();
+    if (unfinished(x, user.uid)) {
+      // Sharing failed halfway (the app closed while the snapshot was written): only an incomplete copy
+      // nobody else knows – never listed, removed (best effort; the master copy is the owner's).
+      void removeUnfinished(d.id, user.uid).catch(() => undefined);
+      continue;
+    }
     map.set(d.id, {
       id: d.id,
       title: String(x.title ?? 'Bez názvu'),
@@ -101,6 +156,16 @@ export function roleOf(d: { owner?: unknown; link?: unknown }, uid: string): Rol
 }
 
 const errCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
+
+/** `p`'s value, or false when it did not settle within `ms` (a rejection of `p` is passed on). */
+async function raceTimeout<T>(p: Promise<T>, ms: number): Promise<T | false> {
+  let timer = 0;
+  try {
+    return await Promise.race([p, new Promise<false>((res) => (timer = window.setTimeout(() => res(false), ms)))]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * A read of the project document was denied. The rules deny it for a deleted project and for one whose
@@ -201,8 +266,23 @@ export class FirestoreTransport implements Transport {
   private presenceTimer = 0;
   private heartbeat = 0;
   private me: PresenceInfo | null = null;
-  private seen = new Set<string>();
+  /** Documents already applied or sent by this transport – one set per collection: an id in one never
+   *  skips a document of the other (a part named like an update must not hide it from a compaction). */
+  private seenUpdates = new Set<string>();
+  private seenParts = new Set<string>();
   private lastPresenceWrite = 0;
+  /** Parts of large updates read so far (D-083). */
+  private asm = new PartAssembler();
+  /** A document could not be applied: shown as an error; compaction keeps it (a newer version may read it). */
+  private unreadable = false;
+  /**
+   * The last commit that was not confirmed in time: the SDK keeps sending it (persistent cache), so the
+   * next one waits for it first rather than queueing another copy of megabytes (#61) – as long as its
+   * own size allows (a small write after a large one waits for the large one's time, not its own).
+   */
+  private inflight: { done: Promise<boolean>; ms: number; quota: boolean } | null = null;
+  /** This transport is writing a compaction's snapshot (writes queue behind it – not a refusal). */
+  private compacting = false;
 
   constructor(
     private pid: string,
@@ -267,36 +347,115 @@ export class FirestoreTransport implements Transport {
       h.update(all);
     }
 
-    // 2. incremental updates (first snapshot delivers all existing ones)
-    let first = true;
+    // 2. incremental updates and the parts of large ones (the first snapshots deliver all existing ones)
+    /** One document that can't be applied never stops the others nor the connection (#61). */
+    /** Update documents that could not be applied: a compaction never deletes them (G4). */
+    const unreadableIds = new Set<string>();
+    const apply = (u: unknown, docId?: string): boolean => {
+      try {
+        h.update((u as import('firebase/firestore').Bytes).toUint8Array());
+        return true;
+      } catch {
+        this.unreadable = true;
+        if (docId) unreadableIds.add(docId);
+        return false;
+      }
+    };
+    // Offline wins: a damaged document never hides that this device is offline (it shows again online).
+    const report = (fromCache: boolean) =>
+      !fromCache && (this.unreadable || this.asm.hasBad())
+        ? h.status('error', 'Některou změnu sdíleného projektu nejde přečíst – ostatní se používají dál.')
+        : h.status(fromCache ? 'offline' : 'online');
+    let updateIds: string[] = [];
+    let firstUpdates = true;
+    let firstParts = true;
+    // Compaction decides on what the SERVER has – never on the device's cache, which may hold only some
+    // parts of a group finished meanwhile (it would be taken for abandoned and deleted; G4b C3).
+    let serverUpdates = false;
+    let serverParts = false;
+    let compactTried = false;
     await new Promise<void>((resolve, reject) => {
-      const unsub = F.onSnapshot(
-        F.collection(db, 'projects', this.pid, 'updates'),
-        { includeMetadataChanges: false },
-        (snap) => {
-          for (const ch of snap.docChanges()) {
-            if (ch.type !== 'added' || this.seen.has(ch.doc.id)) continue;
-            this.seen.add(ch.doc.id);
-            const d = ch.doc.data();
-            // Only the documents this transport sent are skipped (`seen`, sendBatch) – never by the
-            // page-wide clientId: an earlier session of this page may have sent what this one's
-            // document lacks, and compaction would delete it without it in the snapshot (#62).
-            h.update((d.u as import('firebase/firestore').Bytes).toUint8Array());
-          }
-          h.status(snap.metadata.fromCache ? 'offline' : 'online');
-          if (first) {
-            first = false;
-            resolve();
-            // Never under a role the server no longer gives (the session is reopened with the new one).
-            if (this.canWrite && roleNow !== 'viewer' && complete && snap.size > COMPACT_AFTER) void this.compact(currentState(), snap.docs.map((d) => d.id), version);
-          }
-        },
-        (err) => {
-          h.status('error', err.message);
-          if (first) reject(err);
-        },
+      const bothRead = () => {
+        if (firstUpdates || firstParts) return;
+        resolve();
+      };
+      const maybeCompact = () => {
+        if (compactTried || !serverUpdates || !serverParts) return;
+        compactTried = true;
+        // Never under a role the server no longer gives (the session is reopened with the new one), never
+        // with a damaged base. Only what is in the current state goes: update documents applied now and
+        // complete groups. A document it could not read stays (a newer version may read it) – and never
+        // stops compaction for good (D-083, G4); an incomplete group's parts stay too.
+        // Abandoned incomplete groups go with it (they are in no state: nothing of them was applied).
+        // Age by the server's clock too (the project's last write): a device whose clock runs ahead never
+        // takes a group still being written for abandoned (security G4b).
+        const serverNow = Math.min(Date.now(), tsToMs(pd.updatedAt));
+        const groups = [...this.asm.completedGroups(), ...this.asm.staleGroups(serverNow)];
+        const ids = updateIds.filter((id) => !unreadableIds.has(id));
+        const count = ids.length + groups.reduce((n, g) => n + g.length, 0);
+        if (this.canWrite && roleNow !== 'viewer' && complete && count > COMPACT_AFTER) {
+          void this.compact(currentState(), ids, groups, version);
+        }
+      };
+      const onErr = (first: () => boolean) => (err: Error) => {
+        h.status('error', err.message);
+        if (first()) reject(err);
+      };
+      this.unsubs.push(
+        F.onSnapshot(
+          F.collection(db, 'projects', this.pid, 'updates'),
+          // Metadata changes too: the switch from the cache to the server's answer may carry no document.
+          { includeMetadataChanges: true },
+          (snap) => {
+            for (const ch of snap.docChanges()) {
+              if (ch.type !== 'added' || this.seenUpdates.has(ch.doc.id)) continue;
+              this.seenUpdates.add(ch.doc.id);
+              // Only the documents this transport sent are skipped (`seenUpdates`, sendBatch) – never by the
+              // page-wide clientId: an earlier session of this page may have sent what this one's
+              // document lacks, and compaction would delete it without it in the snapshot (#62).
+              apply(ch.doc.data().u, ch.doc.id);
+            }
+            report(snap.metadata.fromCache);
+            if (!snap.metadata.fromCache && !serverUpdates) {
+              serverUpdates = true;
+              updateIds = snap.docs.map((d) => d.id);
+            }
+            if (firstUpdates) {
+              firstUpdates = false;
+              bothRead();
+            }
+            maybeCompact();
+          },
+          onErr(() => firstUpdates),
+        ),
       );
-      this.unsubs.push(unsub);
+      this.unsubs.push(
+        F.onSnapshot(
+          F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('y', '==', 'part')),
+          { includeMetadataChanges: true },
+          (snap) => {
+            for (const ch of snap.docChanges()) {
+              if (ch.type !== 'added' || this.seenParts.has(ch.doc.id)) continue;
+              this.seenParts.add(ch.doc.id);
+              let whole: Uint8Array | null = null;
+              try {
+                whole = this.asm.add(ch.doc.id, ch.doc.data());
+              } catch {
+                this.asm.reject(ch.doc.id); // never stops the other documents nor the connection
+              }
+              if (whole && !apply({ toUint8Array: () => whole })) this.asm.reject(ch.doc.id);
+            }
+            if (this.unreadable || this.asm.hasBad()) report(snap.metadata.fromCache);
+            if (!snap.metadata.fromCache) serverParts = true;
+            if (firstParts) {
+              firstParts = false;
+              bothRead();
+            }
+            maybeCompact();
+          },
+          onErr(() => firstParts),
+        ),
+      );
     });
 
     // 3. presence
@@ -306,9 +465,9 @@ export class FirestoreTransport implements Transport {
         const peers: Peer[] = [];
         for (const d of snap.docs) {
           if (d.id === clientId) continue;
-          const x = d.data() as PresenceInfo & { at: number };
-          if (now - (x.at ?? 0) > PRESENCE_TTL) continue;
-          peers.push({ ...x, id: d.id, at: x.at });
+          const x = readPresence(d.id, d.data());
+          if (!x || now - x.at > PRESENCE_TTL) continue;
+          peers.push(x);
         }
         h.peers(peers);
       }),
@@ -325,37 +484,98 @@ export class FirestoreTransport implements Transport {
   }
 
   /**
-   * Writes queued updates as ONE transactional batch. Document ids are unique per attempt (device +
-   * window + queue sequence + random, session.ts): the rules only allow `create`, so a retry after an
-   * unconfirmed write may leave a duplicate document – harmless for Yjs, removed by compaction (#49).
-   * Resolves only when the server confirmed the batch (times out when offline -> retried later).
+   * Writes queued updates within Firestore's size limits (D-083): an update over 900 kB as parts in
+   * `state`, documents packed into commits of ≤ 4 MiB (updatelog.ts). Document ids are unique per attempt
+   * (device + window + queue sequence + random, session.ts): the rules only allow `create`, so a retry
+   * after an unconfirmed write may leave a duplicate document – harmless for Yjs, removed by compaction
+   * (#49). `onCommitted` gets the ids of the items complete with each confirmed commit (the queue removes
+   * them at once). Resolves only when the server confirmed every commit (times out when offline).
    */
-  async sendBatch(items: { id: string; update: Uint8Array }[]) {
+  async sendBatch(items: { id: string; update: Uint8Array }[], onCommitted?: (ids: string[]) => Promise<void> | void) {
     // A viewer never "delivers": resolving would let the queue remove items the server never got (#59).
     if (!this.canWrite) throw new Error('Projekt máte jen pro čtení – změny nelze odeslat.');
     if (!items.length) return;
     const { db, F } = await firebase();
-    const batch = F.writeBatch(db);
-    for (const it of items) {
-      this.seen.add(it.id);
-      batch.set(F.doc(db, 'projects', this.pid, 'updates', it.id), {
-        u: F.Bytes.fromUint8Array(it.update),
-        by: this.user.uid,
-        client: clientId,
-        at: F.serverTimestamp(),
-      });
+    /** The commit each item's first document went with: an item spread over several commits. */
+    const startedIn = new Map<string, number>();
+    const plan = planCommits(items);
+    for (let k = 0; k < plan.length; k++) {
+      const c = plan[k];
+      for (const d of c.docs) if (d.kind === 'part' && !startedIn.has(d.group)) startedIn.set(d.group, k);
+      // An earlier commit not confirmed yet is still being sent by the SDK: wait for it rather than
+      // adding another copy (its outcome does not matter here – a retry has its own ids).
+      if (this.inflight) {
+        const f = this.inflight;
+        const ok = await raceTimeout(f.done.then(() => true), f.ms);
+        if (!ok) {
+          // Still the write the server would not take: still the quota, never "offline" (G4b C8).
+          if (f.quota) throw Object.assign(new Error('the server still does not confirm writes'), { code: 'resource-exhausted' });
+          throw new Error('network timeout – an earlier write is still being sent');
+        }
+        this.inflight = null;
+        // It arrived after all: its items were acknowledged then, and these may repeat them.
+        if (await f.done) throw new EarlierWriteArrived();
+      }
+      const batch = F.writeBatch(db);
+      for (const d of c.docs) {
+        (d.kind === 'update' ? this.seenUpdates : this.seenParts).add(d.id);
+        if (d.kind === 'update') {
+          batch.set(F.doc(db, 'projects', this.pid, 'updates', d.id), {
+            u: F.Bytes.fromUint8Array(d.u),
+            by: this.user.uid,
+            client: clientId,
+            at: F.serverTimestamp(),
+          });
+        } else {
+          batch.set(F.doc(db, 'projects', this.pid, 'state', d.id), {
+            y: 'part',
+            group: d.group,
+            part: d.part,
+            parts: d.parts,
+            len: d.len,
+            data: F.Bytes.fromUint8Array(d.data),
+            by: this.user.uid,
+            client: clientId,
+            at: F.serverTimestamp(),
+          });
+        }
+      }
+      batch.update(F.doc(db, 'projects', this.pid), { updatedAt: F.serverTimestamp() });
+      const commit = batch.commit();
+      const ok = await raceTimeout(commit.then(() => true), commitTimeoutMs(c.bytes));
+      if (!ok) {
+        // Confirmed later (a slow link): its items are acknowledged then, never sent again (G4 C1).
+        // Only items wholly in this commit: one spread over several may have lost its earlier parts
+        // meanwhile (a compaction took the group for abandoned) – it is sent again (G4b C4).
+        const late = c.completes.filter((id) => (startedIn.get(id) ?? k) === k);
+        const done = commit.then(
+          async () => {
+            if (late.length) await Promise.resolve(onCommitted?.(late)).catch(() => undefined);
+            return true;
+          },
+          () => false,
+        );
+        this.inflight = { done, ms: commitTimeoutMs(c.bytes), quota: false };
+        // A small write the server leaves unconfirmed while it answers a read: it is refusing writes
+        // (the daily quota, retried by the SDK in silence) – not "offline" (D-083, G4). Not while this
+        // transport writes a snapshot or after a large commit of this batch (they go first: G4b C8).
+        if (c.bytes <= STALL_PROBE_BYTES && !this.compacting && !plan.slice(0, k).some((x) => x.bytes > STALL_PROBE_BYTES) && (await this.serverAnswers())) {
+          this.inflight.quota = true;
+          throw Object.assign(new Error('the server answers but does not confirm writes'), { code: 'resource-exhausted' });
+        }
+        throw new Error('network timeout – server did not confirm the write');
+      }
+      if (c.completes.length) await onCommitted?.(c.completes);
     }
-    batch.update(F.doc(db, 'projects', this.pid), { updatedAt: F.serverTimestamp() });
-    let timer = 0;
+  }
+
+  /** The server answers a read of the project now (or refuses it for an exhausted quota). */
+  private async serverAnswers(): Promise<boolean> {
     try {
-      await Promise.race([
-        batch.commit(),
-        new Promise((_, rej) => {
-          timer = window.setTimeout(() => rej(new Error('network timeout – server did not confirm the write')), 20_000);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
+      const { db, F } = await firebase();
+      return (await raceTimeout(F.getDocFromServer(F.doc(db, 'projects', this.pid)).then(() => true), 20_000)) === true;
+    } catch (e) {
+      return errCode(e) === 'resource-exhausted';
     }
   }
 
@@ -374,15 +594,30 @@ export class FirestoreTransport implements Transport {
   }
 
   /**
-   * Writes the full state as a new snapshot and deletes the update documents it contains. The new
-   * snapshot replaces `base` (the one this session read) only if no other writer replaced it meanwhile
-   * (transaction, +1 read); otherwise its own chunks are deleted and nothing else is touched.
+   * Writes the full state as a new snapshot and deletes the update documents and complete part groups
+   * it contains. The new snapshot replaces `base` (the one this session read) only if no other writer
+   * replaced it meanwhile (transaction, +1 read); otherwise – or when writing it failed – its own chunks
+   * are deleted and nothing else is touched.
    */
-  private async compact(state: Uint8Array, ids: string[], base: string) {
+  private async compact(state: Uint8Array, ids: string[], groups: string[][], base: string) {
+    this.compacting = true;
     try {
       const { db, F } = await firebase();
       const version = 'v' + Date.now().toString(36);
-      await writeSnapshot(this.pid, version, state);
+      const dropMine = async () => {
+        const mine = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs;
+        for (const part of deleteBatches(mine.map((d) => d.ref), [])) {
+          const batch = F.writeBatch(db);
+          for (const r of part) batch.delete(r);
+          await batch.commit();
+        }
+      };
+      try {
+        await writeSnapshot(this.pid, version, state);
+      } catch (e) {
+        await dropMine().catch(() => undefined); // a half-written snapshot never stays behind
+        throw e;
+      }
       const ref = F.doc(db, 'projects', this.pid);
       const won = await F.runTransaction(db, async (tx) => {
         const cur = await tx.get(ref);
@@ -391,15 +626,15 @@ export class FirestoreTransport implements Transport {
         return true;
       });
       if (!won) {
-        const mine = (await F.getDocs(F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('v', '==', version)))).docs;
-        const batch = F.writeBatch(db);
-        for (const d of mine) batch.delete(d.ref);
-        await batch.commit();
+        await dropMine();
         return;
       }
-      for (let i = 0; i < ids.length; i += 400) {
+      // All parts of a group in the same batch: a reader never finds half a group deleted.
+      const upd = ids.map((id) => F.doc(db, 'projects', this.pid, 'updates', id));
+      const parts = groups.map((g) => g.map((id) => F.doc(db, 'projects', this.pid, 'state', id)));
+      for (const del of deleteBatches(upd, parts)) {
         const batch = F.writeBatch(db);
-        for (const id of ids.slice(i, i + 400)) batch.delete(F.doc(db, 'projects', this.pid, 'updates', id));
+        for (const r of del) batch.delete(r);
         await batch.commit();
       }
       // Only the chunks of the snapshot this one replaced: any other may be another writer's, still being
@@ -412,6 +647,8 @@ export class FirestoreTransport implements Transport {
       }
     } catch {
       /* another writer may be compacting at the same time – harmless */
+    } finally {
+      this.compacting = false;
     }
   }
 

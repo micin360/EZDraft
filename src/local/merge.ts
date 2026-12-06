@@ -216,8 +216,10 @@ export interface MergeOptions {
 }
 
 export function merge3(base: Project, local: Project, remote: Project, opts: MergeOptions = {}): MergeResult {
-  const a = new SyncEngine();
-  const b = new SyncEngine();
+  // Always inline (D-084): the merge's own documents never have split images, and its direct writes of
+  // whole items must never meet references.
+  const a = new SyncEngine('inline');
+  const b = new SyncEngine('inline');
   // Fixed replica ids: the merge comes out the same on every device and in every run.
   a.doc.clientID = 2;
   b.doc.clientID = 1;

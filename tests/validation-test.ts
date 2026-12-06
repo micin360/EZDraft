@@ -222,7 +222,8 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
 {
   const e = new SyncEngine();
   e.seed(richProject());
-  const keys = [...e.doc.share.keys()].filter((m) => m !== 'blocks').reduce((n, m) => n + e.doc.getMap(m).size, 0);
+  // Images (D-084 `img`) are raw data: URLs, never parsed – only checked against their address.
+  const keys = [...e.doc.share.keys()].filter((m) => m !== 'blocks' && m !== 'img').reduce((n, m) => n + e.doc.getMap(m).size, 0);
   const fresh = new SyncEngine();
   Y.applyUpdate(fresh.doc, Y.encodeStateAsUpdate(e.doc));
   const [first] = countParses(() => fresh.read(richProject()));
@@ -412,6 +413,17 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
     '{rozbité',
     '{"x":5000000,"y":0}',
   ]);
+}
+
+// A beat's image is only an embedded one (security G4 N7): a URL would be fetched from another server
+// whenever the board is shown – as for Bible images.
+{
+  const p = newProject();
+  const lane = p.beatBoard.lanes[0].id;
+  const beat = (id: string, image: unknown) => ({ id, title: id, text: '', color: '', laneId: lane, start: 0, length: 4, comments: [], image });
+  p.beatBoard.beats = [beat('ok', 'data:image/png;base64,AA'), beat('url', 'https://evil.example/x.png'), beat('js', 'javascript:alert(1)'), beat('obj', { a: 1 })] as never;
+  const n = normalizeProject(clone(p));
+  eq('beat image: only data:image/ kept', n.beatBoard.beats.map((b) => [b.id, b.image ?? null]), [['ok', 'data:image/png;base64,AA'], ['url', null], ['js', null], ['obj', null]]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
