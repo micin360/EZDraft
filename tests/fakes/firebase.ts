@@ -39,14 +39,74 @@ export const failList = { on: false };
 /** Number of reads per kind (tests check the extra reads). */
 export const reads = { get: 0, list: 0 };
 
-const listeners = new Set<{ col: string; fn: (s: unknown) => void }>();
+/**
+ * Firestore's size limits (#61): off by default (the other suites are unchanged). On: a document over
+ * 1 MiB (storage-size formula), a commit over 10 MiB (Bytes counted as base64) or over `commitWrites`
+ * fails with `invalid-argument` before anything is written; a second `set` of an `updates` document fails
+ * with `permission-denied` (rules: create only).
+ */
+export const limits = { on: false, docBytes: 1_048_576, commitBytes: 10 * 1_048_576, commitWrites: 500 };
+/** Every commit that went through (writes, request bytes, paths) – checked against the limits by tests. */
+export const commits: { writes: number; bytes: number; paths: string[] }[] = [];
+/**
+ * Decides commit #n (from 1, counted while set): 'ok', 'network' (nothing written, connection error),
+ * 'after' (written, then reported as a timeout), 'invalid', 'quota'.
+ */
+export const commitHook: { fn: ((n: number, paths: string[]) => string) | null; n: number } = { fn: null, n: 0 };
+
+const isBytes = (v: unknown) => !!v && typeof (v as { toUint8Array?: unknown }).toUint8Array === 'function';
+const strSize = (x: string) => new TextEncoder().encode(x).length + 1;
+const valSize = (v: unknown): number =>
+  isBytes(v)
+    ? (v as { toUint8Array(): Uint8Array }).toUint8Array().length
+    : typeof v === 'string'
+      ? strSize(v)
+      : typeof v === 'number'
+        ? 8
+        : v == null || typeof v === 'boolean'
+          ? 1
+          : Array.isArray(v)
+            ? v.reduce((n: number, x) => n + valSize(x), 0)
+            : Object.entries(v as Data).reduce((n, [k, x]) => n + strSize(k) + valSize(x), 0);
+const nameSize = (path: string) => path.split('/').reduce((n, x) => n + strSize(x), 0) + 16;
+/** Firestore's document size (name + fields + 32). */
+export const docSize = (path: string, d: Data) => nameSize(path) + valSize(d) + 32;
+const wireSize = (d: Data) =>
+  Object.entries(d).reduce((n, [k, x]) => n + strSize(k) + (isBytes(x) ? Math.ceil(valSize(x) / 3) * 4 : valSize(x)), 0);
+
+/** Checks a commit before it is applied; returns what happens after applying it. */
+function check(ops: Op[]): 'ok' | 'after' {
+  let how = 'ok';
+  if (commitHook.fn) how = commitHook.fn(++commitHook.n, ops.map((o) => o.ref.path));
+  if (how === 'network') throw fail('unavailable', 'Failed to get document because the client is offline.');
+  if (how === 'invalid') throw fail('invalid-argument', 'Request payload size exceeds the limit: 10485760 bytes.');
+  if (how === 'quota') throw fail('resource-exhausted', 'Quota exceeded.');
+  if (limits.on) {
+    let bytes = 0;
+    for (const o of ops) {
+      if (o.op !== 'delete') {
+        const after = o.op === 'update' ? { ...store.get(o.ref.path), ...o.d } : (o.d ?? {});
+        const size = docSize(o.ref.path, after);
+        if (size > limits.docBytes) throw fail('invalid-argument', `Document '${o.ref.path}' cannot be written because its size (${size} bytes) exceeds the maximum allowed size of 1,048,576 bytes.`);
+        if (o.op === 'set' && /\/updates\//.test(o.ref.path) && store.has(o.ref.path)) throw fail('permission-denied', 'Missing or insufficient permissions.');
+      }
+      bytes += nameSize(o.ref.path) + (o.d ? wireSize(o.d) : 0);
+    }
+    if (ops.length > limits.commitWrites) throw fail('invalid-argument', `maximum ${limits.commitWrites} writes allowed per request`);
+    if (bytes > limits.commitBytes) throw fail('invalid-argument', 'Request payload size exceeds the limit: 10485760 bytes.');
+    commits.push({ writes: ops.length, bytes, paths: ops.map((o) => o.ref.path) });
+  }
+  return how === 'after' ? 'after' : 'ok';
+}
+
+const listeners = new Set<{ col: string; where?: Where; fn: (s: unknown) => void }>();
 let auto = 0;
 const parent = (p: string) => p.slice(0, p.lastIndexOf('/'));
 const ref = (path: string): Ref => ({ path, id: path.slice(path.lastIndexOf('/') + 1) });
 const snap = (path: string) => ({ id: ref(path).id, ref: ref(path), data: () => store.get(path) ?? {}, exists: () => store.has(path) });
 const children = (col: string) => [...store.keys()].filter((k) => parent(k) === col).sort().map(snap);
-const qsnap = (col: string, added: string[]) => {
-  const docs = children(col);
+const qsnap = (col: string, added: string[], w?: Where) => {
+  const docs = children(col).filter((d) => matches(d.data(), w));
   return { docs, size: docs.length, metadata: { fromCache: false }, docChanges: () => added.map((p) => ({ type: 'added', doc: snap(p) })) };
 };
 const fail = (code: string, message: string) => Object.assign(new Error(message), { code, name: 'FirebaseError' });
@@ -64,18 +124,18 @@ function apply(ops: Op[]) {
     }
   }
   for (const l of [...listeners]) {
-    const mine = added.filter((p) => parent(p) === l.col);
-    if (mine.length) l.fn(qsnap(l.col, mine));
+    const mine = added.filter((p) => parent(p) === l.col && matches(store.get(p) ?? {}, l.where));
+    if (mine.length) l.fn(qsnap(l.col, mine, l.where));
   }
 }
 
-const matches = (d: Data, w?: Where) => {
+function matches(d: Data, w?: Where) {
   if (!w) return true;
   const x = d[w.f];
   if (w.op === 'array-contains') return Array.isArray(x) && x.includes(w.v);
   if (w.op === '!=') return x !== w.v;
   return x === w.v;
-};
+}
 
 const F = {
   collection: (_db: unknown, ...p: string[]): Col => ({ col: p.join('/') }),
@@ -104,9 +164,13 @@ const F = {
     return { docs, size: docs.length, empty: !docs.length };
   },
   onSnapshot: (c: Col, a: unknown, b?: unknown, _err?: unknown) => {
-    const l = { col: c.col, fn: (typeof a === 'function' ? a : b) as (s: unknown) => void };
+    const l = { col: c.col, where: c.where, fn: (typeof a === 'function' ? a : b) as (s: unknown) => void };
     listeners.add(l);
-    setTimeout(() => listeners.has(l) && l.fn(qsnap(c.col, children(c.col).map((d) => d.ref.path))), 0);
+    setTimeout(() => {
+      if (!listeners.has(l)) return;
+      const s = qsnap(c.col, [], c.where);
+      l.fn(qsnap(c.col, s.docs.map((d) => d.ref.path), c.where));
+    }, 0);
     return () => void listeners.delete(l);
   },
   writeBatch: () => {
@@ -115,7 +179,11 @@ const F = {
       set: (r: Ref, d: Data) => void ops.push({ op: 'set', ref: r, d }),
       update: (r: Ref, d: Data) => void ops.push({ op: 'update', ref: r, d }),
       delete: (r: Ref) => void ops.push({ op: 'delete', ref: r }),
-      commit: async () => apply(ops),
+      commit: async () => {
+        const how = check(ops);
+        apply(ops);
+        if (how === 'after') throw new Error('network timeout – server did not confirm the write');
+      },
     };
   },
   /** Reads see the store; writes are applied together when the function returned (as committed). */

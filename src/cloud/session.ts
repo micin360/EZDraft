@@ -71,7 +71,9 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
     // the document holds now, when that is smaller: the replaced versions are not sent at all (#30).
     if (total > DOC_BYTES && items.length > 1) {
       const lean = leanUpdate(l.doc, payloads);
-      if (lean && lean.length < total) out = [{ id: idOf(items[0].seq!), update: lean, seqs: items.map((i) => i.seq!) }];
+      // Only when it saves at least half: otherwise the items go as they are, in commits the queue can
+      // confirm one by one (a failure later in a large delivery retries only the rest).
+      if (lean && lean.length * 2 < total) out =[{ id: idOf(items[0].seq!), update: lean, seqs: items.map((i) => i.seq!) }];
     }
     if (!out.length) {
       // Chronological order is kept; consecutive updates are merged into ≤ 700 kB chunks (a larger one
