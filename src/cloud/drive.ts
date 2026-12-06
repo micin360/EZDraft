@@ -349,7 +349,8 @@ export async function createDriveProject(
   reuse: CreateReuse = {},
 ): Promise<{ file: DriveFile; folderId: string; name: string }> {
   const same = sameAccount();
-  const sum = await sha256(content);
+  // Only when a takeover can happen (no SHA-256 here = nothing is taken over, "<name> (2)" instead).
+  const sum = reuse.onPending || reuse.ids ? await sha256(content).catch(() => '') : '';
   let ids = reuse.ids;
   // IDs of an earlier call (tried again by hand): its file is overwritten only while it holds what an
   // attempt of ours sent (`known`); changed since (opened, edited elsewhere) -> new IDs, "<name> (2)".
@@ -362,7 +363,8 @@ export async function createDriveProject(
         await reuse.onPending?.(ids, sum);
         noted = true;
       }
-      return await createOnce(name, content, tag, same, ids, earlier ? (reuse.known ?? []) : null);
+      // This call's own content counts too: a takeover's overwrite that timed out but was carried out.
+      return await createOnce(name, content, tag, same, ids, earlier ? [...(reuse.known ?? []), sum].filter(Boolean) : null);
     } catch (e) {
       if (e instanceof NotOurs) {
         ids = undefined;
@@ -411,9 +413,13 @@ async function taken<T>(make: () => Promise<T>, existing: () => Promise<T>): Pro
 }
 
 /** What an earlier attempt created under a generated ID – only when it is still where it was made. */
-async function takenOver(id: string, parent: string): Promise<DriveFile & { sha256Checksum?: string }> {
+async function takenOver(id: string, parent: string, earlier = false): Promise<DriveFile & { sha256Checksum?: string }> {
   const f = await gfetch(`${API}/files/${id}?fields=${FIELDS},trashed,sha256Checksum`, {}, json<DriveFile & { trashed?: boolean; sha256Checksum?: string }>);
-  if (f.trashed || !f.parents?.includes(parent)) throw new DriveError('Google Disk: rozpracovaný projekt mezitím zmizel – zkusí se to znovu.', 409);
+  if (f.trashed || !f.parents?.includes(parent)) {
+    // An earlier call's item trashed or moved meanwhile: left alone, a new project instead.
+    if (earlier) throw new NotOurs();
+    throw new DriveError('Google Disk: rozpracovaný projekt mezitím zmizel – zkusí se to znovu.', 409);
+  }
   return f;
 }
 
@@ -434,7 +440,7 @@ async function createOnce(name: string, content: string, tag: string | undefined
         () => createFolder(finalName, root, { aidraft: 'projectFolder', ...mark }, ids.folder),
         async () => {
           // An earlier attempt made it (the name check above then saw it as taken): its name stays.
-          finalName = (await takenOver(ids.folder, root)).name;
+          finalName = (await takenOver(ids.folder, root, !!known)).name;
           return ids.folder;
         },
       );
@@ -449,7 +455,7 @@ async function createOnce(name: string, content: string, tag: string | undefined
   const file = await taken(
     () => (n > RESUMABLE_FROM ? resumable(`${UPLOAD}/files?fields=${FIELDS}`, 'POST', meta, content, simple) : simple()),
     async () => {
-      const f = await takenOver(ids.file, folderId);
+      const f = await takenOver(ids.file, folderId, !!known);
       if (!known) return f; // this call's content
       if (!f.sha256Checksum || !known.includes(f.sha256Checksum)) throw new NotOurs();
       same();

@@ -625,6 +625,57 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
         : ['timeout', [`folder ${name}`, `file ${name}.aidraft.json {"v":2}`], name, true],
     );
   }
+
+  // An unfinished call's leftovers, then a retry by hand with its IDs
+  const leftover = async (name: string) => {
+    let hang = true;
+    let given: { folder: string; file: string } | undefined;
+    const sums: string[] = [];
+    handler = handHang(() => hang);
+    await outcome(createDriveProject(name, '{"v":1}', undefined, { onPending: (ids, sum) => ((given = ids), sums.push(sum)) }));
+    hang = false;
+    handler = h0;
+    return { given: given!, sums };
+  };
+  const shape = (b0: number) => drive.slice(b0).map((i) => `${i.folder ? 'folder' : 'file'} ${i.name}${i.trashed ? ' (trashed)' : ''} ${i.content ?? ''}`.trim());
+
+  // The takeover's overwrite times out but Drive carried it out: the retry in the same call recognises
+  // this call's own content – one file, no "(2)"
+  {
+    const b0 = drive.length;
+    const { given, sums } = await leftover('Přepis');
+    let lost = true;
+    handler = async (url, init) => {
+      const res = await h0(url, init);
+      if (lost && init.method === 'PATCH') {
+        lost = false;
+        return hangs(url, init);
+      }
+      return res;
+    };
+    const r = await createDriveProject('Přepis', '{"v":2}', undefined, { ids: given, known: sums });
+    handler = h0;
+    eq('create by hand: overwrite timed out but done – recognised, one file', [shape(b0), r.name], [['folder Přepis', 'file Přepis.aidraft.json {"v":2}'], 'Přepis']);
+  }
+
+  // The earlier folder was trashed meanwhile: left alone, a new project "(2)" (no error to click again)
+  {
+    const b0 = drive.length;
+    const { given, sums } = await leftover('Koš');
+    drive.find((i) => i.id === given.folder)!.trashed = true;
+    const r = await createDriveProject('Koš', '{"v":2}', undefined, { ids: given, known: sums });
+    eq('create by hand: earlier folder trashed – untouched, "(2)" made', [shape(b0), r.name], [['folder Koš (trashed)', 'file Koš.aidraft.json {"v":1}', 'folder Koš (2)', 'file Koš (2).aidraft.json {"v":2}'], 'Koš (2)']);
+  }
+
+  // Drive gives no checksum for the earlier file: not taken over (it can't be shown to be untouched)
+  {
+    const b0 = drive.length;
+    const { given, sums } = await leftover('Bez součtu');
+    const f = drive.find((i) => i.id === given.file)!;
+    f.content = undefined;
+    const r = await createDriveProject('Bez součtu', '{"v":2}', undefined, { ids: given, known: sums });
+    eq('create by hand: no checksum – earlier file untouched, "(2)" made', [shape(b0).length, r.name, r.file.id === given.file], [4, 'Bez součtu (2)', false]);
+  }
   handler = h0;
 }
 

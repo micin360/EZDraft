@@ -216,11 +216,16 @@ const DRIVE_IO_WAIT_MS = 60_000;
 /** An unfinished creation of a Drive project (its generated IDs), per account; reused for a day. */
 const drivePendingKey = (uid: string) => `pending:drive:${uid}`;
 const PENDING_CREATE_MS = 24 * 3600_000;
-function parsePending(row: { content?: string } | undefined): { name: string; ids: DriveIds; at: number; sums: string[] } | null {
+const PENDING_BLOCKS = 200;
+/** Drive refused for good (not a rate limit / quota): the same IDs would fail again. */
+const lastingRefusal = (e: { status: number; message: string }) =>
+  [400, 404, 409].includes(e.status) || (e.status === 403 && !/rate|limit|quota/i.test(e.message));
+function parsePending(row: { content?: string } | undefined): { name: string; ids: DriveIds; at: number; sums: string[]; blocks: string[] } | null {
+  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
   try {
-    const p = row?.content ? (JSON.parse(row.content) as { name?: unknown; ids?: { folder?: unknown; file?: unknown }; at?: unknown; sums?: unknown }) : null;
+    const p = row?.content ? (JSON.parse(row.content) as { name?: unknown; ids?: { folder?: unknown; file?: unknown }; at?: unknown; sums?: unknown; blocks?: unknown }) : null;
     return p && typeof p.name === 'string' && typeof p.at === 'number' && typeof p.ids?.folder === 'string' && typeof p.ids.file === 'string'
-      ? { name: p.name, ids: { folder: p.ids.folder, file: p.ids.file }, at: p.at, sums: Array.isArray(p.sums) ? p.sums.filter((x): x is string => typeof x === 'string') : [] }
+      ? { name: p.name, ids: { folder: p.ids.folder, file: p.ids.file }, at: p.at, sums: strings(p.sums), blocks: strings(p.blocks) }
       : null;
   } catch {
     return null;
@@ -1723,7 +1728,8 @@ export class ProjectStore {
     const pendingKey = drivePendingKey(uid);
     const create = async () => {
       const pending = parsePending(await getDoc(pendingKey));
-      let reuse = pending && pending.name === clean && Date.now() - pending.at < PENDING_CREATE_MS ? pending : null;
+      // The same project (it shares blocks with what was sent – block IDs are random), the same name, within a day.
+      let reuse = pending && pending.name === clean && Date.now() - pending.at < PENDING_CREATE_MS && p.blocks.some((b) => pending.blocks.includes(b.id)) ? pending : null;
       // A file this device knows (opened, saved, queued) is never taken over.
       if (reuse && ((await getDoc(driveBaseKey(uid, reuse.ids.file))) || (await getDoc(driveCacheKey(uid, reuse.ids.file))))) reuse = null;
       if (currentAccount() !== uid) throw new StaleOpen();
@@ -1734,14 +1740,17 @@ export class ProjectStore {
           onPending: async (got: DriveIds, sum: string) => {
             if (currentAccount() !== uid) return;
             const sums = reuse && got.file === reuse.ids.file ? reuse.sums : [];
-            await putDoc({ key: pendingKey, content: JSON.stringify({ name: clean, ids: got, at: Date.now(), sums: [...sums, sum].slice(-8) }) });
+            await putDoc({
+              key: pendingKey,
+              content: JSON.stringify({ name: clean, ids: got, at: Date.now(), sums: [...sums, sum].filter(Boolean).slice(-8), blocks: p.blocks.slice(0, PENDING_BLOCKS).map((b) => b.id) }),
+            });
           },
         });
-        await deleteDocs(pendingKey);
+        await deleteDocs(pendingKey).catch(() => undefined); // a leftover is never used: the file is known here then
         return made;
       } catch (e) {
-        // IDs no longer usable (gone, trashed): forgotten; any other failure keeps them (Drive may have made something).
-        if (e instanceof DriveError && (e.status === 404 || e.status === 409)) await deleteDocs(pendingKey);
+        // A lasting refusal (bad or gone IDs, no permission): forgotten; a passing failure keeps them (Drive may have made something).
+        if (e instanceof DriveError && lastingRefusal(e)) await deleteDocs(pendingKey).catch(() => undefined);
         throw e;
       }
     };

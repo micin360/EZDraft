@@ -3378,7 +3378,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   type Ids = { folder: string; file: string };
   type Reuse = { ids?: Ids; known?: string[]; onPending?: (ids: Ids, sum: string) => unknown };
   const seen: { file: string; known: string[] }[] = [];
-  let outcome: 'timeout' | 'offline' | 'refused' | 'gone' | 'ok' = 'timeout';
+  let outcome: 'timeout' | 'offline' | 'refused' | 'busy' | 'gone' | 'bad' | 'ok' = 'timeout';
   let n = 0;
   let gate: Promise<void> | null = null;
   const order: string[] = [];
@@ -3395,8 +3395,10 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       order.push(`end ${name}`);
       if (outcome === 'timeout') throw new DriveTimeout(60_000);
       if (outcome === 'offline') throw new Error('Failed to fetch');
-      if (outcome === 'refused') throw new DriveError('403', 403);
+      if (outcome === 'busy') throw new DriveError('User rate limit exceeded.', 403);
+      if (outcome === 'refused') throw new DriveError('The user does not have sufficient permissions for this file.', 403);
       if (outcome === 'gone') throw new DriveError('zmizel', 409);
+      if (outcome === 'bad') throw new DriveError('Invalid value for id', 400);
       return { file: { id: ids.file, version: '1' }, folderId: ids.folder, name };
     },
   };
@@ -3408,7 +3410,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const a = await fail(qc.createDrive('Ručně'));
   outcome = 'offline';
   const b = await fail(qc.createDrive('Ručně'));
-  outcome = 'refused';
+  outcome = 'busy';
   const b2 = await fail(qc.createDrive('Ručně'));
   outcome = 'ok';
   const c = await fail(qc.createDrive('Ručně'));
@@ -3421,7 +3423,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await pend(),
   ], ['DriveTimeout', 'Error', 'DriveError', 'ok', ['new/0', 'cp1/1', 'cp1/2', 'cp1/3'], undefined]);
 
-  // Another name, IDs gone on Drive (409), a day later, or a file this device knows: new IDs
+  // Another name, IDs gone on Drive (409) or refused for good (403), a day later, a file this device
+  // knows, or another project with the same name (no block in common): new IDs
   seen.length = 0;
   outcome = 'timeout';
   await fail(qc.createDrive('Ručně'));
@@ -3430,6 +3433,17 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await fail(qc.createDrive('Jiný název'));
   const afterGone = await pend();
   outcome = 'timeout';
+  await fail(qc.createDrive('Odmítnutý'));
+  outcome = 'refused';
+  await fail(qc.createDrive('Odmítnutý'));
+  const afterRefused = await pend();
+  outcome = 'timeout';
+  await fail(qc.createDrive('Bez názvu'));
+  const other = newProject(); // a new project: its own random block IDs
+  const qo = new ProjectStore({ project: () => other, changed() {}, setRev() {}, applyMerged() {} }, io);
+  await fail(qo.createDrive('Bez názvu'));
+  await fail(qc.createDrive('Bez názvu'));
+  outcome = 'timeout';
   await fail(qc.createDrive('Starý'));
   const old = JSON.parse((await pend()) ?? '{}') as { at: number };
   await putDoc({ key: 'pending:drive:uT', content: JSON.stringify({ ...old, at: Date.now() - 25 * 3600_000 }) });
@@ -3437,8 +3451,17 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const known = (JSON.parse((await pend()) ?? '{}') as { ids: Ids }).ids.file;
   await putDoc({ key: `cache:drive:uT:${known}`, content: '{}' });
   await fail(qc.createDrive('Starý'));
-  eq('create by hand: another name, IDs gone, a day later, or a file known here -> new IDs', [seen.map((s) => s.file), afterGone], [['new', 'new', 'cp3', 'new', 'new', 'new'], undefined]);
+  eq('create by hand: another name, IDs gone or refused, another project, a day later, or a file known here -> new IDs', [seen.map((s) => s.file), afterGone, afterRefused], [
+    ['new', 'new', 'cp3', 'new', 'cp4', 'new', 'new', 'new', 'new', 'new', 'new'],
+    undefined,
+    undefined,
+  ]);
   await deleteDocs('pending:drive:uT', `cache:drive:uT:${known}`);
+  outcome = 'timeout';
+  await fail(qc.createDrive('Ručně'));
+  outcome = 'bad';
+  await fail(qc.createDrive('Ručně'));
+  eq('create by hand: IDs refused as invalid (400) -> forgotten', await pend(), undefined);
 
   // Two windows creating at once: one after the other (the second never runs on the first's IDs mid-way)
   const lh = new FakeLockHub();
