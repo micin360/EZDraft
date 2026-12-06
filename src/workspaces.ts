@@ -243,6 +243,29 @@ export async function mayLeave(from: WorkspaceId, to: WorkspaceId, bible: LeaveG
   return bible.confirmLeave();
 }
 
+/** What Esc may close: the element with the focus, as far as the decision needs it (fakes in Node). */
+export interface EscTarget {
+  readonly tagName: string;
+  readonly type?: string;
+  readonly value?: string;
+  closest(selector: string): { readonly id: string } | null;
+}
+
+const NOT_TEXT = ['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file'];
+
+/**
+ * Esc in ScriptNotes or the Rozpis scény closes that panel (D-088) – unless the focus is in a text
+ * field with something written in it: a half-written note or reply stays. Null = Esc is not ours.
+ */
+export function escPanel(t: EscTarget): 'notes-panel' | 'breakdown-panel' | null {
+  const panel = t.closest('#notes-panel, #breakdown-panel');
+  if (!panel) return null;
+  const tag = t.tagName.toUpperCase();
+  const text = tag === 'TEXTAREA' || (tag === 'INPUT' && !NOT_TEXT.includes(String(t.type ?? 'text').toLowerCase()));
+  if (text && String(t.value ?? '').trim() !== '') return null;
+  return panel.id === 'notes-panel' ? 'notes-panel' : panel.id === 'breakdown-panel' ? 'breakdown-panel' : null;
+}
+
 export interface SwitchDeps {
   readonly current: () => WorkspaceId;
   readonly bible: LeaveGuard;

@@ -20,9 +20,13 @@ const ALLOWED = [
   /^git (status|diff|log|show|grep)( [\p{L}\p{N}_./:@^~=,%+-]+)*$/u,
 ];
 /** Filters that may follow a pipe – they read the pipe only: no file operands, no -r / -f / -e. */
-const FILTERS = [/^(head|tail)( -n ?\+?\d+| -\d+)?$/, /^grep( -[EiFvcnwo]+| -[ABC] ?\d+)* ("[^"]*"|'[^']*'|[\w.:=+-]+)$/];
-/** git arguments that write a file, read outside the work tree or run a program (`grep -O` = a pager). */
-const GIT_BAD_ARG = /^(--ou|--no-i|--ext|--textc|--op|-O|\/|~|[A-Za-z]:)|(^|[/:])\.\.(\/|$)/;
+const FILTERS = [/^(head|tail)( -n ?\+?\d+| -\d+)?$/, /^grep( -[EiFvcnwo]+| -[ABC] ?\d+)* ("[^"-][^"]*"|'[^'-][^']*'|[\w.:=+][\w.:=+-]*)$/];
+/**
+ * git arguments that write a file, read outside the work tree or ignored files, or run a program:
+ * `grep -O` / `--open-files-in-pager` and `grep -f` / `--file` (a file of patterns, also inside joined short options like `-nO…`), `grep --untracked`
+ * and `--no-exclude-standard` (ignored files such as .env.local), --output, --no-index, --ext-diff, --textconv.
+ */
+const GIT_BAD_ARG = /^(--ou|--no-i|--no-e|--ext|--textc|--op|--un(?!i)|--fil|-[^-]*[Of]|\/|~|[A-Za-z]:)|(^|[/:])\.\.(\/|$)/;
 
 function block(reason) {
   process.stderr.write(

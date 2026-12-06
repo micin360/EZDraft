@@ -554,7 +554,7 @@ export class BeatBoard {
 
   private zoom(): number {
     const z = this.zoomPref();
-    if (z) return z;
+    if (z) return clamp(z, MIN_ZOOM, MAX_ZOOM);
     const w = (this.timelineHost.clientWidth || this.host.clientWidth || 900) - HEAD_W - 40;
     return clamp(w / Math.max(1, totalLength(this.data)), MIN_ZOOM, MAX_ZOOM);
   }

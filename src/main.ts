@@ -3,7 +3,7 @@ import { applyIcons, setIcon } from './icons';
 import { initTheme } from './theme';
 import { getSetting, setSetting, type SettingKey } from './settings';
 import { attachPinch } from './contentzoom';
-import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, panesFor, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
+import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
@@ -378,13 +378,18 @@ function dropNotices() {
   hideNotice();
 }
 
-/** Shows where a record is: the view, the element, the marker highlighted. */
-/** Leaving the Bible for a conflict asks first, like the switcher (D-088). */
+/**
+ * Leaving the Bible for a conflict asks first, like the switcher (D-088). A conflict without a place
+ * or one in the title page (a dialog over the current workspace) leaves nothing, so nothing is asked.
+ */
 async function goToConflictAsked(c: MergeConflict) {
-  const to = c.place?.col === 'bible' || c.place?.col === 'blinks' ? 'bible' : 'editor';
-  if (await mayLeave(state.view, to, bibleView)) goToConflict(c);
+  const pl = c.place;
+  const leaves = !!pl && !(pl.col === 'f' && pl.item === 'meta');
+  const to = pl?.col === 'bible' || pl?.col === 'blinks' ? 'bible' : 'editor';
+  if (!leaves || (await mayLeave(state.view, to, bibleView))) goToConflict(c);
 }
 
+/** Shows where a record is: the view, the element, the marker highlighted. */
 function goToConflict(c: MergeConflict) {
   const pl = c.place;
   if (!pl) return;
@@ -1961,12 +1966,10 @@ for (const dlg of Array.from(document.querySelectorAll<HTMLDialogElement>('dialo
 window.addEventListener('keydown', (e) => {
   // Esc in ScriptNotes or the Rozpis scény closes the panel (D-088; the Konflikty panel closes itself).
   if (e.key === 'Escape' && !e.defaultPrevented && e.target instanceof Element && !keyContext(document, null).modalOpen) {
-    const panel = e.target.closest('#notes-panel, #breakdown-panel');
-    // A half-written note or reply stays: Esc in a filled field doesn't close the panel.
-    const typed = (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) && e.target.value.trim() !== '';
-    if (panel && !typed) {
+    const panel = escPanel(e.target as Element & { type?: string; value?: string });
+    if (panel) {
       e.preventDefault();
-      if (panel.id === 'notes-panel') scriptNotes.open(false);
+      if (panel === 'notes-panel') scriptNotes.open(false);
       else breakdown.open(false);
       if (scriptOnScreen(layoutOf(state.view, state.split))) editor.restoreCaret();
       return;

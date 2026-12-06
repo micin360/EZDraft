@@ -4,6 +4,7 @@
 import './offline-setup';
 import {
   applyTools,
+  escPanel,
   barVisible,
   historyOwner,
   isWorkspaceId,
@@ -343,7 +344,6 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('Ctrl+P prints what is on screen (D-087)', /KeyP: cmdPrint\b/.test(main) === false && /printTarget\(layoutOf\(state\.view, state\.split\)\)/.test(main), true);
   eq('Ctrl+P runs the workspace print outside the hub and dialogs', /if \(!c\.hubOpen && !c\.modalOpen\) cmdPrintHere\(\);/.test(main), true);
   eq('a narrow window keeps the scene panel closed', /toggle\('sidebar-hidden', scenePanelNarrow \|\| getSetting\(key\) === 'closed'\)/.test(main), true);
-  eq('Esc closes ScriptNotes and the Rozpis scény', /closest\('#notes-panel, #breakdown-panel'\)/.test(main), true);
   eq('zoom keys ask the registry first', /zoomKeyStep\(e, layoutOf\(state\.view, state\.split\)\)/.test(main) && !/Equal: \(\) => stepZoom/.test(main), true);
   eq('↶ ↷ follow the registry', (main.match(/historyOwner\(layoutOf\(state\.view, state\.split\)\)/g) ?? []).length, 2);
   eq('the old hand-written switcher state is gone', /\$\('#btn-view-\w+'\)\.setAttribute\('aria-pressed'/.test(main), false);
@@ -368,6 +368,32 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('the toolbar stacks its two bars', declMap(toolbar).get('flex-direction'), 'column');
   const tokens = readStyle('tokens.css');
   eq('bar heights are tokens', /--bar-h:/.test(tokens) && /--ctxbar-h:/.test(tokens), true);
+}
+
+// Esc in the side panels (D-088): closes ScriptNotes / the Rozpis scény, keeps a half-written text.
+{
+  const main = readProjectFile('src/main.ts');
+  const at = (panel: string | null, tagName: string, value = '', type?: string) => ({ tagName, type, value, closest: () => (panel ? { id: panel } : null) });
+  eq(
+    'Esc: empty fields, buttons and checkboxes close the panel; written text keeps it; elsewhere not ours',
+    [
+      escPanel(at('notes-panel', 'TEXTAREA')),
+      escPanel(at('notes-panel', 'TEXTAREA', '  ')),
+      escPanel(at('notes-panel', 'TEXTAREA', 'rozepsaná odpověď')),
+      escPanel(at('notes-panel', 'INPUT', 'hledám', 'search')),
+      escPanel(at('notes-panel', 'INPUT', 'on', 'checkbox')),
+      escPanel(at('breakdown-panel', 'BUTTON', '')),
+      escPanel(at('breakdown-panel', 'SELECT', 'all')),
+      escPanel(at(null, 'TEXTAREA')),
+    ],
+    ['notes-panel', 'notes-panel', null, null, 'notes-panel', 'breakdown-panel', 'breakdown-panel', null],
+  );
+  eq('main.ts lets escPanel decide', /const panel = escPanel\(e\.target/.test(main) && /if \(panel === 'notes-panel'\) scriptNotes\.open\(false\);/.test(main), true);
+  eq('a conflict asks before leaving the Bible', /goTo: \(c\) => void goToConflictAsked\(c\),/.test(main) && /if \(!leaves \|\| \(await mayLeave\(state\.view, to, bibleView\)\)\) goToConflict\(c\);/.test(main), true);
+  eq('Ctrl+P in Natáčení / Rozpočet commits the field being typed in first', /if \(t !== 'script' && document\.activeElement instanceof HTMLElement\) document\.activeElement\.blur\(\);/.test(main), true);
+  const ctl = readProjectFile('src/cloud/controller.ts');
+  const sn = readProjectFile('src/scriptnotes.ts');
+  eq('Enter never cancels: the shared link opens, the note saves', [/if \(e\.key !== 'Enter' \|\| e\.isComposing\) return;\s*e\.preventDefault\(\);\s*go\.click\(\);/.test(ctl), /cancel\.type = 'button'/.test(ctl), /<button type="button" class="btn" value="cancel">Zrušit<\/button>/.test(sn)], [true, true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
