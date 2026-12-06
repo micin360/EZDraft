@@ -260,5 +260,25 @@ function setup() {
   eq('applyEntries: no prototype keys, no orphans', [Object.keys(b.canvas.pos!), Object.keys(b.canvas.type!), ({} as Record<string, unknown>).x], [[], [], undefined]);
 }
 
+// D-087 (4): while the canvas is locked, a step changing a position or a type is refused and kept;
+// steps without the canvas go through; once unlocked, the kept step can be undone
+{
+  const { b, h, X, change, beat } = setup();
+  const frozen = (k: string) => k.startsWith('pos:') || k.startsWith('type:');
+  change(() => (b.canvas.pos![X] = { x: 40, y: 4 }));
+  change(() => (beat(X)!.title = 'nový'));
+  const r1 = h.undo(b, frozen);
+  eq('locked: the title step (no canvas entry) is undone', [r1, beat(X)!.title], [{ applied: 1, skipped: 0 }, 'X']);
+  const r2 = h.undo(b, frozen);
+  eq('locked: the move step is refused, nothing changed, still undoable', [r2, b.canvas.pos![X], h.canUndo], [{ applied: 0, skipped: 0, refused: true }, { x: 40, y: 4 }, true]);
+  const r3 = h.redo(b, frozen);
+  eq('locked: redo of the title step (no canvas entry) goes through', [r3?.applied, beat(X)!.title], [1, 'nový']);
+  h.undo(b, frozen);
+  const r4 = h.undo(b);
+  eq('unlocked: the kept move step is undone now', [r4?.applied, X in b.canvas.pos!], [1, false]);
+  const r5 = h.redo(b, frozen);
+  eq('locked: redo of the move step is refused and kept', [r5, X in b.canvas.pos!, h.canRedo], [{ applied: 0, skipped: 0, refused: true }, false, true]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

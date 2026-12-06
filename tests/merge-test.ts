@@ -116,6 +116,25 @@ base.meta.title = 'Film';
     eq('canvas merge: base without canvas + incomplete local + complete remote -> union, nothing lost', m.beatBoard.canvas, { pos: { x: { x: 90, y: 9 }, y: { x: 10, y: 10 } }, type: { x: 'note' } });
   }
   {
+    // D-087 (5): a canvas part neither side knows stays unknown (never a known, empty / incomplete one)
+    const old = (p: Project, ...parts: ('pos' | 'type')[]) => {
+      const c = clone(p);
+      if (!parts.length) delete (c.beatBoard as { canvas?: unknown }).canvas;
+      for (const part of parts) delete c.beatBoard.canvas[part];
+      return c;
+    };
+    const both = merge3(old(b0), old(b0), old(b0)).project;
+    eq('canvas merge: no side knows the canvas -> both parts stay unknown', [both.beatBoard.canvas.pos, both.beatBoard.canvas.type], [undefined, undefined]);
+    const known = merge3(b0, old(b0), old(b0)).project;
+    eq('canvas merge: only the base knows it -> still unknown (the shared document may hold more)', [known.beatBoard.canvas.pos, known.beatBoard.canvas.type], [undefined, undefined]);
+    const l = clone(b0);
+    l.beatBoard.canvas.pos!.x = { x: 5, y: 5 };
+    const r = clone(b0);
+    r.beatBoard.canvas = { pos: { y: { x: 10, y: 10 } } };
+    const half = merge3(old(b0), old(l, 'type'), r).project;
+    eq('canvas merge: types unknown on both sides, positions known -> positions merged, types unknown', [half.beatBoard.canvas.pos, half.beatBoard.canvas.type], [{ x: { x: 5, y: 5 }, y: { x: 10, y: 10 } }, undefined]);
+  }
+  {
     const l = clone(b0);
     const r = clone(b0);
     delete l.beatBoard.canvas.pos!.y; // local: back to the automatic layout

@@ -190,6 +190,8 @@ async function wroteFile(content: string) {
 }
 /** main.ts: !store.readOnly – false while another window of this device edits the project (D-071). */
 let mayOpenOwn = true;
+/** host.canvasLockChanged calls (D-087 (4)). */
+let lockCalls = 0;
 const host = {
   editor: { getBlocks: () => editorBlocks.map((b) => ({ ...b })), selectionInfo: () => null },
   paperWrap: fakeEl(),
@@ -268,6 +270,7 @@ const host = {
     }
   },
   mayOpenOwn: () => mayOpenOwn,
+  canvasLockChanged: () => void lockCalls++,
   async saveCurrent(still: () => boolean) {
     await duringSave?.();
     if (!still() || !saveOk) return false;
@@ -836,6 +839,70 @@ const EXPECT = () => ({
   delete (exp.btype as Record<string, string>).k2;
   eq('K10: deleted card k2 – beat, position and type gone; k1 / k3 as expected', [doc.getMap('beats').has('k2'), canvasOf(doc)], [false, exp]);
   await ctrl.leave();
+}
+
+// L1–L7 (D-087 (4)). The canvas of an own shared project's file without it is locked from the load
+// until the shared state of that load is shown; deciding by account, sharing and later loads
+{
+  const pid = 'pL1';
+  await seedCanvas(pid);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  savedFiles.length = 0;
+  saveOk = true;
+  lockCalls = 0;
+  ctrl.noteLoaded(local);
+  eq('L1: loading the old file locks the canvas at once (before anything is awaited), host told', [ctrl.canvasLock(), lockCalls], ['connect', 1]);
+  await wait(30);
+  eq('L1: the marks stored meanwhile change nothing (no extra call)', [ctrl.canvasLock(), lockCalls], ['connect', 1]);
+  const user = (ctrl as unknown as { user: unknown }).user;
+  (ctrl as unknown as { user: unknown }).user = null;
+  const signin = ctrl.canvasLock();
+  (ctrl as unknown as { user: unknown }).user = { uid: 'u7', name: 'Jiný', email: '', photo: null };
+  const account = ctrl.canvasLock();
+  (ctrl as unknown as { user: unknown }).user = user;
+  eq('L2: nobody signed in -> signin; another account -> account (stays locked)', [signin, account], ['signin', 'account']);
+  await trust(pid);
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  eq('L1: the shared state shown -> unlocked, host told', [ctrl.canvasLock(), lockCalls], [null, 2]);
+  // L6: the same project loaded again (an old file again) -> locked again; another project -> not
+  await ctrl.leave();
+  ctrl.noteLoaded(normalizeProject(oldFile(pid)));
+  const again = ctrl.canvasLock();
+  ctrl.noteLoaded(normalizeProject(sharedProject()));
+  eq('L6: loaded again -> locked again; another project loaded -> unlocked', [again, ctrl.canvasLock()], ['connect', null]);
+}
+{
+  // L3: opening fails (offline, no local copy of the shared project) -> stays locked
+  const pid = 'pL3';
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  await ctrl.openCloud(pid, true).catch(() => undefined);
+  await wait(50);
+  eq('L3: opening failed -> still locked', ctrl.canvasLock(), 'connect');
+  await ctrl.leave();
+  eq('L3: … also after leaving', ctrl.canvasLock(), 'connect');
+  // L7: sharing ended -> nothing to protect, unlocked
+  (ctrl as unknown as { canvasUnshared(pid: string): void }).canvasUnshared(pid);
+  eq('L7: sharing ended -> unlocked', ctrl.canvasLock(), null);
+}
+{
+  // L5: a complete file, but a mark of another window / run in IndexedDB -> locked once it is read
+  const pid = 'pL5';
+  await putDoc({ key: canvasMarkKey(pid, 'bpos') });
+  const f = teamCanvas();
+  f.share = { pid, owner: 'u1' };
+  local = normalizeProject(f);
+  ctrl.noteLoaded(local);
+  const before = ctrl.canvasLock();
+  await wait(30);
+  eq('L5: complete file -> not locked at once; the stored mark read -> locked', [before, ctrl.canvasLock()], [null, 'connect']);
+  await deleteDocs(canvasMarkKey(pid, 'bpos'));
+  (ctrl as unknown as { canvasUnknown: Map<string, unknown> }).canvasUnknown.delete(pid);
+  ctrl.noteLoaded(normalizeProject(sharedProject()));
 }
 
 // K4R. Restart: run 1 loads the old file (mark in IndexedDB) and edits offline; run 2 (a new controller,

@@ -21,6 +21,7 @@ import { ask, downloadText, FileKind, isTauri, notify, openScript, pickSavePath,
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
+import type { CanvasLockInfo } from './canvasview';
 import { Stripboard } from './stripboard';
 import { openScheduleExport } from './schedulereport';
 import { BudgetView } from './budgetview';
@@ -32,7 +33,7 @@ import { applyEdit, Revisions } from './revisions';
 import { lockScenes } from './scenes';
 import { DEFAULT_PRINT, PrintOptions } from './print';
 import { revisionColor } from './types';
-import { CloudController } from './cloud/controller';
+import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { FileDamaged, LOCKED_MSG, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
@@ -546,6 +547,22 @@ let cloudReadOnly = false;
 /** Editing is being taken over here (the project is loaded again before anything can be typed). */
 let takingOver = false;
 
+/** What the locked canvas says and offers (D-087 (4)); null = not locked. */
+function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
+  const lead = 'Plátno je zamčené, dokud se nenačte sdílená verze projektu – kolegům se tak nepřepíšou pozice a typy kartiček.';
+  const rest = 'Text kartiček, osu i mazání můžete používat dál.';
+  switch (why) {
+    case 'signin':
+      return { text: `${lead} Přihlaste se. ${rest}`, action: { label: 'Přihlásit se', run: () => void cloud.signInInteractive() } };
+    case 'account':
+      return { text: `Plátno je zamčené – tento projekt sdílí jiný účet. Přihlaste se účtem, který ho sdílí. ${rest}`, action: { label: 'Přihlásit se', run: () => void cloud.signInInteractive() } };
+    case 'connect':
+      return { text: `${lead} ${rest}`, action: { label: 'Zkusit znovu', run: () => void cloud.reconnect() } };
+    default:
+      return null;
+  }
+}
+
 /** Read-only state the panels were drawn with (they read it when drawing). */
 let drawnReadOnly = false;
 function applyReadOnly() {
@@ -675,6 +692,8 @@ const cloud = new CloudController({
   saveCurrent: async (still) =>
     store.loc.kind !== 'memory' ? store.saveCurrent(still) : still() && !!writer.key() && (await writer.write()) && still(),
   mayOpenOwn: () => !store.readOnly,
+  // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-087 (4)).
+  canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
   // a local edit still saves after the usual 1.5 s).
   fileChanged: () => {

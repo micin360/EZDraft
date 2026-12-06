@@ -101,7 +101,12 @@ export interface UndoResult {
   applied: number;
   /** Entries left alone because a collaborator changed them in the meantime. */
   skipped: number;
+  /** The step changes a frozen entry (the locked canvas, D-087 (4)): nothing applied, the step kept. */
+  refused?: boolean;
 }
+
+/** Does a step change an entry `frozen` says may not be changed now? */
+const touches = (c: Change, frozen?: (key: string) => boolean) => !!frozen && [...c.keys()].some(frozen);
 
 export class BoardHistory {
   private base: Entries = new Map();
@@ -187,16 +192,21 @@ export class BoardHistory {
     return this.redoStack.length > 0;
   }
 
-  undo(b: BeatBoardData): UndoResult | null {
-    const step = this.undoStack.pop();
-    if (!step) return null;
+  /** `frozen`: entries that may not be changed now – a step changing one is refused and stays. */
+  undo(b: BeatBoardData, frozen?: (key: string) => boolean): UndoResult | null {
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (!top) return null;
+    if (touches(top.before, frozen) || touches(top.after, frozen)) return { applied: 0, skipped: 0, refused: true };
+    const step = this.undoStack.pop()!;
     this.redoStack.push(step);
     return this.flip(b, step.after, step.before);
   }
 
-  redo(b: BeatBoardData): UndoResult | null {
-    const step = this.redoStack.pop();
-    if (!step) return null;
+  redo(b: BeatBoardData, frozen?: (key: string) => boolean): UndoResult | null {
+    const top = this.redoStack[this.redoStack.length - 1];
+    if (!top) return null;
+    if (touches(top.before, frozen) || touches(top.after, frozen)) return { applied: 0, skipped: 0, refused: true };
+    const step = this.redoStack.pop()!;
     this.undoStack.push(step);
     return this.flip(b, step.before, step.after);
   }

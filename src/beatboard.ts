@@ -13,7 +13,7 @@
  * so mouse, pen and touch work the same.
  */
 import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, PageSize, StoryAct, StoryLane } from './types';
-import { CanvasView, typeIcon } from './canvasview';
+import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
 import { SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type SheetSnap } from './canvas';
 import { getSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
@@ -135,6 +135,8 @@ export class BeatBoard {
   private noticeTimer = 0;
   private visible = false;
   private readOnly = false;
+  /** Positions and types of the canvas may not be changed now (D-087 (4)); null = they may. */
+  private canvasLock: CanvasLockInfo | null = null;
   private pendingExternal = false;
   private scroll: HTMLElement | null = null;
   private actsDnd: { isDragging(): boolean };
@@ -153,10 +155,14 @@ export class BeatBoard {
       data: () => this.data,
       scenes: () => this.ctx.scenes,
       readOnly: () => this.readOnly,
+      canvasLock: () => (this.readOnly ? null : this.canvasLock),
+      lockedAttempt: () => this.lockedAttempt(),
       selection: () => this.selectedBeats(),
       select: (ids, mode) => this.selectBeats(ids, mode),
       mutate: (fn, opts) => {
         if (this.readOnly) return;
+        // Every write of the canvas goes through here: none while it is locked (also a gesture running then).
+        if (this.canvasLock) return this.lockedAttempt();
         this.record(opts?.tag ?? '');
         fn(this.data);
         this.changed();
@@ -240,6 +246,26 @@ export class BeatBoard {
     if (this.visible) this.render();
   }
 
+  /**
+   * The canvas is locked until the shared state is shown (D-087 (4)): positions and types stay as they
+   * are; the timeline, texts and deleting stay. Kept over `load()` (the controller decides per load).
+   */
+  setCanvasLock(lock: CanvasLockInfo | null) {
+    if (lock?.text === this.canvasLock?.text && !!lock === !!this.canvasLock) return;
+    this.canvasLock = lock;
+    this.host.classList.toggle('canvas-locked', !!lock);
+    if (this.visible) this.render();
+  }
+
+  private lockedAttempt() {
+    this.showNotice('Plátno je zatím zamčené – čeká na sdílenou verzi projektu.');
+  }
+
+  /** Entries of the canvas (positions, types): frozen while it is locked. */
+  private frozen(): ((key: string) => boolean) | undefined {
+    return this.canvasLock ? (k) => k.startsWith('pos:') || k.startsWith('type:') : undefined;
+  }
+
   /** The data was replaced by collaborators' changes. */
   refreshExternal() {
     // Collaborators' changes are never part of a local undo step; a running gesture keeps its step.
@@ -271,16 +297,17 @@ export class BeatBoard {
 
   undo() {
     if (this.readOnly || this.busy()) return;
-    this.applyHistory(this.history.undo(this.data));
+    this.applyHistory(this.history.undo(this.data, this.frozen()));
   }
 
   redo() {
     if (this.readOnly || this.busy()) return;
-    this.applyHistory(this.history.redo(this.data));
+    this.applyHistory(this.history.redo(this.data, this.frozen()));
   }
 
-  private applyHistory(r: { applied: number; skipped: number } | null) {
+  private applyHistory(r: { applied: number; skipped: number; refused?: boolean } | null) {
     if (!r) return;
+    if (r.refused) return this.lockedAttempt();
     if (this.sel && !this.selected()) this.sel = null;
     for (const id of this.multi) if (!this.beat(id)) this.multi.delete(id);
     if (r.applied) this.ev.change();
@@ -375,6 +402,7 @@ export class BeatBoard {
 
   private setTypes(ids: string[], t: CardType) {
     if (this.readOnly) return;
+    if (this.canvasLock) return this.lockedAttempt();
     const change = ids.some((id) => cardTypeOf(this.data, id) !== t);
     if (!change) return;
     this.record();
@@ -1166,7 +1194,8 @@ export class BeatBoard {
       const b = btn('btn bb-type', '', `${CARD_TYPE_LABELS[t]} (klávesa ${i + 1} na plátně)`);
       b.append(typeIcon(t), h('span', '', CARD_TYPE_LABELS[t]));
       b.setAttribute('aria-pressed', String(ids.every((id) => cardTypeOf(this.data, id) === t)));
-      b.disabled = this.readOnly;
+      b.disabled = this.readOnly || !!this.canvasLock;
+      if (this.canvasLock) b.title = 'Plátno je zatím zamčené – čeká na sdílenou verzi projektu.';
       b.addEventListener('click', () => this.setTypes(ids, t));
       group.append(b);
     });

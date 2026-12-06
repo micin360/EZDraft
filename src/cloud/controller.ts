@@ -79,7 +79,16 @@ export interface CloudHost {
    * opened here as the owner (that window keeps the file and the shared copy in step). Missing = true.
    */
   mayOpenOwn?(): boolean;
+  /** `canvasLock()` changed (D-087 (4)). */
+  canvasLockChanged?(): void;
 }
+
+/**
+ * Why the canvas of the open project may not be edited now (D-087 (4)): its file may hold only part of
+ * the shared canvas until the shared state is shown. 'signin' = nobody signed in, 'account' = another
+ * account than the one sharing it, 'connect' = the shared state isn't shown yet (opening, offline, failed).
+ */
+export type CanvasLockWhy = 'signin' | 'account' | 'connect';
 
 const CANVAS_COLS: readonly CanvasCollection[] = ['bpos', 'btype'];
 
@@ -179,6 +188,11 @@ export class CloudController {
    * survives a restart, shared by the windows); cleared only once the complete canvas was saved.
    */
   private canvasUnknown = new Map<string, Set<CanvasCollection>>();
+  /** The loaded own shared project (`loads` = which load): its canvas is locked until its shared state is shown. */
+  private canvasLoad: { pid: string; owner: string; loads: number } | null = null;
+  /** `loads` of the load whose shared state was shown (the canvas complete). */
+  private canvasShownAt = -1;
+  private lockSeen: CanvasLockWhy | null = null;
   /** Loads per pid – a mark is cleared only if the project wasn't loaded again meanwhile. */
   private markGen = new Map<string, number>();
   /** Mark reads / writes of this window, in order. */
@@ -323,6 +337,30 @@ export class CloudController {
     setCurrentAccount(u?.uid ?? null);
     if (changed) syncQueue.accountChanged();
     if (changed && !this.info?.local) void this.leave();
+    this.canvasLockChanged();
+  }
+
+  /** Why the open project's canvas may not be edited now; null = it may (D-087 (4)). */
+  canvasLock(): CanvasLockWhy | null {
+    const c = this.canvasLoad;
+    if (!c || c.loads !== this.loads || this.canvasShownAt === this.loads) return null;
+    if (!this.canvasUnknown.get(c.pid)?.size) return null;
+    if (!this.user) return 'signin';
+    return c.owner === this.user.uid ? 'connect' : 'account';
+  }
+
+  private canvasLockChanged() {
+    const now = this.canvasLock();
+    if (now === this.lockSeen) return;
+    this.lockSeen = now;
+    this.host.canvasLockChanged?.();
+  }
+
+  /** Sharing of `pid` ended: its canvas is the file's alone – nothing to protect any more. */
+  private canvasUnshared(pid: string) {
+    this.canvasUnknown.delete(pid);
+    if (this.canvasLoad?.pid === pid) this.canvasLoad = null;
+    this.canvasLockChanged();
   }
 
   /** Cached share info + role of the account (an earlier version's row only for its owner, #63). */
@@ -841,6 +879,11 @@ export class CloudController {
       }
       // The open document now shows the shared content – only from now on are local edits sent.
       if (this.session === s) this.loaded = true;
+      // … and the complete shared canvas: it may be edited now (D-087 (4)).
+      if (own && this.session === s && !this.remoteApplyFailed && this.belongs()) {
+        this.canvasShownAt = this.loads;
+        this.canvasLockChanged();
+      }
       if (s.adoptedRescue && this.session === s)
         void notify('Vaše úpravy, které se uchovaly, když sdílení tohoto projektu nebylo dostupné, se vrátily do projektu – kolegům se odešlou po připojení.');
       // Records only the open project had (a conflict copy, K1c; the file's list) go to collaborators now.
@@ -895,15 +938,20 @@ export class CloudController {
       void this.leave();
     }
     const pid = p.share?.pid;
-    if (!pid) return;
+    this.canvasLoad = pid ? { pid, owner: p.share!.owner, loads: this.loads } : null;
+    if (!pid) return this.canvasLockChanged();
     const unknown = new Set<CanvasCollection>();
     if (!p.beatBoard.canvas.pos) unknown.add('bpos');
     if (!p.beatBoard.canvas.type) unknown.add('btype');
     this.markGen.set(pid, (this.markGen.get(pid) ?? 0) + 1);
     this.addMarks(pid, unknown);
+    // Locked at once – before any edit can make the section known but incomplete (D-087 (4)).
+    this.canvasLockChanged();
     this.markIO = this.markIO.then(async () => {
       for (const col of unknown) await putDoc({ key: canvasMarkKey(pid, col) });
       this.addMarks(pid, await readCanvasMarks(pid));
+      // Marks of other windows / runs: also a file with a known but incomplete canvas is locked.
+      this.canvasLockChanged();
     });
   }
 
@@ -940,6 +988,7 @@ export class CloudController {
     this.canvasUnknown.delete(pid);
     this.markIO = this.markIO.then(() => deleteDocs(canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype')));
     await this.markIO;
+    this.canvasLockChanged();
   }
 
   /**
@@ -1044,6 +1093,7 @@ export class CloudController {
       await CollabSession.forget(pid, uid);
       // Sharing ended elsewhere – keep working with the project file (only if it is still open).
       if (this.host.project().share?.pid === pid) this.host.setShare(null);
+      this.canvasUnshared(pid);
       return;
     }
     const cached = await this.cachedShare(uid, pid);
@@ -1145,6 +1195,7 @@ export class CloudController {
     }
     // Only the project whose sharing ended – another one may have been opened during the deletion (D-033).
     if (this.host.project().share?.pid === pid) this.host.setShare(null);
+    this.canvasUnshared(pid);
     await CollabSession.forget(pid, uid);
     if (this.dlg.open) this.dlg.close();
   }
