@@ -498,6 +498,11 @@ export class CollabSession {
     if (this.ready && this.canWrite) this.engine.pushData(p, keepCanvas);
   }
 
+  /** The last read took images the shared document lacks from the local project: a push writes them back (D-084). */
+  needsPush(): boolean {
+    return this.canWrite && this.engine.hasRepairs();
+  }
+
   setCursor(c: Cursor | null) {
     if (JSON.stringify(c) === JSON.stringify(this.cursor)) return;
     this.cursor = c;

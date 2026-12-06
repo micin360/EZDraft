@@ -1,0 +1,77 @@
+/**
+ * Images in the shared document (D-084, variant A): pure helpers of the layout layer under
+ * `SyncEngine`. The project model, `projectEntries`, files and merges never see this layout.
+ *
+ *  - inline (every document so far): an image is a data: URL inside its item –
+ *    `bible/<id>` { …, images: [url, …] }, `beats/<id>` { …, image: url }
+ *  - split: the item without its data: URL images, the references next to it and every image once,
+ *    by its content address:
+ *      `bimg/<id>`    JSON array of addresses (the order of the images; duplicates allowed)
+ *      `beatimg/<id>` JSON address, or null (the beat has no image)
+ *      `img/<h>`      the data: URL itself (raw, not JSON)
+ *    An address is `1.` + the first 128 bits of the SHA-256 of the data: URL (hex). It is checked on
+ *    every read: an image whose content does not give its address is never used.
+ *
+ * Phase 1 (`WRITE_SPLIT` false): items already split are edited split, nothing is converted and no
+ * image is deleted. Phase 2 (true): items with images are written split and unused images removed.
+ */
+import { sha256Text } from './sha256';
+
+/** Phase 2 – writing the split layout (off until a later release, D-084). */
+export const WRITE_SPLIT = false;
+
+/** inline: never split (merges); follow: split only what the document has split (phase 1); split: phase 2. */
+export type ImageMode = 'inline' | 'follow' | 'split';
+export const DEFAULT_IMAGE_MODE: ImageMode = WRITE_SPLIT ? 'split' : 'follow';
+
+/** Collections of references (JSON) and the map of the images (raw data: URLs). */
+export const REF_COLLECTIONS = ['bimg', 'beatimg'] as const;
+export const IMG_MAP = 'img';
+export const refCollection = (col: 'bible' | 'beats') => (col === 'bible' ? 'bimg' : 'beatimg');
+
+const ADDRESS = /^1\.[0-9a-f]{32}$/;
+/** An address of the schema this version knows (others – a later version's – are kept, never deleted). */
+export const isAddress = (h: unknown): h is string => typeof h === 'string' && ADDRESS.test(h);
+export const isImageData = (s: unknown): s is string => typeof s === 'string' && s.startsWith('data:image/');
+
+/**
+ * Addresses of image strings, in two generations: `rotate()` (after each read) forgets what was not
+ * used since the previous one, so the cache only holds strings that are in memory anyway.
+ */
+class AddressCache {
+  private cur = new Map<string, string>();
+  private prev = new Map<string, string>();
+  of(s: string): string {
+    let h = this.cur.get(s);
+    if (h) return h;
+    h = this.prev.get(s) ?? `1.${sha256Text(s).slice(0, 32)}`;
+    this.cur.set(s, h);
+    return h;
+  }
+  rotate() {
+    this.prev = this.cur;
+    this.cur = new Map();
+  }
+}
+const cache = new AddressCache();
+
+/** The content address of a data: URL. */
+export const imageAddress = (s: string) => cache.of(s);
+export const rotateAddresses = () => cache.rotate();
+
+/** `raw` stored under `h` is a valid image: a data: URL whose content gives exactly that address. */
+export const validImage = (h: string, raw: unknown): raw is string => isAddress(h) && isImageData(raw) && imageAddress(raw) === h;
+
+/** Every data: URL image of a project (Bible and beats) by address – the local copy to repair from. */
+export function imagesByAddress(p: { bible: { entities: { images?: unknown }[] }; beatBoard: { beats: { image?: unknown }[] } }): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const e of p.bible.entities) if (Array.isArray(e.images)) for (const s of e.images) if (isImageData(s)) out.set(imageAddress(s), s);
+  for (const b of p.beatBoard.beats) if (isImageData(b.image)) out.set(imageAddress(b.image), b.image);
+  return out;
+}
+
+/** References as read from a `bimg` / `beatimg` value: the strings (other values are junk, skipped). */
+export function refList(col: 'bimg' | 'beatimg', v: unknown): string[] {
+  if (col === 'beatimg') return typeof v === 'string' ? [v] : [];
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+}

@@ -555,6 +555,8 @@ export class CloudController {
           return;
         }
         this.applyRemote(r.project);
+        // Images the shared document lacked were taken from this project: written back (D-084).
+        if (s.needsPush()) this.changed();
         this.cursors.render();
         // Only now – after the changes were really shown – the read error is gone.
         if (this.remoteReadError !== null) {
