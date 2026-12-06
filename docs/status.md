@@ -2,7 +2,7 @@
 
 Krátký přehled pro novou relaci. **Otevřená práce, chyby, rizika, technický dluh, nápady a ruční ověření jsou v [GitHub issues](https://github.com/micin360/EZDraft/issues)** (D-069) – relace začíná `/issue N` nebo `/backlog`.
 
-Poslední aktualizace: 2026-12-02 · `main` = `origin/main`
+Poslední aktualizace: 2026-12-06 · `main` = `origin/main`
 
 ## Hotovo (v `main`)
 
@@ -10,6 +10,7 @@ Poslední aktualizace: 2026-12-02 · `main` = `origin/main`
 - Slučování a konflikty: merge3 (D-035), báze slučování (K0), seznam konfliktů K1–K5 (D-036, D-037, D-062 – D-065), „⚠ Neuloženo“ u Disku; báze lokálního souboru patří oknu (F9, D-070); zámek projektu na Disku mezi okny (F9b, D-071, #48); odesílání Yjs z více oken bez zaseknutí fronty (D-072, #49); záloha po pádu patří oknu, opuštěné zálohy v Hubu (D-073, #50). Lokální soubor: krátký zámek mezi okny (D-074, #52), zápis příkazem aplikace pod zámkem OS a atomicky, nové složky bez přepsání, přejmenování s návratem (D-075, #69 – #72). Poškozený soubor se nahradí jen se souhlasem a s kopií, atomický zápis zachová metadata (D-076, #27, #73). Otevírání a záloha v testovatelném modulu `src/opening.ts`, Disk se váže až s obsahem, obnova do nepoužitelného souboru na Disku jako neuložený projekt (D-077, #36, #37, #68). Sdílený projekt: čtenář nedoručuje frontu, vlastní dokumenty jen podle relace, konec sdílení jen u smazaného projektu se záchranou úprav hosta, data vázaná na účet (D-078, #59, #60, #62, #63); zachráněné verze v Hubu a jejich návrat, role po připojení, bezpečná komprimace, fronta Disku podle účtu, mezipaměť Firestore po odhlášení (D-079). Google Disk: časové limity volání, kontrola verze před nahráním, rozpoznání nahrání po vypršení limitu, resumable nad 4 MB, opakovatelné konfliktní kopie; fronta doručuje po cílech s vlastním odstupem (D-082, #54, #28).
 - Beat Board – Plátno, etapa 1 (D-050 – D-061, D-067, D-068): data a sync, historie po klíčích, myš a klávesnice, dotyk a pero, „Vybrat“, posun u okraje, spodní list, nápověda, prázdné stavy.
 - Nastavení zařízení (D-067), systém agentů a skills (D-010, D-011, D-069), CI (D-012).
+- Sdílený projekt v limitech Firestore: velké změny po částech, fronta neuvízne na limitu dokumentu ani denní kvótě, kompakce jen podle serveru; obrázky ve sdíleném projektu jednou podle obsahu (fáze 2 zapnutá, převod až po zápisu vlastníka, odložený úklid 24 h); přísnější `firestore.rules` (D-083, D-084, #61, #30). Testy pravidel v emulátoru zatím neběžely (#93).
 - Redesign UI: etapa 1 vzhled a motiv (#81), etapa 2 pracoviště – globální pás, kontextová lišta, Alt+1–6 (D-081, #83; sloučeno bez nezávislé kontroly G4 na pokyn uživatele).
 
 Další etapy Beat Boardu: 2 Kauzální vazby → 3 Napojení na scénář (D-054), každá s vlastním G1/G2 (issues).
@@ -23,4 +24,5 @@ Další etapy Beat Boardu: 2 Kauzální vazby → 3 Napojení na scénář (D-05
 - Cloudové prostředí „EZDraft“ (Claude Code na webu): setup script instaluje knihovny pro Tauri, `npm ci` a předstahuje Rust crates; síť jen registry balíčků; bez proměnných a secrets.
 - Specializovaní agenti, skills a `CLAUDE.md` se načítají jen při startu relace.
 - Rust testy příkazů aplikace: `npm run test:rust` (potřebuje knihovny Tauri; v CI se instalují).
+- Testy pravidel Firestore: `npm run test:rules` (emulátor, potřebuje Javu JDK 11+; není součástí `npm test` ani CI – #93).
 - Vždy spouštět `npm test` (kontrolovat exit kód a řádek „Problems“) **i** `npm run build` – aplikace se překládá na ES2021, testy na ES2022.
