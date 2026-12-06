@@ -508,6 +508,7 @@ const canvasProject = () => {
       delete v.images;
       remote.getMap('bible').set('e1', JSON.stringify(v));
       remote.getMap('bimg').set('e1', JSON.stringify([h]));
+      remote.getMap('img').delete(h); // phase 2 seeded it – lost here
     });
     Y.applyUpdate(o.s.engine.doc, Y.encodeStateAsUpdate(remote, sv), REMOTE_ORIGIN);
     await wait(400);

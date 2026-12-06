@@ -195,6 +195,12 @@ const toBytes = (v: unknown): Uint8Array | null => {
 
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
 
+/**
+ * A commit up to this size that the server never confirms while it still answers a read is not a slow
+ * link: Firestore's SDK retries an exhausted quota silently (RESOURCE_EXHAUSTED never fails a write).
+ */
+export const STALL_PROBE_BYTES = 100_000;
+
 /** How long a commit of `bytes` may take before it counts as unconfirmed (20 s + 1 s per 25 kB, ≤ 5 min). */
 export const commitTimeoutMs = (bytes: number) => Math.min(300_000, 20_000 + Math.ceil(bytes / 25_000) * 1_000);
 

@@ -222,7 +222,8 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
 {
   const e = new SyncEngine();
   e.seed(richProject());
-  const keys = [...e.doc.share.keys()].filter((m) => m !== 'blocks').reduce((n, m) => n + e.doc.getMap(m).size, 0);
+  // Images (D-084 `img`) are raw data: URLs, never parsed – only checked against their address.
+  const keys = [...e.doc.share.keys()].filter((m) => m !== 'blocks' && m !== 'img').reduce((n, m) => n + e.doc.getMap(m).size, 0);
   const fresh = new SyncEngine();
   Y.applyUpdate(fresh.doc, Y.encodeStateAsUpdate(e.doc));
   const [first] = countParses(() => fresh.read(richProject()));

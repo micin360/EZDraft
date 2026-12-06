@@ -27,7 +27,7 @@ export type QueueHandler = (items: QueueItem[], ack: (seqs: number[]) => Promise
  */
 const REFUSED: Record<string, string> = {
   'invalid-argument': 'Změny sdíleného projektu server odmítl (příliš velký zápis). Zůstávají uložené v zařízení, zkusím to znovu za 30 minut.',
-  'resource-exhausted': 'Denní limit cloudu je vyčerpaný. Změny zůstávají uložené v zařízení a odešlou se později.',
+  'resource-exhausted': 'Server teď změny sdíleného projektu nepřijímá (nejspíš je vyčerpaný denní limit cloudu). Změny zůstávají uložené v zařízení a odešlou se později.',
 };
 const REFUSED_RETRY_MS = 30 * 60_000;
 

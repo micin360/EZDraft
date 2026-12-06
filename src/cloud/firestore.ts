@@ -17,7 +17,7 @@ import * as Y from 'yjs';
 import { firebase } from './firebase';
 import type { CloudUser } from './auth';
 import { clientId, EarlierWriteArrived, NoAccessError, Peer, PresenceInfo, readPresence, SharedGoneError, Transport, TransportHandlers } from './transport';
-import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommits } from './updatelog';
+import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommits, STALL_PROBE_BYTES } from './updatelog';
 
 export type LinkAccess = 'off' | 'view' | 'edit';
 export type Role = 'owner' | 'editor' | 'viewer';
@@ -91,6 +91,18 @@ async function writeSnapshot(pid: string, version: string, state: Uint8Array) {
   }
 }
 
+/** How long an unfinished share may still be being written (createCloudProject of a large project). */
+export const UNFINISHED_AFTER_MS = 3_600_000;
+
+/**
+ * The account's own project whose creation never finished: no snapshot version, link still off (nobody
+ * was given it), created long enough ago. A project of any earlier version always has a version.
+ */
+export function unfinished(x: Record<string, unknown>, uid: string, now = Date.now()): boolean {
+  const created = tsToMs(x.createdAt);
+  return x.owner === uid && x.stateVersion === '' && x.link === 'off' && created > 0 && now - created > UNFINISHED_AFTER_MS;
+}
+
 export async function listCloudProjects(user: CloudUser): Promise<CloudProjectInfo[]> {
   const { db, F } = await firebase();
   const col = F.collection(db, 'projects');
@@ -101,6 +113,12 @@ export async function listCloudProjects(user: CloudUser): Promise<CloudProjectIn
   const map = new Map<string, CloudProjectInfo>();
   for (const d of [...own.docs, ...shared.docs]) {
     const x = d.data();
+    if (unfinished(x, user.uid)) {
+      // Sharing failed halfway (the app closed while the snapshot was written): only an incomplete copy
+      // nobody else knows – never listed, removed (best effort; the master copy is the owner's).
+      void deleteCloudProject(d.id).catch(() => undefined);
+      continue;
+    }
     map.set(d.id, {
       id: d.id,
       title: String(x.title ?? 'Bez názvu'),
@@ -490,9 +508,24 @@ export class FirestoreTransport implements Transport {
           () => false,
         );
         this.inflight = { done, ms: commitTimeoutMs(c.bytes) };
+        // A small write the server leaves unconfirmed while it answers a read: it is refusing writes
+        // (the daily quota, retried by the SDK in silence) – not "offline" (D-083, G4).
+        if (c.bytes <= STALL_PROBE_BYTES && (await this.serverAnswers())) {
+          throw Object.assign(new Error('the server answers but does not confirm writes'), { code: 'resource-exhausted' });
+        }
         throw new Error('network timeout – server did not confirm the write');
       }
       if (c.completes.length) await onCommitted?.(c.completes);
+    }
+  }
+
+  /** The server answers a read of the project now (or refuses it for an exhausted quota). */
+  private async serverAnswers(): Promise<boolean> {
+    try {
+      const { db, F } = await firebase();
+      return (await raceTimeout(F.getDocFromServer(F.doc(db, 'projects', this.pid)).then(() => true), 20_000)) === true;
+    } catch (e) {
+      return errCode(e) === 'resource-exhausted';
     }
   }
 

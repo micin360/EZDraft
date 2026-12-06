@@ -4,7 +4,7 @@
 import './offline-setup';
 import * as Y from 'yjs';
 import { bytes, cache, commitHook, commits, firebase, held, limits, store } from './fakes/firebase';
-import { createCloudProject, FirestoreTransport } from '../src/cloud/firestore';
+import { createCloudProject, FirestoreTransport, listCloudProjects } from '../src/cloud/firestore';
 import { yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { SyncQueue } from '../src/local/syncqueue';
 import { connectivity } from '../src/local/connectivity';
@@ -520,6 +520,60 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   await until(() => seen.length > 0, 1_000);
   eq('L15 the peer arrives with no foreign photo and a palette colour', seen.map((x) => [x.photo, typeof x.color === 'string' && (x.color as string).startsWith('#')]), [[null, true]]);
   await t.stop();
+}
+
+// L16. The daily quota as the real SDK shows it: a small write is never confirmed (the SDK retries
+// RESOURCE_EXHAUSTED in silence) while the server answers reads – a clear message, not "offline",
+// nothing removed, a long pause. A large unconfirmed write is still a slow link (D-083, G4).
+{
+  project('pL16');
+  const S = sender('pL16', 'W');
+  await S.t.start({ update() {}, peers() {}, status() {} } as TransportHandlers, () => new Uint8Array());
+  const realTimeout = window.setTimeout;
+  (window as { setTimeout: unknown }).setTimeout = (f: () => void, ms = 0) => realTimeout(f, ms >= 20_000 ? ms / 1000 : ms);
+  try {
+    commitHook.n = 0;
+    commitHook.fn = () => 'hang';
+    const d = new Y.Doc();
+    d.getMap('m').set('kvota', 1);
+    await enqueue('pL16', Y.encodeStateAsUpdate(d));
+    const statuses: (string | null)[] = [];
+    S.q.subscribe((st) => statuses.push(st.lastError));
+    connectivity.report(true);
+    await S.q.flush();
+    const retry = [...(S.q as unknown as { retryAt: Map<string, number> }).retryAt.values()];
+    eq('L16 small write unconfirmed, server answers: the quota message, online, kept, long pause', [statuses.some((m) => (m ?? '').includes('nepřijímá')), connectivity.online, (await queued('pL16')).length, retry.some((t) => t - Date.now() > 29 * 60_000)], [true, true, 1, true]);
+    held.release();
+    await wait(50);
+    eq('L16 the write arrives later: the queue is acknowledged then', (await queued('pL16')).length, 0);
+    const big = sender('pL16', 'X');
+    await big.t.start({ update() {}, peers() {}, status() {} } as TransportHandlers, () => new Uint8Array());
+    const e = await big.t.sendBatch([{ id: 'velky', update: new Uint8Array(500_000).fill(1) }]).then(() => null, (x: { code?: string; message: string }) => x.code ?? x.message);
+    eq('L16 a large unconfirmed write: a network timeout (slow link), not the quota', /timeout/.test(String(e)), true);
+    held.release();
+    await big.t.stop();
+  } finally {
+    (window as { setTimeout: unknown }).setTimeout = realTimeout;
+    commitHook.fn = null;
+    connectivity.report(true);
+  }
+  await S.t.stop();
+}
+
+// L17. A share that failed halfway (no version, link off, created over an hour ago) is never listed and
+// is removed; a fresh one (maybe still being written), a shared one and someone else's stay (G4).
+{
+  const now = Date.now();
+  const proj = (pid: string, d: Record<string, unknown>) => store.set(`projects/${pid}`, { title: pid, owner: 'u1', link: 'off', visitors: [], stateVersion: '', createdAt: now - 2 * 3_600_000, updatedAt: now, ...d });
+  proj('pL17old', {});
+  store.set('projects/pL17old/state/v1_0', { v: 'v1', i: 0, n: 2, data: bytes(new Uint8Array(3)) });
+  proj('pL17fresh', { createdAt: now - 60_000 });
+  proj('pL17linked', { link: 'edit' });
+  proj('pL17done', { stateVersion: 'v1' });
+  proj('pL17other', { owner: 'u2', visitors: ['u1'] });
+  const list = (await listCloudProjects(user)).map((p) => p.id).filter((id) => id.startsWith('pL17')).sort();
+  eq('L17 the unfinished share is not listed', list, ['pL17done', 'pL17fresh', 'pL17linked', 'pL17other']);
+  eq('L17 ...and removed with its chunks', await until(() => !store.has('projects/pL17old') && !store.has('projects/pL17old/state/v1_0'), 1_000), true);
 }
 
 limits.on = false;

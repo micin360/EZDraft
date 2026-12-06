@@ -17,8 +17,8 @@
  */
 import { sha256Text } from './sha256';
 
-/** Phase 2 – writing the split layout (off until a later release, D-084). */
-export const WRITE_SPLIT = false;
+/** Phase 2 – writing the split layout (on since the release of #61/#30 – user's decision 2026-12-06, D-084). */
+export const WRITE_SPLIT = true;
 
 /** inline: never split (merges); follow: split only what the document has split (phase 1); split: phase 2. */
 export type ImageMode = 'inline' | 'follow' | 'split';

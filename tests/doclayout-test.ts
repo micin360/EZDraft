@@ -80,8 +80,8 @@ const withEntity = (p: Project, id: string, f: (e: BibleEntity) => void) => {
   return q;
 };
 
-eq('0 this release writes phase 1 (WRITE_SPLIT off)', WRITE_SPLIT, false);
-eq('0 a session engine follows the document (phase 1)', [DEFAULT_IMAGE_MODE, new SyncEngine().mode], ['follow', 'follow']);
+eq('0 this release writes phase 2 (WRITE_SPLIT on)', WRITE_SPLIT, true);
+eq('0 a session engine writes split (phase 2)', [DEFAULT_IMAGE_MODE, new SyncEngine().mode], ['split', 'split']);
 
 // T2. The address: "1." + the first 128 bits of SHA-256 (golden values from Node's crypto).
 {
