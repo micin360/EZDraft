@@ -16,7 +16,7 @@
 import * as Y from 'yjs';
 import { firebase } from './firebase';
 import type { CloudUser } from './auth';
-import { clientId, NoAccessError, Peer, PresenceInfo, SharedGoneError, Transport, TransportHandlers } from './transport';
+import { clientId, EarlierWriteArrived, NoAccessError, Peer, PresenceInfo, SharedGoneError, Transport, TransportHandlers } from './transport';
 import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommits } from './updatelog';
 
 export type LinkAccess = 'off' | 'view' | 'edit';
@@ -232,7 +232,10 @@ export class FirestoreTransport implements Transport {
   private presenceTimer = 0;
   private heartbeat = 0;
   private me: PresenceInfo | null = null;
-  private seen = new Set<string>();
+  /** Documents already applied or sent by this transport – one set per collection: an id in one never
+   *  skips a document of the other (a part named like an update must not hide it from a compaction). */
+  private seenUpdates = new Set<string>();
+  private seenParts = new Set<string>();
   private lastPresenceWrite = 0;
   /** Parts of large updates read so far (D-083). */
   private asm = new PartAssembler();
@@ -240,9 +243,10 @@ export class FirestoreTransport implements Transport {
   private unreadable = false;
   /**
    * The last commit that was not confirmed in time: the SDK keeps sending it (persistent cache), so the
-   * next one waits for it first rather than queueing another copy of megabytes (#61).
+   * next one waits for it first rather than queueing another copy of megabytes (#61) – as long as its
+   * own size allows (a small write after a large one waits for the large one's time, not its own).
    */
-  private inflight: Promise<unknown> | null = null;
+  private inflight: { done: Promise<boolean>; ms: number } | null = null;
 
   constructor(
     private pid: string,
@@ -318,8 +322,9 @@ export class FirestoreTransport implements Transport {
         return false;
       }
     };
+    // Offline wins: a damaged document never hides that this device is offline (it shows again online).
     const report = (fromCache: boolean) =>
-      this.unreadable || this.asm.hasBad()
+      !fromCache && (this.unreadable || this.asm.hasBad())
         ? h.status('error', 'Některou změnu sdíleného projektu nejde přečíst – ostatní se používají dál.')
         : h.status(fromCache ? 'offline' : 'online');
     let updateIds: string[] = [];
@@ -348,9 +353,9 @@ export class FirestoreTransport implements Transport {
           { includeMetadataChanges: false },
           (snap) => {
             for (const ch of snap.docChanges()) {
-              if (ch.type !== 'added' || this.seen.has(ch.doc.id)) continue;
-              this.seen.add(ch.doc.id);
-              // Only the documents this transport sent are skipped (`seen`, sendBatch) – never by the
+              if (ch.type !== 'added' || this.seenUpdates.has(ch.doc.id)) continue;
+              this.seenUpdates.add(ch.doc.id);
+              // Only the documents this transport sent are skipped (`seenUpdates`, sendBatch) – never by the
               // page-wide clientId: an earlier session of this page may have sent what this one's
               // document lacks, and compaction would delete it without it in the snapshot (#62).
               apply(ch.doc.data().u);
@@ -371,8 +376,8 @@ export class FirestoreTransport implements Transport {
           { includeMetadataChanges: false },
           (snap) => {
             for (const ch of snap.docChanges()) {
-              if (ch.type !== 'added' || this.seen.has(ch.doc.id)) continue;
-              this.seen.add(ch.doc.id);
+              if (ch.type !== 'added' || this.seenParts.has(ch.doc.id)) continue;
+              this.seenParts.add(ch.doc.id);
               let whole: Uint8Array | null = null;
               try {
                 whole = this.asm.add(ch.doc.id, ch.doc.data());
@@ -434,13 +439,16 @@ export class FirestoreTransport implements Transport {
       // An earlier commit not confirmed yet is still being sent by the SDK: wait for it rather than
       // adding another copy (its outcome does not matter here – a retry has its own ids).
       if (this.inflight) {
-        const ok = await raceTimeout(this.inflight.then(() => true, () => true), commitTimeoutMs(c.bytes));
+        const f = this.inflight;
+        const ok = await raceTimeout(f.done.then(() => true), f.ms);
         if (!ok) throw new Error('network timeout – an earlier write is still being sent');
         this.inflight = null;
+        // It arrived after all: its items were acknowledged then, and these may repeat them.
+        if (await f.done) throw new EarlierWriteArrived();
       }
       const batch = F.writeBatch(db);
       for (const d of c.docs) {
-        this.seen.add(d.id);
+        (d.kind === 'update' ? this.seenUpdates : this.seenParts).add(d.id);
         if (d.kind === 'update') {
           batch.set(F.doc(db, 'projects', this.pid, 'updates', d.id), {
             u: F.Bytes.fromUint8Array(d.u),
@@ -466,7 +474,16 @@ export class FirestoreTransport implements Transport {
       const commit = batch.commit();
       const ok = await raceTimeout(commit.then(() => true), commitTimeoutMs(c.bytes));
       if (!ok) {
-        this.inflight = commit.catch(() => undefined);
+        // Confirmed later (a slow link): its items are acknowledged then, never sent again (G4 C1).
+        const late = c.completes;
+        const done = commit.then(
+          async () => {
+            if (late.length) await Promise.resolve(onCommitted?.(late)).catch(() => undefined);
+            return true;
+          },
+          () => false,
+        );
+        this.inflight = { done, ms: commitTimeoutMs(c.bytes) };
         throw new Error('network timeout – server did not confirm the write');
       }
       if (c.completes.length) await onCommitted?.(c.completes);

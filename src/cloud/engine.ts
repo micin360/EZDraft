@@ -30,6 +30,8 @@ import {
   rotateAddresses,
   validImage,
   type ImageMode,
+  MAX_JOIN_BYTES,
+  reinsert,
 } from './doclayout';
 
 export const LOCAL_ORIGIN = { local: true };
@@ -205,6 +207,8 @@ export class SyncEngine {
   private img: ImageState = noImages();
   /** Validated images by address; an image is checked again only when its stored string changed. */
   private checked = new Map<string, string>();
+  /** Addresses this engine already wrote back once (repairs are not repeated). */
+  private repaired = new Set<string>();
 
   /** `mode`: how images are written (doclayout.ts) – merges always inline. */
   constructor(readonly mode: ImageMode = DEFAULT_IMAGE_MODE) {}
@@ -294,6 +298,7 @@ export class SyncEngine {
     let hasActsOrLanes: boolean;
     let values: Map<string, unknown>;
     let images: ImageState;
+    let entries = new Map<string, string>();
     try {
       values = this.parseEntries(kv);
       images = this.joinImages(kv, values, base);
@@ -375,6 +380,8 @@ export class SyncEngine {
         share: base.share,
         rev: base.rev,
       });
+      // Inside the try: a project too large to serialise is a read error, never an uncaught one (G4 Z1).
+      if (commit) entries = projectEntries(result);
     } catch (e) {
       throw new SyncReadError(e);
     }
@@ -391,7 +398,7 @@ export class SyncEngine {
     // entry that was left out (broken / invalid) is neither rewritten nor deleted. Entries missing
     // in the document are not in the shadow and get written, as before.
     const shadow = new Map<string, string>();
-    for (const [k, v] of projectEntries(result)) if (kv.has(k)) shadow.set(k, v);
+    for (const [k, v] of entries) if (kv.has(k)) shadow.set(k, v);
     // Exception: an old document (freeform Beat Board, no acts / lanes yet) is upgraded on purpose,
     // identically on every client: its old beats keep their old value in the shadow, so the converted
     // beats are written, and act banners (now acts, no longer beats) are removed. Only entries that
@@ -597,10 +604,13 @@ export class SyncEngine {
       if (!isAddress(h)) return undefined;
       local ??= imagesByAddress(base);
       const own = local.get(h);
-      if (own) st.repairs.set(h, own);
+      // Once per address and session: a collaborator deleting an image over and over never makes every
+      // editor upload it again each time (G4 Z5) – it is still shown from the local copy.
+      if (own && !this.repaired.has(h)) st.repairs.set(h, own);
       return own;
     };
     const used = new Set<string>();
+    let joined = 0;
     for (const col of ['bible', 'beats'] as const) {
       const refCol = refCollection(col);
       for (const [k] of this.map(refCol).entries()) if (!kv.has(`${col}/${k}`)) st.orphanRefs.add(k);
@@ -615,8 +625,12 @@ export class SyncEngine {
         const found: string[] = [];
         refs.forEach((h, pos) => {
           const d = resolve(h);
-          if (d) found.push(d);
-          else unresolved.push({ pos, h });
+          // Over the budget a reference stays unresolved (not shown, never removed): a few bytes of
+          // references never multiply one image into hundreds of megabytes (G4 Z1).
+          if (d && joined + d.length <= MAX_JOIN_BYTES) {
+            joined += d.length;
+            found.push(d);
+          } else unresolved.push({ pos, h });
         });
         if (unresolved.length) st.unresolved.set(k, unresolved);
         if (col === 'bible') {
@@ -668,20 +682,19 @@ export class SyncEngine {
         delete item.image;
       } else if (!split) return false;
     }
-    const refs = pairs.map(([h]) => h);
+    let refs = pairs.map(([h]) => h);
     // References the user never saw (no image here) go back to where they were: never removed unseen.
     // A beat has one image: an unseen one stays only while no image is set locally.
-    for (const u of this.img.unresolved.get(k) ?? []) {
-      if (col === 'beats' && refs.length) break;
-      if (!refs.includes(u.h)) refs.splice(Math.min(u.pos, refs.length), 0, u.h);
-    }
+    const unseen = this.img.unresolved.get(k) ?? [];
+    if (unseen.length && !(col === 'beats' && refs.length)) refs = reinsert(refs, unseen);
     const before = this.img.refs.get(k) ?? [];
     const known = new Set(before);
     const imgs = this.doc.getMap<string>(IMG_MAP);
     for (const [h, s] of pairs) if (!known.has(h) || !this.image(h)) imgs.set(h, s);
     this.map(col).set(key, stableStringify(item));
     this.map(refCol).set(key, col === 'bible' ? JSON.stringify(refs) : JSON.stringify(refs[0] ?? null));
-    for (const h of before) if (!refs.includes(h)) dropped?.add(h);
+    const kept = new Set(refs);
+    for (const h of before) if (!kept.has(h)) dropped?.add(h);
     this.img.refs.set(k, refs);
     return true;
   }
@@ -691,7 +704,10 @@ export class SyncEngine {
     if (!this.img.repairs.size) return;
     const local = imagesByAddress(p);
     const imgs = this.doc.getMap<string>(IMG_MAP);
-    for (const [h, s] of this.img.repairs) if (local.has(h) && !this.image(h)) imgs.set(h, s);
+    for (const [h, s] of this.img.repairs) {
+      this.repaired.add(h);
+      if (local.has(h) && !this.image(h)) imgs.set(h, s);
+    }
     this.img.repairs.clear();
   }
 

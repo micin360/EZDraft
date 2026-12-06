@@ -11,7 +11,7 @@
 import * as Y from 'yjs';
 import type { Block, Project } from '../types';
 import { CanvasCollection, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
-import { clientId, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
+import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
 import { copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, legacyCopyKey, legacyShareKey, ownsLegacy, shareKey, updateDoc, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
@@ -108,14 +108,20 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
     };
     // Each confirmed commit removes its items from the queue at once: a failure later in a large
     // delivery only retries the rest (#61).
-    await t.sendBatch(
-      out.map(({ id, update }) => ({ id, update })),
-      async (ids) => {
-        const seqs = out.filter((o) => ids.includes(o.id)).flatMap((o) => o.seqs);
-        if (seqs.length) await ack?.(seqs);
-        into(ids);
-      },
-    );
+    try {
+      await t.sendBatch(
+        out.map(({ id, update }) => ({ id, update })),
+        async (ids) => {
+          const seqs = out.filter((o) => ids.includes(o.id)).flatMap((o) => o.seqs);
+          if (seqs.length) await ack?.(seqs);
+          into(ids);
+        },
+      );
+    } catch (e) {
+      // Not a failure: an earlier write arrived and removed some of these items – read the rest again.
+      if (e instanceof EarlierWriteArrived) throw new NotReady('Dřívější zápis dorazil na server – zbytek se odešle znovu.');
+      throw e;
+    }
     into(out.map((o) => o.id));
   };
 }

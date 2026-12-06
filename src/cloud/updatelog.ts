@@ -57,6 +57,12 @@ export function planCommits(items: Outgoing[], lim: Limits = { doc: DOC_BYTES, c
     if (it.update.length <= lim.doc) add({ kind: 'update', id: it.id, u: it.update }, it.update.length);
     else {
       const n = Math.ceil(it.update.length / lim.doc);
+      // A group that fits one commit starts one rather than being split over two: a failure between
+      // them would leave an incomplete group on the server for good (data-sync G4 C3).
+      if (cur.docs.length && it.update.length <= lim.commit && n <= lim.docs && (cur.bytes + it.update.length > lim.commit || cur.docs.length + n > lim.docs)) {
+        out.push(cur);
+        cur = { docs: [], completes: [], bytes: 0 };
+      }
       for (let i = 0; i < n; i++) {
         const data = it.update.subarray(i * lim.doc, (i + 1) * lim.doc);
         add({ kind: 'part', id: partId(it.id, i), group: it.id, part: i, parts: n, len: it.update.length, data }, data.length);
@@ -85,6 +91,10 @@ export class PartAssembler {
     const len = d.len;
     const data = toBytes(d.data);
     if (!group || !Number.isInteger(part) || !Number.isInteger(n) || !Number.isInteger(len) || !data) return null;
+    const i = part as number;
+    // A document that is not the part it claims to be (its id, its own range) belongs to no group: it
+    // can neither damage a group nor be deleted with one.
+    if (i < 0 || i >= (n as number) || docId !== partId(group, i)) return null;
     let g = this.groups.get(group);
     if (!g) {
       g = { n: n as number, len: len as number, parts: new Map(), ids: new Set(), state: 'open' };
@@ -92,10 +102,9 @@ export class PartAssembler {
     }
     g.ids.add(docId);
     if (g.state !== 'open') return null;
-    const i = part as number;
     // Never trusted for an allocation: a part is ≤ 1 MiB (a document), the length fits the parts.
     const sane = g.n >= 1 && g.n <= MAX_PARTS && g.len >= g.n && g.len <= g.n * DOC_LIMIT && data.length <= DOC_LIMIT;
-    if (!sane || g.n !== n || g.len !== len || i < 0 || i >= g.n || docId !== partId(group, i)) {
+    if (!sane || g.n !== n || g.len !== len) {
       g.state = 'bad';
       g.parts.clear();
       return null;

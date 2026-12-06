@@ -50,9 +50,13 @@ export const limits = { on: false, docBytes: 1_048_576, commitBytes: 10 * 1_048_
 export const commits: { writes: number; bytes: number; paths: string[] }[] = [];
 /**
  * Decides commit #n (from 1, counted while set): 'ok', 'network' (nothing written, connection error),
- * 'after' (written, then reported as a timeout), 'invalid', 'quota'.
+ * 'after' (written, then reported as a timeout), 'invalid', 'quota', 'hang' (neither confirmed nor
+ * failed until `held.release()` – then written and confirmed: the SDK kept sending it).
  */
 export const commitHook: { fn: ((n: number, paths: string[]) => string) | null; n: number } = { fn: null, n: 0 };
+export const held: { release: () => void } = { release: () => undefined };
+/** Snapshots say they come from the local cache (the device is offline). */
+export const cache = { on: false };
 
 const isBytes = (v: unknown) => !!v && typeof (v as { toUint8Array?: unknown }).toUint8Array === 'function';
 const strSize = (x: string) => new TextEncoder().encode(x).length + 1;
@@ -75,7 +79,7 @@ const wireSize = (d: Data) =>
   Object.entries(d).reduce((n, [k, x]) => n + strSize(k) + (isBytes(x) ? Math.ceil(valSize(x) / 3) * 4 : valSize(x)), 0);
 
 /** Checks a commit before it is applied; returns what happens after applying it. */
-function check(ops: Op[]): 'ok' | 'after' {
+function check(ops: Op[]): 'ok' | 'after' | 'hang' {
   let how = 'ok';
   if (commitHook.fn) how = commitHook.fn(++commitHook.n, ops.map((o) => o.ref.path));
   if (how === 'network') throw fail('unavailable', 'Failed to get document because the client is offline.');
@@ -96,7 +100,7 @@ function check(ops: Op[]): 'ok' | 'after' {
     if (bytes > limits.commitBytes) throw fail('invalid-argument', 'Request payload size exceeds the limit: 10485760 bytes.');
     commits.push({ writes: ops.length, bytes, paths: ops.map((o) => o.ref.path) });
   }
-  return how === 'after' ? 'after' : 'ok';
+  return how === 'after' || how === 'hang' ? how : 'ok';
 }
 
 const listeners = new Set<{ col: string; where?: Where; fn: (s: unknown) => void }>();
@@ -107,7 +111,7 @@ const snap = (path: string) => ({ id: ref(path).id, ref: ref(path), data: () => 
 const children = (col: string) => [...store.keys()].filter((k) => parent(k) === col).sort().map(snap);
 const qsnap = (col: string, added: string[], w?: Where) => {
   const docs = children(col).filter((d) => matches(d.data(), w));
-  return { docs, size: docs.length, metadata: { fromCache: false }, docChanges: () => added.map((p) => ({ type: 'added', doc: snap(p) })) };
+  return { docs, size: docs.length, metadata: { fromCache: cache.on }, docChanges: () => added.map((p) => ({ type: 'added', doc: snap(p) })) };
 };
 const fail = (code: string, message: string) => Object.assign(new Error(message), { code, name: 'FirebaseError' });
 
@@ -181,6 +185,7 @@ const F = {
       delete: (r: Ref) => void ops.push({ op: 'delete', ref: r }),
       commit: async () => {
         const how = check(ops);
+        if (how === 'hang') await new Promise<void>((r) => (held.release = r));
         apply(ops);
         if (how === 'after') throw new Error('network timeout – server did not confirm the write');
       },

@@ -6,6 +6,7 @@ let recordCopies = false;
 import * as Y from 'yjs';
 import { CollabSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine, SyncReadError } from '../src/cloud/engine';
+import { imageAddress } from '../src/cloud/doclayout';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { NoAccessError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
@@ -486,6 +487,34 @@ const canvasProject = () => {
   await wait(250);
   eq('K: safe mode – a local move writes nothing, the colleague’s move stays', [o.localWrites() - w2, dump(o.s.engine.doc) === before, JSON.parse(String(o.s.engine.doc.getMap('bpos').get('k2')))], [0, true, { x: 9, y: 9 }]);
   await ctrl.leave();
+}
+
+// D. Images (D-084): a split item whose image the shared document lacks is shown from the local project
+// and the controller writes it back on its own (no local edit needed); a viewer never writes it.
+{
+  const img = 'data:image/png;base64,' + 'iVBORw0KGgo'.repeat(500);
+  const h = imageAddress(img);
+  const pr = project();
+  pr.bible.entities = [{ id: 'e1', kind: 'character', name: 'E1', description: '', category: '', aliases: [], images: [img], updatedAt: 1 } as Project['bible']['entities'][number]];
+  const P = normalizeProject(clone(pr));
+  for (const role of ['editor', 'viewer'] as const) {
+    const o = await open(role, P);
+    // A phase-2 colleague split e1; the image document itself never arrived (lost / damaged).
+    const remote = new Y.Doc();
+    Y.applyUpdate(remote, Y.encodeStateAsUpdate(o.s.engine.doc));
+    const sv = Y.encodeStateVector(remote);
+    remote.transact(() => {
+      const v = JSON.parse(remote.getMap<string>('bible').get('e1')!);
+      delete v.images;
+      remote.getMap('bible').set('e1', JSON.stringify(v));
+      remote.getMap('bimg').set('e1', JSON.stringify([h]));
+    });
+    Y.applyUpdate(o.s.engine.doc, Y.encodeStateAsUpdate(remote, sv), REMOTE_ORIGIN);
+    await wait(400);
+    eq(`controller ${role}: the image still shown`, local.bible.entities.find((e) => e.id === 'e1')?.images.map(imageAddress), [h]);
+    eq(`controller ${role}: ${role === 'editor' ? 'written back without a local edit' : 'never written'}`, o.s.engine.doc.getMap('img').get(h) === img, role === 'editor');
+    await ctrl.leave();
+  }
 }
 
 // ==================================================================== opening a shared project (openCloud)

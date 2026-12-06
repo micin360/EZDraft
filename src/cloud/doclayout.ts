@@ -75,3 +75,27 @@ export function refList(col: 'bimg' | 'beatimg', v: unknown): string[] {
   if (col === 'beatimg') return typeof v === 'string' ? [v] : [];
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 }
+
+/**
+ * Most bytes of split images one read joins into the project (references beyond stay unresolved – not
+ * shown, never removed): a few bytes of repeated references never become hundreds of megabytes (G4).
+ */
+export const MAX_JOIN_BYTES = 128 * 1024 * 1024;
+
+/**
+ * `refs` with the references the user never saw put back where they were (`unseen` by position,
+ * ascending) – one pass, however many there are. One the user's references now have is not added again
+ * (they set that image themselves); repeated unseen ones all stay (an item may show an image twice).
+ */
+export function reinsert(refs: string[], unseen: { pos: number; h: string }[]): string[] {
+  const has = new Set(refs);
+  const out: string[] = [];
+  let i = 0;
+  for (const u of unseen) {
+    if (has.has(u.h)) continue;
+    while (out.length < u.pos && i < refs.length) out.push(refs[i++]);
+    out.push(u.h);
+  }
+  while (i < refs.length) out.push(refs[i++]);
+  return out;
+}

@@ -3,7 +3,7 @@
 // limits (tests/fakes/firebase.ts `limits`): a document ≤ 1 MiB, a commit ≤ 10 MiB.
 import './offline-setup';
 import * as Y from 'yjs';
-import { bytes, commitHook, commits, limits, store } from './fakes/firebase';
+import { bytes, cache, commitHook, commits, firebase, held, limits, store } from './fakes/firebase';
 import { createCloudProject, FirestoreTransport } from '../src/cloud/firestore';
 import { yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { SyncQueue } from '../src/local/syncqueue';
@@ -336,7 +336,150 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   eq(`L9 ${how}: the item stays, bytes unchanged`, [left.length, left[0] && (left[0].payload as Uint8Array).length === u.length], [1, true]);
   eq(`L9 ${how}: not reported offline`, connectivity.online, true);
   eq(`L9 ${how}: a clear message`, statuses.some((s) => (s.lastError ?? '').includes(word)), true);
+  const retry = [...(S.q as unknown as { retryAt: Map<string, number> }).retryAt.values()];
+  eq(`L9 ${how}: next try in about 30 minutes (not the short backoff)`, retry.some((t) => t - Date.now() > 29 * 60_000), true);
   await db.sync_queue.where('key').equals(`pL9${how}`).delete();
+}
+
+// L10. A commit the server does not confirm in time stays "in flight": the next one waits for it – as
+// long as ITS size allows – and never adds a second copy while it is still being sent (D-083).
+{
+  project('pL10');
+  const S = sender('pL10', 'W');
+  await S.t.start({ update() {}, peers() {}, status() {} } as TransportHandlers, () => new Uint8Array());
+  const realTimeout = window.setTimeout;
+  // Commit time limits 1000× shorter (21 s → 21 ms; 3 MB → ~140 ms).
+  (window as { setTimeout: unknown }).setTimeout = (f: () => void, ms = 0) => realTimeout(f, ms >= 20_000 ? ms / 1000 : ms);
+  try {
+    const one = (k: string, v: unknown) => {
+      const d = new Y.Doc();
+      d.getMap('m').set(k, v);
+      return Y.encodeStateAsUpdate(d);
+    };
+    commitHook.n = 0;
+    commitHook.fn = (n) => (n === 1 ? 'hang' : 'ok');
+    const acked: string[] = [];
+    const e1 = await S.t.sendBatch([{ id: 'big', update: one('big', image(3_000_000)) }], (ids) => void acked.push(...ids)).then(() => null, (e: Error) => e.message);
+    eq('L10 unconfirmed: an error, nothing acknowledged', [/timeout/.test(e1 ?? ''), acked], [true, []]);
+    // Still being sent: a small write waits; nothing new is committed meanwhile.
+    const e2 = await S.t.sendBatch([{ id: 's1', update: one('s', 1) }]).then(() => null, (e: Error) => e.message);
+    eq('L10 while in flight: refused, no second commit', [/earlier write/.test(e2 ?? ''), commitHook.n], [true, 1]);
+    // Confirmed later than a small write's own limit (21 ms) but within the large one's: its items are
+    // acknowledged then, and the waiting delivery stops (it may hold the same items) – no copy sent.
+    realTimeout(() => held.release(), 60);
+    const e3 = await S.t.sendBatch([{ id: 's2', update: one('s', 2) }]).then(() => null, (e: Error) => e.name);
+    eq('L10 waits by the large write size; late confirmation acknowledges it', [e3, acked, store.has('projects/pL10/updates/s2')], ['EarlierWriteArrived', ['big'], false]);
+    const e4 = await S.t.sendBatch([{ id: 's3', update: one('s', 3) }]).then(() => null, (e: Error) => e.message);
+    eq('L10 then sends normally', [e4, store.has('projects/pL10/updates/s3')], [null, true]);
+  } finally {
+    (window as { setTimeout: unknown }).setTimeout = realTimeout;
+    commitHook.fn = null;
+  }
+  await S.t.stop();
+}
+
+// L10b. A slow link through the real queue: every commit confirmed only after its time limit. The queue
+// still empties, and the content reaches the server at most twice (data-sync G4 C1).
+{
+  project('pL10b');
+  const S = sender('pL10b', 'W');
+  await S.t.start({ update() {}, peers() {}, status() {} } as TransportHandlers, () => new Uint8Array());
+  const realTimeout = window.setTimeout;
+  (window as { setTimeout: unknown }).setTimeout = (f: () => void, ms = 0) => realTimeout(f, ms >= 20_000 ? ms / 1000 : ms);
+  try {
+    commitHook.n = 0;
+    commitHook.fn = () => {
+      realTimeout(() => held.release(), 40); // later than its 21 ms limit
+      return 'hang';
+    };
+    const d = new Y.Doc();
+    d.getMap('m').set('pomalu', 'ano');
+    await enqueue('pL10b', Y.encodeStateAsUpdate(d));
+    for (let i = 0; i < 6 && (await queued('pL10b')).length; i++) {
+      connectivity.report(true);
+      await S.q.flush();
+      await wait(80);
+    }
+    eq('L10b slow link: the queue empties', (await queued('pL10b')).length, 0);
+    eq('L10b at most two copies on the server', keys('pL10b', 'updates').length <= 2, true);
+  } finally {
+    (window as { setTimeout: unknown }).setTimeout = realTimeout;
+    commitHook.fn = null;
+    connectivity.report(true);
+  }
+  await S.t.stop();
+}
+
+// L11. A document that cannot be read: no compaction (its bytes may be read by a newer version).
+{
+  project('pL11');
+  const author = new Y.Doc();
+  const us: Uint8Array[] = [];
+  author.on('update', (x: Uint8Array) => us.push(x));
+  for (let i = 0; i < 151; i++) author.getMap('m').set(`s${i}`, i);
+  us.forEach((u, i) => store.set(`projects/pL11/updates/o${String(i).padStart(3, '0')}`, { u: bytes(u), by: 'u2', client: 'x', at: i }));
+  store.set('projects/pL11/updates/zz-junk', { u: bytes(new Uint8Array([255, 255, 255, 255, 1, 2, 3])), by: 'u2', client: 'x', at: 1 });
+  const R = await reader('pL11');
+  await wait(300);
+  eq('L11 the readable ones applied, error shown', [val(R.doc, 's150'), R.st.some((s) => s.startsWith('error'))], [150, true]);
+  eq('L11 never compacted', [store.get('projects/pL11')!.stateVersion, keys('pL11', 'updates').length], ['', 152]);
+  await R.t.stop();
+}
+
+// L12. Writing the compaction's snapshot fails halfway: none of its chunks stays, nothing is deleted.
+{
+  project('pL12');
+  const author = new Y.Doc();
+  const us: Uint8Array[] = [];
+  author.on('update', (x: Uint8Array) => us.push(x));
+  for (let i = 0; i < 151; i++) author.getMap('m').set(`s${i}`, i);
+  us.forEach((u, i) => store.set(`projects/pL12/updates/o${String(i).padStart(3, '0')}`, { u: bytes(u), by: 'u2', client: 'x', at: i }));
+  let big: Uint8Array = new Uint8Array();
+  author.on('update', (x: Uint8Array) => (big = x));
+  author.getMap('m').set('big', image(9_000_000));
+  const n = Math.ceil(big.length / DOC_BYTES);
+  for (let i = 0; i < n; i++) store.set(`projects/pL12/state/yp-G-${i}`, { y: 'part', group: 'G', part: i, parts: n, len: big.length, data: bytes(big.subarray(i * DOC_BYTES, (i + 1) * DOC_BYTES)), by: 'u2' });
+  let snaps = 0;
+  commitHook.n = 0;
+  commitHook.fn = (_n, paths) => (paths.some((p) => /\/state\/(?!yp-)/.test(p)) && paths.every((p) => !p.endsWith('pL12') || true) && ++snaps === 2 ? 'network' : 'ok');
+  const R = await reader('pL12');
+  await until(() => snaps >= 3, 3_000);
+  await wait(100);
+  commitHook.fn = null;
+  const chunks = keys('pL12', 'state').filter((k) => !k.includes('/yp-'));
+  eq('L12 failed snapshot: no chunk left, version unchanged, nothing deleted', [chunks, store.get('projects/pL12')!.stateVersion, keys('pL12', 'updates').length, store.has('projects/pL12/state/yp-G-0')], [[], '', 151, true]);
+  await R.t.stop();
+}
+
+// L13. A part named like an update document never hides that update (one "seen" set per collection –
+// otherwise a compaction would delete an update this reader never applied; security G4 Z2).
+{
+  project('pL13');
+  const R = await reader('pL13');
+  const { F } = await firebase();
+  const d = new Y.Doc();
+  d.getMap('m').set('kolega', 'změna');
+  await F.setDoc(F.doc({}, 'projects', 'pL13', 'state', 'same-id'), { y: 'part', group: 'g', part: 0, parts: 1, len: 1, data: bytes(new Uint8Array(1)), by: 'u3' });
+  await F.setDoc(F.doc({}, 'projects', 'pL13', 'updates', 'same-id'), { u: bytes(Y.encodeStateAsUpdate(d)), by: 'u2', client: 'x', at: 1 });
+  eq('L13 the update is applied', await until(() => val(R.doc, 'kolega') === 'změna', 1_000), true);
+  await R.t.stop();
+}
+
+// L14. Offline wins over a damaged document: the status says offline, not an error (security G4 Z6).
+{
+  project('pL14');
+  store.set('projects/pL14/state/yp-B-0', { y: 'part', group: 'B', part: 0, parts: 2, len: 2, data: bytes(new Uint8Array(1)), by: 'u2' });
+  store.set('projects/pL14/state/yp-B-1', { y: 'part', group: 'B', part: 1, parts: 3, len: 2, data: bytes(new Uint8Array(1)), by: 'u2' });
+  const R = await reader('pL14');
+  eq('L14 online: the damaged group is reported', R.st.some((s) => s.startsWith('error')), true);
+  cache.on = true;
+  const { F } = await firebase();
+  const d = new Y.Doc();
+  d.getMap('m').set('x', 1);
+  await F.setDoc(F.doc({}, 'projects', 'pL14', 'updates', 'n1'), { u: bytes(Y.encodeStateAsUpdate(d)), by: 'u2', client: 'x', at: 1 });
+  cache.on = false;
+  eq('L14 from the cache: offline', R.st[R.st.length - 1], 'offline');
+  await R.t.stop();
 }
 
 limits.on = false;

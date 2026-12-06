@@ -55,6 +55,14 @@ const same = (a: Uint8Array | null, b: Uint8Array) => !!a && a.length === b.leng
   eq('3 large: the parts join to the update', same(join(parts.map((d) => (d.kind === 'part' ? d.data : new Uint8Array()))), big), true);
 }
 
+// 3b. A group that fits one commit is never split over two (an incomplete group would stay for good).
+{
+  const c = planCommits([...Array.from({ length: 5 }, (_, i) => ({ id: `k${i}`, update: bytes(700_000) })), { id: 'G', update: bytes(1_500_000) }]);
+  const where = c.map((x) => x.docs.filter((d) => d.kind === 'part').length);
+  eq('3b group whole in one commit', [where.filter((n) => n > 0).length, where.reduce((a, b) => a + b, 0)], [1, 2]);
+  eq('3b still within COMMIT_BYTES, completes in order', [c.every((x) => x.bytes <= COMMIT_BYTES), c.flatMap((x) => x.completes)], [true, ['k0', 'k1', 'k2', 'k3', 'k4', 'G']]);
+}
+
 // 4. Many medium updates: the document count per commit is limited too.
 {
   const items = Array.from({ length: 450 }, (_, i) => ({ id: `m${i}`, update: bytes(100) }));
@@ -114,6 +122,18 @@ const same = (a: Uint8Array | null, b: Uint8Array) => !!a && a.length === b.leng
       threw = true;
     }
     eq('5 asm hostile: no exception, nothing applied, reported bad', [threw, got, b.hasBad(), b.completedGroups()], [false, [null, null, null, null], true, []]);
+  }
+  {
+    // A document that is not the part it claims (other id, index out of its own range) neither damages
+    // the group it names nor is deleted with it (security G4 Z4).
+    const b = new PartAssembler();
+    const m0 = meta(docs[0]) as Record<string, unknown>;
+    b.add('aaa', m0);
+    b.add(partId(m0.group as string, -1), { ...m0, part: -1 });
+    b.add(partId(m0.group as string, 9), { ...m0, part: 9 });
+    let whole: Uint8Array | null = null;
+    for (const d of docs) whole = b.add(d.id, meta(d)) ?? whole;
+    eq('5 asm foreign: the group still completes, only its own documents', [same(whole, big), b.hasBad(), b.completedGroups().map((g) => g.sort())], [true, false, [docs.map((d) => d.id).sort()]]);
   }
   {
     const b = new PartAssembler();

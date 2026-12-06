@@ -6,8 +6,8 @@ import * as Y from 'yjs';
 import { createHash } from 'node:crypto';
 import { SyncEngine, projectEntries } from '../src/cloud/engine';
 import { SyncEngine as OldEngine } from './fixtures/engine-v2';
-import { imageAddress, validImage, WRITE_SPLIT } from '../src/cloud/doclayout';
-import { sha256Text } from '../src/cloud/sha256';
+import { DEFAULT_IMAGE_MODE, imageAddress, MAX_JOIN_BYTES, reinsert, validImage, WRITE_SPLIT } from '../src/cloud/doclayout';
+import { sha256, sha256Text } from '../src/cloud/sha256';
 import { merge3 } from '../src/local/merge';
 import { newProject, normalizeProject, type BibleEntity, type Project } from '../src/types';
 
@@ -81,12 +81,22 @@ const withEntity = (p: Project, id: string, f: (e: BibleEntity) => void) => {
 };
 
 eq('0 this release writes phase 1 (WRITE_SPLIT off)', WRITE_SPLIT, false);
+eq('0 a session engine follows the document (phase 1)', [DEFAULT_IMAGE_MODE, new SyncEngine().mode], ['follow', 'follow']);
 
 // T2. The address: "1." + the first 128 bits of SHA-256 (golden values from Node's crypto).
 {
   const s = 'data:image/png;base64,iVBORw0KGgo=';
   eq('T2 address = 1. + sha256[0..32]', imageAddress(s), '1.' + createHash('sha256').update(s).digest('hex').slice(0, 32));
   eq('T2 sha256 of "abc" (FIPS 180-4)', sha256Text('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  // Padding boundaries (one / two final blocks), the two-block FIPS vector, multi-byte UTF-8, 300 kB.
+  const lens = [0, 1, 55, 56, 57, 63, 64, 65, 119, 120, 128, 300_000];
+  const bad = lens.filter((n) => {
+    const u = new Uint8Array(n).map((_, i) => (i * 31 + n) & 255);
+    return sha256(u) !== createHash('sha256').update(u).digest('hex');
+  });
+  eq('T2 sha256 = node:crypto at every padding boundary', bad, []);
+  eq('T2 sha256 two-block FIPS vector', sha256Text('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'), '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1');
+  eq('T2 sha256 of UTF-8 text', sha256Text('Žluťoučký kůň 🐴'), createHash('sha256').update('Žluťoučký kůň 🐴', 'utf8').digest('hex'));
   eq('T2 validImage only for the matching content', [validImage(imageAddress(s), s), validImage(imageAddress(s), s + 'x'), validImage('1.zz', s)], [true, false, false]);
 }
 
@@ -363,6 +373,68 @@ for (const order of ['AB', 'BA']) {
   eq('T17 one update', ups.length, 1);
   Y.applyUpdate(other.doc, ups[0]);
   eq('T17 it alone brings the image to another client', ent(other.read(newProject()), 'e3').images.map(imageAddress), [imageAddress(I4)]);
+}
+
+// T22. Repeated references never multiply one image beyond the budget (security G4 Z1): the rest stays
+// unresolved – not shown, kept by later edits, never deleted – and the read never throws.
+{
+  const big = image(1_000_000);
+  const h = imageAddress(big);
+  const a = new SyncEngine('follow');
+  a.doc.getMap('img').set(h, big);
+  for (let i = 0; i < 200; i++) {
+    a.doc.getMap('bible').set(`x${i}`, JSON.stringify({ kind: 'character', name: `X${i}`, description: '', category: '', aliases: [], updatedAt: 1 }));
+    a.doc.getMap('bimg').set(`x${i}`, JSON.stringify(Array(10).fill(h)));
+  }
+  let threw: unknown = null;
+  let r: Project | null = null;
+  try {
+    r = a.read(newProject());
+  } catch (e) {
+    threw = e;
+  }
+  const joined = r ? r.bible.entities.reduce((n, e) => n + e.images.reduce((m, s) => m + s.length, 0), 0) : -1;
+  eq('T22 read within the budget, no exception', [threw, joined > 0 && joined <= MAX_JOIN_BYTES], [null, true]);
+  eq('T22 references beyond it are not shown', joined < 2_000 * big.length, true);
+  if (r) {
+    const last = r.bible.entities.find((e) => e.id === 'x199')!;
+    a.pushData(withEntity(r, 'x199', (x) => (x.description = 'upraveno')));
+    eq('T22 an edit keeps the unshown references', [last.images.length, JSON.parse(a.doc.getMap<string>('bimg').get('x199')!).length], [0, 10]);
+  }
+}
+
+// T23. Many unresolved references: an edit stays linear (security G4 Z3); reinsert keeps positions.
+{
+  eq('T23 reinsert: positions, repeated unseen kept, one the user has not added again', reinsert(['a', 'b'], [{ pos: 0, h: 'x' }, { pos: 1, h: 'a' }, { pos: 2, h: 'y' }, { pos: 3, h: 'x' }, { pos: 9, h: 'z' }]), ['x', 'a', 'y', 'x', 'b', 'z']);
+  const a = new SyncEngine('follow');
+  const many = Array.from({ length: 100_000 }, (_, i) => `1.${i.toString(16).padStart(32, '0')}`);
+  a.doc.getMap('bible').set('e9', JSON.stringify({ kind: 'character', name: 'E9', description: '', category: '', aliases: [], updatedAt: 1 }));
+  a.doc.getMap('bimg').set('e9', JSON.stringify(many));
+  const r = a.read(newProject());
+  const t0 = Date.now();
+  a.pushData(withEntity(r, 'e9', (x) => (x.description = 'rychle')));
+  const ms = Date.now() - t0;
+  eq('T23 100 000 unresolved references: edit in under 2 s, all kept in order', [ms < 2_000, a.doc.getMap<string>('bimg').get('e9') === JSON.stringify(many)], [true, true]);
+}
+
+// T24. A repair is written once per address and session: a collaborator deleting it again never makes
+// this editor upload it again and again (security G4 Z5); it is still shown from the local copy.
+{
+  const a = new SyncEngine('split');
+  a.seed(project());
+  const h1 = imageAddress(I1);
+  const b = new SyncEngine('follow');
+  Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+  b.doc.getMap('img').delete(h1);
+  const r1 = b.read(project());
+  eq('T24 first time: repair pending', b.hasRepairs(), true);
+  b.pushData(r1);
+  eq('T24 written back', b.doc.getMap('img').get(h1) === I1, true);
+  b.doc.getMap('img').delete(h1);
+  const r2 = b.read(project());
+  eq('T24 deleted again: shown, no second repair', [ent(r2, 'e1').images.map(imageAddress), b.hasRepairs()], [[I1, I2, I1].map(imageAddress), false]);
+  b.pushData(r2);
+  eq('T24 not written again', b.doc.getMap('img').has(h1), false);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

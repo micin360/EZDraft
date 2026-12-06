@@ -49,6 +49,17 @@ export interface Transport {
  * forget the local copy and queue of a project (#60) – never a denied read, which may mean that the
  * owner just switched the link off for a while, nor a lost connection.
  */
+/**
+ * A write that timed out reached the server later and its items were acknowledged then: the delivery
+ * holding them again stops before sending a copy – the queue reads what is left (G4 C1).
+ */
+export class EarlierWriteArrived extends Error {
+  constructor() {
+    super('An earlier write reached the server – the rest is read again.');
+    this.name = 'EarlierWriteArrived';
+  }
+}
+
 export class SharedGoneError extends Error {
   constructor(msg = 'Sdílený projekt neexistuje nebo byl smazán (sdílení skončilo).') {
     super(msg);
