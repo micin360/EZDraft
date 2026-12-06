@@ -6,7 +6,7 @@ import { parseFountain } from './fountain';
 import { looksLikeCausality, parseCausality } from './causality';
 import { isTauri, OpenedFile } from './fileio';
 import { currentAccount, legacyOwner } from './local/db';
-import { DeviceUnreadable, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
+import { DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
 import { BackupData, Taken, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
@@ -441,6 +441,8 @@ export class ProjectOpener {
       if (this.h.attempts.overtaken(o, e)) return res('stale');
       if (e instanceof DeviceUnreadable) detached = 'device';
       else if (e instanceof DriveGone) detached = 'gone';
+      // Damaged on Drive (#78): found before loading – the backup is opened unsaved, never into the file (D-077).
+      else if (e instanceof DriveDamaged) detached = 'damaged';
       /* fall back to the backup below */
     }
     if (!o.still()) return res('stale');

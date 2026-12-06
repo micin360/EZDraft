@@ -695,7 +695,13 @@ const cloud = new CloudController({
 // Background sync status (outbox + connection) in the status bar.
 syncQueue.subscribe((s) => {
   const el = $('#sync-status');
-  const text = !s.online
+  // A target refusing its changes for good (a damaged file on Drive, #78): said plainly, not as "sending".
+  const refused = s.online && s.refused
+    ? `⚠ Neodesláno – ${s.refused.short}${s.refused.kind === 'drive-save' && !(store.loc.kind === 'drive' && store.loc.fileId === s.refused.key) ? ' (jiný projekt na Google Disku)' : ''}`
+    : '';
+  const text = refused
+    ? refused
+    : !s.online
     ? s.pending
       ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
       : '⏸ Offline – pracujete lokálně'
@@ -707,7 +713,7 @@ syncQueue.subscribe((s) => {
         : '';
   el.textContent = text;
   el.hidden = !text;
-  el.title = s.lastError ?? '';
+  el.title = refused ? s.refused!.detail : (s.lastError ?? '');
 });
 
 const hub = new ProjectsHub({

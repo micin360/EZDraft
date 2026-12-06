@@ -276,6 +276,65 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   eq('B2: unreadable content – E1 bound and shown again, E2’s lock released, reported', [A.store.locKey, texts(A.w.shown), hub.holder(lockName.edit('drive:dE2')), A.w.notes.length], ['drive:dE1', ['E jedna'], undefined, 1]);
   eq('B2b: E1 stays editable here (its lock)', [A.store.lockState, hub.holder(lockName.edit('drive:dE1'))], ['own', 'A3']);
 }
+{
+  // #78: a project opened before, damaged on Drive since: not opened, the device copy and base stay
+  // the last good version, nothing queued, a plain message (not the parser's)
+  const A = win('A78');
+  await A.backups.start();
+  onDrive('dE78', proj('E78', 'dobrá verze'));
+  onDrive('dO78', proj('O78', 'jiný projekt'));
+  await A.opener.openDrive({ id: 'dE78', name: 'E78.aidraft.json' });
+  await A.opener.openDrive({ id: 'dO78', name: 'O78.aidraft.json' });
+  await wait(0);
+  const rows = async () => JSON.stringify([await db.docs.get('base:drive:uT:dE78'), await db.docs.get('cache:drive:uT:dE78')]);
+  const before = await rows();
+  for (const bad of ['{"format":"aidraft","blocks":[{"id', '', 'null', '{"format":"aidraft","version":1}']) {
+    drive.get('dE78')!.content = bad;
+    drive.get('dE78')!.version++;
+    const n = A.w.notes.length;
+    await A.opener.openDrive({ id: 'dE78', name: 'E78.aidraft.json' });
+    await wait(0);
+    const note = A.w.notes[A.w.notes.length - 1] ?? '';
+    eq(`#78 damaged ${JSON.stringify(bad)}: not opened, base+copy unchanged, nothing queued, the other project stays`, [await rows() === before, (await queued('dE78')).length, A.store.locKey, texts(A.w.shown), hub.holder(lockName.edit('drive:dE78'))], [true, 0, 'drive:dO78', ['jiný projekt'], undefined]);
+    eq(`#78 damaged ${JSON.stringify(bad)}: one plain message with the way back`, [A.w.notes.length - n, /není platný projekt/.test(note), /Spravovat verze/.test(note), /JSON|Unexpected|position/.test(note)], [1, true, true, false]);
+  }
+  // offline afterwards: the last good version from the device
+  driveOffline = true;
+  await A.opener.openDrive({ id: 'dE78', name: 'E78.aidraft.json' });
+  await wait(0);
+  eq('#78 offline afterwards: the last good version opens from the device', [A.store.locKey, texts(A.w.shown)], ['drive:dE78', ['dobrá verze']]);
+  driveOffline = false;
+  // restored on Drive: opened, the base is the restored version
+  await A.opener.openDrive({ id: 'dO78', name: 'O78.aidraft.json' });
+  drive.get('dE78')!.content = JSON.stringify(proj('E78', 'obnovená'));
+  drive.get('dE78')!.version++;
+  await A.opener.openDrive({ id: 'dE78', name: 'E78.aidraft.json' });
+  await wait(0);
+  eq('#78 restored on Drive: opened, base = the restored version', [texts(A.w.shown), (await db.docs.get('base:drive:uT:dE78'))?.version], [['obnovená'], String(drive.get('dE78')!.version)]);
+  // a file never opened here, damaged: nothing written on the device
+  onDrive('dN78', '{{');
+  await A.opener.openDrive({ id: 'dN78', name: 'N78.aidraft.json' });
+  await wait(0);
+  eq('#78 never opened here, damaged: no base, no copy', [await db.docs.get('base:drive:uT:dN78') ?? null, await db.docs.get('cache:drive:uT:dN78') ?? null], [null, null]);
+  // a device copy without a base (storage failed before) and a damaged file: the copy is kept
+  const own = JSON.stringify(proj('C78', 'jen v zařízení'));
+  await db.docs.put({ key: 'cache:drive:uT:dC78', content: own, updatedAt: 1000 });
+  onDrive('dC78', '{{');
+  await A.opener.openDrive({ id: 'dC78', name: 'C78.aidraft.json' });
+  await wait(0);
+  eq('#78 copy without a base, damaged file: the copy kept, nothing queued', [(await db.docs.get('cache:drive:uT:dC78'))?.content === own, (await queued('dC78')).length], [true, 0]);
+  // unsent changes and a damaged file: opened from the device as before (bound, editable), base kept
+  const unsent = proj('E78', 'obnovená', 'neodesláno');
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dE78', payload: JSON.stringify(unsent), timestamp: Date.now(), attempts: 0, uid: 'uT' });
+  const baseNow = JSON.stringify(await db.docs.get('base:drive:uT:dE78'));
+  await A.opener.openDrive({ id: 'dO78', name: 'O78.aidraft.json' });
+  drive.get('dE78')!.content = '{{';
+  drive.get('dE78')!.version++;
+  await A.opener.openDrive({ id: 'dE78', name: 'E78.aidraft.json' });
+  await wait(0);
+  eq('#78 unsent changes, damaged file: the unsent version opened, the base kept', [A.store.locKey, texts(A.w.shown), JSON.stringify(await db.docs.get('base:drive:uT:dE78'))], ['drive:dE78', ['obnovená', 'neodesláno'], baseNow]);
+  await db.sync_queue.clear();
+}
 
 // ==================================================================== midSwitch / pending (unit)
 {
@@ -508,13 +567,16 @@ async function crashedWith(name: string, fileId: string, typed: string) {
 {
   onDrive('dD1', proj('D1', 'původní'));
   const id = await crashedWith('D1', 'dD1', 'jen v záloze');
+  const rowsD1 = JSON.stringify([await db.docs.get('base:drive:uT:dD1'), await db.docs.get('cache:drive:uT:dD1')]);
   drive.get('dD1')!.content = '{{{';
+  drive.get('dD1')!.version++;
   const B = win('D1b');
   const res = await B.opener.restoreLast();
   await wait(0);
   eq('D1: damaged file – the backup opened unsaved', [res.r, B.store.loc.kind, B.w.dirty, texts(B.w.shown)], [true, 'memory', true, ['původní', 'jen v záloze']]);
   eq('D1b: nothing for the file: outbox empty, Drive untouched, its lock free', [(await queued('dD1')).length, drive.get('dD1')!.content, drive.get('dD1')!.uploads.length, hub.holder(lockName.edit('drive:dD1'))], [0, '{{{', 0, undefined]);
   eq('D1c: the message says why', res.note, detachedMessage('damaged', 'dD1'));
+  eq('#78 D1: the device copy and base of the file unchanged (never replaced by the damaged content)', JSON.stringify([await db.docs.get('base:drive:uT:dD1'), await db.docs.get('cache:drive:uT:dD1')]), rowsD1);
   eq('D1d: the window continues in the backup', B.backups.id, id);
   await B.fire();
   eq('D1e: the backup is now an unsaved project without a file (stays in the Hub until saved)', [locOf(slot(B)), slot(B)?.dirty, texts(slot(B)?.project)], ['memory', true, ['původní', 'jen v záloze']]);

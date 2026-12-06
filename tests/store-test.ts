@@ -264,7 +264,7 @@ const { connectivity } = await import('../src/local/connectivity');
 const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue, SyncQueue, NotReady } = await import('../src/local/syncqueue');
 const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
-const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen } = await import('../src/store');
+const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged } = await import('../src/store');
 type FileDamaged = import('../src/store').FileDamaged;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
@@ -1413,9 +1413,10 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let onDrive = remote;
   let duringOpen: (() => Promise<void>) | null = null;
   let failOpenDrive = false;
+  let reads = 0;
   const io = {
     version: async () => version,
-    read: async () => onDrive,
+    read: async () => (reads++, onDrive),
     upload: async (_id: string, c: string) => {
       if (failUploads > 0 && failUploads--) throw new Error('Disk nedostupný');
       uploads.push(c);
@@ -1528,11 +1529,77 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   for (let i = 0; i < 5 && (await outbox('dS2')).length; i++) await syncQueue.flush();
   eq('no base, same shared content: no copy, uploaded', [copies.length, mineUp(uploads[uploads.length - 1], false), await outbox('dS2')], [0, true, []]);
 
-  // No base, an unreadable file on Drive: kept as a copy as it is, mine uploaded (not stuck)
-  onDrive = 'tohle není projekt';
+  // #78: no base, an unreadable file on Drive (not a project, emptied): never kept as a copy nor
+  // replaced – mine waits, nothing written on the device; told as refused (not "sending")
+  let qst: { refused: { key: string } | null; lastError: string | null; online: boolean } | null = null;
+  const offQ = syncQueue.subscribe((x) => (qst = x));
+  for (const [i, bad] of ['tohle není projekt', '', '   ', '{}', '[]', '{"format":"aidraft","version":1}'].entries()) {
+    const id = `dB2${i}`;
+    copies.length = 0;
+    uploads.length = 0;
+    onDrive = bad;
+    await syncQueue.enqueue('drive-save', id, mine, true);
+    for (let k = 0; k < 3; k++) await syncQueue.flush();
+    eq(`#78 no base, unreadable Drive file ${JSON.stringify(bad)}: no copy, nothing uploaded, mine waits, no base`, [copies.length, uploads.length, await outbox(id), (await getDoc(`base:drive:uT:${id}`)) ?? null, await getDoc(`cnote:drive:${id}`) ?? null], [0, 0, [mine], null, null]);
+    await syncQueue.discard('drive-save', id);
+  }
+  // … refused in the status (online, the target named), retried later; the Drive file restored: delivered
+  copies.length = 0;
+  uploads.length = 0;
+  onDrive = '{"blocks":[';
+  version = '2';
   await syncQueue.enqueue('drive-save', 'dB2', mine, true);
-  for (let i = 0; i < 5 && (await outbox('dB2')).length; i++) await syncQueue.flush();
-  eq('no base, unreadable Drive file: kept as a copy, mine uploaded', [copies.length, copies[0]?.content, mineUp(uploads[uploads.length - 1], true), await outbox('dB2')], [1, 'tohle není projekt', true, []]);
+  await syncQueue.flush();
+  const st78 = qst as unknown as { refused: { key: string } | null; lastError: string | null; online: boolean };
+  eq('#78 refused: status names the file, online, a plain message', [st78.refused?.key, st78.online, /poškozený/.test(st78.lastError ?? '') && /Spravovat verze/.test(st78.lastError ?? '')], ['dB2', true, true]);
+  reads = 0;
+  for (let k = 0; k < 3; k++) await syncQueue.flush();
+  eq('#78 the same damaged version is not downloaded again', [reads, uploads.length], [0, 0]);
+  onDrive = remote;
+  version = '3';
+  for (let k = 0; k < 5 && (await outbox('dB2')).length; k++) await syncQueue.flush();
+  eq('#78 Drive file restored (new version): delivered as usual (copy + mine), refusal gone', [copies.length, mineUp(uploads[uploads.length - 1], true), await outbox('dB2'), (qst as unknown as { refused: unknown }).refused], [1, true, [], null]);
+
+  // #78: a good base, Drive damaged meanwhile: nothing uploaded or written, mine waits; restored → merged
+  copies.length = 0;
+  uploads.length = 0;
+  await putDoc({ key: 'base:drive:uT:dDb', content: base, version: '1', updatedAt: 1000 });
+  const baseRow = JSON.stringify(await getDoc('base:drive:uT:dDb'));
+  onDrive = '{"format":"aidraft","blocks":[{"id":';
+  version = '2';
+  await syncQueue.enqueue('drive-save', 'dDb', mine, true);
+  for (let k = 0; k < 3; k++) await syncQueue.flush();
+  eq('#78 good base, damaged Drive: nothing uploaded, base unchanged, no sent note, mine waits', [uploads.length, copies.length, JSON.stringify(await getDoc('base:drive:uT:dDb')), (await getDoc('sent:drive:uT:dDb')) ?? null, await outbox('dDb')], [0, 0, baseRow, null, [mine]]);
+  onDrive = remote;
+  version = '4';
+  for (let k = 0; k < 5 && (await outbox('dDb')).length; k++) await syncQueue.flush();
+  const finDb = uploads[uploads.length - 1] ?? '{"blocks":[]}';
+  eq('#78 … restored on Drive: merged (remote and mine), delivered', [has(finDb, 'z4r'), has(finDb, 'z4m'), copies.length, await outbox('dDb')], [true, true, 0, []]);
+  // … damaged again later: refused again (the remembered version was forgotten when readable)
+  onDrive = 'x';
+  version = String(Number(version) + 1);
+  uploads.length = 0;
+  await syncQueue.enqueue('drive-save', 'dDb', mine, true);
+  for (let k = 0; k < 3; k++) await syncQueue.flush();
+  eq('#78 damaged again: refused again', [uploads.length, (await outbox('dDb')).length], [0, 1]);
+  await syncQueue.discard('drive-save', 'dDb');
+  eq('#78 discarded: the refusal is gone', (qst as unknown as { refused: unknown }).refused, null);
+
+  // #78: the base's version unknown – Drive is read (never uploaded blindly): damaged = waits
+  uploads.length = 0;
+  await putDoc({ key: 'base:drive:uT:dBv', content: base, version: '' });
+  onDrive = '';
+  await syncQueue.enqueue('drive-save', 'dBv', mine, true);
+  for (let k = 0; k < 3; k++) await syncQueue.flush();
+  eq('#78 unknown base version, emptied Drive file: nothing uploaded', [uploads.length, await outbox('dBv')], [0, [mine]]);
+  await syncQueue.discard('drive-save', 'dBv');
+  onDrive = base;
+  version = '9';
+  await syncQueue.enqueue('drive-save', 'dBv', mine, true);
+  for (let k = 0; k < 5 && (await outbox('dBv')).length; k++) await syncQueue.flush();
+  eq('#78 unknown base version, Drive = base: uploaded as before', [mineUp(uploads[uploads.length - 1], false), await outbox('dBv')], [true, []]);
+  offQ();
+  onDrive = remote;
 
   // No base: copy made, upload failed, then Drive changes again – the retry merges (no second copy)
   copies.length = 0;

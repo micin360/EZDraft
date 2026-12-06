@@ -32,7 +32,7 @@ import { DriveAuthError } from './cloud/auth';
 import { workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
 import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, updateDoc } from './local/db';
-import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
+import { NotReady, Refused, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
@@ -238,6 +238,53 @@ function parsePending(row: { content?: string } | undefined): { name: string; id
 }
 /** Merge rounds of one delivery while Drive keeps changing between the merge and the upload. */
 const DRIVE_ROUNDS = 3;
+
+/** How to get the last good version back (#78). */
+export const DRIVE_RESTORE_HINT =
+  'Poslední nepoškozenou verzi obnovíte na drive.google.com: u souboru zvolte Informace o souboru → Spravovat verze, nejnovější nepoškozenou verzi stáhněte a nahrajte zpět („Nahrát novou verzi“). Nebo projekt uložte jinam přes Soubor → Uložit jako.';
+/** A delivery to a damaged Drive file is tried again after this long (only its version is read meanwhile). */
+const DRIVE_DAMAGED_RETRY_MS = 5 * 60_000;
+
+/**
+ * The Drive file holds no project (cut short, emptied, another program's content – #78): nothing on
+ * the device is replaced by it and it is never replaced automatically – unsent changes wait.
+ */
+export class DriveDamaged extends Refused {
+  constructor(when: 'open' | 'deliver') {
+    super(
+      when === 'open'
+        ? `Soubor projektu na Google Disku není platný projekt (je poškozený, useknutý nebo prázdný). Projekt se neotevřel a verze v tomto zařízení zůstala beze změny. ${DRIVE_RESTORE_HINT}`
+        : `Soubor projektu na Google Disku není platný projekt (je poškozený, useknutý nebo prázdný) – nic se do něj nezapisuje, změny zůstávají v tomto zařízení. ${DRIVE_RESTORE_HINT}`,
+      DRIVE_DAMAGED_RETRY_MS,
+      'soubor na Google Disku je poškozený – změny čekají v zařízení',
+    );
+  }
+}
+
+/** Drive versions found unreadable in this session (`uid:fileId` -> version): not downloaded again until the version changes. */
+const damagedSeen = new Map<string, string>();
+/** Damaged versions the user was told about (once each). */
+const damagedTold = new Set<string>();
+
+/** Notes what was read from Drive: an unreadable version is remembered (not downloaded again), a readable one forgets it. */
+function noteRemote(uid: string, fileId: string, version: string, readable: boolean) {
+  const k = `${uid}:${fileId}`;
+  if (readable) damagedSeen.delete(k);
+  else if (version) damagedSeen.set(k, version);
+}
+
+/**
+ * Drive's content for a merge or a conflict copy, checked (#78): not a project (damaged, emptied) ->
+ * DriveDamaged, remembered for its version. `sent` = this device's own upload (always taken).
+ */
+async function readRemote(fileId: string, version: string, io: DriveIO, a: DriveAcc, sent?: string): Promise<string> {
+  if (version && damagedSeen.get(`${a.uid}:${fileId}`) === version) throw new DriveDamaged('deliver');
+  const remote = await io.read(fileId);
+  const ok = (sent !== undefined && remote === sent) || !!tryParse(remote);
+  noteRemote(a.uid, fileId, version, ok);
+  if (!ok) throw new DriveDamaged('deliver');
+  return remote;
+}
 /** The content this device last started uploading to a Drive file (D-082): a timed-out upload Drive carried out is recognised. */
 const driveSentKey = (uid: string, fileId: string) => `sent:drive:${uid}:${fileId}`;
 
@@ -268,10 +315,12 @@ async function deliverDriveRound(
   const sent = (await getDoc(driveSentKey(a.uid, fileId)))?.content;
   // An unreadable base is no base (nothing can be merged against it).
   if (!base?.content || !readable(base.content)) {
-    const remote = sent && remoteVersion ? await io.read(fileId) : undefined;
-    if (remote !== undefined && remote === sent) await putDoc({ key, content: remote, version: remoteVersion });
+    // Read and checked before anything is kept or replaced: an unreadable file (damaged, emptied) is
+    // never replaced automatically – the snapshot waits (#78).
+    const remote = await readRemote(fileId, remoteVersion, io, a, sent);
+    if (sent && remoteVersion && remote === sent) await putDoc({ key, content: remote, version: remoteVersion });
     else {
-      const kept = await keepRemoteAsCopy(fileId, content, remoteVersion, io, a);
+      const kept = await keepRemoteAsCopy(fileId, content, remoteVersion, io, a, remote);
       notes = unionConflicts(await copyNotes(fileId), kept.note ? [kept.note] : undefined) ?? [];
       if (kept.joined) {
         // Conflict lists joined: recorded like a merge (base, device copy, queue), so a failed upload
@@ -284,8 +333,9 @@ async function deliverDriveRound(
       }
     }
   }
-  else if (base.version && remoteVersion && remoteVersion !== base.version) {
-    const remote = await io.read(fileId);
+  // An unknown version (either side) is read too – never uploaded blindly over what Drive has (#78).
+  else if (!base.version || !remoteVersion || remoteVersion !== base.version) {
+    const remote = await readRemote(fileId, remoteVersion, io, a, sent);
     if (sent === remote && remote !== base.content) await putDoc({ key, content: remote, version: remoteVersion });
     else if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
       const snapshot = parse(content);
@@ -538,8 +588,8 @@ function withNotes(content: string, notes: MergeConflict[]): string {
  * version on Drive is kept as a separate project ("konflikt") before this snapshot replaces it –
  * nothing is lost (D-037, decision 2026-11-29). Throws when the copy can't be made (retried later).
  */
-async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO, a: DriveAcc): Promise<{ remote: string; joined?: string; note?: MergeConflict }> {
-  const remote = await io.read(fileId);
+async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: string, io: DriveIO, a: DriveAcc, given?: string): Promise<{ remote: string; joined?: string; note?: MergeConflict }> {
+  const remote = given ?? (await io.read(fileId));
   let rp: Project | null = null;
   try {
     rp = parse(remote);
@@ -1728,6 +1778,20 @@ export class ProjectStore {
 
   /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge). */
   private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc) {
+    await this.deliverDriveMerged(fileId, content, shown, a).catch((e) => {
+      // The open project's file is damaged on Drive (#78): told once per damaged version.
+      if (e instanceof DriveDamaged && shown) {
+        const k = `${a.uid}:${fileId}:${damagedSeen.get(`${a.uid}:${fileId}`) ?? ''}`;
+        if (!damagedTold.has(k)) {
+          damagedTold.add(k);
+          void notify(e.message);
+        }
+      }
+      throw e;
+    });
+  }
+
+  private async deliverDriveMerged(fileId: string, content: string, shown: boolean, a: DriveAcc) {
     await deliverDriveSnapshot(fileId, content, this.driveIO, (snapshot, merged, report) => {
       if (shown && this.loc.kind === 'drive' && this.loc.fileId === fileId) {
         const more = this.host.applyMerged(snapshot, merged) || undefined;
@@ -2017,6 +2081,10 @@ export class ProjectStore {
     const before = await newestOnDevice(fileId, a, write);
     try {
       const r = await (this.driveIO.open ?? readDriveProject)(fileId);
+      // Not a project (damaged, emptied – #78): never the device copy or the base; remembered, so a
+      // delivery doesn't download it again.
+      const damaged = !tryParse(r.content);
+      noteRemote(uid, fileId, r.file.version ?? '', !damaged);
       // Delivery may have run while opening: decide on what is on the device now.
       let now = before.unsent ? await newestOnDevice(fileId, a, write) : before;
       if (!now.known && before.known) now = before; // re-reading failed: what was read before still holds
@@ -2034,6 +2102,8 @@ export class ProjectStore {
         }
       } else if (before.unsent && now.content) {
         content = now.content; // delivered while opening: the device copy is what was uploaded
+      } else if (damaged) {
+        throw new DriveDamaged('open');
       } else if (now.content && (await lostWithoutBase(fileId, now.content, r.content, a))) {
         // A device copy with no base and nothing queued that differs from Drive (storage failed
         // before): kept and sent; delivery keeps Drive's version as a conflict copy first
@@ -2056,7 +2126,8 @@ export class ProjectStore {
       }
       return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write, uid };
     } catch (e) {
-      if (e instanceof DeviceUnreadable) throw e;
+      // Damaged on Drive (#78): not opened from the device copy as if offline.
+      if (e instanceof DeviceUnreadable || e instanceof DriveDamaged) throw e;
       // Gone from Drive (deleted, in the trash): not opened bound to it – unless this device has work not sent yet (shown, kept in the outbox).
       if (e instanceof DriveGone && !before.unsent) throw e;
       // Offline: the newest content on this device now (E2; a delivery may have merged meanwhile).
