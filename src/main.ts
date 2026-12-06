@@ -35,7 +35,7 @@ import { revisionColor } from './types';
 import { CloudController } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { FileDamaged, LOCKED_MSG, NewProjectTarget, noteCopiesSeen, ProjectStore, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
+import { FileDamaged, LOCKED_MSG, NewProjectTarget, noteCopiesSeen, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -334,13 +334,23 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
   readOnly: isReadOnly,
 });
 $('#conflict-status').addEventListener('click', () => conflictPanel.open(true, 'open'));
-$('#notice-show').addEventListener('click', () => conflictPanel.open(true, 'open'));
+// A message naming a conflict copy shows the whole list (a copy may be resolved already, #29).
+$('#notice-show').addEventListener('click', () => conflictPanel.open(true, noticeFilter));
 $('#notice-close').addEventListener('click', () => hideNotice());
 
 /** The message after a merge as a bar (D-064): with conflicts it stays until closed, else 8 s. */
 let noticeTimer = 0;
-function showNotice(text: string, conflicts: number) {
+let noticeFilter: 'open' | 'all' = 'open';
+function showNotice(text: string, conflicts: number, copies = 0) {
+  // A message that stays (conflicts, a conflict copy) still showing: a passing one is added to it,
+  // never replaces it (#29: e.g. a copy told on opening, then a merge without conflicts).
+  if (!conflicts && !$('#notice').hidden && !$('#notice-show').hidden) {
+    const prev = $('#notice-text').textContent ?? '';
+    requestAnimationFrame(() => ($('#notice-text').textContent = `${prev} ${text}`));
+    return;
+  }
   clearTimeout(noticeTimer);
+  noticeFilter = copies ? 'all' : 'open';
   $('#notice-show').hidden = conflicts === 0;
   $('#notice').hidden = false;
   // Set after showing it, so screen readers announce it.
@@ -492,7 +502,7 @@ const store: ProjectStore = new ProjectStore({
   },
   // Its name and content: the store records the copy in the project's conflict list (#29).
   saveConflictCopy: async (p, why) => (await saveConflictCopyFile(p, why ?? 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')) ?? false,
-  mergeNotice: (text, conflicts) => showNotice(text, conflicts),
+  mergeNotice: (text, conflicts, copies) => showNotice(text, conflicts, copies),
   // The owner's file now holds this content: the shared project may count it as synchronised (F6b).
   fileWritten: (loc, content) => cloud.noteFile(loc, content),
   // The project file is damaged (#27): replaced only when the user agrees, after a copy is kept.
@@ -1849,6 +1859,9 @@ try {
 } catch {
   /* ignore */
 }
+
+// Conflict copies other devices make from now on are told when first seen here (#29).
+void startCopyLog();
 
 // The sample is shown until a project is restored / opened (it is not saved anywhere).
 {

@@ -402,6 +402,13 @@ eq('notice: an image only on this device -> never "nothing was lost"', [/nic se 
   const tr = clone(base);
   tl.blocks[1].text = 'Petr sedí u okna. Čeká na Janu.';
   tr.blocks[1].text = 'Petr sedí u okna. Čeká na vlak.';
+  const ls = clone(base);
+  ls.blocks[1].text = 'Petr sedí u okna. Čeká pořád.';
+  ls.blocks[1].synopsis = 'Nová synopse.';
+  const both = merge3(base, ls, rd, { now: NOW });
+  eq('#29 merge3: text and synopsis of one deleted block – 2 records, 1 block', [both.report.total, both.report.lostEdits, both.report.lostBlocks], [2, 2, 1]);
+  const tb = mergeNotice('drive', both.report.total, 0, { lostEdits: both.report.lostEdits, lostBlocks: both.report.lostBlocks, marked: both.report.marked });
+  eq('#29 notice: … told as one block, nothing "kept as yours"', [/Blok, který jste upravili/.test(tb), /2 bloky/.test(tb), /zůstala vaše verze/.test(tb)], [true, false, false]);
   eq('#29 merge3: a text conflict is marked', merge3(base, tl, tr, { now: NOW }).report.marked, 1);
 }
 {

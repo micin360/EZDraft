@@ -31,7 +31,7 @@ import {
 import { DriveAuthError } from './cloud/auth';
 import { workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
-import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc } from './local/db';
+import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, updateDoc } from './local/db';
 import { NotReady, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
@@ -66,8 +66,8 @@ export interface StoreHost {
    * many new conflicts that second merge found (and stores what they keep on the device only).
    */
   applyMerged(snapshot: Project, merged: Project): MergeReport | void;
-  /** Shows the message after a merge (D-064: a bar that stays); without it a dialog. */
-  mergeNotice?(text: string, conflicts: number): void;
+  /** Shows the message after a merge (D-064: a bar that stays); without it a dialog. `copies`: conflict copies it names (#29). */
+  mergeNotice?(text: string, conflicts: number, copies?: number): void;
   /**
    * Keeps a whole version as its own project (a conflict copy); false = could not. Its name and the
    * content written: the copy is recorded in the project's conflict list (#29).
@@ -413,68 +413,69 @@ export async function storeDeviceOnly(report: MergeReport): Promise<void> {
 /** The conflict copies this device knows (#29): announced here or made here – each told once. */
 const SEEN_KEY = 'cseen';
 const SEEN_MAX = 2000;
-let seenChain: Promise<unknown> = Promise.resolve();
 
-/** The device's known copies; none kept yet -> started now (older records are never announced). null = storage unusable. */
-async function readSeen(): Promise<SeenCopies | null> {
-  let row: { content?: string } | undefined;
-  try {
-    row = await db.docs.get(SEEN_KEY);
-  } catch {
-    return null;
-  }
+function parseSeen(row: { content?: string } | undefined): SeenCopies | null {
   try {
     const v = row?.content ? (JSON.parse(row.content) as { since?: unknown; ids?: unknown }) : null;
     if (v && typeof v.since === 'string' && Array.isArray(v.ids)) return { since: v.since, ids: v.ids.filter((x): x is string => typeof x === 'string') };
   } catch {
     /* unreadable: started again */
   }
-  const fresh: SeenCopies = { since: new Date().toISOString(), ids: [] };
-  return (await putDoc({ key: SEEN_KEY, content: JSON.stringify(fresh) })) ? fresh : null;
+  return null;
 }
 
-/** Runs one step on the known copies at a time (two windows' steps never lose each other's ids). */
-function withSeen<T>(step: (s: SeenCopies | null) => Promise<T>): Promise<T> {
-  const run = seenChain.then(async () => step(await readSeen()));
-  seenChain = run.catch(() => undefined);
-  return run;
+/**
+ * Reads the known copies and adds `ids`, in ONE transaction (another window's ids are never lost);
+ * none kept yet -> started now (older records are never announced). null = storage unusable.
+ */
+async function updateSeen(ids: string[] = []): Promise<SeenCopies | null> {
+  let out: SeenCopies | null = null;
+  const ok = await updateDoc(SEEN_KEY, (old) => {
+    const s = parseSeen(old) ?? { since: new Date().toISOString(), ids: [] };
+    const add = ids.filter((id) => !s.ids.includes(id));
+    out = add.length ? { since: s.since, ids: [...s.ids, ...add].slice(-SEEN_MAX) } : s;
+    return { content: JSON.stringify(out) };
+  });
+  return ok ? out : null;
 }
 
-async function addSeen(s: SeenCopies, ids: string[]): Promise<void> {
-  const add = ids.filter((id) => !s.ids.includes(id));
-  if (!add.length) return;
-  s.ids = [...s.ids, ...add].slice(-SEEN_MAX);
-  await putDoc({ key: SEEN_KEY, content: JSON.stringify(s) });
+/** Starts keeping known copies (at the app's start): a copy another device makes from now on is told when it is first seen. */
+export function startCopyLog(): Promise<void> {
+  return updateSeen().then(() => undefined);
 }
 
 /** Conflict copies made or announced on this device (#29): never announced (again) here. */
 export function noteCopiesSeen(copies: MergeConflict[]): Promise<void> {
   if (!copies.length) return Promise.resolve();
-  return withSeen(async (s) => {
-    if (s) await addSeen(s, copies.map((c) => c.id));
-  }).catch(() => undefined);
+  return updateSeen(copies.map((c) => c.id)).then(() => undefined);
 }
 
-/** Of the copies a merge brought, the ones not yet announced here – known from now on. Storage unusable: all (never hidden). */
-function takeMergedCopies(copies: MergeConflict[]): Promise<MergeConflict[]> {
-  if (!copies.length) return Promise.resolve([]);
-  return withSeen(async (s) => {
-    if (!s) return copies;
-    const known = new Set(s.ids);
-    const fresh = copies.filter((c) => !known.has(c.id));
-    await addSeen(s, fresh.map((c) => c.id));
-    return fresh;
-  }).catch(() => copies);
+/**
+ * Of the copies a merge brought, the ones not yet announced here – known from now on, if still
+ * shown (`still`). Storage unusable: all (never hidden).
+ */
+async function takeMergedCopies(copies: MergeConflict[], still: () => boolean): Promise<MergeConflict[]> {
+  if (!copies.length) return [];
+  const s = await updateSeen();
+  if (!s) return still() ? copies : [];
+  const known = new Set(s.ids);
+  const fresh = copies.filter((c) => !known.has(c.id));
+  if (!still()) return [];
+  await updateSeen(fresh.map((c) => c.id));
+  return fresh;
 }
 
-/** Copies in an opened project this device doesn't know yet (#29) – known from now on. Storage unusable: none (never announced repeatedly). */
-export function takeUnseenCopies(p: Project): Promise<MergeConflict[]> {
-  return withSeen(async (s) => {
-    if (!s) return [];
-    const fresh = unseenCopies(p.mergeConflicts, s);
-    await addSeen(s, fresh.map((c) => c.id));
-    return fresh;
-  }).catch(() => []);
+/**
+ * Copies in an opened project this device doesn't know yet (#29) – known from now on, if it is still
+ * open (`still`). Storage unusable: none (never announced repeatedly).
+ */
+export async function takeUnseenCopies(p: Project, still: () => boolean = () => true): Promise<MergeConflict[]> {
+  const s = await updateSeen();
+  if (!s) return [];
+  const fresh = unseenCopies(p.mergeConflicts, s);
+  if (!fresh.length || !still()) return [];
+  await updateSeen(fresh.map((c) => c.id));
+  return fresh;
 }
 
 /** The name of a conflict copy as created on Drive (createDriveProject's `name`), else the one asked for. */
@@ -1366,7 +1367,7 @@ export class ProjectStore {
         if (res.report.total || more?.total || (res.report.copies.length && !sameWork(snapshot, toWrite))) this.notice('file', res.report.total + (more?.total ?? 0), copied ? 0 : res.report.deviceOnly.length, ProjectStore.detail(res.report, more));
         else void noteCopiesSeen(res.report.copies);
       }
-      toWrite = this.recordCopies(toWrite, made);
+      toWrite = this.recordCopies(toWrite, made, dir, file);
       const text = JSON.stringify(toWrite);
       const out = await localWrite(dir, file, text, { kind: 'damaged', ...d.token, label: copyLabel() });
       const why = outcomeError(out);
@@ -1579,7 +1580,7 @@ export class ProjectStore {
           }
         }
         // Copies made in this round not yet in the project (no merge shown them): recorded and shown.
-        toWrite = this.recordCopies(toWrite, made);
+        toWrite = this.recordCopies(toWrite, made, dir, file);
         // Written only if the file is still as decided – another program or app instance may have
         // written meanwhile (#52, #69). Changed -> decided (merged) again; still changing -> later.
         const text = JSON.stringify(toWrite);
@@ -1622,10 +1623,14 @@ export class ProjectStore {
     return out;
   }
 
-  /** The copies' records into the project to write, shown by the host too (the next save keeps them). */
-  private recordCopies(p: Project, made: MergeConflict[]): Project {
+  /**
+   * The copies' records into the project to write, shown by the host too when it still shows that
+   * file (the next save keeps them; another project shown meanwhile never gets them).
+   */
+  private recordCopies(p: Project, made: MergeConflict[], dir: string, file: string): Project {
     if (!made.length) return p;
     const out = ProjectStore.withCopies(p, made);
+    if (this.loc.kind !== 'local' || this.loc.dir !== dir || this.loc.file !== file) return out;
     const more = this.host.applyMerged(p, out) || undefined;
     if (more?.deviceOnly.length) void storeDeviceOnly(more).catch(() => undefined);
     return out;
@@ -1637,17 +1642,21 @@ export class ProjectStore {
    */
   private notice(where: 'file' | 'drive', conflicts: number, deviceOnly: number, d: NoticeDetail = {}) {
     const show = (copies: MergeConflict[]) => {
-      const text = mergeNotice(where, conflicts, deviceOnly, { ...d, copies });
-      if (this.host.mergeNotice) this.host.mergeNotice(text, conflicts + copies.length);
+      const text = mergeNotice(where, conflicts, deviceOnly, { ...d, copies, hadCopies: !!d.copies?.length });
+      if (this.host.mergeNotice) this.host.mergeNotice(text, conflicts + copies.length, copies.length);
       else void notify(text);
     };
-    if (!d.copies?.length) show([]);
-    else void takeMergedCopies(d.copies).then(show);
+    if (!d.copies?.length) return show([]);
+    // Told about the project shown when it merged – another one shown meanwhile: not told there.
+    const loc = this.loc;
+    void takeMergedCopies(d.copies, () => this.loc === loc).then((copies) => {
+      if (this.loc === loc) show(copies);
+    });
   }
 
   /** The details of a merge's message: the first merge's copies (a second merge finds them again), both merges' counts. */
   private static detail(report: MergeReport | undefined, more: MergeReport | undefined): NoticeDetail {
-    return { copies: report?.copies ?? [], lostEdits: (report?.lostEdits ?? 0) + (more?.lostEdits ?? 0), marked: (report?.marked ?? 0) + (more?.marked ?? 0) };
+    return { copies: report?.copies ?? [], lostEdits: (report?.lostEdits ?? 0) + (more?.lostEdits ?? 0), lostBlocks: (report?.lostBlocks ?? 0) + (more?.lostBlocks ?? 0), marked: (report?.marked ?? 0) + (more?.marked ?? 0) };
   }
 
   /**
@@ -1659,10 +1668,11 @@ export class ProjectStore {
     if (this.loc.kind !== 'drive' && this.loc.kind !== 'local') return;
     if (!(p.mergeConflicts ?? []).some((c) => c.kind === 'copy')) return;
     const loc = this.loc;
-    const copies = await takeUnseenCopies(p);
-    if (!copies.length || this.loc !== loc) return;
+    // Known from now on only when told (another project opened meanwhile: told when this one is opened again).
+    const copies = await takeUnseenCopies(p, () => this.loc === loc);
+    if (!copies.length) return;
     const text = copySentence(copies);
-    if (this.host.mergeNotice) this.host.mergeNotice(text, copies.length);
+    if (this.host.mergeNotice) this.host.mergeNotice(text, copies.length, copies.length);
     else void notify(text);
   }
 

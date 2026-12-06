@@ -180,10 +180,14 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
 export interface NoticeDetail {
   /** Conflict copies another device made, new here (MergeReport.copies). */
   copies?: MergeConflict[];
-  /** Of the conflicts: elements edited here that the other version deleted (MergeReport.lostEdits). */
+  /** Of the conflicts: records of elements edited here that the other version deleted (MergeReport.lostEdits). */
   lostEdits?: number;
+  /** How many elements those are (MergeReport.lostBlocks); default = lostEdits. */
+  lostBlocks?: number;
   /** Of the conflicts: texts with the other version in a marker (MergeReport.marked). */
   marked?: number;
+  /** The merge brought copies this device was already told about: never "nothing was lost" (#29). */
+  hadCopies?: boolean;
 }
 
 /**
@@ -195,7 +199,7 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
   const head =
     where === 'file' ? 'Soubor projektu mezitím změnil jiný program nebo zařízení.' : 'Projekt na Google Disku mezitím upravilo jiné zařízení.';
   const copies = copySentence(d.copies ?? []);
-  if (!conflicts) return `${head} ${copies || 'Obě verze byly sloučeny – nic se neztratilo.'}`;
+  if (!conflicts) return `${head} ${copies || (d.hadCopies ? 'Obě verze byly sloučeny.' : 'Obě verze byly sloučeny – nic se neztratilo.')}`;
   const lost = Math.min(Math.max(d.lostEdits ?? 0, 0), conflicts);
   const kept = conflicts - lost;
   const parts: string[] = [head];
@@ -206,15 +210,16 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
     parts.push(`Sloučení nebylo ${at} jednoznačné: zůstala vaše verze, druhou najdete v seznamu konfliktů${marker}.`);
   }
   if (lost) {
+    const blocks = Math.min(Math.max(d.lostBlocks ?? lost, 1), lost);
     parts.push(
-      lost === 1
+      blocks === 1
         ? 'Blok, který jste upravili, druhá verze smazala: zůstal smazaný, váš upravený text najdete v seznamu konfliktů.'
-        : `${lost} ${lost < 5 ? 'bloky, které jste upravili, druhá verze smazala: zůstaly smazané' : 'bloků, které jste upravili, druhá verze smazala: zůstaly smazané'}, váš upravený text najdete v seznamu konfliktů.`,
+        : `${blocks} ${blocks < 5 ? 'bloky, které jste upravili, druhá verze smazala: zůstaly smazané' : 'bloků, které jste upravili, druhá verze smazala: zůstaly smazané'}, váš upravený text najdete v seznamu konfliktů.`,
     );
   }
   if (copies) parts.push(copies);
   if (deviceOnly) parts.push('Druhá verze obrázku je uložená jen v tomto zařízení.');
-  else if (!copies) parts.push('Nic se neztratilo, ale zkontrolujte to.');
+  else if (!copies && !d.hadCopies) parts.push('Nic se neztratilo, ale zkontrolujte to.');
   return parts.join(' ');
 }
 
@@ -233,8 +238,10 @@ export interface MergeReport {
    * #29): another device kept a version as its own project – what this merge drops may be only there.
    */
   copies: MergeConflict[];
-  /** Of `found`: elements edited here that the other side deleted (they stay deleted, #29). */
+  /** Of `found`: records of elements edited here that the other side deleted (they stay deleted, #29). */
   lostEdits: number;
+  /** How many elements those records are (text and synopsis of one element = one). */
+  lostBlocks: number;
   /** Of `found`: texts whose other version is in a marker. */
   marked: number;
 }
@@ -396,7 +403,9 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   // Conflict copies another device made, new here (#29): in neither the base nor the local list.
   const had = new Set([...(base.mergeConflicts ?? []), ...(local.mergeConflicts ?? [])].map((c) => c.id));
   report.copies = (merged.mergeConflicts ?? []).filter((c) => c.kind === 'copy' && c.state !== 'gone' && !had.has(c.id));
-  report.lostEdits = report.found.filter((c) => c.place?.col === 'blocks' && lostHere.has(c.place.item)).length;
+  const lostRecs = report.found.filter((c) => c.place?.col === 'blocks' && lostHere.has(c.place.item));
+  report.lostEdits = lostRecs.length;
+  report.lostBlocks = new Set(lostRecs.map((c) => c.place!.item)).size;
   merged.rev = {
     updatedAt: Date.now(),
     version: Math.max(local.rev?.version ?? 0, remote.rev?.version ?? 0) + 1,
@@ -451,7 +460,7 @@ function recordConflicts(p: Project, cands: Candidate[], opts: MergeOptions, kno
     });
   }
   if (records.length) addConflicts(p, records);
-  return { found: records, total: all.length, deviceOnly, overflow: over.some((r) => r.kind !== 'text'), copies: [], lostEdits: 0, marked: all.filter((r) => r.kind === 'text').length };
+  return { found: records, total: all.length, deviceOnly, overflow: over.some((r) => r.kind !== 'text'), copies: [], lostEdits: 0, lostBlocks: 0, marked: all.filter((r) => r.kind === 'text').length };
 }
 
 /** Content equality of two projects (ignores the revision stamp). */
