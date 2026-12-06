@@ -36,9 +36,12 @@ export interface Transport {
   send(update: Uint8Array): void;
   presence(p: PresenceInfo): void;
   stop(): Promise<void>;
-  /** Outbox transports: local updates go to the sync queue, which delivers them with sendBatch. */
+  /**
+   * Outbox transports: local updates go to the sync queue, which delivers them with sendBatch. A transport
+   * that writes in several steps reports the ids complete with each confirmed step (`onCommitted`).
+   */
   readonly queued?: boolean;
-  sendBatch?(items: { id: string; update: Uint8Array }[]): Promise<void>;
+  sendBatch?(items: { id: string; update: Uint8Array }[], onCommitted?: (ids: string[]) => Promise<void> | void): Promise<void>;
 }
 
 /**
