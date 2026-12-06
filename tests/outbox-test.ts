@@ -4,7 +4,7 @@
 // copy `y:<pid>` written by two windows keeps the edits of both.
 import './offline-setup';
 import * as Y from 'yjs';
-import { NotReady, SyncQueue } from '../src/local/syncqueue';
+import { NotReady, Refused, SyncQueue } from '../src/local/syncqueue';
 import { CollabSession, yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { REMOTE_ORIGIN, SyncEngine } from '../src/cloud/engine';
 import { connectivity } from '../src/local/connectivity';
@@ -534,6 +534,42 @@ const ev = { remote() {}, peers() {}, status() {} };
   await wait(100);
   eq('backoff per target: another target delivered, the failed one not tried again before its backoff', [after, triesA, got], [1, 1, ['gate-b']]);
   await db.sync_queue.where('key').anyOf('gate-a', 'gate-b').delete();
+}
+
+// #78: a handler's lasting refusal (a damaged Drive file): online, nothing removed, its own retry
+// delay, the target named in the status; gone after a delivery or when its items are discarded
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let refuse = true;
+  let tries = 0;
+  q.register('drive-save', async (items) => {
+    if (items[0].key !== 'ref-a') throw new NotReady('jiný test');
+    tries++;
+    if (refuse) throw new Refused('Soubor je poškozený – podrobnosti.', 300_000, 'soubor je poškozený');
+  });
+  type St = { refused: { kind: string; key: string; short: string; detail: string } | null; online: boolean; lastError: string | null };
+  let st: St | null = null;
+  q.subscribe((x) => (st = x as St));
+  const now = () => st as unknown as St;
+  await wait(600);
+  await db.sync_queue.add({ kind: 'drive-save', key: 'ref-a', payload: 'A', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  const row = (await db.sync_queue.where('key').equals('ref-a').toArray())[0];
+  eq('#78 refused: kept (attempt counted), online, named with its short text and detail', [row?.attempts, now().online, now().refused, now().lastError], [1, true, { kind: 'drive-save', key: 'ref-a', short: 'soubor je poškozený', detail: 'Soubor je poškozený – podrobnosti.' }, 'Soubor je poškozený – podrobnosti.']);
+  await wait(300);
+  eq('#78 refused: not retried before its delay by a scheduled pass', tries, 1);
+  refuse = false;
+  q.flushSoon();
+  await until(async () => (await db.sync_queue.where('key').equals('ref-a').count()) === 0);
+  await wait(20);
+  eq('#78 refused, then delivered: the refusal is gone', now().refused, null);
+  refuse = true;
+  await db.sync_queue.add({ kind: 'drive-save', key: 'ref-a', payload: 'B', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  eq('#78 refused again: named', now().refused?.key, 'ref-a');
+  await q.discard('drive-save', 'ref-a');
+  eq('#78 refused, then discarded: the refusal is gone', now().refused, null);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

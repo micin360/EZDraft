@@ -1598,6 +1598,54 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await syncQueue.enqueue('drive-save', 'dBv', mine, true);
   for (let k = 0; k < 5 && (await outbox('dBv')).length; k++) await syncQueue.flush();
   eq('#78 unknown base version, Drive = base: uploaded as before', [mineUp(uploads[uploads.length - 1], false), await outbox('dBv')], [true, []]);
+  // #78: „Zahodit“ unsent changes of a damaged file – exactly what was shown, kept as a discarded version
+  {
+    uploads.length = 0;
+    const F = 'dX78';
+    await putDoc({ key: `base:drive:uT:${F}`, content: base, version: '1', updatedAt: 1000 });
+    onDrive = '{"blocks":[';
+    version = '40';
+    const other = JSON.stringify(projectNamed('Jiný účet', 'cizí'));
+    await syncQueue.enqueue('drive-save', F, other, true, 'uX');
+    await syncQueue.enqueue('drive-save', F, mine, true, 'uT');
+    await putDoc({ key: `cache:drive:uT:${F}`, content: mine });
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const list = await qz.unsentDamaged();
+    const u = list.find((x) => x.fileId === F);
+    eq('#78 discard: the damaged file is offered with my newest content', [!!u, u?.content === mine, u?.count], [true, true, 1]);
+    // something new saved after it was shown: nothing dropped
+    await syncQueue.enqueue('drive-save', F, mine.replace('Neodeslaná úprava.', 'Ještě novější.'), true, 'uT');
+    eq('#78 discard: changed since shown – nothing dropped', [await qz.discardDamaged(u!.token), (await outbox(F)).length], ['changed', 2]);
+    const u2 = (await qz.unsentDamaged()).find((x) => x.fileId === F)!;
+    // restored on Drive meanwhile: nothing dropped, delivered as usual
+    onDrive = remote;
+    version = '41';
+    eq('#78 discard: Drive repaired – nothing dropped', [await qz.discardDamaged(u2.token), (await syncQueue.pendingFor('drive-save', F, 'uT')).length], ['repaired', 1]);
+    onDrive = 'x';
+    version = '42';
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const u3 = (await qz.unsentDamaged()).find((x) => x.fileId === F)!;
+    const before = Date.now();
+    eq('#78 discard: dropped', await qz.discardDamaged(u3.token), 'discarded');
+    const dropped = (await qz.listDropped()).filter((d) => d.fileId === F);
+    eq('#78 discard: my items gone, the other account’s stay, copy = base, base kept, no sent note, the version kept', [
+      (await syncQueue.pendingFor('drive-save', F, 'uT')).length,
+      (await syncQueue.pendingFor('drive-save', F, 'uX')).length,
+      (await getDoc(`cache:drive:uT:${F}`))?.content === base,
+      (await getDoc(`base:drive:uT:${F}`))?.version,
+      (await getDoc(`sent:drive:uT:${F}`)) ?? null,
+      dropped.length,
+      (await qz.droppedContent(dropped[0]?.key ?? '')) === u3.content,
+      (await qz.droppedAt(F)) >= before,
+    ], [0, 1, true, '1', null, 1, true, true]);
+    // nothing comes back: delivery uploads nothing, opening doesn't queue the copy again
+    uploads.length = 0;
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const err = await qz.openDrive(F).then(() => null, (e) => e);
+    eq('#78 discard: nothing comes back (no upload, opening the damaged file refused, nothing queued)', [uploads.length, err instanceof DriveDamaged, (await syncQueue.pendingFor('drive-save', F, 'uT')).length, (await qz.unsentDamaged()).some((x) => x.fileId === F)], [0, true, 0, false]);
+    eq('#78 discard: deleting a discarded version – only the one shown', [await qz.deleteDropped(dropped[0].key, dropped[0].at + 1), await qz.deleteDropped(dropped[0].key, dropped[0].at), (await qz.listDropped()).some((d) => d.fileId === F)], [false, true, false]);
+    await syncQueue.discard('drive-save', F);
+  }
   offQ();
   onDrive = remote;
 

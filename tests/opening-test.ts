@@ -581,6 +581,21 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await B.fire();
   eq('D1e: the backup is now an unsaved project without a file (stays in the Hub until saved)', [locOf(slot(B)), slot(B)?.dirty, texts(slot(B)?.project)], ['memory', true, ['původní', 'jen v záloze']]);
 }
+// #78: a backup from before its unsent changes were discarded (damaged file on Drive): restored offline
+// it is opened unsaved – never bound to the file (it would queue the discarded changes again)
+{
+  onDrive('dQ78', proj('Q78', 'původní'));
+  await crashedWith('Q78', 'dQ78', 'zahozené v záloze');
+  const at = Date.now() + 1000;
+  await db.docs.put({ key: `dropped:drive:uT:dQ78:${at}`, content: JSON.stringify(proj('Q78', 'zahozeno')), info: { fileId: 'dQ78', title: 'Q78' }, updatedAt: at });
+  driveOffline = true;
+  const B = win('Q78b');
+  const res = await B.opener.restoreLast();
+  await wait(0);
+  driveOffline = false;
+  eq('#78 backup after a discard: opened unsaved, nothing queued, says why', [res.r, B.store.loc.kind, (await queued('dQ78')).length, res.note], [true, 'memory', 0, detachedMessage('discarded', 'dQ78')]);
+  await db.docs.delete(`dropped:drive:uT:dQ78:${at}`);
+}
 // D-080: a Drive project's backup carries its account; restored under another one (or none) it is opened
 // unsaved – never bound to the file, its copy or the outbox of the account signed in now.
 {
