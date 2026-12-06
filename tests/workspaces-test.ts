@@ -5,6 +5,7 @@ import './offline-setup';
 import {
   applyTools,
   escPanel,
+  scrollEdges,
   barVisible,
   historyOwner,
   isWorkspaceId,
@@ -394,6 +395,21 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   const ctl = readProjectFile('src/cloud/controller.ts');
   const sn = readProjectFile('src/scriptnotes.ts');
   eq('Enter never cancels: the shared link opens, the note saves', [/if \(e\.key !== 'Enter' \|\| e\.isComposing\) return;\s*e\.preventDefault\(\);\s*go\.click\(\);/.test(ctl), /cancel\.type = 'button'/.test(ctl), /<button type="button" class="btn" value="cancel">Zrušit<\/button>/.test(sn)], [true, true, true]);
+}
+
+// The scrolled context bar fades the edges that hide tools.
+eq('scrollEdges: start, middle, end, nothing to scroll', [scrollEdges(0, 300, 600), scrollEdges(150, 300, 600), scrollEdges(300, 300, 600), scrollEdges(0, 300, 300), scrollEdges(0.5, 300, 300.6)], [
+  { start: false, end: true },
+  { start: true, end: true },
+  { start: true, end: false },
+  { start: false, end: false },
+  { start: false, end: false },
+]);
+{
+  const m = readProjectFile('src/main.ts');
+  eq('main.ts: an unhandled Ctrl+wheel never zooms the page; the bar fades its hidden edges', [/if \(\(e\.ctrlKey \|\| e\.metaKey\) && !e\.defaultPrevented\) e\.preventDefault\(\);/.test(m), /bar\.classList\.toggle\('fade-end', s\.end\)/.test(m)], [true, true]);
+  const bb = readProjectFile('src/beatboard.ts');
+  eq('beatboard.ts follows a scale set in another window, not its own writes', /onSetting\('timelineZoom', \(\) => \{\s*if \(!this\.ownZoom && this\.mode === 'timeline'\) this\.renderMain\(\);/.test(bb), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

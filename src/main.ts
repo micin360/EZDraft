@@ -3,7 +3,7 @@ import { applyIcons, setIcon } from './icons';
 import { initTheme } from './theme';
 import { getSetting, setSetting, type SettingKey } from './settings';
 import { attachPinch } from './contentzoom';
-import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
+import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
@@ -1643,6 +1643,7 @@ function showView(v: View) {
   $('#sidebar').hidden = !sidebarOnScreen(layout);
   applyScenePanel(layout);
   applyWorkspaceTools(layout);
+  $('#context-bar').scrollLeft = 0; // another workspace's tools start at the beginning
   updateWorkspaceStatus();
   bibleView.setVisible(v === 'bible');
   stripboard.setVisible(v === 'schedule');
@@ -1857,6 +1858,37 @@ const stepZoom = (delta: number) => setZoom(Math.round((zoom + delta) * 10) / 10
  * Two fingers (or a touchpad pinch / Ctrl+wheel) zoom the content of the workspaces that have no zoom of
  * their own; the bars and panels keep their size. Remembered per workspace on the device.
  */
+// A pinch / Ctrl+wheel nobody handled (the bars, Bible, Natáčení, Rozpočet, Export) must not zoom the
+// whole page in a browser either (D-089: the page never zooms; Tauri has its zoom shortcuts off).
+window.addEventListener(
+  'wheel',
+  (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.defaultPrevented) e.preventDefault();
+  },
+  { passive: false },
+);
+// Safari's own pinch on a trackpad / touch screen arrives as gesture events.
+document.addEventListener('gesturestart', (e) => e.preventDefault());
+
+/** The context bar scrolls on a narrow window: faded edges show where tools are hidden. */
+{
+  const bar = $('#context-bar');
+  let raf = 0;
+  const update = () => {
+    raf = 0;
+    const s = scrollEdges(bar.scrollLeft, bar.clientWidth, bar.scrollWidth);
+    bar.classList.toggle('fade-start', s.start);
+    bar.classList.toggle('fade-end', s.end);
+  };
+  const later = () => {
+    if (!raf) raf = requestAnimationFrame(update);
+  };
+  bar.addEventListener('scroll', later, { passive: true });
+  window.addEventListener('resize', later);
+  new MutationObserver(later).observe(bar, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
+  later();
+}
+
 const CONTENT_ZOOM: { el: HTMLElement | null; key: SettingKey & `zoom${string}` }[] = [
   { el: document.querySelector<HTMLElement>('#board-view'), key: 'zoomBoard' },
   { el: document.querySelector<HTMLElement>('#beat-view .ab'), key: 'zoomActs' },

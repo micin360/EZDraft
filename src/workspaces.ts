@@ -243,6 +243,14 @@ export async function mayLeave(from: WorkspaceId, to: WorkspaceId, bible: LeaveG
   return bible.confirmLeave();
 }
 
+/**
+ * Which edges of a horizontally scrolled bar hide tools (the context bar on a narrow window or a
+ * tablet): a faded edge says the bar scrolls. 1 px of slack for fractional widths.
+ */
+export function scrollEdges(scrollLeft: number, clientWidth: number, scrollWidth: number): { start: boolean; end: boolean } {
+  return { start: scrollLeft > 1, end: scrollLeft + clientWidth < scrollWidth - 1 };
+}
+
 /** What Esc may close: the element with the focus, as far as the decision needs it (fakes in Node). */
 export interface EscTarget {
   readonly tagName: string;

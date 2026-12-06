@@ -86,6 +86,19 @@
 .bar-ctx::-webkit-scrollbar {
   display: none;
 }
+/* Faded edges where the scrolled bar hides tools (set by main.ts). */
+.bar-ctx.fade-end {
+  -webkit-mask-image: linear-gradient(to right, black calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, black calc(100% - 32px), transparent);
+}
+.bar-ctx.fade-start {
+  -webkit-mask-image: linear-gradient(to left, black calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to left, black calc(100% - 32px), transparent);
+}
+.bar-ctx.fade-start.fade-end {
+  -webkit-mask-image: linear-gradient(to right, transparent, black 32px, black calc(100% - 32px), transparent);
+  mask-image: linear-gradient(to right, transparent, black 32px, black calc(100% - 32px), transparent);
+}
 .bar-ctx > *,
 .bar-ctx .group {
   flex: none;
