@@ -76,7 +76,7 @@ dialog textarea::placeholder {
   display: grid;
   padding: 10px;
   border-radius: 10px;
-  background: var(--ui-bg);
+  background: var(--bg-hover);
 }
 .stat strong {
   font-size: 20px;
@@ -106,7 +106,7 @@ dialog textarea::placeholder {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.stats-table td .bar {
+.stats-table td .stat-bar {
   display: inline-block;
   height: 8px;
   max-width: 60px;

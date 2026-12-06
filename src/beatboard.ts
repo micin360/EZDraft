@@ -22,6 +22,7 @@ import { MenuItem, showContextMenu } from './contextmenu';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
+import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries } from './boardhistory';
 import {
   actIndexAt,
@@ -177,6 +178,7 @@ export class BeatBoard {
       },
     });
     main.append(this.timelineHost, this.actsHost, this.canvas.el);
+    this.attachTimelinePinch();
     this.inspector = h('aside', 'bb-inspector');
     this.inspector.setAttribute('aria-label', 'Vlastnosti');
     this.buildSheet();
@@ -549,9 +551,25 @@ export class BeatBoard {
   }
 
   private zoomBy(f: number, anchorX?: number) {
+    this.zoomTo(this.zoom() * f, anchorX);
+  }
+
+  /** Two fingers on the timeline scale its time axis (D-088); the base is taken when the pinch starts. */
+  private pinchBase = 1;
+  private attachTimelinePinch() {
+    attachPinch(this.timelineHost, {
+      get: () => {
+        this.pinchBase = this.zoom();
+        return 1;
+      },
+      set: (f, x) => this.zoomTo(this.pinchBase * f, this.scroll ? x - this.scroll.getBoundingClientRect().left : undefined),
+    });
+  }
+
+  private zoomTo(z: number, anchorX?: number) {
     const sc = this.scroll;
     const z0 = this.zoom();
-    const z1 = clamp(z0 * f, MIN_ZOOM, MAX_ZOOM);
+    const z1 = clamp(z, MIN_ZOOM, MAX_ZOOM);
     const ax = anchorX ?? (sc ? sc.clientWidth / 2 : 0);
     const t = sc ? (sc.scrollLeft + ax - HEAD_W) / z0 : 0;
     this.data.view.zoom = z1;

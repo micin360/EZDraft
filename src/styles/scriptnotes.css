@@ -43,9 +43,21 @@
   cursor: pointer;
 }
 .sn-chip[aria-pressed='true'] {
-  background: var(--tag);
+  /* The tag colour is the user's choice: as a frame and a dot, never under the text (contrast, #85). */
+  background: var(--accent-weak);
   border-color: var(--tag);
-  color: var(--on-solid);
+  box-shadow: inset 0 0 0 1px var(--tag);
+  color: var(--text-1);
+}
+.sn-chip::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--tag, transparent);
+  vertical-align: 0;
 }
 .sn-filters input,
 .sn-filters select {
@@ -108,7 +120,7 @@
 }
 .sn-tag {
   font-weight: 700;
-  color: var(--tag);
+  color: var(--text-2);
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
@@ -198,6 +210,15 @@
   flex-wrap: wrap;
   gap: 6px;
   margin: 10px 0 12px;
+}
+.sn-tag::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--tag);
 }
 .sn-tag-rows {
   display: grid;

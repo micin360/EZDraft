@@ -4,6 +4,8 @@
  * A value that can't be stored still applies until the app closes (cache); `setSetting` says so.
  */
 
+import { parseZoom } from './contentzoom';
+
 /** What happens to „Vybrat“ on the canvas when the canvas is left. */
 export type SelectLeave = 'ask' | 'off' | 'keep';
 /** The inspector's bottom sheet in a narrow window (D-068): its height when it opens. */
@@ -24,6 +26,8 @@ const oneOf =
   (raw: string): T | undefined =>
     (vals as string[]).includes(raw) ? (raw as T) : undefined;
 
+/** A workspace's content zoom (D-088): remembered on the device only. */
+const zoom = (key: string) => ({ key, def: 1, parse: parseZoom, write: (v: number) => String(v) }) as Def<number>;
 const panel = (key: string) => ({ key, def: 'open', parse: oneOf<PanelState>('open', 'closed'), write: (v: PanelState) => v }) as Def<PanelState>;
 
 const DEFS = {
@@ -34,6 +38,12 @@ const DEFS = {
   scenePanelEditor: panel('aidraft.scenePanel.editor'),
   scenePanelBoard: panel('aidraft.scenePanel.board'),
   scenePanelBeats: panel('aidraft.scenePanel.beats'),
+  zoomBoard: zoom('aidraft.zoom.board'),
+  zoomActs: zoom('aidraft.zoom.acts'),
+  zoomBible: zoom('aidraft.zoom.bible'),
+  zoomSchedule: zoom('aidraft.zoom.schedule'),
+  zoomBudget: zoom('aidraft.zoom.budget'),
+  zoomExport: zoom('aidraft.zoom.export'),
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,

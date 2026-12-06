@@ -123,6 +123,16 @@
   .bar-ctx {
     padding-block: 2px;
   }
+  /* Small buttons in the panels reach the touch size too (D-088). */
+  .sn-chip,
+  .sn-actions .btn {
+    min-height: var(--ctl-h);
+  }
+  .bd-chip-x,
+  .bb-ins-close {
+    min-width: var(--ctl-h);
+    min-height: var(--ctl-h);
+  }
 }
 #context-bar .ctx-slot,
 #context-bar .ctx-slot > .bb-toolbar,

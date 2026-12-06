@@ -1,7 +1,8 @@
 import './styles.css';
 import { applyIcons, setIcon } from './icons';
 import { initTheme } from './theme';
-import { getSetting, setSetting } from './settings';
+import { getSetting, setSetting, type SettingKey } from './settings';
+import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, panesFor, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
@@ -1639,7 +1640,7 @@ function openStatsDialog() {
       name.textContent = s.name;
       const cues = document.createElement('td');
       const bar = document.createElement('span');
-      bar.className = 'bar';
+      bar.className = 'stat-bar';
       bar.style.width = `${(s.cues / max) * 100}%`;
       cues.append(bar, document.createTextNode(String(s.cues)));
       const w = document.createElement('td');
@@ -1716,6 +1717,37 @@ const stepZoom = (delta: number) => setZoom(Math.round((zoom + delta) * 10) / 10
   editorView.addEventListener('touchcancel', endPinch, { passive: true });
 }
 
+// ------------------------------------------------------------------ content zoom (D-088)
+
+/**
+ * Two fingers (or a touchpad pinch / Ctrl+wheel) zoom the content of the workspaces that have no zoom of
+ * their own; the bars and panels keep their size. Remembered per workspace on the device.
+ */
+const CONTENT_ZOOM: { el: HTMLElement | null; key: SettingKey & `zoom${string}` }[] = [
+  { el: document.querySelector<HTMLElement>('#board-view'), key: 'zoomBoard' },
+  { el: document.querySelector<HTMLElement>('#beat-view .ab'), key: 'zoomActs' },
+  { el: document.querySelector<HTMLElement>('#bible-view'), key: 'zoomBible' },
+  { el: document.querySelector<HTMLElement>('#schedule-view'), key: 'zoomSchedule' },
+  { el: document.querySelector<HTMLElement>('#budget-view'), key: 'zoomBudget' },
+  { el: document.querySelector<HTMLElement>('#export-view'), key: 'zoomExport' },
+];
+for (const { el, key } of CONTENT_ZOOM) {
+  if (!el) continue;
+  let current = getSetting(key);
+  let store = 0;
+  el.style.setProperty('zoom', String(current));
+  attachPinch(el, {
+    get: () => current,
+    set: (z) => {
+      current = z;
+      el.style.setProperty('zoom', String(z));
+      clearTimeout(store);
+      store = window.setTimeout(() => setSetting(key, current), 300);
+    },
+    skip: (t) => !!t.closest('input, textarea, select'),
+  });
+}
+
 // ------------------------------------------------------------------ wiring
 
 /** Buttons that must not steal focus (and the caret) from the editor. */
@@ -1788,6 +1820,11 @@ const actions: Record<string, () => void> = {
 for (const b of Array.from(document.querySelectorAll<HTMLElement>('[data-action]'))) {
   if (b.dataset.keepFocus !== undefined) keepFocus(b);
   b.addEventListener('click', () => actions[b.dataset.action!]?.());
+}
+
+// „Zrušit“ is not a submit button: Enter in a field submits with the primary action (#85), never cancels.
+for (const b of Array.from(document.querySelectorAll<HTMLButtonElement>('[data-dialog-cancel]'))) {
+  b.addEventListener('click', () => b.closest('dialog')?.close('cancel'));
 }
 
 for (const dlg of Array.from(document.querySelectorAll<HTMLDialogElement>('dialog'))) {
