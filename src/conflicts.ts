@@ -41,8 +41,52 @@ export function valueConflictId(kind: ConflictKind, place: ConflictPlace, a: str
 }
 
 /** A conflict copy of a whole project: the same version kept twice is one record. */
-export function copyConflictId(src: 'drive' | 'shared', key: string, version: string): string {
+export function copyConflictId(src: 'drive' | 'shared' | 'file', key: string, version: string): string {
   return conflictId(['copy', src, key, version]);
+}
+
+/** Record of a conflict copy of a local project file (the file's other version kept as its own project, #29). */
+export function fileCopyConflict(path: string, file: string, copyContent: string, by?: string): MergeConflict {
+  return { id: copyConflictId('file', path, valueHash(copyContent)), state: 'open', kind: 'copy', copy: { file, src: 'file' }, at: new Date().toISOString(), ...(by ? { by } : {}) };
+}
+
+/** Conflict copies a device already knows (#29): announced or made here; `since` = when it started keeping them. */
+export interface SeenCopies {
+  since: string;
+  ids: string[];
+}
+
+/**
+ * Conflict-copy records of a list this device doesn't know yet (#29): not announced or made here, and
+ * found after the device started keeping them (older ones were there before – never announced late).
+ * A deleted record's trace has no kind: never counted. Resolved ones count – this device never saw them.
+ */
+export function unseenCopies(list: MergeConflict[] | undefined, seen: SeenCopies): MergeConflict[] {
+  const known = new Set(seen.ids);
+  return (list ?? []).filter((c) => c.kind === 'copy' && c.state !== 'gone' && !known.has(c.id) && !!c.at && c.at >= seen.since);
+}
+
+/** Where a conflict copy is (as the conflict panel says it). */
+function copyPlace(src: string | undefined): string {
+  return src === 'shared' || src === 'file' ? 'v zařízení, kde vznikla (Dokumenty › AIDraft)' : 'na Google Disku vedle projektu';
+}
+
+/** How many copy names a message lists; the rest are counted. */
+const COPY_NAMES = 3;
+
+/**
+ * The sentence about conflict copies another device made (#29): their names and where they are – the
+ * project may lack what is in them ("nothing was lost" is never said about it). '' = none.
+ */
+export function copySentence(copies: MergeConflict[]): string {
+  if (!copies.length) return '';
+  const names = copies.slice(0, COPY_NAMES).map((c) => (c.copy?.file ? `„${c.copy.file}“` : 'konfliktní kopie'));
+  const rest = copies.length - names.length;
+  const list = rest > 0 ? `${names.join(', ')} a ${rest} ${rest === 1 ? 'další' : 'dalších'}` : names.length > 1 ? `${names.slice(0, -1).join(', ')} a ${names[names.length - 1]}` : names[0];
+  const srcs = new Set(copies.map((c) => (c.copy?.src === 'shared' || c.copy?.src === 'file' ? 'device' : 'drive')));
+  const where = srcs.size === 1 ? ` ${copyPlace(copies[0].copy?.src)}` : ' (kde je najdete, ukazuje seznam konfliktů)';
+  const what = copies.length === 1 ? `jednu verzi projektu jako samostatný projekt ${list}${where}` : `verze projektu jako samostatné projekty ${list}${where}`;
+  return `Jiné zařízení při slučování uložilo ${what}. Pokud vám v projektu něco chybí, najdete to tam.`;
 }
 
 /** Record of a conflict copy of a shared project (the own version kept as its own project). */

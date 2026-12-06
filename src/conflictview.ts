@@ -317,7 +317,7 @@ export class ConflictPanel {
     li.append(go);
 
     if (c.kind === 'copy') {
-      li.append(h('p', 'cf-note', c.copy?.src === 'shared' ? 'Kopie je uložená v zařízení, kde sloučení proběhlo (Dokumenty › AIDraft).' : 'Kopie je uložená na Google Disku vedle projektu.'));
+      li.append(h('p', 'cf-note', c.copy?.src === 'shared' || c.copy?.src === 'file' ? 'Kopie je uložená v zařízení, kde sloučení proběhlo (Dokumenty › AIDraft).' : 'Kopie je uložená na Google Disku vedle projektu.'));
     } else if (c.kind === 'summary') {
       let n = 0;
       try {

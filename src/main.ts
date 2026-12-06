@@ -35,7 +35,7 @@ import { revisionColor } from './types';
 import { CloudController } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { FileDamaged, LOCKED_MSG, NewProjectTarget, ProjectStore, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
+import { FileDamaged, LOCKED_MSG, NewProjectTarget, noteCopiesSeen, ProjectStore, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -490,7 +490,8 @@ const store: ProjectStore = new ProjectStore({
     // The store keeps what this merge holds on the device only and counts its conflicts.
     return res?.report;
   },
-  saveConflictCopy: async (p, why) => !!(await saveConflictCopyFile(p, why ?? 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')),
+  // Its name and content: the store records the copy in the project's conflict list (#29).
+  saveConflictCopy: async (p, why) => (await saveConflictCopyFile(p, why ?? 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')) ?? false,
   mergeNotice: (text, conflicts) => showNotice(text, conflicts),
   // The owner's file now holds this content: the shared project may count it as synchronised (F6b).
   fileWritten: (loc, content) => cloud.noteFile(loc, content),
@@ -662,7 +663,12 @@ const cloud = new CloudController({
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
     // state is shown, then sent and saved. Only into the project that was copied; the id from the
     // content that was written.
-    if (kept && state.project === p) addConflicts(p, [sharedCopyConflict(p.share?.pid ?? '', kept.name, kept.content, authorTag())]);
+    if (kept && state.project === p) {
+      const rec = sharedCopyConflict(p.share?.pid ?? '', kept.name, kept.content, authorTag());
+      addConflicts(p, [rec]);
+      // Made here: never announced to this device as another device's copy (#29).
+      void noteCopiesSeen([rec]);
+    }
     return !!kept;
   },
 
@@ -1087,6 +1093,9 @@ function afterOpen() {
   scheduleAutosave();
   // Own shared project: reconnect to its live copy (not when another window edits it, D-071).
   if (!store.readOnly) void cloud.reconnect();
+  // Conflict copies another device made that this one doesn't know yet (taken over without a merge
+  // shown here): told once (#29).
+  void store.announceCopies(state.project);
 }
 
 /** Ctrl+N: the Hub has the "new project" card (name, template, where). */
