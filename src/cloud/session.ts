@@ -420,6 +420,8 @@ export class CollabSession {
       await this.transport.stop().catch(() => undefined);
       throw new RoleChangedError(serverRole);
     }
+    // The owner's version reads the split layout: phase 2 may convert items from now on (D-084).
+    if (this.role === 'owner' && this.canWrite) this.engine.ownerReady();
     if (seed && this.engine.isEmpty()) this.engine.seed(seed);
     if (server && this.pid) {
       // Everything we have that the server doesn't (offline edits, lost queue entries …).

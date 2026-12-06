@@ -54,12 +54,14 @@ export async function createCloudProject(user: CloudUser, title: string, state: 
     link: 'off',
     visitors: [],
     stateVersion: '',
+    // Marks a copy being created (only the owner may change it): nothing else is ever taken for unfinished.
+    creating: true,
     createdAt: F.serverTimestamp(),
     updatedAt: F.serverTimestamp(),
   });
   try {
     await writeSnapshot(ref.id, version, state);
-    await F.updateDoc(ref, { stateVersion: version, updatedAt: F.serverTimestamp() });
+    await F.updateDoc(ref, { stateVersion: version, creating: false, updatedAt: F.serverTimestamp() });
   } catch (e) {
     // Nobody else knows the id yet: the unfinished copy is removed (best effort), the error reported.
     await deleteCloudProject(ref.id).catch(() => undefined);
@@ -95,12 +97,26 @@ async function writeSnapshot(pid: string, version: string, state: Uint8Array) {
 export const UNFINISHED_AFTER_MS = 3_600_000;
 
 /**
- * The account's own project whose creation never finished: no snapshot version, link still off (nobody
- * was given it), created long enough ago. A project of any earlier version always has a version.
+ * The account's own project whose creation never finished: still marked `creating` (set and cleared by
+ * the owner only – an editor can empty `stateVersion`, never this), no snapshot version, link still off
+ * and no visitors (nobody was given it), created long enough ago. Earlier versions never mark a project.
  */
 export function unfinished(x: Record<string, unknown>, uid: string, now = Date.now()): boolean {
   const created = tsToMs(x.createdAt);
-  return x.owner === uid && x.stateVersion === '' && x.link === 'off' && created > 0 && now - created > UNFINISHED_AFTER_MS;
+  const visitors = Array.isArray(x.visitors) ? x.visitors.length : 0;
+  return x.owner === uid && x.creating === true && x.stateVersion === '' && x.link === 'off' && !visitors && created > 0 && now - created > UNFINISHED_AFTER_MS;
+}
+
+/**
+ * Removes an unfinished share – only after the SERVER confirmed it still is one (the list may come from
+ * the device's cache, and another device of the owner may have finished it since; offline this fails
+ * and nothing is queued; G4b C5).
+ */
+async function removeUnfinished(pid: string, uid: string) {
+  const { db, F } = await firebase();
+  const now = await F.getDocFromServer(F.doc(db, 'projects', pid));
+  if (!now.exists() || !unfinished(now.data() ?? {}, uid)) return;
+  await deleteCloudProject(pid);
 }
 
 export async function listCloudProjects(user: CloudUser): Promise<CloudProjectInfo[]> {
@@ -116,7 +132,7 @@ export async function listCloudProjects(user: CloudUser): Promise<CloudProjectIn
     if (unfinished(x, user.uid)) {
       // Sharing failed halfway (the app closed while the snapshot was written): only an incomplete copy
       // nobody else knows – never listed, removed (best effort; the master copy is the owner's).
-      void deleteCloudProject(d.id).catch(() => undefined);
+      void removeUnfinished(d.id, user.uid).catch(() => undefined);
       continue;
     }
     map.set(d.id, {
@@ -264,7 +280,9 @@ export class FirestoreTransport implements Transport {
    * next one waits for it first rather than queueing another copy of megabytes (#61) – as long as its
    * own size allows (a small write after a large one waits for the large one's time, not its own).
    */
-  private inflight: { done: Promise<boolean>; ms: number } | null = null;
+  private inflight: { done: Promise<boolean>; ms: number; quota: boolean } | null = null;
+  /** This transport is writing a compaction's snapshot (writes queue behind it – not a refusal). */
+  private compacting = false;
 
   constructor(
     private pid: string,
@@ -351,16 +369,28 @@ export class FirestoreTransport implements Transport {
     let updateIds: string[] = [];
     let firstUpdates = true;
     let firstParts = true;
+    // Compaction decides on what the SERVER has – never on the device's cache, which may hold only some
+    // parts of a group finished meanwhile (it would be taken for abandoned and deleted; G4b C3).
+    let serverUpdates = false;
+    let serverParts = false;
+    let compactTried = false;
     await new Promise<void>((resolve, reject) => {
       const bothRead = () => {
         if (firstUpdates || firstParts) return;
         resolve();
+      };
+      const maybeCompact = () => {
+        if (compactTried || !serverUpdates || !serverParts) return;
+        compactTried = true;
         // Never under a role the server no longer gives (the session is reopened with the new one), never
         // with a damaged base. Only what is in the current state goes: update documents applied now and
         // complete groups. A document it could not read stays (a newer version may read it) – and never
         // stops compaction for good (D-083, G4); an incomplete group's parts stay too.
         // Abandoned incomplete groups go with it (they are in no state: nothing of them was applied).
-        const groups = [...this.asm.completedGroups(), ...this.asm.staleGroups(Date.now())];
+        // Age by the server's clock too (the project's last write): a device whose clock runs ahead never
+        // takes a group still being written for abandoned (security G4b).
+        const serverNow = Math.min(Date.now(), tsToMs(pd.updatedAt));
+        const groups = [...this.asm.completedGroups(), ...this.asm.staleGroups(serverNow)];
         const ids = updateIds.filter((id) => !unreadableIds.has(id));
         const count = ids.length + groups.reduce((n, g) => n + g.length, 0);
         if (this.canWrite && roleNow !== 'viewer' && complete && count > COMPACT_AFTER) {
@@ -374,7 +404,8 @@ export class FirestoreTransport implements Transport {
       this.unsubs.push(
         F.onSnapshot(
           F.collection(db, 'projects', this.pid, 'updates'),
-          { includeMetadataChanges: false },
+          // Metadata changes too: the switch from the cache to the server's answer may carry no document.
+          { includeMetadataChanges: true },
           (snap) => {
             for (const ch of snap.docChanges()) {
               if (ch.type !== 'added' || this.seenUpdates.has(ch.doc.id)) continue;
@@ -385,11 +416,15 @@ export class FirestoreTransport implements Transport {
               apply(ch.doc.data().u, ch.doc.id);
             }
             report(snap.metadata.fromCache);
+            if (!snap.metadata.fromCache && !serverUpdates) {
+              serverUpdates = true;
+              updateIds = snap.docs.map((d) => d.id);
+            }
             if (firstUpdates) {
               firstUpdates = false;
-              updateIds = snap.docs.map((d) => d.id);
               bothRead();
             }
+            maybeCompact();
           },
           onErr(() => firstUpdates),
         ),
@@ -397,7 +432,7 @@ export class FirestoreTransport implements Transport {
       this.unsubs.push(
         F.onSnapshot(
           F.query(F.collection(db, 'projects', this.pid, 'state'), F.where('y', '==', 'part')),
-          { includeMetadataChanges: false },
+          { includeMetadataChanges: true },
           (snap) => {
             for (const ch of snap.docChanges()) {
               if (ch.type !== 'added' || this.seenParts.has(ch.doc.id)) continue;
@@ -411,10 +446,12 @@ export class FirestoreTransport implements Transport {
               if (whole && !apply({ toUint8Array: () => whole })) this.asm.reject(ch.doc.id);
             }
             if (this.unreadable || this.asm.hasBad()) report(snap.metadata.fromCache);
+            if (!snap.metadata.fromCache) serverParts = true;
             if (firstParts) {
               firstParts = false;
               bothRead();
             }
+            maybeCompact();
           },
           onErr(() => firstParts),
         ),
@@ -459,13 +496,22 @@ export class FirestoreTransport implements Transport {
     if (!this.canWrite) throw new Error('Projekt máte jen pro čtení – změny nelze odeslat.');
     if (!items.length) return;
     const { db, F } = await firebase();
-    for (const c of planCommits(items)) {
+    /** The commit each item's first document went with: an item spread over several commits. */
+    const startedIn = new Map<string, number>();
+    const plan = planCommits(items);
+    for (let k = 0; k < plan.length; k++) {
+      const c = plan[k];
+      for (const d of c.docs) if (d.kind === 'part' && !startedIn.has(d.group)) startedIn.set(d.group, k);
       // An earlier commit not confirmed yet is still being sent by the SDK: wait for it rather than
       // adding another copy (its outcome does not matter here – a retry has its own ids).
       if (this.inflight) {
         const f = this.inflight;
         const ok = await raceTimeout(f.done.then(() => true), f.ms);
-        if (!ok) throw new Error('network timeout – an earlier write is still being sent');
+        if (!ok) {
+          // Still the write the server would not take: still the quota, never "offline" (G4b C8).
+          if (f.quota) throw Object.assign(new Error('the server still does not confirm writes'), { code: 'resource-exhausted' });
+          throw new Error('network timeout – an earlier write is still being sent');
+        }
         this.inflight = null;
         // It arrived after all: its items were acknowledged then, and these may repeat them.
         if (await f.done) throw new EarlierWriteArrived();
@@ -499,7 +545,9 @@ export class FirestoreTransport implements Transport {
       const ok = await raceTimeout(commit.then(() => true), commitTimeoutMs(c.bytes));
       if (!ok) {
         // Confirmed later (a slow link): its items are acknowledged then, never sent again (G4 C1).
-        const late = c.completes;
+        // Only items wholly in this commit: one spread over several may have lost its earlier parts
+        // meanwhile (a compaction took the group for abandoned) – it is sent again (G4b C4).
+        const late = c.completes.filter((id) => (startedIn.get(id) ?? k) === k);
         const done = commit.then(
           async () => {
             if (late.length) await Promise.resolve(onCommitted?.(late)).catch(() => undefined);
@@ -507,10 +555,12 @@ export class FirestoreTransport implements Transport {
           },
           () => false,
         );
-        this.inflight = { done, ms: commitTimeoutMs(c.bytes) };
+        this.inflight = { done, ms: commitTimeoutMs(c.bytes), quota: false };
         // A small write the server leaves unconfirmed while it answers a read: it is refusing writes
-        // (the daily quota, retried by the SDK in silence) – not "offline" (D-083, G4).
-        if (c.bytes <= STALL_PROBE_BYTES && (await this.serverAnswers())) {
+        // (the daily quota, retried by the SDK in silence) – not "offline" (D-083, G4). Not while this
+        // transport writes a snapshot or after a large commit of this batch (they go first: G4b C8).
+        if (c.bytes <= STALL_PROBE_BYTES && !this.compacting && !plan.slice(0, k).some((x) => x.bytes > STALL_PROBE_BYTES) && (await this.serverAnswers())) {
+          this.inflight.quota = true;
           throw Object.assign(new Error('the server answers but does not confirm writes'), { code: 'resource-exhausted' });
         }
         throw new Error('network timeout – server did not confirm the write');
@@ -550,6 +600,7 @@ export class FirestoreTransport implements Transport {
    * are deleted and nothing else is touched.
    */
   private async compact(state: Uint8Array, ids: string[], groups: string[][], base: string) {
+    this.compacting = true;
     try {
       const { db, F } = await firebase();
       const version = 'v' + Date.now().toString(36);
@@ -596,6 +647,8 @@ export class FirestoreTransport implements Transport {
       }
     } catch {
       /* another writer may be compacting at the same time – harmless */
+    } finally {
+      this.compacting = false;
     }
   }
 

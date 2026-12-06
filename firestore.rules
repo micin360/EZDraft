@@ -31,6 +31,7 @@ service cloud.firestore {
     function validPart(c) {
       let d = request.resource.data;
       return d.by == request.auth.uid
+        && d.at == request.time && !('v' in d)
         && d.group is string && d.group.size() > 0 && d.group.size() <= 200
         && d.part is int && d.parts is int && d.len is int
         && d.part >= 0 && d.part < d.parts && d.parts <= 1200
@@ -52,9 +53,13 @@ service cloud.firestore {
       allow update: if signedIn() && (
         // owner: anything (title, link permission, …)
         resource.data.owner == request.auth.uid
-        // editors: bookkeeping only
+        // editors: bookkeeping only – a snapshot version is always 'v' + base36 (never emptied: an empty
+        // version with `creating` would mark an unfinished copy the owner's app removes)
         || (resource.data.link == 'edit'
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'updatedAt', 'stateVersion']))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'updatedAt', 'stateVersion'])
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['stateVersion'])
+                || (request.resource.data.stateVersion is string
+                    && request.resource.data.stateVersion.matches('^v[0-9a-z]{1,20}$'))))
         // anyone with the link may add themselves to visitors (so the project shows in their list)
         || (resource.data.link in ['view', 'edit']
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visitors'])

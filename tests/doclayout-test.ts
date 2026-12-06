@@ -1,6 +1,7 @@
 // D-084 (variant A): images of Bible items and beats stored once by content address in the shared
 // document. Phase 1 (follow) reads and keeps the split layout, writes inline otherwise; phase 2 (split,
-// WRITE_SPLIT off in this release) writes it and removes unused images. The frozen engine of the
+// WRITE_SPLIT on; converts once the owner's version wrote – layout/img) writes it and removes unused
+// images after a grace period (imggone). The frozen engine of the
 // previous release (tests/fixtures/engine-v2.ts) is the "old client".
 import * as Y from 'yjs';
 import { createHash } from 'node:crypto';
@@ -57,6 +58,12 @@ function project(): Project {
   return normalizeProject(JSON.parse(JSON.stringify(p)));
 }
 const P = project();
+/** A phase-2 engine in a project whose owner runs this version (layout/img set, D-084). */
+function splitEngine() {
+  const e = new SyncEngine('split');
+  e.doc.getMap('layout').set('img', 1);
+  return e;
+}
 const logical = (p: Project) => [...projectEntries(p)].filter(([k]) => k.startsWith('bible/') || k.startsWith('beats/')).map(([k, v]) => `${k}=${v.length}:${sha256Text(v).slice(0, 12)}`);
 const clone = (p: Project): Project => JSON.parse(JSON.stringify(p));
 const keys = (d: Y.Doc, name: string) => [...d.getMap(name).keys()].sort();
@@ -101,7 +108,7 @@ eq('0 a session engine writes split (phase 2)', [DEFAULT_IMAGE_MODE, new SyncEng
 }
 
 // T1. Phase 2 writes split; every version of the reader joins it back to the same project.
-const F2 = new SyncEngine('split');
+const F2 = splitEngine();
 F2.seed(P);
 {
   eq('T1 split: references and each image once', [keys(F2.doc, 'bimg'), keys(F2.doc, 'beatimg'), keys(F2.doc, 'img').length], [['e1', 'e2'], ['b1'], 4]);
@@ -111,7 +118,7 @@ F2.seed(P);
   const f1 = new SyncEngine('follow');
   Y.applyUpdate(f1.doc, Y.encodeStateAsUpdate(F2.doc));
   eq('T1 phase 1 reads the same project', logical(f1.read(newProject())), logical(P));
-  const f2 = new SyncEngine('split');
+  const f2 = splitEngine();
   Y.applyUpdate(f2.doc, Y.encodeStateAsUpdate(F2.doc));
   eq('T1 phase 2 reads the same project', logical(f2.read(newProject())), logical(P));
   eq('T15 workPrint input: projectEntries equal from split and inline documents', [...projectEntries(f1.read(newProject()))].join(), (() => {
@@ -151,7 +158,7 @@ for (const [name, src] of [['inline', (() => { const o = new OldEngine(); o.seed
 
 // T5 / T21. Phase 2: editing a description, reordering images – a few bytes, no image data.
 {
-  const e = new SyncEngine('split');
+  const e = splitEngine();
   Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(F2.doc));
   const p = e.read(newProject());
   const d1 = bytesOf(e.doc, () => e.pushData(withEntity(p, 'e1', (x) => (x.description = 'jinak'))));
@@ -170,7 +177,7 @@ for (const [name, src] of [['inline', (() => { const o = new OldEngine(); o.seed
 // T6 / T7. The old client and a split item: editing it keeps the images; an image it adds is joined
 // (in order after the referenced ones), then converted by phase 2's next edit.
 {
-  const a = new SyncEngine('split');
+  const a = splitEngine();
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(F2.doc));
   a.read(newProject());
   const old = new OldEngine();
@@ -192,7 +199,7 @@ for (const [name, src] of [['inline', (() => { const o = new OldEngine(); o.seed
 
 // T11. The old client sets a beat's image inside the item: it wins over the reference.
 {
-  const a = new SyncEngine('split');
+  const a = splitEngine();
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(F2.doc));
   a.read(newProject());
   const old = new OldEngine();
@@ -210,7 +217,7 @@ for (const [name, src] of [['inline', (() => { const o = new OldEngine(); o.seed
 {
   const p = project();
   ent(p, 'e2').images = [I3, I1]; // I1 also used by e1
-  const a = new SyncEngine('split');
+  const a = splitEngine();
   a.seed(p);
   const old = new OldEngine();
   Y.applyUpdate(old.doc, Y.encodeStateAsUpdate(a.doc));
@@ -220,8 +227,16 @@ for (const [name, src] of [['inline', (() => { const o = new OldEngine(); o.seed
   old.pushData(q);
   sync(a, old);
   const r = a.read(newProject());
+  let now = 1_000_000;
+  a.clock = () => now;
   a.pushData(r);
   eq('T8 references of the deleted item removed', a.doc.getMap('bimg').has('e2'), false);
+  eq('T8 the unused image only marked at first (grace period)', [a.doc.getMap('img').has(imageAddress(I3)), a.doc.getMap('imggone').get(imageAddress(I3))], [true, now]);
+  now += 23 * 3600_000;
+  a.pushData(withEntity(a.read(newProject()), 'e1', (x) => (x.description = 'po 23 h')));
+  eq('T8 still there before 24 h', a.doc.getMap('img').has(imageAddress(I3)), true);
+  now += 3600_000;
+  a.pushData(withEntity(a.read(newProject()), 'e1', (x) => (x.description = 'po 24 h')));
   eq('T8 its unused image removed, the shared one kept', [a.doc.getMap('img').has(imageAddress(I3)), a.doc.getMap('img').has(imageAddress(I1))], [false, true]);
   eq('T8 e1 still complete', ent(a.read(newProject()), 'e1').images.length, 3);
 }
@@ -230,9 +245,9 @@ for (const [name, src] of [['inline', (() => { const o = new OldEngine(); o.seed
 // survives with its data in both orders of delivery.
 for (const order of ['AB', 'BA']) {
   const p = project();
-  const a = new SyncEngine('split');
+  const a = splitEngine();
   a.seed(p);
-  const b = new SyncEngine('split');
+  const b = splitEngine();
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   const pa = a.read(newProject());
   const pb = b.read(newProject());
@@ -252,9 +267,9 @@ for (const order of ['AB', 'BA']) {
 // T10. Two clients change the same beat's image at once: both end up with the same image; the loser's
 // image is removed by the next phase-2 push.
 {
-  const a = new SyncEngine('split');
+  const a = splitEngine();
   a.seed(project());
-  const b = new SyncEngine('split');
+  const b = splitEngine();
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   const pa = clone(a.read(newProject()));
   const pb = clone(b.read(newProject()));
@@ -276,35 +291,39 @@ for (const order of ['AB', 'BA']) {
 
 // T16. A deletes an item while B edits its description: the item survives with its images.
 {
-  const a = new SyncEngine('split');
+  const a = splitEngine();
   a.seed(project());
-  const b = new SyncEngine('split');
+  const b = splitEngine();
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   const pa = clone(a.read(newProject()));
   const pb = b.read(newProject());
   pa.bible.entities = pa.bible.entities.filter((e) => e.id !== 'e2');
-  a.pushData(pa); // removes I3 too (unused for A)
+  a.pushData(pa); // marks I3 unused (removed only after the grace period)
   const qb = withEntity(pb, 'e2', (x) => (x.description = 'upraveno'));
   b.pushData(qb);
   sync(a, b);
   // Each reads against its open project (as the controller does): B still has I3 and writes it back.
   const ra0 = a.read(pa);
   const rb0 = b.read(qb);
-  eq('T16 B takes the image from its project', [ent(rb0, 'e2').images.map(imageAddress), b.hasRepairs()], [[imageAddress(I3)], true]);
+  eq('T16 the image is still in the document (only marked)', [ent(rb0, 'e2').images.map(imageAddress), b.doc.getMap('imggone').has(imageAddress(I3))], [[imageAddress(I3)], true]);
   a.pushData(ra0);
   b.pushData(rb0);
   sync(a, b);
   const r = a.read(ra0);
   eq('T16 the edited item survives with its image', [ent(r, 'e2')?.description, ent(r, 'e2')?.images.map(imageAddress)], ['upraveno', [imageAddress(I3)]]);
+  // Used again: the next push removes the mark – a later grace period never deletes it (D-084, G4b C6).
+  a.clock = () => Date.now() + 48 * 3600_000;
+  a.pushData(withEntity(r, 'e1', (x) => (x.description = 'později')));
+  eq('T16 the mark goes, the image stays', [a.doc.getMap('imggone').has(imageAddress(I3)), a.doc.getMap('img').has(imageAddress(I3))], [false, true]);
 }
 
 // T12. A damaged image: taken from the local project (repair, written back); without it the reference
 // stays unresolved – kept at its position by later edits, never deleted. Another schema is kept too.
 {
-  const a = new SyncEngine('split');
+  const a = splitEngine();
   a.seed(project());
   const h2 = imageAddress(I2);
-  const damaged = new SyncEngine('split');
+  const damaged = splitEngine();
   Y.applyUpdate(damaged.doc, Y.encodeStateAsUpdate(a.doc));
   damaged.doc.getMap('img').set(h2, I3); // another image under I2's address
   // With the image in the local project: shown and written back.
@@ -314,7 +333,7 @@ for (const order of ['AB', 'BA']) {
   damaged.pushData(r);
   eq('T12 repaired in the document', damaged.doc.getMap('img').get(h2) === I2, true);
   // Without it: unresolved, not shown; an edit keeps the reference where it was.
-  const c = new SyncEngine('split');
+  const c = splitEngine();
   Y.applyUpdate(c.doc, Y.encodeStateAsUpdate(a.doc));
   c.doc.getMap('img').delete(h2);
   c.doc.getMap('bimg').set('e2', JSON.stringify([imageAddress(I3), '2.budouci-schema']));
@@ -350,7 +369,7 @@ for (const order of ['AB', 'BA']) {
 
 // T20. A peek changes nothing (no repair taken over, the next push still sees the last read state).
 {
-  const a = new SyncEngine('split');
+  const a = splitEngine();
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(F2.doc));
   a.read(newProject());
   a.doc.getMap('img').delete(imageAddress(I3));
@@ -360,7 +379,7 @@ for (const order of ['AB', 'BA']) {
 
 // T17. Offline: an edit's update carries the item, its references and the new image together.
 {
-  const a = new SyncEngine('split');
+  const a = new SyncEngine('split'); // F2's document has the owner mark
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(F2.doc));
   const p = a.read(newProject());
   const ups: Uint8Array[] = [];
@@ -394,13 +413,19 @@ for (const order of ['AB', 'BA']) {
     threw = e;
   }
   const joined = r ? r.bible.entities.reduce((n, e) => n + e.images.reduce((m, s) => m + s.length, 0), 0) : -1;
-  eq('T22 read within the budget, no exception', [threw, joined > 0 && joined <= MAX_JOIN_BYTES], [null, true]);
+  eq('T22 read within the budget (first occurrence free), no exception', [threw, joined > 0 && joined <= MAX_JOIN_BYTES + big.length], [null, true]);
   eq('T22 references beyond it are not shown', joined < 2_000 * big.length, true);
   if (r) {
     const last = r.bible.entities.find((e) => e.id === 'x199')!;
     a.pushData(withEntity(r, 'x199', (x) => (x.description = 'upraveno')));
     eq('T22 an edit keeps the unshown references', [last.images.length, JSON.parse(a.doc.getMap<string>('bimg').get('x199')!).length], [0, 10]);
   }
+  // Over the budget, an item the local project has with that image keeps it (nothing the user had
+  // disappears from the open project nor from the owner's file; G4b C2).
+  const mine = newProject();
+  mine.bible.entities = [entity('x199', [big, big])];
+  const r2 = a.read(normalizeProject(clone(mine)));
+  eq('T22 beyond the budget the local item keeps its own images', r2.bible.entities.find((e) => e.id === 'x199')!.images.length, 2);
 }
 
 // T23. Many unresolved references: an edit stays linear (security G4 Z3); reinsert keeps positions.
@@ -420,7 +445,7 @@ for (const order of ['AB', 'BA']) {
 // T24. A repair is written once per address and session: a collaborator deleting it again never makes
 // this editor upload it again and again (security G4 Z5); it is still shown from the local copy.
 {
-  const a = new SyncEngine('split');
+  const a = splitEngine();
   a.seed(project());
   const h1 = imageAddress(I1);
   const b = new SyncEngine('follow');
@@ -435,6 +460,61 @@ for (const order of ['AB', 'BA']) {
   eq('T24 deleted again: shown, no second repair', [ent(r2, 'e1').images.map(imageAddress), b.hasRepairs()], [[I1, I2, I1].map(imageAddress), false]);
   b.pushData(r2);
   eq('T24 not written again', b.doc.getMap('img').has(h1), false);
+}
+
+// T25. Phase 2 converts only once the owner's version wrote to the project (layout/img, D-084): before,
+// an owner with an earlier version would lose the images of converted items. Opening writes nothing.
+{
+  const e = new SyncEngine('split');
+  e.seed(project());
+  eq('T25 no owner mark: written inline (as phase 1)', [e.doc.getMap('bimg').size, e.doc.getMap('layout').has('img')], [0, false]);
+  const owner = new SyncEngine('split');
+  Y.applyUpdate(owner.doc, Y.encodeStateAsUpdate(e.doc));
+  owner.ownerReady();
+  const p0 = owner.read(project());
+  let n = 0;
+  owner.doc.on('update', () => n++);
+  owner.pushData(p0);
+  eq('T25 the owner opening: nothing written', [n, owner.doc.getMap('layout').has('img')], [0, false]);
+  owner.pushData(withEntity(p0, 'e3', (x) => (x.description = 'vlastník')));
+  eq('T25 the first owner write marks the layout', owner.doc.getMap('layout').get('img'), 1);
+  const p1 = owner.read(project());
+  owner.pushData(withEntity(p1, 'e1', (x) => (x.description = 'převedeno')));
+  eq('T25 then items with images are converted', JSON.parse(owner.doc.getMap<string>('bimg').get('e1') ?? 'null'), [I1, I2, I1].map(imageAddress));
+  const viewer = new SyncEngine('split');
+  Y.applyUpdate(viewer.doc, Y.encodeStateAsUpdate(owner.doc));
+  eq('T25 every version reads the same project', logical(viewer.read(newProject())).length, logical(owner.read(newProject())).length);
+}
+
+// T26. The only copy of an image inside a split item (an earlier version put it there) while its
+// reference's image is missing: shown, and an edit stores it again – never dropped (G4b C7).
+{
+  const a = splitEngine();
+  a.seed(project());
+  const h = imageAddress(I3);
+  a.doc.getMap('img').delete(h);
+  const v = JSON.parse(a.doc.getMap<string>('bible').get('e2')!);
+  a.doc.getMap('bible').set('e2', JSON.stringify({ ...v, images: [I3] }));
+  const r = a.read(newProject());
+  eq('T26 the inner copy is shown', ent(r, 'e2').images.map(imageAddress), [h]);
+  a.pushData(withEntity(r, 'e2', (x) => (x.description = 'upraveno')));
+  eq('T26 an edit stores it under its address again', a.doc.getMap('img').get(h) === I3, true);
+}
+
+// T27. A beat whose item holds text instead of an image (an earlier version, a hostile editor) never
+// hides its valid split image – which phase 2 would then delete (G4b C1).
+{
+  const a = splitEngine();
+  a.seed(project());
+  const h = imageAddress(I4);
+  const v = JSON.parse(a.doc.getMap<string>('beats').get('b1')!);
+  a.doc.getMap('beats').set('b1', JSON.stringify({ ...v, image: 'https://x.example/a.png' }));
+  const r = a.read(newProject());
+  eq('T27 the split image is shown', imageAddress(beat(r, 'b1').image ?? ''), h);
+  a.clock = () => Date.now() + 48 * 3600_000;
+  a.pushData(JSON.parse(JSON.stringify({ ...r, beatBoard: { ...r.beatBoard, beats: r.beatBoard.beats.map((b) => (b.id === 'b1' ? { ...b, start: b.start + 1 } : b)) } })));
+  a.pushData(a.read(newProject()));
+  eq('T27 moving the beat keeps it', [a.doc.getMap('img').get(h) === I4, a.doc.getMap<string>('beatimg').get('b1')], [true, JSON.stringify(h)]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

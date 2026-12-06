@@ -3,7 +3,7 @@
 // the update log and the snapshot chunks; what the app writes must pass, what a hostile editor writes not.
 import { readFileSync } from 'node:fs';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { Bytes, deleteDoc, doc, setDoc, updateDoc } from 'firebase/firestore';
+import { Bytes, deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 
 let fails = 0;
 const check = async (name, p, ok) => {
@@ -28,7 +28,7 @@ await env.withSecurityRulesDisabled(async (c) => {
 });
 const ed = env.authenticatedContext('ed').firestore();
 const b = (n) => Bytes.fromUint8Array(new Uint8Array(n));
-const part = (over = {}) => ({ y: 'part', group: 'g1', part: 0, parts: 2, len: 10, data: b(5), by: 'ed', client: 'c', at: 1, ...over });
+const part = (over = {}) => ({ y: 'part', group: 'g1', part: 0, parts: 2, len: 10, data: b(5), by: 'ed', client: 'c', at: serverTimestamp(), ...over });
 
 // The update log
 await check('update: what the app writes', setDoc(doc(ed, 'projects/p1/updates/u1'), { u: b(10), by: 'ed', client: 'c', at: 1 }), true);
@@ -50,6 +50,21 @@ await check('part: too many parts', setDoc(doc(ed, 'projects/p1/state/yp-g7-0'),
 await check('part: not an integer', setDoc(doc(ed, 'projects/p1/state/yp-g8-0'), part({ group: 'g8', len: 'x' })), false);
 await check('part: a chunk may not become a part', updateDoc(doc(ed, 'projects/p1/state/v1_0'), { y: 'part' }), false);
 await check('part: a writer deletes (compaction)', deleteDoc(doc(ed, 'projects/p1/state/yp-old-0')), true);
+
+await check('part: a time of its own choosing', setDoc(doc(ed, 'projects/p1/state/yp-g10-0'), part({ group: 'g10', at: 1 })), false);
+await check('part: never with a snapshot version', setDoc(doc(ed, 'projects/p1/state/yp-g11-0'), part({ group: 'g11', v: 'v1' })), false);
+await check('not a part (no y): allowed, never read as one', setDoc(doc(ed, 'projects/p1/state/yp-x-1'), { data: b(1) }), true);
+
+// The project: an editor keeps the bookkeeping, never empties the snapshot version (an empty version
+// with `creating` marks an unfinished copy the owner's app removes – security G4b)
+await check('editor: compaction sets a new version', updateDoc(doc(ed, 'projects/p1'), { stateVersion: 'v1abc9', updatedAt: serverTimestamp() }), true);
+await check('editor: updatedAt alone', updateDoc(doc(ed, 'projects/p1'), { updatedAt: serverTimestamp() }), true);
+await check('editor: never an empty version', updateDoc(doc(ed, 'projects/p1'), { stateVersion: '' }), false);
+await check('editor: never creating', updateDoc(doc(ed, 'projects/p1'), { creating: true }), false);
+const own = env.authenticatedContext('owner').firestore();
+await check('owner: creates a project being created', setDoc(doc(own, 'projects/p3'), { owner: 'owner', link: 'off', visitors: [], stateVersion: '', creating: true, title: 'N' }), true);
+await check('owner: finishes it', updateDoc(doc(own, 'projects/p3'), { stateVersion: 'v1', creating: false }), true);
+await check('owner: deletes its parts and the project', Promise.all([deleteDoc(doc(own, 'projects/p1/state/yp-g1-0')), deleteDoc(doc(own, 'projects/p3'))]), true);
 
 // Snapshot chunks: as before
 await check('chunk: written', setDoc(doc(ed, 'projects/p1/state/v2_0'), { v: 'v2', i: 0, n: 1, data: b(3) }), true);

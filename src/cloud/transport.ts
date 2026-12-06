@@ -92,7 +92,7 @@ export function colorFor(id: string): string {
 }
 
 const VIEWS = ['editor', 'board', 'beats'];
-const PHOTO = /^https:\/\/[a-z0-9-]+(\.[a-z0-9-]+)*\.googleusercontent\.com\/[^\s"'()\<>]*$/i;
+const PHOTO = /^https:\/\/lh[3-6]\.googleusercontent\.com\/[^\s"'()\<>]*$/i;
 const nonNegInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 
 /**
@@ -119,7 +119,8 @@ export function readPresence(id: string, x: unknown): Peer | null {
     color: typeof d.color === 'string' && PEER_COLORS.includes(d.color) ? d.color : colorFor(d.uid + id),
     cursor,
     view: typeof d.view === 'string' && VIEWS.includes(d.view) ? d.view : 'editor',
-    at: typeof d.at === 'number' && Number.isFinite(d.at) ? d.at : 0,
+    // A time in the future would keep a presence that never expires: taken as none.
+    at: typeof d.at === 'number' && Number.isFinite(d.at) && d.at <= Date.now() + 60_000 ? d.at : 0,
   };
 }
 

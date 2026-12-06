@@ -24,6 +24,15 @@ export const WRITE_SPLIT = true;
 export type ImageMode = 'inline' | 'follow' | 'split';
 export const DEFAULT_IMAGE_MODE: ImageMode = WRITE_SPLIT ? 'split' : 'follow';
 
+/**
+ * `layout/img` = 1: the owner opened the project with a version that reads the split layout – only then
+ * does phase 2 convert items (an owner with an earlier version would lose their images, D-084).
+ */
+export const LAYOUT_MAP = 'layout';
+/** `imggone/<h>` = when an image was first seen unused (ms): removed only after `IMG_GRACE_MS`. */
+export const GONE_MAP = 'imggone';
+export const IMG_GRACE_MS = 24 * 3600_000;
+
 /** Collections of references (JSON) and the map of the images (raw data: URLs). */
 export const REF_COLLECTIONS = ['bimg', 'beatimg'] as const;
 export const IMG_MAP = 'img';
@@ -77,10 +86,11 @@ export function refList(col: 'bimg' | 'beatimg', v: unknown): string[] {
 }
 
 /**
- * Most bytes of split images one read joins into the project (references beyond stay unresolved – not
- * shown, never removed): a few bytes of repeated references never become hundreds of megabytes (G4).
+ * Most bytes of REPEATED split images one read joins into the project (each address's first occurrence
+ * is free – its bytes are in the document anyway): a few bytes of repeated references never become
+ * hundreds of megabytes (G4). Beyond it only what the local project's item itself has is shown.
  */
-export const MAX_JOIN_BYTES = 128 * 1024 * 1024;
+export const MAX_JOIN_BYTES = 64 * 1024 * 1024;
 
 /**
  * `refs` with the references the user never saw put back where they were (`unseen` by position,

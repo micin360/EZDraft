@@ -3,7 +3,7 @@
 // limits (tests/fakes/firebase.ts `limits`): a document ≤ 1 MiB, a commit ≤ 10 MiB.
 import './offline-setup';
 import * as Y from 'yjs';
-import { bytes, cache, commitHook, commits, firebase, held, limits, store } from './fakes/firebase';
+import { afterGetFromServer, bytes, cache, commitHook, commits, firebase, held, limits, store } from './fakes/firebase';
 import { createCloudProject, FirestoreTransport, listCloudProjects } from '../src/cloud/firestore';
 import { yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { SyncQueue } from '../src/local/syncqueue';
@@ -44,7 +44,7 @@ const image = (n: number) => {
 
 const user = { uid: 'u1', name: 'Eva', email: '', photo: null } as never;
 function project(pid: string) {
-  store.set(`projects/${pid}`, { owner: 'u1', link: 'edit', visitors: [], stateVersion: '' });
+  store.set(`projects/${pid}`, { owner: 'u1', link: 'edit', visitors: [], stateVersion: '', updatedAt: Date.now() });
 }
 /** A reader connected to the project: its document, how many updates it got, its statuses. */
 async function reader(pid: string) {
@@ -543,6 +543,9 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
     await S.q.flush();
     const retry = [...(S.q as unknown as { retryAt: Map<string, number> }).retryAt.values()];
     eq('L16 small write unconfirmed, server answers: the quota message, online, kept, long pause', [statuses.some((m) => (m ?? '').includes('nepřijímá')), connectivity.online, (await queued('pL16')).length, retry.some((t) => t - Date.now() > 29 * 60_000)], [true, true, 1, true]);
+    // While refused: the next try waiting for it is still the quota, never "offline" (G4b C8).
+    const again = await S.t.sendBatch([{ id: 'dalsi', update: new Uint8Array(10).fill(1) }]).then(() => null, (x: { code?: string }) => x.code ?? null);
+    eq('L16 waiting for the refused write: still the quota', again, 'resource-exhausted');
     held.release();
     await wait(50);
     eq('L16 the write arrives later: the queue is acknowledged then', (await queued('pL16')).length, 0);
@@ -550,6 +553,9 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
     await big.t.start({ update() {}, peers() {}, status() {} } as TransportHandlers, () => new Uint8Array());
     const e = await big.t.sendBatch([{ id: 'velky', update: new Uint8Array(500_000).fill(1) }]).then(() => null, (x: { code?: string; message: string }) => x.code ?? x.message);
     eq('L16 a large unconfirmed write: a network timeout (slow link), not the quota', /timeout/.test(String(e)), true);
+    // The small one after it waits for it – a timeout, not the quota (it queued behind the large one).
+    const e2 = await big.t.sendBatch([{ id: 'maly', update: new Uint8Array(10).fill(1) }]).then(() => null, (x: { code?: string; message: string }) => x.code ?? x.message);
+    eq('L16 behind a large write: still not the quota', /timeout/.test(String(e2)), true);
     held.release();
     await big.t.stop();
   } finally {
@@ -564,16 +570,70 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
 // is removed; a fresh one (maybe still being written), a shared one and someone else's stay (G4).
 {
   const now = Date.now();
-  const proj = (pid: string, d: Record<string, unknown>) => store.set(`projects/${pid}`, { title: pid, owner: 'u1', link: 'off', visitors: [], stateVersion: '', createdAt: now - 2 * 3_600_000, updatedAt: now, ...d });
+  const proj = (pid: string, d: Record<string, unknown>) => store.set(`projects/${pid}`, { title: pid, owner: 'u1', link: 'off', visitors: [], stateVersion: '', creating: true, createdAt: now - 2 * 3_600_000, updatedAt: now, ...d });
   proj('pL17old', {});
   store.set('projects/pL17old/state/v1_0', { v: 'v1', i: 0, n: 2, data: bytes(new Uint8Array(3)) });
   proj('pL17fresh', { createdAt: now - 60_000 });
   proj('pL17linked', { link: 'edit' });
   proj('pL17done', { stateVersion: 'v1' });
   proj('pL17other', { owner: 'u2', visitors: ['u1'] });
+  // An editor emptied the version of a shared project, and the owner switched the link off: never removed
+  // (no `creating` – only a copy this app started and never finished is; security G4b).
+  proj('pL17emptied', { creating: undefined });
+  proj('pL17visited', { visitors: ['u3'] });
+  // Finished on another device meanwhile: the server says so – never removed (G4b C5).
+  proj('pL17elsewhere', {});
+  afterGetFromServer.fn = () => store.set('projects/pL17elsewhere', { ...store.get('projects/pL17elsewhere')!, stateVersion: 'v2', creating: false });
   const list = (await listCloudProjects(user)).map((p) => p.id).filter((id) => id.startsWith('pL17')).sort();
-  eq('L17 the unfinished share is not listed', list, ['pL17done', 'pL17fresh', 'pL17linked', 'pL17other']);
+  eq('L17 the unfinished share is not listed', list, ['pL17done', 'pL17emptied', 'pL17fresh', 'pL17linked', 'pL17other', 'pL17visited']);
+  eq('L17 one the server says is finished stays', await until(() => !store.has('projects/pL17old')).then(() => store.has('projects/pL17elsewhere')), true);
   eq('L17 ...and removed with its chunks', await until(() => !store.has('projects/pL17old') && !store.has('projects/pL17old/state/v1_0'), 1_000), true);
+}
+
+// L18. Compaction decides on the server's answer, never on the device's cache (which may hold only some
+// parts of a group finished meanwhile – taken for abandoned and deleted; data-sync G4b C3).
+{
+  project('pL18');
+  const author = new Y.Doc();
+  const us: Uint8Array[] = [];
+  author.on('update', (x: Uint8Array) => us.push(x));
+  for (let i = 0; i < 151; i++) author.getMap('m').set(`s${i}`, i);
+  us.forEach((u, i) => store.set(`projects/pL18/updates/o${String(i).padStart(3, '0')}`, { u: bytes(u), by: 'u2', client: 'x', at: i }));
+  cache.on = true;
+  const R = await reader('pL18');
+  await wait(200);
+  eq('L18 from the cache: never compacted', [store.get('projects/pL18')!.stateVersion, keys('pL18', 'updates').length], ['', 151]);
+  cache.on = false;
+  const { F } = await firebase();
+  const d = new Y.Doc();
+  d.getMap('m').set('dalsi', 1);
+  await F.setDoc(F.doc({}, 'projects', 'pL18', 'updates', 'zz-new'), { u: bytes(Y.encodeStateAsUpdate(d)), by: 'u2', client: 'x', at: 1 });
+  await F.setDoc(F.doc({}, 'projects', 'pL18', 'state', 'yp-q-0'), { y: 'part', group: 'q', part: 0, parts: 2, len: 2, data: bytes(new Uint8Array(1)), by: 'u2', at: Date.now() });
+  eq('L18 the server answered: compacted', await until(() => store.get('projects/pL18')!.stateVersion !== ''), true);
+  await R.t.stop();
+}
+
+// L19. A late confirmation never acknowledges an item spread over several commits (its earlier parts
+// may have been removed meanwhile as abandoned): it is sent again (data-sync G4b C4).
+{
+  project('pL19');
+  const S = sender('pL19', 'W');
+  await S.t.start({ update() {}, peers() {}, status() {} } as TransportHandlers, () => new Uint8Array());
+  const realTimeout = window.setTimeout;
+  (window as { setTimeout: unknown }).setTimeout = (f: () => void, ms = 0) => realTimeout(f, ms >= 20_000 ? ms / 1000 : ms);
+  try {
+    commitHook.n = 0;
+    commitHook.fn = (n) => (n === 2 ? 'hang' : 'ok');
+    const acked: string[] = [];
+    const e = await S.t.sendBatch([{ id: 'small', update: new Uint8Array(10).fill(1) }, { id: 'huge', update: new Uint8Array(6_000_000).fill(2) }], (ids) => void acked.push(...ids)).then(() => null, (x: Error) => x.message);
+    held.release();
+    await wait(50);
+    eq('L19 spread over two commits: not acknowledged late', [/timeout/.test(e ?? ''), acked], [true, ['small']]);
+  } finally {
+    (window as { setTimeout: unknown }).setTimeout = realTimeout;
+    commitHook.fn = null;
+  }
+  await S.t.stop();
 }
 
 limits.on = false;

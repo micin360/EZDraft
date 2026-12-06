@@ -113,10 +113,13 @@ export class PartAssembler {
     // A document that is not the part it claims to be (its id, its own range) belongs to no group: it
     // can neither damage a group nor be deleted with one.
     if (i < 0 || i >= (n as number) || docId !== partId(group, i)) return null;
-    let g = this.groups.get(group);
+    // A group is its author's (the rules make `by` the writing account): another account's document
+    // naming the same group never joins it, so it can't damage it (security G4b).
+    const key = `${typeof d.by === 'string' ? d.by : ''}|${group}`;
+    let g = this.groups.get(key);
     if (!g) {
       g = { n: n as number, len: len as number, parts: new Map(), ids: new Set(), state: 'open', last: 0 };
-      this.groups.set(group, g);
+      this.groups.set(key, g);
     }
     g.ids.add(docId);
     // A part without a time (not written by the server yet) keeps the group fresh.
