@@ -48,6 +48,8 @@ const blocked = [
   'npm test | grep -r x src',
   'git diff --no-index /dev/null .env.local',
   'git diff --no-index a b',
+  'git show HEAD:.env.local',
+  'git log -p -- .env.example',
   'git show HEAD:../outside.txt',
   'git log -1 --format=$HOME',
   'git diff --output=x',

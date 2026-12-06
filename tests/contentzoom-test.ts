@@ -53,7 +53,7 @@ eq('Ctrl+wheel zooms (a touchpad pinch)', [zoom > 1.5, w.defaultPrevented], [tru
 const z1 = zoom;
 const plain = fire('wheel', { ctrlKey: false, metaKey: false, deltaY: -100 });
 eq('a plain wheel scrolls', [zoom, plain.defaultPrevented], [z1, false]);
-fire('wheel', { ctrlKey: true, metaKey: false, deltaY: -100, defaultPrevented: true });
+fire('wheel', { ctrlKey: true, metaKey: false, deltaY: 100, defaultPrevented: true }); // would zoom out
 eq('a wheel someone else handled (the timeline) is left alone', zoom, z1);
 
 detach();
