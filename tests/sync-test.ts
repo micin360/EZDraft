@@ -318,6 +318,40 @@ eq('late joiner', texts(C.read(newProject())), texts(A.read(pa)));
     p3.beatBoard.beats.find((x) => x.id === 'k6')!.title = 'změněno';
     a3.pushData(p3, new Set(['bpos', 'btype']));
     eq('keepCanvas: other collections are not protected (beat deleted, beat changed as usual)', [a3.doc.getMap('beats').has('k5'), beat(a3.read(pa3), 'k6').title], [false, 'změněno']);
+    // #31: a beat deleted by the same push takes its position and type along, also under protection
+    const { a: a4, pa: pa4 } = pair();
+    const bp4 = [...a4.doc.getMap<string>('bpos').keys()].sort();
+    const bt4 = [...a4.doc.getMap<string>('btype').keys()].sort();
+    eq('keepCanvas + deleted beat: precondition – k1 has a position and a type', [bp4.includes('k1'), bt4.includes('k1')], [true, true]);
+    const p4 = clone(pa4);
+    p4.beatBoard.canvas = { pos: { k0: { x: 2, y: 2 } } };
+    p4.beatBoard.beats = p4.beatBoard.beats.filter((x) => x.id !== 'k1');
+    a4.pushData(p4, new Set(['bpos', 'btype']));
+    eq('keepCanvas + deleted beat: its position and type are deleted, all others kept', [
+      [...a4.doc.getMap<string>('bpos').keys()].sort(),
+      [...a4.doc.getMap<string>('btype').keys()].sort(),
+    ], [bp4.filter((k) => k !== 'k1'), bt4.filter((k) => k !== 'k1')]);
+    // … the same from an unknown section (a file of an older version)
+    const { a: a5, pa: pa5 } = pair();
+    const bp5 = [...a5.doc.getMap<string>('bpos').keys()].sort();
+    const p5 = clone(pa5);
+    (p5.beatBoard as { canvas: unknown }).canvas = {};
+    p5.beatBoard.beats = p5.beatBoard.beats.filter((x) => x.id !== 'k1');
+    a5.pushData(p5);
+    eq('unknown canvas + deleted beat: its position and type are deleted, all others kept', [
+      [...a5.doc.getMap<string>('bpos').keys()].sort(),
+      a5.doc.getMap('btype').has('k1'),
+    ], [bp5.filter((k) => k !== 'k1'), false]);
+    // … but a colleague's concurrent move of the deleted card stays (an orphan, as without protection)
+    const { a: a6, b: b6, s: s6, pa: pa6, pb: pb6 } = pair();
+    const p6 = clone(pa6);
+    p6.beatBoard.canvas = { pos: {} };
+    p6.beatBoard.beats = p6.beatBoard.beats.filter((x) => x.id !== 'k0');
+    pb6.beatBoard.canvas.pos!.k0 = { x: 77, y: 77 };
+    a6.pushData(p6, new Set(['bpos', 'btype']));
+    b6.pushData(pb6);
+    s6();
+    eq('keepCanvas + deleted beat vs concurrent move: the colleague\'s position stays as an orphan', [a6.doc.getMap('beats').has('k0'), a6.doc.getMap<string>('bpos').get('k0')], [false, '{"x":77,"y":77}']);
   }
   // Old app version (frozen v1) in the same document
   {

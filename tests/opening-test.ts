@@ -866,6 +866,38 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   release();
   release();
   eq('W2: held – nothing written; released (twice) – scheduled once', [writes, scheduled - s0], [0, 1]);
+  // W3 (#31): write() tells whether the backup now holds the shown content as a file-less shared
+  // project's location – what saveCurrent means for such a project (the canvas marks go only then)
+  const shared = newProject();
+  shared.share = { pid: 'pW3', owner: 'uW3' };
+  const mk = (o: { result?: string; loc?: string; shown?: Project; readOnly?: boolean; mid?: boolean; held?: boolean; bump?: boolean } = {}) => {
+    const attempts = { midSwitch: () => !!o.mid, generation: 0 };
+    const w = new BackupWriter({
+      backups: {
+        write: async () => {
+          if (o.bump) attempts.generation++;
+          return (o.result ?? 'ok') as never;
+        },
+      },
+      store: { readOnly: false, lockReadOnly: !!o.readOnly, pending: false, loc: { kind: o.loc ?? 'memory' }, name: 'P' } as never,
+      project: () => o.shown ?? shared,
+      shown: () => o.shown ?? shared,
+      dirty: () => true,
+      isGuest: () => false,
+      guestPid: () => null,
+      noteFile() {},
+      quotaFull() {},
+      attempts,
+      timers: { set: () => 1, clear() {} },
+    });
+    if (o.held) w.hold();
+    return w;
+  };
+  eq('W3: shared project without a file, stored -> true', await mk().write(), true);
+  eq('W3: not shared / with a file -> false (nothing is its location)', [await mk({ shown: newProject() }).write(), await mk({ loc: 'local' }).write()], [false, false]);
+  eq('W3: quota / off -> false', [await mk({ result: 'quota' }).write(), await mk({ result: 'off' }).write()], [false, false]);
+  eq('W3: read-only window, held, mid-switch -> false', [await mk({ readOnly: true }).write(), await mk({ held: true }).write(), await mk({ mid: true }).write()], [false, false, false]);
+  eq('W3: another project opened while writing -> false', await mk({ bump: true }).write(), false);
 }
 {
   // C3: a backup taken over and then let go by mistake stays this window's; let go twice – one new backup
