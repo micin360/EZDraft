@@ -494,6 +494,23 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await db.sync_queue.clear();
 }
 {
+  // R4b (#67): Hub „Obnovit“ of a backup whose file is the project open in THIS window: refused with its own
+  // message (not „another window“), nothing taken, the backup byte for byte
+  onDrive('dR4b', proj('R4b', 'R4b soubor'));
+  const id = await crashedWith('R4b', 'dR4b', 'R4b neuloženo');
+  const raw = ls.getItem(slotKey(id));
+  const C = win('R4bc');
+  await C.backups.start().then((t) => t?.abandon());
+  await wait(0);
+  await C.opener.openDrive({ id: 'dR4b', name: 'dR4b.aidraft.json' });
+  C.type('R4b tady');
+  await C.fire();
+  await wait(0);
+  const r = await C.opener.restoreBackup(id);
+  eq('R4b: refused – the file is open in this window; nothing taken, the backup byte for byte', [r.msg?.includes('otevřený v tomto okně'), r.opened, hub.holder(lockName.backup(id)), ls.getItem(slotKey(id)) === raw], [true, null, null, true]);
+  await db.sync_queue.clear();
+}
+{
   // R5: another project opened while the restored backup waits for its file's lock – the backup isn't taken over
   onDrive('dR5', proj('R5', 'R5 soubor'));
   const id = await crashedWith('R5', 'dR5', 'R5 neuloženo');

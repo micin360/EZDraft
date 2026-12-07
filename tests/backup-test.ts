@@ -6,7 +6,7 @@
 import './offline-setup';
 import { FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
-import { BackupData, describe, LEGACY_KEY, slotKey, WindowBackups, WINDOW_HINT } from '../src/local/backup';
+import { BackupData, BackupInfo, describe, LEGACY_KEY, sameBackups, slotKey, WindowBackups, WINDOW_HINT } from '../src/local/backup';
 import type { LockApi } from '../src/local/projectlock';
 import { lockName } from '../src/local/projectlock';
 
@@ -406,7 +406,7 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   await C.b.start();
   await A.b.write(bk('A'));
   const aId = A.b.id!;
-  eq('B15 živé okno nejde zahodit', await C.b.discard(aId), false);
+  eq('B15 živé okno nejde zahodit', await C.b.discard(aId), 'changed');
   eq('B15 živé okno nejde převzít', await C.b.take(aId), null);
   locks.crash('a');
   eq('B15 Stáhnout čte obsah', titleOf(C.b.read(aId)), 'A');
@@ -415,13 +415,13 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   await wait(0);
   const t = await D.b.take(aId);
   eq('B15 převzato oknem D', titleOf(t?.data), 'A');
-  eq('B15 C ji teď nepřevezme ani nezahodí', [await C.b.take(aId), await C.b.discard(aId)], [null, false]);
+  eq('B15 C ji teď nepřevezme ani nezahodí', [await C.b.take(aId), await C.b.discard(aId)], [null, 'changed']);
   t!.abandon();
   await wait(0);
-  eq('B15 Zahodit po uvolnění', await C.b.discard(aId), true);
+  eq('B15 Zahodit po uvolnění', await C.b.discard(aId), 'done');
   eq('B15 smazáno', ls.getItem(slotKey(aId)), null);
   await wait(0);
-  eq('B15 Zahodit neexistující', await C.b.discard(aId), true);
+  eq('B15 Zahodit neexistující', await C.b.discard(aId), 'done');
 }
 {
   const { ls, locks, win } = device();
@@ -437,9 +437,9 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   await C.b.start().then((t) => t?.abandon());
   await wait(0);
   const after = ls.getItem(slotKey(aId));
-  eq('B15b Zahodit podle zastaralé karty nic nesmaže', [await C.b.discard(aId, seen), ls.getItem(slotKey(aId))], [false, after]);
+  eq('B15b Zahodit podle zastaralé karty nic nesmaže', [await C.b.discard(aId, seen), ls.getItem(slotKey(aId))], ['changed', after]);
   await wait(0);
-  eq('B15b Zahodit s aktuálním časem smaže', await C.b.discard(aId, describe(aId, JSON.parse(after!)).at), true);
+  eq('B15b Zahodit s aktuálním časem smaže', await C.b.discard(aId, describe(aId, JSON.parse(after!)).at), 'done');
 }
 
 // ------------------------------------------------------------------ B16 – Hub restore: the window's previous backup
@@ -512,7 +512,7 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   await A.b.write(bk('A'));
   await B.b.write(bk('B'));
   eq('B17 bez zámků: dnešní chování (jeden klíč, poslední zápis)', [Object.keys(ls.snapshot()), titleOf(JSON.parse(ls.getItem(LEGACY_KEY)!))], [[LEGACY_KEY], 'B']);
-  eq('B17 bez zámků: Hub nic neukáže, nic nemaže', [await A.b.list(), await A.b.discard('v1'), await A.b.cleanup()], [[], false, 0]);
+  eq('B17 bez zámků: Hub nic neukáže, nic nemaže', [await A.b.list(), await A.b.discard('v1'), await A.b.cleanup()], [[], 'changed', 0]);
 }
 {
   const { ls, win } = device();
@@ -555,6 +555,306 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
 
 // ------------------------------------------------------------------ B19 – a time the Hub can show
 eq('B19 nesmyslný čas = neznámý', [describe('x', bk('a', memory, { at: 1e20 })).at, describe('x', bk('a', memory, { at: -5 })).at, describe('x', bk('a', memory, { at: 1700000000000 })).at], [0, 0, 1700000000000]);
+
+// ------------------------------------------------------------------ B20 – the Hub's list unchanged (#67)
+{
+  const a = describe('x1', bk('A', local('f.aidraft.json'), { pending: true }));
+  const b = describe('x2', bk('B'));
+  eq('B20 stejné seznamy', sameBackups([a, b], [{ ...a }, { ...b }]), true);
+  eq('B20 prázdné', sameBackups([], []), true);
+  eq('B20 jiné pořadí', sameBackups([a, b], [b, a]), false);
+  eq('B20 jiná délka', [sameBackups([a, b], [a]), sameBackups([a], [a, b])], [false, false]);
+  const changed: Record<keyof BackupInfo, unknown> = { id: 'x9', at: 1, title: 'Jiný', kind: 'drive', locKey: 'drive:Z', fileName: 'g', unsaved: false, guest: true, elsewhere: true, here: true };
+  for (const k of Object.keys(changed) as (keyof BackupInfo)[]) eq(`B20 změna ${k}`, sameBackups([a, b], [{ ...a, [k]: changed[k] }, b]), false);
+}
+
+// ------------------------------------------------------------------ B21 – „Zahodit“ refused while its file is open in another window (#67)
+const forever = () => new Promise<void>(() => undefined);
+/** Holds a lock as client `who` until the returned function is called. */
+const holdAs = (locks: FakeLockHub, who: string, name: string) => {
+  let release!: () => void;
+  void locks.client(who).request(name, {}, () => new Promise<void>((r) => (release = r)));
+  return () => release();
+};
+{
+  // a: its own backup's lock (held by discard itself) never counts as a running window.
+  const { ls, locks, win } = device();
+  const A = win('a');
+  await A.b.start();
+  await A.b.write(bk('Pád', local('f.aidraft.json'), { pending: true }));
+  const aId = A.b.id!;
+  locks.crash('a');
+  const C = win('c');
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
+  eq('B21a nikde otevřený: v seznamu bez příznaků', (await C.b.list()).map((b) => [b.elsewhere, b.here]), [[false, false]]);
+  eq('B21a Zahodit projde', [await C.b.discard(aId), ls.getItem(slotKey(aId))], ['done', null]);
+}
+{
+  // b: a running window edits the Drive file (D-071 edit lock).
+  const { ls, locks, win } = device();
+  const E = win('e');
+  await E.b.start();
+  await E.b.write(bk('Disk', drive('D1'), { pending: true }));
+  const eId = E.b.id!;
+  locks.crash('e');
+  const release = holdAs(locks, 'z', lockName.edit('drive:D1'));
+  await wait(0);
+  const C = win('c');
+  eq('B21b otevřeno jinde: start ji nepřevezme', await C.b.start(), null);
+  const before = ls.getItem(slotKey(eId));
+  eq('B21b otevřeno jinde: nezahodí, bajty beze změny', [await C.b.discard(eId), ls.getItem(slotKey(eId))], ['elsewhere', before]);
+  await wait(0);
+  eq('B21b zámek zálohy po odmítnutí volný', locks.holder(lockName.backup(eId)), undefined);
+  release();
+  await wait(0);
+  eq('B21b po zavření okna zahodí', [await C.b.discard(eId), ls.getItem(slotKey(eId))], ['done', null]);
+}
+{
+  // c: a running window has the local file open (its backup names the file).
+  const { ls, locks, win } = device();
+  const A = win('a');
+  const B = win('b');
+  await A.b.start();
+  await B.b.start();
+  await A.b.write(bk('Pád', local('f.aidraft.json'), { pending: true }));
+  await B.b.write(bk('Živé', local('f.aidraft.json')));
+  const aId = A.b.id!;
+  locks.crash('a');
+  const C = win('c');
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
+  eq('B21c v seznamu: jiné okno, ne toto', (await C.b.list()).map((b) => [b.elsewhere, b.here]), [[true, false]]);
+  const before = ls.getItem(slotKey(aId));
+  eq('B21c nezahodí', [await C.b.discard(aId), ls.getItem(slotKey(aId))], ['elsewhere', before]);
+  locks.crash('b');
+  await wait(0);
+  eq('B21c po zavření okna zahodí', await C.b.discard(aId), 'done');
+}
+{
+  // d: the Hub's card is older – the file was opened elsewhere after the list was read.
+  const { ls, locks, win } = device();
+  const E = win('e');
+  await E.b.start();
+  await E.b.write(bk('Disk', drive('D2'), { pending: true }));
+  const eId = E.b.id!;
+  locks.crash('e');
+  const C = win('c');
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
+  const card = (await C.b.list())[0];
+  eq('B21d karta bez příznaku', card.elsewhere, false);
+  holdAs(locks, 'z', lockName.edit('drive:D2'));
+  await wait(0);
+  const before = ls.getItem(slotKey(eId));
+  eq('B21d zastaralá karta: nezahodí', [await C.b.discard(eId, card.at), ls.getItem(slotKey(eId))], ['elsewhere', before]);
+}
+{
+  // e: decided under the backup's lock – no window takes it over meanwhile.
+  const { locks, win } = device();
+  const E = win('e');
+  await E.b.start();
+  await E.b.write(bk('Disk', drive('D3'), { pending: true }));
+  const eId = E.b.id!;
+  locks.crash('e');
+  const D = win('d');
+  await D.b.start().then((t) => t?.abandon());
+  let armed = false;
+  let during: unknown = 'not called';
+  let holder: string | undefined;
+  const C = win('c', undefined, {
+    wrap: (l) => ({
+      request: l.request,
+      query: async () => {
+        if (armed) {
+          armed = false;
+          holder = locks.holder(lockName.backup(eId));
+          during = await D.b.take(eId);
+        }
+        return l.query!();
+      },
+    }),
+  });
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
+  await wait(0);
+  armed = true;
+  eq('B21e zahodí', await C.b.discard(eId), 'done');
+  eq('B21e během kontroly drží zámek C a nikdo ji nepřevezme', [holder, during], ['c', null]);
+}
+{
+  // f: the lock query fails – decided like the card (nothing counts as open).
+  const { ls, locks, win } = device();
+  const E = win('e');
+  await E.b.start();
+  await E.b.write(bk('Disk', drive('D4'), { pending: true }));
+  const eId = E.b.id!;
+  locks.crash('e');
+  holdAs(locks, 'z', lockName.edit('drive:D4'));
+  let broken = false;
+  const C = win('c', undefined, {
+    wrap: (l) => ({
+      request: l.request,
+      query: async () => {
+        if (broken) throw new Error('query failed');
+        return l.query!();
+      },
+    }),
+  });
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
+  await wait(0);
+  broken = true;
+  eq('B21f karta i Zahodit rozhodnou stejně', [(await C.b.list()).map((b) => b.elsewhere), await C.b.discard(eId), ls.getItem(slotKey(eId))], [[false], 'done', null]);
+}
+{
+  // g: unreadable content is never removed.
+  const { ls, locks, win } = device();
+  const A = win('a');
+  await A.b.start();
+  await A.b.write(bk('A'));
+  const aId = A.b.id!;
+  locks.crash('a');
+  ls.setItem(slotKey(aId), '{"proj');
+  const C = win('c');
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
+  await wait(0);
+  eq('B21g nečitelná záloha se nesmaže', [await C.b.discard(aId), ls.getItem(slotKey(aId))], ['changed', '{"proj']);
+}
+{
+  // h: the file is the project open in THIS window – not „another window“; „Zahodit“ allowed.
+  const { ls, locks, win } = device();
+  const X = win('x');
+  await X.b.start();
+  await X.b.write(bk('Pád', local('f.aidraft.json'), { pending: true }));
+  await wait(0);
+  const xId = X.b.id!;
+  locks.crash('x');
+  const A = win('a');
+  await A.b.start().then((t) => t?.abandon());
+  await A.b.write(bk('Tady otevřený', local('f.aidraft.json')));
+  await wait(0);
+  eq('B21h toto okno, ne jiné', (await A.b.list()).map((b) => [b.elsewhere, b.here]), [[false, true]]);
+  eq('B21h Zahodit projde', [await A.b.discard(xId), ls.getItem(slotKey(xId))], ['done', null]);
+}
+{
+  // h2: Drive – this window's own edit lock of its project isn't another window's.
+  const { ls, locks, win } = device();
+  const X = win('x');
+  await X.b.start();
+  await X.b.write(bk('Pád', drive('D5'), { pending: true }));
+  const xId = X.b.id!;
+  locks.crash('x');
+  const A = win('a');
+  await A.b.start().then((t) => t?.abandon());
+  await A.b.write(bk('Tady otevřený', drive('D5')));
+  void locks.client('a').request(lockName.edit('drive:D5'), {}, forever);
+  await wait(0);
+  eq('B21h2 vlastní zámek úprav: toto okno', (await A.b.list()).map((b) => [b.elsewhere, b.here]), [[false, true]]);
+  eq('B21h2 Zahodit projde', [await A.b.discard(xId), ls.getItem(slotKey(xId))], ['done', null]);
+}
+{
+  // i: open here AND in another window (a local file may be in several): both, „Zahodit“ refused.
+  const { locks, win } = device();
+  const X = win('x');
+  const B = win('b');
+  await X.b.start();
+  await B.b.start();
+  await X.b.write(bk('Pád', local('f.aidraft.json'), { pending: true }));
+  await B.b.write(bk('Živé', local('f.aidraft.json')));
+  const xId = X.b.id!;
+  locks.crash('x');
+  const A = win('a');
+  await A.b.start().then((t) => t?.abandon());
+  await A.b.write(bk('Tady', local('f.aidraft.json')));
+  await wait(0);
+  eq('B21i obojí', (await A.b.list()).map((b) => [b.elsewhere, b.here]), [[true, true]]);
+  eq('B21i nezahodí', await A.b.discard(xId), 'elsewhere');
+}
+
+// ------------------------------------------------------------------ B22 – this window's locks told by clientId (#67, G4)
+{
+  // a: this window's backup still names the project another window edits now (read-only here, edits taken
+  // over there): that window's edit lock is never hidden – „Zahodit“ refused.
+  const { ls, locks, win } = device();
+  const X = win('x');
+  await X.b.start();
+  await X.b.write(bk('Pád', drive('Q'), { pending: true }));
+  const xId = X.b.id!;
+  locks.crash('x');
+  holdAs(locks, 'z', lockName.edit('drive:Q'));
+  await wait(0);
+  const A = win('a');
+  await A.b.start().then((t) => t?.abandon());
+  await A.b.write(bk('Jen pro čtení', drive('Q')));
+  await wait(0);
+  eq('B22a jiné okno i toto', (await A.b.list()).map((b) => [b.elsewhere, b.here]), [[true, true]]);
+  const before = ls.getItem(slotKey(xId));
+  eq('B22a nezahodí', [await A.b.discard(xId), ls.getItem(slotKey(xId))], ['elsewhere', before]);
+}
+{
+  // b: this window's edit lock of a project its backup doesn't name yet: this window, not another one.
+  const { ls, locks, win } = device();
+  const X = win('x');
+  await X.b.start();
+  await X.b.write(bk('Pád', drive('Q'), { pending: true }));
+  const xId = X.b.id!;
+  locks.crash('x');
+  const A = win('a');
+  await A.b.start().then((t) => t?.abandon());
+  await A.b.write(bk('Předchozí', local('p.aidraft.json')));
+  void locks.client('a').request(lockName.edit('drive:Q'), {}, forever);
+  await wait(0);
+  eq('B22b vlastní zámek úprav: toto okno', (await A.b.list()).map((b) => [b.elsewhere, b.here]), [[false, true]]);
+  eq('B22b Zahodit projde', [await A.b.discard(xId), ls.getItem(slotKey(xId))], ['done', null]);
+}
+{
+  // c: a backup this window holds (being restored) isn't another window.
+  const { locks, win } = device();
+  const X = win('x');
+  const Y = win('y');
+  await X.b.start();
+  await Y.b.start();
+  await X.b.write(bk('Pád X', local('q.aidraft.json'), { pending: true }));
+  await Y.b.write(bk('Pád Y', local('q.aidraft.json'), { pending: true }));
+  const xId = X.b.id!;
+  const yId = Y.b.id!;
+  locks.crash('x');
+  locks.crash('y');
+  const C = win('c');
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
+  const t = await C.b.take(yId);
+  eq('B22c Y převzatá', locks.holder(lockName.backup(yId)), 'c');
+  eq('B22c X není otevřená jinde', (await C.b.list()).map((b) => [b.title, b.elsewhere]), [['Pád X', false]]);
+  eq('B22c X jde zahodit', await C.b.discard(xId), 'done');
+  t!.abandon();
+}
+{
+  // d: the browser doesn't report clientId: the project in this window's backup is this window's (as before).
+  const { ls, locks, win } = device();
+  const X = win('x');
+  await X.b.start();
+  await X.b.write(bk('Pád', drive('Q'), { pending: true }));
+  const xId = X.b.id!;
+  locks.crash('x');
+  const A = win('a', undefined, {
+    wrap: (l) => ({
+      request: l.request,
+      query: async () => {
+        const q = await l.query!();
+        return { held: (q.held ?? []).map((h) => ({ name: h.name })), pending: q.pending };
+      },
+    }),
+  });
+  await A.b.start().then((t) => t?.abandon());
+  await A.b.write(bk('Tady', drive('Q')));
+  void locks.client('a').request(lockName.edit('drive:Q'), {}, forever);
+  await wait(0);
+  eq('B22d bez clientId: toto okno', (await A.b.list()).map((b) => [b.elsewhere, b.here]), [[false, true]]);
+  eq('B22d Zahodit projde', [await A.b.discard(xId), ls.getItem(slotKey(xId))], ['done', null]);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

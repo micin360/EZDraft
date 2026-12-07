@@ -72,9 +72,14 @@ export interface BackupInfo {
   /** Work that isn't anywhere else: a project without a file with unsaved changes, or changes not yet saved / sent. */
   unsaved: boolean;
   guest: boolean;
-  /** Its file is open in a window that is running (restoring it there would be a second copy). */
+  /** Its file is open in another window that is running (restoring it there would be a second copy). */
   elsewhere: boolean;
+  /** Its file is the project open in this window (#67). */
+  here: boolean;
 }
+
+/** „Zahodit“ in the Hub: removed (or gone already), not what the user saw / held by a window, or its file is open in another window now (#67). */
+export type BackupDiscard = 'done' | 'changed' | 'elsewhere';
 
 /** One backup taken over (its lock held): `adopt` once its project is open, otherwise `abandon`. */
 export interface Taken {
@@ -134,7 +139,15 @@ export function describe(id: string, d: BackupData): BackupInfo {
     unsaved: (!locKey && !!d.dirty) || !!d.pending,
     guest: typeof d.guestPid === 'string' && !!d.guestPid,
     elsewhere: false,
+    here: false,
   };
+}
+
+const INFO_KEYS = ['id', 'at', 'title', 'kind', 'locKey', 'fileName', 'unsaved', 'guest', 'elsewhere', 'here'] as const satisfies readonly (keyof BackupInfo)[];
+
+/** The Hub's backup list is the same (order included): nothing to redraw (#67). */
+export function sameBackups(a: readonly BackupInfo[], b: readonly BackupInfo[]): boolean {
+  return a.length === b.length && a.every((x, i) => INFO_KEYS.every((k) => x[k] === b[i][k]));
 }
 
 /** Best first: unsaved work, then the newest. */
@@ -252,31 +265,64 @@ export class WindowBackups {
   }
 
   /** Locks held on the device: the backups of running windows, files edited by a running window (D-071). */
-  private async held(): Promise<{ backups: Set<string>; edited: Set<string> }> {
+  private async held(): Promise<{ backups: Set<string>; edited: Set<string>; by: Map<string, string> }> {
     const backups = new Set<string>();
     const edited = new Set<string>();
+    /** Lock name -> the holder's clientId (when the browser tells it). */
+    const by = new Map<string, string>();
     try {
       const q = await this.o.locks!.query();
       for (const l of q.held ?? []) {
         const n = l.name ?? '';
+        const client = (l as { clientId?: unknown }).clientId;
+        if (typeof client === 'string' && client) by.set(n, client);
         if (n.startsWith(lockName.backup(''))) backups.add(n.slice(lockName.backup('').length));
         else if (n.startsWith(lockName.edit(''))) edited.add(n.slice(lockName.edit('').length));
       }
     } catch {
       /* unknown: nothing counts as held – taking a lock still decides */
     }
-    return { backups, edited };
+    return { backups, edited, by };
   }
 
-  /** The abandoned backups, best first; `elsewhere` set from the running windows. */
+  /**
+   * Files open in other running windows (D-071 edit locks, running windows' backups) and in this one (`mine`)
+   * (#67). This window's locks are told by the clientId of its backup's lock; without one (not reported) an
+   * edit lock of the project in this window's backup counts as this window's. `skip`: a backup whose lock
+   * this call holds (not a running window).
+   */
+  private async openFiles(all: { info: BackupInfo }[], skip?: string): Promise<{ alive: Set<string>; open: Set<string>; mine: Set<string> }> {
+    const { backups: alive, edited, by } = await this.held();
+    const me = this.slot ? by.get(lockName.backup(this.slot)) : undefined;
+    const ownBackup = (this.slot && all.find((e) => e.info.id === this.slot)?.info.locKey) || null;
+    const mine = new Set<string>();
+    if (ownBackup) mine.add(ownBackup);
+    const open = new Set<string>();
+    for (const k of edited) {
+      const own = me ? by.get(lockName.edit(k)) === me : k === ownBackup;
+      if (own) mine.add(k);
+      else open.add(k);
+    }
+    for (const e of all) {
+      const k = e.info.locKey;
+      if (!k || e.info.id === skip || e.info.id === this.slot || !alive.has(e.info.id)) continue;
+      // A backup this window holds (being restored) isn't another window.
+      if (me && by.get(lockName.backup(e.info.id)) === me) continue;
+      open.add(k);
+    }
+    return { alive, open, mine };
+  }
+
+  /** The abandoned backups, best first; `elsewhere` / `here` set from the running windows. */
   private async abandoned(): Promise<{ info: BackupInfo; raw: string; data: BackupData }[]> {
     const all = this.all();
-    const { backups: alive, edited } = await this.held();
-    const open = new Set(edited);
-    for (const e of all) if (alive.has(e.info.id) && e.info.locKey) open.add(e.info.locKey);
+    const { alive, open, mine } = await this.openFiles(all);
     return all
       .filter((e) => !alive.has(e.info.id) && e.info.id !== this.slot && !this.holding.has(e.info.id))
-      .map((e) => ({ ...e, info: { ...e.info, elsewhere: !!e.info.locKey && open.has(e.info.locKey) } }))
+      .map((e) => {
+        const k = e.info.locKey;
+        return { ...e, info: { ...e.info, elsewhere: !!k && open.has(k), here: !!k && mine.has(k) } };
+      })
       .sort((a, b) => byPriority(a.info, b.info));
   }
 
@@ -494,18 +540,28 @@ export class WindowBackups {
   }
 
   /**
-   * Removes an abandoned backup (Hub: „Zahodit“, confirmed). False = a window has it now, or it isn't what
-   * the user saw any more (`at` – another window took it over and wrote meanwhile).
+   * Removes an abandoned backup (Hub: „Zahodit“, confirmed). 'changed' = a window has it now, it isn't what
+   * the user saw any more (`at` – another window took it over and wrote meanwhile) or it can't be read (never
+   * removed); 'elsewhere' = its file is open in another running window now (#67 – the Hub's card may be
+   * older). Decided under the backup's lock (its own lock not counted as a running window).
    */
-  async discard(id: string, at?: number): Promise<boolean> {
-    if (!this.supported || !ID_RE.test(id) || id === this.slot || this.holding.has(id)) return false;
+  async discard(id: string, at?: number): Promise<BackupDiscard> {
+    if (!this.supported || !ID_RE.test(id) || id === this.slot || this.holding.has(id)) return 'changed';
     const release = await this.hold(lockName.backup(id), { ifAvailable: true });
-    if (!release) return false;
-    const now = parseBackup(this.get(slotKey(id)));
-    const same = at === undefined || !now || describe(id, now).at === at;
-    if (same) this.remove(slotKey(id));
-    release();
-    return same;
+    if (!release) return 'changed';
+    try {
+      const raw = this.get(slotKey(id));
+      if (raw === null) return 'done'; // gone already
+      const now = parseBackup(raw);
+      if (!now) return 'changed';
+      const info = describe(id, now);
+      if (at !== undefined && info.at !== at) return 'changed';
+      if (info.locKey && (await this.openFiles(this.all(), id)).open.has(info.locKey)) return 'elsewhere';
+      this.remove(slotKey(id));
+      return 'done';
+    } finally {
+      release();
+    }
   }
 
   /** Removes superseded abandoned backups (each under its own lock). How many were removed. */

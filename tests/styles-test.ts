@@ -52,6 +52,12 @@ const pairs: [string, string, number][] = [
   ['--on-solid', '--danger-solid', 4.5],
   ['--on-solid', '--warning-solid', 4.5],
   ['--conflict-ink', '--conflict-weak', 4.5],
+  // Hub recovery cards (#67): text, error text and the badge on the amber notice background
+  ['--notice-ink', '--notice-weak', 4.5],
+  ['--danger', '--notice-weak', 4.5],
+  ['--notice-ink', '--bg-app', 4.5],
+  ['--notice', '--notice-weak', 3],
+  ['--focus-ring', '--notice-weak', 3],
   // WCAG 1.4.11: field boundaries, the pressed-toggle outline and the focus ring
   ['--border-ctl', '--bg-panel', 3],
   ['--border-ctl', '--bg-app', 3],
