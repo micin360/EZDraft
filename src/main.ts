@@ -478,6 +478,9 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
 /** „Ponechat moji“ / „Použít druhou“ / „Označit jako vyřešené“ / „Odstranit značku“ of one record. */
 function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker'): string | null {
   const c = currentProject().mergeConflicts?.find((x) => x.id === id);
+  // The other version of a card's type / position would change the locked canvas (D-090 (4)).
+  if (how === 'other' && (c?.place?.col === 'btype' || c?.place?.col === 'bpos') && cloud.canvasLock())
+    return 'Plátno je zatím zamčené – tuto verzi půjde použít, až se načte sdílená verze projektu.';
   return applyFromPanel(
     (p) => {
       if (how === 'marker') return removeLeftoverMarker(p, id) ? null : 'Značku se nepodařilo najít.';
@@ -570,17 +573,30 @@ let takingOver = false;
 function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
   const why1 = 'aby se kolegům nepřepsalo rozmístění kartiček. Text, osa a mazání fungují dál.';
   // Signed in from the bar: the shared project is opened right away (no second click).
-  const signIn = { label: 'Přihlásit se', run: () => void cloud.signInInteractive().then(() => cloud.reconnect()) };
+  const signIn = { label: 'Přihlásit se', run: () => void cloud.signInInteractive().then(() => cloud.reconnect()).catch(() => undefined) };
   switch (why) {
     case 'signin':
       return { text: `Plátno je zamčené, dokud se nepřihlásíte a nenačte se sdílená verze projektu – ${why1}`, action: signIn };
     case 'account':
-      return { text: `Plátno je zamčené – projekt sdílí jiný účet. Přihlaste se účtem, který ho sdílí, ${why1}`, action: signIn };
+      return {
+        text: 'Plátno je zamčené – projekt sdílí jiný účet. Přihlaste se účtem, který ho sdílí, nebo pracujte s kopií bez sdílení (původní soubor zůstane beze změny). Text, osa a mazání fungují dál.',
+        action: { label: 'Pracovat s kopií', run: () => workOnCopy() },
+      };
     case 'connect':
       return { text: `Plátno je zamčené, dokud se nenačte sdílená verze projektu – ${why1}`, action: { label: 'Připojit znovu', run: () => void cloud.reconnect() } };
     default:
       return null;
   }
+}
+
+/**
+ * The open project as a new, unsaved copy without sharing (D-090 (4), another account's project): its
+ * canvas may be edited; the original file is left as it is. Saved with Soubor → Uložit jako.
+ */
+function workOnCopy() {
+  const p = JSON.parse(JSON.stringify(currentProject())) as Project;
+  delete p.share;
+  keepUnsaved(p, `${store.name || 'Projekt'} – kopie`, false);
 }
 
 /** Read-only state the panels were drawn with (they read it when drawing). */

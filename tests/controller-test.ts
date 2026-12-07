@@ -878,6 +878,23 @@ const EXPECT = () => ({
   eq('CL6: loaded again -> locked again; another project loaded -> unlocked', [again, ctrl.canvasLock()], ['connect', null]);
 }
 {
+  // CL9: locked and nothing opened yet (offline); back online -> opened by itself, unlocked
+  const pid = 'pCL9';
+  await seedCanvas(pid);
+  connectivity.report(false);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  await trust(pid);
+  const before = ctrl.canvasLock();
+  connectivity.report(true);
+  await wait(300);
+  eq('CL9: back online -> the shared project opened by itself, canvas unlocked', [before, ctrl.canvasLock(), priv.session !== null], ['connect', null, true]);
+  await ctrl.leave();
+  connectivity.report(false);
+}
+{
   // CL8: the shared state shown but saving the file fails -> unlocked (the canvas is complete now), the
   // marks stay (the file is still the old one)
   const pid = 'pCL8';

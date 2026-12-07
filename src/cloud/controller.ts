@@ -269,6 +269,10 @@ export class CloudController {
     document.body.append(this.dlg);
     this.renderAccount();
     this.renderStatus();
+    // Back online with the canvas still locked (the shared state never shown): opened again by itself (D-090 (4)).
+    connectivity.onChange((on) => {
+      if (on && this.canvasLock() === 'connect') void this.reconnect().catch(() => undefined);
+    });
   }
 
   async init() {
