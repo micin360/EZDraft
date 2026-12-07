@@ -568,15 +568,16 @@ let takingOver = false;
 
 /** What the locked canvas says and offers (D-090 (4)); null = not locked. */
 function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
-  const lead = 'Plátno je zamčené, dokud se nenačte sdílená verze projektu – kolegům se tak nepřepíšou pozice a typy kartiček.';
-  const rest = 'Text kartiček, osu i mazání můžete používat dál.';
+  const why1 = 'aby se kolegům nepřepsalo rozmístění kartiček. Text, osa a mazání fungují dál.';
+  // Signed in from the bar: the shared project is opened right away (no second click).
+  const signIn = { label: 'Přihlásit se', run: () => void cloud.signInInteractive().then(() => cloud.reconnect()) };
   switch (why) {
     case 'signin':
-      return { text: `${lead} Přihlaste se. ${rest}`, action: { label: 'Přihlásit se', run: () => void cloud.signInInteractive() } };
+      return { text: `Plátno je zamčené, dokud se nepřihlásíte a nenačte se sdílená verze projektu – ${why1}`, action: signIn };
     case 'account':
-      return { text: `Plátno je zamčené – tento projekt sdílí jiný účet. Přihlaste se účtem, který ho sdílí. ${rest}`, action: { label: 'Přihlásit se', run: () => void cloud.signInInteractive() } };
+      return { text: `Plátno je zamčené – projekt sdílí jiný účet. Přihlaste se účtem, který ho sdílí, ${why1}`, action: signIn };
     case 'connect':
-      return { text: `${lead} ${rest}`, action: { label: 'Zkusit znovu', run: () => void cloud.reconnect() } };
+      return { text: `Plátno je zamčené, dokud se nenačte sdílená verze projektu – ${why1}`, action: { label: 'Připojit znovu', run: () => void cloud.reconnect() } };
     default:
       return null;
   }

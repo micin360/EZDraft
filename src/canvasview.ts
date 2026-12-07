@@ -135,6 +135,7 @@ export class CanvasView {
   private hud: HTMLElement;
   private zoomLabel: HTMLElement;
   private arrangeBtn: HTMLButtonElement;
+  private readonly arrangeTitle = 'Uložit automatické rozložení podle aktů a linek (vybraným kartičkám, jinak všem)';
   /** „Vybrat“ (D-061 C1): one finger on empty space draws a lasso, taps add to the selection. */
   private selectBtn: HTMLButtonElement;
   private selectMode = false;
@@ -223,7 +224,7 @@ export class CanvasView {
     inn.addEventListener('click', () => this.zoomBy(1.25));
     const fit = btn('btn', 'Vše', 'Zobrazit všechny kartičky (Shift+1)');
     fit.addEventListener('click', () => this.fit());
-    this.arrangeBtn = btn('btn', 'Uspořádat', 'Uložit automatické rozložení podle aktů a linek (vybraným kartičkám, jinak všem)');
+    this.arrangeBtn = btn('btn', 'Uspořádat', this.arrangeTitle);
     this.arrangeBtn.addEventListener('click', () => this.arrangeCards());
     this.selectBtn = btn('btn cv-select', 'Vybrat', 'Vybrat prstem: tažení po ploše kreslí laso, klepnutí přidává kartičky (Esc vypne)');
     this.selectBtn.setAttribute('aria-pressed', 'false');
@@ -246,7 +247,7 @@ export class CanvasView {
     });
     this.el.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     this.el.addEventListener('contextmenu', (e) => {
-      if ((e.target as HTMLElement).closest('.cv-hud, .cv-help')) return;
+      if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-lock')) return;
       e.preventDefault();
       const p = this.local(e);
       this.run(this.g.contextMenu(p.x, p.y, this.hitAt(e.target), this.env(), performance.now()));
@@ -407,7 +408,7 @@ export class CanvasView {
     // Esc turns „Vybrat“ off also with the focus on its button (the panel's keys are its own otherwise).
     if (e.key === 'Escape' && this.selectMode && !this.g.busy) return this.done(e, () => this.setSelectMode(false));
     // Keys inside the controls, the help or the empty state are theirs (never a move / delete of cards).
-    if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-empty')) return false;
+    if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-empty, .cv-lock')) return false;
     this.hintEl.hidden = true;
     const ro = this.host.readOnly();
     const sel = [...this.host.selection()];
@@ -475,6 +476,7 @@ export class CanvasView {
     const lock = ro ? null : this.host.canvasLock();
     this.arrangeBtn.hidden = ro;
     this.arrangeBtn.disabled = !!lock;
+    this.arrangeBtn.title = lock ? 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.' : this.arrangeTitle;
     this.el.classList.toggle('read-only', ro);
     this.el.classList.toggle('locked', !!lock);
     this.renderLock(lock);
@@ -799,7 +801,7 @@ export class CanvasView {
 
   private onDown(e: PointerEvent) {
     const t = e.target as HTMLElement;
-    if (t.closest('.cv-hud, .cv-ruler, .cv-help, .cv-empty-btn')) return;
+    if (t.closest('.cv-hud, .cv-ruler, .cv-help, .cv-empty-btn, .cv-lock-btn')) return;
     this.hintEl.hidden = true;
     if (e.pointerType === 'mouse' && e.button === 2) return; // context menu comes from the DOM event
     this.downAt = performance.now();
@@ -864,10 +866,12 @@ export class CanvasView {
     this.lockEl.hidden = !lock;
     if (!lock) {
       this.lockEl.replaceChildren();
-      // Unlocked while the canvas is shown: said once (the bar is gone).
-      if (was && this.shown) this.say('Plátno je odemčené.');
+      // Unlocked: said once (the bar is gone).
+      if (was) this.say('Plátno je odemčené.');
       return;
     }
+    // Locked: said too – a status region filled while it appears is often not read.
+    if (!was) this.say(lock.text);
     this.lockEl.replaceChildren(h('span', 'cv-lock-text', lock.text));
     if (lock.action) {
       const { label, run } = lock.action;

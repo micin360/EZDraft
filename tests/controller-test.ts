@@ -845,7 +845,7 @@ const EXPECT = () => ({
   await ctrl.leave();
 }
 
-// L1–L7 (D-090 (4)). The canvas of an own shared project's file without it is locked from the load
+// CL1–CL7 (D-090 (4)). The canvas of an own shared project's file without it is locked from the load
 // until the shared state of that load is shown; deciding by account, sharing and later loads
 {
   const pid = 'pL1';
@@ -856,29 +856,64 @@ const EXPECT = () => ({
   saveOk = true;
   lockCalls = 0;
   ctrl.noteLoaded(local);
-  eq('L1: loading the old file locks the canvas at once (before anything is awaited), host told', [ctrl.canvasLock(), lockCalls], ['connect', 1]);
+  eq('CL1: loading the old file locks the canvas at once (before anything is awaited), host told', [ctrl.canvasLock(), lockCalls], ['connect', 1]);
   await wait(30);
-  eq('L1: the marks stored meanwhile change nothing (no extra call)', [ctrl.canvasLock(), lockCalls], ['connect', 1]);
+  eq('CL1: the marks stored meanwhile change nothing (no extra call)', [ctrl.canvasLock(), lockCalls], ['connect', 1]);
   const user = (ctrl as unknown as { user: unknown }).user;
   (ctrl as unknown as { user: unknown }).user = null;
   const signin = ctrl.canvasLock();
   (ctrl as unknown as { user: unknown }).user = { uid: 'u7', name: 'Jiný', email: '', photo: null };
   const account = ctrl.canvasLock();
   (ctrl as unknown as { user: unknown }).user = user;
-  eq('L2: nobody signed in -> signin; another account -> account (stays locked)', [signin, account], ['signin', 'account']);
+  eq('CL2: nobody signed in -> signin; another account -> account (stays locked)', [signin, account], ['signin', 'account']);
   await trust(pid);
   await ctrl.openCloud(pid, true);
   await wait(150);
-  eq('L1: the shared state shown -> unlocked, host told', [ctrl.canvasLock(), lockCalls], [null, 2]);
-  // L6: the same project loaded again (an old file again) -> locked again; another project -> not
+  eq('CL1: the shared state shown -> unlocked, host told', [ctrl.canvasLock(), lockCalls], [null, 2]);
+  // CL6: the same project loaded again (an old file again) -> locked again; another project -> not
   await ctrl.leave();
   ctrl.noteLoaded(normalizeProject(oldFile(pid)));
   const again = ctrl.canvasLock();
   ctrl.noteLoaded(normalizeProject(sharedProject()));
-  eq('L6: loaded again -> locked again; another project loaded -> unlocked', [again, ctrl.canvasLock()], ['connect', null]);
+  eq('CL6: loaded again -> locked again; another project loaded -> unlocked', [again, ctrl.canvasLock()], ['connect', null]);
 }
 {
-  // L3: opening fails (offline, no local copy of the shared project) -> stays locked
+  // CL8: the shared state shown but saving the file fails -> unlocked (the canvas is complete now), the
+  // marks stay (the file is still the old one)
+  const pid = 'pCL8';
+  await seedCanvas(pid);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  await trust(pid);
+  saveOk = false;
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  eq('CL8: save failed -> unlocked, marks kept', [ctrl.canvasLock(), memMarks(ctrl, pid), await markRows(pid)], [null, ['bpos', 'btype'], [true, true]]);
+  saveOk = true;
+  await ctrl.leave();
+}
+{
+  // CL4: showing the shared state fails while opening (safe mode) -> stays locked
+  const pid = 'pCL4';
+  await seedCanvas(pid);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  await trust(pid);
+  uncaught.length = 0;
+  failApply = true;
+  await ctrl.openCloud(pid, true).catch(() => undefined);
+  await wait(150);
+  failApply = false;
+  eq('CL4: showing failed -> still locked', ctrl.canvasLock(), 'connect');
+  await ctrl.leave();
+  uncaught.length = 0;
+}
+{
+  // CL3: opening fails (offline, no local copy of the shared project) -> stays locked
   const pid = 'pL3';
   local = normalizeProject(oldFile(pid));
   editorBlocks = clone(local.blocks);
@@ -886,15 +921,15 @@ const EXPECT = () => ({
   await wait(30);
   await ctrl.openCloud(pid, true).catch(() => undefined);
   await wait(50);
-  eq('L3: opening failed -> still locked', ctrl.canvasLock(), 'connect');
+  eq('CL3: opening failed -> still locked', ctrl.canvasLock(), 'connect');
   await ctrl.leave();
-  eq('L3: … also after leaving', ctrl.canvasLock(), 'connect');
-  // L7: sharing ended -> nothing to protect, unlocked
+  eq('CL3: … also after leaving', ctrl.canvasLock(), 'connect');
+  // CL7: sharing ended -> nothing to protect, unlocked
   (ctrl as unknown as { canvasUnshared(pid: string): void }).canvasUnshared(pid);
-  eq('L7: sharing ended -> unlocked', ctrl.canvasLock(), null);
+  eq('CL7: sharing ended -> unlocked', ctrl.canvasLock(), null);
 }
 {
-  // L5: a complete file, but a mark of another window / run in IndexedDB -> locked once it is read
+  // CL5: a complete file, but a mark of another window / run in IndexedDB -> locked once it is read
   const pid = 'pL5';
   await putDoc({ key: canvasMarkKey(pid, 'bpos') });
   const f = teamCanvas();
@@ -902,8 +937,17 @@ const EXPECT = () => ({
   local = normalizeProject(f);
   ctrl.noteLoaded(local);
   const before = ctrl.canvasLock();
+  const calls = lockCalls;
   await wait(30);
-  eq('L5: complete file -> not locked at once; the stored mark read -> locked', [before, ctrl.canvasLock()], [null, 'connect']);
+  eq('CL5: complete file -> not locked at once; the stored mark read -> locked, host told', [before, ctrl.canvasLock(), lockCalls - calls], [null, 'connect', 1]);
+  // CL2b: signing out / in changes the reason and tells the host (setUser)
+  const setUser = (u: unknown) => (ctrl as unknown as { setUser(u: unknown): void }).setUser(u);
+  const me = (ctrl as unknown as { user: unknown }).user;
+  const c0 = lockCalls;
+  setUser(null);
+  const out = [ctrl.canvasLock(), lockCalls - c0];
+  setUser(me);
+  eq('CL2b: signed out -> signin (host told); signed in again -> connect (host told)', [out, ctrl.canvasLock(), lockCalls - c0], [['signin', 1], 'connect', 2]);
   await deleteDocs(canvasMarkKey(pid, 'bpos'));
   (ctrl as unknown as { canvasUnknown: Map<string, unknown> }).canvasUnknown.delete(pid);
   ctrl.noteLoaded(normalizeProject(sharedProject()));

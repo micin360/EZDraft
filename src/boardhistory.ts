@@ -105,8 +105,19 @@ export interface UndoResult {
   refused?: boolean;
 }
 
-/** Does a step change an entry `frozen` says may not be changed now? */
-const touches = (c: Change, frozen?: (key: string) => boolean) => !!frozen && [...c.keys()].some(frozen);
+/**
+ * Does a step change an entry `frozen` says may not be changed now? A card the step itself creates or
+ * deletes may take its own frozen entries along (undoing a deletion brings its position back – deleting
+ * stays allowed on the locked canvas, D-090 (4)); nobody else's entries are touched by that.
+ */
+function touches(step: Step, frozen?: (key: string) => boolean): boolean {
+  if (!frozen) return false;
+  const own = (k: string) => {
+    const bk = `beat:${k.slice(k.indexOf(':') + 1)}`;
+    return step.before.has(bk) && (step.before.get(bk) === undefined) !== (step.after.get(bk) === undefined);
+  };
+  return [...step.before.keys(), ...step.after.keys()].some((k) => frozen(k) && !own(k));
+}
 
 export class BoardHistory {
   private base: Entries = new Map();
@@ -196,7 +207,7 @@ export class BoardHistory {
   undo(b: BeatBoardData, frozen?: (key: string) => boolean): UndoResult | null {
     const top = this.undoStack[this.undoStack.length - 1];
     if (!top) return null;
-    if (touches(top.before, frozen) || touches(top.after, frozen)) return { applied: 0, skipped: 0, refused: true };
+    if (touches(top, frozen)) return { applied: 0, skipped: 0, refused: true };
     const step = this.undoStack.pop()!;
     this.redoStack.push(step);
     return this.flip(b, step.after, step.before);
@@ -205,7 +216,7 @@ export class BoardHistory {
   redo(b: BeatBoardData, frozen?: (key: string) => boolean): UndoResult | null {
     const top = this.redoStack[this.redoStack.length - 1];
     if (!top) return null;
-    if (touches(top.before, frozen) || touches(top.after, frozen)) return { applied: 0, skipped: 0, refused: true };
+    if (touches(top, frozen)) return { applied: 0, skipped: 0, refused: true };
     const step = this.redoStack.pop()!;
     this.undoStack.push(step);
     return this.flip(b, step.before, step.after);

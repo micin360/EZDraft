@@ -279,6 +279,22 @@ function setup() {
   const r5 = h.redo(b, frozen);
   eq('locked: redo of the move step is refused and kept', [r5, X in b.canvas.pos!, h.canRedo], [{ applied: 0, skipped: 0, refused: true }, false, true]);
 }
+// D-090 (4): deleting stays allowed on the locked canvas – and so does undoing it: the card comes back
+// with its own position and type (no other card's entry is touched)
+{
+  const { b, h, X, Y, change, beat } = setup();
+  const frozen = (k: string) => k.startsWith('pos:') || k.startsWith('type:');
+  b.canvas.pos![X] = { x: 7, y: 7 };
+  b.canvas.pos![Y] = { x: 9, y: 9 };
+  b.canvas.type![X] = 'note';
+  h.reset(boardEntries(b));
+  change(() => deleteBeats(b, [X]));
+  eq('locked + deleted: card, position and type gone', [!!beat(X), X in b.canvas.pos!, X in b.canvas.type!], [false, false, false]);
+  const r = h.undo(b, frozen);
+  eq('locked: undo of the deletion brings the card back with its position and type', [r?.refused, !!beat(X), b.canvas.pos![X], b.canvas.type![X], b.canvas.pos![Y]], [undefined, true, { x: 7, y: 7 }, 'note', { x: 9, y: 9 }]);
+  const r2 = h.redo(b, frozen);
+  eq('locked: redo of the deletion goes through too', [r2?.refused, !!beat(X), X in b.canvas.pos!], [undefined, false, false]);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

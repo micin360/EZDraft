@@ -165,7 +165,12 @@ export class BeatBoard {
       mutate: (fn, opts) => {
         if (this.readOnly) return;
         // Every write of the canvas goes through here: none while it is locked (also a gesture running then).
-        if (this.canvasLock) return this.lockedAttempt();
+        if (this.canvasLock) {
+          this.lockedAttempt();
+          // A drag ended while locked: the cards go back to where they are in the data.
+          this.renderMain();
+          return;
+        }
         this.record(opts?.tag ?? '');
         fn(this.data);
         this.changed();
@@ -268,8 +273,13 @@ export class BeatBoard {
     if (this.visible) this.render();
   }
 
+  private lockedAt = 0;
   private lockedAttempt() {
-    this.showNotice('Plátno je zatím zamčené – čeká na sdílenou verzi projektu.');
+    // Once per 4 s – a held arrow key or a drag must not repeat it over and over.
+    const now = Date.now();
+    if (now - this.lockedAt < 4000) return;
+    this.lockedAt = now;
+    this.showNotice('Plátno je zatím zamčené – podrobnosti v pruhu nahoře.');
   }
 
   /** Entries of the canvas (positions, types): frozen while it is locked. */
@@ -1242,7 +1252,7 @@ export class BeatBoard {
       b.append(typeIcon(t), h('span', '', CARD_TYPE_LABELS[t]));
       b.setAttribute('aria-pressed', String(ids.every((id) => cardTypeOf(this.data, id) === t)));
       b.disabled = this.readOnly || !!this.canvasLock;
-      if (this.canvasLock) b.title = 'Plátno je zatím zamčené – čeká na sdílenou verzi projektu.';
+      if (this.canvasLock) b.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
       b.addEventListener('click', () => this.setTypes(ids, t));
       group.append(b);
     });
