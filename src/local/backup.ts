@@ -265,33 +265,51 @@ export class WindowBackups {
   }
 
   /** Locks held on the device: the backups of running windows, files edited by a running window (D-071). */
-  private async held(): Promise<{ backups: Set<string>; edited: Set<string> }> {
+  private async held(): Promise<{ backups: Set<string>; edited: Set<string>; by: Map<string, string> }> {
     const backups = new Set<string>();
     const edited = new Set<string>();
+    /** Lock name -> the holder's clientId (when the browser tells it). */
+    const by = new Map<string, string>();
     try {
       const q = await this.o.locks!.query();
       for (const l of q.held ?? []) {
         const n = l.name ?? '';
+        const client = (l as { clientId?: unknown }).clientId;
+        if (typeof client === 'string' && client) by.set(n, client);
         if (n.startsWith(lockName.backup(''))) backups.add(n.slice(lockName.backup('').length));
         else if (n.startsWith(lockName.edit(''))) edited.add(n.slice(lockName.edit('').length));
       }
     } catch {
       /* unknown: nothing counts as held – taking a lock still decides */
     }
-    return { backups, edited };
+    return { backups, edited, by };
   }
 
   /**
-   * Files open in running windows (D-071 edit locks, running windows' backups) – this window's own project
-   * (`mine`, from its backup) apart (#67). `skip`: a backup whose lock this call holds (not a running window).
+   * Files open in other running windows (D-071 edit locks, running windows' backups) and in this one (`mine`)
+   * (#67). This window's locks are told by the clientId of its backup's lock; without one (not reported) an
+   * edit lock of the project in this window's backup counts as this window's. `skip`: a backup whose lock
+   * this call holds (not a running window).
    */
-  private async openFiles(all: { info: BackupInfo }[], skip?: string): Promise<{ alive: Set<string>; open: Set<string>; mine: string | null }> {
-    const { backups: alive, edited } = await this.held();
-    const mine = (this.slot && all.find((e) => e.info.id === this.slot)?.info.locKey) || null;
+  private async openFiles(all: { info: BackupInfo }[], skip?: string): Promise<{ alive: Set<string>; open: Set<string>; mine: Set<string> }> {
+    const { backups: alive, edited, by } = await this.held();
+    const me = this.slot ? by.get(lockName.backup(this.slot)) : undefined;
+    const ownBackup = (this.slot && all.find((e) => e.info.id === this.slot)?.info.locKey) || null;
+    const mine = new Set<string>();
+    if (ownBackup) mine.add(ownBackup);
     const open = new Set<string>();
-    // An edit lock of this window's own project is this window's (a project has one editing window).
-    for (const k of edited) if (k !== mine) open.add(k);
-    for (const e of all) if (e.info.id !== skip && e.info.id !== this.slot && alive.has(e.info.id) && e.info.locKey) open.add(e.info.locKey);
+    for (const k of edited) {
+      const own = me ? by.get(lockName.edit(k)) === me : k === ownBackup;
+      if (own) mine.add(k);
+      else open.add(k);
+    }
+    for (const e of all) {
+      const k = e.info.locKey;
+      if (!k || e.info.id === skip || e.info.id === this.slot || !alive.has(e.info.id)) continue;
+      // A backup this window holds (being restored) isn't another window.
+      if (me && by.get(lockName.backup(e.info.id)) === me) continue;
+      open.add(k);
+    }
     return { alive, open, mine };
   }
 
@@ -303,7 +321,7 @@ export class WindowBackups {
       .filter((e) => !alive.has(e.info.id) && e.info.id !== this.slot && !this.holding.has(e.info.id))
       .map((e) => {
         const k = e.info.locKey;
-        return { ...e, info: { ...e.info, elsewhere: !!k && open.has(k), here: !!k && k === mine } };
+        return { ...e, info: { ...e.info, elsewhere: !!k && open.has(k), here: !!k && mine.has(k) } };
       })
       .sort((a, b) => byPriority(a.info, b.info));
   }

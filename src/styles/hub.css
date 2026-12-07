@@ -292,9 +292,18 @@ body.hub-open #app {
   background: var(--ui-panel);
   color: var(--ui-text);
 }
-.hub-backup .btn:disabled,
-.hub-backup .btn[aria-disabled='true'] {
+.hub-backup .btn:disabled {
   opacity: 0.45;
+  cursor: default;
+}
+/* Looks unavailable but stays focusable (a click checks again, #67): muted text instead of opacity so the
+   focus ring keeps its contrast, and no hover / press feedback from .btn (layout.css). */
+.hub-backup .btn[aria-disabled='true'],
+.hub-backup .btn[aria-disabled='true']:not(.primary):hover,
+.hub-backup .btn[aria-disabled='true']:not(.primary):active {
+  background: var(--ui-panel);
+  color: var(--ui-muted);
+  box-shadow: none;
   cursor: default;
 }
 .hub-discard {

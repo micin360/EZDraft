@@ -773,5 +773,88 @@ const holdAs = (locks: FakeLockHub, who: string, name: string) => {
   eq('B21i nezahodí', await A.b.discard(xId), 'elsewhere');
 }
 
+// ------------------------------------------------------------------ B22 – this window's locks told by clientId (#67, G4)
+{
+  // a: this window's backup still names the project another window edits now (read-only here, edits taken
+  // over there): that window's edit lock is never hidden – „Zahodit“ refused.
+  const { ls, locks, win } = device();
+  const X = win('x');
+  await X.b.start();
+  await X.b.write(bk('Pád', drive('Q'), { pending: true }));
+  const xId = X.b.id!;
+  locks.crash('x');
+  holdAs(locks, 'z', lockName.edit('drive:Q'));
+  await wait(0);
+  const A = win('a');
+  await A.b.start().then((t) => t?.abandon());
+  await A.b.write(bk('Jen pro čtení', drive('Q')));
+  await wait(0);
+  eq('B22a jiné okno i toto', (await A.b.list()).map((b) => [b.elsewhere, b.here]), [[true, true]]);
+  const before = ls.getItem(slotKey(xId));
+  eq('B22a nezahodí', [await A.b.discard(xId), ls.getItem(slotKey(xId))], ['elsewhere', before]);
+}
+{
+  // b: this window's edit lock of a project its backup doesn't name yet: this window, not another one.
+  const { ls, locks, win } = device();
+  const X = win('x');
+  await X.b.start();
+  await X.b.write(bk('Pád', drive('Q'), { pending: true }));
+  const xId = X.b.id!;
+  locks.crash('x');
+  const A = win('a');
+  await A.b.start().then((t) => t?.abandon());
+  await A.b.write(bk('Předchozí', local('p.aidraft.json')));
+  void locks.client('a').request(lockName.edit('drive:Q'), {}, forever);
+  await wait(0);
+  eq('B22b vlastní zámek úprav: toto okno', (await A.b.list()).map((b) => [b.elsewhere, b.here]), [[false, true]]);
+  eq('B22b Zahodit projde', [await A.b.discard(xId), ls.getItem(slotKey(xId))], ['done', null]);
+}
+{
+  // c: a backup this window holds (being restored) isn't another window.
+  const { locks, win } = device();
+  const X = win('x');
+  const Y = win('y');
+  await X.b.start();
+  await Y.b.start();
+  await X.b.write(bk('Pád X', local('q.aidraft.json'), { pending: true }));
+  await Y.b.write(bk('Pád Y', local('q.aidraft.json'), { pending: true }));
+  const xId = X.b.id!;
+  const yId = Y.b.id!;
+  locks.crash('x');
+  locks.crash('y');
+  const C = win('c');
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
+  const t = await C.b.take(yId);
+  eq('B22c Y převzatá', locks.holder(lockName.backup(yId)), 'c');
+  eq('B22c X není otevřená jinde', (await C.b.list()).map((b) => [b.title, b.elsewhere]), [['Pád X', false]]);
+  eq('B22c X jde zahodit', await C.b.discard(xId), 'done');
+  t!.abandon();
+}
+{
+  // d: the browser doesn't report clientId: the project in this window's backup is this window's (as before).
+  const { ls, locks, win } = device();
+  const X = win('x');
+  await X.b.start();
+  await X.b.write(bk('Pád', drive('Q'), { pending: true }));
+  const xId = X.b.id!;
+  locks.crash('x');
+  const A = win('a', undefined, {
+    wrap: (l) => ({
+      request: l.request,
+      query: async () => {
+        const q = await l.query!();
+        return { held: (q.held ?? []).map((h) => ({ name: h.name })), pending: q.pending };
+      },
+    }),
+  });
+  await A.b.start().then((t) => t?.abandon());
+  await A.b.write(bk('Tady', drive('Q')));
+  void locks.client('a').request(lockName.edit('drive:Q'), {}, forever);
+  await wait(0);
+  eq('B22d bez clientId: toto okno', (await A.b.list()).map((b) => [b.elsewhere, b.here]), [[false, true]]);
+  eq('B22d Zahodit projde', [await A.b.discard(xId), ls.getItem(slotKey(xId))], ['done', null]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
