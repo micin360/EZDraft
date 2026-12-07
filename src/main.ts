@@ -23,6 +23,7 @@ import { ask, downloadText, FileKind, isTauri, notify, openScript, pickSavePath,
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
+import type { CanvasLockInfo } from './canvasview';
 import { Stripboard } from './stripboard';
 import { openScheduleExport } from './schedulereport';
 import { BudgetView } from './budgetview';
@@ -35,7 +36,7 @@ import { lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
 import { DEFAULT_PRINT, PrintOptions } from './print';
 import { revisionColor } from './types';
-import { CloudController } from './cloud/controller';
+import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
 import { FileDamaged, LOCKED_MSG, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
@@ -477,6 +478,9 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
 /** „Ponechat moji“ / „Použít druhou“ / „Označit jako vyřešené“ / „Odstranit značku“ of one record. */
 function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker'): string | null {
   const c = currentProject().mergeConflicts?.find((x) => x.id === id);
+  // The other version of a card's type / position would change the locked canvas (D-090 (4)).
+  if (how === 'other' && (c?.place?.col === 'btype' || c?.place?.col === 'bpos') && cloud.canvasLock())
+    return 'Plátno je zatím zamčené – tuto verzi půjde použít, až se načte sdílená verze projektu.';
   return applyFromPanel(
     (p) => {
       if (how === 'marker') return removeLeftoverMarker(p, id) ? null : 'Značku se nepodařilo najít.';
@@ -564,6 +568,42 @@ const store: ProjectStore = new ProjectStore({
 let cloudReadOnly = false;
 /** Editing is being taken over here (the project is loaded again before anything can be typed). */
 let takingOver = false;
+
+/** What the locked canvas says and offers (D-090 (4)); null = not locked. */
+function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
+  const why1 = 'aby se kolegům nepřepsalo rozmístění kartiček. Text, osa a mazání fungují dál.';
+  // Signed in from the bar: the shared project is opened right away (no second click).
+  const signIn = { label: 'Přihlásit se', run: () => void cloud.signInInteractive().then(() => cloud.reconnect()).catch(() => undefined) };
+  switch (why) {
+    case 'signin':
+      return { text: `Plátno je zamčené, dokud se nepřihlásíte a nenačte se sdílená verze projektu – ${why1}`, action: signIn };
+    case 'account':
+      return {
+        text: 'Plátno je zamčené – projekt sdílí jiný účet. Přihlaste se účtem, který ho sdílí, nebo pracujte s kopií bez sdílení (původní soubor zůstane beze změny). Text, osa a mazání fungují dál.',
+        action: { label: 'Pracovat s kopií', run: () => void workOnCopy() },
+      };
+    case 'connect':
+      return { text: `Plátno je zamčené, dokud se nenačte sdílená verze projektu – ${why1}`, action: { label: 'Připojit znovu', run: () => void cloud.reconnect() } };
+    default:
+      return null;
+  }
+}
+
+/**
+ * The open project as a new, unsaved copy without sharing (D-090 (4), another account's project): its
+ * canvas may be edited; the original file is left as it is. Saved with Soubor → Uložit jako.
+ */
+async function workOnCopy() {
+  if (!(await bibleView.confirmLeave())) return;
+  // What was typed in the original goes into its file first (as when switching projects); a failed
+  // save is said, never dropped quietly.
+  if (store.pending && !(await store.save()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
+  // Still the same locked project (nothing else opened, not unlocked) meanwhile.
+  if (cloud.canvasLock() !== 'account') return;
+  const p = JSON.parse(JSON.stringify(currentProject())) as Project;
+  delete p.share;
+  keepUnsaved(p, `${store.name || 'Projekt'} – kopie`, false);
+}
 
 /** Read-only state the panels were drawn with (they read it when drawing). */
 let drawnReadOnly = false;
@@ -690,8 +730,12 @@ const cloud = new CloudController({
     setDirty(true);
   },
   openHub: () => hub.show(),
-  saveCurrent: (still) => store.saveCurrent(still),
+  // Without a file, an own shared project lives in the window's backup (F6b): writing it is its save (#31).
+  saveCurrent: async (still) =>
+    store.loc.kind !== 'memory' ? store.saveCurrent(still) : still() && !!writer.key() && (await writer.write()) && still(),
   mayOpenOwn: () => !store.readOnly,
+  // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
+  canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
   // a local edit still saves after the usual 1.5 s).
   fileChanged: () => {

@@ -47,11 +47,24 @@ import { MenuItem, showContextMenu } from './contextmenu';
 import { getSetting } from './settings';
 import { askSelectLeave, dismissSelectLeave } from './settingsview';
 
+/** The canvas is locked (D-090 (4)): what it says and the way out it offers. */
+export interface CanvasLockInfo {
+  text: string;
+  action?: { label: string; run(): void };
+}
+
 /** What the canvas may use from the Beat Board (implemented by BeatBoard). */
 export interface BoardHost {
   data(): BeatBoardData;
   scenes(): SceneInfo[];
   readOnly(): boolean;
+  /**
+   * Positions and types may not be changed now (D-090 (4)) – moving, typing, „Uspořádat“ and new cards
+   * at a place are off; deleting and looking around stay. Null = not locked (always null when read-only).
+   */
+  canvasLock(): CanvasLockInfo | null;
+  /** Something locked was tried: say why (a short notice). */
+  lockedAttempt(): void;
   /** Selected beat ids (shared with the other views). */
   selection(): ReadonlySet<string>;
   select(ids: string[], mode: 'replace' | 'add' | 'toggle'): void;
@@ -122,6 +135,7 @@ export class CanvasView {
   private hud: HTMLElement;
   private zoomLabel: HTMLElement;
   private arrangeBtn: HTMLButtonElement;
+  private readonly arrangeTitle = 'Uložit automatické rozložení podle aktů a linek (vybraným kartičkám, jinak všem)';
   /** „Vybrat“ (D-061 C1): one finger on empty space draws a lasso, taps add to the selection. */
   private selectBtn: HTMLButtonElement;
   private selectMode = false;
@@ -151,6 +165,8 @@ export class CanvasView {
   /** The leaving question was asked since „Vybrat“ was turned on (asked at most once, D-067). */
   private selectAsked = false;
   private hintEl: HTMLElement;
+  /** Bar of the locked canvas (D-090 (4)). */
+  private lockEl: HTMLElement;
   private emptyEl: HTMLElement;
   private live: HTMLElement;
   private cards = new Map<string, CardNode>();
@@ -188,6 +204,9 @@ export class CanvasView {
     this.lassoEl.hidden = true;
     this.hintEl = h('div', 'cv-hint');
     this.hintEl.hidden = true;
+    this.lockEl = h('div', 'cv-lock');
+    this.lockEl.setAttribute('role', 'status');
+    this.lockEl.hidden = true;
     this.emptyEl = h('div', 'cv-empty');
     this.emptyEl.hidden = true;
     this.live = h('div', 'cv-live');
@@ -205,7 +224,7 @@ export class CanvasView {
     inn.addEventListener('click', () => this.zoomBy(1.25));
     const fit = btn('btn', 'Vše', 'Zobrazit všechny kartičky (Shift+1)');
     fit.addEventListener('click', () => this.fit());
-    this.arrangeBtn = btn('btn', 'Uspořádat', 'Uložit automatické rozložení podle aktů a linek (vybraným kartičkám, jinak všem)');
+    this.arrangeBtn = btn('btn', 'Uspořádat', this.arrangeTitle);
     this.arrangeBtn.addEventListener('click', () => this.arrangeCards());
     this.selectBtn = btn('btn cv-select', 'Vybrat', 'Vybrat prstem: tažení po ploše kreslí laso, klepnutí přidává kartičky (Esc vypne)');
     this.selectBtn.setAttribute('aria-pressed', 'false');
@@ -217,7 +236,7 @@ export class CanvasView {
     this.hud.append(out, this.zoomLabel, inn, fit, this.selectBtn, this.arrangeBtn, this.helpBtn);
     this.helpEl = this.buildHelp();
 
-    this.el.append(this.world, this.rulerTop, this.rulerLeft, this.lassoEl, this.hintEl, this.emptyEl, this.hud, this.helpEl, this.live);
+    this.el.append(this.world, this.rulerTop, this.rulerLeft, this.lassoEl, this.hintEl, this.lockEl, this.emptyEl, this.hud, this.helpEl, this.live);
 
     this.el.addEventListener('pointerdown', (e) => this.onDown(e));
     this.el.addEventListener('pointermove', (e) => this.onPointer(e, 'move'));
@@ -228,7 +247,7 @@ export class CanvasView {
     });
     this.el.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     this.el.addEventListener('contextmenu', (e) => {
-      if ((e.target as HTMLElement).closest('.cv-hud, .cv-help')) return;
+      if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-lock')) return;
       e.preventDefault();
       const p = this.local(e);
       this.run(this.g.contextMenu(p.x, p.y, this.hitAt(e.target), this.env(), performance.now()));
@@ -267,7 +286,7 @@ export class CanvasView {
     this.render();
     if (first) {
       this.fit();
-      if (d.beats.length && !this.host.readOnly()) {
+      if (d.beats.length && !this.frozen()) {
         this.hintEl.textContent = 'Rozloženo automaticky podle aktů a linek. Přesuňte kartičky, kam chcete – uloží se jen ty, se kterými pohnete.';
         this.hintEl.hidden = false;
       }
@@ -369,6 +388,7 @@ export class CanvasView {
   /** "Uspořádat": stores the automatic layout of the selected cards (else all); one undo step. */
   arrangeCards() {
     if (this.host.readOnly()) return;
+    if (this.host.canvasLock()) return this.host.lockedAttempt();
     const sel = [...this.host.selection()];
     this.host.mutate((d) => arrange(d, sel.length ? sel : undefined));
     this.say(sel.length ? `Uspořádáno ${sel.length} ${sel.length === 1 ? 'kartička' : sel.length <= 4 ? 'kartičky' : 'kartiček'}.` : 'Uspořádány všechny kartičky.');
@@ -388,7 +408,7 @@ export class CanvasView {
     // Esc turns „Vybrat“ off also with the focus on its button (the panel's keys are its own otherwise).
     if (e.key === 'Escape' && this.selectMode && !this.g.busy) return this.done(e, () => this.setSelectMode(false));
     // Keys inside the controls, the help or the empty state are theirs (never a move / delete of cards).
-    if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-empty')) return false;
+    if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-empty, .cv-lock')) return false;
     this.hintEl.hidden = true;
     const ro = this.host.readOnly();
     const sel = [...this.host.selection()];
@@ -435,6 +455,7 @@ export class CanvasView {
     if (a && !mod) {
       return this.done(e, () => {
         if (ro || !sel.length) return;
+        if (this.host.canvasLock()) return this.host.lockedAttempt();
         const step = e.shiftKey ? 50 : 10;
         this.host.mutate((d) => moveCards(d, layout(d), sel, a[0] * step, a[1] * step, e.altKey), { tag: 'arrow' });
       });
@@ -452,11 +473,17 @@ export class CanvasView {
     this.renderCards(l, vp);
     this.applyViewport();
     const ro = this.host.readOnly();
+    const lock = ro ? null : this.host.canvasLock();
     this.arrangeBtn.hidden = ro;
+    this.arrangeBtn.disabled = !!lock;
+    this.arrangeBtn.title = lock ? 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.' : this.arrangeTitle;
     this.el.classList.toggle('read-only', ro);
+    this.el.classList.toggle('locked', !!lock);
+    this.renderLock(lock);
+    if (lock) this.hintEl.hidden = true;
     const state = emptyState(d.beats.length, d.beats.filter((b) => this.host.laneVisible(b.laneId)).length);
     this.emptyEl.hidden = state === 'none';
-    const key = `${state}:${ro}`;
+    const key = `${state}:${ro}:${!!lock}`;
     if (state === 'filtered' && this.emptyEl.dataset.key !== key) {
       // Cards exist, the lane filter hides them all: say so (never „empty“).
       this.emptyEl.dataset.key = key;
@@ -466,7 +493,9 @@ export class CanvasView {
     } else if (state === 'empty' && this.emptyEl.dataset.key !== key) {
       this.emptyEl.dataset.key = key;
       this.emptyEl.replaceChildren(h('p', 'cv-empty-title', ro ? 'Beat Board je prázdný.' : 'Beat Board je zatím prázdný.'));
-      if (!ro) {
+      // Locked: no card at a place – „+ Beat“ on the timeline still makes one (laid out automatically).
+      if (lock) this.emptyEl.append(h('p', 'cv-empty-text', 'Kartičku teď přidáte tlačítkem „+ Beat“ na časové ose.'));
+      else if (!ro) {
         const make = btn('btn primary cv-empty-btn', 'Vytvořit kartičku', 'Vytvořit první kartičku');
         make.addEventListener('click', () => this.createInView());
         this.emptyEl.append(h('p', 'cv-empty-text', 'Přidejte první kartičku, nebo začněte ze šablony pod Struktura ▾. Dvojklikem do plochy vytvoříte kartičku přímo na místě.'), make);
@@ -666,7 +695,7 @@ export class CanvasView {
   }
 
   private env(): GestureEnv {
-    return { readOnly: this.host.readOnly(), spaceHeld: this.spaceHeld, selectMode: this.selectMode, selected: this.host.selection(), vp: this.vp(), area: this.area() };
+    return { readOnly: this.frozen(), spaceHeld: this.spaceHeld, selectMode: this.selectMode, selected: this.host.selection(), vp: this.vp(), area: this.area() };
   }
 
   /** The visible canvas without its rulers (the edge zone of auto-scroll starts there). */
@@ -749,7 +778,7 @@ export class CanvasView {
 
   /** „Vytvořit kartičku“ (empty canvas): a card in the middle of what is visible, then edited (D-068). */
   private createInView() {
-    if (this.host.readOnly()) return;
+    if (this.frozen()) return;
     const { w } = this.size();
     const at = toWorld(this.vp(), { x: w / 2, y: this.viewH() / 2 });
     let made = '';
@@ -772,7 +801,7 @@ export class CanvasView {
 
   private onDown(e: PointerEvent) {
     const t = e.target as HTMLElement;
-    if (t.closest('.cv-hud, .cv-ruler, .cv-help, .cv-empty-btn')) return;
+    if (t.closest('.cv-hud, .cv-ruler, .cv-help, .cv-empty-btn, .cv-lock-btn')) return;
     this.hintEl.hidden = true;
     if (e.pointerType === 'mouse' && e.button === 2) return; // context menu comes from the DOM event
     this.downAt = performance.now();
@@ -821,6 +850,35 @@ export class CanvasView {
 
   private say(text: string) {
     this.live.textContent = text;
+  }
+
+  /** Positions and types may not be changed: read-only or the canvas locked (D-090 (4)). */
+  private frozen(): boolean {
+    return this.host.readOnly() || !!this.host.canvasLock();
+  }
+
+  /** The bar of the locked canvas (D-090 (4)): drawn again only when its text changes. */
+  private renderLock(lock: CanvasLockInfo | null) {
+    const was = this.lockEl.dataset.text ?? '';
+    const now = lock?.text ?? '';
+    if (was === now) return;
+    this.lockEl.dataset.text = now;
+    this.lockEl.hidden = !lock;
+    if (!lock) {
+      this.lockEl.replaceChildren();
+      // Unlocked: said once (the bar is gone).
+      if (was) this.say('Plátno je odemčené.');
+      return;
+    }
+    // Locked: said too – a status region filled while it appears is often not read.
+    if (!was) this.say(lock.text);
+    this.lockEl.replaceChildren(h('span', 'cv-lock-text', lock.text));
+    if (lock.action) {
+      const { label, run } = lock.action;
+      const b = btn('btn cv-lock-btn', label, label);
+      b.addEventListener('click', () => run());
+      this.lockEl.append(b);
+    }
   }
 
   /** Carries out what the gesture machine asks for. */
@@ -883,7 +941,7 @@ export class CanvasView {
           ended = true;
           break;
         case 'create': {
-          if (this.host.readOnly()) break;
+          if (this.frozen()) break;
           const at = toWorld(this.vp(), { x: it.x, y: it.y });
           let made = '';
           this.host.mutate((d) => {
@@ -912,6 +970,8 @@ export class CanvasView {
   private menu(x: number, y: number, hit: string | null) {
     const r = this.el.getBoundingClientRect();
     const ro = this.host.readOnly();
+    // Positions and types locked (D-090 (4)); deleting stays.
+    const frozen = this.frozen();
     const sel = [...this.host.selection()];
     const items: MenuItem[] = [];
     if (hit) {
@@ -919,18 +979,18 @@ export class CanvasView {
       const d = this.host.data();
       for (const [i, t] of CARD_TYPES.entries()) {
         const all = ids.every((id) => cardTypeOf(d, id) === t);
-        items.push({ label: `${all ? '✓ ' : ''}${CARD_TYPE_LABELS[t]}`, hint: String(i + 1), disabled: ro, action: () => this.host.setTypes(ids, t) });
+        items.push({ label: `${all ? '✓ ' : ''}${CARD_TYPE_LABELS[t]}`, hint: String(i + 1), disabled: frozen, action: () => this.host.setTypes(ids, t) });
       }
       items.push({ separator: true, label: '' });
       if (ids.length === 1) items.push({ label: 'Upravit v inspektoru', hint: 'Enter', action: () => this.host.focusInspector() });
-      if (ids.length > 1) items.push({ label: `Uspořádat ${ids.length} kartiček`, disabled: ro, action: () => this.arrangeCards() });
+      if (ids.length > 1) items.push({ label: `Uspořádat ${ids.length} kartiček`, disabled: frozen, action: () => this.arrangeCards() });
       items.push({ label: ids.length > 1 ? `Smazat ${ids.length} kartiček` : 'Smazat kartičku', hint: 'Delete', danger: true, disabled: ro, action: () => this.host.deleteBeats(ids) });
     } else {
       const at = toWorld(this.vp(), { x, y });
       for (const t of CARD_TYPES) {
         items.push({
           label: `${t === 'scene' ? 'Nová scéna' : t === 'note' ? 'Nová poznámka' : 'Nový dějový zlom'} zde`,
-          disabled: ro,
+          disabled: frozen,
           action: () => {
             let made = '';
             this.host.mutate((d) => {

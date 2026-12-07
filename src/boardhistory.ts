@@ -101,6 +101,22 @@ export interface UndoResult {
   applied: number;
   /** Entries left alone because a collaborator changed them in the meantime. */
   skipped: number;
+  /** The step changes a frozen entry (the locked canvas, D-090 (4)): nothing applied, the step kept. */
+  refused?: boolean;
+}
+
+/**
+ * Does a step change an entry `frozen` says may not be changed now? A card the step itself creates or
+ * deletes may take its own frozen entries along (undoing a deletion brings its position back – deleting
+ * stays allowed on the locked canvas, D-090 (4)); nobody else's entries are touched by that.
+ */
+function touches(step: Step, frozen?: (key: string) => boolean): boolean {
+  if (!frozen) return false;
+  const own = (k: string) => {
+    const bk = `beat:${k.slice(k.indexOf(':') + 1)}`;
+    return step.before.has(bk) && (step.before.get(bk) === undefined) !== (step.after.get(bk) === undefined);
+  };
+  return [...step.before.keys(), ...step.after.keys()].some((k) => frozen(k) && !own(k));
 }
 
 export class BoardHistory {
@@ -187,16 +203,21 @@ export class BoardHistory {
     return this.redoStack.length > 0;
   }
 
-  undo(b: BeatBoardData): UndoResult | null {
-    const step = this.undoStack.pop();
-    if (!step) return null;
+  /** `frozen`: entries that may not be changed now – a step changing one is refused and stays. */
+  undo(b: BeatBoardData, frozen?: (key: string) => boolean): UndoResult | null {
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (!top) return null;
+    if (touches(top, frozen)) return { applied: 0, skipped: 0, refused: true };
+    const step = this.undoStack.pop()!;
     this.redoStack.push(step);
     return this.flip(b, step.after, step.before);
   }
 
-  redo(b: BeatBoardData): UndoResult | null {
-    const step = this.redoStack.pop();
-    if (!step) return null;
+  redo(b: BeatBoardData, frozen?: (key: string) => boolean): UndoResult | null {
+    const top = this.redoStack[this.redoStack.length - 1];
+    if (!top) return null;
+    if (touches(top, frozen)) return { applied: 0, skipped: 0, refused: true };
+    const step = this.redoStack.pop()!;
     this.undoStack.push(step);
     return this.flip(b, step.before, step.after);
   }

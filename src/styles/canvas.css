@@ -311,6 +311,41 @@
 .cv-empty {
   top: 40%;
 }
+/* Locked canvas (D-090 (4)): a bar at the top, the reason in words (never colour alone) + a way out. */
+.cv-lock {
+  position: absolute;
+  z-index: 6;
+  top: calc(var(--cv-ruler-h) + 12px);
+  left: calc(var(--cv-ruler-w) + 12px);
+  right: 12px;
+  max-width: 720px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-border);
+  border-left: 4px solid var(--warning);
+  box-shadow: var(--sh-2);
+  font-size: 13px;
+}
+.cv-lock[hidden] {
+  display: none;
+}
+.cv-lock-text {
+  flex: 1 1 260px;
+}
+.cv-lock-btn {
+  min-height: 44px;
+  min-width: 44px;
+}
+@media (max-width: 600px) {
+  .cv-lock-btn {
+    flex: 1 1 100%;
+  }
+}
 .cv-live {
   position: absolute;
   width: 1px;

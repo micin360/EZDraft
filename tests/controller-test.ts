@@ -11,7 +11,7 @@ import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { NoAccessError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 import { layout, moveCards } from '../src/canvas';
-import { setCardTypes } from '../src/story';
+import { deleteBeats, setCardTypes } from '../src/story';
 
 // controller.ts reads the Vite environment (cloud config) when it is loaded; the tests run without Vite.
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -190,6 +190,8 @@ async function wroteFile(content: string) {
 }
 /** main.ts: !store.readOnly – false while another window of this device edits the project (D-071). */
 let mayOpenOwn = true;
+/** host.canvasLockChanged calls (D-090 (4)). */
+let lockCalls = 0;
 const host = {
   editor: { getBlocks: () => editorBlocks.map((b) => ({ ...b })), selectionInfo: () => null },
   paperWrap: fakeEl(),
@@ -268,6 +270,7 @@ const host = {
     }
   },
   mayOpenOwn: () => mayOpenOwn,
+  canvasLockChanged: () => void lockCalls++,
   async saveCurrent(still: () => boolean) {
     await duringSave?.();
     if (!still() || !saveOk) return false;
@@ -816,6 +819,155 @@ const EXPECT = () => ({
   await wait(150);
   eq('K5b: marks gone -> the owner’s own type removal reaches the document', [priv.session!.engine.doc.getMap('btype').has('k2'), priv.session!.engine.doc.getMap('bpos').size], [false, 3]);
   await ctrl.leave();
+}
+
+// K10 (#31). Same as K4, but the owner also deletes card k2 offline: under the protection the deleted
+// card's position and type go with it (no invisible orphans), the colleagues' others survive
+{
+  const pid = 'pK10';
+  await seedCanvas(pid);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  savedFiles.length = 0;
+  saveOk = true;
+  ctrl.noteLoaded(local);
+  await wait(30);
+  editOffline(local);
+  deleteBeats(local.beatBoard, ['k2']);
+  await trust(pid);
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  const doc = priv.session!.engine.doc;
+  const exp = EXPECT();
+  delete (exp.bpos as Record<string, string>).k2;
+  delete (exp.btype as Record<string, string>).k2;
+  eq('K10: deleted card k2 – beat, position and type gone; k1 / k3 as expected', [doc.getMap('beats').has('k2'), canvasOf(doc)], [false, exp]);
+  await ctrl.leave();
+}
+
+// CL1–CL7 (D-090 (4)). The canvas of an own shared project's file without it is locked from the load
+// until the shared state of that load is shown; deciding by account, sharing and later loads
+{
+  const pid = 'pL1';
+  await seedCanvas(pid);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  savedFiles.length = 0;
+  saveOk = true;
+  lockCalls = 0;
+  ctrl.noteLoaded(local);
+  eq('CL1: loading the old file locks the canvas at once (before anything is awaited), host told', [ctrl.canvasLock(), lockCalls], ['connect', 1]);
+  await wait(30);
+  eq('CL1: the marks stored meanwhile change nothing (no extra call)', [ctrl.canvasLock(), lockCalls], ['connect', 1]);
+  const user = (ctrl as unknown as { user: unknown }).user;
+  (ctrl as unknown as { user: unknown }).user = null;
+  const signin = ctrl.canvasLock();
+  (ctrl as unknown as { user: unknown }).user = { uid: 'u7', name: 'Jiný', email: '', photo: null };
+  const account = ctrl.canvasLock();
+  (ctrl as unknown as { user: unknown }).user = user;
+  eq('CL2: nobody signed in -> signin; another account -> account (stays locked)', [signin, account], ['signin', 'account']);
+  await trust(pid);
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  eq('CL1: the shared state shown -> unlocked, host told', [ctrl.canvasLock(), lockCalls], [null, 2]);
+  // CL6: the same project loaded again (an old file again) -> locked again; another project -> not
+  await ctrl.leave();
+  ctrl.noteLoaded(normalizeProject(oldFile(pid)));
+  const again = ctrl.canvasLock();
+  ctrl.noteLoaded(normalizeProject(sharedProject()));
+  eq('CL6: loaded again -> locked again; another project loaded -> unlocked', [again, ctrl.canvasLock()], ['connect', null]);
+}
+{
+  // CL9: locked and nothing opened yet (offline); back online -> opened by itself, unlocked
+  const pid = 'pCL9';
+  await seedCanvas(pid);
+  connectivity.report(false);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  await trust(pid);
+  const before = ctrl.canvasLock();
+  connectivity.report(true);
+  await wait(300);
+  eq('CL9: back online -> the shared project opened by itself, canvas unlocked', [before, ctrl.canvasLock(), priv.session !== null], ['connect', null, true]);
+  await ctrl.leave();
+  connectivity.report(false);
+}
+{
+  // CL8: the shared state shown but saving the file fails -> unlocked (the canvas is complete now), the
+  // marks stay (the file is still the old one)
+  const pid = 'pCL8';
+  await seedCanvas(pid);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  await trust(pid);
+  saveOk = false;
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  eq('CL8: save failed -> unlocked, marks kept', [ctrl.canvasLock(), memMarks(ctrl, pid), await markRows(pid)], [null, ['bpos', 'btype'], [true, true]]);
+  saveOk = true;
+  await ctrl.leave();
+}
+{
+  // CL4: showing the shared state fails while opening (safe mode) -> stays locked
+  const pid = 'pCL4';
+  await seedCanvas(pid);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  await trust(pid);
+  uncaught.length = 0;
+  failApply = true;
+  await ctrl.openCloud(pid, true).catch(() => undefined);
+  await wait(150);
+  failApply = false;
+  eq('CL4: showing failed -> still locked', ctrl.canvasLock(), 'connect');
+  await ctrl.leave();
+  uncaught.length = 0;
+}
+{
+  // CL3: opening fails (offline, no local copy of the shared project) -> stays locked
+  const pid = 'pL3';
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  ctrl.noteLoaded(local);
+  await wait(30);
+  await ctrl.openCloud(pid, true).catch(() => undefined);
+  await wait(50);
+  eq('CL3: opening failed -> still locked', ctrl.canvasLock(), 'connect');
+  await ctrl.leave();
+  eq('CL3: … also after leaving', ctrl.canvasLock(), 'connect');
+  // CL7: sharing ended -> nothing to protect, unlocked
+  (ctrl as unknown as { canvasUnshared(pid: string): void }).canvasUnshared(pid);
+  eq('CL7: sharing ended -> unlocked', ctrl.canvasLock(), null);
+}
+{
+  // CL5: a complete file, but a mark of another window / run in IndexedDB -> locked once it is read
+  const pid = 'pL5';
+  await putDoc({ key: canvasMarkKey(pid, 'bpos') });
+  const f = teamCanvas();
+  f.share = { pid, owner: 'u1' };
+  local = normalizeProject(f);
+  ctrl.noteLoaded(local);
+  const before = ctrl.canvasLock();
+  const calls = lockCalls;
+  await wait(30);
+  eq('CL5: complete file -> not locked at once; the stored mark read -> locked, host told', [before, ctrl.canvasLock(), lockCalls - calls], [null, 'connect', 1]);
+  // CL2b: signing out / in changes the reason and tells the host (setUser)
+  const setUser = (u: unknown) => (ctrl as unknown as { setUser(u: unknown): void }).setUser(u);
+  const me = (ctrl as unknown as { user: unknown }).user;
+  const c0 = lockCalls;
+  setUser(null);
+  const out = [ctrl.canvasLock(), lockCalls - c0];
+  setUser(me);
+  eq('CL2b: signed out -> signin (host told); signed in again -> connect (host told)', [out, ctrl.canvasLock(), lockCalls - c0], [['signin', 1], 'connect', 2]);
+  await deleteDocs(canvasMarkKey(pid, 'bpos'));
+  (ctrl as unknown as { canvasUnknown: Map<string, unknown> }).canvasUnknown.delete(pid);
+  ctrl.noteLoaded(normalizeProject(sharedProject()));
 }
 
 // K4R. Restart: run 1 loads the old file (mark in IndexedDB) and edits offline; run 2 (a new controller,
