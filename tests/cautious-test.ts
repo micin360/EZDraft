@@ -516,5 +516,36 @@ eq('notice: an image only on this device -> never "nothing was lost"', [/nic se 
 // ------------------------------------------------------------------ mergeText helpers
 eq('mergeText: conflict flag', [mergeText('Jde.', 'Šel.', 'Běží.').conflict, mergeText('Jde.', 'Šel.', 'Jde.').conflict], [true, false]);
 
+// ------------------------------------------------------------------ #32: the order of versions
+{
+  // Both orders of the sides, the same text and no conflict.
+  const same = (name: string, b: string, l: string, r: string, t: string) => {
+    eq(name, [mergeText(b, l, r), mergeText(b, r, l)], [
+      { text: t, conflict: false },
+      { text: t, conflict: false },
+    ]);
+  };
+  same('order: the same versions on both sides in another order – one fixed order (the smaller one kept)', 'Šel domů.', 'Jde pryč domů. ⟦druhá verze: Šel domů.⟧', 'Šel domů. ⟦druhá verze: Jde pryč domů.⟧', 'Jde pryč domů. ⟦druhá verze: Šel domů.⟧');
+  same('order: a side that only reordered the base\'s versions did not edit (B3)', 'A je. ⟦druhá verze: B je.⟧ Pak.', 'B je. ⟦druhá verze: A je.⟧ Pak.', 'A je. ⟦druhá verze: B je.⟧ Potom.', 'A je. ⟦druhá verze: B je.⟧ Potom.');
+  same('order: a resolved version never comes back from the other side\'s reordering', 'A je. ⟦druhá verze: B je.⟧', 'A je.', 'B je. ⟦druhá verze: A je.⟧', 'A je.');
+  same('order: resolved to the other version, the other side unchanged', 'A je. ⟦druhá verze: B je.⟧', 'B je.', 'A je. ⟦druhá verze: B je.⟧', 'B je.');
+  same('order: three versions in different orders – one fixed order', 'A je.', 'C je. ⟦druhá verze: A je.⟧ ⟦druhá verze: B je.⟧', 'B je. ⟦druhá verze: C je.⟧ ⟦druhá verze: A je.⟧', 'A je. ⟦druhá verze: B je.⟧ ⟦druhá verze: C je.⟧');
+  same('order: only the markers reordered', 'A je. ⟦druhá verze: B je.⟧ ⟦druhá verze: C je.⟧', 'A je. ⟦druhá verze: C je.⟧ ⟦druhá verze: B je.⟧', 'A je. ⟦druhá verze: B je.⟧ ⟦druhá verze: C je.⟧', 'A je. ⟦druhá verze: B je.⟧ ⟦druhá verze: C je.⟧');
+  eq('order: a new conflict keeps the local version (D-063)', [mergeText('Šel domů.', 'Jde pryč domů.', 'Šel rychle domů.').text, mergeText('Šel domů.', 'Šel rychle domů.', 'Jde pryč domů.').text], [
+    'Jde pryč domů. ⟦druhá verze: Šel rychle domů.⟧',
+    'Šel rychle domů. ⟦druhá verze: Jde pryč domů.⟧',
+  ]);
+  // Three devices, merged in different orders: each keeps its own first; merging their results then
+  // gives every device the same text (they converge instead of swapping versions back and forth).
+  const b = 'Šel domů.';
+  const [d1, d2, d3] = ['Jde pryč domů.', 'Šel rychle domů.', 'Šel pomalu domů.'];
+  const t = (x: string, y: string) => mergeText(b, x, y).text;
+  const results = [t(t(d1, d2), d3), t(t(d2, d1), d3), t(d3, t(d1, d2)), t(t(d3, d2), d1)];
+  const canon = 'Jde pryč domů. ⟦druhá verze: Šel pomalu domů.⟧ ⟦druhá verze: Šel rychle domů.⟧';
+  const pairs = results.flatMap((x) => results.filter((y) => y !== x).map((y) => t(x, y)));
+  eq('order: three devices converge to one text', [...new Set(pairs)], [canon]);
+  eq('order: … and it stays (merged again with any device’s result)', [...new Set(results.flatMap((x) => [t(canon, x), t(x, canon)]))], [canon]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

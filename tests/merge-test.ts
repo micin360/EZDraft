@@ -1,4 +1,4 @@
-import { merge3, mergeJson, mergeText, sameContent, bumpRev } from '../src/local/merge';
+import { merge3, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
 import { stripMarkers } from '../src/conflicts';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 
@@ -490,6 +490,283 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   // __proto__ in data never changes the prototype of the result
   const m = mergeJson({ a: 1 }, JSON.parse('{"__proto__":{"p":1},"a":2}'), { a: 3 }) as Record<string, unknown>;
   eq('mergeJson: a "__proto__" key is ignored', [Object.getPrototypeOf(m) === Object.prototype, (m as { p?: number }).p, m.a], [true, undefined, 2]);
+}
+
+// ==================================================================== #32: split / joined elements
+{
+  const P = (bs: Block[]) => newProject(bs);
+  const run = (b: Project, l: Project, r: Project) => {
+    const m = merge3(b, l, r);
+    return { t: texts(m.project), rec: m.report.found.map((f) => `${f.place?.item}=${f.other}`), lost: m.report.lostBlocks, split: m.report.splitBlocks ?? 0, m };
+  };
+  // Both orders of the sides, the same result; merging the result again changes nothing.
+  const both = (name: string, b: Project, x: Project, y: Project, t: string[], rec: string[] = []) => {
+    const a = run(b, x, y);
+    const c = run(b, y, x);
+    eq(`${name}: X local`, [a.t, a.rec], [t, rec]);
+    eq(`${name}: Y local`, [c.t, c.rec], [t, rec]);
+    for (const [k, l, r] of [
+      ['M,X', a.m.project, x],
+      ['M,Y', a.m.project, y],
+      ['X,M', x, a.m.project],
+      ['Y,M', y, a.m.project],
+    ] as const) {
+      const again = run(b, l, r);
+      eq(`${name}: merged again (${k}) changes nothing`, [again.t, again.rec.length], [t, 0]);
+    }
+    return a;
+  };
+  const base = P([B('a1', 'action', 'Petr sedí u okna. Pak vstane a odejde.'), B('z', 'action', 'Konec.')]);
+  const split = (p: Project, head: string, id: string, tail: string, type: Block['type'] = 'action') => {
+    const q = clone(p);
+    q.blocks[0].text = head;
+    q.blocks.splice(1, 0, B(id, type, tail));
+    return q;
+  };
+  const edit = (p: Project, text: string) => {
+    const q = clone(p);
+    q.blocks[0].text = text;
+    return q;
+  };
+  const x = split(base, 'Petr sedí u okna.', 'a2', 'Pak vstane a odejde.');
+  // A1: the other side's edit of the end lands in the split-off element, once.
+  both('A1 split + end edited', base, x, edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.'), ['a1:Petr sedí u okna.', 'a2:Pak vstane a rychle odejde.', 'z:Konec.']);
+  // A2: the cursor after the space (white space at the end of a part is the splitting side's).
+  both('A2 split after the space', base, split(base, 'Petr sedí u okna. ', 'a2', 'Pak vstane a odejde.'), edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.'), [
+    'a1:Petr sedí u okna. ',
+    'a2:Pak vstane a rychle odejde.',
+    'z:Konec.',
+  ]);
+  // A3: split in the middle of a sentence.
+  const b3 = P([B('a1', 'action', 'Petr sedí u okna a čeká.')]);
+  const x3 = clone(b3);
+  x3.blocks[0].text = 'Petr sedí u ';
+  x3.blocks.push(B('a2', 'action', 'okna a čeká.'));
+  const y3 = clone(b3);
+  y3.blocks[0].text = 'Petr sedí u okna a netrpělivě čeká.';
+  both('A3 split mid-sentence', b3, x3, y3, ['a1:Petr sedí u ', 'a2:okna a netrpělivě čeká.']);
+  // A5 / A6: the start edited, both parts edited.
+  both('A5 split + start edited', base, x, edit(base, 'Petr tiše sedí u okna. Pak vstane a odejde.'), ['a1:Petr tiše sedí u okna.', 'a2:Pak vstane a odejde.', 'z:Konec.']);
+  both('A6 split + both parts edited', base, x, edit(base, 'Petr tiše sedí u okna. Pak vstane a rychle odejde.'), [
+    'a1:Petr tiše sedí u okna.',
+    'a2:Pak vstane a rychle odejde.',
+    'z:Konec.',
+  ]);
+  // A7: the split-off part edited at the same place differently on both sides: a marker there.
+  const x7 = split(base, 'Petr sedí u okna.', 'a2', 'Pak vstane a pomalu odejde.');
+  const r7 = run(base, x7, edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.'));
+  eq('A7 conflict in the split-off part: marker in it, one record there', [r7.t, r7.rec], [
+    ['a1:Petr sedí u okna.', 'a2:Pak vstane a pomalu odejde. ⟦druhá verze: Pak vstane a rychle odejde.⟧', 'z:Konec.'],
+    ['a2=Pak vstane a rychle odejde.'],
+  ]);
+  // A11 / A12: dialogue; the split-off element's type changed (Tab) on the splitting side.
+  const bd = P([B('d1', 'dialogue', 'Ahoj. Jak se máš?')]);
+  const xd = clone(bd);
+  xd.blocks[0].text = 'Ahoj.';
+  xd.blocks.push(B('d2', 'dialogue', 'Jak se máš?'));
+  const yd = clone(bd);
+  yd.blocks[0].text = 'Ahoj. Jak se dnes máš?';
+  both('A11 dialogue', bd, xd, yd, ['d1:Ahoj.', 'd2:Jak se dnes máš?']);
+  // A8: both split at the same place: one element (the smaller id), nothing twice, no record.
+  const b8 = P([B('a1', 'action', 'A1. A2.')]);
+  const x8 = clone(b8);
+  x8.blocks[0].text = 'A1.';
+  x8.blocks.push(B('x2', 'action', 'A2.'));
+  const y8 = clone(b8);
+  y8.blocks[0].text = 'A1.';
+  y8.blocks.push(B('y2', 'action', 'A2.'));
+  x8.notes = [{ id: 'n1', blockId: 'y2', start: 0, end: 2, quote: 'A2', text: 'pozn.' } as Project['notes'][number]];
+  y8.notes = [{ id: 'n2', blockId: 'y2', start: 0, end: 2, quote: 'A2', text: 'jiná' } as Project['notes'][number]];
+  const r8 = both('A8 both split at the same place', b8, x8, y8, ['a1:A1.', 'x2:A2.']);
+  eq('A8: a note on the dropped element points to the one that stays', r8.m.project.notes.map((n) => n.blockId).sort(), ['x2', 'x2']);
+  // A9: both split at other places: all cuts, in the order of the text.
+  const b9 = P([B('a1', 'action', 'A1. A2. A3.')]);
+  const x9 = clone(b9);
+  x9.blocks[0].text = 'A1.';
+  x9.blocks.push(B('x2', 'action', 'A2. A3.'));
+  const y9 = clone(b9);
+  y9.blocks[0].text = 'A1. A2.';
+  y9.blocks.push(B('y2', 'action', 'A3.'));
+  both('A9 both split at other places', b9, x9, y9, ['a1:A1.', 'x2:A2.', 'y2:A3.']);
+  // A10: split into three, the middle sentence edited on the other side.
+  const b10 = P([B('a1', 'action', 'S1. S2. S3.')]);
+  const x10 = clone(b10);
+  x10.blocks[0].text = 'S1.';
+  x10.blocks.push(B('a2', 'action', 'S2.'), B('a3', 'action', 'S3.'));
+  const y10 = clone(b10);
+  y10.blocks[0].text = 'S1. S2 upraveno. S3.';
+  both('A10 three parts, middle edited', b10, x10, y10, ['a1:S1.', 'a2:S2 upraveno.', 'a3:S3.']);
+  // A14: split on one side, the element deleted on the other: deleted, one record with the whole text.
+  const y14 = clone(base);
+  y14.blocks.splice(0, 1);
+  const r14 = run(base, x, y14);
+  const r14b = run(base, y14, x);
+  eq('A14 split vs deleted: both parts gone, one record (both orders)', [r14.t, r14.rec, r14b.t, r14b.rec], [
+    ['z:Konec.'],
+    ['a1=Petr sedí u okna. Pak odejde.'.replace('Pak odejde', 'Pak vstane a odejde')],
+    ['z:Konec.'],
+    ['a1=Petr sedí u okna. Pak vstane a odejde.'],
+  ]);
+  eq('A14: the message says it was split (here)', mergeNotice('drive', r14.m.report.total, 0, { lostEdits: r14.m.report.lostEdits, lostBlocks: r14.lost, splitBlocks: r14.split }).includes('který jste rozdělili'), true);
+  const x14e = split(base, 'Petr sedí u okna.', 'a2', 'Pak vstane a rychle odejde.');
+  const r14e = run(base, x14e, y14);
+  eq('A14: split and edited -> named as edited', [r14e.rec, r14e.split, r14e.lost], [['a1=Petr sedí u okna. Pak vstane a rychle odejde.'], 0, 1]);
+  // A15: the second sentence deleted on the other side: the split-off part goes, with a record.
+  both('A15 split vs the end deleted', base, x, edit(base, 'Petr sedí u okna.'), ['a1:Petr sedí u okna.', 'z:Konec.'], ['a2=Pak vstane a odejde.']);
+  const r15 = run(base, x, edit(base, 'Petr sedí u okna.'));
+  eq('A15: local split -> counted as split only', [r15.lost, r15.split], [1, 1]);
+  // J1: joined on one side, the joined element edited on the other: the edit in the joined text.
+  const bj = P([B('a1', 'action', 'A.'), B('a2', 'action', 'B.')]);
+  const xj = clone(bj);
+  xj.blocks[0].text = 'A.B.';
+  xj.blocks.splice(1, 1);
+  const yj = clone(bj);
+  yj.blocks[1].text = 'B upraveno.';
+  both('J1 joined vs edited', bj, xj, yj, ['a1:A.B upraveno.']);
+  const xj2 = clone(xj);
+  xj2.blocks[0].text = 'A. B.';
+  both('J1 joined with a space', bj, xj2, yj, ['a1:A. B upraveno.']);
+  both('J2 joined vs start edited', bj, xj, (() => {
+    const q = clone(bj);
+    q.blocks[0].text = 'A upraveno.';
+    return q;
+  })(), ['a1:A upraveno.B.']);
+  const yj3 = clone(yj);
+  yj3.blocks[1].type = 'dialogue';
+  eq('J1: the other side changed the type -> as before (deleted, record)', run(bj, xj, yj3).rec, ['a2=B upraveno.']);
+  // Not a split: merged as before.
+  eq('A16a a copy of the end (the element unchanged) is not a split', run(base, (() => {
+    const q = clone(base);
+    q.blocks.splice(1, 0, B('c', 'action', 'Pak vstane a odejde.'));
+    return q;
+  })(), edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.')).t, ['a1:Petr sedí u okna. Pak vstane a rychle odejde.', 'c:Pak vstane a odejde.', 'z:Konec.']);
+  const r16b = run(base, edit(base, 'Petr sedí u okna.'), edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.'));
+  eq('A16b the end only deleted (no new element): a marker as before', r16b.rec.length, 1);
+  // An edit right at the cut: what is glued to the word before stays there, the rest goes with the
+  // next part (once, nothing lost).
+  both('an edit right at the cut', base, x, edit(base, 'Petr sedí u okna, pak vstane a odejde.'), ['a1:Petr sedí u okna,', 'a2:pak vstane a odejde.', 'z:Konec.']);
+  // Revision marks of a split-off element follow its merged text.
+  const xr = clone(x);
+  xr.revisions.marks.a2 = { m: [[0, 3, 'r1']] };
+  const rr = run(base, xr, edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.'));
+  eq('split-off element: its revision marks stay on its text', rr.m.project.revisions.marks.a2, { m: [[0, 3, 'r1']] });
+  // Joined without a space, the other side wrote a word at the end of the first element: never glued.
+  const bg = P([B('a1', 'action', 'Petr sedí.'), B('a2', 'action', 'Jana stojí.')]);
+  const xg = clone(bg);
+  xg.blocks = [B('a1', 'action', 'Petr sedí.Jana stojí.')];
+  const yg = clone(bg);
+  yg.blocks[0].text = 'Petr sedí. Pak';
+  both('a join without a space, a word typed at its end: two words never glue', bg, xg, yg, ['a1:Petr sedí. Pak Jana stojí.']);
+  // A new element that only shares a word with an element the side deleted is not a part of it.
+  const bn = P([B('c1', 'action', 'Společný začátek.'), B('c2', 'action', 'Druhý blok.'), B('c3', 'action', 'Třetí blok.')]);
+  const xn = clone(bn);
+  xn.blocks[1].text = 'Druhý blok, upravený na B.';
+  const yn = clone(bn);
+  yn.blocks = [B('c1', 'action', 'Společný začátek.'), B('ca', 'action', 'Nový blok od A.')];
+  const rn = run(bn, xn, yn);
+  eq('a new element sharing a word with a deleted one: not its part (deleted vs edited, recorded)', [rn.t, rn.rec, rn.lost], [['c1:Společný začátek.', 'ca:Nový blok od A.'], ['c2=Druhý blok, upravený na B.'], 1]);
+  // Split and joined with the next element on one side, deleted on the other: the script never empty.
+  const be = P([B('b0', 'action', 'Jde. Sedne.'), B('b1', 'action', 'Spí.')]);
+  const xe = clone(be);
+  xe.blocks = [B('b0', 'action', 'Jde.'), B('x1', 'action', 'Sedne.Spí.')];
+  const ye = clone(be);
+  ye.blocks.splice(0, 1);
+  const re = [run(be, xe, ye), run(be, ye, xe)];
+  eq('split + joined vs deleted: the script never empty, the joined text kept', re.map((r) => r.t.some((t) => t.includes('Spí.'))), [true, true]);
+}
+{
+  // Fuzz (#32): elements split / joined / edited / deleted on both sides. Every word is unique, so:
+  // no word twice in the visible text, no word lost (text, marker or record), the same result in both
+  // orders without a conflict, merging the result again changes nothing.
+  let seed = 4242;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  // Unique words of letters (a split is recognised by its words).
+  let next = 0;
+  const w = () => {
+    let n = next++;
+    let t = '';
+    do {
+      t = String.fromCharCode(97 + (n % 26)) + t;
+      n = Math.floor(n / 26);
+    } while (n);
+    return 'q' + t.padStart(4, 'a');
+  };
+  const sentence = () => Array.from({ length: 1 + Math.floor(rnd() * 3) }, w).join(' ') + '.';
+  const para = () => Array.from({ length: 1 + Math.floor(rnd() * 3) }, sentence).join(' ');
+  let ids = 0;
+  const side = (b: Project, tag: string): Project => {
+    const p = clone(b);
+    const ops = 1 + Math.floor(rnd() * 2);
+    for (let k = 0; k < ops; k++) {
+      if (!p.blocks.length) break;
+      const i = Math.floor(rnd() * p.blocks.length);
+      const blk = p.blocks[i];
+      const op = rnd();
+      if (op < 0.35) {
+        // split after a sentence (as Enter does)
+        const parts = blk.text.split(/(?<=\.) /);
+        if (parts.length < 2) continue;
+        const at = 1 + Math.floor(rnd() * (parts.length - 1));
+        blk.text = parts.slice(0, at).join(' ') + (rnd() < 0.5 ? ' ' : '');
+        p.blocks.splice(i + 1, 0, B(`${tag}${ids++}`, blk.type, parts.slice(at).join(' ')));
+      } else if (op < 0.5 && i + 1 < p.blocks.length) {
+        // join with the next element (as Backspace does)
+        blk.text = blk.text + (rnd() < 0.5 ? ' ' : '') + p.blocks[i + 1].text;
+        p.blocks.splice(i + 1, 1);
+      } else if (op < 0.85) {
+        // insert a word somewhere
+        const t = blk.text.split(' ');
+        t.splice(Math.floor(rnd() * (t.length + 1)), 0, w());
+        blk.text = t.join(' ');
+      } else if (op < 0.92) {
+        // (the editor always keeps one element)
+        if (p.blocks.length > 1) p.blocks.splice(i, 1);
+      } else {
+        // delete a word
+        const t = blk.text.split(' ');
+        if (t.length > 1) t.splice(Math.floor(rnd() * t.length), 1);
+        blk.text = t.join(' ');
+      }
+    }
+    return p;
+  };
+  // Words are exactly 'q' + four letters: two glued together by a join without a space still count.
+  const words = (t: string) => t.match(/q[a-z]{4}/g) ?? [];
+  let dup = 0;
+  let lost = 0;
+  let asym = 0;
+  let idem = 0;
+  const bad: string[] = [];
+  for (let n = 0; n < 400; n++) {
+    const b = newProject(Array.from({ length: 2 + Math.floor(rnd() * 3) }, (_, i) => B(`b${i}`, 'action', para())));
+    const x = side(b, 'x');
+    const y = side(b, 'y');
+    const m = merge3(b, x, y);
+    const m2 = merge3(b, y, x);
+    const vis = m.project.blocks.map((k) => stripMarkers(k.text)).join(' ');
+    const all = m.project.blocks.map((k) => k.text).join(' ') + ' ' + (m.project.mergeConflicts ?? []).map((c) => `${c.kept ?? ''} ${c.other ?? ''}`).join(' ');
+    const seen = new Map<string, number>();
+    for (const c of words(vis)) seen.set(c, (seen.get(c) ?? 0) + 1);
+    if ([...seen.values()].some((v) => v > 1)) {
+      dup++;
+      if (bad.length < 3) bad.push(JSON.stringify({ b: texts(b), x: texts(x), y: texts(y), m: texts(m.project) }));
+    }
+    // A word typed on one side (not in the base) and kept there is somewhere.
+    const inBase = new Set(b.blocks.flatMap((k) => words(k.text)));
+    const allW = new Set(words(all));
+    for (const p of [x, y]) for (const c of p.blocks.flatMap((k) => words(k.text))) if (!inBase.has(c) && !allW.has(c)) lost++;
+    // (both sides deleted everything between them: the one element kept so the script is never empty
+    // depends on the order)
+    const keptOnly = m.project.blocks.every((k) => !x.blocks.some((q) => q.id === k.id) || !y.blocks.some((q) => q.id === k.id));
+    if (!keptOnly && !m.report.total && !m2.report.total && JSON.stringify(texts(m.project)) !== JSON.stringify(texts(m2.project))) asym++;
+    const again = merge3(b, m.project, x);
+    const again2 = merge3(b, m.project, y);
+    if (JSON.stringify(texts(again.project)) !== JSON.stringify(texts(m.project)) || again.report.found.length || JSON.stringify(texts(again2.project)) !== JSON.stringify(texts(m.project)) || again2.report.found.length) idem++;
+  }
+  eq('fuzz 400 (#32): no word twice in the visible text', [dup, bad], [0, []]);
+  eq('fuzz 400 (#32): no typed word lost', lost, 0);
+  eq('fuzz 400 (#32): symmetric without a conflict', asym, 0);
+  eq('fuzz 400 (#32): merging the result again changes nothing', idem, 0);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

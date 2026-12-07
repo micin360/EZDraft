@@ -3,71 +3,87 @@
  *
  * `merge3` merges the content of elements by id. An element split with Enter on one side moves the
  * end of its text to a new element (a new id); merged by id, the other side's edit of that end looked
- * like a conflict with a deletion, and the end ended up twice. Here a split (and a join with
- * Backspace / Delete) is recognised, the base and the other side are cut at the same places, and
- * every part is merged as an element of its own with the usual rules – the edit lands in the part it
- * belongs to, once:
- *  - one side split, the other edited (A1); both split at the same place -> one element (A8, the
- *    smaller id stays, the same on every device); both split at other places -> all cuts (A9);
- *  - a split-off part the other side deleted -> deleted, with a record (A15); the whole element
- *    deleted on the other side -> the split-off parts too, one record (A14);
- *  - joined on one side, the joined element edited on the other -> the edit in the joined text (J1).
- * Whenever the places are not certain (an edit right at a cut, the element changed in another way),
- * nothing is planned and the merge is as before. Pure functions, deterministic.
+ * like a conflict with a deletion, and the end ended up twice. Here consecutive elements of the base
+ * whose borders a side changed are taken as one text – a REGION – and the borders between elements
+ * are merged 3-way as a set of cuts in that text:
+ *  - a border of the base stays only when both sides kept it (joined with Backspace / Delete on one
+ *    side -> joined, J1); a new border (split with Enter) is there when either side made it (A1);
+ *    both made the same one -> one element (A8, the smaller id stays – the same on every device);
+ *  - every part between the cuts is then merged as an element of its own with the usual rules, so an
+ *    edit lands in the part it belongs to, once (A1, A9, J1);
+ *  - a split-off part the other side deleted -> deleted, with a record (A15); a split element deleted
+ *    whole on the other side -> its split-off parts too, one record (A14).
+ * Whenever the places are not certain, nothing is planned and the merge is as before. Pure functions,
+ * deterministic, symmetric (the same plan whichever side is local).
  */
 import type { Block, Project } from '../types';
 import { matchMap, tokens } from './mergetext';
 
-/** A part of one version of an element: its fields and its text. */
-export interface Piece {
-  blk: Block;
-}
+type Side = 'local' | 'remote';
+
 /** One part of a planned element: the texts the per-element merge uses. */
 export interface SegView {
   id: string;
   base: Block;
   local: Block;
   remote: Block;
-  /** A side's block that becomes this part too (both split at the same place): removed (A8). */
+  /** A side's element that becomes this part too (both split at the same place): removed (A8). */
   drop?: string;
   /** The part one side deleted whole (A15): removed; the other side's text is recorded. */
-  gone?: { other: string; loser: 'local' | 'remote'; splitOnly: boolean };
+  gone?: { other: string; loser: Side; splitOnly: boolean };
 }
-export interface Group {
+/** Consecutive elements of the base merged as one text. */
+export interface Region {
   k: string;
   segs: SegView[];
+  /** Elements of the base joined into the part before them (a border removed). */
+  absorbed: string[];
 }
 /** An element deleted on one side and split on the other (A14). */
 export interface Deleted {
   k: string;
   ids: string[];
-  side: 'local' | 'remote';
+  side: Side;
   /** The split side's whole text (its parts joined as in the base). */
   text: string;
   splitOnly: boolean;
 }
-/** An element joined into its predecessor on one side, edited on the other (J1). */
-export interface Join {
-  k: string;
-  absorbed: string;
-  view: SegView;
-}
 export interface RestructurePlan {
-  groups: Group[];
+  regions: Region[];
   deleted: Deleted[];
-  joins: Join[];
 }
 
 const SEP = '\u0000';
 const WS = /^\s+$/;
 const WORD = /[\p{L}\p{N}]/u;
+const isBlank = (t: string) => !t.trim();
+/** Text compared without its white space layout (a split moves only white space). */
+const flat = (t: string) => t.normalize('NFC').replace(/\s+/g, ' ').trim();
+const trimEnd = (t: string) => t.replace(/\s+$/, '');
+const trimStart = (t: string) => t.replace(/^\s+/, '');
 
-type Side = 'local' | 'remote';
-
-/** A split on one side: its element ids in order and the cuts (token index in the base text). */
-interface SideSplit {
-  ids: string[];
-  cuts: number[];
+/**
+ * `matchMap` over the tokens that are not white space (mapped back to the full token lists): a cut
+ * moves white space, which must never decide how the words align.
+ */
+function solidMap(a: string[], b: string[]): Int32Array {
+  const ai: number[] = [];
+  const bi: number[] = [];
+  a.forEach((t, i) => {
+    if (!WS.test(t)) ai.push(i);
+  });
+  b.forEach((t, i) => {
+    if (!WS.test(t)) bi.push(i);
+  });
+  const m = matchMap(
+    ai.map((i) => a[i]),
+    bi.map((i) => b[i]),
+  );
+  const out = new Int32Array(a.length).fill(-1);
+  ai.forEach((i, k) => {
+    if (m[k] >= 0) out[i] = bi[m[k]];
+  });
+  return out;
 }
 
 /** Last non-white-space token before index `at` (-1 = none). */
@@ -77,79 +93,20 @@ function headOf(t: string[], at: number): number {
 }
 
 /**
- * Where the parts of a split lie in the base: the token index of each cut, or null when not certain.
- * Each cut: the first kept token after it and the last kept token before it are neighbours in the
- * base (only white space between them – nothing deleted or rewritten at the cut), and every part
- * kept at least one word and at least half of its tokens.
- */
-function cutsOf(base: string[], parts: string[]): number[] | null {
-  if (parts.some((p) => p.includes(SEP))) return null;
-  const joined = tokens(parts.join(SEP));
-  const m = matchMap(base, joined);
-  const inv = new Int32Array(joined.length).fill(-1);
-  m.forEach((j, i) => {
-    if (j >= 0) inv[j] = i;
-  });
-  // Part boundaries in the joined tokens.
-  const seps: number[] = [];
-  joined.forEach((t, j) => {
-    if (t === SEP) seps.push(j);
-  });
-  if (seps.length !== parts.length - 1) return null;
-  const bounds = [-1, ...seps, joined.length];
-  for (let p = 0; p < parts.length; p++) {
-    let solid = 0;
-    let kept = 0;
-    let word = false;
-    for (let j = bounds[p] + 1; j < bounds[p + 1]; j++) {
-      if (WS.test(joined[j])) continue;
-      solid++;
-      if (inv[j] >= 0) {
-        kept++;
-        if (WORD.test(joined[j])) word = true;
-      }
-    }
-    if (!word || kept * 2 < solid) return null;
-  }
-  const cuts: number[] = [];
-  for (const s of seps) {
-    let hb = -1;
-    for (let j = s - 1; j >= 0 && joined[j] !== SEP; j--) {
-      if (!WS.test(joined[j]) && inv[j] >= 0) {
-        hb = inv[j];
-        break;
-      }
-    }
-    let at = -1;
-    for (let j = s + 1; j < joined.length && joined[j] !== SEP; j++) {
-      if (!WS.test(joined[j]) && inv[j] >= 0) {
-        at = inv[j];
-        break;
-      }
-    }
-    if (hb < 0 || at < 0 || at <= hb) return null;
-    for (let i = hb + 1; i < at; i++) if (!WS.test(base[i])) return null;
-    if (cuts.length && at <= cuts[cuts.length - 1]) return null;
-    cuts.push(at);
-  }
-  return cuts;
-}
-
-/**
  * Cuts a text that covers base tokens [lo, hi) at the given base cuts (all inside the range): the
- * same places in this text, or null when an edit sits right at a cut. A part the text deleted is ''.
+ * same places in this text. A part the text deleted is ''. Text typed right at a cut: what is glued
+ * to the word before it stays with it, the rest goes with the next part – never twice, never lost.
  */
 function project(base: string[], lo: number, hi: number, text: string, cuts: number[]): string[] | null {
   if (!cuts.length) return [text];
   const range = base.slice(lo, hi);
   const t = tokens(text);
-  const m = matchMap(range, t);
+  const m = solidMap(range, t);
   const out: string[] = [];
   let from = 0;
   for (const c of cuts) {
     const at = c - lo;
     const hb = headOf(range, at);
-    // Image of the last kept token at / before the head, and of the first kept token at / after the cut.
     let p = -1;
     for (let i = hb; i >= 0; i--) {
       if (m[i] >= 0) {
@@ -165,8 +122,14 @@ function project(base: string[], lo: number, hi: number, text: string, cuts: num
       }
     }
     if (q <= p) return null;
-    for (let j = p + 1; j < q; j++) if (!WS.test(t[j])) return null;
-    const cut = Math.max(q, from);
+    let cut = q;
+    for (let j = p + 1; j < q; j++) {
+      if (WS.test(t[j]) && j + 1 < q && !WS.test(t[j + 1])) {
+        cut = j + 1;
+        break;
+      }
+    }
+    cut = Math.max(cut, from);
     out.push(t.slice(from, cut).join(''));
     from = cut;
   }
@@ -174,187 +137,418 @@ function project(base: string[], lo: number, hi: number, text: string, cuts: num
   return out;
 }
 
-/** Blocks right after `k` in `p` that are new on this side only (not in the base or the other side). */
-function newRun(p: Project, k: string, base: Map<string, Block>, other: Map<string, Block>): Block[] {
-  const i = p.blocks.findIndex((b) => b.id === k);
-  const run: Block[] = [];
-  for (let j = i + 1; j < p.blocks.length; j++) {
-    const b = p.blocks[j];
-    if (base.has(b.id) || other.has(b.id) || !b.text.trim()) break;
-    run.push(b);
-  }
-  return run;
+/** A side's elements over a region, aligned to the region's base text. */
+interface Chain {
+  blocks: Block[];
+  /** Where each element starts in the region's tokens (the first: 0). */
+  at: number[];
+  /** The elements' tokens joined with SEP, and for every region token its index there (or -1). */
+  joined: string[];
+  m: Int32Array;
 }
 
-/** A split of base element `o` on side `p` (the longest run of new elements that fits), or null. */
-function sideSplit(o: Block, p: Project, own: Block, base: Map<string, Block>, other: Map<string, Block>): SideSplit | null {
-  if (!own.text.trim()) return null;
-  const run = newRun(p, o.id, base, other).filter((b) => b.type === own.type);
-  const bt = tokens(o.text);
-  for (let n = run.length; n >= 1; n--) {
-    const parts = [own, ...run.slice(0, n)];
-    const cuts = cutsOf(
-      bt,
-      parts.map((b) => b.text),
-    );
-    if (cuts) return { ids: parts.map((b) => b.id), cuts };
+/**
+ * Aligns a side's elements to the region's base tokens. A new element must carry a word of the base
+ * (a copy is not a split: the alignment keeps the words where they were); an element of the base the
+ * side emptied starts where it starts in the base.
+ */
+function align(region: string[], starts: Map<string, number>, blocks: Block[]): Chain | null {
+  if (blocks.some((b) => b.text.includes(SEP))) return null;
+  const joined = tokens(blocks.map((b) => b.text).join(SEP));
+  const m = solidMap(region, joined);
+  const inv = new Int32Array(joined.length).fill(-1);
+  m.forEach((j, i) => {
+    if (j >= 0) inv[j] = i;
+  });
+  const seps: number[] = [];
+  joined.forEach((t, j) => {
+    if (t === SEP) seps.push(j);
+  });
+  if (seps.length !== blocks.length - 1) return null;
+  const bounds = [-1, ...seps, joined.length];
+  const at = [0];
+  for (let p = 1; p < blocks.length; p++) {
+    let first = -1;
+    let words = 0;
+    let typed = 0;
+    for (let j = bounds[p] + 1; j < bounds[p + 1]; j++) {
+      if (WORD.test(joined[j]) && inv[j] < 0) typed++;
+      if (inv[j] < 0 || WS.test(joined[j])) continue;
+      if (first < 0) first = inv[j];
+      if (WORD.test(joined[j])) words++;
+    }
+    const fixed = starts.get(blocks[p].id);
+    if (fixed !== undefined && (first < 0 || fixed < first)) first = fixed;
+    if (first < 0 || (fixed === undefined && !words)) return null;
+    // A new element starting inside a base element this side doesn't have (a border moved): only when
+    // most of its words are the base's – a new element that happens to share a word is not a part.
+    if (fixed === undefined) {
+      let inside = '';
+      let from = -1;
+      for (const [id, s] of starts) {
+        if (s <= first && s > from) {
+          from = s;
+          inside = id;
+        }
+      }
+      if (!blocks.some((b) => b.id === inside) && words < typed) return null;
+    }
+    if (first <= at[at.length - 1]) return null;
+    at.push(first);
+  }
+  return { blocks, at, joined, m };
+}
+
+/** A side's elements from `o` on: `o`, then (in the side's order) new elements and the region's next members. */
+function chainOf(p: Project, o: Block, members: Block[], base: Map<string, Block>): { blocks: Block[]; stray: boolean } {
+  const i = p.blocks.findIndex((b) => b.id === o.id);
+  const blocks = [p.blocks[i]];
+  let next = 1;
+  for (let j = i + 1; j < p.blocks.length; j++) {
+    const b = p.blocks[j];
+    if (base.has(b.id)) {
+      // The next member of the region (members it doesn't have are joined on this side).
+      const k = members.findIndex((x) => x.id === b.id);
+      if (k < next) break;
+      blocks.push(b);
+      next = k + 1;
+      continue;
+    }
+    if (isBlank(b.text)) continue; // an empty element (Enter at the end) is not a part
+    if (b.type !== o.type) break;
+    blocks.push(b);
+  }
+  // A member this side has, but not in this chain (moved elsewhere): the region is not certain.
+  const ids = new Set(blocks.map((b) => b.id));
+  const stray = members.some((x) => !ids.has(x.id) && p.blocks.some((b) => b.id === x.id));
+  return { blocks, stray };
+}
+
+/** Aligns a chain; trailing new elements that carry nothing of the base are left out of it. */
+function alignChain(region: string[], starts: Map<string, number>, blocks: Block[], base: Map<string, Block>): Chain | null {
+  let bs = blocks;
+  for (;;) {
+    const c = align(region, starts, bs);
+    if (c) return c;
+    if (bs.length < 2 || base.has(bs[bs.length - 1].id)) return null;
+    bs = bs.slice(0, -1);
+  }
+}
+
+/** Whether a side kept a word of a member's base text (tokens [lo, hi) of the region). */
+function keptWord(c: Chain, region: string[], lo: number, hi: number): boolean {
+  for (let i = lo; i < hi; i++) if (c.m[i] >= 0 && WORD.test(region[i])) return true;
+  return false;
+}
+
+/** The white space a side put where a border of the base was (it joined there). */
+function joinSpace(c: Chain, region: string[], at: number): string {
+  let p = -1;
+  for (let i = at - 1; i >= 0; i--) {
+    if (c.m[i] >= 0 && !WS.test(region[i])) {
+      p = c.m[i];
+      break;
+    }
+  }
+  let ws = '';
+  for (let j = p + 1; j < c.joined.length && WS.test(c.joined[j]); j++) ws += c.joined[j];
+  return ws;
+}
+
+/** A cut of the merge: where in the region, and the element each side starts there. */
+interface Cut {
+  at: number;
+  l?: string;
+  r?: string;
+  /** A border of the base (both sides kept it). */
+  member?: number;
+}
+
+/** A region starting at base element `i`: its plan, or null (merged as before). */
+function planRegion(i: number, base: Project, local: Project, remote: Project, B: Map<string, Block>): { region: Region; next: number } | null {
+  const bl = base.blocks;
+  const o = bl[i];
+  const L = new Set(local.blocks.map((b) => b.id));
+  const R = new Set(remote.blocks.map((b) => b.id));
+  // Members: `o` and the base elements after it that a side does not have (joined there – checked
+  // below by the words it kept), of the same type.
+  let n = 1;
+  while (i + n < bl.length && bl[i + n].type === o.type && !(L.has(bl[i + n].id) && R.has(bl[i + n].id))) n++;
+  for (; n >= 1; n--) {
+    const members = bl.slice(i, i + n);
+    const region: string[] = [];
+    const starts = new Map<string, number>();
+    const sepAt: number[] = [];
+    members.forEach((b, j) => {
+      if (j) {
+        sepAt.push(region.length);
+        region.push(' ');
+      }
+      starts.set(b.id, region.length);
+      region.push(...tokens(b.text));
+    });
+    const memberStart = (j: number) => starts.get(members[j].id)!;
+    const memberEnd = (j: number) => (j + 1 < n ? sepAt[j] : region.length);
+    const ql = chainOf(local, o, members, B);
+    const qr = chainOf(remote, o, members, B);
+    if (ql.stray || qr.stray) continue;
+    const cl = alignChain(region, starts, ql.blocks, B);
+    const cr = alignChain(region, starts, qr.blocks, B);
+    if (!cl || !cr) continue;
+    // A member a side doesn't have: joined there only when that side kept a word of it, and the other
+    // side kept the member's type, synopsis and colour (they would be lost in the join).
+    const has = (c: Chain, id: string) => c.blocks.some((b) => b.id === id);
+    const sameFields = (c: Chain, m: Block) => {
+      const x = c.blocks.find((b) => b.id === m.id);
+      return !x || (x.type === m.type && (x.synopsis ?? '') === (m.synopsis ?? '') && (x.color ?? '') === (m.color ?? ''));
+    };
+    let bad = -1;
+    for (let j = 1; j < n && bad < 0; j++) {
+      for (const [c, d] of [
+        [cl, cr],
+        [cr, cl],
+      ] as const) {
+        if (!has(c, members[j].id) && (!keptWord(c, region, memberStart(j), memberEnd(j)) || !sameFields(d, members[j]))) bad = j;
+      }
+    }
+    if (bad > 0) {
+      n = bad + 1; // the loop's n-- makes it `bad`
+      continue;
+    }
+    // Nothing changed in the borders: not a region.
+    const newL = cl.blocks.slice(1).filter((b) => !B.has(b.id));
+    const newR = cr.blocks.slice(1).filter((b) => !B.has(b.id));
+    if (n === 1 && !newL.length && !newR.length) return null;
+    // A new element of one chain that the other side has outside its chain: not certain.
+    const lids = new Set(cl.blocks.map((b) => b.id));
+    const rids = new Set(cr.blocks.map((b) => b.id));
+    if (newL.some((b) => R.has(b.id) && !rids.has(b.id)) || newR.some((b) => L.has(b.id) && !lids.has(b.id))) continue;
+    const plan = mergeCuts(o, members, region, starts, sepAt, cl, cr, B);
+    if (!plan) continue;
+    return { region: plan, next: i + n };
   }
   return null;
 }
 
-/** The parts of one side over the union of cuts: per segment its owner id (if it starts one) and text. */
-function sidePieces(o: Block, bt: string[], own: Map<string, Block>, sp: SideSplit | null, cuts: number[]): { id?: string; blk?: Block; text: string }[] | null {
-  const mine = sp ? sp.cuts : [];
-  const ids = sp ? sp.ids : [o.id];
-  const bounds = [0, ...mine, bt.length];
-  const out: { id?: string; blk?: Block; text: string }[] = [];
-  for (let b = 0; b < ids.length; b++) {
-    const lo = bounds[b];
-    const hi = bounds[b + 1];
-    const blk = own.get(ids[b])!;
-    const inner = cuts.filter((c) => c > lo && c < hi);
-    const parts = project(bt, lo, hi, blk.text, inner);
-    if (!parts) return null;
-    parts.forEach((text, i) => out.push(i === 0 ? { id: blk.id, blk, text } : { text }));
+/** The cuts of both sides merged 3-way, and the parts between them. */
+function mergeCuts(
+  o: Block,
+  members: Block[],
+  region: string[],
+  starts: Map<string, number>,
+  sepAt: number[],
+  cl: Chain,
+  cr: Chain,
+  B: Map<string, Block>,
+): Region | null {
+  const atOf = (c: Chain) => new Map(c.blocks.map((b, j) => [b.id, c.at[j]]));
+  const al = atOf(cl);
+  const ar = atOf(cr);
+  const cuts: Cut[] = [];
+  const absorbed: string[] = [];
+  // Borders of the base: kept only when both sides kept them.
+  members.forEach((m, j) => {
+    if (!j) return;
+    if (al.has(m.id) && ar.has(m.id)) cuts.push({ at: starts.get(m.id)!, l: m.id, r: m.id, member: j });
+    else absorbed.push(m.id);
+  });
+  // New borders: there when either side made one; the same element on both sides is one; two new
+  // elements at the same place are one (A8).
+  for (const [id, at] of al) {
+    if (B.has(id)) continue;
+    cuts.push(ar.has(id) ? { at: Math.min(at, ar.get(id)!), l: id, r: id } : { at, l: id });
   }
-  return out;
+  for (const [id, at] of ar) {
+    if (B.has(id) || al.has(id)) continue;
+    const same = cuts.find((c) => c.at === at && c.l && !c.r && !B.has(c.l));
+    if (same) same.r = id;
+    else cuts.push({ at, r: id });
+  }
+  cuts.sort((x, y) => x.at - y.at);
+  for (let j = 1; j < cuts.length; j++) if (cuts[j].at <= cuts[j - 1].at) return null;
+  for (const [key, c] of [
+    ['l', cl],
+    ['r', cr],
+  ] as const) {
+    const mine = cuts.map((x) => x[key]).filter((x): x is string => !!x);
+    const chain = c.blocks.slice(1).map((b) => b.id).filter((id) => mine.includes(id));
+    if (mine.join() !== chain.join()) return null;
+  }
+  // The white space at a removed border: the side that joined decides (both joined: none in the base).
+  const wsAt = new Map<number, string>();
+  members.forEach((m, j) => {
+    if (!j || !absorbed.includes(m.id)) return;
+    const jl = !al.has(m.id);
+    const jr = !ar.has(m.id);
+    const at = starts.get(m.id)!;
+    if (jl && jr) {
+      // Both joined: the same space on both is the base's; different ones are each side's own.
+      const a = joinSpace(cl, region, at);
+      wsAt.set(j, a === joinSpace(cr, region, at) ? a : '');
+    } else wsAt.set(j, joinSpace(jl ? cl : cr, region, at));
+  });
+  const segAt = [0, ...cuts.map((c) => c.at), region.length];
+  const nseg = cuts.length + 1;
+  // Base parts: the region's tokens, a removed border's separator as the joining side's space.
+  const baseText: string[] = [];
+  for (let s = 0; s < nseg; s++) {
+    let t = '';
+    for (let x = segAt[s]; x < segAt[s + 1]; x++) {
+      const j = sepAt.indexOf(x);
+      t += j >= 0 ? (wsAt.get(j + 1) ?? '') : region[x];
+    }
+    baseText.push(t);
+  }
+  // A side's parts: its elements cut at the other cuts; an element whose border was removed goes on
+  // the part before it.
+  const sidePieces = (c: Chain, key: 'l' | 'r'): { text: string; own?: Block }[] | null => {
+    const out: { text: string; own?: Block }[] = Array.from({ length: nseg }, () => ({ text: '' }));
+    const segOf = (id: string) => cuts.findIndex((x) => x[key] === id) + 1;
+    const ownIds = new Set(c.blocks.map((b) => b.id));
+    let cur = 0;
+    for (let b = 0; b < c.blocks.length; b++) {
+      const blk = c.blocks[b];
+      const lo = c.at[b];
+      const hi = b + 1 < c.blocks.length ? c.at[b + 1] : region.length;
+      const inner = cuts.filter((x) => x.at > lo && x.at < hi && !(x[key] && ownIds.has(x[key]!)));
+      const parts = project(region, lo, hi, blk.text, inner.map((x) => x.at));
+      if (!parts) return null;
+      let start = b === 0 ? 0 : segOf(blk.id);
+      // A border this side kept, removed by the other side, which started a new element there.
+      if (b > 0 && start === 0) {
+        const at = cuts.findIndex((x) => x.at === lo && !(x[key] && ownIds.has(x[key]!)));
+        if (at >= 0) start = at + 1;
+      }
+      if (start > 0) cur = start;
+      parts.forEach((text, k) => {
+        if (k > 0) cur = cuts.indexOf(inner[k - 1]) + 1;
+        const seg = out[cur];
+        if (k === 0 && b > 0 && start === 0) {
+          // A border this side kept but the other removed: joined with the joining side's space.
+          const j = members.findIndex((m) => m.id === blk.id);
+          const left = trimEnd(seg.text);
+          const right = trimStart(text);
+          let ws = wsAt.get(j) ?? ' ';
+          // Joined without a space, but this side wrote a word at the seam: two words never glue.
+          const before = region[sepAt[j - 1] - 1] ?? '';
+          if (!ws && WORD.test(left.slice(-1)) && WORD.test(right.charAt(0)) && !WORD.test(before.slice(-1))) ws = ' ';
+          seg.text = left + ws + right;
+        } else {
+          seg.text += text;
+          if (k === 0) seg.own = blk;
+        }
+      });
+    }
+    return out;
+  };
+  const pl = sidePieces(cl, 'l');
+  const pr = sidePieces(cr, 'r');
+  if (!pl || !pr) return null;
+  const segs: SegView[] = [];
+  for (let s = 0; s < nseg; s++) {
+    const c = s ? cuts[s - 1] : { at: 0, l: o.id, r: o.id };
+    const id = c.l && c.r ? (c.l < c.r ? c.l : c.r) : (c.l ?? c.r)!;
+    const drop = c.l && c.r && c.l !== c.r ? (c.l < c.r ? c.r : c.l) : undefined;
+    const bm = B.get(id);
+    // The base of a split-off part: the element's type, no synopsis / colour.
+    const bt = baseText[s];
+    const vb0: Block = bm ? { ...bm, text: bt } : { id, type: o.type, text: bt };
+    // White space at the end of a part before a new border (where Enter left it or not) is never a
+    // change: the side that made the border decides it (both did, differently: none).
+    const next = s < nseg - 1 ? cuts[s] : undefined;
+    let tail: string | undefined;
+    if (next && !(next.l && next.l === next.r && B.has(next.l))) {
+      const ws = (t: string) => t.slice(trimEnd(t).length);
+      const tl = next.l ? ws(pl[s].text) : undefined;
+      const tr = next.r ? ws(pr[s].text) : undefined;
+      tail = tl !== undefined && tr !== undefined ? (tl === tr ? tl : '') : (tl ?? tr);
+    }
+    const norm = (t: string) => (tail === undefined || isBlank(t) ? t : trimEnd(t) + tail);
+    const vb: Block = { ...vb0, text: norm(bt) };
+    const side = (p: { text: string; own?: Block }): Block => (p.own ? { ...p.own, id, text: norm(p.text) } : { ...vb, text: norm(p.text) });
+    const v: SegView = { id, base: vb, local: side(pl[s]), remote: side(pr[s]) };
+    if (drop) v.drop = drop;
+    // A split-off part one side deleted whole (it has no element of its own there).
+    if (s > 0 && !bm && !isBlank(baseText[s])) {
+      const le = !pl[s].own && isBlank(pl[s].text);
+      const re = !pr[s].own && isBlank(pr[s].text);
+      if (le || re) {
+        const kept = le ? pr[s].text : pl[s].text;
+        v.gone = { other: le && re ? '' : kept, loser: le ? 'remote' : 'local', splitOnly: flat(kept) === flat(baseText[s]) };
+      }
+    }
+    segs.push(v);
+  }
+  if (new Set(segs.map((x) => x.id)).size !== segs.length) return null;
+  return { k: o.id, segs, absorbed };
 }
 
-const isBlank = (t: string) => !t.trim();
-/** Text compared without its white space layout (a split moves only white space). */
-const flat = (t: string) => t.normalize('NFC').replace(/\s+/g, ' ').trim();
+/** A split of `o` on the one side that has it (the other deleted it, A14). */
+function deletedSplit(o: Block, p: Project, side: Side, B: Map<string, Block>): Deleted | null {
+  const region = tokens(o.text);
+  const starts = new Map([[o.id, 0]]);
+  const q = chainOf(p, o, [o], B);
+  const c = alignChain(region, starts, q.blocks, B);
+  if (!c || c.blocks.length < 2) return null;
+  // A part that also carries another element of the base (joined on this side): not only `o`'s split.
+  const own = new Set(p.blocks.map((b) => b.id));
+  const others = new Set(
+    [...B.values()].filter((b) => b.id !== o.id && !own.has(b.id)).flatMap((b) => tokens(b.text).filter((t) => WORD.test(t))),
+  );
+  const matched = new Set<number>();
+  c.m.forEach((j) => {
+    if (j >= 0) matched.add(j);
+  });
+  if (c.joined.some((t, j) => !matched.has(j) && WORD.test(t) && others.has(t))) return null;
+  let text = trimEnd(c.blocks[0].text);
+  for (let b = 1; b < c.blocks.length; b++) {
+    const at = c.at[b];
+    const ws = region.slice(headOf(region, at) + 1, at).join('') || ' ';
+    text += ws + trimEnd(trimStart(c.blocks[b].text));
+  }
+  return { k: o.id, ids: c.blocks.slice(1).map((b) => b.id), side, text, splitOnly: flat(text) === flat(o.text) };
+}
 
-/** The plan for a merge: groups of split elements, elements deleted vs split, joins. */
+/** The plan for a merge: regions of split / joined elements, elements deleted vs split. */
 export function restructurePlan(base: Project, local: Project, remote: Project): RestructurePlan {
   const B = new Map(base.blocks.map((b) => [b.id, b]));
-  const L = new Map(local.blocks.map((b) => [b.id, b]));
-  const R = new Map(remote.blocks.map((b) => [b.id, b]));
-  const groups: Group[] = [];
+  const L = new Set(local.blocks.map((b) => b.id));
+  const R = new Set(remote.blocks.map((b) => b.id));
+  const regions: Region[] = [];
   const deleted: Deleted[] = [];
-  const joins: Join[] = [];
-  for (const o of base.blocks) {
-    const lk = L.get(o.id);
-    const rk = R.get(o.id);
-    if (!lk && !rk) continue;
-    const sl = lk ? sideSplit(o, local, lk, B, R) : null;
-    const sr = rk ? sideSplit(o, remote, rk, B, L) : null;
-    if (!sl && !sr) continue;
-    const bt = tokens(o.text);
-    if (!lk || !rk) {
-      // A14: the other side deleted the element: its split-off parts go too, one record.
-      const sp = (sl ?? sr)!;
-      const side: Side = lk ? 'local' : 'remote';
-      const own = side === 'local' ? L : R;
-      const bounds = [...sp.cuts];
-      const texts = sp.ids.map((id) => own.get(id)!.text);
-      // Joined with the base's white space at each cut.
-      let text = texts[0].replace(/\s+$/, '');
-      bounds.forEach((c, i) => {
-        const ws = bt.slice(headOf(bt, c) + 1, c).join('') || ' ';
-        text += ws + texts[i + 1].replace(/^\s+/, '').replace(/\s+$/, '');
-      });
-      deleted.push({ k: o.id, ids: sp.ids.slice(1), side, text, splitOnly: flat(text) === flat(o.text) });
-      continue;
-    }
-    const cuts = [...new Set([...(sl?.cuts ?? []), ...(sr?.cuts ?? [])])].sort((a, b) => a - b);
-    const lp = sidePieces(o, bt, L, sl, cuts);
-    const rp = sidePieces(o, bt, R, sr, cuts);
-    if (!lp || !rp || lp.length !== cuts.length + 1 || rp.length !== cuts.length + 1) continue;
-    const bounds = [0, ...cuts, bt.length];
-    const segs: SegView[] = [];
-    let ok = true;
-    for (let i = 0; i <= cuts.length; i++) {
-      const bText = bt.slice(bounds[i], bounds[i + 1]).join('');
-      const li = lp[i];
-      const ri = rp[i];
-      const idL = li.id;
-      const idR = ri.id;
-      const id = idL && idR ? (idL < idR ? idL : idR) : (idL ?? idR);
-      if (!id) {
-        ok = false;
-        break;
-      }
-      const drop = idL && idR && idL !== idR ? (idL < idR ? idR : idL) : undefined;
-      // The base of a split-off part: the element's type, no synopsis / colour.
-      const vb: Block = i === 0 ? { ...o, text: bText } : { id, type: o.type, text: bText };
-      const side = (pc: { id?: string; blk?: Block; text: string }): Block => (pc.blk ? { ...pc.blk, id, text: pc.text } : { ...vb, text: pc.text });
-      const v: SegView = { id, base: vb, local: side(li), remote: side(ri) };
-      if (drop) v.drop = drop;
-      if (i > 0 && !isBlank(bText)) {
-        const le = isBlank(li.text);
-        const re = isBlank(ri.text);
-        if (le || re) {
-          const keptText = le ? ri.text : li.text;
-          v.gone = { other: le && re ? '' : keptText, loser: le ? 'remote' : 'local', splitOnly: flat(keptText) === flat(bText) };
-        }
-      }
-      segs.push(v);
-    }
-    if (ok) groups.push({ k: o.id, segs });
-  }
-  // J1: joined on one side (the next base element gone, its text appended), edited on the other.
-  for (let i = 0; i + 1 < base.blocks.length; i++) {
+  for (let i = 0; i < base.blocks.length; ) {
     const o = base.blocks[i];
-    const d = base.blocks[i + 1];
-    for (const [side, X, Y, yp] of [
-      ['local', L, R, remote],
-      ['remote', R, L, local],
-    ] as const) {
-      const xk = X.get(o.id);
-      const yk = Y.get(o.id);
-      const yd = Y.get(d.id);
-      if (!xk || !yk || !yd || X.has(d.id) || o.type !== d.type) continue;
-      if (yd.text === d.text) continue; // nothing to carry over: deleted as before
-      if (yd.type !== d.type || (yd.synopsis ?? '') !== (d.synopsis ?? '') || (yd.color ?? '') !== (d.color ?? '')) continue;
-      const yi = yp.blocks.findIndex((b) => b.id === o.id);
-      if (yp.blocks[yi + 1]?.id !== d.id) continue;
-      const bt = tokens(o.text.replace(/\s+$/, '') + SEP + d.text.replace(/^\s+/, ''));
-      const xt = tokens(xk.text);
-      const m = matchMap(bt, xt);
-      const s = bt.indexOf(SEP);
-      let p = -1;
-      let q = -1;
-      let kept = 0;
-      let solid = 0;
-      for (let j = s - 1; j >= 0; j--) if (!WS.test(bt[j]) && m[j] >= 0) {
-        p = m[j];
-        break;
+    const inL = L.has(o.id);
+    const inR = R.has(o.id);
+    if (inL && inR) {
+      const r = planRegion(i, base, local, remote, B);
+      if (r) {
+        regions.push(r.region);
+        i = r.next;
+        continue;
       }
-      for (let j = s + 1; j < bt.length; j++) {
-        if (WS.test(bt[j])) continue;
-        solid++;
-        if (m[j] >= 0) {
-          if (q < 0) q = m[j];
-          kept++;
-        }
-      }
-      if (p < 0 || q < 0 || q <= p || kept * 2 < solid) continue;
-      if (xt.slice(p + 1, q).some((t) => !WS.test(t))) continue;
-      const ws = xt.slice(p + 1, q).join('');
-      const join = (a: string, b: string) => a.replace(/\s+$/, '') + ws + b.replace(/^\s+/, '');
-      const vb: Block = { ...o, text: join(o.text, d.text) };
-      const vy: Block = { ...yk, text: join(yk.text, yd.text) };
-      const view: SegView = side === 'local' ? { id: o.id, base: vb, local: xk, remote: vy } : { id: o.id, base: vb, local: vy, remote: xk };
-      joins.push({ k: o.id, absorbed: d.id, view });
+    } else if (inL || inR) {
+      const d = deletedSplit(o, inL ? local : remote, inL ? 'local' : 'remote', B);
+      if (d) deleted.push(d);
     }
+    i++;
   }
-  return dropCollisions({ groups, deleted, joins });
-}
-
-/** An element in two entries of the plan: both entries dropped (merged as before). */
-function dropCollisions(p: RestructurePlan): RestructurePlan {
-  const ids = (x: Group | Deleted | Join) =>
-    'segs' in x ? x.segs.flatMap((s) => [s.id, ...(s.drop ? [s.drop] : [])]).concat(x.k) : 'ids' in x ? [x.k, ...x.ids] : [x.k, x.absorbed];
-  const count = new Map<string, number>();
-  for (const x of [...p.groups, ...p.deleted, ...p.joins]) for (const id of new Set(ids(x))) count.set(id, (count.get(id) ?? 0) + 1);
-  const single = (x: Group | Deleted | Join) => [...new Set(ids(x))].every((id) => count.get(id) === 1);
-  return { groups: p.groups.filter(single), deleted: p.deleted.filter(single), joins: p.joins.filter(single) };
+  // An element in two entries: the later entry dropped (merged as before).
+  const seen = new Set<string>();
+  const fresh = (ids: string[]) => {
+    if (ids.some((id) => seen.has(id))) return false;
+    ids.forEach((id) => seen.add(id));
+    return true;
+  };
+  const rs = regions.filter((r) => fresh([r.k, ...r.absorbed, ...r.segs.flatMap((s) => [s.id, ...(s.drop ? [s.drop] : [])])]));
+  const ds = deleted.filter((d) => fresh([d.k, ...d.ids]));
+  return { regions: rs, deleted: ds };
 }
 
 /** What `applyPlan` did to the merged project, for the per-element merge and the records. */
 export interface Applied {
   views: Map<string, SegView>;
-  /** Joined into the predecessor: never "deleted vs edited". */
+  /** Joined into the element before them: never "deleted vs edited". */
   absorbed: Set<string>;
   /** Parts removed (A15): their id and the text to record. */
   gone: { id: string; other: string; loser: Side; splitOnly: boolean }[];
@@ -377,15 +571,20 @@ function removeBlock(p: Project, id: string, keep?: string): void {
 
 /**
  * Applies the plan's structure to the merged project (after the replay, before the per-element merge):
- * duplicates and deleted parts removed, the parts of a group together in their order where the
- * element is. A group whose elements are not all there (the replay decided otherwise) is left out.
+ * duplicates, joined and deleted parts removed, the parts of a region together in their order where
+ * its first element is. A region whose parts are not all there (the replay decided otherwise) is
+ * left out.
  */
 export function applyPlan(merged: Project, plan: RestructurePlan): Applied {
   const has = (id: string) => merged.blocks.some((b) => b.id === id);
   const out: Applied = { views: new Map(), absorbed: new Set(), gone: [], deletedText: new Map(), removed: new Set() };
-  for (const g of plan.groups) {
-    const need = g.segs.filter((s) => !s.gone).map((s) => s.id);
-    if (!need.every(has) || !has(g.k)) continue;
+  for (const g of plan.regions) {
+    const ids = g.segs.filter((s) => !s.gone).map((s) => s.id);
+    if (!ids.every(has)) continue;
+    for (const id of g.absorbed) {
+      if (has(id)) removeBlock(merged, id);
+      out.absorbed.add(id);
+    }
     for (const s of g.segs) {
       if (s.drop && has(s.drop)) {
         removeBlock(merged, s.drop, s.gone ? undefined : s.id);
@@ -399,27 +598,25 @@ export function applyPlan(merged: Project, plan: RestructurePlan): Applied {
       }
       out.views.set(s.id, s);
     }
-    // Order: the parts right after the element, in the order of the text.
-    const ids = g.segs.filter((s) => !s.gone).map((s) => s.id);
+    // Order: the parts together where the first one is, in the order of the text.
     const parts = ids.map((id) => merged.blocks.find((b) => b.id === id)!);
     const rest = merged.blocks.filter((b) => !ids.includes(b.id) || b.id === g.k);
-    const at = rest.findIndex((b) => b.id === g.k);
-    rest.splice(at, 1, ...parts);
+    rest.splice(
+      rest.findIndex((b) => b.id === g.k),
+      1,
+      ...parts,
+    );
     merged.blocks = rest;
   }
   for (const d of plan.deleted) {
     if (has(d.k)) continue; // the deletion did not win in the replay
+    // The script never ends up empty (merged as before).
+    if (merged.blocks.every((b) => d.ids.includes(b.id))) continue;
     for (const id of d.ids) {
       if (has(id)) removeBlock(merged, id);
       out.removed.add(id);
     }
     out.deletedText.set(d.k, { text: d.text, splitOnly: d.splitOnly, side: d.side });
-  }
-  for (const j of plan.joins) {
-    if (!has(j.k) || has(j.absorbed)) continue;
-    delete merged.revisions.marks[j.absorbed];
-    out.absorbed.add(j.absorbed);
-    out.views.set(j.k, j.view);
   }
   return out;
 }

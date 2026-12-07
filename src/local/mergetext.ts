@@ -146,8 +146,55 @@ function isSubsequence(a: string[], b: string[]): boolean {
   return j === a.length;
 }
 
-/** For every token of `a`: its index in `b` (kept unchanged), or -1 (deleted / replaced). */
+/** A token that carries content (a word, a number, a marker) – what an alignment is anchored on. */
+const ANCHOR = /[\p{L}\p{N}]/u;
+
+/**
+ * For every token of `a`: its index in `b` (kept unchanged), or -1 (deleted / replaced). Words are
+ * aligned first and punctuation / white space only between them (#32): a full stop or a space matched
+ * on its own could pull a sentence apart and repeat what both sides typed.
+ */
 export function matchMap(a: string[], b: string[], overSpace = true): Int32Array {
+  const ai: number[] = [];
+  const bi: number[] = [];
+  a.forEach((t, i) => {
+    if (ANCHOR.test(t)) ai.push(i);
+  });
+  b.forEach((t, i) => {
+    if (ANCHOR.test(t)) bi.push(i);
+  });
+  if (!ai.length || !bi.length || (ai.length === a.length && bi.length === b.length)) return plainMatch(a, b, overSpace);
+  const mw = plainMatch(
+    ai.map((i) => a[i]),
+    bi.map((i) => b[i]),
+    false,
+  );
+  const m = new Int32Array(a.length).fill(-1);
+  let pa = 0;
+  let pb = 0;
+  const gap = (ea: number, eb: number) => {
+    if (ea > pa && eb > pb) {
+      const g = plainMatch(a.slice(pa, ea), b.slice(pb, eb), overSpace);
+      g.forEach((j, k) => {
+        if (j >= 0) m[pa + k] = pb + j;
+      });
+    }
+  };
+  mw.forEach((j, k) => {
+    if (j < 0) return;
+    const ia = ai[k];
+    const ib = bi[j];
+    gap(ia, ib);
+    m[ia] = ib;
+    pa = ia + 1;
+    pb = ib + 1;
+  });
+  gap(a.length, b.length);
+  return m;
+}
+
+/** `matchMap` on all tokens alike (Myers diff). */
+function plainMatch(a: string[], b: string[], overSpace = true): Int32Array {
   const m = new Int32Array(a.length).fill(-1);
   let delta = 0;
   let i = 0;
