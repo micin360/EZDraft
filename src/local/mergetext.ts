@@ -327,6 +327,139 @@ function sentenceEnd(t: string[], i: number): number {
   return j >= t.length || /^\s+$/.test(t[j]) || isMarker(t[j]) ? j : -1;
 }
 
+// ------------------------------------------------------------------ versions in markers (#32)
+
+const HAS_MARK = /⟦|\{\{/;
+/** A version compared as in `sameVersion` (NFC, white space). */
+const vnorm = (x: string) => x.normalize('NFC').replace(/\s+/g, ' ').trim();
+/** Code point order (never locale order: the same on every device). */
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+/** A sentence with markers right after it: token range [s, e), its versions and their set. */
+interface Unit {
+  s: number;
+  e: number;
+  /** The kept sentence (core) first, then the markers' versions. */
+  versions: string[];
+  sig: string;
+}
+
+/** The sentences of a token list that have markers (as `mergeMarked` groups them). */
+function markedUnits(t: string[]): Unit[] {
+  const out: Unit[] = [];
+  let floor = 0;
+  for (let i = 0; i < t.length; i++) {
+    if (!isMarker(t[i])) continue;
+    let e = i;
+    while (e < t.length && isMarker(t[e])) e++;
+    // Start: after a line break, or after a sentence end and the white space after it.
+    let s = floor;
+    for (let j = i - 1; j >= floor; j--) {
+      if (/\n/.test(t[j])) {
+        s = j + 1;
+        break;
+      }
+      if (/^\s+$/.test(t[j]) && endsBefore(t, j, floor)) {
+        s = j + 1;
+        break;
+      }
+    }
+    const core = t.slice(s, i).join('');
+    const versions = [core, ...t.slice(i, e).map(markerOther)];
+    const sig = [...new Set(versions.map(vnorm))].sort(cmp).join('\u0001');
+    out.push({ s, e, versions, sig });
+    floor = e;
+    i = e - 1;
+  }
+  return out;
+}
+
+/** Whether a sentence ends exactly before token `j` (tokens before it, not before `floor`). */
+function endsBefore(t: string[], j: number, floor: number): boolean {
+  for (let k = j - 1; k >= floor && (END.test(t[k]) || CLOSE.test(t[k])); k--) {
+    if (END.test(t[k]) && sentenceEnd(t, k) === j) return true;
+  }
+  return false;
+}
+
+/**
+ * The canonical form of a sentence with its other versions (#32): the smallest version (code points
+ * after NFC) kept, the others as markers in that order – the same on every device, whichever merged.
+ */
+function canonicalForm(u: Unit, ...more: Unit[]): string {
+  const raw = new Map<string, string>();
+  // The exact text of a version: as some side keeps it (core) if any, else from a marker.
+  for (const x of [u, ...more]) if (!raw.has(vnorm(x.versions[0]))) raw.set(vnorm(x.versions[0]), x.versions[0]);
+  for (const x of [u, ...more]) for (const v of x.versions.slice(1)) if (!raw.has(vnorm(v))) raw.set(vnorm(v), v.trim());
+  const keys = [...raw.keys()].sort((a, b) => cmp(a.normalize('NFC'), b.normalize('NFC')));
+  const [first, ...rest] = keys;
+  return raw.get(first)! + rest.map((k) => ' ' + formatMarker(raw.get(k)!)).join('');
+}
+
+function replaceUnits(t: string[], rep: Map<Unit, string>): string {
+  if (!rep.size) return t.join('');
+  const sorted = [...rep].sort((a, b) => a[0].s - b[0].s);
+  let out = '';
+  let pos = 0;
+  for (const [u, f] of sorted) {
+    out += t.slice(pos, u.s).join('') + f;
+    pos = u.e;
+  }
+  return out + t.slice(pos).join('');
+}
+
+/**
+ * Sentences with markers aligned before a merge (#32):
+ *  - the same versions on both sides, another one kept -> one canonical form on both (both devices
+ *    end up with the same text, whoever merged last);
+ *  - a side holding exactly the base's versions, only in another order -> the base's form: reordering
+ *    is not an edit, so the other side's edit wins and a side's own old version never comes back.
+ */
+export function alignVersions(base: string, local: string, remote: string): [string, string] {
+  if (local === remote || !(HAS_MARK.test(local) || HAS_MARK.test(remote))) return [local, remote];
+  const tl = tokens(local);
+  const tr = tokens(remote);
+  const ul = markedUnits(tl);
+  const ur = markedUnits(tr);
+  if (!ul.length && !ur.length) return [local, remote];
+  const repL = new Map<Unit, string>();
+  const repR = new Map<Unit, string>();
+  const usedL = new Set<Unit>();
+  const usedR = new Set<Unit>();
+  const queue = (us: Unit[]) => {
+    const q = new Map<string, Unit[]>();
+    for (const u of us) q.set(u.sig, [...(q.get(u.sig) ?? []), u]);
+    return (sig: string) => q.get(sig)?.shift();
+  };
+  const formOf = (t: string[], u: Unit) => t.slice(u.s, u.e).join('');
+  const takeL = queue(ul);
+  for (const u of ur) {
+    const c = takeL(u.sig);
+    if (!c) continue;
+    usedL.add(c);
+    usedR.add(u);
+    const f = canonicalForm(c, u);
+    if (f !== formOf(tl, c)) repL.set(c, f);
+    if (f !== formOf(tr, u)) repR.set(u, f);
+  }
+  if (HAS_MARK.test(base)) {
+    const tb = tokens(base);
+    const ub = markedUnits(tb);
+    for (const [us, t, used, rep] of [
+      [ul, tl, usedL, repL],
+      [ur, tr, usedR, repR],
+    ] as const) {
+      const takeB = queue(ub);
+      for (const u of us) {
+        if (used.has(u)) continue;
+        const b = takeB(u.sig);
+        if (b && formOf(tb, b) !== formOf(t, u)) rep.set(u, formOf(tb, b));
+      }
+    }
+  }
+  return [replaceUnits(tl, repL), replaceUnits(tr, repR)];
+}
+
 /**
  * Merges a longer text (D-063): conflicts become markers after their sentence. Several conflicts in
  * one sentence are one marker. A marker already in the text is kept, never nested or doubled; a
@@ -334,6 +467,20 @@ function sentenceEnd(t: string[], i: number): number {
  * `check` decides about a conflict found again after it was resolved.
  */
 export function mergeMarked(base: string, local: string, remote: string, check?: ConflictCheck): { text: string; found: TextConflict[] } {
+  [local, remote] = alignVersions(base, local, remote);
+  // Versions the base had in its markers / sentences that the local side has dropped since (resolved
+  // or rewritten): never brought back from the other side's markers.
+  const versionsOf = (t: string) => {
+    const tt = tokens(t);
+    const out = new Set<string>();
+    for (const u of markedUnits(tt)) for (const v of u.versions) out.add(vnorm(v));
+    return out;
+  };
+  const dropped = HAS_MARK.test(base) ? versionsOf(base) : new Set<string>();
+  if (dropped.size) {
+    const kept = versionsOf(local);
+    for (const v of [...dropped]) if (kept.has(v) || stripMarkers(local).includes(v)) dropped.delete(v);
+  }
   const ps = pieces(base, local, remote);
   if (ps.every((p) => 's' in p)) return { text: ps.map((p) => (p as { s: string }).s).join(''), found: [] };
   // Atoms: agreed tokens and conflicts; sentence groups are found in agreed text only (the same on
@@ -421,7 +568,7 @@ export function mergeMarked(base: string, local: string, remote: string, check?:
     let report = fresh;
     if (fresh && check?.(core.trim(), altCore.trim()) === 'skip') report = false;
     if (report) add(altCore.trim());
-    for (const t of tokens(alt)) if (isMarker(t)) add(markerOther(t));
+    for (const t of tokens(alt)) if (isMarker(t) && !dropped.has(vnorm(markerOther(t)))) add(markerOther(t));
     if (report) found.push({ kept: core.trim(), other: altCore.trim() });
     // The kept sentence (trailing space outside), then its markers.
     const m = /\s*$/.exec(core)!;

@@ -17,7 +17,7 @@
 import * as Y from 'yjs';
 import { CONFLICT_LIMITS, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
-import { mergeMarked, mergeShort } from './mergetext';
+import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 
@@ -108,6 +108,11 @@ const NONE = Symbol('none');
  */
 export function mergeJson(base: unknown, local: unknown, remote: unknown, key = '', ctx?: JsonCtx): unknown {
   if (same(local, remote)) return local;
+  // Sentences with markers aligned first (#32): another order of the same versions is not an edit.
+  if (typeof local === 'string' && typeof remote === 'string') {
+    const [l2, r2] = alignVersions(typeof base === 'string' ? base : '', local, remote);
+    if (l2 !== local || r2 !== remote) return mergeJson(base, l2, r2, key, ctx);
+  }
   if (same(local, base)) return remote;
   if (same(remote, base)) return local;
   if (local === NONE || remote === NONE) return local === NONE ? remote : local;
