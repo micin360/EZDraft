@@ -15,10 +15,10 @@
  * The result is deterministic (fixed replica ids).
  */
 import * as Y from 'yjs';
-import { CONFLICT_LIMITS, type ConflictPlace, type MergeConflict, type Project } from '../types';
+import { CONFLICT_LIMITS, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
-import { applyPlan, restructurePlan } from './mergesplit';
+import { applyPlan, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 
@@ -111,8 +111,9 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
   if (same(local, remote)) return local;
   // Sentences with markers aligned first (#32): another order of the same versions is not an edit.
   if (typeof local === 'string' && typeof remote === 'string') {
-    const [l2, r2] = alignVersions(typeof base === 'string' ? base : '', local, remote);
-    if (l2 !== local || r2 !== remote) return mergeJson(base, l2, r2, key, ctx);
+    // (once: no recursion – the aligned texts are merged as they are)
+    [local, remote] = alignVersions(typeof base === 'string' ? base : '', local, remote);
+    if (same(local, remote)) return local;
   }
   if (same(local, base)) return remote;
   if (same(remote, base)) return local;
@@ -231,14 +232,44 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
     if (split)
       parts.push(
         split === 1
-          ? 'Blok, který jste rozdělili, druhá verze smazala: zůstal smazaný, jeho text najdete v seznamu konfliktů.'
-          : `${split} ${split < 5 ? 'bloky, které jste rozdělili, druhá verze smazala: zůstaly smazané' : 'bloků, které jste rozdělili, druhá verze smazala: zůstaly smazané'}, jejich text najdete v seznamu konfliktů.`,
+          ? 'Text bloku, který jste rozdělili, druhá verze smazala: zůstal smazaný, najdete ho v seznamu konfliktů.'
+          : `Text ${split} bloků, které jste rozdělili, druhá verze smazala: zůstal smazaný, najdete ho v seznamu konfliktů.`,
       );
   }
   if (copies) parts.push(copies);
   if (deviceOnly) parts.push('Druhá verze obrázku je uložená jen v tomto zařízení.');
   else if (!copies && !d.hadCopies) parts.push('Nic se neztratilo, ale zkontrolujte to.');
   return parts.join(' ');
+}
+
+
+/** A part's revision marks on one side: the marks of the elements its text comes from (#32). */
+function partMarks(p: Project, src: Src[], id: string): BlockRevision | undefined {
+  const m: [number, number, string][] = [];
+  for (const x of src) {
+    for (const [a, b, r] of p.revisions.marks[x.id]?.m ?? []) {
+      const s = Math.max(a, x.from);
+      const e = Math.min(b, x.from + x.len);
+      if (e > s) m.push([s - x.from + x.at, e - x.from + x.at, r]);
+    }
+  }
+  m.sort((a, b) => a[0] - b[0]);
+  const out: [number, number, string][] = [];
+  for (const x of m) {
+    const last = out[out.length - 1];
+    if (last && last[2] === x[2] && last[1] >= x[0]) last[1] = Math.max(last[1], x[1]);
+    else out.push(x);
+  }
+  const l = p.revisions.marks[id]?.l;
+  if (!out.length && !l) return undefined;
+  return l ? { m: out, l } : { m: out };
+}
+
+/** Marks cut to a text's length. */
+function clipMarks(br: BlockRevision, n: number): BlockRevision | undefined {
+  const m = br.m.filter(([a, b]) => a < n && b > a).map(([a, b, r]) => [a, Math.min(b, n), r] as [number, number, string]);
+  if (!m.length && !br.l) return undefined;
+  return br.l ? { m, l: br.l } : { m };
 }
 
 /** What a merge found (D-063), besides the merged project. */
@@ -393,21 +424,18 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     // Revision marks follow the merged text (inserted text and markers are not attributed to a
     // revision) – moved from the text of the side whose marks were taken: the other side's when only
     // it changed them (they already fit its text), else the local side's.
-    const lm = local.revisions.marks[m.id];
-    const rm = remote.revisions.marks[m.id];
-    const bm = base.revisions.marks[m.id];
-    // A part of a split / joined element: the marks of the element as stored on a side that has it,
-    // moved from that side's real text (the part texts are not what the marks were made on).
-    const realL = L.get(m.id);
-    const realR = R.get(m.id);
-    let fromRemote = same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null);
-    if (v && !realL) fromRemote = true;
-    if (v && !realR) fromRemote = false;
+    // A part of a split / joined element: each version's marks taken from the elements its text
+    // comes from (#32: an edit that lands in another part keeps its revision colour).
+    const lm = v ? partMarks(local, v.src.local, m.id) : local.revisions.marks[m.id];
+    const rm = v ? partMarks(remote, v.src.remote, m.id) : remote.revisions.marks[m.id];
+    const bm = v ? partMarks(base, v.src.base, m.id) : base.revisions.marks[m.id];
+    const fromRemote = same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null);
     const br = fromRemote ? rm : v ? lm : merged.revisions.marks[m.id];
-    const from = fromRemote ? (v ? (realR?.text ?? r.text) : r.text) : v ? (realL?.text ?? l.text) : l.text;
-    if (v && !br) delete merged.revisions.marks[m.id];
-    if (br && m.text !== from) {
-      const moved = applyEdit(br, from, m.text, null);
+    const from = fromRemote ? r.text : l.text;
+    if (!br) {
+      if (v) delete merged.revisions.marks[m.id];
+    } else if (m.text !== from || v) {
+      const moved = m.text !== from ? applyEdit(br, from, m.text, null) : clipMarks(br, m.text.length);
       if (moved) merged.revisions.marks[m.id] = moved;
       else delete merged.revisions.marks[m.id];
     }

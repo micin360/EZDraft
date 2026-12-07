@@ -438,7 +438,8 @@ function canonicalForm(u: Unit, ...more: Unit[]): string {
   // The exact text of a version: as some side keeps it (core) if any, else from a marker.
   for (const x of [u, ...more]) if (!raw.has(vnorm(x.versions[0]))) raw.set(vnorm(x.versions[0]), x.versions[0]);
   for (const x of [u, ...more]) for (const v of x.versions.slice(1)) if (!raw.has(vnorm(v))) raw.set(vnorm(v), v.trim());
-  const keys = [...raw.keys()].sort((a, b) => cmp(a.normalize('NFC'), b.normalize('NFC')));
+  // A deleted (empty) version is never the one kept in the text: the text stays visible.
+  const keys = [...raw.keys()].sort((a, b) => (!a.trim() !== !b.trim() ? (a.trim() ? -1 : 1) : cmp(a.normalize('NFC'), b.normalize('NFC'))));
   const [first, ...rest] = keys;
   return raw.get(first)! + rest.map((k) => ' ' + formatMarker(raw.get(k)!)).join('');
 }
@@ -485,6 +486,8 @@ export function alignVersions(base: string, local: string, remote: string): [str
     if (!c) continue;
     usedL.add(c);
     usedR.add(u);
+    // The same form on both sides: nobody changed it – it stays as it is (never re-ordered).
+    if (formOf(tl, c).trim() === formOf(tr, u).trim()) continue;
     const f = canonicalForm(c, u);
     if (f !== formOf(tl, c)) repL.set(c, f);
     if (f !== formOf(tr, u)) repR.set(u, f);

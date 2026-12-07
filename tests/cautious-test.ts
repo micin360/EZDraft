@@ -528,9 +528,16 @@ eq('mergeText: conflict flag', [mergeText('Jde.', 'Šel.', 'Běží.').conflict,
   same('order: the same versions on both sides in another order – one fixed order (the smaller one kept)', 'Šel domů.', 'Jde pryč domů. ⟦druhá verze: Šel domů.⟧', 'Šel domů. ⟦druhá verze: Jde pryč domů.⟧', 'Jde pryč domů. ⟦druhá verze: Šel domů.⟧');
   same('order: a side that only reordered the base\'s versions did not edit (B3)', 'A je. ⟦druhá verze: B je.⟧ Pak.', 'B je. ⟦druhá verze: A je.⟧ Pak.', 'A je. ⟦druhá verze: B je.⟧ Potom.', 'A je. ⟦druhá verze: B je.⟧ Potom.');
   same('order: a resolved version never comes back from the other side\'s reordering', 'A je. ⟦druhá verze: B je.⟧', 'A je.', 'B je. ⟦druhá verze: A je.⟧', 'A je.');
+  same('order: resolved here, the kept sentence edited there: the resolved version never comes back', 'A je. ⟦druhá verze: B je.⟧ Pak.', 'A je. Pak.', 'A je teď. ⟦druhá verze: B je.⟧ Pak.', 'A je teď. Pak.');
+  eq('order: resolved and edited here, edited there: a conflict without the resolved version (both orders)', [mergeText('A je. ⟦druhá verze: B je.⟧', 'A byl.', 'A je teď. ⟦druhá verze: B je.⟧').text, mergeText('A je. ⟦druhá verze: B je.⟧', 'A je teď. ⟦druhá verze: B je.⟧', 'A byl.').text], [
+    'A byl. ⟦druhá verze: A je teď.⟧',
+    'A je teď. ⟦druhá verze: A byl.⟧',
+  ]);
   same('order: resolved to the other version, the other side unchanged', 'A je. ⟦druhá verze: B je.⟧', 'B je.', 'A je. ⟦druhá verze: B je.⟧', 'B je.');
   same('order: three versions in different orders – one fixed order', 'A je.', 'C je. ⟦druhá verze: A je.⟧ ⟦druhá verze: B je.⟧', 'B je. ⟦druhá verze: C je.⟧ ⟦druhá verze: A je.⟧', 'A je. ⟦druhá verze: B je.⟧ ⟦druhá verze: C je.⟧');
   same('order: only the markers reordered', 'A je. ⟦druhá verze: B je.⟧ ⟦druhá verze: C je.⟧', 'A je. ⟦druhá verze: C je.⟧ ⟦druhá verze: B je.⟧', 'A je. ⟦druhá verze: B je.⟧ ⟦druhá verze: C je.⟧', 'A je. ⟦druhá verze: B je.⟧ ⟦druhá verze: C je.⟧');
+  same('order: the same form on both sides (not the fixed order) – nobody changed it, it stays', 'Úvod. Šel. ⟦druhá verze: Jde.⟧ Pak.', 'Úvod nový. Šel. ⟦druhá verze: Jde.⟧ Pak.', 'Úvod. Šel. ⟦druhá verze: Jde.⟧ Potom.', 'Úvod nový. Šel. ⟦druhá verze: Jde.⟧ Potom.');
+  same('order: a deleted (empty) version is never the one kept in the text', 'Text tu je.', '⟦druhá verze: Text tu byl.⟧', 'Text tu byl. ⟦druhá verze: ⟧', 'Text tu byl. ⟦druhá verze: ⟧');
   eq('order: a new conflict keeps the local version (D-063)', [mergeText('Šel domů.', 'Jde pryč domů.', 'Šel rychle domů.').text, mergeText('Šel domů.', 'Šel rychle domů.', 'Jde pryč domů.').text], [
     'Jde pryč domů. ⟦druhá verze: Šel rychle domů.⟧',
     'Šel rychle domů. ⟦druhá verze: Jde pryč domů.⟧',
