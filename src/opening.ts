@@ -498,7 +498,7 @@ export class ProjectOpener {
    */
   async restoreBackup(id: string): Promise<{ msg: string | null; opened?: BackupOpen & { data: BackupData } }> {
     const info = (await this.h.backups.list()).find((b) => b.id === id);
-    if (info?.elsewhere) return { msg: 'Tento soubor je otevřený v jiném okně. Stáhněte zálohu jako soubor, nebo ji zahoďte.' };
+    if (info?.elsewhere) return { msg: 'Tento soubor je stále otevřený v jiném okně. Zavřete to okno a zkuste to znovu, nebo zálohu stáhněte jako soubor.' };
     const t = await this.h.backups.take(id);
     if (!t) return { msg: 'Tuto zálohu už obnovilo nebo zahodilo jiné okno.' };
     // A backup of the project open until now must not land while the backup is being opened (or be

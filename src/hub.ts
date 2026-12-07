@@ -510,7 +510,7 @@ export class ProjectsHub {
     sec.setAttribute('aria-labelledby', 'hub-recovery-h');
     const head = h('h2', '', 'Neuložené zálohy z jiných oken');
     head.id = 'hub-recovery-h';
-    sec.append(head, h('p', 'muted small hub-recovery-lead', 'Tato okna už nejsou otevřená. Zálohu můžete obnovit, stáhnout jako soubor, nebo zahodit.'));
+    sec.append(head, h('p', 'muted small hub-recovery-lead', 'Zálohy po zavřených nebo spadlých oknech. Zálohu můžete obnovit, stáhnout jako soubor, nebo zahodit.'));
     const grid = h('div', 'hub-grid');
     grid.append(...this.backups.map((b) => this.backupCard(b)));
     sec.append(grid);
@@ -535,7 +535,18 @@ export class ProjectsHub {
     }
     meta.append(where);
     body.append(t, meta);
-    if (b.unsaved) body.append(h('span', 'hub-badge', 'Neuloženo'));
+    // Its file is open in a running window (snapshot when the Hub was drawn): „Obnovit“ stays – it works
+    // once that window is closed, otherwise it says why (#67).
+    const badges = h('div', 'hub-badges');
+    if (b.elsewhere) badges.append(h('span', 'hub-badge elsewhere', 'Otevřeno v jiném okně'));
+    if (b.unsaved) badges.append(h('span', 'hub-badge', 'Neuloženo'));
+    if (badges.childElementCount) body.append(badges);
+    let hint: HTMLElement | null = null;
+    if (b.elsewhere) {
+      hint = h('p', 'small hub-elsewhere', 'Zavřete to okno, pak půjde záloha obnovit. Stáhnout ji můžete hned.');
+      hint.id = `${tid}-elsewhere`;
+      body.append(hint);
+    }
     card.append(body);
     const msg = this.backupMsg.get(b.id);
     if (msg) {
@@ -547,6 +558,7 @@ export class ProjectsHub {
     const restore = btn('btn primary', 'Obnovit', `Obnovit zálohu: ${title}`);
     const download = btn('btn', 'Stáhnout', `Stáhnout zálohu: ${title}`);
     const discard = btn('btn hub-discard', 'Zahodit', `Zahodit zálohu: ${title}`);
+    if (hint) restore.setAttribute('aria-describedby', hint.id);
     for (const x of [restore, download, discard]) x.disabled = this.backupBusy;
     restore.dataset.act = 'restore';
     download.dataset.act = 'download';

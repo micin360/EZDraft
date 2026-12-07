@@ -156,6 +156,15 @@ body.hub-open #app {
 .hub-seg-btn {
   white-space: nowrap;
 }
+/* „Vytvořit“ drops below the target choice (to the right) when the card is too narrow for both (#67). */
+.hub-row {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.hub-row .btn {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
 .hub-tools {
   display: flex;
   gap: 10px;
@@ -194,7 +203,8 @@ body.hub-open #app {
   gap: 4px;
   align-content: start;
   min-height: 84px;
-  padding: 14px 40px 14px 14px;
+  /* Clear of the ⋯ button: 44 px + 2 px inset, plus air (#67). */
+  padding: 14px 52px 14px 14px;
   border: 0;
   background: none;
   color: inherit;
@@ -234,7 +244,7 @@ body.hub-open #app {
 
 /* Unsaved backups of windows that ended (D-073): a notice, not an error. */
 .hub-recovery h2 {
-  color: var(--conflict-ink);
+  color: var(--notice-ink);
 }
 .hub-recovery-lead {
   margin: 0 0 10px;
@@ -243,8 +253,8 @@ body.hub-open #app {
 .hub-note {
   margin: 0 0 12px;
   padding: 8px 12px;
-  border-left: 3px solid var(--conflict-ink);
-  background: var(--conflict-weak);
+  border-left: 3px solid var(--notice);
+  background: var(--notice-weak);
 }
 .hub-note:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -255,9 +265,9 @@ body.hub-open #app {
   gap: 10px;
   align-content: start;
   padding: 14px;
-  border-left: 4px solid var(--conflict);
-  background: var(--conflict-weak);
-  color: var(--conflict-ink);
+  border-left: 4px solid var(--notice);
+  background: var(--notice-weak);
+  color: var(--notice-ink);
   overflow-wrap: anywhere;
 }
 .hub-backup .muted {
@@ -316,6 +326,20 @@ body.hub-open #app {
 .hub-backup .hub-error {
   margin: 0;
 }
+.hub-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+/* „Otevřeno v jiném okně“: filled, so it reads apart from the outlined „Neuloženo“ (#67). */
+.hub-badge.elsewhere {
+  background: var(--notice-ink);
+  border-color: var(--notice-ink);
+  color: var(--notice-weak);
+}
+.hub-elsewhere {
+  margin: 0;
+}
 .hub-path {
   overflow-wrap: anywhere;
 }
@@ -335,6 +359,11 @@ body.hub-open #app {
   font-size: 13px;
   cursor: pointer;
 }
+@media (pointer: coarse) {
+  .hub-seg-btn {
+    min-height: var(--touch); /* D-089 */
+  }
+}
 .hub-seg-btn[aria-pressed='true'] {
   border-color: var(--accent);
   background: var(--accent-weak);
@@ -342,6 +371,18 @@ body.hub-open #app {
 .hub-seg-btn:disabled {
   opacity: 0.45;
   cursor: default;
+}
+@media (max-width: 700px) {
+  .hub-nav .hub-seg-btn {
+    flex: 1 1 auto;
+  }
+}
+/* Phone: „Vytvořit“ on its own full-width row (user decision, #67). */
+@media (max-width: 420px) {
+  .hub-row .btn {
+    flex: 1 1 100%;
+    margin-left: 0;
+  }
 }
 @media (max-width: 640px) {
   .hub-templates {
