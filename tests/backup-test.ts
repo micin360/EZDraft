@@ -622,7 +622,8 @@ const holdAs = (locks: FakeLockHub, who: string, name: string) => {
   const aId = A.b.id!;
   locks.crash('a');
   const C = win('c');
-  await C.b.start();
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
   eq('B21c v seznamu: jiné okno, ne toto', (await C.b.list()).map((b) => [b.elsewhere, b.here]), [[true, false]]);
   const before = ls.getItem(slotKey(aId));
   eq('B21c nezahodí', [await C.b.discard(aId), ls.getItem(slotKey(aId))], ['elsewhere', before]);
@@ -639,7 +640,8 @@ const holdAs = (locks: FakeLockHub, who: string, name: string) => {
   const eId = E.b.id!;
   locks.crash('e');
   const C = win('c');
-  await C.b.start();
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
   const card = (await C.b.list())[0];
   eq('B21d karta bez příznaku', card.elsewhere, false);
   holdAs(locks, 'z', lockName.edit('drive:D2'));
@@ -673,7 +675,8 @@ const holdAs = (locks: FakeLockHub, who: string, name: string) => {
       },
     }),
   });
-  await C.b.start();
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
   await wait(0);
   armed = true;
   eq('B21e zahodí', await C.b.discard(eId), 'done');
@@ -698,7 +701,8 @@ const holdAs = (locks: FakeLockHub, who: string, name: string) => {
       },
     }),
   });
-  await C.b.start();
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
   await wait(0);
   broken = true;
   eq('B21f karta i Zahodit rozhodnou stejně', [(await C.b.list()).map((b) => b.elsewhere), await C.b.discard(eId), ls.getItem(slotKey(eId))], [[false], 'done', null]);
@@ -713,7 +717,8 @@ const holdAs = (locks: FakeLockHub, who: string, name: string) => {
   locks.crash('a');
   ls.setItem(slotKey(aId), '{"proj');
   const C = win('c');
-  await C.b.start();
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
   await wait(0);
   eq('B21g nečitelná záloha se nesmaže', [await C.b.discard(aId), ls.getItem(slotKey(aId))], ['changed', '{"proj']);
 }
