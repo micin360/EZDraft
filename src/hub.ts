@@ -160,7 +160,7 @@ export class ProjectsHub {
   private async reload() {
     const c = this.host.cloud;
     this.loading = true;
-    ++this.backupsGen;
+    const gen = ++this.backupsGen;
     this.render();
     const [unsent, dropped] = await Promise.all([this.host.unsentDamaged().catch(() => []), this.host.droppedVersions().catch(() => [])]);
     this.unsent = unsent;
@@ -187,7 +187,8 @@ export class ProjectsHub {
     this.network = network;
     this.drive = drive;
     this.shared = shared;
-    this.backups = backups;
+    // A backup action ended meanwhile: its list is newer than this one (#67).
+    if (gen === this.backupsGen) this.backups = backups;
     this.rescued = rescued;
     this.loading = false;
     if (this.visible) this.render();
@@ -974,7 +975,8 @@ export class ProjectsHub {
     if (next) this.backups = next;
     if (!this.visible) return;
     const now = this.backups.find((x) => x.id === b.id);
-    if (now?.elsewhere) this.backupMsg.set(b.id, 'Soubor je pořád otevřený v jiném okně. Zavřete to okno, pak půjde záloha zahodit.');
+    if (!next && now) this.backupMsg.set(b.id, 'Nepodařilo se ověřit, jestli je soubor pořád otevřený v jiném okně. Zkuste to znovu.');
+    else if (now?.elsewhere) this.backupMsg.set(b.id, 'Soubor je pořád otevřený v jiném okně. Zavřete to okno, pak půjde záloha zahodit.');
     this.renderLists();
     const actions = now && !now.elsewhere ? this.body.querySelector<HTMLElement>(`#bk-${now.id}`)?.closest('.hub-backup')?.querySelector<HTMLElement>('.hub-backup-actions') : null;
     if (now && actions) this.confirmDiscard(now, actions);
