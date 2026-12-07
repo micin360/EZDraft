@@ -18,6 +18,7 @@ import * as Y from 'yjs';
 import { CONFLICT_LIMITS, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
+import { applyPlan, restructurePlan } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 
@@ -189,6 +190,8 @@ export interface NoticeDetail {
   lostEdits?: number;
   /** How many elements those are (MergeReport.lostBlocks); default = lostEdits. */
   lostBlocks?: number;
+  /** Of those elements: only split here, not otherwise edited (MergeReport.splitBlocks, #32). */
+  splitBlocks?: number;
   /** Of the conflicts: texts with the other version in a marker (MergeReport.marked). */
   marked?: number;
   /** The merge brought copies this device was already told about: never "nothing was lost" (#29). */
@@ -216,11 +219,21 @@ export function mergeNotice(where: 'file' | 'drive', conflicts: number, deviceOn
   }
   if (lost) {
     const blocks = Math.min(Math.max(d.lostBlocks ?? lost, 1), lost);
-    parts.push(
-      blocks === 1
-        ? 'Blok, který jste upravili, druhá verze smazala: zůstal smazaný, váš upravený text najdete v seznamu konfliktů.'
-        : `${blocks} ${blocks < 5 ? 'bloky, které jste upravili, druhá verze smazala: zůstaly smazané' : 'bloků, které jste upravili, druhá verze smazala: zůstaly smazané'}, váš upravený text najdete v seznamu konfliktů.`,
-    );
+    // Elements only split here (#32) are named as split, the others as edited.
+    const split = Math.min(Math.max(d.splitBlocks ?? 0, 0), blocks);
+    const edited = blocks - split;
+    if (edited)
+      parts.push(
+        edited === 1
+          ? 'Blok, který jste upravili, druhá verze smazala: zůstal smazaný, váš upravený text najdete v seznamu konfliktů.'
+          : `${edited} ${edited < 5 ? 'bloky, které jste upravili, druhá verze smazala: zůstaly smazané' : 'bloků, které jste upravili, druhá verze smazala: zůstaly smazané'}, váš upravený text najdete v seznamu konfliktů.`,
+      );
+    if (split)
+      parts.push(
+        split === 1
+          ? 'Blok, který jste rozdělili, druhá verze smazala: zůstal smazaný, jeho text najdete v seznamu konfliktů.'
+          : `${split} ${split < 5 ? 'bloky, které jste rozdělili, druhá verze smazala: zůstaly smazané' : 'bloků, které jste rozdělili, druhá verze smazala: zůstaly smazané'}, jejich text najdete v seznamu konfliktů.`,
+      );
   }
   if (copies) parts.push(copies);
   if (deviceOnly) parts.push('Druhá verze obrázku je uložená jen v tomto zařízení.');
@@ -247,6 +260,8 @@ export interface MergeReport {
   lostEdits: number;
   /** How many elements those records are (text and synopsis of one element = one). */
   lostBlocks: number;
+  /** Of `lostBlocks`: elements only split here, not otherwise edited (#32). */
+  splitBlocks?: number;
   /** Of `found`: texts whose other version is in a marker. */
   marked: number;
 }
@@ -352,6 +367,10 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   a.doc.destroy();
   b.doc.destroy();
 
+  // Split / joined elements (#32): the base and the other side cut at the same places, every part
+  // merged as an element of its own (duplicates and deleted parts removed first).
+  const ap = applyPlan(merged, restructurePlan(base, local, remote));
+
   // Script elements: the content decided per element against the base (never replayed twice).
   const byId = (p: Project) => new Map(p.blocks.map((x) => [x.id, x]));
   const B = byId(base);
@@ -360,10 +379,11 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const M = byId(merged);
   const blockCtx = (item: string, field: string): JsonCtx => ({ col: 'blocks', item, scope: 'blocks', path: field, out: cands, check });
   for (const m of merged.blocks) {
-    const l = L.get(m.id);
-    const r = R.get(m.id);
+    const v = ap.views.get(m.id);
+    const l = v ? v.local : L.get(m.id);
+    const r = v ? v.remote : R.get(m.id);
     if (!l || !r) continue; // only on one side: its content, as replayed
-    const o = B.get(m.id); // absent = new on both sides (e.g. a collaborator's element in both files)
+    const o = v ? v.base : B.get(m.id); // absent = new on both sides (e.g. a collaborator's element in both files)
     // Text: a marker only in action and dialogue; headings, characters, transitions, parentheticals
     // are read by the app (scenes, Bible, numbering) – the local text stays, the other is a record.
     m.type = mergeJson(o ? o.type : NONE, l.type, r.type, 'type', blockCtx(m.id, 'type')) as typeof m.type;
@@ -376,9 +396,16 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const lm = local.revisions.marks[m.id];
     const rm = remote.revisions.marks[m.id];
     const bm = base.revisions.marks[m.id];
-    const fromRemote = same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null);
-    const br = fromRemote ? rm : merged.revisions.marks[m.id];
-    const from = fromRemote ? r.text : l.text;
+    // A part of a split / joined element: the marks of the element as stored on a side that has it,
+    // moved from that side's real text (the part texts are not what the marks were made on).
+    const realL = L.get(m.id);
+    const realR = R.get(m.id);
+    let fromRemote = same(lm ?? null, bm ?? null) && !same(rm ?? null, bm ?? null);
+    if (v && !realL) fromRemote = true;
+    if (v && !realR) fromRemote = false;
+    const br = fromRemote ? rm : v ? lm : merged.revisions.marks[m.id];
+    const from = fromRemote ? (v ? (realR?.text ?? r.text) : r.text) : v ? (realL?.text ?? l.text) : l.text;
+    if (v && !br) delete merged.revisions.marks[m.id];
     if (br && m.text !== from) {
       const moved = applyEdit(br, from, m.text, null);
       if (moved) merged.revisions.marks[m.id] = moved;
@@ -396,17 +423,44 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   // Kept whole as a value record (up to 16 kB – no marker can hold it, the element is gone).
   /** Elements edited here that the other side deleted (#29: the message says they stayed deleted). */
   const lostHere = new Set<string>();
+  /** Of those: elements only split here (no other edit) – the message says so (#32). */
+  const splitHere = new Set<string>();
+  const record = (id: string, field: 'text' | 'synopsis', v: string) => {
+    const place = { col: 'blocks', item: id, field };
+    if (check('value', place, '', v) === 'report') cands.push({ kind: 'value', place, kept: '', other: v });
+  };
   for (const [id, o] of B) {
-    if (M.has(id)) continue;
+    if (M.has(id) || ap.absorbed.has(id)) continue;
+    // Split on one side, deleted on the other (A14): the split side's whole text is the record –
+    // also when it was only split (#32: the message says it was split).
+    const split = ap.deletedText.get(id);
+    if (split) {
+      if (split.side === 'local') {
+        lostHere.add(id);
+        if (split.splitOnly) splitHere.add(id);
+      }
+      if (split.text.trim()) record(id, 'text', split.text);
+      const x = split.side === 'local' ? L.get(id) : R.get(id);
+      if (x?.synopsis && x.synopsis !== (o.synopsis ?? '')) record(id, 'synopsis', x.synopsis);
+      continue;
+    }
     const edited = [L.get(id), R.get(id)].find((x) => x && (x.text !== o.text || (x.synopsis ?? '') !== (o.synopsis ?? '')));
     if (!edited) continue;
     if (edited === L.get(id)) lostHere.add(id);
     for (const field of ['text', 'synopsis'] as const) {
       const v = edited[field] ?? '';
       if (v === (o[field] ?? '') || !v) continue; // unchanged, or emptied (nothing to keep)
-      const place = { col: 'blocks', item: id, field };
-      if (check('value', place, '', v) === 'report') cands.push({ kind: 'value', place, kept: '', other: v });
+      record(id, field, v);
     }
+  }
+  // A split-off part one side deleted (A15): removed; the other side's text is the record.
+  for (const g of ap.gone) {
+    if (!g.other.trim()) continue;
+    if (g.loser === 'local') {
+      lostHere.add(g.id);
+      if (g.splitOnly) splitHere.add(g.id);
+    }
+    record(g.id, 'text', g.other);
   }
 
   const report = recordConflicts(merged, cands, opts, known);
@@ -416,6 +470,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const lostRecs = report.found.filter((c) => c.place?.col === 'blocks' && lostHere.has(c.place.item));
   report.lostEdits = lostRecs.length;
   report.lostBlocks = new Set(lostRecs.map((c) => c.place!.item)).size;
+  report.splitBlocks = new Set(lostRecs.map((c) => c.place!.item).filter((id) => splitHere.has(id))).size;
   merged.rev = {
     updatedAt: Date.now(),
     version: Math.max(local.rev?.version ?? 0, remote.rev?.version ?? 0) + 1,
