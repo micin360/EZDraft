@@ -11,7 +11,7 @@ import type { DroppedVersion, LocalProject, NewProjectTarget, ProjectStore, Unse
 import { RecentFile, TemplateId, TEMPLATES } from './templates';
 import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
-import type { BackupInfo } from './local/backup';
+import { sameBackups, type BackupDiscard, type BackupInfo } from './local/backup';
 import { networkDirs } from './network';
 
 export interface HubHost {
@@ -37,8 +37,8 @@ export interface HubHost {
   restoreBackup(id: string): Promise<string | null>;
   /** „Stáhnout“: a message for the card, or null. The backup stays. */
   downloadBackup(id: string): Promise<string | null>;
-  /** „Zahodit“ (confirmed in the card): false = another window has it now, or it changed since shown (`at`). */
-  discardBackup(id: string, at: number): Promise<boolean>;
+  /** „Zahodit“ (confirmed in the card): 'changed' = another window has it now, or it changed since shown (`at`); 'elsewhere' = its file is open in another window now (#67). */
+  discardBackup(id: string, at: number): Promise<BackupDiscard>;
   /** „Otevřít“ a version kept when a colleague's sharing ended (#60): a message for the card, or null. */
   openRescued(pid: string): Promise<string | null>;
   /** Unsent changes of Drive projects whose file on Drive is damaged (#78). */
@@ -104,6 +104,10 @@ export class ProjectsHub {
   private backupMsg = new Map<string, string>();
   /** A backup action is running (the cards' buttons are disabled). */
   private backupBusy = false;
+  /** Every read of the backup list: only the newest result is shown (#67). */
+  private backupsGen = 0;
+  /** The backups are being read again because the window came back (#67). */
+  private refreshing = false;
   private driveError: string | null = null;
   private loading = false;
   private template: TemplateId = 'film';
@@ -127,6 +131,12 @@ export class ProjectsHub {
     host.cloud.subscribe(() => {
       if (this.visible) void this.reload();
     });
+    // Back in this window: another one may have been closed or opened meanwhile – the backups only (#67).
+    const back = () => {
+      if (document.visibilityState !== 'hidden') void this.refreshBackups();
+    };
+    window.addEventListener('focus', back);
+    document.addEventListener('visibilitychange', back);
   }
 
   /** `focus` false: the caller places the focus once the lists are read (showUnsent). */
@@ -150,6 +160,7 @@ export class ProjectsHub {
   private async reload() {
     const c = this.host.cloud;
     this.loading = true;
+    ++this.backupsGen;
     this.render();
     const [unsent, dropped] = await Promise.all([this.host.unsentDamaged().catch(() => []), this.host.droppedVersions().catch(() => [])]);
     this.unsent = unsent;
@@ -535,15 +546,23 @@ export class ProjectsHub {
     }
     meta.append(where);
     body.append(t, meta);
-    // Its file is open in a running window (snapshot when the Hub was drawn): „Obnovit“ stays – it works
-    // once that window is closed, otherwise it says why (#67).
+    // Its file is open in a running window (as read when drawn; read again when the window comes back):
+    // „Obnovit“ stays – it works once that window is closed, otherwise it says why. „Zahodit“ looks disabled
+    // while another window has it and checks again when clicked (#67).
     const badges = h('div', 'hub-badges');
     if (b.elsewhere) badges.append(h('span', 'hub-badge elsewhere', 'Otevřeno v jiném okně'));
+    else if (b.here) badges.append(h('span', 'hub-badge elsewhere', 'Otevřeno v tomto okně'));
     if (b.unsaved) badges.append(h('span', 'hub-badge', 'Neuloženo'));
     if (badges.childElementCount) body.append(badges);
     let hint: HTMLElement | null = null;
-    if (b.elsewhere) {
-      hint = h('p', 'small hub-elsewhere', 'Zavřete to okno, pak půjde záloha obnovit. Stáhnout ji můžete hned.');
+    if (b.elsewhere || b.here) {
+      hint = h(
+        'p',
+        'small hub-elsewhere',
+        b.elsewhere
+          ? 'Zavřete to okno, pak půjde záloha obnovit nebo zahodit. Stáhnout ji můžete hned.'
+          : 'Obnovit půjde, až tu otevřete jiný projekt. Stáhnout nebo zahodit ji můžete hned.',
+      );
       hint.id = `${tid}-elsewhere`;
       body.append(hint);
     }
@@ -559,6 +578,10 @@ export class ProjectsHub {
     const download = btn('btn', 'Stáhnout', `Stáhnout zálohu: ${title}`);
     const discard = btn('btn hub-discard', 'Zahodit', `Zahodit zálohu: ${title}`);
     if (hint) restore.setAttribute('aria-describedby', hint.id);
+    if (b.elsewhere) {
+      discard.setAttribute('aria-disabled', 'true');
+      if (hint) discard.setAttribute('aria-describedby', hint.id);
+    }
     for (const x of [restore, download, discard]) x.disabled = this.backupBusy;
     restore.dataset.act = 'restore';
     download.dataset.act = 'download';
@@ -575,7 +598,7 @@ export class ProjectsHub {
         if (m) this.backupMsg.set(b.id, m);
       }),
     );
-    discard.addEventListener('click', () => this.confirmDiscard(b, actions));
+    discard.addEventListener('click', () => (b.elsewhere ? void this.recheckDiscard(b) : this.confirmDiscard(b, actions)));
     actions.append(restore, download, discard);
     card.append(actions);
     return card;
@@ -885,7 +908,9 @@ export class ProjectsHub {
     });
     yes.addEventListener('click', () =>
       void this.backupAction(b.id, 'discard', async () => {
-        if (!(await this.host.discardBackup(b.id, b.at))) this.backupMsg.set(b.id, 'Záloha se mezitím změnila nebo ji převzalo jiné okno – nic nebylo zahozeno.');
+        const r = await this.host.discardBackup(b.id, b.at);
+        if (r === 'changed') this.backupMsg.set(b.id, 'Záloha se mezitím změnila nebo ji převzalo jiné okno – nic nebylo zahozeno.');
+        else if (r === 'elsewhere') this.backupMsg.set(b.id, 'Soubor této zálohy se mezitím otevřel v jiném okně – nic nebylo zahozeno. Zavřete to okno, pak ji půjde zahodit.');
       }),
     );
     ask.addEventListener('keydown', (e) => {
@@ -910,14 +935,22 @@ export class ProjectsHub {
       await run();
     } catch (e) {
       this.backupMsg.set(id, errMsg(e));
-    } finally {
-      this.backupBusy = false;
     }
-    if (!this.visible) return;
+    if (!this.visible) {
+      this.backupBusy = false;
+      return;
+    }
     const ids = this.backups.map((b) => b.id);
+    // Busy until the list is read again: a read started before the action can't show it any more (#67).
+    ++this.backupsGen;
     this.backups = await this.host.backups().catch(() => [] as BackupInfo[]);
+    this.backupBusy = false;
     this.renderLists();
-    // Focus stays in the list: the same button of the same card, the next card, or the search (list empty).
+    this.focusBackup(id, act, ids);
+  }
+
+  /** Focus stays in the list: the same button of the same card, the next card, or the search (list empty). */
+  private focusBackup(id: string, act: string, ids: string[]) {
     const at = Math.max(0, ids.indexOf(id));
     const same = this.backups.find((b) => b.id === id);
     const next = same ?? this.backups[Math.min(at, this.backups.length - 1)];
@@ -926,6 +959,60 @@ export class ProjectsHub {
       ? card.querySelector<HTMLButtonElement>(same ? `[data-act="${act}"]` : '.btn.primary')
       : this.body.querySelector<HTMLElement>('.hub-tools .hub-search');
     target?.focus();
+  }
+
+  /** „Zahodit“ of a card whose file was open in another window: read again – still open: why; closed: the question (#67). */
+  private async recheckDiscard(b: BackupInfo) {
+    if (this.backupBusy) return;
+    this.backupBusy = true;
+    this.backupMsg.clear();
+    for (const x of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) x.disabled = true;
+    const ids = this.backups.map((x) => x.id);
+    ++this.backupsGen;
+    const next = await this.host.backups().catch(() => null);
+    this.backupBusy = false;
+    if (next) this.backups = next;
+    if (!this.visible) return;
+    const now = this.backups.find((x) => x.id === b.id);
+    if (now?.elsewhere) this.backupMsg.set(b.id, 'Soubor je pořád otevřený v jiném okně. Zavřete to okno, pak půjde záloha zahodit.');
+    this.renderLists();
+    const actions = now && !now.elsewhere ? this.body.querySelector<HTMLElement>(`#bk-${now.id}`)?.closest('.hub-backup')?.querySelector<HTMLElement>('.hub-backup-actions') : null;
+    if (now && actions) this.confirmDiscard(now, actions);
+    else this.focusBackup(b.id, 'discard', ids);
+  }
+
+  /**
+   * The window is in front again: the backups only (no Drive / Firestore reads), redrawn only when they
+   * changed, never while an action runs or a question is open in a card; the focus stays where it was (#67).
+   */
+  private async refreshBackups() {
+    if (!this.visible || this.loading || this.backupBusy || this.refreshing) return;
+    this.refreshing = true;
+    const gen = ++this.backupsGen;
+    try {
+      const next = await this.host.backups().catch(() => null); // an error: the cards stay
+      if (!next || gen !== this.backupsGen || !this.visible || this.loading || this.backupBusy) return;
+      if (this.body.querySelector('.hub-backup-confirm') || sameBackups(this.backups, next)) return;
+      const lists = this.body.querySelector<HTMLElement>('.hub-lists');
+      const sec = this.body.querySelector<HTMLElement>('#hub-recovery-h')?.closest('section') ?? null;
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      // The section appears / goes away: not while the focus is elsewhere in the lists (it would move).
+      if (!sec !== !next.length && active && lists?.contains(active) && !sec?.contains(active)) return;
+      const card = sec && active ? active.closest<HTMLElement>('.hub-backup') : null;
+      const keepId = card?.getAttribute('aria-labelledby')?.replace(/^bk-/, '') ?? null;
+      const keepAct = active?.dataset.act ?? 'restore';
+      const ids = this.backups.map((x) => x.id);
+      this.backups = next;
+      if (sec && next.length) sec.replaceWith(this.backupSection());
+      else if (sec) sec.remove();
+      else if (next.length) lists?.prepend(this.backupSection());
+      if (sec && active && sec.contains(active)) {
+        if (keepId) this.focusBackup(keepId, keepAct, ids);
+        else (this.body.querySelector<HTMLElement>('.hub-recovery .btn.primary') ?? this.body.querySelector<HTMLElement>('.hub-tools .hub-search'))?.focus();
+      }
+    } finally {
+      this.refreshing = false;
+    }
   }
 
   private card(title: string, meta: string, open: (() => void) | null): HTMLElement {

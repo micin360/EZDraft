@@ -292,7 +292,8 @@ body.hub-open #app {
   background: var(--ui-panel);
   color: var(--ui-text);
 }
-.hub-backup .btn:disabled {
+.hub-backup .btn:disabled,
+.hub-backup .btn[aria-disabled='true'] {
   opacity: 0.45;
   cursor: default;
 }
@@ -300,7 +301,7 @@ body.hub-open #app {
   margin-left: auto;
   border-style: dashed;
 }
-.hub-backup .hub-discard:not(:disabled):hover {
+.hub-backup .hub-discard:not(:disabled):not([aria-disabled='true']):hover {
   border-color: var(--danger);
   color: var(--danger);
 }
