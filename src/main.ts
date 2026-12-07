@@ -580,7 +580,7 @@ function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
     case 'account':
       return {
         text: 'Plátno je zamčené – projekt sdílí jiný účet. Přihlaste se účtem, který ho sdílí, nebo pracujte s kopií bez sdílení (původní soubor zůstane beze změny). Text, osa a mazání fungují dál.',
-        action: { label: 'Pracovat s kopií', run: () => workOnCopy() },
+        action: { label: 'Pracovat s kopií', run: () => void workOnCopy() },
       };
     case 'connect':
       return { text: `Plátno je zamčené, dokud se nenačte sdílená verze projektu – ${why1}`, action: { label: 'Připojit znovu', run: () => void cloud.reconnect() } };
@@ -593,7 +593,13 @@ function canvasLockInfo(why: CanvasLockWhy | null): CanvasLockInfo | null {
  * The open project as a new, unsaved copy without sharing (D-090 (4), another account's project): its
  * canvas may be edited; the original file is left as it is. Saved with Soubor → Uložit jako.
  */
-function workOnCopy() {
+async function workOnCopy() {
+  if (!(await bibleView.confirmLeave())) return;
+  // What was typed in the original goes into its file first (as when switching projects); a failed
+  // save is said, never dropped quietly.
+  if (store.pending && !(await store.save()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
+  // Still the same locked project (nothing else opened, not unlocked) meanwhile.
+  if (cloud.canvasLock() !== 'account') return;
   const p = JSON.parse(JSON.stringify(currentProject())) as Project;
   delete p.share;
   keepUnsaved(p, `${store.name || 'Projekt'} – kopie`, false);
