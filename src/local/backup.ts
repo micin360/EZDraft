@@ -11,8 +11,10 @@
  *
  * The window id is kept in sessionStorage only as a hint for a reload; the lock decides (a duplicated
  * tab, whose sessionStorage is a copy, can't take the lock of the original and gets a new id).
- * The key of the earlier versions, `aidraft.autosave.v1`, is one more backup with the id `v1` – nothing
- * is moved or deleted, an older version of the app still finds it.
+ * The key of the earlier versions, `aidraft.autosave.v1`, is one more backup with the id `v1`. A window
+ * that writes it holds no lock (an older version of the app, a window refused Web Locks), so whether it
+ * still runs can't be told: changed lately (`recent`), it is never discarded nor taken over at startup;
+ * taken over, it is copied into a key of this window and removed only when unchanged since (#103).
  *
  * Without Web Locks (no secure context, old web views) or localStorage enumeration nothing changes:
  * `supported` is false and the single key `aidraft.autosave.v1` is read and written as before.
@@ -76,10 +78,32 @@ export interface BackupInfo {
   elsewhere: boolean;
   /** Its file is the project open in this window (#67). */
   here: boolean;
+  /**
+   * The old single key changed less than LEGACY_RECENT_MS ago: a window that writes it without a lock (an older
+   * version of the app, a window refused Web Locks) may still be running – never discarded nor taken over at
+   * startup (#103).
+   */
+  recent: boolean;
 }
 
-/** „Zahodit“ in the Hub: removed (or gone already), not what the user saw / held by a window, or its file is open in another window now (#67). */
-export type BackupDiscard = 'done' | 'changed' | 'elsewhere';
+/** The old single key changed less than this ago may still be written by a running window without locks (#103). */
+export const LEGACY_RECENT_MS = 10 * 60_000;
+
+/** Is this the old single key, changed less than LEGACY_RECENT_MS ago (either way: a clock moved back)? `at` 0 = unknown = not recent. */
+export function recentLegacy(id: string, at: number, now: number): boolean {
+  return id === LEGACY_ID && at > 0 && Math.abs(now - at) < LEGACY_RECENT_MS;
+}
+
+/** Why „Zahodit“ in the Hub only checks again instead of asking (#67, #103); null = it asks. */
+export function discardBlock(b: Pick<BackupInfo, 'elsewhere' | 'recent'>): 'elsewhere' | 'recent' | null {
+  return b.elsewhere ? 'elsewhere' : b.recent ? 'recent' : null;
+}
+
+/**
+ * „Zahodit“ in the Hub: removed (or gone already), not what the user saw / held by a window, its file is open in
+ * another window now (#67), or the old single key changed lately – a window without locks may still write it (#103).
+ */
+export type BackupDiscard = 'done' | 'changed' | 'elsewhere' | 'recent';
 
 /** One backup taken over (its lock held): `adopt` once its project is open, otherwise `abandon`. */
 export interface Taken {
@@ -100,6 +124,8 @@ export interface BackupOptions {
   newId?: () => string;
   /** How long a reloaded tab waits for its own backup's lock (the old page may still hold it). */
   reloadWaitMs?: number;
+  /** The clock (tests). */
+  now?: () => number;
 }
 
 const randomId = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -140,10 +166,11 @@ export function describe(id: string, d: BackupData): BackupInfo {
     guest: typeof d.guestPid === 'string' && !!d.guestPid,
     elsewhere: false,
     here: false,
+    recent: false,
   };
 }
 
-const INFO_KEYS = ['id', 'at', 'title', 'kind', 'locKey', 'fileName', 'unsaved', 'guest', 'elsewhere', 'here'] as const satisfies readonly (keyof BackupInfo)[];
+const INFO_KEYS = ['id', 'at', 'title', 'kind', 'locKey', 'fileName', 'unsaved', 'guest', 'elsewhere', 'here', 'recent'] as const satisfies readonly (keyof BackupInfo)[];
 
 /** The Hub's backup list is the same (order included): nothing to redraw (#67). */
 export function sameBackups(a: readonly BackupInfo[], b: readonly BackupInfo[]): boolean {
@@ -188,6 +215,10 @@ export class WindowBackups {
   /** This window's backup id (null before `start`, or without Web Locks). */
   get id(): string | null {
     return this.slot;
+  }
+
+  private clock(): number {
+    return (this.o.now ?? Date.now)();
   }
 
   private get(k: string): string | null {
@@ -317,11 +348,12 @@ export class WindowBackups {
   private async abandoned(): Promise<{ info: BackupInfo; raw: string; data: BackupData }[]> {
     const all = this.all();
     const { alive, open, mine } = await this.openFiles(all);
+    const t = this.clock();
     return all
       .filter((e) => !alive.has(e.info.id) && e.info.id !== this.slot && !this.holding.has(e.info.id))
       .map((e) => {
         const k = e.info.locKey;
-        return { ...e, info: { ...e.info, elsewhere: !!k && open.has(k), here: !!k && mine.has(k) } };
+        return { ...e, info: { ...e.info, elsewhere: !!k && open.has(k), here: !!k && mine.has(k), recent: recentLegacy(e.info.id, e.info.at, t) } };
       })
       .sort((a, b) => byPriority(a.info, b.info));
   }
@@ -333,8 +365,8 @@ export class WindowBackups {
     this.hint(id);
   }
 
-  /** A new backup of this window (a new id; its lock is free). */
-  private async fresh(epoch?: number): Promise<boolean> {
+  /** A new id with its lock held, not bound yet; null = none (or another backup taken over meanwhile). */
+  private async newSlot(epoch?: number): Promise<{ id: string; release: () => void } | null> {
     for (let i = 0; i < 3; i++) {
       const id = (this.o.newId ?? randomId)();
       if (!ID_RE.test(id) || id === LEGACY_ID || this.get(slotKey(id)) !== null) continue;
@@ -343,12 +375,19 @@ export class WindowBackups {
       // Another backup taken over while waiting for the lock: the window stays in that one.
       if (epoch !== undefined && epoch !== this.epoch) {
         release();
-        return false;
+        return null;
       }
-      this.bind(id, release, null);
-      return true;
+      return { id, release };
     }
-    return false;
+    return null;
+  }
+
+  /** A new backup of this window (a new id; its lock is free). */
+  private async fresh(epoch?: number): Promise<boolean> {
+    const next = await this.newSlot(epoch);
+    if (!next) return false;
+    this.bind(next.id, next.release, null);
+    return true;
   }
 
   /**
@@ -407,7 +446,8 @@ export class WindowBackups {
       this.failed = true;
       return null;
     }
-    const taken = await this.takeFirst((await this.abandoned()).filter((e) => !e.info.elsewhere));
+    // The old single key changed lately: its window may still run (#103) – the Hub shows it instead.
+    const taken = await this.takeFirst((await this.abandoned()).filter((e) => !e.info.elsewhere && !e.info.recent));
     void this.cleanup();
     return taken;
   }
@@ -476,7 +516,12 @@ export class WindowBackups {
    * file's (a project without a file, unsaved changes or the old single key stay – abandoned, never lost).
    */
   private adopt(id: string, release: () => void, raw: string) {
+    if (id === LEGACY_ID) return this.adoptLegacy(release, raw);
     this.epoch++;
+    this.continueIn(id, release, raw);
+  }
+
+  private continueIn(id: string, release: () => void, raw: string) {
     const old = this.slot;
     const oldRelease = this.releaseSlot;
     if (old && old !== id) {
@@ -486,6 +531,52 @@ export class WindowBackups {
     }
     this.bind(id, release, raw);
     oldRelease?.();
+  }
+
+  /**
+   * The old single key taken over (#103): it isn't continued in – an older version of the app or a window
+   * without locks may still write it. What was read under its lock is copied byte for byte into a key of this
+   * window right away (queued before any write of the restored project), and the old key is removed only when
+   * it still holds exactly that. No new key or no room for the copy: the window continues in the old key as
+   * before (never no backup).
+   */
+  private adoptLegacy(release: () => void, raw: string) {
+    const epoch = ++this.epoch; // writes queued before belong to the previous project (#68)
+    this.holding.add(LEGACY_ID);
+    let handed = false; // the old key's lock became this window's own (the fallback)
+    const task = async () => {
+      if (epoch !== this.epoch) return; // another backup taken over first: the old key stays as it was
+      const cur = this.slot;
+      // Startup: this window's new key holds nothing yet – the copy goes there (its lock is held already).
+      const reuse = !!cur && cur !== LEGACY_ID && this.get(slotKey(cur)) === null;
+      const next = reuse ? null : await this.newSlot(epoch);
+      if (epoch !== this.epoch) return void next?.release();
+      const target = reuse ? cur! : next?.id;
+      // Synchronous from here: nothing of this window interleaves.
+      if (!target || !this.put(slotKey(target), raw)) {
+        next?.release();
+        this.holding.delete(LEGACY_ID);
+        this.continueIn(LEGACY_ID, release, raw);
+        handed = true;
+        return;
+      }
+      // An older tab wrote meanwhile: that is its own – it stays.
+      if (this.get(LEGACY_KEY) === raw) this.remove(LEGACY_KEY);
+      if (reuse) this.last = raw;
+      else this.continueIn(next!.id, next!.release, raw);
+    };
+    this.chain = this.chain
+      .then(task)
+      .catch(() => undefined)
+      .finally(() => {
+        this.holding.delete(LEGACY_ID);
+        if (!handed) release();
+      });
+  }
+
+  /** Queued backup work done (tests). */
+  settled(): Promise<void> {
+    return this.chain.then(() => undefined);
   }
 
   /**
@@ -543,7 +634,8 @@ export class WindowBackups {
    * Removes an abandoned backup (Hub: „Zahodit“, confirmed). 'changed' = a window has it now, it isn't what
    * the user saw any more (`at` – another window took it over and wrote meanwhile) or it can't be read (never
    * removed); 'elsewhere' = its file is open in another running window now (#67 – the Hub's card may be
-   * older). Decided under the backup's lock (its own lock not counted as a running window).
+   * older); 'recent' = the old single key changed lately – a window without locks may still write it (#103).
+   * Decided under the backup's lock (its own lock not counted as a running window).
    */
   async discard(id: string, at?: number): Promise<BackupDiscard> {
     if (!this.supported || !ID_RE.test(id) || id === this.slot || this.holding.has(id)) return 'changed';
@@ -552,9 +644,11 @@ export class WindowBackups {
     try {
       const raw = this.get(slotKey(id));
       if (raw === null) return 'done'; // gone already
-      const now = parseBackup(raw);
-      if (!now) return 'changed';
-      const info = describe(id, now);
+      const cur = parseBackup(raw);
+      if (!cur) return 'changed';
+      const info = describe(id, cur);
+      // Before the `at` check: the more telling reason (an older tab wrote just now).
+      if (recentLegacy(id, info.at, this.clock())) return 'recent';
       if (at !== undefined && info.at !== at) return 'changed';
       if (info.locKey && (await this.openFiles(this.all(), id)).open.has(info.locKey)) return 'elsewhere';
       this.remove(slotKey(id));

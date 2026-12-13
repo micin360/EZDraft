@@ -24,7 +24,7 @@ const { lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
 const { DriveGone } = await import('../src/cloud/drive');
 const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener } = await import('../src/opening');
-const { WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
+const { LEGACY_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
 type DriveIO = import('../src/store').DriveIO;
 type BackupData = import('../src/local/backup').BackupData;
 connectivity.report(false); // nothing is delivered on its own
@@ -966,6 +966,33 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   adoptTokens('uX'); // adopted once
   eq("D-080: an earlier version's tokens – unused until the account restored at start adopts them, once", [old instanceof DriveAuthError, (JSON.parse(localStorage.getItem('aidraft.google.tokens')!) as { uid?: string }).uid], [true, 'uT']);
   localStorage.removeItem('aidraft.google.tokens');
+}
+
+// ==================================================================== #103 – the old single key through the real opener
+{
+  // R6: Hub „Obnovit“ of the old key: the project shown, the window continues in its own key, the old key removed.
+  const legacy = JSON.stringify({ project: proj('V1', 'v1 text'), loc: { kind: 'memory' }, name: 'V1', dirty: true, at: 2000 });
+  const C = win('R6');
+  await C.backups.start().then((t) => t?.abandon());
+  await wait(0);
+  ls.setItem(LEGACY_KEY, legacy);
+  const r = await C.opener.restoreBackup('v1');
+  await C.backups.settled();
+  eq('R6: v1 obnovena – obsah zobrazen, okno ve vlastním klíči s obsahem v1, v1 smazána', [!!r.opened, texts(C.w.shown), C.backups.id !== 'v1', texts(slot(C)?.project), ls.getItem(LEGACY_KEY), hub.holder(lockName.backup('v1'))], [true, ['v1 text'], true, ['v1 text'], null, undefined]);
+  C.type('R6 dál');
+  await C.fire();
+  eq('R6: další zápis do vlastního klíče, v1 znovu nevznikla', [texts(slot(C)?.project), ls.getItem(LEGACY_KEY)], [['v1 text', 'R6 dál'], null]);
+}
+{
+  // R7: the old key changed just now (a window without locks may still write it): never taken over at startup.
+  const legacy = JSON.stringify({ project: proj('V1b', 'běží'), loc: { kind: 'memory' }, name: 'V1b', dirty: true, at: Date.now() });
+  ls.setItem(LEGACY_KEY, legacy);
+  const B = win('R7');
+  await B.opener.restoreLast();
+  await B.backups.settled();
+  await wait(0);
+  eq('R7: čerstvá v1 se při startu nepřevezme – bajtově beze změny, okno v ní není', [ls.getItem(LEGACY_KEY) === legacy, B.backups.id !== 'v1', texts(B.w.shown).includes('běží'), hub.holder(lockName.backup('v1'))], [true, true, false, undefined]);
+  ls.removeItem(LEGACY_KEY);
 }
 
 eq('no network request was made', network, 0);

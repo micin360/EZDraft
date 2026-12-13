@@ -1,12 +1,13 @@
 // Crash-recovery backup per window (issue #50, D-073): every window writes its own key and holds its own
 // Web Lock; a new window takes over at most one abandoned backup (atomically), the old single key
-// `aidraft.autosave.v1` is one of them and is never deleted, only superseded backups of a file are
+// `aidraft.autosave.v1` is one of them (taken over: copied into the window's key and removed when unchanged,
+// never discarded nor taken at startup while changed lately – #103), only superseded backups of a file are
 // removed automatically, a project without a file never. Several "windows" = WindowBackups over ONE
 // fake localStorage and in-memory Web Locks (tests/fakes). The storage is compared byte for byte.
 import './offline-setup';
 import { FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
-import { BackupData, BackupInfo, describe, LEGACY_KEY, sameBackups, slotKey, WindowBackups, WINDOW_HINT } from '../src/local/backup';
+import { BackupData, BackupInfo, describe, discardBlock, LEGACY_KEY, LEGACY_RECENT_MS, recentLegacy, sameBackups, slotKey, WindowBackups, WINDOW_HINT } from '../src/local/backup';
 import type { LockApi } from '../src/local/projectlock';
 import { lockName } from '../src/local/projectlock';
 
@@ -38,6 +39,8 @@ const bk = (title: string, loc: Loc = memory, o: Partial<BackupData> = {}): Back
 function device(entries: Record<string, string> = {}) {
   const ls = new FakeStorage(entries);
   const locks = new FakeLockHub();
+  /** The windows' clock (null = the real one). */
+  const time = { now: null as number | null };
   let n = 0;
   const win = (name: string, session = new FakeStorage(), opts: { noLocks?: boolean; wrap?: (l: LockApi) => LockApi } = {}) => {
     const client = locks.client(name);
@@ -47,10 +50,11 @@ function device(entries: Record<string, string> = {}) {
       locks: opts.noLocks ? null : opts.wrap ? opts.wrap(client) : client,
       newId: () => `${name.replace(/[^a-z0-9]/g, '')}${++n}`,
       reloadWaitMs: 60,
+      now: () => time.now ?? Date.now(),
     });
     return { b, session, name };
   };
-  return { ls, locks, win };
+  return { ls, locks, win, time };
 }
 
 const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { title?: string } } | undefined)?.meta?.title ?? null;
@@ -192,14 +196,18 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   const C = win('c');
   const t = await C.b.start();
   eq('B7 starý klíč se obnoví (bajtově)', JSON.stringify(t?.data), legacy);
+  const cId = C.b.id!;
   t!.adopt();
-  eq('B7 okno pokračuje v id v1', C.b.id, 'v1');
-  eq('B7 zámek v1 drží C', locks.holder(lockName.backup('v1')), 'c');
+  await C.b.settled();
+  // #103: the old single key isn't continued in – copied into this window's (empty) key, then removed.
+  eq('B7 okno pokračuje ve vlastním klíči (ne v1)', C.b.id, cId);
+  eq('B7 vlastní klíč = starý klíč bajtově; starý klíč smazán; cizí klíč nedotčen', [ls.getItem(slotKey(cId)), ls.getItem(LEGACY_KEY), ls.getItem('aidraft.zoom')], [legacy, null, '1.2']);
+  eq('B7 zámek v1 volný, zámek klíče C drží C', [locks.holder(lockName.backup('v1')), locks.holder(lockName.backup(cId))], [undefined, 'c']);
   const D = win('d');
-  eq('B7 druhé nové okno ho nedostane', await D.b.start(), null);
-  eq('B7 starý klíč nezmizel, cizí klíč nedotčen', [ls.getItem(LEGACY_KEY), ls.getItem('aidraft.zoom')], [legacy, '1.2']);
+  eq('B7 druhé nové okno nic nedostane', await D.b.start(), null);
   await C.b.write(bk('Nový'));
-  eq('B7 C píše do starého klíče (starší verze ho najde)', titleOf(JSON.parse(ls.getItem(LEGACY_KEY)!)), 'Nový');
+  eq('B7 C píše do svého klíče, starý klíč znovu nevznikl', [titleOf(JSON.parse(ls.getItem(slotKey(cId))!)), ls.getItem(LEGACY_KEY)], ['Nový', null]);
+  eq('B7 nápověda pro reload = vlastní klíč', C.session.getItem(WINDOW_HINT), cId);
 }
 {
   const { ls, win } = device();
@@ -564,7 +572,7 @@ eq('B19 nesmyslný čas = neznámý', [describe('x', bk('a', memory, { at: 1e20 
   eq('B20 prázdné', sameBackups([], []), true);
   eq('B20 jiné pořadí', sameBackups([a, b], [b, a]), false);
   eq('B20 jiná délka', [sameBackups([a, b], [a]), sameBackups([a], [a, b])], [false, false]);
-  const changed: Record<keyof BackupInfo, unknown> = { id: 'x9', at: 1, title: 'Jiný', kind: 'drive', locKey: 'drive:Z', fileName: 'g', unsaved: false, guest: true, elsewhere: true, here: true };
+  const changed: Record<keyof BackupInfo, unknown> = { id: 'x9', at: 1, title: 'Jiný', kind: 'drive', locKey: 'drive:Z', fileName: 'g', unsaved: false, guest: true, elsewhere: true, here: true, recent: true };
   for (const k of Object.keys(changed) as (keyof BackupInfo)[]) eq(`B20 změna ${k}`, sameBackups([a, b], [{ ...a, [k]: changed[k] }, b]), false);
 }
 
@@ -855,6 +863,237 @@ const holdAs = (locks: FakeLockHub, who: string, name: string) => {
   eq('B22d bez clientId: toto okno', (await A.b.list()).map((b) => [b.elsewhere, b.here]), [[false, true]]);
   eq('B22d Zahodit projde', [await A.b.discard(xId), ls.getItem(slotKey(xId))], ['done', null]);
 }
+
+// ==================================================================== #103 – the old single key: written without a lock
+const T = 1_700_000_000_000;
+const N = LEGACY_RECENT_MS;
+const legacyAt = (at: number | undefined, title = 'Starý') => JSON.stringify(bk(title, memory, { at }));
+
+// ------------------------------------------------------------------ B23 – „recent“: the boundaries, decided at discard time
+for (const [name, at, exp] of [
+  ['now−(N−1)', T - (N - 1), 'recent'],
+  ['now−N', T - N, 'done'],
+  ['now+(N−1) (hodiny posunuté)', T + (N - 1), 'recent'],
+  ['now+N', T + N, 'done'],
+  ['now+1 den', T + 86_400_000, 'done'],
+  ['bez času', undefined, 'done'],
+  ['nesmyslný čas', 1e20, 'done'],
+] as const) {
+  const raw = legacyAt(at);
+  const { ls, locks, win, time } = device({ [LEGACY_KEY]: raw });
+  time.now = T;
+  const C = win('c');
+  const seen = describe('v1', JSON.parse(raw) as BackupData).at;
+  const r = await C.b.discard('v1', seen);
+  await wait(0);
+  eq(`B23 ${name}: ${exp}`, [r, ls.getItem(LEGACY_KEY) === raw, locks.holder(lockName.backup('v1'))], [exp, exp === 'recent', undefined]);
+}
+{
+  // z: a clock near zero – a missing time is unknown, never recent.
+  const raw = legacyAt(undefined);
+  const { ls, win, time } = device({ [LEGACY_KEY]: raw });
+  time.now = 60_000;
+  const C = win('c');
+  eq('B23z bez času u hodin blízko nuly: zahodí se', [await C.b.discard('v1', 0), ls.getItem(LEGACY_KEY)], ['done', null]);
+}
+{
+  // t: the card drawn while recent, clicked after N: the time at discard decides.
+  const raw = legacyAt(T - 1000);
+  const { ls, win, time } = device({ [LEGACY_KEY]: raw });
+  time.now = T;
+  const C = win('c');
+  eq('B23t v seznamu recent', (await C.b.list()).map((b) => [b.id, b.recent]), [['v1', true]]);
+  time.now = T - 1000 + N;
+  eq('B23t po N minutách: zahodí se', [await C.b.discard('v1', T - 1000), ls.getItem(LEGACY_KEY)], ['done', null]);
+}
+eq('B23f predikát: jen v1', [recentLegacy('v1', T, T), recentLegacy('abc', T, T), recentLegacy('v1', 0, 1000)], [true, false, false]);
+
+// ------------------------------------------------------------------ B24 – startup never takes over a recent old key
+{
+  const raw = legacyAt(T - 5000, 'Běží');
+  const { ls, locks, win, time } = device({ [LEGACY_KEY]: raw });
+  time.now = T;
+  const before = ls.snapshot();
+  const C = win('c');
+  eq('B24 recent v1: start nic nepřevezme', await C.b.start(), null);
+  eq('B24 úložiště beze změny, zámek v1 volný', [ls.snapshot(), locks.holder(lockName.backup('v1'))], [before, undefined]);
+  eq('B24 v Hubu s příznakem', (await C.b.list()).map((b) => [b.id, b.recent, b.unsaved]), [['v1', true, true]]);
+}
+{
+  // Another abandoned backup is taken instead (the recent old key stays for the Hub).
+  const raw = legacyAt(T - 5000, 'Běží');
+  const { ls, locks, win, time } = device({ [LEGACY_KEY]: raw });
+  time.now = T;
+  const A = win('a');
+  await A.b.start();
+  await A.b.write(bk('Jiná', memory, { at: T - 60 * 60_000 }));
+  locks.crash('a');
+  const C = win('c');
+  eq('B24b převezme jinou opuštěnou zálohu', titleOf((await C.b.start())?.data), 'Jiná');
+  eq('B24b v1 bajtově beze změny', ls.getItem(LEGACY_KEY), raw);
+}
+{
+  // An old one (not recent) is taken, copied and removed (as B7, with the clock set).
+  const raw = legacyAt(T - N - 1, 'Stará');
+  const { ls, win, time } = device({ [LEGACY_KEY]: raw });
+  time.now = T;
+  const C = win('c');
+  const t = await C.b.start();
+  t!.adopt();
+  await C.b.settled();
+  eq('B24c stará v1 převzata do vlastního klíče, v1 smazána', [ls.getItem(slotKey(C.b.id!)), ls.getItem(LEGACY_KEY), C.b.id !== 'v1'], [raw, null, true]);
+}
+
+// ------------------------------------------------------------------ B25 – an older tab writes between the card and the click
+{
+  const old = legacyAt(T - N - 5000);
+  const { ls, win, time } = device({ [LEGACY_KEY]: old });
+  time.now = T;
+  const C = win('c');
+  const card = (await C.b.list()).find((b) => b.id === 'v1')!;
+  eq('B25 karta: není recent', card.recent, false);
+  const fresh = legacyAt(T, 'Právě zapsáno');
+  ls.setItem(LEGACY_KEY, fresh);
+  eq('B25 Zahodit odmítnuto jako recent; v1 = nové bajty', [await C.b.discard('v1', card.at), ls.getItem(LEGACY_KEY)], ['recent', fresh]);
+}
+
+// ------------------------------------------------------------------ B26 – a window refused Web Locks writes the old key
+{
+  const { ls, win, time } = device();
+  time.now = T;
+  const F = win('f', undefined, { wrap: (l) => ({ request: () => Promise.reject(new Error('refused')), query: l.query.bind(l) }) });
+  await F.b.start();
+  await F.b.write(bk('F', memory, { at: T - 2000 }));
+  const C = win('c');
+  eq('B26 C nepřevezme zálohu okna bez zámků', await C.b.start(), null);
+  const f1 = ls.getItem(LEGACY_KEY);
+  eq('B26 Zahodit = recent, bajty beze změny', [await C.b.discard('v1', T - 2000), ls.getItem(LEGACY_KEY) === f1], ['recent', true]);
+  await F.b.write(bk('F2', memory, { at: T - 1000 }));
+  eq('B26 F píše dál do v1; klíč C nevznikl', [titleOf(JSON.parse(ls.getItem(LEGACY_KEY)!)), ls.getItem(slotKey(C.b.id!))], ['F2', null]);
+}
+
+// ------------------------------------------------------------------ B27 – taken over, then an older tab writes before adopt
+{
+  const { ls, win } = device();
+  const C = win('c');
+  await C.b.start();
+  const cId = C.b.id!;
+  const legacy = legacyAt(2000);
+  ls.setItem(LEGACY_KEY, legacy);
+  const t = await C.b.take('v1');
+  const other = legacyAt(3000, 'Starší karta');
+  ls.setItem(LEGACY_KEY, other);
+  t!.adopt();
+  await C.b.settled();
+  eq('B27 v1 = zápis starší karty (nesmazán); kopie = co se četlo pod zámkem', [ls.getItem(LEGACY_KEY), ls.getItem(slotKey(cId)), C.b.id], [other, legacy, cId]);
+  await C.b.write(bk('C'));
+  eq('B27 C nepíše do v1', [ls.getItem(LEGACY_KEY), titleOf(JSON.parse(ls.getItem(slotKey(cId))!))], [other, 'C']);
+}
+
+// ------------------------------------------------------------------ B28 – no room for the copy: the window continues in v1 (as before)
+{
+  const legacy = legacyAt(2000);
+  const { ls, locks, win } = device({ [LEGACY_KEY]: legacy });
+  ls.limit = LEGACY_KEY.length + legacy.length + 20;
+  const C = win('c');
+  const t = await C.b.start();
+  const cId = C.b.id!;
+  t!.adopt();
+  await C.b.settled();
+  eq('B28 kvóta: okno pokračuje v v1, v1 bajtově, žádný jiný klíč', [C.b.id, ls.getItem(LEGACY_KEY) === legacy, Object.keys(ls.snapshot())], ['v1', true, [LEGACY_KEY]]);
+  eq('B28 zámek v1 drží C, nový klíč uvolněn', [locks.holder(lockName.backup('v1')), locks.holder(lockName.backup(cId))], ['c', undefined]);
+  eq('B28 zápis jde do v1', [await C.b.write(bk('Malý')), titleOf(JSON.parse(ls.getItem(LEGACY_KEY)!))], ['ok', 'Malý']);
+}
+
+// ------------------------------------------------------------------ B29 – two windows start together: v1 copied exactly once
+{
+  const legacy = legacyAt(2000);
+  const { ls, locks, win } = device({ [LEGACY_KEY]: legacy });
+  const C = win('c');
+  const D = win('d');
+  const [tc, td] = await Promise.all([C.b.start(), D.b.start()]);
+  eq('B29 převezme právě jedno okno', [!!tc, !!td].filter(Boolean).length, 1);
+  const t = tc ?? td!;
+  const X = tc ? C : D;
+  t.adopt();
+  await X.b.settled();
+  const values = Object.values(ls.snapshot());
+  eq('B29 obsah v1 právě jednou, v1 smazán, zámek v1 volný', [values.filter((v) => v === legacy).length, ls.getItem(LEGACY_KEY), locks.holder(lockName.backup('v1'))], [1, null, undefined]);
+  eq('B29 druhé okno kopii nevidí (živé okno)', (await (tc ? D : C).b.list()).length, 0);
+}
+
+// ------------------------------------------------------------------ B30 – Hub „Obnovit“ of v1 while this window's own backup holds unsaved work
+{
+  const { ls, locks, win } = device();
+  const C = win('c');
+  await C.b.start();
+  await C.b.write(bk('C neuloženo'));
+  const cOld = C.b.id!;
+  const own = ls.getItem(slotKey(cOld));
+  const legacy = legacyAt(2000);
+  ls.setItem(LEGACY_KEY, legacy);
+  const t = await C.b.take('v1');
+  t!.adopt();
+  await C.b.settled();
+  const cNew = C.b.id!;
+  eq('B30 nový třetí klíč (ne předchozí, ne v1)', [cNew !== cOld, cNew !== 'v1'], [true, true]);
+  eq('B30 předchozí záloha bajtově, kopie v1 v novém klíči, v1 smazán', [ls.getItem(slotKey(cOld)) === own, ls.getItem(slotKey(cNew)), ls.getItem(LEGACY_KEY)], [true, legacy, null]);
+  eq('B30 zámky: nový drží C, předchozí a v1 volné', [locks.holder(lockName.backup(cNew)), locks.holder(lockName.backup(cOld)), locks.holder(lockName.backup('v1'))], ['c', undefined, undefined]);
+  const E = win('e');
+  eq('B30 v Hubu jen předchozí neuložená záloha', (await E.b.list()).map((b) => b.title), ['C neuloženo']);
+}
+
+// ------------------------------------------------------------------ B31 – after the takeover: no extra key, a reload finds it
+{
+  const legacy = legacyAt(2000);
+  const { ls, locks, win } = device({ [LEGACY_KEY]: legacy });
+  const C = win('c');
+  const t = await C.b.start();
+  t!.adopt();
+  await C.b.settled();
+  const cId = C.b.id!;
+  eq('B31 zápis ok, počet klíčů stejný (cizí zápis se nehlásí)', [await C.b.write(bk('Dál')), Object.keys(ls.snapshot())], ['ok', [slotKey(cId)]]);
+  locks.crash('c');
+  const C2 = win('c2', C.session);
+  const r = await C2.b.start();
+  eq('B31 reload: vlastní záloha', [r?.own, titleOf(r?.data), C2.b.id], [true, 'Dál', cId]);
+}
+
+// ------------------------------------------------------------------ B32 – other backups: no 10-minute rule
+{
+  const { ls, locks, win, time } = device();
+  time.now = T;
+  const A = win('a');
+  const X = win('x');
+  await A.b.start();
+  await X.b.start();
+  await A.b.write(bk('A', memory, { at: T - 1000 }));
+  await X.b.write(bk('X', memory, { at: T - 500, dirty: true }));
+  const xId = X.b.id!;
+  locks.crash('a');
+  locks.crash('x');
+  const C = win('c');
+  const t = await C.b.start();
+  eq('B32 čerstvá běžná záloha se při startu převezme', !!t, true);
+  t!.abandon();
+  await wait(0);
+  eq('B32 bez příznaku recent', (await C.b.list()).map((b) => b.recent), [false, false]);
+  eq('B32 Zahodit projde', [await C.b.discard(xId, T - 500), ls.getItem(slotKey(xId))], ['done', null]);
+}
+
+// ------------------------------------------------------------------ B33 – without Web Locks: the single key as before
+{
+  const legacy = legacyAt(2000);
+  const { ls, win } = device({ [LEGACY_KEY]: legacy });
+  const C = win('c', undefined, { noLocks: true });
+  const t = await C.b.start();
+  t!.adopt();
+  await C.b.settled();
+  eq('B33 bez zámků: v1 zůstává, žádný klíč okna', [ls.getItem(LEGACY_KEY) === legacy, Object.keys(ls.snapshot())], [true, [LEGACY_KEY]]);
+}
+
+// ------------------------------------------------------------------ B34 – the Hub: „Zahodit“ only checks again while blocked
+eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discardBlock({ elsewhere: false, recent: true }), discardBlock({ elsewhere: false, recent: false })], ['elsewhere', 'recent', null]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

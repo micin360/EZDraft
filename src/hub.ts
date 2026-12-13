@@ -11,7 +11,15 @@ import type { DroppedVersion, LocalProject, NewProjectTarget, ProjectStore, Unse
 import { RecentFile, TemplateId, TEMPLATES } from './templates';
 import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
-import { sameBackups, type BackupDiscard, type BackupInfo } from './local/backup';
+import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, type BackupDiscard, type BackupInfo } from './local/backup';
+
+const RECENT_MIN = LEGACY_RECENT_MS / 60_000;
+/** „Zahodit“ that removed nothing: why (every result but 'done' – the compiler checks a new one is covered). */
+const DISCARD_MSG: Record<Exclude<BackupDiscard, 'done'>, string> = {
+  changed: 'Záloha se mezitím změnila nebo ji převzalo jiné okno – nic nebylo zahozeno.',
+  elsewhere: 'Soubor této zálohy se mezitím otevřel v jiném okně – nic nebylo zahozeno. Zavřete to okno, pak ji půjde zahodit.',
+  recent: `Záloha se změnila před méně než ${RECENT_MIN} minutami – okno, které ji zapisuje, možná ještě běží. Zavřete ostatní okna aplikace; zahodit ji půjde ${RECENT_MIN} minut po poslední změně. Stáhnout ji můžete hned.`,
+};
 import { networkDirs } from './network';
 
 export interface HubHost {
@@ -553,8 +561,22 @@ export class ProjectsHub {
     const badges = h('div', 'hub-badges');
     if (b.elsewhere) badges.append(h('span', 'hub-badge elsewhere', 'Otevřeno v jiném okně'));
     else if (b.here) badges.append(h('span', 'hub-badge elsewhere', 'Otevřeno v tomto okně'));
+    if (b.id === LEGACY_ID) badges.append(h('span', 'hub-badge elsewhere', 'Ze starší verze'));
     if (b.unsaved) badges.append(h('span', 'hub-badge', 'Neuloženo'));
     if (badges.childElementCount) body.append(badges);
+    // The old single key: written without a lock, whether its window still runs can't be told (#103).
+    let legacy: HTMLElement | null = null;
+    if (b.id === LEGACY_ID) {
+      legacy = h(
+        'p',
+        'small hub-elsewhere',
+        b.recent
+          ? `Tuto zálohu zapisuje okno starší verze aplikace (nebo okno bez zámků) a změnila se před méně než ${RECENT_MIN} minutami – to okno možná ještě běží. Než ji obnovíte, zavřete ostatní okna aplikace; zahodit ji půjde ${RECENT_MIN} minut po poslední změně. Stáhnout ji můžete hned.`
+          : 'Tuto zálohu zapisuje okno starší verze aplikace (nebo okno bez zámků) – nedá se poznat, jestli ještě běží. Než ji obnovíte nebo zahodíte, zavřete ostatní okna aplikace. Stáhnout ji můžete hned.',
+      );
+      legacy.id = `${tid}-legacy`;
+      body.append(legacy);
+    }
     let hint: HTMLElement | null = null;
     if (b.elsewhere || b.here) {
       hint = h(
@@ -578,20 +600,33 @@ export class ProjectsHub {
     const restore = btn('btn primary', 'Obnovit', `Obnovit zálohu: ${title}`);
     const download = btn('btn', 'Stáhnout', `Stáhnout zálohu: ${title}`);
     const discard = btn('btn hub-discard', 'Zahodit', `Zahodit zálohu: ${title}`);
-    if (hint) restore.setAttribute('aria-describedby', hint.id);
-    if (b.elsewhere) {
-      discard.setAttribute('aria-disabled', 'true');
-      if (hint) discard.setAttribute('aria-describedby', hint.id);
-    }
+    const described = [hint?.id, legacy?.id].filter(Boolean).join(' ');
+    if (described) restore.setAttribute('aria-describedby', described);
+    const blocked = discardBlock(b);
+    if (blocked) discard.setAttribute('aria-disabled', 'true');
+    if (blocked && described) discard.setAttribute('aria-describedby', described);
     for (const x of [restore, download, discard]) x.disabled = this.backupBusy;
     restore.dataset.act = 'restore';
     download.dataset.act = 'download';
     discard.dataset.act = 'discard';
-    restore.addEventListener('click', () =>
+    const doRestore = () =>
       void this.backupAction(b.id, 'restore', async () => {
         const m = await this.host.restoreBackup(b.id);
         if (m) this.backupMsg.set(b.id, m);
-      }),
+      });
+    // The old single key changed lately: its window may still run – asked first (two copies of one project, #103).
+    restore.addEventListener('click', () =>
+      b.recent
+        ? this.confirmIn(
+            actions,
+            restore,
+            `bk-r-${b.id}`,
+            `Obnovit zálohu? Změnila se před méně než ${RECENT_MIN} minutami – okno starší verze, které ji zapisuje, možná ještě běží a projekt by pak byl otevřený dvakrát. Nejdřív zavřete ostatní okna aplikace.`,
+            `Opravdu obnovit zálohu: ${title}`,
+            doRestore,
+            'Obnovit',
+          )
+        : doRestore(),
     );
     download.addEventListener('click', () =>
       void this.backupAction(b.id, 'download', async () => {
@@ -599,7 +634,7 @@ export class ProjectsHub {
         if (m) this.backupMsg.set(b.id, m);
       }),
     );
-    discard.addEventListener('click', () => (b.elsewhere ? void this.recheckDiscard(b) : this.confirmDiscard(b, actions)));
+    discard.addEventListener('click', () => (blocked ? void this.recheckDiscard(b) : this.confirmDiscard(b, actions)));
     actions.append(restore, download, discard);
     card.append(actions);
     return card;
@@ -910,8 +945,7 @@ export class ProjectsHub {
     yes.addEventListener('click', () =>
       void this.backupAction(b.id, 'discard', async () => {
         const r = await this.host.discardBackup(b.id, b.at);
-        if (r === 'changed') this.backupMsg.set(b.id, 'Záloha se mezitím změnila nebo ji převzalo jiné okno – nic nebylo zahozeno.');
-        else if (r === 'elsewhere') this.backupMsg.set(b.id, 'Soubor této zálohy se mezitím otevřel v jiném okně – nic nebylo zahozeno. Zavřete to okno, pak ji půjde zahodit.');
+        if (r !== 'done') this.backupMsg.set(b.id, DISCARD_MSG[r]);
       }),
     );
     ask.addEventListener('keydown', (e) => {
@@ -962,7 +996,7 @@ export class ProjectsHub {
     target?.focus();
   }
 
-  /** „Zahodit“ of a card whose file was open in another window: read again – still open: why; closed: the question (#67). */
+  /** „Zahodit“ of a card whose file was open in another window or whose old single key changed lately: read again – still so: why; otherwise the question (#67, #103). */
   private async recheckDiscard(b: BackupInfo) {
     if (this.backupBusy) return;
     this.backupBusy = true;
@@ -975,10 +1009,12 @@ export class ProjectsHub {
     if (next) this.backups = next;
     if (!this.visible) return;
     const now = this.backups.find((x) => x.id === b.id);
-    if (!next && now) this.backupMsg.set(b.id, 'Nepodařilo se ověřit, jestli je soubor pořád otevřený v jiném okně. Zkuste to znovu.');
-    else if (now?.elsewhere) this.backupMsg.set(b.id, 'Soubor je pořád otevřený v jiném okně. Zavřete to okno, pak půjde záloha zahodit.');
+    const block = now ? discardBlock(now) : null;
+    if (!next && now) this.backupMsg.set(b.id, b.elsewhere ? 'Nepodařilo se ověřit, jestli je soubor pořád otevřený v jiném okně. Zkuste to znovu.' : 'Nepodařilo se ověřit zálohu. Zkuste to znovu.');
+    else if (block === 'elsewhere') this.backupMsg.set(b.id, 'Soubor je pořád otevřený v jiném okně. Zavřete to okno, pak půjde záloha zahodit.');
+    else if (block === 'recent') this.backupMsg.set(b.id, DISCARD_MSG.recent);
     this.renderLists();
-    const actions = now && !now.elsewhere ? this.body.querySelector<HTMLElement>(`#bk-${now.id}`)?.closest('.hub-backup')?.querySelector<HTMLElement>('.hub-backup-actions') : null;
+    const actions = next && now && !block ? this.body.querySelector<HTMLElement>(`#bk-${now.id}`)?.closest('.hub-backup')?.querySelector<HTMLElement>('.hub-backup-actions') : null;
     if (now && actions) this.confirmDiscard(now, actions);
     else this.focusBackup(b.id, 'discard', ids);
   }
