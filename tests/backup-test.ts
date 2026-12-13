@@ -1207,5 +1207,18 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   eq('B39 okno v v1, v1 bajtově, zámek v1 drží C, předchozí zámek volný', [C.b.id, ls.getItem(LEGACY_KEY) === legacy, locks.holder(lockName.backup('v1')), locks.holder(lockName.backup(cOld))], ['v1', true, 'c', undefined]);
 }
 
+// ------------------------------------------------------------------ B40 – a recent v1 of a saved file (nothing unsaved): not taken at startup, so in the Hub
+{
+  const raw = JSON.stringify(bk('Soubor', local('s.aidraft.json'), { at: T - 1000, pending: false }));
+  const { ls, win, time } = device({ [LEGACY_KEY]: raw });
+  time.now = T;
+  const C = win('c');
+  eq('B40 start nepřevezme', await C.b.start(), null);
+  eq('B40 v Hubu (recent, uložený soubor)', (await C.b.list()).map((b) => [b.id, b.recent, b.unsaved, b.locKey]), [['v1', true, false, 'local:/doc/AIDraft/x/s.aidraft.json']]);
+  eq('B40 bajtově beze změny', ls.getItem(LEGACY_KEY), raw);
+  time.now = T - 1000 + N;
+  eq('B40 po N minutách: záloha uloženého souboru zase jen pro start (ne v Hubu)', (await C.b.list()).length, 0);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

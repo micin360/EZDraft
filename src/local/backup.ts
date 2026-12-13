@@ -644,11 +644,13 @@ export class WindowBackups {
 
   /**
    * The abandoned backups for the Hub (none without Web Locks): work that isn't anywhere else – a project
-   * without a file, or unsaved changes. A saved file's backup only reopens the last project at startup.
+   * without a file, or unsaved changes. A saved file's backup only reopens the last project at startup (the
+   * old single key changed lately excepted: startup leaves it, the Hub shows it – #103).
    */
   async list(): Promise<BackupInfo[]> {
     if (!this.supported) return [];
-    return (await this.abandoned()).map((e) => e.info).filter((i) => !i.locKey || i.unsaved);
+    // The old single key changed lately isn't taken over at startup (#103): shown even as a saved file's.
+    return (await this.abandoned()).map((e) => e.info).filter((i) => !i.locKey || i.unsaved || i.recent);
   }
 
   /** An abandoned backup's content (Hub: „Stáhnout“); the backup stays. */

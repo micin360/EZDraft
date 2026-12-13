@@ -611,25 +611,10 @@ export class ProjectsHub {
     restore.dataset.act = 'restore';
     download.dataset.act = 'download';
     discard.dataset.act = 'discard';
-    const doRestore = () =>
-      void this.backupAction(b.id, 'restore', async () => {
-        const m = await this.host.restoreBackup(b.id);
-        if (m) this.backupMsg.set(b.id, m);
-      });
-    // The old single key changed lately: its window may still run – asked first (two copies of one project, #103).
+    // The old single key: whether it changed lately is read again when clicked (an older tab may have
+    // written it since the card was drawn); changed lately = asked first (two copies of one project, #103).
     restore.addEventListener('click', () =>
-      b.recent
-        ? this.confirmIn(
-            actions,
-            restore,
-            `bk-r-${b.id}`,
-            'Obnovit zálohu? Okno starší verze ji možná ještě zapisuje a projekt by pak byl otevřený dvakrát. Nejdřív zavřete ostatní okna.',
-            `Opravdu obnovit zálohu: ${title}`,
-            doRestore,
-            'Obnovit',
-            'btn primary', // not destructive: two copies of one project, nothing lost
-          )
-        : doRestore(),
+      b.recent ? this.confirmRestore(b, actions, restore) : b.id === LEGACY_ID ? void this.recheckRestore(b) : this.doRestore(b),
     );
     download.addEventListener('click', () =>
       void this.backupAction(b.id, 'download', async () => {
@@ -999,6 +984,57 @@ export class ProjectsHub {
     target?.focus();
   }
 
+  private doRestore(b: BackupInfo) {
+    void this.backupAction(b.id, 'restore', async () => {
+      const m = await this.host.restoreBackup(b.id);
+      if (m) this.backupMsg.set(b.id, m);
+    });
+  }
+
+  /** „Obnovit“ of the old single key changed lately: asked in the card first (#103). */
+  private confirmRestore(b: BackupInfo, actions: HTMLElement, from: HTMLButtonElement) {
+    this.confirmIn(
+      actions,
+      from,
+      `bk-r-${b.id}`,
+      'Obnovit zálohu? Okno starší verze ji možná ještě zapisuje a projekt by pak byl otevřený dvakrát. Nejdřív zavřete ostatní okna.',
+      `Opravdu obnovit zálohu: ${b.title || 'Bez názvu'}`,
+      () => this.doRestore(b),
+      'Obnovit',
+      'btn primary', // not destructive: two copies of one project, nothing lost
+    );
+  }
+
+  /** „Obnovit“ of the old single key drawn as not recent: read again – changed lately since: the question; otherwise restored (#103). */
+  private async recheckRestore(b: BackupInfo) {
+    if (this.backupBusy) return;
+    this.backupBusy = true;
+    this.backupMsg.clear();
+    for (const x of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) x.disabled = true;
+    ++this.backupsGen;
+    const next = await this.host.backups().catch(() => null);
+    this.backupBusy = false;
+    if (!this.visible) return;
+    const now = next?.find((x) => x.id === b.id);
+    if (!next || !now?.recent) {
+      // Not recent (or not read: restoring decides under the backup's lock as before).
+      if (next) this.backups = next;
+      if (next && !now) {
+        this.renderLists();
+        this.focusBackup(b.id, 'restore', [b.id]);
+        return;
+      }
+      this.doRestore(now ?? b);
+      return;
+    }
+    this.backups = next;
+    this.renderLists();
+    const card = this.body.querySelector<HTMLElement>(`#bk-${now.id}`)?.closest('.hub-backup');
+    const actions = card?.querySelector<HTMLElement>('.hub-backup-actions');
+    const restore = card?.querySelector<HTMLButtonElement>('[data-act="restore"]');
+    if (actions && restore) this.confirmRestore(now, actions, restore);
+  }
+
   /** „Zahodit“ of a card whose file was open in another window or whose old single key changed lately: read again – still so: why; otherwise the question (#67, #103). */
   private async recheckDiscard(b: BackupInfo) {
     if (this.backupBusy) return;
@@ -1044,6 +1080,8 @@ export class ProjectsHub {
       const keepAct = active?.dataset.act ?? 'restore';
       const ids = this.backups.map((x) => x.id);
       this.backups = next;
+      // „Changed lately“ said earlier: no longer true once the card isn't recent (#103).
+      for (const b of next) if (!b.recent && this.backupMsg.get(b.id) === DISCARD_MSG.recent) this.backupMsg.delete(b.id);
       if (sec && next.length) sec.replaceWith(this.backupSection());
       else if (sec) sec.remove();
       else if (next.length) lists?.prepend(this.backupSection());
