@@ -1095,5 +1095,117 @@ eq('B23f predikát: jen v1', [recentLegacy('v1', T, T), recentLegacy('abc', T, T
 // ------------------------------------------------------------------ B34 – the Hub: „Zahodit“ only checks again while blocked
 eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discardBlock({ elsewhere: false, recent: true }), discardBlock({ elsewhere: false, recent: false })], ['elsewhere', 'recent', null]);
 
+// ------------------------------------------------------------------ B35 – G4: a reload of a window that continued in v1 (no room for the copy)
+{
+  const legacy = legacyAt(T - N - 1);
+  const { ls, locks, win, time } = device({ [LEGACY_KEY]: legacy });
+  time.now = T;
+  ls.limit = LEGACY_KEY.length + legacy.length + 20;
+  const C = win('c');
+  const t = await C.b.start();
+  t!.adopt();
+  await C.b.settled();
+  eq('B35 okno v v1 (kopie se nevešla)', C.b.id, 'v1');
+  await C.b.write(bk('Moje práce', memory, { at: T - 1000 }));
+  const mine = ls.getItem(LEGACY_KEY);
+  locks.crash('c');
+  const C2 = win('c2', C.session);
+  const r = await C2.b.start();
+  eq('B35 reload: vlastní práce z v1 (i čerstvá), označená jako vlastní', [titleOf(r?.data), r?.own], ['Moje práce', true]);
+  eq('B35 v1 bajtově beze změny, zámek drží C2', [ls.getItem(LEGACY_KEY) === mine, locks.holder(lockName.backup('v1'))], [true, 'c2']);
+  r!.abandon();
+}
+{
+  // A duplicated tab of a window still running in v1: never gets it (the original holds its lock).
+  const legacy = legacyAt(T - N - 1);
+  const { ls, win, time } = device({ [LEGACY_KEY]: legacy });
+  time.now = T;
+  ls.limit = LEGACY_KEY.length + legacy.length + 20;
+  const C = win('c');
+  (await C.b.start())!.adopt();
+  await C.b.settled();
+  const dup = win('dup', C.session.copy());
+  eq('B35b duplikovaná karta v1 nedostane', await dup.b.start(), null);
+}
+
+// ------------------------------------------------------------------ B36 – G4: an older tab writes v1 between the list and the takeover at startup
+{
+  const old = legacyAt(T - N - 5000);
+  const { ls, locks, win, time } = device({ [LEGACY_KEY]: old });
+  time.now = T;
+  const fresh = legacyAt(T - 100, 'Právě píše');
+  const C = win('c', undefined, {
+    wrap: (l) => ({
+      query: l.query.bind(l),
+      request: (name, opts, cb) => {
+        if (name === lockName.backup('v1')) ls.setItem(LEGACY_KEY, fresh);
+        return l.request(name, opts, cb);
+      },
+    }),
+  });
+  eq('B36 start nepřevezme v1 zapsanou mezitím', await C.b.start(), null);
+  await wait(0);
+  eq('B36 v1 = nový zápis, zámek v1 volný', [ls.getItem(LEGACY_KEY), locks.holder(lockName.backup('v1'))], [fresh, undefined]);
+}
+
+// ------------------------------------------------------------------ B37 – G4: a write right after adopt (before the copy is done) waits for it
+{
+  const { ls, locks, win } = device();
+  const C = win('c');
+  await C.b.start();
+  await C.b.write(bk('C neuloženo'));
+  const cOld = C.b.id!;
+  const own = ls.getItem(slotKey(cOld));
+  const legacy = legacyAt(2000);
+  ls.setItem(LEGACY_KEY, legacy);
+  const t = await C.b.take('v1');
+  t!.adopt();
+  const w = C.b.write(bk('Obnovený dál'));
+  eq('B37 zápis hned po převzetí: ok', await w, 'ok');
+  const cNew = C.b.id!;
+  eq('B37 zápis v novém klíči, předchozí bajtově, v1 smazán', [cNew !== cOld && cNew !== 'v1', titleOf(JSON.parse(ls.getItem(slotKey(cNew))!)), ls.getItem(slotKey(cOld)) === own, ls.getItem(LEGACY_KEY)], [true, 'Obnovený dál', true, null]);
+  eq('B37 zámek v1 volný', locks.holder(lockName.backup('v1')), undefined);
+}
+
+// ------------------------------------------------------------------ B38 – G4: another backup taken over right after v1 (before the copy runs)
+{
+  const { ls, locks, win } = device();
+  const A = win('a');
+  await A.b.start();
+  await A.b.write(bk('X'));
+  const xId = A.b.id!;
+  locks.crash('a');
+  const C = win('c');
+  await C.b.start().then((t) => t?.abandon());
+  await wait(0);
+  await C.b.write(bk('C'));
+  const legacy = legacyAt(2000);
+  ls.setItem(LEGACY_KEY, legacy);
+  const before = Object.keys(ls.snapshot()).length;
+  const tv = await C.b.take('v1');
+  const tx = await C.b.take(xId);
+  tv!.adopt();
+  tx!.adopt();
+  await C.b.settled();
+  await wait(0);
+  eq('B38 okno v X; v1 bajtově, zámek v1 volný; žádný nový klíč', [C.b.id, ls.getItem(LEGACY_KEY) === legacy, locks.holder(lockName.backup('v1')), Object.keys(ls.snapshot()).length], [xId, true, undefined, before]);
+}
+
+// ------------------------------------------------------------------ B39 – G4: no new key for the copy: the window continues in v1
+{
+  const { ls, locks, win } = device();
+  const C = win('c');
+  await C.b.start();
+  await C.b.write(bk('C neuloženo'));
+  const cOld = C.b.id!;
+  // The next ids are taken (c2…c4): newSlot gives up.
+  for (const id of ['c2', 'c3', 'c4']) ls.setItem(slotKey(id), 'x');
+  const legacy = legacyAt(2000);
+  ls.setItem(LEGACY_KEY, legacy);
+  (await C.b.take('v1'))!.adopt();
+  await C.b.settled();
+  eq('B39 okno v v1, v1 bajtově, zámek v1 drží C, předchozí zámek volný', [C.b.id, ls.getItem(LEGACY_KEY) === legacy, locks.holder(lockName.backup('v1')), locks.holder(lockName.backup(cOld))], ['v1', true, 'c', undefined]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

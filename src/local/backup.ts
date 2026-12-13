@@ -446,16 +446,38 @@ export class WindowBackups {
       this.failed = true;
       return null;
     }
+    // A reload of a window that continued in the old single key (no room for its copy – #103 – or a build
+    // before it): its own work, recent or not. The page before may still hold the lock for a moment; a
+    // duplicated tab (the original holds it for good) gives up after the wait.
+    if (hint === LEGACY_ID) {
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), this.o.reloadWaitMs ?? 1000);
+      const waited = await this.hold(lockName.backup(LEGACY_ID), { signal: ctl.signal });
+      clearTimeout(t);
+      const own = waited ? this.takeHeld(LEGACY_ID, waited) : null;
+      if (own) {
+        void this.cleanup();
+        return { ...own, own: true };
+      }
+    }
     // The old single key changed lately: its window may still run (#103) – the Hub shows it instead.
-    const taken = await this.takeFirst((await this.abandoned()).filter((e) => !e.info.elsewhere && !e.info.recent));
+    const taken = await this.takeFirst((await this.abandoned()).filter((e) => !e.info.elsewhere && !e.info.recent), true);
     void this.cleanup();
     return taken;
   }
 
-  /** The first of these backups whose lock is free (taken `ifAvailable`: never two windows). */
-  private async takeFirst(list: { info: BackupInfo }[]): Promise<Taken | null> {
+  /**
+   * The first of these backups whose lock is free (taken `ifAvailable`: never two windows). `skipRecent`
+   * (startup): the old single key is judged again as read under its lock – an older tab may have written it
+   * since the list was read (#103).
+   */
+  private async takeFirst(list: { info: BackupInfo }[], skipRecent = false): Promise<Taken | null> {
     for (const e of list) {
       const t = await this.take(e.info.id);
+      if (t && skipRecent && recentLegacy(t.info.id, t.info.at, this.clock())) {
+        t.abandon();
+        continue;
+      }
       if (t) return t;
     }
     return null;
@@ -465,7 +487,11 @@ export class WindowBackups {
   async take(id: string): Promise<Taken | null> {
     if (!this.supported || !ID_RE.test(id) || id === this.slot || this.holding.has(id)) return null;
     const release = await this.hold(lockName.backup(id), { ifAvailable: true });
-    if (!release) return null;
+    return release ? this.takeHeld(id, release) : null;
+  }
+
+  /** A backup whose lock this window has just taken: read under it; null (the lock let go) when there is nothing. */
+  private takeHeld(id: string, release: () => void): Taken | null {
     // Read under the lock: what it holds now (an older version of the app may have written meanwhile).
     const raw = this.get(slotKey(id));
     const data = parseBackup(raw);
@@ -556,8 +582,8 @@ export class WindowBackups {
       if (!target || !this.put(slotKey(target), raw)) {
         next?.release();
         this.holding.delete(LEGACY_ID);
+        handed = true; // set first: the lock is the window's own from here, never released by `finally`
         this.continueIn(LEGACY_ID, release, raw);
-        handed = true;
         return;
       }
       // An older tab wrote meanwhile: that is its own – it stays.

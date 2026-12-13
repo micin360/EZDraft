@@ -18,7 +18,7 @@ const RECENT_MIN = LEGACY_RECENT_MS / 60_000;
 const DISCARD_MSG: Record<Exclude<BackupDiscard, 'done'>, string> = {
   changed: 'Záloha se mezitím změnila nebo ji převzalo jiné okno – nic nebylo zahozeno.',
   elsewhere: 'Soubor této zálohy se mezitím otevřel v jiném okně – nic nebylo zahozeno. Zavřete to okno, pak ji půjde zahodit.',
-  recent: `Záloha se změnila před méně než ${RECENT_MIN} minutami – okno, které ji zapisuje, možná ještě běží. Zavřete ostatní okna aplikace; zahodit ji půjde ${RECENT_MIN} minut po poslední změně. Stáhnout ji můžete hned.`,
+  recent: `Záloha se změnila před méně než ${RECENT_MIN} minutami – okno, které ji zapisuje, možná ještě běží. Zahodit ji půjde ${RECENT_MIN} minut po poslední změně, stáhnout hned.`,
 };
 import { networkDirs } from './network';
 
@@ -561,7 +561,8 @@ export class ProjectsHub {
     const badges = h('div', 'hub-badges');
     if (b.elsewhere) badges.append(h('span', 'hub-badge elsewhere', 'Otevřeno v jiném okně'));
     else if (b.here) badges.append(h('span', 'hub-badge elsewhere', 'Otevřeno v tomto okně'));
-    if (b.id === LEGACY_ID) badges.append(h('span', 'hub-badge elsewhere', 'Ze starší verze'));
+    // Outlined (information); amber only while its window may still run.
+    if (b.id === LEGACY_ID) badges.append(h('span', b.recent ? 'hub-badge elsewhere' : 'hub-badge', 'Ze starší verze'));
     if (b.unsaved) badges.append(h('span', 'hub-badge', 'Neuloženo'));
     if (badges.childElementCount) body.append(badges);
     // The old single key: written without a lock, whether its window still runs can't be told (#103).
@@ -571,8 +572,8 @@ export class ProjectsHub {
         'p',
         'small hub-elsewhere',
         b.recent
-          ? `Tuto zálohu zapisuje okno starší verze aplikace (nebo okno bez zámků) a změnila se před méně než ${RECENT_MIN} minutami – to okno možná ještě běží. Než ji obnovíte, zavřete ostatní okna aplikace; zahodit ji půjde ${RECENT_MIN} minut po poslední změně. Stáhnout ji můžete hned.`
-          : 'Tuto zálohu zapisuje okno starší verze aplikace (nebo okno bez zámků) – nedá se poznat, jestli ještě běží. Než ji obnovíte nebo zahodíte, zavřete ostatní okna aplikace. Stáhnout ji můžete hned.',
+          ? `Zapisuje ji starší verze aplikace a změnila se před méně než ${RECENT_MIN} minutami – to okno možná ještě běží. Před obnovením zavřete ostatní okna. Zahodit půjde ${RECENT_MIN} minut po poslední změně, stáhnout hned.`
+          : 'Zapisuje ji starší verze aplikace. Nedá se poznat, jestli to okno ještě běží – před obnovením nebo zahozením zavřete ostatní okna. Stáhnout jde hned.',
       );
       legacy.id = `${tid}-legacy`;
       body.append(legacy);
@@ -604,7 +605,8 @@ export class ProjectsHub {
     if (described) restore.setAttribute('aria-describedby', described);
     const blocked = discardBlock(b);
     if (blocked) discard.setAttribute('aria-disabled', 'true');
-    if (blocked && described) discard.setAttribute('aria-describedby', described);
+    // The old single key's note concerns „Zahodit“ too (close the other windows first).
+    if (described && (blocked || legacy)) discard.setAttribute('aria-describedby', described);
     for (const x of [restore, download, discard]) x.disabled = this.backupBusy;
     restore.dataset.act = 'restore';
     download.dataset.act = 'download';
@@ -621,10 +623,11 @@ export class ProjectsHub {
             actions,
             restore,
             `bk-r-${b.id}`,
-            `Obnovit zálohu? Změnila se před méně než ${RECENT_MIN} minutami – okno starší verze, které ji zapisuje, možná ještě běží a projekt by pak byl otevřený dvakrát. Nejdřív zavřete ostatní okna aplikace.`,
+            'Obnovit zálohu? Okno starší verze ji možná ještě zapisuje a projekt by pak byl otevřený dvakrát. Nejdřív zavřete ostatní okna.',
             `Opravdu obnovit zálohu: ${title}`,
             doRestore,
             'Obnovit',
+            'btn primary', // not destructive: two copies of one project, nothing lost
           )
         : doRestore(),
     );
@@ -846,13 +849,13 @@ export class ProjectsHub {
   }
 
   /** A destructive action asks in the card: the buttons replaced by the question, „Zpět“ focused (the safe choice). */
-  private confirmIn(actions: HTMLElement, from: HTMLButtonElement, id: string, question: string, label: string, yesDo: () => void, yesText = 'Zahodit') {
+  private confirmIn(actions: HTMLElement, from: HTMLButtonElement, id: string, question: string, label: string, yesDo: () => void, yesText = 'Zahodit', yesClass = 'btn hub-discard') {
     const ask = h('div', 'hub-backup-actions hub-backup-confirm');
     ask.setAttribute('role', 'group');
     const q = h('p', 'small hub-confirm-text', question);
     q.id = `${id}-q`;
     ask.setAttribute('aria-labelledby', q.id);
-    const yes = btn('btn hub-discard', yesText, label);
+    const yes = btn(yesClass, yesText, label);
     const back = btn('btn', 'Zpět');
     back.setAttribute('aria-describedby', q.id);
     back.addEventListener('click', () => {
