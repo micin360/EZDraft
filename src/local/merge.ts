@@ -18,7 +18,7 @@ import * as Y from 'yjs';
 import { CONFLICT_LIMITS, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
-import { applyPlan, restructurePlan, type Src } from './mergesplit';
+import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 
@@ -335,28 +335,8 @@ function orderRun<T extends { id: string }>(run: T[], local: Project, remote: Pr
   const byId = new Map(run.map((b) => [b.id, b]));
   const ls = local.blocks.map((b) => b.id).filter((id) => byId.has(id));
   const rs = remote.blocks.map((b) => b.id).filter((id) => byId.has(id));
-  const lset = new Set(ls);
-  const rset = new Set(rs);
-  const common = ls.filter((id) => rset.has(id));
-  if (common.join('\u0000') !== rs.filter((id) => lset.has(id)).join('\u0000')) return run;
-  const ids: string[] = [];
-  let li = 0;
-  let ri = 0;
-  for (let k = 0; k <= common.length; k++) {
-    const stop = common[k];
-    const l: string[] = [];
-    const r: string[] = [];
-    for (; li < ls.length && ls[li] !== stop; li++) l.push(ls[li]);
-    for (; ri < rs.length && rs[ri] !== stop; ri++) r.push(rs[ri]);
-    if (l.length && r.length && r[0] < l[0]) ids.push(...r, ...l);
-    else ids.push(...l, ...r);
-    if (stop !== undefined) {
-      ids.push(stop);
-      li++;
-      ri++;
-    }
-  }
-  if (ids.length !== run.length || new Set(ids).size !== run.length) return run;
+  const ids = mergeOrder(ls, rs);
+  if (!ids || ids.length !== run.length || new Set(ids).size !== run.length) return run;
   return ids.map((id) => byId.get(id)!);
 }
 

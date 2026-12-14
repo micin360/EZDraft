@@ -241,7 +241,40 @@ function posOf(p: Project): Map<string, number> {
 /** Whether most of an element's words (at least one; a conflict marker is none) are in `words`. */
 function mostly(words: Set<string>, b: Block): boolean {
   const w = tokens(b.text).filter((t) => WORD.test(t) && !isMarker(t));
-  return w.length > 0 && 2 * w.filter((t) => words.has(t)).length >= w.length;
+  const shared = w.filter((t) => words.has(t));
+  // (or two longer words of them – a part with new text typed in it; a short common word such as
+  // „a“ or „se“ alone never makes a part)
+  return w.length > 0 && (2 * shared.length >= w.length || shared.filter((t) => [...t].length >= 3).length >= 2);
+}
+
+/**
+ * Two sides' orders of the same kind of elements merged (#107): the elements both have are anchors
+ * (null when the sides order them differently); between two anchors each side's own stay in its order
+ * and the side whose first id is smaller goes first – the same whichever side is local.
+ */
+export function mergeOrder(ls: string[], rs: string[]): string[] | null {
+  const lset = new Set(ls);
+  const rset = new Set(rs);
+  const common = ls.filter((id) => rset.has(id));
+  if (common.join(SEP) !== rs.filter((id) => lset.has(id)).join(SEP)) return null;
+  const ids: string[] = [];
+  let li = 0;
+  let ri = 0;
+  for (let k = 0; k <= common.length; k++) {
+    const stop = common[k];
+    const l: string[] = [];
+    const r: string[] = [];
+    for (; li < ls.length && ls[li] !== stop; li++) l.push(ls[li]);
+    for (; ri < rs.length && rs[ri] !== stop; ri++) r.push(rs[ri]);
+    if (l.length && r.length && r[0] < l[0]) ids.push(...r, ...l);
+    else ids.push(...l, ...r);
+    if (stop !== undefined) {
+      ids.push(stop);
+      li++;
+      ri++;
+    }
+  }
+  return ids;
 }
 /** At most this many elements of another type between two parts. */
 const OWN_MAX = 30;
@@ -286,16 +319,24 @@ function chainOf(p: Project, o: Block, members: Block[], base: Map<string, Block
       next = k + 1;
       continue;
     }
-    if (isBlank(b.text)) continue; // an empty element (Enter at the end) is not a part
+    // An empty element (Enter at the end) is not a part: kept where it is among them.
+    if (isBlank(b.text)) {
+      pending.push({ id: b.id, before: blocks.map((x) => x.id) });
+      continue;
+    }
     if (b.type !== o.type && (b.type === 'scene' || pending.length >= OWN_MAX)) break;
-    if (b.type !== o.type) {
+    // Another type: a part when most of its words are the region's (joined into a new element of
+    // another type, #110), else the side's own.
+    if (b.type !== o.type && !mostly(words, b)) {
       pending.push({ id: b.id, before: blocks.map((x) => x.id) });
       continue;
     }
     // A new text most of whose words are not the region's: the side's own, not a part (stays after
     // the part before it).
     if (!mostly(words, b)) {
-      own.push({ id: b.id, before: blocks.map((x) => x.id) });
+      // (elements of another type before it stay before it)
+      own.push(...pending, { id: b.id, before: blocks.map((x) => x.id) });
+      pending = [];
       continue;
     }
     blocks.push(b);
@@ -337,17 +378,17 @@ function placeOwn(g: Region, ownL: Own[], ownR: Own[]): Region {
     }
     return '';
   };
-  const lids = new Set(ownL.map((x) => x.id));
+  const keyL = new Map(ownL.map((x) => [x.id, keyOf(x)]));
   const by = new Map<string, { l: string[]; r: string[] }>();
-  const add = (x: Own, side: 'l' | 'r') => {
-    const k = keyOf(x);
+  const add = (id: string, k: string, side: 'l' | 'r') => {
     if (!by.has(k)) by.set(k, { l: [], r: [] });
-    by.get(k)![side].push(x.id);
+    by.get(k)![side].push(id);
   };
-  ownL.forEach((x) => add(x, 'l'));
-  ownR.filter((x) => !lids.has(x.id)).forEach((x) => add(x, 'r'));
+  ownL.forEach((x) => add(x.id, keyL.get(x.id)!, 'l'));
+  // (one both sides have goes where the local side has it, in both lists – an anchor of the order)
+  ownR.forEach((x) => add(x.id, keyL.get(x.id) ?? keyOf(x), 'r'));
   const after: Record<string, string[]> = {};
-  for (const [k, { l, r }] of by) after[k] = l.length && r.length && r[0] < l[0] ? [...r, ...l] : [...l, ...r];
+  for (const [k, { l, r }] of by) after[k] = mergeOrder(l, r) ?? [...l, ...r.filter((id) => !l.includes(id))];
   return { ...g, after };
 }
 
@@ -754,10 +795,14 @@ function bothDeletedSplit(i: number, base: Project, local: Project, remote: Proj
       const b = p.blocks[k];
       if (B.has(b.id)) break;
       all.push(b);
-      if (!open || isBlank(b.text)) continue;
+      if (!open) continue;
+      if (isBlank(b.text)) {
+        own.push({ id: b.id, before: [o.id, ...out.map((x) => x.id)] });
+        continue;
+      }
       // Another type (a character and dialogue typed in between): the side's own (only between parts).
       if (b.type !== o.type && (b.type === 'scene' || own.length >= OWN_MAX)) open = false;
-      else if (b.type !== o.type) own.push({ id: b.id, before: [o.id, ...out.map((x) => x.id)] });
+      else if (b.type !== o.type && !fromO(b)) own.push({ id: b.id, before: [o.id, ...out.map((x) => x.id)] });
       else if (fromO(b)) {
         out.push(b);
         for (const x of own) x.next ??= b.id;
