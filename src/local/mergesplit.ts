@@ -17,6 +17,7 @@
  * deterministic, symmetric (the same plan whichever side is local).
  */
 import type { Block, Project } from '../types';
+import { isMarker } from '../conflicts';
 import { matchMap, tokens } from './mergetext';
 
 type Side = 'local' | 'remote';
@@ -223,7 +224,6 @@ function align(region: string[], starts: Map<string, number>, blocks: Block[], s
   return { blocks, at, joined, m };
 }
 
-/** A side's elements from `o` on: `o`, then (in the side's order) new elements and the region's next members. */
 /** Where each element is in a project's list (computed once per list: a merge reads it often). */
 const positions = new WeakMap<Block[], Map<string, number>>();
 function posOf(p: Project): Map<string, number> {
@@ -238,18 +238,42 @@ function posOf(p: Project): Map<string, number> {
   return m;
 }
 
+/** Whether most of an element's words (at least one; a conflict marker is none) are in `words`. */
+function mostly(words: Set<string>, b: Block): boolean {
+  const w = tokens(b.text).filter((t) => WORD.test(t) && !isMarker(t));
+  return w.length > 0 && 2 * w.filter((t) => words.has(t)).length >= w.length;
+}
+/** At most this many elements of another type between two parts. */
+const OWN_MAX = 30;
+
 /** A side's own new element between the parts of a chain (#108), and the chain elements before it. */
 interface Own {
   id: string;
   before: string[];
+  /** The side's next chain element after it (none: it follows the side's last one). */
+  next?: string;
 }
 
-function chainOf(p: Project, o: Block, members: Block[], base: Map<string, Block>): { blocks: Block[]; stray: boolean; own: Own[] } {
+/**
+ * A side's elements from `o` on: `o`, then (in the side's order) new elements and the region's next
+ * members; its own new texts between them aside. `other`: words of the other side's parts (a text
+ * both have there is no text of one side's own).
+ */
+function chainOf(p: Project, o: Block, members: Block[], base: Map<string, Block>, other?: Set<string>): { blocks: Block[]; stray: boolean; own: Own[] } {
   const pos = posOf(p);
   const i = pos.get(o.id) ?? -1;
   const blocks = [p.blocks[i]];
   const own: Own[] = [];
+  // Elements of another type (a character and dialogue typed in between): the side's own only when a
+  // part follows them; else the chain ends before them (as before).
+  let pending: Own[] = [];
+  const took = (id: string) => {
+    own.push(...pending);
+    pending = [];
+    for (const x of own) x.next ??= id;
+  };
   const words = new Set(members.flatMap((m) => tokens(m.text).filter((t) => WORD.test(t))));
+  for (const t of other ?? []) words.add(t);
   let next = 1;
   for (let j = i + 1; j < p.blocks.length; j++) {
     const b = p.blocks[j];
@@ -258,17 +282,24 @@ function chainOf(p: Project, o: Block, members: Block[], base: Map<string, Block
       const k = members.findIndex((x) => x.id === b.id);
       if (k < next) break;
       blocks.push(b);
+      took(b.id);
       next = k + 1;
       continue;
     }
     if (isBlank(b.text)) continue; // an empty element (Enter at the end) is not a part
-    if (b.type !== o.type) break;
-    // A new text without a word of the region: the side's own, not a part (stays after the part before it).
-    if (!tokens(b.text).some((t) => words.has(t))) {
+    if (b.type !== o.type && (b.type === 'scene' || pending.length >= OWN_MAX)) break;
+    if (b.type !== o.type) {
+      pending.push({ id: b.id, before: blocks.map((x) => x.id) });
+      continue;
+    }
+    // A new text most of whose words are not the region's: the side's own, not a part (stays after
+    // the part before it).
+    if (!mostly(words, b)) {
       own.push({ id: b.id, before: blocks.map((x) => x.id) });
       continue;
     }
     blocks.push(b);
+    took(b.id);
   }
   // A member this side has, but not in this chain (moved elsewhere): the region is not certain.
   const ids = new Set(blocks.map((b) => b.id));
@@ -283,7 +314,19 @@ function chainOf(p: Project, o: Block, members: Block[], base: Map<string, Block
  */
 function placeOwn(g: Region, ownL: Own[], ownR: Own[]): Region {
   if (!ownL.length && !ownR.length) return g;
+  const back = (s: number) => {
+    while (s >= 0 && g.segs[s].gone) s--;
+    return s >= 0 ? g.segs[s].id : '';
+  };
   const keyOf = (x: Own) => {
+    // Right before the part the side's next element starts (a part may cover more of the other side's
+    // parts); after the side's last element: after the last part.
+    if (x.next) {
+      const s = g.segs.findIndex((v) => v.id === x.next || v.drop === x.next);
+      if (s >= 0) return back(s - 1);
+      // (the next one left out of the chain – only trailing ones are: after the last part)
+      if (!g.into[x.next]) return back(g.segs.length - 1);
+    } else if (x.before.some((e) => g.segs.some((v) => v.id === e || v.drop === e))) return back(g.segs.length - 1);
     for (let k = x.before.length - 1; k >= 0; k--) {
       const e = x.before[k];
       let s = g.segs.findIndex((v) => v.id === e || v.drop === e);
@@ -312,8 +355,11 @@ function placeOwn(g: Region, ownL: Own[], ownR: Own[]): Region {
 const wordSet = (bs: Block[]) => new Set(bs.flatMap((b) => tokens(b.text).filter((t) => WORD.test(t))));
 
 /** Aligns a chain; trailing new elements that carry nothing of the base are left out of it. */
-function alignChain(region: string[], starts: Map<string, number>, blocks: Block[], base: Map<string, Block>, shared?: Set<string>): Chain | null {
+function alignChain(region: string[], starts: Map<string, number>, blocks: Block[], base: Map<string, Block>, other?: Set<string>): Chain | null {
   let bs = blocks;
+  // Words the other side has that are not the base's (typed on both: merged before).
+  const inRegion = new Set(region);
+  const shared = other && new Set([...other].filter((t) => !inRegion.has(t)));
   // Trailing new elements without a single word of the base are left out at once (a long paste).
   const words = new Set(region.filter((t) => WORD.test(t)));
   while (bs.length > 1 && !base.has(bs[bs.length - 1].id) && !tokens(bs[bs.length - 1].text).some((t) => words.has(t))) bs = bs.slice(0, -1);
@@ -389,8 +435,11 @@ function planRegion(i: number, base: Project, local: Project, remote: Project, B
     });
     const memberStart = (j: number) => starts.get(members[j].id)!;
     const memberEnd = (j: number) => (j + 1 < n ? sepAt[j] : region.length);
-    const ql = chainOf(local, o, members, B);
-    const qr = chainOf(remote, o, members, B);
+    // (twice: a text in the other side's parts is no text of this side's own – merged before)
+    const ql0 = chainOf(local, o, members, B);
+    const qr0 = chainOf(remote, o, members, B);
+    const ql = chainOf(local, o, members, B, wordSet(qr0.blocks));
+    const qr = chainOf(remote, o, members, B, wordSet(ql0.blocks));
     if (ql.stray || qr.stray) continue;
     // Nothing after it on either side (the common case): not a region – no alignment needed.
     if (n === 1 && ql.blocks.length === 1 && qr.blocks.length === 1) return null;
@@ -684,10 +733,7 @@ function bothDeletedSplit(i: number, base: Project, local: Project, remote: Proj
   // A side's new elements where `o` was: after the nearest earlier element of the base it has. Only
   // elements most of whose words are words of `o` (a new text that shares a word is not a part).
   const own = new Set(tokens(o.text).filter((t) => WORD.test(t)));
-  const fromO = (b: Block) => {
-    const w = tokens(b.text).filter((t) => WORD.test(t));
-    return 2 * w.filter((t) => own.has(t)).length >= w.length;
-  };
+  const fromO = (b: Block) => mostly(own, b);
   const after = (p: Project): { out: Block[]; all: Block[]; own: Own[] } => {
     const pos = posOf(p);
     let k = 0;
@@ -709,8 +755,13 @@ function bothDeletedSplit(i: number, base: Project, local: Project, remote: Proj
       if (B.has(b.id)) break;
       all.push(b);
       if (!open || isBlank(b.text)) continue;
-      if (b.type !== o.type) open = false;
-      else if (fromO(b)) out.push(b);
+      // Another type (a character and dialogue typed in between): the side's own (only between parts).
+      if (b.type !== o.type && (b.type === 'scene' || own.length >= OWN_MAX)) open = false;
+      else if (b.type !== o.type) own.push({ id: b.id, before: [o.id, ...out.map((x) => x.id)] });
+      else if (fromO(b)) {
+        out.push(b);
+        for (const x of own) x.next ??= b.id;
+      }
       else own.push({ id: b.id, before: [o.id, ...out.map((x) => x.id)] });
     }
     // Own texts after the last part are not between parts: left where they are.
@@ -727,6 +778,11 @@ function bothDeletedSplit(i: number, base: Project, local: Project, remote: Proj
   const cr = alignChain(region, starts, [v, ...nr], B, wordSet(nl));
   if (!cl || !cr || cl.blocks.length < 2 || cr.blocks.length < 2) return null;
   const plan = mergeCuts(v, [v], region, starts, [], cl, cr, B);
+  // A new element of one chain that the other side has outside its chain: not certain.
+  const L = posOf(local);
+  const R = posOf(remote);
+  const inC = (c: Chain, id: string) => c.blocks.some((b) => b.id === id);
+  if (cl.blocks.some((b) => R.has(b.id) && !inC(cr, b.id)) || cr.blocks.some((b) => L.has(b.id) && !inC(cl, b.id))) return null;
   if (!plan || goneElsewhere(plan, al, cl, ar, cr)) return null;
   // The deleted element itself is not a part (both deleted it).
   const segs = plan.segs.slice(1);
