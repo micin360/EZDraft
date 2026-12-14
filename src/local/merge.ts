@@ -309,6 +309,57 @@ export interface MergeOptions {
   by?: string;
 }
 
+/**
+ * New elements both sides inserted at the same place (#107): the replay orders them by replica, i.e. by
+ * which side is local. In every run of elements new to the base, the elements both sides have are kept
+ * as anchors (in their order, when the sides agree on it); between two anchors each side's own
+ * elements stay in its order and the side whose first id is smaller goes first – the same on every
+ * device, whichever side is local, and merging the result again changes nothing.
+ */
+function sameSpotOrder<T extends { id: string }>(blocks: T[], base: Project, local: Project, remote: Project): T[] {
+  const inB = new Set(base.blocks.map((b) => b.id));
+  const out: T[] = [];
+  for (let i = 0; i < blocks.length; ) {
+    if (inB.has(blocks[i].id)) {
+      out.push(blocks[i++]);
+      continue;
+    }
+    const run: T[] = [];
+    for (; i < blocks.length && !inB.has(blocks[i].id); i++) run.push(blocks[i]);
+    out.push(...orderRun(run, local, remote));
+  }
+  return out;
+}
+function orderRun<T extends { id: string }>(run: T[], local: Project, remote: Project): T[] {
+  if (run.length < 2) return run;
+  const byId = new Map(run.map((b) => [b.id, b]));
+  const ls = local.blocks.map((b) => b.id).filter((id) => byId.has(id));
+  const rs = remote.blocks.map((b) => b.id).filter((id) => byId.has(id));
+  const lset = new Set(ls);
+  const rset = new Set(rs);
+  const common = ls.filter((id) => rset.has(id));
+  if (common.join('\u0000') !== rs.filter((id) => lset.has(id)).join('\u0000')) return run;
+  const ids: string[] = [];
+  let li = 0;
+  let ri = 0;
+  for (let k = 0; k <= common.length; k++) {
+    const stop = common[k];
+    const l: string[] = [];
+    const r: string[] = [];
+    for (; li < ls.length && ls[li] !== stop; li++) l.push(ls[li]);
+    for (; ri < rs.length && rs[ri] !== stop; ri++) r.push(rs[ri]);
+    if (l.length && r.length && r[0] < l[0]) ids.push(...r, ...l);
+    else ids.push(...l, ...r);
+    if (stop !== undefined) {
+      ids.push(stop);
+      li++;
+      ri++;
+    }
+  }
+  if (ids.length !== run.length || new Set(ids).size !== run.length) return run;
+  return ids.map((id) => byId.get(id)!);
+}
+
 export function merge3(base: Project, local: Project, remote: Project, opts: MergeOptions = {}): MergeResult {
   // Always inline (D-084): the merge's own documents never have split images, and its direct writes of
   // whole items must never meet references.
@@ -397,6 +448,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   }
   a.doc.destroy();
   b.doc.destroy();
+  merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);
 
   // Split / joined elements (#32): the base and the other side cut at the same places, every part
   // merged as an element of its own (duplicates and deleted parts removed first).

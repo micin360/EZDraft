@@ -56,6 +56,11 @@ export interface Region {
   absorbed: string[];
   /** For each joined element: the part it was joined into (what pointed to it points there). */
   into: Record<string, string>;
+  /**
+   * A side's own new elements between its parts (#108): not parts, kept right after the part they
+   * follow on that side ('' = before the first part).
+   */
+  after?: Record<string, string[]>;
 }
 /** An element deleted on one side and split on the other (A14). */
 export interface Deleted {
@@ -170,7 +175,7 @@ interface Chain {
  * (a copy is not a split: the alignment keeps the words where they were); an element of the base the
  * side emptied starts where it starts in the base.
  */
-function align(region: string[], starts: Map<string, number>, blocks: Block[]): Chain | null {
+function align(region: string[], starts: Map<string, number>, blocks: Block[], shared?: Set<string>): Chain | null {
   if (blocks.some((b) => b.text.includes(SEP))) return null;
   const joined = tokens(blocks.map((b) => b.text).join(SEP));
   const m = solidMap(region, joined);
@@ -190,7 +195,8 @@ function align(region: string[], starts: Map<string, number>, blocks: Block[]): 
     let words = 0;
     let typed = 0;
     for (let j = bounds[p] + 1; j < bounds[p + 1]; j++) {
-      if (WORD.test(joined[j]) && inv[j] < 0) typed++;
+      // (a word the other side has too is no typing of this side's own – merged before)
+      if (WORD.test(joined[j]) && inv[j] < 0 && !shared?.has(joined[j])) typed++;
       if (inv[j] < 0 || WS.test(joined[j])) continue;
       if (first < 0) first = inv[j];
       if (WORD.test(joined[j])) words++;
@@ -232,10 +238,18 @@ function posOf(p: Project): Map<string, number> {
   return m;
 }
 
-function chainOf(p: Project, o: Block, members: Block[], base: Map<string, Block>): { blocks: Block[]; stray: boolean } {
+/** A side's own new element between the parts of a chain (#108), and the chain elements before it. */
+interface Own {
+  id: string;
+  before: string[];
+}
+
+function chainOf(p: Project, o: Block, members: Block[], base: Map<string, Block>): { blocks: Block[]; stray: boolean; own: Own[] } {
   const pos = posOf(p);
   const i = pos.get(o.id) ?? -1;
   const blocks = [p.blocks[i]];
+  const own: Own[] = [];
+  const words = new Set(members.flatMap((m) => tokens(m.text).filter((t) => WORD.test(t))));
   let next = 1;
   for (let j = i + 1; j < p.blocks.length; j++) {
     const b = p.blocks[j];
@@ -249,22 +263,62 @@ function chainOf(p: Project, o: Block, members: Block[], base: Map<string, Block
     }
     if (isBlank(b.text)) continue; // an empty element (Enter at the end) is not a part
     if (b.type !== o.type) break;
+    // A new text without a word of the region: the side's own, not a part (stays after the part before it).
+    if (!tokens(b.text).some((t) => words.has(t))) {
+      own.push({ id: b.id, before: blocks.map((x) => x.id) });
+      continue;
+    }
     blocks.push(b);
   }
   // A member this side has, but not in this chain (moved elsewhere): the region is not certain.
   const ids = new Set(blocks.map((b) => b.id));
   const stray = members.some((x) => !ids.has(x.id) && pos.has(x.id));
-  return { blocks, stray };
+  return { blocks, stray, own };
 }
 
+/**
+ * Where the sides' own elements go: after the part the last chain element before them landed in. At
+ * the same part each side's stay in its order, the side whose first id is smaller first (#107: the
+ * same whichever side is local); one both sides have (merged before) once, where the local side has it.
+ */
+function placeOwn(g: Region, ownL: Own[], ownR: Own[]): Region {
+  if (!ownL.length && !ownR.length) return g;
+  const keyOf = (x: Own) => {
+    for (let k = x.before.length - 1; k >= 0; k--) {
+      const e = x.before[k];
+      let s = g.segs.findIndex((v) => v.id === e || v.drop === e);
+      if (s < 0 && g.into[e]) s = g.segs.findIndex((v) => v.id === g.into[e]);
+      if (s < 0) continue;
+      while (s >= 0 && g.segs[s].gone) s--;
+      return s >= 0 ? g.segs[s].id : '';
+    }
+    return '';
+  };
+  const lids = new Set(ownL.map((x) => x.id));
+  const by = new Map<string, { l: string[]; r: string[] }>();
+  const add = (x: Own, side: 'l' | 'r') => {
+    const k = keyOf(x);
+    if (!by.has(k)) by.set(k, { l: [], r: [] });
+    by.get(k)![side].push(x.id);
+  };
+  ownL.forEach((x) => add(x, 'l'));
+  ownR.filter((x) => !lids.has(x.id)).forEach((x) => add(x, 'r'));
+  const after: Record<string, string[]> = {};
+  for (const [k, { l, r }] of by) after[k] = l.length && r.length && r[0] < l[0] ? [...r, ...l] : [...l, ...r];
+  return { ...g, after };
+}
+
+/** The words of elements' texts. */
+const wordSet = (bs: Block[]) => new Set(bs.flatMap((b) => tokens(b.text).filter((t) => WORD.test(t))));
+
 /** Aligns a chain; trailing new elements that carry nothing of the base are left out of it. */
-function alignChain(region: string[], starts: Map<string, number>, blocks: Block[], base: Map<string, Block>): Chain | null {
+function alignChain(region: string[], starts: Map<string, number>, blocks: Block[], base: Map<string, Block>, shared?: Set<string>): Chain | null {
   let bs = blocks;
   // Trailing new elements without a single word of the base are left out at once (a long paste).
   const words = new Set(region.filter((t) => WORD.test(t)));
   while (bs.length > 1 && !base.has(bs[bs.length - 1].id) && !tokens(bs[bs.length - 1].text).some((t) => words.has(t))) bs = bs.slice(0, -1);
   for (;;) {
-    const c = align(region, starts, bs);
+    const c = align(region, starts, bs, shared);
     if (c) return c;
     if (bs.length < 2 || base.has(bs[bs.length - 1].id)) return null;
     bs = bs.slice(0, -1);
@@ -340,8 +394,8 @@ function planRegion(i: number, base: Project, local: Project, remote: Project, B
     if (ql.stray || qr.stray) continue;
     // Nothing after it on either side (the common case): not a region – no alignment needed.
     if (n === 1 && ql.blocks.length === 1 && qr.blocks.length === 1) return null;
-    const cl = alignChain(region, starts, ql.blocks, B);
-    const cr = alignChain(region, starts, qr.blocks, B);
+    const cl = alignChain(region, starts, ql.blocks, B, wordSet(qr.blocks));
+    const cr = alignChain(region, starts, qr.blocks, B, wordSet(ql.blocks));
     if (!cl || !cr) continue;
     // A member a side doesn't have: joined there only when that side kept a word of it, and the other
     // side kept the member's type, synopsis and colour (they would be lost in the join).
@@ -373,7 +427,7 @@ function planRegion(i: number, base: Project, local: Project, remote: Project, B
     if (newL.some((b) => R.has(b.id) && !rids.has(b.id)) || newR.some((b) => L.has(b.id) && !lids.has(b.id))) continue;
     const plan = mergeCuts(o, members, region, starts, sepAt, cl, cr, B);
     if (!plan || goneElsewhere(plan, ql.blocks, cl, qr.blocks, cr)) continue;
-    return { region: plan, next: i + n };
+    return { region: placeOwn(plan, ql.own, qr.own), next: i + n };
   }
   return null;
 }
@@ -634,7 +688,7 @@ function bothDeletedSplit(i: number, base: Project, local: Project, remote: Proj
     const w = tokens(b.text).filter((t) => WORD.test(t));
     return 2 * w.filter((t) => own.has(t)).length >= w.length;
   };
-  const after = (p: Project): { out: Block[]; all: Block[] } => {
+  const after = (p: Project): { out: Block[]; all: Block[]; own: Own[] } => {
     const pos = posOf(p);
     let k = 0;
     for (let j = i - 1; j >= 0; j--) {
@@ -645,27 +699,32 @@ function bothDeletedSplit(i: number, base: Project, local: Project, remote: Proj
       }
     }
     // `all`: every new element there, up to the next element of the base.
+    // `own`: new texts of the side's own between the parts (#108) – not parts, kept where they are.
     const out: Block[] = [];
     const all: Block[] = [];
+    const own: Own[] = [];
     let open = true;
     for (; k < p.blocks.length; k++) {
       const b = p.blocks[k];
       if (B.has(b.id)) break;
       all.push(b);
       if (!open || isBlank(b.text)) continue;
-      if (b.type !== o.type || !fromO(b)) open = false;
-      else out.push(b);
+      if (b.type !== o.type) open = false;
+      else if (fromO(b)) out.push(b);
+      else own.push({ id: b.id, before: [o.id, ...out.map((x) => x.id)] });
     }
-    return { out, all };
+    // Own texts after the last part are not between parts: left where they are.
+    const last = out.length ? all.indexOf(out[out.length - 1]) : -1;
+    return { out, all, own: own.filter((x) => all.findIndex((b) => b.id === x.id) < last) };
   };
-  const { out: nl, all: al } = after(local);
-  const { out: nr, all: ar } = after(remote);
+  const { out: nl, all: al, own: ol } = after(local);
+  const { out: nr, all: ar, own: or } = after(remote);
   if (!nl.length || !nr.length) return null;
   const v: Block = { ...o, text: '' };
   const region = tokens(o.text);
   const starts = new Map([[o.id, 0]]);
-  const cl = alignChain(region, starts, [v, ...nl], B);
-  const cr = alignChain(region, starts, [v, ...nr], B);
+  const cl = alignChain(region, starts, [v, ...nl], B, wordSet(nr));
+  const cr = alignChain(region, starts, [v, ...nr], B, wordSet(nl));
   if (!cl || !cr || cl.blocks.length < 2 || cr.blocks.length < 2) return null;
   const plan = mergeCuts(v, [v], region, starts, [], cl, cr, B);
   if (!plan || goneElsewhere(plan, al, cl, ar, cr)) return null;
@@ -673,7 +732,7 @@ function bothDeletedSplit(i: number, base: Project, local: Project, remote: Proj
   const segs = plan.segs.slice(1);
   const first = segs.find((x) => !x.gone);
   if (!first) return null;
-  return { k: first.id, segs, absorbed: [], into: {} };
+  return placeOwn({ k: first.id, segs, absorbed: [], into: {} }, ol, or);
 }
 
 /** The plan for a merge: regions of split / joined elements, elements deleted vs split. */
@@ -781,9 +840,14 @@ export function applyPlan(merged: Project, plan: RestructurePlan): Applied {
       }
       out.views.set(s.id, s);
     }
-    // Order: the parts together where the first one is, in the order of the text.
-    const parts = ids.map((id) => merged.blocks.find((b) => b.id === id)!);
-    const rest = merged.blocks.filter((b) => !ids.includes(b.id) || b.id === g.k);
+    // Order: the parts together where the first one is, in the order of the text; a side's own
+    // elements between them right after the part they follow (#108).
+    const own = g.after ?? {};
+    const find = (id: string) => merged.blocks.find((b) => b.id === id);
+    const ownOf = (key: string) => (own[key] ?? []).map(find).filter((b): b is Block => !!b);
+    const ownIds = new Set(Object.values(own).flat());
+    const parts = [...ownOf(''), ...ids.flatMap((id) => [find(id)!, ...ownOf(id)])];
+    const rest = merged.blocks.filter((b) => (!ids.includes(b.id) || b.id === g.k) && (!ownIds.has(b.id) || b.id === g.k));
     rest.splice(
       rest.findIndex((b) => b.id === g.k),
       1,
