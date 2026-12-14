@@ -277,11 +277,21 @@ function keptWord(c: Chain, region: string[], lo: number, hi: number): boolean {
   return false;
 }
 
-/** The white space a side put where a border of the base was (it joined there). */
-function joinSpace(c: Chain, region: string[], at: number): string {
-  // The last word before the border not found as it was (glued to the next one, or changed): none.
+/**
+ * The white space a side put where a border of the base was (it joined there). When the last word
+ * before the border is not found as it was (changed or deleted) but the first one after it is: the
+ * white space before that one (none when something is glued to it); else null (not known – glued).
+ */
+function joinSpace(c: Chain, region: string[], at: number): string | null {
   const h = headOf(region, at);
-  if (h >= 0 && c.m[h] < 0) return '';
+  if (h >= 0 && c.m[h] < 0) {
+    let i = at;
+    while (i < region.length && WS.test(region[i])) i++;
+    if (i >= region.length || c.m[i] < 0) return null;
+    let ws = '';
+    for (let j = c.m[i] - 1; j >= 0 && WS.test(c.joined[j]); j--) ws = c.joined[j] + ws;
+    return ws;
+  }
   const p = h >= 0 ? c.m[h] : -1;
   let ws = '';
   for (let j = p + 1; j < c.joined.length && WS.test(c.joined[j]); j++) ws += c.joined[j];
@@ -417,10 +427,12 @@ function mergeCuts(
     const jr = !ar.has(m.id);
     const at = starts.get(m.id)!;
     if (jl && jr) {
-      // Both joined: the same space on both is the base's; different ones are each side's own.
+      // Both joined: the same space on both is the base's; different ones are each side's own. A side
+      // that did not keep the word before the seam says nothing about it: the other side's space.
       const a = joinSpace(cl, region, at);
-      wsAt.set(j, a === joinSpace(cr, region, at) ? a : '');
-    } else wsAt.set(j, joinSpace(jl ? cl : cr, region, at));
+      const b = joinSpace(cr, region, at);
+      wsAt.set(j, a === null ? (b ?? '') : b === null || a === b ? a : '');
+    } else wsAt.set(j, joinSpace(jl ? cl : cr, region, at) ?? '');
   });
   const segAt = [0, ...cuts.map((c) => c.at), region.length];
   const nseg = cuts.length + 1;
@@ -585,6 +597,52 @@ function deletedSplit(i: number, bl: Block[], p: Project, side: Side, B: Map<str
   return { k: o.id, ids: c.blocks.slice(1).map((b) => b.id), side, text, splitOnly: flat(text) === flat(o.text) };
 }
 
+/**
+ * An element both sides deleted, each keeping split-off parts of it as new elements: the parts made at
+ * the same place on both are one (A8 – never twice). Only when such a pair exists (else as before).
+ */
+function bothDeletedSplit(i: number, base: Project, local: Project, remote: Project, B: Map<string, Block>): Region | null {
+  const bl = base.blocks;
+  const o = bl[i];
+  // A side's new elements where `o` was: after the nearest earlier element of the base it has.
+  const after = (p: Project): Block[] => {
+    const pos = posOf(p);
+    let k = 0;
+    for (let j = i - 1; j >= 0; j--) {
+      const at = pos.get(bl[j].id);
+      if (at !== undefined) {
+        k = at + 1;
+        break;
+      }
+    }
+    const out: Block[] = [];
+    for (; k < p.blocks.length; k++) {
+      const b = p.blocks[k];
+      if (B.has(b.id)) break;
+      if (isBlank(b.text)) continue;
+      if (b.type !== o.type) break;
+      out.push(b);
+    }
+    return out;
+  };
+  const nl = after(local);
+  const nr = after(remote);
+  if (!nl.length || !nr.length) return null;
+  const v: Block = { ...o, text: '' };
+  const region = tokens(o.text);
+  const starts = new Map([[o.id, 0]]);
+  const cl = alignChain(region, starts, [v, ...nl], B);
+  const cr = alignChain(region, starts, [v, ...nr], B);
+  if (!cl || !cr || cl.blocks.length < 2 || cr.blocks.length < 2) return null;
+  const plan = mergeCuts(v, [v], region, starts, [], cl, cr, B);
+  if (!plan || !plan.segs.some((x) => x.drop)) return null;
+  // The deleted element itself is not a part (both deleted it).
+  const segs = plan.segs.slice(1);
+  const first = segs.find((x) => !x.gone);
+  if (!first) return null;
+  return { k: first.id, segs, absorbed: [], into: {} };
+}
+
 /** The plan for a merge: regions of split / joined elements, elements deleted vs split. */
 export function restructurePlan(base: Project, local: Project, remote: Project): RestructurePlan {
   const B = new Map(base.blocks.map((b) => [b.id, b]));
@@ -606,6 +664,9 @@ export function restructurePlan(base: Project, local: Project, remote: Project):
     } else if (inL || inR) {
       const d = deletedSplit(i, base.blocks, inL ? local : remote, inL ? 'local' : 'remote', B);
       if (d) deleted.push(d);
+    } else {
+      const r = bothDeletedSplit(i, base, local, remote, B);
+      if (r) regions.push(r);
     }
     i++;
   }

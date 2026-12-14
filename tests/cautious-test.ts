@@ -538,6 +538,14 @@ eq('mergeText: conflict flag', [mergeText('Jde.', 'Šel.', 'Běží.').conflict,
   same('order: only the markers reordered', 'A je. ⟦druhá verze: B je.⟧ ⟦druhá verze: C je.⟧', 'A je. ⟦druhá verze: C je.⟧ ⟦druhá verze: B je.⟧', 'A je. ⟦druhá verze: B je.⟧ ⟦druhá verze: C je.⟧', 'A je. ⟦druhá verze: B je.⟧ ⟦druhá verze: C je.⟧');
   same('order: the same form on both sides (not the fixed order) – nobody changed it, it stays', 'Úvod. Šel. ⟦druhá verze: Jde.⟧ Pak.', 'Úvod nový. Šel. ⟦druhá verze: Jde.⟧ Pak.', 'Úvod. Šel. ⟦druhá verze: Jde.⟧ Potom.', 'Úvod nový. Šel. ⟦druhá verze: Jde.⟧ Potom.');
   same('order: a deleted (empty) version is never the one kept in the text', 'Text tu je.', '⟦druhá verze: Text tu byl.⟧', 'Text tu byl. ⟦druhá verze: ⟧', 'Text tu byl. ⟦druhá verze: ⟧');
+  // Merged again against an old base (#32): the result never changes.
+  const reb = 'qabdx. qabdy qabdz qabea. qabeb.';
+  const rem = 'qabdx. qabdy qabed qabdz qabea. ⟦druhá verze: qabdy qabef qabdz qabea.⟧ qabec qabeb. qabee';
+  const rex = 'qabdx. qabdy qabed qabdz qabea. qabec qabeb.';
+  same('again: both typed the same, one with a marker – the marker stays at its sentence', reb, rem, rex, rem);
+  same('again: only a marker differs where both deleted – it stays at its sentence', 'qaacg. qaach qaaci.', 'qaaco qaacg. ⟦druhá verze: qaacp qaacg.⟧ qaaci.', 'qaaco qaacg. qaaci.', 'qaaco qaacg. ⟦druhá verze: qaacp qaacg.⟧ qaaci.');
+  same('both deleted a word, one typed another there: no conflict, the typed word', 'Jde. Sedne ', 'Jde.  Lehne', 'Jde. ', 'Jde.  Lehne');
+  eq('… a word one side kept, the other replaced: a conflict as before', [mergeText('Jde. Sedne.', 'Jde. Lehne.', 'Jde. Sedne si.').conflict, mergeText('Jde. Sedne.', 'Jde. Sedne si.', 'Jde. Lehne.').conflict], [true, true]);
   eq('order: a new conflict keeps the local version (D-063)', [mergeText('Šel domů.', 'Jde pryč domů.', 'Šel rychle domů.').text, mergeText('Šel domů.', 'Šel rychle domů.', 'Jde pryč domů.').text], [
     'Jde pryč domů. ⟦druhá verze: Šel rychle domů.⟧',
     'Šel rychle domů. ⟦druhá verze: Jde pryč domů.⟧',

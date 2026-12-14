@@ -751,6 +751,23 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
     { s2: '2' },
     ['s2'],
   ]);
+  // Both sides deleted the head and kept the same split-off part (each its own new element): once.
+  const bd2 = P([B('b0', 'action', 'Hlava věta. Pak tělo. Konec bloku.'), B('b1', 'action', 'Další.')]);
+  const xd2 = clone(bd2);
+  xd2.blocks.splice(0, 1, B('x5', 'action', 'Pak tělo. Konec bloku.'));
+  const yd2 = clone(bd2);
+  yd2.blocks.splice(0, 1, B('y6', 'action', 'Pak tělo navíc. Konec bloku.'));
+  yd2.notes = [{ id: 'n3', blockId: 'y6', quote: 'Pak', text: 'Poznámka', author: '', at: '', replies: [], resolved: false } as any];
+  const rd2 = both('both deleted the head, the same part kept: once, edits merged', bd2, xd2, yd2, ['x5:Pak tělo navíc. Konec bloku.', 'b1:Další.']);
+  eq('… a note on the dropped one points to the one that stays', rd2.m.project.notes.map((n) => n.blockId), ['x5']);
+  // Joined on one side, the sentence before the seam deleted on the other (fuzz seed 21): merged
+  // again, both joined – the side without the word before the seam never decides its space.
+  const bSeam = P([B('s1', 'action', 'Jde. Sedne.'), B('s2', 'action', 'Pak vstane. Odejde.')]);
+  const xSeam = clone(bSeam);
+  xSeam.blocks = [B('s1', 'action', 'Jde. Sedne. Pak vstane. Odejde.')];
+  const ySeam = clone(bSeam);
+  ySeam.blocks[0].text = 'Jde.';
+  both('joined vs the sentence before the seam deleted', bSeam, xSeam, ySeam, ['s1:Jde. Pak vstane. Odejde.']);
   // J1: a note on the joined element points to the element it was joined into.
   const bk = P([B('a1', 'action', 'Jde.'), B('a2', 'action', 'Sedne.')]);
   const xk = clone(bk);

@@ -242,12 +242,32 @@ function resolve(b: string, l: string, r: string): string | { l: string; r: stri
     if (l && r.startsWith(l)) return r;
   }
   const bt = tokens(b);
-  // Both only typed here (nothing of the base changed) and one typed everything the other did, and
-  // more -> that side.
-  if (!b) {
+  // Both only typed here (nothing of the base changed – at most white space) and one typed
+  // everything the other did, and more -> that side.
+  if (!b.trim()) {
     if (isSubsequence(tokens(r), tokens(l))) return l;
     if (isSubsequence(tokens(l), tokens(r))) return r;
   }
+  // One side only deleted words of the base, the other deleted them too (and typed something) -> the
+  // other side (#32: both deletions agree; never a conflict over a word nobody kept).
+  const wordsOf = (t: string) => tokens(t).filter((x) => !isMarker(x) && x.trim() !== '');
+  const bw = wordsOf(b);
+  const onlyDeleted = (x: string) => {
+    if (tokens(x).some(isMarker)) return null;
+    const w = wordsOf(x);
+    if (w.length >= bw.length || !isSubsequence(w, bw)) return null;
+    const left = [...w];
+    return bw.filter((t) => {
+      const k = left.indexOf(t);
+      if (k < 0) return true;
+      left.splice(k, 1);
+      return false;
+    });
+  };
+  const rd = onlyDeleted(r);
+  if (rd && rd.every((t) => !wordsOf(l).includes(t))) return l;
+  const ld = onlyDeleted(l);
+  if (ld && ld.every((t) => !wordsOf(r).includes(t))) return r;
   // The same edits on both sides, plus more on one side -> that side.
   const key = (h: { s: number; e: number; t: string[] }) => `${h.s}:${h.e}:${h.t.join('')}`;
   const fl = new Set(hunks(bt, tokens(l), 0, false).map(key));
