@@ -414,7 +414,9 @@ const ev = { remote() {}, peers() {}, status() {} };
   await db.sync_queue.add({ kind: 'drive-save', key: 'probe1', payload: 'P1', timestamp: Date.now(), attempts: 0 });
   await q.flush();
   eq('probe: the network error marked the connection down', [tries, connectivity.online, delivered], [1, false, []]);
-  const back = await until(() => delivered.length === 1, 6_000);
+  // The whole delivery: the handler, the item removed, then the connection reported back (after an
+  // IndexedDB write – a loaded machine shows the moment in between).
+  const back = await until(async () => delivered.length === 1 && connectivity.online && (await queued('probe1')).length === 0, 6_000);
   eq('probe: retried after the backoff without an online event – delivered, connection back', [back, tries, connectivity.online, await queued('probe1')], [true, 2, true, []]);
 
   // Down by another report (not this queue's failure): nothing is tried until the connection is back
@@ -505,7 +507,7 @@ const ev = { remote() {}, peers() {}, status() {} };
   });
   await db.sync_queue.add({ kind: 'drive-save', key: 'probe3', payload: 'P3', timestamp: Date.now(), attempts: 0 });
   await q.flush();
-  const back = await until(() => got.length === 1, 10_000);
+  const back = await until(async () => got.length === 1 && connectivity.online, 10_000); // the connection reported after the item is removed
   eq('probe: NotReady on the probe – probed again, delivered without an online event', [back, tries, connectivity.online], [true, 3, true]);
 }
 
