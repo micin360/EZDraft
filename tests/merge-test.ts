@@ -873,7 +873,8 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const again = (name: string, b0: Project, x0: Project, y0: Project, exp: string[]) => {
     const m0 = run(b0, x0, y0);
     const rs = [x0, y0].flatMap((q) => [run(b0, m0.m.project, q), run(b0, q, m0.m.project)]);
-    eq(name, [m0.t, ...rs.flatMap((r) => [r.t, r.rec])], [exp, ...rs.flatMap(() => [exp, []])]);
+    // (the first merge with the other side local: the same text)
+    eq(name, [m0.t, run(b0, y0, x0).t, ...rs.flatMap((r) => [r.t, r.rec])], [exp, exp, ...rs.flatMap(() => [exp, []])]);
   };
   // Both joined the same element, one into a new element after its own text, the other into the
   // previous one with a word deleted (fuzz seed 2024): the part has fewer base words than its own.
@@ -896,7 +897,41 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   // … split at different places, the part between deleted on one side: its border gone, its space too.
   const b109s = P([B('b0', 'action', 'Alfa beta. Gama delta věta.'), B('b1', 'action', 'Ema má.')]);
   again('#109: split at different places, the part between deleted: no space left at the end', b109s, P([B('b0', 'action', 'Alfa beta.'), B('x1', 'action', 'delta věta.'), B('b1', 'action', 'Ema má.')]), P([B('b0', 'action', 'Alfa beta. '), B('y1', 'action', 'Gama delta věta.'), B('b1', 'action', 'Ema má.')]), ['b0:Alfa beta.', 'x1:delta věta.', 'b1:Ema má.']);
-  again('an empty element between split parts: kept in place, merged again unchanged',bP, P([sA, oHead, B('xe', 'action', ''), B('x2', 'action', 'Pak vstane a odejde.'), sZ]), yEdit, ['a:INT. DŮM - DEN', 'o:Petr sedí u okna. ', 'xe:', 'x2:Pak vstane rychle a odejde.', 'z:EXT. ULICE - NOC']);
+  // … text added at the end of the element and at the start of the next on one side, the two glued on
+  // the other: the seam stays where the first side has the border (G4).
+  again('#109: text added on both sides of a border, glued on the other side: merged again unchanged', b109, P([B('b0', 'action', 'Alfa beta. Gama delta. Nové.'), B('b1', 'action', 'Další Ema má. Mísu.')]), P([B('b0', 'action', 'Alfa beta. Gama delta.Ema má. Mísu.')]), ['b0:Alfa beta. Gama delta. Nové.Další Ema má. Mísu.']);
+  // A new text sharing two names with a split part both sides still have: its own, not a part – the
+  // other side's edit of the part goes into the part (G4).
+  const bNm = P([sA, B('o', 'action', 'Karel sedí u okna. Marie stojí u dveří.'), sZ]);
+  const yNm = P([sA, B('o', 'action', 'Karel sedí u okna. Marie stojí tiše u dveří.'), sZ]);
+  both('a new text sharing two names with a part: its own, the edit in the part', bNm, P([sA, B('o', 'action', 'Karel sedí u okna. '), B('x1', 'action', 'Karel a Marie se pak dlouho líbají.'), B('x2', 'action', 'Marie stojí u dveří.'), sZ]), yNm, ['a:INT. DŮM - DEN', 'o:Karel sedí u okna. ', 'x1:Karel a Marie se pak dlouho líbají.', 'x2:Marie stojí tiše u dveří.', 'z:EXT. ULICE - NOC']);
+  // … a line of dialogue of only those names: the side's own too (another type is a part only with
+  // words of an element joined into it).
+  both('a line of dialogue naming the characters of a split action: its own', bNm, P([sA, B('o', 'action', 'Karel sedí u okna. '), B('c', 'character', 'PETR'), B('x1', 'dialogue', 'Karel? Marie?'), B('x2', 'action', 'Marie stojí u dveří.'), sZ]), yNm, ['a:INT. DŮM - DEN', 'o:Karel sedí u okna. ', 'c:PETR', 'x1:Karel? Marie?', 'x2:Marie stojí tiše u dveří.', 'z:EXT. ULICE - NOC']);
+  // #110 with a dialogue: one side joined an action into a new line of dialogue, the other into a part
+  // split off the element before (fuzz seed 1): the action's text once.
+  const bDl = P([B('b0', 'action', 'Alfa beta. Gama.'), B('b1', 'action', 'Ema má. Ota je.')]);
+  again('#110: an action joined into a new dialogue vs into a split-off part: once, merged again unchanged', bDl, P([B('b0', 'action', 'Alfa beta. Gama.'), B('x1', 'dialogue', 'Nový text. Ema má. Ota je.')]), P([B('b0', 'action', 'Alfa beta.'), B('y1', 'action', 'Gama.Ema má. Ota je.')]), ['b0:Alfa beta.', 'y1:Gama.', 'x1:Nový text. Ema má. Ota je.']);
+  // A dialogue and an action of one side around an element the other side joined into the previous one
+  // (fuzz seed 2): in that side's order, merged again unchanged.
+  const bAr = P([B('b0', 'action', 'Úvod.'), B('b1', 'action', 'Jde ven.'), B('b2', 'action', 'Sedne si.')]);
+  again('an element joined on one side, a dialogue before it and an action after it on the other: their order kept', bAr, P([B('b0', 'action', 'Úvod.'), B('b1', 'action', 'Jde ven.Sedne si. Hned.')]), P([B('b0', 'action', 'Úvod.'), B('b1', 'action', 'Jde ven.'), B('yd', 'dialogue', 'Ahoj.'), B('b2', 'action', 'Sedne si.'), B('ya', 'action', 'Zívne.')]), ['b0:Úvod.', 'b1:Jde ven.Sedne si. Hned.', 'yd:Ahoj.', 'ya:Zívne.']);
+  // … the last part split off on one side, deleted with its words on the other: no border left, no
+  // space kept at the end (G4).
+  const bLast = P([B('b0', 'action', 'Alfa beta. Gama.'), B('b1', 'action', 'Ema má.')]);
+  const xLast = P([B('b0', 'action', 'Alfa beta.'), B('b1', 'action', 'Ema má.')]);
+  const yLast = P([B('b0', 'action', 'Alfa beta. '), B('y1', 'action', 'Gama.'), B('b1', 'action', 'Ema má.')]);
+  const mLast = run(bLast, xLast, yLast);
+  const tLast = ['b0:Alfa beta.', 'b1:Ema má.'];
+  eq('#109: the last split-off part deleted on the other side: no space left, merged again unchanged', [mLast.t, ...[run(bLast, mLast.m.project, xLast), run(bLast, xLast, mLast.m.project), run(bLast, mLast.m.project, yLast)].map((r) => r.t)], [tLast, tLast, tLast, tLast]);
+  // A deleted element rewritten as a new one sharing two longer words, edited on the other side: the
+  // other side still has it – a deletion with a record (D-035), not one text with a marker (G4).
+  const bRw = P([B('b0', 'action', 'Úvod.'), B('b1', 'action', 'Karel otevírá okno.')]);
+  const xRw = P([B('b0', 'action', 'Úvod.'), B('x1', 'action', 'Karel otevírá dveře dokořán a hlasitě.')]);
+  const yRw = P([B('b0', 'action', 'Úvod.'), B('b1', 'action', 'Karel otevírá okno pomalu.')]);
+  const tRw = ['b0:Úvod.', 'x1:Karel otevírá dveře dokořán a hlasitě.'];
+  eq('a rewrite sharing two words vs an edit: the rewrite, the edit recorded (both orders)', [run(bRw, xRw, yRw), run(bRw, yRw, xRw)].map((r) => [r.t, r.rec.length]), [[tRw, 1], [tRw, 1]]);
+  again('an empty element between split parts: kept in place, merged again unchanged', bP, P([sA, oHead, B('xe', 'action', ''), B('x2', 'action', 'Pak vstane a odejde.'), sZ]), yEdit, ['a:INT. DŮM - DEN', 'o:Petr sedí u okna. ', 'xe:', 'x2:Pak vstane rychle a odejde.', 'z:EXT. ULICE - NOC']);
   // Both joined, one deleted the sentence before the seam and glued the words: its edit, no conflict.
   const xGlue = clone(bSeam);
   xGlue.blocks = [B('s1', 'action', 'Jde.Pak vstane. Odejde.')];
