@@ -194,19 +194,24 @@ function align(region: string[], starts: Map<string, number>, blocks: Block[], s
   for (let p = 1; p < blocks.length; p++) {
     let first = -1;
     let words = 0;
+    let long = 0;
     let typed = 0;
     for (let j = bounds[p] + 1; j < bounds[p + 1]; j++) {
       // (a word the other side has too is no typing of this side's own – merged before)
       if (WORD.test(joined[j]) && inv[j] < 0 && !shared?.has(joined[j])) typed++;
       if (inv[j] < 0 || WS.test(joined[j])) continue;
       if (first < 0) first = inv[j];
-      if (WORD.test(joined[j])) words++;
+      if (WORD.test(joined[j])) {
+        words++;
+        if ([...joined[j]].length >= 3) long++;
+      }
     }
     const fixed = starts.get(blocks[p].id);
     if (fixed !== undefined && (first < 0 || fixed < first)) first = fixed;
     if (first < 0 || (fixed === undefined && !words)) return null;
     // A new element starting inside a base element this side doesn't have (a border moved): only when
-    // most of its words are the base's – a new element that happens to share a word is not a part.
+    // most of its words are the base's, or two longer ones (as in `mostly`) – a new element that happens
+    // to share a word is not a part.
     if (fixed === undefined) {
       let inside = '';
       let from = -1;
@@ -216,7 +221,7 @@ function align(region: string[], starts: Map<string, number>, blocks: Block[], s
           inside = id;
         }
       }
-      if (!blocks.some((b) => b.id === inside) && words < typed) return null;
+      if (!blocks.some((b) => b.id === inside) && words < typed && long < 2) return null;
     }
     if (first <= at[at.length - 1]) return null;
     at.push(first);
@@ -422,13 +427,26 @@ function keptWord(c: Chain, region: string[], lo: number, hi: number): boolean {
  * The white space a side put where a border of the base was (it joined there). When the last word
  * before the border is not found as it was (changed or deleted) but the first one after it is: the
  * white space before that one (none when something is glued to it), not `sure` – the side edited the
- * seam; else null (not known – glued, or nothing of the side before it).
+ * seam; else null (not known – glued, or nothing of the side before it). Text between the two that
+ * the side `other` (which kept the border) has at the end of the element before it (#109): the seam
+ * is after that text – the white space before the first word after the border.
  */
-function joinSpace(c: Chain, region: string[], at: number): { ws: string; sure: boolean } | null {
+function joinSpace(c: Chain, region: string[], at: number, other?: Chain): { ws: string; sure: boolean } | null {
   const h = headOf(region, at);
+  let i = at;
+  while (i < region.length && WS.test(region[i])) i++;
+  const nx = i < region.length ? c.m[i] : -1;
+  if (other && h >= 0 && c.m[h] >= 0 && nx > c.m[h] && other.m[h] >= 0 && other.m[i] > other.m[h]) {
+    let j = nx - 1;
+    let ws = '';
+    for (; j > c.m[h] && WS.test(c.joined[j]); j--) ws = c.joined[j] + ws;
+    const typed = c.joined.slice(c.m[h] + 1, j + 1);
+    const o = other.joined.slice(other.m[h] + 1, other.m[i]);
+    const sep = o.indexOf(SEP);
+    const words = (t: string[]) => t.filter((x) => WORD.test(x)).join(' ');
+    if (typed.length && !typed.includes(SEP) && sep >= 0 && words(typed) && words(typed) === words(o.slice(0, sep))) return { ws, sure: true };
+  }
   if (h >= 0 && c.m[h] < 0) {
-    let i = at;
-    while (i < region.length && WS.test(region[i])) i++;
     if (i >= region.length || c.m[i] < 0) return null;
     let ws = '';
     let j = c.m[i] - 1;
@@ -597,7 +615,7 @@ function mergeCuts(
       const sure = known.filter((x) => x.sure);
       const use = sure.length ? sure : known;
       wsAt.set(j, use.length === 1 || (use.length === 2 && use[0].ws === use[1].ws) ? use[0].ws : '');
-    } else wsAt.set(j, joinSpace(jl ? cl : cr, region, at)?.ws ?? '');
+    } else wsAt.set(j, joinSpace(jl ? cl : cr, region, at, jl ? cr : cl)?.ws ?? '');
   });
   const segAt = [0, ...cuts.map((c) => c.at), region.length];
   const nseg = cuts.length + 1;
@@ -689,22 +707,36 @@ function mergeCuts(
   const pr = sidePieces(cr, 'r');
   if (!pl || !pr) return null;
   const segs: SegView[] = [];
+  const idOf = (s: number) => {
+    const c = s ? cuts[s - 1] : { at: 0, l: o.id, r: o.id };
+    return c.l && c.r ? (c.l < c.r ? c.l : c.r) : (c.l ?? c.r)!;
+  };
+  // A split-off part one side deleted whole (it has no element of its own there).
+  const goneSide = (s: number) => {
+    if (!s || B.has(idOf(s)) || isBlank(baseText[s])) return null;
+    const le = !pl[s].own && isBlank(pl[s].text);
+    const re = !pr[s].own && isBlank(pr[s].text);
+    return le || re ? { le, re } : null;
+  };
   for (let s = 0; s < nseg; s++) {
     const c = s ? cuts[s - 1] : { at: 0, l: o.id, r: o.id };
-    const id = c.l && c.r ? (c.l < c.r ? c.l : c.r) : (c.l ?? c.r)!;
+    const id = idOf(s);
     const drop = c.l && c.r && c.l !== c.r ? (c.l < c.r ? c.r : c.l) : undefined;
     const bm = B.get(id);
     // The base of a split-off part: the element's type, no synopsis / colour.
     const bt = baseText[s];
     const vb0: Block = bm ? { ...bm, text: bt } : { id, type: o.type, text: bt };
     // White space at the end of a part before a new border (where Enter left it or not) is never a
-    // change: the side that made the border decides it (both did, differently: none).
+    // change: the side that made the border decides it (both did, differently: none). The borders
+    // after it up to the next part that stays count (a deleted part between: its borders are gone).
     const next = s < nseg - 1 ? cuts[s] : undefined;
     let tail: string | undefined;
     if (next && !(next.l && next.l === next.r && B.has(next.l))) {
       const ws = (t: string) => t.slice(trimEnd(t).length);
-      const tl = next.l ? ws(pl[s].text) : undefined;
-      const tr = next.r ? ws(pr[s].text) : undefined;
+      const run = [next];
+      for (let g = s + 1; g < nseg - 1 && goneSide(g); g++) run.push(cuts[g]);
+      const tl = run.some((x) => x.l) ? ws(pl[s].text) : undefined;
+      const tr = run.some((x) => x.r) ? ws(pr[s].text) : undefined;
       tail = tl !== undefined && tr !== undefined ? (tl === tr ? tl : '') : (tl ?? tr);
     }
     const norm = (t: string) => (tail === undefined || isBlank(t) ? t : trimEnd(t) + tail);
@@ -712,14 +744,10 @@ function mergeCuts(
     const side = (p: { text: string; own?: Block }): Block => (p.own ? { ...p.own, id, text: norm(p.text) } : { ...vb, text: norm(p.text) });
     const v: SegView = { id, base: vb, local: side(pl[s]), remote: side(pr[s]), src: { base: baseSrc[s], local: pl[s].src, remote: pr[s].src } };
     if (drop) v.drop = drop;
-    // A split-off part one side deleted whole (it has no element of its own there).
-    if (s > 0 && !bm && !isBlank(baseText[s])) {
-      const le = !pl[s].own && isBlank(pl[s].text);
-      const re = !pr[s].own && isBlank(pr[s].text);
-      if (le || re) {
-        const kept = le ? pr[s].text : pl[s].text;
-        v.gone = { other: le && re ? '' : kept, loser: le ? 'remote' : 'local', splitOnly: flat(kept) === flat(baseText[s]) };
-      }
+    const gs = goneSide(s);
+    if (gs) {
+      const kept = gs.le ? pr[s].text : pl[s].text;
+      v.gone = { other: gs.le && gs.re ? '' : kept, loser: gs.le ? 'remote' : 'local', splitOnly: flat(kept) === flat(baseText[s]) };
     }
     segs.push(v);
   }

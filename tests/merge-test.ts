@@ -869,6 +869,34 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const xNew = P([B('b0', 'action', 'Jde domů. Pak sedne.'), B('b1', 'action', 'Karel mává. Odchází.')]);
   const yNew = P([B('b0', 'action', 'Jde domů. Pak sedne.'), B('y53', 'action', 'Marie běží.Karel mává.')]);
   both('a new element with the next joined into it vs that one edited', bNew, xNew, yNew, ['b0:Jde domů. Pak sedne.', 'y53:Marie běží.Karel mává. Odchází.']);
+  // Merged again with either side (#109, #110): the result stays as it is, nothing recorded, both orders.
+  const again = (name: string, b0: Project, x0: Project, y0: Project, exp: string[]) => {
+    const m0 = run(b0, x0, y0);
+    const rs = [x0, y0].flatMap((q) => [run(b0, m0.m.project, q), run(b0, q, m0.m.project)]);
+    eq(name, [m0.t, ...rs.flatMap((r) => [r.t, r.rec])], [exp, ...rs.flatMap(() => [exp, []])]);
+  };
+  // Both joined the same element, one into a new element after its own text, the other into the
+  // previous one with a word deleted (fuzz seed 2024): the part has fewer base words than its own.
+  const bJ2 = P([B('b0', 'action', 'Jde ke dveřím.'), B('b1', 'action', 'Karel otevírá okno dokořán.')]);
+  const xJ2 = P([B('b0', 'action', 'Jde ke dveřím.'), B('x44', 'action', 'Marie a Jana tančí.Karel otevírá okno dokořán.')]);
+  const yJ2 = P([B('b0', 'action', 'Jde ke dveřím.Karel otevírá dokořán.')]);
+  again('#110: joined into a new element vs into the previous one, merged again: unchanged', bJ2, xJ2, yJ2, ['b0:Jde ke dveřím.', 'x44:Marie a Jana tančí.Karel otevírá dokořán.']);
+  // #110 as reported: one side joined b1 into a new element, the other into a part split off b0.
+  const b110 = P([B('b0', 'action', 'Áčko. Béčko. Céčko.'), B('b1', 'action', 'Dé jde ven.')]);
+  const x110 = P([B('b0', 'action', 'Áčko. Béčko. Céčko.'), B('x1', 'action', 'Gé hraje. Dé jde ven.')]);
+  const y110 = P([B('b0', 'action', 'Áčko. Béčko. '), B('y1', 'action', 'Céčko.Dé jde ven.')]);
+  again('#110: joined into different new elements: its text once, merged again unchanged', b110, x110, y110, ['b0:Áčko. Béčko. ', 'y1:Céčko.', 'x1:Gé hraje. Dé jde ven.']);
+  // An empty element typed between split parts (fuzz seed 87): kept where it was.
+  // #109: white space at a seam merged again stays as it is.
+  // … text added at the end of an element on one side, the next one glued to it on the other.
+  const b109 = P([B('b0', 'action', 'Alfa beta. Gama delta.'), B('b1', 'action', 'Ema má. Mísu.')]);
+  again('#109: text added at the end, the next element glued to it: merged again, no space added', b109, P([B('b0', 'action', 'Alfa beta. Gama delta. Nové slovo.'), B('b1', 'action', 'Ema má. Mísu.')]), P([B('b0', 'action', 'Alfa beta. Gama delta.Ema má. Mísu.')]), ['b0:Alfa beta. Gama delta. Nové slovo.Ema má. Mísu.']);
+  // … text added at the start of the next element on one side, glued to the previous on the other.
+  again('#109: text added at the start, glued to the previous element: merged again, no space added', b109, P([B('b0', 'action', 'Alfa beta. Gama delta.'), B('b1', 'action', 'Nové slovo. Ema má. Mísu.')]), P([B('b0', 'action', 'Alfa beta. Gama delta.Ema má. Mísu.')]), ['b0:Alfa beta. Gama delta.Nové slovo. Ema má. Mísu.']);
+  // … split at different places, the part between deleted on one side: its border gone, its space too.
+  const b109s = P([B('b0', 'action', 'Alfa beta. Gama delta věta.'), B('b1', 'action', 'Ema má.')]);
+  again('#109: split at different places, the part between deleted: no space left at the end', b109s, P([B('b0', 'action', 'Alfa beta.'), B('x1', 'action', 'delta věta.'), B('b1', 'action', 'Ema má.')]), P([B('b0', 'action', 'Alfa beta. '), B('y1', 'action', 'Gama delta věta.'), B('b1', 'action', 'Ema má.')]), ['b0:Alfa beta.', 'x1:delta věta.', 'b1:Ema má.']);
+  again('an empty element between split parts: kept in place, merged again unchanged',bP, P([sA, oHead, B('xe', 'action', ''), B('x2', 'action', 'Pak vstane a odejde.'), sZ]), yEdit, ['a:INT. DŮM - DEN', 'o:Petr sedí u okna. ', 'xe:', 'x2:Pak vstane rychle a odejde.', 'z:EXT. ULICE - NOC']);
   // Both joined, one deleted the sentence before the seam and glued the words: its edit, no conflict.
   const xGlue = clone(bSeam);
   xGlue.blocks = [B('s1', 'action', 'Jde.Pak vstane. Odejde.')];
@@ -979,10 +1007,9 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
       checked++;
       if (JSON.stringify(texts(m.project)) !== JSON.stringify(texts(m2.project))) asym++;
     }
-    // Merged again (the result as either side; without a conflict also with the other side local).
-    // (White space alone may still change at a split / glued seam – a known limit, see the follow-up
-    // issue of #107 / #108; words never.)
-    const T = (q: Project) => JSON.stringify(texts(q).map((t) => t.replace(/\s+/g, '')));
+    // Merged again (the result as either side; without a conflict also with the other side local):
+    // nothing changes, white space neither (#109).
+    const T = (q: Project) => JSON.stringify(texts(q));
     const agains = [merge3(b, m.project, x), merge3(b, m.project, y)];
     if (!keptOnly && !m.report.total && !m2.report.total) agains.push(merge3(b, x, m.project), merge3(b, y, m.project));
     if (agains.some((g) => T(g.project) !== T(m.project) || g.report.found.length)) idem++;
