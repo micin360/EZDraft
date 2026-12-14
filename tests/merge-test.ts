@@ -788,6 +788,33 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   yOwn.blocks.splice(1, 1, B('y6', 'action', 'Marie se usmála.'));
   const rOwn = run(bOwn, xOwn, yOwn);
   eq('both deleted, each typed its own text sharing a word: both kept, no conflict', [[...rOwn.t].sort(), rOwn.rec], [['a:Úvod.', 'x5:Karel se vrátil.', 'y6:Marie se usmála.'], []]);
+  // G4: both deleted an element in the middle and kept the same part: once.
+  const aMid = B('a', 'scene', 'INT. DŮM - DEN'); // another type before: not a region of `a`
+  const zMid = B('z', 'action', 'Další.');
+  const bMid = P([aMid, B('o', 'action', 'Hlava věta. Pak tělo. Konec bloku.'), zMid]);
+  const xMid = P([aMid, B('x5', 'action', 'Pak tělo. Konec bloku.'), zMid]);
+  const yMid = P([aMid, B('y6', 'action', 'Pak tělo navíc. Konec bloku.'), zMid]);
+  both('both deleted an element in the middle, the same part kept: once', bMid, xMid, yMid, ['a:INT. DŮM - DEN', 'x5:Pak tělo navíc. Konec bloku.', 'z:Další.']);
+  // … one kept a part before the common one, the other deleted it (A15): the common one stays.
+  const bAbc = P([aMid, B('o', 'action', 'Áčko. Béčko. Céčko.'), zMid]);
+  const xAbc = P([aMid, B('x1', 'action', 'Béčko.'), B('x2', 'action', 'Céčko.'), zMid]);
+  const yAbc = P([aMid, B('y2', 'action', 'Céčko.'), zMid]);
+  both('both deleted, one kept a part the other deleted before the common one', bAbc, xAbc, yAbc, ['a:INT. DŮM - DEN', 'x2:Céčko.', 'z:Další.'], ['x1=Béčko.']);
+  // … one kept two parts in one element, the other only the second: the second once, the first recorded.
+  const xBc = P([aMid, B('x1', 'action', 'Béčko. Céčko.'), zMid]);
+  const yC = P([aMid, B('y1', 'action', 'Céčko.'), zMid]);
+  const rBc = run(bAbc, xBc, yC);
+  eq('both deleted, parts overlapping: no word twice', [rBc.t, rBc.rec.length], [['a:INT. DŮM - DEN', 'y1:Céčko.', 'z:Další.'], 1]);
+  // … a new text of its own between the parts on one side: not certain – as before, nothing recorded.
+  const xOwnMid = P([aMid, B('x1', 'action', 'Pak tělo.'), B('xf', 'action', 'Úplně jiný nový text.'), B('x2', 'action', 'Konec bloku.'), zMid]);
+  const yTwo = P([aMid, B('y1', 'action', 'Pak tělo navíc.'), B('y2', 'action', 'Konec bloku.'), zMid]);
+  const rOwnMid = run(bMid, xOwnMid, yTwo);
+  eq('both deleted, a new text of its own between the parts: nothing recorded as deleted', [rOwnMid.rec, rOwnMid.t.includes('x2:Konec bloku.')], [[], true]);
+  eq('… the new text stays between its side\'s parts', rOwnMid.t.indexOf('x1:Pak tělo.') < rOwnMid.t.indexOf('xf:Úplně jiný nový text.') && rOwnMid.t.indexOf('xf:Úplně jiný nový text.') < rOwnMid.t.indexOf('x2:Konec bloku.'), true);
+  // Both joined, one deleted the sentence before the seam and glued the words: its edit, no conflict.
+  const xGlue = clone(bSeam);
+  xGlue.blocks = [B('s1', 'action', 'Jde.Pak vstane. Odejde.')];
+  both('both joined, one deleted the sentence before the seam and glued', bSeam, xGlue, xSeam, ['s1:Jde.Pak vstane. Odejde.']);
   // J1: a note on the joined element points to the element it was joined into.
   const bk = P([B('a1', 'action', 'Jde.'), B('a2', 'action', 'Sedne.')]);
   const xk = clone(bk);

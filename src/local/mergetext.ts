@@ -264,14 +264,15 @@ function resolve(b: string, l: string, r: string): string | { l: string; r: stri
       return false;
     });
   };
-  // (Both only deleted: not this rule – the result would depend on which side is local.)
+  // (Both deleted the same words only: not this rule – the result would depend on which side is local.)
   const rd = onlyDeleted(r);
   const ld = onlyDeleted(l);
-  if (rd && !ld) {
+  const same = !!rd && !!ld && [...rd].sort().join("\u0000") === [...ld].sort().join("\u0000");
+  if (rd && !same) {
     const lw = new Set(wordsOf(l));
     if (rd.every((t) => !lw.has(t))) return l;
   }
-  if (ld && !rd) {
+  if (ld && !same) {
     const rw = new Set(wordsOf(r));
     if (ld.every((t) => !rw.has(t))) return r;
   }

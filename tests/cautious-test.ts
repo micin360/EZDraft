@@ -545,6 +545,8 @@ eq('mergeText: conflict flag', [mergeText('Jde.', 'Šel.', 'Běží.').conflict,
   same('again: both typed the same, one with a marker – the marker stays at its sentence', reb, rem, rex, rem);
   same('again: only a marker differs where both deleted – it stays at its sentence', 'qaacg. qaach qaaci.', 'qaaco qaacg. ⟦druhá verze: qaacp qaacg.⟧ qaaci.', 'qaaco qaacg. qaaci.', 'qaaco qaacg. ⟦druhá verze: qaacp qaacg.⟧ qaaci.');
   same('both deleted a word, one typed another there: no conflict, the typed word', 'Jde. Sedne ', 'Jde.  Lehne', 'Jde. ', 'Jde.  Lehne');
+  same('both only deleted, one deleted more: that side (the same edits plus more)', 'A B C D', 'A D', 'A C D', 'A D');
+  eq('a side that only deleted words but carries a marker: the marker stays, a conflict', [mergeText('A je. B je', 'A je. Cvičí', 'A je. ⟦druhá verze: X.⟧').text.includes('X.'), mergeText('A je. B je', 'A je. ⟦druhá verze: X.⟧', 'A je. Cvičí').text.includes('X.')], [true, true]);
   eq('… a word one side kept, the other replaced: a conflict as before', [mergeText('Jde. Sedne.', 'Jde. Lehne.', 'Jde. Sedne si.').conflict, mergeText('Jde. Sedne.', 'Jde. Sedne si.', 'Jde. Lehne.').conflict], [true, true]);
   eq('order: a new conflict keeps the local version (D-063)', [mergeText('Šel domů.', 'Jde pryč domů.', 'Šel rychle domů.').text, mergeText('Šel domů.', 'Šel rychle domů.', 'Jde pryč domů.').text], [
     'Jde pryč domů. ⟦druhá verze: Šel rychle domů.⟧',

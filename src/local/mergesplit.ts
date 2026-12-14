@@ -280,9 +280,10 @@ function keptWord(c: Chain, region: string[], lo: number, hi: number): boolean {
 /**
  * The white space a side put where a border of the base was (it joined there). When the last word
  * before the border is not found as it was (changed or deleted) but the first one after it is: the
- * white space before that one (none when something is glued to it); else null (not known – glued).
+ * white space before that one (none when something is glued to it), not `sure` – the side edited the
+ * seam; else null (not known – glued, or nothing of the side before it).
  */
-function joinSpace(c: Chain, region: string[], at: number): string | null {
+function joinSpace(c: Chain, region: string[], at: number): { ws: string; sure: boolean } | null {
   const h = headOf(region, at);
   if (h >= 0 && c.m[h] < 0) {
     let i = at;
@@ -292,12 +293,12 @@ function joinSpace(c: Chain, region: string[], at: number): string | null {
     let j = c.m[i] - 1;
     for (; j >= 0 && WS.test(c.joined[j]); j--) ws = c.joined[j] + ws;
     // Nothing of the side before it (it deleted all of the text before the seam): not known.
-    return j < 0 || c.joined[j] === SEP ? null : ws;
+    return j < 0 || c.joined[j] === SEP ? null : { ws, sure: false };
   }
   const p = h >= 0 ? c.m[h] : -1;
   let ws = '';
   for (let j = p + 1; j < c.joined.length && WS.test(c.joined[j]); j++) ws += c.joined[j];
-  return ws;
+  return { ws, sure: true };
 }
 
 /** A cut of the merge: where in the region, and the element each side starts there. */
@@ -371,10 +372,27 @@ function planRegion(i: number, base: Project, local: Project, remote: Project, B
     const rids = new Set(cr.blocks.map((b) => b.id));
     if (newL.some((b) => R.has(b.id) && !rids.has(b.id)) || newR.some((b) => L.has(b.id) && !lids.has(b.id))) continue;
     const plan = mergeCuts(o, members, region, starts, sepAt, cl, cr, B);
-    if (!plan) continue;
+    if (!plan || goneElsewhere(plan, ql.blocks, cl, qr.blocks, cr)) continue;
     return { region: plan, next: i + n };
   }
   return null;
+}
+
+/**
+ * A part one side deleted whole, but that side has a word of it in an element left out of its chain
+ * (after a new text of its own): the deletion is not certain.
+ */
+function goneElsewhere(plan: Region, ql: Block[], cl: Chain, qr: Block[], cr: Chain): boolean {
+  const left = (q: Block[], c: Chain) =>
+    new Set(q.filter((b) => !c.blocks.includes(b)).flatMap((b) => tokens(b.text).filter((t) => WORD.test(t))));
+  let wl: Set<string> | undefined;
+  let wr: Set<string> | undefined;
+  return plan.segs.some((s) => {
+    if (!s.gone) return false;
+    // `loser` is the side that kept the part: the other side deleted it.
+    const w = s.gone.loser === 'remote' ? (wl ??= left(ql, cl)) : (wr ??= left(qr, cr));
+    return tokens(s.base.text).some((t) => WORD.test(t) && w.has(t));
+  });
 }
 
 /** The cuts of both sides merged 3-way, and the parts between them. */
@@ -430,11 +448,12 @@ function mergeCuts(
     const at = starts.get(m.id)!;
     if (jl && jr) {
       // Both joined: the same space on both is the base's; different ones are each side's own. A side
-      // that did not keep the word before the seam says nothing about it: the other side's space.
-      const a = joinSpace(cl, region, at);
-      const b = joinSpace(cr, region, at);
-      wsAt.set(j, a === null ? (b ?? '') : b === null || a === b ? a : '');
-    } else wsAt.set(j, joinSpace(jl ? cl : cr, region, at) ?? '');
+      // that edited the seam (did not keep the word before it) decides only when the other did too.
+      const known = [joinSpace(cl, region, at), joinSpace(cr, region, at)].filter((x) => x !== null);
+      const sure = known.filter((x) => x.sure);
+      const use = sure.length ? sure : known;
+      wsAt.set(j, use.length === 1 || (use.length === 2 && use[0].ws === use[1].ws) ? use[0].ws : '');
+    } else wsAt.set(j, joinSpace(jl ? cl : cr, region, at)?.ws ?? '');
   });
   const segAt = [0, ...cuts.map((c) => c.at), region.length];
   const nseg = cuts.length + 1;
@@ -601,7 +620,9 @@ function deletedSplit(i: number, bl: Block[], p: Project, side: Side, B: Map<str
 
 /**
  * An element both sides deleted, each keeping split-off parts of it as new elements: the parts made at
- * the same place on both are one (A8 – never twice). Only when such a pair exists (else as before).
+ * the same place on both are one (A8 – never twice); a part only one side kept is deleted with a record
+ * (A15). Only for new elements mostly of its words, and never when a side has a word of a deleted part
+ * elsewhere there (else as before).
  */
 function bothDeletedSplit(i: number, base: Project, local: Project, remote: Project, B: Map<string, Block>): Region | null {
   const bl = base.blocks;
@@ -613,7 +634,7 @@ function bothDeletedSplit(i: number, base: Project, local: Project, remote: Proj
     const w = tokens(b.text).filter((t) => WORD.test(t));
     return 2 * w.filter((t) => own.has(t)).length >= w.length;
   };
-  const after = (p: Project): Block[] => {
+  const after = (p: Project): { out: Block[]; all: Block[] } => {
     const pos = posOf(p);
     let k = 0;
     for (let j = i - 1; j >= 0; j--) {
@@ -623,18 +644,22 @@ function bothDeletedSplit(i: number, base: Project, local: Project, remote: Proj
         break;
       }
     }
+    // `all`: every new element there, up to the next element of the base.
     const out: Block[] = [];
+    const all: Block[] = [];
+    let open = true;
     for (; k < p.blocks.length; k++) {
       const b = p.blocks[k];
       if (B.has(b.id)) break;
-      if (isBlank(b.text)) continue;
-      if (b.type !== o.type || !fromO(b)) break;
-      out.push(b);
+      all.push(b);
+      if (!open || isBlank(b.text)) continue;
+      if (b.type !== o.type || !fromO(b)) open = false;
+      else out.push(b);
     }
-    return out;
+    return { out, all };
   };
-  const nl = after(local);
-  const nr = after(remote);
+  const { out: nl, all: al } = after(local);
+  const { out: nr, all: ar } = after(remote);
   if (!nl.length || !nr.length) return null;
   const v: Block = { ...o, text: '' };
   const region = tokens(o.text);
@@ -643,7 +668,7 @@ function bothDeletedSplit(i: number, base: Project, local: Project, remote: Proj
   const cr = alignChain(region, starts, [v, ...nr], B);
   if (!cl || !cr || cl.blocks.length < 2 || cr.blocks.length < 2) return null;
   const plan = mergeCuts(v, [v], region, starts, [], cl, cr, B);
-  if (!plan || !plan.segs.some((x) => x.drop)) return null;
+  if (!plan || goneElsewhere(plan, al, cl, ar, cr)) return null;
   // The deleted element itself is not a part (both deleted it).
   const segs = plan.segs.slice(1);
   const first = segs.find((x) => !x.gone);
