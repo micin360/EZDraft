@@ -150,16 +150,24 @@ export class SyncQueue {
    * Adds a mutation. `coalesce`: replace older pending items of the same kind+target
    * (a full snapshot makes them obsolete – e.g. a Drive save). False = it could not be stored
    * (IndexedDB full / unavailable) – nothing was replaced.
+   * `guard`: runs first in the same transaction, which then also covers `docs` (D-095); false = nothing
+   * is added or replaced (enqueue returns false – the guard knows why), what it wrote stays.
    */
-  async enqueue(kind: QueueKind, key: string, payload: Uint8Array | string, coalesce = false, uid?: string): Promise<boolean> {
+  async enqueue(kind: QueueKind, key: string, payload: Uint8Array | string, coalesce = false, uid?: string, guard?: () => Promise<boolean>): Promise<boolean> {
     let ok = true;
     try {
-      await db.transaction('rw', db.sync_queue, async () => {
+      const add = async () => {
+        if (guard && !(await guard())) {
+          ok = false;
+          return;
+        }
         // The account's own older items (earlier versions' ones, of the account that takes them over,
         // go with its next delivery – the newest is uploaded, G4 C1, D-080).
         if (coalesce) await db.sync_queue.where('key').equals(key).and((i) => i.kind === kind && i.uid === uid).delete();
         await db.sync_queue.add({ kind, key, payload, timestamp: Date.now(), attempts: 0, ...(uid ? { uid } : {}) });
-      });
+      };
+      if (guard) await db.transaction('rw', db.sync_queue, db.docs, add);
+      else await db.transaction('rw', db.sync_queue, add);
     } catch {
       ok = false; // IndexedDB unavailable: the caller decides (a project file still has the change)
     }

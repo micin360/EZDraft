@@ -560,6 +560,15 @@ const store: ProjectStore = new ProjectStore({
     scheduleAutosave();
     showNotice('Neodeslané změny tohoto projektu byly v jiném okně zahozeny (soubor na Google Disku je poškozený). Obsah tu zůstal jako neuložený projekt – do souboru se nic nezapíše; uložte ho přes Soubor → Uložit jako, nebo ho zavřete.', 0);
   },
+  // A merge with Drive could not be shown (D-095): what is shown is an unsaved project now; the merged
+  // version goes to Drive (nothing of the other device is overwritten).
+  mergeFailed: (fileId) => {
+    state.dirty = true;
+    updateTitle();
+    applyReadOnly();
+    scheduleAutosave();
+    void offerMergeFailed(fileId);
+  },
 }, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
 
 // ------------------------------------------------------------------ project edited in another window (D-071)
@@ -597,7 +606,7 @@ async function workOnCopy() {
   if (!(await bibleView.confirmLeave())) return;
   // What was typed in the original goes into its file first (as when switching projects); a failed
   // save is said, never dropped quietly.
-  if (store.pending && !(await store.save()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
+  if (!(await store.flush()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
   // Still the same locked project (nothing else opened, not unlocked) meanwhile.
   if (cloud.canvasLock() !== 'account') return;
   const p = JSON.parse(JSON.stringify(currentProject())) as Project;
@@ -895,6 +904,20 @@ async function detachDamaged(fileId: string): Promise<boolean> {
   updateTitle();
   scheduleAutosave();
   return true;
+}
+
+/**
+ * A merge with Drive could not be shown (D-095): the window is an unsaved project now. Offered: open the
+ * project again from Drive (with the merge), or keep this version elsewhere (Save as), or later.
+ */
+async function offerMergeFailed(fileId: string) {
+  const name = store.name || 'Projekt';
+  const reopen = await ask(
+    `Změny z jiného zařízení se do projektu „${name}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nOtevřít projekt znovu z Google Disku (se sloučenými změnami)?`,
+    { ok: 'Otevřít znovu z Disku', cancel: 'Ne' },
+  );
+  if (reopen) return openFromDrive({ id: fileId, name: `${name}.aidraft.json`, modifiedTime: '' });
+  if (await ask('Uložit verzi z tohoto okna jinam (Soubor → Uložit jako)?', { ok: 'Uložit jako…', cancel: 'Později' })) await cmdSaveAs('local');
 }
 
 /** Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. */
@@ -1294,7 +1317,7 @@ async function beforeSwitch(): Promise<boolean> {
     if (!(await ask('Projekt není uložený. Opravdu ho chcete zavřít?'))) return false;
   }
   // The last changes could not be saved (e.g. device storage full): ask, as when closing the app.
-  if (store.pending && !(await store.save()) && !(await ask(`Poslední změny se nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`))) {
+  if (!(await store.flush()) && !(await ask(`Poslední změny se nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`))) {
     return false;
   }
   await cloud.leave();
@@ -1413,7 +1436,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       // Own copy of a colleague's shared project: leave the session, continue with the copy.
       await cloud.leave();
       delete state.project.share;
-    } else if (store.pending) await store.save();
+    } else await store.flush();
     // Another project opened while saving as: it is never bound to this copy (F8).
     const still = attempts.stillFn();
     const ok = target === 'drive' ? await store.saveAsDrive(still) : await store.saveAsLocal(still);
@@ -1435,7 +1458,7 @@ async function cmdRename() {
   const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old);
   if (!name || sanitizeName(name) === old) return;
   try {
-    if (store.pending) await store.save();
+    await store.flush();
     await store.rename(name);
     // The title page follows the project name when it was empty or the same.
     if (!state.project.meta.title.trim() || state.project.meta.title.trim() === old) state.project.meta.title = store.name;
@@ -2148,7 +2171,7 @@ if (isTauri()) {
         return;
       }
       // Finish the autosave before closing.
-      if (store.pending && !(await store.save()) && !(await ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) {
+      if (!(await store.flush()) && !(await ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) {
         e.preventDefault();
         return;
       }

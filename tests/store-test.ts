@@ -2017,14 +2017,17 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     if (failK) throw new Error('Disk nedostupný');
     return ioK.upload(id, c);
   } };
-  await syncQueue.enqueue('drive-save', 'dK1b', JSON.stringify(mineP), true);
+  // (with an own change too: a snapshot that differs from Drive only in its revision is not uploaded, #34)
+  const mineB = JSON.parse(JSON.stringify(mineP)) as Project;
+  mineB.blocks.push({ id: 'k1b', type: 'action', text: 'Moje.' });
+  await syncQueue.enqueue('drive-save', 'dK1b', JSON.stringify(mineB), true);
   connectivity.report(false);
-  const err = await deliverDriveSnapshot('dK1b', JSON.stringify(mineP), ioK2).catch((e: unknown) => e);
+  const err = await deliverDriveSnapshot('dK1b', JSON.stringify(mineB), ioK2).catch((e: unknown) => e);
   failK = false;
   const pendingK = await outbox('dK1b');
   await deliverDriveSnapshot('dK1b', pendingK[pendingK.length - 1], { ...ioK2, version: async () => '3' });
   const lastK = JSON.parse(uploadsK[uploadsK.length - 1]) as Project;
-  eq('K1 Drive no base, upload failed, project not open: the retry uploads the joined list, device copy too', [err instanceof Error, lastK.mergeConflicts?.[0]?.state, (JSON.parse((await cached('dK1b'))!) as Project).mergeConflicts?.[0]?.state], [true, 'resolved', 'resolved']);
+  eq('K1 Drive no base, upload failed, project not open: the retry uploads the joined list, device copy too', [err instanceof Error, lastK.mergeConflicts?.find((c) => c.id === 'mck1d1')?.state, (JSON.parse((await cached('dK1b'))!) as Project).mergeConflicts?.find((c) => c.id === 'mck1d1')?.state, lastK.blocks.some((b) => b.id === 'k1b')], [true, 'resolved', 'resolved', true]);
   await syncQueue.discard('drive-save', 'dK1b');
 
   // … this device's list is newer (Drive adds nothing): uploaded as it is, nothing shown
@@ -3985,6 +3988,267 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   gate = null;
   eq('create: two windows – the second starts only after the first ends', [during, await p1, await p2, order], [['start Okna'], 'ok', 'ok', ['start Okna', 'end Okna', 'start Okna', 'end Okna']]);
   await deleteDocs('pending:drive:uT');
+}
+
+// #34 / D-095: nothing is lost between a save, a merge with Drive and switching projects.
+{
+  const has = (c: string | undefined, id: string) => !!c && (JSON.parse(c) as Project).blocks.some((b) => b.id === id);
+  const add = (p: Project, id: string): Project => ({ ...p, blocks: [...p.blocks, { id, type: 'action', text: `Text ${id}.` }] });
+  // The global queue's Drive handler (another test store's) stays out of these scenarios: each has its own queue.
+  syncQueue.register('drive-save', async () => {
+    throw new NotReady('test');
+  });
+  /** A queue whose enqueue can be held (a save then stops between its device copy and its outbox item). */
+  class HeldQueue extends SyncQueue {
+    hold: Promise<void> | null = null;
+    async enqueue(...a: Parameters<InstanceType<typeof SyncQueue>['enqueue']>) {
+      const h = this.hold;
+      this.hold = null;
+      if (h) await h;
+      return super.enqueue(a[0], a[1], a[2], a[3], a[4], a[5]);
+    }
+    /** Done with: its handler (another scenario's store) never delivers the next scenarios' items. */
+    retire() {
+      this.register('drive-save', async () => {
+        throw new NotReady('test');
+      });
+    }
+  }
+  function fakeDrive(content: string, version: string) {
+    const d = { content, version, uploads: [] as string[] };
+    const io = {
+      version: async () => d.version,
+      read: async () => d.content,
+      upload: async (_id: string, c: string) => {
+        d.uploads.push(c);
+        d.content = c;
+        d.version = String(Number(d.version) + 1);
+        return { version: d.version };
+      },
+      copy: async () => undefined,
+    };
+    return { d, io };
+  }
+  async function deliverAll(q: InstanceType<typeof SyncQueue>, id: string) {
+    connectivity.report(true);
+    for (let i = 0; i < 8; i++) {
+      await q.flush();
+      await wait(10);
+      if (!(await outbox(id)).length) break;
+    }
+    connectivity.report(false);
+  }
+  const base = projectNamed('Sloučení', 'Základ.');
+  const baseS = JSON.stringify(base);
+  const remote = JSON.stringify(add(base, 'r34'));
+  const mine = add(base, 'm34');
+
+  // ---- point 2: a change made while saving stays unsaved; flush saves it before switching
+  await openA();
+  let reached!: () => void;
+  let release!: () => void;
+  let atWrite = new Promise<void>((r) => (reached = r));
+  writeGate = { when: (_p, t) => t.includes('x34'), reached, release: new Promise<void>((r) => (release = r)) };
+  open = add(open, 'x34');
+  store.changed();
+  let s = store.save();
+  await atWrite;
+  open = add(open, 'y34');
+  store.changed();
+  release();
+  await s;
+  eq('#34 local: a change made while saving keeps the project unsaved', store.pending, true);
+  eq('#34 local: flush before switching writes it into the file', [await store.flush(), has(files.get(pathOf('Alfa')), 'y34'), store.pending], [true, true, false]);
+  // flush during a running save: waits for it, then saves what came meanwhile
+  atWrite = new Promise<void>((r) => (reached = r));
+  writeGate = { when: (_p, t) => t.includes('x35'), reached, release: new Promise<void>((r) => (release = r)) };
+  open = add(open, 'x35');
+  store.changed();
+  s = store.save();
+  await atWrite;
+  const f = store.flush();
+  open = add(open, 'y35');
+  store.changed();
+  release();
+  eq('#34 local: flush during a save saves the change made meanwhile too', [await f, await s, has(files.get(pathOf('Alfa')), 'y35'), store.pending], [true, true, true, false]);
+  open = add(open, 'z35');
+  store.changed();
+  eq('#34 local: a save with no change meanwhile leaves the project saved', [await store.save(), store.pending], [true, false]);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  eq('#34: flush of a project in memory has nothing to do', await store.flush(), true);
+
+  // ---- point 2 on Drive: the change made while queuing is queued by flush (offline, no network wait)
+  {
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { io } = fakeDrive(baseS, '1');
+    let shown: Project = base;
+    const st = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged() {} }, io, { queue: q });
+    st.set({ kind: 'drive', fileId: 'd34p', folderId: null }, 'Sloučení');
+    let go!: () => void;
+    q.hold = new Promise<void>((r) => (go = r));
+    shown = add(shown, 'x36');
+    st.changed();
+    const sv = st.save();
+    await wait(5);
+    shown = add(shown, 'y36');
+    st.changed();
+    go();
+    await sv;
+    eq('#34 Drive: a change made while queuing keeps the project unsaved', st.pending, true);
+    const t0 = Date.now();
+    eq('#34 Drive: flush queues it (device copy too) without waiting for the network', [await st.flush(), has((await outbox('d34p')).pop(), 'y36'), has(await cached('d34p'), 'y36'), Date.now() - t0 < 1000], [true, true, true, true]);
+    st.set({ kind: 'memory' }, 'x');
+    q.retire();
+    await q.discard('drive-save', 'd34p');
+  }
+
+  // ---- point 1: after a shown merge Drive gets one upload; typed meanwhile is uploaded
+  for (const typed of [false, true]) {
+    const id = typed ? 'd34b' : 'd34a';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { d, io } = fakeDrive(remote, '2');
+    let shown: Project = mine;
+    const st = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged(_s, m) { shown = typed ? add(m, 't34') : m; } }, io, { queue: q });
+    st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
+    await putDoc({ key: `base:drive:uT:${id}`, content: baseS, version: '1' });
+    await q.enqueue('drive-save', id, JSON.stringify(mine), true, 'uT');
+    await deliverAll(q, id);
+    const b = await getDoc(`base:drive:uT:${id}`);
+    if (!typed) {
+      eq('#34 Drive: after a shown merge one upload with both changes, outbox empty', [d.uploads.length, has(d.content, 'r34'), has(d.content, 'm34'), await outbox(id)], [1, true, true, []]);
+      eq('#34 Drive: the skipped upload leaves the base as Drive has it, the device copy = base', [b?.version, b?.content === d.content, (await cached(id)) === d.content], [d.version, true, true]);
+    } else {
+      eq('#34 Drive: typed between the merge and the save is uploaded (twice in all)', [d.uploads.length, has(d.content, 't34'), has(d.content, 'r34'), await outbox(id)], [2, true, true, []]);
+    }
+    st.set({ kind: 'memory' }, 'x');
+    q.retire();
+  }
+
+  // ---- point 0: a save that took its content before a merge was recorded never replaces it
+  {
+    const id = 'd34c';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { io } = fakeDrive(remote, '2');
+    let shown: Project = mine;
+    const st = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged() {} }, io, { queue: q });
+    st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
+    await q.enqueue('drive-save', id, JSON.stringify(mine), true, 'uT');
+    await st.save(); // this window's own item (it knows it queued it)
+    let go!: () => void;
+    q.hold = new Promise<void>((r) => (go = r));
+    shown = add(shown, 's34');
+    const sv = st.save(); // its content (without the merge) and device copy are written, the item waits
+    await wait(5);
+    // Meanwhile a merge is recorded (as recordDriveMerge: device copy + newest item) and shown.
+    const merged = JSON.stringify(add(add(mine, 'r34'), 's34'));
+    await db.sync_queue.add({ kind: 'drive-save', key: id, payload: merged, timestamp: Date.now(), attempts: 0, uid: 'uT' });
+    await putDoc({ key: `cache:drive:uT:${id}`, content: merged });
+    shown = JSON.parse(merged) as Project;
+    go();
+    await sv;
+    await st.flush();
+    const last = (await outbox(id)).pop();
+    eq('#34 K0: a save from before a recorded merge is never queued over it – saved again with what is shown', [has(last, 'r34'), has(last, 's34'), has(await cached(id), 'r34')], [true, true, true]);
+    st.set({ kind: 'memory' }, 'x');
+    q.retire();
+    await q.discard('drive-save', id);
+  }
+
+  // ---- point 4: the merge can't be shown – detached at once, the merge reaches Drive, nothing goes over it
+  {
+    const id = 'd34d';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { d, io } = fakeDrive(remote, '2');
+    let shown: Project = mine;
+    let failed = 0;
+    let st!: InstanceType<typeof ProjectStore>;
+    let during: Promise<boolean> | null = null;
+    st = new ProjectStore(
+      {
+        project: () => shown,
+        changed() {},
+        setRev(rev) { shown.rev = rev; },
+        applyMerged() {
+          // A save starts right before the failure (its content is the one without the merge).
+          shown = add(shown, 'w34');
+          during = st.save();
+          throw new Error('zobrazení selhalo');
+        },
+        mergeFailed: () => void failed++,
+      },
+      io,
+      { queue: q },
+    );
+    st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
+    await putDoc({ key: `base:drive:uT:${id}`, content: baseS, version: '1' });
+    await q.enqueue('drive-save', id, JSON.stringify(mine), true, 'uT');
+    await deliverAll(q, id);
+    await (during as Promise<boolean> | null);
+    eq('#34 merge not shown: detached as unsaved, told once, the merge on Drive, outbox empty', [st.loc.kind, failed, has(d.content, 'r34'), has(d.content, 'm34'), await outbox(id)], ['memory', 1, true, true, []]);
+    eq('#34 merge not shown: the save running then queued nothing, the device copy has the merge', [has(await cached(id), 'r34'), has(await cached(id), 'w34')], [true, false]);
+    const n = d.uploads.length;
+    shown = add(shown, 'v34');
+    st.changed();
+    await st.save();
+    await deliverAll(q, id);
+    eq('#34 merge not shown: a later edit never reaches the file on Drive', [d.uploads.length, has(d.content, 'r34'), await outbox(id)], [n, true, []]);
+    q.retire();
+  }
+
+  // ---- point 5b: a save whose outbox write failed survives the delivery of an older one (base newer than its copy)
+  {
+    const id = 'd34e';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { d, io } = fakeDrive(baseS, '1');
+    let shown: Project = base;
+    const st = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged(_s, m) { shown = m; } }, io, { queue: q });
+    st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
+    await putDoc({ key: `base:drive:uT:${id}`, content: baseS, version: '1' });
+    shown = add(shown, 'a34');
+    await st.save();
+    const addFn = db.sync_queue.add;
+    (db.sync_queue as unknown as { add: unknown }).add = () => Promise.reject(new Error('QuotaExceededError'));
+    shown = add(shown, 'b34');
+    const okB = await st.save();
+    (db.sync_queue as unknown as { add: unknown }).add = addFn;
+    st.set({ kind: 'memory' }, 'x'); // the window closed (its retry timer gone)
+    await deliverAll(q, id);
+    eq('#34 lost save: not queued when saved, still reaches Drive after the older save was delivered', [okB, has(d.content, 'a34'), has(d.content, 'b34'), await outbox(id)], [false, true, true, []]);
+    shown = newProject();
+    const st2 = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged() {} }, { ...io, open: async () => ({ file: { name: 'Sloučení.aidraft.json', modifiedTime: new Date().toISOString(), version: d.version }, content: d.content, folderId: null }) }, { queue: q });
+    connectivity.report(true);
+    const got = await st2.openDrive(id, 'Sloučení');
+    connectivity.report(false);
+    eq('#34 lost save: opened online afterwards, it is there', has(got, 'b34'), true);
+    st2.set({ kind: 'memory' }, 'x');
+    q.retire();
+    await q.discard('drive-save', id);
+  }
+
+  // ---- point 6a: a conflict copy tried again takes the folder of an unfinished earlier attempt over
+  {
+    const { DriveTimeout } = await import('../src/cloud/drive');
+    const seen: { tag?: string; ids?: string }[] = [];
+    let fail = true;
+    const copyIo = {
+      version: async () => '7',
+      read: async () => JSON.stringify(add(projectNamed('Kopie', 'Jiná.'), 'c34')),
+      upload: async () => ({ version: '8' }),
+      copy: async (_n: string, _c: string, tag?: string, reuse?: { ids?: { folder: string; file: string }; onPending?: (ids: { folder: string; file: string }, sum: string) => unknown }) => {
+        seen.push({ tag, ids: reuse?.ids ? `${reuse.ids.folder}/${reuse.ids.file}` : undefined });
+        const ids = reuse?.ids ?? { folder: `f${seen.length}`, file: `g${seen.length}` };
+        await reuse?.onPending?.(ids, 'sum');
+        if (fail) throw new DriveTimeout(1000);
+        return { name: 'Kopie (konflikt)' };
+      },
+    };
+    const mineC = JSON.stringify(add(projectNamed('Kopie', 'Moje.'), 'k34'));
+    // No base: the version on Drive is kept as a conflict copy first (it fails after its folder was made).
+    await deliverDriveSnapshot('d34f', mineC, copyIo).catch(() => undefined);
+    fail = false;
+    await deliverDriveSnapshot('d34f', mineC, { ...copyIo, version: async () => '9' });
+    eq('#34 conflict copy: a later attempt (another version) reuses the unfinished attempt\'s IDs, then forgets them', [seen.map((x) => x.ids ?? 'new'), seen.map((x) => x.tag), (await getDoc('pcopy:drive:uT:d34f')) ?? null], [['new', 'f1/g1'], ['d34f@7', 'd34f@9'], null]);
+  }
 }
 
 eq('no network request was made', network, 0);
