@@ -772,6 +772,22 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const yBoth = clone(bSeam);
   yBoth.blocks = [B('s1', 'action', 'Jde. Potom vstane. Odejde.')];
   both('both joined, the words at the seam changed on one side', bSeam, xSeam, yBoth, ['s1:Jde. Potom vstane. Odejde.']);
+  // Both joined, one deleted all the text before the seam: it says nothing about the space (G4).
+  const bLead = P([B('s1', 'action', 'Sedne.'), B('s2', 'action', 'Pak vstane.')]);
+  const xLead = clone(bLead);
+  xLead.blocks = [B('s1', 'action', 'Pak vstane.')];
+  const yLead = clone(bLead);
+  yLead.blocks = [B('s1', 'action', 'Sedne. Pak vstane.')];
+  both('both joined, all the text before the seam deleted on one side', bLead, xLead, yLead, ['s1:Pak vstane.']);
+  // Both deleted an element and each typed its own new text sharing a word with it: two elements,
+  // never one with a conflict (G4).
+  const bOwn = P([B('a', 'action', 'Úvod.'), B('o', 'action', 'Petr se zvedl.')]);
+  const xOwn = clone(bOwn);
+  xOwn.blocks.splice(1, 1, B('x5', 'action', 'Karel se vrátil.'));
+  const yOwn = clone(bOwn);
+  yOwn.blocks.splice(1, 1, B('y6', 'action', 'Marie se usmála.'));
+  const rOwn = run(bOwn, xOwn, yOwn);
+  eq('both deleted, each typed its own text sharing a word: both kept, no conflict', [[...rOwn.t].sort(), rOwn.rec], [['a:Úvod.', 'x5:Karel se vrátil.', 'y6:Marie se usmála.'], []]);
   // J1: a note on the joined element points to the element it was joined into.
   const bk = P([B('a1', 'action', 'Jde.'), B('a2', 'action', 'Sedne.')]);
   const xk = clone(bk);

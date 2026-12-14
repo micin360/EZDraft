@@ -289,8 +289,10 @@ function joinSpace(c: Chain, region: string[], at: number): string | null {
     while (i < region.length && WS.test(region[i])) i++;
     if (i >= region.length || c.m[i] < 0) return null;
     let ws = '';
-    for (let j = c.m[i] - 1; j >= 0 && WS.test(c.joined[j]); j--) ws = c.joined[j] + ws;
-    return ws;
+    let j = c.m[i] - 1;
+    for (; j >= 0 && WS.test(c.joined[j]); j--) ws = c.joined[j] + ws;
+    // Nothing of the side before it (it deleted all of the text before the seam): not known.
+    return j < 0 || c.joined[j] === SEP ? null : ws;
   }
   const p = h >= 0 ? c.m[h] : -1;
   let ws = '';
@@ -604,7 +606,13 @@ function deletedSplit(i: number, bl: Block[], p: Project, side: Side, B: Map<str
 function bothDeletedSplit(i: number, base: Project, local: Project, remote: Project, B: Map<string, Block>): Region | null {
   const bl = base.blocks;
   const o = bl[i];
-  // A side's new elements where `o` was: after the nearest earlier element of the base it has.
+  // A side's new elements where `o` was: after the nearest earlier element of the base it has. Only
+  // elements most of whose words are words of `o` (a new text that shares a word is not a part).
+  const own = new Set(tokens(o.text).filter((t) => WORD.test(t)));
+  const fromO = (b: Block) => {
+    const w = tokens(b.text).filter((t) => WORD.test(t));
+    return 2 * w.filter((t) => own.has(t)).length >= w.length;
+  };
   const after = (p: Project): Block[] => {
     const pos = posOf(p);
     let k = 0;
@@ -620,7 +628,7 @@ function bothDeletedSplit(i: number, base: Project, local: Project, remote: Proj
       const b = p.blocks[k];
       if (B.has(b.id)) break;
       if (isBlank(b.text)) continue;
-      if (b.type !== o.type) break;
+      if (b.type !== o.type || !fromO(b)) break;
       out.push(b);
     }
     return out;

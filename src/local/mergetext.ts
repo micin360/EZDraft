@@ -264,10 +264,17 @@ function resolve(b: string, l: string, r: string): string | { l: string; r: stri
       return false;
     });
   };
+  // (Both only deleted: not this rule – the result would depend on which side is local.)
   const rd = onlyDeleted(r);
-  if (rd && rd.every((t) => !wordsOf(l).includes(t))) return l;
   const ld = onlyDeleted(l);
-  if (ld && ld.every((t) => !wordsOf(r).includes(t))) return r;
+  if (rd && !ld) {
+    const lw = new Set(wordsOf(l));
+    if (rd.every((t) => !lw.has(t))) return l;
+  }
+  if (ld && !rd) {
+    const rw = new Set(wordsOf(r));
+    if (ld.every((t) => !rw.has(t))) return r;
+  }
   // The same edits on both sides, plus more on one side -> that side.
   const key = (h: { s: number; e: number; t: string[] }) => `${h.s}:${h.e}:${h.t.join('')}`;
   const fl = new Set(hunks(bt, tokens(l), 0, false).map(key));
