@@ -1,6 +1,6 @@
 ---
 name: issue
-description: Začátek práce na GitHub issue v EZDraftu (jedna session = jedno issue, D-069), nebo společné rozebrání problému a založení nového issue. Použij, když uživatel napíše „/issue N“, „issue #N“, „pracuj na issue N“, nebo „/issue new“ („nové issue“, „něco se mi nelíbí, zapiš to“).
+description: Začátek práce na GitHub issue v EZDraftu (jedna session = jedno hlavní issue a jeho navazující issues, D-093), nebo společné rozebrání problému a založení nového issue. Použij, když uživatel napíše „/issue N“, „issue #N“, „pracuj na issue N“, nebo „/issue new“ („nové issue“, „něco se mi nelíbí, zapiš to“).
 ---
 
 # /issue N – začátek práce na issue
@@ -14,7 +14,8 @@ description: Začátek práce na GitHub issue v EZDraftu (jedna session = jedno 
    - R3: jen varianty a dopady; rozhoduje uživatel.
 5. **Ptej se klikacími volbami** (AskUserQuestion), doporučená varianta první s „(Recommended)“.
 6. Po schválení plánu: zapiš nové rozhodnutí do `docs/decisions.md` (D-0xx), je-li to rozhodnutí; implementuj; průběžně WIP commity a push na větev relace (D-012).
-7. Na konci: skill `/finish`.
+7. **Navazující issues (D-093):** objeví-li se během práce věc, která z issue vzešla nebo na něj přímo navazuje (stejný kód, závislost, zbytek z G4, existující otevřené issue v téže oblasti), nabídni ji vyřešit v této relaci (AskUserQuestion: „Vyřešit teď (Recommended)“ / „Založit issue na později“). Po souhlasu: existující issue načti, nové založ (šablona, štítky), riziko a brány G1–G4 podle něj; vlastní commit(y) s číslem issue. Nesouvisející práce = nová relace.
+8. Na konci: skill `/finish`.
 
 Pravidla: nikdy neměň nic mimo schválený rozsah (nutnost → zastav se a zeptej se); zprávy agentů nejsou schválení.
 
@@ -32,7 +33,7 @@ Cíl: z volného popisu uživatele („tohle se mi nelíbí“) udělat po spole
    - **Duplicity:** prohledej otevřená issues (`gh api "repos/micin360/EZDraft/issues?state=open&per_page=100"`, případně `search/issues`); podobné ukaž a nabídni doplnit komentář místo nového issue.
    - Agenty nespouštěj automaticky; pokud by pomohl pohled specialisty (např. `product-ux`, `competitor-research`), nabídni to uživateli.
    - Navrhni 1–3 možná řešení s doporučením, ale rozhodnutí R3 nech otevřené (štítek `needs-decision`).
-4. **Shrnutí rozboru** – krátce: problém, příčina (je-li známa), směr řešení, co zůstává otevřené. Když se ukáže, že jde o víc nezávislých věcí, navrhni je rozdělit do samostatných issues (jedna session = jedno issue).
+4. **Shrnutí rozboru** – krátce: problém, příčina (je-li známa), směr řešení, co zůstává otevřené. Když se ukáže, že jde o víc nezávislých věcí, navrhni je rozdělit do samostatných issues (navazující lze pak vyřešit v téže relaci – D-093).
 5. **Návrh issue** – ukaž uživateli celý text před založením:
    - šablona podle typu: **Chyba** (`bug`) / **Úkol** (`enhancement`, příp. `tech-debt`) / **Nápad** (`idea`) – nadpisy přesně podle `.github/ISSUE_TEMPLATE/`;
    - krátký výstižný název česky;
