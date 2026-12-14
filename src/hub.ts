@@ -11,7 +11,15 @@ import type { DroppedVersion, LocalProject, NewProjectTarget, ProjectStore, Unse
 import { RecentFile, TemplateId, TEMPLATES } from './templates';
 import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
-import { sameBackups, type BackupDiscard, type BackupInfo } from './local/backup';
+import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, type BackupDiscard, type BackupInfo } from './local/backup';
+
+const RECENT_MIN = LEGACY_RECENT_MS / 60_000;
+/** „Zahodit“ that removed nothing: why (every result but 'done' – the compiler checks a new one is covered). */
+const DISCARD_MSG: Record<Exclude<BackupDiscard, 'done'>, string> = {
+  changed: 'Záloha se mezitím změnila nebo ji převzalo jiné okno – nic nebylo zahozeno.',
+  elsewhere: 'Soubor této zálohy se mezitím otevřel v jiném okně – nic nebylo zahozeno. Zavřete to okno, pak ji půjde zahodit.',
+  recent: `Záloha se změnila před méně než ${RECENT_MIN} minutami – okno, které ji zapisuje, možná ještě běží. Zahodit ji půjde ${RECENT_MIN} minut po poslední změně, stáhnout hned.`,
+};
 import { networkDirs } from './network';
 
 export interface HubHost {
@@ -553,8 +561,23 @@ export class ProjectsHub {
     const badges = h('div', 'hub-badges');
     if (b.elsewhere) badges.append(h('span', 'hub-badge elsewhere', 'Otevřeno v jiném okně'));
     else if (b.here) badges.append(h('span', 'hub-badge elsewhere', 'Otevřeno v tomto okně'));
+    // Outlined (information); amber only while its window may still run.
+    if (b.id === LEGACY_ID) badges.append(h('span', b.recent ? 'hub-badge elsewhere' : 'hub-badge', 'Ze starší verze'));
     if (b.unsaved) badges.append(h('span', 'hub-badge', 'Neuloženo'));
     if (badges.childElementCount) body.append(badges);
+    // The old single key: written without a lock, whether its window still runs can't be told (#103).
+    let legacy: HTMLElement | null = null;
+    if (b.id === LEGACY_ID) {
+      legacy = h(
+        'p',
+        'small hub-elsewhere',
+        b.recent
+          ? `Zapisuje ji starší verze aplikace a změnila se před méně než ${RECENT_MIN} minutami – to okno možná ještě běží. Před obnovením zavřete ostatní okna. Zahodit půjde ${RECENT_MIN} minut po poslední změně, stáhnout hned.`
+          : 'Zapisuje ji starší verze aplikace. Nedá se poznat, jestli to okno ještě běží – před obnovením nebo zahozením zavřete ostatní okna. Stáhnout jde hned.',
+      );
+      legacy.id = `${tid}-legacy`;
+      body.append(legacy);
+    }
     let hint: HTMLElement | null = null;
     if (b.elsewhere || b.here) {
       hint = h(
@@ -578,20 +601,20 @@ export class ProjectsHub {
     const restore = btn('btn primary', 'Obnovit', `Obnovit zálohu: ${title}`);
     const download = btn('btn', 'Stáhnout', `Stáhnout zálohu: ${title}`);
     const discard = btn('btn hub-discard', 'Zahodit', `Zahodit zálohu: ${title}`);
-    if (hint) restore.setAttribute('aria-describedby', hint.id);
-    if (b.elsewhere) {
-      discard.setAttribute('aria-disabled', 'true');
-      if (hint) discard.setAttribute('aria-describedby', hint.id);
-    }
+    const described = [hint?.id, legacy?.id].filter(Boolean).join(' ');
+    if (described) restore.setAttribute('aria-describedby', described);
+    const blocked = discardBlock(b);
+    if (blocked) discard.setAttribute('aria-disabled', 'true');
+    // The old single key's note concerns „Zahodit“ too (close the other windows first).
+    if (described && (blocked || legacy)) discard.setAttribute('aria-describedby', described);
     for (const x of [restore, download, discard]) x.disabled = this.backupBusy;
     restore.dataset.act = 'restore';
     download.dataset.act = 'download';
     discard.dataset.act = 'discard';
+    // The old single key: whether it changed lately is read again when clicked (an older tab may have
+    // written it since the card was drawn); changed lately = asked first (two copies of one project, #103).
     restore.addEventListener('click', () =>
-      void this.backupAction(b.id, 'restore', async () => {
-        const m = await this.host.restoreBackup(b.id);
-        if (m) this.backupMsg.set(b.id, m);
-      }),
+      b.recent ? this.confirmRestore(b, actions, restore) : b.id === LEGACY_ID ? void this.recheckRestore(b) : this.doRestore(b),
     );
     download.addEventListener('click', () =>
       void this.backupAction(b.id, 'download', async () => {
@@ -599,7 +622,7 @@ export class ProjectsHub {
         if (m) this.backupMsg.set(b.id, m);
       }),
     );
-    discard.addEventListener('click', () => (b.elsewhere ? void this.recheckDiscard(b) : this.confirmDiscard(b, actions)));
+    discard.addEventListener('click', () => (blocked ? void this.recheckDiscard(b) : this.confirmDiscard(b, actions)));
     actions.append(restore, download, discard);
     card.append(actions);
     return card;
@@ -811,13 +834,13 @@ export class ProjectsHub {
   }
 
   /** A destructive action asks in the card: the buttons replaced by the question, „Zpět“ focused (the safe choice). */
-  private confirmIn(actions: HTMLElement, from: HTMLButtonElement, id: string, question: string, label: string, yesDo: () => void, yesText = 'Zahodit') {
+  private confirmIn(actions: HTMLElement, from: HTMLButtonElement, id: string, question: string, label: string, yesDo: () => void, yesText = 'Zahodit', yesClass = 'btn hub-discard') {
     const ask = h('div', 'hub-backup-actions hub-backup-confirm');
     ask.setAttribute('role', 'group');
     const q = h('p', 'small hub-confirm-text', question);
     q.id = `${id}-q`;
     ask.setAttribute('aria-labelledby', q.id);
-    const yes = btn('btn hub-discard', yesText, label);
+    const yes = btn(yesClass, yesText, label);
     const back = btn('btn', 'Zpět');
     back.setAttribute('aria-describedby', q.id);
     back.addEventListener('click', () => {
@@ -910,8 +933,7 @@ export class ProjectsHub {
     yes.addEventListener('click', () =>
       void this.backupAction(b.id, 'discard', async () => {
         const r = await this.host.discardBackup(b.id, b.at);
-        if (r === 'changed') this.backupMsg.set(b.id, 'Záloha se mezitím změnila nebo ji převzalo jiné okno – nic nebylo zahozeno.');
-        else if (r === 'elsewhere') this.backupMsg.set(b.id, 'Soubor této zálohy se mezitím otevřel v jiném okně – nic nebylo zahozeno. Zavřete to okno, pak ji půjde zahodit.');
+        if (r !== 'done') this.backupMsg.set(b.id, DISCARD_MSG[r]);
       }),
     );
     ask.addEventListener('keydown', (e) => {
@@ -962,7 +984,58 @@ export class ProjectsHub {
     target?.focus();
   }
 
-  /** „Zahodit“ of a card whose file was open in another window: read again – still open: why; closed: the question (#67). */
+  private doRestore(b: BackupInfo) {
+    void this.backupAction(b.id, 'restore', async () => {
+      const m = await this.host.restoreBackup(b.id);
+      if (m) this.backupMsg.set(b.id, m);
+    });
+  }
+
+  /** „Obnovit“ of the old single key changed lately: asked in the card first (#103). */
+  private confirmRestore(b: BackupInfo, actions: HTMLElement, from: HTMLButtonElement) {
+    this.confirmIn(
+      actions,
+      from,
+      `bk-r-${b.id}`,
+      'Obnovit zálohu? Okno starší verze ji možná ještě zapisuje a projekt by pak byl otevřený dvakrát. Nejdřív zavřete ostatní okna.',
+      `Opravdu obnovit zálohu: ${b.title || 'Bez názvu'}`,
+      () => this.doRestore(b),
+      'Obnovit',
+      'btn primary', // not destructive: two copies of one project, nothing lost
+    );
+  }
+
+  /** „Obnovit“ of the old single key drawn as not recent: read again – changed lately since: the question; otherwise restored (#103). */
+  private async recheckRestore(b: BackupInfo) {
+    if (this.backupBusy) return;
+    this.backupBusy = true;
+    this.backupMsg.clear();
+    for (const x of Array.from(this.body.querySelectorAll<HTMLButtonElement>('.hub-backup .btn'))) x.disabled = true;
+    ++this.backupsGen;
+    const next = await this.host.backups().catch(() => null);
+    this.backupBusy = false;
+    if (!this.visible) return;
+    const now = next?.find((x) => x.id === b.id);
+    if (!next || !now?.recent) {
+      // Not recent (or not read: restoring decides under the backup's lock as before).
+      if (next) this.backups = next;
+      if (next && !now) {
+        this.renderLists();
+        this.focusBackup(b.id, 'restore', [b.id]);
+        return;
+      }
+      this.doRestore(now ?? b);
+      return;
+    }
+    this.backups = next;
+    this.renderLists();
+    const card = this.body.querySelector<HTMLElement>(`#bk-${now.id}`)?.closest('.hub-backup');
+    const actions = card?.querySelector<HTMLElement>('.hub-backup-actions');
+    const restore = card?.querySelector<HTMLButtonElement>('[data-act="restore"]');
+    if (actions && restore) this.confirmRestore(now, actions, restore);
+  }
+
+  /** „Zahodit“ of a card whose file was open in another window or whose old single key changed lately: read again – still so: why; otherwise the question (#67, #103). */
   private async recheckDiscard(b: BackupInfo) {
     if (this.backupBusy) return;
     this.backupBusy = true;
@@ -975,10 +1048,12 @@ export class ProjectsHub {
     if (next) this.backups = next;
     if (!this.visible) return;
     const now = this.backups.find((x) => x.id === b.id);
-    if (!next && now) this.backupMsg.set(b.id, 'Nepodařilo se ověřit, jestli je soubor pořád otevřený v jiném okně. Zkuste to znovu.');
-    else if (now?.elsewhere) this.backupMsg.set(b.id, 'Soubor je pořád otevřený v jiném okně. Zavřete to okno, pak půjde záloha zahodit.');
+    const block = now ? discardBlock(now) : null;
+    if (!next && now) this.backupMsg.set(b.id, b.elsewhere ? 'Nepodařilo se ověřit, jestli je soubor pořád otevřený v jiném okně. Zkuste to znovu.' : 'Nepodařilo se ověřit zálohu. Zkuste to znovu.');
+    else if (block === 'elsewhere') this.backupMsg.set(b.id, 'Soubor je pořád otevřený v jiném okně. Zavřete to okno, pak půjde záloha zahodit.');
+    else if (block === 'recent') this.backupMsg.set(b.id, DISCARD_MSG.recent);
     this.renderLists();
-    const actions = now && !now.elsewhere ? this.body.querySelector<HTMLElement>(`#bk-${now.id}`)?.closest('.hub-backup')?.querySelector<HTMLElement>('.hub-backup-actions') : null;
+    const actions = next && now && !block ? this.body.querySelector<HTMLElement>(`#bk-${now.id}`)?.closest('.hub-backup')?.querySelector<HTMLElement>('.hub-backup-actions') : null;
     if (now && actions) this.confirmDiscard(now, actions);
     else this.focusBackup(b.id, 'discard', ids);
   }
@@ -1005,6 +1080,8 @@ export class ProjectsHub {
       const keepAct = active?.dataset.act ?? 'restore';
       const ids = this.backups.map((x) => x.id);
       this.backups = next;
+      // „Changed lately“ said earlier: no longer true once the card isn't recent (#103).
+      for (const b of next) if (!b.recent && this.backupMsg.get(b.id) === DISCARD_MSG.recent) this.backupMsg.delete(b.id);
       if (sec && next.length) sec.replaceWith(this.backupSection());
       else if (sec) sec.remove();
       else if (next.length) lists?.prepend(this.backupSection());

@@ -85,7 +85,7 @@ Na zprávu agenta lze navázat (`SendMessage`) místo nového spuštění.
 
 ## Začátek a konec relace (GitHub issues, D-012, D-069)
 
-Platí pro každou relaci – cloudovou i lokální, na jakémkoli zařízení. **Jedna relace = jedno issue** (kontext konverzace se nezahlcuje).
+Platí pro každou relaci – cloudovou i lokální, na jakémkoli zařízení. **Jedna relace = jedno hlavní issue a jeho navazující issues** (D-093): v téže relaci lze vyřešit i issues, která z hlavního vzešla nebo na něj přímo navazují (stejný kód, závislost, zbytek z G4) – každé po souhlasu uživatele a s branami podle jeho rizika. Nesouvisející práce = nová relace (kontext konverzace se nezahlcuje).
 
 **Začátek** (skill `/issue N`; bez čísla issue nabídni `/backlog`; `/issue new` = společně rozebrat, co se uživateli nelíbí, a výsledek po souhlasu založit jako nové issue – bez změn kódu):
 1. Přečti výstup kontroly synchronizace (hook `sync-check.mjs`); když chybí, spusť `git fetch origin main` a `git status`.
@@ -93,7 +93,7 @@ Platí pro každou relaci – cloudovou i lokální, na jakémkoli zařízení. 
 3. Novou práci začni od aktuálního `origin/main` ve větvi `claude/…` (rozpracovanou větev z jiného zařízení převezmi z GitHubu).
 4. Načti issue (`gh api repos/micin360/EZDraft/issues/N` + komentáře) a jen rozhodnutí a soubory, na které odkazuje; `docs/status.md` krátce.
 
-**Konec** (skill `/finish`): testy a build, G4 (`/g4`), u UI `/browser`; commit a push větve; PR s „Closes #N“ (na pokyn uživatele) → zelené CI → slučuje uživatel; shrnutí do komentáře issue; otevřené zbytky jako nová issues (po souhlasu se seznamem); **archivace relace po pokynu uživatele**. Po sloučení na každém zařízení před další prací `git pull origin main`.
+**Konec** (skill `/finish`): testy a build, G4 (`/g4`), u UI `/browser`; commit a push větve; PR s „Closes #N“ pro hlavní i každé vyřešené navazující issue (na pokyn uživatele) → zelené CI → slučuje uživatel; shrnutí do komentáře každého vyřešeného issue; otevřené zbytky jako nová issues (po souhlasu se seznamem); **archivace relace po pokynu uživatele**. Po sloučení na každém zařízení před další prací `git pull origin main`.
 
 GitHub jen přes `gh api` (REST); `gh issue` / `gh pr` tu nefungují.
 
