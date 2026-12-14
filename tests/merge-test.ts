@@ -768,6 +768,10 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const ySeam = clone(bSeam);
   ySeam.blocks[0].text = 'Jde.';
   both('joined vs the sentence before the seam deleted', bSeam, xSeam, ySeam, ['s1:Jde. Pak vstane. Odejde.']);
+  // Both joined, one also changed the words on both sides of the seam: the other side's space.
+  const yBoth = clone(bSeam);
+  yBoth.blocks = [B('s1', 'action', 'Jde. Potom vstane. Odejde.')];
+  both('both joined, the words at the seam changed on one side', bSeam, xSeam, yBoth, ['s1:Jde. Potom vstane. Odejde.']);
   // J1: a note on the joined element points to the element it was joined into.
   const bk = P([B('a1', 'action', 'Jde.'), B('a2', 'action', 'Sedne.')]);
   const xk = clone(bk);
