@@ -1,4 +1,4 @@
-import { merge3, mergeJson, mergeText, sameContent, bumpRev } from '../src/local/merge';
+import { merge3, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
 import { stripMarkers } from '../src/conflicts';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 
@@ -490,6 +490,570 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   // __proto__ in data never changes the prototype of the result
   const m = mergeJson({ a: 1 }, JSON.parse('{"__proto__":{"p":1},"a":2}'), { a: 3 }) as Record<string, unknown>;
   eq('mergeJson: a "__proto__" key is ignored', [Object.getPrototypeOf(m) === Object.prototype, (m as { p?: number }).p, m.a], [true, undefined, 2]);
+}
+
+// ==================================================================== #32: split / joined elements
+{
+  const P = (bs: Block[]) => newProject(bs);
+  const run = (b: Project, l: Project, r: Project) => {
+    const m = merge3(b, l, r);
+    return { t: texts(m.project), rec: m.report.found.map((f) => `${f.place?.item}=${f.other}`), lost: m.report.lostBlocks, split: m.report.splitBlocks ?? 0, m };
+  };
+  // Both orders of the sides, the same result; merging the result again changes nothing.
+  const both = (name: string, b: Project, x: Project, y: Project, t: string[], rec: string[] = []) => {
+    const a = run(b, x, y);
+    const c = run(b, y, x);
+    eq(`${name}: X local`, [a.t, a.rec], [t, rec]);
+    eq(`${name}: Y local`, [c.t, c.rec], [t, rec]);
+    for (const [k, l, r] of [
+      ['M,X', a.m.project, x],
+      ['M,Y', a.m.project, y],
+      ['X,M', x, a.m.project],
+      ['Y,M', y, a.m.project],
+    ] as const) {
+      const again = run(b, l, r);
+      eq(`${name}: merged again (${k}) changes nothing`, [again.t, again.rec.length], [t, 0]);
+    }
+    return a;
+  };
+  const base = P([B('a1', 'action', 'Petr sedí u okna. Pak vstane a odejde.'), B('z', 'action', 'Konec.')]);
+  const split = (p: Project, head: string, id: string, tail: string, type: Block['type'] = 'action') => {
+    const q = clone(p);
+    q.blocks[0].text = head;
+    q.blocks.splice(1, 0, B(id, type, tail));
+    return q;
+  };
+  const edit = (p: Project, text: string) => {
+    const q = clone(p);
+    q.blocks[0].text = text;
+    return q;
+  };
+  const x = split(base, 'Petr sedí u okna.', 'a2', 'Pak vstane a odejde.');
+  // A1: the other side's edit of the end lands in the split-off element, once.
+  both('A1 split + end edited', base, x, edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.'), ['a1:Petr sedí u okna.', 'a2:Pak vstane a rychle odejde.', 'z:Konec.']);
+  // A2: the cursor after the space (white space at the end of a part is the splitting side's).
+  both('A2 split after the space', base, split(base, 'Petr sedí u okna. ', 'a2', 'Pak vstane a odejde.'), edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.'), [
+    'a1:Petr sedí u okna. ',
+    'a2:Pak vstane a rychle odejde.',
+    'z:Konec.',
+  ]);
+  // A3: split in the middle of a sentence.
+  const b3 = P([B('a1', 'action', 'Petr sedí u okna a čeká.')]);
+  const x3 = clone(b3);
+  x3.blocks[0].text = 'Petr sedí u ';
+  x3.blocks.push(B('a2', 'action', 'okna a čeká.'));
+  const y3 = clone(b3);
+  y3.blocks[0].text = 'Petr sedí u okna a netrpělivě čeká.';
+  both('A3 split mid-sentence', b3, x3, y3, ['a1:Petr sedí u ', 'a2:okna a netrpělivě čeká.']);
+  // A5 / A6: the start edited, both parts edited.
+  both('A5 split + start edited', base, x, edit(base, 'Petr tiše sedí u okna. Pak vstane a odejde.'), ['a1:Petr tiše sedí u okna.', 'a2:Pak vstane a odejde.', 'z:Konec.']);
+  both('A6 split + both parts edited', base, x, edit(base, 'Petr tiše sedí u okna. Pak vstane a rychle odejde.'), [
+    'a1:Petr tiše sedí u okna.',
+    'a2:Pak vstane a rychle odejde.',
+    'z:Konec.',
+  ]);
+  // A7: the split-off part edited at the same place differently on both sides: a marker there.
+  const x7 = split(base, 'Petr sedí u okna.', 'a2', 'Pak vstane a pomalu odejde.');
+  const r7 = run(base, x7, edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.'));
+  eq('A7 conflict in the split-off part: marker in it, one record there', [r7.t, r7.rec], [
+    ['a1:Petr sedí u okna.', 'a2:Pak vstane a pomalu odejde. ⟦druhá verze: Pak vstane a rychle odejde.⟧', 'z:Konec.'],
+    ['a2=Pak vstane a rychle odejde.'],
+  ]);
+  // A11: dialogue.
+  const bd = P([B('d1', 'dialogue', 'Ahoj. Jak se máš?')]);
+  const xd = clone(bd);
+  xd.blocks[0].text = 'Ahoj.';
+  xd.blocks.push(B('d2', 'dialogue', 'Jak se máš?'));
+  const yd = clone(bd);
+  yd.blocks[0].text = 'Ahoj. Jak se dnes máš?';
+  both('A11 dialogue', bd, xd, yd, ['d1:Ahoj.', 'd2:Jak se dnes máš?']);
+  // A12: the split-off element's type changed (Tab) on the splitting side: merged as before (not a
+  // part), nothing lost – the other side's edit in the element or its record.
+  const x12 = clone(xd);
+  x12.blocks[1].type = 'parenthetical';
+  const r12 = run(bd, x12, yd);
+  const all12 = JSON.stringify([r12.t, r12.m.project.mergeConflicts]);
+  eq('A12 split + type changed: the other side\'s edit kept somewhere', all12.includes('dnes'), true);
+  // A8: both split at the same place: one element (the smaller id), nothing twice, no record.
+  const b8 = P([B('a1', 'action', 'A1. A2.')]);
+  const x8 = clone(b8);
+  x8.blocks[0].text = 'A1.';
+  x8.blocks.push(B('x2', 'action', 'A2.'));
+  const y8 = clone(b8);
+  y8.blocks[0].text = 'A1.';
+  y8.blocks.push(B('y2', 'action', 'A2.'));
+  x8.notes = [{ id: 'n1', blockId: 'y2', start: 0, end: 2, quote: 'A2', text: 'pozn.' } as Project['notes'][number]];
+  y8.notes = [{ id: 'n2', blockId: 'y2', start: 0, end: 2, quote: 'A2', text: 'jiná' } as Project['notes'][number]];
+  const r8 = both('A8 both split at the same place', b8, x8, y8, ['a1:A1.', 'x2:A2.']);
+  eq('A8: a note on the dropped element points to the one that stays', r8.m.project.notes.map((n) => n.blockId).sort(), ['x2', 'x2']);
+  // A9: both split at other places: all cuts, in the order of the text.
+  const b9 = P([B('a1', 'action', 'A1. A2. A3.')]);
+  const x9 = clone(b9);
+  x9.blocks[0].text = 'A1.';
+  x9.blocks.push(B('x2', 'action', 'A2. A3.'));
+  const y9 = clone(b9);
+  y9.blocks[0].text = 'A1. A2.';
+  y9.blocks.push(B('y2', 'action', 'A3.'));
+  both('A9 both split at other places', b9, x9, y9, ['a1:A1.', 'x2:A2.', 'y2:A3.']);
+  // A10: split into three, the middle sentence edited on the other side.
+  const b10 = P([B('a1', 'action', 'S1. S2. S3.')]);
+  const x10 = clone(b10);
+  x10.blocks[0].text = 'S1.';
+  x10.blocks.push(B('a2', 'action', 'S2.'), B('a3', 'action', 'S3.'));
+  const y10 = clone(b10);
+  y10.blocks[0].text = 'S1. S2 upraveno. S3.';
+  both('A10 three parts, middle edited', b10, x10, y10, ['a1:S1.', 'a2:S2 upraveno.', 'a3:S3.']);
+  // A14: split on one side, the element deleted on the other: deleted, one record with the whole text.
+  const y14 = clone(base);
+  y14.blocks.splice(0, 1);
+  const r14 = run(base, x, y14);
+  const r14b = run(base, y14, x);
+  eq('A14 split vs deleted: both parts gone, one record (both orders)', [r14.t, r14.rec, r14b.t, r14b.rec], [
+    ['z:Konec.'],
+    ['a1=Petr sedí u okna. Pak odejde.'.replace('Pak odejde', 'Pak vstane a odejde')],
+    ['z:Konec.'],
+    ['a1=Petr sedí u okna. Pak vstane a odejde.'],
+  ]);
+  const n14 = mergeNotice('drive', r14.m.report.total, 0, { lostEdits: r14.m.report.lostEdits, lostBlocks: r14.lost, splitBlocks: r14.split });
+  eq('A14: the message says it was split (here), not edited', [n14.includes('který jste rozdělili'), n14.includes('upravili')], [true, false]);
+  eq('A14: the message for several', [2, 5].map((k) => mergeNotice('drive', k, 0, { lostEdits: k, lostBlocks: k, splitBlocks: k }).includes(`Text ${k} bloků, které jste rozdělili`)), [true, true]);
+  eq('A14: split + edited in one merge: both said', ['upravili', 'rozdělili'].map((w) => mergeNotice('drive', 3, 0, { lostEdits: 3, lostBlocks: 3, splitBlocks: 1 }).includes(w)), [true, true]);
+  // The split side's parts are all that is left: the script never empty (merged as before).
+  const b0 = P([B('a1', 'action', 'Jde. Sedne.')]);
+  const x0 = clone(b0);
+  x0.blocks = [B('a1', 'action', 'Jde.'), B('a2', 'action', 'Sedne.')];
+  const y0 = clone(b0);
+  y0.blocks = [];
+  eq('A14: the split parts are all that is left – kept (both orders)', [run(b0, x0, y0).t.length > 0, run(b0, y0, x0).t.length > 0], [true, true]);
+  const x14e = split(base, 'Petr sedí u okna.', 'a2', 'Pak vstane a rychle odejde.');
+  const r14e = run(base, x14e, y14);
+  eq('A14: split and edited -> named as edited', [r14e.rec, r14e.split, r14e.lost], [['a1=Petr sedí u okna. Pak vstane a rychle odejde.'], 0, 1]);
+  // A15: the second sentence deleted on the other side: the split-off part goes, with a record.
+  both('A15 split vs the end deleted', base, x, edit(base, 'Petr sedí u okna.'), ['a1:Petr sedí u okna.', 'z:Konec.'], ['a2=Pak vstane a odejde.']);
+  const r15 = run(base, x, edit(base, 'Petr sedí u okna.'));
+  eq('A15: local split -> counted as split only', [r15.lost, r15.split], [1, 1]);
+  // J1: joined on one side, the joined element edited on the other: the edit in the joined text.
+  const bj = P([B('a1', 'action', 'A.'), B('a2', 'action', 'B.')]);
+  const xj = clone(bj);
+  xj.blocks[0].text = 'A.B.';
+  xj.blocks.splice(1, 1);
+  const yj = clone(bj);
+  yj.blocks[1].text = 'B upraveno.';
+  both('J1 joined vs edited', bj, xj, yj, ['a1:A.B upraveno.']);
+  const xj2 = clone(xj);
+  xj2.blocks[0].text = 'A. B.';
+  both('J1 joined with a space', bj, xj2, yj, ['a1:A. B upraveno.']);
+  both('J2 joined vs start edited', bj, xj, (() => {
+    const q = clone(bj);
+    q.blocks[0].text = 'A upraveno.';
+    return q;
+  })(), ['a1:A upraveno.B.']);
+  const yj3 = clone(yj);
+  yj3.blocks[1].type = 'dialogue';
+  eq('J1: the other side changed the type -> as before (deleted, record)', run(bj, xj, yj3).rec, ['a2=B upraveno.']);
+  // Not a split: merged as before.
+  eq('A16a a copy of the end (the element unchanged) is not a split', run(base, (() => {
+    const q = clone(base);
+    q.blocks.splice(1, 0, B('c', 'action', 'Pak vstane a odejde.'));
+    return q;
+  })(), edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.')).t, ['a1:Petr sedí u okna. Pak vstane a rychle odejde.', 'c:Pak vstane a odejde.', 'z:Konec.']);
+  const r16b = run(base, edit(base, 'Petr sedí u okna.'), edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.'));
+  eq('A16b the end only deleted (no new element): a marker as before', r16b.rec.length, 1);
+  // An edit right at the cut: what is glued to the word before stays there, the rest goes with the
+  // next part (once, nothing lost).
+  both('an edit right at the cut', base, x, edit(base, 'Petr sedí u okna, pak vstane a odejde.'), ['a1:Petr sedí u okna,', 'a2:pak vstane a odejde.', 'z:Konec.']);
+  // Revision marks of a split-off element follow its merged text.
+  const xr = clone(x);
+  xr.revisions.marks.a2 = { m: [[0, 3, 'r1']] };
+  const rr = run(base, xr, edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.'));
+  eq('split-off element: its revision marks stay on its text', rr.m.project.revisions.marks.a2, { m: [[0, 3, 'r1']] });
+  // Joined without a space, the other side wrote a word at the end of the first element: never glued.
+  const bg = P([B('a1', 'action', 'Petr sedí.'), B('a2', 'action', 'Jana stojí.')]);
+  const xg = clone(bg);
+  xg.blocks = [B('a1', 'action', 'Petr sedí.Jana stojí.')];
+  const yg = clone(bg);
+  yg.blocks[0].text = 'Petr sedí. Pak';
+  both('a join without a space, a word typed at its end: two words never glue', bg, xg, yg, ['a1:Petr sedí. Pak Jana stojí.']);
+  // A new element that only shares a word with an element the side deleted is not a part of it.
+  const bn = P([B('c1', 'action', 'Společný začátek.'), B('c2', 'action', 'Druhý blok.'), B('c3', 'action', 'Třetí blok.')]);
+  const xn = clone(bn);
+  xn.blocks[1].text = 'Druhý blok, upravený na B.';
+  const yn = clone(bn);
+  yn.blocks = [B('c1', 'action', 'Společný začátek.'), B('ca', 'action', 'Nový blok od A.')];
+  const rn = run(bn, xn, yn);
+  eq('a new element sharing a word with a deleted one: not its part (deleted vs edited, recorded)', [rn.t, rn.rec, rn.lost], [['c1:Společný začátek.', 'ca:Nový blok od A.'], ['c2=Druhý blok, upravený na B.'], 1]);
+  // Split and joined with the next element on one side, deleted on the other: the script never empty.
+  const be = P([B('b0', 'action', 'Jde. Sedne.'), B('b1', 'action', 'Spí.')]);
+  const xe = clone(be);
+  xe.blocks = [B('b0', 'action', 'Jde.'), B('x1', 'action', 'Sedne.Spí.')];
+  const ye = clone(be);
+  ye.blocks.splice(0, 1);
+  const re = [run(be, xe, ye), run(be, ye, xe)];
+  eq('split + joined vs deleted: the script never empty, the joined text kept', re.map((r) => r.t.some((t) => t.includes('Spí.'))), [true, true]);
+  // … with more elements after it: the joined element's text (the other side kept it) stays visible.
+  const be2 = P([B('b0', 'action', 'Jde. Sedne.'), B('b1', 'action', 'Spí.'), B('z', 'scene', 'INT. BYT - NOC')]);
+  const xe2 = clone(be2);
+  xe2.blocks = [B('b0', 'action', 'Jde.'), B('x1', 'action', 'Sedne.Spí.'), B('z', 'scene', 'INT. BYT - NOC')];
+  const ye2 = clone(be2);
+  ye2.blocks.splice(0, 1);
+  eq('split + joined vs deleted: what the other side kept stays visible (both orders)', [run(be2, xe2, ye2), run(be2, ye2, xe2)].map((r) => r.t.some((t) => t.includes('Spí.'))), [true, true]);
+  // The other side's revision marks follow its edit into the split-off part (both orders).
+  const ym = edit(base, 'Petr sedí u okna. Pak vstane a rychle odejde.');
+  const at = ym.blocks[0].text.indexOf('rychle');
+  ym.revisions.marks.a1 = { m: [[at, at + 7, 'r1']] };
+  eq('revision marks of an edit move into the part it landed in (both orders)', [run(base, x, ym), run(base, ym, x)].map((r) => [r.m.project.revisions.marks.a1 ?? null, r.m.project.revisions.marks.a2]), [
+    [null, { m: [[13, 20, 'r1']] }],
+    [null, { m: [[13, 20, 'r1']] }],
+  ]);
+  // Dialogue without a full stop joined (Backspace glues the texts), the other side wrote at its end.
+  const bq = P([B('a1', 'dialogue', 'Petr sedí'), B('a2', 'dialogue', 'Jana stojí.')]);
+  const xq = clone(bq);
+  xq.blocks = [B('a1', 'dialogue', 'Petr sedíJana stojí.')];
+  const yq = clone(bq);
+  yq.blocks[0].text = 'Petr sedí dlouho';
+  const yq2 = clone(bq);
+  yq2.blocks[1].text = 'Jana stojí dlouho.';
+  eq('a glued join, the other side edits after the seam: the join as its side made it (both orders)', [run(bq, xq, yq2).t, run(bq, yq2, xq).t], [['a1:Petr sedíJana stojí dlouho.'], ['a1:Petr sedíJana stojí dlouho.']]);
+  const yq3 = clone(bq);
+  yq3.blocks[1].text = 'Janička stojí.';
+  eq('a glued join, the word after the seam changed there: no conflict (both orders)', [run(bq, xq, yq3), run(bq, yq3, xq)].map((r) => [r.t, r.rec]), [
+    [['a1:Petr sedíJanička stojí.'], []],
+    [['a1:Petr sedíJanička stojí.'], []],
+  ]);
+  eq('a glued join, a word typed at the seam: never glued to it (both orders)', [run(bq, xq, yq).t, run(bq, yq, xq).t], [['a1:Petr sedí dlouho Jana stojí.'], ['a1:Petr sedí dlouho Jana stojí.']]);
+  // What pointed to an element that became a part of another points to the element that stays.
+  const bh = P([B('s1', 'scene', 'INT. BYT - DEN'), B('a1', 'action', 'Jde. Sedne.')]);
+  const xh = clone(bh);
+  xh.blocks = [B('s1', 'scene', 'INT. BYT - DEN'), B('a1', 'action', 'Jde.'), B('x2', 'action', 'Sedne.')];
+  const yh = clone(bh);
+  yh.blocks = [B('s1', 'scene', 'INT. BYT - DEN'), B('a1', 'action', 'Jde.'), B('y2', 'action', 'Sedne.')];
+  yh.notes = [{ id: 'n1', blockId: 'y2', quote: 'Sedne', text: 'Poznámka', author: '', at: '', replies: [], resolved: false } as any];
+  const rh = run(bh, xh, yh);
+  eq('A8: a note on the dropped element points to the one that stays', [rh.t, rh.m.project.notes.map((n) => n.blockId)], [['s1:INT. BYT - DEN', 'a1:Jde.', 'x2:Sedne.'], ['x2']]);
+  // Scene headings split the same way on both sides: Bible links, the schedule and the scene number
+  // of the dropped heading move to the one that stays.
+  const bs = P([B('s1', 'scene', 'INT. BYT - DEN EXT. LES - NOC')]);
+  const xs = clone(bs);
+  xs.blocks = [B('s1', 'scene', 'INT. BYT - DEN'), B('s2', 'scene', 'EXT. LES - NOC')];
+  const ys = clone(bs);
+  ys.blocks = [B('s1', 'scene', 'INT. BYT - DEN'), B('s3', 'scene', 'EXT. LES - NOC')];
+  ys.bible.entities = [{ id: 'e1', kind: 'character', name: 'Petr' } as any];
+  ys.bible.links = [{ id: 'l1', sceneId: 's3', entityId: 'e1', note: '' }];
+  ys.schedule.days = [{ id: 'd1', date: '', title: '', callTime: '', notes: '', items: [{ id: 'i1', sceneId: 's3' }] }];
+  ys.sceneLock.numbers = { s3: '2' };
+  ys.beatBoard.beats = [{ id: 'k1', title: 'K', text: '', color: '', laneId: 'x', start: 0, length: 5, comments: [], sceneId: 's3' } as any];
+  const rs = run(bs, xs, ys);
+  const ps = rs.m.project;
+  eq('A8 on headings: links, schedule, scene number, beat moved to the kept heading', [rs.t, ps.bible.links.map((l) => l.sceneId), ps.schedule.days[0]?.items.map((i) => i.sceneId), ps.sceneLock.numbers, ps.beatBoard.beats.map((b) => b.sceneId)], [
+    ['s1:INT. BYT - DEN', 's2:EXT. LES - NOC'],
+    ['s2'],
+    ['s2'],
+    { s2: '2' },
+    ['s2'],
+  ]);
+  // Both sides deleted the head and kept the same split-off part (each its own new element): once.
+  const bd2 = P([B('b0', 'action', 'Hlava věta. Pak tělo. Konec bloku.'), B('b1', 'action', 'Další.')]);
+  const xd2 = clone(bd2);
+  xd2.blocks.splice(0, 1, B('x5', 'action', 'Pak tělo. Konec bloku.'));
+  const yd2 = clone(bd2);
+  yd2.blocks.splice(0, 1, B('y6', 'action', 'Pak tělo navíc. Konec bloku.'));
+  yd2.notes = [{ id: 'n3', blockId: 'y6', quote: 'Pak', text: 'Poznámka', author: '', at: '', replies: [], resolved: false } as any];
+  const rd2 = both('both deleted the head, the same part kept: once, edits merged', bd2, xd2, yd2, ['x5:Pak tělo navíc. Konec bloku.', 'b1:Další.']);
+  eq('… a note on the dropped one points to the one that stays', rd2.m.project.notes.map((n) => n.blockId), ['x5']);
+  // Joined on one side, the sentence before the seam deleted on the other (fuzz seed 21): merged
+  // again, both joined – the side without the word before the seam never decides its space.
+  const bSeam = P([B('s1', 'action', 'Jde. Sedne.'), B('s2', 'action', 'Pak vstane. Odejde.')]);
+  const xSeam = clone(bSeam);
+  xSeam.blocks = [B('s1', 'action', 'Jde. Sedne. Pak vstane. Odejde.')];
+  const ySeam = clone(bSeam);
+  ySeam.blocks[0].text = 'Jde.';
+  both('joined vs the sentence before the seam deleted', bSeam, xSeam, ySeam, ['s1:Jde. Pak vstane. Odejde.']);
+  // Both joined, one also changed the words on both sides of the seam: the other side's space.
+  const yBoth = clone(bSeam);
+  yBoth.blocks = [B('s1', 'action', 'Jde. Potom vstane. Odejde.')];
+  both('both joined, the words at the seam changed on one side', bSeam, xSeam, yBoth, ['s1:Jde. Potom vstane. Odejde.']);
+  // Both joined, one deleted all the text before the seam: it says nothing about the space (G4).
+  const bLead = P([B('s1', 'action', 'Sedne.'), B('s2', 'action', 'Pak vstane.')]);
+  const xLead = clone(bLead);
+  xLead.blocks = [B('s1', 'action', 'Pak vstane.')];
+  const yLead = clone(bLead);
+  yLead.blocks = [B('s1', 'action', 'Sedne. Pak vstane.')];
+  both('both joined, all the text before the seam deleted on one side', bLead, xLead, yLead, ['s1:Pak vstane.']);
+  // Both deleted an element and each typed its own new text sharing a word with it: two elements,
+  // never one with a conflict (G4).
+  const bOwn = P([B('a', 'action', 'Úvod.'), B('o', 'action', 'Petr se zvedl.')]);
+  const xOwn = clone(bOwn);
+  xOwn.blocks.splice(1, 1, B('x5', 'action', 'Karel se vrátil.'));
+  const yOwn = clone(bOwn);
+  yOwn.blocks.splice(1, 1, B('y6', 'action', 'Marie se usmála.'));
+  const rOwn = run(bOwn, xOwn, yOwn);
+  eq('both deleted, each typed its own text sharing a word: both kept, no conflict', [[...rOwn.t].sort(), rOwn.rec], [['a:Úvod.', 'x5:Karel se vrátil.', 'y6:Marie se usmála.'], []]);
+  // G4: both deleted an element in the middle and kept the same part: once.
+  const aMid = B('a', 'scene', 'INT. DŮM - DEN'); // another type before: not a region of `a`
+  const zMid = B('z', 'action', 'Další.');
+  const bMid = P([aMid, B('o', 'action', 'Hlava věta. Pak tělo. Konec bloku.'), zMid]);
+  const xMid = P([aMid, B('x5', 'action', 'Pak tělo. Konec bloku.'), zMid]);
+  const yMid = P([aMid, B('y6', 'action', 'Pak tělo navíc. Konec bloku.'), zMid]);
+  both('both deleted an element in the middle, the same part kept: once', bMid, xMid, yMid, ['a:INT. DŮM - DEN', 'x5:Pak tělo navíc. Konec bloku.', 'z:Další.']);
+  // … one kept a part before the common one, the other deleted it (A15): the common one stays.
+  const bAbc = P([aMid, B('o', 'action', 'Áčko. Béčko. Céčko.'), zMid]);
+  const xAbc = P([aMid, B('x1', 'action', 'Béčko.'), B('x2', 'action', 'Céčko.'), zMid]);
+  const yAbc = P([aMid, B('y2', 'action', 'Céčko.'), zMid]);
+  both('both deleted, one kept a part the other deleted before the common one', bAbc, xAbc, yAbc, ['a:INT. DŮM - DEN', 'x2:Céčko.', 'z:Další.'], ['x1=Béčko.']);
+  // … one kept two parts in one element, the other only the second: the second once, the first recorded.
+  const xBc = P([aMid, B('x1', 'action', 'Béčko. Céčko.'), zMid]);
+  const yC = P([aMid, B('y1', 'action', 'Céčko.'), zMid]);
+  const rBc = run(bAbc, xBc, yC);
+  eq('both deleted, parts overlapping: no word twice', [rBc.t, rBc.rec.length], [['a:INT. DŮM - DEN', 'y1:Céčko.', 'z:Další.'], 1]);
+  // #108: a new text of its own between the parts on one side – the parts once, the text where it was.
+  const xOwnMid = P([aMid, B('x1', 'action', 'Pak tělo.'), B('xf', 'action', 'Úplně jiný nový text.'), B('x2', 'action', 'Konec bloku.'), zMid]);
+  const yTwo = P([aMid, B('y1', 'action', 'Pak tělo navíc.'), B('y2', 'action', 'Konec bloku.'), zMid]);
+  both('#108: both deleted, a new text of its own between the parts', bMid, xOwnMid, yTwo, ['a:INT. DŮM - DEN', 'x1:Pak tělo navíc.', 'xf:Úplně jiný nový text.', 'x2:Konec bloku.', 'z:Další.']);
+  // … the text of its own after a part the other side deleted (A15): kept, before the next part.
+  const xGoneOwn = P([aMid, B('x1', 'action', 'Béčko.'), B('xf', 'action', 'Úplně jiný nový text.'), B('x2', 'action', 'Céčko.'), zMid]);
+  const rGoneOwn = run(bAbc, xGoneOwn, yAbc);
+  eq('#108: a text of its own after a deleted part: never lost', [rGoneOwn.t, rGoneOwn.rec], [['a:INT. DŮM - DEN', 'xf:Úplně jiný nový text.', 'x2:Céčko.', 'z:Další.'], ['x1=Béčko.']]);
+  // … a text of its own after a part that covers more of the other side's parts: after all of it (G4).
+  const bCov = P([aMid, B('o', 'action', 'Áčko jde. Béčko sedí. Céčko stojí.'), zMid]);
+  const xCov = P([aMid, B('o', 'action', 'Áčko jde. '), B('x2', 'action', 'Béčko sedí. Céčko stojí.'), B('n', 'action', 'Nové cosi.'), zMid]);
+  const yCov = P([aMid, B('o', 'action', 'Áčko jde. Béčko sedí. '), B('y2', 'action', 'Céčko stojí.'), zMid]);
+  both('#108: a text of its own after a part covering more parts: after all of them', bCov, xCov, yCov, ['a:INT. DŮM - DEN', 'o:Áčko jde. ', 'x2:Béčko sedí. ', 'y2:Céčko stojí.', 'n:Nové cosi.', 'z:Další.']);
+  // A part with a conflict marker is still a part (the marker is no word of its own; fuzz seed 33).
+  const b33 = P([B('b0', 'action', 'qabnw qabnx qabny. qabnz.'), B('b1', 'action', 'qaboa qabob.')]);
+  const x33 = P([B('b0', 'action', 'qabnw qabnx qabny.'), B('x97', 'action', 'qabom qabnz.'), B('b1', 'action', 'qaboa qabob.')]);
+  const y33 = P([B('b0', 'action', 'qabnw qabnx qabny. qabon qabnz.'), B('b1', 'action', 'qaboa qabob.')]);
+  const m33 = run(b33, x33, y33);
+  const a33 = run(b33, m33.m.project, y33);
+  eq('a part with a marker merged again: unchanged, nothing recorded', [a33.t, a33.rec], [m33.t, []]);
+  // … the same new id a part on one side, a text of its own on the other: not certain, nothing lost (G4).
+  const xSame = P([aMid, B('x1', 'action', 'Béčko sedí.'), B('s', 'action', 'Céčko stojí.'), zMid]);
+  const ySame = P([aMid, B('y1', 'action', 'Béčko sedí. Céčko'), B('s', 'action', 'Úplně jiný text tady.'), zMid]);
+  const has = (q: { m: { project: Project } }, t: string) => q.m.project.blocks.map((b) => b.text).join(' ').includes(t);
+  eq('#108: the same id a part on one side, its own on the other: nothing lost (both orders)', [has(run(bCov, xSame, ySame), 'Úplně jiný text tady.'), has(run(bCov, ySame, xSame), 'Úplně jiný text tady.')], [true, true]);
+  // … the same after an element of the same type (a region of it), split on one side, edited on the other.
+  const aAct = B('a', 'action', 'Úvod.');
+  const bAct = P([aAct, B('o', 'action', 'Hlava věta. Pak tělo. Konec bloku.'), zMid]);
+  const xAct = P([aAct, B('o', 'action', 'Hlava věta. '), B('xf', 'action', 'Úplně jiný nový text.'), B('x2', 'action', 'Pak tělo. Konec bloku.'), zMid]);
+  const yAct = P([aAct, B('o', 'action', 'Hlava věta. Pak tělo navíc. Konec bloku.'), zMid]);
+  both('#108: split, a new text of its own after the first part, edited on the other side', bAct, xAct, yAct, ['a:Úvod.', 'o:Hlava věta. ', 'xf:Úplně jiný nový text.', 'x2:Pak tělo navíc. Konec bloku.', 'z:Další.']);
+  // … both split at different places, each with a text of its own.
+  const yAct2 = P([aAct, B('o', 'action', 'Hlava věta. Pak tělo. '), B('yf', 'action', 'Zcela cizí řádek.'), B('y2', 'action', 'Konec bloku.'), zMid]);
+  both('#108: both split differently, each with a text of its own', bAct, xAct, yAct2, ['a:Úvod.', 'o:Hlava věta. ', 'xf:Úplně jiný nový text.', 'x2:Pak tělo. ', 'yf:Zcela cizí řádek.', 'y2:Konec bloku.', 'z:Další.']);
+  // G4 (#108): split / both-deleted with texts of one's own – common words, another type, both sides.
+  const sA = B('a', 'scene', 'INT. DŮM - DEN');
+  const sZ = B('z', 'scene', 'EXT. ULICE - NOC');
+  const oP = B('o', 'action', 'Petr sedí u okna. Pak vstane a odejde.');
+  const bP = P([sA, oP, sZ]);
+  const oHead = B('o', 'action', 'Petr sedí u okna. ');
+  const yEdit = P([sA, B('o', 'action', 'Petr sedí u okna. Pak vstane rychle a odejde.'), sZ]);
+  both('#108: own text sharing a common word („a“) between split parts', bP, P([sA, oHead, B('xf', 'action', 'Jana a Karel tančí.'), B('x2', 'action', 'Pak vstane a odejde.'), sZ]), yEdit, ['a:INT. DŮM - DEN', 'o:Petr sedí u okna. ', 'xf:Jana a Karel tančí.', 'x2:Pak vstane rychle a odejde.', 'z:EXT. ULICE - NOC']);
+  both('#108: a character and dialogue typed between split action parts', bP, P([sA, oHead, B('c', 'character', 'PETR'), B('d', 'dialogue', 'Ahoj.'), B('x2', 'action', 'Pak vstane a odejde.'), sZ]), yEdit, ['a:INT. DŮM - DEN', 'o:Petr sedí u okna. ', 'c:PETR', 'd:Ahoj.', 'x2:Pak vstane rychle a odejde.', 'z:EXT. ULICE - NOC']);
+  const bH = P([sA, B('h', 'action', 'Hlava věta. Pak tělo. Konec bloku.'), sZ]);
+  both('#108: both deleted, a character and dialogue between the parts on one side', bH, P([sA, B('x1', 'action', 'Pak tělo.'), B('c', 'character', 'PETR'), B('d', 'dialogue', 'Ahoj.'), B('x2', 'action', 'Konec bloku.'), sZ]), P([sA, B('y1', 'action', 'Pak tělo navíc.'), B('y2', 'action', 'Konec bloku.'), sZ]), ['a:INT. DŮM - DEN', 'x1:Pak tělo navíc.', 'c:PETR', 'd:Ahoj.', 'x2:Konec bloku.', 'z:EXT. ULICE - NOC']);
+  both('#108: both sides\' own texts after the same part, the smaller first id first', bP, P([sA, oHead, B('xf', 'action', 'Jana zpívá.'), B('x2', 'action', 'Pak vstane a odejde.'), sZ]), P([sA, oHead, B('yf', 'action', 'Karel tančí.'), B('y2', 'action', 'Pak vstane rychle a odejde.'), sZ]), ['a:INT. DŮM - DEN', 'o:Petr sedí u okna. ', 'xf:Jana zpívá.', 'yf:Karel tančí.', 'x2:Pak vstane rychle a odejde.', 'z:EXT. ULICE - NOC']);
+  both('#108: own texts after an element left out of the chain go after the last part', bP, P([sA, oHead, B('a2', 'action', 'Pak vstane a odejde.'), sZ]), P([sA, oP, B('n1', 'action', 'Marie zpívá.'), B('n2', 'action', 'Jana a Karel tančí.'), sZ]), ['a:INT. DŮM - DEN', 'o:Petr sedí u okna. ', 'a2:Pak vstane a odejde.', 'n1:Marie zpívá.', 'n2:Jana a Karel tančí.', 'z:EXT. ULICE - NOC']);
+  // … a text of its own after an element the chain leaves out (a copy – not a part): after the last part.
+  const bCopy = P([sA, oP, sZ]);
+  both('#108: own text followed by a copy of a sentence: after the last part', bCopy, P([sA, oHead, B('a2', 'action', 'Pak vstane a odejde.'), sZ]), P([sA, oP, B('n1', 'action', 'Marie zpívá.'), B('n2', 'action', 'Petr sedí u okna.'), sZ]), ['a:INT. DŮM - DEN', 'o:Petr sedí u okna. ', 'a2:Pak vstane a odejde.', 'n1:Marie zpívá.', 'n2:Petr sedí u okna.', 'z:EXT. ULICE - NOC']);
+  // #107: new elements both sides inserted at the same place – the same order whichever side is local.
+  const bIns = P([B('b0', 'action', 'Jde.'), B('b1', 'action', 'Sedne.')]);
+  const xIns = P([B('b0', 'action', 'Jde.'), B('x14', 'action', 'Karel mává.'), B('x15', 'action', 'Karel odchází.'), B('b1', 'action', 'Sedne.')]);
+  const yIns = P([B('b0', 'action', 'Jde.'), B('y16', 'action', 'Marie se směje.'), B('b1', 'action', 'Sedne.')]);
+  both('#107: both inserted at the same place, each side in its order, the smaller id first', bIns, xIns, yIns, ['b0:Jde.', 'x14:Karel mává.', 'x15:Karel odchází.', 'y16:Marie se směje.', 'b1:Sedne.']);
+  const yIns2 = P([B('b0', 'action', 'Jde.'), B('a9', 'action', 'Marie se směje.'), B('b1', 'action', 'Sedne.')]);
+  both('#107: … the other side\'s id smaller: that side first', bIns, xIns, yIns2, ['b0:Jde.', 'a9:Marie se směje.', 'x14:Karel mává.', 'x15:Karel odchází.', 'b1:Sedne.']);
+  both('#107: … by the first id of each side (not the last)', bIns, P([B('b0', 'action', 'Jde.'), B('c1', 'action', 'Jedna.'), B('z9', 'action', 'Dvě.'), B('b1', 'action', 'Sedne.')]), P([B('b0', 'action', 'Jde.'), B('d5', 'action', 'Tři.'), B('b1', 'action', 'Sedne.')]), ['b0:Jde.', 'c1:Jedna.', 'z9:Dvě.', 'd5:Tři.', 'b1:Sedne.']);
+  // A new element with the next one joined into it on one side, that one edited on the other (fuzz
+  // seed 19): merged again, the other side's words in it are no typing of its own – no record.
+  const bNew = P([B('b0', 'action', 'Jde domů. Pak sedne.'), B('b1', 'action', 'Karel mává.')]);
+  const xNew = P([B('b0', 'action', 'Jde domů. Pak sedne.'), B('b1', 'action', 'Karel mává. Odchází.')]);
+  const yNew = P([B('b0', 'action', 'Jde domů. Pak sedne.'), B('y53', 'action', 'Marie běží.Karel mává.')]);
+  both('a new element with the next joined into it vs that one edited', bNew, xNew, yNew, ['b0:Jde domů. Pak sedne.', 'y53:Marie běží.Karel mává. Odchází.']);
+  // Merged again with either side (#109, #110): the result stays as it is, nothing recorded, both orders.
+  const again = (name: string, b0: Project, x0: Project, y0: Project, exp: string[]) => {
+    const m0 = run(b0, x0, y0);
+    const rs = [x0, y0].flatMap((q) => [run(b0, m0.m.project, q), run(b0, q, m0.m.project)]);
+    // (the first merge with the other side local: the same text)
+    eq(name, [m0.t, run(b0, y0, x0).t, ...rs.flatMap((r) => [r.t, r.rec])], [exp, exp, ...rs.flatMap(() => [exp, []])]);
+  };
+  // Both joined the same element, one into a new element after its own text, the other into the
+  // previous one with a word deleted (fuzz seed 2024): the part has fewer base words than its own.
+  const bJ2 = P([B('b0', 'action', 'Jde ke dveřím.'), B('b1', 'action', 'Karel otevírá okno dokořán.')]);
+  const xJ2 = P([B('b0', 'action', 'Jde ke dveřím.'), B('x44', 'action', 'Marie a Jana tančí.Karel otevírá okno dokořán.')]);
+  const yJ2 = P([B('b0', 'action', 'Jde ke dveřím.Karel otevírá dokořán.')]);
+  again('#110: joined into a new element vs into the previous one, merged again: unchanged', bJ2, xJ2, yJ2, ['b0:Jde ke dveřím.', 'x44:Marie a Jana tančí.Karel otevírá dokořán.']);
+  // #110 as reported: one side joined b1 into a new element, the other into a part split off b0.
+  const b110 = P([B('b0', 'action', 'Áčko. Béčko. Céčko.'), B('b1', 'action', 'Dé jde ven.')]);
+  const x110 = P([B('b0', 'action', 'Áčko. Béčko. Céčko.'), B('x1', 'action', 'Gé hraje. Dé jde ven.')]);
+  const y110 = P([B('b0', 'action', 'Áčko. Béčko. '), B('y1', 'action', 'Céčko.Dé jde ven.')]);
+  again('#110: joined into different new elements: its text once, merged again unchanged', b110, x110, y110, ['b0:Áčko. Béčko. ', 'y1:Céčko.', 'x1:Gé hraje. Dé jde ven.']);
+  // An empty element typed between split parts (fuzz seed 87): kept where it was.
+  // #109: white space at a seam merged again stays as it is.
+  // … text added at the end of an element on one side, the next one glued to it on the other.
+  const b109 = P([B('b0', 'action', 'Alfa beta. Gama delta.'), B('b1', 'action', 'Ema má. Mísu.')]);
+  again('#109: text added at the end, the next element glued to it: merged again, no space added', b109, P([B('b0', 'action', 'Alfa beta. Gama delta. Nové slovo.'), B('b1', 'action', 'Ema má. Mísu.')]), P([B('b0', 'action', 'Alfa beta. Gama delta.Ema má. Mísu.')]), ['b0:Alfa beta. Gama delta. Nové slovo.Ema má. Mísu.']);
+  // … text added at the start of the next element on one side, glued to the previous on the other.
+  again('#109: text added at the start, glued to the previous element: merged again, no space added', b109, P([B('b0', 'action', 'Alfa beta. Gama delta.'), B('b1', 'action', 'Nové slovo. Ema má. Mísu.')]), P([B('b0', 'action', 'Alfa beta. Gama delta.Ema má. Mísu.')]), ['b0:Alfa beta. Gama delta.Nové slovo. Ema má. Mísu.']);
+  // … split at different places, the part between deleted on one side: its border gone, its space too.
+  const b109s = P([B('b0', 'action', 'Alfa beta. Gama delta věta.'), B('b1', 'action', 'Ema má.')]);
+  again('#109: split at different places, the part between deleted: no space left at the end', b109s, P([B('b0', 'action', 'Alfa beta.'), B('x1', 'action', 'delta věta.'), B('b1', 'action', 'Ema má.')]), P([B('b0', 'action', 'Alfa beta. '), B('y1', 'action', 'Gama delta věta.'), B('b1', 'action', 'Ema má.')]), ['b0:Alfa beta.', 'x1:delta věta.', 'b1:Ema má.']);
+  // … text added at the end of the element and at the start of the next on one side, the two glued on
+  // the other: the seam stays where the first side has the border (G4).
+  again('#109: text added on both sides of a border, glued on the other side: merged again unchanged', b109, P([B('b0', 'action', 'Alfa beta. Gama delta. Nové.'), B('b1', 'action', 'Další Ema má. Mísu.')]), P([B('b0', 'action', 'Alfa beta. Gama delta.Ema má. Mísu.')]), ['b0:Alfa beta. Gama delta. Nové.Další Ema má. Mísu.']);
+  // A new text sharing two names with a split part both sides still have: its own, not a part – the
+  // other side's edit of the part goes into the part (G4).
+  const bNm = P([sA, B('o', 'action', 'Karel sedí u okna. Marie stojí u dveří.'), sZ]);
+  const yNm = P([sA, B('o', 'action', 'Karel sedí u okna. Marie stojí tiše u dveří.'), sZ]);
+  both('a new text sharing two names with a part: its own, the edit in the part', bNm, P([sA, B('o', 'action', 'Karel sedí u okna. '), B('x1', 'action', 'Karel a Marie se pak dlouho líbají.'), B('x2', 'action', 'Marie stojí u dveří.'), sZ]), yNm, ['a:INT. DŮM - DEN', 'o:Karel sedí u okna. ', 'x1:Karel a Marie se pak dlouho líbají.', 'x2:Marie stojí tiše u dveří.', 'z:EXT. ULICE - NOC']);
+  // … a line of dialogue of only those names: the side's own too (another type is a part only with
+  // words of an element joined into it).
+  both('a line of dialogue naming the characters of a split action: its own', bNm, P([sA, B('o', 'action', 'Karel sedí u okna. '), B('c', 'character', 'PETR'), B('x1', 'dialogue', 'Karel? Marie?'), B('x2', 'action', 'Marie stojí u dveří.'), sZ]), yNm, ['a:INT. DŮM - DEN', 'o:Karel sedí u okna. ', 'c:PETR', 'x1:Karel? Marie?', 'x2:Marie stojí tiše u dveří.', 'z:EXT. ULICE - NOC']);
+  // #110 with a dialogue: one side joined an action into a new line of dialogue, the other into a part
+  // split off the element before (fuzz seed 1): the action's text once.
+  const bDl = P([B('b0', 'action', 'Alfa beta. Gama.'), B('b1', 'action', 'Ema má. Ota je.')]);
+  again('#110: an action joined into a new dialogue vs into a split-off part: once, merged again unchanged', bDl, P([B('b0', 'action', 'Alfa beta. Gama.'), B('x1', 'dialogue', 'Nový text. Ema má. Ota je.')]), P([B('b0', 'action', 'Alfa beta.'), B('y1', 'action', 'Gama.Ema má. Ota je.')]), ['b0:Alfa beta.', 'y1:Gama.', 'x1:Nový text. Ema má. Ota je.']);
+  // A dialogue and an action of one side around an element the other side joined into the previous one
+  // (fuzz seed 2): in that side's order, merged again unchanged.
+  const bAr = P([B('b0', 'action', 'Úvod.'), B('b1', 'action', 'Jde ven.'), B('b2', 'action', 'Sedne si.')]);
+  again('an element joined on one side, a dialogue before it and an action after it on the other: their order kept', bAr, P([B('b0', 'action', 'Úvod.'), B('b1', 'action', 'Jde ven.Sedne si. Hned.')]), P([B('b0', 'action', 'Úvod.'), B('b1', 'action', 'Jde ven.'), B('yd', 'dialogue', 'Ahoj.'), B('b2', 'action', 'Sedne si.'), B('ya', 'action', 'Zívne.')]), ['b0:Úvod.', 'b1:Jde ven.Sedne si. Hned.', 'yd:Ahoj.', 'ya:Zívne.']);
+  // … the last part split off on one side, deleted with its words on the other: no border left, no
+  // space kept at the end (G4).
+  const bLast = P([B('b0', 'action', 'Alfa beta. Gama.'), B('b1', 'action', 'Ema má.')]);
+  const xLast = P([B('b0', 'action', 'Alfa beta.'), B('b1', 'action', 'Ema má.')]);
+  const yLast = P([B('b0', 'action', 'Alfa beta. '), B('y1', 'action', 'Gama.'), B('b1', 'action', 'Ema má.')]);
+  const mLast = run(bLast, xLast, yLast);
+  const tLast = ['b0:Alfa beta.', 'b1:Ema má.'];
+  eq('#109: the last split-off part deleted on the other side: no space left, merged again unchanged', [mLast.t, ...[run(bLast, mLast.m.project, xLast), run(bLast, xLast, mLast.m.project), run(bLast, mLast.m.project, yLast)].map((r) => r.t)], [tLast, tLast, tLast, tLast]);
+  // A deleted element rewritten as a new one sharing two longer words, edited on the other side: the
+  // other side still has it – a deletion with a record (D-035), not one text with a marker (G4).
+  const bRw = P([B('b0', 'action', 'Úvod.'), B('b1', 'action', 'Karel otevírá okno.')]);
+  const xRw = P([B('b0', 'action', 'Úvod.'), B('x1', 'action', 'Karel otevírá dveře dokořán a hlasitě.')]);
+  const yRw = P([B('b0', 'action', 'Úvod.'), B('b1', 'action', 'Karel otevírá okno pomalu.')]);
+  const tRw = ['b0:Úvod.', 'x1:Karel otevírá dveře dokořán a hlasitě.'];
+  eq('a rewrite sharing two words vs an edit: the rewrite, the edit recorded (both orders)', [run(bRw, xRw, yRw), run(bRw, yRw, xRw)].map((r) => [r.t, r.rec.length]), [[tRw, 1], [tRw, 1]]);
+  again('an empty element between split parts: kept in place, merged again unchanged', bP, P([sA, oHead, B('xe', 'action', ''), B('x2', 'action', 'Pak vstane a odejde.'), sZ]), yEdit, ['a:INT. DŮM - DEN', 'o:Petr sedí u okna. ', 'xe:', 'x2:Pak vstane rychle a odejde.', 'z:EXT. ULICE - NOC']);
+  // Both joined, one deleted the sentence before the seam and glued the words: its edit, no conflict.
+  const xGlue = clone(bSeam);
+  xGlue.blocks = [B('s1', 'action', 'Jde.Pak vstane. Odejde.')];
+  both('both joined, one deleted the sentence before the seam and glued', bSeam, xGlue, xSeam, ['s1:Jde.Pak vstane. Odejde.']);
+  // J1: a note on the joined element points to the element it was joined into.
+  const bk = P([B('a1', 'action', 'Jde.'), B('a2', 'action', 'Sedne.')]);
+  const xk = clone(bk);
+  xk.blocks = [B('a1', 'action', 'Jde. Sedne.')];
+  const yk = clone(bk);
+  yk.notes = [{ id: 'n2', blockId: 'a2', quote: 'Sedne', text: 'Poznámka', author: '', at: '', replies: [], resolved: false } as any];
+  const rk = run(bk, xk, yk);
+  eq('J1: a note on the joined element points to the joined one', [rk.t, rk.m.project.notes.map((n) => n.blockId)], [['a1:Jde. Sedne.'], ['a1']]);
+}
+{
+  // Fuzz (#32): elements split / joined / edited / deleted on both sides. Every word is unique, so:
+  // no word twice in the visible text, no word lost (text, marker or record), the same result in both
+  // orders without a conflict, merging the result again changes nothing.
+  let seed = 4242;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  // Unique words of letters (a split is recognised by its words).
+  let next = 0;
+  const w = () => {
+    let n = next++;
+    let t = '';
+    do {
+      t = String.fromCharCode(97 + (n % 26)) + t;
+      n = Math.floor(n / 26);
+    } while (n);
+    return 'q' + t.padStart(4, 'a');
+  };
+  const sentence = () => Array.from({ length: 1 + Math.floor(rnd() * 3) }, w).join(' ') + '.';
+  const para = () => Array.from({ length: 1 + Math.floor(rnd() * 3) }, sentence).join(' ');
+  let ids = 0;
+  const side = (b: Project, tag: string): Project => {
+    const p = clone(b);
+    const ops = 1 + Math.floor(rnd() * 2);
+    for (let k = 0; k < ops; k++) {
+      if (!p.blocks.length) break;
+      const i = Math.floor(rnd() * p.blocks.length);
+      const blk = p.blocks[i];
+      const op = rnd();
+      if (op < 0.35) {
+        // split after a sentence (as Enter does)
+        const parts = blk.text.split(/(?<=\.) /);
+        if (parts.length < 2) continue;
+        const at = 1 + Math.floor(rnd() * (parts.length - 1));
+        blk.text = parts.slice(0, at).join(' ') + (rnd() < 0.5 ? ' ' : '');
+        p.blocks.splice(i + 1, 0, B(`${tag}${ids++}`, blk.type, parts.slice(at).join(' ')));
+      } else if (op < 0.5 && i + 1 < p.blocks.length) {
+        // join with the next element (as Backspace does)
+        blk.text = blk.text + (rnd() < 0.5 ? ' ' : '') + p.blocks[i + 1].text;
+        p.blocks.splice(i + 1, 1);
+      } else if (op < 0.77) {
+        // a new element of its own (new words, sometimes a common one; sometimes dialogue) after this one
+        // (#107, #108)
+        const common = rnd() < 0.5 ? ' a' : '';
+        p.blocks.splice(i + 1, 0, B(`${tag}${ids++}`, rnd() < 0.3 ? 'dialogue' : blk.type, `${w()}${common} ${w()}.`));
+      } else if (op < 0.85) {
+        // insert a word somewhere
+        const t = blk.text.split(' ');
+        t.splice(Math.floor(rnd() * (t.length + 1)), 0, w());
+        blk.text = t.join(' ');
+      } else if (op < 0.92) {
+        // (the editor always keeps one element)
+        if (p.blocks.length > 1) p.blocks.splice(i, 1);
+      } else {
+        // delete a word
+        const t = blk.text.split(' ');
+        if (t.length > 1) t.splice(Math.floor(rnd() * t.length), 1);
+        blk.text = t.join(' ');
+      }
+    }
+    return p;
+  };
+  // Words are exactly 'q' + four letters: two glued together by a join without a space still count.
+  const words = (t: string) => t.match(/q[a-z]{4}/g) ?? [];
+  let dup = 0;
+  let lost = 0;
+  let asym = 0;
+  let checked = 0;
+  let idem = 0;
+  const bad: string[] = [];
+  for (let n = 0; n < 400; n++) {
+    const b = newProject(Array.from({ length: 2 + Math.floor(rnd() * 3) }, (_, i) => B(`b${i}`, 'action', para())));
+    const x = side(b, 'x');
+    const y = side(b, 'y');
+    const m = merge3(b, x, y);
+    const m2 = merge3(b, y, x);
+    const vis = m.project.blocks.map((k) => stripMarkers(k.text)).join(' ');
+    const all = m.project.blocks.map((k) => k.text).join(' ') + ' ' + (m.project.mergeConflicts ?? []).map((c) => `${c.kept ?? ''} ${c.other ?? ''}`).join(' ');
+    const seen = new Map<string, number>();
+    for (const c of words(vis)) seen.set(c, (seen.get(c) ?? 0) + 1);
+    if ([...seen.values()].some((v) => v > 1)) {
+      dup++;
+      if (bad.length < 3) bad.push(JSON.stringify({ b: texts(b), x: texts(x), y: texts(y), m: texts(m.project) }));
+    }
+    // A word typed on one side (not in the base) and kept there is somewhere.
+    const inBase = new Set(b.blocks.flatMap((k) => words(k.text)));
+    const allW = new Set(words(all));
+    for (const p of [x, y]) for (const c of p.blocks.flatMap((k) => words(k.text))) if (!inBase.has(c) && !allW.has(c)) lost++;
+    // A word of the base both sides kept is there too.
+    const inY = new Set(y.blocks.flatMap((k) => words(k.text)));
+    for (const c of x.blocks.flatMap((k) => words(k.text))) if (inBase.has(c) && inY.has(c) && !allW.has(c)) lost++;
+    // (both sides deleted everything between them: the one element kept so the script is never empty
+    // depends on the order)
+    const keptOnly = m.project.blocks.every((k) => !x.blocks.some((q) => q.id === k.id) || !y.blocks.some((q) => q.id === k.id));
+    if (!keptOnly && !m.report.total && !m2.report.total) {
+      checked++;
+      if (JSON.stringify(texts(m.project)) !== JSON.stringify(texts(m2.project))) asym++;
+    }
+    // Merged again (the result as either side; without a conflict also with the other side local):
+    // nothing changes, white space neither (#109).
+    const T = (q: Project) => JSON.stringify(texts(q));
+    const agains = [merge3(b, m.project, x), merge3(b, m.project, y)];
+    if (!keptOnly && !m.report.total && !m2.report.total) agains.push(merge3(b, x, m.project), merge3(b, y, m.project));
+    if (agains.some((g) => T(g.project) !== T(m.project) || g.report.found.length)) idem++;
+  }
+  eq('fuzz 400 (#32): no word twice in the visible text', [dup, bad], [0, []]);
+  eq('fuzz 400 (#32): no typed word lost', lost, 0);
+  eq('fuzz 400 (#32): symmetric without a conflict', asym, 0);
+  eq('fuzz 400 (#32): … checked in most cases', checked >= 200, true);
+  eq('fuzz 400 (#32): merging the result again changes nothing', idem, 0);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
