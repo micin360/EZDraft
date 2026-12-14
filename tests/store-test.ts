@@ -4014,10 +4014,14 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       });
     }
   }
-  function fakeDrive(content: string, version: string) {
+  /** One file on a fake Drive (another file's leftover item in the shared outbox is not delivered here). */
+  function fakeDrive(content: string, version: string, file?: string) {
     const d = { content, version, uploads: [] as string[] };
     const io = {
-      version: async () => d.version,
+      version: async (id: string) => {
+        if (file && id !== file) throw new NotReady('jiný soubor');
+        return d.version;
+      },
       read: async () => d.content,
       upload: async (_id: string, c: string) => {
         d.uploads.push(c);
@@ -4080,7 +4084,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   // ---- point 2 on Drive: the change made while queuing is queued by flush (offline, no network wait)
   {
     const q = new HeldQueue({ locks: null, busyMs: () => 20 });
-    const { io } = fakeDrive(baseS, '1');
+    const { io } = fakeDrive(baseS, '1', 'd34p');
     let shown: Project = base;
     const st = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged() {} }, io, { queue: q });
     st.set({ kind: 'drive', fileId: 'd34p', folderId: null }, 'Sloučení');
@@ -4106,7 +4110,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   for (const typed of [false, true]) {
     const id = typed ? 'd34b' : 'd34a';
     const q = new HeldQueue({ locks: null, busyMs: () => 20 });
-    const { d, io } = fakeDrive(remote, '2');
+    const { d, io } = fakeDrive(remote, '2', id);
     let shown: Project = mine;
     const st = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged(_s, m) { shown = typed ? add(m, 't34') : m; } }, io, { queue: q });
     st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
@@ -4128,7 +4132,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   {
     const id = 'd34c';
     const q = new HeldQueue({ locks: null, busyMs: () => 20 });
-    const { io } = fakeDrive(remote, '2');
+    const { io } = fakeDrive(remote, '2', id);
     let shown: Project = mine;
     const st = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged() {} }, io, { queue: q });
     st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
@@ -4154,11 +4158,69 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await q.discard('drive-save', id);
   }
 
+  // ---- the window between the device copy and the outbox (accepted before, solved now): a save took its
+  // content, then a merge was recorded and shown before the save wrote its device copy – that content
+  // (without the merge) is never written to the device; a crash before it is queued can't bring it back
+  {
+    const id = 'd34g';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { d, io } = fakeDrive(remote, '2', id);
+    let shown: Project = mine;
+    let mergeNow = false;
+    const merged = JSON.stringify(add(mine, 'r34'));
+    let st!: InstanceType<typeof ProjectStore>;
+    st = new ProjectStore(
+      {
+        project: () => shown,
+        changed() {},
+        setRev(rev) {
+          shown.rev = rev;
+          if (!mergeNow) return;
+          mergeNow = false;
+          // Right after the content was taken: a delivery records the merge (base, device copy, newest item)
+          // and shows it – as deliverDriveMerged does (its recorded snapshot is known to the window then).
+          void putDoc({ key: `base:drive:uT:${id}`, content: remote, version: '2' });
+          void db.sync_queue.add({ kind: 'drive-save', key: id, payload: merged, timestamp: Date.now(), attempts: 0, uid: 'uT' });
+          void putDoc({ key: `cache:drive:uT:${id}`, content: merged });
+          shown = JSON.parse(merged) as Project;
+          (st as unknown as { lastQueued: string }).lastQueued = merged;
+        },
+        applyMerged() {},
+      },
+      io,
+      { queue: q },
+    );
+    st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
+    await putDoc({ key: `base:drive:uT:${id}`, content: baseS, version: '1' });
+    await st.save(); // this window's own item
+    // The save takes its content (typed s34, without the merge); the app ends before anything reaches the outbox.
+    q.hold = new Promise<void>(() => undefined);
+    shown = add(shown, 's34');
+    mergeNow = true;
+    void st.save();
+    await wait(30);
+    st.set({ kind: 'memory' }, 'x'); // the window is gone
+    q.hold = null;
+    q.retire();
+    // Opened again later and delivered: the merge (the other device's change) is on Drive.
+    const q2 = new HeldQueue({ locks: null, busyMs: () => 20 });
+    let shown2: Project = newProject();
+    const st2 = new ProjectStore({ project: () => shown2, changed() {}, setRev(rev) { shown2.rev = rev; }, applyMerged(_s, m) { shown2 = m; } }, { ...io, open: async () => ({ file: { name: 'Sloučení.aidraft.json', modifiedTime: new Date().toISOString(), version: d.version }, content: d.content, folderId: null }) }, { queue: q2 });
+    connectivity.report(true);
+    const got = await st2.openDrive(id, 'Sloučení');
+    connectivity.report(false);
+    await deliverAll(q2, id);
+    eq('#34 crash between the device copy and the outbox during a merge: reopened, the merge is kept and reaches Drive', [has(await cached(id), 'r34'), has(got, 'r34'), has(d.content, 'r34'), has(d.content, 'm34')], [true, true, true, true]);
+    st2.set({ kind: 'memory' }, 'x');
+    q2.retire();
+    await q2.discard('drive-save', id);
+  }
+
   // ---- point 4: the merge can't be shown – detached at once, the merge reaches Drive, nothing goes over it
   {
     const id = 'd34d';
     const q = new HeldQueue({ locks: null, busyMs: () => 20 });
-    const { d, io } = fakeDrive(remote, '2');
+    const { d, io } = fakeDrive(remote, '2', id);
     let shown: Project = mine;
     let failed = 0;
     let st!: InstanceType<typeof ProjectStore>;
@@ -4199,7 +4261,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   {
     const id = 'd34e';
     const q = new HeldQueue({ locks: null, busyMs: () => 20 });
-    const { d, io } = fakeDrive(baseS, '1');
+    const { d, io } = fakeDrive(baseS, '1', id);
     let shown: Project = base;
     const st = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged(_s, m) { shown = m; } }, io, { queue: q });
     st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
