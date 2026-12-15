@@ -466,6 +466,13 @@ export function removeLeftoverMarker(p: Project, id: string): boolean {
   return true;
 }
 
+/** The image at a record's place now (a card's image), or undefined (#35: shown next to the other version). */
+export function currentImage(p: Project, c: MergeConflict): string | undefined {
+  if (c.kind !== 'image') return undefined;
+  const cur = current(p, c);
+  return cur && typeof cur.raw === 'string' && cur.raw ? cur.raw : undefined;
+}
+
 /** The other version of an image kept on this device (#35): its value and the hash of "my" version then. */
 export interface DeviceOther {
   value: string;

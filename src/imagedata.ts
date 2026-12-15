@@ -53,6 +53,13 @@ export function checkImageDataUrl(s: unknown, max = MAX_IMAGE_BYTES): CheckedIma
   return t ? { bytes, ...t } : null;
 }
 
+/**
+ * Cheap check for showing a data URL in an <img> (no decoding): a raster type only, never SVG. An <img>
+ * runs no script and a data: URL can't be opened as a page of the app's origin – unlike a blob: URL,
+ * which is why files to save always go through imageBlob (bytes checked).
+ */
+export const showableImage = (s: unknown): s is string => typeof s === 'string' && HEAD.test(s);
+
 /** A Blob with the type found in the bytes (never the header's), or null. */
 export function imageBlob(s: unknown): { blob: Blob; ext: CheckedImage['ext'] } | null {
   const c = checkImageDataUrl(s);

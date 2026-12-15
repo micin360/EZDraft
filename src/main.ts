@@ -6,7 +6,7 @@ import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
-import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
+import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
@@ -19,7 +19,7 @@ import { toFountain } from './fountain';
 import { authorTag } from './identity';
 import { openSettings } from './settingsview';
 import { currentAccount } from './local/db';
-import { addProjectCopy } from './local/devicecopies';
+import { addProjectCopy, copiesForRecords, deleteDeviceCopy, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, setWindowTitle, writeText } from './fileio';
 import { NoticeQueue, sticky, type Notice } from './notices';
 import { printProject } from './print';
@@ -326,6 +326,14 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
   removeMarker: (id) => resolveFromPanel(id, 'marker'),
   bulk: (ids, action) => bulkFromPanel(ids, action),
   confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
+  // Copies and image versions kept on this device (#115, #35) – the signed-in account's.
+  device: {
+    copies: (recs) => copiesForRecords(recs, currentAccount()),
+    read: async (key) => (await readDeviceCopy(key, currentAccount()))?.content ?? null,
+    remove: (key, at) => deleteDeviceCopy(key, at, currentAccount()),
+    openCopy: (key) => openDeviceCopy(key),
+    useOther: (id, dev) => useDeviceOther(id, dev),
+  },
   showPanel: (open) => {
     $('#conflicts-panel').hidden = !open;
     if (open && scriptNotes.isOpen) scriptNotes.open(false);
@@ -491,7 +499,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
 }
 
 /** „Ponechat moji“ / „Použít druhou“ / „Označit jako vyřešené“ / „Odstranit značku“ of one record. */
-function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker'): string | null {
+function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker', dev?: DeviceOther): string | null {
   const c = currentProject().mergeConflicts?.find((x) => x.id === id);
   // The other version of a card's type / position would change the locked canvas (D-090 (4)).
   if (how === 'other' && (c?.place?.col === 'btype' || c?.place?.col === 'bpos') && cloud.canvasLock())
@@ -499,12 +507,63 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker')
   return applyFromPanel(
     (p) => {
       if (how === 'marker') return removeLeftoverMarker(p, id) ? null : 'Značku se nepodařilo najít.';
-      const res = resolveConflict(p, id, how, { now: new Date().toISOString(), by: authorTag() });
+      const res = resolveConflict(p, id, how, { now: new Date().toISOString(), by: authorTag() }, dev);
       return res.ok ? null : res.why ?? 'Nepodařilo se.';
     },
     how === 'other',
     c?.place?.col === 'blocks' ? c.place.item : undefined,
   );
+}
+
+/**
+ * "Use the other" with an image version kept on this device (#35): only over "my" version, and the image
+ * on the card now is kept on the device first (a Beat Board change from the panel has no undo). Checked
+ * again in the same step that changes the project.
+ */
+async function useDeviceOther(id: string, dev: DeviceOther): Promise<string | null> {
+  if (isReadOnly()) return 'Projekt je jen pro čtení.';
+  const shown = state.project;
+  const c = currentProject().mergeConflicts?.find((x) => x.id === id);
+  if (!c || c.state !== 'open' || !c.place) return 'Konflikt už je vyřešený.';
+  const fit = deviceOtherFits(currentProject(), c, dev);
+  if (!fit.ok) return fit.why;
+  try {
+    await putImageCopies([
+      {
+        rec: id,
+        value: fit.current,
+        place: c.place,
+        // What it may later replace: the other version, now on the card.
+        keptHash: valueHash(dev.value),
+        ...(store.locKey ? { loc: store.locKey } : {}),
+        title: store.name,
+        ...(store.loc.kind === 'drive' && store.driveAccount ? { uid: store.driveAccount } : {}),
+        role: 'mine',
+      },
+    ]);
+  } catch {
+    const go = await ask('Současný obrázek se nepodařilo uložit v zařízení (úložiště je plné nebo nedostupné). Když teď použijete druhou verzi, původní obrázek nepůjde vrátit. Pokračovat?', { ok: 'Použít druhou', cancel: 'Zrušit' });
+    if (!go) return 'Nic se nezměnilo.';
+  }
+  if (state.project !== shown) return 'Mezitím se otevřel jiný projekt – nic se nezměnilo.';
+  return resolveFromPanel(id, 'other', dev);
+}
+
+/** A conflict copy kept in this browser opened as an unsaved project (#115) – never with its sharing. */
+async function openDeviceCopy(key: string): Promise<string | null> {
+  const r = await readDeviceCopy(key, currentAccount());
+  if (!r) return 'Kopie už v tomto prohlížeči není.';
+  let p: Project;
+  try {
+    p = normalizeProject(JSON.parse(r.content));
+  } catch {
+    return 'Kopii se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
+  }
+  // Before it is loaded: a share id would link it to the live shared project (security N6).
+  delete p.share;
+  if (!(await beforeSwitch())) return null;
+  keepUnsaved(p, r.meta.title, false);
+  return null;
 }
 
 /** A bulk action of the panel (D-065): one undoable step for the script; how many were done. */

@@ -173,6 +173,51 @@
 .cf-actions .btn {
   min-height: var(--touch);
 }
+/* A download prepared in the panel is a real link that looks like the button it replaced (#115). */
+.cf-actions a.btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch);
+  text-decoration: none;
+}
+/* My version and the other one of an image side by side; under each other in a narrow panel (#35). */
+.cf-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+.cf-img {
+  margin: 0;
+  padding-left: 8px;
+  display: grid;
+  gap: 2px;
+}
+.cf-img-k {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ui-muted);
+}
+.cf-thumb {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--r-2);
+}
+.cf-img-missing {
+  aspect-ratio: 4 / 3;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 8px;
+  border: 1px dashed var(--ui-border);
+  border-radius: var(--r-2);
+  font-size: 12px;
+  color: var(--ui-muted);
+}
 .conflict-status {
   border: 1px solid var(--conflict);
   color: var(--conflict);

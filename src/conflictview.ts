@@ -4,9 +4,33 @@
  * „Použít druhou“ resolve it (the host applies the change as one undoable step); resolved records can
  * be deleted (confirmed, then 6 s to take it back); bulk actions in the menu „Hromadně“.
  */
-import { bulkTargets, canDeleteConflict, markerRange, placeLabel, viewConflict, type BulkAction } from './conflicts';
+import { bulkTargets, canDeleteConflict, currentImage, DEVICE_COPY_WHERE, markerRange, placeLabel, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
 import { showContextMenu, type MenuItem } from './contextmenu';
+import { armDownload, sizeLabel } from './fileio';
+import { imageBlob, showableImage } from './imagedata';
+import type { DeleteResult, DeviceCopy } from './local/devicecopies';
 import type { MergeConflict, Project } from './types';
+
+/** Copies and image versions kept on this device (#115, #35), as the panel uses them. */
+export interface DevicePanelHost {
+  /** The rows this account sees for these records. */
+  copies(recs: string[]): Promise<Map<string, DeviceCopy[]>>;
+  /** A row's content (null = gone / not this account's). */
+  read(key: string): Promise<string | null>;
+  /** Deletes a row – only the version shown (`at`). */
+  remove(key: string, at: number): Promise<DeleteResult>;
+  /** Opens a kept project copy as an unsaved project; why not, or null. */
+  openCopy(key: string): Promise<string | null>;
+  /** "Use the other" with the version kept on this device; why not, or null. */
+  useOther(id: string, dev: DeviceOther): Promise<string | null>;
+}
+
+const REMOVE_MSG: Record<Exclude<DeleteResult, 'deleted'>, string> = {
+  changed: 'Uložená verze se mezitím změnila – nic se nesmazalo.',
+  gone: 'Uložená verze už tu není.',
+  denied: 'Tuto uloženou verzi smazat nejde (patří jinému účtu).',
+  failed: 'Smazání se nepodařilo – zkuste to znovu.',
+};
 
 export interface ConflictPanelHost {
   panel: HTMLElement;
@@ -25,6 +49,8 @@ export interface ConflictPanelHost {
   /** Number of open records changed (status bar). */
   count(open: number): void;
   readOnly(): boolean;
+  /** Copies and image versions kept on this device (#115, #35); none = not available. */
+  device?: DevicePanelHost;
 }
 
 type Filter = 'open' | 'resolved' | 'all';
@@ -77,6 +103,10 @@ export class ConflictPanel {
   private pending: { ids: string[]; timer: number; index: number } | null = null;
   /** Changes with every other project opened: a dialog answered after a switch does nothing. */
   private generation = 0;
+  /** Rows kept on this device per record, and image contents read for them (#115, #35). */
+  private dev = new Map<string, DeviceCopy[]>();
+  private devFor: string | null = null;
+  private values = new Map<string, string>();
   isOpen = false;
 
   constructor(private host: ConflictPanelHost) {
@@ -179,7 +209,7 @@ export class ConflictPanel {
   /** Deletion (D-065): confirmed, then 6 s to take it back, then done. */
   private async askDelete(ids: string[]) {
     const n = ids.length;
-    const msg = `Smazat ${n === 1 ? 'tento vyřešený záznam' : `${n} ${plural(n, 'vyřešený záznam', 'vyřešené záznamy', 'vyřešených záznamů')}`} ze seznamu konfliktů?\n\nSmaže se na všech zařízeních i u spolupracovníků, včetně druhých verzí uložených v seznamu. Text projektu se nezmění.`;
+    const msg = `Smazat ${n === 1 ? 'tento vyřešený záznam' : `${n} ${plural(n, 'vyřešený záznam', 'vyřešené záznamy', 'vyřešených záznamů')}`} ze seznamu konfliktů?\n\nSmaže se na všech zařízeních i u spolupracovníků, včetně druhých verzí uložených v seznamu. Text projektu se nezmění. Kopie a obrázky uložené v tomto zařízení zůstanou – smazat je můžete zvlášť.`;
     const gen = this.generation;
     if (!(await this.host.confirm(msg, n === 1 ? 'Smazat' : `Smazat (${n})`))) return;
     if (gen !== this.generation) return;
@@ -225,6 +255,41 @@ export class ConflictPanel {
     if (this.pending) clearTimeout(this.pending.timer);
     this.pending = null;
     this.generation++;
+    this.forgetDevice();
+  }
+
+  /** The rows kept on this device are read again (another project, an action that changed them). */
+  private forgetDevice() {
+    this.dev = new Map();
+    this.devFor = null;
+    this.values.clear();
+  }
+
+  /** Reads the rows kept on this device for the records shown (copies, images), then shows them. */
+  private loadDevice(p: Project) {
+    const host = this.host.device;
+    if (!host) return;
+    const ids = (p.mergeConflicts ?? []).filter((c) => c.kind === 'copy' || (c.kind === 'image' && c.onDevice)).map((c) => c.id).sort();
+    const key = ids.join(',');
+    if (key === this.devFor) return;
+    this.devFor = key;
+    if (!ids.length) {
+      this.dev = new Map();
+      return;
+    }
+    const gen = this.generation;
+    void (async () => {
+      const m = await host.copies(ids).catch(() => new Map<string, DeviceCopy[]>());
+      // Image versions: their content (previews, "use the other"); project copies are read only when used.
+      for (const rows of m.values())
+        for (const d of rows) if (d.kind === 'image' && !this.values.has(d.key)) {
+          const v = await host.read(d.key).catch(() => null);
+          if (v !== null) this.values.set(d.key, v);
+        }
+      if (gen !== this.generation || this.devFor !== key) return;
+      this.dev = m;
+      if (this.isOpen) this.render();
+    })();
   }
 
   private undoDelete() {
@@ -243,6 +308,8 @@ export class ConflictPanel {
 
   open(open: boolean, filter?: Filter) {
     if (open && !this.isOpen) this.opener = document.activeElement as HTMLElement | null;
+    // Read again on opening: another window may have kept or removed versions meanwhile.
+    if (open && !this.isOpen) this.forgetDevice();
     if (!open) this.commitPending();
     this.isOpen = open;
     if (filter) this.filter = filter;
@@ -300,11 +367,15 @@ export class ConflictPanel {
       return;
     }
     const ro = this.host.readOnly();
+    this.loadDevice(p);
     for (const c of items) this.list.append(this.item(p, c, ro));
   }
 
   private item(p: Project, c: MergeConflict, ro: boolean): HTMLElement {
-    const v = viewConflict(p, c);
+    const rows = this.dev.get(c.id) ?? [];
+    const otherRow = c.kind === 'image' ? rows.find((d) => d.kind === 'image' && d.role !== 'mine' && this.values.has(d.key)) : undefined;
+    const devOther: DeviceOther | undefined = otherRow ? { value: this.values.get(otherRow.key)!, ...(otherRow.keptHash ? { keptHash: otherRow.keptHash } : {}) } : undefined;
+    const v = viewConflict(p, c, c.onDevice ? devOther : undefined);
     const li = h('li', `cf-item${c.state === 'open' ? '' : ' resolved'}`);
     li.dataset.id = c.id;
     const go = h('button', 'cf-go');
@@ -316,8 +387,22 @@ export class ConflictPanel {
     go.addEventListener('click', () => this.host.goTo(c));
     li.append(go);
 
+    const copyRow = c.kind === 'copy' ? rows.find((d) => d.kind === 'project') : undefined;
     if (c.kind === 'copy') {
-      li.append(h('p', 'cf-note', c.copy?.src === 'shared' || c.copy?.src === 'file' ? 'Kopie je uložená v zařízení, kde sloučení proběhlo (Dokumenty › AIDraft).' : 'Kopie je uložená na Google Disku vedle projektu.'));
+      li.append(
+        h(
+          'p',
+          'cf-note',
+          copyRow
+            ? 'Kopie je uložená v tomto prohlížeči (ne jako soubor). Stáhněte si ji, nebo ji otevřete.'
+            : c.copy?.src === 'shared' || c.copy?.src === 'file'
+              ? `Kopie je uložená ${DEVICE_COPY_WHERE}.`
+              : 'Kopie je uložená na Google Disku vedle projektu.',
+        ),
+      );
+    } else if (c.kind === 'image') {
+      li.append(this.images(p, c, v, devOther));
+      if (v.why) li.append(h('p', 'cf-note', v.why));
     } else if (c.kind === 'summary') {
       let n = 0;
       try {
@@ -343,8 +428,20 @@ export class ConflictPanel {
       const act = (label: string, how: 'kept' | 'other' | 'done', primary = false) => {
         const b = h('button', `btn${primary ? ' primary' : ''}`, label);
         b.type = 'button';
-        b.addEventListener('click', () => {
+        b.addEventListener('click', async () => {
           const index = this.indexOf(c.id);
+          // The other image kept on this device (#35): the host checks and keeps the current one first.
+          if (how === 'other' && c.onDevice && devOther && this.host.device) {
+            b.disabled = true;
+            const gen = this.generation;
+            const why = await this.host.device.useOther(c.id, devOther);
+            if (gen !== this.generation) return;
+            this.live.textContent = why ?? 'Použita druhá verze obrázku. Původní obrázek zůstal uložený v tomto zařízení.';
+            this.devFor = null;
+            this.refresh();
+            this.keepFocus(index);
+            return;
+          }
           const why = this.host.resolve(c.id, how);
           this.live.textContent = why ?? (how === 'other' ? 'Použita druhá verze.' : how === 'kept' ? 'Ponechána moje verze.' : 'Konflikt označen jako vyřešený.');
           this.refresh();
@@ -383,8 +480,87 @@ export class ConflictPanel {
         acts.append(b);
       }
       if (acts.childElementCount) li.append(acts);
-      if (c.kind === 'copy') li.append(h('p', 'cf-note', 'Smazáním záznamu se soubor kopie nesmaže.'));
+      if (c.kind === 'copy') li.append(h('p', 'cf-note', copyRow ? 'Smazáním záznamu se kopie nesmaže – zahodit ji můžete na úvodní stránce.' : 'Smazáním záznamu se soubor kopie nesmaže.'));
     }
+    // What is kept on this device: always downloadable (also resolved, also read-only); removable once resolved.
+    const devActs = this.deviceActions(c, rows, copyRow, ro);
+    if (devActs) li.append(devActs);
     return li;
+  }
+
+  /** My version and the other one of an image side by side (#35); a missing one is said, never shown empty. */
+  private images(p: Project, c: MergeConflict, v: ReturnType<typeof viewConflict>, dev: DeviceOther | undefined): HTMLElement {
+    const box = h('div', 'cf-images');
+    const place = placeLabel(p, c);
+    const fig = (cls: string, label: string, value: string | undefined, missing: string) => {
+      const f = h('figure', `cf-img ${cls}`);
+      f.append(h('figcaption', 'cf-img-k', label));
+      if (showableImage(value)) {
+        const img = h('img', 'cf-thumb');
+        img.alt = `${label} obrázku – ${place}`;
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        img.src = value;
+        f.append(img);
+      } else f.append(h('div', 'cf-img-missing', missing));
+      return f;
+    };
+    const mine = currentImage(p, c) ?? c.kept;
+    const other = c.other ?? dev?.value;
+    box.append(
+      fig('cf-mine', 'Moje verze', v.status === 'gone' ? undefined : mine, v.status === 'gone' ? '(kartička už v projektu není)' : mine === undefined || mine === '' ? '(smazáno)' : '(obrázek nejde zobrazit)'),
+      fig('cf-other', 'Druhá verze', other, c.onDevice && !dev ? '(jen v zařízení, kde konflikt vznikl)' : other === '' ? '(smazáno)' : '(obrázek nejde zobrazit)'),
+    );
+    return box;
+  }
+
+  /** Download / open / remove what is kept on this device for a record (#115, #35). */
+  private deviceActions(c: MergeConflict, rows: DeviceCopy[], copyRow: DeviceCopy | undefined, ro: boolean): HTMLElement | null {
+    const host = this.host.device;
+    if (!host || !rows.length) return null;
+    const acts = h('div', 'cf-actions cf-device');
+    const say = (m: string) => (this.live.textContent = m);
+    if (copyRow) {
+      const b = h('button', 'btn', 'Stáhnout kopii');
+      b.type = 'button';
+      armDownload(b, async () => {
+        const content = await host.read(copyRow.key);
+        return content === null ? 'Kopie už v tomto prohlížeči není.' : { name: `${copyRow.title}.aidraft.json`, content, filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
+      }, say);
+      const o = h('button', 'btn', 'Otevřít kopii');
+      o.type = 'button';
+      o.addEventListener('click', async () => {
+        const why = await host.openCopy(copyRow.key);
+        if (why) say(why);
+      });
+      acts.append(b, o);
+    }
+    for (const d of rows) {
+      if (d.kind !== 'image') continue;
+      const what = d.role === 'mine' ? 'původní obrázek' : 'druhou verzi';
+      const b = h('button', 'btn', d.role === 'mine' ? 'Stáhnout původní obrázek' : 'Stáhnout druhou verzi');
+      b.type = 'button';
+      armDownload(b, async () => {
+        const img = imageBlob(this.values.get(d.key) ?? (await host.read(d.key)));
+        return img ? { name: `${d.title || 'obrázek'} – ${what}.${img.ext}`, content: img.blob, filter: { name: 'Obrázek', extensions: [img.ext] } } : 'Uložený obrázek nejde stáhnout (není to podporovaný obrázek).';
+      }, say);
+      acts.append(b);
+      // Removing only after the conflict is decided – while it is open, the stored version may be the only one.
+      if (!ro && c.state === 'resolved') {
+        const x = h('button', 'btn', `Smazat uložen${d.role === 'mine' ? 'ý původní obrázek' : 'ou druhou verzi'} (${sizeLabel(d.size)})`);
+        x.type = 'button';
+        x.addEventListener('click', async () => {
+          const gen = this.generation;
+          const ok = await this.host.confirm(`Smazat uložen${d.role === 'mine' ? 'ý původní obrázek' : 'ou druhou verzi obrázku'} z tohoto zařízení? Uvolní se ${sizeLabel(d.size)}. Obrázek v projektu se nezmění. Pokud jste si ${d.role === 'mine' ? 'ho' : 'ji'} nestáhli, nepůjde vrátit.`, 'Smazat');
+          if (!ok || gen !== this.generation) return;
+          const r = await host.remove(d.key, d.updatedAt);
+          say(r === 'deleted' ? `Uložený obrázek smazán, uvolněno ${sizeLabel(d.size)}.` : REMOVE_MSG[r]);
+          this.forgetDevice();
+          this.refresh();
+        });
+        acts.append(x);
+      }
+    }
+    return acts.childElementCount ? acts : null;
   }
 }
