@@ -4497,6 +4497,35 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       w.st.set({ kind: 'memory' }, 'x');
       w.q.retire();
     }
+    /**
+     * Another window's save (no locks) made from what this window opened, after this window saved more:
+     * merged against the version it came from – this window's block w kept (never taken for removed there).
+     */
+    const baseChoice = async (id: string, theirs: (p: Project) => Project, theirVersion: number) => {
+      const { d, io } = fakeDrive(baseS, '1', id);
+      const w = windowFor(id, io, base);
+      connectivity.report(true);
+      await w.st.openDrive(id, 'Sloučení');
+      connectivity.report(false);
+      w.shown = { ...w.shown, rev: { updatedAt: Date.now(), version: 50 } };
+      w.shown = add(add(add(add(w.shown, 'a'), 'b'), 'c'), 'w');
+      await w.st.save();
+      await deliverAll(w.q, id);
+      const t = theirs(base);
+      t.rev = { updatedAt: Date.now(), version: theirVersion };
+      await w.q.enqueue('drive-save', id, JSON.stringify(t), true, 'uT');
+      w.shown = add(w.shown, 'z');
+      await w.st.save();
+      await deliverAll(w.q, id);
+      const r = [w.applied, has(d.content, 'w'), has(d.content, 'y'), has(d.content, 'z')];
+      w.st.set({ kind: 'memory' }, 'x');
+      w.q.retire();
+      return r;
+    };
+    // Nearer to it is this window's newer save (it has a, b, c too) – but with a higher revision number: not what it came from.
+    eq('#117 the merge base is never a version with a higher revision number (this window\'s later block kept)', await baseChoice('d117i', (p) => add(add(add(add(p, 'a'), 'b'), 'c'), 'y'), 2), [1, true, true, true]);
+    // As near to it as what was opened (a tie: 3 blocks apart from each) – the older one taken: this window's later block kept.
+    eq('#117 on a tie the older known version is the merge base (this window\'s later block kept)', await baseChoice('d117j', (p) => add(add(add(p, 'a'), 'b'), 'y'), 99), [1, true, true, true]);
   }
 
   // ---- point 5b: a save whose outbox write failed survives the delivery of an older one (base newer than its copy)
