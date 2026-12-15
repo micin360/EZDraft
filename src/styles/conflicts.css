@@ -103,8 +103,9 @@
   background: var(--ui-bg);
 }
 .cf-item.resolved {
-  opacity: 0.65;
+  /* No opacity: it would lower the contrast of the texts and buttons inside (#115). */
   border-left-color: var(--ui-muted);
+  background: var(--ui-panel);
 }
 .cf-go {
   display: grid;

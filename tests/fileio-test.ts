@@ -1,0 +1,100 @@
+// Downloads that work in Safari (#115) and images checked before a preview / file (#35, security).
+import './offline-setup';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { blobFor, downloadNow, REVOKE_MS, revokeLater, safeFileName, sizeLabel, withExtension } from '../src/fileio';
+import { checkImageDataUrl, imageBlob, MAX_IMAGE_BYTES, sniffImage } from '../src/imagedata';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+const b64 = (bytes: number[]) => Buffer.from(Uint8Array.from(bytes)).toString('base64');
+const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13];
+const JPG = [0xff, 0xd8, 0xff, 0xe0, 1, 2];
+const GIF = [...'GIF89a'].map((c) => c.charCodeAt(0)).concat([1, 0]);
+const WEBP = [...'RIFF'].map((c) => c.charCodeAt(0)).concat([4, 0, 0, 0], [...'WEBP'].map((c) => c.charCodeAt(0)));
+const SVG = [...'<svg xmlns="http://www.w3.org/2000/svg"><script>x</script></svg>'].map((c) => c.charCodeAt(0));
+
+// ---------------------------------------------------------------- image data
+eq('PNG accepted, type from bytes', checkImageDataUrl(`data:image/png;base64,${b64(PNG)}`)?.type, 'image/png');
+eq('JPEG / GIF / WebP accepted', [JPG, GIF, WEBP].map((x, i) => checkImageDataUrl(`data:image/${['jpeg', 'gif', 'webp'][i]};base64,${b64(x)}`)?.ext), ['jpg', 'gif', 'webp']);
+eq('a header that lies: the bytes decide (PNG bytes as jpeg)', checkImageDataUrl(`data:image/jpeg;base64,${b64(PNG)}`)?.type, 'image/png');
+eq('SVG refused (header)', checkImageDataUrl(`data:image/svg+xml;base64,${b64(SVG)}`), null);
+eq('SVG bytes under a png header refused', checkImageDataUrl(`data:image/png;base64,${b64(SVG)}`), null);
+eq('text/html refused', checkImageDataUrl(`data:text/html;base64,${b64(PNG)}`), null);
+eq('parameters refused', checkImageDataUrl(`data:image/png;charset=utf-8;base64,${b64(PNG)}`), null);
+eq('not base64 refused', checkImageDataUrl(`data:image/png,${'x'.repeat(10)}`), null);
+eq('bad base64 refused, no throw', checkImageDataUrl('data:image/png;base64,@@@@'), null);
+eq('empty refused', checkImageDataUrl('data:image/png;base64,'), null);
+eq('a URL refused', checkImageDataUrl('https://example.com/a.png'), null);
+eq('not a string refused', [checkImageDataUrl(undefined), checkImageDataUrl(5)], [null, null]);
+eq('too big refused before decoding', checkImageDataUrl(`data:image/png;base64,${b64(PNG)}`, 4), null);
+eq('limit is 16 MiB', MAX_IMAGE_BYTES, 16 * 1024 * 1024);
+eq('sniff: too short = none', sniffImage(Uint8Array.from([0x89, 0x50])), null);
+{
+  const r = imageBlob(`data:image/gif;base64,${b64(PNG)}`);
+  eq('blob type is the sniffed one, never the header', [r?.blob.type, r?.ext, r?.blob.size], ['image/png', 'png', PNG.length]);
+  eq('blob of SVG = none', imageBlob(`data:image/svg+xml;base64,${b64(SVG)}`), null);
+}
+
+// ---------------------------------------------------------------- file names
+eq('direction / invisible characters removed', safeFileName('obr\u202Egnp.exe\u200B'), 'obrgnp.exe');
+eq('C1 controls removed', safeFileName('a\u0085b.json'), 'ab.json');
+eq('reserved Windows names get a prefix', [safeFileName('CON'), safeFileName('nul.json'), safeFileName('Console.json')], ['_CON', '_nul.json', 'Console.json']);
+eq('no path or leading dots', [safeFileName('../x/y.json'), safeFileName('...'), safeFileName('a:b')], ['-x-y.json', 'soubor', 'a-b']);
+eq('diacritics kept', safeFileName('Žluťoučký kůň (konflikt 1. 12.).aidraft.json'), 'Žluťoučký kůň (konflikt 1. 12.).aidraft.json');
+eq('extension appended only when missing', [withExtension('C:/a/b.PNG', 'png'), withExtension('C:/a/b', 'png'), withExtension('C:/a/b.jpg', 'png')], [
+  { path: 'C:/a/b.PNG', appended: false },
+  { path: 'C:/a/b.png', appended: true },
+  { path: 'C:/a/b.jpg.png', appended: true },
+]);
+eq('size label', [sizeLabel(500), sizeLabel(2048), sizeLabel(1.25 * 1024 * 1024)], ['500 B', '2 kB', '1,3 MB']);
+eq('blob types by extension', [blobFor('a.json', '{}').type, blobFor('a.csv', '').type, blobFor('a.fountain', '').type], [
+  'application/json;charset=utf-8',
+  'text/csv;charset=utf-8',
+  'text/plain;charset=utf-8',
+]);
+
+// ---------------------------------------------------------------- object URLs
+{
+  const revoked: string[] = [];
+  const origRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = (u: string) => void revoked.push(u);
+  const timers: { f: () => void; ms: number }[] = [];
+  revokeLater('blob:x', undefined, (f, ms) => timers.push({ f, ms }));
+  eq('revoked only after 60 s (Safari asks first)', [REVOKE_MS, timers[0]?.ms, revoked.length], [60_000, 60_000, 0]);
+  timers[0]?.f();
+  eq('…then revoked', revoked, ['blob:x']);
+
+  // downloadNow: the click happens synchronously, in the same call (no await before it).
+  const clicks: string[] = [];
+  const doc = globalThis as unknown as { document?: unknown };
+  const had = doc.document;
+  const body = { appendChild: () => undefined };
+  doc.document = {
+    body,
+    createElement: () => ({ href: '', download: '', click(this: { download: string }) { clicks.push(this.download); }, remove() {} }),
+  };
+  const origCreate = URL.createObjectURL;
+  URL.createObjectURL = () => 'blob:y';
+  downloadNow('CON\u202E.json', '{}');
+  eq('download clicked synchronously with a safe name', clicks, ['_CON.json']);
+  URL.createObjectURL = origCreate;
+  URL.revokeObjectURL = origRevoke;
+  doc.document = had;
+}
+
+// ---------------------------------------------------------------- capability guard
+{
+  const cap = JSON.parse(readFileSync(join(process.cwd(), 'src-tauri', 'capabilities', 'default.json'), 'utf8')) as { permissions: unknown[] };
+  const names = cap.permissions.filter((p): p is string => typeof p === 'string');
+  eq('binary files can be written (image download, #35)', names.includes('fs:allow-write-file'), true);
+  eq('no broader fs permissions than needed', names.filter((n) => /^fs:allow-(write|open|remove|truncate|copy-file|create|write-text-file-stream)$/.test(n)), []);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

@@ -164,6 +164,13 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   eq('every var(--x) without a fallback is defined somewhere', [...unknown], []);
 }
 
+// ---- a resolved conflict stays readable: no opacity on the item or anything inside it (#115)
+{
+  const css = stripComments(readStyle('conflicts.css'));
+  const dimmed = rules(css).filter((r) => /\.cf-item/.test(r.path[r.path.length - 1] ?? '') && declMap(r.body).has('opacity'));
+  eq('no opacity on conflict items (it lowers the contrast of their buttons)', dimmed.map((r) => r.path.join(' ')), []);
+}
+
 function declMapEntries(body: string): [string, string][] {
   return [...declMap(body)];
 }
