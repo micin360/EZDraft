@@ -210,6 +210,13 @@ async function run() {
   eq('D17 the shown version is deleted with its description', [await deleteDeviceCopy(kd!, at + 7, 'u1'), await row(kd!), await row(META + kd!)], ['deleted', undefined, undefined]);
   eq('D17 already gone', await deleteDeviceCopy(kd!, at + 7, 'u1'), 'gone');
   eq('a key that is no copy is never deleted', await deleteDeviceCopy('y:u1:p1', 0, 'u1'), 'denied');
+  // G4 Z4: an old row rewritten by an earlier version (`put`, a new time) after it was described:
+  // the list shows the content's time, so deleting what is shown works (never "changed" for ever).
+  await db.docs.put({ key: 'cimg:mcold', content: 'data:image/png;base64,AAAA', info: { rec: 'mcold', at: T }, updatedAt: T + 1 });
+  await listDeviceCopies(null);
+  await db.docs.put({ key: 'cimg:mcold', content: 'data:image/png;base64,BBBB', info: { rec: 'mcold', at: T }, updatedAt: T + 9 });
+  const shown = (await listDeviceCopies(null)).find((d) => d.key === 'cimg:mcold');
+  eq('Z4 an old row rewritten: listed with its own time, deleted when shown', [shown?.updatedAt, await deleteDeviceCopy('cimg:mcold', shown!.updatedAt, null)], [T + 9, 'deleted']);
 
   // ---------------------------------------------------------------- D20–D25 images
   await clear();

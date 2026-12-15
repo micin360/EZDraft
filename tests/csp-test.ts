@@ -33,6 +33,10 @@ eq('Tauri: hidden folders never matched by **, dropped files never added to the 
 const cap = JSON.parse(read('src-tauri', 'capabilities', 'default.json')) as { permissions: (string | { identifier: string; allow?: { path?: string }[] })[] };
 const scope = cap.permissions.find((p) => typeof p === 'object' && p.identifier === 'fs:scope') as { allow: { path: string }[] };
 eq('fs scope: only Documents, Desktop and Downloads (elsewhere confirmed in a dialog)', scope.allow.map((a) => a.path).sort(), ['$DESKTOP/**', '$DOCUMENT/**', '$DOWNLOAD/**']);
+const perms = cap.permissions.map((p) => (typeof p === 'string' ? p : p.identifier));
+// fs:default would add the app's own data folders (and the lock files) to the scope (G4 security C1).
+eq('no fs:default, no scope from another permission', [perms.includes('fs:default'), perms.filter((p) => /^fs:(scope-|allow-app|allow-.*-recursive)/.test(p))], [false, []]);
+eq('web: the CSP anchor is in index.html (the build fails without it)', [read('index.html').includes('<meta charset="UTF-8" />'), /throw new Error\('index\.html/.test(read('vite.config.ts'))], [true, true]);
 const rust = read('src-tauri', 'src', 'lib.rs');
 eq('the app\'s command uses the same folders', /const PROJECT_SCOPE: &\[&str\] = &\["\$DOCUMENT\/\*\*", "\$DESKTOP\/\*\*", "\$DOWNLOAD\/\*\*"\];/.test(rust), true);
 eq('the refusal text is the command\'s', read('src-tauri', 'src', 'localfile.rs').includes(`pub const OUTSIDE_SCOPE: &str = "${OUTSIDE_SCOPE}";`), true);

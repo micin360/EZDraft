@@ -671,11 +671,11 @@ const store: ProjectStore = new ProjectStore({
     scheduleAutosave();
     void offerMergeFailed(fileId, differs);
   },
-  accessNeeded: async (dir, file) => {
+  accessNeeded: async (dir, file, auto) => {
     if (!access) return false;
     const { join } = await import('@tauri-apps/api/path');
     // Another file picked: never bound to it here (the user opens it, or uses Save as).
-    return (await access.file(await join(dir, file), { auto: true })).kind === 'same';
+    return (await access.file(await join(dir, file), { auto })).kind === 'same';
   },
 }, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
 
@@ -965,9 +965,13 @@ const hub = new ProjectsHub({
     try {
       await openFromPath(r.path);
     } catch (e) {
-      // Only a file that is gone leaves the list – never one that only lacks access (#115).
-      if (!isForbidden(e)) removeRecent(r.path);
-      void notify(`Soubor „${r.name}“ se nepodařilo otevřít (byl přesunut nebo smazán?).\n${errMsg(e)}`);
+      // Only a file that is gone leaves the list – never one that only lacks access, nor because another
+      // file picked in the access dialog failed to open (#115, G4 Z2).
+      if (await recentGone(r.path)) {
+        removeRecent(r.path);
+        void notify(`Soubor „${r.name}“ se nepodařilo otevřít (byl přesunut nebo smazán?).\n${errMsg(e)}`);
+      } else if (isForbidden(e)) void notify(`K souboru „${r.name}“ nebyl potvrzen přístup – zůstává v seznamu, zkuste ho otevřít znovu.`);
+      else void notify(`Soubor „${r.name}“ se nepodařilo otevřít.\n${errMsg(e)}`);
     }
   },
   recent: () => recentFiles(),
@@ -1346,6 +1350,15 @@ async function restoreBackup(id: string): Promise<string | null> {
   const pid = opened.data.guestPid;
   if (pid && cloud.user) void cloud.openCloud(pid);
   return null;
+}
+
+/** A recent file that is really gone (not only unreachable for lack of access): removed from the list. */
+async function recentGone(path: string): Promise<boolean> {
+  const { exists } = await import('@tauri-apps/plugin-fs');
+  return exists(path).then(
+    (there) => !there,
+    () => false,
+  );
 }
 
 /** Hub: „Stáhnout“ – the backup's project as a file; the backup stays. */

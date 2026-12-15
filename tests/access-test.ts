@@ -153,7 +153,7 @@ function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 
     notify: (m: string) => log.push(`notify:${m.split('\n')[0]}`),
     addRecent: (p: string) => log.push(`recent:${p}`),
     errMsg: (e: unknown) => String(e),
-    access: { file: async (p: string) => (log.push(`ask:${p}`), a) },
+    access: { file: async (p: string, o: { auto: boolean }) => (log.push(`ask:${p}${o.auto ? ':auto' : ''}`), a) },
   };
   return { o: new ProjectOpener(h as never), log, loc: () => loc };
 }
@@ -209,9 +209,15 @@ function withBackup(x: ReturnType<typeof opener>, data: unknown) {
   const x = opener({ kind: 'cancel' });
   const st = withBackup(x, backup(false));
   const r = await x.o.restoreLast();
-  eq('start-up, nothing unsaved, cancelled: the Hub (backup kept, nothing switched)', [r.r, st, x.log], [false, { adopted: 0, abandoned: 1 }, ['ask:D:/S/P/P.aidraft.json']]);
+  eq('start-up, nothing unsaved, cancelled: the Hub (backup kept, nothing switched, said why); asked as automatic', [r.r, r.note, st, x.log], [false, ACCESS_KEPT, { adopted: 0, abandoned: 1 }, ['ask:D:/S/P/P.aidraft.json:auto']]);
 }
-eq('the message names the project and says nothing was written', /„P“.*nic nezapsalo/.test(detachedMessage('access', 'P')), true);
+{
+  const x = opener({ kind: 'cancel' });
+  const st = withBackup(x, backup(true));
+  const r = await x.o.restoreLast();
+  eq('start-up, unsaved work, cancelled: opened unsaved, never read or bound to the file', [r.r, /nic nezapsalo/.test(r.note ?? ''), st, x.loc(), x.log.some((l) => l.startsWith('read:'))], [true, true, { adopted: 1, abandoned: 0 }, { kind: 'memory' }, false]);
+}
+eq('the message names the project, says nothing was written and never sends the user to the file first (G4 C2)', [/„P“.*nic nezapsalo/.test(detachedMessage('access', 'P')), /Nedávných/.test(detachedMessage('access', 'P'))], [true, false]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -3380,8 +3380,10 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await openIn(A, path);
     const asked: string[] = [];
     let grant = false;
-    (A.store as unknown as { host: { accessNeeded: (d: string, f: string) => Promise<boolean> } }).host.accessNeeded = async (d, f) => {
+    const autos: boolean[] = [];
+    (A.store as unknown as { host: { accessNeeded: (d: string, f: string, auto: boolean) => Promise<boolean> } }).host.accessNeeded = async (d, f, auto) => {
       asked.push(`${d}/${f}`);
+      autos.push(auto);
       return grant;
     };
     const timer = () => (A.store as unknown as { timer: number }).timer;
@@ -3400,7 +3402,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     // Ctrl+S: the user's own action asks again; confirmed -> saved again with the change
     grant = true;
     await A.store.confirmAccess();
-    eq('#115 confirmed: asked again, a save scheduled', [asked.length, timer() !== 0], [2, true]);
+    // G4 Z1: saving asks as automatic (a declined path is not asked again), Ctrl+S as the user's own action.
+    eq('#115 confirmed: asked again as the user\'s action, a save scheduled', [asked.length, autos, timer() !== 0], [2, [true, false], true]);
     eq('#115 confirmed: the change written', [await A.store.save(), n(files.get(path), 'Mimo složky.'), A.store.error], [true, 1, null]);
     // Another refusal (not a project file name, a link …): no dialog would help – never asked
     type(A, 'Jiné odmítnutí.');

@@ -248,14 +248,20 @@ export async function listDeviceCopies(viewer: string | null): Promise<DeviceCop
     const m = readMeta(r);
     if (!m) continue;
     described.add(key);
-    if (visibleTo(m, viewer)) out.push({ ...m, key, updatedAt: r.updatedAt });
+    if (!visibleTo(m, viewer)) continue;
+    // A row of an earlier version may be written again by it (another tab, `put`): its own time is the
+    // version shown – deleting compares with it (G4 Z4). Rows of this version are never rewritten.
+    const at = m.legacy ? ((await db.docs.get(key))?.updatedAt ?? r.updatedAt) : r.updatedAt;
+    out.push({ ...m, key, updatedAt: at });
   }
   for (const key of content) {
     if (described.has(key)) continue;
     const m = await describe(key, viewer);
     if (!m) continue;
     const row = await db.docs.get(metaKey(key));
-    if (visibleTo(m, viewer)) out.push({ ...(readMeta(row) ?? m), key, updatedAt: row?.updatedAt ?? m.at });
+    // Another window may have described it first (another account): its description decides (G4 C7).
+    const fixed = readMeta(row) ?? m;
+    if (visibleTo(fixed, viewer)) out.push({ ...fixed, key, updatedAt: row?.updatedAt ?? m.at });
   }
   return out.sort((a, b) => b.at - a.at);
 }

@@ -237,7 +237,8 @@ export class ProjectsHub {
   /** A network folder that needs access confirmed (#115): a card that asks, then the lists are read again. */
   private lockedCard(d: string): HTMLElement {
     const card = h('article', 'hub-card hub-locked');
-    const id = `nl-${d}`;
+    // An id without spaces (aria-labelledby is a list of ids, G4 Z5).
+    const id = `nl-${this.netDirs.indexOf(d)}`;
     card.setAttribute('aria-labelledby', id);
     const t = h('strong', 'hub-title', d.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || d);
     t.id = id;

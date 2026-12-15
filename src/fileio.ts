@@ -217,7 +217,16 @@ export async function saveFile(suggestedName: string, content: string | Blob, fi
   if (!picked) return false;
   const { writeFile } = await import('@tauri-apps/plugin-fs');
   const target = withExtension(picked, ext);
-  await writeFile(target.path, new Uint8Array(await content.arrayBuffer()), target.appended ? { createNew: true } : undefined);
+  const bytes = new Uint8Array(await content.arrayBuffer());
+  try {
+    await writeFile(target.path, bytes, target.appended ? { createNew: true } : undefined);
+  } catch (e) {
+    // Outside the permitted folders only the picked path itself is allowed (the dialog's grant, #115):
+    // saved under exactly the name chosen then.
+    const forbidden = typeof e === 'string' ? e.startsWith('forbidden path: ') : e instanceof Error && e.message.startsWith('forbidden path: ');
+    if (!target.appended || !forbidden) throw e;
+    await writeFile(picked, bytes);
+  }
   return true;
 }
 

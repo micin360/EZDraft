@@ -17,7 +17,12 @@ function cspPlugin(): Plugin {
     },
     transformIndexHtml: {
       order: 'post',
-      handler: (html) => html.replace('<meta charset="UTF-8" />', `<meta charset="UTF-8" />\n    <meta http-equiv="Content-Security-Policy" content="${webCsp(html, authDomain)}" />`),
+      handler: (html) => {
+        const at = '<meta charset="UTF-8" />';
+        // Never a web build without its CSP (the head of index.html changed): the build fails instead.
+        if (!html.includes(at)) throw new Error('index.html: <meta charset="UTF-8" /> nenalezeno – CSP by chyběla');
+        return html.replace(at, `${at}\n    <meta http-equiv="Content-Security-Policy" content="${webCsp(html, authDomain)}" />`);
+      },
     },
   };
 }

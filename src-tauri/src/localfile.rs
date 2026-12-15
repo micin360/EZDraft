@@ -1011,6 +1011,20 @@ mod tests {
         assert!(matches!(write(&l, &t.proj(), "p.json", Q, &Expect::Exists, &any).unwrap(), Outcome::Written { .. }));
     }
 
+    /// Only missing access is marked `scope` (the web view may ask for it, #115) – its own test, so it
+    /// runs on Windows too (`refuses` stops early there: a canonical `\\?\` path keeps a literal `..`).
+    #[test]
+    fn only_missing_access_is_marked_scope() {
+        let t = T::new("scope");
+        let l = t.locks();
+        let outside = write(&l, &t.proj(), "p.json", P, &Expect::Absent, &|_| false).unwrap();
+        assert_eq!(outside.to_json(), serde_json::json!({ "kind": "forbidden", "why": OUTSIDE_SCOPE, "scope": true }));
+        assert_eq!(Outcome::Forbidden("není to soubor".into()).to_json().get("scope"), None);
+        assert_eq!(Outcome::CopyFailed(COPY_OUTSIDE_SCOPE.into()).to_json()["scope"], serde_json::Value::Bool(true));
+        assert_eq!(Outcome::CopyFailed("disk".into()).to_json().get("scope"), None);
+        assert!(include_str!("../../src/local/access.ts").contains(&format!("'{OUTSIDE_SCOPE}'")), "the web view knows the text");
+    }
+
     #[test]
     fn refuses() {
         let t = T::new("ref");
@@ -1024,12 +1038,7 @@ mod tests {
         }
         assert!(matches!(write(&l, Path::new("rel"), "p.json", P, &Expect::Absent, &any).unwrap(), Outcome::Forbidden(_)));
         assert!(matches!(write(&l, &t.proj().join("..").join("proj"), "p.json", P, &Expect::Absent, &any).unwrap(), Outcome::Forbidden(_)));
-        let outside = write(&l, &t.proj(), "p.json", P, &Expect::Absent, &|_| false).unwrap();
-        assert_eq!(outside.to_json(), serde_json::json!({ "kind": "forbidden", "why": OUTSIDE_SCOPE, "scope": true }), "only missing access is marked");
-        assert_eq!(Outcome::Forbidden("není to soubor".into()).to_json().get("scope"), None);
-        assert_eq!(Outcome::CopyFailed(COPY_OUTSIDE_SCOPE.into()).to_json()["scope"], serde_json::Value::Bool(true));
-        assert_eq!(Outcome::CopyFailed("disk".into()).to_json().get("scope"), None);
-        assert!(include_str!("../../src/local/access.ts").contains(&format!("'{OUTSIDE_SCOPE}'")), "the web view knows the text");
+        assert!(matches!(write(&l, &t.proj(), "p.json", P, &Expect::Absent, &|_| false).unwrap(), Outcome::Forbidden(_)));
         assert!(!t.proj().join("p.json").exists());
         assert_eq!(write(&l, &t.proj().join("gone"), "p.json", P, &Expect::Exists, &any).unwrap(), Outcome::Missing);
         fs::write(t.proj().join("ro.json"), P).unwrap();

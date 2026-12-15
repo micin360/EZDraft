@@ -285,7 +285,7 @@ export type Detached = 'damaged' | 'device' | 'gone' | 'account' | 'discarded' |
 export function detachedMessage(why: Detached, title: string): string {
   const name = title || 'Bez názvu';
   if (why === 'access') {
-    return `Soubor projektu „${name}“ je mimo složky Dokumenty, Plocha a Stažené soubory a přístup k němu nebyl potvrzen. Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapsalo. Uložte ji přes Soubor → Uložit jako, nebo soubor otevřete z Nedávných a přístup potvrďte.`;
+    return `Soubor projektu „${name}“ je mimo složky Dokumenty, Plocha a Stažené soubory a přístup k němu nebyl potvrzen. Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapsalo. Uložte ji přes Soubor → Uložit jako (jinak se její změny při otevření jiného projektu ztratí).`;
   }
   if (why === 'device') {
     return `Projekt „${name}“ z Google Disku teď nejde bezpečně otevřít: úložiště v zařízení nejde přečíst a mohly by se přepsat neodeslané změny. Otevřel jsem poslední zálohu jako neuložený projekt – na Disk se nic nezapíše. Uložte ji přes Soubor → Uložit jako; dokud ji neuložíte, je jen v tomto okně a v záloze.`;
@@ -395,7 +395,8 @@ export class ProjectOpener {
       const access = await this.backupAccess(taken.data, true);
       if (access === 'none' || this.h.attempts.generation !== gen) {
         taken.abandon();
-        return { r: access === 'none' ? false : 'stale', note: null };
+        // Told once the Hub is shown: why the last project did not open (G4 C8).
+        return access === 'none' ? { r: false, note: ACCESS_KEPT } : { r: 'stale', note: null };
       }
       const o = await this.openBackup(taken, release, access === 'denied');
       const note =

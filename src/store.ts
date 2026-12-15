@@ -107,8 +107,9 @@ export interface StoreHost {
   /**
    * Saving the local file failed only because access to it is missing (outside the permitted folders,
    * not confirmed in this run, #115): ask the user once (never under a lock). True = reachable now.
+   * `auto`: saving asks (a path declined in this run is not asked for again); false = the user's Ctrl+S.
    */
-  accessNeeded?(dir: string, file: string): Promise<boolean>;
+  accessNeeded?(dir: string, file: string, auto: boolean): Promise<boolean>;
 }
 
 /**
@@ -1914,7 +1915,7 @@ export class ProjectStore {
     const key = localLockKey(loc.dir, loc.file);
     if (!this.host.accessNeeded || (!again && this.accessAsked.has(key))) return;
     this.accessAsked.add(key);
-    const ok = await this.host.accessNeeded(loc.dir, loc.file).catch(() => false);
+    const ok = await this.host.accessNeeded(loc.dir, loc.file, !again).catch(() => false);
     if (ok && this.loc === loc) this.changed();
   }
 
