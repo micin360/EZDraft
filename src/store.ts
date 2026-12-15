@@ -2717,7 +2717,8 @@ export class ProjectStore {
     // Another account signed in while it was read: its rows are not this one's (D-080).
     if (currentAccount() !== r.uid) throw new StaleOpen();
     this.set({ kind: 'drive', fileId: r.fileId, folderId: r.folderId }, r.name);
-    driveNames.set(r.fileId, r.name);
+    // Read from Drive (online): its name there. Opened offline the name is only a hint (a backup may have none).
+    if (r.savedAt !== null) driveNames.set(r.fileId, r.name);
     if (r.savedAt !== null) this.savedAt = r.savedAt;
     // Shown now: what is on the device then is this window's to replace (D-095, #117).
     this.know(r.fileId, r.uid, r.content, { fresh: true, also: [r.head] });

@@ -4596,7 +4596,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       open: async () => ({ file: { name: 'Film.aidraft.json', modifiedTime: new Date().toISOString(), version: '1' }, content: JSON.stringify(projectNamed('Pracovní titul', 'Začátek.')), folderId: null }),
     };
     let shown6: Project = newProject();
-    const st6 = new ProjectStore({ project: () => shown6, changed() {}, setRev() {}, applyMerged(_s, m) { shown6 = m; } }, io6);
+    // Its own queue (retired after): never the shared one – it would deliver other scenarios' items through this fake Drive.
+    const q6 = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const st6 = new ProjectStore({ project: () => shown6, changed() {}, setRev() {}, applyMerged(_s, m) { shown6 = m; } }, io6, { queue: q6 });
     connectivity.report(true);
     await st6.openDrive('d36', 'Film');
     connectivity.report(false);
@@ -4606,6 +4608,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await deliverDriveSnapshot('d36', mine6, io6);
     await deliverDriveSnapshot('d37', mine6, io6); // a file never opened here: the title, as before
     eq('#34 6c: the copy is named after the project as opened here (Film), else after the title inside', [names[0]?.startsWith('Film (konflikt'), names[1]?.startsWith('Titul na Disku (konflikt')], [true, true]);
+    q6.retire();
   }
 
   // ---- point 6a: a conflict copy tried again takes the folder of an unfinished earlier attempt over
