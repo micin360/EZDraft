@@ -18,8 +18,8 @@ pub fn run() {
 
     let builder = builder.setup(|app| {
         // Unusable patterns (e.g. an odd folder name): nothing allowed but picked paths – never a failed start.
-        let fixed = tauri::scope::fs::Scope::new(app, &tauri::utils::config::FsScope::AllowedPaths(PROJECT_SCOPE.iter().map(Into::into).collect()))
-            .or_else(|_| tauri::scope::fs::Scope::new(app, &tauri::utils::config::FsScope::AllowedPaths(Vec::new())))?;
+        let fixed = tauri::scope::fs::Scope::new(app, &fixed_scope(PROJECT_SCOPE))
+            .or_else(|_| tauri::scope::fs::Scope::new(app, &fixed_scope(&[])))?;
         app.manage(ProjectScope(fixed));
         #[cfg(desktop)]
         if let Some(win) = app.get_webview_window("main") {
@@ -63,7 +63,20 @@ fn fit_to_work_area(win: &tauri::WebviewWindow) {
 /// Where `local_write` / `local_rename` may touch a project file: the same folders as the fs plugin's
 /// scope in capabilities/default.json (a test keeps them equal) – a command of the app doesn't get
 /// the plugin's scope – plus the paths the user picked in a dialog (the plugin's runtime scope).
-const PROJECT_SCOPE: &[&str] = &["$HOME/**", "$DOCUMENT/**", "$DESKTOP/**", "$DOWNLOAD/**", "$APPDATA/**"];
+/// Only the usual places of documents: elsewhere (another disk, a synced folder) the user confirms
+/// access once per run in a dialog (#115 – no access to the rest of the home folder, its hidden
+/// folders or the app data of other programs).
+const PROJECT_SCOPE: &[&str] = &["$DOCUMENT/**", "$DESKTOP/**", "$DOWNLOAD/**"];
+
+/// The fixed scope: hidden folders and files (a leading dot) never matched by `**`, on Windows too
+/// (its default is to match them) – the same rule as `plugins.fs.requireLiteralLeadingDot`.
+fn fixed_scope(paths: &[&str]) -> tauri::utils::config::FsScope {
+    tauri::utils::config::FsScope::Scope {
+        allow: paths.iter().map(Into::into).collect(),
+        deny: Vec::new(),
+        require_literal_leading_dot: Some(true),
+    }
+}
 
 struct ProjectScope(tauri::scope::fs::Scope);
 
@@ -153,6 +166,20 @@ mod scope_tests {
         caps.sort();
         ours.sort();
         assert_eq!(caps, ours);
+    }
+
+    /// Hidden folders are never in the fixed scope, as in the plugin's (tauri.conf.json).
+    #[test]
+    fn hidden_paths_need_a_literal_dot() {
+        let tauri::utils::config::FsScope::Scope { require_literal_leading_dot, deny, .. } = super::fixed_scope(super::PROJECT_SCOPE) else {
+            panic!("a full scope expected");
+        };
+        assert_eq!((require_literal_leading_dot, deny.len()), (Some(true), 0));
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["plugins"]["fs"]["requireLiteralLeadingDot"], serde_json::Value::Bool(true));
+        for p in super::PROJECT_SCOPE {
+            assert!(!p.starts_with("$HOME") && !p.starts_with("$APPDATA"), "{p}");
+        }
     }
 
     #[test]

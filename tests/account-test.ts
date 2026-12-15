@@ -9,7 +9,7 @@ import { SyncEngine } from '../src/cloud/engine';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { syncQueue } from '../src/local/syncqueue';
 import { connectivity } from '../src/local/connectivity';
-import { claimLegacy, copyKey, db, getDoc, goneKey, legacyCopyKey, legacyOwner, putDoc, setCurrentAccount } from '../src/local/db';
+import { claimLegacy, copyKey, db, getDoc, goneKey, legacyCopyKey, legacyOwner, putDoc, resetPersistenceForTests, setCurrentAccount } from '../src/local/db';
 import { newProject, type Block, type Project } from '../src/types';
 
 let fails = 0;
@@ -144,7 +144,12 @@ await wait(700);
 
   // A's own copy from x (step above) has no edit; the earlier copy is read only when A has none.
   await db.docs.delete(copyKey('uA', 'pU2'));
+  let asked = 0;
+  Object.defineProperty(globalThis.navigator, 'storage', { configurable: true, value: { persisted: async () => (asked++, false), persist: async () => true } });
+  resetPersistenceForTests();
   const keptA = await CollabSession.rescue('pU2', 'uA', 'Film');
+  eq('#115 rescue kept something: persistent storage asked for once', asked, 1);
+  Object.defineProperty(globalThis.navigator, 'storage', { configurable: true, value: undefined });
   const kd = new SyncEngine();
   if (keptA) Y.applyUpdate(kd.doc, keptA);
   eq("2 A: rescue includes the earlier copy (legacy owner, no own copy)", !!keptA && JSON.stringify(kd.doc.getArray('blocks').toJSON()).includes('Stará neodeslaná'), true);

@@ -3,6 +3,8 @@
  * and iPadOS. When the frontend runs in a plain browser (`npm run dev` without Tauri),
  * it falls back to <input type=file> and downloads so the UI stays testable.
  */
+import { INVISIBLE_CHARS } from './local/access';
+
 export const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 export type FileKind = 'json' | 'fountain';
@@ -61,17 +63,123 @@ export async function writeText(path: string, content: string): Promise<void> {
   await writeTextFile(path, content);
 }
 
-/** Browser fallback. */
-export function downloadText(name: string, content: string) {
-  const type = name.endsWith('.json') ? 'application/json' : 'text/plain';
-  const url = URL.createObjectURL(new Blob([content], { type: `${type};charset=utf-8` }));
+/**
+ * How long a download's object URL lives. Safari on iPad first asks "Download?" – a URL revoked after
+ * a second could be gone before the user confirms (#115).
+ */
+export const REVOKE_MS = 60_000;
+/** A prepared download link (Hub, conflict panel) stays usable this long. */
+export const ANCHOR_MS = 10 * 60_000;
+
+export function revokeLater(url: string, ms = REVOKE_MS, timer: (f: () => void, ms: number) => unknown = setTimeout): void {
+  timer(() => URL.revokeObjectURL(url), ms);
+}
+
+/** The content as a Blob; text with a type by its extension. */
+export function blobFor(name: string, content: string | Blob): Blob {
+  if (typeof content !== 'string') return content;
+  const type = name.endsWith('.json') ? 'application/json' : name.endsWith('.csv') ? 'text/csv' : name.endsWith('.md') ? 'text/markdown' : 'text/plain';
+  return new Blob([content], { type: `${type};charset=utf-8` });
+}
+
+// Characters that change the shown direction of text or are invisible (a name could pretend another
+// extension), C1 control characters, and the reserved device names of Windows.
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
+
+/** A download's file name made safe: no direction / invisible characters, no reserved names, no path. */
+export function safeFileName(name: string): string {
+  let s = name.replace(INVISIBLE_CHARS, '').replace(/[\\/:*?"<>|]/g, '-').trim();
+  if (RESERVED.test(s)) s = '_' + s;
+  return s.replace(/^[.\s]+/, '') || 'soubor';
+}
+
+/** Starts a download right away. Only call it straight from a click (a browser may block it otherwise). */
+export function downloadNow(name: string, content: string | Blob): void {
+  const url = URL.createObjectURL(blobFor(name, content));
   const a = document.createElement('a');
   a.href = url;
-  a.download = name;
+  a.download = safeFileName(name);
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  revokeLater(url);
+}
+
+/** Browser fallback. */
+export function downloadText(name: string, content: string) {
+  downloadNow(name, content);
+}
+
+/**
+ * A real download link (looks like a button): the user's own tap on it starts the download, so it works
+ * in Safari even when the content had to be read first. The URL is released a while after the tap.
+ */
+export function downloadAnchor(name: string, content: string | Blob, label: string, aria?: string): HTMLAnchorElement {
+  const url = URL.createObjectURL(blobFor(name, content));
+  const a = document.createElement('a');
+  a.className = 'btn primary';
+  a.href = url;
+  a.download = safeFileName(name);
+  a.textContent = label;
+  if (aria) a.setAttribute('aria-label', aria);
+  // Kept long enough for a repeated tap and Safari's "Download?" question; then released.
+  revokeLater(url, ANCHOR_MS);
+  return a;
+}
+
+export type Prepared = { name: string; content: string | Blob; filter?: { name: string; extensions: string[] } };
+
+/** "1,2 MB" for a label. */
+export function sizeLabel(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} kB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`;
+}
+
+/**
+ * "Stáhnout" whose content has to be read first (IndexedDB). In a browser: the click prepares the file
+ * and puts a real link "Uložit soubor (size)" in the button's place, with focus – the user's tap on it
+ * downloads. In the desktop app: the save dialog right after preparing. `prepare` returns the file or an
+ * error message (said, nothing downloaded).
+ */
+export function armDownload(btn: HTMLButtonElement, prepare: () => Promise<Prepared | string>, say: (m: string) => void): void {
+  btn.addEventListener('click', async () => {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const r = await prepare();
+      if (typeof r === 'string') {
+        say(r);
+        return;
+      }
+      if (isTauri()) {
+        if (await saveFile(r.name, r.content, r.filter)) say(`Uloženo: ${safeFileName(r.name)}.`);
+        return;
+      }
+      const blob = blobFor(r.name, r.content);
+      const a = downloadAnchor(r.name, blob, `Uložit soubor (${sizeLabel(blob.size)})`, `Uložit soubor ${safeFileName(r.name)} (${sizeLabel(blob.size)})`);
+      // Looks like the button it replaces (one main action per card).
+      a.className = btn.className || 'btn';
+      btn.replaceWith(a);
+      a.focus();
+      say('Soubor je připravený. Klikněte na Uložit soubor.');
+      // The link stops working when its file is released: the button comes back, said once.
+      window.setTimeout(() => {
+        if (!a.isConnected) return;
+        const had = document.activeElement === a;
+        a.replaceWith(btn);
+        if (had) btn.focus();
+        say('Odkaz na soubor vypršel – připravte ho znovu tlačítkem Stáhnout.');
+      }, ANCHOR_MS);
+    } catch (e) {
+      say(`Soubor se nepodařilo připravit: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      // A disabled button loses the focus (a dialog was shown meanwhile): given back when it is still here.
+      const lost = !document.activeElement || document.activeElement === document.body;
+      btn.disabled = false;
+      if (btn.isConnected && lost) btn.focus();
+    }
+  });
 }
 
 /** Saves an arbitrary text file (e.g. the team report). Returns false when cancelled. */
@@ -81,9 +189,45 @@ export async function saveTextFile(suggestedName: string, content: string, filte
     return true;
   }
   const { save } = await import('@tauri-apps/plugin-dialog');
-  const path = await save({ defaultPath: suggestedName, filters: [filter] });
+  const path = await save({ defaultPath: safeFileName(suggestedName), filters: [filter] });
   if (!path) return false;
   await writeText(path, content);
+  return true;
+}
+
+/** The path with the expected extension; `appended` = the user's path had another one. */
+export function withExtension(path: string, ext: string): { path: string; appended: boolean } {
+  return path.toLowerCase().endsWith('.' + ext.toLowerCase()) ? { path, appended: false } : { path: `${path}.${ext}`, appended: true };
+}
+
+/**
+ * Saves text or binary content through the save dialog (desktop) or as a download (browser – only from a
+ * click). Binary content gets the extension of its name; a path the dialog didn't confirm (extension
+ * appended) is never written over an existing file. Returns false when cancelled.
+ */
+export async function saveFile(suggestedName: string, content: string | Blob, filter?: { name: string; extensions: string[] }): Promise<boolean> {
+  if (typeof content === 'string') return saveTextFile(suggestedName, content, filter ?? { name: 'Soubor', extensions: [suggestedName.split('.').pop() || 'txt'] });
+  if (!isTauri()) {
+    downloadNow(suggestedName, content);
+    return true;
+  }
+  const name = safeFileName(suggestedName);
+  const ext = name.includes('.') ? name.split('.').pop()! : 'bin';
+  const { save } = await import('@tauri-apps/plugin-dialog');
+  const picked = await save({ defaultPath: name, filters: [filter ?? { name: ext.toUpperCase(), extensions: [ext] }] });
+  if (!picked) return false;
+  const { writeFile } = await import('@tauri-apps/plugin-fs');
+  const target = withExtension(picked, ext);
+  const bytes = new Uint8Array(await content.arrayBuffer());
+  try {
+    await writeFile(target.path, bytes, target.appended ? { createNew: true } : undefined);
+  } catch (e) {
+    // Outside the permitted folders only the picked path itself is allowed (the dialog's grant, #115):
+    // saved under exactly the name chosen then.
+    const forbidden = typeof e === 'string' ? e.startsWith('forbidden path: ') : e instanceof Error && e.message.startsWith('forbidden path: ');
+    if (!target.appended || !forbidden) throw e;
+    await writeFile(picked, bytes);
+  }
   return true;
 }
 

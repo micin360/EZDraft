@@ -288,6 +288,46 @@ body.hub-open #app {
   min-height: 44px;
   min-width: 44px;
 }
+/* The prepared download link (two-step „Stáhnout“, #115) looks like the button it replaced. */
+.hub-backup-actions a.btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+.hub-dl-msg {
+  margin: 0;
+}
+.hub-dl-msg:empty {
+  /* Out of the layout but still in the accessibility tree: the first message is announced (G4 UI 2.2). */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+/* A network folder whose access is not confirmed in this run (#115): needs an action, not a recovery. */
+.hub-locked {
+  border-left: 4px solid var(--notice);
+}
+.hub-locked .btn {
+  align-self: flex-start;
+  margin-top: auto;
+}
+.hub-locked-msg {
+  margin: 0;
+}
+/* A kept image version, shown on request (#35); never wider than the card. */
+.hub-dthumb {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  object-fit: contain;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+}
+.hub-dthumb-missing {
+  margin: 0;
+}
 .hub-backup .btn:not(.primary) {
   background: var(--ui-panel);
   color: var(--ui-text);

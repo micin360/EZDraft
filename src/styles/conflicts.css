@@ -103,8 +103,9 @@
   background: var(--ui-bg);
 }
 .cf-item.resolved {
-  opacity: 0.65;
+  /* No opacity: it would lower the contrast of the texts and buttons inside (#115). */
   border-left-color: var(--ui-muted);
+  background: var(--ui-panel);
 }
 .cf-go {
   display: grid;
@@ -171,6 +172,90 @@
 }
 .cf-actions .btn {
   min-height: var(--touch);
+}
+/* A download prepared in the panel is a real link that looks like the button it replaced (#115). */
+.cf-actions a.btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch);
+  text-decoration: none;
+}
+.cf-discard {
+  border-style: dashed;
+}
+.cf-dev-msg {
+  flex-basis: 100%;
+  margin: 0;
+}
+/* Empty: out of the layout but still in the accessibility tree (the first message is announced). */
+.cf-dev-msg:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+/* My version and the other one of an image side by side (two columns down to ~270 px, then under each other, #35). */
+.cf-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+.cf-img {
+  margin: 0;
+  padding-left: 8px;
+  display: grid;
+  gap: 2px;
+}
+.cf-img-k {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ui-muted);
+}
+.cf-thumb {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--r-2);
+}
+/* The thumbnail is a button: a click / tap enlarges it to the panel's width (U3). */
+.cf-zoom {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+  border-radius: var(--r-2);
+}
+.cf-zoom:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.cf-img-big {
+  grid-column: 1 / -1;
+}
+.cf-img-big .cf-zoom {
+  cursor: zoom-out;
+}
+.cf-img-big .cf-thumb {
+  aspect-ratio: auto;
+  max-height: 70vh;
+}
+.cf-img-missing {
+  aspect-ratio: 4 / 3;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 8px;
+  border: 1px dashed var(--ui-border);
+  border-radius: var(--r-2);
+  font-size: 12px;
+  color: var(--ui-muted);
 }
 .conflict-status {
   border: 1px solid var(--conflict);

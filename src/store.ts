@@ -31,11 +31,13 @@ import {
 import { DriveAuthError } from './cloud/auth';
 import { readPrint, workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
-import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, updateDoc } from './local/db';
+import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, requestPersistence, updateDoc } from './local/db';
 import { NotReady, Refused, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
+import { putImageCopies } from './local/devicecopies';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
+import { FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
 import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 
@@ -102,6 +104,12 @@ export interface StoreHost {
    * it can't be told; opening it again from Drive would drop that.
    */
   mergeFailed?(fileId: string, differs: boolean): void;
+  /**
+   * Saving the local file failed only because access to it is missing (outside the permitted folders,
+   * not confirmed in this run, #115): ask the user once (never under a lock). True = reachable now.
+   * `auto`: saving asks (a path declined in this run is not asked for again); false = the user's Ctrl+S.
+   */
+  accessNeeded?(dir: string, file: string, auto: boolean): Promise<boolean>;
 }
 
 /**
@@ -417,7 +425,7 @@ async function deliverDriveRound(
       const merged = res.project;
       report = res.report;
       // Other versions kept on this device only: stored before the merge is recorded (K2b).
-      await storeDeviceOnly(res.report);
+      await storeDeviceOnly(res.report, { loc: `drive:${fileId}`, title: copyTitle(fileId, snapshot), uid: a.uid });
       // More conflicts than records (D-063): the other side's whole version kept as a copy first.
       if (res.report.overflow) {
         const note = await keepOverflowCopy(fileId, remote, remoteVersion, io);
@@ -534,16 +542,23 @@ const queuedFor = (i: QueueItem, a: DriveAcc) => i.kind === 'drive-save' && (i.u
  * Other versions too big for the project (images over 256 kB) kept on this device (`cimg:<record id>`)
  * – stored before the merge is written, so they are never only in memory (D-063, K2b).
  */
-export async function storeDeviceOnly(report: MergeReport): Promise<void> {
+export async function storeDeviceOnly(report: MergeReport, ctx: ImageCtx = {}): Promise<void> {
   // Not stored = the merge isn't finished (tried again later): the record must never claim a version
-  // the device doesn't have (D-065). Never deleted automatically.
-  for (const d of report.deviceOnly) {
-    try {
-      await db.docs.put({ key: `cimg:${d.id}`, content: d.value, updatedAt: Date.now() });
-    } catch {
-      throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
-    }
+  // the device doesn't have (D-065). Never deleted automatically; never over another version (#35).
+  if (!report.deviceOnly.length) return;
+  try {
+    await putImageCopies(report.deviceOnly.map((d) => ({ rec: d.id, value: d.value, place: d.place, keptHash: d.keptHash, loc: ctx.loc, title: ctx.title, uid: ctx.uid })));
+  } catch {
+    throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
   }
+}
+
+/** Which project an image version kept on the device belongs to (shown in the Hub, #35). */
+export interface ImageCtx {
+  loc?: string;
+  title?: string;
+  /** A Drive project's account (a local file has none: every account sees it). */
+  uid?: string;
 }
 
 /** The conflict copies this device knows (#29): announced here or made here – each told once. */
@@ -653,7 +668,7 @@ async function makeCopy(io: DriveIO, fileId: string, name: string, content: stri
 }
 
 /** The version on Drive kept whole as a conflict copy (more conflicts than records), once per version. */
-async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: string, io: DriveIO): Promise<MergeConflict | undefined> {
+async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: string, io: DriveIO, why?: string): Promise<MergeConflict | undefined> {
   const made = `${fileId}@${remoteVersion}`;
   if (conflictCopies.has(made)) return undefined;
   const title = copyTitle(fileId, tryParse(remote));
@@ -668,7 +683,11 @@ async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: s
   await putDoc({ key: `cnote:drive:${fileId}`, content: JSON.stringify(await copyNotes(fileId)) });
   // Made here: never announced to this device as another device's copy (#29).
   await noteCopiesSeen([note]);
-  void notify(`Projekt na Google Disku mezitím upravilo jiné zařízení a konfliktů bylo víc, než seznam pojme. Verze z Disku je uložena celá jako samostatný projekt „${name}“ – nic se neztratilo.`);
+  void notify(
+    why
+      ? `${why} Je to samostatný projekt „${name}“ na Google Disku – nic se neztratilo.`
+      : `Projekt na Google Disku mezitím upravilo jiné zařízení a konfliktů bylo víc, než seznam pojme. Verze z Disku je uložena celá jako samostatný projekt „${name}“ – nic se neztratilo.`,
+  );
   return note;
 }
 
@@ -949,7 +968,8 @@ export class FileDamaged extends Error {
   }
 }
 /** What replacing a damaged project file did (#27). */
-export type ReplaceResult = { kind: 'replaced'; copy: string } | { kind: 'copyfailed'; why: string } | { kind: 'changed' } | { kind: 'stale' };
+/** `scope`: the copy can't be written only because access to the folder is missing (#115). */
+export type ReplaceResult = { kind: 'replaced'; copy: string } | { kind: 'copyfailed'; why: string; scope?: boolean } | { kind: 'changed' } | { kind: 'stale' };
 /** Content that is a project (as opened); null = not (damaged or another file). */
 function tryParse(s: string): Project | null {
   try {
@@ -1118,6 +1138,11 @@ export class ProjectStore {
     return locKeyOf(this.loc);
   }
 
+  /** What an image version kept on the device says about its project (#35). */
+  private imageCtx(uid?: string): ImageCtx {
+    return { ...(this.locKey ? { loc: this.locKey } : {}), title: this.name, ...(uid ? { uid } : {}) };
+  }
+
   /** What is in the current location as far as this window knows (read or written last); none if unknown. */
   currentFile(): { loc: string; content: string } | null {
     return this.fileAt && this.fileAt.loc === this.locKey ? this.fileAt : null;
@@ -1170,6 +1195,11 @@ export class ProjectStore {
   private driveIoWaitMs: number;
   /** A local rename running in this window: saves wait for it (they then write to the new path, #52). */
   private renaming: Promise<void> | null = null;
+  /**
+   * Other versions of images of a merge already shown being kept (#35): no save may queue what is shown
+   * (it has only this device's version) before they are safe – not storable = detached instead (D-097).
+   */
+  private keeping: Promise<void> | null = null;
   /** Local files renamed meanwhile (by this or another window): old location key -> where it is now (#52). */
   private moves = new Map<string, { loc: Location; name: string }>();
   /** Lock keys of local files another window reported renamed: never re-created here (#52). */
@@ -1393,6 +1423,7 @@ export class ProjectStore {
     this.pending = false;
     this.error = null;
     this.copyFailTold = false;
+    this.wholeKept.clear();
     this.savedAt = loc.kind === 'memory' ? 0 : Date.now();
     this.driveAccount = loc.kind === 'drive' ? currentAccount() : null;
     if (prevKey !== nextKey) {
@@ -1495,6 +1526,10 @@ export class ProjectStore {
       while (this.renaming) await this.renaming;
       if (!this.autosaves || this.locked) return false;
     }
+    if (this.keeping) {
+      while (this.keeping) await this.keeping;
+      if (!this.autosaves || this.locked) return false;
+    }
     if (this.saving) {
       this.again = true;
       return this.saving;
@@ -1560,7 +1595,9 @@ export class ProjectStore {
         return true;
       } catch (e) {
         if (this.loc !== loc) return false;
-        this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : errMsg(e);
+        this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : isForbidden(e) ? (this.host.accessNeeded ? FORBIDDEN_MSG : FORBIDDEN_NO_GATE_MSG) : errMsg(e);
+        // Access missing (#115): never retried by itself – asked once (outside any lock); the backup keeps the work.
+        if (loc.kind === 'local' && isForbidden(e)) void this.offerAccess(loc);
         // Device storage may free up (another tab closed, space cleared): tried again later, less
         // and less often while it stays full (15 s, 30 s, … up to 5 min).
         // The same for a local file another window is writing or that keeps changing (#52).
@@ -1803,13 +1840,69 @@ export class ProjectStore {
     }
     if (more?.overflow) return this.detachFailedMerge(fileId, from);
     this.know(fileId, uid, now);
-    if (more?.deviceOnly.length) void storeDeviceOnly(more).catch(() => void notify('Druhou verzi obrázku se nepodařilo uložit v zařízení – zkontrolujte kartičky s obrázky.'));
     // Conflicts the unseen merge recorded are new here too.
     const had = new Set((from.mergeConflicts ?? []).map((c) => c.id));
     const fresh = (to.mergeConflicts ?? []).filter((c) => !had.has(c.id) && c.state === 'open').length;
-    this.markPending();
-    this.again = true;
     if (more?.total || fresh || !sameWork(from, to)) this.notice('drive', (more?.total ?? 0) + fresh, more?.deviceOnly.length ?? 0, ProjectStore.detail(undefined, more));
+    if (!more?.deviceOnly.length) {
+      this.markPending();
+      this.again = true;
+      return;
+    }
+    // Other images of the merge shown: stored on the device before what is shown is saved (D-065);
+    // not storable -> the device's version they come from kept whole on Drive (#35).
+    // Neither: detached as unsaved like a merge not shown (D-096) – the version they come from stays queued.
+    const saveAfter = this.loc;
+    this.keepImagesThen(fileId, uid, more, to, (ok) => {
+      if (this.loc !== saveAfter) return;
+      if (!ok) return this.detachFailedMerge(fileId, from);
+      this.markPending();
+      void this.save();
+    });
+  }
+
+  /** `keepShownImages`, saves held until `then` (with whether they are safe) has run. */
+  private keepImagesThen(fileId: string, uid: string, more: MergeReport, other: Project, then: (ok: boolean) => void) {
+    const p: Promise<void> = this.keepShownImages(fileId, uid, more, other).then((ok) => {
+      if (this.keeping === p) this.keeping = null;
+      then(ok);
+    });
+    this.keeping = p;
+  }
+
+  /**
+   * A merge already shown kept other versions of images too big for the conflict list. Stored on this
+   * device; when that fails, the version they come from is kept whole as a conflict copy on Drive and the
+   * merge is finished (D-065 as for a local file; decided by the user 2026-12-15). Both failing: false –
+   * told, the caller detaches the window (decided by the user 2026-12-15, D-097).
+   */
+  private async keepShownImages(fileId: string, uid: string, more: MergeReport, other: Project): Promise<boolean> {
+    try {
+      await storeDeviceOnly(more, this.imageCtx(uid));
+      return true;
+    } catch {
+      /* kept on Drive instead */
+    }
+    try {
+      // Never with another account's access (D-080).
+      if (currentAccount() !== uid) throw new Error('jiný účet');
+      const content = JSON.stringify(other);
+      const note = await keepOverflowCopy(fileId, content, valueHash(content), this.driveIO, IMAGE_COPY_WHY);
+      // Its record shown at once (the panel names the copy, not only the device – G4 C4); still this file only.
+      if (note && this.loc.kind === 'drive' && this.loc.fileId === fileId) {
+        try {
+          const cur = this.host.project();
+          this.host.applyMerged(cur, ProjectStore.withCopies(cur, [note]));
+        } catch {
+          /* the copy is made: its record joins the next upload anyway (cnote) */
+        }
+      }
+      return true;
+    } catch {
+      /* told below */
+    }
+    void notify('Druhou verzi obrázku se nepodařilo uložit v zařízení ani jako kopii na Google Disku. Zůstane v souboru na Disku; okno se proto od Disku odpojí.');
+    return false;
   }
 
   /**
@@ -1842,9 +1935,29 @@ export class ProjectStore {
 
   /** Damaged contents already offered for replacing (asked once each, #27). */
   private damagedAsked = new Set<string>();
+  /** Conflict copies `replaceDamaged` made of another instance's version (file + content hash -> records). */
+  private wholeKept = new Map<string, MergeConflict[]>();
 
   /** A failed conflict copy of this project was told (#118): not again until one is kept or another project is opened. */
   private copyFailTold = false;
+
+  /** Files whose missing access was asked for in this window (once each; the user asks again with Ctrl+S). */
+  private accessAsked = new Set<string>();
+
+  /** Missing access to the open file (#115): asked once per file; confirmed = saved again. */
+  private async offerAccess(loc: Location & { kind: 'local' }, again = false) {
+    const key = localLockKey(loc.dir, loc.file);
+    if (!this.host.accessNeeded || (!again && this.accessAsked.has(key))) return;
+    this.accessAsked.add(key);
+    const ok = await this.host.accessNeeded(loc.dir, loc.file, !again).catch(() => false);
+    if (ok && this.loc === loc) this.changed();
+  }
+
+  /** Ctrl+S while access to the open file is missing: asked again (the user's own action). */
+  async confirmAccess(): Promise<void> {
+    const loc = this.loc;
+    if (loc.kind === 'local') await this.offerAccess(loc, true);
+  }
 
   /** Tells the host about a damaged project file once per content; offered for replacing only when a good earlier version is known here. */
   private async offerDamaged(d: FileDamaged) {
@@ -1898,7 +2011,19 @@ export class ProjectStore {
       const newer = !!sharedPrj && (!minePrj || (sharedPrj.rev?.updatedAt ?? 0) > (minePrj.rev?.updatedAt ?? 0));
       /** Copies of the other version made here (#29: recorded in the file written). */
       const made: MergeConflict[] = [];
-      const keepWhole = (why?: string) => this.keepFileCopy(d.where, sharedPrj!, made, why);
+      // Kept once per version (G4 C6): a retry (e.g. after access to the folder was confirmed) reuses the copy.
+      const keepWhole = async (why?: string) => {
+        const k = `${d.where}\n${valueHash(shared?.content ?? '')}`;
+        const had = this.wholeKept.get(k);
+        if (had) {
+          made.push(...had);
+          return true;
+        }
+        const from = made.length;
+        if (!(await this.keepFileCopy(d.where, sharedPrj!, made, why))) return false;
+        this.wholeKept.set(k, made.slice(from));
+        return true;
+      };
       if (newer && !minePrj) {
         // No base of this window (restored from the backup after a crash): another instance's newer
         // version can't be merged – kept whole as a conflict copy before the file is replaced (D-065).
@@ -1909,7 +2034,7 @@ export class ProjectStore {
         // other version kept whole as a conflict copy; that failing too -> nothing written.
         let copied = false;
         try {
-          await storeDeviceOnly(res.report);
+          await storeDeviceOnly(res.report, this.imageCtx());
         } catch {
           if (!(await keepWhole(IMAGE_COPY_WHY))) throw new DeviceStorageError('druhou verzi se nepodařilo uložit');
           copied = true;
@@ -1924,7 +2049,7 @@ export class ProjectStore {
         const more = this.host.applyMerged(snapshot, toWrite) || undefined;
         if (more?.deviceOnly.length) {
           try {
-            await storeDeviceOnly(more);
+            await storeDeviceOnly(more, this.imageCtx());
           } catch {
             if (!copied && !(await keepWhole(IMAGE_COPY_WHY))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
           }
@@ -1933,9 +2058,10 @@ export class ProjectStore {
         if (res.report.total || more?.total || (res.report.copies.length && !sameWork(snapshot, toWrite))) this.notice('file', res.report.total + (more?.total ?? 0), copied ? 0 : res.report.deviceOnly.length, ProjectStore.detail(res.report, more));
         else void noteCopiesSeen(res.report.copies);
       }
-      toWrite = this.recordCopies(toWrite, made, dir, file);
+      toWrite = await this.recordCopies(toWrite, made, dir, file, d.where);
       const text = JSON.stringify(toWrite);
       const out = await localWrite(dir, file, text, { kind: 'damaged', ...d.token, label: copyLabel() });
+      if (out.kind === 'forbidden' && isForbidden(out)) throw new FileForbidden(d.where);
       const why = outcomeError(out);
       if (why) throw new Error(why);
       switch (out.kind) {
@@ -1947,7 +2073,7 @@ export class ProjectStore {
         case 'damaged':
           return { kind: 'changed' } as const;
         case 'copyfailed':
-          return { kind: 'copyfailed', why: out.why } as const;
+          return { kind: 'copyfailed', why: out.why, scope: isForbidden(out) } as const;
         case 'missing':
           throw new FileMissing();
         case 'busy':
@@ -1970,6 +2096,8 @@ export class ProjectStore {
         this.error = null;
         this.host.changed();
       }
+      // Its copies are in the file now: a later replace keeps the other version again.
+      this.wholeKept.clear();
       return { kind: 'replaced', copy: r.copy };
     }
     // Changed meanwhile (repaired, or damaged otherwise – asked again then): saved as usual.
@@ -1992,6 +2120,7 @@ export class ProjectStore {
   private async putFile(dir: string, file: string, path: string, text: string, expect: Expect): Promise<string | null> {
     if (this.native !== false) {
       const r = await localWrite(dir, file, text, expect);
+      if (isForbidden(r)) throw new FileForbidden(path);
       const why = outcomeError(r);
       if (why) throw new Error(why);
       switch (r.kind) {
@@ -2104,7 +2233,7 @@ export class ProjectStore {
               // nothing written (tried again with the next save).
               let copied = false;
               try {
-                await storeDeviceOnly(res.report);
+                await storeDeviceOnly(res.report, this.imageCtx());
               } catch (e) {
                 if (!(await keep(parse(disk), IMAGE_COPY_WHY))) throw e;
                 copied = true;
@@ -2127,7 +2256,7 @@ export class ProjectStore {
               let moreCopied = copied;
               if (more?.deviceOnly.length) {
                 try {
-                  await storeDeviceOnly(more);
+                  await storeDeviceOnly(more, this.imageCtx());
                   moreCopied = false;
                 } catch {
                   if (!copied && !(await keep(parse(disk), IMAGE_COPY_WHY))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
@@ -2146,7 +2275,7 @@ export class ProjectStore {
           }
         }
         // Copies made in this round not yet in the project (no merge shown them): recorded and shown.
-        toWrite = this.recordCopies(toWrite, made, dir, file);
+        toWrite = await this.recordCopies(toWrite, made, dir, file, path);
         // Written only if the file is still as decided – another program or app instance may have
         // written meanwhile (#52, #69). Changed -> decided (merged) again; still changing -> later.
         const text = JSON.stringify(toWrite);
@@ -2202,12 +2331,25 @@ export class ProjectStore {
    * The copies' records into the project to write, shown by the host too when it still shows that
    * file (the next save keeps them; another project shown meanwhile never gets them).
    */
-  private recordCopies(p: Project, made: MergeConflict[], dir: string, file: string): Project {
+  private async recordCopies(p: Project, made: MergeConflict[], dir: string, file: string, path: string): Promise<Project> {
     if (!made.length) return p;
-    const out = ProjectStore.withCopies(p, made);
+    let out = ProjectStore.withCopies(p, made);
     if (this.loc.kind !== 'local' || this.loc.dir !== dir || this.loc.file !== file) return out;
     const more = this.host.applyMerged(p, out) || undefined;
-    if (more?.deviceOnly.length) void storeDeviceOnly(more).catch(() => undefined);
+    // Already shown: the other images stored before the file is written (D-065, #35); not storable ->
+    // the version they come from kept whole as a conflict copy; that failing too -> nothing written.
+    if (more?.deviceOnly.length) {
+      try {
+        await storeDeviceOnly(more, this.imageCtx());
+      } catch {
+        const extra: MergeConflict[] = [];
+        if (!(await this.keepFileCopy(path, out, extra, IMAGE_COPY_WHY))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
+        // Shown too (G4 C5) – only while this file is still shown (another project opened meanwhile never gets it).
+        const prev = out;
+        out = ProjectStore.withCopies(out, extra);
+        if (this.loc.kind === 'local' && this.loc.dir === dir && this.loc.file === file) this.host.applyMerged(prev, out);
+      }
+    }
     return out;
   }
 
@@ -2335,8 +2477,6 @@ export class ProjectStore {
           this.know(fileId, a.uid, recorded, { also: [content] });
           this.lastQueued = recorded;
         }
-        // What the second merge keeps on the device only (typed meanwhile vs merged).
-        if (more?.deviceOnly.length) void storeDeviceOnly(more).catch(() => void notify('Druhou verzi obrázku se nepodařilo uložit v zařízení – zkontrolujte kartičky s obrázky.'));
         // Only the conflict lists joined (nothing new found, nothing here changed): quietly – a copy
         // another device made is then only in the list (#29: nothing of this device's work is gone).
         // New conflicts are always reported.
@@ -2344,8 +2484,18 @@ export class ProjectStore {
         if (quiet) void noteCopiesSeen(report?.copies ?? []);
         // Save what is shown now (merged + typed meanwhile): it replaces any snapshot from before the
         // merge still queued, which would otherwise be uploaded over the merge (D-037, K0).
-        this.markPending();
-        void this.saveCurrent(() => this.loc.kind === 'drive' && this.loc.fileId === fileId);
+        // What the second merge keeps on the device only (typed meanwhile vs merged) is stored first (D-065, #35).
+        const saveShown = () => {
+          this.markPending();
+          void this.saveCurrent(() => this.loc.kind === 'drive' && this.loc.fileId === fileId);
+        };
+        // Not storable: detached (D-097) – the merged snapshot this round uploads keeps the other version.
+        if (more?.deviceOnly.length)
+          this.keepImagesThen(fileId, a.uid, more, merged, (ok) => {
+            if (ok) return saveShown();
+            if (this.loc.kind === 'drive' && this.loc.fileId === fileId) this.detachFailedMerge(fileId, snapshot);
+          });
+        else saveShown();
         if (!quiet) this.notice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0), ProjectStore.detail(report, more));
       }
     }, a);
@@ -2467,6 +2617,8 @@ export class ProjectStore {
     } catch {
       return 'storage';
     }
+    // Kept only in this device now: the browser asked not to evict it (#115).
+    if (res === 'discarded') requestPersistence();
     // The queue's state of the target (refusal, back-off) forgotten here; other windows on their next pass.
     if (res === 'discarded') await this.queue.discard('drive-save', fileId, () => false);
     return res;
@@ -2946,7 +3098,14 @@ export class ProjectStore {
     const { join, dirname, basename } = await import('@tauri-apps/api/path');
     // Another window may have renamed it meanwhile (this one followed it, or the file is gone).
     if (this.loc !== loc) throw new Error('Projekt se mezitím přejmenoval nebo zavřel – zkuste to znovu.');
-    if (!(await exists(await join(loc.dir, loc.file)))) throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
+    const isProjectFolder = (await basename(loc.dir)) === this.name && loc.file === this.name + PROJECT_EXT;
+    /** The folder a rename needs access to (#115): the one around the project's folder, or the file's own. */
+    const needs = isProjectFolder ? await dirname(loc.dir) : loc.dir;
+    const there = await exists(await join(loc.dir, loc.file)).catch((e: unknown) => {
+      if (isForbidden(e)) throw new FileForbidden(needs);
+      throw e;
+    });
+    if (!there) throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
     // Taken now: another project may be opened while the disk is renamed (its pid and name are not this one's).
     const pid = this.host.project().share?.pid;
     const wasName = this.name;
@@ -2958,7 +3117,6 @@ export class ProjectStore {
     };
     const oldBase = await getDoc(`base:local:${loc.dir}/${loc.file}`);
     let half: unknown = null;
-    const isProjectFolder = (await basename(loc.dir)) === wasName && loc.file === wasName + PROJECT_EXT;
     // A file outside its own project folder: rename only the file, never the folder around it.
     const newDir = isProjectFolder ? await join(await dirname(loc.dir), name) : loc.dir;
     const newFile = isProjectFolder ? name + PROJECT_EXT : name + (/\.aidraft\.json$/i.test(loc.file) ? PROJECT_EXT : '.json');
@@ -2967,6 +3125,7 @@ export class ProjectStore {
     if (this.native !== false) {
       // Under the OS lock of the old path: another app instance's write never re-creates it (#69).
       const r = await localRename(loc.dir, loc.file, isProjectFolder ? newDir : null, newFile);
+      if (isForbidden(r)) throw new FileForbidden(needs);
       const why = outcomeError(r);
       if (why) throw new Error(why.charAt(0).toUpperCase() + why.slice(1) + '.');
       if (r.kind === 'exists') throw new Error(taken);

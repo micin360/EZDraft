@@ -6,7 +6,7 @@ import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
-import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, withoutMarkers } from './conflicts';
+import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
@@ -18,8 +18,11 @@ import { Board } from './board';
 import { toFountain } from './fountain';
 import { authorTag } from './identity';
 import { openSettings } from './settingsview';
-import { putDoc } from './local/db';
-import { ask, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, setWindowTitle, writeText } from './fileio';
+import { currentAccount } from './local/db';
+import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
+import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
+import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, setWindowTitle, writeText, type Prepared } from './fileio';
+import { NoticeQueue, sticky, type Notice } from './notices';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
@@ -324,6 +327,14 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
   removeMarker: (id) => resolveFromPanel(id, 'marker'),
   bulk: (ids, action) => bulkFromPanel(ids, action),
   confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
+  // Copies and image versions kept on this device (#115, #35) – the signed-in account's.
+  device: {
+    copies: (recs) => copiesForRecords(recs, currentAccount()),
+    read: async (key) => (await readDeviceCopy(key, currentAccount()))?.content ?? null,
+    remove: (key, at) => deleteDeviceCopy(key, at, currentAccount()),
+    openCopy: (key) => openDeviceCopy(key),
+    useOther: (id, dev) => useDeviceOther(id, dev),
+  },
   showPanel: (open) => {
     $('#conflicts-panel').hidden = !open;
     if (open && scriptNotes.isOpen) scriptNotes.open(false);
@@ -346,37 +357,52 @@ $('#conflict-status').addEventListener('click', () => conflictPanel.open(true, '
 // A message naming a conflict copy shows the whole list (a copy may be resolved already, #29).
 $('#notice-show').addEventListener('click', () => conflictPanel.open(true, noticeFilter));
 $('#notice-close').addEventListener('click', () => hideNotice());
+// A conflict copy kept in this browser (#115): downloaded right in the click (a browser blocks it later).
+$('#notice-download').addEventListener('click', () => {
+  const d = notices.shown?.download;
+  if (!d) return;
+  downloadNow(d.name, d.content);
+  $('#notice-download').textContent = 'Stáhnout znovu';
+  $('#notice-text').textContent = `Kopie se stahuje jako soubor „${safeFileName(d.name)}“. Zůstává uložená i v tomto prohlížeči – najdete ji na úvodní stránce v sekci Kopie z konfliktů.`;
+});
 
-/** The message after a merge as a bar (D-064): with conflicts it stays until closed, else 8 s. */
+/** The message after a merge as a bar (D-064): with conflicts or a file to download it stays until closed, else 8 s. */
 let noticeTimer = 0;
 let noticeFilter: 'open' | 'all' = 'open';
 /** Messages waiting while one that stays is shown (#29): each shown after the one before is closed. */
-const noticeQueue: { text: string; conflicts: number; copies: number }[] = [];
-function showNotice(text: string, conflicts: number, copies = 0) {
-  // A message that stays (conflicts, a conflict copy) still showing: the next one waits until it is
-  // closed – never replaces it unread (e.g. a copy told on opening, then a merge).
-  if (!$('#notice').hidden && !$('#notice-show').hidden) {
-    noticeQueue.push({ text, conflicts, copies });
-    return;
-  }
+const notices = new NoticeQueue();
+function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download']) {
+  // A message that stays still showing: the next one waits until it is closed – never replaces it unread.
+  if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}) }) === 'show') renderNotice(notices.shown!);
+}
+function renderNotice(n: Notice) {
   clearTimeout(noticeTimer);
-  noticeFilter = copies ? 'all' : 'open';
-  $('#notice-show').hidden = conflicts === 0;
+  noticeFilter = n.copies || n.download ? 'all' : 'open';
+  const dl = $('#notice-download') as HTMLButtonElement;
+  dl.hidden = !n.download;
+  dl.textContent = 'Stáhnout kopii';
+  const show = $('#notice-show');
+  show.hidden = n.conflicts === 0 && !n.download;
+  // Only a copy (no conflicts): it is shown in the list, not "conflicts" (G4 UI 2.17).
+  show.textContent = n.conflicts ? 'Zobrazit konflikty' : 'Zobrazit v seznamu';
+  // One main action per bar: the download when there is one.
+  show.classList.toggle('primary', !n.download);
   $('#notice').hidden = false;
   // Set after showing it, so screen readers announce it.
-  requestAnimationFrame(() => ($('#notice-text').textContent = text));
-  if (!conflicts) noticeTimer = window.setTimeout(hideNotice, 8000);
+  requestAnimationFrame(() => ($('#notice-text').textContent = n.text));
+  if (!sticky(n)) noticeTimer = window.setTimeout(hideNotice, 8000);
 }
 function hideNotice() {
   clearTimeout(noticeTimer);
   $('#notice').hidden = true;
-  const next = noticeQueue.shift();
-  if (next) showNotice(next.text, next.conflicts, next.copies);
+  const next = notices.close();
+  if (next) renderNotice(next);
 }
 /** Another project: the messages of the previous one (shown and waiting) are dropped. */
 function dropNotices() {
-  noticeQueue.length = 0;
-  hideNotice();
+  notices.drop();
+  clearTimeout(noticeTimer);
+  $('#notice').hidden = true;
 }
 
 /**
@@ -476,7 +502,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
 }
 
 /** „Ponechat moji“ / „Použít druhou“ / „Označit jako vyřešené“ / „Odstranit značku“ of one record. */
-function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker'): string | null {
+function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker', dev?: DeviceOther): string | null {
   const c = currentProject().mergeConflicts?.find((x) => x.id === id);
   // The other version of a card's type / position would change the locked canvas (D-090 (4)).
   if (how === 'other' && (c?.place?.col === 'btype' || c?.place?.col === 'bpos') && cloud.canvasLock())
@@ -484,12 +510,63 @@ function resolveFromPanel(id: string, how: 'kept' | 'other' | 'done' | 'marker')
   return applyFromPanel(
     (p) => {
       if (how === 'marker') return removeLeftoverMarker(p, id) ? null : 'Značku se nepodařilo najít.';
-      const res = resolveConflict(p, id, how, { now: new Date().toISOString(), by: authorTag() });
+      const res = resolveConflict(p, id, how, { now: new Date().toISOString(), by: authorTag() }, dev);
       return res.ok ? null : res.why ?? 'Nepodařilo se.';
     },
     how === 'other',
     c?.place?.col === 'blocks' ? c.place.item : undefined,
   );
+}
+
+/**
+ * "Use the other" with an image version kept on this device (#35): only over "my" version, and the image
+ * on the card now is kept on the device first (a Beat Board change from the panel has no undo). Checked
+ * again in the same step that changes the project.
+ */
+async function useDeviceOther(id: string, dev: DeviceOther): Promise<string | null> {
+  if (isReadOnly()) return 'Projekt je jen pro čtení.';
+  const shown = state.project;
+  const c = currentProject().mergeConflicts?.find((x) => x.id === id);
+  if (!c || c.state !== 'open' || !c.place) return 'Konflikt už je vyřešený.';
+  const fit = deviceOtherFits(currentProject(), c, dev);
+  if (!fit.ok) return fit.why;
+  try {
+    await putImageCopies([
+      {
+        rec: id,
+        value: fit.current,
+        place: c.place,
+        // What it may later replace: the other version, now on the card.
+        keptHash: valueHash(dev.value),
+        ...(store.locKey ? { loc: store.locKey } : {}),
+        title: store.name,
+        ...(store.loc.kind === 'drive' && store.driveAccount ? { uid: store.driveAccount } : {}),
+        role: 'mine',
+      },
+    ]);
+  } catch {
+    const go = await ask('Současný obrázek se nepodařilo uložit v zařízení (úložiště je plné nebo nedostupné). Když teď použijete druhou verzi, původní obrázek nepůjde vrátit. Pokračovat?', { ok: 'Použít druhou', cancel: 'Zrušit' });
+    if (!go) return 'Nic se nezměnilo.';
+  }
+  if (state.project !== shown) return 'Mezitím se otevřel jiný projekt – nic se nezměnilo.';
+  return resolveFromPanel(id, 'other', dev);
+}
+
+/** A conflict copy kept in this browser opened as an unsaved project (#115) – never with its sharing. */
+async function openDeviceCopy(key: string): Promise<string | null> {
+  const r = await readDeviceCopy(key, currentAccount());
+  if (!r) return 'Kopie už v tomto prohlížeči není.';
+  let p: Project;
+  try {
+    p = normalizeProject(JSON.parse(r.content));
+  } catch {
+    return 'Kopii se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
+  }
+  // Before it is loaded: a share id would link it to the live shared project (security N6).
+  delete p.share;
+  if (!(await beforeSwitch())) return null;
+  keepUnsaved(p, r.meta.title, false);
+  return null;
 }
 
 /** A bulk action of the panel (D-065): one undoable step for the script; how many were done. */
@@ -511,6 +588,30 @@ function bulkFromPanel(ids: string[], action: 'keep' | 'stale' | 'delete'): { do
 }
 
 /** Where the project lives + autosave. */
+/**
+ * Desktop: files outside Documents, Desktop and Downloads need access confirmed once per run (#115).
+ * Not on iPadOS / Android: their dialogs give a copy (or no folders) – Save as is offered there instead.
+ */
+const mobileApp = /Android|iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const access: AccessGate | null =
+  isTauri() && !mobileApp
+    ? new AccessGate({
+        can: async (path) => {
+          const { exists } = await import('@tauri-apps/plugin-fs');
+          return exists(path).then(
+            () => true,
+            (e: unknown) => !isForbidden(e),
+          );
+        },
+        explain: (text, pickLabel) => ask(text, { ok: pickLabel, cancel: 'Zrušit' }),
+        pick: async ({ defaultPath, directory }) => {
+          const { open } = await import('@tauri-apps/plugin-dialog');
+          const r = await open({ defaultPath, directory, recursive: directory, multiple: false, title: directory ? 'Potvrďte přístup ke složce' : 'Potvrďte přístup k souboru' });
+          return typeof r === 'string' ? r : null;
+        },
+      })
+    : null;
+
 const store: ProjectStore = new ProjectStore({
   project: () => currentProject(),
   changed: () => {
@@ -570,6 +671,14 @@ const store: ProjectStore = new ProjectStore({
     scheduleAutosave();
     void offerMergeFailed(fileId, differs);
   },
+  // Desktop only (#115): elsewhere access can't be confirmed – the save error then says so.
+  accessNeeded: access
+    ? async (dir, file, auto) => {
+        const { join } = await import('@tauri-apps/api/path');
+        // Another file picked: never bound to it here (the user opens it, or uses Save as).
+        return (await access.file(await join(dir, file), { auto })).kind === 'same';
+      }
+    : undefined,
 }, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
 
 // ------------------------------------------------------------------ project edited in another window (D-071)
@@ -757,8 +866,8 @@ const cloud = new CloudController({
   // Sharing of a colleague's project ended (#60): its content stays open, unsaved (asked before it is
   // closed, kept by the window's backup) until the user saves it.
   keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
-  saveConflictCopy: async (p, why) => {
-    const kept = await saveConflictCopyFile(p, why);
+  saveConflictCopy: async (p, why, uid) => {
+    const kept = await saveConflictCopyFile(p, why, uid ?? null);
     // Not kept: the controller says it once, with why and what it means (#33).
     if ('error' in kept) return kept;
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
@@ -858,8 +967,13 @@ const hub = new ProjectsHub({
     try {
       await openFromPath(r.path);
     } catch (e) {
-      removeRecent(r.path);
-      void notify(`Soubor „${r.name}“ se nepodařilo otevřít (byl přesunut nebo smazán?).\n${errMsg(e)}`);
+      // Only a file that is gone leaves the list – never one that only lacks access, nor because another
+      // file picked in the access dialog failed to open (#115, G4 Z2).
+      if (await recentGone(r.path)) {
+        removeRecent(r.path);
+        void notify(`Soubor „${r.name}“ se nepodařilo otevřít (byl přesunut nebo smazán?).\n${errMsg(e)}`);
+      } else if (isForbidden(e)) void notify(access ? `K souboru „${r.name}“ nebyl potvrzen přístup – zůstává v seznamu, zkuste ho otevřít znovu.` : `K souboru „${r.name}“ nemá aplikace přístup – zůstává v seznamu.`);
+      else void notify(`Soubor „${r.name}“ se nepodařilo otevřít.\n${errMsg(e)}`);
     }
   },
   recent: () => recentFiles(),
@@ -886,7 +1000,7 @@ const hub = new ProjectsHub({
     }
     return openAsUnsaved(u.content, u.title);
   },
-  downloadUnsent: (u) => downloadContent(u.content, `${u.title} (neodesláno)`),
+  downloadUnsent: async (u) => projectFile(u.content, `${u.title} (neodesláno)`),
   discardUnsent: (u) => discardUnsent(u),
   droppedVersions: () => store.listDropped(),
   openDropped: async (d) => {
@@ -895,9 +1009,14 @@ const hub = new ProjectsHub({
   },
   downloadDropped: async (d) => {
     const c = await store.droppedContent(d.key);
-    return c === null ? 'Zahozené změny už tu nejsou (smazalo je jiné okno).' : downloadContent(c, `${d.title} (zahozeno)`);
+    return c === null ? 'Zahozené změny už tu nejsou (smazalo je jiné okno).' : projectFile(c, `${d.title} (zahozeno)`);
   },
   deleteDropped: (d) => store.deleteDropped(d.key, d.at),
+  deviceCopies: () => listDeviceCopies(currentAccount()),
+  readDeviceCopy: async (key) => (await readDeviceCopy(key, currentAccount()))?.content ?? null,
+  openDeviceCopy: (key) => openDeviceCopy(key),
+  deleteDeviceCopy: (key, at) => deleteDeviceCopy(key, at, currentAccount()),
+  confirmFolder: access ? (d) => access.folder(d, { auto: false, why: 'se ukázaly její projekty' }) : undefined,
 });
 
 /** The project bound here is the damaged Drive file (#78): kept open, unsaved (asked before it is closed). */
@@ -948,13 +1067,9 @@ async function openAsUnsaved(content: string, title: string): Promise<string | n
   return null;
 }
 
-async function downloadContent(content: string, title: string): Promise<string | null> {
-  try {
-    await saveTextFile(`${sanitizeName(title)}.aidraft.json`, content, { name: 'Projekt AIDraft (.json)', extensions: ['json'] });
-    return null;
-  } catch (e) {
-    return `Soubor se nepodařilo uložit: ${errMsg(e)}`;
-  }
+/** A project's content as a file to save (Hub „Stáhnout“, two steps – #115). */
+function projectFile(content: string, title: string): Prepared {
+  return { name: `${sanitizeName(title)}.aidraft.json`, content, filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
 }
 
 const DISCARD_MSG: Record<Exclude<DiscardResult, 'discarded' | 'open'>, string> = {
@@ -1208,6 +1323,7 @@ const opener: ProjectOpener = new ProjectOpener({
   notify: (msg) => void notify(msg),
   addRecent: (path, name) => addRecent(path, name),
   errMsg: (e) => errMsg(e),
+  access: access ?? undefined,
 });
 /** A copy of the open project in the app's local storage (in case the app is closed mid-edit). */
 function scheduleAutosave() {
@@ -1231,24 +1347,27 @@ async function restoreBackup(id: string): Promise<string | null> {
     updateTitle();
     scheduleAutosave();
   }
-  if (opened.detached) showNotice(detachedMessage(opened.detached, opened.data.name || ''), 0);
+  if (opened.detached) showNotice(detachedMessage(opened.detached, opened.data.name || '', !!access), 0);
   else if (opened.kept) showNotice(KEPT_NOTE, 0);
   const pid = opened.data.guestPid;
   if (pid && cloud.user) void cloud.openCloud(pid);
   return null;
 }
 
+/** A recent file that is really gone (not only unreachable for lack of access): removed from the list. */
+async function recentGone(path: string): Promise<boolean> {
+  const { exists } = await import('@tauri-apps/plugin-fs');
+  return exists(path).then(
+    (there) => !there,
+    () => false,
+  );
+}
+
 /** Hub: „Stáhnout“ – the backup's project as a file; the backup stays. */
-async function downloadBackup(id: string): Promise<string | null> {
+async function downloadBackup(id: string): Promise<Prepared | string> {
   const data = backups.read(id);
   if (!data) return 'Tuto zálohu už obnovilo nebo zahodilo jiné okno.';
-  const title = sanitizeName(describeBackup(id, data).title || 'Bez názvu');
-  try {
-    await saveTextFile(`${title} (záloha).aidraft.json`, JSON.stringify(data.project, null, 2), { name: 'Projekt AIDraft (.json)', extensions: ['json'] });
-    return null;
-  } catch (e) {
-    return `Zálohu se nepodařilo uložit do souboru: ${errMsg(e)}`;
-  }
+  return projectFile(JSON.stringify(data.project, null, 2), `${describeBackup(id, data).title || 'Bez názvu'} (záloha)`);
 }
 
 // ------------------------------------------------------------------ project / files
@@ -1283,9 +1402,11 @@ function loadProject(p: Project) {
  * A version that can't be merged automatically kept as its own project – never lost. Its name, or why it
  * failed (not told here: the caller says it once, with its consequence, #33).
  */
-async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.'): Promise<{ name: string; content: string } | { error: string }> {
+async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.', uid: string | null = currentAccount()): Promise<{ name: string; content: string } | { error: string }> {
   // The project's name shortened first: "(konflikt …)" always fits (#34 6c).
   const name = `${cutName(store.name, 80).trim()} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
+  // Taken before any wait (#115): the copy belongs to the account whose project it is, and to that project.
+  const pid = p.share?.pid ?? null;
   try {
     const copy = JSON.parse(JSON.stringify(p)) as Project;
     delete copy.share;
@@ -1298,12 +1419,22 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
       void notify(`${why} Uložil jsem ji jako samostatný projekt „${u.name}“ (Dokumenty › AIDraft).`);
       return { name: u.name, content: JSON.stringify(copy) };
     } else {
-      // A download can't be checked (a browser may block it): kept on this device too (D-066).
+      // In a browser the copy is kept in it (D-066, #115) – never over another one – and offered for
+      // download in a bar: a download started after this wait would be blocked (Safari, iPad).
       // Not stored -> not kept (the own version stays shown, nothing is overwritten).
-      if (!(await putDoc({ key: `ccopy:${p.share?.pid ?? 'local'}:${Date.now().toString(36)}`, content: JSON.stringify(copy), version: sanitizeName(name) }))) {
+      const content = JSON.stringify(copy);
+      const title = sanitizeName(name);
+      const rec = pid ? sharedCopyConflict(pid, title, content).id : undefined;
+      if (!(await addProjectCopy({ uid, pid, title, content, ...(rec ? { rec } : {}) }))) {
         throw new Error('kopii se nepodařilo uložit v zařízení (úložiště prohlížeče je plné nebo nedostupné)');
       }
-      downloadText(sanitizeName(name) + '.aidraft.json', JSON.stringify(copy, null, 2));
+      showNotice(
+        `${why} Uložil jsem ji v tomto prohlížeči jako samostatný projekt „${title}“. Stáhněte si ji jako soubor – najdete ji i na úvodní stránce v sekci Kopie z konfliktů.`,
+        0,
+        1,
+        { name: title + '.aidraft.json', content: JSON.stringify(copy, null, 2) },
+      );
+      return { name: title, content };
     }
     return { name: sanitizeName(name), content: JSON.stringify(copy) };
   } catch (e) {
@@ -1415,6 +1546,8 @@ async function cmdSave() {
   if (store.readOnly) return flashLockBanner();
   if (cloud.isGuest) return void notify('Tento projekt patří kolegovi a ukládá se v jeho kopii. Vlastní kopii si uložíte přes Soubor → Uložit jako.');
   if (store.autosaves) {
+    // Access to the file missing (#115): Ctrl+S asks again (the user's own action).
+    if (store.error && store.loc.kind === 'local' && access && store.error === FORBIDDEN_MSG) await store.confirmAccess();
     await store.save();
     return;
   }
@@ -1433,11 +1566,15 @@ async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
   );
   if (!yes) return;
   try {
-    const r = await store.replaceDamaged(d);
+    let r = await store.replaceDamaged(d);
+    // The copy's folder outside the permitted ones (#115): access confirmed, then tried once more.
+    if (r.kind === 'copyfailed' && r.scope && access && store.loc.kind === 'local') {
+      if (await access.folder(store.loc.dir, { auto: false, why: 'se vedle souboru mohla uschovat kopie poškozeného souboru' })) r = await store.replaceDamaged(d);
+    }
     if (r.kind === 'replaced') void notify(`Projekt je uložený. Poškozený soubor je uschovaný vedle něj jako „${r.copy}“.`);
     else if (r.kind === 'copyfailed') await saveAs(`Poškozený soubor se nepodařilo uschovat (${r.why}), proto se nepřepsal.`);
   } catch (e) {
-    void notify(`Projekt se nepodařilo uložit.\n${errMsg(e)}`);
+    void notify(`Projekt se nepodařilo uložit.\n${accessErr(e)}`);
   }
 }
 
@@ -1475,7 +1612,17 @@ async function cmdRename() {
   try {
     await store.flush();
     const renamed = state.project;
-    await store.rename(name);
+    try {
+      await store.rename(name);
+    } catch (e) {
+      // The folder outside the permitted ones (#115): access confirmed, then tried once more.
+      if (!(e instanceof FileForbidden) || !access) throw e;
+      if (!(await access.folder(e.path, { auto: false, why: 'šel projekt přejmenovat' }))) {
+        return void notify('Projekt se nepřejmenoval – na disku se nic nezměnilo. Přejmenujte ho ve správci souborů, nebo použijte Soubor → Uložit jako.');
+      }
+      if (state.project !== renamed) return;
+      await store.rename(name);
+    }
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
     if (state.project !== renamed) return;
     // The title page follows the project name when it was empty or the same.
@@ -1483,8 +1630,13 @@ async function cmdRename() {
     setDirty(true);
     scheduleAutosave();
   } catch (e) {
-    void notify(`Projekt se nepodařilo přejmenovat.\n${errMsg(e)}`);
+    void notify(`Projekt se nepodařilo přejmenovat.\n${accessErr(e)}`);
   }
+}
+
+/** A failure's text; missing access where it can't be confirmed (iPadOS, Android) never advises confirming it (#115). */
+function accessErr(e: unknown): string {
+  return e instanceof FileForbidden && !access ? FORBIDDEN_NO_GATE_MSG : errMsg(e);
 }
 
 /** Small text prompt (window.prompt is not available in every web view). */

@@ -165,6 +165,8 @@ let breakBase = false;
 let failLoad = false;
 let readOnly = false;
 const conflictCopies: Project[] = [];
+/** The account each conflict copy was kept under (#115). */
+const copyAccounts: (string | null | undefined)[] = [];
 let onLoad: ((p: Project) => void) | null = null;
 let loadSharedCalls = 0;
 /** host.keepUnsaved calls (#60): replace = changed in place, text = the project kept open. */
@@ -266,8 +268,9 @@ const host = {
   // main.ts: store.locKey / store.currentFile() – the owner's file (F6b).
   locKey: () => fileLoc,
   currentFile: () => (fileLoc && fileAt !== null ? { loc: fileLoc, content: fileAt } : null),
-  async saveConflictCopy(pp: Project) {
+  async saveConflictCopy(pp: Project, _why?: string, uid?: string | null) {
     conflictCopies.push(clone(pp));
+    copyAccounts.push(uid);
     await duringConflictCopy?.();
     // main.ts: the copy's record goes into the copied project's list (only if it is still open).
     if (conflictOk && recordCopies && local === pp) addConflicts(pp, [sharedCopyConflict(pp.share?.pid ?? '', 'Kopie (konflikt)', JSON.stringify(pp))]);
@@ -1390,6 +1393,7 @@ connectivity.report(true); // G, H: online, loaded from the server
   eq('G: the incoming change was read and shown during opening (not loaded yet)', [loadedDuring, shownDuring], [false, 'změna kolegy během otevírání']);
   eq("G: after opening the editor shows the latest state incl. the colleague's change", [priv.loaded, local.notes[0].text, editorBlocks[1].text], [true, 'změna kolegy během otevírání', 'Jana čeká na vlak.']);
   eq("G: the owner's version is kept as a conflict copy", conflictCopies.map((c) => c.blocks[1].text), ['Verze ze souboru.']);
+  eq('#115: kept under the account the opening started with', copyAccounts[copyAccounts.length - 1], (ctrl as unknown as { user: { uid: string } | null }).user?.uid ?? null);
   // One push only after loading (sends the conflict copy's record, K1c); it changes nothing else.
   eq('G: no local write during opening – the document equals the colleague’s', [pushCalls, dump(doc) === dump(col.doc)], [1, true]);
   ctrl.localEdit();

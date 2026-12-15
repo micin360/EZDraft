@@ -1,5 +1,5 @@
 // Conflict list in the app (D-064, K3): place labels, what a record means now, resolving.
-import { bulkResolve, bulkTargets, canDeleteConflict, deleteConflicts, markerRange, placeLabel, removeLeftoverMarker, resolveConflict, viewConflict } from '../src/conflicts';
+import { bulkResolve, bulkTargets, canDeleteConflict, deviceCopyWhere, imageCopyOf, deleteConflicts, deviceOtherFits, markerRange, placeLabel, removeLeftoverMarker, resolveConflict, valueHash, viewConflict } from '../src/conflicts';
 import { plural, visibleConflicts, whenText } from '../src/conflictview';
 import { merge3 } from '../src/local/merge';
 import { Block, newProject, Project } from '../src/types';
@@ -214,5 +214,99 @@ const rec = (p: Project, item: string) => p.mergeConflicts!.find((c) => c.place?
 }
 eq('plural forms', [plural(1, 'a', 'b', 'c'), plural(3, 'a', 'b', 'c'), plural(5, 'a', 'b', 'c'), plural(0, 'a', 'b', 'c')], ['a', 'b', 'c', 'c']);
 
+// ---- #35: the other image version kept on this device only – shown and used only over "my" version
+{
+  const png = (fill: number, n = 300_000) => {
+    const b = new Uint8Array(8 + n);
+    b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    b.fill(fill, 8);
+    return 'data:image/png;base64,' + Buffer.from(b).toString('base64');
+  };
+  const MINE = png(1);
+  const THEIRS = png(2);
+  const bb = clone(base);
+  bb.beatBoard.beats.push({ id: 'k1', title: 'K', text: '', color: '', laneId: bb.beatBoard.lanes[0].id, start: 0, length: 5, comments: [] });
+  const l2 = clone(bb);
+  const r2 = clone(bb);
+  l2.beatBoard.beats[0].image = MINE;
+  r2.beatBoard.beats[0].image = THEIRS;
+  const res = merge3(bb, l2, r2, { now: NOW });
+  const dev = { value: res.report.deviceOnly[0].value, keptHash: res.report.deviceOnly[0].keptHash };
+  const img = (p: Project) => p.mergeConflicts!.find((c) => c.kind === 'image')!;
+  const fresh = () => clone(res.project);
+
+  eq('D-064: without the kept version only the record (no use)', viewConflict(fresh(), img(fresh())).canUseOther, false);
+  const v = viewConflict(fresh(), img(fresh()), dev);
+  eq('#35 with the version on this device: may be used, said so', [v.canUseOther, v.other === THEIRS, v.why], [true, true, 'Druhá verze je uložená v tomto zařízení.']);
+
+  {
+    const p = fresh();
+    const r = resolveConflict(p, img(p).id, 'other', { now: NOW, by: 'Jana' }, dev);
+    eq('D26 used: the card has the other image, resolved, chosen = its hash', [r.ok, p.beatBoard.beats[0].image === THEIRS, img(p).state, img(p).res?.how, img(p).res?.chosen === valueHash(THEIRS)], [true, true, 'resolved', 'other', true]);
+    // D27 the record deleted: its trace keeps the chosen version – the same conflict found again stays decided.
+    deleteConflicts(p, [img(p).id]);
+    const again = merge3(p, p, r2, { now: NOW });
+    eq('D27 found again after use + delete: nothing new', again.report.total, 0);
+  }
+  {
+    const p = fresh();
+    p.beatBoard.beats[0].image = png(3);
+    eq('D28 the image changed meanwhile: not offered', viewConflict(p, img(p), dev).canUseOther, false);
+    const r = resolveConflict(p, img(p).id, 'other', {}, dev);
+    eq('D28 … forced: refused, nothing changed', [r.ok, p.beatBoard.beats[0].image === png(3), img(p).state], [false, true, 'open']);
+  }
+  {
+    const p = fresh();
+    p.beatBoard.beats[0].image = THEIRS;
+    eq('D29 the card already has the other version: not offered', deviceOtherFits(p, img(p), dev).ok, false);
+  }
+  {
+    const p = fresh();
+    p.beatBoard.beats = [];
+    eq('D30 the card deleted: not offered', [viewConflict(p, img(p), dev).canUseOther, resolveConflict(p, img(p).id, 'other', {}, dev).ok], [false, false]);
+    const q = fresh();
+    delete q.beatBoard.beats[0].image;
+    eq('D30 the image removed: not offered', deviceOtherFits(q, img(q), dev).ok, false);
+  }
+  {
+    // D32 an earlier version's row (no keptHash): the record id decides.
+    const p = fresh();
+    eq('D32 earlier row, my version still there: offered', deviceOtherFits(p, img(p), { value: THEIRS }).ok, true);
+    p.beatBoard.beats[0].image = png(4);
+    eq('D32 earlier row, image changed: not offered', deviceOtherFits(p, img(p), { value: THEIRS }).ok, false);
+  }
+  {
+    // D31 an "again" id: the earlier-row check can't match it – never offered without keptHash.
+    const p = fresh();
+    const c = img(p);
+    c.id = 'mcagain1';
+    eq('D31 an id that is not from the two versions: not offered (earlier row)', deviceOtherFits(p, c, { value: THEIRS }).ok, false);
+  }
+  {
+    // D33 an image record elsewhere than a Beat Board card.
+    const p = fresh();
+    const c = { ...img(p), place: { col: 'bible', item: 'x', field: 'image' } };
+    eq('D33 not a Beat Board card: not offered', deviceOtherFits(p, c, dev).ok, false);
+  }
+  {
+    // security: only an accepted image may be used (SVG never).
+    const p = fresh();
+    const svg = 'data:image/svg+xml;base64,' + Buffer.from('<svg/>').toString('base64');
+    eq('an SVG kept as the other version: never used', deviceOtherFits(p, img(p), { value: svg, keptHash: dev.keptHash }).ok, false);
+  }
+}
+
+eq('U1 a copy of a local file: only in the app\'s folder (short)', [deviceCopyWhere('file'), /prohlížeč/.test(deviceCopyWhere('file'))], ['v zařízení, kde vznikla, ve složce Dokumenty › AIDraft', false]);
+eq('U1 a shared project\'s copy: app or browser of the device that made it', [/Dokumenty › AIDraft/.test(deviceCopyWhere('shared')), /prohlížeči na úvodní stránce/.test(deviceCopyWhere('shared'))], [true, true]);
+{
+  const img = { id: 'i1', state: 'open', kind: 'image', onDevice: true, at: '2026-12-15T10:00:00.000Z' } as const;
+  const copy = (at: string, file = 'P (konflikt)') => ({ id: `c${at}`, state: 'open', kind: 'copy', copy: { file, src: 'drive' }, at }) as const;
+  const p = (...cs: object[]) => ({ ...newProject(), mergeConflicts: [img, ...cs] }) as unknown as Project;
+  eq('C4 a copy made right after the image record: named', imageCopyOf(p(copy('2026-12-15T10:00:02.000Z')), img as never)?.copy?.file, 'P (konflikt)');
+  eq('C4 a copy from before, or much later: not that one', [imageCopyOf(p(copy('2026-12-15T09:59:00.000Z')), img as never), imageCopyOf(p(copy('2026-12-15T10:30:00.000Z')), img as never)], [undefined, undefined]);
+  eq('C4 two copies then: the nearest one named', imageCopyOf(p(copy('2026-12-15T10:05:00.000Z', 'Pozdější'), copy('2026-12-15T10:00:02.000Z')), img as never)?.copy?.file, 'P (konflikt)');
+  eq('C4 a copy already gone: not named', imageCopyOf(p({ ...copy('2026-12-15T10:00:02.000Z'), state: 'gone' }), img as never), undefined);
+  eq('C4 a record not on the device only: none', imageCopyOf(p(copy('2026-12-15T10:00:02.000Z')), { ...img, onDevice: undefined } as never), undefined);
+}
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

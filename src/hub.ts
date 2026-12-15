@@ -12,6 +12,10 @@ import { RecentFile, TemplateId, TEMPLATES } from './templates';
 import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
 import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, type BackupDiscard, type BackupInfo } from './local/backup';
+import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
+import { armDownload, sizeLabel, type Prepared } from './fileio';
+import { imageBlob, showableImage } from './imagedata';
+import { isForbidden } from './local/access';
 
 const RECENT_MIN = LEGACY_RECENT_MS / 60_000;
 /** „Zahodit“ that removed nothing: why (every result but 'done' – the compiler checks a new one is covered). */
@@ -43,8 +47,8 @@ export interface HubHost {
   backups(): Promise<BackupInfo[]>;
   /** „Obnovit“: a message for the card, or null (done / cancelled). */
   restoreBackup(id: string): Promise<string | null>;
-  /** „Stáhnout“: a message for the card, or null. The backup stays. */
-  downloadBackup(id: string): Promise<string | null>;
+  /** „Stáhnout“: the file to save, or why not. The backup stays. */
+  downloadBackup(id: string): Promise<Prepared | string>;
   /** „Zahodit“ (confirmed in the card): 'changed' = another window has it now, or it changed since shown (`at`); 'elsewhere' = its file is open in another window now (#67). */
   discardBackup(id: string, at: number): Promise<BackupDiscard>;
   /** „Otevřít“ a version kept when a colleague's sharing ended (#60): a message for the card, or null. */
@@ -53,15 +57,25 @@ export interface HubHost {
   unsentDamaged(): Promise<UnsentDamaged[]>;
   /** „Otevřít jako neuložený“: a message for the card, or null. */
   openUnsent(u: UnsentDamaged): Promise<string | null>;
-  /** „Stáhnout“: a message for the card, or null. Nothing is dropped. */
-  downloadUnsent(u: UnsentDamaged): Promise<string | null>;
+  /** „Stáhnout“: the file to save. Nothing is dropped. */
+  downloadUnsent(u: UnsentDamaged): Promise<Prepared | string>;
   /** „Zahodit“ (confirmed in the card): a message for the card, or null (done). */
   discardUnsent(u: UnsentDamaged): Promise<string | null>;
   /** Discarded versions kept until deleted (#78). */
   droppedVersions(): Promise<DroppedVersion[]>;
   openDropped(d: DroppedVersion): Promise<string | null>;
-  downloadDropped(d: DroppedVersion): Promise<string | null>;
+  downloadDropped(d: DroppedVersion): Promise<Prepared | string>;
   deleteDropped(d: DroppedVersion): Promise<boolean>;
+  /** Conflict copies and image versions kept in this device for the account signed in now (#115, #35). */
+  deviceCopies(): Promise<DeviceCopy[]>;
+  /** Its content, or null (gone / another account's). */
+  readDeviceCopy(key: string): Promise<string | null>;
+  /** „Otevřít jako neuložený“ a project copy: a message for the card, or null. */
+  openDeviceCopy(key: string): Promise<string | null>;
+  /** „Zahodit“ (confirmed in the card): only the version shown (`at`). */
+  deleteDeviceCopy(key: string, at: number): Promise<DeleteResult>;
+  /** A network folder whose access is not confirmed in this run (#115): true = reachable now. */
+  confirmFolder?(dir: string): Promise<boolean>;
 }
 
 type Rescued = { pid: string; title: string; at: number };
@@ -90,6 +104,8 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
 }
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** A device copy's card id (its key may hold ':' and '~' – always looked up with CSS.escape). */
+const devId = (d: DeviceCopy) => `dc-${d.key}`;
 
 export class ProjectsHub {
   private root: HTMLElement;
@@ -98,6 +114,8 @@ export class ProjectsHub {
   private filter: HubFilter = 'all';
   private local: LocalProject[] = [];
   private network: LocalProject[] = [];
+  /** Network folders that need access confirmed in this run (#115). */
+  private netLocked: string[] = [];
   private netDirs = networkDirs();
   private drive: DriveFile[] | null = null;
   private shared: CloudProjectInfo[] = [];
@@ -106,6 +124,8 @@ export class ProjectsHub {
   private rescued: Rescued[] = [];
   private unsent: UnsentDamaged[] = [];
   private dropped: DroppedVersion[] = [];
+  /** Kept in this device when a merge could not take them (#115, #35). */
+  private devCopies: DeviceCopy[] = [];
   /** The result of a recovery action whose card is gone (discarded, repaired): shown above the lists. */
   private recoveryNote: string | null = null;
   /** Messages shown in a backup's card (by id) until the list is drawn again. */
@@ -170,9 +190,7 @@ export class ProjectsHub {
     this.loading = true;
     const gen = ++this.backupsGen;
     this.render();
-    const [unsent, dropped] = await Promise.all([this.host.unsentDamaged().catch(() => []), this.host.droppedVersions().catch(() => [])]);
-    this.unsent = unsent;
-    this.dropped = dropped;
+    [this.unsent, this.dropped, this.devCopies] = await this.recoveryLists();
     const listedAt = Date.now();
     const [local, drive, shared, backups, rescued, network] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
@@ -185,11 +203,7 @@ export class ProjectsHub {
       c.listShared().catch(() => [] as CloudProjectInfo[]),
       this.host.backups().catch(() => [] as BackupInfo[]),
       c.listRescued().catch(() => [] as Rescued[]),
-      this.netDirs.length
-        ? Promise.all(this.netDirs.map((d) => this.host.store.listLocal(d).catch(() => [] as LocalProject[]))).then((x) =>
-            x.flat().sort((a, b) => b.modified - a.modified),
-          )
-        : Promise.resolve([] as LocalProject[]),
+      this.listNetwork(),
     ]);
     if (drive) this.driveError = null;
     // Their names as on Drive now: a conflict copy is named after them (#34 6c).
@@ -203,6 +217,54 @@ export class ProjectsHub {
     this.rescued = rescued;
     this.loading = false;
     if (this.visible) this.render();
+  }
+
+  /** The network folders' projects; a folder that only lacks access is remembered for its card (#115). */
+  private async listNetwork(): Promise<LocalProject[]> {
+    const locked: string[] = [];
+    const lists = await Promise.all(
+      this.netDirs.map((d) =>
+        this.host.store.listLocal(d).catch((e: unknown) => {
+          if (isForbidden(e)) locked.push(d);
+          return [] as LocalProject[];
+        }),
+      ),
+    );
+    this.netLocked = this.host.confirmFolder ? locked : [];
+    return lists.flat().sort((a, b) => b.modified - a.modified);
+  }
+
+  /** A network folder that needs access confirmed (#115): a card that asks, then the lists are read again. */
+  private lockedCard(d: string): HTMLElement {
+    const card = h('article', 'hub-card hub-locked');
+    // An id without spaces (aria-labelledby is a list of ids, G4 Z5).
+    const id = `nl-${this.netDirs.indexOf(d)}`;
+    card.setAttribute('aria-labelledby', id);
+    const t = h('strong', 'hub-title', d.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || d);
+    t.id = id;
+    const b = btn('btn', 'Potvrdit přístup', `Potvrdit přístup ke složce ${d}`);
+    const say = h('p', 'small hub-locked-msg hub-dl-msg');
+    say.setAttribute('role', 'status');
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      const ok = await this.host.confirmFolder!(d).catch(() => false);
+      b.disabled = false;
+      if (!ok) {
+        say.textContent = 'Přístup se nepotvrdil – zkuste to znovu.';
+        b.focus();
+        return;
+      }
+      await this.reload();
+      this.body.querySelector<HTMLElement>('.hub-tools .hub-search')?.focus();
+    });
+    card.append(
+      t,
+      h('span', 'muted small hub-path', d),
+      h('span', 'small', 'Složka je mimo Dokumenty, Plochu a Stažené soubory. Potvrďte k ní přístup, aby se ukázaly její projekty.'),
+      b,
+      say,
+    );
+    return card;
   }
 
   // ------------------------------------------------------------------ rendering
@@ -399,6 +461,7 @@ export class ProjectsHub {
     }
     if (this.unsent.length) out.push(this.unsentSection());
     if (this.dropped.length) out.push(this.droppedSection());
+    if (this.devCopies.length) out.push(this.deviceSection());
 
     // The „Všechno“ view: one heading above all the lists.
     if (this.filter === 'all') {
@@ -430,7 +493,8 @@ export class ProjectsHub {
     }
 
     // Network folders (chosen when a network project was created)
-    if (showNetwork && (this.filter === 'network' || this.network.length)) {
+    if (showNetwork && (this.filter === 'network' || this.network.length || this.netLocked.length)) {
+      const locked = this.netLocked.filter((d) => this.matches(d)).map((d) => this.lockedCard(d));
       const cards = this.network
         .filter((p) => this.matches(p.name))
         .map((p) => {
@@ -441,6 +505,7 @@ export class ProjectsHub {
             () => (isOpen ? this.host.continueCurrent() : void this.host.openLocal(p)),
           );
         });
+      cards.unshift(...locked);
       const empty = !this.host.isDesktop()
         ? 'Síťové složky jsou dostupné v desktopové aplikaci.'
         : this.loading
@@ -619,12 +684,7 @@ export class ProjectsHub {
     restore.addEventListener('click', () =>
       b.recent ? this.confirmRestore(b, actions, restore) : b.id === LEGACY_ID ? void this.recheckRestore(b) : this.doRestore(b),
     );
-    download.addEventListener('click', () =>
-      void this.backupAction(b.id, 'download', async () => {
-        const m = await this.host.downloadBackup(b.id);
-        if (m) this.backupMsg.set(b.id, m);
-      }),
-    );
+    this.arm(card, download, () => this.host.downloadBackup(b.id));
     discard.addEventListener('click', () => (blocked ? void this.recheckDiscard(b) : this.confirmDiscard(b, actions)));
     actions.append(restore, download, discard);
     card.append(actions);
@@ -765,7 +825,7 @@ export class ProjectsHub {
     const discard = btn('btn hub-discard', 'Zahodit', `Zahodit neodeslané změny: ${u.title}`);
     for (const x of [open, download, discard]) x.disabled = this.backupBusy;
     open.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.openUnsent(u))));
-    download.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.downloadUnsent(u))));
+    this.arm(card, download, () => this.host.downloadUnsent(u));
     if (u.shared) body.append(h('span', 'muted small', 'Živě sdílený – změny jsou i ve sdílené kopii.'));
     discard.addEventListener('click', () =>
       this.confirmIn(actions, discard, id, `Zahodit neodeslané změny projektu „${u.title}“? Uloží se mezi zahozené změny níže (dokud je nesmažete); do souboru na Disku se nic nezapíše.${u.shared ? ' Zahodí se jen odesílání do souboru na Disku – sdílená kopie a kolegové o změny nepřijdou.' : ''}`, `Opravdu zahodit neodeslané změny: ${u.title}`, () =>
@@ -810,7 +870,7 @@ export class ProjectsHub {
     const del = btn('btn hub-discard', 'Smazat', `Smazat zahozené změny: ${d.title}`);
     for (const x of [open, download, del]) x.disabled = this.backupBusy;
     open.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.openDropped(d))));
-    download.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.downloadDropped(d))));
+    this.arm(card, download, () => this.host.downloadDropped(d));
     del.addEventListener('click', () =>
       this.confirmIn(actions, del, id, 'Smazat zahozené změny? Nepůjde je vrátit. Můžete je nejdřív otevřít a uložit.', `Opravdu smazat zahozené změny: ${d.title}`, () =>
         void this.recoveryAction(id, async () => {
@@ -822,6 +882,124 @@ export class ProjectsHub {
     actions.append(open, download, del);
     card.append(actions);
     return card;
+  }
+
+  /** The lists of kept data (read again after every recovery action). */
+  private recoveryLists() {
+    return Promise.all([
+      this.host.unsentDamaged().catch(() => [] as UnsentDamaged[]),
+      this.host.droppedVersions().catch(() => [] as DroppedVersion[]),
+      this.host.deviceCopies().catch(() => [] as DeviceCopy[]),
+    ]);
+  }
+
+  /**
+   * „Stáhnout“ in two steps (Safari allows a download only in the click itself): the file is prepared,
+   * then saved by a real link in its place; said in the card, which is not redrawn meanwhile.
+   */
+  private arm(card: HTMLElement, b: HTMLButtonElement, prepare: () => Promise<Prepared | string>) {
+    const say = h('p', 'small hub-dl-msg');
+    say.setAttribute('role', 'status');
+    card.append(say);
+    armDownload(b, prepare, (m) => (say.textContent = m));
+  }
+
+  private deviceSection(): HTMLElement {
+    const sec = h('section', 'hub-section hub-recovery');
+    sec.setAttribute('aria-labelledby', 'hub-dcopy-h');
+    const head = h('h2', '', 'Kopie z konfliktů v tomto zařízení');
+    head.id = 'hub-dcopy-h';
+    const web = this.host.isDesktop()
+      ? ''
+      : ' Prohlížeče mohou data stránky smazat, když ji delší dobu neotevřete (Safari po 7 dnech) – důležité kopie si stáhněte.';
+    sec.append(
+      head,
+      h('p', 'muted small hub-recovery-lead', `Druhé verze, které se při slučování nedaly převzít do projektu. Jsou jen v tomto zařízení, dokud je nezahodíte.${web}`),
+    );
+    const grid = h('div', 'hub-grid');
+    grid.append(...this.devCopies.map((d) => this.deviceCard(d)));
+    sec.append(grid);
+    return sec;
+  }
+
+  private deviceCard(d: DeviceCopy): HTMLElement {
+    const id = devId(d);
+    const image = d.kind === 'image';
+    const what = !image ? 'kopie projektu' : d.role === 'mine' ? 'původní obrázek' : 'druhá verze obrázku';
+    // An image's project may have no name: then at least what it is (G4 UI 2.11).
+    const name = d.title || (image ? 'Obrázek z projektu bez názvu' : 'Bez názvu');
+    const card = h('article', 'hub-card hub-backup');
+    card.setAttribute('aria-labelledby', id);
+    const body = h('div', 'hub-backup-body');
+    const t = h('strong', 'hub-title', name);
+    t.id = id;
+    const meta = h('span', 'muted small hub-path');
+    const iso = new Date(d.at).toISOString();
+    const when = h('time', '', formatDate(iso));
+    when.dateTime = iso;
+    meta.append(when, ` · ${sizeLabel(d.size)}`);
+    body.append(t, meta, h('span', 'hub-badge', what));
+    card.append(body);
+    this.cardMsg(card, id);
+    const actions = h('div', 'hub-backup-actions');
+    const first = image
+      ? btn('btn primary', 'Náhled', `Náhled: ${what} – ${name}`)
+      : btn('btn primary', 'Otevřít jako neuložený', `Otevřít kopii jako neuložený projekt: ${name}`);
+    const download = btn('btn', 'Stáhnout', `Stáhnout: ${what} – ${name}`);
+    const discard = btn('btn hub-discard', 'Zahodit', `Zahodit: ${what} – ${name}`);
+    for (const x of [first, download, discard]) x.disabled = this.backupBusy;
+    if (image) {
+      first.setAttribute('aria-expanded', 'false');
+      first.addEventListener('click', () => void this.togglePreview(card, body, first, d, what));
+    } else first.addEventListener('click', () => void this.recoveryAction(id, async () => this.note(id, await this.host.openDeviceCopy(d.key))));
+    this.arm(card, download, async () => {
+      const content = await this.host.readDeviceCopy(d.key);
+      if (content === null) return 'Uložená verze už tu není.';
+      if (!image) return { name: `${name}.aidraft.json`, content, filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
+      const img = imageBlob(content);
+      return img ? { name: `${name} – ${what}.${img.ext}`, content: img.blob, filter: { name: 'Obrázek', extensions: [img.ext] } } : 'Uložený obrázek nejde stáhnout (není to podporovaný obrázek).';
+    });
+    discard.addEventListener('click', () =>
+      this.confirmIn(
+        actions,
+        discard,
+        id,
+        `Zahodit ${image ? (d.role === 'mine' ? 'uložený původní obrázek' : 'uloženou druhou verzi obrázku') : `kopii projektu „${name}“`} z tohoto zařízení? Uvolní se ${sizeLabel(d.size)}. Pokud jste ${image ? 'obrázek' : 'kopii'} nestáhli${image ? '' : ' ani neuložili'}, nepůjde vrátit.`,
+        `Opravdu zahodit: ${what} – ${name}`,
+        () =>
+          void this.recoveryAction(id, async () => {
+            const r = await this.host.deleteDeviceCopy(d.key, d.updatedAt);
+            this.backupMsg.set(id, r === 'deleted' ? `Zahozeno: ${what} – ${name}.` : DELETE_MSG[r]);
+          }),
+      ),
+    );
+    actions.append(first, download, discard);
+    card.append(actions);
+    return card;
+  }
+
+  /** An image shown only when asked for (a list of many large images would load them all). */
+  private async togglePreview(card: HTMLElement, body: HTMLElement, b: HTMLButtonElement, d: DeviceCopy, what: string) {
+    const shown = body.querySelector('.hub-dthumb, .hub-dthumb-missing');
+    if (shown) {
+      shown.remove();
+      b.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    const value = await this.host.readDeviceCopy(d.key);
+    if (!card.isConnected || body.querySelector('.hub-dthumb, .hub-dthumb-missing')) return;
+    if (showableImage(value)) {
+      const img = h('img', 'hub-dthumb');
+      img.alt = `${what} – ${d.title || 'Bez názvu'}`;
+      img.decoding = 'async';
+      img.src = value;
+      body.append(img);
+    } else {
+      const miss = h('p', 'small hub-dthumb-missing', value === null ? 'Uložená verze už tu není.' : 'Obrázek nejde zobrazit (není to podporovaný obrázek).');
+      miss.setAttribute('role', 'status');
+      body.append(miss);
+    }
+    b.setAttribute('aria-expanded', 'true');
   }
 
   private note(id: string, m: string | null) {
@@ -878,9 +1056,10 @@ export class ProjectsHub {
       this.backupBusy = false;
     }
     if (!this.visible) return;
-    [this.unsent, this.dropped] = await Promise.all([this.host.unsentDamaged().catch(() => []), this.host.droppedVersions().catch(() => [])]);
+    [this.unsent, this.dropped, this.devCopies] = await this.recoveryLists();
     // The card is gone (discarded, repaired, deleted): its message shown above the lists instead.
-    const gone = !this.unsent.some((u) => `un-${u.fileId}` === id) && !this.dropped.some((d) => `dr-${d.at}-${d.fileId}` === id);
+    const gone =
+      !this.unsent.some((u) => `un-${u.fileId}` === id) && !this.dropped.some((d) => `dr-${d.at}-${d.fileId}` === id) && !this.devCopies.some((d) => devId(d) === id);
     if (gone && this.backupMsg.has(id)) {
       this.recoveryNote = this.backupMsg.get(id)!;
       this.backupMsg.delete(id);

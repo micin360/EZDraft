@@ -9,6 +9,7 @@
 import './offline-setup';
 import { newProject, normalizeProject, Project } from '../src/types';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
+import { valueHash } from '../src/conflicts';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 // Drive rows and saves are an account's (D-080): the tests run signed in as a test account.
@@ -272,10 +273,17 @@ const { connectivity } = await import('../src/local/connectivity');
 const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue, SyncQueue, NotReady } = await import('../src/local/syncqueue');
 const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
+const { FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG } = await import('../src/local/access');
 const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged } = await import('../src/store');
 type FileDamaged = import('../src/store').FileDamaged;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
+/** Rows of an image version kept on the device for a record (#35: `cimg:<record>:<hash>`). */
+const imgRows = async (id: string | undefined) => (id ? db.docs.where('key').startsWith(`cimg:${id}:`).toArray() : []);
+const deleteImg = async (id: string) => {
+  const ks = (await db.docs.where('key').startsWith(`cimg:${id}:`).primaryKeys()) as string[];
+  await deleteDocs(...ks, ...ks.map((k) => `dcopy:${k}`));
+};
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
   const ok = JSON.stringify(a) === JSON.stringify(b);
@@ -1636,7 +1644,13 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     for (let k = 0; k < 2; k++) await syncQueue.flush();
     const u3 = (await qz.unsentDamaged()).find((x) => x.fileId === F)!;
     const before = Date.now();
+    // Kept only in this device afterwards: the browser is asked to keep its storage (#115).
+    let asked = 0;
+    Object.defineProperty(globalThis.navigator, 'storage', { configurable: true, value: { persisted: async () => (asked++, false), persist: async () => true } });
+    (await import('../src/local/db')).resetPersistenceForTests();
     eq('#78 discard: dropped', await qz.discardDamaged(u3.token), 'discarded');
+    eq('#115 discard: persistent storage asked for once', asked, 1);
+    Object.defineProperty(globalThis.navigator, 'storage', { configurable: true, value: undefined });
     eq('#78 discard: the refusal gone although another account’s items of the file wait', (qst as unknown as { refused: unknown }).refused, null);
     const dropped = (await qz.listDropped()).filter((d) => d.fileId === F);
     eq('#78 discard: my items gone, the other account’s stay, copy = base, base kept, no sent note, the version kept', [
@@ -2108,8 +2122,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await store.save();
     const savedL = JSON.parse(files.get(pathOf('ObrLok'))!) as Project;
     const recL = (savedL.mergeConflicts ?? []).find((c) => c.kind === 'image');
-    eq('… storage back: merged and saved, the other image on the device', [recL?.onDevice, (await getDoc(`cimg:${recL?.id}`))?.content === theirsImg, store.pending], [true, true, false]);
-    if (recL) await deleteDocs(`cimg:${recL.id}`);
+    eq('… storage back: merged and saved, the other image on the device', [recL?.onDevice, (await imgRows(recL?.id)).some((x) => x.content === theirsImg), store.pending], [true, true, false]);
+    if (recL) await deleteImg(recL.id);
   }
 
   // D-065 (2026-11-30): with a conflict copy available, the file's version is kept whole and the merge finished
@@ -2215,8 +2229,13 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let up = '';
   await deliverDriveSnapshot('dImg', JSON.stringify(mine), { version: async () => '2', read: async () => JSON.stringify(theirs), upload: async (_i: string, c: string) => ((up = c), { version: '3' }) });
   const rec = ((JSON.parse(up) as Project).mergeConflicts ?? []).find((c) => c.kind === 'image');
-  eq('K2b Drive: the other image (over 256 kB) kept on the device, the record says so', [rec?.onDevice, (await getDoc(`cimg:${rec?.id}`))?.content === theirs.beatBoard.beats[0].image], [true, true]);
+  eq('K2b Drive: the other image (over 256 kB) kept on the device, the record says so', [rec?.onDevice, (await imgRows(rec?.id)).some((x) => x.content === theirs.beatBoard.beats[0].image)], [true, true]);
+  // #35: the row says where and which version it may replace; the project's account (Drive).
+  const imgInfo = (await imgRows(rec?.id))[0]?.info as { place?: unknown; keptHash?: string; uid?: string; loc?: string } | undefined;
+  eq('#35 Drive image row: place, my version\'s hash, account, project', [imgInfo?.place, imgInfo?.keptHash === valueHash(mine.beatBoard.beats[0].image!), imgInfo?.uid, imgInfo?.loc], [{ col: 'beats', item: 'k1', field: 'image' }, true, 'uT', 'drive:dImg']);
   await syncQueue.discard('drive-save', 'dImg');
+  // The next case stores the same version: it must not be found here already.
+  if (rec) await deleteImg(rec.id);
 
   // D-065: the image can't be stored on the device -> nothing uploaded, the merge isn't finished
   await putDoc({ key: 'base:drive:uT:dImg2', content: JSON.stringify(bb), version: '1' });
@@ -2262,15 +2281,15 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   (db.docs as unknown as { put: unknown }).put = () => Promise.reject(new Error('QuotaExceededError'));
   let err = '';
   try {
-    await storeDeviceOnly({ found: [], total: 1, deviceOnly: [{ id: 'mctestfull1', value: 'data:image/png;base64,AAAA' }], overflow: false } as never);
+    await storeDeviceOnly({ found: [], total: 1, deviceOnly: [{ id: 'mctestfull1', value: 'data:image/png;base64,AAAA', place: { col: 'beats', item: 'k1', field: 'image' }, keptHash: 'h' }], overflow: false } as never);
   } catch (e) {
     err = String((e as Error).message);
   }
   (db.docs as unknown as { put: unknown }).put = put;
-  eq('device storage full: storing the other image fails loudly', [err.includes('obrázku'), (await getDoc('cimg:mctestfull1')) === undefined], [true, true]);
-  await storeDeviceOnly({ found: [], total: 1, deviceOnly: [{ id: 'mctestok1', value: 'img' }], overflow: false } as never);
-  eq('… storage available: stored', (await getDoc('cimg:mctestok1'))?.content, 'img');
-  await deleteDocs('cimg:mctestok1');
+  eq('device storage full: storing the other image fails loudly', [err.includes('obrázku'), (await imgRows('mctestfull1')).length], [true, 0]);
+  await storeDeviceOnly({ found: [], total: 1, deviceOnly: [{ id: 'mctestok1', value: 'img', place: { col: 'beats', item: 'k1', field: 'image' }, keptHash: 'h' }], overflow: false } as never, { loc: 'local:C:/x.json', title: 'X' });
+  eq('… storage available: stored under the record and the value\'s hash', (await imgRows('mctestok1')).map((x) => [x.key, x.content]), [[`cimg:mctestok1:${valueHash('img')}`, 'img']]);
+  await deleteImg('mctestok1');
 }
 {
   // A merge whose only conflict kept this side's version (a scene heading): still reported (D-064)
@@ -3353,6 +3372,58 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#69: not a project there -> said, not written', [await A.store.save(), /není projekt/.test(A.store.error ?? '')], [false, true]);
   }
 
+  // #115: access to the file missing (outside the permitted folders) – asked once, never retried by itself
+  {
+    const A = win('OA115');
+    const path = pathOf('Pristup');
+    writeFile(path, JSON.stringify(projectNamed('Pristup', 'Základ.')));
+    await openIn(A, path);
+    const asked: string[] = [];
+    let grant = false;
+    const autos: boolean[] = [];
+    (A.store as unknown as { host: { accessNeeded: (d: string, f: string, auto: boolean) => Promise<boolean> } }).host.accessNeeded = async (d, f, auto) => {
+      asked.push(`${d}/${f}`);
+      autos.push(auto);
+      return grant;
+    };
+    const timer = () => (A.store as unknown as { timer: number }).timer;
+    const before = files.get(path);
+    type(A, 'Mimo složky.');
+    forceOutcome = { kind: 'forbidden', why: 'mimo povolené složky', scope: true };
+    const r1 = await A.store.save();
+    await new Promise((r) => setTimeout(r, 0));
+    eq('#115 access missing: not saved, said, file untouched, asked once, no retry timer', [r1, A.store.pending, A.store.error, files.get(path) === before, asked, timer()], [
+      false, true, FORBIDDEN_MSG, true, [path], 0,
+    ]);
+    forceOutcome = { kind: 'forbidden', why: 'mimo povolené složky', scope: true };
+    await A.store.save();
+    await new Promise((r) => setTimeout(r, 0));
+    eq('#115 access missing again: not asked again by saving', asked.length, 1);
+    // Ctrl+S: the user's own action asks again; confirmed -> saved again with the change
+    grant = true;
+    await A.store.confirmAccess();
+    // G4 Z1: saving asks as automatic (a declined path is not asked again), Ctrl+S as the user's own action.
+    eq('#115 confirmed: asked again as the user\'s action, a save scheduled', [asked.length, autos, timer() !== 0], [2, [true, false], true]);
+    eq('#115 confirmed: the change written', [await A.store.save(), n(files.get(path), 'Mimo složky.'), A.store.error], [true, 1, null]);
+    // Another refusal (not a project file name, a link …): no dialog would help – never asked
+    type(A, 'Jiné odmítnutí.');
+    forceOutcome = { kind: 'forbidden', why: 'není to soubor' };
+    eq('#115 another refusal: said as before, not asked', [await A.store.save(), /sem aplikace nesmí ukládat/.test(A.store.error ?? ''), asked.length], [false, true, 2]);
+    await A.store.save();
+  }
+  // U2: no gate (iPadOS, Android): the save error never advises confirming access
+  {
+    const A = win('OA115m');
+    const path = pathOf('PristupM');
+    writeFile(path, JSON.stringify(projectNamed('PristupM', 'Základ.')));
+    await openIn(A, path);
+    (A.store as unknown as { host: { accessNeeded?: unknown } }).host.accessNeeded = undefined;
+    type(A, 'Mobil.');
+    forceOutcome = { kind: 'forbidden', why: 'mimo povolené složky', scope: true };
+    eq('U2 no gate: not saved, told to use Save as – no advice to confirm access', [await A.store.save(), A.store.error, /potvr/.test(A.store.error ?? '')], [false, FORBIDDEN_NO_GATE_MSG, false]);
+    forceOutcome = null;
+  }
+
   // #27: a damaged (cut short) project file – never overwritten unseen; replaced after consent, a copy kept
   {
     eq('#27: the fake token is FNV-1a 64', fnv('a'), 'af63dc4c8601ec8c');
@@ -3477,9 +3548,121 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     type(B, 'Po pádu.');
     await B.store.save();
     await wait(0);
+    // G4 C6: the copy next to the file refused for missing access – the other version kept once, a retry reuses it.
+    forceOutcome = { kind: 'copyfailed', why: 'mimo povolené složky', scope: true };
+    const first = await B.store.replaceDamaged(askedB[askedB.length - 1].d);
+    eq('G4 C6: copy refused for access -> said with scope, nothing replaced, the other version kept once', [first.kind, (first as { scope?: boolean }).scope, files.get(path) === cut, keptB.length], ['copyfailed', true, true, 1]);
     const r = await B.store.replaceDamaged(askedB[askedB.length - 1].d);
     eq('#27: replaced with the backup; the device\'s other version kept as a conflict copy', [askedB.length, r.kind, n(files.get(path), 'Ze zálohy.'), keptB.length, n(keptB[0], 'Poslední dobrá.')], [2, 'replaced', 1, 1, 1]);
     eq('#29: … the copy recorded in the replacing file (src file) and in the open project', [((JSON.parse(files.get(path)!) as Project).mergeConflicts ?? []).filter((c) => c.kind === 'copy').map((c) => c.copy), (B.shown.mergeConflicts ?? []).some((c) => c.kind === 'copy')], [[{ file: 'Pad (konflikt)', src: 'file' }], true]);
+  }
+  {
+    // G4 C6: a retry with ANOTHER version of the other instance on the device keeps that one too (never the old copy reused).
+    const path = pathOf('Pad7');
+    const good = JSON.stringify(projectNamed('Pad7', 'Poslední dobrá.'));
+    writeFile(path, good);
+    const A = win('D27T');
+    await openIn(A, path);
+    writeFile(path, good.slice(0, 40));
+    const B = win('D27T2');
+    const askedB: FileDamaged[] = [];
+    const hostB = B.store as unknown as { host: { fileDamaged: (d: FileDamaged, o: boolean) => void; saveConflictCopy: (p: Project) => Promise<{ name: string; content: string }> } };
+    hostB.host.fileDamaged = (d) => void askedB.push(d);
+    await B.store.openLocal(path).catch(() => undefined);
+    B.shown = projectNamed('Pad7', 'Ze zálohy.');
+    B.store.set({ kind: 'local', dir: `${ROOT}/Pad7`, file: 'Pad7.aidraft.json' }, 'Pad7');
+    B.store.changed();
+    await B.store.save();
+    await wait(0);
+    const kept: string[] = [];
+    hostB.host.saveConflictCopy = async (p) => (kept.push(JSON.stringify(p)), { name: `Pad7 (konflikt ${kept.length})`, content: JSON.stringify(p) });
+    forceOutcome = { kind: 'copyfailed', why: 'mimo povolené složky', scope: true };
+    await B.store.replaceDamaged(askedB[askedB.length - 1]);
+    // Another instance wrote a newer good version meanwhile (the device's base).
+    const newer = projectNamed('Pad7', 'Novější jinde.');
+    newer.rev = { updatedAt: Date.now() + 60_000, version: 9 };
+    await putDoc({ key: `base:local:${path}`, content: JSON.stringify(newer), version: 'v-newer' });
+    const r = await B.store.replaceDamaged(askedB[askedB.length - 1]);
+    eq('G4 C6: another version on the retry -> kept as its own copy too', [r.kind, kept.length, n(kept[1], 'Novější jinde.')], ['replaced', 2, 1]);
+  }
+  {
+    // G4 C5: showing the copy's record reports another image this device can't store – the version it
+    // comes from kept as one more copy, whose record is shown too (the next save keeps it).
+    const path = pathOf('Pad5');
+    const good = JSON.stringify(projectNamed('Pad5', 'Poslední dobrá.'));
+    writeFile(path, good);
+    const A = win('D27Q');
+    await openIn(A, path);
+    const cut = good.slice(0, 40);
+    writeFile(path, cut);
+    const B = win('D27Q2');
+    const askedB: FileDamaged[] = [];
+    const hostB = B.store as unknown as { host: { fileDamaged: (d: FileDamaged, o: boolean) => void; saveConflictCopy: (p: Project, why?: string) => Promise<{ name: string; content: string }>; applyMerged: (s: Project, m: Project) => unknown } };
+    hostB.host.fileDamaged = (d) => void askedB.push(d);
+    await B.store.openLocal(path).catch(() => undefined);
+    B.shown = projectNamed('Pad5', 'Ze zálohy.');
+    B.store.set({ kind: 'local', dir: `${ROOT}/Pad5`, file: 'Pad5.aidraft.json' }, 'Pad5');
+    B.store.changed();
+    await B.store.save();
+    await wait(0);
+    let nCopies = 0;
+    hostB.host.saveConflictCopy = async (p, why) => ({ name: why ? 'Pad5 (obrázek)' : `Pad5 (konflikt ${++nCopies})`, content: JSON.stringify(p) });
+    let reported = false;
+    hostB.host.applyMerged = (_s, m) => {
+      B.shown = m;
+      if (reported) return;
+      reported = true;
+      return { found: [], total: 1, deviceOnly: [{ id: 'mcc5', value: 'data:image/png;base64,QQ', place: { col: 'beats', item: 'k1', field: 'image' }, keptHash: 'h' }], overflow: false, copies: [], lostEdits: 0, lostBlocks: 0 };
+    };
+    const put = db.docs.put.bind(db.docs);
+    (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+    const r = await B.store.replaceDamaged(askedB[askedB.length - 1]);
+    (db.docs as unknown as { put: unknown }).put = put;
+    const names = (c: Project | undefined) => (c?.mergeConflicts ?? []).filter((x) => x.kind === 'copy').map((x) => x.copy?.file).sort();
+    eq('G4 C5: both copies recorded in the file and shown in the open project', [r.kind, names(JSON.parse(files.get(path) ?? '{}') as Project), names(B.shown)], ['replaced', ['Pad5 (konflikt 1)', 'Pad5 (obrázek)'], ['Pad5 (konflikt 1)', 'Pad5 (obrázek)']]);
+  }
+  {
+    // G4 C5: another project opened while the extra copy is made – it never gets the copy's record.
+    const path = pathOf('Pad6');
+    const good = JSON.stringify(projectNamed('Pad6', 'Poslední dobrá.'));
+    writeFile(path, good);
+    const A = win('D27S');
+    await openIn(A, path);
+    const cut = good.slice(0, 40);
+    writeFile(path, cut);
+    const B = win('D27S2');
+    const askedB: FileDamaged[] = [];
+    const hostB = B.store as unknown as { host: { fileDamaged: (d: FileDamaged, o: boolean) => void; saveConflictCopy: (p: Project, why?: string) => Promise<{ name: string; content: string }>; applyMerged: (s: Project, m: Project) => unknown } };
+    hostB.host.fileDamaged = (d) => void askedB.push(d);
+    await B.store.openLocal(path).catch(() => undefined);
+    B.shown = projectNamed('Pad6', 'Ze zálohy.');
+    B.store.set({ kind: 'local', dir: `${ROOT}/Pad6`, file: 'Pad6.aidraft.json' }, 'Pad6');
+    B.store.changed();
+    await B.store.save();
+    await wait(0);
+    let nCopies = 0;
+    hostB.host.saveConflictCopy = async (p, why) => {
+      if (why) {
+        // Another project opened meanwhile (the window shows it now).
+        B.store.set({ kind: 'memory' }, 'Jiný');
+        B.shown = projectNamed('Jiný', 'Jiný projekt.');
+      }
+      return { name: why ? 'Pad6 (obrázek)' : `Pad6 (konflikt ${++nCopies})`, content: JSON.stringify(p) };
+    };
+    let reported = false;
+    hostB.host.applyMerged = (_s, m) => {
+      B.shown = m;
+      if (reported) return;
+      reported = true;
+      return { found: [], total: 1, deviceOnly: [{ id: 'mcc5', value: 'data:image/png;base64,QQ', place: { col: 'beats', item: 'k1', field: 'image' }, keptHash: 'h' }], overflow: false, copies: [], lostEdits: 0, lostBlocks: 0 };
+    };
+    const put = db.docs.put.bind(db.docs);
+    (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+    const r = await B.store.replaceDamaged(askedB[askedB.length - 1]);
+    (db.docs as unknown as { put: unknown }).put = put;
+    const names = (c: Project | undefined) => (c?.mergeConflicts ?? []).filter((x) => x.kind === 'copy').map((x) => x.copy?.file).sort();
+    eq('G4 C5: another project opened meanwhile never gets the copy\'s record', [names(B.shown), B.shown.blocks.some((b) => b.text === 'Jiný projekt.')], [[], true]);
+    void r;
   }
   {
     // no good version known anywhere here: Save as only; another program's JSON: never offered
@@ -4361,11 +4544,89 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     q.retire();
   }
 
+  // #35 G4 Z3: a shown merge keeps another image version this device can't store, nor copy to Drive –
+  // detached as unsaved (decided by the user 2026-12-15, D-097): what is shown never replaces the merged version.
+  for (const mode of ['fail', 'device', 'copy', 'copythrow', 'copyswitch'] as const) {
+    const fails = mode !== 'device';
+    const id = { fail: 'd35z', device: 'd35y', copy: 'd35x', copythrow: 'd35w', copyswitch: 'd35v' }[mode];
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { d, io } = fakeDrive(remote, '2', id);
+    let st!: InstanceType<typeof ProjectStore>;
+    io.copy = (mode === 'copyswitch'
+      ? async () => {
+          // Another project opened while the copy is made.
+          st.set({ kind: 'memory' }, 'Jiný');
+          shown = projectNamed('Jiný', 'Jiný projekt.');
+          return { id: 'kopie-d35v', name: 'Sloučení (konflikt)' };
+        }
+      : mode === 'copy' || mode === 'copythrow' ? async () => ({ id: 'kopie-d35x', name: 'Sloučení (konflikt)' }) : async () => {
+      throw new Error('Disk nedostupný (test)');
+    }) as never;
+    let shown: Project = mine;
+    let failedSeen = 0;
+    let threw = false;
+    const more = { found: [], total: 1, deviceOnly: [{ id: `mcz3${id}`, value: 'data:image/png;base64,' + 'Z'.repeat(50), place: { col: 'beats', item: 'k1', field: 'image' }, keptHash: 'h' }], overflow: false, copies: [], lostEdits: 0, lostBlocks: 0 };
+    st = new ProjectStore(
+      {
+        project: () => shown,
+        changed() {},
+        setRev(rev) { shown.rev = rev; },
+        applyMerged(_s, m) {
+          // copythrow: showing the copy's record fails (the merge itself was shown).
+          if (mode === 'copythrow' && !threw && (m.mergeConflicts ?? []).some((c) => c.kind === 'copy')) {
+            threw = true;
+            throw new Error('zobrazení selhalo');
+          }
+          shown = add(m, 't35');
+          return more as never;
+        },
+        mergeFailed: () => void failedSeen++,
+      },
+      io,
+      { queue: q },
+    );
+    st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
+    await putDoc({ key: `base:drive:uT:${id}`, content: baseS, version: '1' });
+    await q.enqueue('drive-save', id, JSON.stringify(mine), true, 'uT');
+    // What the window's saves queue (the save right after the copy must already carry its record).
+    const saved: string[] = [];
+    const enq = q.enqueue.bind(q);
+    q.enqueue = (async (...a: Parameters<typeof enq>) => (saved.push(String(a[2])), enq(...a))) as typeof q.enqueue;
+    const put = db.docs.put.bind(db.docs);
+    if (fails) (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+    await deliverAll(q, id);
+    await wait(30);
+    // The save right after the copy carries its record (a later upload would join it in anyway).
+    const early = saved.length > 0 && ((JSON.parse(saved[0]) as Project).mergeConflicts ?? []).some((c) => c.kind === 'copy');
+    await deliverAll(q, id);
+    (db.docs as unknown as { put: unknown }).put = put;
+    if (mode === 'copyswitch') {
+      eq('#35 G4 C4: another project opened while the Drive copy is made never gets its record', [(shown.mergeConflicts ?? []).some((c) => c.kind === 'copy'), shown.blocks.some((b) => b.text === 'Jiný projekt.')], [false, true]);
+    } else if (mode === 'copythrow') {
+      eq('#35 G4 D1: the copy made, showing its record fails – not detached, saved, the record reaches Drive', [st.loc.kind, failedSeen, has(d.content, 't35'), ((JSON.parse(d.content) as Project).mergeConflicts ?? []).some((c) => c.kind === 'copy')], ['drive', 0, true, true]);
+    } else if (mode === 'copy') {
+      eq('#35 G4 C4 … shown at once: the save after it carries the copy\'s record', early, true);
+      const copyRec = (shown.mergeConflicts ?? []).find((c) => c.kind === 'copy');
+      eq('#35 G4 C4 other image kept as a copy on Drive: its record shown at once, saved, not detached', [st.loc.kind, failedSeen, copyRec?.copy?.src, has(d.content, 't35'), ((JSON.parse(d.content) as Project).mergeConflicts ?? []).some((c) => c.kind === 'copy')], ['drive', 0, 'drive', true, true]);
+    } else if (fails) {
+      eq('#35 Z3 other image not storable anywhere: detached as unsaved (Save as offered), the merged version stays on Drive', [st.loc.kind, failedSeen, has(d.content, 'r34'), has(d.content, 'm34'), has(d.content, 't35'), d.uploads.length], ['memory', 1, true, true, false, 1]);
+      shown = add(shown, 'u35');
+      st.changed();
+      eq('… nothing typed after it is saved to Drive', [await st.save(), d.uploads.length, has(d.content, 'u35')], [false, 1, false]);
+    } else {
+      eq('#35 Z3 other image stored on the device: what is shown is saved to Drive', [st.loc.kind, failedSeen, has(d.content, 't35'), (await imgRows(`mcz3${id}`)).length], ['drive', 0, true, 1]);
+      await deleteImg(`mcz3${id}`);
+    }
+    st.set({ kind: 'memory' }, 'x');
+    q.retire();
+    await q.discard('drive-save', id);
+  }
+
   // ==== #117: a version on the device this window never showed is merged into it – never saved over
   {
     const { merge3 } = await import('../src/local/merge');
     /** A window like main.ts: a merge shown includes what was typed meanwhile. */
-    const windowFor = (id: string, io: Parameters<typeof fakeDrive> extends never ? never : ReturnType<typeof fakeDrive>['io'], first: Project, o: { fail?: boolean; overflow?: boolean } = {}) => {
+    const windowFor = (id: string, io: Parameters<typeof fakeDrive> extends never ? never : ReturnType<typeof fakeDrive>['io'], first: Project, o: { fail?: boolean; overflow?: boolean; images?: boolean } = {}) => {
       const w = { shown: first, applied: 0, failed: 0, notices: 0, st: null as unknown as InstanceType<typeof ProjectStore>, q: new HeldQueue({ locks: null, busyMs: () => 20 }) };
       w.st = new ProjectStore(
         {
@@ -4377,18 +4638,23 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
             if (o.fail) throw new Error('zobrazení selhalo');
             const res = merge3(s, w.shown, m, { by: 'test' });
             w.shown = res.project;
+            if (o.images) return { ...res.report, total: 1, deviceOnly: [{ id: `mcz3${id}`, value: 'data:image/png;base64,' + 'Z'.repeat(50), place: { col: 'beats', item: 'k1', field: 'image' }, keptHash: 'h' }] };
             return o.overflow ? { ...res.report, overflow: true } : res.report;
           },
           mergeFailed: () => void w.failed++,
           mergeNotice: () => void w.notices++,
         },
-        { ...io, open: async () => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: '1' }, content: baseS, folderId: null }) },
+        {
+          ...io,
+          open: async () => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: '1' }, content: baseS, folderId: null }),
+          ...(o.images ? { copy: async () => Promise.reject(new Error('Disk nedostupný (test)')) } : {}),
+        },
         { queue: w.q },
       );
       return w;
     };
     /** The window saves, another project is bound, its snapshot is delivered then (merged with the other device's change, not shown), the opening fails – back to it. */
-    const missed = async (id: string, o: { fail?: boolean; overflow?: boolean } = {}) => {
+    const missed = async (id: string, o: { fail?: boolean; overflow?: boolean; images?: boolean } = {}) => {
       const { d, io } = fakeDrive(baseS, '1', id);
       const w = windowFor(id, io, base, o);
       connectivity.report(true);
@@ -4428,6 +4694,25 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       await w.st.save();
       await deliverAll(w.q, id);
       eq('#117 the missed merge can not be shown: detached as unsaved, told once, nothing goes over it', [w.st.loc.kind, w.failed, d.uploads.length - n, has(d.content, 'r117'), await outbox(id)], ['memory', 1, 0, true, []]);
+      w.q.retire();
+    }
+    {
+      // #35 G4 Z3: the missed merge keeps another image version this device can't store, nor copy to Drive:
+      // detached as unsaved (D-097); a save asked meanwhile waits and never queues what is shown over it.
+      const id = 'd117z';
+      const { d, w } = await missed(id, { images: true });
+      const n = d.uploads.length;
+      const put = db.docs.put.bind(db.docs);
+      // Slow to fail: the next save is asked while the version is still being kept.
+      (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? wait(20).then(() => Promise.reject(new Error('QuotaExceededError'))) : put(row as never));
+      await w.st.save();
+      w.shown = add(w.shown, 'v117');
+      w.st.changed();
+      const meanwhile = await w.st.save();
+      await wait(30);
+      (db.docs as unknown as { put: unknown }).put = put;
+      await deliverAll(w.q, id);
+      eq('#35 Z3 missed merge, other image not storable anywhere: detached, told once, nothing shown goes over the merged version', [w.st.loc.kind, w.failed, meanwhile, d.uploads.length - n, has(d.content, 'r117'), has(d.content, 't117'), has(d.content, 'v117'), await outbox(id)], ['memory', 1, false, 0, true, false, false, []]);
       w.q.retire();
     }
     {

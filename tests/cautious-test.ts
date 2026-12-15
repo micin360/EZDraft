@@ -196,7 +196,12 @@ const txt = (p: Project, id: string) => p.blocks.find((b) => b.id === id)?.text;
   r2.beatBoard.beats[0].image = 'data:image/png;base64,' + 'B'.repeat(300_000);
   const im = merge3(bb, l2, r2, { now: NOW });
   const rec = (im.project.mergeConflicts ?? []).find((c) => c.kind === 'image');
-  eq('an image over 256 kB: the record keeps it on the device only', [rec?.onDevice, rec?.other, im.report.deviceOnly.length, im.report.deviceOnly[0]?.value.length], [true, undefined, 1, r2.beatBoard.beats[0].image!.length]);
+  eq('an image over 256 kB: the record keeps it on the device only', [rec?.onDevice, rec?.other, im.report.deviceOnly.length, im.report.deviceOnly[0]?.value.length], [true, undefined, 1, r2.beatBoard.beats[0].image!.length]);  // #35: where it is and which version the other one may replace (kept even though `kept` isn't in the record).
+  eq('… with its place and the hash of my version', [im.report.deviceOnly[0]?.place, im.report.deviceOnly[0]?.keptHash, rec?.kept], [{ col: 'beats', item: 'k1', field: 'image' }, valueHash(l2.beatBoard.beats[0].image!), undefined]);
+  const l3 = clone(bb);
+  l3.beatBoard.beats[0].image = 'data:image/png;base64,small';
+  const im3 = merge3(bb, l3, r2, { now: NOW });
+  eq('… my version small, the other big: hash of the small one', im3.report.deviceOnly[0]?.keptHash, valueHash(l3.beatBoard.beats[0].image!));
 }
 
 // ------------------------------------------------------------------ sentences
