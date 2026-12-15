@@ -995,6 +995,64 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   ls.removeItem(LEGACY_KEY);
 }
 
+// #33 / #114: leaving the open project saves it, leaves the live session and saves again (collaborators'
+// changes shown meanwhile go into the owner's file too); asked at most once; cancelled after leaving =
+// back to the live session.
+{
+  const { saveAndLeave } = await import('../src/opening');
+  /** A store whose file is a list of saved contents; `fail` = saves that fail. */
+  function leaveRig(o: { fail?: number[]; answer?: boolean; changeOnLeave?: boolean; readOnly?: boolean } = {}) {
+    const log: string[] = [];
+    let content = 'vlastní';
+    const file: string[] = [];
+    let saves = 0;
+    const store = {
+      pending: true,
+      error: null as string | null,
+      readOnly: !!o.readOnly,
+      async saveCurrent() {
+        const n = ++saves;
+        log.push(`save${n}`);
+        if (o.fail?.includes(n)) {
+          store.error = 'disk je plný';
+          return false;
+        }
+        file.push(content);
+        store.pending = false;
+        return true;
+      },
+    };
+    const host = {
+      store,
+      async leave() {
+        log.push('leave');
+        // A collaborator's change shown while the session stops: the file must follow it.
+        if (o.changeOnLeave) {
+          content = 'vlastní + kolega';
+          store.pending = true;
+        }
+      },
+      reconnect: () => void log.push('reconnect'),
+      ask: async (m: string) => (log.push(`ask:${m.includes('disk je plný')}`), o.answer ?? false),
+    };
+    return { host, log, file, store };
+  }
+  let r = leaveRig({ changeOnLeave: true });
+  eq('#33 L1: a change shown while leaving is saved into the file after leaving', [await saveAndLeave(r.host), r.log, r.file.at(-1), r.store.pending], [true, ['save1', 'leave', 'save2'], 'vlastní + kolega', false]);
+  r = leaveRig();
+  eq('#33 L2: nothing new after leaving – saved once', [await saveAndLeave(r.host), r.log], [true, ['save1', 'leave']]);
+  r = leaveRig({ fail: [1], answer: false });
+  eq('#33 L3: the first save fails, cancelled – the session is not left', [await saveAndLeave(r.host), r.log], [false, ['save1', 'ask:true']]);
+  r = leaveRig({ fail: [1], answer: true, changeOnLeave: true });
+  eq('#33 L4: the first save fails, accepted – asked once only', [await saveAndLeave(r.host), r.log], [true, ['save1', 'ask:true', 'leave']]);
+  r = leaveRig({ fail: [2], answer: false, changeOnLeave: true });
+  eq('#33 L5: the save after leaving fails, cancelled – back to the live session', [await saveAndLeave(r.host), r.log], [false, ['save1', 'leave', 'save2', 'ask:true', 'reconnect']]);
+  r = leaveRig({ fail: [2], answer: false, changeOnLeave: true, readOnly: true });
+  eq('#33 L6: … a read-only project is not reconnected', [await saveAndLeave(r.host), r.log], [false, ['save1', 'leave', 'save2', 'ask:true']]);
+  r = leaveRig({ fail: [2], answer: true, changeOnLeave: true });
+  eq('#33 L7: the save after leaving fails, accepted – switched', [await saveAndLeave(r.host), r.log], [true, ['save1', 'leave', 'save2', 'ask:true']]);
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -3987,6 +3987,61 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await deleteDocs('pending:drive:uT');
 }
 
+// #114: a change made WHILE the file is written stays unsaved until it is written too – a switch or a
+// window closing right after the write (both save only when pending) never loses it.
+{
+  failContent.clear();
+  failWrites.clear();
+  strictParents = false;
+  freezeMtime = false;
+  nativeFs = true;
+  writeGate = null;
+  const typeIn = (id: string, text: string) => {
+    open = { ...open, blocks: [...open.blocks, { id, type: 'action', text }] };
+    store.changed();
+  };
+  async function editDuringWrite(name: string) {
+    writeFile(pathOf(name), JSON.stringify(projectNamed(name, 'Základ.')));
+    open = newProject();
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    await openFromPath(pathOf(name));
+    typeIn(`${name}1`, 'První úprava.');
+    let reached!: () => void;
+    let release!: () => void;
+    const atWrite = new Promise<void>((r) => (reached = r));
+    writeGate = { when: (p, t) => p === pathOf(name) && t.includes('První úprava.'), reached, release: new Promise<void>((r) => (release = r)) };
+    const first = store.save();
+    await atWrite;
+    typeIn(`${name}2`, 'Úprava během zápisu.');
+    release();
+    const ok = await first;
+    return { ok, disk: files.get(pathOf(name))! };
+  }
+
+  const a = await editDuringWrite('Behem');
+  eq('#114 A1: the first write has only the first edit', [a.ok, a.disk.includes('První úprava.'), a.disk.includes('Úprava během zápisu.')], [true, true, false]);
+  eq('#114 A2: the edit typed during the write is still unsaved', store.pending, true);
+  // As beforeSwitch / closing the window: saved because pending, then another project is opened.
+  eq('#114 A3: saved before the switch', await store.saveCurrent(), true);
+  writeFile(pathOf('Jiny'), JSON.stringify(projectNamed('Jiny', 'Jiný.')));
+  await openFromPath(pathOf('Jiny'));
+  eq('#114 A3: after the switch, the edit is in the file', files.get(pathOf('Behem'))!.includes('Úprava během zápisu.'), true);
+
+  // Without a switch the edit's own timer writes it once – then nothing is pending (no endless saving).
+  const b = await editDuringWrite('Casovac');
+  eq('#114 A4: still unsaved after the first write', [b.ok, store.pending], [true, true]);
+  await wait(1700);
+  eq('#114 A4: the timer wrote the edit, nothing pending', [files.get(pathOf('Casovac'))!.includes('Úprava během zápisu.'), store.pending], [true, false]);
+  const settledAt = files.get(pathOf('Casovac'));
+  await wait(1700);
+  eq('#114 A4: no further write by itself', files.get(pathOf('Casovac')) === settledAt, true);
+
+  // A save without a change meanwhile clears pending as before.
+  typeIn('Casovac3', 'Další úprava.');
+  eq('#114 A5: a plain save clears pending', [await store.save(), store.pending], [true, false]);
+  writeGate = null;
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

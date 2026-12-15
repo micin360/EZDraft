@@ -48,7 +48,7 @@ import { SceneBreakdown } from './breakdown';
 import { syncQueue } from './local/syncqueue';
 import { lockApiFrom, lockBusFrom, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { BackupWriter, detachedMessage, KEPT_NOTE, OpenAttempts, ProjectOpener } from './opening';
+import { BackupWriter, detachedMessage, KEPT_NOTE, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -597,7 +597,7 @@ async function workOnCopy() {
   if (!(await bibleView.confirmLeave())) return;
   // What was typed in the original goes into its file first (as when switching projects); a failed
   // save is said, never dropped quietly.
-  if (store.pending && !(await store.save()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
+  if (store.pending && !(await store.saveCurrent()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
   // Still the same locked project (nothing else opened, not unlocked) meanwhile.
   if (cloud.canvasLock() !== 'account') return;
   const p = JSON.parse(JSON.stringify(currentProject())) as Project;
@@ -1293,12 +1293,9 @@ async function beforeSwitch(): Promise<boolean> {
   if (state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {
     if (!(await ask('Projekt není uložený. Opravdu ho chcete zavřít?'))) return false;
   }
-  // The last changes could not be saved (e.g. device storage full): ask, as when closing the app.
-  if (store.pending && !(await store.save()) && !(await ask(`Poslední změny se nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`))) {
-    return false;
-  }
-  await cloud.leave();
-  return true;
+  // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
+  // storage full): asked, as when closing the app.
+  return saveAndLeave({ store, leave: () => cloud.leave(), reconnect: () => void cloud.reconnect(), ask });
 }
 
 /** After a project was loaded from somewhere. */
@@ -2147,8 +2144,8 @@ if (isTauri()) {
         e.preventDefault();
         return;
       }
-      // Finish the autosave before closing.
-      if (store.pending && !(await store.save()) && !(await ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) {
+      // Finish the autosave before closing: the current content, not only a save already running (#114).
+      if (store.pending && !(await store.saveCurrent()) && !(await ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) {
         e.preventDefault();
         return;
       }

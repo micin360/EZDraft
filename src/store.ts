@@ -961,6 +961,15 @@ export class ProjectStore {
   private saving: Promise<boolean> | null = null;
   private again = false;
   pending = false;
+  /**
+   * Changes marked so far (#114): a save clears `pending` only when none came after it took its
+   * content – a change made while the file is written stays unsaved until it is written too.
+   */
+  private edits = 0;
+  private markPending() {
+    this.pending = true;
+    this.edits++;
+  }
   savedAt = 0;
   error: string | null = null;
 
@@ -1270,7 +1279,7 @@ export class ProjectStore {
   changed(delayMs = AUTOSAVE_DELAY) {
     // Locked by the account only: what was typed is still saved (retried) under the project's account (G4 C7).
     if (!this.autosaves || this.lockReadOnly || (this.accountLocked && !this.driveAccount)) return;
-    this.pending = true;
+    this.markPending();
     this.quietMs = this.timer ? Math.min(this.quietMs, delayMs) : delayMs;
     clearTimeout(this.timer);
     this.timer = window.setTimeout(() => {
@@ -1297,6 +1306,8 @@ export class ProjectStore {
     this.saving = (async () => {
       this.host.changed();
       const loc = this.loc;
+      // Taken together with the content (same synchronous step): a later change is not in this write.
+      const at = this.edits;
       try {
         const p = this.host.project();
         p.rev = { updatedAt: Date.now(), version: (p.rev?.version ?? 0) + 1 };
@@ -1318,7 +1329,8 @@ export class ProjectStore {
         }
         // Another project may have been opened meanwhile: its state is not this save's.
         if (this.loc === loc) {
-          this.pending = false;
+          // A change made during this write stays unsaved: its own timer (or the next save) writes it (#114).
+          if (this.edits === at) this.pending = false;
           this.savedAt = Date.now();
           this.error = null;
           this.storageRetries = 0;
@@ -1405,8 +1417,10 @@ export class ProjectStore {
     const lk = `local:${dir}/${file}`;
     const key = `base:${lk}`;
     // Not done (busy, gone, failed): offered again with the next save – never left without a way back.
+    let at = this.edits;
     const r = await this.localIo(dir, file, async () => {
       if (!this.autosaves || this.locked) return { kind: 'stale' } as const;
+      at = this.edits;
       const snapshot = this.host.project();
       snapshot.rev = { updatedAt: Date.now(), version: (snapshot.rev?.version ?? 0) + 1 };
       this.host.setRev(snapshot.rev);
@@ -1488,7 +1502,7 @@ export class ProjectStore {
     if (r.kind === 'replaced') {
       this.fileWritten(loc, r.text);
       if (this.loc === loc) {
-        this.pending = false;
+        if (this.edits === at) this.pending = false; // a change made meanwhile stays unsaved (#114)
         this.savedAt = Date.now();
         this.error = null;
         this.host.changed();
@@ -1843,7 +1857,7 @@ export class ProjectStore {
         if (quiet) void noteCopiesSeen(report?.copies ?? []);
         // Save what is shown now (merged + typed meanwhile): it replaces any snapshot from before the
         // merge still queued, which would otherwise be uploaded over the merge (D-037, K0).
-        this.pending = true;
+        this.markPending();
         void this.saveCurrent(() => this.loc.kind === 'drive' && this.loc.fileId === fileId);
         if (!quiet) this.notice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0), ProjectStore.detail(report, more));
       }
