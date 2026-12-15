@@ -15,6 +15,11 @@
  *                               info = { title, at }. Never removed automatically.
  *                canvas-unknown:<pid>:<bpos|btype>  own shared project's file was loaded without this
  *                               canvas section – its absence is no deletion (D-060 (1), cloud/controller)
+ *                ccopy:<uid|~>:<pid|local>:<t36>  a conflict copy of a whole project kept in a browser
+ *                               (earlier versions: ccopy:<pid>:<t36>); cimg:<record>:<hash> the other
+ *                               version of an image kept on this device (earlier: cimg:<record>);
+ *                               dcopy:<key>  their small description (title, size, owner) for the Hub –
+ *                               all in local/devicecopies.ts (#115, #35). Never removed automatically.
  *  sync_queue  outbox of changes not yet delivered to the server (Firestore / Google Drive),
  *              sent in chronological order by the background sync engine.
  */
@@ -97,6 +102,35 @@ export async function updateDoc(key: string, fn: (old: DocRow | undefined) => Om
   } catch {
     return false;
   }
+}
+
+/** Keys of the rows under a prefix – the values are never read (they may be megabytes). */
+export async function keysWithPrefix(prefix: string): Promise<string[]> {
+  return (await db.docs.where('key').startsWith(prefix).primaryKeys()) as string[];
+}
+
+let persistAsked = false;
+/**
+ * Asks the browser to keep this site's storage (not cleared when space runs low), once per page, after
+ * data that is nowhere else was stored (#115). Never awaited by callers, never throws; the answer is
+ * the browser's (Safari may say no – the app then tells the user to download what matters).
+ */
+export function requestPersistence(): void {
+  if (persistAsked) return;
+  persistAsked = true;
+  try {
+    const s = typeof navigator !== 'undefined' ? (navigator as Navigator & { storage?: StorageManager }).storage : undefined;
+    if (!s?.persist) return;
+    void Promise.resolve(s.persisted?.())
+      .then((already) => (already ? true : s.persist()))
+      .catch(() => undefined);
+  } catch {
+    /* not available */
+  }
+}
+/** Tests only: ask again. */
+export function resetPersistenceForTests() {
+  persistAsked = false;
 }
 
 export async function deleteDocs(...keys: string[]) {
