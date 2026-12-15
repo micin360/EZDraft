@@ -29,7 +29,7 @@ import {
   updateDriveProject,
 } from './cloud/drive';
 import { DriveAuthError } from './cloud/auth';
-import { workPrint } from './cloud/ownersync';
+import { readPrint, workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
 import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, updateDoc } from './local/db';
 import { NotReady, Refused, SyncQueue, syncQueue } from './local/syncqueue';
@@ -755,6 +755,22 @@ export async function recordWrote(loc: string, content: string): Promise<void> {
     return;
   }
   await putDoc({ key: `wrote:${loc}`, content: print, version: loc });
+}
+
+/**
+ * A local file was renamed (#33): what this device wrote there and the sync print taken there follow it
+ * (the content is the same), or the next opening of the shared project would make a needless conflict
+ * copy. A print taken at another location (Save as, another copy) stays as it is. A `wrote:` row left at
+ * the new path by an earlier file is dropped (it is not this file's). No new key, nothing migrated.
+ */
+export async function movePrints(from: string, to: string, pid: string | undefined): Promise<void> {
+  if (from === to) return;
+  const wrote = readPrint(await getDoc(`wrote:${from}`));
+  if (wrote?.loc === from) {
+    if (await putDoc({ key: `wrote:${to}`, content: wrote.print, version: to })) await deleteDocs(`wrote:${from}`);
+  } else await deleteDocs(`wrote:${to}`);
+  const synced = pid ? readPrint(await getDoc(`synced:${pid}`)) : null;
+  if (synced?.loc === from) await putDoc({ key: `synced:${pid}`, content: synced.print, version: to });
 }
 
 /** The outbox could not store a Drive save (IndexedDB full / unavailable). */
@@ -2490,6 +2506,8 @@ export class ProjectStore {
     if (mine) this.bases.set(`local:${nl.dir}/${nl.file}`, mine);
     if (oldBase) await putDoc({ ...oldBase, key: `base:local:${nl.dir}/${nl.file}` });
     await deleteDocs(`base:local:${loc.dir}/${loc.file}`);
+    // … and so do the owner's sync prints (F6b): where the file really is now, also after a half rename.
+    await movePrints(locKeyOf(loc)!, locKeyOf(nl)!, this.host.project().share?.pid).catch(() => undefined);
     this.moves.set(locKeyOf(loc)!, { loc: nl, name });
     // Still under the lock: the other windows with this project follow it before anything is written there.
     this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name, from: `${loc.dir}/${loc.file}` });

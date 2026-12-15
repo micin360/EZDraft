@@ -180,6 +180,19 @@ let duringConflictCopy: (() => Promise<void>) | null = null;
 const savedFiles: Project[] = [];
 let saveOk = true;
 let duringSave: (() => Promise<void> | void) | null = null;
+/**
+ * #33: the autosave after fileChanged comes only later (1.5 s / 5 s in the app) – fileChanged only counts;
+ * saveCurrent writes the file then (as the store: written, recorded, told to the controller).
+ */
+let laterAutosave = false;
+function writeOwnerFile() {
+  fileOnDisk = clone(local);
+  if (fileLoc) {
+    fileAt = JSON.stringify(fileOnDisk);
+    void wroteFile(fileAt);
+    ctrl.noteFile(fileLoc, fileAt);
+  }
+}
 /** F6b: where the owner's file is, and what it holds as this window knows it (null = unknown). */
 let fileLoc: string | null = 'local:/projekty/Test/Test.aidraft.json';
 let fileAt: string | null = null;
@@ -261,6 +274,7 @@ const host = {
   // main.ts: store.changed() – the file is saved with the open project's content (taken here).
   fileChanged() {
     fileChangedCalls++;
+    if (laterAutosave) return;
     fileOnDisk = clone(local);
     // main.ts: the store writes the file, records what it wrote and tells the controller (F6b).
     if (fileLoc) {
@@ -275,6 +289,7 @@ const host = {
     await duringSave?.();
     if (!still() || !saveOk) return false;
     savedFiles.push(clone(local));
+    if (laterAutosave) writeOwnerFile();
     return true;
   },
 };
@@ -2177,6 +2192,68 @@ async function colleagueChange(edit: (cp: Project) => void) {
     const d = dump(priv.session!.engine.doc);
     eq('F6b F3: both changed -> 1 conflict copy with the owner\'s edit; shared shown; the edit not in the document; the copy recorded and sent', [conflictCopies.length, conflictCopies[0]?.blocks.some((b) => b.id === 'o1'), local.blocks.some((b) => b.id === 'c1'), has(d, 'o1'), (local.mergeConflicts ?? []).some((c) => c.kind === 'copy'), priv.session!.engine.doc.getMap('conflicts').size > 0], [1, true, true, false, true, true]);
     await ctrl.leave();
+  }
+  // F3b (#33 point 7). After the copy the file is saved AT ONCE (not after the autosave's 1.5 s / 5 s):
+  // closed before the autosave, the next opening finds the shared state in the file – no second copy.
+  {
+    const pid = 'pF3b';
+    const shared = withBlock(B0(), 'c1', 'Odstavec kolegy.');
+    const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
+    await setup(pid, shared, file, { synced: B0(), wrote: file });
+    laterAutosave = true;
+    fileOnDisk = null;
+    savedFiles.length = 0;
+    await ctrl.openCloud(pid, true);
+    await ctrl.synced();
+    await wait(80);
+    eq('#33 E1: after the copy the file is saved at once with the shared state, remembered as synchronised', [conflictCopies.length, savedFiles.length, !!fileOnDisk && (fileOnDisk as Project).blocks.some((b) => b.id === 'c1'), !!fileOnDisk && (fileOnDisk as Project).blocks.some((b) => b.id === 'o1'), (await getDoc(`synced:${pid}`))?.content === wp(local), (await getDoc(`synced:${pid}`))?.version === fileLoc], [1, 1, true, false, true, true]);
+    // The window closes now (before any autosave); the project is opened again from its file.
+    await ctrl.leave();
+    local = normalizeProject(clone(fileOnDisk ?? file));
+    editorBlocks = clone(local.blocks);
+    ctrl.noteLoaded(local);
+    conflictCopies.length = 0;
+    await wait(20);
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('#33 E1: opened again -> no second conflict copy, the shared state shown', [conflictCopies.length, local.blocks.some((b) => b.id === 'c1')], [0, true]);
+    await ctrl.leave();
+    laterAutosave = false;
+  }
+  // F3c (#33). The save after the copy fails – the file stays unsaved (retried by the autosave), the
+  // print unchanged; another project loaded meanwhile – nothing saved into its location.
+  {
+    const pid = 'pF3c';
+    const shared = withBlock(B0(), 'c1', 'Odstavec kolegy.');
+    const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
+    await setup(pid, shared, file, { synced: B0(), wrote: file });
+    laterAutosave = true;
+    saveOk = false;
+    savedFiles.length = 0;
+    fileOnDisk = null;
+    await ctrl.openCloud(pid, true);
+    await ctrl.synced();
+    await wait(80);
+    saveOk = true;
+    eq('#33 E4: save after the copy failed -> marked unsaved (fileChanged), file and print unchanged', [conflictCopies.length, fileChangedCalls > 0, savedFiles.length, fileOnDisk, (await getDoc(`synced:${pid}`))?.content === wp(B0())], [1, true, 0, null, true]);
+    await ctrl.leave();
+
+    const pid2 = 'pF3d';
+    await setup(pid2, shared, file, { synced: B0(), wrote: file });
+    savedFiles.length = 0;
+    fileOnDisk = null;
+    const other = normalizeProject(clone(B0()));
+    duringConflictCopy = async () => {
+      // Another project loaded while the copy is saved (D-033): the opening is stale.
+      local = other;
+      ctrl.noteLoaded(other);
+    };
+    await ctrl.openCloud(pid2, true);
+    await wait(80);
+    duringConflictCopy = null;
+    eq('#33 E3: another project loaded meanwhile -> nothing saved', [savedFiles.length, fileOnDisk], [0, null]);
+    await ctrl.leave();
+    laterAutosave = false;
   }
   // F4. Both changed and the copy fails – the own version stays, nothing of the device deleted
   {

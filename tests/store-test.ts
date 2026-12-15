@@ -4042,6 +4042,64 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   writeGate = null;
 }
 
+// #33 point 5: renaming a local file of an own shared project – this device's prints (F6b) follow the
+// file, so the next opening decides by them (shown / replayed), never a needless conflict copy.
+{
+  const { decideOwner, readPrint, workPrint: wp } = await import('../src/cloud/ownersync');
+  failWrites.clear();
+  failRename.clear();
+  writeGate = null;
+  const lk = (name: string) => `local:${ROOT}/${name}/${name}.aidraft.json`;
+  const lkFile = (dir: string, file: string) => `local:${ROOT}/${dir}/${file}`;
+  async function openShared(name: string, pid: string) {
+    const p = projectNamed(name, 'Sdílený obsah.');
+    p.share = { pid, owner: 'uT' };
+    writeFile(pathOf(name), JSON.stringify(p));
+    open = newProject();
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    await openFromPath(pathOf(name));
+    const print = wp(normalizeProject(JSON.parse(files.get(pathOf(name))!)));
+    await putDoc({ key: `synced:${pid}`, content: print, version: lk(name) });
+    await putDoc({ key: `wrote:${lk(name)}`, content: print, version: lk(name) });
+    return print;
+  }
+  const row = async (key: string) => readPrint(await getDoc(key));
+
+  // D1 + D2: renamed with its folder – both prints at the new location, the old wrote: gone.
+  const print = await openShared('Sdileny', 'pRen');
+  await store.rename('Sdileny2');
+  eq('#33 D1: the prints follow the renamed file', [await row('synced:pRen'), await row(`wrote:${lk('Sdileny2')}`), await getDoc(`wrote:${lk('Sdileny')}`)], [{ print, loc: lk('Sdileny2') }, { print, loc: lk('Sdileny2') }, undefined]);
+  const shared = wp(projectNamed('Sdileny', 'Kolega změnil sdílenou kopii.'));
+  const decide = async (file: string, sharedPrint: string) => decideOwner({ file, fileOwn: file, shared: sharedPrint, loc: lk('Sdileny2'), synced: await row('synced:pRen'), wrote: await row(`wrote:${lk('Sdileny2')}`) });
+  eq('#33 D2: opened after the rename, a colleague changed the shared copy -> shown (no copy)', await decide(print, shared), 'show');
+
+  // D3: a print taken at another location (Save as / another copy) stays as it is.
+  await openShared('Jinde', 'pJinde');
+  await putDoc({ key: 'synced:pJinde', content: 'jiny-otisk', version: 'local:/jinde/Jinde.aidraft.json' });
+  await store.rename('Jinde2');
+  eq('#33 D3: a sync print of another location is not moved', await row('synced:pJinde'), { print: 'jiny-otisk', loc: 'local:/jinde/Jinde.aidraft.json' });
+
+  // D4: an earlier file's wrote: at the new path is dropped (not this file's – never a false replay).
+  await openShared('Stary', 'pStary');
+  await deleteDocs(`wrote:${lk('Stary')}`);
+  await putDoc({ key: `wrote:${lk('Stary2')}`, content: 'cizi-otisk', version: lk('Stary2') });
+  await store.rename('Stary2');
+  eq('#33 D4: an old wrote: at the new path dropped', await getDoc(`wrote:${lk('Stary2')}`), undefined);
+
+  // D5: the rename fails – nothing moved; a half rename (folder yes, file no) – the prints go where the file really is.
+  const p5 = await openShared('Neprejm', 'pNe');
+  writeFile(pathOf('Neprejm2'), '{}'); // the target exists
+  await store.rename('Neprejm2').catch(() => undefined);
+  eq('#33 D5: rename failed -> prints unchanged', [await row('synced:pNe'), await row(`wrote:${lk('Neprejm')}`)], [{ print: p5, loc: lk('Neprejm') }, { print: p5, loc: lk('Neprejm') }]);
+  files.delete(pathOf('Neprejm2'));
+  const p6 = await openShared('Pul', 'pPul');
+  failRename.add(`${ROOT}/Pul2/Pul.aidraft.json`);
+  failRename.add(`${ROOT}/Pul2`);
+  await store.rename('Pul2').catch(() => undefined);
+  failRename.clear();
+  eq('#33 D5: half rename -> prints at the real location (new folder, old file name)', [store.loc.kind === 'local' && `local:${store.loc.dir}/${store.loc.file}`, await row('synced:pPul'), await row(`wrote:${lkFile('Pul2', 'Pul.aidraft.json')}`)], [lkFile('Pul2', 'Pul.aidraft.json'), { print: p6, loc: lkFile('Pul2', 'Pul.aidraft.json') }, { print: p6, loc: lkFile('Pul2', 'Pul.aidraft.json') }]);
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

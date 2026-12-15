@@ -898,7 +898,13 @@ export class CloudController {
       // Records only the open project had (a conflict copy, K1c; the file's list) go to collaborators now.
       if ((copied || own) && this.session === s && this.canSend) s.pushData(this.host.project());
       // Collaborators' changes shown during the opening: now the file follows them (D-034).
-      if (this.unsavedRemote && this.session === s) this.host.fileChanged();
+      if ((this.unsavedRemote || copied) && this.session === s) {
+        this.host.fileChanged(); // unsaved until written: retried, saved before a switch or closing
+        // The file still holds the version kept as a copy: saved at once, or an opening before the
+        // autosave (a closed tab, a crash) would copy it again (#33, D-095). With canvas collections to
+        // fill, canvasSynced below saves at once.
+        if (copied && !keepCanvas.size) void this.saveAfterCopy(s, pid).catch(() => undefined);
+      }
       this.unsavedRemote = false;
       // The file as opened may already be the shared state: remembered as synchronised (F6b).
       const cf = own && this.session === s ? this.host.currentFile() : null;
@@ -988,6 +994,13 @@ export class CloudController {
    * abandoned backup after its marks were dropped here merges against the device's base and may lose
    * the other positions. Without a file, the window's backup is the save (main.ts, F6b).
    */
+  private async saveAfterCopy(s: CollabSession, pid: string) {
+    // Same session and project, still allowed to follow the shared state (D-031 – D-033): checked
+    // right before saving. The save remembers the file as synchronised (noteFile).
+    const still = () => this.session === s && this.canSend && this.host.project().share?.pid === pid;
+    if (still()) await this.host.saveCurrent(still);
+  }
+
   private async canvasSynced(s: CollabSession, pid: string, gen: number) {
     // Same session and project, not loaded again meanwhile – checked before saving (never write this
     // project into another one's location while that one is being opened) and again after.
