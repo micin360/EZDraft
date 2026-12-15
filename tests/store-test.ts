@@ -4292,12 +4292,27 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#34 merge not shown: a block rewritten only in the window is told (Save as offered first)', differsSeen, true);
     q.retire();
   }
+  // G4 C3: only a synopsis changed in the window since the snapshot (no block text) – told too
+  {
+    const id = 'd34r';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { io } = fakeDrive(remote, '2', id);
+    let differsSeen: boolean | null = null;
+    const shown: Project = { ...mine, blocks: mine.blocks.map((b) => (b.id === 'm34' ? { ...b, synopsis: 'Jen v okně.' } : b)) };
+    const st = new ProjectStore({ project: () => shown, changed() {}, setRev() {}, applyMerged() { throw new Error('zobrazení selhalo'); }, mergeFailed: (_f, df) => void (differsSeen = df) }, io, { queue: q });
+    st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
+    await putDoc({ key: `base:drive:uT:${id}`, content: baseS, version: '1' });
+    await q.enqueue('drive-save', id, JSON.stringify(mine), true, 'uT');
+    await deliverAll(q, id);
+    eq('#34 G4 C3: work outside the text since the snapshot (a synopsis) is told too (Save as offered first)', differsSeen, true);
+    q.retire();
+  }
 
   // ==== #117: a version on the device this window never showed is merged into it – never saved over
   {
     const { merge3 } = await import('../src/local/merge');
     /** A window like main.ts: a merge shown includes what was typed meanwhile. */
-    const windowFor = (id: string, io: Parameters<typeof fakeDrive> extends never ? never : ReturnType<typeof fakeDrive>['io'], first: Project, o: { fail?: boolean } = {}) => {
+    const windowFor = (id: string, io: Parameters<typeof fakeDrive> extends never ? never : ReturnType<typeof fakeDrive>['io'], first: Project, o: { fail?: boolean; overflow?: boolean } = {}) => {
       const w = { shown: first, applied: 0, failed: 0, notices: 0, st: null as unknown as InstanceType<typeof ProjectStore>, q: new HeldQueue({ locks: null, busyMs: () => 20 }) };
       w.st = new ProjectStore(
         {
@@ -4309,7 +4324,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
             if (o.fail) throw new Error('zobrazení selhalo');
             const res = merge3(s, w.shown, m, { by: 'test' });
             w.shown = res.project;
-            return res.report;
+            return o.overflow ? { ...res.report, overflow: true } : res.report;
           },
           mergeFailed: () => void w.failed++,
           mergeNotice: () => void w.notices++,
@@ -4320,7 +4335,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       return w;
     };
     /** The window saves, another project is bound, its snapshot is delivered then (merged with the other device's change, not shown), the opening fails – back to it. */
-    const missed = async (id: string, o: { fail?: boolean } = {}) => {
+    const missed = async (id: string, o: { fail?: boolean; overflow?: boolean } = {}) => {
       const { d, io } = fakeDrive(baseS, '1', id);
       const w = windowFor(id, io, base, o);
       connectivity.report(true);
@@ -4401,6 +4416,84 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       await w.st.save();
       await deliverAll(w.q, id);
       eq('#117 own saves (uploaded, skipped) are known: nothing merged, nothing told, all on Drive', [w.applied, w.notices, has(d.content, 'k3'), has(d.content, 'k1')], [0, 0, true, true]);
+      w.st.set({ kind: 'memory' }, 'x');
+      w.q.retire();
+    }
+    {
+      // G4 C1: the merge can't be shown while another project is being opened, whose opening then fails –
+      // never bound again to the binding given up (it would save in a loop): stays unsaved, nothing queued
+      const id = 'd117e';
+      const { d, io } = fakeDrive(baseS, '1', id);
+      const w = windowFor(id, io, base, { fail: true });
+      connectivity.report(true);
+      await w.st.openDrive(id, 'Sloučení');
+      connectivity.report(false);
+      w.shown = add(w.shown, 'm117e');
+      await w.st.save();
+      d.content = JSON.stringify(add(base, 'r117e'));
+      d.version = '2';
+      const snap = w.st.snapshot(); // another project's opening begins
+      await deliverAll(w.q, id); // the merge can't be shown: detached
+      w.st.restoreAfterFailedOpen(snap, false); // the opening fails
+      w.shown = add(w.shown, 't117e');
+      const r = await Promise.race([w.st.save(), wait(3000).then(() => 'visí' as const)]);
+      eq('#117 G4 C1: a binding given up is never returned to – unsaved, the save ends, nothing queued over the merge', [w.st.loc.kind, r, w.failed, has(d.content, 'r117e'), await outbox(id)], ['memory', false, 1, true, []]);
+      w.q.retire();
+    }
+    {
+      // G4 C2: no locks – this window delivers another window's snapshot merged with the other device's
+      // change: not shown here as if this window had removed what only that one wrote; merged when it saves
+      const id = 'd117f';
+      const { d, io } = fakeDrive(baseS, '1', id);
+      const w2 = windowFor(id, io, base);
+      const w1 = windowFor(id, io, base);
+      connectivity.report(true);
+      await w2.st.openDrive(id, 'Sloučení');
+      await w1.st.openDrive(id, 'Sloučení');
+      connectivity.report(false);
+      w2.shown = add(w2.shown, 'y117f');
+      await w2.st.save();
+      w2.q.retire(); // its snapshot is delivered by window 1
+      w1.shown = add(w1.shown, 'x117f'); // typed, not saved yet
+      d.content = JSON.stringify(add(base, 'r117f'));
+      d.version = '2';
+      await deliverAll(w1.q, id);
+      await w1.st.save();
+      await deliverAll(w1.q, id);
+      eq('#117 G4 C2: another window\'s snapshot delivered here (no locks): its text, this window\'s and the other device\'s all on Drive', [has(d.content, 'x117f'), has(d.content, 'y117f'), has(d.content, 'r117f'), has(JSON.stringify(w1.shown), 'y117f'), await outbox(id)], [true, true, true, true, []]);
+      w1.st.set({ kind: 'memory' }, 'x');
+      w2.st.set({ kind: 'memory' }, 'x');
+      w1.q.retire();
+    }
+    {
+      // A missed version whose merge overflows the conflict list: detached as unsaved, the version on the device delivered unchanged
+      const id = 'd117g';
+      const { d, w } = await missed(id, { overflow: true });
+      const n = d.uploads.length;
+      await w.st.save();
+      await deliverAll(w.q, id);
+      eq('#117 missed version, more conflicts than records: detached, told once, nothing goes over it', [w.st.loc.kind, w.failed, d.uploads.length - n, has(d.content, 'r117'), await outbox(id)], ['memory', 1, 0, true, []]);
+      w.q.retire();
+    }
+    {
+      // A save whose outbox write failed (its device copy written): the next save goes on – nothing merged,
+      // a block removed meanwhile stays removed
+      const id = 'd117h';
+      const { d, io } = fakeDrive(baseS, '1', id);
+      const w = windowFor(id, io, base);
+      connectivity.report(true);
+      await w.st.openDrive(id, 'Sloučení');
+      connectivity.report(false);
+      const addFn = db.sync_queue.add;
+      (db.sync_queue as unknown as { add: unknown }).add = () => Promise.reject(new Error('QuotaExceededError'));
+      w.shown = add(w.shown, 'h117');
+      await w.st.save(); // copy written (marked), not queued
+      (db.sync_queue as unknown as { add: unknown }).add = addFn;
+      w.shown = { ...w.shown, blocks: w.shown.blocks.filter((b) => b.id !== 'h117') }; // then removed here
+      w.shown = add(w.shown, 'i117');
+      await w.st.save();
+      await deliverAll(w.q, id);
+      eq('#117 a save whose outbox write failed, then another: nothing merged, the removed block stays removed', [w.applied, w.notices, has(d.content, 'i117'), has(d.content, 'h117')], [0, 0, true, false]);
       w.st.set({ kind: 'memory' }, 'x');
       w.q.retire();
     }

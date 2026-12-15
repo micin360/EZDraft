@@ -350,7 +350,7 @@ export class ProjectOpener {
       }
       const o = await this.openBackup(taken, release);
       const note =
-        o.r !== true ? null
+        o.r !== true ? (o.why ?? null)
         : o.detached ? detachedMessage(o.detached, taken.data.name || taken.info.title)
         : o.kept ? KEPT_NOTE
         : !taken.own && o.used ? restoreMessage(taken)
@@ -468,7 +468,7 @@ export class ProjectOpener {
     // downloaded). Nothing of it on the device (offline, never opened here): bound as before.
     if (loc.kind === 'drive' && !detached && backupIsMine() && (await store.heldOnDevice(loc.fileId))) {
       this.h.attempts.fail(o);
-      return { ...res(false), why: 'Projekt z Google Disku se teď nepodařilo otevřít (možná se právě odesílá). Záloha zůstala zde – zkuste ji obnovit znovu za chvíli.' };
+      return { ...res(false), why: 'Zálohu projektu z Google Disku se teď nepodařilo obnovit – projekt nešel otevřít (například se právě odesílá). Záloha zůstala na úvodní stránce; zkuste ji obnovit znovu za chvíli.' };
     }
     try {
       this.h.load(normalizeProject(data.project));

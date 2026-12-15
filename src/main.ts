@@ -2226,6 +2226,8 @@ void (async () => {
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);
+  // A backup left in the Hub because its project couldn't be opened (#117): said why.
+  if (restored === false && note) void notify(note);
   await cloud.init();
   // The account was known before the project was restored: its live copy (own shared project) now.
   if (restored === true && !store.readOnly) void cloud.reconnect();

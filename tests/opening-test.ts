@@ -793,6 +793,24 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const res = await B.opener.restoreLast();
   await wait(0);
   eq('#117 backup of a project held on the device, its opening failed: not bound, the backup kept byte for byte, nothing queued', [res.r, B.store.locKey, ls.getItem(slotKey(id)) === raw, (await queued('dD9')).length, drive.get('dD9')!.uploads.length], [false, null, true, 0, 0]);
+  eq('#117 … the user is told why (the backup stays on the start page)', /Záloha zůstala na úvodní stránce/.test(res.note ?? ''), true);
+  await db.sync_queue.clear();
+}
+{
+  // #117: held only as a queued snapshot (no device copy) – the backup isn't bound over it either
+  onDrive('dD10', proj('D10', 'původní'));
+  const id = await crashedWith('D10', 'dD10', 'D10 jen v záloze');
+  const raw = ls.getItem(slotKey(id));
+  await db.docs.delete('cache:drive:uT:dD10');
+  const item = JSON.stringify(proj('D10', 'neodesláno'));
+  await db.sync_queue.add({ kind: 'drive-save', key: 'dD10', payload: item, timestamp: Date.now(), attempts: 0, uid: 'uT' });
+  const B = win('D10b');
+  B.store.openDrive = async () => {
+    throw new Error('Projekt se právě odesílá na Google Disk – zkuste to znovu.');
+  };
+  const res = await B.opener.restoreLast();
+  await wait(0);
+  eq('#117 backup of a project held only in the outbox: not bound, the backup and the queued snapshot kept byte for byte', [res.r, B.store.locKey, ls.getItem(slotKey(id)) === raw, (await queued('dD10')).map((i) => i.payload)], [false, null, true, [item]]);
   await db.sync_queue.clear();
 }
 {
