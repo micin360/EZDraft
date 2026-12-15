@@ -6,6 +6,7 @@
  * resolved conflict resolved when an older file or a device that was offline brings it back.
  */
 import { ConflictKind, ConflictPlace, laterState, MergeConflict, normalizeConflicts, Project } from './types';
+import { checkImageDataUrl } from './imagedata';
 
 /** cyrb53 – a small, fast 53-bit string hash (public domain). Not cryptographic; ids only. */
 export function hash53(str: string, seed = 0): number {
@@ -70,9 +71,12 @@ export function unseenCopies(list: MergeConflict[] | undefined, seen: SeenCopies
   return (list ?? []).filter((c) => c.kind === 'copy' && c.state !== 'gone' && !known.has(c.id) && !!c.at && c.at >= seen.since);
 }
 
+/** Where a conflict copy made on a device is – in the app a project in Documents, in a browser kept in it (#115). */
+export const DEVICE_COPY_WHERE = 'v zařízení, kde vznikla (v aplikaci ve složce Dokumenty › AIDraft, v prohlížeči na úvodní stránce v sekci Kopie z konfliktů)';
+
 /** Where a conflict copy is (as the conflict panel says it). */
 function copyPlace(src: string | undefined): string {
-  return src === 'shared' || src === 'file' ? 'v zařízení, kde vznikla (Dokumenty › AIDraft)' : 'na Google Disku vedle projektu';
+  return src === 'shared' || src === 'file' ? DEVICE_COPY_WHERE : 'na Google Disku vedle projektu';
 }
 
 /** How many copy names a message lists; the rest are counted. */
@@ -462,7 +466,32 @@ export function removeLeftoverMarker(p: Project, id: string): boolean {
   return true;
 }
 
-export function viewConflict(p: Project, c: MergeConflict): ConflictView {
+/** The other version of an image kept on this device (#35): its value and the hash of "my" version then. */
+export interface DeviceOther {
+  value: string;
+  /** Missing = kept by an earlier version (the record id is checked instead). */
+  keptHash?: string;
+}
+
+/**
+ * Whether the other version kept on this device may replace what is on the card now (#35): only a Beat
+ * Board card's image, only an accepted image, and only while the card still has "my" version – never
+ * over an image changed since, a card deleted, or a conflict found again ("again" ids can't be checked).
+ */
+export function deviceOtherFits(p: Project, c: MergeConflict, dev: DeviceOther): { ok: true; current: string } | { ok: false; why: string } {
+  if (c.kind !== 'image' || !c.onDevice || c.place?.col !== 'beats' || c.place.field !== 'image') return { ok: false, why: 'Druhou verzi odtud použít nejde.' };
+  if (!checkImageDataUrl(dev.value)) return { ok: false, why: 'Uloženou druhou verzi nejde zobrazit ani použít (není to podporovaný obrázek).' };
+  const cur = current(p, c);
+  if (!cur || !cur.at.key) return { ok: false, why: 'Kartička už v projektu není.' };
+  const now = typeof cur.raw === 'string' ? cur.raw : '';
+  if (!now) return { ok: false, why: 'Na kartičce už obrázek není – druhou verzi si můžete stáhnout.' };
+  if (now === dev.value) return { ok: false, why: 'Na kartičce už je druhá verze.' };
+  const mine = dev.keptHash !== undefined ? valueHash(now) === dev.keptHash : valueConflictId('image', c.place, now, dev.value) === c.id;
+  if (!mine) return { ok: false, why: 'Obrázek na kartičce se mezitím změnil – druhou verzi si můžete stáhnout.' };
+  return { ok: true, current: now };
+}
+
+export function viewConflict(p: Project, c: MergeConflict, dev?: DeviceOther): ConflictView {
   const mine0 = c.kept ?? '';
   const other0 = c.other ?? '';
   if (c.kind === 'copy' || c.kind === 'summary') return { mine: '', other: '', status: 'info', canUseOther: false };
@@ -483,7 +512,11 @@ export function viewConflict(p: Project, c: MergeConflict): ConflictView {
   if (c.kept !== undefined && cur.repr !== c.kept && cur.repr !== (c.other ?? null)) {
     return { mine: cur.repr, other, status: 'value', canUseOther: false, why: 'Hodnota se mezitím změnila – použít druhou verzi odtud nejde.' };
   }
-  if (c.onDevice) return { mine, other, status: 'value', canUseOther: false, why: 'Druhá verze je uložená jen v zařízení, kde konflikt vznikl.' };
+  if (c.onDevice) {
+    if (!dev) return { mine, other, status: 'value', canUseOther: false, why: 'Druhá verze je uložená jen v zařízení, kde konflikt vznikl.' };
+    const fit = deviceOtherFits(p, c, dev);
+    return fit.ok ? { mine, other: dev.value, status: 'value', canUseOther: true, why: 'Druhá verze je uložená v tomto zařízení.' } : { mine, other: dev.value, status: 'value', canUseOther: false, why: fit.why };
+  }
   return { mine, other, status: 'value', canUseOther: !cut && c.other !== undefined && !!cur.at.key, why: cut };
 }
 
@@ -492,11 +525,14 @@ export function viewConflict(p: Project, c: MergeConflict): ConflictView {
  * the other version replaces it (sentence or value), the marker goes; 'done' – only marked resolved
  * (the marker was already removed by hand). Mutates `p`; false + why when it can't be done.
  */
-export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 'done', who?: { by?: string; now?: string }): { ok: boolean; why?: string } {
+export function resolveConflict(p: Project, id: string, how: 'kept' | 'other' | 'done', who?: { by?: string; now?: string }, dev?: DeviceOther): { ok: boolean; why?: string } {
   const c = p.mergeConflicts?.find((x) => x.id === id);
   if (!c) return { ok: false, why: 'Záznam už v seznamu není.' };
   if (c.state !== 'open') return { ok: false, why: 'Konflikt už je vyřešený.' };
-  const v = viewConflict(p, c);
+  // The other version kept on this device (#35): checked again here, on the project being changed.
+  const v = viewConflict(p, c, c.onDevice ? dev : undefined);
+  // "Use the other" only where it can be applied – never a record marked as if it had been (place gone, marker gone).
+  if (how === 'other' && !v.canUseOther) return { ok: false, why: v.why ?? 'Druhou verzi tady použít nejde.' };
   let chosen = v.mine;
   if (how !== 'done' && (v.status === 'marker' || v.status === 'value')) {
     const cur = current(p, c)!;
