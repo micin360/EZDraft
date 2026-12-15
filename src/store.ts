@@ -1586,11 +1586,13 @@ export class ProjectStore {
    * taken older content (e.g. from before collaborators' changes were shown); this waits for it and
    * saves again. `still`: checked right before saving – false (e.g. another project is being opened,
    * the location may already be the new one) = nothing is saved. True = the current content is at
-   * the project's location.
+   * the project's location – an edit made while that save was writing is saved too (`flush`, #34 G4):
+   * closing the window, Save as, working on a copy and switching projects never leave it behind.
    */
   async saveCurrent(still: () => boolean = () => true): Promise<boolean> {
     if (this.saving) await this.saving.catch(() => false);
-    return still() ? this.save() : false;
+    if (!still() || !(await this.save())) return false;
+    return this.flush(still);
   }
 
   /**

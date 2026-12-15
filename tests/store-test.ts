@@ -4869,6 +4869,26 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await openFromPath(pathOf('Jiny'));
   eq('#114 A3: after the switch, the edit is in the file', files.get(pathOf('Behem'))!.includes('Úprava během zápisu.'), true);
 
+  // #34 G4 (Z2): an edit made while saveCurrent itself writes (closing, Save as, a copy, a switch) is saved
+  // before it returns – nothing typed is left behind.
+  {
+    writeFile(pathOf('Zavrit'), JSON.stringify(projectNamed('Zavrit', 'Základ.')));
+    open = newProject();
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    await openFromPath(pathOf('Zavrit'));
+    typeIn('Zavrit1', 'Před zavřením.');
+    let reached!: () => void;
+    let release!: () => void;
+    const atWrite = new Promise<void>((r) => (reached = r));
+    writeGate = { when: (p, t) => p === pathOf('Zavrit') && t.includes('Před zavřením.'), reached, release: new Promise<void>((r) => (release = r)) };
+    const closing = store.saveCurrent();
+    await atWrite;
+    typeIn('Zavrit2', 'Během zavírání.');
+    release();
+    eq('#34 Z2: saveCurrent saves the edit made during its own write too', [await closing, store.pending, files.get(pathOf('Zavrit'))!.includes('Během zavírání.')], [true, false, true]);
+    writeGate = null;
+  }
+
   // Without a switch the edit's own timer writes it once – then nothing is pending (no endless saving).
   const b = await editDuringWrite('Casovac');
   eq('#114 A4: still unsaved after the first write', [b.ok, store.pending], [true, true]);
