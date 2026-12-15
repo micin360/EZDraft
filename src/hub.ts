@@ -7,7 +7,7 @@ import type { CloudController } from './cloud/controller';
 import { DriveFile, fileTitle, listDriveProjects } from './cloud/drive';
 import type { CloudProjectInfo } from './cloud/firestore';
 import { DriveAuthError } from './cloud/auth';
-import type { DroppedVersion, LocalProject, NewProjectTarget, ProjectStore, UnsentDamaged } from './store';
+import { noteDriveNames, type DroppedVersion, type LocalProject, type NewProjectTarget, type ProjectStore, type UnsentDamaged } from './store';
 import { RecentFile, TemplateId, TEMPLATES } from './templates';
 import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
@@ -191,6 +191,8 @@ export class ProjectsHub {
         : Promise.resolve([] as LocalProject[]),
     ]);
     if (drive) this.driveError = null;
+    // Their names as on Drive now: a conflict copy is named after them (#34 6c).
+    if (drive) noteDriveNames(drive);
     this.local = local;
     this.network = network;
     this.drive = drive;

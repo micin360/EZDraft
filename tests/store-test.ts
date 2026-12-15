@@ -4609,6 +4609,14 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await deliverDriveSnapshot('d37', mine6, io6); // a file never opened here: the title, as before
     eq('#34 6c: the copy is named after the project as opened here (Film), else after the title inside', [names[0]?.startsWith('Film (konflikt'), names[1]?.startsWith('Titul na Disku (konflikt')], [true, true]);
     q6.retire();
+    // Named as the Hub lists it from Drive (renamed on another device); a long name keeps "(konflikt …)"
+    const { noteDriveNames, sanitizeName } = await import('../src/store');
+    const long = 'Dlouhý název '.repeat(12).trim();
+    noteDriveNames([{ id: 'd38', name: 'Film – finální.aidraft.json' }, { id: 'd39', name: `${long}.aidraft.json` }]);
+    await deliverDriveSnapshot('d38', mine6, io6);
+    await deliverDriveSnapshot('d39', mine6, io6);
+    eq('#34 6c: named as listed from Drive (renamed elsewhere); a long name keeps "(konflikt …)" within 120 characters', [names[2]?.startsWith('Film – finální (konflikt'), names[3]?.includes('(konflikt'), (names[3] ?? '').length <= 120], [true, true, true]);
+    eq('sanitizeName: never ends in a space or a dot after cutting to 120 characters', /[. ]$/.test(sanitizeName('a'.repeat(119) + ' b')), false);
   }
 
   // ---- point 6a: a conflict copy tried again takes the folder of an unfinished earlier attempt over

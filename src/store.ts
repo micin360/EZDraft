@@ -132,9 +132,10 @@ export function sanitizeName(s: string): string {
     s
       .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
       .replace(/\s+/g, ' ')
-      .replace(/[. ]+$/, '')
       .trim()
-      .slice(0, 120) || 'Bez názvu'
+      .slice(0, 120)
+      // After cutting: a name never ends in a dot or a space (Windows).
+      .replace(/[. ]+$/, '') || 'Bez názvu'
   );
 }
 
@@ -319,6 +320,13 @@ const titleOf = (content: string, fallback: string) => tryParse(content)?.meta?.
 const driveNames = new Map<string, string>();
 /** What a conflict copy of a Drive file is named after (#34 6c). */
 const copyTitle = (fileId: string, p: Project | null | undefined) => driveNames.get(fileId) || p?.meta?.title || 'Projekt';
+/** A conflict copy's name: the title shortened first, so "(konflikt …)" always fits (a name is at most 120 characters). */
+const conflictCopyName = (title: string) => sanitizeName(`${sanitizeName(title).slice(0, 80).trim()} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
+
+/** Names of Drive projects as listed from Drive (the Hub, #34 6c): a project renamed on another device is named so here too. */
+export function noteDriveNames(files: { id: string; name: string }[]): void {
+  for (const f of files) if (f.id && f.name) driveNames.set(f.id, projectNameFromFile(f.name));
+}
 /** The account for dropping: earlier versions' data only when it already took them over (never claimed by a discard, D-080). */
 async function dropAcc(fileId: string, uid: string): Promise<DriveAcc> {
   return { uid, legacy: (await db.docs.get(legacyDriveClaimKey(fileId)))?.content === uid };
@@ -637,7 +645,7 @@ async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: s
   const made = `${fileId}@${remoteVersion}`;
   if (conflictCopies.has(made)) return undefined;
   const title = copyTitle(fileId, tryParse(remote));
-  let name = sanitizeName(`${title} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
+  let name = conflictCopyName(title);
   const got = await makeCopy(io, fileId, name, withoutShare(remote), remoteVersion ? made : undefined);
   // A retry finds the copy an earlier attempt made (D-082): its name is the one on Drive.
   name = copyName(got, name);
@@ -692,7 +700,7 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
   const made = `${fileId}@${remoteVersion}`;
   let madeNote: MergeConflict | undefined;
   if (remote !== content && remote.trim() && !(rp && sameWork(rp, parse(content))) && !conflictCopies.has(made)) {
-    let title = sanitizeName(`${copyTitle(fileId, rp)} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
+    let title = conflictCopyName(copyTitle(fileId, rp));
     const got = await makeCopy(io, fileId, title, rp ? withoutShare(remote) : remote, remoteVersion ? made : undefined);
     // A retry finds the copy an earlier attempt made (D-082): its name is the one on Drive.
     title = copyName(got, title);
