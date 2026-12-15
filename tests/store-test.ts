@@ -2112,6 +2112,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     let shownC = newProject();
     const copies: { p: Project; why?: string }[] = [];
     let failCopy = false;
+    let copyError: string | null = null;
     const qc = new ProjectStore({
       project: () => shownC,
       changed() {},
@@ -2122,7 +2123,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
         shownC = m;
       },
       // Named (#29): the copy is recorded in the file written.
-      saveConflictCopy: async (cp, why) => (failCopy ? false : (copies.push({ p: cp, why }), { name: 'ObrKop (konflikt)', content: JSON.stringify(cp) })),
+      saveConflictCopy: async (cp, why) => (failCopy ? (copyError ? { error: copyError } : false) : (copies.push({ p: cp, why }), { name: 'ObrKop (konflikt)', content: JSON.stringify(cp) })),
     });
     shownC = normalizeProject(JSON.parse(await qc.openLocal(pathOf('ObrKop'))));
     const dk = JSON.parse(files.get(pathOf('ObrKop'))!) as Project;
@@ -2164,6 +2165,35 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     (db.docs as unknown as { put: unknown }).put = put;
     failCopy = false;
     eq('… the copy fails too: the file and the base unchanged, unsaved with the reason', [files.get(pathOf('ObrKop')) === disk2, (await getDoc(`base:local:${pathOf('ObrKop')}`))?.content === base2, qc.pending, /obrázku/.test(qc.error ?? '')], [true, true, true, true]);
+    // #118: the copy keeps failing with a reason – said ONCE, not with every retry; again only after a copy was kept.
+    const copyMsgs = (from: number) => dialogs.slice(from).filter((d) => d.includes('Konfliktní kopii se nepodařilo uložit') && d.includes('disk je plný (test)')).length;
+    const failingSave = async () => {
+      (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+      qc.changed();
+      const ok = await qc.save();
+      (db.docs as unknown as { put: unknown }).put = put;
+      await wait(10);
+      return ok;
+    };
+    failCopy = true;
+    copyError = 'disk je plný (test)';
+    const dF = dialogs.length;
+    const tries = [await failingSave(), await failingSave(), await failingSave()];
+    eq('#118: a copy failing on every retry -> not saved, told once with the reason', [tries, copyMsgs(dF), files.get(pathOf('ObrKop')) === disk2], [[false, false, false], 1, true]);
+    failCopy = false;
+    copyError = null;
+    await failingSave(); // kept now: the merge finishes
+    failCopy = true;
+    copyError = 'disk je plný (test)';
+    const dk3 = JSON.parse(files.get(pathOf('ObrKop'))!) as Project;
+    dk3.beatBoard.beats[0].image = 'data:image/png;base64,' + 'J'.repeat(300_000);
+    writeFile(pathOf('ObrKop'), JSON.stringify(dk3));
+    shownC = { ...shownC, beatBoard: { ...shownC.beatBoard, beats: shownC.beatBoard.beats.map((x) => ({ ...x, image: 'data:image/png;base64,' + 'K'.repeat(300_000) })) } };
+    const dG = dialogs.length;
+    await failingSave();
+    eq('#118: … after a kept copy a new failure is told again', copyMsgs(dG), 1);
+    failCopy = false;
+    copyError = null;
     new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
   }
 
@@ -3348,6 +3378,21 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const merges = A.merges;
     type(A, 'Normálně dál.');
     eq('#27: then saved as usual', [await A.store.save(), A.merges - merges, n(files.get(path), 'Normálně dál.')], [true, 0, 1]);
+    // #114: a change typed WHILE the damaged file is being replaced stays unsaved, then saved.
+    const good2 = files.get(path)!;
+    type(A, 'Před poškozením.');
+    writeFile(path, good2.slice(0, good2.length >> 1));
+    await A.store.save();
+    await wait(0);
+    const g = gateWrite((p, t) => p === path && t.includes('Před poškozením.'));
+    const pR = A.store.replaceDamaged(askedA.at(-1)!.d);
+    const gated = (await within(g.atWrite)) !== TIMEOUT;
+    type(A, 'Během nahrazení.');
+    g.release();
+    const r2 = await pR;
+    eq('#114: replaced while typing -> the edit typed during the write is still unsaved', [gated, askedA.length, r2.kind, n(files.get(path), 'Během nahrazení.'), A.store.pending], [true, 2, 'replaced', 0, true]);
+    await A.store.saveCurrent();
+    eq('#114: … and saved after', [n(files.get(path), 'Během nahrazení.'), A.store.pending], [1, false]);
   }
   {
     // #29: replacing a damaged file merges another instance's newer version that brings a copy another device made – told
@@ -3990,7 +4035,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await deleteDocs('pending:drive:uT');
 }
 
-// #34 / D-095: nothing is lost between a save, a merge with Drive and switching projects.
+// #34 / D-096: nothing is lost between a save, a merge with Drive and switching projects.
 {
   const has = (c: string | undefined, id: string) => !!c && (JSON.parse(c) as Project).blocks.some((b) => b.id === id);
   const add = (p: Project, id: string): Project => ({ ...p, blocks: [...p.blocks, { id, type: 'action', text: `Text ${id}.` }] });
@@ -4774,6 +4819,119 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#34 G4 conflict copy: IDs older than a day not used; a lasting refusal forgets them', [seen, (await getDoc('pcopy:drive:uT:d34n')) ?? null], [['new', 'f9'], null]);
   }
 
+}
+
+// #114: a change made WHILE the file is written stays unsaved until it is written too – a switch or a
+// window closing right after the write (both save only when pending) never loses it.
+{
+  failContent.clear();
+  failWrites.clear();
+  strictParents = false;
+  freezeMtime = false;
+  nativeFs = true;
+  writeGate = null;
+  const typeIn = (id: string, text: string) => {
+    open = { ...open, blocks: [...open.blocks, { id, type: 'action', text }] };
+    store.changed();
+  };
+  async function editDuringWrite(name: string) {
+    writeFile(pathOf(name), JSON.stringify(projectNamed(name, 'Základ.')));
+    open = newProject();
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    await openFromPath(pathOf(name));
+    typeIn(`${name}1`, 'První úprava.');
+    let reached!: () => void;
+    let release!: () => void;
+    const atWrite = new Promise<void>((r) => (reached = r));
+    writeGate = { when: (p, t) => p === pathOf(name) && t.includes('První úprava.'), reached, release: new Promise<void>((r) => (release = r)) };
+    const first = store.save();
+    await atWrite;
+    typeIn(`${name}2`, 'Úprava během zápisu.');
+    release();
+    const ok = await first;
+    return { ok, disk: files.get(pathOf(name))! };
+  }
+
+  const a = await editDuringWrite('Behem');
+  eq('#114 A1: the first write has only the first edit', [a.ok, a.disk.includes('První úprava.'), a.disk.includes('Úprava během zápisu.')], [true, true, false]);
+  eq('#114 A2: the edit typed during the write is still unsaved', store.pending, true);
+  // As beforeSwitch / closing the window: saved because pending, then another project is opened.
+  eq('#114 A3: saved before the switch', await store.saveCurrent(), true);
+  writeFile(pathOf('Jiny'), JSON.stringify(projectNamed('Jiny', 'Jiný.')));
+  await openFromPath(pathOf('Jiny'));
+  eq('#114 A3: after the switch, the edit is in the file', files.get(pathOf('Behem'))!.includes('Úprava během zápisu.'), true);
+
+  // Without a switch the edit's own timer writes it once – then nothing is pending (no endless saving).
+  const b = await editDuringWrite('Casovac');
+  eq('#114 A4: still unsaved after the first write', [b.ok, store.pending], [true, true]);
+  await wait(1700);
+  eq('#114 A4: the timer wrote the edit, nothing pending', [files.get(pathOf('Casovac'))!.includes('Úprava během zápisu.'), store.pending], [true, false]);
+  const settledAt = files.get(pathOf('Casovac'));
+  await wait(1700);
+  eq('#114 A4: no further write by itself', files.get(pathOf('Casovac')) === settledAt, true);
+
+  // A save without a change meanwhile clears pending as before.
+  typeIn('Casovac3', 'Další úprava.');
+  eq('#114 A5: a plain save clears pending', [await store.save(), store.pending], [true, false]);
+  writeGate = null;
+}
+
+// #33 point 5: renaming a local file of an own shared project – this device's prints (F6b) follow the
+// file, so the next opening decides by them (shown / replayed), never a needless conflict copy.
+{
+  const { decideOwner, readPrint, workPrint: wp } = await import('../src/cloud/ownersync');
+  failWrites.clear();
+  failRename.clear();
+  writeGate = null;
+  const lk = (name: string) => `local:${ROOT}/${name}/${name}.aidraft.json`;
+  const lkFile = (dir: string, file: string) => `local:${ROOT}/${dir}/${file}`;
+  async function openShared(name: string, pid: string) {
+    const p = projectNamed(name, 'Sdílený obsah.');
+    p.share = { pid, owner: 'uT' };
+    writeFile(pathOf(name), JSON.stringify(p));
+    open = newProject();
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    await openFromPath(pathOf(name));
+    const print = wp(normalizeProject(JSON.parse(files.get(pathOf(name))!)));
+    await putDoc({ key: `synced:${pid}`, content: print, version: lk(name) });
+    await putDoc({ key: `wrote:${lk(name)}`, content: print, version: lk(name) });
+    return print;
+  }
+  const row = async (key: string) => readPrint(await getDoc(key));
+
+  // D1 + D2: renamed with its folder – both prints at the new location, the old wrote: gone.
+  const print = await openShared('Sdileny', 'pRen');
+  await store.rename('Sdileny2');
+  eq('#33 D1: the prints follow the renamed file', [await row('synced:pRen'), await row(`wrote:${lk('Sdileny2')}`), await getDoc(`wrote:${lk('Sdileny')}`)], [{ print, loc: lk('Sdileny2') }, { print, loc: lk('Sdileny2') }, undefined]);
+  const shared = wp(projectNamed('Sdileny', 'Kolega změnil sdílenou kopii.'));
+  const decide = async (file: string, sharedPrint: string) => decideOwner({ file, fileOwn: file, shared: sharedPrint, loc: lk('Sdileny2'), synced: await row('synced:pRen'), wrote: await row(`wrote:${lk('Sdileny2')}`) });
+  eq('#33 D2: opened after the rename, a colleague changed the shared copy -> shown (no copy)', await decide(print, shared), 'show');
+
+  // D3: a print taken at another location (Save as / another copy) stays as it is.
+  await openShared('Jinde', 'pJinde');
+  await putDoc({ key: 'synced:pJinde', content: 'jiny-otisk', version: 'local:/jinde/Jinde.aidraft.json' });
+  await store.rename('Jinde2');
+  eq('#33 D3: a sync print of another location is not moved', await row('synced:pJinde'), { print: 'jiny-otisk', loc: 'local:/jinde/Jinde.aidraft.json' });
+
+  // D4: an earlier file's wrote: at the new path is dropped (not this file's – never a false replay).
+  await openShared('Stary', 'pStary');
+  await deleteDocs(`wrote:${lk('Stary')}`);
+  await putDoc({ key: `wrote:${lk('Stary2')}`, content: 'cizi-otisk', version: lk('Stary2') });
+  await store.rename('Stary2');
+  eq('#33 D4: an old wrote: at the new path dropped', await getDoc(`wrote:${lk('Stary2')}`), undefined);
+
+  // D5: the rename fails – nothing moved; a half rename (folder yes, file no) – the prints go where the file really is.
+  const p5 = await openShared('Neprejm', 'pNe');
+  writeFile(pathOf('Neprejm2'), '{}'); // the target exists
+  await store.rename('Neprejm2').catch(() => undefined);
+  eq('#33 D5: rename failed -> prints unchanged', [await row('synced:pNe'), await row(`wrote:${lk('Neprejm')}`)], [{ print: p5, loc: lk('Neprejm') }, { print: p5, loc: lk('Neprejm') }]);
+  files.delete(pathOf('Neprejm2'));
+  const p6 = await openShared('Pul', 'pPul');
+  failRename.add(`${ROOT}/Pul2/Pul.aidraft.json`);
+  failRename.add(`${ROOT}/Pul2`);
+  await store.rename('Pul2').catch(() => undefined);
+  failRename.clear();
+  eq('#33 D5: half rename -> prints at the real location (new folder, old file name)', [store.loc.kind === 'local' && `local:${store.loc.dir}/${store.loc.file}`, await row('synced:pPul'), await row(`wrote:${lkFile('Pul2', 'Pul.aidraft.json')}`)], [lkFile('Pul2', 'Pul.aidraft.json'), { print: p6, loc: lkFile('Pul2', 'Pul.aidraft.json') }, { print: p6, loc: lkFile('Pul2', 'Pul.aidraft.json') }]);
 }
 
 eq('no network request was made', network, 0);

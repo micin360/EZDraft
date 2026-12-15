@@ -48,7 +48,7 @@ import { SceneBreakdown } from './breakdown';
 import { syncQueue } from './local/syncqueue';
 import { lockApiFrom, lockBusFrom, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { BackupWriter, detachedMessage, KEPT_NOTE, OpenAttempts, ProjectOpener } from './opening';
+import { BackupWriter, detachedMessage, KEPT_NOTE, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -532,7 +532,8 @@ const store: ProjectStore = new ProjectStore({
     return res?.report;
   },
   // Its name and content: the store records the copy in the project's conflict list (#29).
-  saveConflictCopy: async (p, why) => (await saveConflictCopyFile(p, why ?? 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')) ?? false,
+  // Not kept: why is returned – the store says it once while it keeps failing (#118).
+  saveConflictCopy: (p, why) => saveConflictCopyFile(p, why ?? 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.'),
   mergeNotice: (text, conflicts, copies) => showNotice(text, conflicts, copies),
   // The owner's file now holds this content: the shared project may count it as synchronised (F6b).
   fileWritten: (loc, content) => cloud.noteFile(loc, content),
@@ -560,7 +561,7 @@ const store: ProjectStore = new ProjectStore({
     scheduleAutosave();
     showNotice('Neodeslané změny tohoto projektu byly v jiném okně zahozeny (soubor na Google Disku je poškozený). Obsah tu zůstal jako neuložený projekt – do souboru se nic nezapíše; uložte ho přes Soubor → Uložit jako, nebo ho zavřete.', 0);
   },
-  // A merge with Drive could not be shown (D-095): what is shown is an unsaved project now; the merged
+  // A merge with Drive could not be shown (D-096): what is shown is an unsaved project now; the merged
   // version goes to Drive (nothing of the other device is overwritten).
   mergeFailed: (fileId, differs) => {
     state.dirty = true;
@@ -606,7 +607,7 @@ async function workOnCopy() {
   if (!(await bibleView.confirmLeave())) return;
   // What was typed in the original goes into its file first (as when switching projects); a failed
   // save is said, never dropped quietly.
-  if (!(await store.flush()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
+  if (store.pending && !(await store.saveCurrent()) && !(await ask(`Poslední změny se do původního souboru nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Kopie je obsahovat bude. Přesto pokračovat?`))) return;
   // Still the same locked project (nothing else opened, not unlocked) meanwhile.
   if (cloud.canvasLock() !== 'account') return;
   const p = JSON.parse(JSON.stringify(currentProject())) as Project;
@@ -758,16 +759,18 @@ const cloud = new CloudController({
   keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
   saveConflictCopy: async (p, why) => {
     const kept = await saveConflictCopyFile(p, why);
+    // Not kept: the controller says it once, with why and what it means (#33).
+    if ('error' in kept) return kept;
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
     // state is shown, then sent and saved. Only into the project that was copied; the id from the
     // content that was written.
-    if (kept && state.project === p) {
+    if (state.project === p) {
       const rec = sharedCopyConflict(p.share?.pid ?? '', kept.name, kept.content, authorTag());
       addConflicts(p, [rec]);
       // Made here: never announced to this device as another device's copy (#29).
       void noteCopiesSeen([rec]);
     }
-    return !!kept;
+    return true;
   },
 
 });
@@ -907,7 +910,7 @@ async function detachDamaged(fileId: string): Promise<boolean> {
 }
 
 /**
- * A merge with Drive could not be shown (D-095): the window is an unsaved project now. Offered: open the
+ * A merge with Drive could not be shown (D-096): the window is an unsaved project now. Offered: open the
  * project again from Drive (with the merge), or keep this version elsewhere (Save as), or later. When the
  * window has work the merged version lacks (`differs`), that is said and Save as comes first (G4 Z5).
  */
@@ -1276,8 +1279,11 @@ function loadProject(p: Project) {
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
-/** A version that can't be merged automatically kept as its own project – never lost. Its name, or null. */
-async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.'): Promise<{ name: string; content: string } | null> {
+/**
+ * A version that can't be merged automatically kept as its own project – never lost. Its name, or why it
+ * failed (not told here: the caller says it once, with its consequence, #33).
+ */
+async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.'): Promise<{ name: string; content: string } | { error: string }> {
   // The project's name shortened first: "(konflikt …)" always fits (#34 6c).
   const name = `${cutName(store.name, 80).trim()} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
   try {
@@ -1301,8 +1307,7 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
     }
     return { name: sanitizeName(name), content: JSON.stringify(copy) };
   } catch (e) {
-    void notify(`Konfliktní kopii se nepodařilo uložit.\n${errMsg(e)}`);
-    return null;
+    return { error: errMsg(e) };
   }
 }
 
@@ -1329,12 +1334,9 @@ async function beforeSwitch(): Promise<boolean> {
   if (state.dirty && store.loc.kind === 'memory' && !cloud.isGuest) {
     if (!(await ask('Projekt není uložený. Opravdu ho chcete zavřít?'))) return false;
   }
-  // The last changes could not be saved (e.g. device storage full): ask, as when closing the app.
-  if (!(await store.flush()) && !(await ask(`Poslední změny se nepodařilo uložit${store.error ? ` (${store.error})` : ''}. Pokud jiný projekt otevřete, mohou se ztratit – doporučujeme nejdřív Soubor → Uložit jako. Přesto pokračovat?`))) {
-    return false;
-  }
-  await cloud.leave();
-  return true;
+  // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
+  // storage full): asked, as when closing the app.
+  return saveAndLeave({ store, leave: () => cloud.leave(), reconnect: () => void cloud.reconnect(), ask });
 }
 
 /** After a project was loaded from somewhere. */
@@ -1449,7 +1451,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       // Own copy of a colleague's shared project: leave the session, continue with the copy.
       await cloud.leave();
       delete state.project.share;
-    } else await store.flush();
+    } else if (store.pending) await store.saveCurrent(); // the current content into the original file (#118)
     // Another project opened while saving as: it is never bound to this copy (F8).
     const still = attempts.stillFn();
     const ok = target === 'drive' ? await store.saveAsDrive(still) : await store.saveAsLocal(still);
@@ -2183,8 +2185,8 @@ if (isTauri()) {
         e.preventDefault();
         return;
       }
-      // Finish the autosave before closing.
-      if (!(await store.flush()) && !(await ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) {
+      // Finish the autosave before closing: the current content, not only a save already running (#114).
+      if (store.pending && !(await store.saveCurrent()) && !(await ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) {
         e.preventDefault();
         return;
       }

@@ -150,7 +150,7 @@ export class SyncQueue {
    * Adds a mutation. `coalesce`: replace older pending items of the same kind+target
    * (a full snapshot makes them obsolete – e.g. a Drive save). False = it could not be stored
    * (IndexedDB full / unavailable) – nothing was replaced.
-   * `guard`: runs first in the same transaction, which then also covers `docs` (D-095); false = nothing
+   * `guard`: runs first in the same transaction, which then also covers `docs` (D-096); false = nothing
    * is added or replaced (enqueue returns false – the guard knows why), what it wrote stays.
    */
   async enqueue(kind: QueueKind, key: string, payload: Uint8Array | string, coalesce = false, uid?: string, guard?: () => Promise<boolean>): Promise<boolean> {

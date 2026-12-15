@@ -594,7 +594,7 @@ export function sameContent(a: Project, b: Project): boolean {
   return strip(a) === strip(b);
 }
 
-/** The same project apart from its revision stamp (the Beat Board view counts – it is uploaded as before, D-095). */
+/** The same project apart from its revision stamp (the Beat Board view counts – it is uploaded as before, D-096). */
 export function sameExceptRev(a: Project, b: Project): boolean {
   return stableStringify({ ...a, rev: undefined }) === stableStringify({ ...b, rev: undefined });
 }
