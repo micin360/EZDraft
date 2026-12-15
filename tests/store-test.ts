@@ -4420,11 +4420,51 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     q.retire();
   }
 
+  // #35 G4 Z3: a shown merge keeps another image version this device can't store, nor copy to Drive –
+  // detached as unsaved (decided by the user 2026-12-15, D-097): what is shown never replaces the merged version.
+  for (const fails of [true, false]) {
+    const id = fails ? 'd35z' : 'd35y';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { d, io } = fakeDrive(remote, '2', id);
+    io.copy = async () => {
+      throw new Error('Disk nedostupný (test)');
+    };
+    let shown: Project = mine;
+    let failedSeen = 0;
+    const more = { found: [], total: 1, deviceOnly: [{ id: `mcz3${id}`, value: 'data:image/png;base64,' + 'Z'.repeat(50), place: { col: 'beats', item: 'k1', field: 'image' }, keptHash: 'h' }], overflow: false, copies: [], lostEdits: 0, lostBlocks: 0 };
+    const st = new ProjectStore(
+      { project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged(_s, m) { shown = add(m, 't35'); return more as never; }, mergeFailed: () => void failedSeen++ },
+      io,
+      { queue: q },
+    );
+    st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
+    await putDoc({ key: `base:drive:uT:${id}`, content: baseS, version: '1' });
+    await q.enqueue('drive-save', id, JSON.stringify(mine), true, 'uT');
+    const put = db.docs.put.bind(db.docs);
+    if (fails) (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+    await deliverAll(q, id);
+    await wait(30);
+    await deliverAll(q, id);
+    (db.docs as unknown as { put: unknown }).put = put;
+    if (fails) {
+      eq('#35 Z3 other image not storable anywhere: detached as unsaved (Save as offered), the merged version stays on Drive', [st.loc.kind, failedSeen, has(d.content, 'r34'), has(d.content, 'm34'), has(d.content, 't35'), d.uploads.length], ['memory', 1, true, true, false, 1]);
+      shown = add(shown, 'u35');
+      st.changed();
+      eq('… nothing typed after it is saved to Drive', [await st.save(), d.uploads.length, has(d.content, 'u35')], [false, 1, false]);
+    } else {
+      eq('#35 Z3 other image stored on the device: what is shown is saved to Drive', [st.loc.kind, failedSeen, has(d.content, 't35'), (await imgRows(`mcz3${id}`)).length], ['drive', 0, true, 1]);
+      await deleteImg(`mcz3${id}`);
+    }
+    st.set({ kind: 'memory' }, 'x');
+    q.retire();
+    await q.discard('drive-save', id);
+  }
+
   // ==== #117: a version on the device this window never showed is merged into it – never saved over
   {
     const { merge3 } = await import('../src/local/merge');
     /** A window like main.ts: a merge shown includes what was typed meanwhile. */
-    const windowFor = (id: string, io: Parameters<typeof fakeDrive> extends never ? never : ReturnType<typeof fakeDrive>['io'], first: Project, o: { fail?: boolean; overflow?: boolean } = {}) => {
+    const windowFor = (id: string, io: Parameters<typeof fakeDrive> extends never ? never : ReturnType<typeof fakeDrive>['io'], first: Project, o: { fail?: boolean; overflow?: boolean; images?: boolean } = {}) => {
       const w = { shown: first, applied: 0, failed: 0, notices: 0, st: null as unknown as InstanceType<typeof ProjectStore>, q: new HeldQueue({ locks: null, busyMs: () => 20 }) };
       w.st = new ProjectStore(
         {
@@ -4436,18 +4476,23 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
             if (o.fail) throw new Error('zobrazení selhalo');
             const res = merge3(s, w.shown, m, { by: 'test' });
             w.shown = res.project;
+            if (o.images) return { ...res.report, total: 1, deviceOnly: [{ id: `mcz3${id}`, value: 'data:image/png;base64,' + 'Z'.repeat(50), place: { col: 'beats', item: 'k1', field: 'image' }, keptHash: 'h' }] };
             return o.overflow ? { ...res.report, overflow: true } : res.report;
           },
           mergeFailed: () => void w.failed++,
           mergeNotice: () => void w.notices++,
         },
-        { ...io, open: async () => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: '1' }, content: baseS, folderId: null }) },
+        {
+          ...io,
+          open: async () => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: '1' }, content: baseS, folderId: null }),
+          ...(o.images ? { copy: async () => Promise.reject(new Error('Disk nedostupný (test)')) } : {}),
+        },
         { queue: w.q },
       );
       return w;
     };
     /** The window saves, another project is bound, its snapshot is delivered then (merged with the other device's change, not shown), the opening fails – back to it. */
-    const missed = async (id: string, o: { fail?: boolean; overflow?: boolean } = {}) => {
+    const missed = async (id: string, o: { fail?: boolean; overflow?: boolean; images?: boolean } = {}) => {
       const { d, io } = fakeDrive(baseS, '1', id);
       const w = windowFor(id, io, base, o);
       connectivity.report(true);
@@ -4487,6 +4532,25 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       await w.st.save();
       await deliverAll(w.q, id);
       eq('#117 the missed merge can not be shown: detached as unsaved, told once, nothing goes over it', [w.st.loc.kind, w.failed, d.uploads.length - n, has(d.content, 'r117'), await outbox(id)], ['memory', 1, 0, true, []]);
+      w.q.retire();
+    }
+    {
+      // #35 G4 Z3: the missed merge keeps another image version this device can't store, nor copy to Drive:
+      // detached as unsaved (D-097); a save asked meanwhile waits and never queues what is shown over it.
+      const id = 'd117z';
+      const { d, w } = await missed(id, { images: true });
+      const n = d.uploads.length;
+      const put = db.docs.put.bind(db.docs);
+      // Slow to fail: the next save is asked while the version is still being kept.
+      (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? wait(20).then(() => Promise.reject(new Error('QuotaExceededError'))) : put(row as never));
+      await w.st.save();
+      w.shown = add(w.shown, 'v117');
+      w.st.changed();
+      const meanwhile = await w.st.save();
+      await wait(30);
+      (db.docs as unknown as { put: unknown }).put = put;
+      await deliverAll(w.q, id);
+      eq('#35 Z3 missed merge, other image not storable anywhere: detached, told once, nothing shown goes over the merged version', [w.st.loc.kind, w.failed, meanwhile, d.uploads.length - n, has(d.content, 'r117'), has(d.content, 't117'), has(d.content, 'v117'), await outbox(id)], ['memory', 1, false, 0, true, false, false, []]);
       w.q.retire();
     }
     {

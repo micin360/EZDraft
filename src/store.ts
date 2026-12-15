@@ -1195,6 +1195,11 @@ export class ProjectStore {
   private driveIoWaitMs: number;
   /** A local rename running in this window: saves wait for it (they then write to the new path, #52). */
   private renaming: Promise<void> | null = null;
+  /**
+   * Other versions of images of a merge already shown being kept (#35): no save may queue what is shown
+   * (it has only this device's version) before they are safe – not storable = detached instead (D-097).
+   */
+  private keeping: Promise<void> | null = null;
   /** Local files renamed meanwhile (by this or another window): old location key -> where it is now (#52). */
   private moves = new Map<string, { loc: Location; name: string }>();
   /** Lock keys of local files another window reported renamed: never re-created here (#52). */
@@ -1520,6 +1525,10 @@ export class ProjectStore {
       while (this.renaming) await this.renaming;
       if (!this.autosaves || this.locked) return false;
     }
+    if (this.keeping) {
+      while (this.keeping) await this.keeping;
+      if (!this.autosaves || this.locked) return false;
+    }
     if (this.saving) {
       this.again = true;
       return this.saving;
@@ -1841,23 +1850,35 @@ export class ProjectStore {
     }
     // Other images of the merge shown: stored on the device before what is shown is saved (D-065);
     // not storable -> the device's version they come from kept whole on Drive (#35).
+    // Neither: detached as unsaved like a merge not shown (D-096) – the version they come from stays queued.
     const saveAfter = this.loc;
-    void this.keepShownImages(fileId, uid, more, to).then(() => {
+    this.keepImagesThen(fileId, uid, more, to, (ok) => {
       if (this.loc !== saveAfter) return;
+      if (!ok) return this.detachFailedMerge(fileId, from);
       this.markPending();
       void this.save();
     });
   }
 
+  /** `keepShownImages`, saves held until `then` (with whether they are safe) has run. */
+  private keepImagesThen(fileId: string, uid: string, more: MergeReport, other: Project, then: (ok: boolean) => void) {
+    const p: Promise<void> = this.keepShownImages(fileId, uid, more, other).then((ok) => {
+      if (this.keeping === p) this.keeping = null;
+      then(ok);
+    });
+    this.keeping = p;
+  }
+
   /**
    * A merge already shown kept other versions of images too big for the conflict list. Stored on this
    * device; when that fails, the version they come from is kept whole as a conflict copy on Drive and the
-   * merge is finished (D-065 as for a local file; decided by the user 2026-12-15). Both failing: told.
+   * merge is finished (D-065 as for a local file; decided by the user 2026-12-15). Both failing: false –
+   * told, the caller detaches the window (decided by the user 2026-12-15, D-097).
    */
-  private async keepShownImages(fileId: string, uid: string, more: MergeReport, other: Project): Promise<void> {
+  private async keepShownImages(fileId: string, uid: string, more: MergeReport, other: Project): Promise<boolean> {
     try {
       await storeDeviceOnly(more, this.imageCtx(uid));
-      return;
+      return true;
     } catch {
       /* kept on Drive instead */
     }
@@ -1866,11 +1887,12 @@ export class ProjectStore {
       if (currentAccount() !== uid) throw new Error('jiný účet');
       const content = JSON.stringify(other);
       await keepOverflowCopy(fileId, content, valueHash(content), this.driveIO, IMAGE_COPY_WHY);
-      return;
+      return true;
     } catch {
       /* told below */
     }
-    void notify('Druhou verzi obrázku se nepodařilo uložit v zařízení ani jako kopii na Google Disku – zkontrolujte kartičky s obrázky.');
+    void notify('Druhou verzi obrázku se nepodařilo uložit v zařízení ani jako kopii na Google Disku. Zůstane v souboru na Disku; okno se proto od Disku odpojí.');
+    return false;
   }
 
   /**
@@ -2438,7 +2460,12 @@ export class ProjectStore {
           this.markPending();
           void this.saveCurrent(() => this.loc.kind === 'drive' && this.loc.fileId === fileId);
         };
-        if (more?.deviceOnly.length) void this.keepShownImages(fileId, a.uid, more, merged).then(saveShown);
+        // Not storable: detached (D-097) – the merged snapshot this round uploads keeps the other version.
+        if (more?.deviceOnly.length)
+          this.keepImagesThen(fileId, a.uid, more, merged, (ok) => {
+            if (ok) return saveShown();
+            if (this.loc.kind === 'drive' && this.loc.fileId === fileId) this.detachFailedMerge(fileId, snapshot);
+          });
         else saveShown();
         if (!quiet) this.notice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0), ProjectStore.detail(report, more));
       }
