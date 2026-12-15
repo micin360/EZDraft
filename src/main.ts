@@ -562,12 +562,12 @@ const store: ProjectStore = new ProjectStore({
   },
   // A merge with Drive could not be shown (D-095): what is shown is an unsaved project now; the merged
   // version goes to Drive (nothing of the other device is overwritten).
-  mergeFailed: (fileId) => {
+  mergeFailed: (fileId, differs) => {
     state.dirty = true;
     updateTitle();
     applyReadOnly();
     scheduleAutosave();
-    void offerMergeFailed(fileId);
+    void offerMergeFailed(fileId, differs);
   },
 }, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
 
@@ -908,10 +908,22 @@ async function detachDamaged(fileId: string): Promise<boolean> {
 
 /**
  * A merge with Drive could not be shown (D-095): the window is an unsaved project now. Offered: open the
- * project again from Drive (with the merge), or keep this version elsewhere (Save as), or later.
+ * project again from Drive (with the merge), or keep this version elsewhere (Save as), or later. When the
+ * window has work the merged version lacks (`differs`), that is said and Save as comes first (G4 Z5).
  */
-async function offerMergeFailed(fileId: string) {
+async function offerMergeFailed(fileId: string, differs: boolean) {
   const name = store.name || 'Projekt';
+  if (differs) {
+    const keep = await ask(
+      `Změny z jiného zařízení se do projektu „${name}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nV tomto okně je ale i text, který ve sloučené verzi chybí (napsaný naposledy). Uložit verzi z tohoto okna jinam, aby se neztratil?`,
+      { ok: 'Uložit jako…', cancel: 'Ne' },
+    );
+    if (keep) return cmdSaveAs('local');
+    if (await ask(`Otevřít projekt znovu z Google Disku (se sloučenými změnami)? Text, který je jen v tomto okně, se tím zahodí.`, { ok: 'Otevřít znovu z Disku', cancel: 'Později' })) {
+      return openFromDrive({ id: fileId, name: `${name}.aidraft.json`, modifiedTime: '' });
+    }
+    return;
+  }
   const reopen = await ask(
     `Změny z jiného zařízení se do projektu „${name}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nOtevřít projekt znovu z Google Disku (se sloučenými změnami)?`,
     { ok: 'Otevřít znovu z Disku', cancel: 'Ne' },

@@ -4223,6 +4223,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const { d, io } = fakeDrive(remote, '2', id);
     let shown: Project = mine;
     let failed = 0;
+    let differsSeen: boolean | null = null;
     let st!: InstanceType<typeof ProjectStore>;
     let during: Promise<boolean> | null = null;
     st = new ProjectStore(
@@ -4236,7 +4237,10 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
           during = st.save();
           throw new Error('zobrazení selhalo');
         },
-        mergeFailed: () => void failed++,
+        mergeFailed: (_f, differs) => {
+          failed++;
+          differsSeen = differs;
+        },
       },
       io,
       { queue: q },
@@ -4247,6 +4251,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await deliverAll(q, id);
     await (during as Promise<boolean> | null);
     eq('#34 merge not shown: detached as unsaved, told once, the merge on Drive, outbox empty', [st.loc.kind, failed, has(d.content, 'r34'), has(d.content, 'm34'), await outbox(id)], ['memory', 1, true, true, []]);
+    eq('#34 merge not shown: text typed only in the window (w34) is told (Save as offered first)', differsSeen, true);
     eq('#34 merge not shown: the save running then queued nothing, the device copy has the merge', [has(await cached(id), 'r34'), has(await cached(id), 'w34')], [true, false]);
     const n = d.uploads.length;
     shown = add(shown, 'v34');
@@ -4254,6 +4259,37 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await st.save();
     await deliverAll(q, id);
     eq('#34 merge not shown: a later edit never reaches the file on Drive', [d.uploads.length, has(d.content, 'r34'), await outbox(id)], [n, true, []]);
+    q.retire();
+  }
+
+  // G4 Z5: nothing typed in the window, the merge only adds the other device's text – not told as lost text
+  {
+    const id = 'd34o';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { io } = fakeDrive(remote, '2', id);
+    let differsSeen: boolean | null = null;
+    const st = new ProjectStore({ project: () => mine, changed() {}, setRev() {}, applyMerged() { throw new Error('zobrazení selhalo'); }, mergeFailed: (_f, df) => void (differsSeen = df) }, io, { queue: q });
+    st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
+    await putDoc({ key: `base:drive:uT:${id}`, content: baseS, version: '1' });
+    await q.enqueue('drive-save', id, JSON.stringify(mine), true, 'uT');
+    await deliverAll(q, id);
+    eq('#34 merge not shown: nothing only in the window – reopening is offered first', differsSeen, false);
+    q.retire();
+  }
+
+  // G4 Z5: the window rewrote a block the merged version also has – told as text the merged version lacks
+  {
+    const id = 'd34q';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { io } = fakeDrive(remote, '2', id);
+    let differsSeen: boolean | null = null;
+    const shown: Project = { ...mine, blocks: mine.blocks.map((b) => (b.id === 'm34' ? { ...b, text: 'Přepsáno jen v okně.' } : b)) };
+    const st = new ProjectStore({ project: () => shown, changed() {}, setRev() {}, applyMerged() { throw new Error('zobrazení selhalo'); }, mergeFailed: (_f, df) => void (differsSeen = df) }, io, { queue: q });
+    st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
+    await putDoc({ key: `base:drive:uT:${id}`, content: baseS, version: '1' });
+    await q.enqueue('drive-save', id, JSON.stringify(mine), true, 'uT');
+    await deliverAll(q, id);
+    eq('#34 merge not shown: a block rewritten only in the window is told (Save as offered first)', differsSeen, true);
     q.retire();
   }
 

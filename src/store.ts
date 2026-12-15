@@ -97,8 +97,10 @@ export interface StoreHost {
   /**
    * A merge with Drive could not be shown (applyMerged threw, D-095): the project shown is detached – an
    * unsaved project now; the merged version goes to Drive. Tell the user (open it again / Save as).
+   * `differs`: what the window shows has work the merged version lacks (typed since its snapshot) – or
+   * it can't be told; opening it again from Drive would drop that.
    */
-  mergeFailed?(fileId: string): void;
+  mergeFailed?(fileId: string, differs: boolean): void;
 }
 
 /**
@@ -1595,10 +1597,21 @@ export class ProjectStore {
    * project is detached at once – kept as an unsaved project, its live session untouched (as D-086) –
    * before any save could queue that content over the merge. The merged snapshot is delivered.
    */
-  private detachFailedMerge(fileId: string) {
+  private detachFailedMerge(fileId: string, merged: Project) {
     this.abandoned = this.loc;
     this.set({ kind: 'memory' }, this.name);
-    this.host.mergeFailed?.(fileId);
+    let differs = true;
+    try {
+      // Text of the window the merged version lacks (a block missing there or written otherwise).
+      const there = new Map(merged.blocks.map((b) => [b.id, b]));
+      differs = this.host.project().blocks.some((b) => {
+        const m = there.get(b.id);
+        return !m || m.type !== b.type || m.text !== b.text;
+      });
+    } catch {
+      /* what is shown can't be read: said to differ (the safer offer first) */
+    }
+    this.host.mergeFailed?.(fileId, differs);
   }
 
   /** The last base content found to be a project (each autosave needn't parse it again). */
@@ -2080,7 +2093,7 @@ export class ProjectStore {
           more = this.host.applyMerged(snapshot, merged) || undefined;
         } catch {
           // Synchronously, before anything else runs (D-095): no save may queue what is shown now.
-          this.detachFailedMerge(fileId);
+          this.detachFailedMerge(fileId, merged);
           return; // this round still uploads the merged snapshot it recorded
         }
         // Shown: the recorded snapshot is known here – the next save (with it) may replace it (D-095).
