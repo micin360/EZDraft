@@ -172,6 +172,8 @@ const keptUnsaved: { replace: boolean; text: string }[] = [];
 let applyRemoteCalls = 0;
 let failAfterLoad = false;
 let conflictOk = true;
+/** Why the conflict copy was not kept (main.ts returns it; null = a plain false). */
+let conflictError: string | null = null;
 let fileChangedCalls = 0;
 /** The owner's project file as the store saved it after fileChanged (null = not saved). */
 let fileOnDisk: Project | null = null;
@@ -269,6 +271,8 @@ const host = {
     await duringConflictCopy?.();
     // main.ts: the copy's record goes into the copied project's list (only if it is still open).
     if (conflictOk && recordCopies && local === pp) addConflicts(pp, [sharedCopyConflict(pp.share?.pid ?? '', 'Kopie (konflikt)', JSON.stringify(pp))]);
+    // main.ts: a copy not kept returns why (told by the controller, #33).
+    if (!conflictOk && conflictError) return { error: conflictError };
     return conflictOk;
   },
   // main.ts: store.changed() – the file is saved with the open project's content (taken here).
@@ -2268,6 +2272,23 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await wait(100);
     conflictOk = true;
     eq('F6b F4: copy failed -> not opened, own version shown, local shared copy and print kept, file not saved', [ok, local.blocks.some((b) => b.id === 'o1'), local.blocks.some((b) => b.id === 'c1'), (await stored(pid)) === before, (await getDoc(`synced:${pid}`))?.content === syncedBefore, fileChangedCalls, priv.session === null, readOnly], [false, true, false, true, true, 0, true, false]);
+  }
+  // F4b (#33 point 2). The copy fails with a reason – ONE message, with the reason and its consequence;
+  // the opening with the local shared copy (the server path throws the same copyFailed error).
+  {
+    const pid = 'pF4b';
+    const shared = withBlock(B0(), 'c1', 'Odstavec kolegy.');
+    const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
+    await setup(pid, shared, file, { synced: B0(), wrote: file });
+    conflictOk = false;
+    conflictError = 'disk je plný (test)';
+    alerts.length = 0;
+    const ok = await ctrl.openCloud(pid, true);
+    await wait(100);
+    conflictOk = true;
+    conflictError = null;
+    const said = alerts.filter((a) => a.includes('konfliktní kopii'));
+    eq(`#33 C1: copy failed -> one message with the reason, not opened, own version shown`, [ok, alerts.length, said.length, said[0]?.includes('disk je plný (test)'), local.blocks.some((b) => b.id === 'o1')], [false, 1, 1, true, true]);
   }
   // F5. No print (first opening after the update) and the file differs, older – a copy, nothing lost
   {

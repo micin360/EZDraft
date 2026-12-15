@@ -532,7 +532,13 @@ const store: ProjectStore = new ProjectStore({
     return res?.report;
   },
   // Its name and content: the store records the copy in the project's conflict list (#29).
-  saveConflictCopy: async (p, why) => (await saveConflictCopyFile(p, why ?? 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.')) ?? false,
+  saveConflictCopy: async (p, why) => {
+    const r = await saveConflictCopyFile(p, why ?? 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.');
+    if (!('error' in r)) return r;
+    // The only message on this path (the store shows the failed save in the status bar only).
+    void notify(`Konfliktní kopii se nepodařilo uložit.\n${r.error}`);
+    return false;
+  },
   mergeNotice: (text, conflicts, copies) => showNotice(text, conflicts, copies),
   // The owner's file now holds this content: the shared project may count it as synchronised (F6b).
   fileWritten: (loc, content) => cloud.noteFile(loc, content),
@@ -749,16 +755,18 @@ const cloud = new CloudController({
   keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
   saveConflictCopy: async (p, why) => {
     const kept = await saveConflictCopyFile(p, why);
+    // Not kept: the controller says it once, with why and what it means (#33).
+    if ('error' in kept) return kept;
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
     // state is shown, then sent and saved. Only into the project that was copied; the id from the
     // content that was written.
-    if (kept && state.project === p) {
+    if (state.project === p) {
       const rec = sharedCopyConflict(p.share?.pid ?? '', kept.name, kept.content, authorTag());
       addConflicts(p, [rec]);
       // Made here: never announced to this device as another device's copy (#29).
       void noteCopiesSeen([rec]);
     }
-    return !!kept;
+    return true;
   },
 
 });
@@ -1241,8 +1249,11 @@ function loadProject(p: Project) {
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
 }
 
-/** A version that can't be merged automatically kept as its own project – never lost. Its name, or null. */
-async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.'): Promise<{ name: string; content: string } | null> {
+/**
+ * A version that can't be merged automatically kept as its own project – never lost. Its name, or why it
+ * failed (not told here: the caller says it once, with its consequence, #33).
+ */
+async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.'): Promise<{ name: string; content: string } | { error: string }> {
   const name = `${store.name} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
   try {
     const copy = JSON.parse(JSON.stringify(p)) as Project;
@@ -1265,8 +1276,7 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
     }
     return { name: sanitizeName(name), content: JSON.stringify(copy) };
   } catch (e) {
-    void notify(`Konfliktní kopii se nepodařilo uložit.\n${errMsg(e)}`);
-    return null;
+    return { error: errMsg(e) };
   }
 }
 
