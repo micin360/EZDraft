@@ -29,7 +29,7 @@ import {
   updateDriveProject,
 } from './cloud/drive';
 import { DriveAuthError } from './cloud/auth';
-import { workPrint } from './cloud/ownersync';
+import { readPrint, workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
 import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, updateDoc } from './local/db';
 import { NotReady, Refused, SyncQueue, syncQueue } from './local/syncqueue';
@@ -70,9 +70,10 @@ export interface StoreHost {
   mergeNotice?(text: string, conflicts: number, copies?: number): void;
   /**
    * Keeps a whole version as its own project (a conflict copy); false = could not. Its name and the
-   * content written: the copy is recorded in the project's conflict list (#29).
+   * content written: the copy is recorded in the project's conflict list (#29). `error`: not kept, why
+   * (told by the store, once while it keeps failing – #118).
    */
-  saveConflictCopy?(p: Project, why?: string): Promise<boolean | { name: string; content: string }>;
+  saveConflictCopy?(p: Project, why?: string): Promise<boolean | { name: string; content: string } | { error: string }>;
   /**
    * The project file is damaged (#27). `offer`: a good earlier version of it is known here (this window
    * or the device read / wrote it) – the user may replace it (`store.replaceDamaged`); otherwise only
@@ -757,6 +758,28 @@ export async function recordWrote(loc: string, content: string): Promise<void> {
   await putDoc({ key: `wrote:${loc}`, content: print, version: loc });
 }
 
+/**
+ * A local file was renamed (#33): what this device wrote there and the sync print taken there follow it
+ * (the content is the same), or the next opening of the shared project would make a needless conflict
+ * copy. A print taken at another location (Save as, another copy) stays as it is. A `wrote:` row left at
+ * the new path by an earlier file is dropped (it is not this file's). No new key, nothing migrated.
+ */
+export async function movePrints(from: string, to: string, pid: string | undefined): Promise<void> {
+  if (from === to) return;
+  const wrote = readPrint(await getDoc(`wrote:${from}`));
+  if (wrote?.loc === from) {
+    if (await putDoc({ key: `wrote:${to}`, content: wrote.print, version: to })) await deleteDocs(`wrote:${from}`);
+  } else await deleteDocs(`wrote:${to}`);
+  // Read and moved in one transaction: never over a print written meanwhile (e.g. by a save's noteFile).
+  if (pid) {
+    await updateDoc(`synced:${pid}`, (old) => {
+      const synced = readPrint(old);
+      if (!old || synced?.loc !== from) throw new Error('not taken here'); // aborts: nothing written
+      return { ...old, content: synced.print, version: to };
+    });
+  }
+}
+
 /** The outbox could not store a Drive save (IndexedDB full / unavailable). */
 class DeviceStorageError extends Error {
   constructor(msg = 'úložiště v zařízení je plné nebo nedostupné') {
@@ -961,6 +984,15 @@ export class ProjectStore {
   private saving: Promise<boolean> | null = null;
   private again = false;
   pending = false;
+  /**
+   * Changes marked so far (#114): a save clears `pending` only when none came after it took its
+   * content – a change made while the file is written stays unsaved until it is written too.
+   */
+  private edits = 0;
+  private markPending() {
+    this.pending = true;
+    this.edits++;
+  }
   savedAt = 0;
   error: string | null = null;
 
@@ -1191,6 +1223,7 @@ export class ProjectStore {
     this.name = name;
     this.pending = false;
     this.error = null;
+    this.copyFailTold = false;
     this.savedAt = loc.kind === 'memory' ? 0 : Date.now();
     this.driveAccount = loc.kind === 'drive' ? currentAccount() : null;
     if (prevKey !== nextKey) {
@@ -1270,7 +1303,7 @@ export class ProjectStore {
   changed(delayMs = AUTOSAVE_DELAY) {
     // Locked by the account only: what was typed is still saved (retried) under the project's account (G4 C7).
     if (!this.autosaves || this.lockReadOnly || (this.accountLocked && !this.driveAccount)) return;
-    this.pending = true;
+    this.markPending();
     this.quietMs = this.timer ? Math.min(this.quietMs, delayMs) : delayMs;
     clearTimeout(this.timer);
     this.timer = window.setTimeout(() => {
@@ -1297,6 +1330,8 @@ export class ProjectStore {
     this.saving = (async () => {
       this.host.changed();
       const loc = this.loc;
+      // Taken together with the content (same synchronous step): a later change is not in this write.
+      const at = this.edits;
       try {
         const p = this.host.project();
         p.rev = { updatedAt: Date.now(), version: (p.rev?.version ?? 0) + 1 };
@@ -1318,7 +1353,8 @@ export class ProjectStore {
         }
         // Another project may have been opened meanwhile: its state is not this save's.
         if (this.loc === loc) {
-          this.pending = false;
+          // A change made during this write stays unsaved: its own timer (or the next save) writes it (#114).
+          if (this.edits === at) this.pending = false;
           this.savedAt = Date.now();
           this.error = null;
           this.storageRetries = 0;
@@ -1371,6 +1407,9 @@ export class ProjectStore {
   /** Damaged contents already offered for replacing (asked once each, #27). */
   private damagedAsked = new Set<string>();
 
+  /** A failed conflict copy of this project was told (#118): not again until one is kept or another project is opened. */
+  private copyFailTold = false;
+
   /** Tells the host about a damaged project file once per content; offered for replacing only when a good earlier version is known here. */
   private async offerDamaged(d: FileDamaged) {
     const key = damagedKey(d);
@@ -1405,8 +1444,10 @@ export class ProjectStore {
     const lk = `local:${dir}/${file}`;
     const key = `base:${lk}`;
     // Not done (busy, gone, failed): offered again with the next save – never left without a way back.
+    let at = this.edits;
     const r = await this.localIo(dir, file, async () => {
       if (!this.autosaves || this.locked) return { kind: 'stale' } as const;
+      at = this.edits;
       const snapshot = this.host.project();
       snapshot.rev = { updatedAt: Date.now(), version: (snapshot.rev?.version ?? 0) + 1 };
       this.host.setRev(snapshot.rev);
@@ -1488,7 +1529,7 @@ export class ProjectStore {
     if (r.kind === 'replaced') {
       this.fileWritten(loc, r.text);
       if (this.loc === loc) {
-        this.pending = false;
+        if (this.edits === at) this.pending = false; // a change made meanwhile stays unsaved (#114)
         this.savedAt = Date.now();
         this.error = null;
         this.host.changed();
@@ -1694,7 +1735,16 @@ export class ProjectStore {
    */
   private async keepFileCopy(path: string, p: Project, made: MergeConflict[], why?: string): Promise<boolean> {
     const kept = this.host.saveConflictCopy ? await this.host.saveConflictCopy(p, why) : false;
+    if (typeof kept === 'object' && 'error' in kept) {
+      // Retried with each save (15 s … 5 min while it fails): said once, not with every try (#118).
+      if (!this.copyFailTold) {
+        this.copyFailTold = true;
+        void notify(`Konfliktní kopii se nepodařilo uložit.\n${kept.error}`);
+      }
+      return false;
+    }
     if (!kept) return false;
+    this.copyFailTold = false;
     if (typeof kept === 'object') {
       const rec = fileCopyConflict(path, kept.name, kept.content, authorTag());
       made.push(rec);
@@ -1843,7 +1893,7 @@ export class ProjectStore {
         if (quiet) void noteCopiesSeen(report?.copies ?? []);
         // Save what is shown now (merged + typed meanwhile): it replaces any snapshot from before the
         // merge still queued, which would otherwise be uploaded over the merge (D-037, K0).
-        this.pending = true;
+        this.markPending();
         void this.saveCurrent(() => this.loc.kind === 'drive' && this.loc.fileId === fileId);
         if (!quiet) this.notice('drive', (report?.total ?? 0) + (more?.total ?? 0), (report?.deviceOnly.length ?? 0) + (more?.deviceOnly.length ?? 0), ProjectStore.detail(report, more));
       }
@@ -2476,6 +2526,8 @@ export class ProjectStore {
     if (mine) this.bases.set(`local:${nl.dir}/${nl.file}`, mine);
     if (oldBase) await putDoc({ ...oldBase, key: `base:local:${nl.dir}/${nl.file}` });
     await deleteDocs(`base:local:${loc.dir}/${loc.file}`);
+    // … and so do the owner's sync prints (F6b): where the file really is now, also after a half rename.
+    await movePrints(locKeyOf(loc)!, locKeyOf(nl)!, this.host.project().share?.pid).catch(() => undefined);
     this.moves.set(locKeyOf(loc)!, { loc: nl, name });
     // Still under the lock: the other windows with this project follow it before anything is written there.
     this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name, from: `${loc.dir}/${loc.file}` });

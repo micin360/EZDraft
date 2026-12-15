@@ -60,8 +60,11 @@ export interface CloudHost {
    * loaded.
    */
   keepUnsaved(p: Project, title: string, replace: boolean): void;
-  /** Keeps a version that can't be merged automatically as a separate project; true = really kept. */
-  saveConflictCopy(p: Project, why?: string): Promise<boolean>;
+  /**
+   * Keeps a version that can't be merged automatically as a separate project; true = really kept.
+   * Not kept: false, or why (not told by the host – the controller says it once, #33).
+   */
+  saveConflictCopy(p: Project, why?: string): Promise<boolean | { error: string }>;
   /** Key of the open project's location (`local:<path>`, `drive:<id>`); none in memory (F6b). */
   locKey(): string | null;
   /** What is in the location as far as this window knows (last read / written); none if unknown (F6b). */
@@ -97,6 +100,9 @@ const SHARED_PID = /^[A-Za-z0-9_-]{1,100}$/;
 
 /** Why the owner's file was kept as a conflict copy (F6b). */
 const BOTH_CHANGED = 'Vaše verze ze souboru projektu se liší od sdílené kopie – od poslední synchronizace se změnily obě, nebo soubor pochází z jiného zařízení či zálohy – a nešla automaticky spojit.';
+/** The own version could not be kept as a conflict copy: one message with why (#33). */
+const copyFailed = (r: boolean | { error: string }) =>
+  new Error(`Vaši verzi se nepodařilo uložit jako konfliktní kopii, proto se sdílená verze nezobrazila. Soubor projektu zůstal beze změny.${typeof r === 'object' && r.error ? `\nDůvod: ${r.error}` : ''}`);
 
 /** The "canvas unknown" marks of a project stored on this device (missing / unreadable = none). */
 async function readCanvasMarks(pid: string): Promise<Set<CanvasCollection>> {
@@ -862,7 +868,8 @@ export class CloudController {
           if (d === 'copy' || d === 'replay') {
             // The own version as it is now: the open project may change in place while the copy is saved.
             const own = JSON.parse(JSON.stringify(file)) as Project;
-            const kept = await this.host.saveConflictCopy(file, BOTH_CHANGED);
+            const r = await this.host.saveConflictCopy(file, BOTH_CHANGED);
+            const kept = r === true;
             copied = kept;
             if (!live()) return this.stale(s);
             // The own version could not be kept: never show (and then save) the shared state over it –
@@ -872,7 +879,7 @@ export class CloudController {
               dropCopy = true;
               // Collaborators' changes may already be shown (read during the opening): show the own version again.
               if (!sameShared(this.host.project(), own)) this.host.applyRemote(own);
-              throw new Error('Vaši verzi se nepodařilo uložit jako konfliktní kopii, proto se sdílená verze nezobrazila. Soubor projektu zůstal beze změny.');
+              throw copyFailed(r);
             }
           }
           // Collaborators' changes may have arrived (and been shown) while the copy was being saved:
@@ -898,7 +905,13 @@ export class CloudController {
       // Records only the open project had (a conflict copy, K1c; the file's list) go to collaborators now.
       if ((copied || own) && this.session === s && this.canSend) s.pushData(this.host.project());
       // Collaborators' changes shown during the opening: now the file follows them (D-034).
-      if (this.unsavedRemote && this.session === s) this.host.fileChanged();
+      if ((this.unsavedRemote || copied) && this.session === s) {
+        this.host.fileChanged(); // unsaved until written: saved with the next change or before a switch / closing
+        // The file still holds the version kept as a copy: saved at once, or an opening before the
+        // autosave (a closed tab, a crash) would copy it again (#33, D-095). With canvas collections to
+        // fill, canvasSynced below saves at once.
+        if (copied && !keepCanvas.size) void this.saveAfterCopy(s, pid).catch(() => undefined);
+      }
       this.unsavedRemote = false;
       // The file as opened may already be the shared state: remembered as synchronised (F6b).
       const cf = own && this.session === s ? this.host.currentFile() : null;
@@ -980,6 +993,16 @@ export class CloudController {
   }
 
   /**
+   * The own version was kept as a conflict copy and the shared state is shown: the file is saved at
+   * once (#33, D-095) – same session and project, still allowed to follow the shared state (D-031 –
+   * D-033), checked right before saving. The save remembers the file as synchronised (noteFile).
+   */
+  private async saveAfterCopy(s: CollabSession, pid: string) {
+    const still = () => this.session === s && this.canSend && this.host.project().share?.pid === pid;
+    if (still()) await this.host.saveCurrent(still);
+  }
+
+  /**
    * The open project shows the complete shared canvas: once it is saved to the file, the marks are
    * not needed any more. Not saved (error, no location) -> the marks stay (safe direction). Nothing
    * saved and nothing cleared when the session or project changed or the project was loaded again.
@@ -990,8 +1013,9 @@ export class CloudController {
    */
   private async canvasSynced(s: CollabSession, pid: string, gen: number) {
     // Same session and project, not loaded again meanwhile – checked before saving (never write this
-    // project into another one's location while that one is being opened) and again after.
-    const still = () => this.session === s && this.host.project().share?.pid === pid && (this.markGen.get(pid) ?? 0) === gen;
+    // project into another one's location while that one is being opened) and again after. Never in
+    // the safe mode (D-031): the shown state may be partly applied – the marks then stay (#118).
+    const still = () => this.session === s && this.canSend && this.host.project().share?.pid === pid && (this.markGen.get(pid) ?? 0) === gen;
     await this.markIO;
     if (!still() || !(await this.host.saveCurrent(still)) || !still()) return;
     this.canvasUnknown.delete(pid);
@@ -1029,16 +1053,16 @@ export class CloudController {
       // as it is now (the open project may change in place meanwhile).
       const own = JSON.parse(JSON.stringify(file)) as Project;
       this.host.setReadOnly(true);
-      let kept: boolean;
+      let r: boolean | { error: string } = false;
       try {
-        kept = await this.host.saveConflictCopy(file, BOTH_CHANGED);
+        r = await this.host.saveConflictCopy(file, BOTH_CHANGED);
       } finally {
         if (this.session === s) this.host.setReadOnly(s.role === 'viewer' || this.remoteApplyFailed);
       }
       if (!live()) return 'stale';
-      if (!kept) {
+      if (r !== true) {
         if (!sameShared(this.host.project(), own)) this.host.applyRemote(own);
-        throw new Error('Vaši verzi se nepodařilo uložit jako konfliktní kopii, proto se sdílená verze nezobrazila. Soubor projektu zůstal beze změny.');
+        throw copyFailed(r);
       }
       this.applyRemote(s.read(this.host.project()));
       return 'copied';
