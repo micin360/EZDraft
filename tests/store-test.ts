@@ -4497,6 +4497,29 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       w.st.set({ kind: 'memory' }, 'x');
       w.q.retire();
     }
+    {
+      // An older own save (not among the few kept whole, known by its hash) queued again: known – nothing merged
+      const id = 'd117k';
+      const { d, io } = fakeDrive(baseS, '1', id);
+      const w = windowFor(id, io, base);
+      connectivity.report(true);
+      await w.st.openDrive(id, 'Sloučení');
+      connectivity.report(false);
+      let first = '';
+      for (const t of ['p1', 'p2', 'p3', 'p4', 'p5', 'p6']) {
+        w.shown = add(w.shown, t);
+        await w.st.save();
+        if (!first) first = (await outbox(id))[0];
+      }
+      await deliverAll(w.q, id);
+      await w.q.enqueue('drive-save', id, first, true, 'uT'); // e.g. a lost save queued again
+      w.shown = add(w.shown, 'p7');
+      await w.st.save();
+      await deliverAll(w.q, id);
+      eq('#117 an older own save queued again is known by its hash – nothing merged, all on Drive', [w.applied, has(d.content, 'p7'), has(d.content, 'p6')], [0, true, true]);
+      w.st.set({ kind: 'memory' }, 'x');
+      w.q.retire();
+    }
     /**
      * Another window's save (no locks) made from what this window opened, after this window saved more:
      * merged against the version it came from – this window's block w kept (never taken for removed there).
@@ -4556,6 +4579,33 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     st2.set({ kind: 'memory' }, 'x');
     q.retire();
     await q.discard('drive-save', id);
+  }
+
+  // ---- point 6c: a conflict copy is named after the project as this device knows it (not the script's title inside)
+  {
+    const names: string[] = [];
+    const remoteP = projectNamed('Titul na Disku', 'Jiná.');
+    const io6 = {
+      version: async () => '3',
+      read: async () => JSON.stringify(add(remoteP, 'c36')),
+      upload: async () => ({ version: '4' }),
+      copy: async (n: string) => {
+        names.push(n);
+        return { name: n };
+      },
+      open: async () => ({ file: { name: 'Film.aidraft.json', modifiedTime: new Date().toISOString(), version: '1' }, content: JSON.stringify(projectNamed('Pracovní titul', 'Začátek.')), folderId: null }),
+    };
+    let shown6: Project = newProject();
+    const st6 = new ProjectStore({ project: () => shown6, changed() {}, setRev() {}, applyMerged(_s, m) { shown6 = m; } }, io6);
+    connectivity.report(true);
+    await st6.openDrive('d36', 'Film');
+    connectivity.report(false);
+    st6.set({ kind: 'memory' }, 'x');
+    const mine6 = JSON.stringify(add(projectNamed('Pracovní titul', 'Moje.'), 'k36'));
+    await db.docs.delete('base:drive:uT:d36'); // no base: Drive's version kept as a copy
+    await deliverDriveSnapshot('d36', mine6, io6);
+    await deliverDriveSnapshot('d37', mine6, io6); // a file never opened here: the title, as before
+    eq('#34 6c: the copy is named after the project as opened here (Film), else after the title inside', [names[0]?.startsWith('Film (konflikt'), names[1]?.startsWith('Titul na Disku (konflikt')], [true, true]);
   }
 
   // ---- point 6a: a conflict copy tried again takes the folder of an unfinished earlier attempt over

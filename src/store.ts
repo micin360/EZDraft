@@ -310,6 +310,15 @@ export type DiscardResult = 'discarded' | 'changed' | 'repaired' | 'elsewhere' |
 export type DroppedVersion = { key: string; fileId: string; title: string; at: number };
 const droppedPrefix = (uid: string) => `dropped:drive:${uid}:`;
 const titleOf = (content: string, fallback: string) => tryParse(content)?.meta?.title || fallback;
+
+/**
+ * The names of Drive projects as this device knows them (opened, created or renamed here – #34 6c): a
+ * conflict copy is named after the project as the user sees it in the list, not after the script's title
+ * inside it (which may differ or be empty). In memory; unknown = the title, as before.
+ */
+const driveNames = new Map<string, string>();
+/** What a conflict copy of a Drive file is named after (#34 6c). */
+const copyTitle = (fileId: string, p: Project | null | undefined) => driveNames.get(fileId) || p?.meta?.title || 'Projekt';
 /** The account for dropping: earlier versions' data only when it already took them over (never claimed by a discard, D-080). */
 async function dropAcc(fileId: string, uid: string): Promise<DriveAcc> {
   return { uid, legacy: (await db.docs.get(legacyDriveClaimKey(fileId)))?.content === uid };
@@ -627,12 +636,7 @@ async function makeCopy(io: DriveIO, fileId: string, name: string, content: stri
 async function keepOverflowCopy(fileId: string, remote: string, remoteVersion: string, io: DriveIO): Promise<MergeConflict | undefined> {
   const made = `${fileId}@${remoteVersion}`;
   if (conflictCopies.has(made)) return undefined;
-  let title = 'Projekt';
-  try {
-    title = parse(remote).meta.title || title;
-  } catch {
-    /* kept as it is */
-  }
+  const title = copyTitle(fileId, tryParse(remote));
   let name = sanitizeName(`${title} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
   const got = await makeCopy(io, fileId, name, withoutShare(remote), remoteVersion ? made : undefined);
   // A retry finds the copy an earlier attempt made (D-082): its name is the one on Drive.
@@ -688,7 +692,7 @@ async function keepRemoteAsCopy(fileId: string, content: string, remoteVersion: 
   const made = `${fileId}@${remoteVersion}`;
   let madeNote: MergeConflict | undefined;
   if (remote !== content && remote.trim() && !(rp && sameWork(rp, parse(content))) && !conflictCopies.has(made)) {
-    let title = sanitizeName(`${rp?.meta?.title || 'Projekt'} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
+    let title = sanitizeName(`${copyTitle(fileId, rp)} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
     const got = await makeCopy(io, fileId, title, rp ? withoutShare(remote) : remote, remoteVersion ? made : undefined);
     // A retry finds the copy an earlier attempt made (D-082): its name is the one on Drive.
     title = copyName(got, title);
@@ -792,6 +796,24 @@ type DriveRead = { fileId: string; content: string; folderId: string | null; nam
 
 /** What a Drive project's content in a window already holds (#117): see ProjectStore.syncs. */
 type DriveSync = { last: string; seen: string[]; bases: string[]; opened?: string };
+/**
+ * Hashes of the last contents hashed (#117): a save compares the same few contents again and again – the
+ * hash of a large project (a few ms per MB) is computed once.
+ */
+const hashes = new Map<string, string>();
+function hashOf(content: string): string {
+  let h = hashes.get(content);
+  if (h === undefined) {
+    h = valueHash(content);
+    if (hashes.size >= 8) hashes.delete(hashes.keys().next().value!);
+    hashes.set(content, h);
+  }
+  return h;
+}
+/** A content is in a window's record (#117): one of the versions kept whole first (the usual case), else by hash. */
+function isKnown(r: DriveSync, content: unknown): boolean {
+  return typeof content === 'string' && (content === r.opened || r.bases.includes(content) || r.seen.includes(hashOf(content)));
+}
 /** What a save knew of the device when it took its content: the window's record, else the content it last queued. */
 type Known = { rec: DriveSync | null; plain: string | null };
 /** How many device contents a window remembers knowing per Drive project (#117), as hashes – what it opened besides. */
@@ -1561,7 +1583,7 @@ export class ProjectStore {
     const uniq = <T>(xs: T[]) => xs.filter((x, i) => xs.indexOf(x) === i);
     this.syncs.set(k, {
       last: o.keepLast && prev ? prev.last : content,
-      seen: uniq([...add.map(valueHash), ...(prev?.seen ?? [])]).slice(0, KNOWN_MAX),
+      seen: uniq([...add.map(hashOf), ...(prev?.seen ?? [])]).slice(0, KNOWN_MAX),
       bases: uniq([...add, ...(prev?.bases ?? [])]).slice(0, BASES_MAX),
       opened: o.fresh ? content : prev?.opened,
     });
@@ -1570,7 +1592,7 @@ export class ProjectStore {
   /** The window knows this content of the Drive project (#117); no record = as before (known). */
   private knows(fileId: string, uid: string, content: unknown): boolean {
     const r = this.syncs.get(`${uid}:${fileId}`);
-    return !r || (typeof content === 'string' && (content === r.opened || r.seen.includes(valueHash(content))));
+    return !r || isKnown(r, content);
   }
 
   /**
@@ -1640,7 +1662,7 @@ export class ProjectStore {
     if (head.now === undefined || head.now === content) return true;
     // Known to this window (#117); no record (bound without being opened here): as before, only a queued item is checked.
     const r = known.rec;
-    if (r) return typeof head.now === 'string' && (head.now === r.opened || r.seen.includes(valueHash(head.now)));
+    if (r) return isKnown(r, head.now);
     return !head.queued || head.now === known.plain;
   }
 
@@ -2637,6 +2659,7 @@ export class ProjectStore {
       throw new StaleOpen();
     }
     this.set({ kind: 'drive', fileId: r.file.id, folderId: r.folderId }, r.name);
+    driveNames.set(r.file.id, r.name);
     this.know(r.file.id, uid, content, { fresh: true });
     this.loadedFor(r.file.id, true);
   }
@@ -2694,6 +2717,7 @@ export class ProjectStore {
     // Another account signed in while it was read: its rows are not this one's (D-080).
     if (currentAccount() !== r.uid) throw new StaleOpen();
     this.set({ kind: 'drive', fileId: r.fileId, folderId: r.folderId }, r.name);
+    driveNames.set(r.fileId, r.name);
     if (r.savedAt !== null) this.savedAt = r.savedAt;
     // Shown now: what is on the device then is this window's to replace (D-095, #117).
     this.know(r.fileId, r.uid, r.content, { fresh: true, also: [r.head] });
@@ -2837,6 +2861,7 @@ export class ProjectStore {
       }
     } else if (loc.kind === 'drive') {
       await renameDriveProject(loc.fileId, loc.folderId, name);
+      driveNames.set(loc.fileId, name);
     }
     this.name = name;
     this.host.changed();
