@@ -242,13 +242,27 @@ export class ProjectsHub {
     const t = h('strong', 'hub-title', d.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || d);
     t.id = id;
     const b = btn('btn', 'Potvrdit přístup', `Potvrdit přístup ke složce ${d}`);
+    const say = h('p', 'small hub-locked-msg hub-dl-msg');
+    say.setAttribute('role', 'status');
     b.addEventListener('click', async () => {
       b.disabled = true;
       const ok = await this.host.confirmFolder!(d).catch(() => false);
       b.disabled = false;
-      if (ok) void this.reload();
+      if (!ok) {
+        say.textContent = 'Přístup se nepotvrdil – zkuste to znovu.';
+        b.focus();
+        return;
+      }
+      await this.reload();
+      this.body.querySelector<HTMLElement>('.hub-tools .hub-search')?.focus();
     });
-    card.append(t, h('span', 'muted small hub-path', `${d} · po spuštění aplikace je potřeba k této složce jednou potvrdit přístup`), b);
+    card.append(
+      t,
+      h('span', 'muted small hub-path', d),
+      h('span', 'small', 'Složka je mimo Dokumenty, Plochu a Stažené soubory. Potvrďte k ní přístup, aby se ukázaly její projekty.'),
+      b,
+      say,
+    );
     return card;
   }
 
@@ -896,10 +910,10 @@ export class ProjectsHub {
     head.id = 'hub-dcopy-h';
     const web = this.host.isDesktop()
       ? ''
-      : ' Safari a další prohlížeče mohou data stránky smazat, když ji delší dobu neotevřete (Safari po 7 dnech) – kopie, které chcete mít, si stáhněte.';
+      : ' Prohlížeče mohou data stránky smazat, když ji delší dobu neotevřete (Safari po 7 dnech) – důležité kopie si stáhněte.';
     sec.append(
       head,
-      h('p', 'muted small hub-recovery-lead', `Verze, které se při slučování nevešly do projektu. Jsou jen v tomto zařízení, dokud je nezahodíte.${web}`),
+      h('p', 'muted small hub-recovery-lead', `Druhé verze, které se při slučování nedaly převzít do projektu. Jsou jen v tomto zařízení, dokud je nezahodíte.${web}`),
     );
     const grid = h('div', 'hub-grid');
     grid.append(...this.devCopies.map((d) => this.deviceCard(d)));
@@ -911,7 +925,8 @@ export class ProjectsHub {
     const id = devId(d);
     const image = d.kind === 'image';
     const what = !image ? 'kopie projektu' : d.role === 'mine' ? 'původní obrázek' : 'druhá verze obrázku';
-    const name = d.title || 'Bez názvu';
+    // An image's project may have no name: then at least what it is (G4 UI 2.11).
+    const name = d.title || (image ? 'Obrázek z projektu bez názvu' : 'Bez názvu');
     const card = h('article', 'hub-card hub-backup');
     card.setAttribute('aria-labelledby', id);
     const body = h('div', 'hub-backup-body');
@@ -953,7 +968,7 @@ export class ProjectsHub {
         () =>
           void this.recoveryAction(id, async () => {
             const r = await this.host.deleteDeviceCopy(d.key, d.updatedAt);
-            if (r !== 'deleted') this.backupMsg.set(id, DELETE_MSG[r]);
+            this.backupMsg.set(id, r === 'deleted' ? `Zahozeno: ${what} – ${name}.` : DELETE_MSG[r]);
           }),
       ),
     );
@@ -967,7 +982,6 @@ export class ProjectsHub {
     const shown = body.querySelector('.hub-dthumb, .hub-dthumb-missing');
     if (shown) {
       shown.remove();
-      b.textContent = 'Náhled';
       b.setAttribute('aria-expanded', 'false');
       return;
     }
@@ -979,8 +993,11 @@ export class ProjectsHub {
       img.decoding = 'async';
       img.src = value;
       body.append(img);
-    } else body.append(h('p', 'small hub-dthumb-missing', value === null ? 'Uložená verze už tu není.' : 'Obrázek nejde zobrazit (není to podporovaný obrázek).'));
-    b.textContent = 'Skrýt náhled';
+    } else {
+      const miss = h('p', 'small hub-dthumb-missing', value === null ? 'Uložená verze už tu není.' : 'Obrázek nejde zobrazit (není to podporovaný obrázek).');
+      miss.setAttribute('role', 'status');
+      body.append(miss);
+    }
     b.setAttribute('aria-expanded', 'true');
   }
 

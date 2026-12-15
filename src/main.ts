@@ -383,6 +383,8 @@ function renderNotice(n: Notice) {
   dl.textContent = 'Stáhnout kopii';
   const show = $('#notice-show');
   show.hidden = n.conflicts === 0 && !n.download;
+  // Only a copy (no conflicts): it is shown in the list, not "conflicts" (G4 UI 2.17).
+  show.textContent = n.conflicts ? 'Zobrazit konflikty' : 'Zobrazit v seznamu';
   // One main action per bar: the download when there is one.
   show.classList.toggle('primary', !n.download);
   $('#notice').hidden = false;

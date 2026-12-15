@@ -282,7 +282,12 @@ export class ConflictPanel {
         }
       if (gen !== this.generation || this.devFor !== key) return;
       this.dev = m;
-      if (this.isOpen) this.render();
+      if (!this.isOpen) return;
+      // Drawn again when the rows arrive: the focus stays where it was in the list (G4 UI 2.5).
+      const items = () => [...this.list.querySelectorAll<HTMLElement>(':scope > li:not(.cf-undo)')];
+      const at = this.list.contains(document.activeElement) ? items().findIndex((li) => li.contains(document.activeElement)) : -1;
+      this.render();
+      if (at >= 0) this.keepFocus(at);
     })();
   }
 
@@ -513,16 +518,22 @@ export class ConflictPanel {
     const host = this.host.device;
     if (!host || !rows.length) return null;
     const acts = h('div', 'cf-actions cf-device');
-    const say = (m: string) => (this.live.textContent = m);
+    // Seen too (not only announced): a download that can't be prepared, a copy that is gone (G4 UI 2.1).
+    const msg = h('p', 'cf-note cf-dev-msg');
+    msg.setAttribute('role', 'status');
+    const say = (m: string) => (msg.textContent = m);
+    const place = this.placeOf(c);
     if (copyRow) {
       const b = h('button', 'btn', 'Stáhnout kopii');
       b.type = 'button';
+      b.setAttribute('aria-label', `Stáhnout kopii – ${place}`);
       armDownload(b, async () => {
         const content = await host.read(copyRow.key);
         return content === null ? 'Kopie už v tomto prohlížeči není.' : { name: `${copyRow.title}.aidraft.json`, content, filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
       }, say);
       const o = h('button', 'btn', 'Otevřít kopii');
       o.type = 'button';
+      o.setAttribute('aria-label', `Otevřít kopii – ${place}`);
       o.addEventListener('click', async () => {
         const why = await host.openCopy(copyRow.key);
         if (why) say(why);
@@ -534,6 +545,7 @@ export class ConflictPanel {
       const what = d.role === 'mine' ? 'původní obrázek' : 'druhou verzi';
       const b = h('button', 'btn', d.role === 'mine' ? 'Stáhnout původní obrázek' : 'Stáhnout druhou verzi');
       b.type = 'button';
+      b.setAttribute('aria-label', `${b.textContent} – ${place}`);
       armDownload(b, async () => {
         const img = imageBlob(this.values.get(d.key) ?? (await host.read(d.key)));
         return img ? { name: `${d.title || 'obrázek'} – ${what}.${img.ext}`, content: img.blob, filter: { name: 'Obrázek', extensions: [img.ext] } } : 'Uložený obrázek nejde stáhnout (není to podporovaný obrázek).';
@@ -541,20 +553,30 @@ export class ConflictPanel {
       acts.append(b);
       // Removing only after the conflict is decided – while it is open, the stored version may be the only one.
       if (!ro && c.state === 'resolved') {
-        const x = h('button', 'btn', `Smazat uložen${d.role === 'mine' ? 'ý původní obrázek' : 'ou druhou verzi'} (${sizeLabel(d.size)})`);
+        const x = h('button', 'btn cf-discard', `Zahodit uložen${d.role === 'mine' ? 'ý původní obrázek' : 'ou druhou verzi'} (${sizeLabel(d.size)})`);
         x.type = 'button';
+        x.setAttribute('aria-label', `${x.textContent} – ${place}`);
         x.addEventListener('click', async () => {
           const gen = this.generation;
-          const ok = await this.host.confirm(`Smazat uložen${d.role === 'mine' ? 'ý původní obrázek' : 'ou druhou verzi obrázku'} z tohoto zařízení? Uvolní se ${sizeLabel(d.size)}. Obrázek v projektu se nezmění. Pokud jste si ${d.role === 'mine' ? 'ho' : 'ji'} nestáhli, nepůjde vrátit.`, 'Smazat');
+          const index = this.indexOf(c.id);
+          const ok = await this.host.confirm(`Zahodit uložen${d.role === 'mine' ? 'ý původní obrázek' : 'ou druhou verzi obrázku'} z tohoto zařízení? Uvolní se ${sizeLabel(d.size)}. Obrázek v projektu se nezmění. Pokud jste si ${d.role === 'mine' ? 'ho' : 'ji'} nestáhli, nepůjde vrátit.`, 'Zahodit');
           if (!ok || gen !== this.generation) return;
           const r = await host.remove(d.key, d.updatedAt);
-          say(r === 'deleted' ? `Uložený obrázek smazán, uvolněno ${sizeLabel(d.size)}.` : DELETE_MSG[r]);
+          // The list is rebuilt (this row goes away): told through the panel's live region, the focus kept in place.
+          this.live.textContent = r === 'deleted' ? `Uložený obrázek zahozen, uvolněno ${sizeLabel(d.size)}.` : DELETE_MSG[r];
           this.forgetDevice();
           this.refresh();
+          this.keepFocus(index);
         });
         acts.append(x);
       }
     }
-    return acts.childElementCount ? acts : null;
+    if (!acts.childElementCount) return null;
+    acts.append(msg);
+    return acts;
+  }
+
+  private placeOf(c: MergeConflict): string {
+    return placeLabel(this.host.project(), c);
   }
 }

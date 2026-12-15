@@ -2,7 +2,7 @@
 import './offline-setup';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { blobFor, downloadNow, REVOKE_MS, revokeLater, safeFileName, sizeLabel, withExtension } from '../src/fileio';
+import { ANCHOR_MS, armDownload, blobFor, downloadNow, REVOKE_MS, revokeLater, safeFileName, sizeLabel, withExtension } from '../src/fileio';
 import { checkImageDataUrl, imageBlob, MAX_IMAGE_BYTES, sniffImage } from '../src/imagedata';
 
 let fails = 0;
@@ -85,6 +85,59 @@ eq('blob types by extension', [blobFor('a.json', '{}').type, blobFor('a.csv', ''
   eq('download clicked synchronously with a safe name', clicks, ['_CON.json']);
   URL.createObjectURL = origCreate;
   URL.revokeObjectURL = origRevoke;
+  doc.document = had;
+}
+
+// ---------------------------------------------------------------- two-step download (G4 UI 2.7, 2.8)
+{
+  const doc = globalThis as unknown as { document?: unknown };
+  const had = doc.document;
+  let active: unknown = null;
+  doc.document = {
+    get activeElement() {
+      return active;
+    },
+    body: {},
+    createElement: () => {
+      const a: Record<string, unknown> = { className: '', setAttribute() {}, focus() { active = a; } };
+      return a;
+    },
+  };
+  const origCreate = URL.createObjectURL;
+  URL.createObjectURL = () => 'blob:z';
+  const timers: { f: () => void; ms: number }[] = [];
+  const origTimeout = window.setTimeout;
+  (window as unknown as { setTimeout: unknown }).setTimeout = (f: () => void, ms: number) => (timers.push({ f, ms }), 1);
+  let onClick: (() => Promise<void>) | null = null;
+  let shown: Record<string, unknown> | null = null;
+  const btn = {
+    className: 'btn',
+    disabled: false,
+    isConnected: true,
+    addEventListener: (_: string, f: () => Promise<void>) => void (onClick = f),
+    replaceWith(a: Record<string, unknown>) {
+      shown = a;
+      btn.isConnected = false;
+      a.isConnected = true;
+      a.replaceWith = (b: unknown) => {
+        a.isConnected = false;
+        shown = b as Record<string, unknown>;
+        btn.isConnected = true;
+      };
+    },
+    focus() {
+      active = btn;
+    },
+  };
+  const said: string[] = [];
+  armDownload(btn as never, async () => ({ name: 'a.aidraft.json', content: '{}' }), (m) => void said.push(m));
+  await onClick!();
+  eq('the prepared link looks like the button it replaced (not a second main action)', [shown!['className'], shown!['download'], active === shown], ['btn', 'a.aidraft.json', true]);
+  // Both the URL's release and the link's expiry run at ANCHOR_MS: all of them.
+  for (const t of timers.filter((t) => t.ms === ANCHOR_MS)) t.f();
+  eq('when the link expires the button comes back, focused, and it is said', [shown === (btn as unknown), active === (btn as unknown), /vypršel/.test(said.at(-1) ?? '')], [true, true, true]);
+  (window as unknown as { setTimeout: unknown }).setTimeout = origTimeout;
+  URL.createObjectURL = origCreate;
   doc.document = had;
 }
 

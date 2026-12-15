@@ -298,7 +298,23 @@ body.hub-open #app {
   margin: 0;
 }
 .hub-dl-msg:empty {
-  display: none;
+  /* Out of the layout but still in the accessibility tree: the first message is announced (G4 UI 2.2). */
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+/* A network folder whose access is not confirmed in this run (#115): needs an action, not a recovery. */
+.hub-locked {
+  border-left: 4px solid var(--notice);
+}
+.hub-locked .btn {
+  align-self: flex-start;
+  margin-top: auto;
+}
+.hub-locked-msg {
+  margin: 0;
 }
 /* A kept image version, shown on request (#35); never wider than the card. */
 .hub-dthumb {

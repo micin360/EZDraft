@@ -180,7 +180,22 @@
   min-height: var(--touch);
   text-decoration: none;
 }
-/* My version and the other one of an image side by side; under each other in a narrow panel (#35). */
+/* My version and the other one of an image side by side (two columns down to ~270 px, then under each other, #35). */
+.cf-discard {
+  border-style: dashed;
+}
+.cf-dev-msg {
+  flex-basis: 100%;
+  margin: 0;
+}
+/* Empty: out of the layout but still in the accessibility tree (the first message is announced). */
+.cf-dev-msg:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
 .cf-images {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
