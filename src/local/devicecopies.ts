@@ -287,6 +287,14 @@ export async function readDeviceCopy(key: string, viewer: string | null): Promis
 
 export type DeleteResult = 'deleted' | 'changed' | 'gone' | 'denied' | 'failed';
 
+/** What the user is told when nothing was removed (UI text shared by the conflict panel and the Hub). */
+export const DELETE_MSG: Record<Exclude<DeleteResult, 'deleted'>, string> = {
+  changed: 'Uložená verze se mezitím změnila – nic se nesmazalo.',
+  gone: 'Uložená verze už tu není.',
+  denied: 'Tuto uloženou verzi smazat nejde (patří jinému účtu).',
+  failed: 'Smazání se nepodařilo – zkuste to znovu.',
+};
+
 /**
  * Deletes a copy and its description in ONE transaction – only when it is still the row the user saw
  * (`at` = its updatedAt) and this account still sees it (an account changed in another window meanwhile).

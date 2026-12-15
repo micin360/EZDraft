@@ -13,7 +13,7 @@ import type { Block, Project } from '../types';
 import { CanvasCollection, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
 import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
-import { copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, legacyCopyKey, legacyShareKey, ownsLegacy, shareKey, updateDoc, type QueueItem } from '../local/db';
+import { copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, legacyCopyKey, legacyShareKey, ownsLegacy, requestPersistence, shareKey, updateDoc, type QueueItem } from '../local/db';
 import { NotReady, syncQueue, type QueueHandler } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { DOC_BYTES, UPDATE_BYTES } from './updatelog';
@@ -364,6 +364,8 @@ export class CollabSession {
       await db.docs.put({ key: goneKey(uid, pid), state: merged, info: { title, at: Date.now() }, updatedAt: Date.now() });
       state = merged;
     });
+    // Kept only in this device now: the browser asked not to evict it (#115).
+    if (state) requestPersistence();
     return state;
   }
 

@@ -31,7 +31,7 @@ import {
 import { DriveAuthError } from './cloud/auth';
 import { readPrint, workPrint } from './cloud/ownersync';
 import { authorTag, formatDate } from './identity';
-import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, updateDoc } from './local/db';
+import { currentAccount, db, deleteDocs, driveBaseKey, driveCacheKey, driveItem, getDoc, legacyDriveBaseKey, legacyDriveCacheKey, legacyDriveClaimKey, legacyOwner, onAccountChange, putDoc, requestPersistence, updateDoc } from './local/db';
 import { NotReady, Refused, SyncQueue, syncQueue } from './local/syncqueue';
 import type { QueueItem } from './local/db';
 import { putImageCopies } from './local/devicecopies';
@@ -2531,6 +2531,8 @@ export class ProjectStore {
     } catch {
       return 'storage';
     }
+    // Kept only in this device now: the browser asked not to evict it (#115).
+    if (res === 'discarded') requestPersistence();
     // The queue's state of the target (refusal, back-off) forgotten here; other windows on their next pass.
     if (res === 'discarded') await this.queue.discard('drive-save', fileId, () => false);
     return res;

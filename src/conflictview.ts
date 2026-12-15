@@ -8,7 +8,7 @@ import { bulkTargets, canDeleteConflict, currentImage, DEVICE_COPY_WHERE, marker
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { armDownload, sizeLabel } from './fileio';
 import { imageBlob, showableImage } from './imagedata';
-import type { DeleteResult, DeviceCopy } from './local/devicecopies';
+import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
 import type { MergeConflict, Project } from './types';
 
 /** Copies and image versions kept on this device (#115, #35), as the panel uses them. */
@@ -25,12 +25,6 @@ export interface DevicePanelHost {
   useOther(id: string, dev: DeviceOther): Promise<string | null>;
 }
 
-const REMOVE_MSG: Record<Exclude<DeleteResult, 'deleted'>, string> = {
-  changed: 'Uložená verze se mezitím změnila – nic se nesmazalo.',
-  gone: 'Uložená verze už tu není.',
-  denied: 'Tuto uloženou verzi smazat nejde (patří jinému účtu).',
-  failed: 'Smazání se nepodařilo – zkuste to znovu.',
-};
 
 export interface ConflictPanelHost {
   panel: HTMLElement;
@@ -554,7 +548,7 @@ export class ConflictPanel {
           const ok = await this.host.confirm(`Smazat uložen${d.role === 'mine' ? 'ý původní obrázek' : 'ou druhou verzi obrázku'} z tohoto zařízení? Uvolní se ${sizeLabel(d.size)}. Obrázek v projektu se nezmění. Pokud jste si ${d.role === 'mine' ? 'ho' : 'ji'} nestáhli, nepůjde vrátit.`, 'Smazat');
           if (!ok || gen !== this.generation) return;
           const r = await host.remove(d.key, d.updatedAt);
-          say(r === 'deleted' ? `Uložený obrázek smazán, uvolněno ${sizeLabel(d.size)}.` : REMOVE_MSG[r]);
+          say(r === 'deleted' ? `Uložený obrázek smazán, uvolněno ${sizeLabel(d.size)}.` : DELETE_MSG[r]);
           this.forgetDevice();
           this.refresh();
         });

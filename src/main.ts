@@ -19,8 +19,8 @@ import { toFountain } from './fountain';
 import { authorTag } from './identity';
 import { openSettings } from './settingsview';
 import { currentAccount } from './local/db';
-import { addProjectCopy, copiesForRecords, deleteDeviceCopy, putImageCopies, readDeviceCopy } from './local/devicecopies';
-import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, setWindowTitle, writeText } from './fileio';
+import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
+import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NoticeQueue, sticky, type Notice } from './notices';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
@@ -960,7 +960,7 @@ const hub = new ProjectsHub({
     }
     return openAsUnsaved(u.content, u.title);
   },
-  downloadUnsent: (u) => downloadContent(u.content, `${u.title} (neodesláno)`),
+  downloadUnsent: async (u) => projectFile(u.content, `${u.title} (neodesláno)`),
   discardUnsent: (u) => discardUnsent(u),
   droppedVersions: () => store.listDropped(),
   openDropped: async (d) => {
@@ -969,9 +969,13 @@ const hub = new ProjectsHub({
   },
   downloadDropped: async (d) => {
     const c = await store.droppedContent(d.key);
-    return c === null ? 'Zahozené změny už tu nejsou (smazalo je jiné okno).' : downloadContent(c, `${d.title} (zahozeno)`);
+    return c === null ? 'Zahozené změny už tu nejsou (smazalo je jiné okno).' : projectFile(c, `${d.title} (zahozeno)`);
   },
   deleteDropped: (d) => store.deleteDropped(d.key, d.at),
+  deviceCopies: () => listDeviceCopies(currentAccount()),
+  readDeviceCopy: async (key) => (await readDeviceCopy(key, currentAccount()))?.content ?? null,
+  openDeviceCopy: (key) => openDeviceCopy(key),
+  deleteDeviceCopy: (key, at) => deleteDeviceCopy(key, at, currentAccount()),
 });
 
 /** The project bound here is the damaged Drive file (#78): kept open, unsaved (asked before it is closed). */
@@ -1022,13 +1026,9 @@ async function openAsUnsaved(content: string, title: string): Promise<string | n
   return null;
 }
 
-async function downloadContent(content: string, title: string): Promise<string | null> {
-  try {
-    await saveTextFile(`${sanitizeName(title)}.aidraft.json`, content, { name: 'Projekt AIDraft (.json)', extensions: ['json'] });
-    return null;
-  } catch (e) {
-    return `Soubor se nepodařilo uložit: ${errMsg(e)}`;
-  }
+/** A project's content as a file to save (Hub „Stáhnout“, two steps – #115). */
+function projectFile(content: string, title: string): Prepared {
+  return { name: `${sanitizeName(title)}.aidraft.json`, content, filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
 }
 
 const DISCARD_MSG: Record<Exclude<DiscardResult, 'discarded' | 'open'>, string> = {
@@ -1313,16 +1313,10 @@ async function restoreBackup(id: string): Promise<string | null> {
 }
 
 /** Hub: „Stáhnout“ – the backup's project as a file; the backup stays. */
-async function downloadBackup(id: string): Promise<string | null> {
+async function downloadBackup(id: string): Promise<Prepared | string> {
   const data = backups.read(id);
   if (!data) return 'Tuto zálohu už obnovilo nebo zahodilo jiné okno.';
-  const title = sanitizeName(describeBackup(id, data).title || 'Bez názvu');
-  try {
-    await saveTextFile(`${title} (záloha).aidraft.json`, JSON.stringify(data.project, null, 2), { name: 'Projekt AIDraft (.json)', extensions: ['json'] });
-    return null;
-  } catch (e) {
-    return `Zálohu se nepodařilo uložit do souboru: ${errMsg(e)}`;
-  }
+  return projectFile(JSON.stringify(data.project, null, 2), `${describeBackup(id, data).title || 'Bez názvu'} (záloha)`);
 }
 
 // ------------------------------------------------------------------ project / files

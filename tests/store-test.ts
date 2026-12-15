@@ -1643,7 +1643,13 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     for (let k = 0; k < 2; k++) await syncQueue.flush();
     const u3 = (await qz.unsentDamaged()).find((x) => x.fileId === F)!;
     const before = Date.now();
+    // Kept only in this device afterwards: the browser is asked to keep its storage (#115).
+    let asked = 0;
+    Object.defineProperty(globalThis.navigator, 'storage', { configurable: true, value: { persisted: async () => (asked++, false), persist: async () => true } });
+    (await import('../src/local/db')).resetPersistenceForTests();
     eq('#78 discard: dropped', await qz.discardDamaged(u3.token), 'discarded');
+    eq('#115 discard: persistent storage asked for once', asked, 1);
+    Object.defineProperty(globalThis.navigator, 'storage', { configurable: true, value: undefined });
     eq('#78 discard: the refusal gone although another account’s items of the file wait', (qst as unknown as { refused: unknown }).refused, null);
     const dropped = (await qz.listDropped()).filter((d) => d.fileId === F);
     eq('#78 discard: my items gone, the other account’s stay, copy = base, base kept, no sent note, the version kept', [

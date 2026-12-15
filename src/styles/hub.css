@@ -288,6 +288,30 @@ body.hub-open #app {
   min-height: 44px;
   min-width: 44px;
 }
+/* The prepared download link (two-step „Stáhnout“, #115) looks like the button it replaced. */
+.hub-backup-actions a.btn {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+.hub-dl-msg {
+  margin: 0;
+}
+.hub-dl-msg:empty {
+  display: none;
+}
+/* A kept image version, shown on request (#35); never wider than the card. */
+.hub-dthumb {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  object-fit: contain;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-panel);
+}
+.hub-dthumb-missing {
+  margin: 0;
+}
 .hub-backup .btn:not(.primary) {
   background: var(--ui-panel);
   color: var(--ui-text);
