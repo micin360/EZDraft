@@ -37,7 +37,7 @@ import type { QueueItem } from './local/db';
 import { putImageCopies } from './local/devicecopies';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
-import { FileForbidden, FORBIDDEN_MSG, isForbidden } from './local/access';
+import { FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
 import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 
@@ -1423,6 +1423,7 @@ export class ProjectStore {
     this.pending = false;
     this.error = null;
     this.copyFailTold = false;
+    this.wholeKept.clear();
     this.savedAt = loc.kind === 'memory' ? 0 : Date.now();
     this.driveAccount = loc.kind === 'drive' ? currentAccount() : null;
     if (prevKey !== nextKey) {
@@ -1594,7 +1595,7 @@ export class ProjectStore {
         return true;
       } catch (e) {
         if (this.loc !== loc) return false;
-        this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : isForbidden(e) ? FORBIDDEN_MSG : errMsg(e);
+        this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : isForbidden(e) ? (this.host.accessNeeded ? FORBIDDEN_MSG : FORBIDDEN_NO_GATE_MSG) : errMsg(e);
         // Access missing (#115): never retried by itself – asked once (outside any lock); the backup keeps the work.
         if (loc.kind === 'local' && isForbidden(e)) void this.offerAccess(loc);
         // Device storage may free up (another tab closed, space cleared): tried again later, less
@@ -1886,7 +1887,16 @@ export class ProjectStore {
       // Never with another account's access (D-080).
       if (currentAccount() !== uid) throw new Error('jiný účet');
       const content = JSON.stringify(other);
-      await keepOverflowCopy(fileId, content, valueHash(content), this.driveIO, IMAGE_COPY_WHY);
+      const note = await keepOverflowCopy(fileId, content, valueHash(content), this.driveIO, IMAGE_COPY_WHY);
+      // Its record shown at once (the panel names the copy, not only the device – G4 C4); still this file only.
+      if (note && this.loc.kind === 'drive' && this.loc.fileId === fileId) {
+        try {
+          const cur = this.host.project();
+          this.host.applyMerged(cur, ProjectStore.withCopies(cur, [note]));
+        } catch {
+          /* the copy is made: its record joins the next upload anyway (cnote) */
+        }
+      }
       return true;
     } catch {
       /* told below */
@@ -1925,6 +1935,8 @@ export class ProjectStore {
 
   /** Damaged contents already offered for replacing (asked once each, #27). */
   private damagedAsked = new Set<string>();
+  /** Conflict copies `replaceDamaged` made of another instance's version (file + content hash -> records). */
+  private wholeKept = new Map<string, MergeConflict[]>();
 
   /** A failed conflict copy of this project was told (#118): not again until one is kept or another project is opened. */
   private copyFailTold = false;
@@ -1999,7 +2011,19 @@ export class ProjectStore {
       const newer = !!sharedPrj && (!minePrj || (sharedPrj.rev?.updatedAt ?? 0) > (minePrj.rev?.updatedAt ?? 0));
       /** Copies of the other version made here (#29: recorded in the file written). */
       const made: MergeConflict[] = [];
-      const keepWhole = (why?: string) => this.keepFileCopy(d.where, sharedPrj!, made, why);
+      // Kept once per version (G4 C6): a retry (e.g. after access to the folder was confirmed) reuses the copy.
+      const keepWhole = async (why?: string) => {
+        const k = `${d.where}\n${valueHash(shared?.content ?? '')}`;
+        const had = this.wholeKept.get(k);
+        if (had) {
+          made.push(...had);
+          return true;
+        }
+        const from = made.length;
+        if (!(await this.keepFileCopy(d.where, sharedPrj!, made, why))) return false;
+        this.wholeKept.set(k, made.slice(from));
+        return true;
+      };
       if (newer && !minePrj) {
         // No base of this window (restored from the backup after a crash): another instance's newer
         // version can't be merged – kept whole as a conflict copy before the file is replaced (D-065).
@@ -2072,6 +2096,8 @@ export class ProjectStore {
         this.error = null;
         this.host.changed();
       }
+      // Its copies are in the file now: a later replace keeps the other version again.
+      this.wholeKept.clear();
       return { kind: 'replaced', copy: r.copy };
     }
     // Changed meanwhile (repaired, or damaged otherwise – asked again then): saved as usual.
@@ -2318,7 +2344,10 @@ export class ProjectStore {
       } catch {
         const extra: MergeConflict[] = [];
         if (!(await this.keepFileCopy(path, out, extra, IMAGE_COPY_WHY))) throw new DeviceStorageError('druhou verzi obrázku se nepodařilo uložit v zařízení');
+        // Shown too (G4 C5) – only while this file is still shown (another project opened meanwhile never gets it).
+        const prev = out;
         out = ProjectStore.withCopies(out, extra);
+        if (this.loc.kind === 'local' && this.loc.dir === dir && this.loc.file === file) this.host.applyMerged(prev, out);
       }
     }
     return out;

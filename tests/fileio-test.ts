@@ -44,6 +44,8 @@ eq('sniff: too short = none', sniffImage(Uint8Array.from([0x89, 0x50])), null);
 // ---------------------------------------------------------------- file names
 eq('direction / invisible characters removed', safeFileName('obr\u202Egnp.exe\u200B'), 'obrgnp.exe');
 eq('C1 controls removed', safeFileName('a\u0085b.json'), 'ab.json');
+eq('S3 more invisible characters removed (soft hyphen, Arabic mark, Hangul fillers, Mongolian separator, tags)', safeFileName('a\u00adb\u061cc\u3164d\u180ee\uFFF9f\u{E0041}g\u{E007F}.json'), 'abcdefg.json');
+eq('… emoji and other astral characters kept', safeFileName('Film 🎬.json'), 'Film 🎬.json');
 eq('reserved Windows names get a prefix', [safeFileName('CON'), safeFileName('nul.json'), safeFileName('Console.json')], ['_CON', '_nul.json', 'Console.json']);
 eq('no path or leading dots', [safeFileName('../x/y.json'), safeFileName('...'), safeFileName('a:b')], ['-x-y.json', 'soubor', 'a-b']);
 eq('diacritics kept', safeFileName('Žluťoučký kůň (konflikt 1. 12.).aidraft.json'), 'Žluťoučký kůň (konflikt 1. 12.).aidraft.json');

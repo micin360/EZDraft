@@ -1037,7 +1037,13 @@ mod tests {
             assert!(matches!(write(&l, &t.proj(), bad, P, &Expect::Absent, &any).unwrap(), Outcome::Forbidden(_)), "{bad}");
         }
         assert!(matches!(write(&l, Path::new("rel"), "p.json", P, &Expect::Absent, &any).unwrap(), Outcome::Forbidden(_)));
-        assert!(matches!(write(&l, &t.proj().join("..").join("proj"), "p.json", P, &Expect::Absent, &any).unwrap(), Outcome::Forbidden(_)));
+        // Built as text: `join("..")` on a verbatim path (`\\?\`, Windows canonical) pops the folder at once.
+        let sep = std::path::MAIN_SEPARATOR;
+        let proj = t.proj().to_string_lossy().into_owned();
+        let plain = proj.trim_start_matches(r"\\?\");
+        for up in [format!("{plain}{sep}..{sep}proj"), format!("{proj}{sep}..{sep}proj")] {
+            assert!(matches!(write(&l, Path::new(&up), "p.json", P, &Expect::Absent, &any).unwrap(), Outcome::Forbidden(_)), "{up}");
+        }
         assert!(matches!(write(&l, &t.proj(), "p.json", P, &Expect::Absent, &|_| false).unwrap(), Outcome::Forbidden(_)));
         assert!(!t.proj().join("p.json").exists());
         assert_eq!(write(&l, &t.proj().join("gone"), "p.json", P, &Expect::Exists, &any).unwrap(), Outcome::Missing);

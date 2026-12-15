@@ -1,5 +1,5 @@
 // Conflict list in the app (D-064, K3): place labels, what a record means now, resolving.
-import { bulkResolve, bulkTargets, canDeleteConflict, deleteConflicts, deviceOtherFits, markerRange, placeLabel, removeLeftoverMarker, resolveConflict, valueHash, viewConflict } from '../src/conflicts';
+import { bulkResolve, bulkTargets, canDeleteConflict, deviceCopyWhere, imageCopyOf, deleteConflicts, deviceOtherFits, markerRange, placeLabel, removeLeftoverMarker, resolveConflict, valueHash, viewConflict } from '../src/conflicts';
 import { plural, visibleConflicts, whenText } from '../src/conflictview';
 import { merge3 } from '../src/local/merge';
 import { Block, newProject, Project } from '../src/types';
@@ -296,5 +296,17 @@ eq('plural forms', [plural(1, 'a', 'b', 'c'), plural(3, 'a', 'b', 'c'), plural(5
   }
 }
 
+eq('U1 a copy of a local file: only in the app\'s folder (short)', [deviceCopyWhere('file'), /prohlížeč/.test(deviceCopyWhere('file'))], ['v zařízení, kde vznikla, ve složce Dokumenty › AIDraft', false]);
+eq('U1 a shared project\'s copy: app or browser of the device that made it', [/Dokumenty › AIDraft/.test(deviceCopyWhere('shared')), /prohlížeči na úvodní stránce/.test(deviceCopyWhere('shared'))], [true, true]);
+{
+  const img = { id: 'i1', state: 'open', kind: 'image', onDevice: true, at: '2026-12-15T10:00:00.000Z' } as const;
+  const copy = (at: string, file = 'P (konflikt)') => ({ id: `c${at}`, state: 'open', kind: 'copy', copy: { file, src: 'drive' }, at }) as const;
+  const p = (...cs: object[]) => ({ ...newProject(), mergeConflicts: [img, ...cs] }) as unknown as Project;
+  eq('C4 a copy made right after the image record: named', imageCopyOf(p(copy('2026-12-15T10:00:02.000Z')), img as never)?.copy?.file, 'P (konflikt)');
+  eq('C4 a copy from before, or much later: not that one', [imageCopyOf(p(copy('2026-12-15T09:59:00.000Z')), img as never), imageCopyOf(p(copy('2026-12-15T10:30:00.000Z')), img as never)], [undefined, undefined]);
+  eq('C4 two copies then: the nearest one named', imageCopyOf(p(copy('2026-12-15T10:05:00.000Z', 'Pozdější'), copy('2026-12-15T10:00:02.000Z')), img as never)?.copy?.file, 'P (konflikt)');
+  eq('C4 a copy already gone: not named', imageCopyOf(p({ ...copy('2026-12-15T10:00:02.000Z'), state: 'gone' }), img as never), undefined);
+  eq('C4 a record not on the device only: none', imageCopyOf(p(copy('2026-12-15T10:00:02.000Z')), { ...img, onDevice: undefined } as never), undefined);
+}
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

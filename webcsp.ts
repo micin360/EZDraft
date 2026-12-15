@@ -16,7 +16,7 @@ export function webCsp(html: string, authDomain: string | null): string {
     "style-src 'self' 'unsafe-inline'",
     `img-src 'self' data: blob: ${photos}`,
     "font-src 'self'",
-    'connect-src https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com',
+    "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://www.googleapis.com",
     `frame-src ${authDomain ? `https://${authDomain}` : "'none'"}`,
     "object-src 'none'",
     "base-uri 'self'",

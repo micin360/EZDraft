@@ -180,7 +180,6 @@
   min-height: var(--touch);
   text-decoration: none;
 }
-/* My version and the other one of an image side by side (two columns down to ~270 px, then under each other, #35). */
 .cf-discard {
   border-style: dashed;
 }
@@ -196,6 +195,7 @@
   overflow: hidden;
   clip: rect(0 0 0 0);
 }
+/* My version and the other one of an image side by side (two columns down to ~270 px, then under each other, #35). */
 .cf-images {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
@@ -221,6 +221,30 @@
   background: var(--ui-panel);
   border: 1px solid var(--ui-border);
   border-radius: var(--r-2);
+}
+/* The thumbnail is a button: a click / tap enlarges it to the panel's width (U3). */
+.cf-zoom {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+  border-radius: var(--r-2);
+}
+.cf-zoom:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.cf-img-big {
+  grid-column: 1 / -1;
+}
+.cf-img-big .cf-zoom {
+  cursor: zoom-out;
+}
+.cf-img-big .cf-thumb {
+  aspect-ratio: auto;
+  max-height: 70vh;
 }
 .cf-img-missing {
   aspect-ratio: 4 / 3;

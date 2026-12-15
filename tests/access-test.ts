@@ -22,8 +22,8 @@ const eq = (name: string, a: unknown, b: unknown) => {
   },
 };
 
-const { AccessGate, FileForbidden, isForbidden, OUTSIDE_SCOPE } = await import('../src/local/access');
-const { ACCESS_KEPT, OpenAttempts, ProjectOpener, detachedMessage } = await import('../src/opening');
+const { AccessGate, FileForbidden, isForbidden, OUTSIDE_SCOPE, shownPath } = await import('../src/local/access');
+const { ACCESS_KEPT, ACCESS_KEPT_NO_GATE, OpenAttempts, ProjectOpener, detachedMessage } = await import('../src/opening');
 
 // ---------------------------------------------------------------- the refusal
 eq('isForbidden: the plugin (release, debug), our error, the command marked scope', [
@@ -114,7 +114,7 @@ function fakeIO(allowed: Set<string>, script: Script, grantOnPick = true) {
 }
 
 // ---------------------------------------------------------------- opening without access
-function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 'cancel' }) {
+function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 'cancel' }, gate = true) {
   const log: string[] = [];
   let loc: unknown = { kind: 'memory' };
   const store = {
@@ -153,7 +153,7 @@ function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 
     notify: (m: string) => log.push(`notify:${m.split('\n')[0]}`),
     addRecent: (p: string) => log.push(`recent:${p}`),
     errMsg: (e: unknown) => String(e),
-    access: { file: async (p: string, o: { auto: boolean }) => (log.push(`ask:${p}${o.auto ? ':auto' : ''}`), a) },
+    access: gate ? { file: async (p: string, o: { auto: boolean }) => (log.push(`ask:${p}${o.auto ? ':auto' : ''}`), a) } : undefined,
   };
   return { o: new ProjectOpener(h as never), log, loc: () => loc };
 }
@@ -218,6 +218,46 @@ function withBackup(x: ReturnType<typeof opener>, data: unknown) {
   eq('start-up, unsaved work, cancelled: opened unsaved, never read or bound to the file', [r.r, /nic nezapsalo/.test(r.note ?? ''), st, x.loc(), x.log.some((l) => l.startsWith('read:'))], [true, true, { adopted: 1, abandoned: 0 }, { kind: 'memory' }, false]);
 }
 eq('the message names the project, says nothing was written and never sends the user to the file first (G4 C2)', [/„P“.*nic nezapsalo/.test(detachedMessage('access', 'P')), /Nedávných/.test(detachedMessage('access', 'P'))], [true, false]);
+{
+  // U2: no gate (iPadOS, Android) – never told to confirm access it can't confirm.
+  const x = opener({ kind: 'same' }, false);
+  const st = withBackup(x, backup(false));
+  const r = await x.o.restoreBackup('w1');
+  eq('U2 no gate, reading refused, nothing unsaved: the backup stays, no advice to confirm access', [r.msg, st.abandoned, /potvr/.test(r.msg ?? '')], [ACCESS_KEPT_NO_GATE, 1, false]);
+}
+{
+  const x = opener({ kind: 'same' }, false);
+  withBackup(x, backup(true));
+  const r = await x.o.restoreBackup('w1');
+  eq('U2 no gate, unsaved work: opened unsaved', [r.opened?.detached, x.loc()], ['access', { kind: 'memory' }]);
+}
+eq('U2 messages without a gate never mention confirming access or the permitted folders', [/potvr|Dokumenty/.test(detachedMessage('access', 'P', false)), /„P“.*nic nezapsalo/.test(detachedMessage('access', 'P', false)), /potvr/.test(ACCESS_KEPT_NO_GATE)], [false, true, false]);
+// S1: a path is shown in the dialog without characters that could make it read as another one.
+eq('S1 shownPath: direction, invisible and control characters removed', shownPath('D:/S/\u202Egpj.exe\u200B/a\u0007\u{E0041}b.json'), 'D:/S/gpj.exe/ab.json');
+{
+  const { io, log } = fakeIO(new Set<string>(), { explain: [false], pick: [] });
+  await new AccessGate(io).file('D:/S/x\u202Enosj.exe', { auto: false });
+  eq('S1 the dialog text shows the cleaned path', log[0], 'explain:D:/S/xnosj.exe');
+}
+{
+  // The whole text: the name in „…“ cleaned too; the dialog still gets the path unchanged.
+  let text = '';
+  const picks: string[] = [];
+  await new AccessGate({ can: async () => false, explain: async (t) => ((text = t), true), pick: async (o) => (picks.push(o.defaultPath), null) }).file('D:/S/x\u202Enosj.exe', { auto: false });
+  eq('S1 the name in the dialog cleaned, the picker gets the original path', [/„xnosj\.exe“/.test(text), picks], [true, ['D:/S/x\u202Enosj.exe']]);
+}
+{
+  // U2 at start-up without a gate, unsaved work: opened unsaved, the note never advises confirming access.
+  const x = opener({ kind: 'same' }, false);
+  withBackup(x, backup(true));
+  const r = await x.o.restoreLast();
+  eq('U2 start-up without a gate: opened unsaved, no advice to confirm access', [r.r, /nic nezapsalo/.test(r.note ?? ''), /potvr|Dokumenty/.test(r.note ?? '')], [true, true, false]);
+}
+{
+  const { io, log } = fakeIO(new Set<string>(), { explain: [false], pick: [] });
+  await new AccessGate(io).folder('D:/S/\u2066x\u2069', { auto: false, why: 'x' });
+  eq('S1 … the folder dialog too', log[0], 'explain:D:/S/x');
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

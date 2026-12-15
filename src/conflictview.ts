@@ -4,7 +4,7 @@
  * „Použít druhou“ resolve it (the host applies the change as one undoable step); resolved records can
  * be deleted (confirmed, then 6 s to take it back); bulk actions in the menu „Hromadně“.
  */
-import { bulkTargets, canDeleteConflict, currentImage, DEVICE_COPY_WHERE, markerRange, placeLabel, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
+import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCopyOf, markerRange, placeLabel, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { armDownload, sizeLabel } from './fileio';
 import { imageBlob, showableImage } from './imagedata';
@@ -395,7 +395,7 @@ export class ConflictPanel {
           copyRow
             ? 'Kopie je uložená v tomto prohlížeči (ne jako soubor). Stáhněte si ji, nebo ji otevřete.'
             : c.copy?.src === 'shared' || c.copy?.src === 'file'
-              ? `Kopie je uložená ${DEVICE_COPY_WHERE}.`
+              ? `Kopie je uložená ${deviceCopyWhere(c.copy.src)}.`
               : 'Kopie je uložená na Google Disku vedle projektu.',
         ),
       );
@@ -500,15 +500,30 @@ export class ConflictPanel {
         img.loading = 'lazy';
         img.decoding = 'async';
         img.src = value;
-        f.append(img);
+        // Enlarged to the panel's width on a click / tap, back on the next (U3).
+        const zoom = h('button', 'cf-zoom');
+        zoom.type = 'button';
+        zoom.setAttribute('aria-pressed', 'false');
+        zoom.title = 'Zvětšit / zmenšit';
+        // The action said too (a title is not read on touch devices); pressed = enlarged.
+        zoom.setAttribute('aria-label', `Zvětšit: ${img.alt}`);
+        zoom.append(img);
+        zoom.addEventListener('click', () => {
+          const big = !f.classList.contains('cf-img-big');
+          f.classList.toggle('cf-img-big', big);
+          zoom.setAttribute('aria-pressed', String(big));
+        });
+        f.append(zoom);
       } else f.append(h('div', 'cf-img-missing', missing));
       return f;
     };
     const mine = currentImage(p, c) ?? c.kept;
     const other = c.other ?? dev?.value;
+    const copy = c.onDevice && !dev ? imageCopyOf(p, c) : undefined;
+    const notHere = copy ? `(jen v zařízení, kde konflikt vznikl, nebo v konfliktní kopii „${copy.copy?.file}“)` : '(jen v zařízení, kde konflikt vznikl)';
     box.append(
       fig('cf-mine', 'Moje verze', v.status === 'gone' ? undefined : mine, v.status === 'gone' ? '(kartička už v projektu není)' : mine === undefined || mine === '' ? '(smazáno)' : '(obrázek nejde zobrazit)'),
-      fig('cf-other', 'Druhá verze', other, c.onDevice && !dev ? '(jen v zařízení, kde konflikt vznikl)' : other === '' ? '(smazáno)' : '(obrázek nejde zobrazit)'),
+      fig('cf-other', 'Druhá verze', other, c.onDevice && !dev ? notHere : other === '' ? '(smazáno)' : '(obrázek nejde zobrazit)'),
     );
     return box;
   }

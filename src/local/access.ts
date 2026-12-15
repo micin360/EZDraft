@@ -10,6 +10,19 @@ export const OUTSIDE_SCOPE = 'mimo povolené složky';
 
 /** Shown as the save error while access is missing. */
 export const FORBIDDEN_MSG = 'k souboru projektu chybí potvrzený přístup – uložte znovu (Ctrl+S) a přístup potvrďte, nebo použijte Uložit jako…';
+/** The same where access can't be confirmed (iPadOS, Android: no gate). */
+export const FORBIDDEN_NO_GATE_MSG = 'aplikace nemá k souboru projektu přístup – uložte projekt přes Uložit jako…';
+
+/** Control, invisible and direction characters (file names to download, paths in dialogs – src/fileio.ts too). */
+export const INVISIBLE_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2028\u2029\u2060-\u2064\u2066-\u2069\u3164\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}]/gu;
+
+/**
+ * A path as shown in a dialog's text: without control, invisible and direction characters, which could
+ * make it read as something else (the path itself is used unchanged).
+ */
+export function shownPath(p: string): string {
+  return p.replace(INVISIBLE_CHARS, '');
+}
 
 /** Access to a local project file is missing (outside the permitted folders, not confirmed in this run). */
 export class FileForbidden extends Error {
@@ -46,7 +59,7 @@ export interface AccessIO {
 }
 
 const keyOf = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-const nameOf = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() || p;
+const nameOf = (p: string) => shownPath(p.replace(/\\/g, '/').replace(/\/+$/, '').split('/').pop() || p);
 
 /**
  * One dialog at a time; a path reachable again (confirmed by another request meanwhile) is never asked
@@ -73,7 +86,7 @@ export class AccessGate {
       const key = keyOf(path);
       if (o.auto && this.declined.has(key)) return { kind: 'cancel' } as const;
       const ok = await this.io.explain(
-        `Soubor „${nameOf(path)}“ je mimo složky Dokumenty, Plocha a Stažené soubory. Aby ho aplikace mohla otevřít a ukládat, potvrďte k němu po spuštění jednou přístup: v dalším okně ho vyberte.\n\n${path}`,
+        `Soubor „${nameOf(path)}“ je mimo složky Dokumenty, Plocha a Stažené soubory. Aby ho aplikace mohla otevřít a ukládat, potvrďte k němu po spuštění jednou přístup: v dalším okně ho vyberte.\n\n${shownPath(path)}`,
         'Vybrat soubor…',
       );
       const picked = ok ? await this.io.pick({ defaultPath: path, directory: false }) : null;
@@ -93,7 +106,7 @@ export class AccessGate {
       const key = keyOf(dir);
       if (o.auto && this.declined.has(key)) return false;
       const ok = await this.io.explain(
-        `Složka „${nameOf(dir)}“ je mimo Dokumenty, Plochu a Stažené soubory. Aby ${o.why}, potvrďte k ní po spuštění jednou přístup: v dalším okně ji vyberte.\n\n${dir}`,
+        `Složka „${nameOf(dir)}“ je mimo Dokumenty, Plochu a Stažené soubory. Aby ${o.why}, potvrďte k ní po spuštění jednou přístup: v dalším okně ji vyberte.\n\n${shownPath(dir)}`,
         'Vybrat složku…',
       );
       if (ok) await this.io.pick({ defaultPath: dir, directory: true });

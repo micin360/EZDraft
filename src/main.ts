@@ -19,7 +19,7 @@ import { toFountain } from './fountain';
 import { authorTag } from './identity';
 import { openSettings } from './settingsview';
 import { currentAccount } from './local/db';
-import { AccessGate, FileForbidden, FORBIDDEN_MSG, isForbidden } from './local/access';
+import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NoticeQueue, sticky, type Notice } from './notices';
@@ -671,12 +671,14 @@ const store: ProjectStore = new ProjectStore({
     scheduleAutosave();
     void offerMergeFailed(fileId, differs);
   },
-  accessNeeded: async (dir, file, auto) => {
-    if (!access) return false;
-    const { join } = await import('@tauri-apps/api/path');
-    // Another file picked: never bound to it here (the user opens it, or uses Save as).
-    return (await access.file(await join(dir, file), { auto })).kind === 'same';
-  },
+  // Desktop only (#115): elsewhere access can't be confirmed – the save error then says so.
+  accessNeeded: access
+    ? async (dir, file, auto) => {
+        const { join } = await import('@tauri-apps/api/path');
+        // Another file picked: never bound to it here (the user opens it, or uses Save as).
+        return (await access.file(await join(dir, file), { auto })).kind === 'same';
+      }
+    : undefined,
 }, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
 
 // ------------------------------------------------------------------ project edited in another window (D-071)
@@ -970,7 +972,7 @@ const hub = new ProjectsHub({
       if (await recentGone(r.path)) {
         removeRecent(r.path);
         void notify(`Soubor „${r.name}“ se nepodařilo otevřít (byl přesunut nebo smazán?).\n${errMsg(e)}`);
-      } else if (isForbidden(e)) void notify(`K souboru „${r.name}“ nebyl potvrzen přístup – zůstává v seznamu, zkuste ho otevřít znovu.`);
+      } else if (isForbidden(e)) void notify(access ? `K souboru „${r.name}“ nebyl potvrzen přístup – zůstává v seznamu, zkuste ho otevřít znovu.` : `K souboru „${r.name}“ nemá aplikace přístup – zůstává v seznamu.`);
       else void notify(`Soubor „${r.name}“ se nepodařilo otevřít.\n${errMsg(e)}`);
     }
   },
@@ -1345,7 +1347,7 @@ async function restoreBackup(id: string): Promise<string | null> {
     updateTitle();
     scheduleAutosave();
   }
-  if (opened.detached) showNotice(detachedMessage(opened.detached, opened.data.name || ''), 0);
+  if (opened.detached) showNotice(detachedMessage(opened.detached, opened.data.name || '', !!access), 0);
   else if (opened.kept) showNotice(KEPT_NOTE, 0);
   const pid = opened.data.guestPid;
   if (pid && cloud.user) void cloud.openCloud(pid);
@@ -1572,7 +1574,7 @@ async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
     if (r.kind === 'replaced') void notify(`Projekt je uložený. Poškozený soubor je uschovaný vedle něj jako „${r.copy}“.`);
     else if (r.kind === 'copyfailed') await saveAs(`Poškozený soubor se nepodařilo uschovat (${r.why}), proto se nepřepsal.`);
   } catch (e) {
-    void notify(`Projekt se nepodařilo uložit.\n${errMsg(e)}`);
+    void notify(`Projekt se nepodařilo uložit.\n${accessErr(e)}`);
   }
 }
 
@@ -1628,8 +1630,13 @@ async function cmdRename() {
     setDirty(true);
     scheduleAutosave();
   } catch (e) {
-    void notify(`Projekt se nepodařilo přejmenovat.\n${errMsg(e)}`);
+    void notify(`Projekt se nepodařilo přejmenovat.\n${accessErr(e)}`);
   }
+}
+
+/** A failure's text; missing access where it can't be confirmed (iPadOS, Android) never advises confirming it (#115). */
+function accessErr(e: unknown): string {
+  return e instanceof FileForbidden && !access ? FORBIDDEN_NO_GATE_MSG : errMsg(e);
 }
 
 /** Small text prompt (window.prompt is not available in every web view). */

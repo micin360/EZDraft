@@ -282,8 +282,12 @@ export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; d
  */
 export type Detached = 'damaged' | 'device' | 'gone' | 'account' | 'discarded' | 'access';
 
-export function detachedMessage(why: Detached, title: string): string {
+/** `canConfirm`: access can be confirmed here (desktop, #115) – iPadOS and Android can't. */
+export function detachedMessage(why: Detached, title: string, canConfirm = true): string {
   const name = title || 'Bez názvu';
+  if (why === 'access' && !canConfirm) {
+    return `Aplikace nemá přístup k souboru projektu „${name}“. Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapsalo. Uložte ji přes Soubor → Uložit jako (jinak se její změny při otevření jiného projektu ztratí).`;
+  }
   if (why === 'access') {
     return `Soubor projektu „${name}“ je mimo složky Dokumenty, Plocha a Stažené soubory a přístup k němu nebyl potvrzen. Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapsalo. Uložte ji přes Soubor → Uložit jako (jinak se její změny při otevření jiného projektu ztratí).`;
   }
@@ -360,6 +364,8 @@ export interface OpenerHost {
 
 /** Not opened because access to the file was not confirmed; the backup stays (#115). */
 export const ACCESS_KEPT = 'K souboru zálohy nebyl potvrzen přístup – nic se neotevřelo. Záloha zůstala na úvodní stránce; obnovte ji znovu a přístup potvrďte, nebo ji stáhněte.';
+/** The same where access can't be confirmed (iPadOS, Android). */
+export const ACCESS_KEPT_NO_GATE = 'Aplikace nemá přístup k souboru zálohy – nic se neotevřelo. Záloha zůstala na úvodní stránce, kde ji můžete stáhnout.';
 
 export class ProjectOpener {
   constructor(private readonly h: OpenerHost) {}
@@ -396,12 +402,12 @@ export class ProjectOpener {
       if (access === 'none' || this.h.attempts.generation !== gen) {
         taken.abandon();
         // Told once the Hub is shown: why the last project did not open (G4 C8).
-        return access === 'none' ? { r: false, note: ACCESS_KEPT } : { r: 'stale', note: null };
+        return access === 'none' ? { r: false, note: this.accessKept() } : { r: 'stale', note: null };
       }
       const o = await this.openBackup(taken, release, access === 'denied');
       const note =
         o.r !== true ? (o.why ?? null)
-        : o.detached ? detachedMessage(o.detached, taken.data.name || taken.info.title)
+        : o.detached ? detachedMessage(o.detached, taken.data.name || taken.info.title, !!this.h.access)
         : o.kept ? KEPT_NOTE
         : !taken.own && o.used ? restoreMessage(taken)
         : null;
@@ -435,11 +441,17 @@ export class ProjectOpener {
     return o;
   }
 
+  /** Why a backup was not opened (#115): confirming access is offered only where it can be. */
+  private accessKept(): string {
+    return this.h.access ? ACCESS_KEPT : ACCESS_KEPT_NO_GATE;
+  }
+
   /**
    * A backup of a local file outside the permitted folders (#115): access confirmed before anything is
    * switched. 'ok' = open as usual; 'denied' = not confirmed (or another file picked – never bound to it)
    * and the backup holds unsaved work: opened unsaved; 'none' = not confirmed, nothing unsaved: not opened.
    */
+
   private async backupAccess(data: BackupData, auto: boolean): Promise<'ok' | 'denied' | 'none'> {
     const l = data.loc as Location | undefined;
     if (!this.h.access || l?.kind !== 'local' || typeof l.dir !== 'string' || typeof l.file !== 'string' || !isTauri()) return 'ok';
@@ -530,7 +542,7 @@ export class ProjectOpener {
         // unsaved work the backup is opened unsaved; without, nothing is opened (it stays in the Hub).
         if (!data.pending && !data.dirty) {
           this.h.attempts.fail(o);
-          return { ...res(false), why: ACCESS_KEPT };
+          return { ...res(false), why: this.accessKept() };
         }
         detached = 'access';
       }
@@ -602,7 +614,7 @@ export class ProjectOpener {
       const access = await this.backupAccess(t.data, false);
       if (access === 'none') {
         t.abandon();
-        return { msg: ACCESS_KEPT };
+        return { msg: this.accessKept() };
       }
       let ok = false;
       try {

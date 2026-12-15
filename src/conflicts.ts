@@ -71,12 +71,17 @@ export function unseenCopies(list: MergeConflict[] | undefined, seen: SeenCopies
   return (list ?? []).filter((c) => c.kind === 'copy' && c.state !== 'gone' && !known.has(c.id) && !!c.at && c.at >= seen.since);
 }
 
-/** Where a conflict copy made on a device is – in the app a project in Documents, in a browser kept in it (#115). */
-export const DEVICE_COPY_WHERE = 'v zařízení, kde vznikla (v aplikaci ve složce Dokumenty › AIDraft, v prohlížeči na úvodní stránce v sekci Kopie z konfliktů)';
+/**
+ * Where a conflict copy made on a device is (#115): a local file's only in the app (Documents); a shared
+ * project's in the app there, in a browser kept in it (the Hub). Said of the device that made it – not this one.
+ */
+export function deviceCopyWhere(src: string | undefined): string {
+  return src === 'file' ? 'v zařízení, kde vznikla, ve složce Dokumenty › AIDraft' : 'v zařízení, kde vznikla (v aplikaci ve složce Dokumenty › AIDraft, v prohlížeči na úvodní stránce)';
+}
 
 /** Where a conflict copy is (as the conflict panel says it). */
 function copyPlace(src: string | undefined): string {
-  return src === 'shared' || src === 'file' ? DEVICE_COPY_WHERE : 'na Google Disku vedle projektu';
+  return src === 'shared' || src === 'file' ? deviceCopyWhere(src) : 'na Google Disku vedle projektu';
 }
 
 /** How many copy names a message lists; the rest are counted. */
@@ -478,6 +483,28 @@ export interface DeviceOther {
   value: string;
   /** Missing = kept by an earlier version (the record id is checked instead). */
   keptHash?: string;
+}
+
+/** How long after an image record a conflict copy may still be the one its other version was kept in. */
+const COPY_NEAR_MS = 10 * 60_000;
+
+/**
+ * The conflict copy an image's other version may be in (G4 C4): when it couldn't be stored on the device,
+ * the version it comes from was kept whole as a copy right after the merge – a copy record made then.
+ * Only a hint (the records aren't linked): the panel says "or in the copy".
+ */
+export function imageCopyOf(p: Project, c: MergeConflict): MergeConflict | undefined {
+  if (c.kind !== 'image' || !c.onDevice || !c.at) return undefined;
+  const t = Date.parse(c.at);
+  if (!Number.isFinite(t)) return undefined;
+  let best: MergeConflict | undefined;
+  let bestAt = Infinity;
+  for (const x of p.mergeConflicts ?? []) {
+    const at = x.kind === 'copy' && x.state !== 'gone' && x.copy?.file && x.at ? Date.parse(x.at) : NaN;
+    // The nearest one made then (a later copy of another merge is not it).
+    if (at >= t && at - t <= COPY_NEAR_MS && at < bestAt) [best, bestAt] = [x, at];
+  }
+  return best;
 }
 
 /**

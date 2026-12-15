@@ -3,6 +3,8 @@
  * and iPadOS. When the frontend runs in a plain browser (`npm run dev` without Tauri),
  * it falls back to <input type=file> and downloads so the UI stays testable.
  */
+import { INVISIBLE_CHARS } from './local/access';
+
 export const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 export type FileKind = 'json' | 'fountain';
@@ -82,12 +84,11 @@ export function blobFor(name: string, content: string | Blob): Blob {
 
 // Characters that change the shown direction of text or are invisible (a name could pretend another
 // extension), C1 control characters, and the reserved device names of Windows.
-const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁤⁦-⁩﻿]/g;
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 
 /** A download's file name made safe: no direction / invisible characters, no reserved names, no path. */
 export function safeFileName(name: string): string {
-  let s = name.replace(UNSAFE_NAME_CHARS, '').replace(/[\\/:*?"<>|]/g, '-').trim();
+  let s = name.replace(INVISIBLE_CHARS, '').replace(/[\\/:*?"<>|]/g, '-').trim();
   if (RESERVED.test(s)) s = '_' + s;
   return s.replace(/^[.\s]+/, '') || 'soubor';
 }
