@@ -4183,7 +4183,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
           void db.sync_queue.add({ kind: 'drive-save', key: id, payload: merged, timestamp: Date.now(), attempts: 0, uid: 'uT' });
           void putDoc({ key: `cache:drive:uT:${id}`, content: merged });
           shown = JSON.parse(merged) as Project;
-          (st as unknown as { lastQueued: string }).lastQueued = merged;
+          (st as unknown as { know(f: string, u: string, c: string): void }).know(id, 'uT', merged);
         },
         applyMerged() {},
       },
@@ -4291,6 +4291,119 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await deliverAll(q, id);
     eq('#34 merge not shown: a block rewritten only in the window is told (Save as offered first)', differsSeen, true);
     q.retire();
+  }
+
+  // ==== #117: a version on the device this window never showed is merged into it – never saved over
+  {
+    const { merge3 } = await import('../src/local/merge');
+    /** A window like main.ts: a merge shown includes what was typed meanwhile. */
+    const windowFor = (id: string, io: Parameters<typeof fakeDrive> extends never ? never : ReturnType<typeof fakeDrive>['io'], first: Project, o: { fail?: boolean } = {}) => {
+      const w = { shown: first, applied: 0, failed: 0, notices: 0, st: null as unknown as InstanceType<typeof ProjectStore>, q: new HeldQueue({ locks: null, busyMs: () => 20 }) };
+      w.st = new ProjectStore(
+        {
+          project: () => w.shown,
+          changed() {},
+          setRev(rev) { w.shown.rev = rev; },
+          applyMerged(s, m) {
+            w.applied++;
+            if (o.fail) throw new Error('zobrazení selhalo');
+            const res = merge3(s, w.shown, m, { by: 'test' });
+            w.shown = res.project;
+            return res.report;
+          },
+          mergeFailed: () => void w.failed++,
+          mergeNotice: () => void w.notices++,
+        },
+        { ...io, open: async () => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: '1' }, content: baseS, folderId: null }) },
+        { queue: w.q },
+      );
+      return w;
+    };
+    /** The window saves, another project is bound, its snapshot is delivered then (merged with the other device's change, not shown), the opening fails – back to it. */
+    const missed = async (id: string, o: { fail?: boolean } = {}) => {
+      const { d, io } = fakeDrive(baseS, '1', id);
+      const w = windowFor(id, io, base, o);
+      connectivity.report(true);
+      await w.st.openDrive(id, 'Sloučení');
+      connectivity.report(false);
+      w.shown = add(w.shown, 'm117');
+      await w.st.save();
+      d.content = JSON.stringify(add(base, 'r117')); // the other device
+      d.version = '2';
+      const snap = w.st.snapshot();
+      w.st.set({ kind: 'drive', fileId: `${id}-B`, folderId: null }, 'Jiný'); // bound to another project…
+      await deliverAll(w.q, id); // … while this one's snapshot is merged and uploaded – not shown here
+      const merged = has(d.content, 'r117') && has(d.content, 'm117');
+      w.st.restoreAfterFailedOpen(snap, false); // … whose opening failed
+      w.shown = add(w.shown, 't117');
+      return { d, w, merged };
+    };
+    {
+      const id = 'd117a';
+      const { d, w, merged } = await missed(id);
+      await w.st.save();
+      await deliverAll(w.q, id);
+      eq('#117 a merge delivered while another project was bound: merged into the window when it saves again, nothing of it saved over', [merged, w.applied, has(JSON.stringify(w.shown), 'r117'), has(d.content, 'r117'), has(d.content, 'm117'), has(d.content, 't117'), await outbox(id)], [true, 1, true, true, true, true, []]);
+      eq('#117 … told like a merge with Drive', w.notices, 1);
+      // Known from then on: the next save goes without another merge.
+      w.shown = add(w.shown, 'u117');
+      await w.st.save();
+      await deliverAll(w.q, id);
+      eq('#117 … the next save is not merged again', [w.applied, has(d.content, 'u117'), has(d.content, 'r117')], [1, true, true]);
+      w.st.set({ kind: 'memory' }, 'x');
+      w.q.retire();
+    }
+    {
+      const id = 'd117b';
+      const { d, w } = await missed(id, { fail: true });
+      const n = d.uploads.length;
+      await w.st.save();
+      await deliverAll(w.q, id);
+      eq('#117 the missed merge can not be shown: detached as unsaved, told once, nothing goes over it', [w.st.loc.kind, w.failed, d.uploads.length - n, has(d.content, 'r117'), await outbox(id)], ['memory', 1, 0, true, []]);
+      w.q.retire();
+    }
+    {
+      // Merged against what it was made from (the version both started from) – this window's later work kept.
+      const id = 'd117c';
+      const { d, io } = fakeDrive(baseS, '1', id);
+      const w = windowFor(id, io, base);
+      connectivity.report(true);
+      await w.st.openDrive(id, 'Sloučení');
+      connectivity.report(false);
+      w.shown = add(w.shown, 'x117');
+      await w.st.save();
+      await deliverAll(w.q, id);
+      // A window without locks (it opened the same version) saves its own change, without x117.
+      await w.q.enqueue('drive-save', id, JSON.stringify(add(base, 'y117')), true, 'uT');
+      w.shown = add(w.shown, 'z117');
+      await w.st.save();
+      await deliverAll(w.q, id);
+      eq('#117 another window\'s save (no locks): merged in, both windows\' work on Drive, nothing removed', [w.applied, has(d.content, 'x117'), has(d.content, 'y117'), has(d.content, 'z117'), has(JSON.stringify(w.shown), 'x117')], [1, true, true, true, true]);
+      w.st.set({ kind: 'memory' }, 'x');
+      w.q.retire();
+    }
+    {
+      // Its own saves, delivered (merged with nothing) and skipped (only the stamp changed): never merged as unknown.
+      const id = 'd117d';
+      const { d, io } = fakeDrive(baseS, '1', id);
+      const w = windowFor(id, io, base);
+      connectivity.report(true);
+      await w.st.openDrive(id, 'Sloučení');
+      connectivity.report(false);
+      for (const t of ['k1', 'k2']) {
+        w.shown = add(w.shown, t);
+        await w.st.save();
+        await deliverAll(w.q, id);
+      }
+      await w.st.save(); // only the revision stamp – not uploaded (#34)
+      await deliverAll(w.q, id);
+      w.shown = add(w.shown, 'k3');
+      await w.st.save();
+      await deliverAll(w.q, id);
+      eq('#117 own saves (uploaded, skipped) are known: nothing merged, nothing told, all on Drive', [w.applied, w.notices, has(d.content, 'k3'), has(d.content, 'k1')], [0, 0, true, true]);
+      w.st.set({ kind: 'memory' }, 'x');
+      w.q.retire();
+    }
   }
 
   // ---- point 5b: a save whose outbox write failed survives the delivery of an older one (base newer than its copy)

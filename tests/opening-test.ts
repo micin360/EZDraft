@@ -780,6 +780,22 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await db.sync_queue.clear();
 }
 {
+  // #117: the project can't be opened from Drive (a snapshot of it being delivered) and the device holds a version of
+  // it – the backup is never bound to the file over it: not opened, kept in the Hub byte for byte, nothing queued
+  onDrive('dD9', proj('D9', 'původní'));
+  const id = await crashedWith('D9', 'dD9', 'D9 jen v záloze');
+  const raw = ls.getItem(slotKey(id));
+  await putDoc({ key: 'cache:drive:uT:dD9', content: JSON.stringify(proj('D9', 'novější v zařízení')) });
+  const B = win('D9b');
+  B.store.openDrive = async () => {
+    throw new Error('Projekt se právě odesílá na Google Disk – zkuste to znovu.');
+  };
+  const res = await B.opener.restoreLast();
+  await wait(0);
+  eq('#117 backup of a project held on the device, its opening failed: not bound, the backup kept byte for byte, nothing queued', [res.r, B.store.locKey, ls.getItem(slotKey(id)) === raw, (await queued('dD9')).length, drive.get('dD9')!.uploads.length], [false, null, true, 0, 0]);
+  await db.sync_queue.clear();
+}
+{
   // D8: opening a project gone from Drive from the Hub – reported, the open project stays
   const A = win('D8');
   onDrive('dD8a', proj('D8a', 'zůstává'));
