@@ -2259,6 +2259,30 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await ctrl.leave();
     laterAutosave = false;
   }
+  // F3e (#33). The session left / another project loaded WHILE the file is saved after the copy – nothing
+  // written (never the shared state into another project's location, D-033), the print unchanged.
+  for (const [pid, what] of [['pF3e', 'leave'], ['pF3f', 'other']] as const) {
+    const shared = withBlock(B0(), 'c1', 'Odstavec kolegy.');
+    const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
+    await setup(pid, shared, file, { synced: B0(), wrote: file });
+    laterAutosave = true;
+    savedFiles.length = 0;
+    fileOnDisk = null;
+    duringSave = async () => {
+      duringSave = null;
+      if (what === 'leave') await ctrl.leave();
+      else {
+        local = normalizeProject(clone(B0()));
+        ctrl.noteLoaded(local);
+      }
+    };
+    await ctrl.openCloud(pid, true);
+    await wait(80);
+    duringSave = null;
+    eq(`#33 E5 (${what}): changed while saving after the copy -> nothing written, print unchanged`, [conflictCopies.length, savedFiles.length, fileOnDisk, (await getDoc(`synced:${pid}`))?.content === wp(B0())], [1, 0, null, true]);
+    await ctrl.leave();
+    laterAutosave = false;
+  }
   // F4. Both changed and the copy fails – the own version stays, nothing of the device deleted
   {
     const pid = 'pF4';

@@ -3345,6 +3345,21 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const merges = A.merges;
     type(A, 'Normálně dál.');
     eq('#27: then saved as usual', [await A.store.save(), A.merges - merges, n(files.get(path), 'Normálně dál.')], [true, 0, 1]);
+    // #114: a change typed WHILE the damaged file is being replaced stays unsaved, then saved.
+    const good2 = files.get(path)!;
+    type(A, 'Před poškozením.');
+    writeFile(path, good2.slice(0, good2.length >> 1));
+    await A.store.save();
+    await wait(0);
+    const g = gateWrite((p, t) => p === path && t.includes('Před poškozením.'));
+    const pR = A.store.replaceDamaged(askedA.at(-1)!.d);
+    const gated = (await within(g.atWrite)) !== TIMEOUT;
+    type(A, 'Během nahrazení.');
+    g.release();
+    const r2 = await pR;
+    eq('#114: replaced while typing -> the edit typed during the write is still unsaved', [gated, askedA.length, r2.kind, n(files.get(path), 'Během nahrazení.'), A.store.pending], [true, 2, 'replaced', 0, true]);
+    await A.store.saveCurrent();
+    eq('#114: … and saved after', [n(files.get(path), 'Během nahrazení.'), A.store.pending], [1, false]);
   }
   {
     // #29: replacing a damaged file merges another instance's newer version that brings a copy another device made – told

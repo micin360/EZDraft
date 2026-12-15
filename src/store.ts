@@ -769,8 +769,14 @@ export async function movePrints(from: string, to: string, pid: string | undefin
   if (wrote?.loc === from) {
     if (await putDoc({ key: `wrote:${to}`, content: wrote.print, version: to })) await deleteDocs(`wrote:${from}`);
   } else await deleteDocs(`wrote:${to}`);
-  const synced = pid ? readPrint(await getDoc(`synced:${pid}`)) : null;
-  if (synced?.loc === from) await putDoc({ key: `synced:${pid}`, content: synced.print, version: to });
+  // Read and moved in one transaction: never over a print written meanwhile (e.g. by a save's noteFile).
+  if (pid) {
+    await updateDoc(`synced:${pid}`, (old) => {
+      const synced = readPrint(old);
+      if (!old || synced?.loc !== from) throw new Error('not taken here'); // aborts: nothing written
+      return { ...old, content: synced.print, version: to };
+    });
+  }
 }
 
 /** The outbox could not store a Drive save (IndexedDB full / unavailable). */

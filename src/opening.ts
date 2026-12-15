@@ -315,13 +315,15 @@ export const unsavedSwitchQuestion = (error: string | null) =>
  * Saves the open project and leaves its live session before another project is opened. False = stay
  * (a failed save, the user cancelled). Saved again after leaving: collaborators' changes shown while
  * saving are otherwise only in the device's shared copy, not in the owner's file (D-034, #33). Asked at
- * most once; cancelled after leaving = back to the live session.
+ * most once (accepted = the save after leaving is still tried, quietly); cancelled after leaving = back
+ * to the live session.
  */
 export async function saveAndLeave(h: LeaveHost): Promise<boolean> {
   let accepted = false;
   const saved = async () => {
-    if (!h.store.pending || accepted || (await h.store.saveCurrent())) return true;
-    return (accepted = await h.ask(unsavedSwitchQuestion(h.store.error)));
+    if (!h.store.pending || (await h.store.saveCurrent())) return true;
+    // Accepted already: tried once more quietly (it may work now), never asked again.
+    return accepted || (accepted = await h.ask(unsavedSwitchQuestion(h.store.error)));
   };
   if (!(await saved())) return false;
   await h.leave();

@@ -1044,7 +1044,9 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   r = leaveRig({ fail: [1], answer: false });
   eq('#33 L3: the first save fails, cancelled – the session is not left', [await saveAndLeave(r.host), r.log], [false, ['save1', 'ask:true']]);
   r = leaveRig({ fail: [1], answer: true, changeOnLeave: true });
-  eq('#33 L4: the first save fails, accepted – asked once only', [await saveAndLeave(r.host), r.log], [true, ['save1', 'ask:true', 'leave']]);
+  eq('#33 L4: the first save fails, accepted – after leaving tried again quietly (it works now: own and collaborator changes in the file), asked once only', [await saveAndLeave(r.host), r.log, r.file.at(-1)], [true, ['save1', 'ask:true', 'leave', 'save2'], 'vlastní + kolega']);
+  r = leaveRig({ fail: [1, 2], answer: true, changeOnLeave: true });
+  eq('#33 L4b: … the quiet try fails too – switched as accepted, not asked again', [await saveAndLeave(r.host), r.log], [true, ['save1', 'ask:true', 'leave', 'save2']]);
   r = leaveRig({ fail: [2], answer: false, changeOnLeave: true });
   eq('#33 L5: the save after leaving fails, cancelled – back to the live session', [await saveAndLeave(r.host), r.log], [false, ['save1', 'leave', 'save2', 'ask:true', 'reconnect']]);
   r = leaveRig({ fail: [2], answer: false, changeOnLeave: true, readOnly: true });

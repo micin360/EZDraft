@@ -906,7 +906,7 @@ export class CloudController {
       if ((copied || own) && this.session === s && this.canSend) s.pushData(this.host.project());
       // Collaborators' changes shown during the opening: now the file follows them (D-034).
       if ((this.unsavedRemote || copied) && this.session === s) {
-        this.host.fileChanged(); // unsaved until written: retried, saved before a switch or closing
+        this.host.fileChanged(); // unsaved until written: saved with the next change or before a switch / closing
         // The file still holds the version kept as a copy: saved at once, or an opening before the
         // autosave (a closed tab, a crash) would copy it again (#33, D-095). With canvas collections to
         // fill, canvasSynced below saves at once.
@@ -993,6 +993,16 @@ export class CloudController {
   }
 
   /**
+   * The own version was kept as a conflict copy and the shared state is shown: the file is saved at
+   * once (#33, D-095) – same session and project, still allowed to follow the shared state (D-031 –
+   * D-033), checked right before saving. The save remembers the file as synchronised (noteFile).
+   */
+  private async saveAfterCopy(s: CollabSession, pid: string) {
+    const still = () => this.session === s && this.canSend && this.host.project().share?.pid === pid;
+    if (still()) await this.host.saveCurrent(still);
+  }
+
+  /**
    * The open project shows the complete shared canvas: once it is saved to the file, the marks are
    * not needed any more. Not saved (error, no location) -> the marks stay (safe direction). Nothing
    * saved and nothing cleared when the session or project changed or the project was loaded again.
@@ -1001,13 +1011,6 @@ export class CloudController {
    * abandoned backup after its marks were dropped here merges against the device's base and may lose
    * the other positions. Without a file, the window's backup is the save (main.ts, F6b).
    */
-  private async saveAfterCopy(s: CollabSession, pid: string) {
-    // Same session and project, still allowed to follow the shared state (D-031 – D-033): checked
-    // right before saving. The save remembers the file as synchronised (noteFile).
-    const still = () => this.session === s && this.canSend && this.host.project().share?.pid === pid;
-    if (still()) await this.host.saveCurrent(still);
-  }
-
   private async canvasSynced(s: CollabSession, pid: string, gen: number) {
     // Same session and project, not loaded again meanwhile – checked before saving (never write this
     // project into another one's location while that one is being opened) and again after.
