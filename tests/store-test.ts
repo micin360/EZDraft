@@ -4311,6 +4311,128 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await deliverDriveSnapshot('d34f', mineC, { ...copyIo, version: async () => '9' });
     eq('#34 conflict copy: a later attempt (another version) reuses the unfinished attempt\'s IDs, then forgets them', [seen.map((x) => x.ids ?? 'new'), seen.map((x) => x.tag), (await getDoc('pcopy:drive:uT:d34f')) ?? null], [['new', 'f1/g1'], ['d34f@7', 'd34f@9'], null]);
   }
+  // ---- G4: what the review found untested
+  // Z1: an older save's marked copy (its outbox write failed) never goes later over a newer queued save
+  {
+    const id = 'd34h';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { d, io } = fakeDrive(baseS, '1', id);
+    let shown: Project = base;
+    const st = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged(_s, m) { shown = m; } }, io, { queue: q });
+    st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
+    await putDoc({ key: `base:drive:uT:${id}`, content: baseS, version: '1' });
+    const addFn = db.sync_queue.add;
+    (db.sync_queue as unknown as { add: unknown }).add = () => Promise.reject(new Error('QuotaExceededError'));
+    shown = add(shown, 'h0');
+    await st.save(); // S0: marked copy, not queued
+    (db.sync_queue as unknown as { add: unknown }).add = addFn;
+    const putFn = db.docs.put;
+    let once = true; // only the copy write of this save fails
+    (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (once && row.key === `cache:drive:uT:${id}` ? ((once = false), Promise.reject(new Error('QuotaExceededError'))) : putFn.call(db.docs, row as never));
+    shown = add(shown, 'h1');
+    await st.save(); // S1: its copy not written, queued
+    (db.docs as unknown as { put: unknown }).put = putFn;
+    st.set({ kind: 'memory' }, 'x');
+    await deliverAll(q, id);
+    eq('#34 G4 Z1: an older unqueued copy never goes over a newer queued save – Drive and the device copy have it', [has(d.content, 'h1'), has(await cached(id), 'h1'), await outbox(id)], [true, true, []]);
+    q.retire();
+  }
+  // M2: refused in the queuing transaction – the device copy goes back to the newest queued (merged) content
+  {
+    const id = 'd34i';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { io } = fakeDrive(remote, '2', id);
+    let shown: Project = mine;
+    const st = new ProjectStore({ project: () => shown, changed() {}, setRev(rev) { shown.rev = rev; }, applyMerged() {} }, io, { queue: q });
+    st.set({ kind: 'drive', fileId: id, folderId: null }, 'Sloučení');
+    await st.save();
+    let go!: () => void;
+    q.hold = new Promise<void>((r) => (go = r));
+    shown = add(shown, 'i34');
+    const sv = st.save(); // its marked copy written, the item waits
+    await wait(5);
+    const merged = JSON.stringify(add(mine, 'r34'));
+    await db.sync_queue.add({ kind: 'drive-save', key: id, payload: merged, timestamp: Date.now(), attempts: 0, uid: 'uT' });
+    st.set({ kind: 'memory' }, 'x'); // no retry afterwards: only the refusal's own work counts
+    go();
+    await sv;
+    eq('#34 G4: a refused save puts the device copy back to the merged content (not left without the merge)', [(await cached(id)) === merged, (await outbox(id)).pop() === merged], [true, true]);
+    q.retire();
+    await q.discard('drive-save', id);
+  }
+  // M3: a marked copy is the newest content on opening even when the times say otherwise
+  {
+    const id = 'd34j';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const older = JSON.stringify(add(base, 'j0'));
+    const newer = JSON.stringify(add(add(base, 'j0'), 'j1'));
+    await db.sync_queue.add({ kind: 'drive-save', key: id, payload: older, timestamp: Date.now() + 60_000, attempts: 0, uid: 'uT' });
+    const { valueHash } = await import('../src/conflicts');
+    await putDoc({ key: `cache:drive:uT:${id}`, content: newer, info: { unq: valueHash(newer) }, updatedAt: Date.now() - 60_000 });
+    let shown: Project = newProject();
+    const st = new ProjectStore({ project: () => shown, changed() {}, setRev() {}, applyMerged() {} }, { version: async () => '1', read: async () => baseS, upload: async () => ({}) }, { queue: q });
+    const got = await st.openDrive(id, 'Sloučení'); // offline: from the device
+    eq('#34 G4: a marked (unqueued) copy is opened and queued whatever the times say', [has(got, 'j1'), (await outbox(id)).pop() === newer], [true, true]);
+    st.set({ kind: 'memory' }, 'x');
+    q.retire();
+    await q.discard('drive-save', id);
+  }
+  // M5: Drive's version changed (our own timed-out upload carried out, D-082): never skipped on the old base
+  {
+    const id = 'd34k';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const sent = JSON.stringify(add(base, 'k0'));
+    const { d, io } = fakeDrive(sent, '2', id);
+    const st = new ProjectStore({ project: () => base, changed() {}, setRev() {}, applyMerged() {} }, io, { queue: q });
+    await putDoc({ key: `base:drive:uT:${id}`, content: baseS, version: '1' });
+    await putDoc({ key: `sent:drive:uT:${id}`, content: sent });
+    const back = JSON.stringify({ ...base, rev: { updatedAt: 5, version: 9 } }); // the base's content again
+    await q.enqueue('drive-save', id, back, true, 'uT');
+    await deliverAll(q, id);
+    eq('#34 G4: a changed Drive version is never skipped against the old base', [d.uploads.length, has(d.content, 'k0')], [1, false]);
+    void st;
+    q.retire();
+  }
+  // M6: a change of the Beat Board view only is still uploaded
+  {
+    const id = 'd34l';
+    const q = new HeldQueue({ locks: null, busyMs: () => 20 });
+    const { d, io } = fakeDrive(baseS, '1', id);
+    const st = new ProjectStore({ project: () => base, changed() {}, setRev() {}, applyMerged() {} }, io, { queue: q });
+    await putDoc({ key: `base:drive:uT:${id}`, content: baseS, version: '1' });
+    const viewed = JSON.parse(baseS) as Project;
+    viewed.beatBoard = { ...viewed.beatBoard!, view: { ...viewed.beatBoard!.view, zoom: viewed.beatBoard!.view.zoom + 0.5 } };
+    await q.enqueue('drive-save', id, JSON.stringify(viewed), true, 'uT');
+    await deliverAll(q, id);
+    eq('#34 G4: a change of the Beat Board view only is uploaded', d.uploads.length, 1);
+    void st;
+    q.retire();
+  }
+  // M7 / M8: a conflict copy's kept IDs – not after a day, forgotten after a lasting refusal
+  {
+    const { DriveError } = await import('../src/cloud/drive');
+    const seen: string[] = [];
+    let failWith: Error | null = null;
+    const copyIo = (v: string) => ({
+      version: async () => v,
+      read: async () => JSON.stringify(add(projectNamed('Kopie', 'Jiná.'), 'c35')),
+      upload: async () => ({ version: String(Number(v) + 1) }),
+      copy: async (_n: string, _c: string, _t?: string, reuse?: { ids?: { folder: string; file: string } }) => {
+        seen.push(reuse?.ids ? reuse.ids.folder : 'new');
+        if (failWith) throw failWith;
+        return { name: 'Kopie (konflikt)' };
+      },
+    });
+    const mineC = JSON.stringify(add(projectNamed('Kopie', 'Moje.'), 'k35'));
+    await putDoc({ key: 'pcopy:drive:uT:d34m', content: JSON.stringify({ name: 'x', ids: { folder: 'old1', file: 'old2' }, at: Date.now() - 25 * 3600_000 }) });
+    await deliverDriveSnapshot('d34m', mineC, copyIo('3'));
+    await putDoc({ key: 'pcopy:drive:uT:d34n', content: JSON.stringify({ name: 'x', ids: { folder: 'f9', file: 'g9' }, at: Date.now() }) });
+    failWith = new DriveError('nenalezeno', 404);
+    await deliverDriveSnapshot('d34n', mineC, copyIo('3')).catch(() => undefined);
+    failWith = null;
+    eq('#34 G4 conflict copy: IDs older than a day not used; a lasting refusal forgets them', [seen, (await getDoc('pcopy:drive:uT:d34n')) ?? null], [['new', 'f9'], null]);
+  }
+
 }
 
 eq('no network request was made', network, 0);

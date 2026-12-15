@@ -414,6 +414,11 @@ async function deliverDriveRound(
   // so it is never taken for an unsent save.
   if (q === null && upload === content && base?.content && readable(base.content) && base.version && remoteVersion === base.version && sameExceptRev(JSON.parse(content) as Project, JSON.parse(base.content) as Project)) {
     await recordWrote(`drive:${fileId}`, base.content);
+    // Conflict copy records already in it (and so on Drive): done with (G4 Z6).
+    if (notes.length) {
+      await deleteDocs(`cnote:drive:${fileId}`);
+      pendingNotes.delete(fileId);
+    }
     return { done: true, upload: base.content, queued: null };
   }
   // (A merge was shown right when it was recorded – onMerged above, D-037 K0: from then on every save
@@ -1417,12 +1422,16 @@ export class ProjectStore {
           if (refused) {
             // A merge was recorded (or the project detached) since this content was taken: saved again
             // shortly with what is shown then – never queued over the merge (D-037 K0, D-095).
-            this.refusedOnce();
+            if (this.loc === loc) this.refusedOnce();
+            else this.again = true;
             return false;
           }
           if (!stored) throw new DeviceStorageError();
-          this.lastQueued = content;
-          this.refusedNewest = null;
+          // Known to this window – only while it still shows this project (G4 Z3).
+          if (this.loc === loc) {
+            this.lastQueued = content;
+            this.refusedNewest = null;
+          }
           this.fileWritten(loc, content);
         }
         // Another project may have been opened meanwhile: its state is not this save's.
@@ -1512,6 +1521,9 @@ export class ProjectStore {
     const ours = copy?.content === content && marked(copy);
     if (this.mayGo(loc, newest?.payload, content, known)) {
       if (ours) await db.docs.put({ key, content, updatedAt: copy.updatedAt });
+      // An older save's copy still marked (its own copy write failed this time, G4 Z1): this newer
+      // content replaces it – never queued later over this one.
+      else if (marked(copy)) await db.docs.put({ key, content, updatedAt: Date.now() });
       return true;
     }
     if (ours) {
@@ -1525,7 +1537,9 @@ export class ProjectStore {
 
   /** The newest Drive snapshot of a file queued for the account (and earlier versions' ones). */
   private async newestItem(fileId: string, uid: string): Promise<QueueItem | undefined> {
-    const items = (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => i.kind === 'drive-save' && (i.uid === uid || !i.uid)).sort((x, y) => x.seq! - y.seq!);
+    // As delivery sees them (queuedFor): earlier versions' items only for the account that took them over (G4 Z4).
+    const legacy = (await db.docs.get(legacyDriveClaimKey(fileId)))?.content === uid;
+    const items = (await db.sync_queue.where('key').equals(fileId).toArray()).filter((i) => queuedFor(i, { uid, legacy })).sort((x, y) => x.seq! - y.seq!);
     return items[items.length - 1];
   }
 
