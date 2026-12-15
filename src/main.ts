@@ -18,8 +18,10 @@ import { Board } from './board';
 import { toFountain } from './fountain';
 import { authorTag } from './identity';
 import { openSettings } from './settingsview';
-import { putDoc } from './local/db';
-import { ask, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, setWindowTitle, writeText } from './fileio';
+import { currentAccount } from './local/db';
+import { addProjectCopy } from './local/devicecopies';
+import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, setWindowTitle, writeText } from './fileio';
+import { NoticeQueue, sticky, type Notice } from './notices';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
@@ -346,37 +348,50 @@ $('#conflict-status').addEventListener('click', () => conflictPanel.open(true, '
 // A message naming a conflict copy shows the whole list (a copy may be resolved already, #29).
 $('#notice-show').addEventListener('click', () => conflictPanel.open(true, noticeFilter));
 $('#notice-close').addEventListener('click', () => hideNotice());
+// A conflict copy kept in this browser (#115): downloaded right in the click (a browser blocks it later).
+$('#notice-download').addEventListener('click', () => {
+  const d = notices.shown?.download;
+  if (!d) return;
+  downloadNow(d.name, d.content);
+  $('#notice-download').textContent = 'Stáhnout znovu';
+  $('#notice-text').textContent = `Kopie se stahuje jako soubor „${safeFileName(d.name)}“. Zůstává uložená i v tomto prohlížeči – najdete ji na úvodní stránce v sekci Kopie z konfliktů.`;
+});
 
-/** The message after a merge as a bar (D-064): with conflicts it stays until closed, else 8 s. */
+/** The message after a merge as a bar (D-064): with conflicts or a file to download it stays until closed, else 8 s. */
 let noticeTimer = 0;
 let noticeFilter: 'open' | 'all' = 'open';
 /** Messages waiting while one that stays is shown (#29): each shown after the one before is closed. */
-const noticeQueue: { text: string; conflicts: number; copies: number }[] = [];
-function showNotice(text: string, conflicts: number, copies = 0) {
-  // A message that stays (conflicts, a conflict copy) still showing: the next one waits until it is
-  // closed – never replaces it unread (e.g. a copy told on opening, then a merge).
-  if (!$('#notice').hidden && !$('#notice-show').hidden) {
-    noticeQueue.push({ text, conflicts, copies });
-    return;
-  }
+const notices = new NoticeQueue();
+function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download']) {
+  // A message that stays still showing: the next one waits until it is closed – never replaces it unread.
+  if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}) }) === 'show') renderNotice(notices.shown!);
+}
+function renderNotice(n: Notice) {
   clearTimeout(noticeTimer);
-  noticeFilter = copies ? 'all' : 'open';
-  $('#notice-show').hidden = conflicts === 0;
+  noticeFilter = n.copies || n.download ? 'all' : 'open';
+  const dl = $('#notice-download') as HTMLButtonElement;
+  dl.hidden = !n.download;
+  dl.textContent = 'Stáhnout kopii';
+  const show = $('#notice-show');
+  show.hidden = n.conflicts === 0 && !n.download;
+  // One main action per bar: the download when there is one.
+  show.classList.toggle('primary', !n.download);
   $('#notice').hidden = false;
   // Set after showing it, so screen readers announce it.
-  requestAnimationFrame(() => ($('#notice-text').textContent = text));
-  if (!conflicts) noticeTimer = window.setTimeout(hideNotice, 8000);
+  requestAnimationFrame(() => ($('#notice-text').textContent = n.text));
+  if (!sticky(n)) noticeTimer = window.setTimeout(hideNotice, 8000);
 }
 function hideNotice() {
   clearTimeout(noticeTimer);
   $('#notice').hidden = true;
-  const next = noticeQueue.shift();
-  if (next) showNotice(next.text, next.conflicts, next.copies);
+  const next = notices.close();
+  if (next) renderNotice(next);
 }
 /** Another project: the messages of the previous one (shown and waiting) are dropped. */
 function dropNotices() {
-  noticeQueue.length = 0;
-  hideNotice();
+  notices.drop();
+  clearTimeout(noticeTimer);
+  $('#notice').hidden = true;
 }
 
 /**
@@ -757,8 +772,8 @@ const cloud = new CloudController({
   // Sharing of a colleague's project ended (#60): its content stays open, unsaved (asked before it is
   // closed, kept by the window's backup) until the user saves it.
   keepUnsaved: (p, title, replace) => keepUnsaved(p, title, replace),
-  saveConflictCopy: async (p, why) => {
-    const kept = await saveConflictCopyFile(p, why);
+  saveConflictCopy: async (p, why, uid) => {
+    const kept = await saveConflictCopyFile(p, why, uid ?? null);
     // Not kept: the controller says it once, with why and what it means (#33).
     if ('error' in kept) return kept;
     // Into the conflict list, so collaborators see it (K1c): kept by the union when the shared
@@ -1283,9 +1298,11 @@ function loadProject(p: Project) {
  * A version that can't be merged automatically kept as its own project – never lost. Its name, or why it
  * failed (not told here: the caller says it once, with its consequence, #33).
  */
-async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.'): Promise<{ name: string; content: string } | { error: string }> {
+async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.', uid: string | null = currentAccount()): Promise<{ name: string; content: string } | { error: string }> {
   // The project's name shortened first: "(konflikt …)" always fits (#34 6c).
   const name = `${cutName(store.name, 80).trim()} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
+  // Taken before any wait (#115): the copy belongs to the account whose project it is, and to that project.
+  const pid = p.share?.pid ?? null;
   try {
     const copy = JSON.parse(JSON.stringify(p)) as Project;
     delete copy.share;
@@ -1298,12 +1315,22 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
       void notify(`${why} Uložil jsem ji jako samostatný projekt „${u.name}“ (Dokumenty › AIDraft).`);
       return { name: u.name, content: JSON.stringify(copy) };
     } else {
-      // A download can't be checked (a browser may block it): kept on this device too (D-066).
+      // In a browser the copy is kept in it (D-066, #115) – never over another one – and offered for
+      // download in a bar: a download started after this wait would be blocked (Safari, iPad).
       // Not stored -> not kept (the own version stays shown, nothing is overwritten).
-      if (!(await putDoc({ key: `ccopy:${p.share?.pid ?? 'local'}:${Date.now().toString(36)}`, content: JSON.stringify(copy), version: sanitizeName(name) }))) {
+      const content = JSON.stringify(copy);
+      const title = sanitizeName(name);
+      const rec = pid ? sharedCopyConflict(pid, title, content).id : undefined;
+      if (!(await addProjectCopy({ uid, pid, title, content, ...(rec ? { rec } : {}) }))) {
         throw new Error('kopii se nepodařilo uložit v zařízení (úložiště prohlížeče je plné nebo nedostupné)');
       }
-      downloadText(sanitizeName(name) + '.aidraft.json', JSON.stringify(copy, null, 2));
+      showNotice(
+        `${why} Uložil jsem ji v tomto prohlížeči jako samostatný projekt „${title}“. Stáhněte si ji jako soubor – najdete ji i na úvodní stránce v sekci Kopie z konfliktů.`,
+        0,
+        1,
+        { name: title + '.aidraft.json', content: JSON.stringify(copy, null, 2) },
+      );
+      return { name: title, content };
     }
     return { name: sanitizeName(name), content: JSON.stringify(copy) };
   } catch (e) {

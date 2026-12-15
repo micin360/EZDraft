@@ -64,7 +64,7 @@ export interface CloudHost {
    * Keeps a version that can't be merged automatically as a separate project; true = really kept.
    * Not kept: false, or why (not told by the host – the controller says it once, #33).
    */
-  saveConflictCopy(p: Project, why?: string): Promise<boolean | { error: string }>;
+  saveConflictCopy(p: Project, why?: string, uid?: string | null): Promise<boolean | { error: string }>;
   /** Key of the open project's location (`local:<path>`, `drive:<id>`); none in memory (F6b). */
   locKey(): string | null;
   /** What is in the location as far as this window knows (last read / written); none if unknown (F6b). */
@@ -841,7 +841,7 @@ export class CloudController {
         // Instant, works offline.
         s.markReady();
         if (own) {
-          const r = await this.reconcileOwner(s, keepCanvas, prints, live);
+          const r = await this.reconcileOwner(s, keepCanvas, prints, live, user?.uid ?? null);
           if (r === 'stale') return this.stale(s);
           copied = r === 'copied';
         } else {
@@ -868,7 +868,8 @@ export class CloudController {
           if (d === 'copy' || d === 'replay') {
             // The own version as it is now: the open project may change in place while the copy is saved.
             const own = JSON.parse(JSON.stringify(file)) as Project;
-            const r = await this.host.saveConflictCopy(file, BOTH_CHANGED);
+            // Kept under the account the opening started with (#115), never one signed in meanwhile.
+            const r = await this.host.saveConflictCopy(file, BOTH_CHANGED, user?.uid ?? null);
             const kept = r === true;
             copied = kept;
             if (!live()) return this.stale(s);
@@ -1037,6 +1038,7 @@ export class CloudController {
     keepCanvas: ReadonlySet<CanvasCollection>,
     prints: Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'>,
     live: () => boolean,
+    uid: string | null = this.user?.uid ?? null,
   ): Promise<'shown' | 'copied' | 'stale'> {
     const file = this.host.project();
     const shared = s.peek(file);
@@ -1055,7 +1057,7 @@ export class CloudController {
       this.host.setReadOnly(true);
       let r: boolean | { error: string } = false;
       try {
-        r = await this.host.saveConflictCopy(file, BOTH_CHANGED);
+        r = await this.host.saveConflictCopy(file, BOTH_CHANGED, uid);
       } finally {
         if (this.session === s) this.host.setReadOnly(s.role === 'viewer' || this.remoteApplyFailed);
       }
