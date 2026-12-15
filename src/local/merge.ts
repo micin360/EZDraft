@@ -278,8 +278,11 @@ export interface MergeReport {
   found: MergeConflict[];
   /** All conflict places found (also over the limit). */
   total: number;
-  /** Images over the size limit: kept on the device only (the caller stores them). */
-  deviceOnly: { id: string; value: string }[];
+  /**
+   * Images over the size limit: kept on the device only (the caller stores them, #35) – with their place
+   * and the hash of "my" version, so the other one may later replace only that (in memory, never in the file).
+   */
+  deviceOnly: { id: string; value: string; place: ConflictPlace; keptHash: string }[];
   /** More conflicts than records allow: some non-text other values have no record (K2c keeps a copy). */
   overflow: boolean;
   /**
@@ -548,7 +551,7 @@ function recordConflicts(p: Project, cands: Candidate[], opts: MergeOptions, kno
   const have = new Set((p.mergeConflicts ?? []).map((c) => c.id));
   const rank = { image: 0, value: 1, text: 2 } as const;
   const placeKey = (c: Candidate) => `${c.place.col}\u0000${c.place.item}\u0000${c.place.field}`;
-  const fresh = new Map<string, MergeConflict & { deviceValue?: string }>();
+  const fresh = new Map<string, MergeConflict & { deviceValue?: string; deviceKeptHash?: string }>();
   for (const c of [...cands].sort((x, y) => rank[x.kind] - rank[y.kind] || (placeKey(x) < placeKey(y) ? -1 : placeKey(x) > placeKey(y) ? 1 : 0))) {
     let id = valueConflictId(c.kind, c.place, c.kept, c.other);
     // Found again after it was resolved the other way / deleted (D-063): a new record, never hidden
@@ -560,11 +563,13 @@ function recordConflicts(p: Project, cands: Candidate[], opts: MergeOptions, kno
     }
     if (have.has(id) && known.get(id)?.state === 'open') continue;
     if (fresh.has(id)) continue;
-    const rec: MergeConflict & { deviceValue?: string } = { id, state: 'open', kind: c.kind, place: c.place, kept: c.kept, other: c.other, at: now, ...(opts.by ? { by: opts.by } : {}) };
+    const rec: MergeConflict & { deviceValue?: string; deviceKeptHash?: string } = { id, state: 'open', kind: c.kind, place: c.place, kept: c.kept, other: c.other, at: now, ...(opts.by ? { by: opts.by } : {}) };
     if (c.kind === 'image' && c.other.length > CONFLICT_LIMITS.image) {
       delete rec.other;
       rec.onDevice = true;
       rec.deviceValue = c.other;
+      // Before `kept` may be dropped below: the version the other one may replace (#35).
+      rec.deviceKeptHash = valueHash(c.kept);
     }
     if (c.kind === 'image' && c.kept.length > CONFLICT_LIMITS.image) delete rec.kept;
     fresh.set(id, rec);
@@ -572,8 +577,8 @@ function recordConflicts(p: Project, cands: Candidate[], opts: MergeOptions, kno
   const all = [...fresh.values()];
   const kept = all.slice(0, limit);
   const over = all.slice(limit);
-  const deviceOnly = kept.filter((r) => r.deviceValue !== undefined).map((r) => ({ id: r.id, value: r.deviceValue! }));
-  const records: MergeConflict[] = kept.map(({ deviceValue: _d, ...r }) => r);
+  const deviceOnly = kept.filter((r) => r.deviceValue !== undefined).map((r) => ({ id: r.id, value: r.deviceValue!, place: r.place!, keptHash: r.deviceKeptHash! }));
+  const records: MergeConflict[] = kept.map(({ deviceValue: _d, deviceKeptHash: _h, ...r }) => r);
   if (over.length) {
     records.push({
       id: conflictId(['summary', ...over.map((r) => r.id).sort()]),

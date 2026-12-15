@@ -9,6 +9,7 @@
 import './offline-setup';
 import { newProject, normalizeProject, Project } from '../src/types';
 import { FakeBusHub, FakeLockHub } from './fakes/locks';
+import { valueHash } from '../src/conflicts';
 
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 // Drive rows and saves are an account's (D-080): the tests run signed in as a test account.
@@ -276,6 +277,12 @@ const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile
 type FileDamaged = import('../src/store').FileDamaged;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
+/** Rows of an image version kept on the device for a record (#35: `cimg:<record>:<hash>`). */
+const imgRows = async (id: string | undefined) => (id ? db.docs.where('key').startsWith(`cimg:${id}:`).toArray() : []);
+const deleteImg = async (id: string) => {
+  const ks = (await db.docs.where('key').startsWith(`cimg:${id}:`).primaryKeys()) as string[];
+  await deleteDocs(...ks, ...ks.map((k) => `dcopy:${k}`));
+};
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
   const ok = JSON.stringify(a) === JSON.stringify(b);
@@ -2108,8 +2115,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     await store.save();
     const savedL = JSON.parse(files.get(pathOf('ObrLok'))!) as Project;
     const recL = (savedL.mergeConflicts ?? []).find((c) => c.kind === 'image');
-    eq('… storage back: merged and saved, the other image on the device', [recL?.onDevice, (await getDoc(`cimg:${recL?.id}`))?.content === theirsImg, store.pending], [true, true, false]);
-    if (recL) await deleteDocs(`cimg:${recL.id}`);
+    eq('… storage back: merged and saved, the other image on the device', [recL?.onDevice, (await imgRows(recL?.id)).some((x) => x.content === theirsImg), store.pending], [true, true, false]);
+    if (recL) await deleteImg(recL.id);
   }
 
   // D-065 (2026-11-30): with a conflict copy available, the file's version is kept whole and the merge finished
@@ -2215,8 +2222,13 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let up = '';
   await deliverDriveSnapshot('dImg', JSON.stringify(mine), { version: async () => '2', read: async () => JSON.stringify(theirs), upload: async (_i: string, c: string) => ((up = c), { version: '3' }) });
   const rec = ((JSON.parse(up) as Project).mergeConflicts ?? []).find((c) => c.kind === 'image');
-  eq('K2b Drive: the other image (over 256 kB) kept on the device, the record says so', [rec?.onDevice, (await getDoc(`cimg:${rec?.id}`))?.content === theirs.beatBoard.beats[0].image], [true, true]);
+  eq('K2b Drive: the other image (over 256 kB) kept on the device, the record says so', [rec?.onDevice, (await imgRows(rec?.id)).some((x) => x.content === theirs.beatBoard.beats[0].image)], [true, true]);
+  // #35: the row says where and which version it may replace; the project's account (Drive).
+  const imgInfo = (await imgRows(rec?.id))[0]?.info as { place?: unknown; keptHash?: string; uid?: string; loc?: string } | undefined;
+  eq('#35 Drive image row: place, my version\'s hash, account, project', [imgInfo?.place, imgInfo?.keptHash === valueHash(mine.beatBoard.beats[0].image!), imgInfo?.uid, imgInfo?.loc], [{ col: 'beats', item: 'k1', field: 'image' }, true, 'uT', 'drive:dImg']);
   await syncQueue.discard('drive-save', 'dImg');
+  // The next case stores the same version: it must not be found here already.
+  if (rec) await deleteImg(rec.id);
 
   // D-065: the image can't be stored on the device -> nothing uploaded, the merge isn't finished
   await putDoc({ key: 'base:drive:uT:dImg2', content: JSON.stringify(bb), version: '1' });
@@ -2262,15 +2274,15 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   (db.docs as unknown as { put: unknown }).put = () => Promise.reject(new Error('QuotaExceededError'));
   let err = '';
   try {
-    await storeDeviceOnly({ found: [], total: 1, deviceOnly: [{ id: 'mctestfull1', value: 'data:image/png;base64,AAAA' }], overflow: false } as never);
+    await storeDeviceOnly({ found: [], total: 1, deviceOnly: [{ id: 'mctestfull1', value: 'data:image/png;base64,AAAA', place: { col: 'beats', item: 'k1', field: 'image' }, keptHash: 'h' }], overflow: false } as never);
   } catch (e) {
     err = String((e as Error).message);
   }
   (db.docs as unknown as { put: unknown }).put = put;
-  eq('device storage full: storing the other image fails loudly', [err.includes('obrázku'), (await getDoc('cimg:mctestfull1')) === undefined], [true, true]);
-  await storeDeviceOnly({ found: [], total: 1, deviceOnly: [{ id: 'mctestok1', value: 'img' }], overflow: false } as never);
-  eq('… storage available: stored', (await getDoc('cimg:mctestok1'))?.content, 'img');
-  await deleteDocs('cimg:mctestok1');
+  eq('device storage full: storing the other image fails loudly', [err.includes('obrázku'), (await imgRows('mctestfull1')).length], [true, 0]);
+  await storeDeviceOnly({ found: [], total: 1, deviceOnly: [{ id: 'mctestok1', value: 'img', place: { col: 'beats', item: 'k1', field: 'image' }, keptHash: 'h' }], overflow: false } as never, { loc: 'local:C:/x.json', title: 'X' });
+  eq('… storage available: stored under the record and the value\'s hash', (await imgRows('mctestok1')).map((x) => [x.key, x.content]), [[`cimg:mctestok1:${valueHash('img')}`, 'img']]);
+  await deleteImg('mctestok1');
 }
 {
   // A merge whose only conflict kept this side's version (a scene heading): still reported (D-064)
