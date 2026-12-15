@@ -39,7 +39,7 @@ import { revisionColor } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { FileDamaged, LOCKED_MSG, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
+import { FileDamaged, LOCKED_MSG, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, DriveGone, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -561,6 +561,15 @@ const store: ProjectStore = new ProjectStore({
     scheduleAutosave();
     showNotice('Neodeslané změny tohoto projektu byly v jiném okně zahozeny (soubor na Google Disku je poškozený). Obsah tu zůstal jako neuložený projekt – do souboru se nic nezapíše; uložte ho přes Soubor → Uložit jako, nebo ho zavřete.', 0);
   },
+  // A merge with Drive could not be shown (D-096): what is shown is an unsaved project now; the merged
+  // version goes to Drive (nothing of the other device is overwritten).
+  mergeFailed: (fileId, differs) => {
+    state.dirty = true;
+    updateTitle();
+    applyReadOnly();
+    scheduleAutosave();
+    void offerMergeFailed(fileId, differs);
+  },
 }, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
 
 // ------------------------------------------------------------------ project edited in another window (D-071)
@@ -898,6 +907,32 @@ async function detachDamaged(fileId: string): Promise<boolean> {
   updateTitle();
   scheduleAutosave();
   return true;
+}
+
+/**
+ * A merge with Drive could not be shown (D-096): the window is an unsaved project now. Offered: open the
+ * project again from Drive (with the merge), or keep this version elsewhere (Save as), or later. When the
+ * window has work the merged version lacks (`differs`), that is said and Save as comes first (G4 Z5).
+ */
+async function offerMergeFailed(fileId: string, differs: boolean) {
+  const name = store.name || 'Projekt';
+  if (differs) {
+    const keep = await ask(
+      `Změny z jiného zařízení se do projektu „${name}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nV tomto okně je ale i text, který ve sloučené verzi chybí (napsaný naposledy). Uložit verzi z tohoto okna jinam, aby se neztratil?`,
+      { ok: 'Uložit jako…', cancel: 'Ne' },
+    );
+    if (keep) return cmdSaveAs('local');
+    if (await ask(`Otevřít projekt znovu z Google Disku (se sloučenými změnami)? Text, který je jen v tomto okně, se tím zahodí.`, { ok: 'Otevřít znovu z Disku', cancel: 'Později' })) {
+      return openFromDrive({ id: fileId, name: `${name}.aidraft.json`, modifiedTime: '' });
+    }
+    return;
+  }
+  const reopen = await ask(
+    `Změny z jiného zařízení se do projektu „${name}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nOtevřít projekt znovu z Google Disku (se sloučenými změnami)?`,
+    { ok: 'Otevřít znovu z Disku', cancel: 'Ne' },
+  );
+  if (reopen) return openFromDrive({ id: fileId, name: `${name}.aidraft.json`, modifiedTime: '' });
+  if (await ask('Uložit verzi z tohoto okna jinam (Soubor → Uložit jako)?', { ok: 'Uložit jako…', cancel: 'Později' })) await cmdSaveAs('local');
 }
 
 /** Content kept on the device (#78) opened as an unsaved project; a message for the card, or null. */
@@ -1249,7 +1284,8 @@ function loadProject(p: Project) {
  * failed (not told here: the caller says it once, with its consequence, #33).
  */
 async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.'): Promise<{ name: string; content: string } | { error: string }> {
-  const name = `${store.name} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
+  // The project's name shortened first: "(konflikt …)" always fits (#34 6c).
+  const name = `${cutName(store.name, 80).trim()} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
   try {
     const copy = JSON.parse(JSON.stringify(p)) as Project;
     delete copy.share;
@@ -1437,8 +1473,11 @@ async function cmdRename() {
   const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old);
   if (!name || sanitizeName(name) === old) return;
   try {
-    if (store.pending) await store.save();
+    await store.flush();
+    const renamed = state.project;
     await store.rename(name);
+    // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
+    if (state.project !== renamed) return;
     // The title page follows the project name when it was empty or the same.
     if (!state.project.meta.title.trim() || state.project.meta.title.trim() === old) state.project.meta.title = store.name;
     setDirty(true);
@@ -2193,6 +2232,8 @@ void (async () => {
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);
+  // A backup left in the Hub because its project couldn't be opened (#117): said why.
+  if (restored === false && note) void notify(note);
   await cloud.init();
   // The account was known before the project was restored: its live copy (own shared project) now.
   if (restored === true && !store.readOnly) void cloud.reconnect();

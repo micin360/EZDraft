@@ -272,7 +272,7 @@ export function restoreMessage(t: Taken): string {
  * holds changes that aren't in it (saving had failed), so the backup is kept (abandoned, in the Hub) –
  * never replaced by the file's content (D-073).
  */
-export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null };
+export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; detached?: Detached | null; why?: string };
 
 /**
  * Why a backup of a Drive project was opened unsaved instead of written into its file (D-077): the file
@@ -384,7 +384,7 @@ export class ProjectOpener {
       }
       const o = await this.openBackup(taken, release);
       const note =
-        o.r !== true ? null
+        o.r !== true ? (o.why ?? null)
         : o.detached ? detachedMessage(o.detached, taken.data.name || taken.info.title)
         : o.kept ? KEPT_NOTE
         : !taken.own && o.used ? restoreMessage(taken)
@@ -496,6 +496,14 @@ export class ProjectOpener {
       /* fall back to the backup below */
     }
     if (!o.still()) return res('stale');
+    // Its Drive project could not be opened (e.g. a snapshot of it being delivered) while the device holds a
+    // version of it: the backup is never bound to the file instead – what it was made from isn't known here,
+    // it could go over a newer version (#117). Not opened: it stays in the Hub, to be restored again (or
+    // downloaded). Nothing of it on the device (offline, never opened here): bound as before.
+    if (loc.kind === 'drive' && !detached && backupIsMine() && (await store.heldOnDevice(loc.fileId))) {
+      this.h.attempts.fail(o);
+      return { ...res(false), why: 'Zálohu projektu z Google Disku se teď nepodařilo obnovit – projekt nešel otevřít (například se právě odesílá). Záloha zůstala na úvodní stránce; zkuste ji obnovit znovu za chvíli.' };
+    }
     try {
       this.h.load(normalizeProject(data.project));
       if (detached && loc.kind === 'drive') {
@@ -560,7 +568,7 @@ export class ProjectOpener {
         return { msg: null };
       }
       const o = await this.openBackup(t, release);
-      if (o.r !== true) return { msg: o.r === 'stale' ? null : 'Zálohu se nepodařilo otevřít.' };
+      if (o.r !== true) return { msg: o.r === 'stale' ? null : (o.why ?? 'Zálohu se nepodařilo otevřít.') };
       this.h.afterOpen();
       return { msg: null, opened: { ...o, data: t.data } };
     } finally {
