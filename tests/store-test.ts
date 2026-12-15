@@ -273,6 +273,7 @@ const { connectivity } = await import('../src/local/connectivity');
 const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue, SyncQueue, NotReady } = await import('../src/local/syncqueue');
 const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
+const { FORBIDDEN_MSG } = await import('../src/local/access');
 const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged } = await import('../src/store');
 type FileDamaged = import('../src/store').FileDamaged;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
@@ -3369,6 +3370,43 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#69: a protected file -> said, not written', [await A.store.save(), /chráněný proti zápisu/.test(A.store.error ?? ''), n(files.get(path), 'Chráněno.')], [false, true, 0]);
     forceOutcome = { kind: 'notproject' };
     eq('#69: not a project there -> said, not written', [await A.store.save(), /není projekt/.test(A.store.error ?? '')], [false, true]);
+  }
+
+  // #115: access to the file missing (outside the permitted folders) – asked once, never retried by itself
+  {
+    const A = win('OA115');
+    const path = pathOf('Pristup');
+    writeFile(path, JSON.stringify(projectNamed('Pristup', 'Základ.')));
+    await openIn(A, path);
+    const asked: string[] = [];
+    let grant = false;
+    (A.store as unknown as { host: { accessNeeded: (d: string, f: string) => Promise<boolean> } }).host.accessNeeded = async (d, f) => {
+      asked.push(`${d}/${f}`);
+      return grant;
+    };
+    const timer = () => (A.store as unknown as { timer: number }).timer;
+    const before = files.get(path);
+    type(A, 'Mimo složky.');
+    forceOutcome = { kind: 'forbidden', why: 'mimo povolené složky', scope: true };
+    const r1 = await A.store.save();
+    await new Promise((r) => setTimeout(r, 0));
+    eq('#115 access missing: not saved, said, file untouched, asked once, no retry timer', [r1, A.store.pending, A.store.error, files.get(path) === before, asked, timer()], [
+      false, true, FORBIDDEN_MSG, true, [path], 0,
+    ]);
+    forceOutcome = { kind: 'forbidden', why: 'mimo povolené složky', scope: true };
+    await A.store.save();
+    await new Promise((r) => setTimeout(r, 0));
+    eq('#115 access missing again: not asked again by saving', asked.length, 1);
+    // Ctrl+S: the user's own action asks again; confirmed -> saved again with the change
+    grant = true;
+    await A.store.confirmAccess();
+    eq('#115 confirmed: asked again, a save scheduled', [asked.length, timer() !== 0], [2, true]);
+    eq('#115 confirmed: the change written', [await A.store.save(), n(files.get(path), 'Mimo složky.'), A.store.error], [true, 1, null]);
+    // Another refusal (not a project file name, a link …): no dialog would help – never asked
+    type(A, 'Jiné odmítnutí.');
+    forceOutcome = { kind: 'forbidden', why: 'není to soubor' };
+    eq('#115 another refusal: said as before, not asked', [await A.store.save(), /sem aplikace nesmí ukládat/.test(A.store.error ?? ''), asked.length], [false, true, 2]);
+    await A.store.save();
   }
 
   // #27: a damaged (cut short) project file – never overwritten unseen; replaced after consent, a copy kept

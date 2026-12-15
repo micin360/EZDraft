@@ -11,6 +11,7 @@ import { sameContent } from './local/merge';
 import { BackupData, Taken, WindowBackups } from './local/backup';
 import { DriveGone } from './cloud/drive';
 import { rememberNetworkDir } from './network';
+import { isForbidden, type AccessGate } from './local/access';
 
 // ------------------------------------------------------------------ openings (F8, D-040)
 
@@ -279,10 +280,13 @@ export type BackupOpen = { r: boolean | 'stale'; used: boolean; kept: boolean; d
  * holds no project, this device's storage can't be read (unsent changes could be replaced), or the file
  * is gone from Drive (deleted, in the trash).
  */
-export type Detached = 'damaged' | 'device' | 'gone' | 'account' | 'discarded';
+export type Detached = 'damaged' | 'device' | 'gone' | 'account' | 'discarded' | 'access';
 
 export function detachedMessage(why: Detached, title: string): string {
   const name = title || 'Bez názvu';
+  if (why === 'access') {
+    return `Soubor projektu „${name}“ je mimo složky Dokumenty, Plocha a Stažené soubory a přístup k němu nebyl potvrzen. Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapsalo. Uložte ji přes Soubor → Uložit jako, nebo soubor otevřete z Nedávných a přístup potvrďte.`;
+  }
   if (why === 'device') {
     return `Projekt „${name}“ z Google Disku teď nejde bezpečně otevřít: úložiště v zařízení nejde přečíst a mohly by se přepsat neodeslané změny. Otevřel jsem poslední zálohu jako neuložený projekt – na Disk se nic nezapíše. Uložte ji přes Soubor → Uložit jako; dokud ji neuložíte, je jen v tomto okně a v záloze.`;
   }
@@ -350,7 +354,12 @@ export interface OpenerHost {
   /** Remembers a file opened from outside the projects folder. */
   addRecent(path: string, name: string): void;
   errMsg(e: unknown): string;
+  /** Desktop: access to files outside the permitted folders, confirmed once per run (#115). */
+  access?: Pick<AccessGate, 'file'>;
 }
+
+/** Not opened because access to the file was not confirmed; the backup stays (#115). */
+export const ACCESS_KEPT = 'K souboru zálohy nebyl potvrzen přístup – nic se neotevřelo. Záloha zůstala na úvodní stránce; obnovte ji znovu a přístup potvrďte, nebo ji stáhněte.';
 
 export class ProjectOpener {
   constructor(private readonly h: OpenerHost) {}
@@ -382,7 +391,13 @@ export class ProjectOpener {
         taken.abandon();
         return { r: 'stale', note: null };
       }
-      const o = await this.openBackup(taken, release);
+      // Its file outside the permitted folders (#115): access confirmed first – before anything is bound.
+      const access = await this.backupAccess(taken.data, true);
+      if (access === 'none' || this.h.attempts.generation !== gen) {
+        taken.abandon();
+        return { r: access === 'none' ? false : 'stale', note: null };
+      }
+      const o = await this.openBackup(taken, release, access === 'denied');
       const note =
         o.r !== true ? (o.why ?? null)
         : o.detached ? detachedMessage(o.detached, taken.data.name || taken.info.title)
@@ -402,9 +417,9 @@ export class ProjectOpener {
    * backup is let go at once and the window backs up that project (an opening that hangs – a network
    * request, another window's lock – never stops the backup).
    */
-  async openBackup(t: Taken, release?: () => void): Promise<BackupOpen> {
+  async openBackup(t: Taken, release?: () => void, denied = false): Promise<BackupOpen> {
     let o: BackupOpen = { r: false, used: false, kept: false };
-    const run = this.openBackupData(t.data); // its opening begins right away (synchronously)
+    const run = this.openBackupData(t.data, denied); // its opening begins right away (synchronously)
     const off = this.h.attempts.onNext(() => {
       t.abandon();
       release?.();
@@ -419,7 +434,22 @@ export class ProjectOpener {
     return o;
   }
 
-  async openBackupData(data: BackupData): Promise<BackupOpen> {
+  /**
+   * A backup of a local file outside the permitted folders (#115): access confirmed before anything is
+   * switched. 'ok' = open as usual; 'denied' = not confirmed (or another file picked – never bound to it)
+   * and the backup holds unsaved work: opened unsaved; 'none' = not confirmed, nothing unsaved: not opened.
+   */
+  private async backupAccess(data: BackupData, auto: boolean): Promise<'ok' | 'denied' | 'none'> {
+    const l = data.loc as Location | undefined;
+    if (!this.h.access || l?.kind !== 'local' || typeof l.dir !== 'string' || typeof l.file !== 'string' || !isTauri()) return 'ok';
+    const { join } = await import('@tauri-apps/api/path');
+    const a = await this.h.access.file(await join(l.dir, l.file), { auto }).catch(() => ({ kind: 'cancel' }) as const);
+    if (a.kind === 'same') return 'ok';
+    return data.pending || data.dirty ? 'denied' : 'none';
+  }
+
+  /** `denied`: access to its local file was not confirmed (#115) – the file is not read, the backup opened unsaved. */
+  async openBackupData(data: BackupData, denied = false): Promise<BackupOpen> {
     const { store } = this.h;
     let kept = false;
     let detached: Detached | null = null;
@@ -451,7 +481,8 @@ export class ProjectOpener {
     const name = data.name || 'Bez názvu';
     const o = this.h.attempts.begin();
     try {
-      if (loc.kind === 'local' && isTauri()) {
+      if (loc.kind === 'local' && denied) detached = 'access';
+      else if (loc.kind === 'local' && isTauri()) {
         const { join } = await import('@tauri-apps/api/path');
         const content = await store.openLocal(await join(loc.dir, loc.file), o.still);
         if (!o.still()) return res('stale'); // the user opened something else meanwhile: that one stays
@@ -493,6 +524,15 @@ export class ProjectOpener {
       else if (e instanceof DriveGone) detached = 'gone';
       // Damaged on Drive (#78): found before loading – the backup is opened unsaved, never into the file (D-077).
       else if (e instanceof DriveDamaged) detached = 'damaged';
+      else if (loc.kind === 'local' && isForbidden(e)) {
+        // Access to the file missing (#115): never bound to a file that can't be read or written. With
+        // unsaved work the backup is opened unsaved; without, nothing is opened (it stays in the Hub).
+        if (!data.pending && !data.dirty) {
+          this.h.attempts.fail(o);
+          return { ...res(false), why: ACCESS_KEPT };
+        }
+        detached = 'access';
+      }
       /* fall back to the backup below */
     }
     if (!o.still()) return res('stale');
@@ -506,7 +546,7 @@ export class ProjectOpener {
     }
     try {
       this.h.load(normalizeProject(data.project));
-      if (detached && loc.kind === 'drive') {
+      if (detached && (loc.kind === 'drive' || detached === 'access')) {
         // D-077: never written into that file, its device copy or the outbox – unsaved, the user saves it elsewhere.
         store.set({ kind: 'memory' }, name);
         o.done = true;
@@ -557,6 +597,12 @@ export class ProjectOpener {
     // written after it is adopted as the restored project's – #68): held until it is decided.
     const release = this.h.writer.hold();
     try {
+      // Its file outside the permitted folders (#115): asked before the open project is left.
+      const access = await this.backupAccess(t.data, false);
+      if (access === 'none') {
+        t.abandon();
+        return { msg: ACCESS_KEPT };
+      }
       let ok = false;
       try {
         ok = await this.h.beforeSwitch();
@@ -567,7 +613,7 @@ export class ProjectOpener {
         t.abandon();
         return { msg: null };
       }
-      const o = await this.openBackup(t, release);
+      const o = await this.openBackup(t, release, access === 'denied');
       if (o.r !== true) return { msg: o.r === 'stale' ? null : (o.why ?? 'Zálohu se nepodařilo otevřít.') };
       this.h.afterOpen();
       return { msg: null, opened: { ...o, data: t.data } };
@@ -579,6 +625,13 @@ export class ProjectOpener {
   /** A project file (or a Fountain screenplay) on the device. Throws what failed (reported already). */
   async openPath(path: string) {
     const { store } = this.h;
+    // Outside the permitted folders (#115): access confirmed before the open project is left. Another
+    // file picked instead: that one is opened (and remembered) – the original stays in the recent list.
+    if (this.h.access) {
+      const a = await this.h.access.file(path, { auto: false });
+      if (a.kind === 'cancel') return;
+      if (a.kind === 'other') path = a.path;
+    }
     if (!(await this.h.beforeSwitch())) return;
     const o = this.h.attempts.begin();
     try {

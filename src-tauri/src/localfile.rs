@@ -82,6 +82,11 @@ pub enum Outcome {
     Forbidden(String),
 }
 
+/// Outside the permitted folders (the web view's `OUTSIDE_SCOPE`, src/local/access.ts – a test keeps them equal).
+pub const OUTSIDE_SCOPE: &str = "mimo povolené složky";
+/// The damaged file's copy would be outside the permitted folders.
+pub const COPY_OUTSIDE_SCOPE: &str = "sem kopii aplikace uložit nesmí";
+
 impl Outcome {
     /// As sent to the web view: `{"kind": …, …}`.
     pub fn to_json(&self) -> serde_json::Value {
@@ -97,7 +102,10 @@ impl Outcome {
             Outcome::ReadOnly => json!({ "kind": "readonly" }),
             Outcome::NotProject => json!({ "kind": "notproject" }),
             Outcome::Damaged { mtime, len, hash } => json!({ "kind": "damaged", "mtime": mtime, "len": len, "hash": hash }),
+            // `scope`: only access is missing – the user may confirm it in a dialog and try again (#115).
+            Outcome::CopyFailed(why) if why == COPY_OUTSIDE_SCOPE => json!({ "kind": "copyfailed", "why": why, "scope": true }),
             Outcome::CopyFailed(why) => json!({ "kind": "copyfailed", "why": why }),
+            Outcome::Forbidden(why) if why == OUTSIDE_SCOPE => json!({ "kind": "forbidden", "why": why, "scope": true }),
             Outcome::Forbidden(why) => json!({ "kind": "forbidden", "why": why }),
         }
     }
@@ -364,7 +372,7 @@ pub fn write(locks: &Locks, dir: &Path, file: &str, data: &[u8], expect: &Expect
         Err(o) => return Ok(o),
     };
     if !allowed(&real) {
-        return Ok(Outcome::Forbidden("mimo povolené složky".into()));
+        return Ok(Outcome::Forbidden(OUTSIDE_SCOPE.into()));
     }
     if !is_project(data) {
         return Ok(Outcome::NotProject);
@@ -534,7 +542,7 @@ fn keep_copy(real: &Path, bytes: &[u8], label: &str, allowed: &dyn Fn(&Path) -> 
         let copy_name = if n == 1 { format!("{stem} (poškozený {label}).txt") } else { format!("{stem} (poškozený {label}) ({n}).txt") };
         let path = real.with_file_name(&copy_name);
         if !allowed(&path) {
-            return Err("sem kopii aplikace uložit nesmí".into());
+            return Err(COPY_OUTSIDE_SCOPE.into());
         }
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
@@ -856,7 +864,7 @@ pub fn rename(locks: &Locks, dir: &Path, file: &str, to_dir: Option<&Path>, to_f
         Ok(_) => {}
     }
     if !allowed(&real) {
-        return Ok(Outcome::Forbidden("mimo povolené složky".into()));
+        return Ok(Outcome::Forbidden(OUTSIDE_SCOPE.into()));
     }
     let _guard = match lock(locks, &real) {
         Ok(g) => g,
@@ -870,7 +878,7 @@ pub fn rename(locks: &Locks, dir: &Path, file: &str, to_dir: Option<&Path>, to_f
         None => {
             let target = real_dir.join(to_file);
             if !allowed(&target) {
-                return Ok(Outcome::Forbidden("mimo povolené složky".into()));
+                return Ok(Outcome::Forbidden(OUTSIDE_SCOPE.into()));
             }
             if fs::symlink_metadata(&target).is_ok() && !same(file, to_file) {
                 return Ok(Outcome::Exists);
@@ -902,7 +910,7 @@ pub fn rename(locks: &Locks, dir: &Path, file: &str, to_dir: Option<&Path>, to_f
             };
             let new_dir = parent.join(name);
             if !allowed(&new_dir.join(to_file)) {
-                return Ok(Outcome::Forbidden("mimo povolené složky".into()));
+                return Ok(Outcome::Forbidden(OUTSIDE_SCOPE.into()));
             }
             // Neither the new folder nor a file of the new name inside the folder may be there already.
             if fs::symlink_metadata(&new_dir).is_ok() && !same(&folder, &name.to_string_lossy()) {
@@ -1016,7 +1024,12 @@ mod tests {
         }
         assert!(matches!(write(&l, Path::new("rel"), "p.json", P, &Expect::Absent, &any).unwrap(), Outcome::Forbidden(_)));
         assert!(matches!(write(&l, &t.proj().join("..").join("proj"), "p.json", P, &Expect::Absent, &any).unwrap(), Outcome::Forbidden(_)));
-        assert!(matches!(write(&l, &t.proj(), "p.json", P, &Expect::Absent, &|_| false).unwrap(), Outcome::Forbidden(_)));
+        let outside = write(&l, &t.proj(), "p.json", P, &Expect::Absent, &|_| false).unwrap();
+        assert_eq!(outside.to_json(), serde_json::json!({ "kind": "forbidden", "why": OUTSIDE_SCOPE, "scope": true }), "only missing access is marked");
+        assert_eq!(Outcome::Forbidden("není to soubor".into()).to_json().get("scope"), None);
+        assert_eq!(Outcome::CopyFailed(COPY_OUTSIDE_SCOPE.into()).to_json()["scope"], serde_json::Value::Bool(true));
+        assert_eq!(Outcome::CopyFailed("disk".into()).to_json().get("scope"), None);
+        assert!(include_str!("../../src/local/access.ts").contains(&format!("'{OUTSIDE_SCOPE}'")), "the web view knows the text");
         assert!(!t.proj().join("p.json").exists());
         assert_eq!(write(&l, &t.proj().join("gone"), "p.json", P, &Expect::Exists, &any).unwrap(), Outcome::Missing);
         fs::write(t.proj().join("ro.json"), P).unwrap();

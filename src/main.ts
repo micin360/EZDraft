@@ -19,6 +19,7 @@ import { toFountain } from './fountain';
 import { authorTag } from './identity';
 import { openSettings } from './settingsview';
 import { currentAccount } from './local/db';
+import { AccessGate, FileForbidden, FORBIDDEN_MSG, isForbidden } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NoticeQueue, sticky, type Notice } from './notices';
@@ -585,6 +586,30 @@ function bulkFromPanel(ids: string[], action: 'keep' | 'stale' | 'delete'): { do
 }
 
 /** Where the project lives + autosave. */
+/**
+ * Desktop: files outside Documents, Desktop and Downloads need access confirmed once per run (#115).
+ * Not on iPadOS / Android: their dialogs give a copy (or no folders) – Save as is offered there instead.
+ */
+const mobileApp = /Android|iPhone|iPad/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const access: AccessGate | null =
+  isTauri() && !mobileApp
+    ? new AccessGate({
+        can: async (path) => {
+          const { exists } = await import('@tauri-apps/plugin-fs');
+          return exists(path).then(
+            () => true,
+            (e: unknown) => !isForbidden(e),
+          );
+        },
+        explain: (text, pickLabel) => ask(text, { ok: pickLabel, cancel: 'Zrušit' }),
+        pick: async ({ defaultPath, directory }) => {
+          const { open } = await import('@tauri-apps/plugin-dialog');
+          const r = await open({ defaultPath, directory, recursive: directory, multiple: false, title: directory ? 'Potvrďte přístup ke složce' : 'Potvrďte přístup k souboru' });
+          return typeof r === 'string' ? r : null;
+        },
+      })
+    : null;
+
 const store: ProjectStore = new ProjectStore({
   project: () => currentProject(),
   changed: () => {
@@ -643,6 +668,12 @@ const store: ProjectStore = new ProjectStore({
     applyReadOnly();
     scheduleAutosave();
     void offerMergeFailed(fileId, differs);
+  },
+  accessNeeded: async (dir, file) => {
+    if (!access) return false;
+    const { join } = await import('@tauri-apps/api/path');
+    // Another file picked: never bound to it here (the user opens it, or uses Save as).
+    return (await access.file(await join(dir, file), { auto: true })).kind === 'same';
   },
 }, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
 
@@ -932,7 +963,8 @@ const hub = new ProjectsHub({
     try {
       await openFromPath(r.path);
     } catch (e) {
-      removeRecent(r.path);
+      // Only a file that is gone leaves the list – never one that only lacks access (#115).
+      if (!isForbidden(e)) removeRecent(r.path);
       void notify(`Soubor „${r.name}“ se nepodařilo otevřít (byl přesunut nebo smazán?).\n${errMsg(e)}`);
     }
   },
@@ -976,6 +1008,7 @@ const hub = new ProjectsHub({
   readDeviceCopy: async (key) => (await readDeviceCopy(key, currentAccount()))?.content ?? null,
   openDeviceCopy: (key) => openDeviceCopy(key),
   deleteDeviceCopy: (key, at) => deleteDeviceCopy(key, at, currentAccount()),
+  confirmFolder: access ? (d) => access.folder(d, { auto: false, why: 'se ukázaly její projekty' }) : undefined,
 });
 
 /** The project bound here is the damaged Drive file (#78): kept open, unsaved (asked before it is closed). */
@@ -1282,6 +1315,7 @@ const opener: ProjectOpener = new ProjectOpener({
   notify: (msg) => void notify(msg),
   addRecent: (path, name) => addRecent(path, name),
   errMsg: (e) => errMsg(e),
+  access: access ?? undefined,
 });
 /** A copy of the open project in the app's local storage (in case the app is closed mid-edit). */
 function scheduleAutosave() {
@@ -1495,6 +1529,8 @@ async function cmdSave() {
   if (store.readOnly) return flashLockBanner();
   if (cloud.isGuest) return void notify('Tento projekt patří kolegovi a ukládá se v jeho kopii. Vlastní kopii si uložíte přes Soubor → Uložit jako.');
   if (store.autosaves) {
+    // Access to the file missing (#115): Ctrl+S asks again (the user's own action).
+    if (store.error && store.loc.kind === 'local' && access && store.error === FORBIDDEN_MSG) await store.confirmAccess();
     await store.save();
     return;
   }
@@ -1513,7 +1549,11 @@ async function askReplaceDamaged(d: FileDamaged, offer: boolean) {
   );
   if (!yes) return;
   try {
-    const r = await store.replaceDamaged(d);
+    let r = await store.replaceDamaged(d);
+    // The copy's folder outside the permitted ones (#115): access confirmed, then tried once more.
+    if (r.kind === 'copyfailed' && r.scope && access && store.loc.kind === 'local') {
+      if (await access.folder(store.loc.dir, { auto: false, why: 'se vedle souboru mohla uschovat kopie poškozeného souboru' })) r = await store.replaceDamaged(d);
+    }
     if (r.kind === 'replaced') void notify(`Projekt je uložený. Poškozený soubor je uschovaný vedle něj jako „${r.copy}“.`);
     else if (r.kind === 'copyfailed') await saveAs(`Poškozený soubor se nepodařilo uschovat (${r.why}), proto se nepřepsal.`);
   } catch (e) {
@@ -1555,7 +1595,17 @@ async function cmdRename() {
   try {
     await store.flush();
     const renamed = state.project;
-    await store.rename(name);
+    try {
+      await store.rename(name);
+    } catch (e) {
+      // The folder outside the permitted ones (#115): access confirmed, then tried once more.
+      if (!(e instanceof FileForbidden) || !access) throw e;
+      if (!(await access.folder(e.path, { auto: false, why: 'šel projekt přejmenovat' }))) {
+        return void notify('Projekt se nepřejmenoval – na disku se nic nezměnilo. Přejmenujte ho ve správci souborů, nebo použijte Soubor → Uložit jako.');
+      }
+      if (state.project !== renamed) return;
+      await store.rename(name);
+    }
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
     if (state.project !== renamed) return;
     // The title page follows the project name when it was empty or the same.

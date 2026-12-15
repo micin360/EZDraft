@@ -15,6 +15,7 @@ import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, type BackupDisc
 import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
 import { armDownload, sizeLabel, type Prepared } from './fileio';
 import { imageBlob, showableImage } from './imagedata';
+import { isForbidden } from './local/access';
 
 const RECENT_MIN = LEGACY_RECENT_MS / 60_000;
 /** „Zahodit“ that removed nothing: why (every result but 'done' – the compiler checks a new one is covered). */
@@ -73,6 +74,8 @@ export interface HubHost {
   openDeviceCopy(key: string): Promise<string | null>;
   /** „Zahodit“ (confirmed in the card): only the version shown (`at`). */
   deleteDeviceCopy(key: string, at: number): Promise<DeleteResult>;
+  /** A network folder whose access is not confirmed in this run (#115): true = reachable now. */
+  confirmFolder?(dir: string): Promise<boolean>;
 }
 
 type Rescued = { pid: string; title: string; at: number };
@@ -111,6 +114,8 @@ export class ProjectsHub {
   private filter: HubFilter = 'all';
   private local: LocalProject[] = [];
   private network: LocalProject[] = [];
+  /** Network folders that need access confirmed in this run (#115). */
+  private netLocked: string[] = [];
   private netDirs = networkDirs();
   private drive: DriveFile[] | null = null;
   private shared: CloudProjectInfo[] = [];
@@ -198,11 +203,7 @@ export class ProjectsHub {
       c.listShared().catch(() => [] as CloudProjectInfo[]),
       this.host.backups().catch(() => [] as BackupInfo[]),
       c.listRescued().catch(() => [] as Rescued[]),
-      this.netDirs.length
-        ? Promise.all(this.netDirs.map((d) => this.host.store.listLocal(d).catch(() => [] as LocalProject[]))).then((x) =>
-            x.flat().sort((a, b) => b.modified - a.modified),
-          )
-        : Promise.resolve([] as LocalProject[]),
+      this.listNetwork(),
     ]);
     if (drive) this.driveError = null;
     // Their names as on Drive now: a conflict copy is named after them (#34 6c).
@@ -216,6 +217,39 @@ export class ProjectsHub {
     this.rescued = rescued;
     this.loading = false;
     if (this.visible) this.render();
+  }
+
+  /** The network folders' projects; a folder that only lacks access is remembered for its card (#115). */
+  private async listNetwork(): Promise<LocalProject[]> {
+    const locked: string[] = [];
+    const lists = await Promise.all(
+      this.netDirs.map((d) =>
+        this.host.store.listLocal(d).catch((e: unknown) => {
+          if (isForbidden(e)) locked.push(d);
+          return [] as LocalProject[];
+        }),
+      ),
+    );
+    this.netLocked = this.host.confirmFolder ? locked : [];
+    return lists.flat().sort((a, b) => b.modified - a.modified);
+  }
+
+  /** A network folder that needs access confirmed (#115): a card that asks, then the lists are read again. */
+  private lockedCard(d: string): HTMLElement {
+    const card = h('article', 'hub-card hub-locked');
+    const id = `nl-${d}`;
+    card.setAttribute('aria-labelledby', id);
+    const t = h('strong', 'hub-title', d.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || d);
+    t.id = id;
+    const b = btn('btn', 'Potvrdit přístup', `Potvrdit přístup ke složce ${d}`);
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      const ok = await this.host.confirmFolder!(d).catch(() => false);
+      b.disabled = false;
+      if (ok) void this.reload();
+    });
+    card.append(t, h('span', 'muted small hub-path', `${d} · po spuštění aplikace je potřeba k této složce jednou potvrdit přístup`), b);
+    return card;
   }
 
   // ------------------------------------------------------------------ rendering
@@ -444,7 +478,8 @@ export class ProjectsHub {
     }
 
     // Network folders (chosen when a network project was created)
-    if (showNetwork && (this.filter === 'network' || this.network.length)) {
+    if (showNetwork && (this.filter === 'network' || this.network.length || this.netLocked.length)) {
+      const locked = this.netLocked.filter((d) => this.matches(d)).map((d) => this.lockedCard(d));
       const cards = this.network
         .filter((p) => this.matches(p.name))
         .map((p) => {
@@ -455,6 +490,7 @@ export class ProjectsHub {
             () => (isOpen ? this.host.continueCurrent() : void this.host.openLocal(p)),
           );
         });
+      cards.unshift(...locked);
       const empty = !this.host.isDesktop()
         ? 'Síťové složky jsou dostupné v desktopové aplikaci.'
         : this.loading

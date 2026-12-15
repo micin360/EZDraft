@@ -37,6 +37,7 @@ import type { QueueItem } from './local/db';
 import { putImageCopies } from './local/devicecopies';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
+import { FileForbidden, FORBIDDEN_MSG, isForbidden } from './local/access';
 import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 
@@ -103,6 +104,11 @@ export interface StoreHost {
    * it can't be told; opening it again from Drive would drop that.
    */
   mergeFailed?(fileId: string, differs: boolean): void;
+  /**
+   * Saving the local file failed only because access to it is missing (outside the permitted folders,
+   * not confirmed in this run, #115): ask the user once (never under a lock). True = reachable now.
+   */
+  accessNeeded?(dir: string, file: string): Promise<boolean>;
 }
 
 /**
@@ -961,7 +967,8 @@ export class FileDamaged extends Error {
   }
 }
 /** What replacing a damaged project file did (#27). */
-export type ReplaceResult = { kind: 'replaced'; copy: string } | { kind: 'copyfailed'; why: string } | { kind: 'changed' } | { kind: 'stale' };
+/** `scope`: the copy can't be written only because access to the folder is missing (#115). */
+export type ReplaceResult = { kind: 'replaced'; copy: string } | { kind: 'copyfailed'; why: string; scope?: boolean } | { kind: 'changed' } | { kind: 'stale' };
 /** Content that is a project (as opened); null = not (damaged or another file). */
 function tryParse(s: string): Project | null {
   try {
@@ -1577,7 +1584,9 @@ export class ProjectStore {
         return true;
       } catch (e) {
         if (this.loc !== loc) return false;
-        this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : errMsg(e);
+        this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : isForbidden(e) ? FORBIDDEN_MSG : errMsg(e);
+        // Access missing (#115): never retried by itself – asked once (outside any lock); the backup keeps the work.
+        if (loc.kind === 'local' && isForbidden(e)) void this.offerAccess(loc);
         // Device storage may free up (another tab closed, space cleared): tried again later, less
         // and less often while it stays full (15 s, 30 s, … up to 5 min).
         // The same for a local file another window is writing or that keeps changing (#52).
@@ -1897,6 +1906,24 @@ export class ProjectStore {
   /** A failed conflict copy of this project was told (#118): not again until one is kept or another project is opened. */
   private copyFailTold = false;
 
+  /** Files whose missing access was asked for in this window (once each; the user asks again with Ctrl+S). */
+  private accessAsked = new Set<string>();
+
+  /** Missing access to the open file (#115): asked once per file; confirmed = saved again. */
+  private async offerAccess(loc: Location & { kind: 'local' }, again = false) {
+    const key = localLockKey(loc.dir, loc.file);
+    if (!this.host.accessNeeded || (!again && this.accessAsked.has(key))) return;
+    this.accessAsked.add(key);
+    const ok = await this.host.accessNeeded(loc.dir, loc.file).catch(() => false);
+    if (ok && this.loc === loc) this.changed();
+  }
+
+  /** Ctrl+S while access to the open file is missing: asked again (the user's own action). */
+  async confirmAccess(): Promise<void> {
+    const loc = this.loc;
+    if (loc.kind === 'local') await this.offerAccess(loc, true);
+  }
+
   /** Tells the host about a damaged project file once per content; offered for replacing only when a good earlier version is known here. */
   private async offerDamaged(d: FileDamaged) {
     const key = damagedKey(d);
@@ -1987,6 +2014,7 @@ export class ProjectStore {
       toWrite = await this.recordCopies(toWrite, made, dir, file, d.where);
       const text = JSON.stringify(toWrite);
       const out = await localWrite(dir, file, text, { kind: 'damaged', ...d.token, label: copyLabel() });
+      if (out.kind === 'forbidden' && isForbidden(out)) throw new FileForbidden(d.where);
       const why = outcomeError(out);
       if (why) throw new Error(why);
       switch (out.kind) {
@@ -1998,7 +2026,7 @@ export class ProjectStore {
         case 'damaged':
           return { kind: 'changed' } as const;
         case 'copyfailed':
-          return { kind: 'copyfailed', why: out.why } as const;
+          return { kind: 'copyfailed', why: out.why, scope: isForbidden(out) } as const;
         case 'missing':
           throw new FileMissing();
         case 'busy':
@@ -2043,6 +2071,7 @@ export class ProjectStore {
   private async putFile(dir: string, file: string, path: string, text: string, expect: Expect): Promise<string | null> {
     if (this.native !== false) {
       const r = await localWrite(dir, file, text, expect);
+      if (isForbidden(r)) throw new FileForbidden(path);
       const why = outcomeError(r);
       if (why) throw new Error(why);
       switch (r.kind) {
@@ -3012,7 +3041,14 @@ export class ProjectStore {
     const { join, dirname, basename } = await import('@tauri-apps/api/path');
     // Another window may have renamed it meanwhile (this one followed it, or the file is gone).
     if (this.loc !== loc) throw new Error('Projekt se mezitím přejmenoval nebo zavřel – zkuste to znovu.');
-    if (!(await exists(await join(loc.dir, loc.file)))) throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
+    const isProjectFolder = (await basename(loc.dir)) === this.name && loc.file === this.name + PROJECT_EXT;
+    /** The folder a rename needs access to (#115): the one around the project's folder, or the file's own. */
+    const needs = isProjectFolder ? await dirname(loc.dir) : loc.dir;
+    const there = await exists(await join(loc.dir, loc.file)).catch((e: unknown) => {
+      if (isForbidden(e)) throw new FileForbidden(needs);
+      throw e;
+    });
+    if (!there) throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
     // Taken now: another project may be opened while the disk is renamed (its pid and name are not this one's).
     const pid = this.host.project().share?.pid;
     const wasName = this.name;
@@ -3024,7 +3060,6 @@ export class ProjectStore {
     };
     const oldBase = await getDoc(`base:local:${loc.dir}/${loc.file}`);
     let half: unknown = null;
-    const isProjectFolder = (await basename(loc.dir)) === wasName && loc.file === wasName + PROJECT_EXT;
     // A file outside its own project folder: rename only the file, never the folder around it.
     const newDir = isProjectFolder ? await join(await dirname(loc.dir), name) : loc.dir;
     const newFile = isProjectFolder ? name + PROJECT_EXT : name + (/\.aidraft\.json$/i.test(loc.file) ? PROJECT_EXT : '.json');
@@ -3033,6 +3068,7 @@ export class ProjectStore {
     if (this.native !== false) {
       // Under the OS lock of the old path: another app instance's write never re-creates it (#69).
       const r = await localRename(loc.dir, loc.file, isProjectFolder ? newDir : null, newFile);
+      if (isForbidden(r)) throw new FileForbidden(needs);
       const why = outcomeError(r);
       if (why) throw new Error(why.charAt(0).toUpperCase() + why.slice(1) + '.');
       if (r.kind === 'exists') throw new Error(taken);
