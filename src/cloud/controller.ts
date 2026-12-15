@@ -1013,8 +1013,9 @@ export class CloudController {
    */
   private async canvasSynced(s: CollabSession, pid: string, gen: number) {
     // Same session and project, not loaded again meanwhile – checked before saving (never write this
-    // project into another one's location while that one is being opened) and again after.
-    const still = () => this.session === s && this.host.project().share?.pid === pid && (this.markGen.get(pid) ?? 0) === gen;
+    // project into another one's location while that one is being opened) and again after. Never in
+    // the safe mode (D-031): the shown state may be partly applied – the marks then stay (#118).
+    const still = () => this.session === s && this.canSend && this.host.project().share?.pid === pid && (this.markGen.get(pid) ?? 0) === gen;
     await this.markIO;
     if (!still() || !(await this.host.saveCurrent(still)) || !still()) return;
     this.canvasUnknown.delete(pid);

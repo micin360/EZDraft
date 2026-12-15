@@ -2109,6 +2109,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     let shownC = newProject();
     const copies: { p: Project; why?: string }[] = [];
     let failCopy = false;
+    let copyError: string | null = null;
     const qc = new ProjectStore({
       project: () => shownC,
       changed() {},
@@ -2119,7 +2120,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
         shownC = m;
       },
       // Named (#29): the copy is recorded in the file written.
-      saveConflictCopy: async (cp, why) => (failCopy ? false : (copies.push({ p: cp, why }), { name: 'ObrKop (konflikt)', content: JSON.stringify(cp) })),
+      saveConflictCopy: async (cp, why) => (failCopy ? (copyError ? { error: copyError } : false) : (copies.push({ p: cp, why }), { name: 'ObrKop (konflikt)', content: JSON.stringify(cp) })),
     });
     shownC = normalizeProject(JSON.parse(await qc.openLocal(pathOf('ObrKop'))));
     const dk = JSON.parse(files.get(pathOf('ObrKop'))!) as Project;
@@ -2161,6 +2162,35 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     (db.docs as unknown as { put: unknown }).put = put;
     failCopy = false;
     eq('… the copy fails too: the file and the base unchanged, unsaved with the reason', [files.get(pathOf('ObrKop')) === disk2, (await getDoc(`base:local:${pathOf('ObrKop')}`))?.content === base2, qc.pending, /obrázku/.test(qc.error ?? '')], [true, true, true, true]);
+    // #118: the copy keeps failing with a reason – said ONCE, not with every retry; again only after a copy was kept.
+    const copyMsgs = (from: number) => dialogs.slice(from).filter((d) => d.includes('Konfliktní kopii se nepodařilo uložit') && d.includes('disk je plný (test)')).length;
+    const failingSave = async () => {
+      (db.docs as unknown as { put: unknown }).put = (row: { key: string }) => (row.key.startsWith('cimg:') ? Promise.reject(new Error('QuotaExceededError')) : put(row as never));
+      qc.changed();
+      const ok = await qc.save();
+      (db.docs as unknown as { put: unknown }).put = put;
+      await wait(10);
+      return ok;
+    };
+    failCopy = true;
+    copyError = 'disk je plný (test)';
+    const dF = dialogs.length;
+    const tries = [await failingSave(), await failingSave(), await failingSave()];
+    eq('#118: a copy failing on every retry -> not saved, told once with the reason', [tries, copyMsgs(dF), files.get(pathOf('ObrKop')) === disk2], [[false, false, false], 1, true]);
+    failCopy = false;
+    copyError = null;
+    await failingSave(); // kept now: the merge finishes
+    failCopy = true;
+    copyError = 'disk je plný (test)';
+    const dk3 = JSON.parse(files.get(pathOf('ObrKop'))!) as Project;
+    dk3.beatBoard.beats[0].image = 'data:image/png;base64,' + 'J'.repeat(300_000);
+    writeFile(pathOf('ObrKop'), JSON.stringify(dk3));
+    shownC = { ...shownC, beatBoard: { ...shownC.beatBoard, beats: shownC.beatBoard.beats.map((x) => ({ ...x, image: 'data:image/png;base64,' + 'K'.repeat(300_000) })) } };
+    const dG = dialogs.length;
+    await failingSave();
+    eq('#118: … after a kept copy a new failure is told again', copyMsgs(dG), 1);
+    failCopy = false;
+    copyError = null;
     new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
   }
 

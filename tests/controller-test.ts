@@ -840,6 +840,32 @@ const EXPECT = () => ({
   await ctrl.leave();
 }
 
+// #118. The safe mode (D-031) entered while the file is about to be saved with the complete canvas:
+// nothing saved (the shown state may be partly applied), the marks stay.
+{
+  const pid = 'pK118';
+  await seedCanvas(pid);
+  local = normalizeProject(oldFile(pid));
+  editorBlocks = clone(local.blocks);
+  savedFiles.length = 0;
+  saveOk = true;
+  ctrl.noteLoaded(local);
+  await wait(30);
+  editOffline(local);
+  await trust(pid);
+  duringSave = () => {
+    duringSave = null;
+    (ctrl as unknown as { remoteApplyFailed: boolean }).remoteApplyFailed = true; // as applyRemote failing now
+  };
+  await ctrl.openCloud(pid, true);
+  await wait(150);
+  duringSave = null;
+  eq('#118: safe mode before the canvas save -> file not saved, marks kept', [savedFiles.length, await markRows(pid), memMarks(ctrl, pid)], [0, [true, true], ['bpos', 'btype']]);
+  await ctrl.leave();
+  (ctrl as unknown as { canvasUnknown: Map<string, unknown> }).canvasUnknown.delete(pid);
+  await deleteDocs(canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
+}
+
 // K10 (#31). Same as K4, but the owner also deletes card k2 offline: under the protection the deleted
 // card's position and type go with it (no invisible orphans), the colleagues' others survive
 {

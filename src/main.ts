@@ -532,13 +532,8 @@ const store: ProjectStore = new ProjectStore({
     return res?.report;
   },
   // Its name and content: the store records the copy in the project's conflict list (#29).
-  saveConflictCopy: async (p, why) => {
-    const r = await saveConflictCopyFile(p, why ?? 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.');
-    if (!('error' in r)) return r;
-    // The only message on this path (the store shows the failed save in the status bar only).
-    void notify(`Konfliktní kopii se nepodařilo uložit.\n${r.error}`);
-    return false;
-  },
+  // Not kept: why is returned – the store says it once while it keeps failing (#118).
+  saveConflictCopy: (p, why) => saveConflictCopyFile(p, why ?? 'Druhá verze projektu měla při slučování víc konfliktů, než seznam pojme.'),
   mergeNotice: (text, conflicts, copies) => showNotice(text, conflicts, copies),
   // The owner's file now holds this content: the shared project may count it as synchronised (F6b).
   fileWritten: (loc, content) => cloud.noteFile(loc, content),
@@ -1420,7 +1415,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       // Own copy of a colleague's shared project: leave the session, continue with the copy.
       await cloud.leave();
       delete state.project.share;
-    } else if (store.pending) await store.save();
+    } else if (store.pending) await store.saveCurrent(); // the current content into the original file (#118)
     // Another project opened while saving as: it is never bound to this copy (F8).
     const still = attempts.stillFn();
     const ok = target === 'drive' ? await store.saveAsDrive(still) : await store.saveAsLocal(still);

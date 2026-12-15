@@ -70,9 +70,10 @@ export interface StoreHost {
   mergeNotice?(text: string, conflicts: number, copies?: number): void;
   /**
    * Keeps a whole version as its own project (a conflict copy); false = could not. Its name and the
-   * content written: the copy is recorded in the project's conflict list (#29).
+   * content written: the copy is recorded in the project's conflict list (#29). `error`: not kept, why
+   * (told by the store, once while it keeps failing – #118).
    */
-  saveConflictCopy?(p: Project, why?: string): Promise<boolean | { name: string; content: string }>;
+  saveConflictCopy?(p: Project, why?: string): Promise<boolean | { name: string; content: string } | { error: string }>;
   /**
    * The project file is damaged (#27). `offer`: a good earlier version of it is known here (this window
    * or the device read / wrote it) – the user may replace it (`store.replaceDamaged`); otherwise only
@@ -1222,6 +1223,7 @@ export class ProjectStore {
     this.name = name;
     this.pending = false;
     this.error = null;
+    this.copyFailTold = false;
     this.savedAt = loc.kind === 'memory' ? 0 : Date.now();
     this.driveAccount = loc.kind === 'drive' ? currentAccount() : null;
     if (prevKey !== nextKey) {
@@ -1404,6 +1406,9 @@ export class ProjectStore {
 
   /** Damaged contents already offered for replacing (asked once each, #27). */
   private damagedAsked = new Set<string>();
+
+  /** A failed conflict copy of this project was told (#118): not again until one is kept or another project is opened. */
+  private copyFailTold = false;
 
   /** Tells the host about a damaged project file once per content; offered for replacing only when a good earlier version is known here. */
   private async offerDamaged(d: FileDamaged) {
@@ -1730,7 +1735,16 @@ export class ProjectStore {
    */
   private async keepFileCopy(path: string, p: Project, made: MergeConflict[], why?: string): Promise<boolean> {
     const kept = this.host.saveConflictCopy ? await this.host.saveConflictCopy(p, why) : false;
+    if (typeof kept === 'object' && 'error' in kept) {
+      // Retried with each save (15 s … 5 min while it fails): said once, not with every try (#118).
+      if (!this.copyFailTold) {
+        this.copyFailTold = true;
+        void notify(`Konfliktní kopii se nepodařilo uložit.\n${kept.error}`);
+      }
+      return false;
+    }
     if (!kept) return false;
+    this.copyFailTold = false;
     if (typeof kept === 'object') {
       const rec = fileCopyConflict(path, kept.name, kept.content, authorTag());
       made.push(rec);
