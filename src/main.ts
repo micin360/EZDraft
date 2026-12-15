@@ -39,7 +39,7 @@ import { revisionColor } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { FileDamaged, LOCKED_MSG, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, StaleOpen, storeDeviceOnly } from './store';
+import { FileDamaged, LOCKED_MSG, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, DriveGone, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -1278,7 +1278,8 @@ function loadProject(p: Project) {
 
 /** A version that can't be merged automatically kept as its own project – never lost. Its name, or null. */
 async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od sdílené kopie a nešla automaticky sloučit.'): Promise<{ name: string; content: string } | null> {
-  const name = `${store.name} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
+  // The project's name shortened first: "(konflikt …)" always fits (#34 6c).
+  const name = `${cutName(store.name, 80).trim()} (konflikt ${new Date().toLocaleString('cs-CZ').replace(/[/:]/g, '-')})`;
   try {
     const copy = JSON.parse(JSON.stringify(p)) as Project;
     delete copy.share;

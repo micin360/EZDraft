@@ -4610,13 +4610,22 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#34 6c: the copy is named after the project as opened here (Film), else after the title inside', [names[0]?.startsWith('Film (konflikt'), names[1]?.startsWith('Titul na Disku (konflikt')], [true, true]);
     q6.retire();
     // Named as the Hub lists it from Drive (renamed on another device); a long name keeps "(konflikt …)"
-    const { noteDriveNames, sanitizeName } = await import('../src/store');
+    const { noteDriveNames, sanitizeName, cutName } = await import('../src/store');
     const long = 'Dlouhý název '.repeat(12).trim();
     noteDriveNames([{ id: 'd38', name: 'Film – finální.aidraft.json' }, { id: 'd39', name: `${long}.aidraft.json` }]);
     await deliverDriveSnapshot('d38', mine6, io6);
     await deliverDriveSnapshot('d39', mine6, io6);
-    eq('#34 6c: named as listed from Drive (renamed elsewhere); a long name keeps "(konflikt …)" within 120 characters', [names[2]?.startsWith('Film – finální (konflikt'), names[3]?.includes('(konflikt'), (names[3] ?? '').length <= 120], [true, true, true]);
-    eq('sanitizeName: never ends in a space or a dot after cutting to 120 characters', /[. ]$/.test(sanitizeName('a'.repeat(119) + ' b')), false);
+    const copyRe = / \(konflikt [^()]+\)$/;
+    eq('#34 6c: named as listed from Drive (renamed elsewhere); a long name keeps the whole "(konflikt …)" within 120 characters, the name cut to 80', [names[2]?.startsWith('Film – finální (konflikt'), copyRe.test(names[3] ?? ''), (names[3] ?? '').length <= 120, (names[3] ?? '').replace(copyRe, '').length <= 80], [true, true, true, true]);
+    eq('sanitizeName: never ends in a space or a dot after cutting to 120 characters', [/[. ]$/.test(sanitizeName('a'.repeat(119) + ' b')), /[. ]$/.test(sanitizeName('a'.repeat(119) + '.b'))], [false, false]);
+    eq('cutName / sanitizeName: an emoji at the cut is never left half (no lone surrogate)', [/[\uD800-\uDBFF]$/.test(cutName('a'.repeat(79) + '😀', 80)), /[\uD800-\uDBFF]$/.test(sanitizeName('a'.repeat(119) + '😀'))], [false, false]);
+    // A rename here while the Hub was listing: the older listed name never goes over it.
+    const listed = Date.now() - 1000;
+    noteDriveNames([{ id: 'd38', name: 'Starý název.aidraft.json' }], listed);
+    names.length = 0;
+    await db.docs.delete('base:drive:uT:d38'); // no base again: Drive's version kept as a copy
+    await deliverDriveSnapshot('d38', mine6, { ...io6, version: async () => '5' });
+    eq('#34 6c: a listing older than the name known here never replaces it', names[0]?.startsWith('Film – finální (konflikt'), true);
   }
 
   // ---- point 6a: a conflict copy tried again takes the folder of an unfinished earlier attempt over

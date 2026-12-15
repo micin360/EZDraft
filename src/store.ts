@@ -126,14 +126,21 @@ export interface StoreOptions {
 
 const AUTOSAVE_DELAY = 1500;
 
+/** The start of a name, at most `n` UTF-16 units – never half of a character (an emoji cut in two). */
+export function cutName(s: string, n: number): string {
+  return s.slice(0, n).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 /** A name usable as a folder / file name on Windows, macOS and Drive. */
 export function sanitizeName(s: string): string {
   return (
-    s
-      .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 120)
+    cutName(
+      s
+        .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim(),
+      120,
+    )
       // After cutting: a name never ends in a dot or a space (Windows).
       .replace(/[. ]+$/, '') || 'Bez názvu'
   );
@@ -317,15 +324,19 @@ const titleOf = (content: string, fallback: string) => tryParse(content)?.meta?.
  * conflict copy is named after the project as the user sees it in the list, not after the script's title
  * inside it (which may differ or be empty). In memory; unknown = the title, as before.
  */
-const driveNames = new Map<string, string>();
+const driveNames = new Map<string, { name: string; at: number }>();
+const nameDrive = (fileId: string, name: string) => driveNames.set(fileId, { name, at: Date.now() });
 /** What a conflict copy of a Drive file is named after (#34 6c). */
-const copyTitle = (fileId: string, p: Project | null | undefined) => driveNames.get(fileId) || p?.meta?.title || 'Projekt';
+const copyTitle = (fileId: string, p: Project | null | undefined) => driveNames.get(fileId)?.name || p?.meta?.title || 'Projekt';
 /** A conflict copy's name: the title shortened first, so "(konflikt …)" always fits (a name is at most 120 characters). */
-const conflictCopyName = (title: string) => sanitizeName(`${sanitizeName(title).slice(0, 80).trim()} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
+const conflictCopyName = (title: string) => sanitizeName(`${cutName(sanitizeName(title), 80).trim()} (konflikt ${formatDate(new Date().toISOString()).replace(/[:/]/g, '-')})`);
 
-/** Names of Drive projects as listed from Drive (the Hub, #34 6c): a project renamed on another device is named so here too. */
-export function noteDriveNames(files: { id: string; name: string }[]): void {
-  for (const f of files) if (f.id && f.name) driveNames.set(f.id, projectNameFromFile(f.name));
+/**
+ * Names of Drive projects as listed from Drive (the Hub, #34 6c): a project renamed on another device is
+ * named so here too. `since`: when the listing started – a name set here later (renamed meanwhile) stays.
+ */
+export function noteDriveNames(files: { id: string; name: string }[], since = Date.now()): void {
+  for (const f of files) if (f.id && f.name && (driveNames.get(f.id)?.at ?? 0) < since) driveNames.set(f.id, { name: projectNameFromFile(f.name), at: since });
 }
 /** The account for dropping: earlier versions' data only when it already took them over (never claimed by a discard, D-080). */
 async function dropAcc(fileId: string, uid: string): Promise<DriveAcc> {
@@ -2667,7 +2678,7 @@ export class ProjectStore {
       throw new StaleOpen();
     }
     this.set({ kind: 'drive', fileId: r.file.id, folderId: r.folderId }, r.name);
-    driveNames.set(r.file.id, r.name);
+    nameDrive(r.file.id, r.name);
     this.know(r.file.id, uid, content, { fresh: true });
     this.loadedFor(r.file.id, true);
   }
@@ -2726,7 +2737,7 @@ export class ProjectStore {
     if (currentAccount() !== r.uid) throw new StaleOpen();
     this.set({ kind: 'drive', fileId: r.fileId, folderId: r.folderId }, r.name);
     // Read from Drive (online): its name there. Opened offline the name is only a hint (a backup may have none).
-    if (r.savedAt !== null) driveNames.set(r.fileId, r.name);
+    if (r.savedAt !== null) nameDrive(r.fileId, r.name);
     if (r.savedAt !== null) this.savedAt = r.savedAt;
     // Shown now: what is on the device then is this window's to replace (D-095, #117).
     this.know(r.fileId, r.uid, r.content, { fresh: true, also: [r.head] });
@@ -2870,7 +2881,7 @@ export class ProjectStore {
       }
     } else if (loc.kind === 'drive') {
       await renameDriveProject(loc.fileId, loc.folderId, name);
-      driveNames.set(loc.fileId, name);
+      nameDrive(loc.fileId, name);
     }
     this.name = name;
     this.host.changed();
