@@ -31,6 +31,8 @@ let clock = 1000;
 let freezeMtime = false;
 const dialogs: string[] = [];
 /** The next matching write waits until released (test-only: another window runs meanwhile, #52). */
+/** Holds the next local rename (native command) until released. */
+let renameGate: { reached: () => void; release: Promise<void> } | null = null;
 let writeGate: { when: (path: string, text: string) => boolean; reached: () => void; release: Promise<void> } | null = null;
 /** Runs once right after the next stat (test-only: another program writes between the time check and the write). */
 let onStat: ((path: string) => void) | null = null;
@@ -144,6 +146,12 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         const a = args as unknown as { dir: string; file: string; toDir: string | null; toFile: string };
         const old = norm(`${a.dir}/${a.file}`);
         return osLock(old, async () => {
+          const rg = renameGate;
+          if (rg) {
+            renameGate = null;
+            rg.reached();
+            await rg.release;
+          }
           if (!files.has(old)) return { kind: 'missing' };
           const busy = (d: string) => dirs.has(d) || files.has(d) || [...files.keys()].some((f) => f.startsWith(d + '/'));
           if (a.toDir === null) {
@@ -4932,6 +4940,27 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await store.rename('Pul2').catch(() => undefined);
   failRename.clear();
   eq('#33 D5: half rename -> prints at the real location (new folder, old file name)', [store.loc.kind === 'local' && `local:${store.loc.dir}/${store.loc.file}`, await row('synced:pPul'), await row(`wrote:${lkFile('Pul2', 'Pul.aidraft.json')}`)], [lkFile('Pul2', 'Pul.aidraft.json'), { print: p6, loc: lkFile('Pul2', 'Pul.aidraft.json') }, { print: p6, loc: lkFile('Pul2', 'Pul.aidraft.json') }]);
+}
+
+// G4 of the merge (Z1): a rename still running while another project opens – the renamed file keeps
+// project A, this window stays with B and its saves go into B's file (never into A's renamed one).
+{
+  await openA();
+  writeFile(pathOf('Beta'), JSON.stringify(projectNamed('Beta', 'Projekt Beta.')));
+  let reached!: () => void;
+  const at = new Promise<void>((r) => (reached = r));
+  let release!: () => void;
+  renameGate = { reached, release: new Promise<void>((r) => (release = r)) };
+  const renamed = store.rename('Alfa2').then(() => 'ok', (e: Error) => e.message);
+  await at;
+  const opened = openFromPath(pathOf('Beta'));
+  await wait(10);
+  release();
+  eq('Z1: the rename finished, B opened', [await renamed, await opened], ['ok', null]);
+  await userEdits('Úprava v B.');
+  const a2 = files.get(pathOf('Alfa2')) ?? '';
+  eq('Z1: A renamed with its own content; B saved into its own file; the window at B', [a2.includes('Projekt Alfa.'), a2.includes('Úprava v B.'), a2.includes('Projekt Beta.'), (files.get(pathOf('Beta')) ?? '').includes('Úprava v B.'), where(), store.name, open.meta.title], [true, false, false, true, 'Beta.aidraft.json', 'Beta', 'Beta']);
+  renameGate = null;
 }
 
 eq('no network request was made', network, 0);

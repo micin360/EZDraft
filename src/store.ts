@@ -1805,7 +1805,7 @@ export class ProjectStore {
     // Conflicts the unseen merge recorded are new here too.
     const had = new Set((from.mergeConflicts ?? []).map((c) => c.id));
     const fresh = (to.mergeConflicts ?? []).filter((c) => !had.has(c.id) && c.state === 'open').length;
-    this.pending = true;
+    this.markPending();
     this.again = true;
     if (more?.total || fresh || !sameWork(from, to)) this.notice('drive', (more?.total ?? 0) + fresh, more?.deviceOnly.length ?? 0, ProjectStore.detail(undefined, more));
   }
@@ -2932,6 +2932,8 @@ export class ProjectStore {
       await renameDriveProject(loc.fileId, loc.folderId, name);
       nameDrive(loc.fileId, name);
     }
+    // Another project opened meanwhile: renamed on the disk only – this window stays with that project.
+    if (this.loc !== (this.moves.get(locKeyOf(loc) ?? '')?.loc ?? loc)) return;
     this.name = name;
     this.host.changed();
   }
@@ -2943,9 +2945,18 @@ export class ProjectStore {
     // Another window may have renamed it meanwhile (this one followed it, or the file is gone).
     if (this.loc !== loc) throw new Error('Projekt se mezitím přejmenoval nebo zavřel – zkuste to znovu.');
     if (!(await exists(await join(loc.dir, loc.file)))) throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
+    // Taken now: another project may be opened while the disk is renamed (its pid and name are not this one's).
+    const pid = this.host.project().share?.pid;
+    const wasName = this.name;
+    /** Where the project is now – bound here only while it is still the open one (never over another project, G4). */
+    let at: Location & { kind: 'local' } = loc;
+    const follow = (l: Location & { kind: 'local' }) => {
+      at = l;
+      if (this.loc === loc) this.loc = l;
+    };
     const oldBase = await getDoc(`base:local:${loc.dir}/${loc.file}`);
     let half: unknown = null;
-    const isProjectFolder = (await basename(loc.dir)) === this.name && loc.file === this.name + PROJECT_EXT;
+    const isProjectFolder = (await basename(loc.dir)) === wasName && loc.file === wasName + PROJECT_EXT;
     // A file outside its own project folder: rename only the file, never the folder around it.
     const newDir = isProjectFolder ? await join(await dirname(loc.dir), name) : loc.dir;
     const newFile = isProjectFolder ? name + PROJECT_EXT : name + (/\.aidraft\.json$/i.test(loc.file) ? PROJECT_EXT : '.json');
@@ -2960,10 +2971,10 @@ export class ProjectStore {
       if (r.kind === 'missing') throw new Error('Soubor projektu mezitím přejmenovalo nebo přesunulo jiné okno či program.');
       if (r.kind === 'busy') throw new Error('Projekt právě ukládá jiné spuštění aplikace – zkuste to znovu.');
       // Where the command says it is now (it may name the folder as the system writes it).
-      if (r.kind === 'renamed') this.loc = { kind: 'local', dir: r.dir, file: r.file };
+      if (r.kind === 'renamed') follow({ kind: 'local', dir: r.dir, file: r.file });
       else if (r.kind === 'half') {
         half = r.why;
-        this.loc = { kind: 'local', dir: r.dir, file: r.file };
+        follow({ kind: 'local', dir: r.dir, file: r.file });
       } else if (r.kind !== 'unsupported') throw new Error(`neočekávaná odpověď (${r.kind})`);
       if (r.kind === 'unsupported') this.native = false;
       else done = true;
@@ -2973,7 +2984,7 @@ export class ProjectStore {
       await rename(loc.dir, newDir);
       try {
         await rename(await join(newDir, loc.file), await join(newDir, newFile));
-        this.loc = { kind: 'local', dir: newDir, file: newFile };
+        follow({ kind: 'local', dir: newDir, file: newFile });
       } catch (e) {
         // The folder renamed, its file not (#72): the folder back – nothing changed. That failing too:
         // the project is where it really is now (the new folder, the old file name) – followed, then said.
@@ -2981,7 +2992,7 @@ export class ProjectStore {
           await rename(newDir, loc.dir);
         } catch {
           half = e;
-          this.loc = { kind: 'local', dir: newDir, file: loc.file };
+          follow({ kind: 'local', dir: newDir, file: loc.file });
         }
         if (!half) throw e;
       }
@@ -2989,23 +3000,25 @@ export class ProjectStore {
       const target = await join(loc.dir, newFile);
       if (await exists(target)) throw new Error(taken);
       await rename(await join(loc.dir, loc.file), target);
-      this.loc = { kind: 'local', dir: loc.dir, file: newFile };
+      follow({ kind: 'local', dir: loc.dir, file: newFile });
     }
     // The sync base follows the file (this window's and the device's).
-    const nl = this.loc;
+    const nl = at;
     const mine = this.bases.get(`local:${loc.dir}/${loc.file}`);
     this.bases.delete(`local:${loc.dir}/${loc.file}`);
     if (mine) this.bases.set(`local:${nl.dir}/${nl.file}`, mine);
     if (oldBase) await putDoc({ ...oldBase, key: `base:local:${nl.dir}/${nl.file}` });
     await deleteDocs(`base:local:${loc.dir}/${loc.file}`);
     // … and so do the owner's sync prints (F6b): where the file really is now, also after a half rename.
-    await movePrints(locKeyOf(loc)!, locKeyOf(nl)!, this.host.project().share?.pid).catch(() => undefined);
+    await movePrints(locKeyOf(loc)!, locKeyOf(nl)!, pid).catch(() => undefined);
     this.moves.set(locKeyOf(loc)!, { loc: nl, name });
     // Still under the lock: the other windows with this project follow it before anything is written there.
     this.locks?.moved(localLockKey(loc.dir, loc.file), { dir: nl.dir, file: nl.file, name, from: `${loc.dir}/${loc.file}` });
     if (half) {
-      this.name = name;
-      this.host.changed();
+      if (this.loc === nl) {
+        this.name = name;
+        this.host.changed();
+      }
       throw new Error(`Složka projektu se přejmenovala, ale soubor v ní ne (${errMsg(half)}). Projekt se dál ukládá do nové složky pod původním názvem souboru.`);
     }
   }

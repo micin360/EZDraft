@@ -1474,7 +1474,10 @@ async function cmdRename() {
   if (!name || sanitizeName(name) === old) return;
   try {
     await store.flush();
+    const renamed = state.project;
     await store.rename(name);
+    // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
+    if (state.project !== renamed) return;
     // The title page follows the project name when it was empty or the same.
     if (!state.project.meta.title.trim() || state.project.meta.title.trim() === old) state.project.meta.title = store.name;
     setDirty(true);
