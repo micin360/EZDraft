@@ -184,6 +184,7 @@ export class BeatBoard {
         this.render();
       },
       focusInspector: () => this.focusInspector(),
+      showTemplates: (anchor, fallback) => this.showTemplateMenu(anchor, fallback),
       gestureEnded: () => {
         if (this.pendingExternal) this.refreshExternal();
       },
@@ -532,20 +533,7 @@ export class BeatBoard {
       this.focusInspector();
     });
     const tpl = btn('btn', 'Struktura ▾', 'Šablony struktury (tři akty, Save the Cat, Hrdinova cesta, videohra)');
-    tpl.addEventListener('click', () => {
-      const r = tpl.getBoundingClientRect();
-      showContextMenu(
-        r.left,
-        r.bottom + 4,
-        STRUCTURE_TEMPLATES.map(
-          (x): MenuItem => ({
-            label: x.name,
-            hint: `${x.acts.length} akty`,
-            action: () => void this.useTemplate(x.id),
-          }),
-        ),
-      );
-    });
+    tpl.addEventListener('click', () => this.showTemplateMenu(tpl));
     add.append(addBeat, addLaneBtn, addActBtn, tpl);
     t.append(add);
 
@@ -1039,13 +1027,31 @@ export class BeatBoard {
     this.focusInspector();
   }
 
+  /** The structure templates menu below `anchor` („Struktura ▾“, the empty canvas – D-098). */
+  private showTemplateMenu(anchor: HTMLElement, fallback?: HTMLElement) {
+    const r = anchor.getBoundingClientRect();
+    showContextMenu(
+      r.left,
+      r.bottom + 4,
+      STRUCTURE_TEMPLATES.map(
+        (x): MenuItem => ({
+          label: x.name,
+          hint: `${x.acts.length} akty`,
+          action: () => void this.useTemplate(x.id),
+        }),
+      ),
+      { fallbackFocus: fallback },
+    );
+  }
+
   private async useTemplate(id: string) {
     const tpl = STRUCTURE_TEMPLATES.find((x) => x.id === id);
     if (!tpl || this.readOnly) return;
     const msg = this.data.beats.length
       ? `Použít šablonu „${tpl.name}“?\n\nAkty se nahradí strukturou šablony a její beaty se přidají do linky „Struktura“. Vaše beaty zůstanou na svých místech.`
       : `Použít šablonu „${tpl.name}“? Akty se nahradí a beaty šablony se přidají do linky „Struktura“.`;
-    if (!(await ask(msg))) return;
+    // The project may have become read-only while the question was open (another window, sharing).
+    if (!(await ask(msg)) || this.readOnly) return;
     this.record();
     applyTemplate(this.data, tpl);
     this.setZoomPref(0); // the new structure fits the window

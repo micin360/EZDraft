@@ -369,5 +369,31 @@ const last = <T extends Intent['t']>(xs: Intent[], t: T) => xs.filter((i) => i.t
   eq('C2 G4: nothing moving after release', g.moving, false);
 }
 
+// D-098: the wheel during a gesture – pans during a move / lasso only, never zooms then
+{
+  const g = new Gestures();
+  const w = () => [g.wheelAllowed(false), g.wheelAllowed(true)];
+  eq('wheel: no gesture -> pan and zoom', w(), [true, true]);
+  g.pointerDown(P(1, 'mouse', 0, 0), 'A', env());
+  eq('wheel: pressed on a card, not yet moving -> nothing (the anchor is the view at the press)', w(), [false, false]);
+  g.pointerMove(P(1, 'mouse', 50, 0), env());
+  eq('wheel: moving a card -> pan only', w(), [true, false]);
+  g.pointerUp(P(1, 'mouse', 50, 0), env());
+  g.pointerDown(P(1, 'mouse', 0, 0), null, env());
+  g.pointerMove(P(1, 'mouse', 40, 30), env());
+  eq('wheel: drawing a lasso -> pan only', [g.moving, ...w()], [true, true, false]);
+  g.pointerUp(P(1, 'mouse', 40, 30), env());
+  g.pointerDown(P(1, 'mouse', 0, 0), null, env({ spaceHeld: true }));
+  g.pointerMove(P(1, 'mouse', 40, 30), env({ spaceHeld: true }));
+  eq('wheel: panning (Space + drag) -> nothing', [g.busy, g.moving, ...w()], [true, false, false, false]);
+  g.pointerUp(P(1, 'mouse', 40, 30), env({ spaceHeld: true }));
+  g.pointerDown(P(1, 'touch', 0, 0), null, env());
+  g.pointerDown(P(2, 'touch', 100, 0), null, env());
+  g.pointerMove(P(2, 'touch', 140, 0), env());
+  eq('wheel: two fingers -> nothing', [g.busy, ...w()], [true, false, false]);
+  g.cancel();
+  eq('wheel: after the gesture -> pan and zoom again', w(), [true, true]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

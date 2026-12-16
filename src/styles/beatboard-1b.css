@@ -67,9 +67,20 @@
   margin: 0 0 12px;
   color: var(--ui-muted);
 }
+.cv-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
 /* Controls above the bottom sheet; hidden when it covers 85 %. */
 .cv-hud {
   bottom: calc(12px + var(--cv-sheet-h, 0px));
+}
+/* While cards are moved or a lasso drawn the controls step back – nothing scrolls over them (D-098). */
+.cv.is-moving .cv-hud,
+.cv.is-lasso .cv-hud {
+  opacity: 0.5;
 }
 .cv.sheet-high .cv-hud,
 .cv.sheet-high .cv-help {

@@ -31,6 +31,10 @@ import {
   snapTo,
   Rect,
   tabTarget,
+  canvasTabIndex,
+  storyPositions,
+  edgeBottom,
+  emptyActions,
   toScreen,
   toWorld,
   visibleIds,
@@ -79,6 +83,8 @@ export interface BoardHost {
   /** Turns the lane filter off (all lanes shown). */
   showAllLanes(): void;
   focusInspector(): void;
+  /** The structure templates menu (same as „Struktura ▾“) at `anchor`; the focus falls back to `fallback`. */
+  showTemplates(anchor: HTMLElement, fallback: HTMLElement): void;
   /** A gesture ended: collaborators' changes waiting meanwhile can be shown now. */
   gestureEnded(): void;
 }
@@ -257,8 +263,13 @@ export class CanvasView {
     });
     // Focus leaving the canvas (not moving to a card inside it – a mouse press focuses the card)
     // or the window losing focus ends a running gesture without changes.
+    // The canvas itself is out of the Tab order while a card has the focus (D-098).
+    this.el.addEventListener('focusin', (e) => {
+      this.el.tabIndex = canvasTabIndex(!!(e.target as HTMLElement).closest?.('.cv-card'));
+    });
     this.el.addEventListener('focusout', (e) => {
       if (e.relatedTarget instanceof Node && this.el.contains(e.relatedTarget)) return;
+      this.el.tabIndex = canvasTabIndex(false);
       this.spaceHeld = false;
       if (this.g.active) this.run(this.g.cancel());
     });
@@ -310,6 +321,7 @@ export class CanvasView {
       });
     }
     this.shown = false;
+    this.el.tabIndex = canvasTabIndex(false);
     this.autoscroll(0, 0);
     if (!this.helpEl.hidden) this.toggleHelp(false, false);
     this.hintEl.hidden = true;
@@ -437,7 +449,7 @@ export class CanvasView {
     }
     if (e.key === 'Tab' && !mod && !e.altKey) {
       const cur = sel[sel.length - 1] ?? null;
-      const next = tabTarget(this.host.data(), cur, e.shiftKey ? -1 : 1, (id) => this.visibleBeat(id));
+      const next = tabTarget(this.host.data(), cur, e.shiftKey ? -1 : 1, (id) => this.visibleBeat(id), e.target === this.el);
       // Past the last (Shift: first) card, Tab leaves the canvas – to its control panel (D-060).
       if (!next) return false;
       return this.done(e, () => {
@@ -496,9 +508,21 @@ export class CanvasView {
       // Locked: no card at a place – „+ Beat“ on the timeline still makes one (laid out automatically).
       if (lock) this.emptyEl.append(h('p', 'cv-empty-text', 'Kartičku teď přidáte tlačítkem „+ Beat“ na časové ose.'));
       else if (!ro) {
-        const make = btn('btn primary cv-empty-btn', 'Vytvořit kartičku', 'Vytvořit první kartičku');
-        make.addEventListener('click', () => this.createInView());
-        this.emptyEl.append(h('p', 'cv-empty-text', 'Přidejte první kartičku, nebo začněte ze šablony pod Struktura ▾. Dvojklikem do plochy vytvoříte kartičku přímo na místě.'), make);
+        const acts = emptyActions({ state, readOnly: ro, locked: !!lock });
+        const row = h('div', 'cv-empty-actions');
+        if (acts.includes('create')) {
+          const make = btn('btn primary cv-empty-btn', 'Vytvořit kartičku', 'Vytvořit první kartičku');
+          make.addEventListener('click', () => this.createInView());
+          row.append(make);
+        }
+        if (acts.includes('templates')) {
+          // The same menu as „Struktura ▾“ (D-098); the button is gone after a template – focus to the canvas.
+          const tpl = btn('btn cv-empty-btn', 'Začít ze šablony…', 'Šablony struktury (tři akty, Save the Cat, Hrdinova cesta, videohra)');
+          tpl.setAttribute('aria-haspopup', 'menu');
+          tpl.addEventListener('click', () => this.host.showTemplates(tpl, this.el));
+          row.append(tpl);
+        }
+        this.emptyEl.append(h('p', 'cv-empty-text', 'Přidejte první kartičku, nebo začněte ze šablony struktury. Dvojklikem do plochy vytvoříte kartičku přímo na místě.'), row);
       }
     }
     this.el.setAttribute('aria-label', `Plátno příběhu, ${d.beats.length} ${d.beats.length === 1 ? 'kartička' : d.beats.length >= 2 && d.beats.length <= 4 ? 'kartičky' : 'kartiček'}`);
@@ -615,6 +639,8 @@ export class CanvasView {
     const byId = new Map(d.beats.map((b) => [b.id, b]));
     const sceneLabel = new Map(this.host.scenes().map((s) => [s.id, s.label]));
     const focusId = [...sel].pop() ?? (d.beats.length ? d.beats[0].id : '');
+    // Only the cards in view are rendered: the reader gets the place in the whole story (D-098).
+    const pos = storyPositions(d, (id) => this.visibleBeat(id));
     for (const [id, node] of this.cards) {
       if (!visible.has(id) || !byId.has(id) || !this.host.laneVisible(byId.get(id)!.laneId)) {
         // A focused card scrolled out of view: the keyboard stays with the canvas.
@@ -645,6 +671,8 @@ export class CanvasView {
       if (this.moving?.ids.includes(id)) this.placeMoved(id, el, p, this.moving);
       else if (!el.classList.contains('dragging')) el.style.transform = `translate(${p.x}px, ${p.y}px)`;
       el.tabIndex = id === focusId ? 0 : -1;
+      el.setAttribute('aria-posinset', String(pos.get(id) ?? 0));
+      el.setAttribute('aria-setsize', String(pos.size));
       if (node.sig === sig) continue;
       node.sig = sig;
       el.dataset.type = t;
@@ -695,13 +723,29 @@ export class CanvasView {
   }
 
   private env(): GestureEnv {
-    return { readOnly: this.frozen(), spaceHeld: this.spaceHeld, selectMode: this.selectMode, selected: this.host.selection(), vp: this.vp(), area: this.area() };
+    return { readOnly: this.frozen(), spaceHeld: this.spaceHeld, selectMode: this.selectMode, selected: this.host.selection(), vp: this.vp(), area: this.area(), holes: this.holes() };
   }
 
   /** The visible canvas without its rulers (the edge zone of auto-scroll starts there). */
   private area() {
-    // The edge zone at the bottom starts above the bottom sheet (D-068).
-    return { left: this.rulerLeft.offsetWidth, top: this.rulerTop.offsetHeight, right: this.el.clientWidth, bottom: this.el.clientHeight - this.sheetPx };
+    // The edge zone at the bottom starts above the bottom sheet (D-068) – and above the floating
+    // controls when no room is left beside them (a narrow window, D-098).
+    const a = { left: this.rulerLeft.offsetWidth, top: this.rulerTop.offsetHeight, right: this.el.clientWidth, bottom: this.el.clientHeight - this.sheetPx };
+    return { ...a, bottom: edgeBottom(a, this.boxOf(this.hud)) };
+  }
+
+  /** Floating panels over the canvas: no auto-scroll over them (D-098). Hidden ones are empty. */
+  private holes(): Rect[] {
+    return [this.hud, this.helpEl, this.lockEl].map((x) => this.boxOf(x)).filter((r): r is Rect => !!r);
+  }
+
+  /** An element's box in canvas px; null when it is not shown. */
+  private boxOf(x: HTMLElement): Rect | null {
+    if (x.hidden || !x.isConnected) return null;
+    const r = x.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    const o = this.el.getBoundingClientRect();
+    return { x: r.left - o.left, y: r.top - o.top, w: r.width, h: r.height };
   }
 
   /** Auto-scroll (C2): the view moves while a move / lasso is held near the edge; the gesture follows. */
@@ -753,7 +797,8 @@ export class CanvasView {
       group('Dotyk', ['Prst na kartičce = přesun, na ploše = posun', 'Dva prsty = posun a přiblížení', 'Dvojité klepnutí do plochy = nová kartička', 'Dlouhý stisk = výběr a menu', '„Vybrat“ = výběr lasem prstem (Esc vypne)']),
       group('Pero', ['Jako myš; dlouhý stisk otevře menu', 'Dlaň u pera se nepočítá']),
       group('Klávesy', ['1 / 2 / 3 = typ kartičky', 'Shift+1 = zobrazit vše, Shift+0 = 100 %', 'Ctrl+= / Ctrl+− = přiblížit / oddálit', 'Šipky = posun vybraných (se Shiftem víc)', 'Tab = další kartička, Enter = upravit, Delete = smazat', 'Esc = zrušit výběr']),
-      h('p', 'muted small', 'Táhnete-li kartičku nebo laso k okraji plochy, plátno se samo posune.'),
+      group('Šablony struktury', ['Struktura ▾ v liště nad plátnem: tři akty, Save the Cat, Hrdinova cesta, videohra', 'Na prázdném plátně také tlačítko „Začít ze šablony…“']),
+      h('p', 'muted small', 'Táhnete-li kartičku nebo laso k okraji plochy, plátno se samo posune; během tažení posouvá plochu i kolečko.'),
     );
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
@@ -805,6 +850,7 @@ export class CanvasView {
     this.hintEl.hidden = true;
     if (e.pointerType === 'mouse' && e.button === 2) return; // context menu comes from the DOM event
     this.downAt = performance.now();
+    this.lastSample = null; // never a pointer position of an earlier gesture (D-098)
     this.el.focus({ preventScroll: true });
     try {
       this.el.setPointerCapture(e.pointerId);
@@ -819,6 +865,8 @@ export class CanvasView {
     const sample = this.sample(e);
     if (kind === 'move' && this.g.drives(e.pointerId)) this.lastSample = sample;
     const out = kind === 'move' ? this.g.pointerMove(sample, this.env()) : this.g.pointerUp(sample, this.env());
+    // The move that starts a move / lasso is its first sample too (a wheel / auto-scroll right after it).
+    if (kind === 'move' && this.g.drives(e.pointerId)) this.lastSample = sample;
     this.run(out);
     if (kind === 'up' && !this.g.busy) {
       try {
@@ -836,8 +884,9 @@ export class CanvasView {
       return;
     }
     e.preventDefault();
-    // The view stays put while a card is moved or a lasso drawn (no wheel pan / zoom meanwhile).
-    if (this.g.busy) return;
+    // During a move / lasso the wheel pans (the cards / the lasso follow, D-098) but never zooms;
+    // while panning, pinching or before a press became a move it does nothing.
+    if (!this.g.wheelAllowed(e.ctrlKey || e.metaKey)) return;
     const p = this.local(e);
     this.setVp(wheelViewport(this.vp(), { dx: e.deltaX, dy: e.deltaY, mode: e.deltaMode, ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey, x: p.x, y: p.y }));
   }
@@ -920,6 +969,7 @@ export class CanvasView {
           this.render();
           break;
         case 'lasso':
+          this.el.classList.toggle('is-lasso', !!it.rect);
           this.lassoEl.hidden = !it.rect;
           if (it.rect) this.lassoEl.style.cssText = `left:${it.rect.x}px;top:${it.rect.y}px;width:${it.rect.w}px;height:${it.rect.h}px`;
           break;

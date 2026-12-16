@@ -2300,10 +2300,20 @@ $('#script').addEventListener('contextmenu', (e) => {
   const anchor = editor.selectionAnchor();
   if (!anchor) return;
   e.preventDefault();
-  showContextMenu(e.clientX, e.clientY, [
-    { label: 'Přidat ScriptNote…', action: () => scriptNotes.addFromSelection(anchor) },
-    { label: 'Kopírovat', action: () => document.execCommand('copy') },
-  ]);
+  // Esc / a chosen item put the caret and the selection back (D-098) – before the item runs, so
+  // „Kopírovat“ copies it and the note dialog returns the focus there. Not after an item on a touch
+  // screen: a focused script would pop up the keyboard (the note dialog takes the focus itself).
+  const range = sel.getRangeAt(0).cloneRange();
+  const touch = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  showContextMenu(
+    e.clientX,
+    e.clientY,
+    [
+      { label: 'Přidat ScriptNote…', action: () => scriptNotes.addFromSelection(anchor) },
+      { label: 'Kopírovat', action: () => document.execCommand('copy') },
+    ],
+    { restore: (reason) => (reason === 'escape' || !touch) && editor.restoreSelection(range) },
+  );
 });
 
 $('#editor-view').addEventListener('scroll', () => editor.hidePopup(), { passive: true });

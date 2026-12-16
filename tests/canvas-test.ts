@@ -1,5 +1,10 @@
 // Beat Board canvas – pure logic: automatic layout, viewport maths, lasso, snapping, commands.
 import {
+  canvasTabIndex,
+  storyPositions,
+  edgeBottom,
+  EDGE_FREE_PX,
+  emptyActions,
   emptyState,
   sheetAfterDrag,
   sheetAfterKey,
@@ -295,6 +300,50 @@ const id = (b: BeatBoardData, t: string) => b.beats.find((x) => x.title === t)!.
 }
 
 eq('empty state: no cards / all hidden by the lane filter / some shown', [emptyState(0, 0), emptyState(3, 0), emptyState(3, 1)], ['empty', 'filtered', 'none']);
+
+// D-098: Tab from the canvas itself, its own Tab stop, the place in the story
+{
+  const b = board();
+  const [a, c, f] = [id(b, 'a'), id(b, 'c'), id(b, 'f')];
+  eq('from the canvas: Shift+Tab leaves it even with a selection', [tabTarget(b, c, -1, undefined, true), tabTarget(b, null, -1, undefined, true)], [null, null]);
+  eq('from the canvas: Tab goes to the selected card itself (not past it), none selected = the first', [tabTarget(b, c, 1, undefined, true), tabTarget(b, null, 1, undefined, true), tabTarget(b, f, 1, undefined, true)], [c, a, f]);
+  const onlyLane1 = (x: string) => b.beats.find((y) => y.id === x)!.laneId === 'lane1';
+  eq('from the canvas: the selected card is filtered out -> the first visible; nothing visible -> leave', [tabTarget(b, id(b, 'e'), 1, onlyLane1, true), tabTarget(b, c, 1, () => false, true)], [a, null]);
+  eq('the canvas is a Tab stop unless a card has the focus', [canvasTabIndex(true), canvasTabIndex(false)], [-1, 0]);
+  const pos = storyPositions(b);
+  eq('story positions: 1-based, in story order, all cards', [pos.get(a), pos.get(id(b, 'b')), pos.get(f), pos.size], [1, 2, 6, 6]);
+  const vis = storyPositions(b, onlyLane1);
+  eq('story positions: only the visible cards count', [vis.has(id(b, 'e')), vis.get(a), vis.size], [false, 1, [...b.beats].filter((x) => onlyLane1(x.id)).length]);
+}
+
+// D-098: no auto-scroll over the floating panels; the bottom zone above the controls in a narrow window
+{
+  const a = { left: 100, top: 30, right: 1000, bottom: 700 };
+  const hud = { x: 112, y: 646, w: 300, h: 42 };
+  eq('holes: over the controls nothing scrolls (also in the left zone)', [edgeSpeed({ x: 200, y: 680 }, a, [hud]), edgeSpeed({ x: 115, y: 660 }, a, [hud])], [{ vx: 0, vy: 0 }, { vx: 0, vy: 0 }]);
+  eq('holes: beside the controls the bottom zone works', edgeSpeed({ x: 600, y: 700 }, a, [hud]), { vx: 0, vy: EDGE_SPEED });
+  eq('holes: just below the controls (outside their box) it scrolls', edgeSpeed({ x: 200, y: 695 }, a, [hud]).vy > 0, true);
+  eq('holes: an empty box (hidden panel) is no hole', edgeSpeed({ x: 200, y: 690 }, a, [{ x: 0, y: 0, w: 0, h: 0 }, { x: 112, y: 646, w: 300, h: 0 }]), edgeSpeed({ x: 200, y: 690 }, a));
+  eq('holes: none -> as before', edgeSpeed({ x: 980, y: 300 }, a, []), edgeSpeed({ x: 980, y: 300 }, a));
+  eq('bottom: enough room beside the controls -> unchanged; no controls / hidden -> unchanged', [edgeBottom(a, hud), edgeBottom(a, null), edgeBottom(a, { x: 112, y: 646, w: 0, h: 0 })], [700, 700, 700]);
+  const narrow = { left: 96, top: 30, right: 390, bottom: 700 };
+  const wide = { x: 108, y: 646, w: 390 - 108 - EDGE_FREE_PX + 1, h: 54 };
+  eq('bottom: less than EDGE_FREE_PX beside the controls -> the zone starts above them', edgeBottom(narrow, wide), 646);
+  eq('bottom: exactly EDGE_FREE_PX left -> unchanged', edgeBottom(narrow, { ...wide, w: wide.w - 1 }), 700);
+  eq('bottom: room on the left counts too', edgeBottom(narrow, { ...wide, x: 96 + EDGE_FREE_PX }), 700);
+  eq('bottom: controls above the bottom zone -> unchanged', edgeBottom(narrow, { ...wide, y: 500 }), 700);
+  const lifted = { ...narrow, bottom: edgeBottom(narrow, wide) };
+  eq('narrow window: just above the controls it scrolls down, over them not', [edgeSpeed({ x: 200, y: 640 }, lifted, [wide]).vy > 0, edgeSpeed({ x: 200, y: 660 }, lifted, [wide]).vy], [true, 0]);
+}
+
+// D-098: buttons of the empty canvas
+{
+  const st = (state: 'none' | 'empty' | 'filtered', readOnly = false, locked = false) => emptyActions({ state, readOnly, locked });
+  eq('empty canvas: a new card and the templates', st('empty'), ['create', 'templates']);
+  eq('empty canvas, read-only / locked: no buttons', [st('empty', true), st('empty', false, true)], [[], []]);
+  eq('all hidden by the filter: only „show all lanes“ (also read-only), never templates', [st('filtered'), st('filtered', true)], [['all-lanes'], ['all-lanes']]);
+  eq('cards shown: nothing', st('none'), []);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

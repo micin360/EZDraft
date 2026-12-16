@@ -1,0 +1,244 @@
+// Menus wired to the DOM (D-098, issue #39): the real showContextMenu on a tiny fake DOM – keys,
+// submenus, where the focus goes, listeners. Sequential Tab and real layout need a browser (/browser).
+import { click, dispatch, fakeDocument as doc, fakeWindow as win, FakeEl, key, pointer, tick } from './fakes/minidom';
+import { closeContextMenu, MenuItem, showContextMenu } from '../src/contextmenu';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+const menus = () => doc.body.querySelectorAll('.ctx-menu');
+const label = (el: FakeEl | null) => (el?.className.includes('ctx-item') ? el.children[0]?.textContent : el?.tagName === 'button' ? el.id : (el?.id ?? null));
+const active = () => label(doc.activeElement);
+const item = (text: string) => doc.body.querySelectorAll('.ctx-item').find((b) => b.children[0]?.textContent === text)!;
+
+const log: string[] = [];
+/** Like the „Soubor“ menu: two submenus (the bug: ← / Esc focused the first one, always). */
+const fileMenu = (): MenuItem[] => [
+  { label: 'Nový', action: () => log.push('new') },
+  { label: 'Uložit jako', submenu: [{ label: 'Soubor…' }, { label: 'Disk…' }] },
+  { label: 'Exportovat', submenu: [{ label: 'PDF', action: () => log.push(`pdf, focus ${active()}`) }, { label: 'Fountain' }] },
+  { label: 'Zavřít', disabled: true },
+  { label: 'Dny', submenu: [{ label: 'Zatím žádné dny', disabled: true }] },
+  { label: 'Konec', action: () => log.push('end') },
+];
+
+function opener(id: string): FakeEl {
+  const b = doc.createElement('button');
+  b.id = id;
+  doc.body.append(b);
+  b.focus();
+  return b;
+}
+
+async function open(items = fileMenu(), opts = {}, from = 'opener') {
+  const op = opener(from);
+  showContextMenu(10, 10, items, opts);
+  await tick(); // the listeners are registered after the opening event
+  return op;
+}
+
+async function main() {
+  // Opening
+  {
+    const op = await open();
+    eq('opens one menu, the focus on its first enabled item', [menus().length, active()], [1, 'Nový']);
+    eq('items with a submenu: aria-haspopup + aria-expanded=false', [item('Exportovat').getAttribute('aria-haspopup'), item('Exportovat').getAttribute('aria-expanded')], ['menu', 'false']);
+    eq('the opening event itself does not close it (listeners come a tick later)', menus().length, 1);
+    key('Escape');
+    eq('Esc in the root: closed, focus back on the opener, every listener removed', [menus().length, active(), win.count('keydown'), doc.count('pointerdown'), doc.count('scroll')], [0, 'opener', 0, 0, 0]);
+    op.remove();
+  }
+
+  // Esc / ← in a submenu: only that level, focus on the item that opened it (D-098)
+  {
+    const op = await open();
+    const seen: string[] = [];
+    op.addEventListener('keydown', (e) => seen.push(e.key!));
+    key('ArrowDown');
+    key('ArrowDown');
+    eq('↓↓ -> the second submenu item', active(), 'Exportovat');
+    key('ArrowRight');
+    eq('→ opens the submenu and goes into it; aria-expanded=true', [menus().length, active(), item('Exportovat').getAttribute('aria-expanded')], [2, 'PDF', 'true']);
+    key('Escape');
+    eq('Esc in the submenu: only the submenu closes, focus on „Exportovat“ (not „Uložit jako“)', [menus().length, active(), item('Exportovat').getAttribute('aria-expanded')], [1, 'Exportovat', 'false']);
+    key('ArrowRight');
+    key('ArrowLeft');
+    eq('← in the submenu: the same – focus on „Exportovat“', [menus().length, active()], [1, 'Exportovat']);
+    key('Escape');
+    eq('the next Esc closes the menu, focus on the opener (kept over the submenu Esc)', [menus().length, active()], [0, 'opener']);
+    eq('Esc never reaches the element under the menu (e.g. the canvas clearing its selection)', seen, []);
+    op.remove();
+  }
+
+  // Enter / Space open a submenu and go into it
+  {
+    const op = await open();
+    key('ArrowDown');
+    key('Enter');
+    eq('Enter on „Uložit jako“: into its submenu', [menus().length, active()], [2, 'Soubor…']);
+    key('Escape');
+    key(' ');
+    eq('Space: the same', [menus().length, active()], [2, 'Soubor…']);
+    closeContextMenu();
+    op.remove();
+  }
+
+  // A submenu opened by the mouse while the focus stayed in the root
+  {
+    const op = await open();
+    pointer('pointerenter', item('Exportovat'));
+    eq('hover opens the submenu, the focus stays in the root', [menus().length, active()], [2, 'Nový']);
+    key('Escape');
+    eq('Esc closes the topmost submenu only, focus on the item that opened it', [menus().length, active()], [1, 'Exportovat']);
+    pointer('pointerenter', item('Exportovat'));
+    pointer('pointerenter', item('Nový'));
+    eq('hovering a plain item closes the deeper submenu (collapsed again)', [menus().length, item('Exportovat').getAttribute('aria-expanded')], [1, 'false']);
+    pointer('pointerenter', item('Exportovat'), 'touch');
+    eq('touch does not open a submenu by hover', menus().length, 1);
+    closeContextMenu();
+    op.remove();
+  }
+
+  // A submenu with only disabled items
+  {
+    const op = await open();
+    item('Dny').focus();
+    key('ArrowRight');
+    eq('→ on a submenu with nothing enabled: it opens, the focus stays on its item', [menus().length, active()], [2, 'Dny']);
+    key('Escape');
+    eq('Esc closes it, focus on its item', [menus().length, active()], [1, 'Dny']);
+    closeContextMenu();
+    op.remove();
+  }
+
+  // ↑ / ↓ wrap, Home / End, disabled items skipped
+  {
+    const op = await open();
+    key('End');
+    eq('End -> the last enabled item', active(), 'Konec');
+    key('ArrowDown');
+    eq('↓ past the end wraps to the first', active(), 'Nový');
+    key('ArrowUp');
+    key('ArrowUp');
+    eq('↑ skips the disabled „Zavřít“', active(), 'Dny');
+    key('Home');
+    eq('Home -> the first', active(), 'Nový');
+    closeContextMenu();
+    op.remove();
+  }
+
+  // Tab closes the whole menu (also from a submenu), focus back where it was
+  {
+    const op = await open();
+    key('ArrowDown');
+    key('ArrowRight');
+    const e = key('Tab');
+    eq('Tab in a submenu: every level closed, focus on the opener, no native Tab out of the menu', [menus().length, active(), e.defaultPrevented], [0, 'opener', true]);
+    await open(fileMenu(), {}, 'opener2');
+    key('Tab', true);
+    eq('Shift+Tab: the same', [menus().length, active()], [0, 'opener2']);
+    op.remove();
+  }
+
+  // A chosen item: the focus goes back first, then the action runs
+  {
+    log.length = 0;
+    const op = await open();
+    item('Exportovat').focus();
+    key('ArrowRight');
+    click(item('PDF'));
+    eq('an item in a submenu: menu closed, the action ran with the focus already back', [menus().length, log], [0, ['pdf, focus opener']]);
+    op.remove();
+  }
+
+  // Elsewhere: the focus is left alone
+  {
+    const op = await open();
+    const other = doc.createElement('div');
+    other.id = 'other';
+    doc.body.append(other);
+    other.focus();
+    dispatch('pointerdown', other);
+    eq('a press outside closes, the focus is not moved back', [menus().length, active()], [0, 'other']);
+    await open(fileMenu(), {}, 'opener3');
+    dispatch('pointerdown', item('Nový'));
+    eq('a press inside the menu keeps it open', menus().length, 1);
+    win.fire({ type: 'blur', target: doc.body, defaultPrevented: false, stopped: false, preventDefault() {}, stopPropagation() {} }, null);
+    eq('the window losing focus closes it', menus().length, 0);
+    op.remove();
+    other.remove();
+  }
+
+  // The opener is gone meanwhile: the fallback
+  {
+    const fb = doc.createElement('div');
+    fb.id = 'canvas';
+    doc.body.append(fb);
+    const op = await open(fileMenu(), { fallbackFocus: fb }, 'card');
+    op.remove();
+    key('Escape');
+    eq('the opener was removed (deleted card): focus on the fallback', active(), 'canvas');
+    fb.remove();
+  }
+
+  // `restore` (the script: caret + selection back, D-098)
+  {
+    const calls: string[] = [];
+    const ed = doc.createElement('div');
+    ed.id = 'script';
+    ed.isContentEditable = true;
+    doc.body.append(ed);
+    ed.focus();
+    const opts = { restore: (r: string) => calls.push(`${r}, menus ${menus().length}`) };
+    showContextMenu(0, 0, [{ label: 'Kopírovat', action: () => calls.push('copy') }, { label: 'Víc', submenu: [{ label: 'A' }] }], opts);
+    await tick();
+    key('ArrowDown');
+    key('ArrowRight');
+    key('Escape');
+    eq('Esc in a submenu does not restore yet (the menu is still open)', calls, []);
+    key('Escape');
+    eq('Esc closing the menu: restore("escape") after the menu is gone', calls, ['escape, menus 0']);
+    calls.length = 0;
+    showContextMenu(0, 0, [{ label: 'Kopírovat', action: () => calls.push('copy') }], opts);
+    await tick();
+    click(item('Kopírovat'));
+    eq('a chosen item: restore("item") first, then the action (copy sees the selection)', calls, ['item, menus 0', 'copy']);
+    calls.length = 0;
+    showContextMenu(0, 0, [{ label: 'Kopírovat' }], opts);
+    await tick();
+    dispatch('pointerdown', doc.body);
+    eq('a press elsewhere: no restore', calls, []);
+    showContextMenu(0, 0, [{ label: 'Kopírovat' }], opts);
+    await tick();
+    key('Tab');
+    eq('Tab: restore like Esc', calls, ['escape, menus 0']);
+    calls.length = 0;
+    ed.focus();
+    showContextMenu(0, 0, [{ label: 'Kopírovat' }]);
+    await tick();
+    key('Escape');
+    eq('without restore the focus is never put into a contenteditable (its caret could move)', [active() === 'script', calls], [false, []]);
+    ed.remove();
+  }
+
+  // A new menu replaces an open one; the focus returns to the element before both
+  {
+    const op = await open(fileMenu(), {}, 'first');
+    showContextMenu(0, 0, [{ label: 'Jiné' }]);
+    await tick();
+    eq('a second menu replaces the first', [menus().length, active()], [1, 'Jiné']);
+    key('Escape');
+    eq('Esc: back on the element focused before the first menu', active(), 'first');
+    eq('no listener left behind', [win.count(), doc.count()], [0, 0]);
+    op.remove();
+  }
+
+  console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+  process.exit(fails ? 1 : 0);
+}
+
+void main();

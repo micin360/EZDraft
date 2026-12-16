@@ -187,6 +187,22 @@ export class ScriptEditor {
     return true;
   }
 
+  /**
+   * Back to a saved selection (the script's context menu closed by Esc / „Kopírovat“, D-098): the
+   * focus and exactly that range; if the text under it was re-rendered meanwhile (a collaborator),
+   * only the last caret. Focus first – focusing may move the caret.
+   */
+  restoreSelection(r: Range): boolean {
+    const inside = (n: Node) => n.isConnected && this.root.contains(n);
+    if (!inside(r.startContainer) || !inside(r.endContainer)) return this.restoreCaret();
+    if (document.activeElement !== this.root) this.root.focus({ preventScroll: true });
+    const sel = window.getSelection();
+    if (!sel) return false;
+    sel.removeAllRanges();
+    sel.addRange(r);
+    return true;
+  }
+
   undo() {
     if (this.root.contentEditable === 'false') return; // read-only (viewer, another window edits it)
     this.endBurst();
