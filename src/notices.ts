@@ -28,6 +28,22 @@ export function olderNoticeText(loc: string): string {
 }
 
 /**
+ * The bar of a project a newer EZDraft wrote (#128, D-099): read-only until this one is updated.
+ * 'opened' = its version is shown; 'found' = found where the project is saved, this window's own work shown.
+ */
+export function newerBannerText(newer: 'opened' | 'found', where: 'local' | 'drive' | 'memory'): string {
+  if (newer === 'opened')
+    return 'Tento projekt uložila novější verze EZDraftu, než jakou máte tady. Můžete ho číst, tisknout i exportovat, ale ne upravovat – nic se do něj nezapíše, takže o nic nepřijdete. Tisk a kopie nemusí obsahovat části, kterým tato verze nerozumí. Aktualizujte EZDraft, nebo si projekt uložte jako kopii (Soubor → Uložit jako).';
+  return where === 'drive'
+    ? 'Projekt na Google Disku mezitím uložila novější verze EZDraftu, a proto je tady teď jen ke čtení. Vaše změny se neztratí – čekají v tomto zařízení a po aktualizaci EZDraftu se odešlou a sloučí.'
+    : 'Soubor projektu mezitím uložila novější verze EZDraftu, a proto je tady teď jen ke čtení. Vaše poslední změny jsou uložené jako samostatný projekt s „(konflikt …)“ v názvu. Aktualizujte EZDraft.';
+}
+
+/** Before Save as of a newer EZDraft's project (#128): the copy can't have what this version can't read. */
+export const NEWER_COPY_ASK =
+  'Projekt uložila novější verze EZDraftu. Kopii uloží tato starší verze – části, kterým nerozumí, v ní mohou chybět. Původní projekt zůstane beze změny. Uložit kopii?';
+
+/**
  * Projects an older app saved (#127): the message is said for the project shown now (its location read at
  * the moment – Save as, a rename or a new file change it without loading), else it waits until that project
  * is loaded. One message per project at a time; told again after it was closed = said again (a newer save).

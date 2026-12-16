@@ -22,7 +22,8 @@ import { currentAccount } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, setWindowTitle, writeText, type Prepared } from './fileio';
-import { NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
+import { NEWER_COPY_ASK, newerBannerText, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
+import { writeLevelOf } from './caps';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
@@ -42,7 +43,7 @@ import { revisionColor } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { FileDamaged, LOCKED_MSG, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly } from './store';
+import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, DriveGone, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -359,10 +360,11 @@ $('#conflict-status').addEventListener('click', () => conflictPanel.open(true, '
 $('#notice-show').addEventListener('click', () => conflictPanel.open(true, noticeFilter));
 $('#notice-close').addEventListener('click', () => hideNotice());
 // How to update (#127): the page of the app's versions – in the system browser on the desktop.
-$('#notice-update').addEventListener('click', () => {
+function openUpdatePage() {
   if (isTauri()) void import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(UPDATE_URL)).catch(() => notify(`Stránku se nepodařilo otevřít: ${UPDATE_URL}`));
   else window.open(UPDATE_URL, '_blank', 'noopener,noreferrer');
-});
+}
+$('#notice-update').addEventListener('click', openUpdatePage);
 // A conflict copy kept in this browser (#115): downloaded right in the click (a browser blocks it later).
 $('#notice-download').addEventListener('click', () => {
   const d = notices.shown?.download;
@@ -465,7 +467,7 @@ function goToConflict(c: MergeConflict) {
  * a change of the script text counts as a revision (only „Použít druhou“, D-065).
  */
 function applyFromPanel(change: (p: Project) => string | null, revision: boolean, focus?: string): string | null {
-  if (isReadOnly()) return store.accountLocked ? 'Projekt patří účtu, který tu teď není přihlášený – přihlaste se jím.' : store.readOnly ? LOCKED_MSG : 'Projekt je jen pro čtení.';
+  if (isReadOnly()) return store.readOnly ? store.readOnlyWhy : 'Projekt je jen pro čtení.';
   // Typing not yet tracked is attributed as typing, before the action.
   refresh();
   const before = currentProject();
@@ -637,6 +639,8 @@ const store: ProjectStore = new ProjectStore({
   setRev: (rev) => {
     state.project.rev = rev;
   },
+  // A newer EZDraft's version shown (#128, D-099): read-only.
+  writeLevel: () => writeLevelOf(state.project),
   applyMerged: (snapshot, merged) => {
     // Include whatever was typed while the merge was running.
     const cur = currentProject();
@@ -764,6 +768,24 @@ function renderLockBanner() {
   const s = store.lockState;
   const bar = $('#lock-banner');
   const btn = $<HTMLButtonElement>('#lock-take');
+  // Written by a newer EZDraft (#128, D-099): read-only until this one is updated – the way out offered.
+  const newer = store.newer;
+  if (!takingOver && newer) {
+    const text = newerBannerText(newer, store.loc.kind);
+    btn.textContent = 'Jak aktualizovat';
+    btn.setAttribute('aria-label', 'Jak aktualizovat – otevře stránku s verzemi EZDraftu v prohlížeči');
+    btn.title = 'Otevře stránku s verzemi EZDraftu v prohlížeči.';
+    btn.hidden = false;
+    btn.disabled = false;
+    const wasHidden = bar.hidden;
+    bar.hidden = false;
+    lockText = text;
+    const el = $('#lock-text');
+    if (wasHidden) requestAnimationFrame(() => (el.textContent = lockText));
+    else if (el.textContent !== text) el.textContent = text;
+    return;
+  }
+  btn.removeAttribute('aria-label');
   // A Drive project of another account than the one signed in now (D-080): read-only, no taking over here.
   if (!takingOver && store.accountLocked) {
     const text = 'Tento projekt z Google Disku patří účtu, který tu teď není přihlášený. Přihlaste se tím účtem (vpravo nahoře), nebo projekt uložte jinam přes Soubor → Uložit jako.';
@@ -836,7 +858,8 @@ async function cmdTakeOver() {
     applyReadOnly();
   }
 }
-$('#lock-take').addEventListener('click', () => void cmdTakeOver());
+// The bar's button: how to update for a newer app's project (#128), else taking editing over (D-071).
+$('#lock-take').addEventListener('click', () => (store.newer && !takingOver ? openUpdatePage() : void cmdTakeOver()));
 // Typing into a read-only project shows why (the bar briefly highlighted). The script can't take the
 // focus then, so the key reaches the page; typing into a field (dialog, search) is left alone.
 document.addEventListener('keydown', (e) => {
@@ -1417,6 +1440,8 @@ function loadProject(p: Project) {
   updateRevisionButton();
   updateLockButton();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+  // Read-only follows what is shown too (#128: a newer app's version).
+  applyReadOnly();
 }
 
 /**
@@ -1610,6 +1635,8 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       await cloud.leave();
       delete state.project.share;
     } else if (store.pending) await store.saveCurrent(); // the current content into the original file (#118)
+    // A newer app's version (#128): the copy has only what this version can read – said before it is made.
+    if (store.newer === 'opened' && !(await ask(NEWER_COPY_ASK, { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
     // Another project opened while saving as: it is never bound to this copy (F8).
     const still = attempts.stillFn();
     const ok = target === 'drive' ? await store.saveAsDrive(still) : await store.saveAsLocal(still);

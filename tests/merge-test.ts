@@ -3,6 +3,7 @@ import { stripMarkers, isMarker, markerOther, valueConflictId, valueHash } from 
 import { mergeMarked } from '../src/local/mergetext';
 import { mergeMarked as mergeMarkedV1 } from './fixtures/mergetext-v1';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
+import { NewerVersion } from '../src/caps';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -1269,6 +1270,30 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('fuzz #112: … narrow markers in many cases', narrowSeen >= 60, true);
   void isMarker;
   void markerOther;
+}
+
+// #128 / D-099: a version a newer app wrote (`rev.rw` above this app's level) is never merged – whichever
+// side it is; a write level up to this app's is carried by the result (the higher of the two).
+{
+  const at = (text: string, rw?: number) => {
+    const p = newProject([{ id: 'a', type: 'action', text }]);
+    p.rev = { updatedAt: 1, version: 1, lv: 2, ...(rw ? { rw } : {}) };
+    return p;
+  };
+  const tries = [
+    [at('A.', 3), at('A. B.'), at('A. C.')],
+    [at('A.'), at('A. B.', 3), at('A. C.')],
+    [at('A.'), at('A. B.'), at('A. C.', 3)],
+  ] as const;
+  eq('#128 merge3: a newer app\'s version on any side -> refused', tries.map(([b, l, r]) => {
+    try {
+      merge3(b, l, r);
+      return 'merged';
+    } catch (e) {
+      return e instanceof NewerVersion ? 'refused' : String(e);
+    }
+  }), ['refused', 'refused', 'refused']);
+  eq('#128 merge3: a write level up to this app\'s -> the higher one kept', [merge3(at('A.'), at('A. B.', 2), at('A. C.')).project.rev?.rw, merge3(at('A.'), at('A. B.'), at('A. C.')).project.rev?.rw ?? null], [2, null]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

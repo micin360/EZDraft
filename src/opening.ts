@@ -97,7 +97,7 @@ export class OpenAttempts {
 
 export interface BackupWriterHost {
   backups: Pick<WindowBackups, 'write'>;
-  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'pending' | 'loc' | 'name' | 'driveAccount'>;
+  store: Pick<ProjectStore, 'readOnly' | 'lockReadOnly' | 'newer' | 'pending' | 'loc' | 'name' | 'driveAccount'>;
   /** The open project with what is typed in the editor (currentProject). */
   project(): Project;
   /** The open project object (state.project). */
@@ -212,6 +212,9 @@ export class BackupWriter {
     // A read-only window (D-071) never replaces the backup of the window that edits the project (one
     // locked only by the account keeps its own backup – what was typed before the change, G4 C7).
     if (h.store.lockReadOnly) return false;
+    // A newer app's version shown (#128): not this app's to keep (it can't hold all of it). Own work shown
+    // over one found later ('found') is backed up as before – it may be the only place it is in.
+    if (h.store.newer === 'opened') return false;
     if (this.showingSample && !h.dirty()) return false;
     if (this.holds) {
       this.skipped = true;

@@ -18,7 +18,7 @@ import * as Y from 'yjs';
 import { CONFLICT_LIMITS, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
-import { APP_LEVEL, LV_NARROW_MARKERS, levelOf, nextRev } from '../caps';
+import { APP_LEVEL, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
@@ -353,6 +353,8 @@ function orderRun<T extends { id: string }>(run: T[], local: Project, remote: Pr
 }
 
 export function merge3(base: Project, local: Project, remote: Project, opts: MergeOptions = {}): MergeResult {
+  // A version of a newer app (#128, D-099): never merged here – the result would lose what this app can't keep.
+  if (tooNew(base) || tooNew(local) || tooNew(remote)) throw new NewerVersion();
   // Always inline (D-084): the merge's own documents never have split images, and its direct writes of
   // whole items must never meet references.
   const a = new SyncEngine('inline');
@@ -549,12 +551,15 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   report.lostEdits = lostRecs.length;
   report.lostBlocks = new Set(lostRecs.map((c) => c.place!.item)).size;
   report.splitBlocks = new Set(lostRecs.map((c) => c.place!.item).filter((id) => splitHere.has(id))).size;
+  const rw = Math.max(writeLevelOf(local), writeLevelOf(remote));
   merged.rev = {
     updatedAt: Date.now(),
     version: Math.max(local.rev?.version ?? 0, remote.rev?.version ?? 0) + 1,
     // The lower level of the two (D-098): a merge with an older app's version never passes for a newer
     // one (a merge of this result again, e.g. with what was typed meanwhile, writes no narrow markers).
     ...(lv >= 2 ? { lv } : {}),
+    // The higher write level of the two (D-099): a change only apps from that level keep stays protected.
+    ...(rw >= 2 ? { rw } : {}),
   };
   return { project: merged, report };
 }

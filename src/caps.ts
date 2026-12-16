@@ -18,9 +18,30 @@ type Stamped = Pick<Project, 'rev'> | null | undefined;
 /** The level of the app that wrote this version (1 = an app before levels). */
 export const levelOf = (p: Stamped): number => p?.rev?.lv ?? 1;
 
-/** The save stamp: the next version, now, written by this app's level. */
+/**
+ * The lowest app level that may write this version (D-099, `rev.rw`; missing = 1, anyone). Set only by a
+ * change older apps can't keep (their saving would drop or spoil it) – a newer behaviour they merely
+ * read differently raises `lv` alone (D-098). Damaged = unreadable, as if newer (normalizeRev).
+ */
+export const writeLevelOf = (p: Stamped): number => p?.rev?.rw ?? 1;
+
+/** Written by a newer app this one must not write over (#128): opened read-only, never merged or saved into. */
+export const tooNew = (p: Stamped): boolean => writeLevelOf(p) > APP_LEVEL;
+
+/** The same for a project's JSON (as read from a file, Drive or the device), without reading the rest. */
+export const tooNewJson = (json: string | undefined): boolean => !!json && tooNew(stampOf(json));
+
+/** Something would be merged or written over a version of a newer app (#128): refused, nothing written. */
+export class NewerVersion extends Error {
+  constructor() {
+    super('Projekt uložila novější verze EZDraftu – tato verze do něj nezapisuje. Aktualizujte EZDraft.');
+  }
+}
+
+/** The save stamp: the next version, now, written by this app's level (a write level up to it kept, D-099). */
 export function nextRev(p: Stamped, now = Date.now()): NonNullable<Project['rev']> {
-  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL };
+  const rw = writeLevelOf(p);
+  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL, ...(rw >= 2 && rw <= APP_LEVEL ? { rw } : {}) };
 }
 
 /** The save stamp of a project's JSON (as `normalizeProject` reads it), without reading the rest; none = null. */

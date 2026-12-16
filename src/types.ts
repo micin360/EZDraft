@@ -440,7 +440,7 @@ export interface Project {
    * Revision stamp: last change (Unix ms) and incremental version, bumped on every save; `lv` = the
    * level of the app that wrote it (D-098, `src/caps.ts`; missing = an app before levels).
    */
-  rev?: { updatedAt: number; version: number; lv?: number };
+  rev?: { updatedAt: number; version: number; lv?: number; rw?: number };
   /** Characters, locations and props with their scene assignments. */
   bible: ProjectBible;
   /** Shooting days with their strips (scenes not in any day are in the "bank"). */
@@ -969,11 +969,24 @@ function cleanRes(r: Record<string, unknown>): NonNullable<MergeConflict['res']>
   return out;
 }
 
-/** The save stamp; a writer's level (D-098) only as a whole number 2…1000, never added. */
+/** A write level (`rev.rw`, D-099) that can't be read: as if a newer app set it – the project stays read-only. */
+export const RW_UNREADABLE = 1001;
+
+/**
+ * The save stamp; a writer's level (D-098) only as a whole number 2…1000, never added. The lowest level
+ * that may write the project (`rw`, D-099): 2…1000 kept, 1 = anyone (dropped), anything else there
+ * (damaged) = RW_UNREADABLE – never taken for "anyone may write".
+ */
 export function normalizeRev(r: NonNullable<Project['rev']>): NonNullable<Project['rev']> {
   const out: NonNullable<Project['rev']> = { updatedAt: num(r.updatedAt, 0), version: Math.max(0, Math.floor(num(r.version, 0))) };
   const lv = r.lv;
   if (typeof lv === 'number' && Number.isInteger(lv) && lv >= 2 && lv <= 1000) out.lv = lv;
+  const rw: unknown = r.rw;
+  if (rw !== undefined) {
+    const ok = typeof rw === 'number' && Number.isInteger(rw) && rw >= 1 && rw <= 1000;
+    if (!ok) out.rw = RW_UNREADABLE;
+    else if (rw >= 2) out.rw = rw;
+  }
   return out;
 }
 
