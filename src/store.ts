@@ -38,7 +38,7 @@ import { putImageCopies } from './local/devicecopies';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
 import { FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
-import { APP_LEVEL, droppedParts, NewerVersion, nextRev, olderSaved, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
+import { APP_LEVEL, droppedParts, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
 import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 
@@ -897,11 +897,21 @@ export function onOlderVersionSaved(fn: (loc: string, lost: CanvasPart[]) => voi
 const olderTold = new Set<string>();
 /** An older app's save found: the version's key and the canvas parts it may have left out (#149). */
 type OlderSave = { version: string; lost: CanvasPart[] };
-/** `other` saved by an older app since `base` (both JSON; anything unreadable = no), else null. */
+/**
+ * `other` saved by an older app since `base` (both JSON; anything unreadable = no), else null (#149, D-114):
+ * told when that save has no canvas part the device's version had something in (whatever its level – a
+ * merge with an older version gets the lower level, and a later save of that app must still be told), or
+ * when an app before levels saved it (D-098: conflict versions may be shown swapped). A level-2 app that
+ * lost nothing isn't told – it writes the narrow markers.
+ */
 function olderSince(base: string | undefined, other: string | undefined): OlderSave | null {
   if (!base || !other) return null;
+  const b = stampOf(base);
   const o = stampOf(other);
-  return olderSaved(stampOf(base), o) ? { version: `${o!.rev!.version}:${o!.rev!.updatedAt}`, lost: droppedParts(base, other) } : null;
+  if (!savedSince(b, o)) return null;
+  const lost = droppedParts(base, other);
+  if (!lost.length && !(olderSaved(b, o) && levelOf(o) < LV_NARROW_MARKERS)) return null;
+  return { version: `${o!.rev!.version}:${o!.rev!.updatedAt}`, lost };
 }
 function tellOlder(loc: string, older: OlderSave | null): void {
   if (older === null) return;

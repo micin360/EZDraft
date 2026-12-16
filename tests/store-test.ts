@@ -5416,7 +5416,26 @@ eq('no network request was made', network, 0);
     told.length = 0;
     lostTold.length = 0;
     await deliver('dLv149b', withCanvas('Dé jde ven.', 5, 3, true), withCanvas('Há spí. Dé jde ven.', 6, 2, true), withCanvas('Gé hraje. Dé jde ven.', 6, 3, true));
-    eq('#149 Drive: a level-2 save that has them (a build that knows them) -> told, nothing named', [told, lostTold], [['drive:dLv149b'], [[]]]);
+    eq('#149 Drive: a level-2 save that has them (a build that knows them) -> not told (A)', [told, lostTold], [[], []]);
+    // G4 C2: a merge with the older version got its lower level (2) – that app's next save is told still.
+    await deliver('dLv149c', withCanvas('Dé jde ven.', 5, 2, true), withCanvas('Há spí. Dé jde ven.', 6, 2, false), withCanvas('Gé hraje. Dé jde ven.', 6, 3, true));
+    eq('#149 Drive: base at level 2 with links, a save without them -> told, named', [told, lostTold], [['drive:dLv149c'], [['links', 'scenes']]]);
+    // An older version brought back (lower revision) without them: not a later save, not told.
+    told.length = 0;
+    lostTold.length = 0;
+    await deliver('dLv149d', withCanvas('Dé jde ven.', 5, 3, true), withCanvas('Há spí. Dé jde ven.', 4, 2, false), withCanvas('Gé hraje. Dé jde ven.', 6, 3, true));
+    eq('#149 Drive: an older revision without them -> not told', told, []);
+    // Opening a local file a build without them saved since this device read it: told, the file untouched.
+    const p149 = pathOf('Lv149');
+    writeFile(p149, withCanvas('Dé jde ven.', 5, 3, true));
+    await openFromPath(p149);
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    const older149 = withCanvas('Dé jde ven. Há spí.', 6, 2, false);
+    writeFile(p149, older149);
+    await openFromPath(p149);
+    await tick();
+    eq('#149 local: opened after a save without links / scenes -> told, named; the file as it was', [told, lostTold, files.get(p149) === older149], [[`local:${p149.replace(/\/[^/]*$/, '')}/Lv149.aidraft.json`], [['links', 'scenes']], true]);
+    store.set({ kind: 'memory' }, 'Bez názvu');
   }
   // Saving a local file an older app wrote since (G4): told once; the merged file without a level.
   // Another window of this app merging that version and writing the result: that window tells it, this

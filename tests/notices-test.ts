@@ -90,6 +90,18 @@ eq('stays: conflicts or a file to download; else not', [sticky(plain('a')), stic
   eq('#149: closed -> forgotten; told again = that save\'s parts only', [p.lost('local:x'), p.told('local:x', ['pos']), p.lost('local:x')], [[], true, ['pos']]);
   cur = 'local:y';
   eq('#149: told for a project not shown: waits', p.told('local:z', ['links']), false);
+  // A later save told while the message is up: its text replaced where it is (shown or waiting).
+  const q = new NoticeQueue();
+  const up = (loc: string) => ({ text: olderNoticeText(loc, p.lost(loc)), conflicts: 0, copies: 0, update: true });
+  cur = 'local:u';
+  eq('#149: told without parts -> shown, the message of #127', [p.told('local:u', []), q.offer(up('local:u')), q.shown?.text], [true, 'show', olderNoticeText('local:u')]);
+  eq('#149: told again with parts -> not shown twice, but up', [p.told('local:u', ['links']), p.isUp('local:u'), p.isUp('local:x')], [false, true, false]);
+  eq('#149: the shown text replaced', [q.retext((n) => !!n.update, olderNoticeText('local:u', p.lost('local:u'))), q.shown?.text.includes('vazby mezi kartičkami')], ['shown', true]);
+  q.drop();
+  q.offer(withConflicts('k'));
+  q.offer(up('local:u'));
+  eq('#149: a waiting one replaced; none = null', [q.retext((n) => !!n.update, 'nový'), q.close()?.text, new NoticeQueue().retext(() => true, 'x')], ['waiting', 'nový', null]);
+  p.closed();
   eq('#149: a waiting project keeps its parts until loaded', [p.lost('local:z'), p.loaded('local:z'), p.lost('local:z')], [['links'], true, ['links']]);
 }
 // #128: the bar of a newer app's project – what can be done, where the own work is, update.

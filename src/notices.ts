@@ -112,6 +112,11 @@ export class OlderPending {
     return true;
   }
 
+  /** Whether `loc`'s message is in the bar now (shown or waiting in the queue). */
+  isUp(loc: string): boolean {
+    return this.up === loc;
+  }
+
   /** The canvas parts to name in `loc`'s message (#149), in a fixed order; none = []. */
   lost(loc: string): CanvasPart[] {
     const had = this.locs.get(loc);
@@ -143,6 +148,21 @@ export class NoticeQueue {
   close(): Notice | null {
     this.shown = this.waiting.shift() ?? null;
     return this.shown;
+  }
+
+  /**
+   * The text of the message `pick` finds (shown or waiting) replaced – a later save told more (#149).
+   * 'shown' = the bar shows it now (its text is to be set there too), 'waiting', or null = none such.
+   */
+  retext(pick: (n: Notice) => boolean, text: string): 'shown' | 'waiting' | null {
+    if (this.shown && pick(this.shown)) {
+      this.shown = { ...this.shown, text };
+      return 'shown';
+    }
+    const i = this.waiting.findIndex(pick);
+    if (i < 0) return null;
+    this.waiting[i] = { ...this.waiting[i], text };
+    return 'waiting';
   }
 
   /** Another project: nothing shown, nothing waiting. */

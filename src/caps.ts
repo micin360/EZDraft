@@ -77,9 +77,13 @@ export function stampOf(json: string): Pick<Project, 'rev'> | null {
  * base) or an older version brought back (not newer).
  */
 export function olderSaved(base: Stamped, other: Stamped): boolean {
-  if (!base?.rev || !other?.rev) return false;
   const b = levelOf(base);
-  if (b < 2 || levelOf(other) >= b) return false;
+  return b >= 2 && levelOf(other) < b && savedSince(base, other);
+}
+
+/** `other` is a later save than `base` (a higher revision or a later time); either without a stamp = no. */
+export function savedSince(base: Stamped, other: Stamped): boolean {
+  if (!base?.rev || !other?.rev) return false;
   return other.rev.version > base.rev.version || other.rev.updatedAt > base.rev.updatedAt;
 }
 
@@ -102,8 +106,9 @@ export function droppedParts(base: string, other: string): CanvasPart[] {
     }
   };
   const b = canvas(base);
-  if (!b) return [];
-  const o = canvas(other) ?? {};
   const full = (v: unknown) => !!v && typeof v === 'object' && Object.keys(v).length > 0;
-  return CANVAS_PARTS.filter((k) => full(b[k]) && !Object.prototype.hasOwnProperty.call(o, k));
+  const had = b ? CANVAS_PARTS.filter((k) => full(b[k])) : [];
+  if (!had.length) return []; // nothing to lose: the other version isn't read
+  const o = canvas(other) ?? {};
+  return had.filter((k) => !Object.prototype.hasOwnProperty.call(o, k));
 }

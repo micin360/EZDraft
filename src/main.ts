@@ -452,8 +452,13 @@ function showNotice(text: string, conflicts: number, copies = 0, download?: Noti
 const olderPending = new OlderPending(() => store.locKey);
 const showOlder = (loc: string) => showNotice(olderNoticeText(loc, olderPending.lost(loc)), 0, 0, undefined, undefined, false, true);
 onOlderVersionSaved((loc, lost) => {
-  // The canvas parts that save may have left out are named (#149).
+  // The canvas parts that save may have left out are named (#149) – also when its message is up already.
+  const had = olderPending.lost(loc).length;
   if (olderPending.told(loc, lost)) showOlder(loc);
+  else if (olderPending.isUp(loc) && olderPending.lost(loc).length > had) {
+    // The only message with „Jak aktualizovat“ is this one (one per project at a time).
+    if (notices.retext((n) => !!n.update, olderNoticeText(loc, olderPending.lost(loc))) === 'shown') $('#notice-text').textContent = notices.shown!.text;
+  }
 });
 function renderNotice(n: Notice) {
   clearTimeout(noticeTimer);
