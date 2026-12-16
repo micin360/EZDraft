@@ -1,7 +1,7 @@
 /**
  * Undo / redo of the Beat Board by items ("keys"), shared by all three views (D-057).
  *
- * The board is flattened into entries (one per beat, act, lane, canvas position, card type, plus
+ * The board is flattened into entries (one per beat, act, lane, canvas position, card type, link, plus
  * the act / lane order). A step remembers only the entries it changed (before -> after). Undo puts
  * an entry back only where its current value is still the step's "after" – an entry a collaborator
  * changed in the meantime is left alone (skipped), so undo never reverts or deletes their work.
@@ -10,7 +10,7 @@
  *
  * Pure logic (no DOM), testable in Node.
  */
-import type { Beat, BeatBoardData, Comment, StoryAct, StoryLane } from './types';
+import type { Beat, BeatBoardData, CanvasLink, Comment, StoryAct, StoryLane } from './types';
 import { hasOwn, safeKey } from './types';
 import { stableStringify } from './cloud/engine';
 
@@ -35,9 +35,10 @@ export function boardEntries(b: BeatBoardData): Entries {
   e.set('acts', JSON.stringify(b.acts.map((a) => a.id)));
   e.set('lanes', JSON.stringify(b.lanes.map((l) => l.id)));
   const ids = new Set(b.beats.map((x) => x.id));
-  const { pos, type } = b.canvas;
+  const { pos, type, links } = b.canvas;
   if (pos) for (const id of Object.keys(pos)) if (ids.has(id)) e.set(`pos:${id}`, JSON.stringify(pos[id]));
   if (type) for (const id of Object.keys(type)) if (ids.has(id)) e.set(`type:${id}`, type[id]);
+  if (links) for (const id of Object.keys(links)) e.set(`link:${id}`, stableStringify(links[id]));
   return e;
 }
 
@@ -94,6 +95,18 @@ export function applyEntries(b: BeatBoardData, set: Change): void {
       if (hasOwn(type, id)) delete type[id];
     } else if (ids.has(id)) type[id] = v;
   }
+  for (const [id, v] of get('link')) {
+    if (!safeKey(id)) continue;
+    if (v === undefined) {
+      // A removal never makes an unknown section known (it would then delete the shared links).
+      if (b.canvas.links && hasOwn(b.canvas.links, id)) delete b.canvas.links[id];
+      continue;
+    }
+    const l = JSON.parse(v) as CanvasLink;
+    // Like positions: not for a card that is gone meanwhile (a colleague deleted it).
+    if (!ids.has(l.f) || (l.t !== undefined && !ids.has(l.t))) continue;
+    (b.canvas.links ??= {})[id] = l;
+  }
 }
 
 export interface UndoResult {
@@ -112,9 +125,20 @@ export interface UndoResult {
  */
 function touches(step: Step, frozen?: (key: string) => boolean): boolean {
   if (!frozen) return false;
-  const own = (k: string) => {
-    const bk = `beat:${k.slice(k.indexOf(':') + 1)}`;
+  const made = (id: string) => {
+    const bk = `beat:${id}`;
     return step.before.has(bk) && (step.before.get(bk) === undefined) !== (step.after.get(bk) === undefined);
+  };
+  const own = (k: string) => {
+    if (!k.startsWith('link:')) return made(k.slice(k.indexOf(':') + 1));
+    // A link goes with a card the step creates / deletes (one of its two ends).
+    const v = step.before.get(k) ?? step.after.get(k);
+    try {
+      const l = JSON.parse(v ?? '{}') as Partial<CanvasLink>;
+      return (typeof l.f === 'string' && made(l.f)) || (typeof l.t === 'string' && made(l.t));
+    } catch {
+      return false;
+    }
   };
   return [...step.before.keys(), ...step.after.keys()].some((k) => frozen(k) && !own(k));
 }

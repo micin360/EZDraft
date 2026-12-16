@@ -154,6 +154,20 @@ export interface BeatCanvas {
   pos?: Record<string, CanvasPos>;
   /** Beat id -> card type; only values other than DEFAULT_CARD_TYPE. Unknown well-formed values are kept. */
   type?: Record<string, string>;
+  /** Link id -> causal link between cards (stage 2, D-111; see links.ts). */
+  links?: Record<string, CanvasLink>;
+}
+
+/**
+ * Causal link (D-111): `f` cause / setup, `t` effect / payoff (missing = an open setup), `k` kind
+ * (missing = cause -> effect, 'setup' = setup -> payoff; unknown well-formed kinds are kept),
+ * `l` label (at most LINK_LABEL_MAX characters).
+ */
+export interface CanvasLink {
+  f: string;
+  t?: string;
+  k?: string;
+  l?: string;
 }
 
 /** Pan / zoom of the canvas: screen = world * zoom + (x, y). */
@@ -200,7 +214,7 @@ export function emptyBoard(kind: 'film' | 'game' = 'film'): BeatBoardData {
     ],
     lanes,
     beats: [],
-    canvas: { pos: {}, type: {} },
+    canvas: { pos: {}, type: {}, links: {} },
     view: { mode: 'timeline', zoom: 0 },
   };
 }
@@ -853,6 +867,38 @@ function normalizeCanvas(raw: unknown, beats: Beat[]): BeatCanvas {
     }
     out.type = type;
   }
+  if (isObj(c.links)) {
+    const links: Record<string, CanvasLink> = {};
+    for (const k of Object.keys(c.links)) {
+      const l = cleanLink(c.links[k], ids);
+      if (safeKey(k) && k.length <= 64 && l) links[k] = l;
+    }
+    out.links = links;
+  }
+  return out;
+}
+
+/**
+ * A valid causal link or null: both cards exist (an open setup has no `t`), no link to itself, a
+ * well-formed kind ('cause' is the default and not stored), a label of at most 60 characters.
+ */
+export function cleanLink(v: unknown, ids: ReadonlySet<string>): CanvasLink | null {
+  if (!isObj(v)) return null;
+  const { f, t, k, l } = v;
+  if (typeof f !== 'string' || !safeKey(f) || !ids.has(f)) return null;
+  if (k !== undefined && (typeof k !== 'string' || !CARD_TYPE_RE.test(k))) return null;
+  const out: CanvasLink = { f };
+  if (t === undefined) {
+    // Only a setup (or a kind of a newer app version) may wait for its other end.
+    if (k === undefined || k === 'cause') return null;
+  } else {
+    if (typeof t !== 'string' || !safeKey(t) || !ids.has(t) || t === f) return null;
+    out.t = t;
+  }
+  if (k !== undefined && k !== 'cause') out.k = k;
+  // As cleanLabel (links.ts): one line, 60 characters (never half an emoji), no spaces at the ends.
+  const label = typeof l === 'string' ? Array.from(l.replace(/\s+/g, ' ').trim()).slice(0, 60).join('').trim() : '';
+  if (label) out.l = label;
   return out;
 }
 

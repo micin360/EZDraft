@@ -12,6 +12,7 @@ import { NoAccessError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 import { layout, moveCards } from '../src/canvas';
 import { deleteBeats, setCardTypes } from '../src/story';
+import { addLink } from '../src/links';
 
 // controller.ts reads the Vite environment (cloud config) when it is loaded; the tests run without Vite.
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
@@ -750,13 +751,13 @@ async function trust(pid: string) {
 // the owner moves / retypes ONE card offline (the section becomes known but incomplete), then the
 // shared project is opened -> the colleagues' positions / types must survive – also after a restart.
 const { canvasMarkKey } = await import('../src/cloud/session');
-const markRows = async (pid: string) => [!!(await getDoc(canvasMarkKey(pid, 'bpos'))), !!(await getDoc(canvasMarkKey(pid, 'btype')))];
+const markRows = async (pid: string) => [!!(await getDoc(canvasMarkKey(pid, 'bpos'))), !!(await getDoc(canvasMarkKey(pid, 'btype'))), !!(await getDoc(canvasMarkKey(pid, 'bedge')))];
 const memMarks = (c: Ctrl, pid: string) => [...((c as unknown as { canvasUnknown: Map<string, Set<string>> }).canvasUnknown.get(pid) ?? [])].sort();
 /** A shared project with three cards placed and typed by the team. */
 const teamCanvas = () => {
   const pr = sharedProject();
   for (const k of ['k1', 'k2', 'k3']) pr.beatBoard.beats.push({ id: k, title: k.toUpperCase(), text: '', color: '', laneId: 'lane1', start: Number(k[1]), length: 4, comments: [] });
-  pr.beatBoard.canvas = { pos: { k1: { x: 100, y: 10 }, k2: { x: 400, y: 20 }, k3: { x: 700, y: 30 } }, type: { k2: 'note', k3: 'turn' } };
+  pr.beatBoard.canvas = { pos: { k1: { x: 100, y: 10 }, k2: { x: 400, y: 20 }, k3: { x: 700, y: 30 } }, type: { k2: 'note', k3: 'turn' }, links: { e1: { f: 'k2', t: 'k3' }, e2: { f: 'k1', k: 'setup' } } };
   return pr;
 };
 async function seedCanvas(pid: string, pr = teamCanvas()) {
@@ -782,6 +783,7 @@ const editOffline = (p: Project) => {
 const canvasOf = (d: Y.Doc) => ({
   bpos: Object.fromEntries([...d.getMap<string>('bpos').entries()].sort()),
   btype: Object.fromEntries([...d.getMap<string>('btype').entries()].sort()),
+  bedge: Object.fromEntries([...d.getMap<string>('bedge').entries()].sort()),
 });
 const k1Moved = () => {
   const p = normalizeProject(oldFile('x'));
@@ -791,6 +793,7 @@ const k1Moved = () => {
 const EXPECT = () => ({
   bpos: { k1: k1Moved(), k2: '{"x":400,"y":20}', k3: '{"x":700,"y":30}' },
   btype: { k1: '{"t":"note"}', k2: '{"t":"note"}', k3: '{"t":"turn"}' },
+  bedge: { e1: '{"f":"k2","t":"k3"}', e2: '{"f":"k1","k":"setup"}' },
 });
 
 // K4. One app run: load (mark), edit offline, open the shared project
@@ -807,7 +810,7 @@ const EXPECT = () => ({
   const marked = await markRows(pid);
   editOffline(local);
   eq('K4: precondition – the offline edit made the section known with only k1', [Object.keys(local.beatBoard.canvas.pos!), Object.keys(local.beatBoard.canvas.type!)], [['k1'], ['k1']]);
-  eq('K4: loading the old file stored the marks (IndexedDB + memory)', [marked, memMarks(ctrl, pid)], [[true, true], ['bpos', 'btype']]);
+  eq('K4: loading the old file stored the marks (IndexedDB + memory)', [marked, memMarks(ctrl, pid)], [[true, true, true], ['bedge', 'bpos', 'btype']]);
   await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(150);
@@ -819,7 +822,7 @@ const EXPECT = () => ({
   const st = await stored(pid);
   eq('K4: the copy stored on the device (y:pid) has all three too', [st?.includes('"bpos/k2"'), st?.includes('"bpos/k3"'), st?.includes('"btype/k3"')], [true, true, true]);
   eq('K4: the open project shows the complete canvas', [Object.keys(local.beatBoard.canvas.pos!).sort(), Object.entries(local.beatBoard.canvas.type!).sort()], [['k1', 'k2', 'k3'], [['k1', 'note'], ['k2', 'note'], ['k3', 'turn']]]);
-  eq('K4: the file was saved once with the complete canvas, then the marks were dropped', [savedFiles.length, Object.keys(savedFiles[0]?.beatBoard.canvas.pos ?? {}).sort(), await markRows(pid), memMarks(ctrl, pid)], [1, ['k1', 'k2', 'k3'], [false, false], []]);
+  eq('K4: the file was saved once with the complete canvas, then the marks were dropped', [savedFiles.length, Object.keys(savedFiles[0]?.beatBoard.canvas.pos ?? {}).sort(), await markRows(pid), memMarks(ctrl, pid)], [1, ['k1', 'k2', 'k3'], [false, false, false], []]);
   // K7. No endless writes: nothing changed -> nothing written, nothing queued
   const q = await outbox(pid);
   const d0 = dump(doc);
@@ -865,7 +868,7 @@ const EXPECT = () => ({
   await ctrl.openCloud(pid, true);
   await wait(150);
   duringSave = null;
-  eq('#118: safe mode before the canvas save -> file not saved, marks kept', [savedFiles.length, await markRows(pid), memMarks(ctrl, pid)], [0, [true, true], ['bpos', 'btype']]);
+  eq('#118: safe mode before the canvas save -> file not saved, marks kept', [savedFiles.length, await markRows(pid), memMarks(ctrl, pid)], [0, [true, true, true], ['bedge', 'bpos', 'btype']]);
   await ctrl.leave();
   (ctrl as unknown as { canvasUnknown: Map<string, unknown> }).canvasUnknown.delete(pid);
   await deleteDocs(canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
@@ -891,7 +894,8 @@ const EXPECT = () => ({
   const exp = EXPECT();
   delete (exp.bpos as Record<string, string>).k2;
   delete (exp.btype as Record<string, string>).k2;
-  eq('K10: deleted card k2 – beat, position and type gone; k1 / k3 as expected', [doc.getMap('beats').has('k2'), canvasOf(doc)], [false, exp]);
+  delete (exp.bedge as Record<string, string>).e1; // k2 -> k3: goes with k2 (D-111)
+  eq('K10: deleted card k2 – beat, position, type and its link gone; k1 / k3 as expected', [doc.getMap('beats').has('k2'), canvasOf(doc)], [false, exp]);
   await ctrl.leave();
 }
 
@@ -957,7 +961,7 @@ const EXPECT = () => ({
   saveOk = false;
   await ctrl.openCloud(pid, true);
   await wait(150);
-  eq('CL8: save failed -> unlocked, marks kept', [ctrl.canvasLock(), memMarks(ctrl, pid), await markRows(pid)], [null, ['bpos', 'btype'], [true, true]]);
+  eq('CL8: save failed -> unlocked, marks kept', [ctrl.canvasLock(), memMarks(ctrl, pid), await markRows(pid)], [null, ['bedge', 'bpos', 'btype'], [true, true, true]]);
   saveOk = true;
   await ctrl.leave();
 }
@@ -1056,7 +1060,7 @@ for (const reload of [true, false]) {
   await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(150);
-  eq('K5a: not saved -> marks kept (IndexedDB + memory)', [await markRows(pid), memMarks(ctrl, pid)], [[true, true], ['bpos', 'btype']]);
+  eq('K5a: not saved -> marks kept (IndexedDB + memory)', [await markRows(pid), memMarks(ctrl, pid)], [[true, true, true], ['bedge', 'bpos', 'btype']]);
   await ctrl.leave();
   saveOk = true;
   // The colleagues meanwhile can't be seen; a restart with the still partial file: the marks protect it
@@ -1090,7 +1094,7 @@ for (const reload of [true, false]) {
   await ctrl.openCloud(pid, true);
   await wait(150);
   duringSave = null;
-  eq('K5c: loaded again during the save -> marks kept', [await markRows(pid), memMarks(ctrl, pid)], [[true, true], ['bpos', 'btype']]);
+  eq('K5c: loaded again during the save -> marks kept', [await markRows(pid), memMarks(ctrl, pid)], [[true, true, true], ['bedge', 'bpos', 'btype']]);
   await ctrl.leave();
 }
 
@@ -1149,29 +1153,34 @@ for (const how of ['leave', 'switch'] as const) {
   await ctrl.openCloud(pid, true);
   await wait(150);
   duringSave = null;
-  eq(`K5${how === 'leave' ? 'd: session left' : 'e: other project opened'} during the save -> nothing saved, marks kept`, [savedFiles.length, await markRows(pid), memMarks(ctrl, pid)], [0, [true, true], ['bpos', 'btype']]);
+  eq(`K5${how === 'leave' ? 'd: session left' : 'e: other project opened'} during the save -> nothing saved, marks kept`, [savedFiles.length, await markRows(pid), memMarks(ctrl, pid)], [0, [true, true, true], ['bedge', 'bpos', 'btype']]);
   await ctrl.leave();
 }
 
 // K5f. A file with only one canvas part (positions known, types missing) -> only that part is marked
-for (const missing of ['type', 'pos'] as const) {
-  const pid = missing === 'type' ? 'pK5f' : 'pK5g';
+for (const missing of ['type', 'pos', 'links'] as const) {
+  const pid = missing === 'type' ? 'pK5f' : missing === 'pos' ? 'pK5g' : 'pK5i';
   await seedCanvas(pid);
   const f = oldFile(pid);
-  f.beatBoard.canvas = missing === 'type' ? { pos: clone(teamCanvas().beatBoard.canvas.pos) } : { type: clone(teamCanvas().beatBoard.canvas.type) };
+  const full = teamCanvas().beatBoard.canvas;
+  // The other parts known (the links too – a file of this version); `links` missing = a file of the version before them (D-111).
+  f.beatBoard.canvas = missing === 'type' ? { pos: clone(full.pos), links: clone(full.links) } : missing === 'pos' ? { type: clone(full.type), links: clone(full.links) } : { pos: clone(full.pos), type: clone(full.type) };
   local = normalizeProject(f);
   editorBlocks = clone(local.blocks);
   ctrl.noteLoaded(local);
   await wait(30);
-  eq(`K5${missing === 'type' ? 'f: types missing -> only btype' : 'g: positions missing -> only bpos'} marked`, [await markRows(pid), memMarks(ctrl, pid)], missing === 'type' ? [[false, true], ['btype']] : [[true, false], ['bpos']]);
+  const what = { type: ['f: types missing -> only btype', [[false, true, false], ['btype']]], pos: ['g: positions missing -> only bpos', [[true, false, false], ['bpos']]], links: ['i: links missing -> only bedge', [[false, false, true], ['bedge']]] } as const;
+  eq(`K5${what[missing][0]} marked`, [await markRows(pid), memMarks(ctrl, pid)], what[missing][1]);
   editOffline(local);
+  // Links unknown: the owner adds one offline -> a KNOWN but incomplete section; the team's links must stay.
+  const added = missing === 'links' ? addLink(local.beatBoard, 'k3', 'k1', 'cause') : null;
   const movedK1 = JSON.stringify(local.beatBoard.canvas.pos!.k1);
   saveOk = false; // keep the marks: this test is about what gets marked and protected
   await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(150);
   saveOk = true;
-  eq(`K5${missing === 'type' ? 'f' : 'g'}: the missing part is protected in the document`, canvasOf(priv.session!.engine.doc), { ...EXPECT(), bpos: { ...EXPECT().bpos, k1: movedK1 } });
+  eq(`K5${what[missing][0][0]}: the missing part is protected in the document`, canvasOf(priv.session!.engine.doc), { ...EXPECT(), bpos: { ...EXPECT().bpos, k1: movedK1 }, bedge: { ...EXPECT().bedge, ...(added ? { [added]: '{"f":"k3","t":"k1"}' } : {}) } });
   await ctrl.leave();
 }
 
@@ -1187,7 +1196,7 @@ for (const missing of ['type', 'pos'] as const) {
   await trust(pid); // F6b: the file is what this device wrote, the shared copy unchanged since
   await ctrl.openCloud(pid, true);
   await wait(150);
-  eq('K5h: no marks -> no extra save of the file', [await markRows(pid), savedFiles.length], [[false, false], 0]);
+  eq('K5h: no marks -> no extra save of the file', [await markRows(pid), savedFiles.length], [[false, false, false], 0]);
   await ctrl.leave();
 }
 
@@ -1196,8 +1205,9 @@ for (const missing of ['type', 'pos'] as const) {
   const pid = 'pK8';
   await putDoc({ key: canvasMarkKey(pid, 'bpos') });
   await putDoc({ key: canvasMarkKey(pid, 'btype') });
+  await putDoc({ key: canvasMarkKey(pid, 'bedge') });
   await CollabSession.forget(pid, 'u1');
-  eq('K8: forget(pid) removes the marks', await markRows(pid), [false, false]);
+  eq('K8: forget(pid) removes the marks (also of the links)', await markRows(pid), [false, false, false]);
 }
 
 // K9. IndexedDB fails for the marks: the same run is still protected (memory)

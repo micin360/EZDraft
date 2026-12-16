@@ -510,3 +510,62 @@
   margin: 18px 0 8px;
   font-size: 14px;
 }
+
+/* Inspector: causal links of a card (D-111). */
+.bb-links h5.bb-links-title {
+  margin: 8px 0 4px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.bb-links-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bb-link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px;
+  border: 1px solid var(--bb-edge);
+  border-radius: 6px;
+}
+.bb-link.setup {
+  border-style: dashed;
+}
+.bb-link-go {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bb-link-open {
+  font-style: italic;
+  color: var(--text-2);
+}
+.bb-link-label {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+.bb-link-warn {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--danger);
+}
+.bb-link-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.bb-link-add select {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.bb-loose[hidden] {
+  display: none;
+}

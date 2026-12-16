@@ -508,3 +508,97 @@
   color: var(--danger);
 }
 
+
+/* Causal links (D-111): the kind by line style and marker, never by colour alone (D-058). */
+.cv-link-line {
+  fill: none;
+  stroke: var(--text-2);
+  stroke-width: 2;
+}
+.cv-link.setup .cv-link-line {
+  stroke-dasharray: 7 5;
+}
+.cv-link.open .cv-link-line {
+  stroke-dasharray: 3 4;
+}
+.cv-mk {
+  fill: var(--text-2);
+}
+.cv-link-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 16;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+@media (pointer: coarse) {
+  .cv-link-hit {
+    stroke-width: 28;
+  }
+}
+.cv-link.selected .cv-link-line,
+.cv-link:hover .cv-link-line {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+.cv-link-label,
+.cv-link-q,
+.cv-link-warn {
+  font: 600 12px/1 var(--font-ui, sans-serif);
+  text-anchor: middle;
+  fill: var(--ui-text);
+  paint-order: stroke;
+  stroke: var(--bb-bg);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.cv-link-q {
+  text-anchor: start;
+  font-size: 15px;
+}
+.cv-link-warn-dot {
+  fill: var(--bb-card);
+  stroke: var(--danger);
+  stroke-width: 2;
+}
+.cv-link-warn {
+  fill: var(--danger);
+  stroke: none;
+}
+.cv-link-temp {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-dasharray: 4 4;
+}
+/* The handle to draw a link from (on the one selected card); the card clips, so it sits inside. */
+.cv-link-handle {
+  position: absolute;
+  right: 4px;
+  top: calc(50% - 10px);
+  width: 20px;
+  height: 20px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 2px solid var(--accent);
+  background: var(--bb-card);
+  cursor: crosshair;
+  touch-action: none;
+}
+.cv-link-handle::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+@media (pointer: coarse) {
+  .cv-link-handle {
+    width: 32px;
+    height: 32px;
+    top: calc(50% - 16px);
+  }
+}
+.cv.is-picking .cv-card {
+  cursor: crosshair;
+}

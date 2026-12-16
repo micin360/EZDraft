@@ -6,6 +6,7 @@
 import { ACT_COLORS, Beat, BeatBoardData, Block, CARD_TYPES, CardType, DEFAULT_CARD_TYPE, hasOwn, LANE_COLORS, PageSize, safeKey, StoryAct, StoryLane, uid } from './types';
 import type { SceneInfo } from './scenes';
 import { sceneEighths } from './schedule';
+import { removeLinksOfBeats } from './links';
 
 export const fmtMin = (n: number) => (Math.round(n * 10) / 10).toLocaleString('cs-CZ');
 
@@ -132,7 +133,7 @@ export function removeLane(b: BeatBoardData, laneId: string, moveTo: string | nu
 
 /**
  * The one way beats are deleted: removes them with everything that belongs to them outside the
- * beat (canvas position and card type; stage 2 adds the links).
+ * beat (canvas position, card type and causal links).
  */
 export function deleteBeats(b: BeatBoardData, ids: Iterable<string>): void {
   const del = new Set(ids);
@@ -144,6 +145,7 @@ export function deleteBeats(b: BeatBoardData, ids: Iterable<string>): void {
     if (pos && hasOwn(pos, id)) delete pos[id];
     if (type && hasOwn(type, id)) delete type[id];
   }
+  removeLinksOfBeats(b, del);
 }
 
 /** Card type of a beat (no stored type / unknown type = the default). */
