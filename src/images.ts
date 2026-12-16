@@ -29,7 +29,13 @@ export async function downscale(blob: Blob, max: number, name = 'obrázek'): Pro
       const c = document.createElement('canvas');
       c.width = w;
       c.height = h;
-      c.getContext('2d')!.drawImage(img, 0, 0, w, h);
+      const g = c.getContext('2d')!;
+      // A JPEG has no transparency: what was transparent becomes white, never black.
+      if (type === 'image/jpeg') {
+        g.fillStyle = '#fff';
+        g.fillRect(0, 0, w, h);
+      }
+      g.drawImage(img, 0, 0, w, h);
       return c.toDataURL(type, quality);
     }, alpha);
     if (!out) throw new Error(fitRefusal(name));

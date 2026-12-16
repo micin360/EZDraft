@@ -503,7 +503,12 @@ onDrive('dA', proj('Začátek.'));
   bus.client('V0').post({ t: 'taken', key: 'drive:v0', req: 'V0' });
   await wait(20);
   eq('Z2: a window of this app is known to notice a forced take-over, an older app\'s not', [P2.holderAware('drive:v1'), P3.holderAware('drive:v1'), P3.holderAware('drive:v0'), P3.holderAware('drive:nikdo')], [true, true, false, false]);
+  const P4 = new ProjectLocks(hub.client('V4'), bus.client('V4'));
+  await P4.acquire('drive:v4'); // taken after P3 started: P3 learns it from „taken“
+  await wait(20);
+  eq('Z2: a lock taken later – known from its „taken“', P3.holderAware('drive:v4'), true);
   P1.release('drive:v1');
+  P4.release('drive:v4');
 }
 {
   // G4 Z4: handed over, but a third window took the lock first – not "no answer" (forcing not offered);

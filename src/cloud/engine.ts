@@ -320,9 +320,16 @@ export class SyncEngine {
     // A peek (commit false) changes nothing: no dedupe, the synchronised state stays as it was.
     if (commit && !this.noWrites) this.dedupe();
     // Elements without an id are left out (an id made up here would differ on every device).
+    // Duplicates left in the document (read-only, nothing removed there, #140): only the first is shown.
+    const seenIds = new Set<string>();
     const blocks = this.blocks
       .toArray()
-      .filter((m) => blockId(m))
+      .filter((m) => {
+        const id = blockId(m);
+        if (!id || seenIds.has(id)) return false;
+        seenIds.add(id);
+        return true;
+      })
       .map(mapToBlock);
 
     const kv = new Map<string, string>();

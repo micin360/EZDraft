@@ -972,6 +972,17 @@ const EXPECT = () => ({
     await ctrl.leave();
   }
   {
+    // … a synopsis already sent is no unsent edit: no copy.
+    const o = await open('editor', project());
+    conflictCopies.length = 0;
+    local.blocks = local.blocks.map((b, i) => (i === 0 ? { ...b, synopsis: 'odeslaná synopse' } : b));
+    editorBlocks = clone(local.blocks);
+    ctrl.localEdit();
+    await o.colleagueEdits((cp) => newer(cp));
+    eq('#140 (G4 2): a synopsis sent before -> no copy', [conflictCopies.length, readOnly], [0, true]);
+    await ctrl.leave();
+  }
+  {
     // G4 2: duplicated elements in a newer app's document – reading doesn't remove them (no write).
     const o = await open('editor', project());
     const col = new SyncEngine();
@@ -987,7 +998,7 @@ const EXPECT = () => ({
     Y.applyUpdate(o.s.engine.doc, Y.encodeStateAsUpdate(col.doc, sv), REMOTE_ORIGIN);
     await wait(80);
     await o.colleagueEdits((cp) => (cp.notes[0].text = 'ještě jednou'));
-    eq('#140 (G4 2): a duplicate in a newer app\'s document – read-only, nothing written by reading', [readOnly, o.localWrites() - w, o.s.engine.doc.getArray('blocks').length - n0], [true, 0, 1]);
+    eq('#140 (G4 2): a duplicate in a newer app\'s document – read-only, nothing written by reading', [readOnly, o.localWrites() - w, o.s.engine.doc.getArray('blocks').length - n0, new Set(local.blocks.map((b) => b.id)).size === local.blocks.length], [true, 0, 1, true]);
     await ctrl.leave();
   }
   {
@@ -2474,6 +2485,20 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await ctrl.openCloud(pid, true);
     await wait(150);
     eq('#140 F: the same file opened again -> no second copy', [conflictCopies.length, statusEl().textContent.includes(NEWER_SHARED)], [0, true]);
+    await ctrl.leave();
+  }
+  // #140 (G4 1, A): the document's write level alone (the file the same as the shared state) – the open
+  // project gets it and the owner's file is saved with it (an older app then opens it read-only)
+  {
+    const { APP_LEVEL, nextRev } = await import('../src/caps');
+    const pid = 'pF140b';
+    const shared = B0();
+    shared.rev = { updatedAt: 1, version: 1, rw: APP_LEVEL };
+    const file = B0();
+    await setup(pid, shared, file, { synced: B0(), wrote: file });
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('#140 (G4 1, A): the level alone -> the open project has it, the file is saved (with it)', [local.rev?.rw, fileChangedCalls > 0, nextRev(local).rw, conflictCopies.length], [APP_LEVEL, true, APP_LEVEL, 0]);
     await ctrl.leave();
   }
   // F2. Only the shared copy changed – shown, nothing of the file replayed, even though the file is NEWER
