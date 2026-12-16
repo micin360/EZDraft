@@ -1420,6 +1420,15 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
     const r = mergeMarked(b, xb, yb).text;
     eq('#142 G4: a new sentence that is a part of a base sentence: once', r.split('pak pak Petr.').length - 1, 2);
   }
+  // A marker the first merge added right next to the other side's edit (a pure insertion) does not keep
+  // the result from being the side that holds all changes (D-100 (1)): merged again, unchanged.
+  {
+    const mb = 'rychle Jana! prší rychle spí prší pak. Jana domů. čeká čeká domů Jana rychle. domů čeká čeká čeká rychle.';
+    const mx = 'Jana Jana rychle Nové304. prší rychle spí prší pak. Jana domů. čeká čeká domů Jana rychle. domů čeká čeká čeká rychle.';
+    const my = 'Nové305 domů prší jde Petr Petr. rychle Jana! prší rychle spí prší pak. Jana domů. čeká čeká domů Jana rychle. domů čeká čeká čeká rychle.';
+    const m = mergeMarked(mb, mx, my).text;
+    eq('#142: a marker next to the other side\'s edit: merged again unchanged', [mergeMarked(mb, m, mx), mergeMarked(mb, m, my), mergeMarked(mb, mx, m)].every((q) => q.text === m && !q.found.length), true);
+  }
   eq('#142: a new sentence with base words in it, typed only on one side: as before', mergeText('Petr jde. Jana spí.', 'Petr jde. Jana jde domů. Jana spí.', 'Petr běží. Jana spí.'), { text: 'Petr běží. Jana jde domů. Jana spí.', conflict: false });
 
   const b2 = 'Petr rychle. pak Jana. Jana Jana čeká Jana.';

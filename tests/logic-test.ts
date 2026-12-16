@@ -174,6 +174,7 @@ eq('report: no open conflicts -> no conflict section (#45)', report.includes('ko
   eq('#45 report: the section with the open ones only', [sec.startsWith('## Otevřené konflikty sloučení (4)'), sec.includes('Vyřešeno'), sec.includes('Jinak')], [true, false, false]);
   eq('#45 report: a text conflict – where, who, both versions on one line', [sec.includes('- ⚠️ **Scéna 1 · Akce** _(Eva, '), sec.includes('  - Ponecháno: „Hráč běží.“'), sec.includes('  - Druhá verze: „Hráč utíká.“')], [true, true, true]);
   eq('#45 report: a value shown as text, an image only named (no data), a copy only its name', [sec.includes('„Hra 2“'), sec.includes('base64'), sec.includes('(obrázek)'), sec.includes('Konfliktní kopie projektu „Hra (konflikt).aidraft.json“')], [true, false, true, true]);
+  eq('#45 report: a copy without versions (none „nezachováno“)', sec.includes('nezachováno'), false);
   // G4: long text cut at 300 characters (an emoji never in half), a version not kept, a data: URL in a text record.
   const long = '😀'.repeat(301);
   cp.mergeConflicts = [
