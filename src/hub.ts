@@ -200,7 +200,7 @@ export class ProjectsHub {
     this.render();
     [this.unsent, this.dropped, this.devCopies] = await this.recoveryLists();
     const listedAt = Date.now();
-    const [local, drive, shared, backups, rescued, network, elsewhere] = await Promise.all([
+    const [local, drive, shared, backups, rescued, network] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
       c.hasDrive
         ? listDriveProjects().catch((e) => {
@@ -212,7 +212,6 @@ export class ProjectsHub {
       this.host.backups().catch(() => [] as BackupInfo[]),
       c.listRescued().catch(() => [] as Rescued[]),
       this.listNetwork(),
-      this.readElsewhere(),
     ]);
     if (drive) this.driveError = null;
     // Their names as on Drive now: a conflict copy is named after them (#34 6c).
@@ -224,7 +223,10 @@ export class ProjectsHub {
     // A backup action ended meanwhile: its list is newer than this one (#67).
     if (gen === this.backupsGen) this.backups = backups;
     this.rescued = rescued;
-    this.elsewhere = elsewhere;
+    // Read after the lists (a Drive listing may take seconds; one local query), the newest read wins (#55).
+    const eg = ++this.elsewhereGen;
+    const elsewhere = await this.readElsewhere();
+    if (eg === this.elsewhereGen) this.elsewhere = elsewhere;
     this.loading = false;
     if (this.visible) this.render();
   }
@@ -283,6 +285,7 @@ export class ProjectsHub {
   private newer = new Set<string>();
   /** Projects another window edits (#55), read with the lists and again when the window is in front. */
   private elsewhere = new Set<string>();
+  private elsewhereGen = 0;
 
   private readElsewhere(): Promise<Set<string>> {
     return (this.host.editedElsewhere?.() ?? Promise.resolve(new Set<string>())).catch(() => new Set<string>());
@@ -302,8 +305,9 @@ export class ProjectsHub {
    */
   private async refreshElsewhere() {
     if (!this.visible || this.loading) return;
+    const gen = ++this.elsewhereGen;
     const next = await this.readElsewhere();
-    if (!this.visible || this.loading) return;
+    if (!this.visible || this.loading || gen !== this.elsewhereGen) return;
     this.elsewhere = next;
     for (const main of this.body.querySelectorAll<HTMLElement>('.hub-project .hub-open[data-lock-key]')) {
       const on = next.has(main.dataset.lockKey!);

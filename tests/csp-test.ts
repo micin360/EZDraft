@@ -1,6 +1,6 @@
 // Content-Security-Policy and file access of the app (#115): the Tauri header CSP, the web build's meta
 // CSP and the fs scope, read from the real configuration files – a widened rule fails here.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { webCsp } from '../webcsp';
@@ -62,41 +62,75 @@ eq('web: only in the web build (not Tauri\'s, not vite dev)', /env\.command === 
 
 // Web hosting (#124): frame-ancestors (clickjacking) and the other security headers can't be in a meta CSP –
 // only in the host's HTTP headers. The web is not deployed yet (no hosting configured); once a hosting is
-// added, it must send them, or this fails. Another host's config file fails too (its headers then go here).
-type HostHeaders = { source?: string; headers?: { key?: string; value?: string }[] }[];
+// added, it must send them, or this fails. Another host's config file or a deploy workflow fails too (its
+// headers then go here; GitHub Pages can't send headers at all).
+type HostRule = { source?: string; regex?: string; headers?: { key?: string; value?: string }[] };
+const SAFE_REFERRER = /^(no-referrer|same-origin|strict-origin|strict-origin-when-cross-origin)$/;
+/** CSP: the FIRST frame-ancestors directive counts (CSP3) and must be exactly 'none' (any letter case). */
+const cspDenies = (v: string) => {
+  const fa = v.split(';').map((d) => d.trim().split(/\s+/)).find((d) => d[0]?.toLowerCase() === 'frame-ancestors');
+  return !!fa && fa.length === 2 && fa[1].toLowerCase() === "'none'";
+};
+const headerOk: Record<string, (v: string) => boolean> = {
+  'content-security-policy': cspDenies,
+  'x-content-type-options': (v) => v.trim().toLowerCase() === 'nosniff',
+  'referrer-policy': (v) => { const t = v.split(',').map((x) => x.trim().toLowerCase()); return t.length > 0 && t.every((x) => SAFE_REFERRER.test(x)); },
+};
 const hostingProblems = (hosting: unknown): string[] => {
-  const sites = (Array.isArray(hosting) ? hosting : [hosting]) as { headers?: HostHeaders }[];
+  const sites = (Array.isArray(hosting) ? hosting : [hosting]) as { headers?: HostRule[] }[];
   const out: string[] = [];
   sites.forEach((site, i) => {
-    const all = (site?.headers ?? []).filter((r) => r?.source === '**').flatMap((r) => r.headers ?? []);
-    const val = (k: string) => all.find((x) => x?.key?.toLowerCase() === k.toLowerCase())?.value ?? '';
-    if (!/(^|;)\s*frame-ancestors\s+'none'\s*(;|$)/.test(val('Content-Security-Policy'))) out.push(`${i}: Content-Security-Policy frame-ancestors 'none'`);
-    if (val('X-Content-Type-Options') !== 'nosniff') out.push(`${i}: X-Content-Type-Options nosniff`);
-    if (!/^(no-referrer|same-origin|strict-origin|strict-origin-when-cross-origin)$/.test(val('Referrer-Policy'))) out.push(`${i}: Referrer-Policy`);
+    const rules = site?.headers ?? [];
+    // The rule for every path must send all three …
+    const all = rules.filter((r) => r?.source === '**' || r?.source === '/**').flatMap((r) => r.headers ?? []);
+    for (const k of Object.keys(headerOk)) if (!all.some((x) => x?.key?.toLowerCase() === k)) out.push(`${i}: ** ${k}`);
+    // … and no rule (a later one wins on Firebase Hosting, by source or regex) may send a weaker value.
+    rules.forEach((r, j) => {
+      for (const x of r?.headers ?? []) {
+        const ok = headerOk[x?.key?.toLowerCase() ?? ''];
+        if (ok && !ok(x.value ?? '')) out.push(`${i}: rule ${j} ${x.key?.toLowerCase()}`);
+      }
+    });
   });
   return out;
 };
-const goodHosting = {
+const goodRule = {
+  source: '**',
   headers: [
-    {
-      source: '**',
-      headers: [
-        { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
-        { key: 'X-Content-Type-Options', value: 'nosniff' },
-        { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
-      ],
-    },
+    { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+    { key: 'X-Content-Type-Options', value: 'nosniff' },
+    { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
   ],
 };
+const goodHosting = { headers: [goodRule] };
+const withCsp = (value: string) => ({ headers: [{ ...goodRule, headers: [{ key: 'Content-Security-Policy', value }, ...goodRule.headers.slice(1)] }] });
 eq('hosting guard: complete headers pass', hostingProblems(goodHosting), []);
+eq('hosting guard: letter case and a CSP with more directives pass', hostingProblems({ headers: [{ source: '**', headers: [{ key: 'content-security-policy', value: "default-src 'self'; FRAME-ANCESTORS 'NONE'; object-src 'none'" }, { key: 'X-Content-Type-Options', value: 'NoSniff' }, { key: 'Referrer-Policy', value: 'no-referrer, strict-origin-when-cross-origin' }] }] }), []);
 eq('hosting guard: a hosting without headers fails', hostingProblems({ public: 'dist' }).length, 3);
-eq('hosting guard: headers only for some paths fail', hostingProblems({ headers: [{ ...goodHosting.headers[0], source: '/index.html' }] }).length, 3);
-eq('hosting guard: frame-ancestors allowing others fails', hostingProblems({ headers: [{ source: '**', headers: [{ key: 'Content-Security-Policy', value: "frame-ancestors *" }, ...goodHosting.headers[0].headers.slice(1)] }] }), ["0: Content-Security-Policy frame-ancestors 'none'"]);
+eq('hosting guard: headers only for some paths fail', hostingProblems({ headers: [{ ...goodRule, source: '/index.html' }] }).length, 3);
+eq('hosting guard: frame-ancestors allowing others fails', hostingProblems(withCsp('frame-ancestors *')), ['0: rule 0 content-security-policy']);
+eq("hosting guard: 'none' with a source fails (ignored by browsers)", hostingProblems(withCsp("frame-ancestors 'none' https://x")), ['0: rule 0 content-security-policy']);
+eq('hosting guard: a repeated directive – the first one counts', hostingProblems(withCsp("frame-ancestors *; frame-ancestors 'none'")), ['0: rule 0 content-security-policy']);
+eq('hosting guard: a later rule overriding ** fails', hostingProblems({ headers: [goodRule, { source: '**/*.html', headers: [{ key: 'Content-Security-Policy', value: 'upgrade-insecure-requests' }] }] }), ['0: rule 1 content-security-policy']);
+eq('hosting guard: a regex rule is checked too', hostingProblems({ headers: [goodRule, { regex: '^/a', headers: [{ key: 'Referrer-Policy', value: 'unsafe-url' }] }] }), ['0: rule 1 referrer-policy']);
+eq('hosting guard: an unsafe referrer fallback fails', hostingProblems({ headers: [{ ...goodRule, headers: [...goodRule.headers.slice(0, 2), { key: 'Referrer-Policy', value: 'no-referrer, unsafe-url' }] }] }), ['0: rule 0 referrer-policy']);
+eq('hosting guard: /** is every path too', hostingProblems({ headers: [{ ...goodRule, source: '/**' }] }), []);
 eq('hosting guard: every site of a multi-site hosting', hostingProblems([goodHosting, {}]).length, 3);
 const fb = JSON.parse(read('firebase.json')) as { hosting?: unknown };
 eq('web hosting (firebase.json): none yet, or sends the security headers', fb.hosting === undefined ? [] : hostingProblems(fb.hosting), []);
-const otherHosts = ['netlify.toml', 'vercel.json', 'staticwebapp.config.json', '_headers', join('public', '_headers'), 'app.yaml'].filter((f) => existsSync(join(process.cwd(), f)));
+const HOST_FILES = ['netlify.toml', 'vercel.json', 'now.json', 'staticwebapp.config.json', join('public', 'staticwebapp.config.json'), '_headers', join('public', '_headers'), 'app.yaml', 'wrangler.toml', 'wrangler.json', 'wrangler.jsonc', 'customHttp.yml', 'amplify.yml', 'render.yaml', '.htaccess', join('public', '.htaccess')];
+const otherHosts = HOST_FILES.filter((f) => existsSync(join(process.cwd(), f)));
 eq('web hosting: no other host configured (its headers would go unchecked – add them here, #124)', otherHosts, []);
+const wf = join(process.cwd(), '.github', 'workflows');
+/** A workflow that publishes the web (a Firebase deploy only of rules / functions does not). */
+const deploysWeb = (yml: string) =>
+  /deploy-pages|upload-pages-artifact|actions-gh-pages|github-pages-deploy-action|action-hosting-deploy|cloudflare\/pages-action|wrangler|netlify|vercel|amplify/i.test(yml) ||
+  yml.split(/\r?\n/).some((l) => /firebase(-tools)?\s+deploy\b/.test(l) && !(/--only[\s=]/.test(l) && !/hosting/.test(l)));
+eq('deploy detector: Pages, Firebase Hosting, Cloudflare, Netlify, Vercel', ['uses: actions/deploy-pages@v4', 'uses: JamesIves/github-pages-deploy-action@v4', 'run: npx firebase-tools deploy', 'run: firebase deploy --only hosting', 'uses: FirebaseExtended/action-hosting-deploy@v0', 'uses: cloudflare/pages-action@v1', 'run: npx netlify deploy --prod', 'run: npx vercel --prod'].map(deploysWeb), [true, true, true, true, true, true, true, true]);
+eq('deploy detector: rules-only Firebase deploy and plain CI are not the web', ['run: firebase deploy --only firestore:rules', 'run: npm test && npm run build'].map(deploysWeb), [false, false]);
+const deploys = (existsSync(wf) ? readdirSync(wf) : []).filter((f) => /\.ya?ml$/.test(f) && deploysWeb(read('.github', 'workflows', f)));
+eq('web hosting: the workflows are read (the check above sees them)', existsSync(wf) && readdirSync(wf).some((f) => /\.ya?ml$/.test(f)), true);
+eq('web hosting: no workflow deploys the web (GitHub Pages can\'t send the headers; others: check them here, #124)', deploys, []);
 
 // isForbidden recognises the fs plugin's refusal by its text ("forbidden path: …", src/local/access.ts).
 // Checked in tauri-plugin-fs 2.7.1 (error.rs, commands.rs): another version -> check the text again, then update here.
