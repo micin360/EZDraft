@@ -157,6 +157,24 @@ eq('report beat', report.includes('- **Útěk** [Děj, 0 min] _(scéna 1: GAMEPL
 eq('report comment', report.includes('💬 **Eva**'), true);
 eq('report note', report.includes('🚩 **[Gameplay]** Scéna 1: „Hráč“'), true);
 eq('report note text', report.includes('Přidat QTE — Jan'), true);
+eq('report: no open conflicts -> no conflict section (#45)', report.includes('konflikty sloučení'), false);
+// #45: open merge conflicts in the team report – place, both versions; resolved ones and image data left out.
+{
+  const cp = normalizeProject(JSON.parse(JSON.stringify(rp)));
+  cp.mergeConflicts = [
+    { id: 'mc1', state: 'open', kind: 'text', place: { col: 'blocks', item: 'a1', field: 'text' }, kept: 'Hráč běží.', other: 'Hráč\nutíká.', at: '2026-12-01T10:00:00Z', by: 'Eva' },
+    { id: 'mc2', state: 'resolved', kind: 'text', place: { col: 'blocks', item: 'a1', field: 'text' }, kept: 'Vyřešeno.', other: 'Jinak.' },
+    { id: 'mc3', state: 'open', kind: 'value', place: { col: 'f', item: 'meta', field: 'title' }, kept: '"Hra"', other: '"Hra 2"' },
+    { id: 'mc4', state: 'open', kind: 'image', place: { col: 'beats', item: 'p', field: 'image' }, kept: 'data:image/png;base64,AAAA', other: 'data:image/png;base64,BBBB' },
+    { id: 'mc5', state: 'open', kind: 'copy', copy: { file: 'Hra (konflikt).aidraft.json', src: 'drive' } },
+    { id: 'mc6', state: 'gone' },
+  ];
+  const r = teamReport(cp, getScenes(cp.blocks), new Map([['s1', 0], ['a1', 1]]));
+  const sec = r.slice(r.indexOf('## Otevřené konflikty'));
+  eq('#45 report: the section with the open ones only', [sec.startsWith('## Otevřené konflikty sloučení (4)'), sec.includes('Vyřešeno'), sec.includes('Jinak')], [true, false, false]);
+  eq('#45 report: a text conflict – where, who, both versions on one line', [sec.includes('- ⚠️ **Scéna 1 · Akce** _(Eva, '), sec.includes('  - Ponecháno: „Hráč běží.“'), sec.includes('  - Druhá verze: „Hráč utíká.“')], [true, true, true]);
+  eq('#45 report: a value shown as text, an image only named (no data), a copy only its name', [sec.includes('„Hra 2“'), sec.includes('base64'), sec.includes('(obrázek)'), sec.includes('Konfliktní kopie projektu „Hra (konflikt).aidraft.json“')], [true, false, true, true]);
+}
 
 // revisions
 {
