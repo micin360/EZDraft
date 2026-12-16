@@ -597,3 +597,137 @@
 .bb-more-scenes select {
   max-width: 100%;
 }
+
+/* Pace: the plan against the script (#160, #161). A shape and words, never just colour. */
+.bb-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  margin: -1px;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.bb-pace {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  border-radius: 8px;
+  border: 1px solid currentColor;
+  background: var(--ui-panel);
+  color: var(--warning);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.tl-beat > .bb-pace {
+  position: absolute;
+  top: 3px;
+  right: 9px;
+}
+.tl-act-real,
+.ab-act-real {
+  display: inline-flex;
+  gap: 3px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--ui-muted);
+  white-space: nowrap;
+}
+.tl-act-real {
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+.tl-act-real .bb-real-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bb-over {
+  flex: none;
+}
+.tl-act-real.over,
+.ab-act-real.over,
+.tl-script-sum.over {
+  color: var(--warning);
+  font-weight: 700;
+}
+.tl-script-sum {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.bb-pace-sec {
+  margin: 0 0 12px;
+}
+.bb-pace-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  margin: 4px 0 4px;
+  font-size: 13px;
+}
+.bb-pace-list dt {
+  color: var(--ui-muted);
+}
+.bb-pace-list dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.bb-pace-list dd.off,
+.bb-pace-note {
+  color: var(--warning);
+  font-weight: 600;
+}
+.bb-pace-list dd.off::before {
+  content: '± ' / '';
+}
+.bb-pace-h {
+  display: block;
+  margin: 0;
+  font-size: 12px; /* as .bb-label-text */
+  font-weight: inherit;
+}
+.bb-pace-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.bb-pace-cards .btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+@media (pointer: coarse) {
+  .bb-pace-cards {
+    gap: 6px;
+  }
+  .bb-pace-cards .btn {
+    min-height: var(--touch); /* D-089 */
+  }
+}
+.tl-beat.has-pace .tl-beat-title {
+  padding-right: 20px;
+}
+/* A narrow beat: a notch in the top right corner instead of the mark (a shape, not just colour). */
+.tl-beat.pace-notch::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  border-style: solid;
+  border-width: 0 9px 9px 0;
+  border-color: transparent var(--warning) transparent transparent;
+}
+.ab-foot > .bb-pace {
+  margin-left: auto;
+}
