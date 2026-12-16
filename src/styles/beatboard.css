@@ -691,6 +691,7 @@
 .bb-pace-h {
   display: block;
   margin: 0;
+  font-size: 12px; /* as .bb-label-text */
   font-weight: inherit;
 }
 .bb-pace-cards {
