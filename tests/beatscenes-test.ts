@@ -8,6 +8,7 @@ import {
   removeMoreScene,
   sceneLabelOf,
   scenesOfBeat,
+  setMainScene,
   setMoreScenes,
 } from '../src/beatscenes';
 import { deleteBeats, newBeat, setCardTypes } from '../src/story';
@@ -81,6 +82,25 @@ const beatOf = (b: BeatBoardData, id: string) => b.beats.find((x) => x.id === id
   const labels = new Map([['s1', '1'], ['s7', '5']]);
   eq('label: "Sc. 1, 5" (deleted scenes left out)', sceneLabelOf(b, beatOf(b, A), labels), 'Sc. 1, 5');
   eq('label: no existing scene -> empty', sceneLabelOf(b, beatOf(b, B), labels), '');
+}
+
+// ------------------------------------------------------------------ main scene (owner's decision 2026-12-16)
+{
+  const { b, A, B } = board();
+  addMoreScene(b, A, 's1');
+  addMoreScene(b, A, 's2');
+  addMoreScene(b, A, 's3');
+  const before = clone(b.canvas.scenes);
+  setMainScene(b, beatOf(b, A), '');
+  eq('main unlinked: the first further scene becomes main, shown once, the canvas untouched', [beatOf(b, A).sceneId, scenesOfBeat(b, beatOf(b, A)), moreScenes(b, A), b.canvas.scenes], ['s2', ['s2', 's3'], ['s3'], before]);
+  eq('main unlinked: the label follows', sceneLabelOf(b, beatOf(b, A), new Map([['s2', '2'], ['s3', '3']])), 'Sc. 2, 3');
+  setMainScene(b, beatOf(b, A), 's9');
+  eq('main changed: the former main further scene is further again', [beatOf(b, A).sceneId, moreScenes(b, A)], ['s9', ['s2', 's3']]);
+  setMainScene(b, beatOf(b, A), 's3');
+  eq('main set to a further scene: shown once', scenesOfBeat(b, beatOf(b, A)), ['s3', 's2']);
+  addMoreScene(b, B, 's5');
+  setMainScene(b, beatOf(b, B), '');
+  eq('main unlinked without further scenes: no scene', 'sceneId' in beatOf(b, B), false);
 }
 
 // ------------------------------------------------------------------ coverage
