@@ -1215,6 +1215,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const glue = (o: string[], nl: Set<string>) => o.map((x, i) => x + (i < o.length - 1 ? (nl.has(x) ? '\n' : ' ') : '')).join('');
   let lost = 0;
   let idem = 0;
+  let asV1 = 0;
   let conv = 0;
   let inMarker = 0;
   let oldLost = 0;
@@ -1240,13 +1241,10 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
     const typed = [...new Set([...words(x), ...words(y)])].filter((v) => !words(b).has(v));
     for (const t of [mx.text, my.text]) if (typed.some((v) => !words(t).has(v))) lost++;
     const again = [mm(b, mx.text, x), mm(b, mx.text, y), mm(b, x, mx.text)];
-    if (!narrowed) {
-      // No narrow marker: exactly as the older app, merged again too (merging a result again with the
-      // old base can repeat a sentence – a known older issue, not this change's).
-      const v = mergeMarkedV1(b, x, y).text;
-      const va = [mergeMarkedV1(b, v, x), mergeMarkedV1(b, v, y), mergeMarkedV1(b, x, v)];
-      if (mx.text !== v || again.some((q, j) => q.text !== va[j].text)) idem++;
-    } else if (again.some((q) => q.text !== mx.text || q.found.length)) idem++;
+    // No narrow marker: the first merge exactly as the older app's.
+    if (!narrowed && mx.text !== mergeMarkedV1(b, x, y).text) asV1++;
+    // Merged again with either side (the old base, #134): unchanged, nothing reported.
+    if (again.some((q) => q.text !== mx.text || q.found.length)) idem++;
     // Converge when every conflict was one sentence against one sentence (narrow; the wide scope with
     // more sentences in a marker did not converge before either).
     if (narrowed && [...mx.found, ...my.found].every((f) => single(f.kept) && single(f.other))) {
@@ -1264,6 +1262,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   }
   eq('fuzz #112: no word lost', lost, 0);
   eq('fuzz #112: merged again unchanged', idem, 0);
+  eq('fuzz #112: without a narrow marker the first merge is as before', asV1, 0);
   eq('fuzz #112: both devices converge', conv, 0);
   eq('fuzz #112: a sentence both sides kept is never in a marker', inMarker, 0);
   eq('fuzz #112: an older app merging the result loses nothing', oldLost, 0);
@@ -1294,6 +1293,81 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
     }
   }), ['refused', 'refused', 'refused']);
   eq('#128 merge3: a write level up to this app\'s -> the higher one kept', [merge3(at('A.'), at('A. B.', 2), at('A. C.')).project.rev?.rw, merge3(at('A.'), at('A. B.'), at('A. C.')).project.rev?.rw ?? null], [2, null]);
+}
+
+// #134: a result merged again with one of its sides against the old base (a queue / a second window
+// delivering again) – unchanged, never a sentence or a marker twice, nothing reported.
+{
+  const again = (b: string, x: string, y: string) => {
+    const m = mergeMarked(b, x, y);
+    return [m.text, ...[mergeMarked(b, m.text, x), mergeMarked(b, m.text, y), mergeMarked(b, x, m.text)].map((q) => (q.found.length ? '!' : q.text))];
+  };
+  const m1 = 'Slovo32. Slovo34?\nSlovo35?';
+  eq('#134: a sentence typed on a new line, merged again with either side', again('Slovo32. Slovo33?', 'Slovo32. Slovo34?', 'Slovo32. Slovo33?\nSlovo35?'), [m1, m1, m1, m1]);
+  const m2 = 'Petr jde. Jana spí. Karel přijde.';
+  eq('#134: a sentence added after an edited one, merged again', again('Petr jde. Jana čeká.', 'Petr jde. Jana spí.', 'Petr jde. Jana čeká. Karel přijde.'), [m2, m2, m2, m2]);
+  const m3 = 'Slovo579. Slovo577 Slovo578.';
+  eq('#134: the whole text replaced, a sentence added on the other side, merged again', again('Slovo576 atd.', 'Slovo576 atd. Slovo577 Slovo578.', 'Slovo579.'), [m3, m3, m3, m3]);
+  // After a conflict: the marker never twice; the other side merging it keeps its own version first.
+  const cb = 'Slovo85!\nSlovo86 Slovo87 atd.';
+  const cx = 'Slovo88 Slovo89 atd. Slovo86 Slovo87 atd.';
+  const cy = 'Slovo90 Slovo91! Slovo85!\nSlovo86 Slovo87 atd.';
+  const cm = mergeMarked(cb, cx, cy).text;
+  eq('#134: a conflict merged again with either side: one marker, unchanged', [mergeMarked(cb, cm, cy).text, mergeMarked(cb, cm, cx).text, mergeMarked(cb, cx, cm).text], [cm, cm, cm]);
+  eq('… the other side merging it: as merging the two sides that way', mergeMarked(cb, cy, cm).text, mergeMarked(cb, cy, cx).text);
+  // An unchanged sentence is never pulled apart to match words of an edited one next to it.
+  eq('#134: edits in two different sentences merge, no marker mixing them', mergeText('Petr prší. čeká Jana pak domů. čeká prší čeká pak.', 'Petr prší. domů čeká venku Nové300. čeká prší čeká pak.', 'Petr prší. čeká Jana pak domů. venku čeká prší Nové301'), { text: 'Petr prší. domů čeká venku Nové300. venku čeká prší Nové301', conflict: false });
+  // Still a conflict where it is one: neighbouring edits, an edit undone by the other side.
+  eq('#134: neighbouring deletions stay a conflict', mergeText('Petr velmi rychle běží.', 'Petr rychle běží.', 'Petr velmi běží.').conflict, true);
+
+  // Fuzz: a sentence edited, added or replaced on each side (sometimes on a new line; the remote side
+  // sometimes edits the local one further); every result merged again with every side.
+  let seed = 134;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  // Every word once (a word repeated from elsewhere is another matter: matching it to the wrong
+  // sentence is the alignment's, not merging again – cautious-test covers that with few words).
+  let fresh = 0;
+  let wn = 0;
+  const sent = () => Array.from({ length: 2 + Math.floor(rnd() * 4) }, () => `Slovo${wn++}`).join(' ') + (rnd() < 0.7 ? '.' : rnd() < 0.5 ? '!' : '?');
+  const edit = (t: string) => {
+    const ss = t.split(/(?<=[.!?])\s/);
+    const i = Math.floor(rnd() * ss.length);
+    const k = rnd();
+    if (k < 0.35) ss[i] = sent().replace(/[.!?]$/, ` Nové${fresh++}.`);
+    else if (k < 0.7) ss.splice(i + (rnd() < 0.5 ? 0 : 1), 0, `Nové${fresh++} ${sent()}`);
+    else ss[i] = ss[i].replace(/[.!?]$/, ` Nové${fresh++}$&`);
+    const j = rnd() < 0.15 ? Math.floor(rnd() * ss.length) : -1;
+    return ss.map((v, q) => v + (q < ss.length - 1 ? (q === j ? '\n' : ' ') : '')).join('');
+  };
+  const flat = (t: string) => t.replace(/\s+/g, ' ');
+  const typedIn = (t: string) => t.match(/Nové\d+/g) ?? [];
+  const twice = (t: string) => {
+    const ws = typedIn(stripMarkers(t));
+    return new Set(ws).size !== ws.length;
+  };
+  let bad = 0;
+  let dup = 0;
+  let lostW = 0;
+  let clean = 0;
+  for (let i = 0; i < 400; i++) {
+    const b = Array.from({ length: 2 + Math.floor(rnd() * 4) }, sent).join(' ');
+    const x = edit(b);
+    const y = rnd() < 0.3 ? edit(x) : edit(b);
+    const m = mergeMarked(b, x, y);
+    const again = [mergeMarked(b, m.text, x), mergeMarked(b, m.text, y), mergeMarked(b, x, m.text), mergeMarked(b, y, m.text)];
+    // Merged without a conflict: merged again with any side, the same text (white space aside – a line
+    // break one side typed where the other a space is a separate, older matter) and nothing reported.
+    if (!m.found.length) {
+      clean++;
+      if (again.some((q) => flat(q.text) !== flat(m.text) || q.found.length)) bad++;
+    }
+    const typed = new Set([...typedIn(x), ...typedIn(y)]);
+    for (const q of again) {
+      if ([...typed].some((v) => !q.text.includes(v))) lostW++;
+      if (!twice(m.text) && twice(q.text)) dup++;
+    }
+  }
+  eq('#134 fuzz 400: merged again unchanged, no word lost, none twice in the kept text', [bad, lostW, dup, clean > 150], [0, 0, 0, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
