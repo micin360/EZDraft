@@ -135,6 +135,20 @@ export class BeatBoard {
   private dragLaneH = new Map<string, number>();
   private history = new BoardHistory(UNDO_LIMIT);
   private notice: HTMLElement;
+  /** „Volné konce (N)“ in the toolbar (D-104); kept across toolbar renders, updated by renderLoose. */
+  private looseBtn: HTMLButtonElement = (() => {
+    const le = menuButton(btn('btn bb-loose', 'Volné konce (0)', 'Přípravy, které zatím nemají vyplacení'));
+    le.hidden = true;
+    le.addEventListener('click', () => {
+      const r = le.getBoundingClientRect();
+      const items: MenuItem[] = looseEnds(this.data).map((l) => ({
+        label: this.beat(l.from)?.title || 'Bez názvu',
+        action: () => this.jumpToBeat(l.from),
+      }));
+      if (items.length) showContextMenu(r.left, r.bottom + 4, items, { opener: le, label: 'Volné konce' });
+    });
+    return le;
+  })();
   private noticeTimer = 0;
   private visible = false;
   private readOnly = false;
@@ -494,6 +508,19 @@ export class BeatBoard {
     if (this.mode === 'timeline') this.renderTimeline();
     else if (this.mode === 'acts') this.renderActs();
     else this.canvas.render();
+    this.renderLoose();
+  }
+
+  /** „Volné konce (N)“ (D-104): open setups still waiting for their payoff – shown only when there are some. */
+  private renderLoose() {
+    const n = looseEnds(this.data).length;
+    const b = this.looseBtn;
+    b.hidden = !n;
+    const text = `Volné konce (${n})`;
+    if (b.textContent !== text) {
+      b.textContent = text;
+      b.setAttribute('aria-label', text);
+    }
   }
 
   private setMode(m: BeatBoardMode) {
@@ -557,20 +584,8 @@ export class BeatBoard {
       });
       t.append(f);
     }
-    // Loose ends (D-104): open setups still waiting for their payoff – shown only when there are some.
-    const loose = looseEnds(this.data);
-    if (loose.length) {
-      const le = menuButton(btn('btn bb-loose', `Volné konce (${loose.length})`, 'Přípravy, které zatím nemají vyplacení'));
-      le.addEventListener('click', () => {
-        const r = le.getBoundingClientRect();
-        const items: MenuItem[] = looseEnds(this.data).map((l) => ({
-          label: this.beat(l.from)?.title || 'Bez názvu',
-          action: () => this.jumpToBeat(l.from),
-        }));
-        showContextMenu(r.left, r.bottom + 4, items, { opener: le, label: 'Volné konce' });
-      });
-      t.append(le);
-    }
+    t.append(this.looseBtn);
+    this.renderLoose();
     t.append(h('span', 'spacer'));
     if (this.mode === 'timeline') {
       const z = h('div', 'group');

@@ -566,3 +566,6 @@
   flex: 1 1 140px;
   min-width: 0;
 }
+.bb-loose[hidden] {
+  display: none;
+}
