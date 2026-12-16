@@ -376,6 +376,15 @@ body.hub-open #app {
 .hub-backup .hub-error {
   margin: 0;
 }
+/* Read by screen readers only (#144: what a badge means). */
+.hub-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .hub-badges {
   display: flex;
   flex-wrap: wrap;

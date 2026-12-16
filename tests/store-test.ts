@@ -274,7 +274,7 @@ const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue, SyncQueue, NotReady } = await import('../src/local/syncqueue');
 const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG } = await import('../src/local/access');
-const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged } = await import('../src/store');
+const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged, onOlderVersionSaved } = await import('../src/store');
 type FileDamaged = import('../src/store').FileDamaged;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
@@ -5299,5 +5299,377 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
 }
 
 eq('no network request was made', network, 0);
+// D-098 / #127: a version saved by an older app (no `rev.lv`) since this device knew one at level 2 is
+// told (Drive delivery, opening a local file); narrow markers only when both sides are at level 2.
+{
+  const told: string[] = [];
+  const off = onOlderVersionSaved((loc) => told.push(loc));
+  // Told after the step that found it (never under a file's lock).
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const stamped = (text: string, version: number, lv?: number) => {
+    const p = newProject([{ id: 'a1', type: 'action', text }]);
+    p.rev = { updatedAt: version, version, ...(lv ? { lv } : {}) };
+    return JSON.stringify(p);
+  };
+  const deliver = async (id: string, base: string, remote: string, mine: string) => {
+    const uploads: string[] = [];
+    const io = {
+      version: async () => '2',
+      read: async () => remote,
+      upload: async (_id: string, content: string) => {
+        uploads.push(content);
+        return { version: '3' };
+      },
+    };
+    await putDoc({ key: `base:drive:uT:${id}`, content: base, version: '1' });
+    await syncQueue.enqueue('drive-save', id, mine, true);
+    await deliverDriveSnapshot(id, mine, io).catch(() => undefined);
+    await syncQueue.discard('drive-save', id);
+    await tick();
+    const up = uploads.length ? (JSON.parse(uploads[uploads.length - 1]) as Project) : null;
+    return { text: up?.blocks[0].text, lv: up?.rev?.lv ?? null };
+  };
+  const b = stamped('Dé jde ven.', 5, 2);
+  const mine = stamped('Gé hraje. Dé jde ven.', 6, 2);
+  // An older app saved Drive's version: told once, merged with the wide marker, uploaded at level 1.
+  told.length = 0;
+  const r1 = await deliver('dLv1', b, stamped('Há spí. Dé jde ven.', 6), mine);
+  eq('D-098 Drive: saved by an older app -> told, the wide marker, no level', [told, r1.text, r1.lv], [['drive:dLv1'], 'Gé hraje. Dé jde ven. ⟦druhá verze: Há spí. Dé jde ven.⟧', null]);
+  // Both at level 2: not told, the narrow marker.
+  told.length = 0;
+  const r2 = await deliver('dLv2', b, stamped('Há spí. Dé jde ven.', 6, 2), mine);
+  eq('D-098 Drive: both at level 2 -> not told, the narrow marker', [told, r2.text, r2.lv], [[], 'Gé hraje. ⟦druhá verze: Há spí.⟧ Dé jde ven.', 2]);
+  // An older version brought back (lower revision), or a base an older app made: never told.
+  told.length = 0;
+  await deliver('dLv3', b, stamped('Há spí. Dé jde ven.', 4), mine);
+  await deliver('dLv4', stamped('Dé jde ven.', 5), stamped('Há spí. Dé jde ven.', 6), mine);
+  eq('D-098 Drive: an older version brought back / a base without a level -> not told', told, []);
+
+  // Opening a local file an older app saved since this device read it at level 2: told once it is open.
+  const path = pathOf('Lv');
+  const dir = path.replace(/\/[^/]*$/, '');
+  writeFile(path, stamped('Dé jde ven.', 5, 2));
+  told.length = 0;
+  await openFromPath(path);
+  await tick();
+  eq('D-098 local: opened at level 2 -> not told', told, []);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  writeFile(path, stamped('Dé jde ven. Há spí.', 6));
+  await openFromPath(path);
+  await tick();
+  eq('D-098 local: saved by an older app since -> told', told, [`local:${dir}/Lv.aidraft.json`]);
+  // The base is now the older app's version: opening again tells nothing more.
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  told.length = 0;
+  await openFromPath(path);
+  await tick();
+  eq('D-098 local: opened again -> not told again', told, []);
+  // A file an older app made (no level in the base): never told.
+  const path2 = pathOf('Lv2');
+  writeFile(path2, stamped('Áčko.', 1));
+  await openFromPath(path2);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  writeFile(path2, stamped('Áčko. Béčko.', 2));
+  await openFromPath(path2);
+  await tick();
+  eq('D-098 local: a file an older app made -> not told', told, []);
+  // A save writes this app's level.
+  await userEdits('Nová věta.');
+  eq('D-098: a save writes the level', [open.rev?.lv, (JSON.parse(files.get(path2)!) as Project).rev?.lv], [2, 2]);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  // The same older version found again (a merge that did not finish, a read-only window): told once.
+  told.length = 0;
+  await deliver('dLv5', b, stamped('Há spí. Dé jde ven.', 6), mine);
+  await deliver('dLv5', b, stamped('Há spí. Dé jde ven.', 6), mine);
+  eq('D-098 Drive: the same older version twice -> told once', told, ['drive:dLv5']);
+  // Opening from Drive: an older app saved it since the device's base -> told, also when the opening
+  // was overtaken (the base is replaced either way); opened again -> not again.
+  const dOpen = (id: string, content: string) =>
+    new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }, {
+      open: async () => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: '7' }, content, folderId: null }),
+    } as never);
+  told.length = 0;
+  await putDoc({ key: 'base:drive:uT:dLvO', content: b, version: '1' });
+  await dOpen('dLvO', stamped('Dé jde ven. Há spí.', 6)).openDrive('dLvO', '', () => false).catch(() => undefined);
+  await tick();
+  eq('D-098 Drive open (overtaken): saved by an older app -> told', told, ['drive:dLvO']);
+  await putDoc({ key: 'base:drive:uT:dLvP', content: b, version: '1' });
+  await dOpen('dLvP', stamped('Dé jde ven.', 6, 2)).openDrive('dLvP').catch(() => undefined);
+  await tick();
+  eq('D-098 Drive open: both at level 2 -> not told', told, ['drive:dLvO']);
+  // Saving a local file an older app wrote since (G4): told once; the merged file without a level.
+  // Another window of this app merging that version and writing the result: that window tells it, this
+  // one doesn't again (its write is no older app's).
+  {
+    let shownB: Project = newProject();
+    const storeB = new ProjectStore({
+      project: () => shownB,
+      changed() {},
+      setRev(rev) {
+        shownB.rev = rev;
+      },
+      applyMerged(_s, merged) {
+        shownB = merged;
+      },
+    });
+    const pW = pathOf('LvW');
+    const dirW = pW.replace(/\/[^/]*$/, '');
+    writeFile(pW, stamped('Dé jde ven.', 5, 2));
+    open = newProject();
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    await openFromPath(pW);
+    storeB.set({ kind: 'memory' }, 'Bez názvu');
+    shownB = normalizeProject(JSON.parse(await storeB.openLocal(pW)));
+    await tick();
+    told.length = 0;
+    writeFile(pW, stamped('Dé jde ven. Há spí.', 6));
+    shownB = { ...shownB, blocks: [...shownB.blocks, { id: 'lvwB', type: 'action', text: 'Okno B.' }] };
+    storeB.changed();
+    await storeB.save();
+    await tick();
+    const afterB = JSON.parse(files.get(pW)!) as Project;
+    eq('D-098 local save: an older app wrote the file -> told once, merged without a level', [told, afterB.rev?.lv ?? null, afterB.blocks.map((x) => x.text)], [[`local:${dirW}/LvW.aidraft.json`], null, ['Dé jde ven. Há spí.', 'Okno B.']]);
+    await userEdits('Okno A.');
+    await tick();
+    eq('D-098 local save: another window wrote the merge -> not told again', told, [`local:${dirW}/LvW.aidraft.json`]);
+    storeB.set({ kind: 'memory' }, 'Bez názvu');
+    store.set({ kind: 'memory' }, 'Bez názvu');
+  }
+  // Save as (a new local file): stamped with this app's level.
+  open = JSON.parse(stamped('Uložit jako.', 3)) as Project;
+  await store.createLocal('LvNovy');
+  eq('D-098: save as writes the level', [(JSON.parse(files.get(pathOf('LvNovy'))!) as Project).rev?.lv, open.rev?.lv], [2, 2]);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  off();
+}
+
+// #128 / D-099: a project a newer EZDraft wrote (`rev.rw` above this app's level) is read-only and never
+// written over – opened, found under the open project (local file, Drive), queued; Save as makes this
+// app's own copy (the original untouched).
+{
+  const { DriveNewer, NEWER_MSG } = await import('../src/store');
+  const { writeLevelOf } = await import('../src/caps');
+  const { Refused } = await import('../src/local/syncqueue');
+  const h = (store as unknown as { host: { writeLevel?: () => number; saveConflictCopy?: (p: Project, why?: string) => Promise<unknown> } }).host;
+  const copies: string[] = [];
+  h.writeLevel = () => writeLevelOf(open);
+  h.saveConflictCopy = async (p) => (copies.push(JSON.stringify(p)), { name: 'Nov (konflikt)', content: JSON.stringify(p) });
+  /** A newer app's version: a field and an element type this app doesn't know. */
+  const newerJson = (text: string, version = 9) =>
+    JSON.stringify({ ...newProject([{ id: 'n1', type: 'action', text }, { id: 'n2', type: 'novytyp' as never, text: 'Nový prvek.' }]), future: { x: 1 }, rev: { updatedAt: version, version, lv: 3, rw: 3 } });
+  const ownJson = (text: string, version = 1) => JSON.stringify({ ...projectNamed('Nov', text), rev: { updatedAt: version, version, lv: 2 } });
+  const reset = () => {
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    open = newProject();
+  };
+
+  // Opened: read-only, nothing written (also no save after an attempted edit).
+  const p1 = pathOf('Nov1');
+  const N1 = newerJson('Novější text.');
+  writeFile(p1, N1);
+  reset();
+  await openFromPath(p1);
+  const tried = await userEdits('Pokus.');
+  eq('#128 local: a newer app\'s file opened -> read-only, nothing written', [store.newer, store.readOnly, tried, files.get(p1) === N1, store.readOnlyWhy === NEWER_MSG], ['opened', true, false, true, true]);
+  // What this app shows in its place (a backup bound to the file): the file unchanged since the newer
+  // version was read -> never written over; the shown work kept as a copy, read-only (G2: arch. 3).
+  open = newProject([{ id: 'z1', type: 'action', text: 'Ze zálohy.' }]);
+  copies.length = 0;
+  const kept = await userEdits('Moje změna.');
+  eq('#128 local: the base is a newer app\'s, the file unchanged -> not written over, own work in a copy', [files.get(p1) === N1, kept, copies.length === 1 && copies[0].includes('Moje změna.'), store.newer, store.pending], [true, true, true, 'found', false]);
+
+  // Found while working: the file written by a newer app meanwhile -> not merged or written over; the
+  // own work kept as a copy, still shown, read-only; later edits not saved.
+  const p2 = pathOf('Nov2');
+  writeFile(p2, ownJson('Starý text.'));
+  reset();
+  await openFromPath(p2);
+  const N2 = newerJson('Mezitím novější.');
+  writeFile(p2, N2);
+  copies.length = 0;
+  await userEdits('MOJE');
+  eq('#128 local: a newer app wrote the file meanwhile -> untouched, own work in a copy, shown, read-only', [files.get(p2) === N2, copies.length === 1 && copies[0].includes('MOJE'), store.newer, store.readOnly, open.blocks.some((b) => b.text === 'MOJE')], [true, true, 'found', true, true]);
+  eq('#128 local: later edits not saved', [await userEdits('Další.'), files.get(p2) === N2], [false, true]);
+  // Opened again after it became this app's again: editable.
+  writeFile(p2, ownJson('Zase náš.', 10));
+  reset();
+  await openFromPath(p2);
+  eq('#128 local: opened again (not newer any more) -> editable', [store.newer, store.readOnly], [null, false]);
+  // The copy can't be kept: still unsaved, said how to save it.
+  const p3 = pathOf('Nov3');
+  writeFile(p3, ownJson('Trojka.'));
+  reset();
+  await openFromPath(p3);
+  writeFile(p3, newerJson('Novější trojka.'));
+  const keepCopy = h.saveConflictCopy;
+  h.saveConflictCopy = async () => ({ error: 'úložiště je plné' });
+  const noCopy = await userEdits('Neuložená.');
+  h.saveConflictCopy = keepCopy;
+  eq('#128 local: the copy failed -> not saved, still pending, Save as said', [noCopy, store.pending, /Uložit jako/.test(store.error ?? ''), store.newer], [false, true, true, 'found']);
+  // G4: opening another project fails (nothing replaced) -> back here still unsaved (never taken for saved).
+  const failedOpen = await openFromPath(`${ROOT}/Neni/Neni.aidraft.json`);
+  eq('#128 G4: a failed opening keeps the unsaved work unsaved', [failedOpen !== null, where(), store.pending, store.newer], [true, 'Nov3.aidraft.json', true, 'found']);
+
+  // Save as of a newer app's project: this app's own copy (no write level, what it can't read not in it);
+  // the original untouched; the window editable then.
+  reset();
+  await openFromPath(p1);
+  const realPick = store.pickFolder.bind(store);
+  store.pickFolder = async () => ROOT;
+  await store.saveAsLocal();
+  store.pickFolder = realPick;
+  const copy = files.get(pathOf('Nov1 (kopie)')) ?? '';
+  const cp = JSON.parse(copy || '{}') as Project & { future?: unknown };
+  eq('#128 Save as: own copy, original untouched, editable', [cp.rev?.rw ?? null, cp.rev?.lv, 'future' in cp, cp.blocks?.map((b) => b.text), files.get(p1) === N1, store.newer, open.rev?.rw ?? null], [null, 2, false, ['Novější text.'], true, null, null]);
+  reset();
+
+  // Drive delivery: a newer app's version on Drive, as the base, or queued -> refused (the snapshot waits),
+  // nothing uploaded, the base untouched; the same version not downloaded again.
+  const base = ownJson('Báze.', 5);
+  const mineD = ownJson('Báze. Moje.', 6);
+  const deliverN = async (id: string, b: string, remote: string, mine: string, version = '2') => {
+    const got = { uploads: 0, reads: 0 };
+    const io = {
+      version: async () => version,
+      read: async () => (got.reads++, remote),
+      upload: async () => (got.uploads++, { version: '3' }),
+    };
+    const err = await deliverDriveSnapshot(id, mine, io as never).then(() => null, (e: unknown) => e);
+    return { ...got, refused: err instanceof DriveNewer && err instanceof Refused, base: (await getDoc(`base:drive:uT:${id}`))?.content === b };
+  };
+  await putDoc({ key: 'base:drive:uT:dN1', content: base, version: '1' });
+  const r1 = await deliverN('dN1', base, newerJson('Na Disku novější.'), mineD);
+  const r1b = await deliverN('dN1', base, newerJson('Na Disku novější.'), mineD);
+  eq('#128 Drive: a newer app\'s version on Drive -> refused, nothing uploaded, base untouched; not read again', [r1.refused, r1.uploads, r1.base, r1b.refused, r1b.reads], [true, 0, true, true, 0]);
+  await putDoc({ key: 'base:drive:uT:dN2', content: base, version: '1' });
+  const r2 = await deliverN('dN2', base, ownJson('Na Disku.', 6), newerJson('Z novější karty.'));
+  eq('#128 Drive: a snapshot a newer app queued -> refused before reading', [r2.refused, r2.reads, r2.uploads], [true, 0, 0]);
+  const nb = newerJson('Báze z novější verze.');
+  await putDoc({ key: 'base:drive:uT:dN3', content: nb, version: '1' });
+  const r3 = await deliverN('dN3', nb, nb, mineD, '1');
+  eq('#128 Drive: the base a newer app\'s, Drive unchanged since -> never uploaded over it', [r3.refused, r3.uploads, r3.base], [true, 0, true]);
+
+  // Opening from Drive: a newer app's version shown read-only, nothing on the device replaced by it; with
+  // this device's unsent work, that work shown (read-only) and kept queued.
+  let shownD: Project = newProject();
+  const dStore = (content: string) =>
+    new ProjectStore(
+      { project: () => shownD, changed() {}, setRev() {}, applyMerged() {}, writeLevel: () => writeLevelOf(shownD) },
+      { open: async () => ({ file: { name: 'Nov.aidraft.json', modifiedTime: new Date().toISOString(), version: '7' }, content, folderId: null }) } as never,
+    );
+  const load = (c: string) => void (shownD = normalizeProject(JSON.parse(c)));
+  const s1 = dStore(newerJson('Disk novější.'));
+  await s1.openDrive('dN4', '', undefined, load);
+  eq('#128 Drive open: newer -> read-only, no base / device copy written', [s1.newer, s1.readOnly, (await getDoc('base:drive:uT:dN4')) ?? null, (await getDoc('cache:drive:uT:dN4')) ?? null], ['opened', true, null, null]);
+  s1.set({ kind: 'memory' }, 'x');
+  await putDoc({ key: 'base:drive:uT:dN5', content: base, version: '1' });
+  await putDoc({ key: 'cache:drive:uT:dN5', content: mineD });
+  await syncQueue.enqueue('drive-save', 'dN5', mineD, true, 'uT');
+  const s2 = dStore(newerJson('Disk novější.'));
+  const seen5: [string, number | undefined][] = [];
+  (s2 as unknown as { host: { newerSeen?: (k: string, rw?: number) => void } }).host.newerSeen = (k, rw) => void seen5.push([k, rw]);
+  await s2.openDrive('dN5', '', undefined, load);
+  eq('#144: own work over a newer version on Drive -> the start page told, with its write level', seen5, [['drive:dN5', 3]]);
+  eq('#128 Drive open: own unsent work over a newer version -> that work shown, read-only, still queued, base untouched', [shownD.blocks.map((b) => b.text).includes('Báze. Moje.'), s2.newer, s2.readOnly, (await outbox('dN5')).includes(mineD), (await getDoc('base:drive:uT:dN5'))?.content === base], [true, 'found', true, true, true]);
+  s2.set({ kind: 'memory' }, 'x');
+  await syncQueue.discard('drive-save', 'dN5');
+
+  // G4: Save as that fails leaves a newer app's project read-only where it is (its stamp unchanged).
+  shownD = normalizeProject(JSON.parse(newerJson('Disk novější.')));
+  const sFail = new ProjectStore(
+    { project: () => shownD, changed() {}, setRev: (r) => void (shownD.rev = r), applyMerged() {}, writeLevel: () => writeLevelOf(shownD) },
+    { create: async () => { throw new Error('offline'); } } as never,
+  );
+  const failed = await sFail.saveAsDrive().then(() => 'saved', () => 'failed');
+  eq('#128 G4: Save as failed -> still read-only, the stamp unchanged', [failed, sFail.newer, shownD.rev?.rw], ['failed', 'opened', 3]);
+
+  // G4: writeLocal's other branches – a newer app's file is never written over:
+  // the same text, only what this app can't read differs (nothing to merge) …
+  const p4 = pathOf('Nov4');
+  writeFile(p4, ownJson('Stejný text.'));
+  reset();
+  await openFromPath(p4);
+  const same = JSON.stringify({ ...(JSON.parse(ownJson('Stejný text.', 9)) as object), future: { x: 1 }, rev: { updatedAt: 9, version: 9, lv: 3, rw: 3 } });
+  writeFile(p4, same);
+  copies.length = 0;
+  store.changed();
+  await store.save();
+  eq('#128 G4 local: only unknown parts differ -> not written over', [files.get(p4) === same, store.newer], [true, 'found']);
+  // … no base anywhere (a backup bound to the file) …
+  const p5 = pathOf('Nov5');
+  const N5 = newerJson('Bez báze.');
+  writeFile(p5, N5);
+  reset();
+  await deleteDocs(`base:local:${p5}`);
+  store.set({ kind: 'local', dir: p5.replace(/\/[^/]*$/, ''), file: 'Nov5.aidraft.json' }, 'Nov5');
+  open = newProject([{ id: 'z5', type: 'action', text: 'Záloha.' }]);
+  copies.length = 0;
+  await userEdits('Pátá.');
+  eq('#128 G4 local: no base, the file a newer app\'s -> not written over, own work in a copy', [files.get(p5) === N5, copies.some((c) => c.includes('Pátá.')), store.newer], [true, true, 'found']);
+  // … a base that is no project.
+  const p6 = pathOf('Nov6');
+  const N6 = newerJson('Neplatná báze.');
+  writeFile(p6, N6);
+  reset();
+  await putDoc({ key: `base:local:${p6}`, content: '{rozbité', version: '1' });
+  store.set({ kind: 'local', dir: p6.replace(/\/[^/]*$/, ''), file: 'Nov6.aidraft.json' }, 'Nov6');
+  open = newProject([{ id: 'z6', type: 'action', text: 'Záloha.' }]);
+  copies.length = 0;
+  await userEdits('Šestá.');
+  eq('#128 G4 local: an unreadable base, the file a newer app\'s -> not written over, no copy of it', [files.get(p6) === N6, copies.every((c) => !c.includes('Neplatná báze.')), store.newer], [true, true, 'found']);
+  reset();
+
+  // G4: replacing a damaged file while a newer app's version is known on the device: nothing replaced – the
+  // save then keeps this window's work as a copy.
+  {
+    const hd = h as unknown as { fileDamaged?: (d: unknown, offer: boolean) => void };
+    const asked: unknown[] = [];
+    hd.fileDamaged = (d) => void asked.push(d);
+    const p7 = pathOf('Nov7');
+    const good7 = ownJson('Dobrá.');
+    writeFile(p7, good7);
+    reset();
+    await openFromPath(p7);
+    const cut7 = good7.slice(0, good7.length >> 1);
+    writeFile(p7, cut7);
+    await userEdits('Po pádu.');
+    await wait(0);
+    await putDoc({ key: `base:local:${p7}`, content: newerJson('Novější v zařízení.'), version: '99' });
+    const r7 = asked.length ? await store.replaceDamaged(asked[0] as never) : null;
+    eq('#128 G4: replacing a damaged file, a newer version known here -> nothing replaced', [asked.length, r7?.kind, files.get(p7) === cut7], [1, 'changed', true]);
+    hd.fileDamaged = undefined;
+    reset();
+  }
+
+  // G4: the open Drive project – delivery finds a newer app's version: read-only ('found'); what was typed
+  // before still goes to the outbox (delivered once this app is updated).
+  const ioQ = {
+    version: async () => '1',
+    read: async () => ownJson('Báze.', 5),
+    upload: async () => ({ version: '1' }),
+    open: async () => ({ file: { name: 'NovQ.aidraft.json', modifiedTime: new Date().toISOString(), version: '1' }, content: ownJson('Báze.', 5), folderId: null }),
+  };
+  const seenQ: string[] = [];
+  const sQ = new ProjectStore({ project: () => shownD, changed() {}, setRev: (r) => void (shownD.rev = r), applyMerged() {}, writeLevel: () => writeLevelOf(shownD), newerSeen: (k) => void seenQ.push(k) }, ioQ as never);
+  await sQ.openDrive('dNQ', '', undefined, load);
+  shownD = { ...shownD, blocks: [...shownD.blocks, { id: 'q1', type: 'action', text: 'Odeslané.' }] };
+  sQ.changed();
+  await sQ.save();
+  ioQ.version = async () => '8';
+  ioQ.read = async () => newerJson('Disk novější.');
+  shownD = { ...shownD, blocks: [...shownD.blocks, { id: 'q2', type: 'action', text: 'Napsané před nálezem.' }] };
+  sQ.changed();
+  await sQ.deliverQueued(await syncQueue.pendingFor('drive-save', 'dNQ', 'uT')).catch(() => undefined);
+  await wait(30);
+  const queuedQ = await outbox('dNQ');
+  eq('#128 G4 Drive: delivery of the open project finds a newer version -> found, typed text queued', [sQ.newer, queuedQ.some((c) => c.includes('Napsané před nálezem.'))], ['found', true]);
+  eq('#144: the start page is told (its card marked)', seenQ, ['drive:dNQ']);
+  sQ.set({ kind: 'memory' }, 'x');
+  await syncQueue.discard('drive-save', 'dNQ');
+
+  h.writeLevel = undefined;
+  h.saveConflictCopy = undefined;
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

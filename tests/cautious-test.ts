@@ -59,6 +59,7 @@ const txt = (p: Project, id: string) => p.blocks.find((b) => b.id === id)?.text;
   eq('merge of a merge: the text unchanged, no new records', [txt(again.project, 'a1'), again.report.found.length], [txt(m, 'a1'), 0]);
   const again2 = merge3(base, r, m, { now: NOW });
   eq('… the other way round: no nested marker, no new record', [findMarkers(txt(again2.project, 'a1') ?? '').length <= 1, (txt(again2.project, 'a1') ?? '').includes('⟦⟦'), again2.report.found.length], [true, false, 0]);
+  eq('… the other way round: the same text as merging the two sides that way (#134)', txt(again2.project, 'a1'), txt(merge3(base, r, l, { now: NOW }).project, 'a1'));
 
   // What was typed while merging (applyMerged: merge3(snapshot, cur, merged)) – no new marker
   const cur = clone(l);
@@ -280,8 +281,10 @@ eq('a version with ⟧ ending in }: read back whole', findMarkers('A ' + formatM
     // The merge on the other device (its own version vs the merged one), and with an old base.
     check(mergeText(b, r, m).text, b, r, m);
     check(mergeText(b, m, r).text, b, m, r);
-    // The same merge twice gives the same text; a merge merged with itself changes nothing.
+    // The same merge twice gives the same text; a merge merged again with either side (the old base,
+    // #134) changes nothing.
     if (mergeText(b, l, r).text !== m || mergeText(b, m, m).text !== m) unstable++;
+    if ([mergeText(b, m, l), mergeText(b, m, r), mergeText(b, l, m)].some((q) => q.text !== m || q.conflict)) unstable++;
   }
   eq('fuzz 300 (sentences): never nested / doubled markers, no word lost, deterministic', [nested, doubled, lost, unstable], [0, 0, 0, 0]);
 }

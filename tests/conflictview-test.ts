@@ -308,5 +308,31 @@ eq('U1 a shared project\'s copy: app or browser of the device that made it', [/D
   eq('C4 a copy already gone: not named', imageCopyOf(p({ ...copy('2026-12-15T10:00:02.000Z'), state: 'gone' }), img as never), undefined);
   eq('C4 a record not on the device only: none', imageCopyOf(p(copy('2026-12-15T10:00:02.000Z')), { ...img, onDevice: undefined } as never), undefined);
 }
+// #112 (D-098): narrow markers – "use the other" and "keep mine" for each, on both devices.
+{
+  const P = (bs: Block[]) => {
+    const p = newProject(bs);
+    p.rev = { updatedAt: 1, version: 1, lv: 2 };
+    return p;
+  };
+  const b0 = P([B('a1', 'action', 'Dé jde ven.')]);
+  const x = P([B('a1', 'action', 'Gé hraje. Dé jde domů.')]);
+  const y = P([B('a1', 'action', 'Há spí. Dé jde pryč.')]);
+  for (const [dev, l, r, mine, other] of [
+    ['X', x, y, ['Gé hraje.', 'Dé jde domů.'], ['Há spí.', 'Dé jde pryč.']],
+    ['Y', y, x, ['Há spí.', 'Dé jde pryč.'], ['Gé hraje.', 'Dé jde domů.']],
+  ] as const) {
+    const m0 = merge3(b0, l, r, { now: NOW }).project;
+    const recs = (p: Project) => p.mergeConflicts!.filter((c) => c.place?.item === 'a1');
+    eq(`#112 ${dev}: two narrow records`, recs(m0).map((c) => [c.kept, c.other]), [[mine[0], other[0]], [mine[1], other[1]]]);
+    for (const how of ['other', 'kept'] as const) {
+      const m = JSON.parse(JSON.stringify(m0)) as Project;
+      const ok = recs(m).map((c) => resolveConflict(m, c.id, how, { now: NOW }).ok);
+      const want = how === 'other' ? `${other[0]} ${other[1]}` : `${mine[0]} ${mine[1]}`;
+      eq(`#112 ${dev}: ${how === 'other' ? 'use the other' : 'keep mine'} for both narrow markers`, [ok, m.blocks[0].text], [[true, true], want]);
+    }
+  }
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

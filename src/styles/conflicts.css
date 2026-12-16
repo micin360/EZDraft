@@ -291,6 +291,20 @@
 .notice .btn {
   min-height: var(--touch);
 }
+/* A phone: the text with its close button beside it at the top, the actions below across the width (#127 G4). */
+@media (max-width: 600px) {
+  .notice-text {
+    order: 1;
+  }
+  #notice-close {
+    order: 2;
+    align-self: flex-start;
+  }
+  .notice .btn:not(.icon) {
+    order: 3;
+    flex: 1 1 40%;
+  }
+}
 @media (max-width: 900px) {
   #conflicts-panel {
     position: absolute;

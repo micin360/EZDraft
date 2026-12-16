@@ -22,7 +22,9 @@ import { currentAccount } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
-import { NoticeQueue, sticky, type Notice } from './notices';
+import { NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
+import { APP_LEVEL, writeLevelOf } from './caps';
+import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
@@ -42,7 +44,7 @@ import { revisionColor } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { FileDamaged, LOCKED_MSG, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly } from './store';
+import { FileDamaged, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, DriveGone, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -339,7 +341,8 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
     $('#conflicts-panel').hidden = !open;
     if (open && scriptNotes.isOpen) scriptNotes.open(false);
     if (open && breakdown.isOpen) breakdown.open(false);
-    if (open) hideNotice();
+    // The panel covers the bar's message – but not how to update (#127): that stays until closed.
+    if (open && !notices.shown?.update) hideNotice();
     if (!open) {
       conflictMarks.active = null;
       conflictMarks.paint(currentProject());
@@ -357,6 +360,12 @@ $('#conflict-status').addEventListener('click', () => conflictPanel.open(true, '
 // A message naming a conflict copy shows the whole list (a copy may be resolved already, #29).
 $('#notice-show').addEventListener('click', () => conflictPanel.open(true, noticeFilter));
 $('#notice-close').addEventListener('click', () => hideNotice());
+// How to update (#127): the page of the app's versions – in the system browser on the desktop.
+function openUpdatePage() {
+  if (isTauri()) void import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(UPDATE_URL)).catch(() => notify(`Stránku se nepodařilo otevřít: ${UPDATE_URL}`));
+  else window.open(UPDATE_URL, '_blank', 'noopener,noreferrer');
+}
+$('#notice-update').addEventListener('click', openUpdatePage);
 // A conflict copy kept in this browser (#115): downloaded right in the click (a browser blocks it later).
 $('#notice-download').addEventListener('click', () => {
   const d = notices.shown?.download;
@@ -418,15 +427,22 @@ let noticeTimer = 0;
 let noticeFilter: 'open' | 'all' = 'open';
 /** Messages waiting while one that stays is shown (#29): each shown after the one before is closed. */
 const notices = new NoticeQueue();
-function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false) {
+function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false) {
   // A message that stays still showing: the next one waits until it is closed – never replaces it unread.
-  if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(backup ? { backup } : {}), ...(stay ? { stay } : {}) }) === 'show') renderNotice(notices.shown!);
+  if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(backup ? { backup } : {}), ...(stay ? { stay } : {}), ...(update ? { update } : {}) }) === 'show') renderNotice(notices.shown!);
 }
+/** An older app saved a project (#127, D-098): said when that project is the one shown. */
+const olderPending = new OlderPending(() => store.locKey);
+const showOlder = (loc: string) => showNotice(olderNoticeText(loc), 0, 0, undefined, undefined, false, true);
+onOlderVersionSaved((loc) => {
+  if (olderPending.told(loc)) showOlder(loc);
+});
 function renderNotice(n: Notice) {
   clearTimeout(noticeTimer);
   noticeFilter = n.copies || n.download ? 'all' : 'open';
   const dl = $('#notice-download') as HTMLButtonElement;
   dl.hidden = !n.download;
+  $('#notice-update').hidden = !n.update;
   dl.textContent = 'Stáhnout kopii';
   $('#notice-backup-open').hidden = !n.backup;
   $('#notice-backup-download').hidden = !n.backup;
@@ -448,12 +464,14 @@ function renderNotice(n: Notice) {
 function hideNotice() {
   clearTimeout(noticeTimer);
   $('#notice').hidden = true;
+  if (notices.shown?.update) olderPending.closed();
   const next = notices.close();
   if (next) renderNotice(next);
 }
 /** Another project: the messages of the previous one (shown and waiting) are dropped. */
 function dropNotices() {
   notices.drop();
+  olderPending.dropped();
   clearTimeout(noticeTimer);
   $('#notice').hidden = true;
 }
@@ -503,7 +521,7 @@ function goToConflict(c: MergeConflict) {
  * a change of the script text counts as a revision (only „Použít druhou“, D-065).
  */
 function applyFromPanel(change: (p: Project) => string | null, revision: boolean, focus?: string): string | null {
-  if (isReadOnly()) return store.accountLocked ? 'Projekt patří účtu, který tu teď není přihlášený – přihlaste se jím.' : store.readOnly ? LOCKED_MSG : 'Projekt je jen pro čtení.';
+  if (isReadOnly()) return store.readOnly ? store.readOnlyWhy : 'Projekt je jen pro čtení.';
   // Typing not yet tracked is attributed as typing, before the action.
   refresh();
   const before = currentProject();
@@ -675,6 +693,9 @@ const store: ProjectStore = new ProjectStore({
   setRev: (rev) => {
     state.project.rev = rev;
   },
+  // A newer EZDraft's version shown (#128, D-099): read-only.
+  writeLevel: () => writeLevelOf(state.project),
+  newerSeen: (key, rw) => rememberNewer(key, rw ?? APP_LEVEL + 1),
   applyMerged: (snapshot, merged) => {
     // Include whatever was typed while the merge was running.
     const cur = currentProject();
@@ -802,6 +823,27 @@ function renderLockBanner() {
   const s = store.lockState;
   const bar = $('#lock-banner');
   const btn = $<HTMLButtonElement>('#lock-take');
+  // Written by a newer EZDraft (#128, D-099): read-only until this one is updated – the way out offered.
+  const newer = store.newer;
+  if (!takingOver && newer) {
+    const web = !isTauri();
+    const text = newerBannerText(newer, store.loc.kind, { unsaved: newer === 'found' && store.loc.kind === 'local' && store.pending, web });
+    // On the web the newest app is loaded with the page; the desktop app is updated from its releases.
+    btn.textContent = web ? 'Obnovit stránku' : 'Jak aktualizovat';
+    if (web) btn.removeAttribute('aria-label');
+    else btn.setAttribute('aria-label', 'Jak aktualizovat – otevře stránku s verzemi EZDraftu v prohlížeči');
+    btn.title = web ? 'Načte stránku znovu – s nejnovější verzí EZDraftu.' : 'Otevře stránku s verzemi EZDraftu v prohlížeči.';
+    btn.hidden = false;
+    btn.disabled = false;
+    const wasHidden = bar.hidden;
+    bar.hidden = false;
+    lockText = text;
+    const el = $('#lock-text');
+    if (wasHidden) requestAnimationFrame(() => (el.textContent = lockText));
+    else if (el.textContent !== text) el.textContent = text;
+    return;
+  }
+  btn.removeAttribute('aria-label');
   // A Drive project of another account than the one signed in now (D-080): read-only, no taking over here.
   if (!takingOver && store.accountLocked) {
     const text = 'Tento projekt z Google Disku patří účtu, který tu teď není přihlášený. Přihlaste se tím účtem (vpravo nahoře), nebo projekt uložte jinam přes Soubor → Uložit jako.';
@@ -874,7 +916,12 @@ async function cmdTakeOver() {
     applyReadOnly();
   }
 }
-$('#lock-take').addEventListener('click', () => void cmdTakeOver());
+// The bar's button: how to update for a newer app's project (#128), else taking editing over (D-071).
+$('#lock-take').addEventListener('click', () => {
+  if (!store.newer || takingOver) return void cmdTakeOver();
+  if (isTauri()) openUpdatePage();
+  else location.reload();
+});
 // Typing into a read-only project shows why (the bar briefly highlighted). The script can't take the
 // focus then, so the key reaches the page; typing into a field (dialog, search) is left alone.
 document.addEventListener('keydown', (e) => {
@@ -906,6 +953,7 @@ const cloud = new CloudController({
   saveCurrent: async (still) =>
     store.loc.kind !== 'memory' ? store.saveCurrent(still) : still() && !!writer.key() && (await writer.write()) && still(),
   mayOpenOwn: () => !store.readOnly,
+  shareBlocked: () => (store.newer ? NEWER_SHARE_MSG : null),
   // The canvas of an own shared project's file without (part of) it: locked until the shared state is shown (D-090 (4)).
   canvasLockChanged: () => beatBoard.setCanvasLock(canvasLockInfo(cloud.canvasLock())),
   // Owner: collaborators' changes were shown – save the file (on Google Drive after 5 s of quiet: fewer uploads;
@@ -1030,6 +1078,7 @@ const hub = new ProjectsHub({
     }
   },
   recent: () => recentFiles(),
+  newerKeys: () => newerKeys(),
   forgetRecent: (p) => removeRecent(p),
   isDesktop: () => isTauri(),
   backups: () => backups.list(),
@@ -1449,6 +1498,14 @@ function loadProject(p: Project) {
   restoredNote = null;
   // Another project: the merge message and the highlighted conflict belong to the previous one.
   dropNotices();
+  // … but an older app's save of this one, told before it was shown, is said now (#127) – once its
+  // location is set (a backup or a colleague's project is bound right after it is loaded).
+  setTimeout(() => {
+    const loc = store.locKey;
+    if (olderPending.loaded(loc)) showOlder(loc!);
+    // The start page's mark of a newer app's project (#144): set when it opens read-only, gone otherwise.
+    if (state.project === p) noteOpened(loc, store.newer, writeLevelOf(p));
+  }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
   conflictPanel.discardPending();
@@ -1462,6 +1519,8 @@ function loadProject(p: Project) {
   updateRevisionButton();
   updateLockButton();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+  // Read-only follows what is shown too (#128: a newer app's version).
+  applyReadOnly();
 }
 
 /**
@@ -1655,6 +1714,8 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       await cloud.leave();
       delete state.project.share;
     } else if (store.pending) await store.saveCurrent(); // the current content into the original file (#118)
+    // A newer app's version (#128): the copy has only what this version can read – said before it is made.
+    if (store.newer === 'opened' && !(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
     // Another project opened while saving as: it is never bound to this copy (F8).
     const still = attempts.stillFn();
     const ok = target === 'drive' ? await store.saveAsDrive(still) : await store.saveAsLocal(still);

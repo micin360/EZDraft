@@ -914,7 +914,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   // project's location – what saveCurrent means for such a project (the canvas marks go only then)
   const shared = newProject();
   shared.share = { pid: 'pW3', owner: 'uW3' };
-  const mk = (o: { result?: string; loc?: string; shown?: Project; readOnly?: boolean; mid?: boolean; held?: boolean; bump?: boolean } = {}) => {
+  const mk = (o: { result?: string; loc?: string; shown?: Project; readOnly?: boolean; newer?: 'opened' | 'found'; mid?: boolean; held?: boolean; bump?: boolean } = {}) => {
     const attempts = { midSwitch: () => !!o.mid, generation: 0 };
     const w = new BackupWriter({
       backups: {
@@ -923,7 +923,7 @@ async function crashedWith(name: string, fileId: string, typed: string) {
           return (o.result ?? 'ok') as never;
         },
       },
-      store: { readOnly: false, lockReadOnly: !!o.readOnly, pending: false, loc: { kind: o.loc ?? 'memory' }, name: 'P' } as never,
+      store: { readOnly: !!o.newer, lockReadOnly: !!o.readOnly, newer: o.newer ?? null, pending: false, loc: { kind: o.loc ?? 'memory' }, name: 'P' } as never,
       project: () => o.shown ?? shared,
       shown: () => o.shown ?? shared,
       dirty: () => true,
@@ -938,6 +938,8 @@ async function crashedWith(name: string, fileId: string, typed: string) {
     return w;
   };
   eq('W3: shared project without a file, stored -> true', await mk().write(), true);
+  // #128: a newer app's version shown is not this app's to back up; own work shown over one found later is.
+  eq('#128 backup: a newer app\'s version shown -> not written; own work over one found -> written', [await mk({ newer: 'opened' }).write(), await mk({ newer: 'found' }).write()], [false, true]);
   eq('W3: not shared / with a file -> false (nothing is its location)', [await mk({ shown: newProject() }).write(), await mk({ loc: 'local' }).write()], [false, false]);
   eq('W3: quota / off -> false', [await mk({ result: 'quota' }).write(), await mk({ result: 'off' }).write()], [false, false]);
   eq('W3: read-only window, held, mid-switch -> false', [await mk({ readOnly: true }).write(), await mk({ held: true }).write(), await mk({ mid: true }).write()], [false, false, false]);

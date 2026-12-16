@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { webCsp } from '../webcsp';
 import { OUTSIDE_SCOPE } from '../src/local/access';
+import { UPDATE_URL } from '../src/notices';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -36,6 +37,11 @@ eq('fs scope: only Documents, Desktop and Downloads (elsewhere confirmed in a di
 const perms = cap.permissions.map((p) => (typeof p === 'string' ? p : p.identifier));
 // fs:default would add the app's own data folders (and the lock files) to the scope (G4 security C1).
 eq('no fs:default, no scope from another permission', [perms.includes('fs:default'), perms.filter((p) => /^fs:(scope-|allow-app|allow-.*-recursive)/.test(p))], [false, []]);
+// The opener (#127 G4 security): the Google sign-in and exactly the page of the versions – a glob there
+// would match any github.com page ("*" crosses "/", and "../" is resolved by the browser).
+const opener = cap.permissions.find((p) => typeof p === 'object' && p.identifier === 'opener:allow-open-url') as unknown as { allow: { url: string }[] };
+eq('opener: only the Google sign-in and the exact page of the versions (UPDATE_URL)', opener.allow.map((a) => a.url), ['https://accounts.google.com/*', UPDATE_URL]);
+eq('opener: no default URLs (any http/https) granted', perms.filter((p) => /^opener:(default|allow-default-urls)$/.test(p)), []);
 eq('web: the CSP anchor is in index.html (the build fails without it)', [read('index.html').includes('<meta charset="UTF-8" />'), /throw new Error\('index\.html/.test(read('vite.config.ts'))], [true, true]);
 const rust = read('src-tauri', 'src', 'lib.rs');
 eq('the app\'s command uses the same folders', /const PROJECT_SCOPE: &\[&str\] = &\["\$DOCUMENT\/\*\*", "\$DESKTOP\/\*\*", "\$DOWNLOAD\/\*\*"\];/.test(rust), true);

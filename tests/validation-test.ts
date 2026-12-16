@@ -2,7 +2,7 @@
 import * as Y from 'yjs';
 import { SyncEngine, SyncReadError, stableStringify } from '../src/cloud/engine';
 import { newProject, normalizeBoard, normalizeProject, Block, Project } from '../src/types';
-import { normalizeBoard as normalizeBoardV1 } from './fixtures/types-v1';
+import { normalizeBoard as normalizeBoardV1, normalizeProject as normalizeProjectV1 } from './fixtures/types-v1';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -424,6 +424,22 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
   p.beatBoard.beats = [beat('ok', 'data:image/png;base64,AA'), beat('url', 'https://evil.example/x.png'), beat('js', 'javascript:alert(1)'), beat('obj', { a: 1 })] as never;
   const n = normalizeProject(clone(p));
   eq('beat image: only data:image/ kept', n.beatBoard.beats.map((b) => [b.id, b.image ?? null]), [['ok', 'data:image/png;base64,AA'], ['url', null], ['js', null], ['obj', null]]);
+}
+
+// D-098: the writer's level in the save stamp – kept only as a whole number 2…1000, never added.
+{
+  const lv = (v: unknown) => {
+    const raw = JSON.parse(JSON.stringify(newProject([{ id: 'a', type: 'action', text: 'x' }])));
+    raw.rev = { updatedAt: 5, version: 3, ...(v === undefined ? {} : { lv: v }) };
+    const p = normalizeProject(raw);
+    return p.rev && 'lv' in p.rev ? p.rev.lv : 'none';
+  };
+  eq('rev.lv: 2 and a future 3 kept', [lv(2), lv(3)], [2, 3]);
+  eq('rev.lv: missing / junk / out of range dropped', [lv(undefined), lv('2'), lv(-1), lv(1), lv(2.5), lv(1e9), lv({})], ['none', 'none', 'none', 'none', 'none', 'none', 'none']);
+  const raw = { ...newProject([{ id: 'a', type: 'action', text: 'x' }]), rev: { updatedAt: 5, version: 3, lv: 2 } };
+  eq('rev.lv survives a save (JSON round trip)', JSON.parse(JSON.stringify(normalizeProject(JSON.parse(JSON.stringify(raw))))).rev, { updatedAt: 5, version: 3, lv: 2 });
+  eq('an older app drops the level (the signal of D-098 rests on it)', normalizeProjectV1(JSON.parse(JSON.stringify(raw))).rev, { updatedAt: 5, version: 3 });
+  eq('a project without a stamp gets none (the level is never added)', 'rev' in normalizeProject(JSON.parse(JSON.stringify(newProject([{ id: 'a', type: 'action', text: 'x' }])))), false);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

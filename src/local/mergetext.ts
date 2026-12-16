@@ -193,6 +193,95 @@ export function matchMap(a: string[], b: string[], overSpace = true): Int32Array
   return m;
 }
 
+/**
+ * `matchMap` anchored on whole sentences (#134): a sentence that is in both texts unchanged (once in
+ * each) stays matched as a whole and words are aligned only between such sentences – an unchanged
+ * sentence is never pulled apart to match its words with a neighbouring edited one.
+ */
+function sentenceMatch(a: string[], b: string[]): Int32Array {
+  const sa = sentencesOf(a);
+  const sb = sentencesOf(b);
+  const once = (ss: Seg[]) => {
+    const n = new Map<string, number>();
+    for (const x of ss) n.set(x.key, (n.get(x.key) ?? 0) + 1);
+    return n;
+  };
+  const na = once(sa);
+  const nb = once(sb);
+  const inB = new Map(sb.filter((x) => nb.get(x.key) === 1).map((x) => [x.key, x]));
+  const pairs = sa.filter((x) => na.get(x.key) === 1 && inB.has(x.key)).map((x) => [x, inB.get(x.key)!] as const);
+  if (!pairs.length) return matchMap(a, b);
+  // The longest run of them in the same order on both sides (patience sorting).
+  const tails: number[] = [];
+  const prev: number[] = [];
+  pairs.forEach(([, y], k) => {
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (pairs[tails[mid]][1].s < y.s) lo = mid + 1;
+      else hi = mid;
+    }
+    prev[k] = lo ? tails[lo - 1] : -1;
+    tails[lo] = k;
+  });
+  const keep: (typeof pairs)[number][] = [];
+  for (let k = tails.length ? tails[tails.length - 1] : -1; k >= 0; k = prev[k]) keep.unshift(pairs[k]);
+  const m = new Int32Array(a.length).fill(-1);
+  let pa = 0;
+  let pb = 0;
+  const gap = (ea: number, eb: number) => {
+    if (ea > pa && eb > pb) matchMap(a.slice(pa, ea), b.slice(pb, eb)).forEach((j, k) => {
+      if (j >= 0) m[pa + k] = pb + j;
+    });
+  };
+  for (const [x, y] of keep) {
+    gap(x.s, y.s);
+    for (let k = 0; k < x.e - x.s; k++) m[x.s + k] = y.s + k;
+    pa = x.e;
+    pb = y.e;
+  }
+  gap(a.length, b.length);
+  return m;
+}
+
+/** A sentence of a token list: tokens [s, e) (no white space around it) and its text. */
+interface Seg {
+  s: number;
+  e: number;
+  key: string;
+}
+
+/** The sentences of a token list with a word in them (and no marker); a line break ends one too. */
+function sentencesOf(t: string[]): Seg[] {
+  const out: Seg[] = [];
+  let i = 0;
+  while (i < t.length) {
+    while (i < t.length && /^\s+$/.test(t[i])) i++;
+    let j = i;
+    let e = -1;
+    for (; j < t.length; j++) {
+      if (/\n/.test(t[j])) break;
+      const x = sentenceEnd(t, j);
+      if (x >= 0) {
+        e = x;
+        break;
+      }
+    }
+    if (e < 0) e = j;
+    if (e <= i) {
+      i = Math.max(e, i + 1);
+      continue;
+    }
+    let c = e;
+    while (c > i && /^\s+$/.test(t[c - 1])) c--;
+    const seg = t.slice(i, c);
+    if (seg.some((x) => ANCHOR.test(x)) && !seg.some(isMarker)) out.push({ s: i, e: c, key: seg.join('') });
+    i = e;
+  }
+  return out;
+}
+
 /** `matchMap` on all tokens alike (Myers diff). */
 function plainMatch(a: string[], b: string[], overSpace = true): Int32Array {
   const m = new Int32Array(a.length).fill(-1);
@@ -224,6 +313,14 @@ export interface TextConflict {
  */
 export type ConflictCheck = (kept: string, other: string) => 'skip' | 'report';
 
+/** How `mergeMarked` writes new markers (D-098). */
+export interface MarkedOptions {
+  /** Narrow markers allowed (#112): both sides were saved by a version that writes them. */
+  narrow?: boolean;
+  /** Whether a conflict of these versions has a record already, in any state (the wide scope's guard). */
+  seen?: (kept: string, other: string) => boolean;
+}
+
 /**
  * One region changed on both sides (whole tokens). Merged only when certain (D-063); otherwise a
  * conflict, decided by the caller.
@@ -231,6 +328,10 @@ export type ConflictCheck = (kept: string, other: string) => 'skip' | 'report';
 function resolve(b: string, l: string, r: string): string | { l: string; r: string } {
   if (l === r || r === b) return l;
   if (l === b) return r;
+  // The same words, white space changed differently (#143): a line break typed on one side is kept –
+  // never dropped unseen for the other's space (the same whichever side merges).
+  const spaced = mergeSpace(l, r);
+  if (spaced !== null) return spaced;
   // A side that only added / dropped markers: the other side's change, the markers kept where they
   // were (before / after it) and never twice.
   const bs = stripMarkers(b);
@@ -288,6 +389,29 @@ function resolve(b: string, l: string, r: string): string | { l: string; r: stri
 }
 
 /**
+ * `l` and `r` with the same tokens apart from white space: each place's white space from the side with
+ * more line breaks there (else the longer, else `l`'s). Otherwise null.
+ */
+function mergeSpace(l: string, r: string): string | null {
+  const ws = (t: string) => /^\s+$/.test(t);
+  const tl = tokens(l);
+  const tr = tokens(r);
+  let i = 0;
+  let j = 0;
+  let out = '';
+  for (;;) {
+    const sl = i < tl.length && ws(tl[i]) ? tl[i++] : '';
+    const sr = j < tr.length && ws(tr[j]) ? tr[j++] : '';
+    const nl = (t: string) => t.split('\n').length;
+    out += nl(sl) !== nl(sr) ? (nl(sl) > nl(sr) ? sl : sr) : sr.length > sl.length ? sr : sl;
+    if (i >= tl.length || j >= tr.length) return i >= tl.length && j >= tr.length ? out : null;
+    if (tl[i] !== tr[j]) return null;
+    out += tl[i++];
+    j++;
+  }
+}
+
+/**
  * `x` = the base `b` with markers added; `y` = the other side's change: `y` with those markers – the
  * ones at the start of `x` before it, the others after it – leaving out those `b` or `y` already has.
  */
@@ -317,8 +441,8 @@ function pieces(base: string, local: string, remote: string): Piece[] {
   const B = tokens(base);
   const L = tokens(local);
   const R = tokens(remote);
-  const mL = matchMap(B, L);
-  const mR = matchMap(B, R);
+  const mL = sentenceMatch(B, L);
+  const mR = sentenceMatch(B, R);
   // Regions (base / local / remote text) and the agreed tokens between them.
   type Region = { b: string; l: string; r: string };
   const seq: (string | Region)[] = [];
@@ -439,6 +563,8 @@ function markedUnits(t: string[]): Unit[] {
         break;
       }
     }
+    // The white space before a sentence is not part of it (after a marker – never doubled in a marker).
+    while (s < i && /^\s+$/.test(t[s])) s++;
     const core = t.slice(s, i).join('');
     const versions = [core, ...t.slice(i, e).map(markerOther)];
     const sig = [...new Set(versions.map(vnorm))].sort(cmp).join('\u0001');
@@ -544,8 +670,20 @@ export function alignVersions(base: string, local: string, remote: string): [str
  * version equal to the kept one is dropped (merging a merge again changes nothing).
  * `check` decides about a conflict found again after it was resolved.
  */
-export function mergeMarked(base: string, local: string, remote: string, check?: ConflictCheck): { text: string; found: TextConflict[] } {
+export function mergeMarked(base: string, local: string, remote: string, check?: ConflictCheck, opts: MarkedOptions = {}): { text: string; found: TextConflict[] } {
   [local, remote] = alignVersions(base, local, remote);
+  // A side that already has every edit of the other (merging a merge again with the old base, #134):
+  // that side as it is – never a sentence or a marker twice.
+  if (holds(base, local, remote)) return { text: local, found: [] };
+  if (holds(base, remote, local)) return { text: remote, found: [] };
+  if (!HAS_MARK.test(base)) {
+    // ... or has it as a marker's version (the other side's sentence kept in a marker): the local side
+    // as it is.
+    if (choices(local, base, remote).some((v) => holds(base, v, remote))) return { text: local, found: [] };
+    // A marker of the remote side holding text the local side has (not the base's): the local side's
+    // own version, kept by the other side in a marker – never brought back as a marker of itself.
+    remote = withoutOwn(remote, local, base);
+  }
   // Versions the base had in its markers / sentences that the local side has dropped since (resolved
   // or rewritten): never brought back from the other side's markers.
   const versionsOf = (t: string) => {
@@ -572,48 +710,168 @@ export function mergeMarked(base: string, local: string, remote: string, check?:
     return a && 't' in a ? a.t : null;
   };
   const toks = atoms.map((a) => ('t' in a ? a.t : '\u0000'));
-  const groups: [number, number][] = [];
-  atoms.forEach((a, ci) => {
-    if ('t' in a) return;
-    // Start: after the previous sentence end (and the space after it), or after a line break.
-    let s = 0;
-    for (let j = ci - 1; j >= 0; j--) {
-      const t = tok(j);
-      if (t === null) continue;
-      if (/\n/.test(t)) {
-        s = j + 1;
-        break;
+  /**
+   * Sentence groups of the conflicts: [start, end, narrow]. A narrow conflict (#112) is a group of its
+   * own and a sentence border for the others; every other conflict takes its whole sentence (D-063).
+   */
+  const groupsOf = (narrow: Set<number>): [number, number, boolean][] => {
+    const gs: [number, number, boolean][] = [];
+    atoms.forEach((a, ci) => {
+      if ('t' in a) return;
+      if (narrow.has(ci)) {
+        gs.push([ci, ci + 1, true]);
+        return;
       }
-      if (/^\s+$/.test(t) && j > 0) {
-        // Markers right after a sentence belong to it: skip back over them.
-        let p = j;
-        while (p - 1 >= 0 && isMarker(tok(p - 1) ?? '')) p--;
-        if (endsAt(p)) {
+      // Start: after the previous sentence end (and the space after it), after a line break, or after
+      // a narrow conflict.
+      let s = 0;
+      for (let j = ci - 1; j >= 0; j--) {
+        if (narrow.has(j)) {
           s = j + 1;
           break;
         }
+        const t = tok(j);
+        if (t === null) continue;
+        if (/\n/.test(t)) {
+          s = j + 1;
+          break;
+        }
+        if (/^\s+$/.test(t) && j > 0) {
+          // Markers right after a sentence belong to it: skip back over them.
+          let p = j;
+          while (p - 1 >= 0 && isMarker(tok(p - 1) ?? '')) p--;
+          if (endsAt(p)) {
+            s = j + 1;
+            break;
+          }
+        }
       }
+      // End: the next sentence end, plus the markers right after it (or a narrow conflict: its
+      // sentence starts there).
+      let e = atoms.length;
+      for (let j = ci + 1; j < atoms.length; j++) {
+        if (narrow.has(j)) {
+          e = j;
+          break;
+        }
+        const t = tok(j);
+        if (t === null) continue;
+        if (/\n/.test(t)) {
+          e = j;
+          break;
+        }
+        const x = sentenceEnd(toks, j);
+        if (x >= 0 && x <= atoms.length && atoms.slice(j, x).every((y) => 't' in y)) {
+          e = x;
+          while (e < atoms.length && isMarker(tok(e) ?? '')) e++;
+          break;
+        }
+      }
+      const last = gs[gs.length - 1];
+      if (last && !last[2] && s <= last[1]) last[1] = Math.max(last[1], e);
+      else gs.push([s, e, false]);
+    });
+    return gs;
+  };
+  const side = (from: number, to: number, which: 'l' | 'r') =>
+    atoms
+      .slice(from, to)
+      .map((a) => ('t' in a ? a.t : a[which]))
+      .join('');
+
+  // Narrow conflicts (#112, D-098): both sides put a different whole sentence at the same sentence
+  // border – the marker holds only that sentence, never the unchanged one next to it. Only when both
+  // sides were saved by a version that writes narrow markers (`opts.narrow`), and never for a conflict
+  // the wide (older) scope already knows – a record of it in any state, or a marker with one of its
+  // versions on either side: older projects stay as they are and nothing is reported again.
+  const narrow = new Set<number>();
+  // A narrow marker already there (written by a newer app) is kept as it is also when new ones may not
+  // be written (one side older): never moved after the next sentence and reported again.
+  const hasMarks = (a: Atom) => !('t' in a) && (HAS_MARK.test(a.l) || HAS_MARK.test(a.r));
+  if (opts.narrow || atoms.some(hasMarks)) {
+    const wide = groupsOf(narrow);
+    const known = wide.map(([s, e]) => {
+      const kept = side(s, e, 'l');
+      const alt = side(s, e, 'r');
+      const core = stripMarkers(kept).trim();
+      const altCore = stripMarkers(alt).trim();
+      const marks = [...tokens(kept), ...tokens(alt)].filter(isMarker).map(markerOther);
+      if (marks.some((m) => sameVersion(m, core) || sameVersion(m, altCore))) return true;
+      return !!opts.seen?.(core, altCore) || check?.(core, altCore) === 'skip';
+    });
+    atoms.forEach((a, ci) => {
+      if ('t' in a) return;
+      const g = wide.findIndex(([s, e]) => s <= ci && ci < e);
+      if (g >= 0 && known[g]) return;
+      const next = tok(ci + 1);
+      if (!opts.narrow && !hasMarks(a)) return;
+      if (next !== null && isMarker(next)) return;
+      const ul = unit(a.l, next);
+      const ur = unit(a.r, next);
+      if (!ul || !ur) return;
+      // One whole sentence on each side at a sentence border, or one whole line at a line border (#111).
+      if (ul.sentence && ur.sentence && startsSentence(ci, /^\s/.test(a.l) && /^\s/.test(a.r))) narrow.add(ci);
+      else if (ul.line && ur.line && startsLine(ci, /^[^\S\n]*\n/.test(a.l) && /^[^\S\n]*\n/.test(a.r))) narrow.add(ci);
+    });
+  }
+  const groups = groupsOf(narrow);
+
+  /**
+   * A side of a conflict as one unit (and the markers after it, from before): no sentence end inside;
+   * `sentence` = it ends a sentence, `line` = a line ends after it (or the text). Else null.
+   */
+  function unit(x: string, next: string | null): { sentence: boolean; line: boolean } | null {
+    const t = tokens(x);
+    let a = 0;
+    while (a < t.length && /^\s+$/.test(t[a])) a++;
+    let c = t.length;
+    while (c > a && (/^\s+$/.test(t[c - 1]) || isMarker(t[c - 1]))) c--;
+    const body = t.slice(a, c);
+    if (!body.some((y) => ANCHOR.test(y)) || body.some((y) => isMarker(y) || /\n/.test(y))) return null;
+    // Judged with what follows it (white space, a marker, the end – or the next agreed token).
+    const ctx = [...t.slice(0, c), ...(c < t.length ? [t[c]] : next !== null ? [next] : [])];
+    let k = c - 1;
+    while (k > a && CLOSE.test(t[k])) k--;
+    while (k > a && END.test(t[k - 1])) k--;
+    let sentence = false;
+    for (let i = k; i < c; i++) if (END.test(t[i]) && sentenceEnd(ctx, i) === c) sentence = true;
+    // No other sentence end inside.
+    for (let i = a; i < (sentence ? k : c); i++) if (sentenceEnd(ctx, i) >= 0) return null;
+    // A line ends after it: a line break in the white space after it (its own or the next agreed token), or the end.
+    const after = t.slice(c).filter((y) => !isMarker(y)).join('');
+    const line = /\n/.test(after) || (!after.trim() && (next === null ? true : /\n/.test(next) && /^\s+$/.test(next)));
+    return sentence || line ? { sentence, line } : null;
+  }
+  /** Whether a line starts at conflict `ci` (`nl`: both its sides start with a line break). */
+  function startsLine(ci: number, nl: boolean): boolean {
+    let p = ci;
+    while (p - 1 >= 0 && tok(p - 1) !== null && isMarker(tok(p - 1)!)) p--;
+    if (p === 0 || nl) return true;
+    const t = tok(p - 1);
+    return t !== null && /\n/.test(t);
+  }
+  /** Whether a sentence starts at conflict `ci` (`ws`: both its sides start with white space). */
+  function startsSentence(ci: number, ws: boolean): boolean {
+    let p = ci;
+    while (p - 1 >= 0 && tok(p - 1) !== null && isMarker(tok(p - 1)!)) p--;
+    if (p === 0) return true;
+    if (narrow.has(p - 1)) return true;
+    const t = tok(p - 1);
+    if (t === null) return false;
+    if (/\n/.test(t)) return true;
+    if (/^\s+$/.test(t)) {
+      let q = p - 1;
+      while (q - 1 >= 0 && tok(q - 1) !== null && isMarker(tok(q - 1)!)) q--;
+      return q === 0 || narrow.has(q - 1) || endsAt(q);
     }
-    // End: the next sentence end, plus the markers right after it.
-    let e = atoms.length;
-    for (let j = ci + 1; j < atoms.length; j++) {
-      const t = tok(j);
-      if (t === null) continue;
-      if (/\n/.test(t)) {
-        e = j;
-        break;
-      }
-      const x = sentenceEnd(toks, j);
-      if (x >= 0 && x <= atoms.length && atoms.slice(j, x).every((y) => 't' in y)) {
-        e = x;
-        while (e < atoms.length && isMarker(tok(e) ?? '')) e++;
-        break;
-      }
+    // Glued to the text before it: a sentence ends there only if both sides start with white space.
+    if (!ws) return false;
+    const before = [...toks.slice(0, p), ' '];
+    for (let k = p - 1; k >= 0 && (END.test(before[k]) || CLOSE.test(before[k])); k--) {
+      if (END.test(before[k]) && sentenceEnd(before, k) === p) return true;
     }
-    const last = groups[groups.length - 1];
-    if (last && s <= last[1]) last[1] = Math.max(last[1], e);
-    else groups.push([s, e]);
-  });
+    return false;
+  }
   function endsAt(p: number): boolean {
     // Whether a sentence ends exactly before token `p` (all agreed tokens).
     for (let k = p - 1; k >= 0 && tok(k) !== null && (END.test(tok(k)!) || CLOSE.test(tok(k)!)); k--) {
@@ -622,11 +880,6 @@ export function mergeMarked(base: string, local: string, remote: string, check?:
     return false;
   }
 
-  const side = (from: number, to: number, which: 'l' | 'r') =>
-    atoms
-      .slice(from, to)
-      .map((a) => ('t' in a ? a.t : a[which]))
-      .join('');
   let text = '';
   let pos = 0;
   const found: TextConflict[] = [];
@@ -668,4 +921,64 @@ export function mergeShort(base: string, local: string, remote: string): { text:
   const kept = side('l');
   if (ps.every((p) => 's' in p)) return { text: kept };
   return { text: kept, conflict: { kept, other: side('r') } };
+}
+
+/**
+ * `l` already has every edit `r` made to `base` (#134): its own edits (r -> l) never touch r's
+ * (r -> base) – something more than white space between them (as one place in `pieces`).
+ */
+function holds(base: string, l: string, r: string): boolean {
+  if (l === r) return true;
+  if (r === base) return false;
+  const tr = tokens(r);
+  const own = hunks(tr, tokens(base), 0, false);
+  const other = hunks(tr, tokens(l), 0, false);
+  const apart = (e: number, s: number) => e <= s && tr.slice(e, s).some((t) => !/^\s+$/.test(t));
+  if (!other.every((h) => own.every((o) => apart(h.e, o.s) || apart(o.e, h.s)))) return false;
+  // The two diffs may align an edit differently (a full stop matched on one, not the other): checked
+  // by merging l's own edits alone (the base with them) with r as usual – it must give l, no conflict.
+  const t = [...tr];
+  for (const h of [...own, ...other].sort((x, y) => y.s - x.s)) t.splice(h.s, h.e - h.s, ...h.t);
+  const ps = pieces(base, t.join(''), r);
+  return ps.every((p) => 's' in p) && ps.map((p) => (p as { s: string }).s).join('') === l;
+}
+
+/**
+ * The text with sentences with markers replaced by one of their marker versions with a word `other`
+ * typed (not in `base`: the other side's sentence kept in a marker, never a version the text's own side
+ * added), in all ways – a few: more than 16 = none.
+ */
+function choices(t: string, base: string, other: string): string[] {
+  if (!HAS_MARK.test(t)) return [];
+  const tt = tokens(t);
+  const had = new Set(tokens(stripMarkers(base)));
+  const typed = new Set(tokens(stripMarkers(other)).filter((w) => ANCHOR.test(w) && !had.has(w)));
+  const vs = markedUnits(tt).map((u) => ({ u, vs: [u.versions[0], ...u.versions.slice(1).filter((v) => tokens(v).some((w) => typed.has(w)))] }));
+  if (!vs.length || vs.reduce((n, x) => n * x.vs.length, 1) > 16) return [];
+  let out: Map<Unit, string>[] = [new Map()];
+  for (const { u, vs: us } of vs) out = out.flatMap((m) => us.map((v) => new Map(m).set(u, v)));
+  return out.slice(1).map((m) => replaceUnits(tt, m));
+}
+
+/**
+ * `t` without the markers that hold the `own` side's version of their sentence: the sentence with that
+ * version instead (markers aside) has nothing `own` does not have – never a version that only happens
+ * to be somewhere in `own`, nor one the base had.
+ */
+function withoutOwn(t: string, own: string, base: string): string {
+  if (!HAS_MARK.test(t)) return t;
+  const o = stripMarkers(own);
+  const b = stripMarkers(base);
+  const bn = vnorm(b);
+  const tt = tokens(t);
+  const drop = new Set<number>();
+  for (const u of markedUnits(tt)) {
+    for (let i = u.s; i < u.e; i++) {
+      if (!isMarker(tt[i])) continue;
+      const v = markerOther(tt[i]);
+      if (!vnorm(v) || bn.includes(vnorm(v))) continue;
+      if (holds(b, o, stripMarkers(replaceUnits(tt, new Map([[u, v]]))))) drop.add(i);
+    }
+  }
+  return drop.size ? tt.filter((_, i) => !drop.has(i)).join('') : t;
 }
