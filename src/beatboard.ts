@@ -1644,7 +1644,7 @@ export class BeatBoard {
       made++;
     }
     this.changed();
-    this.showNotice(made ? `Vloženo ${made} ${made === 1 ? 'scéna' : made <= 4 ? 'scény' : 'scén'} do scénáře.` : 'Žádná scéna nebyla vložena.');
+    this.showNotice(made === 1 ? 'Do scénáře byla vložena 1 scéna.' : made >= 2 && made <= 4 ? `Do scénáře byly vloženy ${made} scény.` : made ? `Do scénáře bylo vloženo ${made} scén.` : 'Žádná scéna nebyla vložena.');
   }
 
   /** Selects a card from outside the Beat Board (the panel of scenes, D-112). */
