@@ -46,7 +46,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'bpos', 'btype', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', ...CONFLICT_COLLECTIONS] as const;
+const COLLECTIONS = ['beats', 'acts', 'lanes', 'bpos', 'btype', 'bedge', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -119,6 +119,9 @@ export function projectEntries(p: Project): Map<string, string> {
   const { pos, type } = p.beatBoard.canvas ?? {};
   if (pos) for (const [id, v] of Object.entries(pos)) if (ids.has(id)) e.set(`bpos/${id}`, s({ x: v.x, y: v.y }));
   if (type) for (const [id, t] of Object.entries(type)) if (ids.has(id) && t !== DEFAULT_CARD_TYPE) e.set(`btype/${id}`, s({ t }));
+  // Causal links (D-104): only links whose cards exist – deleting a card deletes its links.
+  const links = p.beatBoard.canvas?.links;
+  if (links) for (const [id, l] of Object.entries(links)) if (ids.has(l.f) && (l.t === undefined || ids.has(l.t))) e.set(`bedge/${id}`, s(l));
   for (const n of p.notes) e.set(`notes/${n.id}`, s(n));
   for (const [id, m] of Object.entries(marks)) e.set(`revmarks/${id}`, s(m));
   for (const [id, n] of Object.entries(p.sceneLock.numbers)) e.set(`scenenums/${id}`, s(n));
@@ -366,6 +369,7 @@ export class SyncEngine {
           canvas: {
             pos: Object.fromEntries(items<{ id: string }>('bpos').map(({ id, ...v }) => [id, v])),
             type: Object.fromEntries(items<{ id: string; t?: unknown }>('btype').map((x) => [x.id, x.t])),
+            links: Object.fromEntries(items<{ id: string }>('bedge').map(({ id, ...v }) => [id, v])),
           },
           view: base.beatBoard.view,
         },
@@ -519,14 +523,28 @@ export class SyncEngine {
     const keep = new Set<string>(keepCanvas);
     if (!canvas?.pos) keep.add('bpos');
     if (!canvas?.type) keep.add('btype');
+    if (!canvas?.links) keep.add('bedge');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected
     // section: a missing beat is a deletion, not an unknown (#31). Only records this window has seen
     // (the shadow); a colleague's concurrent write stays.
     const goneBeats = new Set<string>();
-    if (keep.has('bpos') || keep.has('btype')) {
+    if (keep.has('bpos') || keep.has('btype') || keep.has('bedge')) {
       for (const k of this.shadowKV.keys()) if (k.startsWith('beats/') && !cur.has(k)) goneBeats.add(k.slice(6));
+    }
+    /** Links (as seen by this window) of a deleted beat – they go with it, also from a protected section. */
+    const goneLinks = new Set<string>();
+    if (keep.has('bedge') && goneBeats.size) {
+      for (const [k, v] of this.shadowKV) {
+        if (!k.startsWith('bedge/')) continue;
+        try {
+          const l = JSON.parse(v) as { f?: unknown; t?: unknown };
+          if (goneBeats.has(l.f as string) || goneBeats.has(l.t as string)) goneLinks.add(k.slice(6));
+        } catch {
+          /* unreadable: kept */
+        }
+      }
     }
     /** Addresses an item stopped referencing in this push (candidates of phase 2's cleanup). */
     const dropped = new Set<string>();
@@ -561,7 +579,7 @@ export class SyncEngine {
       for (const k of [...this.shadowKV.keys()]) {
         if (cur.has(k)) continue;
         const [col, key] = splitKey(k);
-        if (keep.has(col) && !((col === 'bpos' || col === 'btype') && goneBeats.has(key))) continue;
+        if (keep.has(col) && !((col === 'bpos' || col === 'btype') && goneBeats.has(key)) && !(col === 'bedge' && goneLinks.has(key))) continue;
         this.map(col).delete(key);
         this.shadowKV.delete(k);
         // A split item goes with its references (its images: phase 2's cleanup below).
@@ -810,8 +828,8 @@ export class SyncEngine {
   }
 }
 
-/** Shared collections of the Beat Board canvas (positions, card types). */
-export type CanvasCollection = 'bpos' | 'btype';
+/** Shared collections of the Beat Board canvas (positions, card types, causal links). */
+export type CanvasCollection = 'bpos' | 'btype' | 'bedge';
 
 /**
  * Applies the local change shadow -> local onto the shared text. If a collaborator edited the

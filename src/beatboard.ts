@@ -25,6 +25,7 @@ import { pickImages } from './images';
 import { ask, notify } from './fileio';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries } from './boardhistory';
+import { addLink, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
 import {
   actIndexAt,
   actRanges,
@@ -190,6 +191,13 @@ export class BeatBoard {
       gestureEnded: () => {
         if (this.pendingExternal) this.refreshExternal();
       },
+      focusLink: (linkId) => {
+        const l = shownLinks(this.data).find((x) => x.id === linkId);
+        if (!l) return;
+        this.select({ kind: 'beat', id: l.from });
+        if (this.sheet === 'low') this.setSheet('mid');
+        setTimeout(() => this.inspector.querySelector<HTMLInputElement>(`li[data-link="${CSS.escape(linkId)}"] .bb-link-label`)?.focus(), 0);
+      },
     });
     main.append(this.timelineHost, this.actsHost, this.canvas.el);
     this.attachTimelinePinch();
@@ -285,9 +293,9 @@ export class BeatBoard {
     this.showNotice('Plátno je zatím zamčené – podrobnosti v pruhu nahoře.');
   }
 
-  /** Entries of the canvas (positions, types): frozen while it is locked. */
+  /** Entries of the canvas (positions, types, links): frozen while it is locked. */
   private frozen(): ((key: string) => boolean) | undefined {
-    return this.canvasLock ? (k) => k.startsWith('pos:') || k.startsWith('type:') : undefined;
+    return this.canvasLock ? (k) => k.startsWith('pos:') || k.startsWith('type:') || k.startsWith('link:') : undefined;
   }
 
   /** The data was replaced by collaborators' changes. */
@@ -447,7 +455,7 @@ export class BeatBoard {
     if (this.readOnly || this.asking) return;
     const list = ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b);
     if (!list.length) return;
-    const rich = list.some((b) => b.text.trim() || b.comments.length || b.image || b.sceneId);
+    const rich = list.some((b) => b.text.trim() || b.comments.length || b.image || b.sceneId || hasLinks(this.data, b));
     if (list.length > 1 || rich) {
       const msg =
         list.length > 1
@@ -548,6 +556,20 @@ export class BeatBoard {
         this.renderMain();
       });
       t.append(f);
+    }
+    // Loose ends (D-104): open setups still waiting for their payoff – shown only when there are some.
+    const loose = looseEnds(this.data);
+    if (loose.length) {
+      const le = menuButton(btn('btn bb-loose', `Volné konce (${loose.length})`, 'Přípravy, které zatím nemají vyplacení'));
+      le.addEventListener('click', () => {
+        const r = le.getBoundingClientRect();
+        const items: MenuItem[] = looseEnds(this.data).map((l) => ({
+          label: this.beat(l.from)?.title || 'Bez názvu',
+          action: () => this.jumpToBeat(l.from),
+        }));
+        showContextMenu(r.left, r.bottom + 4, items, { opener: le, label: 'Volné konce' });
+      });
+      t.append(le);
     }
     t.append(h('span', 'spacer'));
     if (this.mode === 'timeline') {
@@ -1428,6 +1450,7 @@ export class BeatBoard {
     }
     if (sceneBtns.childElementCount) sceneRow.append(sceneBtns);
     parts.push(sceneRow);
+    parts.push(this.linksSection(beatId));
 
     // Image
     const imgRow = h('div', 'bb-row');
@@ -1501,6 +1524,115 @@ export class BeatBoard {
       parts.push(actions);
     }
     this.insBody.replaceChildren(...parts);
+  }
+
+  /** Selects a card (its view stays; the canvas brings it into view). */
+  private jumpToBeat(id: string) {
+    const b = this.beat(id);
+    if (!b) return;
+    if (this.laneFilter && b.laneId !== this.laneFilter) this.laneFilter = '';
+    this.select({ kind: 'beat', id });
+    if (this.mode === 'canvas') this.canvas.reveal(id);
+  }
+
+  /** A change of the causal links: like positions, not while the canvas is locked (D-090 (4), D-104). */
+  private editLinks(fn: () => void) {
+    if (this.readOnly) return;
+    if (this.canvasLock) return this.lockedAttempt();
+    this.record();
+    fn();
+    this.changed();
+  }
+
+  /** „Vazby“ of one card (D-104): every link listed with a jump and a removal; new ones by choosing. */
+  private linksSection(beatId: string): HTMLElement {
+    const d = this.data;
+    const ro = this.readOnly;
+    const locked = !!this.canvasLock;
+    const sec = h('section', 'bb-links');
+    sec.setAttribute('aria-label', 'Vazby');
+    sec.append(h('h4', '', 'Vazby'));
+    const name = (id: string | undefined) => (id ? this.beat(id)?.title || 'Bez názvu' : '');
+    const groups = linksOfBeat(d, beatId);
+    const list = (title: string, links: ShownLink[], other: (l: ShownLink) => string | undefined) => {
+      if (!links.length) return;
+      sec.append(h('h5', 'bb-links-title', title));
+      const ul = h('ul', 'bb-links-list');
+      for (const l of links) {
+        const li = h('li', 'bb-link' + (l.kind === 'setup' ? ' setup' : ''));
+        li.dataset.link = l.id;
+        const target = other(l);
+        if (target) {
+          const go = btn('btn small-btn bb-link-go', name(target), 'Přejít na kartičku');
+          go.addEventListener('click', () => this.jumpToBeat(target));
+          li.append(go);
+        } else li.append(h('span', 'bb-link-open', 'zatím bez vyplacení'));
+        const label = h('input', 'bb-field bb-link-label');
+        label.value = l.label;
+        label.maxLength = LINK_LABEL_MAX;
+        label.placeholder = 'Popisek';
+        label.setAttribute('aria-label', `Popisek vazby ${name(target) || 'bez vyplacení'}`);
+        label.disabled = ro || locked;
+        label.addEventListener('change', () => this.editLinks(() => setLinkLabel(this.data, l.id, label.value)));
+        li.append(label);
+        if (timeConflict(d, l)) {
+          li.append(h('p', 'bb-link-warn small', l.kind === 'setup' ? '! Vyplacení je na časové ose dřív než příprava.' : '! Následek je na časové ose dřív než příčina.'));
+        }
+        if (!ro) {
+          const acts = h('div', 'bb-actions');
+          if (target) {
+            const rev = btn('btn small-btn', 'Otočit', 'Otočit směr vazby');
+            rev.disabled = locked;
+            rev.addEventListener('click', () => this.editLinks(() => reverseLink(this.data, l.id)));
+            acts.append(rev);
+          }
+          const rm = btn('btn small-btn', 'Odebrat', 'Odebrat vazbu');
+          rm.disabled = locked;
+          rm.addEventListener('click', () => this.editLinks(() => removeLink(this.data, l.id)));
+          acts.append(rm);
+          li.append(acts);
+        }
+        ul.append(li);
+      }
+      sec.append(ul);
+    };
+    list('Vede k (následek)', groups.leadsTo, (l) => l.to);
+    list('Vychází z (příčina)', groups.comesFrom, (l) => l.from);
+    list('Připravuje (vyplacení)', groups.setsUp, (l) => l.to);
+    list('Vyplácí (přípravu)', groups.paysOff, (l) => l.from);
+    if (!Object.values(groups).some((x) => x.length)) sec.append(h('p', 'muted small', 'Kartička zatím nemá žádné vazby. Na plátně je vytvoříte tažením z úchytu vybrané kartičky.'));
+    if (!ro) {
+      // Adding by choosing – also with the keyboard and a screen reader (D-104).
+      const add = h('div', 'bb-link-add');
+      const kind = h('select', 'bb-field');
+      kind.setAttribute('aria-label', 'Druh nové vazby');
+      kind.append(new Option('Vede k (následek)', 'cause'), new Option('Připravuje (vyplacení)', 'setup'));
+      const to = h('select', 'bb-field');
+      to.setAttribute('aria-label', 'Kartička na druhém konci');
+      const fill = () => {
+        to.replaceChildren(new Option('— vyberte kartičku —', ''));
+        if (kind.value === 'setup') to.append(new Option('(zatím bez vyplacení)', '*'));
+        for (const x of this.data.beats) if (x.id !== beatId) to.append(new Option(x.title || 'Bez názvu', x.id));
+      };
+      fill();
+      kind.addEventListener('change', fill);
+      const ok = btn('btn small-btn', 'Přidat vazbu');
+      kind.disabled = to.disabled = ok.disabled = locked;
+      if (locked) ok.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+      ok.addEventListener('click', () => {
+        if (!to.value) return to.focus();
+        const k = kind.value as LinkKind;
+        const target = to.value === '*' ? undefined : to.value;
+        let made: string | null = null;
+        this.editLinks(() => (made = addLink(this.data, beatId, target, k)));
+        if (this.canvasLock) return;
+        if (!made) this.showNotice('Taková vazba už existuje.');
+        else this.inspector.querySelector<HTMLElement>('.bb-link-add select')?.focus();
+      });
+      add.append(kind, to, ok);
+      sec.append(add);
+    }
+    return sec;
   }
 
   private actInspector(a: StoryAct, close: HTMLElement) {

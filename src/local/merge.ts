@@ -61,7 +61,7 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   noteTags: { name: 'short' },
 };
 /** Whole collections that are positions / derived data – never reported (local). */
-const SILENT_COLS = new Set(['bpos', 'revmarks']);
+const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge']); // bedge: causal links (D-104), a concurrent edit of one link is merged silently
 /** Whole collections whose items are one value (scene numbers, card types) – never merged in parts. */
 const VALUE_COLS = new Set(['scenenums', 'btype']);
 
@@ -443,7 +443,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const merged = a.read(local);
   // A canvas part neither side knows (both saved by a version without the canvas) stays unknown: the
   // merge never turns it into a known but possibly incomplete one (D-090 (5), #31).
-  for (const part of ['pos', 'type'] as const) {
+  for (const part of ['pos', 'type', 'links'] as const) {
     if (!local.beatBoard.canvas?.[part] && !remote.beatBoard.canvas?.[part]) delete merged.beatBoard.canvas[part];
   }
   a.doc.destroy();

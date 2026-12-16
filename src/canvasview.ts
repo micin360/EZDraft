@@ -8,7 +8,7 @@
  *
  * Rendering: the world is one element moved by a CSS transform; cards are kept in a map by id and
  * only the ones in (or near) the view are in the DOM; a card is rebuilt only when what it shows
- * changed. One SVG layer is reserved for the links of stage 2.
+ * changed. One SVG layer under the cards draws the causal links of stage 2 (D-104).
  */
 import { BeatBoardData, CARD_TYPE_LABELS, CARD_TYPES, CardType, CanvasView as ViewState } from './types';
 import { actIndexAt, actRanges, cardTypeOf, fmtMin } from './story';
@@ -55,6 +55,7 @@ import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { getSetting } from './settings';
 import { askSelectLeave, dismissSelectLeave } from './settingsview';
 import { buttonName } from './btnname';
+import { addLink, LINK_KIND_LABELS, LINK_KINDS, linkLine, removeLink, reverseLink, setLinkKind, setLinkTarget, shownLinks, timeConflict, type Box, type LinkKind } from './links';
 
 /** The canvas is locked (D-090 (4)): what it says and the way out it offers. */
 export interface CanvasLockInfo {
@@ -94,6 +95,8 @@ export interface BoardHost {
   showTemplates(anchor: HTMLElement, fallback: HTMLElement): void;
   /** A gesture ended: collaborators' changes waiting meanwhile can be shown now. */
   gestureEnded(): void;
+  /** Edits a link in the inspector (its label field focused, D-104). */
+  focusLink(linkId: string): void;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -177,6 +180,13 @@ export class CanvasView {
   private helpEl!: HTMLElement;
   /** A view change replays the pointer into the gesture (not again from inside that replay). */
   private replaying = false;
+  /** Causal links (D-104): their SVG layer, the selected link, a link being drawn from a card's handle, picking its other card. */
+  private linksEl: SVGSVGElement;
+  private selLink: string | null = null;
+  private linking: { from: string; pointer: number; x0: number; y0: number; moved: boolean } | null = null;
+  private pick: { from: string; link?: string } | null = null;
+  /** The click that follows releasing the handle is not a pick (see linkMove). */
+  private skipClickUntil = 0;
 
   /** A moved card at its preview place: snapped like the stored result (no jump at release); Alt = no grid. */
   private placeMoved(_id: string, el: HTMLElement, p: { x: number; y: number }, m: { dx: number; dy: number; free: boolean }) {
@@ -209,7 +219,8 @@ export class CanvasView {
     this.world = h('div', 'cv-world');
     this.bandsEl = h('div', 'cv-bands');
     this.bandsEl.setAttribute('aria-hidden', 'true');
-    const links = document.createElementNS(SVG_NS, 'svg'); // stage 2: causal links
+    // Causal links (D-104); not for screen readers – the inspector lists every link of a card.
+    const links = (this.linksEl = document.createElementNS(SVG_NS, 'svg'));
     links.setAttribute('class', 'cv-links');
     links.setAttribute('aria-hidden', 'true');
     // Only the cards form the list box (the controls, rulers and hints are outside it).
@@ -275,9 +286,20 @@ export class CanvasView {
       if (this.g.holds(e.pointerId)) this.cancelPointer(e.pointerId);
     });
     this.el.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
+    // A link and the card picked for a link answer the click (their press starts no gesture, see onDown).
+    this.el.addEventListener('click', (e) => this.onLinkClick(e));
     this.el.addEventListener('contextmenu', (e) => {
       if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-lock')) return;
       e.preventDefault();
+      // A right click on a link: the link's menu (D-104).
+      const onLink = (e.target as Element).closest?.('[data-link]');
+      if (onLink && !this.g.active) {
+        const id = onLink.getAttribute('data-link')!;
+        const at = this.local(e);
+        this.selectLink(id);
+        this.linkMenu(id, at.x, at.y);
+        return;
+      }
       // No pointer down (the menu key, Shift+F10, a cancelled touch): the canvas's menu, never a lane's.
       if (!this.g.active) this.downLane = null;
       const p = this.local(e);
@@ -457,6 +479,12 @@ export class CanvasView {
       this.spaceHeld = true;
       return true;
     }
+    if (e.key === 'Escape' && (this.pick || this.linking)) return this.done(e, () => this.endLinking('Propojení zrušeno.'));
+    if (e.key === 'Escape' && this.selLink) return this.done(e, () => this.selectLink(null));
+    if ((e.key === 'Delete' || e.key === 'Backspace') && this.selLink) {
+      const id = this.selLink;
+      return this.done(e, () => this.linkEdit(() => removeLink(this.host.data(), id), 'Vazba smazána.'));
+    }
     if (e.key === 'Escape' && this.g.busy) {
       this.run(this.g.escape());
       return true;
@@ -514,6 +542,7 @@ export class CanvasView {
     const vp = this.vp();
     this.renderBands(l);
     this.renderCards(l, vp);
+    this.renderLinks(l);
     this.applyViewport();
     const ro = this.host.readOnly();
     const lock = ro ? null : this.host.canvasLock();
@@ -700,7 +729,9 @@ export class CanvasView {
       const t = cardTypeOf(d, id);
       const lane = d.lanes.find((x) => x.id === b.laneId);
       const scene = b.sceneId ? sceneLabel.get(b.sceneId) : undefined;
-      const sig = JSON.stringify([b.title, b.text.slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id)]);
+      // The handle to draw a link from: on the one selected card, when links may be changed (D-104).
+      const handle = sel.size === 1 && sel.has(id) && !this.frozen();
+      const sig = JSON.stringify([b.title, b.text.slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id), handle]);
       let node = this.cards.get(id);
       if (!node) {
         const el = h('article', 'cv-card');
@@ -745,8 +776,214 @@ export class CanvasView {
         foot.append(img);
       }
       parts.push(foot);
+      if (handle) {
+        // Pointer only (the keyboard adds links in the inspector): out of the Tab order and the reader's way.
+        const hd = h('span', 'cv-link-handle');
+        hd.setAttribute('aria-hidden', 'true');
+        hd.title = 'Táhněte na jinou kartičku = vazba (klepnutím vyberete kartičku)';
+        parts.push(hd);
+      }
       el.replaceChildren(...parts);
     }
+  }
+
+  /** Box of a card as drawn now (a card being moved: at its preview place). */
+  private boxOfCard(l: Layout, id: string): Box | null {
+    const p = l.pos.get(id);
+    if (!p) return null;
+    const m = this.moving;
+    if (m && m.ids.includes(id)) {
+      const s = (v: number) => (m.free ? Math.round(v) : snapTo(v));
+      return { x: s(p.x + m.dx), y: s(p.y + m.dy), w: CARD_W, h: CARD_H };
+    }
+    return { x: p.x, y: p.y, w: CARD_W, h: CARD_H };
+  }
+
+  /** The causal links (D-104): cause -> effect solid with an arrow, setup -> payoff dashed with a diamond, an open setup a stub with „?“. */
+  private renderLinks(l: Layout | null = this.lay) {
+    if (!l) return;
+    const d = this.host.data();
+    const svg = (tag: string, attrs: Record<string, string>, text?: string) => {
+      const e = document.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+      if (text !== undefined) e.textContent = text;
+      return e;
+    };
+    const defs = svg('defs', {});
+    const arrow = svg('marker', { id: 'cv-mk-arrow', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '9', markerHeight: '9', orient: 'auto-start-reverse', markerUnits: 'userSpaceOnUse' });
+    arrow.append(svg('path', { d: 'M0 0L10 5L0 10z', class: 'cv-mk' }));
+    const diamond = svg('marker', { id: 'cv-mk-diamond', viewBox: '0 0 12 12', refX: '11', refY: '6', markerWidth: '12', markerHeight: '12', orient: 'auto', markerUnits: 'userSpaceOnUse' });
+    diamond.append(svg('path', { d: 'M0 6L6 1L12 6L6 11z', class: 'cv-mk' }));
+    defs.append(arrow, diamond);
+    const out: SVGElement[] = [defs];
+    const byId = new Map(d.beats.map((b) => [b.id, b]));
+    const shown = (id: string) => {
+      const b = byId.get(id);
+      return !!b && this.host.laneVisible(b.laneId);
+    };
+    let selFound = false;
+    for (const k of shownLinks(d)) {
+      if (!shown(k.from) || (k.to !== undefined && !shown(k.to))) continue;
+      const a = this.boxOfCard(l, k.from);
+      const b = k.to !== undefined ? this.boxOfCard(l, k.to) : null;
+      if (!a || (k.to !== undefined && !b)) continue;
+      const ln = linkLine(a, b);
+      const warn = timeConflict(d, k);
+      if (k.id === this.selLink) selFound = true;
+      const g = svg('g', { class: `cv-link ${k.kind}${k.to === undefined ? ' open' : ''}${warn ? ' warn' : ''}${k.id === this.selLink ? ' selected' : ''}`, 'data-link': k.id });
+      const dAttr = `M${ln.x1} ${ln.y1}L${ln.x2} ${ln.y2}`;
+      g.append(svg('path', { d: dAttr, class: 'cv-link-hit' }));
+      const line = svg('path', { d: dAttr, class: 'cv-link-line' });
+      if (k.to !== undefined) line.setAttribute('marker-end', `url(#${k.kind === 'setup' ? 'cv-mk-diamond' : 'cv-mk-arrow'})`);
+      g.append(line);
+      const mx = (ln.x1 + ln.x2) / 2;
+      const my = (ln.y1 + ln.y2) / 2;
+      if (k.to === undefined) g.append(svg('text', { x: String(ln.x2 + 6), y: String(ln.y2 + 5), class: 'cv-link-q' }, '?'));
+      if (warn) {
+        g.append(svg('circle', { cx: String(mx), cy: String(my), r: '9', class: 'cv-link-warn-dot' }));
+        g.append(svg('text', { x: String(mx), y: String(my + 4), class: 'cv-link-warn' }, '!'));
+      }
+      if (k.label) g.append(svg('text', { x: String(mx), y: String(my - (warn ? 14 : 6)), class: 'cv-link-label' }, k.label));
+      const title = svg('title', {}, `${LINK_KIND_LABELS[k.kind]}${k.label ? `: ${k.label}` : ''}${warn ? ' (na časové ose obráceně)' : ''}`);
+      g.append(title);
+      out.push(g);
+    }
+    if (this.selLink && !selFound) this.selLink = null; // removed meanwhile (also by a colleague)
+    out.push(svg('path', { class: 'cv-link-temp', d: '' }));
+    this.linksEl.replaceChildren(...out);
+  }
+
+  // ------------------------------------------------------------------ causal links (D-104)
+
+  /** A change of links: like a move, through the host (undo, save, the canvas lock). */
+  private linkEdit(fn: () => boolean | string | null | void, said?: string) {
+    if (this.frozen()) {
+      if (!this.host.readOnly()) this.host.lockedAttempt();
+      return;
+    }
+    let ok: unknown = true;
+    this.host.mutate(() => {
+      ok = fn();
+    });
+    if (ok === false || ok === null) this.say('Taková vazba už existuje nebo ji nejde vytvořit.');
+    else if (said) this.say(said);
+  }
+
+  private selectLink(id: string | null) {
+    if (this.selLink === id) return;
+    this.selLink = id;
+    this.renderLinks();
+  }
+
+  /** Ends drawing a link / picking its card (Esc, a press elsewhere, done). */
+  private endLinking(said?: string) {
+    this.linking = null;
+    this.pick = null;
+    this.el.classList.remove('is-linking', 'is-picking');
+    const temp = this.linksEl.querySelector('.cv-link-temp');
+    temp?.setAttribute('d', '');
+    if (this.hintEl.dataset.pick) {
+      this.hintEl.hidden = true;
+      delete this.hintEl.dataset.pick;
+    }
+    if (said) this.say(said);
+  }
+
+  /** „Propojit s…“: the next card tapped / clicked is the other end. */
+  private startPick(from: string, link?: string) {
+    if (this.frozen()) return this.host.lockedAttempt();
+    this.endLinking();
+    this.pick = { from, link };
+    this.el.classList.add('is-picking');
+    this.hintEl.textContent = link ? 'Klepněte na kartičku, která přípravu vyplácí. Esc zruší.' : 'Klepněte na kartičku, se kterou ji chcete propojit. Esc zruší.';
+    this.hintEl.dataset.pick = '1';
+    this.hintEl.hidden = false;
+    this.say(this.hintEl.textContent);
+  }
+
+  /** Menu of the kinds of a new link from `from` to `to` (none = only an open setup), at canvas point (x, y). */
+  private kindMenu(from: string, to: string | undefined, x: number, y: number) {
+    const r = this.el.getBoundingClientRect();
+    const items: MenuItem[] = (to === undefined ? (['setup'] as LinkKind[]) : LINK_KINDS).map((k) => ({
+      label: to === undefined ? 'Příprava (zatím bez vyplacení)' : LINK_KIND_LABELS[k],
+      action: () => this.linkEdit(() => addLink(this.host.data(), from, to, k), 'Vazba vytvořena.'),
+    }));
+    showContextMenu(r.left + x, r.top + y, items, { fallbackFocus: this.el, label: 'Druh vazby' });
+  }
+
+  /** Menu of a link: kind, label, direction, payoff, delete. */
+  private linkMenu(id: string, x: number, y: number) {
+    const d = this.host.data();
+    const k = shownLinks(d).find((v) => v.id === id);
+    if (!k) return;
+    const frozen = this.frozen();
+    const r = this.el.getBoundingClientRect();
+    const items: MenuItem[] = LINK_KINDS.map((kind) => ({
+      label: `${k.kind === kind ? '✓ ' : ''}${LINK_KIND_LABELS[kind]}`,
+      disabled: frozen || (kind === 'cause' && k.to === undefined),
+      action: () => this.linkEdit(() => setLinkKind(this.host.data(), id, kind)),
+    }));
+    items.push({ separator: true, label: '' });
+    items.push({ label: 'Popisek…', disabled: this.host.readOnly(), action: () => this.host.focusLink(id) });
+    if (k.to === undefined) items.push({ label: 'Propojit s vyplacením…', disabled: frozen, action: () => this.startPick(k.from, id) });
+    else items.push({ label: 'Otočit směr', disabled: frozen, action: () => this.linkEdit(() => reverseLink(this.host.data(), id)) });
+    items.push({ label: 'Smazat vazbu', hint: 'Delete', danger: true, disabled: frozen, action: () => this.linkEdit(() => removeLink(this.host.data(), id), 'Vazba smazána.') });
+    showContextMenu(r.left + x, r.top + y, items, { fallbackFocus: this.el, label: 'Vazba' });
+  }
+
+  /** A click on a link (select + its menu), or on the card picked as the other end of a new link. */
+  private onLinkClick(e: MouseEvent) {
+    if (performance.now() < this.skipClickUntil) return;
+    const t = e.target as Element;
+    const p = this.local(e);
+    if (this.pick) {
+      const { from, link } = this.pick;
+      const hit = this.hitAt(t);
+      this.endLinking();
+      if (!hit || hit === from) return this.say('Propojení zrušeno.');
+      if (link) this.linkEdit(() => setLinkTarget(this.host.data(), link, hit), 'Příprava propojena s vyplacením.');
+      else this.kindMenu(from, hit, p.x, p.y);
+      return;
+    }
+    const g = t.closest?.('[data-link]');
+    if (!g) return;
+    const id = g.getAttribute('data-link')!;
+    this.selectLink(id);
+    this.linkMenu(id, p.x, p.y);
+  }
+
+  /** Drawing a link from the handle: the line follows the pointer; released on a card = its kinds. */
+  private linkMove(e: PointerEvent, kind: 'move' | 'up') {
+    const k = this.linking!;
+    const p = this.local(e);
+    if (Math.hypot(p.x - k.x0, p.y - k.y0) > 6) k.moved = true;
+    const l = this.lay;
+    const a = l && this.boxOfCard(l, k.from);
+    if (kind === 'move') {
+      if (!a || !k.moved) return;
+      const w = toWorld(this.vp(), p);
+      const ln = linkLine(a, { x: w.x, y: w.y, w: 0, h: 0 });
+      this.linksEl.querySelector('.cv-link-temp')?.setAttribute('d', `M${ln.x1} ${ln.y1}L${w.x} ${w.y}`);
+      return;
+    }
+    try {
+      this.el.releasePointerCapture(e.pointerId);
+    } catch {
+      // not captured
+    }
+    const from = k.from;
+    this.skipClickUntil = performance.now() + 400;
+    if (!k.moved) {
+      // A tap on the handle: pick the other card by tapping it (touch, a shaky hand).
+      this.endLinking();
+      this.startPick(from);
+      return;
+    }
+    const under = document.elementFromPoint(e.clientX, e.clientY);
+    const hit = under && this.el.contains(under) ? this.hitAt(under) : null;
+    this.endLinking();
+    if (hit === from) return this.say('Propojení zrušeno.');
+    this.kindMenu(from, hit ?? undefined, p.x, p.y);
   }
 
   // ------------------------------------------------------------------ input
@@ -841,6 +1078,12 @@ export class CanvasView {
       group('Dotyk', ['Prst na kartičce = přesun, na ploše = posun', 'Dva prsty = posun a přiblížení', 'Dvojité klepnutí do plochy = nová kartička', 'Dlouhý stisk = výběr a menu', '„Vybrat“ = výběr lasem prstem (Esc vypne)']),
       group('Pero', ['Jako myš; dlouhý stisk otevře menu', 'Dlaň u pera se nepočítá']),
       group('Klávesy', ['1 / 2 / 3 = typ kartičky', 'Shift+1 = zobrazit vše, Shift+0 = 100 %', 'Ctrl+= / Ctrl+− = přiblížit / oddálit', 'Šipky = posun vybraných (se Shiftem víc)', 'Tab = další kartička, Enter = upravit, Delete = smazat', 'Esc = zrušit výběr']),
+      group('Vazby', [
+        'Tažení z úchytu vybrané kartičky na jinou kartičku = nová vazba',
+        'Klepnutí na úchyt a pak na kartičku = vazba prstem',
+        'Klepnutí na šipku = menu (druh, popisek, směr, smazání)',
+        'Plná šipka = příčina → následek; čárkovaná s kosočtvercem = příprava → vyplacení; „?“ = příprava bez vyplacení; „!“ = na časové ose obráceně',
+      ]),
       group('Šablony struktury', ['Struktura ▾ v liště nad plátnem: tři akty, Save the Cat, Hrdinova cesta, videohra', 'Na prázdném plátně také tlačítko „Začít ze šablony…“']),
       h('p', 'muted small', 'Táhnete-li kartičku nebo laso k okraji plochy, plátno se samo posune; během tažení posouvá plochu i kolečko.'),
     );
@@ -920,6 +1163,24 @@ export class CanvasView {
     this.hideLaneTip(); // any press – the controls too
     // The empty-state card takes its own presses (over the controls on a very low canvas, D-102).
     if (t.closest('.cv-hud, .cv-help, .cv-empty, .cv-lock-btn') || (!name && t.closest('.cv-ruler'))) return;
+    // Causal links (D-104): picking the other card and a press on a link are clicks (onLinkClick), no gesture.
+    if (this.pick && !this.g.active) return;
+    if (t.closest('[data-link]') && !this.g.active && e.button === 0) return;
+    if (this.selLink) this.selectLink(null);
+    if (t.closest('.cv-link-handle') && !this.g.active && e.button === 0 && !this.frozen()) {
+      const id = this.hitAt(t);
+      if (!id) return;
+      e.preventDefault();
+      const p = this.local(e);
+      this.linking = { from: id, pointer: e.pointerId, x0: p.x, y0: p.y, moved: false };
+      this.el.classList.add('is-linking');
+      try {
+        this.el.setPointerCapture(e.pointerId);
+      } catch {
+        // Synthetic events (tests) have no active pointer.
+      }
+      return;
+    }
     this.hintEl.hidden = true;
     // A gesture on a lane name runs as on the canvas (drags pan / lasso); its tap / long press is the lane's.
     // A pen's barrel button counts as a right click: the canvas menu (D-102).
@@ -943,6 +1204,7 @@ export class CanvasView {
   }
 
   private onPointer(e: PointerEvent, kind: 'move' | 'up') {
+    if (this.linking && this.linking.pointer === e.pointerId) return this.linkMove(e, kind);
     const sample = this.sample(e);
     if (kind === 'move' && this.g.drives(e.pointerId)) this.lastSample = sample;
     const out = kind === 'move' ? this.g.pointerMove(sample, this.env()) : this.g.pointerUp(sample, this.env());
@@ -982,6 +1244,7 @@ export class CanvasView {
 
   /** A pointer the system took away: the gesture is cancelled; none left = no lane gesture either. */
   private cancelPointer(id: number) {
+    if (this.linking?.pointer === id) this.endLinking();
     this.run(this.g.cancel(id));
     if (!this.g.active) this.downLane = null;
   }
@@ -1068,6 +1331,7 @@ export class CanvasView {
             const p = l.pos.get(id);
             if (n && p) this.placeMoved(id, n.el, p, this.moving);
           }
+          this.renderLinks(l); // the links follow the cards
           break;
         }
         case 'move-commit': {
@@ -1153,6 +1417,15 @@ export class CanvasView {
       }
       items.push({ separator: true, label: '' });
       if (ids.length === 1) items.push({ label: 'Upravit v inspektoru', hint: 'Enter', action: () => this.host.focusInspector() });
+      if (ids.length === 1) {
+        // Causal links (D-104); in the inspector also by the keyboard.
+        items.push({ label: 'Propojit s…', disabled: frozen, action: () => this.startPick(hit) });
+        items.push({
+          label: 'Označit jako přípravu',
+          disabled: frozen,
+          action: () => this.linkEdit(() => addLink(this.host.data(), hit, undefined, 'setup'), 'Příprava označena – čeká na vyplacení.'),
+        });
+      }
       if (ids.length > 1) items.push({ label: `Uspořádat ${ids.length} kartiček`, disabled: frozen, action: () => this.arrangeCards() });
       items.push({ label: ids.length > 1 ? `Smazat ${ids.length} kartiček` : 'Smazat kartičku', hint: 'Delete', danger: true, disabled: ro, action: () => this.host.deleteBeats(ids) });
     } else {
