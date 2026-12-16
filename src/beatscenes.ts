@@ -7,7 +7,7 @@
  * when the user gives a card a further scene. The script text is never changed here.
  */
 import type { Beat, BeatBoardData } from './types';
-import { hasOwn, safeKey } from './types';
+import { hasOwn, safeKey, SCENE_LIST_MAX } from './types';
 import type { SceneInfo } from './scenes';
 import { cardTypeOf, sortBeats } from './story';
 
@@ -34,6 +34,8 @@ export function setMoreScenes(b: BeatBoardData, beatId: string, ids: string[]): 
   const beat = b.beats.find((x) => x.id === beatId);
   if (!beat || !safeKey(beatId)) return false;
   const list = [...new Set(ids.filter((id) => id && id !== beat.sceneId))];
+  // Validation keeps no more (the rest would be lost on the next load without a word).
+  if (list.length > SCENE_LIST_MAX) return false;
   if (!list.length) {
     if (b.canvas.scenes && hasOwn(b.canvas.scenes, beatId)) delete b.canvas.scenes[beatId];
     return true;
@@ -47,6 +49,7 @@ export function addMoreScene(b: BeatBoardData, beatId: string, sceneId: string):
   const cur = moreScenes(b, beatId);
   const beat = b.beats.find((x) => x.id === beatId);
   if (!beat || !sceneId || cur.includes(sceneId) || beat.sceneId === sceneId) return false;
+  if (beat.sceneId && cur.length >= SCENE_LIST_MAX) return false;
   // A card without a main scene gets this one as its main scene (the field every view knows).
   if (!beat.sceneId) {
     beat.sceneId = sceneId;

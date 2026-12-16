@@ -894,10 +894,16 @@ function normalizeCanvas(raw: unknown, beats: Beat[]): BeatCanvas {
 /** Further scenes of a card (D-112): distinct ids of scene headings (strings up to 64 characters), at most 50. */
 export function cleanSceneList(v: unknown): string[] {
   if (!Array.isArray(v)) return [];
-  const out: string[] = [];
-  for (const x of v) if (typeof x === 'string' && x && x.length <= 64 && !out.includes(x)) out.push(x);
-  return out.slice(0, 50);
+  const out = new Set<string>();
+  for (const x of v) {
+    if (typeof x === 'string' && x && x.length <= 64) out.add(x);
+    if (out.size >= SCENE_LIST_MAX) break; // a huge list from a collaborator is not walked through
+  }
+  return [...out];
 }
+
+/** At most this many further scenes per card (D-112). */
+export const SCENE_LIST_MAX = 50;
 
 /**
  * A valid causal link or null: both cards exist (an open setup has no `t`), no link to itself, a

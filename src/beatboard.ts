@@ -12,7 +12,7 @@
  * scene in the script", image, discussion), structure templates and undo. Pointer Events throughout,
  * so mouse, pen and touch work the same.
  */
-import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, PageSize, StoryAct, StoryLane } from './types';
+import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, PageSize, SCENE_LIST_MAX, StoryAct, StoryLane } from './types';
 import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
 import { SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type SheetSnap } from './canvas';
 import { getSetting, onSetting, setSetting } from './settings';
@@ -470,7 +470,7 @@ export class BeatBoard {
     if (this.readOnly || this.asking) return;
     const list = ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b);
     if (!list.length) return;
-    const rich = list.some((b) => b.text.trim() || b.comments.length || b.image || b.sceneId || hasLinks(this.data, b));
+    const rich = list.some((b) => b.text.trim() || b.comments.length || b.image || b.sceneId || moreScenes(this.data, b.id).length || hasLinks(this.data, b));
     if (list.length > 1 || rich) {
       const msg =
         list.length > 1
@@ -1591,8 +1591,10 @@ export class BeatBoard {
       add.setAttribute('aria-label', 'Přidat další scénu ke kartičce');
       add.append(new Option('+ Další scéna…', ''));
       for (const s of this.ctx.scenes) if (!have.has(s.id)) add.append(new Option(`${s.label}. ${s.heading}`, s.id));
-      add.disabled = locked || add.options.length <= 1;
+      const full = more.length >= SCENE_LIST_MAX;
+      add.disabled = locked || full || add.options.length <= 1;
       if (locked) add.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+      else if (full) add.title = `Kartička může mít nejvýš ${SCENE_LIST_MAX} dalších scén.`;
       add.addEventListener('change', () => {
         const id = add.value;
         if (!id) return;
@@ -1611,7 +1613,8 @@ export class BeatBoard {
     items.push({ label: `Kartičky typu Scéna bez scény (${cov.cards.length})`, disabled: !cov.cards.length, submenu: cov.cards.length ? cov.cards.map((b) => ({ label: b.title || 'Bez názvu', action: () => this.jumpToBeat(b.id) })) : undefined });
     items.push({ label: `Scény bez kartičky (${cov.scenes.length})`, disabled: !cov.scenes.length, submenu: cov.scenes.length ? cov.scenes.map((s) => ({ label: `${s.label}. ${s.heading}`, action: () => this.ev.openScene(s.id) })) : undefined });
     items.push({ separator: true, label: '' });
-    items.push({ label: `Vytvořit chybějící scény (${cov.cards.length})`, disabled: this.readOnly || !cov.cards.length, action: () => void this.createMissingScenes() });
+    // Not while the canvas is locked (D-090 (4)): the card types and scenes shown may be incomplete.
+    items.push({ label: `Vytvořit chybějící scény (${cov.cards.length})`, disabled: this.readOnly || !!this.canvasLock || !cov.cards.length, hint: this.canvasLock ? 'zamčeno' : undefined, action: () => void this.createMissingScenes() });
     const r = anchor.getBoundingClientRect();
     showContextMenu(r.left, r.bottom + 4, items, { opener: anchor, label: 'Pokrytí scénáře' });
   }
@@ -1622,6 +1625,7 @@ export class BeatBoard {
    */
   private async createMissingScenes() {
     if (this.readOnly || this.asking) return;
+    if (this.canvasLock) return this.lockedAttempt();
     const cards = coverage(this.data, this.ctx.scenes).cards;
     if (!cards.length) return;
     this.asking = true;
@@ -1632,6 +1636,7 @@ export class BeatBoard {
     } finally {
       this.asking = false;
     }
+    if (this.canvasLock) return this.lockedAttempt(); // locked while asking
     this.record();
     let made = 0;
     // In story order: each new scene goes after the scene of the card before it (sceneInsertIndex).

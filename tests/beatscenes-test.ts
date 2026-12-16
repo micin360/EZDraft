@@ -11,7 +11,7 @@ import {
   setMoreScenes,
 } from '../src/beatscenes';
 import { deleteBeats, newBeat, setCardTypes } from '../src/story';
-import { BeatBoardData, cleanSceneList, emptyBoard, newProject, normalizeProject, Project } from '../src/types';
+import { BeatBoardData, cleanSceneList, emptyBoard, newProject, normalizeProject, Project, SCENE_LIST_MAX } from '../src/types';
 import type { SceneInfo } from '../src/scenes';
 import { applyEntries, boardEntries, BoardHistory } from '../src/boardhistory';
 import { SyncEngine, LOCAL_ORIGIN, REMOTE_ORIGIN } from '../src/cloud/engine';
@@ -59,6 +59,17 @@ const beatOf = (b: BeatBoardData, id: string) => b.beats.find((x) => x.id === id
   delete b.canvas.scenes;
   eq('unknown section: reading and removing keep it unknown', [moreScenes(b, A), removeMoreScene(b, A, 's1'), setMoreScenes(b, A, []), b.canvas.scenes], [[], false, true, undefined]);
   eq('unknown section: an addition makes it known', [addMoreScene(b, A, 's7'), b.canvas.scenes], [true, { [A]: ['s7'] }]);
+  // The limit validation keeps: no 51st further scene (it would be lost on the next load).
+  {
+    const { b: q, A: a } = board();
+    addMoreScene(q, a, 'main');
+    for (let i = 0; i < SCENE_LIST_MAX; i++) addMoreScene(q, a, `m${i}`);
+    eq('limit: 50 further scenes, the 51st refused', [addMoreScene(q, a, 'over'), q.canvas.scenes![a].length], [false, SCENE_LIST_MAX]);
+    eq('limit: set with more than 50 refused, the list unchanged', [setMoreScenes(q, a, Array.from({ length: SCENE_LIST_MAX + 1 }, (_, i) => `n${i}`)), q.canvas.scenes![a][0]], [false, 'm0']);
+    const p = newProject();
+    p.beatBoard = q;
+    eq('limit: what is in memory survives a save and load', normalizeProject(JSON.parse(JSON.stringify(p))).beatBoard.canvas.scenes, q.canvas.scenes);
+  }
 
   // Cards of a scene, in story order (C before A when C starts earlier).
   beatOf(b, C).sceneId = 's7';
@@ -118,7 +129,12 @@ const project = (): Project => {
   const n = normalizeProject(JSON.parse(json));
   eq('validation: lists cleaned (repeats, non-strings, empty, too long), empty lists and missing cards dropped', n.beatBoard.canvas.scenes, { [A]: ['s1', 's2'] });
   eq('validation: prototype keys never become entries', [Object.prototype.hasOwnProperty.call(n.beatBoard.canvas.scenes, '__proto__'), Object.prototype.hasOwnProperty.call(n.beatBoard.canvas.scenes, 'constructor')], [false, false]);
-  eq('validation: at most 50 scenes', cleanSceneList(Array.from({ length: 80 }, (_, i) => `s${i}`)).length, 50);
+  eq('validation: at most 50 scenes, the first ones', cleanSceneList(Array.from({ length: 80 }, (_, i) => `s${i}`)), Array.from({ length: 50 }, (_, i) => `s${i}`));
+  eq('validation: repeats do not count towards the limit', cleanSceneList(['a', 'a', ...Array.from({ length: 60 }, (_, i) => `s${i}`)]).length, 50);
+  const huge = Array.from({ length: 200_000 }, (_, i) => `s${i}`);
+  const t0 = Date.now();
+  cleanSceneList(huge);
+  eq('validation: a huge list from a collaborator is cut quickly', Date.now() - t0 < 50, true);
   const none = clone(p) as unknown as { beatBoard: { canvas: Record<string, unknown> } };
   delete none.beatBoard.canvas.scenes;
   eq('validation: a file without the section -> it stays unknown', normalizeProject(JSON.parse(JSON.stringify(none))).beatBoard.canvas.scenes, undefined);
@@ -190,6 +206,18 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bscn').keys()].sort();
   delete (q.beatBoard.canvas as { scenes?: unknown }).scenes;
   fresh.seed(q);
   eq('sync: no entries written for an unknown section', fresh.doc.getMap('bscn').size, 0);
+  // A colleague's entry over the limit: read cut locally, a push writes nothing (the entry stays as it is).
+  const c = new SyncEngine();
+  const p1 = project();
+  c.seed(p1);
+  const A1 = p1.beatBoard.beats[0].id;
+  const long = JSON.stringify({ s: Array.from({ length: 60 }, (_, i) => `x${i}`) });
+  c.doc.getMap<string>('bscn').set(A1, long);
+  const r3 = c.read(clone(p1));
+  let writes = 0;
+  c.doc.on('update', () => writes++);
+  c.pushData(r3);
+  eq('sync: an entry over the limit is read cut, a push leaves it unchanged', [r3.beatBoard.canvas.scenes![A1].length, writes, c.doc.getMap('bscn').get(A1) === long], [50, 0, true]);
 }
 
 // ------------------------------------------------------------------ history (D-057)
@@ -259,6 +287,12 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bscn').keys()].sort();
   };
   eq('merge: no side knows the scenes -> they stay unknown', merge3(old(base), old(base), old(base)).project.beatBoard.canvas.scenes, undefined);
   eq('merge: one side unknown -> the known side kept', merge3(old(base), old(base), r).project.beatBoard.canvas.scenes, { [A]: ['s1', 's3'] });
+  // The local file saved by an older version (no section), the other side changed it -> the change kept;
+  // a card the local side deleted takes its scenes along.
+  eq('merge: local unknown, remote changed -> remote', merge3(base, old(base), r).project.beatBoard.canvas.scenes, { [A]: ['s1', 's3'] });
+  const ld = old(base);
+  deleteBeats(ld.beatBoard, [A]);
+  eq('merge: local unknown and the card deleted -> its scenes gone', merge3(base, ld, r).project.beatBoard.canvas.scenes, {});
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
