@@ -28,25 +28,41 @@ export function olderNoticeText(loc: string): string {
 }
 
 /**
- * Projects an older app saved, told before they were shown (#127): the message waits for its project –
- * shown when that project is the one shown (now, or once it is loaded), never for another one.
+ * Projects an older app saved (#127): the message is said for the project shown now (its location read at
+ * the moment – Save as, a rename or a new file change it without loading), else it waits until that project
+ * is loaded. One message per project at a time; told again after it was closed = said again (a newer save).
  */
 export class OlderPending {
+  /** Told and not closed yet. */
   private locs = new Set<string>();
-  /** The project shown now (its location), null = none / not saved anywhere. */
-  shownLoc: string | null = null;
+  /** The project whose message is in the bar (shown or waiting in the queue), null = none. */
+  private up: string | null = null;
+  constructor(private current: () => string | null) {}
 
-  /** Told for `loc`: true = show it now (its project is shown), else it waits. */
+  /** Told for `loc`: true = show it now (its project is shown and its message isn't up already). */
   told(loc: string): boolean {
-    if (loc === this.shownLoc) return true;
     this.locs.add(loc);
-    return false;
+    if (loc !== this.current() || this.up === loc) return false;
+    this.up = loc;
+    return true;
   }
 
-  /** A project shown: true = its message waited – show it now (once). */
-  shown(loc: string | null): boolean {
-    this.shownLoc = loc;
-    return !!loc && this.locs.delete(loc);
+  /** The bar's messages dropped (another project, or the same one loaded again). */
+  dropped(): void {
+    this.up = null;
+  }
+
+  /** A project loaded (`loc` = where it is now): true = its message waited – show it now. */
+  loaded(loc: string | null): boolean {
+    if (!loc || !this.locs.has(loc) || this.up === loc) return false;
+    this.up = loc;
+    return true;
+  }
+
+  /** Its message closed by the user: said again only when told again. */
+  closed(): void {
+    if (this.up) this.locs.delete(this.up);
+    this.up = null;
   }
 }
 

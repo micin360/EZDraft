@@ -339,7 +339,8 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
     $('#conflicts-panel').hidden = !open;
     if (open && scriptNotes.isOpen) scriptNotes.open(false);
     if (open && breakdown.isOpen) breakdown.open(false);
-    if (open) hideNotice();
+    // The panel covers the bar's message – but not how to update (#127): that stays until closed.
+    if (open && !notices.shown?.update) hideNotice();
     if (!open) {
       conflictMarks.active = null;
       conflictMarks.paint(currentProject());
@@ -360,7 +361,7 @@ $('#notice-close').addEventListener('click', () => hideNotice());
 // How to update (#127): the page of the app's versions – in the system browser on the desktop.
 $('#notice-update').addEventListener('click', () => {
   if (isTauri()) void import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(UPDATE_URL)).catch(() => notify(`Stránku se nepodařilo otevřít: ${UPDATE_URL}`));
-  else window.open(UPDATE_URL, '_blank', 'noopener');
+  else window.open(UPDATE_URL, '_blank', 'noopener,noreferrer');
 });
 // A conflict copy kept in this browser (#115): downloaded right in the click (a browser blocks it later).
 $('#notice-download').addEventListener('click', () => {
@@ -381,7 +382,7 @@ function showNotice(text: string, conflicts: number, copies = 0, download?: Noti
   if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(update ? { update } : {}) }) === 'show') renderNotice(notices.shown!);
 }
 /** An older app saved a project (#127, D-098): said when that project is the one shown. */
-const olderPending = new OlderPending();
+const olderPending = new OlderPending(() => store.locKey);
 const showOlder = (loc: string) => showNotice(olderNoticeText(loc), 0, 0, undefined, true);
 onOlderVersionSaved((loc) => {
   if (olderPending.told(loc)) showOlder(loc);
@@ -407,12 +408,14 @@ function renderNotice(n: Notice) {
 function hideNotice() {
   clearTimeout(noticeTimer);
   $('#notice').hidden = true;
+  if (notices.shown?.update) olderPending.closed();
   const next = notices.close();
   if (next) renderNotice(next);
 }
 /** Another project: the messages of the previous one (shown and waiting) are dropped. */
 function dropNotices() {
   notices.drop();
+  olderPending.dropped();
   clearTimeout(noticeTimer);
   $('#notice').hidden = true;
 }
@@ -1395,9 +1398,12 @@ function loadProject(p: Project) {
   restoredNote = null;
   // Another project: the merge message and the highlighted conflict belong to the previous one.
   dropNotices();
-  // … but an older app's save of this one, told before it was shown, is said now (#127).
-  const loc = store.locKey;
-  if (olderPending.shown(loc)) showOlder(loc!);
+  // … but an older app's save of this one, told before it was shown, is said now (#127) – once its
+  // location is set (a backup or a colleague's project is bound right after it is loaded).
+  setTimeout(() => {
+    const loc = store.locKey;
+    if (olderPending.loaded(loc)) showOlder(loc!);
+  }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
   conflictPanel.discardPending();
