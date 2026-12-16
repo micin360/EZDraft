@@ -9,10 +9,14 @@ export interface Notice {
   copies: number;
   /** A conflict copy kept in this browser: downloaded straight from the click (#115). */
   download?: { name: string; content: string };
+  /** A backup with changes that aren't in its file (#66): opened, downloaded or left for the start page from the bar. */
+  backup?: { id: string; at: number };
+  /** Advice the user must not miss (a backup opened unsaved: save it elsewhere – #66): stays until closed. */
+  stay?: boolean;
 }
 
-/** Stays until closed: conflicts to look at, or a file to download. */
-export const sticky = (n: Notice) => n.conflicts > 0 || !!n.download;
+/** Stays until closed: conflicts to look at, a file to download, or a backup to decide about. */
+export const sticky = (n: Notice) => n.conflicts > 0 || !!n.download || !!n.backup || !!n.stay;
 
 export class NoticeQueue {
   shown: Notice | null = null;
