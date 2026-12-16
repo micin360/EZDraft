@@ -36,6 +36,9 @@ const allowed = [
   'npm test | tail -n +20',
   'git grep -n cssZoomOf src',
   'git log --oneline -- src/styles/narrow.css docs/rozhodnutí.md',
+  // A path-like pattern is only text to look for (#38): grep reads the pipe.
+  'git diff main...HEAD --stat | grep -A 1 node_modules/',
+  'npm test | grep tests/hub-dom',
 ];
 eq('allowed commands', allowed.map((c) => [c, cmd(c)]), allowed.map((c) => [c, 0]));
 
@@ -63,6 +66,8 @@ const blocked = [
   'git grep --open-files-in-pager=sh x',
   'git grep -n x -- ../outside',
   'npm test | grep -A3 x src',
+  'npm test | grep x /etc/passwd',
+  'npm test | grep /x .env.local',
   'git grep -nOecho x src',
   'git grep -nOrm x',
   'git grep --untracked --no-exclude-standard -n x',

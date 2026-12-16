@@ -19,8 +19,12 @@ const ALLOWED = [
   // allowed), checked further below.
   /^git (status|diff|log|show|grep)( [\p{L}\p{N}_./:@^~=,%+-]+)*$/u,
 ];
-/** Filters that may follow a pipe – they read the pipe only: no file operands, no -r / -f / -e. */
-const FILTERS = [/^(head|tail)( -n ?\+?\d+| -\d+)?$/, /^grep( -[EiFvcnwo]+| -[ABC] ?\d+)* ("[^"-][^"]*"|'[^'-][^']*'|[\w.:=+][\w.:=+-]*)$/];
+/**
+ * Filters that may follow a pipe – they read the pipe only: no file operands, no -r / -f / -e. grep's
+ * one operand is its pattern (a second word would be a file), so a path-like pattern such as
+ * `node_modules/` is only text to look for (#38).
+ */
+const FILTERS = [/^(head|tail)( -n ?\+?\d+| -\d+)?$/, /^grep( -[EiFvcnwo]+| -[ABC] ?\d+)* ("[^"-][^"]*"|'[^'-][^']*'|[\w.:=+/][\w.:=+/-]*)$/];
 /**
  * git arguments that write a file, read outside the work tree or ignored files, or run a program:
  * `grep -O` / `--open-files-in-pager` and `grep -f` / `--file` (a file of patterns, also inside joined short options like `-nO…`), `grep --untracked`
