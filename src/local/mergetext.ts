@@ -328,6 +328,10 @@ export interface MarkedOptions {
 function resolve(b: string, l: string, r: string): string | { l: string; r: string } {
   if (l === r || r === b) return l;
   if (l === b) return r;
+  // The same words, white space changed differently (#143): a line break typed on one side is kept –
+  // never dropped unseen for the other's space (the same whichever side merges).
+  const spaced = mergeSpace(l, r);
+  if (spaced !== null) return spaced;
   // A side that only added / dropped markers: the other side's change, the markers kept where they
   // were (before / after it) and never twice.
   const bs = stripMarkers(b);
@@ -382,6 +386,29 @@ function resolve(b: string, l: string, r: string): string | { l: string; r: stri
     if ([...fl].every((h) => fr.has(h))) return r;
   }
   return { l, r };
+}
+
+/**
+ * `l` and `r` with the same tokens apart from white space: each place's white space from the side with
+ * more line breaks there (else the longer, else `l`'s). Otherwise null.
+ */
+function mergeSpace(l: string, r: string): string | null {
+  const ws = (t: string) => /^\s+$/.test(t);
+  const tl = tokens(l);
+  const tr = tokens(r);
+  let i = 0;
+  let j = 0;
+  let out = '';
+  for (;;) {
+    const sl = i < tl.length && ws(tl[i]) ? tl[i++] : '';
+    const sr = j < tr.length && ws(tr[j]) ? tr[j++] : '';
+    const nl = (t: string) => t.split('\n').length;
+    out += nl(sl) !== nl(sr) ? (nl(sl) > nl(sr) ? sl : sr) : sr.length > sl.length ? sr : sl;
+    if (i >= tl.length || j >= tr.length) return i >= tl.length && j >= tr.length ? out : null;
+    if (tl[i] !== tr[j]) return null;
+    out += tl[i++];
+    j++;
+  }
 }
 
 /**

@@ -1384,5 +1384,17 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('#134 fuzz 400: merged again unchanged, no word lost, none twice in the kept text', [bad, lostW, dup, clean > 150], [0, 0, 0, true]);
 }
 
+// #143: the same words typed on both sides, white space different – a line break is never dropped for
+// the other side's space, whichever side merges; different words stay a conflict.
+{
+  const b = 'Petr pak spí. Jana spí.';
+  const x = 'Nové domů jde. Petr pak spí. Jana spí.';
+  const y = 'Nové domů jde.\nPetr pak spí. Jana spí. Pak odejde.';
+  const want = 'Nové domů jde.\nPetr pak spí. Jana spí. Pak odejde.';
+  eq('#143: a line break typed on one side, a space on the other: kept (both orders)', [mergeText(b, x, y), mergeText(b, y, x)], [{ text: want, conflict: false }, { text: want, conflict: false }]);
+  eq('#143: only white space changed on both: the line break wins, the same both ways', [mergeText('A B C', 'A  B C', 'A\nB C').text, mergeText('A B C', 'A\nB C', 'A  B C').text], ['A\nB C', 'A\nB C']);
+  eq('#143: different words still a conflict', mergeText('Jde.', 'Jde domů.', 'Jde\nven.').conflict, true);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
