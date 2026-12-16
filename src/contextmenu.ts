@@ -102,6 +102,7 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
     if (it.hint || it.submenu) {
       const hint = document.createElement('span');
       hint.className = 'ctx-hint';
+      if (it.submenu) hint.setAttribute('aria-hidden', 'true'); // „▸“ is not read out
       hint.textContent = it.submenu ? '▸' : it.hint!;
       b.append(hint);
     }

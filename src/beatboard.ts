@@ -1037,26 +1037,30 @@ export class BeatBoard {
         (x): MenuItem => ({
           label: x.name,
           hint: `${x.acts.length} akty`,
-          action: () => void this.useTemplate(x.id),
+          // From the empty canvas the button is gone once a template is used: the focus goes to
+          // the canvas then (never lost on the page, D-098).
+          action: () => void this.useTemplate(x.id).then((used) => used && fallback?.isConnected && fallback.focus({ preventScroll: true })),
         }),
       ),
       { fallbackFocus: fallback },
     );
   }
 
-  private async useTemplate(id: string) {
+  /** True when the template was applied. */
+  private async useTemplate(id: string): Promise<boolean> {
     const tpl = STRUCTURE_TEMPLATES.find((x) => x.id === id);
-    if (!tpl || this.readOnly) return;
+    if (!tpl || this.readOnly) return false;
     const msg = this.data.beats.length
       ? `Použít šablonu „${tpl.name}“?\n\nAkty se nahradí strukturou šablony a její beaty se přidají do linky „Struktura“. Vaše beaty zůstanou na svých místech.`
       : `Použít šablonu „${tpl.name}“? Akty se nahradí a beaty šablony se přidají do linky „Struktura“.`;
     // The project may have become read-only while the question was open (another window, sharing).
-    if (!(await ask(msg)) || this.readOnly) return;
+    if (!(await ask(msg)) || this.readOnly) return false;
     this.record();
     applyTemplate(this.data, tpl);
     this.setZoomPref(0); // the new structure fits the window
     this.sel = null;
     this.changed();
+    return true;
   }
 
   private deleteSelectedBeat() {

@@ -73,6 +73,12 @@
   justify-content: center;
   gap: 8px;
 }
+@media (max-width: 480px) {
+  .cv-empty-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
 /* Controls above the bottom sheet; hidden when it covers 85 %. */
 .cv-hud {
   bottom: calc(12px + var(--cv-sheet-h, 0px));

@@ -193,7 +193,8 @@ export class ScriptEditor {
    * only the last caret. Focus first – focusing may move the caret.
    */
   restoreSelection(r: Range): boolean {
-    const inside = (n: Node) => n.isConnected && this.root.contains(n);
+    // Inside a block: a range whose blocks were removed collapses onto the root itself.
+    const inside = (n: Node) => n !== this.root && n.isConnected && this.root.contains(n);
     if (!inside(r.startContainer) || !inside(r.endContainer)) return this.restoreCaret();
     if (document.activeElement !== this.root) this.root.focus({ preventScroll: true });
     const sel = window.getSelection();

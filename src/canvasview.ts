@@ -478,6 +478,9 @@ export class CanvasView {
   /** (Re)renders what changed: bands, visible cards, rulers, controls. Cheap when nothing changed. */
   render() {
     if (!this.shown) return;
+    // A focused card removed from the page sends no focusout: the canvas is a Tab stop again (D-098).
+    const f = document.activeElement;
+    this.el.tabIndex = canvasTabIndex(!!f && f !== this.el && this.el.contains(f) && !!(f as HTMLElement).closest('.cv-card'));
     const d = this.host.data();
     const l = (this.lay = layout(d));
     const vp = this.vp();
@@ -507,17 +510,20 @@ export class CanvasView {
       this.emptyEl.replaceChildren(h('p', 'cv-empty-title', ro ? 'Beat Board je prázdný.' : 'Beat Board je zatím prázdný.'));
       // Locked: no card at a place – „+ Beat“ on the timeline still makes one (laid out automatically).
       if (lock) this.emptyEl.append(h('p', 'cv-empty-text', 'Kartičku teď přidáte tlačítkem „+ Beat“ na časové ose.'));
-      else if (!ro) {
-        const acts = emptyActions({ state, readOnly: ro, locked: !!lock });
+      // The buttons: none when read-only or locked (emptyActions, D-068 / D-098).
+      const acts = emptyActions({ state, readOnly: ro, locked: !!lock });
+      if (acts.length) {
         const row = h('div', 'cv-empty-actions');
         if (acts.includes('create')) {
           const make = btn('btn primary cv-empty-btn', 'Vytvořit kartičku', 'Vytvořit první kartičku');
+          make.setAttribute('aria-label', 'Vytvořit kartičku'); // the name = the visible text (WCAG 2.5.3)
           make.addEventListener('click', () => this.createInView());
           row.append(make);
         }
         if (acts.includes('templates')) {
-          // The same menu as „Struktura ▾“ (D-098); the button is gone after a template – focus to the canvas.
+          // The same menu as „Struktura ▾“ (D-098); after a template the button is gone – focus to the canvas.
           const tpl = btn('btn cv-empty-btn', 'Začít ze šablony…', 'Šablony struktury (tři akty, Save the Cat, Hrdinova cesta, videohra)');
+          tpl.setAttribute('aria-label', 'Začít ze šablony…');
           tpl.setAttribute('aria-haspopup', 'menu');
           tpl.addEventListener('click', () => this.host.showTemplates(tpl, this.el));
           row.append(tpl);
@@ -640,7 +646,10 @@ export class CanvasView {
     const sceneLabel = new Map(this.host.scenes().map((s) => [s.id, s.label]));
     const focusId = [...sel].pop() ?? (d.beats.length ? d.beats[0].id : '');
     // Only the cards in view are rendered: the reader gets the place in the whole story (D-098).
-    const pos = storyPositions(d, (id) => this.visibleBeat(id));
+    const pos = storyPositions(d, (id) => {
+      const b = byId.get(id);
+      return !!b && this.host.laneVisible(b.laneId);
+    });
     for (const [id, node] of this.cards) {
       if (!visible.has(id) || !byId.has(id) || !this.host.laneVisible(byId.get(id)!.laneId)) {
         // A focused card scrolled out of view: the keyboard stays with the canvas.
@@ -850,7 +859,9 @@ export class CanvasView {
     this.hintEl.hidden = true;
     if (e.pointerType === 'mouse' && e.button === 2) return; // context menu comes from the DOM event
     this.downAt = performance.now();
-    this.lastSample = null; // never a pointer position of an earlier gesture (D-098)
+    // Never a pointer position of an earlier gesture (D-098) – but a second pointer (a palm next to the
+    // pen, another button) must not take it from the running move / lasso.
+    if (!this.g.busy) this.lastSample = null;
     this.el.focus({ preventScroll: true });
     try {
       this.el.setPointerCapture(e.pointerId);

@@ -2304,7 +2304,9 @@ $('#script').addEventListener('contextmenu', (e) => {
   // „Kopírovat“ copies it and the note dialog returns the focus there. Not after an item on a touch
   // screen: a focused script would pop up the keyboard (the note dialog takes the focus itself).
   const range = sel.getRangeAt(0).cloneRange();
-  const touch = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  // Opened by a finger / pen (long press) – the event's own pointer; older WebViews: the device.
+  const pt = (e as Partial<PointerEvent>).pointerType;
+  const touch = pt ? pt !== 'mouse' : (window.matchMedia?.('(pointer: coarse)').matches ?? false);
   showContextMenu(
     e.clientX,
     e.clientY,

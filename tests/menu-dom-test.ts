@@ -56,8 +56,11 @@ async function main() {
   // Esc / ← in a submenu: only that level, focus on the item that opened it (D-098)
   {
     const op = await open();
+    // Below the menu (the canvas clearing its selection, main.ts closing a panel): bubbling listeners.
     const seen: string[] = [];
-    op.addEventListener('keydown', (e) => seen.push(e.key!));
+    const below = (e: { key?: string }) => (e.key === 'Escape' || e.key === 'Tab') && seen.push(e.key);
+    doc.addEventListener('keydown', below);
+    win.addEventListener('keydown', below);
     key('ArrowDown');
     key('ArrowDown');
     eq('↓↓ -> the second submenu item', active(), 'Exportovat');
@@ -71,6 +74,12 @@ async function main() {
     key('Escape');
     eq('the next Esc closes the menu, focus on the opener (kept over the submenu Esc)', [menus().length, active()], [0, 'opener']);
     eq('Esc never reaches the element under the menu (e.g. the canvas clearing its selection)', seen, []);
+    const opT = await open(fileMenu(), {}, 'opener-tab');
+    key('Tab');
+    eq('nor does Tab', seen, []);
+    opT.remove();
+    doc.removeEventListener('keydown', below);
+    win.removeEventListener('keydown', below);
     op.remove();
   }
 
@@ -78,11 +87,11 @@ async function main() {
   {
     const op = await open();
     key('ArrowDown');
-    key('Enter');
-    eq('Enter on „Uložit jako“: into its submenu', [menus().length, active()], [2, 'Soubor…']);
+    const enter = key('Enter');
+    eq('Enter on „Uložit jako“: into its submenu, no native click after it', [menus().length, active(), enter.defaultPrevented], [2, 'Soubor…', true]);
     key('Escape');
-    key(' ');
-    eq('Space: the same', [menus().length, active()], [2, 'Soubor…']);
+    const space = key(' ');
+    eq('Space: the same', [menus().length, active(), space.defaultPrevented], [2, 'Soubor…', true]);
     closeContextMenu();
     op.remove();
   }
@@ -138,10 +147,11 @@ async function main() {
     key('ArrowRight');
     const e = key('Tab');
     eq('Tab in a submenu: every level closed, focus on the opener, no native Tab out of the menu', [menus().length, active(), e.defaultPrevented], [0, 'opener', true]);
-    await open(fileMenu(), {}, 'opener2');
+    const op2 = await open(fileMenu(), {}, 'opener2');
     key('Tab', true);
     eq('Shift+Tab: the same', [menus().length, active()], [0, 'opener2']);
     op.remove();
+    op2.remove();
   }
 
   // A chosen item: the focus goes back first, then the action runs
@@ -164,12 +174,13 @@ async function main() {
     other.focus();
     dispatch('pointerdown', other);
     eq('a press outside closes, the focus is not moved back', [menus().length, active()], [0, 'other']);
-    await open(fileMenu(), {}, 'opener3');
+    const op3 = await open(fileMenu(), {}, 'opener3');
     dispatch('pointerdown', item('Nový'));
     eq('a press inside the menu keeps it open', menus().length, 1);
     win.fire({ type: 'blur', target: doc.body, defaultPrevented: false, stopped: false, preventDefault() {}, stopPropagation() {} }, null);
     eq('the window losing focus closes it', menus().length, 0);
     op.remove();
+    op3.remove();
     other.remove();
   }
 
