@@ -25,6 +25,8 @@ import { pickImages } from './images';
 import { ask, notify } from './fileio';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
+import { cardsAt, clampTime, keyTime, playheadText, spanAt, timeOfScene } from './playhead';
+import { characterLayer, characters, densityLayer, paceLayer, summary, type HeatCell, type LayerKind } from './heatmap';
 import { actPaces, beatPace, offCardsOfAct, pagesOf, paceIndex, paceOff, paceText, runsOver, scriptTimes, signedMin, type BeatPace, type PaceIndex, type ScriptTimes } from './pacing';
 import { addMoreScene, cardsForScenes, coverage, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
 import { addLink, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
@@ -45,6 +47,7 @@ import {
   resizeAct,
   scriptTimeline,
   setCardTypes,
+  type SceneSpan,
   STRUCTURE_TEMPLATES,
   totalLength,
 } from './story';
@@ -116,6 +119,14 @@ export class BeatBoard {
   private data: BeatBoardData = emptyBoard();
   private ctx: BeatBoardContext = { scenes: [], blocks: [], pageSize: 'a4' };
   private timesCache: ScriptTimes | null = null;
+  /** Playhead of the timeline (#162): a place in story time, never saved; per project until it closes. */
+  private playhead = 0;
+  /** The character of the „Postava“ layer (in this window only). */
+  private layerChar = '';
+  /** The script row of the last timeline render (the playhead reads the scene under it). */
+  private spansCache: SceneSpan[] = [];
+  /** Announces playhead moves that do not come from the focused slider itself. */
+  private phLive!: HTMLElement;
   /** Per render (cards change between renders). */
   private paceCache: PaceIndex | null = null;
   private toolbar: HTMLElement;
@@ -232,10 +243,12 @@ export class BeatBoard {
     this.notice.setAttribute('role', 'status');
     this.notice.setAttribute('aria-live', 'polite');
     this.notice.hidden = true;
+    this.phLive = h('div', 'bb-sr');
+    this.phLive.setAttribute('aria-live', 'polite');
     if (bar) {
       bar.replaceChildren(this.toolbar);
-      host.replaceChildren(body, this.notice);
-    } else host.replaceChildren(this.toolbar, body, this.notice);
+      host.replaceChildren(body, this.notice, this.phLive);
+    } else host.replaceChildren(this.toolbar, body, this.notice, this.phLive);
     host.tabIndex = -1;
 
     this.timelineHost.addEventListener('pointerdown', (e) => this.onTimelineDown(e));
@@ -267,6 +280,8 @@ export class BeatBoard {
     this.data = data;
     this.sel = null;
     this.multi.clear();
+    this.playhead = 0;
+    this.layerChar = '';
     this.history.reset(boardEntries(data));
     this.render();
     if (this.visible && this.mode === 'canvas') this.canvas.show(null);
@@ -456,6 +471,9 @@ export class BeatBoard {
     return this.data.view.mode;
   }
   private select(s: Selection) {
+    // A selected card brings the playhead to its start (#162).
+    const card = s?.kind === 'beat' ? this.beat(s.id) : undefined;
+    if (card && (this.sel?.kind !== 'beat' || this.sel.id !== card.id)) this.setPlayhead(card.start, false);
     this.sel = s;
     this.multi = new Set(s?.kind === 'beat' ? [s.id] : []);
     this.renderInspector();
@@ -635,6 +653,7 @@ export class BeatBoard {
     const cov = menuButton(btn('btn bb-coverage', 'Pokrytí ▾', 'Kartičky bez scény, scény bez kartičky, vytvoření chybějících scén a kartiček'));
     cov.addEventListener('click', () => this.showCoverage(cov));
     t.append(cov);
+    if (this.mode === 'timeline') t.append(this.layerSelect());
     t.append(h('span', 'spacer'));
     if (this.mode === 'timeline') {
       const z = h('div', 'group');
@@ -750,6 +769,20 @@ export class BeatBoard {
       tick.style.left = `${t * z}px`;
       rt.append(tick);
     }
+    // Playhead (#162): the handle in the ruler is the slider; the line runs over the whole timeline.
+    const phFocused = !!(document.activeElement as HTMLElement | null)?.classList.contains('tl-ph');
+    this.playhead = clampTime(this.data, this.playhead);
+    this.spansCache = scriptTimeline(this.ctx.blocks, this.ctx.scenes, this.ctx.pageSize, total);
+    const ph = h('div', 'tl-ph');
+    ph.tabIndex = 0;
+    ph.setAttribute('role', 'slider');
+    ph.setAttribute('aria-label', 'Playhead – místo v příběhu');
+    ph.setAttribute('aria-valuemin', '0');
+    ph.setAttribute('aria-valuemax', String(total));
+    ph.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight PageUp PageDown Home End Enter');
+    ph.title = 'Playhead: táhněte v pravítku, šipky ±0,5 min (Shift ±5), PageUp / PageDown = předchozí / další kartička, Enter = vybrat kartičku';
+    ph.addEventListener('keydown', (e) => this.onPlayheadKey(e));
+    rt.append(ph);
     // Acts
     const actsRow = this.row('tl-acts', h('span', 'tl-head-label', 'Akty'));
     const at = actsRow.querySelector<HTMLElement>('.tl-track')!;
@@ -772,7 +805,13 @@ export class BeatBoard {
       at.append(a);
     }
     top.append(ruler, actsRow);
+    const heat = this.heatRow(step);
+    if (heat) top.append(heat);
+    top.append(this.playheadBar());
     canvas.append(top);
+    const line = h('div', 'tl-ph-line');
+    line.setAttribute('aria-hidden', 'true');
+    canvas.append(line);
 
     const actLines = (track: HTMLElement) => {
       for (const r of ranges.slice(1)) {
@@ -846,7 +885,10 @@ export class BeatBoard {
       s.style.width = `${Math.max(2, span.length * z - 2)}px`;
       s.textContent = span.length * z > 34 ? `${span.scene.label} ${span.scene.location}` : span.scene.label;
       s.title = `${span.scene.label}. ${span.scene.heading}\nve scénáři ${fmtMin(span.realStart)}–${fmtMin(span.realStart + span.realLength)} min (1 strana = 1 min)${linked.has(span.scene.id) ? '\npropojeno s beatem' : ''}`;
-      s.addEventListener('click', () => this.ev.openScene(span.scene.id));
+      s.addEventListener('click', () => {
+        this.setPlayhead(span.start, true);
+        this.ev.openScene(span.scene.id);
+      });
       st.append(s);
     }
     canvas.append(scriptRow);
@@ -869,6 +911,208 @@ export class BeatBoard {
       sc.scrollLeft = keep.l;
       sc.scrollTop = keep.t;
     }
+    this.updatePlayhead();
+    if (phFocused) sc.querySelector<HTMLElement>('.tl-ph')?.focus({ preventScroll: true });
+  }
+
+  // ------------------------------------------------------------------ playhead and layer (#162)
+
+  /** Puts the playhead in the editor's scene (the Beat Board opens / comes back: main.ts). */
+  followScene(sceneId: string | undefined) {
+    if (!sceneId) return;
+    const t = timeOfScene(scriptTimeline(this.ctx.blocks, this.ctx.scenes, this.ctx.pageSize, totalLength(this.data)), sceneId);
+    if (t !== null) this.setPlayhead(t, false);
+  }
+
+  /** Moves the playhead; `announce` = tell screen readers (moves not made on the focused slider). */
+  private setPlayhead(t: number, announce: boolean) {
+    this.playhead = clampTime(this.data, t);
+    this.updatePlayhead();
+    if (announce) this.announcePlayhead();
+  }
+
+  private announcePlayhead() {
+    const t = this.playhead;
+    this.phLive.textContent = `Playhead: ${playheadText(this.data, t, spanAt(this.spansCache, t), cardsAt(this.data, t))}`;
+  }
+
+  /** Line, handle, readout and the cards under the playhead – without rendering the timeline again. */
+  private updatePlayhead() {
+    const sc = this.scroll;
+    if (!sc || this.mode !== 'timeline') return;
+    const z = this.zoom();
+    const t = this.playhead;
+    const span = spanAt(this.spansCache, t);
+    const under = cardsAt(this.data, t);
+    const text = playheadText(this.data, t, span, under);
+    const ph = sc.querySelector<HTMLElement>('.tl-ph');
+    if (ph) {
+      ph.style.left = `${t * z}px`;
+      ph.setAttribute('aria-valuenow', String(t));
+      ph.setAttribute('aria-valuetext', text);
+    }
+    const line = sc.querySelector<HTMLElement>('.tl-ph-line');
+    if (line) line.style.left = `${HEAD_W + t * z}px`;
+    const read = sc.querySelector<HTMLElement>('.tl-ph-text');
+    if (read) read.textContent = text;
+    const open = sc.querySelector<HTMLButtonElement>('.tl-ph-open');
+    if (open) {
+      open.disabled = !span;
+      open.title = span ? `Otevřít scénu ${span.scene.label}. ${span.scene.heading} v editoru` : 'Na tomto místě není žádná scéna scénáře';
+    }
+    const pick = sc.querySelector<HTMLButtonElement>('.tl-ph-pick');
+    if (pick) {
+      pick.disabled = !under.length;
+      pick.title = under.length ? `Vybrat kartičku „${under[0].title || 'Bez názvu'}“` : 'Pod playheadem není žádná kartička';
+    }
+    const ids = new Set(under.map((x) => x.id));
+    for (const el of sc.querySelectorAll<HTMLElement>('.tl-beat')) el.classList.toggle('at-ph', ids.has(el.dataset.beat!));
+  }
+
+  /** The readout under the acts: where the playhead is, and what to do there. */
+  private playheadBar(): HTMLElement {
+    const row = this.row('tl-phbar', h('span', 'tl-head-label', 'Playhead'));
+    const track = row.querySelector<HTMLElement>('.tl-track')!;
+    const read = h('div', 'tl-ph-read');
+    const text = h('span', 'tl-ph-text');
+    const open = btn('btn small-btn tl-ph-open', 'Otevřít scénu');
+    open.addEventListener('click', () => {
+      const span = spanAt(this.spansCache, this.playhead);
+      if (span) this.ev.openScene(span.scene.id);
+    });
+    const pick = btn('btn small-btn tl-ph-pick', 'Vybrat kartičku');
+    pick.addEventListener('click', () => this.pickAtPlayhead());
+    read.append(text, open, pick);
+    track.append(read);
+    return row;
+  }
+
+  private pickAtPlayhead() {
+    const first = cardsAt(this.data, this.playhead)[0];
+    if (first) this.select({ kind: 'beat', id: first.id });
+  }
+
+  private onPlayheadKey(e: KeyboardEvent) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      this.pickAtPlayhead();
+      return;
+    }
+    const t = keyTime(this.data, this.playhead, e.key, e.shiftKey);
+    if (t === null || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.preventDefault();
+    e.stopPropagation();
+    // The focused slider tells screen readers itself (aria-valuetext) – no second announcement.
+    this.setPlayhead(t, false);
+    this.revealPlayhead();
+  }
+
+  /** Scrolls the timeline so the playhead stays in view. */
+  private revealPlayhead() {
+    const sc = this.scroll;
+    if (!sc) return;
+    const x = HEAD_W + this.playhead * this.zoom();
+    const left = sc.scrollLeft + HEAD_W + 24;
+    const right = sc.scrollLeft + sc.clientWidth - 24;
+    if (x < left) sc.scrollLeft = Math.max(0, x - HEAD_W - 24);
+    else if (x > right) sc.scrollLeft = x - sc.clientWidth + 24;
+  }
+
+  /** Click / drag in the ruler (mouse, pen, touch) moves the playhead. */
+  private onRulerDown(e: PointerEvent) {
+    e.preventDefault();
+    const at = (ev: PointerEvent) => this.setPlayhead(Math.round(this.timeAt(ev.clientX) * 10) / 10, false);
+    at(e);
+    this.scroll?.querySelector<HTMLElement>('.tl-ph')?.focus({ preventScroll: true });
+    const move = (ev: PointerEvent) => at(ev);
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      this.announcePlayhead();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  }
+
+  /** „Vrstva“ in the timeline toolbar: none / density / a character / pace (device preference, #162). */
+  private layerSelect(): HTMLSelectElement {
+    const sel = h('select', 'bb-field bb-layer');
+    sel.setAttribute('aria-label', 'Vrstva na časové ose');
+    sel.title = 'Barevná vrstva pod akty: kde je děj hustý, kde je postava, kde se scénář liší od plánu';
+    const kind = getSetting('timelineLayer');
+    const chars = characters(this.ctx.scenes);
+    const cur = kind === 'character' ? this.layerCharacter(chars) : '';
+    sel.append(new Option('Vrstva: žádná', 'none', false, kind === 'none'), new Option('Vrstva: hustota děje', 'density', false, kind === 'density'), new Option('Vrstva: odchylka tempa', 'pace', false, kind === 'pace'));
+    if (chars.length) {
+      const g = document.createElement('optgroup');
+      g.label = 'Vrstva: postava';
+      for (const c of chars) g.append(new Option(`Postava: ${c}`, `character:${c}`, false, kind === 'character' && c === cur));
+      sel.append(g);
+    }
+    sel.addEventListener('change', () => {
+      const v = sel.value;
+      if (v.startsWith('character:')) {
+        this.layerChar = v.slice('character:'.length);
+        setSetting('timelineLayer', 'character');
+      } else setSetting('timelineLayer', v as LayerKind);
+      this.renderMain();
+    });
+    return sel;
+  }
+
+  /** The character of the layer: the chosen one while they are in the script, else the one in most scenes. */
+  private layerCharacter(chars: readonly string[]): string {
+    if (!chars.includes(this.layerChar)) this.layerChar = chars[0] ?? '';
+    return this.layerChar;
+  }
+
+  /** The layer row under the acts, or null when none is on. Windows follow the ruler's steps. */
+  private heatRow(step: number): HTMLElement | null {
+    const kind = getSetting('timelineLayer');
+    if (kind === 'none') return null;
+    let cells: HeatCell[];
+    let what: string;
+    if (kind === 'density') {
+      cells = densityLayer(this.data, step);
+      what = 'Hustota děje';
+    } else if (kind === 'pace') {
+      cells = paceLayer(this.data, step, this.times());
+      what = 'Odchylka tempa';
+    } else {
+      const name = this.layerCharacter(characters(this.ctx.scenes));
+      if (!name) {
+        cells = [];
+        what = 'Postava';
+      } else {
+        cells = characterLayer(this.data, step, this.spansCache, name);
+        what = `Postava ${name}`;
+      }
+    }
+    const head = h('span', 'tl-head-label', 'Vrstva');
+    head.append(h('span', 'tl-heat-what', what));
+    const row = this.row('tl-heat', head);
+    const track = row.querySelector<HTMLElement>('.tl-track')!;
+    track.setAttribute('role', 'img');
+    track.setAttribute('aria-label', kind === 'character' && !cells.length ? 'Postava: ve scénáři zatím nikdo nemluví.' : summary(cells, what));
+    const z = this.zoom();
+    for (const c of cells) {
+      const cell = h('div', 'tl-heat-cell');
+      cell.style.left = `${c.start * z}px`;
+      cell.style.width = `${Math.max(1, (c.end - c.start) * z - 1)}px`;
+      cell.title = `${fmtMin(c.start)}–${fmtMin(c.end)} min: ${c.text}`;
+      if (c.strength > 0) {
+        const bar = h('span', 'tl-heat-bar');
+        // Strength = height and depth of one colour (never colour alone).
+        bar.style.height = `${Math.round(4 + c.strength * 18)}px`;
+        bar.style.opacity = String(Math.round((0.3 + 0.7 * c.strength) * 100) / 100);
+        cell.append(bar);
+      }
+      track.append(cell);
+    }
+    return row;
   }
 
   /** Timeline row: sticky head + track. */
@@ -927,6 +1171,9 @@ export class BeatBoard {
   private onTimelineDown(e: PointerEvent) {
     if (e.button !== 0) return;
     const t = e.target as HTMLElement;
+    if (t.closest('.tl-ruler .tl-track')) return this.onRulerDown(e);
+    // The playhead readout's buttons (a re-render here would swallow their click).
+    if (t.closest('.tl-ph-read')) return;
     const laneHead = t.closest<HTMLElement>('[data-lane-head]');
     if (laneHead) {
       this.select({ kind: 'lane', id: laneHead.dataset.laneHead! });

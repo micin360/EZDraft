@@ -35,6 +35,12 @@
   min-width: 120px;
   min-height: var(--ctl-h);
 }
+.bb-toolbar .bb-layer {
+  width: auto;
+  flex: 0 1 200px;
+  min-width: 140px;
+  min-height: var(--ctl-h);
+}
 .bb-body {
   flex: 1;
   min-height: 0;
@@ -730,4 +736,102 @@
 }
 .ab-foot > .bb-pace {
   margin-left: auto;
+}
+
+/* Playhead (#162): a handle in the ruler (the slider) and a line over the whole timeline. */
+.tl-ruler .tl-track {
+  cursor: col-resize;
+  touch-action: none; /* dragging the playhead with a finger or a pen */
+}
+.tl-ph {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 14px;
+  margin-left: -7px;
+  cursor: ew-resize;
+}
+.tl-ph::before {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 2px;
+  border-style: solid;
+  border-width: 10px 6px 0;
+  border-color: var(--accent) transparent transparent;
+}
+.tl-ph:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+@media (pointer: coarse) {
+  .tl-ph {
+    width: var(--touch); /* D-089 */
+    margin-left: calc(var(--touch) / -2);
+  }
+  .tl-ph::before {
+    left: calc(var(--touch) / 2 - 6px);
+  }
+}
+.tl-ph-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 0;
+  border-left: 2px solid var(--accent);
+  pointer-events: none;
+}
+.tl-beat.at-ph {
+  outline: 2px dashed var(--accent);
+  outline-offset: 1px;
+}
+.tl-phbar {
+  min-height: 34px;
+}
+.tl-ph-read {
+  position: sticky;
+  left: 150px;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100vw - 200px);
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.tl-ph-text {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Layer (heat map) under the acts (#162): strength = height and depth of one colour. */
+.tl-heat {
+  min-height: 30px;
+}
+.tl-heat-what {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 130px;
+}
+.tl-heat-cell {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  display: flex;
+  align-items: flex-end;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--bb-line);
+}
+.tl-heat-bar {
+  flex: 1;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
 }

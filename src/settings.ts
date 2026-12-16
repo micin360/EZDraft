@@ -50,6 +50,8 @@ const DEFS = {
    * -1 = never set on this device (the value a project carries applies until the first change).
    */
   timelineZoom: { key: 'aidraft.zoom.timeline', def: -1, parse: parseTimelineZoom, write: (v: number) => String(v) } as Def<number>,
+  /** The layer under the acts of the Beat Board timeline (#162): a device preference. */
+  timelineLayer: { key: 'aidraft.timeline.layer', def: 'none', parse: oneOf<'none' | 'density' | 'character' | 'pace'>('none', 'density', 'character', 'pace'), write: (v: 'none' | 'density' | 'character' | 'pace') => v } as Def<'none' | 'density' | 'character' | 'pace'>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,

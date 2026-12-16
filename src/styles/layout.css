@@ -184,6 +184,10 @@
   flex: none;
   width: 180px;
 }
+#context-bar .ctx-slot .bb-layer {
+  flex: none;
+  width: 200px;
+}
 /* Bible tabs inside the bar: the kind colour underlines the selected one. */
 #context-bar .ctx-slot .bible-tab {
   align-self: stretch;
