@@ -161,6 +161,8 @@ export class CanvasView {
   /** When the last press on the canvas started. */
   private downAt = -Infinity;
   private helpBtn!: HTMLButtonElement;
+  /** „Více ▾“ – on a phone „Uspořádat“ and the help move into its menu (#136). */
+  private moreBtn!: HTMLButtonElement;
   private helpEl!: HTMLElement;
   /** A view change replays the pointer into the gesture (not again from inside that replay). */
   private replaying = false;
@@ -242,7 +244,12 @@ export class CanvasView {
     this.helpBtn.setAttribute('aria-expanded', 'false');
     this.helpBtn.setAttribute('aria-controls', 'cv-help');
     this.helpBtn.addEventListener('click', () => this.toggleHelp());
-    this.hud.append(out, this.zoomLabel, inn, fit, this.selectBtn, this.arrangeBtn, this.helpBtn);
+    // On a phone (≤ 480 px, CSS) the rarer „Uspořádat“ and „?“ go into „Více ▾“; „Vybrat“ stays (#136).
+    this.arrangeBtn.classList.add('cv-wide');
+    this.helpBtn.classList.add('cv-wide');
+    this.moreBtn = btn('btn cv-more', 'Více ▾', 'Další ovládání plátna: uspořádat, nápověda');
+    this.moreBtn.addEventListener('click', () => this.showMore());
+    this.hud.append(out, this.zoomLabel, inn, fit, this.selectBtn, this.arrangeBtn, this.helpBtn, this.moreBtn);
     this.helpEl = this.buildHelp();
 
     this.el.append(this.world, this.rulerTop, this.rulerLeft, this.lassoEl, this.hintEl, this.lockEl, this.emptyEl, this.hud, this.helpEl, this.live);
@@ -845,7 +852,17 @@ export class CanvasView {
     this.helpEl.hidden = !open;
     this.helpBtn.setAttribute('aria-expanded', String(open));
     if (open) this.helpEl.querySelector<HTMLElement>('.btn.icon')?.focus();
-    else if (refocus && this.helpEl.contains(document.activeElement)) this.helpBtn.focus();
+    // Back to „?“ – or to „Více ▾“ on a phone, where „?“ is not shown (#136).
+    else if (refocus && this.helpEl.contains(document.activeElement)) (this.helpBtn.getClientRects().length ? this.helpBtn : this.moreBtn).focus();
+  }
+
+  /** „Více ▾“ (#136): the controls that do not fit on a phone, as a menu of the button. */
+  private showMore() {
+    const r = this.moreBtn.getBoundingClientRect();
+    const items: MenuItem[] = [];
+    if (!this.arrangeBtn.hidden) items.push({ label: 'Uspořádat', disabled: this.arrangeBtn.disabled, action: () => this.arrangeCards() });
+    items.push({ label: 'Nápověda k ovládání plátna', action: () => this.toggleHelp(true) });
+    showContextMenu(r.left, r.bottom + 4, items, { opener: this.moreBtn });
   }
 
   /** „Vytvořit kartičku“ (empty canvas): a card in the middle of what is visible, then edited (D-068). */

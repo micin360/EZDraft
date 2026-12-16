@@ -49,12 +49,20 @@
 .cv-help li {
   margin: 2px 0;
 }
-/* Empty canvas: a card with the button; the area around it still takes double clicks / lassos. */
+/* Empty canvas: a card with the button; the area around it still takes double clicks / lassos.
+   Centred in the free area – right of the ruler, above the controls however many rows (#136). */
 .cv-empty {
-  top: calc((100% - var(--cv-sheet-h, 0px)) * 0.4);
+  --cv-free-b: calc(var(--cv-sheet-h, 0px) + var(--cv-hud-h, 54px) + 24px);
+  left: calc(var(--cv-ruler-w) + (100% - var(--cv-ruler-w)) / 2);
+  top: calc(var(--cv-ruler-h) + (100% - var(--cv-ruler-h) - var(--cv-free-b)) / 2);
+  transform: translate(-50%, -50%);
   pointer-events: none;
   padding: 16px 20px;
-  max-width: min(380px, 86%);
+  /* A set width: centred by a shift, the card would otherwise shrink to the space right of its left edge. */
+  width: min(380px, calc(100% - var(--cv-ruler-w) - 24px));
+  max-height: calc(100% - var(--cv-ruler-h) - var(--cv-free-b));
+  overflow: auto;
+  box-sizing: border-box;
 }
 .cv-empty .btn {
   pointer-events: auto;

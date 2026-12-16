@@ -312,9 +312,6 @@
 .cv-hint {
   top: calc(var(--cv-ruler-h) + 12px);
 }
-.cv-empty {
-  top: 40%;
-}
 /* Locked canvas (D-090 (4)): a bar at the top, the reason in words (never colour alone) + a way out. */
 .cv-lock {
   position: absolute;
@@ -356,6 +353,28 @@
   height: 1px;
   overflow: hidden;
   clip: rect(0 0 0 0);
+}
+/* „Více ▾“ only on a phone (#136). */
+.cv-hud .cv-more {
+  display: none;
+}
+@media (max-width: 480px) {
+  /* A phone: a narrow lane ruler with vertical names, „Uspořádat“ and „?“ under „Více ▾“ (#136). */
+  .bb,
+  .views.split .cv,
+  .bb.has-inspector .cv {
+    --cv-ruler-w: 44px;
+  }
+  .cv-ruler-left .cv-rlabel {
+    writing-mode: vertical-rl;
+    padding: 6px 4px 6px 2px;
+  }
+  .cv-hud .cv-wide {
+    display: none;
+  }
+  .cv-hud .cv-more {
+    display: inline-flex;
+  }
 }
 @media (pointer: coarse) {
   .cv-hud .btn {
