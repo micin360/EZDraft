@@ -127,6 +127,11 @@ export type LockState = 'none' | 'own' | 'handing' | 'elsewhere' | 'free' | 'tak
 /** Why a read-only window refuses a change. */
 export const LOCKED_MSG = 'Projekt se upravuje v jiném okně – nejdřív převezměte úpravy.';
 /** Why the open project's own work was kept as a copy (#128). */
+/** Why the unsaved work of a window whose editing was forced away is kept as a copy (#53). */
+export const LOST_COPY_WHY = 'Úpravy převzalo jiné okno, takže se vaše poslední změny do projektu neuložily.';
+const LOST_UNSAVED = 'úpravy převzalo jiné okno a vaše neuložené změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako';
+/** The device row with a Drive project's lock generation (#53): a forced take-over writes a new one. */
+export const lockGenKey = (key: string) => `lockgen:${key}`;
 export const NEWER_COPY_WHY = 'Soubor projektu mezitím uložila novější verze EZDraftu, takže se do něj vaše verze nezapsala.';
 /** A newer EZDraft wrote the project (#128): read-only here. */
 export const NEWER_MSG = 'Projekt uložila novější verze EZDraftu – tady ho jde jen číst. Aktualizujte EZDraft.';
@@ -1296,7 +1301,10 @@ export class ProjectStore {
   /** The window that edited the project left – editing can continue here (D-071). */
   private lockFree = false;
   /** Why this window is read-only: the project was edited elsewhere when opened, or editing was taken over. */
-  lockNote: 'opened' | 'handed' = 'opened';
+  /** 'lost': another window forced editing away (#53); `lostCopy` says what became of the unsaved work here. */
+  lockNote: 'opened' | 'handed' | 'lost' = 'opened';
+  /** After a forced take-over (#53): the unsaved work kept as a conflict copy, nothing unsaved, or not kept. */
+  lostCopy: 'copy' | 'none' | 'failed' = 'none';
   /** The shown project was loaded while holding its lock (only then may it be written, D-071). */
   private loadedOwn = false;
   /** Openings of a Drive project running in this window (a newer one keeps the lock of an overtaken one). */
@@ -1323,6 +1331,19 @@ export class ProjectStore {
       (key) => this.handOver(key),
       (key) => this.handedOver(key),
       (key) => this.lockTaken(key),
+    );
+    // Forced take-over (#53): the lock generation lives in the device's storage, checked by every write.
+    this.locks?.setGenStore(
+      {
+        read: async (k) => {
+          const c = (await db.docs.get(lockGenKey(k)))?.content;
+          return typeof c === 'string' ? c : null;
+        },
+        write: async (k, gen) => {
+          await db.docs.put({ key: lockGenKey(k), content: gen, updatedAt: Date.now() });
+        },
+      },
+      (key) => void this.lockLost(key),
     );
     this.locks?.setMoved((key, to) => void this.localMoved(key, to));
     this.locks?.setDropped((key) => void this.droppedElsewhere(key));
@@ -1499,6 +1520,80 @@ export class ProjectStore {
     } else this.watchLock();
     this.lockChanged();
     return r;
+  }
+
+  /** Editing can be forced over from a window that doesn't answer (#53). */
+  get canForce(): boolean {
+    return !!this.locks?.canForce && !!this.driveKey;
+  }
+
+  /**
+   * Forces editing of the open Drive project over from a window that doesn't answer (#53, confirmed by
+   * the user): that window's writes are refused from now on. Ok = the project must be loaded again (as
+   * after `takeOver`).
+   */
+  async forceTakeOver(): Promise<{ ok: true } | { ok: false; why: string }> {
+    const k = this.driveKey;
+    if (!this.locks || !k) return { ok: true };
+    const r = await this.locks.forceTakeOver(k);
+    if (this.driveKey !== k) {
+      if (r.ok) this.locks.release(k);
+      return { ok: false, why: 'Mezitím se otevřel jiný projekt.' };
+    }
+    if (r.ok) {
+      this.lockFree = false;
+      this.lockNote = 'opened';
+    } else this.watchLock();
+    this.lockChanged();
+    return r;
+  }
+
+  /**
+   * The lock generation is still the one this window saw when it took the lock (#53) – checked in the
+   * transaction of a write. False = another window forced editing away: nothing is written.
+   */
+  private async genOk(loc: Location): Promise<boolean> {
+    if (!this.locks || loc.kind !== 'drive') return true;
+    const k = `drive:${loc.fileId}`;
+    const mine = this.locks.genOf(k);
+    if (mine === undefined) return true; // never learned here: as before
+    const now = (await db.docs.get(lockGenKey(k)))?.content;
+    return (typeof now === 'string' ? now : null) === mine;
+  }
+
+  /**
+   * Another window forced editing of `key` away (#53 – the lock was stolen, or a write found a newer lock
+   * generation): read-only from now on, nothing more is saved here; what was typed and not saved is kept
+   * as a conflict copy (the device's copies, D-097), else the window keeps it and asks for Save as.
+   */
+  private async lockLost(key: string) {
+    if (this.driveKey !== key || (this.lockNote === 'lost' && !this.loadedOwn)) return;
+    clearTimeout(this.timer);
+    this.timer = 0;
+    if (this.locks?.holds(key)) this.locks.release(key);
+    this.loadedOwn = false;
+    this.handing = false;
+    this.lockFree = false;
+    this.lockNote = 'lost';
+    this.lostCopy = 'none';
+    this.lockChanged();
+    // A save running now is refused (the generation): it leaves the work pending – kept by the copy.
+    if (this.saving) await this.saving.catch(() => false);
+    if (this.driveKey !== key) return;
+    if (this.pending) {
+      const kept = this.host.saveConflictCopy ? await this.host.saveConflictCopy(this.host.project(), LOST_COPY_WHY).catch(() => false) : false;
+      if (this.driveKey !== key) return;
+      const ok = kept === true || (typeof kept === 'object' && 'name' in kept);
+      this.lostCopy = ok ? 'copy' : 'failed';
+      if (ok) {
+        this.pending = false;
+        this.error = null;
+      } else this.error = LOST_UNSAVED;
+    }
+    this.watchLock();
+    this.lockChanged();
+    // Its live session ends (as after handing editing over).
+    await this.host.afterHandOver?.().catch(() => undefined);
   }
 
   /** Gives the lock of `fileId` up when it is held but its content not loaded (taking over ended without loading). */
@@ -1714,7 +1809,10 @@ export class ProjectStore {
           // Local first: the newest content is in the device (opens offline), marked as not queued yet –
           // written only when no merge was recorded since the content was taken (checked in the same
           // transaction, D-096): a crash before it is queued can't bring content without the merge back.
-          let refused = (await this.writeCopy(loc, uid, content, known)) === 'refused';
+          const wrote = await this.writeCopy(loc, uid, content, known);
+          // Another window forced editing away (#53): nothing written – the work is kept as a copy.
+          let lost = wrote === 'lost';
+          let refused = wrote === 'refused' || lost;
           // In the device copy: this window's own content, known even when the outbox write fails (and it is queued later).
           if (!refused) this.know(loc.fileId, uid, content);
           // … and goes to Drive through the outbox (retried until delivered). Not stored there =
@@ -1722,10 +1820,19 @@ export class ProjectStore {
           const stored =
             !refused &&
             (await this.queue.enqueue('drive-save', loc.fileId, content, true, uid, async () => {
+              // In the same transaction (#53): the device copy written before stays as it is (the new holder takes it as a leftover).
+              if (!(await this.genOk(loc))) {
+                lost = refused = true;
+                return false;
+              }
               if (await this.mayQueue(loc, uid, content, known)) return true;
               refused = true;
               return false;
             }));
+          if (lost) {
+            if (this.loc === loc) void this.lockLost(`drive:${loc.fileId}`);
+            return false;
+          }
           if (refused) {
             // A merge was recorded (or the project detached) since this content was taken: saved again
             // shortly with what is shown then – never queued over the merge (D-037 K0, D-096).
@@ -1922,11 +2029,13 @@ export class ProjectStore {
   }
 
   /** The device copy of a Drive save, marked as not queued – only when the save may go on (one transaction, D-096). */
-  private async writeCopy(loc: Location, uid: string, content: string, known: Known): Promise<'ok' | 'refused' | 'failed'> {
+  private async writeCopy(loc: Location, uid: string, content: string, known: Known): Promise<'ok' | 'refused' | 'failed' | 'lost'> {
     if (loc.kind !== 'drive') return 'ok';
     const { fileId } = loc;
     try {
       return await db.transaction('rw', db.docs, db.sync_queue, async () => {
+        // Another window forced editing away (#53): nothing written.
+        if (!(await this.genOk(loc))) return 'lost' as const;
         const head = await this.deviceHead(fileId, uid);
         if (!this.mayGo(loc, head, content, known)) {
           this.seenNewest = head.now;

@@ -1,7 +1,8 @@
 // In-memory Web Locks and BroadcastChannel for tests: several "windows" of one device in one Node
 // process (Node has no navigator.locks). Exclusive locks only (as used by src/local/projectlock.ts):
 // granted FIFO per name, held until the callback's promise settles, `ifAvailable` (callback gets null
-// when held or queued), `signal` (abort while waiting -> AbortError), `query()`, and `crash(id)` –
+// when held or queued), `signal` (abort while waiting -> AbortError), `steal` (granted at once; the
+// holder's request ends with AbortError – held back for a frozen tab by `holdLosses`), `query()`, and `crash(id)` –
 // a closed / crashed tab: its locks are released, its waiting requests dropped, its held callbacks
 // never settle.
 import type { LockApi, LockBus } from '../../src/local/projectlock';
@@ -17,7 +18,9 @@ type Req = {
 const abortError = () => Object.assign(new Error('aborted'), { name: 'AbortError' });
 
 export class FakeLockHub {
-  private held = new Map<string, { client: string; token: object }>();
+  private held = new Map<string, { client: string; token: object; req: Req }>();
+  /** Clients whose stolen locks' AbortErrors wait (a frozen tab), until `wakeLosses`. */
+  private frozen = new Map<string, (() => void)[]>();
   private queue = new Map<string, Req[]>();
   private dead = new Set<string>();
   /** grant / release / abort, in order. */
@@ -35,6 +38,19 @@ export class FakeLockHub {
           const r: Req = { name, client: id, cb, resolve, reject };
           if (this.dead.has(id)) return; // a crashed tab never gets anything
           if (opts.signal?.aborted) return reject(abortError());
+          if (opts.steal) {
+            const h = this.held.get(name);
+            if (h) {
+              this.held.delete(name);
+              this.log.push(`steal ${id} ${name}`);
+              const end = () => h.req.reject(abortError());
+              const f = this.frozen.get(h.client);
+              if (f) f.push(end);
+              else end();
+            }
+            this.grant(r);
+            return;
+          }
           if (opts.ifAvailable) {
             if (this.held.has(name) || this.queue.get(name)?.length) {
               Promise.resolve()
@@ -64,6 +80,17 @@ export class FakeLockHub {
     };
   }
 
+  /** The tab is frozen: the end of its stolen locks' requests waits until `wakeLosses`. */
+  holdLosses(id: string) {
+    if (!this.frozen.has(id)) this.frozen.set(id, []);
+  }
+
+  wakeLosses(id: string) {
+    const f = this.frozen.get(id) ?? [];
+    this.frozen.delete(id);
+    for (const end of f) end();
+  }
+
   /** The tab is gone: its locks released, its waiting requests dropped. */
   crash(id: string) {
     this.dead.add(id);
@@ -78,7 +105,7 @@ export class FakeLockHub {
 
   private grant(r: Req) {
     const token = {};
-    this.held.set(r.name, { client: r.client, token });
+    this.held.set(r.name, { client: r.client, token, req: r });
     this.log.push(`grant ${r.client} ${r.name}`);
     Promise.resolve()
       .then(() => r.cb({ name: r.name, mode: 'exclusive' }))

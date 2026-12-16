@@ -1,7 +1,8 @@
 // Project lock between windows (#48, D-070, D-071): a Google Drive project is edited by ONE window;
 // another window with the same project is read-only and writes nothing (device copy, base, outbox),
 // the outbox of a project is delivered only by the window that edits it (a leftover of a window that
-// is gone by any window), taking over is negotiated (the holder saves first) and never forced.
+// is gone by any window), taking over is negotiated (the holder saves first) and forced only when the
+// user confirms it (#53: the lock stolen, a new lock generation refuses every write of the old holder).
 //
 // Several "windows" = ProjectStore + its own SyncQueue + its own lock client over ONE fake IndexedDB,
 // in-memory Web Locks and BroadcastChannel (tests/fakes/locks.ts) and a fake Drive (no network).
@@ -29,7 +30,7 @@ const { db, getDoc, putDoc } = await import('../src/local/db');
 // Drive rows and saves are an account's (D-080): the tests run signed in as a test account.
 (await import('../src/local/db')).setCurrentAccount('uT');
 const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
-const { IoBusy, localLockKey, lockApiFrom, lockName, NO_ANSWER, ProjectLocks } = await import('../src/local/projectlock');
+const { IoBusy, localLockKey, lockApiFrom, lockName, NO_ANSWER, NO_GEN, ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore, StaleOpen } = await import('../src/store');
 type DriveIO = import('../src/store').DriveIO;
 type QueueItem = import('../src/local/db').QueueItem;
@@ -92,12 +93,15 @@ type Win = {
   merges: number;
   lockChanges: number;
   veto: string | null;
+  /** Conflict copies kept (only a window made `withCopies`), and whether keeping one fails. */
+  copies: string[];
+  copyFails: boolean;
   queue: InstanceType<typeof SyncQueue>;
   locks: InstanceType<typeof ProjectLocks>;
   store: InstanceType<typeof ProjectStore>;
 };
-function win(id: string): Win {
-  const w = { id, shown: newProject(), merges: 0, lockChanges: 0, veto: null } as Win;
+function win(id: string, withCopies = false): Win {
+  const w = { id, shown: newProject(), merges: 0, lockChanges: 0, veto: null, copies: [], copyFails: false } as unknown as Win;
   w.queue = new SyncQueue();
   w.locks = new ProjectLocks(hub.client(id), bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 });
   w.store = new ProjectStore(
@@ -116,6 +120,15 @@ function win(id: string): Win {
       },
       mergeNotice() {},
       prepareHandOver: () => w.veto,
+      ...(withCopies
+        ? {
+            saveConflictCopy: async (p: Project) => {
+              if (w.copyFails) return { error: 'plné úložiště' };
+              w.copies.push(JSON.stringify(p));
+              return { name: 'kopie', content: JSON.stringify(p) };
+            },
+          }
+        : {}),
     },
     io(id),
     { locks: w.locks, queue: w.queue },
@@ -356,7 +369,88 @@ onDrive('dA', proj('Začátek.'));
 {
   bus.mute('B');
   const r = await A.store.takeOver();
-  eq('TO5: the holder doesn’t answer -> not taken (never forced)', [r.ok, !r.ok && r.why, hub.holder(lockName.edit('drive:dA')), B.store.lockState], [false, NO_ANSWER, 'B', 'own']);
+  eq('TO5: the holder doesn’t answer -> not taken (forced only when the user confirms it, FT)', [r.ok, !r.ok && r.why, hub.holder(lockName.edit('drive:dA')), B.store.lockState], [false, NO_ANSWER, 'B', 'own']);
+}
+
+// ==================================================================== FT: forcing a take-over (#53, D-071)
+{
+  onDrive('dK', proj('F.'));
+  const K1 = win('K1', true);
+  const K2 = win('K2', true);
+  await openIn(K1, 'dK');
+  await openIn(K2, 'dK');
+  typeIn(K1, 'K1 uloženo.');
+  await K1.store.save();
+  typeIn(K1, 'K1 rozepsáno.'); // its autosave timer runs – K1 freezes now
+  bus.mute('K1');
+  hub.holdLosses('K1'); // K1 doesn't learn that its lock was stolen (a frozen tab)
+  const r0 = await K2.store.takeOver();
+  eq('FT1: no answer -> not taken, forcing possible', [r0.ok, !r0.ok && r0.why, K2.store.canForce], [false, NO_ANSWER, true]);
+  const r = await K2.store.forceTakeOver();
+  const gen = (await getDoc('lockgen:drive:dK'))?.content;
+  eq('FT1: forced – K2 holds the lock, a new lock generation on the device, read-only until loaded', [r.ok, hub.holder(lockName.edit('drive:dK')), K2.store.lockState, typeof gen], [true, 'K2', 'taking', 'string']);
+  const shown = await openIn(K2, 'dK');
+  eq('FT1: K2 loads what K1 saved (not what it only typed) – editing', [has(shown, 'K1 uloženo.'), has(shown, 'K1 rozepsáno.'), K2.store.lockState], [true, false, 'own']);
+  const before = await rows('dK');
+  // K1 wakes up: its save runs before it learns that the lock is gone – refused by the lock generation
+  eq('FT2: the woken window’s save writes nothing (device copy, outbox)', [await K1.store.save(), JSON.stringify(await rows('dK')) === JSON.stringify(before)], [false, true]);
+  await wait(20);
+  eq('FT2: K1 read-only („lost“), its unsaved work kept as one conflict copy', [K1.store.lockState, K1.store.readOnly, K1.store.lockNote, K1.store.lostCopy, K1.store.pending, K1.copies.length, has(K1.copies[0], 'K1 rozepsáno.')], ['elsewhere', true, 'lost', 'copy', false, 1, true]);
+  hub.wakeLosses('K1'); // the stolen lock's notice comes late
+  await wait(20);
+  typeIn(K1, 'K1 po ztrátě.');
+  eq('FT3: the late notice adds no copy; nothing typed after it is saved', [K1.copies.length, await K1.store.save(), JSON.stringify(await rows('dK')) === JSON.stringify(before)], [1, false, true]);
+  typeIn(K2, 'K2 píše.');
+  eq('FT4: the new holder saves as usual', [await K2.store.save(), has((await rows('dK')).cache ?? undefined, 'K2 píše.'), has((await rows('dK')).cache ?? undefined, 'K1 po ztrátě.')], [true, true, false]);
+  // A window taking over later the usual way learns the new generation: it saves as usual
+  const K3 = win('K3', true);
+  await openIn(K3, 'dK');
+  const r3 = await K3.store.takeOver();
+  await openIn(K3, 'dK');
+  typeIn(K3, 'K3 píše.');
+  eq('FT5: taken over the usual way after a forced one – saves, no copy anywhere', [r3.ok, await K3.store.save(), has((await rows('dK')).cache ?? undefined, 'K3 píše.'), K2.store.lockNote, K2.copies.length, K3.copies.length], [true, true, true, 'handed', 0, 0]);
+  await deliver(K3, 'dK');
+}
+{
+  // The stolen window learns it at once: nothing unsaved = no copy; unsaved and the copy fails = kept in the window
+  onDrive('dL', proj('G.'));
+  const L1 = win('L1', true);
+  const L2 = win('L2', true);
+  await openIn(L1, 'dL');
+  await openIn(L2, 'dL');
+  bus.mute('L1');
+  const r = await L2.store.forceTakeOver();
+  await wait(20);
+  eq('FT6: nothing unsaved – read-only, no copy', [r.ok, L1.store.lockNote, L1.store.lostCopy, L1.store.readOnly, L1.copies.length], [true, 'lost', 'none', true, 0]);
+  await openIn(L2, 'dL');
+  const L3 = win('L3', true);
+  await openIn(L3, 'dL');
+  await L3.store.takeOver(); // L2 answers – L3 edits
+  await openIn(L3, 'dL');
+  typeIn(L3, 'L3 rozepsáno.');
+  bus.mute('L3');
+  L3.copyFails = true;
+  const r2 = await L2.store.forceTakeOver();
+  await wait(20);
+  eq('FT7: the copy fails – the work stays in the window (unsaved), Save as asked for', [r2.ok, L3.store.lockNote, L3.store.lostCopy, L3.store.pending, L3.store.readOnly, /Uložit jako/.test(L3.store.error ?? '')], [true, 'lost', 'failed', true, true, true]);
+}
+{
+  // The new generation can't be stored: nothing forced (the lock given up – a woken window would not be refused)
+  onDrive('dM', proj('H.'));
+  const M1 = win('M1', true);
+  const M2 = win('M2', true);
+  await openIn(M1, 'dM');
+  await openIn(M2, 'dM');
+  bus.mute('M1');
+  const put = db.docs.put;
+  (db.docs as unknown as { put: unknown }).put = function (this: unknown, row: { key: string }, ...rest: unknown[]) {
+    if (row.key.startsWith('lockgen:')) return Promise.reject(new Error('plné úložiště'));
+    return (put as (...a: unknown[]) => unknown).call(this, row, ...rest);
+  };
+  const r = await M2.store.forceTakeOver();
+  (db.docs as unknown as { put: unknown }).put = put;
+  eq('FT8: the generation not stored -> not taken, the lock not held here', [r.ok, !r.ok && r.why, M2.store.lockState === 'own' || M2.store.lockState === 'taking', hub.holder(lockName.edit('drive:dM')) === 'M2'], [false, NO_GEN, false, false]);
+  eq('FT9: without a place for the generation forcing is not offered', new ProjectLocks(hub.client('X9'), bus.client('X9')).canForce, false);
 }
 
 // ==================================================================== OR: a leftover of a window that is gone
