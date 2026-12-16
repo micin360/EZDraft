@@ -174,6 +174,17 @@ eq('report: no open conflicts -> no conflict section (#45)', report.includes('ko
   eq('#45 report: the section with the open ones only', [sec.startsWith('## Otevřené konflikty sloučení (4)'), sec.includes('Vyřešeno'), sec.includes('Jinak')], [true, false, false]);
   eq('#45 report: a text conflict – where, who, both versions on one line', [sec.includes('- ⚠️ **Scéna 1 · Akce** _(Eva, '), sec.includes('  - Ponecháno: „Hráč běží.“'), sec.includes('  - Druhá verze: „Hráč utíká.“')], [true, true, true]);
   eq('#45 report: a value shown as text, an image only named (no data), a copy only its name', [sec.includes('„Hra 2“'), sec.includes('base64'), sec.includes('(obrázek)'), sec.includes('Konfliktní kopie projektu „Hra (konflikt).aidraft.json“')], [true, false, true, true]);
+  // G4: long text cut at 300 characters (an emoji never in half), a version not kept, a data: URL in a text record.
+  const long = '😀'.repeat(301);
+  cp.mergeConflicts = [
+    { id: 'mc7', state: 'open', kind: 'text', place: { col: 'blocks', item: 'a1', field: 'text' }, kept: long, other: 'data:image/png;base64,CCCC' },
+    { id: 'mc8', state: 'open', kind: 'text', place: { col: 'blocks', item: 'a1', field: 'text' }, other: '' },
+  ];
+  const r2 = teamReport(cp, getScenes(cp.blocks), new Map([['s1', 0], ['a1', 1]]));
+  eq('#45 report: cut at 300 characters, data: URL only named, not kept, empty', [r2.includes(`  - Ponecháno: „${'😀'.repeat(300)}…“`), r2.includes('CCCC'), r2.includes('  - Druhá verze: _(obrázek)_'), r2.includes('  - Ponecháno: _(nezachováno)_'), r2.includes('  - Druhá verze: _(prázdné)_')], [true, false, true, true, true]);
+  // Only resolved ones -> no section.
+  cp.mergeConflicts = [{ id: 'mc2', state: 'resolved', kind: 'text', place: { col: 'blocks', item: 'a1', field: 'text' }, kept: 'A', other: 'B' }];
+  eq('#45 report: only resolved conflicts -> no section', teamReport(cp, getScenes(cp.blocks), new Map()).includes('konflikty sloučení'), false);
 }
 
 // revisions

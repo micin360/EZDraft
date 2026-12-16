@@ -67,8 +67,9 @@ export function teamReport(p: Project, scenes: SceneInfo[], blockOrder: Map<stri
   if (conflicts.length) {
     out.push(`## Otevřené konflikty sloučení (${conflicts.length})`, '');
     const version = (c: (typeof conflicts)[number], v: string | undefined) => {
+      // An image never with its data (also a data: URL in a record of another kind).
+      if (c.kind === 'image' || (v && /^data:/i.test(v.trim()))) return '_(obrázek)_';
       if (v === undefined) return '_(nezachováno)_';
-      if (c.kind === 'image') return '_(obrázek)_';
       let t = v;
       if (c.kind === 'value') {
         try {
@@ -78,12 +79,12 @@ export function teamReport(p: Project, scenes: SceneInfo[], blockOrder: Map<stri
           // kept as it is
         }
       }
-      const one = oneLine(t);
-      return one ? `„${one.length > 300 ? one.slice(0, 300) + '…' : one}“` : '_(prázdné)_';
+      const one = [...oneLine(t)]; // code points: an emoji is never cut in half
+      return one.length ? `„${one.length > 300 ? one.slice(0, 300).join('') + '…' : one.join('')}“` : '_(prázdné)_';
     };
     for (const c of conflicts) {
-      const by = [c.by, c.at ? formatDate(c.at) : ''].filter(Boolean).join(', ');
-      out.push(`- ⚠️ **${placeLabel(p, c)}**${by ? ` _(${by})_` : ''}`);
+      const by = [c.by ? oneLine(c.by) : '', c.at ? formatDate(c.at) : ''].filter(Boolean).join(', ');
+      out.push(`- ⚠️ **${oneLine(placeLabel(p, c))}**${by ? ` _(${by})_` : ''}`);
       if (c.kind === 'copy' || c.kind === 'summary') continue;
       out.push(`  - Ponecháno: ${version(c, c.kept)}`, `  - Druhá verze: ${version(c, c.other)}`);
     }

@@ -1407,6 +1407,19 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const y = 'Jana jde jde venku čeká. spí čeká čeká domů domů. Nové604 rychle Petr pak Jana? čeká prší Nové605. Jana čeká pak pak Petr. Petr Petr.';
   eq('#142: the typed sentence once, the rewrite kept (both orders, no conflict)', [mergeMarked(b, x, y), mergeMarked(b, y, x)], [{ text: y, found: [] }, { text: y, found: [] }]);
   eq('#142: a sentence both typed at the end, a deleted one before it: no conflict', mergeText('A1 A2 A3 A4! S5 S6 S7 S8. S9 S10 S11 S12.', 'A1 A2 A3 A4! S5 S6 S7 S8. T1 T2 T3 T4 N6.', 'A1 A2 A3 A4! S5 S6 S7 S8 N7.\nT1 T2 T3 T4 N6.'), { text: 'A1 A2 A3 A4! S5 S6 S7 S8 N7.\nT1 T2 T3 T4 N6.', conflict: false });
+  // G4: a sentence end is the only mark not judged when a deletion is weighed – a comma still counts; the
+  // same words deleted with a full stop more on one side -> that side, whichever is local.
+  eq('#142 G4: a comma deleted against a rewrite stays a conflict', mergeText('Jana, Petr spí.', 'Jana, Eva spí.', 'Jana spí.').conflict, true);
+  eq('#142 G4: the same words deleted, a full stop more on one side: that side both ways', [mergeText('Petr jde domů.', 'Petr jde.', 'Petr jde'), mergeText('Petr jde domů.', 'Petr jde', 'Petr jde.')], [{ text: 'Petr jde', conflict: false }, { text: 'Petr jde', conflict: false }]);
+  // A conflict after a sentence both typed: each side keeps its own white space (the kept text as it was).
+  eq('#142 G4: a conflict next to the agreed sentences keeps the local text exactly (both orders)', [mergeMarked('Xx.', 'N1 N2. M1 M2.', 'N1 N2. Xx Y1. M1 M2.').text, mergeMarked('Xx.', 'N1 N2. Xx Y1. M1 M2.', 'N1 N2. M1 M2.').text], ['N1 N2. M1 M2. ⟦druhá verze: N1 N2. Xx Y1. M1 M2.⟧', 'N1 N2. Xx Y1. M1 M2. ⟦druhá verze: N1 N2. M1 M2.⟧']);
+  // The new sentence is a part of a longer base sentence (not where a sentence starts): still never repeated.
+  {
+    const xb = 'Jana jde jde venku čeká. spí čeká čeká domů domů. pak pak Petr. pak čeká spí spí? Jana čeká pak pak Petr. Petr Petr.';
+    const yb = 'Jana jde jde venku čeká. spí čeká čeká domů domů. pak pak Petr. čeká prší Nové605. Jana čeká pak pak Petr. Petr Petr.';
+    const r = mergeMarked(b, xb, yb).text;
+    eq('#142 G4: a new sentence that is a part of a base sentence: once', r.split('pak pak Petr.').length - 1, 2);
+  }
   eq('#142: a new sentence with base words in it, typed only on one side: as before', mergeText('Petr jde. Jana spí.', 'Petr jde. Jana jde domů. Jana spí.', 'Petr běží. Jana spí.'), { text: 'Petr běží. Jana jde domů. Jana spí.', conflict: false });
 
   const b2 = 'Petr rychle. pak Jana. Jana Jana čeká Jana.';
@@ -1442,12 +1455,17 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   let lost = 0;
   let twice = 0;
   let nested = 0;
+  let asym = 0;
+  let changed = 0;
   for (let i = 0; i < 500; i++) {
     const b = Array.from({ length: 2 + Math.floor(rnd() * 4) }, sent).join(' ');
     const x = edit(b);
     const y = rnd() < 0.3 ? edit(x) : edit(b);
     const typed = new Set([...typedIn(x), ...typedIn(y)]);
-    for (const m of [mergeMarked(b, x, y).text, mergeMarked(b, y, x).text]) {
+    const mx = mergeMarked(b, x, y);
+    if (!mx.found.length && mx.text !== mergeMarked(b, y, x).text) asym++;
+    if ([mergeMarked(b, mx.text, x), mergeMarked(b, mx.text, y), mergeMarked(b, x, mx.text)].some((q) => q.text !== mx.text || q.found.length)) changed++;
+    for (const m of [mx.text, mergeMarked(b, y, x).text]) {
       if ([...typed].some((v) => !m.includes(v))) lost++;
       const vis = typedIn(stripMarkers(m));
       if (new Set(vis).size !== vis.length) twice++;
@@ -1457,7 +1475,10 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
       }
     }
   }
-  eq('#142 fuzz 500 (few words): nothing lost, no typed word twice in the visible text, no nested marker', [lost, twice, nested], [0, 0, 0]);
+  eq('#142 fuzz 500 (few words): nothing lost, no typed word twice in the visible text, no nested marker, symmetric without a conflict', [lost, twice, nested, asym], [0, 0, 0, 0]);
+  // Merged again with a side (D-100): a few cases still change with few, repeated words (measured 2 of 500; bound 5).
+  console.log('  #142 fuzz: merged again changed in', changed);
+  eq('#142 fuzz 500: merged again changes at most as measured', changed <= 5, true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

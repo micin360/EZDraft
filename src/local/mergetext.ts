@@ -251,6 +251,18 @@ function sentenceMatch(a: string[], b: string[], both: Set<string> = new Set()):
   return m;
 }
 
+/**
+ * Whether `k` is in `text` where a sentence may start (the start, after a line break, or after a full
+ * stop and white space – also an abbreviation's: "Řekl atd. Dé jde ven." has "Dé jde ven.").
+ */
+function sentenceIn(text: string, k: string): boolean {
+  for (let i = text.indexOf(k); i >= 0; i = text.indexOf(k, i + 1)) {
+    const before = text.slice(0, i);
+    if (!before.trim() || /\n[^\S\n]*$/.test(before) || /[.!?…"”’»)\]“]\s+$/u.test(before)) return true;
+  }
+  return false;
+}
+
 /** A sentence of a token list: tokens [s, e) (no white space around it) and its text. */
 interface Seg {
   s: number;
@@ -375,11 +387,17 @@ function resolve(b: string, l: string, r: string): string | { l: string; r: stri
   const rd = onlyDeleted(r);
   const ld = onlyDeleted(l);
   const same = !!rd && !!ld && [...rd].sort().join("\u0000") === [...ld].sort().join("\u0000");
-  // (Judged by the words deleted, when there are any: a full stop deleted with a sentence may be kept
-  // by the other side after the sentence before it – #142.)
+  // The same words deleted, one side a sentence end more (#142): that side, whichever is local.
+  const wordsDeleted = (d: string[]) => d.filter((t) => !END.test(t)).sort().join('\u0000');
+  if (rd && ld && !same && wordsDeleted(rd) === wordsDeleted(ld)) {
+    if (rd.length > ld.length) return r;
+    if (ld.length > rd.length) return l;
+  }
+  // (A sentence end deleted with words is not judged: a full stop deleted with a sentence may be kept
+  // by the other side after the sentence before it – #142. Any other mark still counts.)
   const noneIn = (d: string[], x: string) => {
     const xw = new Set(wordsOf(x));
-    const dw = d.some((t) => ANCHOR.test(t)) ? d.filter((t) => ANCHOR.test(t)) : d;
+    const dw = d.some((t) => ANCHOR.test(t)) ? d.filter((t) => !END.test(t)) : d;
     return dw.every((t) => !xw.has(t));
   };
   if (rd && !same && noneIn(rd, l)) return l;
@@ -456,7 +474,7 @@ function pieces(base: string, local: string, remote: string): Piece[] {
     return n;
   };
   const kr = keysOf(R);
-  const both = new Set([...keysOf(L)].filter(([k, n]) => n === 1 && kr.get(k) === 1 && !base.includes(k)).map(([k]) => k));
+  const both = new Set([...keysOf(L)].filter(([k, n]) => n === 1 && kr.get(k) === 1 && !sentenceIn(base, k)).map(([k]) => k));
   const mL = sentenceMatch(B, L, both);
   const mR = sentenceMatch(B, R, both);
   // Regions (base / local / remote text) and the agreed tokens between them.
@@ -571,7 +589,8 @@ function resolveEdges(b: string, l: string, r: string): (string | { l: string; r
   const head = tl.slice(0, lead).join('');
   const tail = tl.slice(tl.length - trail).join('');
   const rest = resolve(b.trim(), ml, mr);
-  if (typeof rest !== 'string') return [head + (ll || lr), rest, (tl2 || tr2) + tail];
+  // A conflict: each side keeps its own white space (the kept text exactly as it was).
+  if (typeof rest !== 'string') return [head, { l: ll + rest.l + tl2, r: lr + rest.r + tr2 }, tail];
   if (!rest) return [head + (head && tail ? pick(ll || tl2, lr || tr2) : '') + tail];
   return [head + (head ? pick(ll, lr) : '') + rest + (tail ? pick(tl2, tr2) : '') + tail];
 }
