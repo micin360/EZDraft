@@ -23,7 +23,7 @@ import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForb
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
-import { APP_LEVEL, writeLevelOf } from './caps';
+import { APP_LEVEL, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
@@ -1273,6 +1273,8 @@ function applyRemoteProject(p: Project) {
   pr.notes = p.notes;
   pr.revisions = p.revisions;
   pr.sceneLock = p.sceneLock;
+  // The shared document's write level (#140): kept in the stamp, saved with the file.
+  pr.rev = withWriteLevel(pr.rev, writeLevelOf(p));
   // Beat Board content from collaborators (incl. canvas positions / types); the local view stays.
   // A local change in progress goes into its undo step first (never mixed with theirs).
   beatBoard.beforeExternal();

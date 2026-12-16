@@ -1088,6 +1088,7 @@ export class CloudController {
     if (this.docTooNew || this.session !== s || s.engine.writeLevel() <= APP_LEVEL) return;
     const unsent = this.mayWrite ? (JSON.parse(JSON.stringify(this.host.project())) as Project) : null;
     this.docTooNew = true;
+    s.engine.noWrites = true;
     clearTimeout(this.dataTimer);
     this.host.setReadOnly(true);
     this.setStatus('error', NEWER_SHARED);
