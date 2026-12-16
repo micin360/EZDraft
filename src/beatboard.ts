@@ -25,7 +25,7 @@ import { pickImages } from './images';
 import { ask, notify } from './fileio';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
-import { addMoreScene, coverage, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat } from './beatscenes';
+import { addMoreScene, coverage, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
 import { addLink, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
 import {
   actIndexAt,
@@ -1441,10 +1441,8 @@ export class BeatBoard {
     sel.disabled = ro;
     sel.addEventListener('change', () => {
       this.record();
-      live((x) => {
-        if (sel.value) x.sceneId = sel.value;
-        else delete x.sceneId;
-      });
+      // „— nepropojeno —“ with further scenes: the first of them becomes the main one (D-112).
+      live((x) => setMainScene(this.data, x, sel.value));
       this.changed();
     });
     sceneRow.append(sel);

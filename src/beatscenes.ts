@@ -58,6 +58,17 @@ export function addMoreScene(b: BeatBoardData, beatId: string, sceneId: string):
   return setMoreScenes(b, beatId, [...cur, sceneId]);
 }
 
+/**
+ * Sets the main scene of a card. Unlinking it promotes the first further scene (decision of the owner,
+ * 2026-12-16): the list itself is left as it is – the scene now main is shown once (scenesOfBeat) – so
+ * this changes only the card, also while the canvas is locked.
+ */
+export function setMainScene(b: BeatBoardData, beat: Beat, sceneId: string): void {
+  const next = sceneId || moreScenes(b, beat.id)[0];
+  if (next) beat.sceneId = next;
+  else delete beat.sceneId;
+}
+
 export function removeMoreScene(b: BeatBoardData, beatId: string, sceneId: string): boolean {
   const cur = moreScenes(b, beatId);
   if (!cur.includes(sceneId)) return false;
