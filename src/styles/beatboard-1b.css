@@ -8,11 +8,13 @@
 }
 .cv-help {
   position: absolute;
-  z-index: 7;
+  z-index: 8;
   left: calc(var(--cv-ruler-w) + 12px);
-  bottom: calc(76px + var(--cv-sheet-h, 0px));
+  /* Above the controls, however many rows they take (--cv-hud-h, set by the canvas; #129). */
+  bottom: calc(22px + var(--cv-hud-h, 54px) + var(--cv-sheet-h, 0px));
   width: min(360px, calc(100% - var(--cv-ruler-w) - 24px));
-  max-height: calc(100% - var(--cv-sheet-h, 0px) - 100px);
+  /* Never above the canvas, however many rows the controls take (#129). */
+  max-height: calc(100% - var(--cv-sheet-h, 0px) - var(--cv-hud-h, 54px) - 46px);
   overflow: auto;
   padding: 10px 14px 12px;
   box-sizing: border-box;
@@ -47,12 +49,44 @@
 .cv-help li {
   margin: 2px 0;
 }
-/* Empty canvas: a card with the button; the area around it still takes double clicks / lassos. */
+/* Empty canvas: a card with the button; the area around it still takes double clicks / lassos.
+   Centred in the free area – right of the ruler, above the controls however many rows (#136). */
 .cv-empty {
-  top: calc((100% - var(--cv-sheet-h, 0px)) * 0.4);
-  pointer-events: none;
+  --cv-free-b: calc(var(--cv-sheet-h, 0px) + var(--cv-hud-h, 54px) + 24px);
+  left: calc(var(--cv-ruler-w) + (100% - var(--cv-ruler-w)) / 2);
+  --cv-free-t: calc(var(--cv-ruler-h) + var(--cv-lock-h, 0px));
+  /* The least height that keeps the title and the buttons (side by side; stacked on a phone). */
+  --cv-empty-min: 108px;
+  /* Never above the canvas: on a very low one the card starts at the top of the free area. */
+  top: max(calc(var(--cv-free-t) + var(--cv-empty-min) / 2), calc(var(--cv-free-t) + (100% - var(--cv-free-t) - var(--cv-free-b)) / 2));
+  transform: translate(-50%, -50%);
+  /* Takes its own presses: over the controls on a very low canvas a press on its text must not reach a
+     covered button; the area around it still takes double clicks / lassos. */
+  pointer-events: auto;
+  /* Over the controls (a very low canvas – they do nothing without cards), under the help (#139). */
+  z-index: 7;
   padding: 16px 20px;
-  max-width: min(380px, 86%);
+  /* A set width: centred by a shift, the card would otherwise shrink to the space right of its left edge. */
+  width: min(380px, calc(100% - var(--cv-ruler-w) - 24px));
+  /* A low canvas (a bottom sheet, a phone held sideways) shortens only the explanation: the title and the
+     buttons stay whole and reachable (the card takes no touches – it could not be scrolled). */
+  max-height: max(var(--cv-empty-min), calc(100% - var(--cv-free-t) - var(--cv-free-b)));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.cv-empty > * {
+  flex-shrink: 0;
+}
+.cv-empty > .cv-empty-text {
+  flex-shrink: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.cv-empty > .cv-empty-actions {
+  align-self: stretch;
 }
 .cv-empty .btn {
   pointer-events: auto;
@@ -67,9 +101,29 @@
   margin: 0 0 12px;
   color: var(--ui-muted);
 }
+.cv-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+@media (max-width: 480px) {
+  .cv-empty {
+    --cv-empty-min: 160px;
+  }
+  .cv-empty-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
 /* Controls above the bottom sheet; hidden when it covers 85 %. */
 .cv-hud {
   bottom: calc(12px + var(--cv-sheet-h, 0px));
+}
+/* While cards are moved or a lasso drawn the controls step back – nothing scrolls over them (D-099). */
+.cv.is-moving .cv-hud,
+.cv.is-lasso .cv-hud {
+  opacity: 0.5;
 }
 .cv.sheet-high .cv-hud,
 .cv.sheet-high .cv-help {

@@ -561,6 +561,36 @@ for (const [label, backup, faults] of [
   eq('T7 control: a valid backup is restored; the damaged file is reported, not overwritten unasked', [r.ok, where(), saved, /poškozený/.test(store.error ?? ''), files.get(pathOf('Gama'))], [true, 'Gama.aidraft.json', false, true, CORRUPT]);
 }
 
+{
+  // #66: a local file's backup with changes that aren't in the file
+  const fileText = JSON.stringify(projectNamed('Gama', 'Obsah souboru.'));
+  const data = (o: object) => ({ project: projectNamed('Gama', 'Jen v záloze.'), loc: { kind: 'local', dir: `${ROOT}/Gama`, file: 'Gama.aidraft.json' }, name: 'Gama', dirty: false, guestPid: null, backupId: 'x66', at: 1, pending: true, ...o }) as never;
+  open = projectNamed('Ukázkový scénář', 'Ukázka.');
+  store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  writeFile(pathOf('Gama'), fileText);
+  const r = await opener.openBackupData(data({}));
+  eq('T7c (#66) startup: the file opened and bound, the backup kept; the file byte for byte', [r.r, r.kept, where(), files.get(pathOf('Gama')) === fileText], [true, true, 'Gama.aidraft.json', true]);
+  open = projectNamed('Ukázkový scénář', 'Ukázka.');
+  store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  const bound: string[] = [];
+  const set = store.set.bind(store);
+  store.set = (l, name) => {
+    set(l, name);
+    bound.push(where());
+  };
+  const r2 = await opener.openBackupData(data({}), { onDiffers: 'unsaved' }).finally(() => (store.set = set));
+  eq('T7c (#66) Hub: the backup opened unsaved, never bound to the file', [r2.r, r2.detached, where(), bound.filter((b) => b !== 'memory')], [true, 'differs', 'memory', []]);
+  eq('T7c (#66) editing it never writes into the file', [await userEdits('Píšu dál.'), files.get(pathOf('Gama')) === fileText], [false, true]);
+  open = projectNamed('Ukázkový scénář', 'Ukázka.');
+  store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  const r3 = await opener.openBackupData(data({ project: JSON.parse(fileText) }), { onDiffers: 'unsaved' });
+  eq('T7c (#66) Hub: the same content as the file – the file opened and bound', [r3.r, r3.detached ?? null, r3.kept, where()], [true, null, false, 'Gama.aidraft.json']);
+  open = projectNamed('Ukázkový scénář', 'Ukázka.');
+  store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  const r4 = await opener.openBackupData(data({ pending: false }), { force: 'foreign' });
+  eq('T7c (#66) the single key another window may write (Web Locks refused): a copy, never bound to the file', [r4.r, r4.detached, where(), await userEdits('Píšu do kopie.'), files.get(pathOf('Gama')) === fileText], [true, 'foreign', 'memory', false, true]);
+}
+
 // ==================================================================== T8: Fountain import
 const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n';
 {

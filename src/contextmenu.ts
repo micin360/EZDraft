@@ -1,7 +1,11 @@
 /**
  * Menus: context menu (right click / long-press) and the "Soubor" menu, with submenus.
- * Works with mouse, keyboard (arrows, Enter, Esc, →/←) and touch (tap opens a submenu).
+ * Works with mouse, keyboard (arrows, Home / End, Enter, Esc, →/←, Tab) and touch (tap opens a submenu).
+ * Esc / ← close only the topmost submenu (focus back on the item that opened it); Tab closes the menu;
+ * a letter goes to the next item starting with it. Every menu is named (#131).
  */
+import { buttonName } from './btnname';
+
 export interface MenuItem {
   label: string;
   danger?: boolean;
@@ -14,11 +18,21 @@ export interface MenuItem {
 }
 
 export interface MenuOptions {
+  /** The menu's name for screen readers; default = the button that opened it, else „Nabídka“ (#131). */
+  label?: string;
+  /**
+   * The button that opens this menu (a menu button): names the menu, carries `aria-expanded` while it
+   * is open and gets the focus back – also where a click does not focus a button (WebKit; #131).
+   */
+  opener?: HTMLElement;
   /** Where the focus goes back after Esc / a chosen item; default = the element focused at opening
    * (not a contenteditable – focusing it again could move its caret). false = never. */
   returnFocus?: HTMLElement | false;
   /** Used instead when the return element is no longer in the document (e.g. a deleted card). */
   fallbackFocus?: HTMLElement;
+  /** Replaces the focus return after Esc / a chosen item / Tab (e.g. the caret and selection in the
+   * script, D-099). Runs before the chosen item's action. */
+  restore?: (reason: 'escape' | 'item') => void;
 }
 
 /** Why the menu closed. */
@@ -41,11 +55,26 @@ export function focusAfterClose<T extends Focusable>(reason: CloseReason, return
 }
 
 let stack: HTMLElement[] = [];
+/** openers[i] = the item that opened the menu at level i (none for level 0). */
+let openers: (HTMLElement | null)[] = [];
 let listening = false;
 let returnTo: HTMLElement | null = null;
 let fallbackFocus: HTMLElement | null = null;
+let restore: MenuOptions['restore'] | null = null;
+
+/** Marks `el` as a menu button from the start: announced as one and collapsed until its menu opens (#136). */
+export function menuButton<T extends HTMLElement>(el: T): T {
+  el.setAttribute('aria-haspopup', 'menu');
+  el.setAttribute('aria-expanded', 'false');
+  return el;
+}
 
 export function showContextMenu(x: number, y: number, items: MenuItem[], opts: MenuOptions = {}) {
+  // A second press on the button whose menu is open closes it (a menu button toggles, #136).
+  if (opts.opener && stack.length && openers[0] === opts.opener) {
+    close('escape');
+    return;
+  }
   // The focused element before this menu (if one is open, the one before that menu).
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const before = stack.some((m) => m.contains(active)) ? returnTo : active;
@@ -53,9 +82,17 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
   returnTo =
     opts.returnFocus === false
       ? null
-      : (opts.returnFocus ?? (before && before !== document.body && !before.isContentEditable ? before : null));
+      : (opts.returnFocus ?? opts.opener ?? (before && before !== document.body && !before.isContentEditable ? before : null));
   fallbackFocus = opts.returnFocus === false ? null : (opts.fallbackFocus ?? null);
-  openLevel(0, x, y, items);
+  restore = opts.restore ?? null;
+  // Named by the focused button only when the menu opens at it (a right click elsewhere keeps an older
+  // focus – that button did not open this menu).
+  const at = before?.getBoundingClientRect();
+  const fromIt = !!at && x >= at.left - 8 && x <= at.right + 8 && y >= at.top - 8 && y <= at.bottom + 16;
+  openLevel(0, x, y, items, undefined, opts.opener ?? null, opts.label ?? menuLabel(opts.opener ?? (fromIt ? before : null)));
+  // A menu button: announced as one, expanded while the menu is open (collapsed again on close).
+  opts.opener?.setAttribute('aria-haspopup', 'menu');
+  opts.opener?.setAttribute('aria-expanded', 'true');
   if (!listening) {
     listening = true;
     // Register after the opening event has finished propagating.
@@ -69,11 +106,44 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
   }
 }
 
-function openLevel(level: number, x: number, y: number, items: MenuItem[], anchor?: DOMRect) {
-  for (const m of stack.splice(level)) m.remove();
+/** The name of a menu opened from `el`: the opening button's visible words (#131). */
+export function menuLabel(
+  el: { tagName?: string; textContent: string | null; getAttribute(k: string): string | null; children?: ArrayLike<{ textContent: string | null }> } | null,
+): string {
+  if (!el || el.tagName?.toLowerCase() !== 'button') return 'Nabídka';
+  // A button made of parts (a project card: name + path / date) – its first part names it.
+  const parts = el.children && el.children.length > 1 ? el.children[0] : el;
+  const text = (parts.textContent ?? '').trim();
+  const name = buttonName(text, el.getAttribute('aria-label') ?? undefined);
+  return name ?? (/[\p{L}\p{N}]/u.test(text) ? text : 'Nabídka');
+}
+
+/** First letters for type-ahead: lower case, without diacritics („Š“ = „s“). */
+const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('cs');
+
+/**
+ * Type-ahead (#131): the index of the next label after `from` (cyclic) that starts with `key`;
+ * -1 = none. Pure, so it is testable without a DOM.
+ */
+export function typeAhead(labels: readonly string[], from: number, key: string): number {
+  const k = fold(key);
+  if (!k.trim()) return -1;
+  for (let n = 1; n <= labels.length; n++) {
+    const j = (from + n + labels.length) % labels.length;
+    if (fold(labels[j].trim()).startsWith(k)) return j;
+  }
+  return -1;
+}
+
+function openLevel(level: number, x: number, y: number, items: MenuItem[], anchor?: DOMRect, opener: HTMLElement | null = null, name = 'Nabídka') {
+  // The menu of a button: kept off the button – above it when there is no room below (#136).
+  const button = level === 0 ? opener?.getBoundingClientRect() : undefined;
+  removeLevels(level);
+  openers[level] = opener;
   const menu = document.createElement('div');
   menu.className = 'ctx-menu';
   menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', name);
   for (const it of items) {
     if (it.separator) {
       const s = document.createElement('div');
@@ -93,19 +163,26 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
     if (it.hint || it.submenu) {
       const hint = document.createElement('span');
       hint.className = 'ctx-hint';
+      if (it.submenu) hint.setAttribute('aria-hidden', 'true'); // „▸“ is not read out
       hint.textContent = it.submenu ? '▸' : it.hint!;
       b.append(hint);
     }
     if (it.submenu) {
       b.setAttribute('aria-haspopup', 'menu');
+      b.setAttribute('aria-expanded', 'false');
       const openSub = () => {
+        // Already open from this item (the mouse moving over it again): kept – rebuilding it would
+        // drop the focus inside it (#131).
+        if (stack[level + 1] && openers[level + 1] === b) return;
         const r = b.getBoundingClientRect();
-        openLevel(level + 1, r.right - 4, r.top - 4, it.submenu!, r);
+        openLevel(level + 1, r.right - 4, r.top - 4, it.submenu!, r, b, it.label);
+        b.setAttribute('aria-expanded', 'true');
       };
       b.addEventListener('click', openSub);
       b.addEventListener('pointerenter', (e) => e.pointerType === 'mouse' && openSub());
       b.addEventListener('keydown', (e) => {
-        if (e.key === 'ArrowRight') {
+        // → / Enter / Space: open and go into the submenu (a click alone – mouse, touch – only opens it).
+        if (e.key === 'ArrowRight' || e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           openSub();
           stack[level + 1]?.querySelector<HTMLButtonElement>('.ctx-item:not(:disabled)')?.focus();
@@ -119,7 +196,7 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
       });
       // Hovering a plain item closes a deeper submenu.
       b.addEventListener('pointerenter', (e) => {
-        if (e.pointerType === 'mouse') for (const m of stack.splice(level + 1)) m.remove();
+        if (e.pointerType === 'mouse') removeLevels(level + 1);
       });
     }
     menu.append(b);
@@ -131,7 +208,9 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
   // A submenu that doesn't fit on the right opens on the left of its parent item.
   if (left + w > window.innerWidth - 8) left = anchor ? anchor.left - w + 4 : window.innerWidth - w - 8;
   menu.style.left = `${Math.max(8, left)}px`;
-  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
+  let top = y;
+  if (top + h > window.innerHeight - 8 && button && button.top - h - 4 >= 8) top = button.top - h - 4;
+  menu.style.top = `${Math.max(8, Math.min(top, window.innerHeight - h - 8))}px`;
   stack[level] = menu;
   if (level === 0) menu.querySelector<HTMLElement>('.ctx-item:not(:disabled)')?.focus({ preventScroll: true });
 }
@@ -141,12 +220,28 @@ export function closeContextMenu() {
   close('api');
 }
 
+/** Removes the menus from `level` up; their openers are collapsed again. */
+function removeLevels(level: number) {
+  for (const m of stack.splice(level)) m.remove();
+  for (const o of openers.splice(level)) o?.setAttribute('aria-expanded', 'false');
+}
+
+/** Closes the submenu at `level` (> 0) and focuses the item that opened it (Esc / ←). */
+function closeLevel(level: number) {
+  const opener = openers[level];
+  removeLevels(level);
+  if (opener?.isConnected) opener.focus();
+  else stack[level - 1]?.querySelector<HTMLButtonElement>('.ctx-item:not(:disabled)')?.focus();
+}
+
 function close(reason: CloseReason) {
-  const target = stack.length ? focusAfterClose(reason, returnTo, fallbackFocus) : null;
-  for (const m of stack) m.remove();
-  stack = [];
+  const open = stack.length > 0;
+  const back = open && restore && (reason === 'escape' || reason === 'item') ? restore : null;
+  const target = open && !back ? focusAfterClose(reason, returnTo, fallbackFocus) : null;
+  removeLevels(0);
   returnTo = null;
   fallbackFocus = null;
+  restore = null;
   if (listening) {
     listening = false;
     document.removeEventListener('pointerdown', onOutside, true);
@@ -155,13 +250,16 @@ function close(reason: CloseReason) {
     window.removeEventListener('resize', onResize);
     window.removeEventListener('blur', onBlur);
   }
-  target?.focus({ preventScroll: true });
+  if (back) back(reason as 'escape' | 'item');
+  else target?.focus({ preventScroll: true });
 }
 
 const onResize = () => close('resize');
 const onBlur = () => close('blur');
 
 function onOutside(e: Event) {
+  // A press on the menu's own button is left to its click, which closes the menu (a toggle).
+  if (openers[0]?.contains(e.target as Node)) return;
   if (!stack.some((m) => m.contains(e.target as Node))) close('outside');
 }
 
@@ -179,14 +277,30 @@ function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     e.preventDefault();
     e.stopPropagation();
+    // Only the topmost submenu (also one opened by the mouse while the focus stayed below it).
+    if (stack.length > 1) closeLevel(stack.length - 1);
+    else close('escape');
+  } else if (e.key === 'Tab') {
+    // Tab leaves the menu: closed, the focus back where it was (the next Tab goes on from there).
+    e.preventDefault();
+    e.stopPropagation();
     close('escape');
   } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     const n = buttons.length;
     buttons[e.key === 'ArrowDown' ? (i + 1) % n : (i - 1 + n) % n]?.focus();
+  } else if (e.key === 'Home' || e.key === 'End') {
+    e.preventDefault();
+    buttons[e.key === 'Home' ? 0 : buttons.length - 1]?.focus();
   } else if (e.key === 'ArrowLeft' && level > 0) {
     e.preventDefault();
-    for (const m of stack.splice(level)) m.remove();
-    stack[level - 1]?.querySelector<HTMLButtonElement>('.ctx-item.has-sub')?.focus();
+    closeLevel(level);
+  } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    // Type-ahead: a letter goes to the next item starting with it (#131).
+    const j = typeAhead(buttons.map((b) => (b.children[0] as HTMLElement | undefined)?.textContent ?? b.textContent ?? ''), i, e.key);
+    if (j >= 0) {
+      e.preventDefault();
+      buttons[j].focus();
+    }
   }
 }

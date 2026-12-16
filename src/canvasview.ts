@@ -31,6 +31,14 @@ import {
   snapTo,
   Rect,
   tabTarget,
+  canvasTabIndex,
+  storyPositions,
+  edgeBottom,
+  emptyActions,
+  moreItems,
+  laneLabelAction,
+  laneTitle,
+  laneGestureKind,
   toScreen,
   toWorld,
   visibleIds,
@@ -43,9 +51,10 @@ import {
 } from './canvas';
 import { DOUBLE_MS, Gestures, GestureEnv, Intent, PointerKind, PointerSample } from './gesture';
 import type { SceneInfo } from './scenes';
-import { MenuItem, showContextMenu } from './contextmenu';
+import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { getSetting } from './settings';
 import { askSelectLeave, dismissSelectLeave } from './settingsview';
+import { buttonName } from './btnname';
 
 /** The canvas is locked (D-090 (4)): what it says and the way out it offers. */
 export interface CanvasLockInfo {
@@ -78,7 +87,11 @@ export interface BoardHost {
   laneVisible(laneId: string): boolean;
   /** Turns the lane filter off (all lanes shown). */
   showAllLanes(): void;
+  /** Selects a lane (its name tapped in the ruler, #138): the inspector shows it. */
+  selectLane(laneId: string): void;
   focusInspector(): void;
+  /** The structure templates menu (same as „Struktura ▾“) at `anchor`; the focus falls back to `fallback`. */
+  showTemplates(anchor: HTMLElement, fallback: HTMLElement): void;
   /** A gesture ended: collaborators' changes waiting meanwhile can be shown now. */
   gestureEnded(): void;
 }
@@ -111,7 +124,9 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
 function btn(cls: string, text: string, label: string): HTMLButtonElement {
   const b = h('button', cls, text);
   b.type = 'button';
-  b.setAttribute('aria-label', label);
+  // The name = the visible text; the explanation is the tooltip / description (#130).
+  const name = buttonName(text, label);
+  if (name) b.setAttribute('aria-label', name);
   b.title = label;
   return b;
 }
@@ -151,7 +166,14 @@ export class CanvasView {
   private revealTimer = 0;
   /** When the last press on the canvas started. */
   private downAt = -Infinity;
+  /** The lane whose name in the ruler the running gesture began on, and with what (#138). */
+  private downLane: string | null = null;
+  private downKind: PointerKind = 'mouse';
+  private laneTip: HTMLElement;
+  private laneTipTimer = 0;
   private helpBtn!: HTMLButtonElement;
+  /** „Více ▾“ – on a phone „Uspořádat“ and the help move into its menu (#136). */
+  private moreBtn!: HTMLButtonElement;
   private helpEl!: HTMLElement;
   /** A view change replays the pointer into the gesture (not again from inside that replay). */
   private replaying = false;
@@ -202,6 +224,8 @@ export class CanvasView {
     this.rulerLeft.setAttribute('aria-hidden', 'true');
     this.lassoEl = h('div', 'cv-lasso');
     this.lassoEl.hidden = true;
+    this.laneTip = h('div', 'cv-lane-tip');
+    this.laneTip.hidden = true;
     this.hintEl = h('div', 'cv-hint');
     this.hintEl.hidden = true;
     this.lockEl = h('div', 'cv-lock');
@@ -233,22 +257,29 @@ export class CanvasView {
     this.helpBtn.setAttribute('aria-expanded', 'false');
     this.helpBtn.setAttribute('aria-controls', 'cv-help');
     this.helpBtn.addEventListener('click', () => this.toggleHelp());
-    this.hud.append(out, this.zoomLabel, inn, fit, this.selectBtn, this.arrangeBtn, this.helpBtn);
+    // On a phone (≤ 480 px, CSS) the rarer „Uspořádat“ and „?“ go into „Více ▾“; „Vybrat“ stays (#136).
+    this.arrangeBtn.classList.add('cv-wide');
+    this.helpBtn.classList.add('cv-wide');
+    this.moreBtn = menuButton(btn('btn cv-more', 'Více ▾', 'Další ovládání plátna: uspořádat, nápověda'));
+    this.moreBtn.addEventListener('click', () => this.showMore());
+    this.hud.append(out, this.zoomLabel, inn, fit, this.selectBtn, this.arrangeBtn, this.helpBtn, this.moreBtn);
     this.helpEl = this.buildHelp();
 
-    this.el.append(this.world, this.rulerTop, this.rulerLeft, this.lassoEl, this.hintEl, this.lockEl, this.emptyEl, this.hud, this.helpEl, this.live);
+    this.el.append(this.world, this.rulerTop, this.rulerLeft, this.lassoEl, this.hintEl, this.lockEl, this.emptyEl, this.hud, this.helpEl, this.laneTip, this.live);
 
     this.el.addEventListener('pointerdown', (e) => this.onDown(e));
     this.el.addEventListener('pointermove', (e) => this.onPointer(e, 'move'));
     this.el.addEventListener('pointerup', (e) => this.onPointer(e, 'up'));
-    this.el.addEventListener('pointercancel', (e) => this.run(this.g.cancel(e.pointerId)));  // ignores pointers it doesn't hold
+    this.el.addEventListener('pointercancel', (e) => this.cancelPointer(e.pointerId));  // ignores pointers it doesn't hold
     this.el.addEventListener('lostpointercapture', (e) => {
-      if (this.g.holds(e.pointerId)) this.run(this.g.cancel(e.pointerId));
+      if (this.g.holds(e.pointerId)) this.cancelPointer(e.pointerId);
     });
     this.el.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     this.el.addEventListener('contextmenu', (e) => {
       if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-lock')) return;
       e.preventDefault();
+      // No pointer down (the menu key, Shift+F10, a cancelled touch): the canvas's menu, never a lane's.
+      if (!this.g.active) this.downLane = null;
       const p = this.local(e);
       this.run(this.g.contextMenu(p.x, p.y, this.hitAt(e.target), this.env(), performance.now()));
     });
@@ -257,8 +288,13 @@ export class CanvasView {
     });
     // Focus leaving the canvas (not moving to a card inside it – a mouse press focuses the card)
     // or the window losing focus ends a running gesture without changes.
+    // The canvas itself is out of the Tab order while a card has the focus (D-099).
+    this.el.addEventListener('focusin', (e) => {
+      this.el.tabIndex = canvasTabIndex(!!(e.target as HTMLElement).closest?.('.cv-card'));
+    });
     this.el.addEventListener('focusout', (e) => {
       if (e.relatedTarget instanceof Node && this.el.contains(e.relatedTarget)) return;
+      this.el.tabIndex = canvasTabIndex(false);
       this.spaceHeld = false;
       if (this.g.active) this.run(this.g.cancel());
     });
@@ -295,6 +331,8 @@ export class CanvasView {
 
   /** The canvas is left (`reason`): see selectOnLeave for „Vybrat“ (D-067). */
   hide(reason: LeaveReason = 'view') {
+    this.hideLaneTip();
+    this.downLane = null;
     const was = this.shown;
     const leave = selectOnLeave({ on: this.selectMode, shown: was, asked: this.selectAsked, policy: getSetting('canvasSelectLeave'), reason });
     if (leave === 'off') this.setSelectMode(false);
@@ -310,6 +348,7 @@ export class CanvasView {
       });
     }
     this.shown = false;
+    this.el.tabIndex = canvasTabIndex(false);
     this.autoscroll(0, 0);
     if (!this.helpEl.hidden) this.toggleHelp(false, false);
     this.hintEl.hidden = true;
@@ -371,7 +410,8 @@ export class CanvasView {
     // Leave room for the rulers (top / left; narrower next to the inspector) and the controls (bottom).
     const rw = this.rulerLeft.offsetWidth || 132;
     const rh = this.rulerTop.offsetHeight || 32;
-    const hud = this.el.classList.contains('sheet-high') ? 0 : 56;
+    // The controls' real height (one or two rows, #129) + their bottom margin; hidden at 85 %.
+    const hud = this.el.classList.contains('sheet-high') ? 0 : (this.hud.offsetHeight || 42) + 14;
     const vp = fitView(r, w - rw, hh - this.sheetPx - rh - hud, 32);
     this.setVp({ ...vp, x: vp.x + rw, y: vp.y + rh });
   }
@@ -437,7 +477,7 @@ export class CanvasView {
     }
     if (e.key === 'Tab' && !mod && !e.altKey) {
       const cur = sel[sel.length - 1] ?? null;
-      const next = tabTarget(this.host.data(), cur, e.shiftKey ? -1 : 1, (id) => this.visibleBeat(id));
+      const next = tabTarget(this.host.data(), cur, e.shiftKey ? -1 : 1, (id) => this.visibleBeat(id), e.target === this.el);
       // Past the last (Shift: first) card, Tab leaves the canvas – to its control panel (D-060).
       if (!next) return false;
       return this.done(e, () => {
@@ -466,6 +506,9 @@ export class CanvasView {
   /** (Re)renders what changed: bands, visible cards, rulers, controls. Cheap when nothing changed. */
   render() {
     if (!this.shown) return;
+    // A focused card removed from the page sends no focusout: the canvas is a Tab stop again (D-099).
+    const f = document.activeElement;
+    this.el.tabIndex = canvasTabIndex(!!f && f !== this.el && this.el.contains(f) && !!(f as HTMLElement).closest('.cv-card'));
     const d = this.host.data();
     const l = (this.lay = layout(d));
     const vp = this.vp();
@@ -477,9 +520,13 @@ export class CanvasView {
     this.arrangeBtn.hidden = ro;
     this.arrangeBtn.disabled = !!lock;
     this.arrangeBtn.title = lock ? 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.' : this.arrangeTitle;
+    this.syncHudHeight(); // after the buttons shown / hidden above (they change the wrapping)
     this.el.classList.toggle('read-only', ro);
     this.el.classList.toggle('locked', !!lock);
     this.renderLock(lock);
+    // The empty-state card is centred below the lock bar (on a phone it is over 100 px tall, #136).
+    const lockH = `${lock ? this.lockEl.offsetHeight + 12 : 0}px`;
+    if (this.el.style.getPropertyValue('--cv-lock-h') !== lockH) this.el.style.setProperty('--cv-lock-h', lockH);
     if (lock) this.hintEl.hidden = true;
     const state = emptyState(d.beats.length, d.beats.filter((b) => this.host.laneVisible(b.laneId)).length);
     this.emptyEl.hidden = state === 'none';
@@ -495,10 +542,23 @@ export class CanvasView {
       this.emptyEl.replaceChildren(h('p', 'cv-empty-title', ro ? 'Beat Board je prázdný.' : 'Beat Board je zatím prázdný.'));
       // Locked: no card at a place – „+ Beat“ on the timeline still makes one (laid out automatically).
       if (lock) this.emptyEl.append(h('p', 'cv-empty-text', 'Kartičku teď přidáte tlačítkem „+ Beat“ na časové ose.'));
-      else if (!ro) {
-        const make = btn('btn primary cv-empty-btn', 'Vytvořit kartičku', 'Vytvořit první kartičku');
-        make.addEventListener('click', () => this.createInView());
-        this.emptyEl.append(h('p', 'cv-empty-text', 'Přidejte první kartičku, nebo začněte ze šablony pod Struktura ▾. Dvojklikem do plochy vytvoříte kartičku přímo na místě.'), make);
+      // The buttons: none when read-only or locked (emptyActions, D-068 / D-099).
+      const acts = emptyActions({ state, readOnly: ro, locked: !!lock });
+      if (acts.length) {
+        const row = h('div', 'cv-empty-actions');
+        if (acts.includes('create')) {
+          const make = btn('btn primary cv-empty-btn', 'Vytvořit kartičku', 'Vytvořit první kartičku');
+          make.addEventListener('click', () => this.createInView());
+          row.append(make);
+        }
+        if (acts.includes('templates')) {
+          // The same menu as „Struktura ▾“ (D-099); after a template the button is gone – focus to the canvas.
+          const tpl = btn('btn cv-empty-btn', 'Začít ze šablony…', 'Šablony struktury (tři akty, Save the Cat, Hrdinova cesta, videohra)');
+          menuButton(tpl);
+          tpl.addEventListener('click', () => this.host.showTemplates(tpl, this.el));
+          row.append(tpl);
+        }
+        this.emptyEl.append(h('p', 'cv-empty-text', 'Přidejte první kartičku, nebo začněte ze šablony struktury. Dvojklikem do plochy vytvoříte kartičku přímo na místě.'), row);
       }
     }
     this.el.setAttribute('aria-label', `Plátno příběhu, ${d.beats.length} ${d.beats.length === 1 ? 'kartička' : d.beats.length >= 2 && d.beats.length <= 4 ? 'kartičky' : 'kartiček'}`);
@@ -534,7 +594,10 @@ export class CanvasView {
     const vp = this.vp();
     this.world.style.transform = `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})`;
     this.el.dataset.lod = vp.zoom >= 0.6 ? '0' : vp.zoom >= 0.3 ? '1' : '2';
-    this.zoomLabel.textContent = `${Math.round(vp.zoom * 100)} %`;
+    const pct = `${Math.round(vp.zoom * 100)} %`;
+    this.zoomLabel.textContent = pct;
+    // The name starts with the visible value and says what it does (WCAG 2.5.3 + 4.1.2, #130).
+    this.zoomLabel.setAttribute('aria-label', `${pct} – skutečná velikost`);
     this.el.style.setProperty('--cv-dot', `${24 * vp.zoom}px`);
     this.el.style.backgroundPosition = `${vp.x}px ${vp.y}px`;
     this.renderRulers(vp);
@@ -593,6 +656,8 @@ export class CanvasView {
       if (hh <= 0) continue;
       const lab = h('div', 'cv-rlabel' + (this.host.laneVisible(lane.id) ? '' : ' dim'));
       lab.style.cssText = `top:${y}px;height:${hh}px;--c:${lane.color}`;
+      lab.dataset.lane = lane.id;
+      lab.title = laneTitle(lane.name || 'Linka', this.host.laneVisible(lane.id));
       lab.append(h('strong', '', lane.name));
       left.push(lab);
     }
@@ -615,6 +680,11 @@ export class CanvasView {
     const byId = new Map(d.beats.map((b) => [b.id, b]));
     const sceneLabel = new Map(this.host.scenes().map((s) => [s.id, s.label]));
     const focusId = [...sel].pop() ?? (d.beats.length ? d.beats[0].id : '');
+    // Only the cards in view are rendered: the reader gets the place in the whole story (D-099).
+    const pos = storyPositions(d, (id) => {
+      const b = byId.get(id);
+      return !!b && this.host.laneVisible(b.laneId);
+    });
     for (const [id, node] of this.cards) {
       if (!visible.has(id) || !byId.has(id) || !this.host.laneVisible(byId.get(id)!.laneId)) {
         // A focused card scrolled out of view: the keyboard stays with the canvas.
@@ -645,6 +715,8 @@ export class CanvasView {
       if (this.moving?.ids.includes(id)) this.placeMoved(id, el, p, this.moving);
       else if (!el.classList.contains('dragging')) el.style.transform = `translate(${p.x}px, ${p.y}px)`;
       el.tabIndex = id === focusId ? 0 : -1;
+      el.setAttribute('aria-posinset', String(pos.get(id) ?? 0));
+      el.setAttribute('aria-setsize', String(pos.size));
       if (node.sig === sig) continue;
       node.sig = sig;
       el.dataset.type = t;
@@ -695,13 +767,29 @@ export class CanvasView {
   }
 
   private env(): GestureEnv {
-    return { readOnly: this.frozen(), spaceHeld: this.spaceHeld, selectMode: this.selectMode, selected: this.host.selection(), vp: this.vp(), area: this.area() };
+    return { readOnly: this.frozen(), spaceHeld: this.spaceHeld, selectMode: this.selectMode, selected: this.host.selection(), vp: this.vp(), area: this.area(), holes: this.holes() };
   }
 
   /** The visible canvas without its rulers (the edge zone of auto-scroll starts there). */
   private area() {
-    // The edge zone at the bottom starts above the bottom sheet (D-068).
-    return { left: this.rulerLeft.offsetWidth, top: this.rulerTop.offsetHeight, right: this.el.clientWidth, bottom: this.el.clientHeight - this.sheetPx };
+    // The edge zone at the bottom starts above the bottom sheet (D-068) – and above the floating
+    // controls when no room is left beside them (a narrow window, D-099).
+    const a = { left: this.rulerLeft.offsetWidth, top: this.rulerTop.offsetHeight, right: this.el.clientWidth, bottom: this.el.clientHeight - this.sheetPx };
+    return { ...a, bottom: edgeBottom(a, this.boxOf(this.hud)) };
+  }
+
+  /** Floating panels over the canvas: no auto-scroll over them (D-099). Hidden ones are empty. */
+  private holes(): Rect[] {
+    return [this.hud, this.helpEl, this.lockEl].map((x) => this.boxOf(x)).filter((r): r is Rect => !!r);
+  }
+
+  /** An element's box in canvas px; null when it is not shown. */
+  private boxOf(x: HTMLElement): Rect | null {
+    if (x.hidden || !x.isConnected) return null;
+    const r = x.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    const o = this.el.getBoundingClientRect();
+    return { x: r.left - o.left, y: r.top - o.top, w: r.width, h: r.height };
   }
 
   /** Auto-scroll (C2): the view moves while a move / lasso is held near the edge; the gesture follows. */
@@ -753,7 +841,8 @@ export class CanvasView {
       group('Dotyk', ['Prst na kartičce = přesun, na ploše = posun', 'Dva prsty = posun a přiblížení', 'Dvojité klepnutí do plochy = nová kartička', 'Dlouhý stisk = výběr a menu', '„Vybrat“ = výběr lasem prstem (Esc vypne)']),
       group('Pero', ['Jako myš; dlouhý stisk otevře menu', 'Dlaň u pera se nepočítá']),
       group('Klávesy', ['1 / 2 / 3 = typ kartičky', 'Shift+1 = zobrazit vše, Shift+0 = 100 %', 'Ctrl+= / Ctrl+− = přiblížit / oddálit', 'Šipky = posun vybraných (se Shiftem víc)', 'Tab = další kartička, Enter = upravit, Delete = smazat', 'Esc = zrušit výběr']),
-      h('p', 'muted small', 'Táhnete-li kartičku nebo laso k okraji plochy, plátno se samo posune.'),
+      group('Šablony struktury', ['Struktura ▾ v liště nad plátnem: tři akty, Save the Cat, Hrdinova cesta, videohra', 'Na prázdném plátně také tlačítko „Začít ze šablony…“']),
+      h('p', 'muted small', 'Táhnete-li kartičku nebo laso k okraji plochy, plátno se samo posune; během tažení posouvá plochu i kolečko.'),
     );
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
@@ -769,11 +858,37 @@ export class CanvasView {
   }
 
   /** Help open / closed; closed with the keyboard: the focus back on „?“. */
+  /**
+   * The help panel sits above the controls, which wrap into two rows in a narrow window (#129): their
+   * real height as --cv-hud-h. Hidden controls (sheet at 85 %) keep the last real one.
+   */
+  private syncHudHeight() {
+    const px = this.hud.offsetHeight;
+    if (!px) return;
+    const v = `${px}px`;
+    if (this.el.style.getPropertyValue('--cv-hud-h') !== v) this.el.style.setProperty('--cv-hud-h', v);
+  }
+
   private toggleHelp(open = this.helpEl.hidden, refocus = true) {
+    if (open) this.syncHudHeight(); // the controls may have rewrapped since the last render
     this.helpEl.hidden = !open;
     this.helpBtn.setAttribute('aria-expanded', String(open));
     if (open) this.helpEl.querySelector<HTMLElement>('.btn.icon')?.focus();
-    else if (refocus && this.helpEl.contains(document.activeElement)) this.helpBtn.focus();
+    // Back to „?“ – or to „Více ▾“ on a phone, where „?“ is not shown (#136).
+    else if (refocus && this.helpEl.contains(document.activeElement)) (this.helpBtn.getClientRects().length ? this.helpBtn : this.moreBtn).focus();
+  }
+
+  /** „Více ▾“ (#136): the controls that do not fit on a phone, as a menu of the button. */
+  private showMore() {
+    const r = this.moreBtn.getBoundingClientRect();
+    const ro = this.host.readOnly();
+    const items = moreItems({ readOnly: ro, locked: !ro && !!this.host.canvasLock() }).map(
+      (it): MenuItem =>
+        it.id === 'arrange'
+          ? { label: 'Uspořádat', disabled: it.disabled, action: () => this.arrangeCards() }
+          : { label: 'Nápověda k ovládání plátna', action: () => this.toggleHelp(true) },
+    );
+    showContextMenu(r.left, r.bottom + 4, items, { opener: this.moreBtn });
   }
 
   /** „Vytvořit kartičku“ (empty canvas): a card in the middle of what is visible, then edited (D-068). */
@@ -801,10 +916,22 @@ export class CanvasView {
 
   private onDown(e: PointerEvent) {
     const t = e.target as HTMLElement;
-    if (t.closest('.cv-hud, .cv-ruler, .cv-help, .cv-empty-btn, .cv-lock-btn')) return;
+    const name = t.closest<HTMLElement>('.cv-ruler-left .cv-rlabel');
+    this.hideLaneTip(); // any press – the controls too
+    // The empty-state card takes its own presses (over the controls on a very low canvas, D-102).
+    if (t.closest('.cv-hud, .cv-help, .cv-empty, .cv-lock-btn') || (!name && t.closest('.cv-ruler'))) return;
     this.hintEl.hidden = true;
+    // A gesture on a lane name runs as on the canvas (drags pan / lasso); its tap / long press is the lane's.
+    // A pen's barrel button counts as a right click: the canvas menu (D-102).
+    if (!this.g.active) {
+      this.downLane = name?.dataset.lane ?? null;
+      this.downKind = laneGestureKind(e.button, e.pointerType);
+    }
     if (e.pointerType === 'mouse' && e.button === 2) return; // context menu comes from the DOM event
     this.downAt = performance.now();
+    // Never a pointer position of an earlier gesture (D-099) – but a second pointer (a palm next to the
+    // pen, another button) must not take it from the running move / lasso.
+    if (!this.g.busy) this.lastSample = null;
     this.el.focus({ preventScroll: true });
     try {
       this.el.setPointerCapture(e.pointerId);
@@ -819,8 +946,11 @@ export class CanvasView {
     const sample = this.sample(e);
     if (kind === 'move' && this.g.drives(e.pointerId)) this.lastSample = sample;
     const out = kind === 'move' ? this.g.pointerMove(sample, this.env()) : this.g.pointerUp(sample, this.env());
+    // The move that starts a move / lasso is its first sample too (a wheel / auto-scroll right after it).
+    if (kind === 'move' && this.g.drives(e.pointerId)) this.lastSample = sample;
     this.run(out);
     if (kind === 'up' && !this.g.busy) {
+      this.downLane = null; // the gesture is over: later menus (keys, a right click) are the canvas's
       try {
         this.el.releasePointerCapture(e.pointerId);
       } catch {
@@ -830,14 +960,16 @@ export class CanvasView {
   }
 
   private onWheel(e: WheelEvent) {
+    this.hideLaneTip(); // the view moves: the name no longer sits by its lane
     // The help panel scrolls itself.
     if ((e.target as HTMLElement).closest('.cv-help')) {
       if (e.ctrlKey || e.metaKey) e.preventDefault(); // never a zoom of the whole page
       return;
     }
     e.preventDefault();
-    // The view stays put while a card is moved or a lasso drawn (no wheel pan / zoom meanwhile).
-    if (this.g.busy) return;
+    // During a move / lasso the wheel pans (the cards / the lasso follow, D-099) but never zooms;
+    // while panning, pinching or before a press became a move it does nothing.
+    if (!this.g.wheelAllowed(e.ctrlKey || e.metaKey)) return;
     const p = this.local(e);
     this.setVp(wheelViewport(this.vp(), { dx: e.deltaX, dy: e.deltaY, mode: e.deltaMode, ctrl: e.ctrlKey || e.metaKey, shift: e.shiftKey, x: p.x, y: p.y }));
   }
@@ -846,6 +978,32 @@ export class CanvasView {
     e.preventDefault();
     f();
     return true;
+  }
+
+  /** A pointer the system took away: the gesture is cancelled; none left = no lane gesture either. */
+  private cancelPointer(id: number) {
+    this.run(this.g.cancel(id));
+    if (!this.g.active) this.downLane = null;
+  }
+
+  /** The whole name of a lane by its ruler label, for a few seconds (#138). */
+  private showLaneTip(laneId: string, y: number) {
+    const lane = this.host.data().lanes.find((l) => l.id === laneId);
+    if (!lane) return;
+    const name = lane.name || 'Linka';
+    this.laneTip.textContent = laneTitle(name, this.host.laneVisible(laneId));
+    this.say(this.laneTip.textContent); // the ruler is hidden from screen readers – the name is said
+    this.laneTip.style.setProperty('--c', lane.color);
+    this.laneTip.hidden = false;
+    const h = this.laneTip.offsetHeight;
+    this.laneTip.style.top = `${Math.max(4, Math.min(y - h / 2, this.viewH() - h - 4))}px`;
+    clearTimeout(this.laneTipTimer);
+    this.laneTipTimer = window.setTimeout(() => this.hideLaneTip(), 5000);
+  }
+
+  private hideLaneTip() {
+    clearTimeout(this.laneTipTimer);
+    this.laneTip.hidden = true;
   }
 
   private say(text: string) {
@@ -885,6 +1043,17 @@ export class CanvasView {
   private run(intents: Intent[]) {
     let ended = false;
     for (const it of intents) {
+      const onName = this.downLane ? laneLabelAction(it, this.downKind) : null;
+      if (onName === 'select-lane') {
+        this.host.selectLane(this.downLane!);
+        continue;
+      }
+      if (onName === 'skip') continue;
+      if (onName === 'tip') {
+        this.showLaneTip(this.downLane!, it.t === 'menu' ? it.y : 0);
+        ended = true;
+        continue;
+      }
       switch (it.t) {
         case 'select':
           this.host.select(it.ids, it.mode);
@@ -920,6 +1089,7 @@ export class CanvasView {
           this.render();
           break;
         case 'lasso':
+          this.el.classList.toggle('is-lasso', !!it.rect);
           this.lassoEl.hidden = !it.rect;
           if (it.rect) this.lassoEl.style.cssText = `left:${it.rect.x}px;top:${it.rect.y}px;width:${it.rect.w}px;height:${it.rect.h}px`;
           break;

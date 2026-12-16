@@ -39,7 +39,7 @@
           <div class="group bar-end">
             <button class="btn icon-only" data-tool="history" data-action="undo" data-keep-focus data-icon="undo" aria-label="Zpět (Ctrl+Z)"></button>
             <button class="btn icon-only" data-tool="history" data-action="redo" data-keep-focus data-icon="redo" aria-label="Znovu (Ctrl+Shift+Z)"></button>
-            <button class="btn" id="btn-file" data-tool="file" data-action="fileMenu" aria-haspopup="menu" data-icon-end="chevron-down" aria-label="Soubor (Nový, Otevřít, Uložit jako, Přejmenovat, Export)">Soubor</button>
+            <button class="btn" id="btn-file" data-tool="file" data-action="fileMenu" aria-haspopup="menu" aria-expanded="false" data-icon-end="chevron-down" aria-label="Soubor (Nový, Otevřít, Uložit jako, Přejmenovat, Export)">Soubor</button>
             <span id="presence" class="presence" aria-label="Kdo je právě v dokumentu" hidden></span>
             <span id="account"></span>
           </div>
@@ -118,6 +118,9 @@
       <div id="notice" class="notice" role="status" aria-live="polite" hidden>
         <span id="notice-text" class="notice-text"></span>
         <button id="notice-download" class="btn primary" type="button" hidden>Stáhnout kopii</button>
+        <button id="notice-backup-open" class="btn primary" type="button" hidden>Otevřít zálohu</button>
+        <button id="notice-backup-download" class="btn" type="button" hidden>Stáhnout zálohu</button>
+        <button id="notice-later" class="btn" type="button" hidden>Nechat na úvodní stránce</button>
         <button id="notice-update" class="btn primary" type="button" aria-label="Jak aktualizovat – otevře stránku s verzemi EZDraftu v prohlížeči" hidden>Jak aktualizovat</button>
         <button id="notice-show" class="btn primary" type="button">Zobrazit konflikty</button>
         <button id="notice-close" class="btn icon icon-only" type="button" data-icon="x" aria-label="Zavřít hlášení"></button>

@@ -9,12 +9,16 @@ export interface Notice {
   copies: number;
   /** A conflict copy kept in this browser: downloaded straight from the click (#115). */
   download?: { name: string; content: string };
+  /** A backup with changes that aren't in its file (#66): opened, downloaded or left for the start page from the bar. */
+  backup?: { id: string; at: number };
+  /** Advice the user must not miss (a backup opened unsaved: save it elsewhere – #66): stays until closed. */
+  stay?: boolean;
   /** An older app saved the project (#127): the bar offers how to update. */
   update?: boolean;
 }
 
-/** Stays until closed: conflicts to look at, a file to download, or an app to update. */
-export const sticky = (n: Notice) => n.conflicts > 0 || !!n.download || !!n.update;
+/** Stays until closed: conflicts to look at, a file to download, a backup to decide about, or an app to update. */
+export const sticky = (n: Notice) => n.conflicts > 0 || !!n.download || !!n.backup || !!n.stay || !!n.update;
 
 /** Where the app's versions are published ("Jak aktualizovat", #127). */
 export const UPDATE_URL = 'https://github.com/micin360/EZDraft/releases';

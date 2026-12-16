@@ -7,7 +7,7 @@
 import './offline-setup';
 import { FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
-import { BackupData, BackupInfo, describe, discardBlock, LEGACY_KEY, LEGACY_RECENT_MS, recentLegacy, sameBackups, slotKey, WindowBackups, WINDOW_HINT } from '../src/local/backup';
+import { BackupData, BackupInfo, describe, discardBlock, LEGACY_KEY, LEGACY_RECENT_MS, recentLegacy, sameBackups, slotKey, TOLD_KEY, WindowBackups, WINDOW_HINT } from '../src/local/backup';
 import type { LockApi } from '../src/local/projectlock';
 import { lockName } from '../src/local/projectlock';
 
@@ -538,6 +538,34 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   });
   eq('B17b zámky odmítnuty: start bez chyby', await A.b.start(), null);
   eq('B17b zámky odmítnuty: zápis do jediného klíče', [await A.b.write(bk('A')), Object.keys(ls.snapshot())], ['ok', [LEGACY_KEY]]);
+}
+
+{
+  // #66: Web Locks refuse the window, the single key holds work – restored at startup (as without Web Locks),
+  // never overwritten unseen by the first write.
+  const legacy = JSON.stringify(bk('Práce', drive('dX'), { pending: true }));
+  const { ls, win } = device({ [LEGACY_KEY]: legacy });
+  const A = win('a', undefined, {
+    wrap: (l) => ({ request: () => Promise.reject(new Error('refused')), query: l.query.bind(l) }),
+  });
+  const t = await A.b.start();
+  eq('B17c zámky odmítnuty, jediný klíč s prací: start ho vrátí jako vlastní, nic nezměněno', [JSON.stringify(t?.data) === legacy, t?.own, A.b.supported, ls.getItem(LEGACY_KEY) === legacy], [true, true, false, true]);
+}
+
+{
+  // #66: Web Locks refused and the single key changed lately – not by this tab: another window may still write it
+  const refuse = (l: LockApi): LockApi => ({ request: () => Promise.reject(new Error('refused')), query: l.query.bind(l) });
+  const legacy = JSON.stringify(bk('Cizí', memory, { at: Date.now() - 60_000 }));
+  const { ls, win } = device({ [LEGACY_KEY]: legacy });
+  const A = win('a', undefined, { wrap: refuse });
+  const t = await A.b.start();
+  eq('B17d čerstvý jediný klíč, zámky odmítnuty: jako cizí (kopie), nic nezměněno', [t?.foreign, t?.own, ls.getItem(LEGACY_KEY) === legacy], [true, false, true]);
+  await A.b.write(bk('Moje', memory, { at: Date.now() }));
+  eq('B17d po zápisu okno zná jediný klíč jako svůj (nápověda pro reload)', A.session.getItem(WINDOW_HINT), 'v1');
+  const R = win('a2', A.session.copy(), { wrap: refuse });
+  eq('B17d reload téhož okna: čerstvý jediný klíč je vlastní', [(await R.b.start())?.foreign ?? false, titleOf((await R.b.start())?.data)], [false, 'Moje']);
+  const { win: win2 } = device({ [LEGACY_KEY]: JSON.stringify(bk('Starý', memory, { at: Date.now() - 11 * 60_000 })) });
+  eq('B17d starší než 10 min: vlastní jako dosud', (await win2('b', undefined, { wrap: refuse }).b.start())?.foreign ?? false, false);
 }
 
 // ------------------------------------------------------------------ B18 – own backup could not be opened after a reload
@@ -1218,6 +1246,127 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   eq('B40 bajtově beze změny', ls.getItem(LEGACY_KEY), raw);
   time.now = T - 1000 + N;
   eq('B40 po N minutách: záloha uloženého souboru zase jen pro start (ne v Hubu)', (await C.b.list()).length, 0);
+}
+
+// ------------------------------------------------------------------ B41 – a backup told about (#66): left for the Hub at startup
+{
+  const { ls, locks, win } = device();
+  const A = win('a');
+  const B = win('b');
+  await A.b.start();
+  await B.b.start();
+  await A.b.write(bk('Mimo soubor', drive('dF'), { pending: true }));
+  await B.b.write(bk('Uložený', local('u.aidraft.json')));
+  const xId = A.b.id!;
+  locks.crash('a');
+  locks.crash('b');
+  const x = ls.getItem(slotKey(xId))!;
+  const xAt = (JSON.parse(x) as BackupData).at!;
+  const C = win('c');
+  eq('B41 zapamatováno: {id: at} v samostatném klíči', [C.b.tell(xId, xAt), JSON.parse(ls.getItem(TOLD_KEY)!), C.b.isTold(xId, xAt), C.b.isTold(xId, xAt + 1)], [true, { [xId]: xAt }, true, false]);
+  const t = await C.b.start();
+  eq('B41 start ohlášenou zálohu nevezme (vezme novější uložený soubor), ohlášená bajtově beze změny, zámek volný', [titleOf(t?.data), ls.getItem(slotKey(xId)) === x, locks.holder(lockName.backup(xId))], ['Uložený', true, undefined]);
+  t?.adopt();
+  const listed = (await C.b.list()).find((i) => i.id === xId);
+  eq('B41 Hub ji dál ukazuje (soubor, neuložené změny)', [listed?.unsaved, listed?.locKey], [true, 'drive:dF']);
+  eq('B41 klíč příznaku se mezi zálohy nepočítá', (await C.b.list()).map((i) => i.id), [xId]);
+  // Another window wrote it meanwhile (another `at`): told again.
+  ls.setItem(slotKey(xId), JSON.stringify({ ...JSON.parse(x), at: xAt + 5 }));
+  const D = win('d');
+  const t2 = await D.b.start();
+  eq('B41 změněná záloha (jiné at) se při startu vezme znovu', [t2?.info.id, t2?.info.at], [xId, xAt + 5]);
+  t2?.abandon();
+  eq('B41 neznámý čas (0) se nezapamatuje', [C.b.tell(xId, 0), C.b.isTold(xId, 0)], [false, false]);
+}
+{
+  // Told by another window between reading the list and taking the backup's lock: still left (checked under the lock).
+  const { ls, locks, win } = device();
+  const A = win('a');
+  await A.b.start();
+  await A.b.write(bk('Mimo soubor', drive('dJ'), { pending: true }));
+  const xId = A.b.id!;
+  locks.crash('a');
+  const xAt = (JSON.parse(ls.getItem(slotKey(xId))!) as BackupData).at!;
+  const D = win('d');
+  const C = win('c', undefined, {
+    wrap: (l) => ({
+      query: l.query.bind(l),
+      request: (name, opts, cb) => {
+        if (name === lockName.backup(xId)) D.b.tell(xId, xAt);
+        return l.request(name, opts, cb);
+      },
+    }),
+  });
+  const t = await C.b.start();
+  await wait(0);
+  eq('B41b ohlášeno jiným oknem těsně před převzetím: start ji pod zámkem pustí, zámek volný', [t, locks.holder(lockName.backup(xId))], [null, undefined]);
+}
+{
+  // Not stored (quota, broken value): told again – never an exception, nothing else touched.
+  const { ls, locks, win } = device();
+  const A = win('a');
+  await A.b.start();
+  await A.b.write(bk('Mimo soubor', drive('dG'), { pending: true }));
+  const xId = A.b.id!;
+  locks.crash('a');
+  const x = ls.getItem(slotKey(xId))!;
+  const xAt = (JSON.parse(x) as BackupData).at!;
+  const C = win('c');
+  ls.limit = Object.entries(ls.snapshot()).reduce((n, [k, v]) => n + k.length + v.length, 0) + 5;
+  eq('B42 plné úložiště: tell vrátí false bez výjimky, nic nezapsáno', [C.b.tell(xId, xAt), ls.getItem(TOLD_KEY), ls.getItem(slotKey(xId)) === x], [false, null, true]);
+  ls.limit = null;
+  const broken: string[] = [];
+  for (const v of ['{', '[]', 'null', '"x"', `{"${xId}":"${xAt}"}`]) {
+    ls.setItem(TOLD_KEY, v);
+    if (C.b.isTold(xId, xAt)) broken.push(v);
+  }
+  eq('B42 vadná hodnota příznaku = neohlášeno', broken, []);
+  ls.setItem(TOLD_KEY, '{');
+  const t = await C.b.start();
+  eq('B42 s vadnou hodnotou start zálohu vezme (ohlásí znovu)', t?.info.id, xId);
+  t?.abandon();
+  await wait(0);
+}
+{
+  // Entries of backups that are gone or changed are dropped (cleanup); a current one stays.
+  const { ls, locks, win } = device();
+  const A = win('a');
+  const B = win('b');
+  await A.b.start();
+  await B.b.start();
+  await A.b.write(bk('Pryč', drive('dH'), { pending: true }));
+  await B.b.write(bk('Zůstane', drive('dI'), { pending: true }));
+  const [aId, bId] = [A.b.id!, B.b.id!];
+  locks.crash('a');
+  locks.crash('b');
+  const at = (id: string) => (JSON.parse(ls.getItem(slotKey(id))!) as BackupData).at!;
+  const C = win('c');
+  C.b.tell(aId, at(aId));
+  C.b.tell(bId, at(bId));
+  C.b.tell('jinaz1', 7); // a backup that isn't there
+  C.b.tell(bId, at(bId) - 1); // an older time of an existing backup…
+  eq('B43 starší čas = neohlášeno', C.b.isTold(bId, at(bId)), false);
+  C.b.tell(bId, at(bId)); // … replaced by the current one
+  eq('B43 Zahodit ohlášenou zálohu', await C.b.discard(aId, at(aId)), 'done');
+  await C.b.cleanup();
+  eq('B43 úklid: zůstane jen příznak existující zálohy se stejným at', JSON.parse(ls.getItem(TOLD_KEY)!), { [bId]: at(bId) });
+  ls.removeItem(slotKey(bId));
+  await C.b.cleanup();
+  eq('B43 úklid: žádný platný příznak = klíč smazán', ls.getItem(TOLD_KEY), null);
+}
+{
+  // A told entry with an older time of a backup that is still there (changed since) is dropped by cleanup.
+  const { ls, locks, win } = device();
+  const A = win('a');
+  await A.b.start();
+  await A.b.write(bk('Změněná', drive('dK'), { pending: true }));
+  const id = A.b.id!;
+  locks.crash('a');
+  const at = (JSON.parse(ls.getItem(slotKey(id))!) as BackupData).at!;
+  const C = win('c');
+  C.b.tell(id, at - 1);
+  await C.b.cleanup();
+  eq('B43b úklid: příznak se starším časem existující zálohy smazán', ls.getItem(TOLD_KEY), null);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
