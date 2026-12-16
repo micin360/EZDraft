@@ -108,3 +108,70 @@ export function sceneLabelOf(b: BeatBoardData, beat: Beat, label: ReadonlyMap<st
     .filter((x): x is string => !!x);
   return parts.length ? `Sc. ${parts.join(', ')}` : '';
 }
+
+/** A card to create for a scene without one (cardsForScenes). */
+export interface SceneCard {
+  sceneId: string;
+  title: string;
+  text: string;
+  start: number;
+  length: number;
+}
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+/**
+ * Cards for the scenes no card covers, in script order (nothing is written). Their times keep the
+ * script's order on the timeline: a run of uncovered scenes is spread between the cards of the
+ * covered scenes around it, by the scenes' relative positions in the script (`spans`, one per scene,
+ * see scriptTimeline); with no covered scene at all the script's own positions are used. Everything
+ * stays within the timeline (`total` minutes).
+ */
+export function cardsForScenes(b: BeatBoardData, scenes: SceneInfo[], spans: { start: number; length: number }[], total: number): SceneCard[] {
+  const uncovered = new Set(coverage(b, scenes).scenes.map((s) => s.id));
+  if (!uncovered.size || total <= 0) return [];
+  const last = Math.max(0, r2(total - 0.01));
+  // Time of a covered scene = its earliest card (story order).
+  const anchor = (i: number): number | undefined => (i >= 0 && i < scenes.length && !uncovered.has(scenes[i].id) ? beatsOfScene(b, scenes[i].id)[0]?.start : undefined);
+  const spanStart = (i: number) => spans[i]?.start ?? 0;
+  const out: SceneCard[] = [];
+  for (let i = 0; i < scenes.length; ) {
+    if (!uncovered.has(scenes[i].id)) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j + 1 < scenes.length && uncovered.has(scenes[j + 1].id)) j++;
+    const ta = anchor(i - 1);
+    const tb = anchor(j + 1);
+    const lo = ta ?? 0;
+    const hi = tb ?? total;
+    const s0 = i > 0 ? spanStart(i - 1) : 0;
+    const s1 = j + 1 < scenes.length ? spanStart(j + 1) : total;
+    const n = j - i + 1;
+    const times: number[] = [];
+    for (let k = 0; k < n; k++) {
+      let t: number;
+      if (ta === undefined && tb === undefined) t = spanStart(i + k);
+      else if (hi > lo) {
+        // Relative place of the scene between its neighbours in the script (even spacing if unknown).
+        const u = s1 > s0 ? (spanStart(i + k) - s0) / (s1 - s0) : (k + (ta === undefined ? 0 : 1)) / (n + (ta === undefined ? 0 : 1));
+        t = lo + (hi - lo) * Math.min(Math.max(u, 0), 1);
+        if (ta !== undefined && t <= ta) t = ta + 0.01 * (k + 1);
+      } else t = lo + (ta === undefined ? 0 : 0.01 * (k + 1)); // neighbours out of order: right after the previous card
+      // Keep the script order among the new cards (rounding never swaps two of them).
+      const prev = times[times.length - 1];
+      t = r2(Math.min(Math.max(t, prev === undefined ? 0 : prev + 0.01), last));
+      times.push(t);
+    }
+    for (let k = 0; k < n; k++) {
+      const s = scenes[i + k];
+      const next = k + 1 < n ? times[k + 1] : Math.min(hi, total);
+      const room = next - times[k];
+      const len = Math.max(0.5, Math.min(spans[i + k]?.length ?? 0.5, room));
+      out.push({ sceneId: s.id, title: s.location.trim() || s.heading, text: s.synopsis, start: times[k], length: r2(len) });
+    }
+    i = j + 1;
+  }
+  return out;
+}

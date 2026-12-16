@@ -3,6 +3,7 @@ import * as Y from 'yjs';
 import {
   addMoreScene,
   beatsOfScene,
+  cardsForScenes,
   coverage,
   moreScenes,
   removeMoreScene,
@@ -11,7 +12,7 @@ import {
   setMainScene,
   setMoreScenes,
 } from '../src/beatscenes';
-import { deleteBeats, newBeat, setCardTypes } from '../src/story';
+import { deleteBeats, newBeat, scriptTimeline, setCardTypes, totalLength } from '../src/story';
 import { BeatBoardData, cleanSceneList, emptyBoard, newProject, normalizeProject, Project, SCENE_LIST_MAX } from '../src/types';
 import type { SceneInfo } from '../src/scenes';
 import { applyEntries, boardEntries, BoardHistory, canvasKey } from '../src/boardhistory';
@@ -350,6 +351,83 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bscn').keys()].sort();
   const ld = old(base);
   deleteBeats(ld.beatBoard, [A]);
   eq('merge: local unknown and the card deleted -> its scenes gone', merge3(base, ld, r).project.beatBoard.canvas.scenes, {});
+}
+
+// ------------------------------------------------------------------ cards for scenes without one (#157)
+{
+  const sc = (id: string, i: number, location = '', synopsis = ''): SceneInfo => ({ ...scene(id, String(i + 1), i), location, synopsis }) as SceneInfo;
+  // Ten scenes evenly along a 100 min timeline (spans as scriptTimeline gives them).
+  const scenes = Array.from({ length: 10 }, (_, i) => sc('s' + i, i, i === 2 ? '' : 'MÍSTO ' + i, i === 1 ? 'Synopse' : ''));
+  const spans = scenes.map((_, i) => ({ start: i * 10, length: 10 }));
+  const pick = (cs: ReturnType<typeof cardsForScenes>) => cs.map((c) => [c.sceneId, c.start, c.length]);
+
+  const empty = emptyBoard();
+  const total = totalLength(empty);
+  eq('cards: total of the default board', total, 100);
+  const all = cardsForScenes(empty, scenes, spans, total);
+  eq('cards: no card at all -> the script positions', pick(all), scenes.map((s, i) => [s.id, i * 10, 10]));
+  eq('cards: title = location, else the heading; text = synopsis', [all[0].title, all[2].title, all[1].text, all[0].text], ['MÍSTO 0', 'INT. S2 - DEN', 'Synopse', '']);
+
+  // Covered: s3 by a card at 40, s6 by a card at 50 (further scene), s7 by a card at 80.
+  const b = emptyBoard();
+  newBeat(b, 'lane1', 40, { sceneId: 's3' });
+  const x = newBeat(b, 'lane2', 50, { sceneId: 'zz' });
+  addMoreScene(b, x.id, 's6');
+  newBeat(b, 'lane1', 80, { sceneId: 's7' });
+  const cs = cardsForScenes(b, scenes, spans, total);
+  eq('cards: only uncovered scenes, in script order', cs.map((c) => c.sceneId), ['s0', 's1', 's2', 's4', 's5', 's8', 's9']);
+  // s0–s2 before the card of s3 (0..40, scenes at 0/10/20 of 30), s4–s5 between 40 and 50 (u = 1/3, 2/3),
+  // s8–s9 between 80 and the end (u = 1/3, 2/3 of 70..100).
+  eq('cards: times between the neighbouring cards', pick(cs), [
+    ['s0', 0, 10],
+    ['s1', 13.33, 10],
+    ['s2', 26.67, 10],
+    ['s4', 43.33, 3.34],
+    ['s5', 46.67, 3.33],
+    ['s8', 86.67, 6.66],
+    ['s9', 93.33, 6.67],
+  ]);
+  eq('cards: nothing written', b.beats.length, 3);
+  const ordered = cs.every((c, i) => i === 0 || c.start > cs[i - 1].start);
+  eq('cards: strictly increasing times', ordered, true);
+
+  // Neighbours out of order (the card of a later scene lies earlier): right after the previous card.
+  const o = emptyBoard();
+  newBeat(o, 'lane1', 60, { sceneId: 's3' });
+  newBeat(o, 'lane1', 20, { sceneId: 's6' });
+  const oc = cardsForScenes(o, scenes, spans, total).filter((c) => c.sceneId === 's4' || c.sceneId === 's5');
+  eq('cards: neighbours out of order -> after the previous card', pick(oc), [['s4', 60.01, 0.5], ['s5', 60.02, 0.5]]);
+
+  // Neighbours at the same time.
+  const same = emptyBoard();
+  newBeat(same, 'lane1', 30, { sceneId: 's3' });
+  newBeat(same, 'lane1', 30, { sceneId: 's5' });
+  eq('cards: neighbours at the same time', pick(cardsForScenes(same, scenes, spans, total).filter((c) => c.sceneId === 's4')), [['s4', 30.01, 0.5]]);
+
+  // A covered last card at the very end: new cards stay within the timeline.
+  const end = emptyBoard();
+  newBeat(end, 'lane1', 99.99, { sceneId: 's7' });
+  const ec = cardsForScenes(end, scenes, spans, total).filter((c) => c.sceneId === 's8' || c.sceneId === 's9');
+  eq('cards: never beyond the timeline', ec.every((c) => c.start <= 99.99 && c.start >= 0), true);
+
+  // Everything covered / no scenes / a card covering a deleted scene does not count.
+  const full = emptyBoard();
+  scenes.forEach((s, i) => newBeat(full, 'lane1', i * 10, { sceneId: s.id }));
+  eq('cards: all covered -> none', cardsForScenes(full, scenes, spans, total), []);
+  eq('cards: no scenes -> none', cardsForScenes(empty, [], [], total), []);
+
+  // With the real script timeline (an empty / short script): positions inside the timeline.
+  const blocks = [
+    { id: 'h1', type: 'scene', text: 'INT. A - DEN' },
+    { id: 'a1', type: 'action', text: 'Něco.' },
+    { id: 'h2', type: 'scene', text: 'EXT. B - NOC' },
+  ] as unknown as Parameters<typeof scriptTimeline>[0];
+  const real = [
+    { ...sc('h1', 0, 'A'), start: 0, end: 2 },
+    { ...sc('h2', 1, 'B'), start: 2, end: 3 },
+  ] as SceneInfo[];
+  const rc = cardsForScenes(empty, real, scriptTimeline(blocks, real, 'a4', total), total);
+  eq('cards: real script spans -> two cards in order within the timeline', [rc.length, rc[0].start, rc[1].start > rc[0].start, rc[1].start < 100], [2, 0, true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
