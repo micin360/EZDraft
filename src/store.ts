@@ -38,7 +38,7 @@ import { putImageCopies } from './local/devicecopies';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
 import { FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
-import { APP_LEVEL, NewerVersion, nextRev, olderSaved, stampOf, tooNewJson } from './caps';
+import { APP_LEVEL, NewerVersion, nextRev, olderSaved, stampOf, tooNewJson, writeLevelOf } from './caps';
 import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 
@@ -65,8 +65,8 @@ export interface StoreHost {
   setRev(rev: NonNullable<Project['rev']>): void;
   /** The lowest app level that may write the project shown (D-099, `rev.rw`); none = 1. */
   writeLevel?(): number;
-  /** A newer app's version found where a project is saved (#144): its card on the start page is marked. */
-  newerSeen?(key: string): void;
+  /** A newer app's version found where a project is saved (#144, `rw` = its write level if known): its card on the start page is marked. */
+  newerSeen?(key: string, rw?: number): void;
   /**
    * The file was changed elsewhere and has been merged: `merged` = result for the `snapshot`
    * that was being saved. The host merges in whatever was typed since and shows it; it returns how
@@ -874,7 +874,7 @@ export class DeviceUnreadable extends Error {
 
 /** A Drive project read to be opened (not bound yet). */
 /** `newer`: Drive has a newer app's version while this device's own unsent work is shown (#128) – read-only. */
-type DriveRead = { fileId: string; content: string; folderId: string | null; name: string; savedAt: number | null; write: boolean; uid: string; head?: unknown; newer?: boolean };
+type DriveRead = { fileId: string; content: string; folderId: string | null; name: string; savedAt: number | null; write: boolean; uid: string; head?: unknown; /** Own work over a newer app's version (#128): that version's write level. */ newer?: number };
 
 /**
  * An older app saved a project here since this device last knew it (#127, D-098): `loc` = `drive:<id>`
@@ -3136,7 +3136,7 @@ export class ProjectStore {
     // A newer app's version on Drive under this device's own work (#128): read-only; read again = decided again.
     if (r.newer) {
       this.newerAt.add(`drive:${r.fileId}`);
-      this.host.newerSeen?.(`drive:${r.fileId}`);
+      this.host.newerSeen?.(`drive:${r.fileId}`, r.newer);
     } else this.newerAt.delete(`drive:${r.fileId}`);
     // Read from Drive (online): its name there. Opened offline the name is only a hint (a backup may have none).
     if (r.savedAt !== null) nameDrive(r.fileId, r.name);
@@ -3221,7 +3221,7 @@ export class ProjectStore {
         // would show the older copy and its next save could go over what Drive has). Not stored: as before.
         if (write && !newer && (await putDocs({ key: driveBaseKey(uid, fileId), content: r.content, version: r.file.version ?? '' }, { key: driveCacheKey(uid, fileId), content }))) head = content;
       }
-      return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write, uid, head, ...(ownOverNewer ? { newer: true } : {}) };
+      return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write, uid, head, ...(ownOverNewer ? { newer: writeLevelOf(stampOf(r.content)) } : {}) };
     } catch (e) {
       // Damaged on Drive (#78): not opened from the device copy as if offline.
       if (e instanceof DeviceUnreadable || e instanceof DriveDamaged) throw e;

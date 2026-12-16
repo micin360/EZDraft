@@ -7,7 +7,7 @@ import type { CloudController } from './cloud/controller';
 import { DriveFile, fileTitle, listDriveProjects } from './cloud/drive';
 import type { CloudProjectInfo } from './cloud/firestore';
 import { DriveAuthError } from './cloud/auth';
-import { noteDriveNames, type DroppedVersion, type LocalProject, type NewProjectTarget, type ProjectStore, type UnsentDamaged } from './store';
+import { locKeyOf, noteDriveNames, type DroppedVersion, type LocalProject, type NewProjectTarget, type ProjectStore, type UnsentDamaged } from './store';
 import { RecentFile, TemplateId, TEMPLATES } from './templates';
 import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
@@ -488,7 +488,7 @@ export class ProjectsHub {
                 p.name,
                 `${formatDate(new Date(p.modified).toISOString())}${isOpen ? ' · otevřený' : ''}`,
                 () => (isOpen ? this.host.continueCurrent() : void this.host.openLocal(p)),
-                `local:${p.dir}/${p.file}`,
+                locKeyOf({ kind: 'local', dir: p.dir, file: p.file }),
               );
             })
         : [];
@@ -513,7 +513,7 @@ export class ProjectsHub {
             p.name,
             `${formatDate(new Date(p.modified).toISOString())} · ${p.dir}${isOpen ? ' · otevřený' : ''}`,
             () => (isOpen ? this.host.continueCurrent() : void this.host.openLocal(p)),
-            `local:${p.dir}/${p.file}`,
+            locKeyOf({ kind: 'local', dir: p.dir, file: p.file }),
           );
         });
       cards.unshift(...locked);
@@ -1292,7 +1292,7 @@ export class ProjectsHub {
     }
   }
 
-  private card(title: string, meta: string, open: (() => void) | null, key?: string): HTMLElement {
+  private card(title: string, meta: string, open: (() => void) | null, key?: string | null): HTMLElement {
     const card = h('article', 'hub-card hub-project');
     const main = btn('hub-open', '');
     main.append(h('strong', 'hub-title', title || 'Bez názvu'), h('span', 'muted small hub-path', meta));
@@ -1316,7 +1316,7 @@ export class ProjectsHub {
       fileTitle(f.name),
       `${formatDate(f.modifiedTime)}${isOpen ? ' · otevřený' : ''}`,
       () => (isOpen ? this.host.continueCurrent() : void this.host.openDrive(f)),
-      `drive:${f.id}`,
+      locKeyOf({ kind: 'drive', fileId: f.id, folderId: null }),
     );
     const more = btn('hub-more', '⋯', 'Další akce');
     const menu = (x: number, y: number) =>

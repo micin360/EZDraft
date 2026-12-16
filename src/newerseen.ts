@@ -58,8 +58,24 @@ export function newerKeys(): Set<string> {
   return new Set(read().filter((e) => e.rw > APP_LEVEL).map((e) => e.k));
 }
 
-/** The location key of a file path (as `locKeyOf` makes it from its folder and name). */
+/**
+ * The location key of a file path (as `locKeyOf` makes it from its folder and name): the folder as the
+ * path's `dirname` gives it – a drive's or the system's root keeps its separator (`C:\\`, `/`).
+ */
 export function localKeyOfPath(path: string): string {
   const i = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-  return i < 0 ? `local:/${path}` : `local:${path.slice(0, i)}/${path.slice(i + 1)}`;
+  if (i < 0) return `local:/${path}`;
+  const dir = path.slice(0, i);
+  return `local:${dir === '' || /^[A-Za-z]:$/.test(dir) ? path.slice(0, i + 1) : dir}/${path.slice(i + 1)}`;
+}
+
+/**
+ * A project loaded (`loc` its location key, `newer` the store's state, `rw` its write level): opened
+ * read-only = marked; opened writable = the mark goes; a newer version only found (its own work shown)
+ * is marked by the store when found.
+ */
+export function noteOpened(loc: string | null, newer: 'opened' | 'found' | null, rw: number): void {
+  if (!loc) return;
+  if (newer === 'opened') rememberNewer(loc, rw);
+  else if (!newer) forgetNewer(loc);
 }

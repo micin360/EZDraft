@@ -24,7 +24,7 @@ import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, p
 import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, writeLevelOf } from './caps';
-import { forgetNewer, newerKeys, rememberNewer } from './newerseen';
+import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
@@ -695,7 +695,7 @@ const store: ProjectStore = new ProjectStore({
   },
   // A newer EZDraft's version shown (#128, D-099): read-only.
   writeLevel: () => writeLevelOf(state.project),
-  newerSeen: (key) => rememberNewer(key, APP_LEVEL + 1),
+  newerSeen: (key, rw) => rememberNewer(key, rw ?? APP_LEVEL + 1),
   applyMerged: (snapshot, merged) => {
     // Include whatever was typed while the merge was running.
     const cur = currentProject();
@@ -1504,10 +1504,7 @@ function loadProject(p: Project) {
     const loc = store.locKey;
     if (olderPending.loaded(loc)) showOlder(loc!);
     // The start page's mark of a newer app's project (#144): set when it opens read-only, gone otherwise.
-    if (loc && state.project === p) {
-      if (store.newer === 'opened') rememberNewer(loc, writeLevelOf(p));
-      else if (!store.newer) forgetNewer(loc);
-    }
+    if (state.project === p) noteOpened(loc, store.newer, writeLevelOf(p));
   }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
