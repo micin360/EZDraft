@@ -1,8 +1,11 @@
 /**
  * Menus: context menu (right click / long-press) and the "Soubor" menu, with submenus.
  * Works with mouse, keyboard (arrows, Home / End, Enter, Esc, →/←, Tab) and touch (tap opens a submenu).
- * Esc / ← close only the topmost submenu (focus back on the item that opened it); Tab closes the menu.
+ * Esc / ← close only the topmost submenu (focus back on the item that opened it); Tab closes the menu;
+ * a letter goes to the next item starting with it. Every menu is named (#131).
  */
+import { buttonName } from './btnname';
+
 export interface MenuItem {
   label: string;
   danger?: boolean;
@@ -15,6 +18,8 @@ export interface MenuItem {
 }
 
 export interface MenuOptions {
+  /** The menu's name for screen readers; default = the button that opened it, else „Nabídka“ (#131). */
+  label?: string;
   /** Where the focus goes back after Esc / a chosen item; default = the element focused at opening
    * (not a contenteditable – focusing it again could move its caret). false = never. */
   returnFocus?: HTMLElement | false;
@@ -63,7 +68,7 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
       : (opts.returnFocus ?? (before && before !== document.body && !before.isContentEditable ? before : null));
   fallbackFocus = opts.returnFocus === false ? null : (opts.fallbackFocus ?? null);
   restore = opts.restore ?? null;
-  openLevel(0, x, y, items);
+  openLevel(0, x, y, items, undefined, null, opts.label ?? menuLabel(before));
   if (!listening) {
     listening = true;
     // Register after the opening event has finished propagating.
@@ -77,12 +82,38 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
   }
 }
 
-function openLevel(level: number, x: number, y: number, items: MenuItem[], anchor?: DOMRect, opener: HTMLElement | null = null) {
+/** The name of a menu opened from `el`: the opening button's visible words (#131). */
+export function menuLabel(el: { tagName?: string; textContent: string | null; getAttribute(k: string): string | null } | null): string {
+  if (!el || el.tagName?.toLowerCase() !== 'button') return 'Nabídka';
+  const text = (el.textContent ?? '').trim();
+  const name = buttonName(text, el.getAttribute('aria-label') ?? undefined);
+  return name ?? (/[\p{L}\p{N}]/u.test(text) ? text : 'Nabídka');
+}
+
+/** First letters for type-ahead: lower case, without diacritics („Š“ = „s“). */
+const fold = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('cs');
+
+/**
+ * Type-ahead (#131): the index of the next label after `from` (cyclic) that starts with `key`;
+ * -1 = none. Pure, so it is testable without a DOM.
+ */
+export function typeAhead(labels: readonly string[], from: number, key: string): number {
+  const k = fold(key);
+  if (!k.trim()) return -1;
+  for (let n = 1; n <= labels.length; n++) {
+    const j = (from + n + labels.length) % labels.length;
+    if (fold(labels[j].trim()).startsWith(k)) return j;
+  }
+  return -1;
+}
+
+function openLevel(level: number, x: number, y: number, items: MenuItem[], anchor?: DOMRect, opener: HTMLElement | null = null, label = 'Nabídka') {
   removeLevels(level);
   openers[level] = opener;
   const menu = document.createElement('div');
   menu.className = 'ctx-menu';
   menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', label);
   for (const it of items) {
     if (it.separator) {
       const s = document.createElement('div');
@@ -110,8 +141,11 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
       b.setAttribute('aria-haspopup', 'menu');
       b.setAttribute('aria-expanded', 'false');
       const openSub = () => {
+        // Already open from this item (the mouse moving over it again): kept – rebuilding it would
+        // drop the focus inside it (#131).
+        if (stack[level + 1] && openers[level + 1] === b) return;
         const r = b.getBoundingClientRect();
-        openLevel(level + 1, r.right - 4, r.top - 4, it.submenu!, r, b);
+        openLevel(level + 1, r.right - 4, r.top - 4, it.submenu!, r, b, it.label);
         b.setAttribute('aria-expanded', 'true');
       };
       b.addEventListener('click', openSub);
@@ -227,5 +261,12 @@ function onKey(e: KeyboardEvent) {
   } else if (e.key === 'ArrowLeft' && level > 0) {
     e.preventDefault();
     closeLevel(level);
+  } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    // Type-ahead: a letter goes to the next item starting with it (#131).
+    const j = typeAhead(buttons.map((b) => (b.children[0] as HTMLElement | undefined)?.textContent ?? b.textContent ?? ''), i, e.key);
+    if (j >= 0) {
+      e.preventDefault();
+      buttons[j].focus();
+    }
   }
 }

@@ -1,7 +1,7 @@
 // Menus wired to the DOM (D-098, issue #39): the real showContextMenu on a tiny fake DOM – keys,
 // submenus, where the focus goes, listeners. Sequential Tab and real layout need a browser (/browser).
 import { click, dispatch, fakeDocument as doc, fakeWindow as win, FakeEl, key, pointer, tick } from './fakes/minidom';
-import { closeContextMenu, MenuItem, showContextMenu } from '../src/contextmenu';
+import { closeContextMenu, MenuItem, menuLabel, showContextMenu, typeAhead } from '../src/contextmenu';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -245,6 +245,69 @@ async function main() {
     key('Escape');
     eq('Esc: back on the element focused before the first menu', active(), 'first');
     eq('no listener left behind', [win.count(), doc.count()], [0, 0]);
+    op.remove();
+  }
+
+  // #131: every menu is named
+  {
+    const op = opener('file');
+    op.textContent = 'Soubor';
+    op.setAttribute('aria-label', 'Soubor (Nový, Otevřít, Uložit jako …)');
+    showContextMenu(0, 0, fileMenu());
+    await tick();
+    eq('the root menu is named by the opening button\'s visible word', menus()[0].getAttribute('aria-label'), 'Soubor');
+    key('ArrowDown');
+    key('ArrowDown');
+    key('ArrowRight');
+    eq('a submenu is named by its item', menus()[1].getAttribute('aria-label'), 'Exportovat');
+    closeContextMenu();
+    op.focus();
+    showContextMenu(0, 0, fileMenu(), { label: 'Kartička' });
+    await tick();
+    eq('an explicit name wins', menus()[0].getAttribute('aria-label'), 'Kartička');
+    closeContextMenu();
+    op.remove();
+    const div = doc.createElement('div');
+    doc.body.append(div);
+    div.focus();
+    showContextMenu(0, 0, fileMenu());
+    await tick();
+    eq('opened from no button (a card, the script): „Nabídka“', menus()[0].getAttribute('aria-label'), 'Nabídka');
+    closeContextMenu();
+    div.remove();
+    const b = (text: string, aria: string | null = null) => ({ tagName: 'BUTTON', textContent: text, getAttribute: () => aria });
+    eq('menuLabel: decorative arrow dropped, symbol-only = its explanation, none = „Nabídka“', [menuLabel(b('Struktura ▾')), menuLabel(b('⋯', 'Další akce')), menuLabel(b('⋯')), menuLabel(null)], ['Struktura', 'Další akce', 'Nabídka', 'Nabídka']);
+  }
+
+  // #131: type-ahead
+  {
+    const op = await open();
+    key('e');
+    eq('a letter: the next item starting with it', active(), 'Exportovat');
+    key('K');
+    eq('upper case is the same', active(), 'Konec');
+    key('n');
+    eq('cyclic: past the end from the start', active(), 'Nový');
+    key('z');
+    eq('only a disabled item starts with it: the focus stays', active(), 'Nový');
+    const e = key('x');
+    eq('no item: nothing happens, the key is not swallowed', [active(), e.defaultPrevented, menus().length], ['Nový', false, 1]);
+    key('Escape');
+    op.remove();
+    eq('typeAhead: the next one after the current, cyclic; diacritics ignored', [typeAhead(['Nový', 'Uložit', 'Účty'], 1, 'u'), typeAhead(['Nový', 'Uložit', 'Účty'], 2, 'ú'), typeAhead(['A', 'B'], 0, ' ')], [2, 1, -1]);
+  }
+
+  // #131: hovering the item of an open submenu keeps it (and the focus in it)
+  {
+    const op = await open();
+    item('Exportovat').focus();
+    key('ArrowRight');
+    const sub = menus()[1];
+    pointer('pointerenter', item('Exportovat'));
+    eq('the open submenu is not rebuilt, the focus stays in it', [menus().length, menus()[1] === sub, active()], [2, true, 'PDF']);
+    pointer('pointerenter', item('Uložit jako'));
+    eq('hovering another submenu item opens that one', [menus().length, menus()[1].getAttribute('aria-label')], [2, 'Uložit jako']);
+    closeContextMenu();
     op.remove();
   }
 
