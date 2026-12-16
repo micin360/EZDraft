@@ -383,7 +383,8 @@ export class CanvasView {
     // Leave room for the rulers (top / left; narrower next to the inspector) and the controls (bottom).
     const rw = this.rulerLeft.offsetWidth || 132;
     const rh = this.rulerTop.offsetHeight || 32;
-    const hud = this.el.classList.contains('sheet-high') ? 0 : 56;
+    // The controls' real height (one or two rows, #129) + their bottom margin; hidden at 85 %.
+    const hud = this.el.classList.contains('sheet-high') ? 0 : (this.hud.offsetHeight || 42) + 14;
     const vp = fitView(r, w - rw, hh - this.sheetPx - rh - hud, 32);
     this.setVp({ ...vp, x: vp.x + rw, y: vp.y + rh });
   }
@@ -478,6 +479,9 @@ export class CanvasView {
   /** (Re)renders what changed: bands, visible cards, rulers, controls. Cheap when nothing changed. */
   render() {
     if (!this.shown) return;
+    // The help panel sits above the controls, which wrap into two rows in a narrow window (#129).
+    const hudH = `${this.hud.offsetHeight || 42}px`;
+    if (this.el.style.getPropertyValue('--cv-hud-h') !== hudH) this.el.style.setProperty('--cv-hud-h', hudH);
     // A focused card removed from the page sends no focusout: the canvas is a Tab stop again (D-098).
     const f = document.activeElement;
     this.el.tabIndex = canvasTabIndex(!!f && f !== this.el && this.el.contains(f) && !!(f as HTMLElement).closest('.cv-card'));

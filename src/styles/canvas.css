@@ -272,6 +272,10 @@
   left: calc(var(--cv-ruler-w) + 12px);
   bottom: 12px;
   display: flex;
+  /* Never wider than the canvas: a narrow window wraps the controls into two rows (#129). */
+  flex-wrap: wrap;
+  max-width: calc(100% - var(--cv-ruler-w) - 24px);
+  box-sizing: border-box;
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--ui-border);
