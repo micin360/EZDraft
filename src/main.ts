@@ -22,7 +22,7 @@ import { currentAccount } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, setWindowTitle, writeText, type Prepared } from './fileio';
-import { NEWER_COPY_ASK, newerBannerText, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
+import { newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
 import { writeLevelOf } from './caps';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
@@ -771,10 +771,13 @@ function renderLockBanner() {
   // Written by a newer EZDraft (#128, D-099): read-only until this one is updated – the way out offered.
   const newer = store.newer;
   if (!takingOver && newer) {
-    const text = newerBannerText(newer, store.loc.kind);
-    btn.textContent = 'Jak aktualizovat';
-    btn.setAttribute('aria-label', 'Jak aktualizovat – otevře stránku s verzemi EZDraftu v prohlížeči');
-    btn.title = 'Otevře stránku s verzemi EZDraftu v prohlížeči.';
+    const web = !isTauri();
+    const text = newerBannerText(newer, store.loc.kind, { unsaved: newer === 'found' && store.loc.kind === 'local' && store.pending, web });
+    // On the web the newest app is loaded with the page; the desktop app is updated from its releases.
+    btn.textContent = web ? 'Obnovit stránku' : 'Jak aktualizovat';
+    if (web) btn.removeAttribute('aria-label');
+    else btn.setAttribute('aria-label', 'Jak aktualizovat – otevře stránku s verzemi EZDraftu v prohlížeči');
+    btn.title = web ? 'Načte stránku znovu – s nejnovější verzí EZDraftu.' : 'Otevře stránku s verzemi EZDraftu v prohlížeči.';
     btn.hidden = false;
     btn.disabled = false;
     const wasHidden = bar.hidden;
@@ -859,7 +862,11 @@ async function cmdTakeOver() {
   }
 }
 // The bar's button: how to update for a newer app's project (#128), else taking editing over (D-071).
-$('#lock-take').addEventListener('click', () => (store.newer && !takingOver ? openUpdatePage() : void cmdTakeOver()));
+$('#lock-take').addEventListener('click', () => {
+  if (!store.newer || takingOver) return void cmdTakeOver();
+  if (isTauri()) openUpdatePage();
+  else location.reload();
+});
 // Typing into a read-only project shows why (the bar briefly highlighted). The script can't take the
 // focus then, so the key reaches the page; typing into a field (dialog, search) is left alone.
 document.addEventListener('keydown', (e) => {
@@ -1636,7 +1643,7 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       delete state.project.share;
     } else if (store.pending) await store.saveCurrent(); // the current content into the original file (#118)
     // A newer app's version (#128): the copy has only what this version can read – said before it is made.
-    if (store.newer === 'opened' && !(await ask(NEWER_COPY_ASK, { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
+    if (store.newer === 'opened' && !(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
     // Another project opened while saving as: it is never bound to this copy (F8).
     const still = attempts.stillFn();
     const ok = target === 'drive' ? await store.saveAsDrive(still) : await store.saveAsLocal(still);

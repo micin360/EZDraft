@@ -5476,6 +5476,9 @@ eq('no network request was made', network, 0);
   const noCopy = await userEdits('Neuložená.');
   h.saveConflictCopy = keepCopy;
   eq('#128 local: the copy failed -> not saved, still pending, Save as said', [noCopy, store.pending, /Uložit jako/.test(store.error ?? ''), store.newer], [false, true, true, 'found']);
+  // G4: opening another project fails (nothing replaced) -> back here still unsaved (never taken for saved).
+  const failedOpen = await openFromPath(`${ROOT}/Neni/Neni.aidraft.json`);
+  eq('#128 G4: a failed opening keeps the unsaved work unsaved', [failedOpen !== null, where(), store.pending, store.newer], [true, 'Nov3.aidraft.json', true, 'found']);
 
   // Save as of a newer app's project: this app's own copy (no write level, what it can't read not in it);
   // the original untouched; the window editable then.
@@ -5537,6 +5540,97 @@ eq('no network request was made', network, 0);
   eq('#128 Drive open: own unsent work over a newer version -> that work shown, read-only, still queued, base untouched', [shownD.blocks.map((b) => b.text).includes('Báze. Moje.'), s2.newer, s2.readOnly, (await outbox('dN5')).includes(mineD), (await getDoc('base:drive:uT:dN5'))?.content === base], [true, 'found', true, true, true]);
   s2.set({ kind: 'memory' }, 'x');
   await syncQueue.discard('drive-save', 'dN5');
+
+  // G4: Save as that fails leaves a newer app's project read-only where it is (its stamp unchanged).
+  shownD = normalizeProject(JSON.parse(newerJson('Disk novější.')));
+  const sFail = new ProjectStore(
+    { project: () => shownD, changed() {}, setRev: (r) => void (shownD.rev = r), applyMerged() {}, writeLevel: () => writeLevelOf(shownD) },
+    { create: async () => { throw new Error('offline'); } } as never,
+  );
+  const failed = await sFail.saveAsDrive().then(() => 'saved', () => 'failed');
+  eq('#128 G4: Save as failed -> still read-only, the stamp unchanged', [failed, sFail.newer, shownD.rev?.rw], ['failed', 'opened', 3]);
+
+  // G4: writeLocal's other branches – a newer app's file is never written over:
+  // the same text, only what this app can't read differs (nothing to merge) …
+  const p4 = pathOf('Nov4');
+  writeFile(p4, ownJson('Stejný text.'));
+  reset();
+  await openFromPath(p4);
+  const same = JSON.stringify({ ...(JSON.parse(ownJson('Stejný text.', 9)) as object), future: { x: 1 }, rev: { updatedAt: 9, version: 9, lv: 3, rw: 3 } });
+  writeFile(p4, same);
+  copies.length = 0;
+  store.changed();
+  await store.save();
+  eq('#128 G4 local: only unknown parts differ -> not written over', [files.get(p4) === same, store.newer], [true, 'found']);
+  // … no base anywhere (a backup bound to the file) …
+  const p5 = pathOf('Nov5');
+  const N5 = newerJson('Bez báze.');
+  writeFile(p5, N5);
+  reset();
+  await deleteDocs(`base:local:${p5}`);
+  store.set({ kind: 'local', dir: p5.replace(/\/[^/]*$/, ''), file: 'Nov5.aidraft.json' }, 'Nov5');
+  open = newProject([{ id: 'z5', type: 'action', text: 'Záloha.' }]);
+  copies.length = 0;
+  await userEdits('Pátá.');
+  eq('#128 G4 local: no base, the file a newer app\'s -> not written over, own work in a copy', [files.get(p5) === N5, copies.some((c) => c.includes('Pátá.')), store.newer], [true, true, 'found']);
+  // … a base that is no project.
+  const p6 = pathOf('Nov6');
+  const N6 = newerJson('Neplatná báze.');
+  writeFile(p6, N6);
+  reset();
+  await putDoc({ key: `base:local:${p6}`, content: '{rozbité', version: '1' });
+  store.set({ kind: 'local', dir: p6.replace(/\/[^/]*$/, ''), file: 'Nov6.aidraft.json' }, 'Nov6');
+  open = newProject([{ id: 'z6', type: 'action', text: 'Záloha.' }]);
+  copies.length = 0;
+  await userEdits('Šestá.');
+  eq('#128 G4 local: an unreadable base, the file a newer app\'s -> not written over, no copy of it', [files.get(p6) === N6, copies.every((c) => !c.includes('Neplatná báze.')), store.newer], [true, true, 'found']);
+  reset();
+
+  // G4: replacing a damaged file while a newer app's version is known on the device: nothing replaced – the
+  // save then keeps this window's work as a copy.
+  {
+    const hd = h as unknown as { fileDamaged?: (d: unknown, offer: boolean) => void };
+    const asked: unknown[] = [];
+    hd.fileDamaged = (d) => void asked.push(d);
+    const p7 = pathOf('Nov7');
+    const good7 = ownJson('Dobrá.');
+    writeFile(p7, good7);
+    reset();
+    await openFromPath(p7);
+    const cut7 = good7.slice(0, good7.length >> 1);
+    writeFile(p7, cut7);
+    await userEdits('Po pádu.');
+    await wait(0);
+    await putDoc({ key: `base:local:${p7}`, content: newerJson('Novější v zařízení.'), version: '99' });
+    const r7 = asked.length ? await store.replaceDamaged(asked[0] as never) : null;
+    eq('#128 G4: replacing a damaged file, a newer version known here -> nothing replaced', [asked.length, r7?.kind, files.get(p7) === cut7], [1, 'changed', true]);
+    hd.fileDamaged = undefined;
+    reset();
+  }
+
+  // G4: the open Drive project – delivery finds a newer app's version: read-only ('found'); what was typed
+  // before still goes to the outbox (delivered once this app is updated).
+  const ioQ = {
+    version: async () => '1',
+    read: async () => ownJson('Báze.', 5),
+    upload: async () => ({ version: '1' }),
+    open: async () => ({ file: { name: 'NovQ.aidraft.json', modifiedTime: new Date().toISOString(), version: '1' }, content: ownJson('Báze.', 5), folderId: null }),
+  };
+  const sQ = new ProjectStore({ project: () => shownD, changed() {}, setRev: (r) => void (shownD.rev = r), applyMerged() {}, writeLevel: () => writeLevelOf(shownD) }, ioQ as never);
+  await sQ.openDrive('dNQ', '', undefined, load);
+  shownD = { ...shownD, blocks: [...shownD.blocks, { id: 'q1', type: 'action', text: 'Odeslané.' }] };
+  sQ.changed();
+  await sQ.save();
+  ioQ.version = async () => '8';
+  ioQ.read = async () => newerJson('Disk novější.');
+  shownD = { ...shownD, blocks: [...shownD.blocks, { id: 'q2', type: 'action', text: 'Napsané před nálezem.' }] };
+  sQ.changed();
+  await sQ.deliverQueued(await syncQueue.pendingFor('drive-save', 'dNQ', 'uT')).catch(() => undefined);
+  await wait(30);
+  const queuedQ = await outbox('dNQ');
+  eq('#128 G4 Drive: delivery of the open project finds a newer version -> found, typed text queued', [sQ.newer, queuedQ.some((c) => c.includes('Napsané před nálezem.'))], ['found', true]);
+  sQ.set({ kind: 'memory' }, 'x');
+  await syncQueue.discard('drive-save', 'dNQ');
 
   h.writeLevel = undefined;
   h.saveConflictCopy = undefined;

@@ -1372,7 +1372,22 @@ export class ProjectStore {
     this.newerAt.add(key);
     clearTimeout(this.timer);
     this.timer = 0;
+    // Drive: what was typed before it was found still goes to the device and the outbox (delivered and merged
+    // once this app is updated – nothing reaches the newer version before).
+    if (this.pending && this.loc.kind === 'drive') {
+      this.savingFound = true;
+      void this.saveCurrent(() => this.locKey === key).finally(() => (this.savingFound = false));
+    }
     this.lockChanged();
+  }
+
+  /** The last save of a Drive project's own work after a newer app's version was found (#128) is running. */
+  private savingFound = false;
+
+  /** Nothing may be saved: a newer app's version shown, or found (except the last save of what was typed, Drive). */
+  private get newerBlocks(): boolean {
+    const n = this.newer;
+    return !!n && !(n === 'found' && this.savingFound && this.loc.kind === 'drive');
   }
 
   /**
@@ -1381,17 +1396,18 @@ export class ProjectStore {
    * copy (nothing left to save – switching projects or closing goes on); false = not kept, still unsaved
    * (the window's backup keeps it; Save as).
    */
-  private async newerFile(loc: Location, where: string, at: number): Promise<boolean> {
+  private async newerFile(loc: Location, where: string): Promise<boolean> {
     const kept = this.host.saveConflictCopy ? await this.host.saveConflictCopy(this.host.project(), NEWER_COPY_WHY).catch(() => false) : false;
     if (this.loc !== loc) return false;
-    this.foundNewer(`local:${where}`);
-    if (kept === true || (typeof kept === 'object' && 'name' in kept)) {
-      if (this.edits === at) this.pending = false;
+    // The copy was taken now: it has whatever was typed during the save too.
+    const ok = kept === true || (typeof kept === 'object' && 'name' in kept);
+    if (ok) {
+      this.pending = false;
       this.error = null;
-      return true;
-    }
-    this.error = 'soubor projektu uložila novější verze EZDraftu a vaše změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako';
-    return false;
+    } else this.error = 'soubor projektu uložila novější verze EZDraftu a vaše změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako';
+    // Read-only from now on – the bar says whether the work is in the copy (after the result is known).
+    this.foundNewer(`local:${where}`);
+    return ok;
   }
 
   /** Why nothing can be changed here, for a refused action (rename, the conflict panel). */
@@ -1621,7 +1637,12 @@ export class ProjectStore {
       }
       return;
     }
-    if (s.pending) this.changed(); // unsaved changes of that project: saved (to its own location) again
+    // Unsaved changes of that project: saved (to its own location) again – or, read-only because of a newer
+    // app's version (#128), still unsaved (never taken for saved: switching asks again, the backup keeps them).
+    if (s.pending && this.newer) {
+      this.pending = true;
+      this.host.changed();
+    } else if (s.pending) this.changed();
     else this.host.changed();
   }
 
@@ -1649,15 +1670,15 @@ export class ProjectStore {
     clearTimeout(this.timer);
     this.timer = 0;
     // A newer app's version (#128): its content is never saved here; own work found over one waits (device / copy).
-    if (!this.autosaves || this.locked || this.newer) return false;
+    if (!this.autosaves || this.locked || this.newerBlocks) return false;
     // A rename in this window first: this save then writes to the new path (#52).
     if (this.renaming) {
       while (this.renaming) await this.renaming;
-      if (!this.autosaves || this.locked || this.newer) return false;
+      if (!this.autosaves || this.locked || this.newerBlocks) return false;
     }
     if (this.keeping) {
       while (this.keeping) await this.keeping;
-      if (!this.autosaves || this.locked || this.newer) return false;
+      if (!this.autosaves || this.locked || this.newerBlocks) return false;
     }
     if (this.saving) {
       this.again = true;
@@ -1725,7 +1746,7 @@ export class ProjectStore {
       } catch (e) {
         if (this.loc !== loc) return false;
         // The file was written by a newer app meanwhile (#128): this save's content kept as a copy, the window read-only.
-        if (e instanceof NewerVersion && loc.kind === 'local') return await this.newerFile(loc, `${loc.dir}/${loc.file}`, at);
+        if (e instanceof NewerVersion && loc.kind === 'local') return await this.newerFile(loc, `${loc.dir}/${loc.file}`);
         this.error = e instanceof DriveAuthError ? 'přihlaste se znovu (přístup k Disku)' : isForbidden(e) ? (this.host.accessNeeded ? FORBIDDEN_MSG : FORBIDDEN_NO_GATE_MSG) : errMsg(e);
         // Access missing (#115): never retried by itself – asked once (outside any lock); the backup keeps the work.
         if (loc.kind === 'local' && isForbidden(e)) void this.offerAccess(loc);
@@ -2888,17 +2909,20 @@ export class ProjectStore {
    * a newer opening took over (StaleOpen).
    */
   async createLocal(name: string, parent?: string, still?: () => boolean): Promise<void> {
-    const p = this.host.project();
+    const p = { ...this.host.project() }; // stamped below – the shown project only once bound (#128)
     const base = parent ?? (await this.localBase());
     const u = await this.claimDir(base, sanitizeName(name), still);
     const file = u.name + PROJECT_EXT;
-    // Stamped like every save (D-098: this app's level).
+    // Stamped like every save (D-098: this app's level) – the shown project only once bound to the new file:
+    // a newer app's project (#128) stays read-only where it is when this fails.
     p.rev = nextRev(p);
-    this.host.setRev(p.rev);
     // A new file: never merged into whatever was there before (#52 G4) – and never written over one.
     await this.writeLocal(u.dir, file, p, true);
     if (still && !still()) throw new StaleOpen();
     this.set({ kind: 'local', dir: u.dir, file }, u.name);
+    this.newerAt.delete(`local:${u.dir}/${file}`);
+    this.host.setRev(p.rev);
+    this.lockChanged();
   }
 
   /**
@@ -2976,9 +3000,9 @@ export class ProjectStore {
 
   /** A new Drive project with the open project; bound only while `still()` holds (F8). */
   async createDrive(name: string, still?: () => boolean): Promise<void> {
-    const p = this.host.project();
+    const p = { ...this.host.project() };
+    // The shown project stamped only once bound to the new file (#128: a newer app's stays read-only when this fails).
     p.rev = nextRev(p);
-    this.host.setRev(p.rev);
     const content = JSON.stringify(p);
     // Under the signed-in account (D-080) – without one nothing is created.
     const uid = currentAccount();
@@ -3036,6 +3060,7 @@ export class ProjectStore {
       throw new StaleOpen();
     }
     this.set({ kind: 'drive', fileId: r.file.id, folderId: r.folderId }, r.name);
+    this.host.setRev(p.rev);
     nameDrive(r.file.id, r.name);
     this.know(r.file.id, uid, content, { fresh: true });
     this.loadedFor(r.file.id, true);
@@ -3212,7 +3237,7 @@ export class ProjectStore {
   }
 
   /** The name Save as gives: a newer app's project is copied under another name, never mistaken for it (#128). */
-  private get saveAsName(): string {
+  get saveAsName(): string {
     return this.newer === 'opened' ? `${cutName(this.name, 100).trim()} (kopie)` : this.name;
   }
 
@@ -3220,14 +3245,17 @@ export class ProjectStore {
   async saveAsLocal(still?: () => boolean): Promise<boolean> {
     if (!isTauri()) {
       const { downloadText } = await import('./fileio');
-      const p = this.host.project();
+      const p = { ...this.host.project() };
       const name = this.saveAsName;
-      // A newer app's version saved as a copy (#128): this app's own now (what it couldn't read is not in it) –
-      // stamped as every new file, so the window may edit it and the copy never passes for the newer app's.
+      // A newer app's version saved as a copy (#128): this app's own (what it couldn't read is not in it) –
+      // stamped as every new file, so it never passes for the newer app's. The window takes it over only when
+      // it is bound nowhere (else it stays read-only at the newer app's file / Drive project).
       if (this.newer === 'opened') {
         p.rev = nextRev(p);
-        this.host.setRev(p.rev);
-        this.lockChanged();
+        if (this.loc.kind === 'memory') {
+          this.host.setRev(p.rev);
+          this.lockChanged();
+        }
       }
       downloadText(name + PROJECT_EXT, JSON.stringify(p, null, 2));
       return true;
@@ -3389,6 +3417,8 @@ export class ProjectStore {
     this.bases.delete(from);
     if (mine) this.bases.set(`local:${to.dir}/${to.file}`, mine);
     this.moves.set(from, { loc: next, name: to.name });
+    // A newer app's version found in the file (#128) is still there under its new name.
+    if (this.newerAt.delete(from)) this.newerAt.add(`local:${to.dir}/${to.file}`);
     // Not set(): what is unsaved stays unsaved (and is saved below).
     this.loc = next;
     this.name = to.name;

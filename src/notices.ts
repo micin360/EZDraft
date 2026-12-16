@@ -30,18 +30,22 @@ export function olderNoticeText(loc: string): string {
 /**
  * The bar of a project a newer EZDraft wrote (#128, D-099): read-only until this one is updated.
  * 'opened' = its version is shown; 'found' = found where the project is saved, this window's own work shown.
+ * `unsaved`: that work could not be kept (a file: the copy failed). `web`: updated by loading the page again.
  */
-export function newerBannerText(newer: 'opened' | 'found', where: 'local' | 'drive' | 'memory'): string {
+export function newerBannerText(newer: 'opened' | 'found', where: 'local' | 'drive' | 'memory', o: { unsaved?: boolean; web?: boolean } = {}): string {
+  const update = o.web ? 'Obnovte stránku (načte se nejnovější EZDraft)' : 'Aktualizujte EZDraft';
   if (newer === 'opened')
-    return 'Tento projekt uložila novější verze EZDraftu, než jakou máte tady. Můžete ho číst, tisknout i exportovat, ale ne upravovat – nic se do něj nezapíše, takže o nic nepřijdete. Tisk a kopie nemusí obsahovat části, kterým tato verze nerozumí. Aktualizujte EZDraft, nebo si projekt uložte jako kopii (Soubor → Uložit jako).';
-  return where === 'drive'
-    ? 'Projekt na Google Disku mezitím uložila novější verze EZDraftu, a proto je tady teď jen ke čtení. Vaše změny se neztratí – čekají v tomto zařízení a po aktualizaci EZDraftu se odešlou a sloučí.'
-    : 'Soubor projektu mezitím uložila novější verze EZDraftu, a proto je tady teď jen ke čtení. Vaše poslední změny jsou uložené jako samostatný projekt s „(konflikt …)“ v názvu. Aktualizujte EZDraft.';
+    return `Tento projekt uložila novější verze EZDraftu, než máte tady. Můžete ho číst, tisknout a exportovat (bez částí, kterým tato verze nerozumí), ale ne upravovat. ${update}, nebo si projekt uložte jako kopii (Soubor → Uložit jako).`;
+  if (where === 'drive')
+    return `Projekt na Google Disku mezitím uložila novější verze EZDraftu, proto je tady jen ke čtení. Vaše změny čekají v tomto zařízení a po ${o.web ? 'obnovení stránky' : 'aktualizaci EZDraftu'} se odešlou a sloučí.`;
+  return o.unsaved
+    ? 'Soubor projektu mezitím uložila novější verze EZDraftu, proto je tady jen ke čtení. Vaše poslední změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako, jinak se ztratí.'
+    : `Soubor projektu mezitím uložila novější verze EZDraftu, proto je tady jen ke čtení. Vaše poslední změny jsou uložené jako samostatný projekt s „(konflikt …)“ v názvu. ${update}.`;
 }
 
 /** Before Save as of a newer EZDraft's project (#128): the copy can't have what this version can't read. */
-export const NEWER_COPY_ASK =
-  'Projekt uložila novější verze EZDraftu. Kopii uloží tato starší verze – části, kterým nerozumí, v ní mohou chybět. Původní projekt zůstane beze změny. Uložit kopii?';
+export const newerCopyAsk = (name: string) =>
+  `Projekt uložila novější verze EZDraftu. Kopii „${name}“ uloží tato starší verze – části, kterým nerozumí, v ní mohou chybět. Původní projekt zůstane beze změny. Uložit kopii?`;
 
 /**
  * Projects an older app saved (#127): the message is said for the project shown now (its location read at

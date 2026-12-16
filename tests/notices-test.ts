@@ -1,5 +1,5 @@
 // The message bar's order (D-064, D-085, #115): a message that stays is never replaced unread.
-import { NEWER_COPY_ASK, newerBannerText, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL } from '../src/notices';
+import { newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL } from '../src/notices';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -67,10 +67,13 @@ eq('stays: conflicts or a file to download; else not', [sticky(plain('a')), stic
 {
   const opened = newerBannerText('opened', 'local');
   eq('#128: opened – read, print, no edits, Save as, update', [/číst, tisknout/.test(opened), /ne upravovat/.test(opened), /Uložit jako/.test(opened), /Aktualizujte EZDraft/.test(opened)], [true, true, true, true]);
+  eq('#128: on the web – load the page again', [/Obnovte stránku/.test(newerBannerText('opened', 'local', { web: true })), /po obnovení stránky/.test(newerBannerText('found', 'drive', { web: true }))], [true, true]);
+  eq('#128: found in a file, the copy failed – never said saved, Save as', [/nepodařilo uložit jako kopii/.test(newerBannerText('found', 'local', { unsaved: true })), /jsou uložené/.test(newerBannerText('found', 'local', { unsaved: true }))], [true, false]);
   eq('#128: opened – the same wherever it is', [newerBannerText('opened', 'drive'), newerBannerText('opened', 'memory')], [opened, opened]);
   eq('#128: found on Drive – the changes wait on this device', /čekají v tomto zařízení/.test(newerBannerText('found', 'drive')), true);
   eq('#128: found in a file – the changes in a copy', /samostatný projekt s „\(konflikt …\)“/.test(newerBannerText('found', 'local')), true);
-  eq('#128: Save as warns of what may be missing, the original untouched', [/mohou chybět/.test(NEWER_COPY_ASK), /Původní projekt zůstane beze změny/.test(NEWER_COPY_ASK)], [true, true]);
+  const ask = newerCopyAsk('Film (kopie)');
+  eq('#128: Save as names the copy, warns of what may be missing, the original untouched', [ask.includes('„Film (kopie)“'), /mohou chybět/.test(ask), /Původní projekt zůstane beze změny/.test(ask)], [true, true, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
