@@ -400,6 +400,17 @@ export function laneLabelAction(it: { t: string; ids?: string[]; mode?: string; 
   return null;
 }
 
+/** The pointer a lane-name gesture counts as: any button but the main one (a pen's barrel button) is a right click. */
+export function laneGestureKind(button: number, pointerType: string): 'mouse' | 'touch' | 'pen' {
+  if (button !== 0) return 'mouse';
+  return pointerType === 'touch' ? 'touch' : pointerType === 'pen' ? 'pen' : 'mouse';
+}
+
+/** The whole name of a lane in its bubble / tooltip: a lane hidden by the filter says so (#137, #138). */
+export function laneTitle(name: string, visible: boolean): string {
+  return visible ? name : `${name} – skrytá filtrem`;
+}
+
 /** Heights of the inspector's bottom sheet in a narrow window (D-068), as parts of the board's height. */
 export type SheetSnap = 'low' | 'mid' | 'high';
 export const SHEET_SNAPS: Record<SheetSnap, number> = { low: 0.3, mid: 0.55, high: 0.85 };

@@ -198,6 +198,14 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   const bb = rules(readStyle('beatboard-1b.css'));
   const z = (list: ReturnType<typeof rules>, sel: string) => Number(declMap(one(list, sel)?.body ?? '').get('z-index'));
   eq('z order: controls < empty card < help', [z(canvas, '.cv-hud') < z(bb, '.cv-empty'), z(bb, '.cv-empty') < z(bb, '.cv-help')], [true, true]);
+  eq('the empty card takes its presses (none reach a covered control)', declMap(one(bb, '.cv-empty')?.body ?? '').get('pointer-events'), 'auto');
+  const tip = declMap(one(canvas, '.cv-lane-tip')?.body ?? '');
+  eq('the lane bubble: over the empty card, takes no presses', [Number(tip.get('z-index')) > z(bb, '.cv-empty'), tip.get('pointer-events')], [true, 'none']);
+  const at = (sel: string) => canvas.findIndex((r) => r.path.length === 1 && r.path[0] === sel);
+  eq('the hidden-lane rule comes after the lane label rule (same specificity – its dashed stripe wins)', at('.cv-rlabel.dim') > at('.cv-ruler-left .cv-rlabel'), true);
+  eq('act names in the top ruler stay pass-through', declMap(one(canvas, '.cv-ruler-top .cv-rlabel')?.body ?? '').has('pointer-events'), false);
+  const index = readProjectFile('src/styles.css');
+  eq('beatboard-1b.css is imported after canvas.css (its z-index / pointer-events win)', index.indexOf('beatboard-1b.css') > index.indexOf('canvas.css'), true);
 }
 
 function declMapEntries(body: string): [string, string][] {

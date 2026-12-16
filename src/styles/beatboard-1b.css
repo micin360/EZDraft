@@ -60,7 +60,9 @@
   /* Never above the canvas: on a very low one the card starts at the top of the free area. */
   top: max(calc(var(--cv-free-t) + var(--cv-empty-min) / 2), calc(var(--cv-free-t) + (100% - var(--cv-free-t) - var(--cv-free-b)) / 2));
   transform: translate(-50%, -50%);
-  pointer-events: none;
+  /* Takes its own presses: over the controls on a very low canvas a press on its text must not reach a
+     covered button; the area around it still takes double clicks / lassos. */
+  pointer-events: auto;
   /* Over the controls (a very low canvas – they do nothing without cards), under the help (#139). */
   z-index: 7;
   padding: 16px 20px;

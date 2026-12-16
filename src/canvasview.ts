@@ -37,6 +37,8 @@ import {
   emptyActions,
   moreItems,
   laneLabelAction,
+  laneTitle,
+  laneGestureKind,
   toScreen,
   toWorld,
   visibleIds,
@@ -268,14 +270,16 @@ export class CanvasView {
     this.el.addEventListener('pointerdown', (e) => this.onDown(e));
     this.el.addEventListener('pointermove', (e) => this.onPointer(e, 'move'));
     this.el.addEventListener('pointerup', (e) => this.onPointer(e, 'up'));
-    this.el.addEventListener('pointercancel', (e) => this.run(this.g.cancel(e.pointerId)));  // ignores pointers it doesn't hold
+    this.el.addEventListener('pointercancel', (e) => this.cancelPointer(e.pointerId));  // ignores pointers it doesn't hold
     this.el.addEventListener('lostpointercapture', (e) => {
-      if (this.g.holds(e.pointerId)) this.run(this.g.cancel(e.pointerId));
+      if (this.g.holds(e.pointerId)) this.cancelPointer(e.pointerId);
     });
     this.el.addEventListener('wheel', (e) => this.onWheel(e), { passive: false });
     this.el.addEventListener('contextmenu', (e) => {
       if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-lock')) return;
       e.preventDefault();
+      // No pointer down (the menu key, Shift+F10, a cancelled touch): the canvas's menu, never a lane's.
+      if (!this.g.active) this.downLane = null;
       const p = this.local(e);
       this.run(this.g.contextMenu(p.x, p.y, this.hitAt(e.target), this.env(), performance.now()));
     });
@@ -327,6 +331,8 @@ export class CanvasView {
 
   /** The canvas is left (`reason`): see selectOnLeave for „Vybrat“ (D-067). */
   hide(reason: LeaveReason = 'view') {
+    this.hideLaneTip();
+    this.downLane = null;
     const was = this.shown;
     const leave = selectOnLeave({ on: this.selectMode, shown: was, asked: this.selectAsked, policy: getSetting('canvasSelectLeave'), reason });
     if (leave === 'off') this.setSelectMode(false);
@@ -651,7 +657,7 @@ export class CanvasView {
       const lab = h('div', 'cv-rlabel' + (this.host.laneVisible(lane.id) ? '' : ' dim'));
       lab.style.cssText = `top:${y}px;height:${hh}px;--c:${lane.color}`;
       lab.dataset.lane = lane.id;
-      lab.title = lane.name || 'Linka';
+      lab.title = laneTitle(lane.name || 'Linka', this.host.laneVisible(lane.id));
       lab.append(h('strong', '', lane.name));
       left.push(lab);
     }
@@ -911,13 +917,15 @@ export class CanvasView {
   private onDown(e: PointerEvent) {
     const t = e.target as HTMLElement;
     const name = t.closest<HTMLElement>('.cv-ruler-left .cv-rlabel');
-    if (t.closest('.cv-hud, .cv-help, .cv-empty-btn, .cv-lock-btn') || (!name && t.closest('.cv-ruler'))) return;
+    this.hideLaneTip(); // any press – the controls too
+    // The empty-state card takes its own presses (over the controls on a very low canvas, D-102).
+    if (t.closest('.cv-hud, .cv-help, .cv-empty, .cv-lock-btn') || (!name && t.closest('.cv-ruler'))) return;
     this.hintEl.hidden = true;
-    this.hideLaneTip();
     // A gesture on a lane name runs as on the canvas (drags pan / lasso); its tap / long press is the lane's.
-    if (!this.g.busy) {
+    // A pen's barrel button counts as a right click: the canvas menu (D-102).
+    if (!this.g.active) {
       this.downLane = name?.dataset.lane ?? null;
-      this.downKind = e.pointerType === 'touch' ? 'touch' : e.pointerType === 'pen' ? 'pen' : 'mouse';
+      this.downKind = laneGestureKind(e.button, e.pointerType);
     }
     if (e.pointerType === 'mouse' && e.button === 2) return; // context menu comes from the DOM event
     this.downAt = performance.now();
@@ -952,6 +960,7 @@ export class CanvasView {
   }
 
   private onWheel(e: WheelEvent) {
+    this.hideLaneTip(); // the view moves: the name no longer sits by its lane
     // The help panel scrolls itself.
     if ((e.target as HTMLElement).closest('.cv-help')) {
       if (e.ctrlKey || e.metaKey) e.preventDefault(); // never a zoom of the whole page
@@ -971,18 +980,25 @@ export class CanvasView {
     return true;
   }
 
+  /** A pointer the system took away: the gesture is cancelled; none left = no lane gesture either. */
+  private cancelPointer(id: number) {
+    this.run(this.g.cancel(id));
+    if (!this.g.active) this.downLane = null;
+  }
+
   /** The whole name of a lane by its ruler label, for a few seconds (#138). */
   private showLaneTip(laneId: string, y: number) {
     const lane = this.host.data().lanes.find((l) => l.id === laneId);
     if (!lane) return;
     const name = lane.name || 'Linka';
-    this.laneTip.textContent = this.host.laneVisible(laneId) ? name : `${name} – skrytá filtrem`;
+    this.laneTip.textContent = laneTitle(name, this.host.laneVisible(laneId));
+    this.say(this.laneTip.textContent); // the ruler is hidden from screen readers – the name is said
     this.laneTip.style.setProperty('--c', lane.color);
     this.laneTip.hidden = false;
     const h = this.laneTip.offsetHeight;
     this.laneTip.style.top = `${Math.max(4, Math.min(y - h / 2, this.viewH() - h - 4))}px`;
     clearTimeout(this.laneTipTimer);
-    this.laneTipTimer = window.setTimeout(() => this.hideLaneTip(), 3000);
+    this.laneTipTimer = window.setTimeout(() => this.hideLaneTip(), 5000);
   }
 
   private hideLaneTip() {

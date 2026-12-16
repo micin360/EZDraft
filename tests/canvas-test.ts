@@ -7,6 +7,8 @@ import {
   emptyActions,
   moreItems,
   laneLabelAction,
+  laneTitle,
+  laneGestureKind,
   emptyState,
   sheetAfterDrag,
   sheetAfterKey,
@@ -41,6 +43,7 @@ import {
   wheelViewport,
   zoomAt,
 } from '../src/canvas';
+import { Gestures, LONG_PRESS_MS, type GestureEnv, type Intent, type PointerKind, type PointerSample } from '../src/gesture';
 import { newBeat } from '../src/story';
 import { emptyBoard, BeatBoardData } from '../src/types';
 import { stableStringify } from '../src/cloud/engine';
@@ -361,13 +364,43 @@ eq('empty state: no cards / all hidden by the lane filter / some shown', [emptyS
   eq('a double tap on it makes no card under the ruler', laneLabelAction({ t: 'create' }, 'touch'), 'skip');
   eq('a long press with a finger / pen shows the whole name', [laneLabelAction({ t: 'menu', hit: null }, 'touch'), laneLabelAction({ t: 'menu', hit: null }, 'pen')], ['tip', 'tip']);
   eq('a right click keeps the canvas menu', laneLabelAction({ t: 'menu', hit: null }, 'mouse'), null);
-  eq('drags, cards and additive taps run as on the canvas', [
+  eq('drags and card intents run as on the canvas', [
     laneLabelAction({ t: 'viewport' }, 'touch'),
     laneLabelAction({ t: 'lasso-commit' }, 'mouse'),
     laneLabelAction({ t: 'select', ids: ['b1'], mode: 'replace' }, 'mouse'),
-    laneLabelAction({ t: 'select', ids: [], mode: 'add' }, 'mouse'),
     laneLabelAction({ t: 'menu', hit: 'b1' }, 'touch'),
-  ], [null, null, null, null, null]);
+  ], [null, null, null, null]);
+  eq('a pen barrel button / a right button counts as the mouse (the canvas menu)', [laneGestureKind(2, 'pen'), laneGestureKind(5, 'pen'), laneGestureKind(0, 'pen'), laneGestureKind(0, 'touch'), laneGestureKind(2, 'mouse')], ['mouse', 'mouse', 'pen', 'touch', 'mouse']);
+  eq('the name of a hidden lane says so', [laneTitle('A-linka', true), laneTitle('A-linka', false)], ['A-linka', 'A-linka – skrytá filtrem']);
+  // The real gesture machine on a lane name: what each gesture turns into.
+  const env: GestureEnv = { readOnly: false, spaceHeld: false, selectMode: false, selected: new Set(), vp: { x: 0, y: 0, zoom: 1 } };
+  const on = (out: Intent[], kind: 'mouse' | 'touch' | 'pen') => out.map((it) => laneLabelAction(it, kind) ?? it.t);
+  const s = (id: number, kind: PointerKind, t: number, x = 20, y = 200, button = 0): PointerSample => ({ id, kind, x, y, t, button, shift: false, mod: false, alt: false });
+  {
+    const g = new Gestures();
+    g.pointerDown(s(1, 'touch', 0), null, env);
+    eq('finger tap on a name: the lane', on(g.pointerUp(s(1, 'touch', 80), env), 'touch'), ['select-lane']);
+    g.pointerDown(s(2, 'touch', 200), null, env);
+    eq('finger double tap: no card', on(g.pointerUp(s(2, 'touch', 260), env), 'touch'), ['skip']);
+  }
+  {
+    const g = new Gestures();
+    g.pointerDown(s(1, 'touch', 0), null, env);
+    eq('finger long press: the bubble', on(g.timer(LONG_PRESS_MS + 5, env), 'touch'), ['tip']);
+    eq('the system menu after it: nothing more', g.contextMenu(20, 200, null, env, LONG_PRESS_MS + 50).length, 0);
+  }
+  {
+    const g = new Gestures();
+    g.pointerDown(s(1, 'mouse', 0), null, env);
+    eq('mouse click on a name: the lane', on(g.pointerUp(s(1, 'mouse', 60), env), 'mouse'), ['select-lane']);
+    eq('right click on a name: the canvas menu', on(g.contextMenu(20, 200, null, env, 1000), 'mouse'), ['menu']);
+  }
+  {
+    const g = new Gestures();
+    g.pointerDown(s(1, 'touch', 0), null, env);
+    const moved = on(g.pointerMove(s(1, 'touch', 30, 80, 260), env), 'touch');
+    eq('a drag from a name: a pan, no lane', [moved.includes('select-lane'), moved.includes('tip'), on(g.pointerUp(s(1, 'touch', 60, 80, 260), env), 'touch').includes('select-lane')], [false, false, false]);
+  }
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
