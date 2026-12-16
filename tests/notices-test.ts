@@ -79,6 +79,8 @@ eq('stays: conflicts or a file to download; else not', [sticky(plain('a')), stic
     olderNoticeText('local:C:/P/a.aidraft.json', ['type', 'links', 'scenes']),
     'Soubor projektu mezitím uložil EZDraft ve starší verzi (na tomto nebo jiném zařízení), která nezná typy kartiček, vazby mezi kartičkami a další scény kartiček – v projektu teď mohou chybět. Aktualizujte EZDraft. Text scénáře se neztratí.');
   eq('#149: one singular part', olderNoticeText('drive:d1', ['pos']).includes('nezná rozmístění kartiček na plátně – v projektu teď může chybět.'), true);
+  eq('#149: one plural part', olderNoticeText('drive:d1', ['links']).includes('nezná vazby mezi kartičkami – v projektu teď mohou chybět.'), true);
+  eq('#149: all four parts', olderNoticeText('drive:d1', ['pos', 'type', 'links', 'scenes']).includes('nezná rozmístění kartiček na plátně, typy kartiček, vazby mezi kartičkami a další scény kartiček – v projektu teď mohou chybět.'), true);
   eq('#149: none lost = the message of #127', olderNoticeText('drive:d1', []), olderNoticeText('drive:d1'));
   let cur: string | null = 'local:x';
   const p = new OlderPending(() => cur);

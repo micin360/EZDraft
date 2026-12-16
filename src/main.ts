@@ -481,7 +481,8 @@ function renderNotice(n: Notice) {
   show.classList.toggle('primary', !n.download && !n.backup);
   $('#notice').hidden = false;
   // Set after showing it, so screen readers announce it.
-  requestAnimationFrame(() => ($('#notice-text').textContent = n.text));
+  // (Its text possibly replaced meanwhile – a later save told more, #149.)
+  requestAnimationFrame(() => ($('#notice-text').textContent = notices.shown?.text ?? n.text));
   if (!sticky(n)) noticeTimer = window.setTimeout(hideNotice, 8000);
 }
 function hideNotice() {
