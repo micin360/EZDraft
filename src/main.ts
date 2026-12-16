@@ -919,7 +919,9 @@ async function cmdTakeOver() {
     // A window that doesn't answer (frozen, asleep): taken over only when the user confirms it (#53).
     if (!r.ok && r.why === NO_ANSWER && store.canForce && store.loc.kind === 'drive' && store.loc.fileId === fileId) {
       const force = await ask(
-        'Druhé okno neodpovídá. Převzít úpravy i tak?\n\nCo v něm zůstalo neuložené, se při jeho probuzení uloží jako konfliktní kopie v tomto zařízení.',
+        store.forceAware
+          ? 'Druhé okno neodpovídá. Převzít úpravy i tak?\n\nCo v něm zůstalo neuložené, se při jeho probuzení uloží jako konfliktní kopie v tomto zařízení.'
+          : 'Druhé okno neodpovídá. Převzít úpravy i tak?\n\nDruhé okno možná používá starší verzi EZDraftu. Co v něm zůstalo neuložené, se pak po jeho probuzení sloučí s vašimi úpravami (může vzniknout konflikt).',
         { ok: 'Převzít i tak', cancel: 'Zrušit' },
       );
       if (!force) return;
