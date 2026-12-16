@@ -1,0 +1,181 @@
+// The Hub in a DOM (#125, D-108): the section „Kopie z konfliktů v tomto zařízení“ – a project copy's
+// card (Otevřít jako neuložený / Stáhnout / Zahodit confirmed in the card, „Zpět“ gives the focus back),
+// an image's card (Náhled with aria-expanded), the download in two steps and its link expiring.
+// The real ProjectsHub with a fake host. Also: src/ never imports happy-dom (test-only, D-108).
+import 'fake-indexeddb/auto';
+import { focused, holdLongTimers, settle } from './dom-setup';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import type { CloudController } from '../src/cloud/controller';
+import type { HubHost } from '../src/hub';
+import type { DeleteResult, DeviceCopy } from '../src/local/devicecopies';
+import type { ProjectStore } from '../src/store';
+
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { ANCHOR_MS } = await import('../src/fileio');
+const { ProjectsHub } = await import('../src/hub');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+// ---- happy-dom is for the tests only: nothing in src/ imports it
+{
+  const files: string[] = [];
+  const walk = (d: string) => {
+    for (const f of readdirSync(d)) {
+      const p = join(d, f);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (/\.(ts|js|mjs)$/.test(f)) files.push(p);
+    }
+  };
+  walk(join(process.cwd(), 'src'));
+  eq('src/ is found (the check below never runs on nothing)', files.length > 50, true);
+  eq('no file in src/ imports happy-dom', files.filter((f) => /happy-dom/.test(readFileSync(f, 'utf8'))), []);
+  const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+  eq('happy-dom only among devDependencies', ['happy-dom' in (pkg.dependencies ?? {}), 'happy-dom' in (pkg.devDependencies ?? {})], [false, true]);
+}
+
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const timers = holdLongTimers(5000);
+const AT = Date.parse('2026-12-01T10:00:00.000Z');
+const copy: DeviceCopy = { kind: 'project', title: 'Film', at: AT, size: 2048, owners: null, key: 'ccopy:~:local:abc', updatedAt: 7 };
+const image: DeviceCopy = { kind: 'image', title: 'Film', at: AT, size: 70, owners: null, key: 'cimg:mcImg:h1', updatedAt: 9 };
+let kept: DeviceCopy[] = [copy, image];
+const contents: Record<string, string> = { [copy.key]: '{"blocks":[]}', [image.key]: PNG };
+const calls: string[] = [];
+
+const cloud = {
+  configured: false,
+  user: null,
+  hasDrive: false,
+  subscribe: () => () => undefined,
+  signInInteractive: async () => undefined,
+  listShared: async () => [],
+  listRescued: async () => [],
+  discardRescued: async () => undefined,
+} as unknown as CloudController;
+const store = { listLocal: async () => [] } as unknown as ProjectStore;
+const none = async () => null;
+const host: HubHost = {
+  cloud,
+  store,
+  current: () => null,
+  continueCurrent: () => undefined,
+  openSettings: () => undefined,
+  newProject: async () => undefined,
+  openFile: async () => undefined,
+  openLocal: async () => undefined,
+  openDrive: async () => undefined,
+  openShared: async () => undefined,
+  trashDrive: async () => false,
+  openRecent: async () => undefined,
+  recent: () => [],
+  forgetRecent: () => undefined,
+  isDesktop: () => false,
+  backups: async () => [],
+  restoreBackup: none,
+  downloadBackup: async () => 'no',
+  discardBackup: async () => 'changed',
+  openRescued: none,
+  unsentDamaged: async () => [],
+  openUnsent: none,
+  downloadUnsent: async () => 'no',
+  discardUnsent: none,
+  droppedVersions: async () => [],
+  openDropped: none,
+  downloadDropped: async () => 'no',
+  deleteDropped: async () => false,
+  deviceCopies: async () => kept,
+  readDeviceCopy: async (key) => contents[key] ?? null,
+  openDeviceCopy: async (key) => {
+    calls.push(`open ${key}`);
+    return 'Kopie je otevřená jako neuložený projekt.';
+  },
+  deleteDeviceCopy: async (key, at): Promise<DeleteResult> => {
+    calls.push(`delete ${key} ${at}`);
+    kept = kept.filter((d) => d.key !== key);
+    return 'deleted';
+  },
+};
+
+const hub = new ProjectsHub(host);
+await hub.show();
+await settle();
+const section = () => document.querySelector<HTMLElement>('section.hub-recovery[aria-labelledby="hub-dcopy-h"]');
+const card = (d: DeviceCopy) => document.getElementById(`dc-${d.key}`)?.closest<HTMLElement>('.hub-backup') ?? null;
+const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTMLElement>(sel) ?? [])].map((b) => b.textContent!.trim());
+
+// ---- the section and its cards
+{
+  eq('the section is shown, with its heading', section()?.querySelector('h2')?.textContent, 'Kopie z konfliktů v tomto zařízení');
+  eq('… on the web it warns that the browser may delete the data', /Safari po 7 dnech/.test(section()?.textContent ?? ''), true);
+  eq('a card per kept version', texts(section(), '.hub-backup .hub-title'), ['Film', 'Film']);
+  eq('project copy: its actions', texts(card(copy), '.hub-backup-actions .btn'), ['Otevřít jako neuložený', 'Stáhnout', 'Zahodit']);
+  eq('… labelled with what and which project', [...card(copy)!.querySelectorAll('.hub-backup-actions .btn')].map((b) => b.getAttribute('aria-label')), ['Otevřít kopii jako neuložený projekt: Film', 'Stáhnout: kopie projektu – Film', 'Zahodit: kopie projektu – Film']);
+  eq('image: Náhled first, collapsed', [texts(card(image), '.hub-backup-actions .btn'), card(image)!.querySelector('.btn.primary')?.getAttribute('aria-expanded')], [['Náhled', 'Stáhnout', 'Zahodit'], 'false']);
+}
+
+// ---- Náhled: shown on demand, aria-expanded says so
+{
+  const b = card(image)!.querySelector<HTMLButtonElement>('.btn.primary')!;
+  b.click();
+  await settle();
+  const img = card(image)!.querySelector<HTMLImageElement>('.hub-dthumb');
+  eq('preview: the image shown, aria-expanded true', [img?.getAttribute('src') === PNG, img?.alt, b.getAttribute('aria-expanded')], [true, 'druhá verze obrázku – Film', 'true']);
+  b.click();
+  await settle();
+  eq('preview again: hidden, aria-expanded false', [card(image)!.querySelector('.hub-dthumb'), b.getAttribute('aria-expanded')], [null, 'false']);
+}
+
+// ---- Stáhnout in two steps; the link expires
+{
+  const c = card(copy)!;
+  const b = [...c.querySelectorAll<HTMLButtonElement>('.hub-backup-actions .btn')].find((x) => x.textContent === 'Stáhnout')!;
+  b.click();
+  await settle();
+  const a = c.querySelector<HTMLAnchorElement>('.hub-backup-actions a');
+  eq('download step 1: a link „Uložit soubor“ in place of the button', [a?.textContent?.startsWith('Uložit soubor ('), a?.getAttribute('download'), texts(c, '.hub-backup-actions .btn')], [true, 'Film.aidraft.json', ['Otevřít jako neuložený', a?.textContent?.trim(), 'Zahodit']]);
+  eq('… the link has the focus, said in the card', [focused().startsWith('a.btn "Uložit soubor'), c.querySelector('.hub-dl-msg')?.textContent], [true, 'Soubor je připravený. Klikněte na Uložit soubor.']);
+  eq('… it expires after ANCHOR_MS', timers.held().includes(ANCHOR_MS), true);
+  timers.runHeld();
+  eq('expired: the button is back and focused, said', [c.querySelector('.hub-backup-actions a'), focused(), c.querySelector('.hub-dl-msg')?.textContent], [null, 'button.btn "Stáhnout"', 'Odkaz na soubor vypršel – připravte ho znovu tlačítkem Stáhnout.']);
+}
+
+// ---- Otevřít jako neuložený: the host's message stays in the card
+{
+  card(copy)!.querySelector<HTMLButtonElement>('.btn.primary')!.click();
+  await settle();
+  eq('open: asked for that copy', calls.filter((x) => x.startsWith('open')), [`open ${copy.key}`]);
+  eq('… its message in the card, the card’s first action focused', [card(copy)?.querySelector('[role="alert"]')?.textContent, focused()], ['Kopie je otevřená jako neuložený projekt.', 'button.btn.primary "Otevřít jako neuložený"']);
+}
+
+// ---- Zahodit: asked in the card, „Zpět“ (the safe choice) focused; Zpět gives the focus back
+{
+  const disc = () => card(copy)!.querySelector<HTMLButtonElement>('.hub-backup-actions .hub-discard')!;
+  disc().click();
+  const ask = card(copy)!.querySelector<HTMLElement>('.hub-backup-confirm');
+  eq('discard: the question replaces the buttons', [!!ask, ask?.getAttribute('role'), texts(ask, '.btn'), card(copy)!.querySelector('.hub-backup-actions:not(.hub-backup-confirm)')], [true, 'group', ['Zahodit', 'Zpět'], null]);
+  eq('… says what is lost', /Zahodit kopii projektu „Film“ z tohoto zařízení\? Uvolní se 2 kB\./.test(ask?.querySelector('.hub-confirm-text')?.textContent ?? ''), true);
+  eq('… „Zpět“ focused', focused(), 'button.btn "Zpět"');
+  [...ask!.querySelectorAll<HTMLButtonElement>('.btn')].find((x) => x.textContent === 'Zpět')!.click();
+  eq('Zpět: the buttons back, „Zahodit“ focused, nothing deleted', [!!card(copy)!.querySelector('.hub-backup-confirm'), focused(), calls.filter((x) => x.startsWith('delete'))], [false, 'button.btn.hub-discard "Zahodit"', []]);
+  // Escape in the question = Zpět
+  disc().click();
+  card(copy)!.querySelector('.hub-backup-confirm')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  eq('Escape in the question = Zpět', [!!card(copy)!.querySelector('.hub-backup-confirm'), focused()], [false, 'button.btn.hub-discard "Zahodit"']);
+  // Confirmed: only the version shown is deleted; the card goes, its message above the lists, focused
+  disc().click();
+  [...card(copy)!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm .btn')].find((x) => x.textContent === 'Zahodit')!.click();
+  await settle();
+  eq('confirmed: the version shown deleted (its updatedAt)', calls.filter((x) => x.startsWith('delete')), [`delete ${copy.key} 7`]);
+  const note = document.getElementById('hub-recovery-note');
+  eq('… the card gone, the result above the lists, focused', [card(copy), note?.textContent, note?.getAttribute('role'), document.activeElement === note], [null, 'Zahozeno: kopie projektu – Film.', 'status', true]);
+  eq('… the image card stays', texts(section(), '.hub-backup .hub-title'), ['Film']);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
