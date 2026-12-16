@@ -6,6 +6,7 @@ import {
   EDGE_FREE_PX,
   emptyActions,
   moreItems,
+  laneLabelAction,
   emptyState,
   sheetAfterDrag,
   sheetAfterKey,
@@ -351,6 +352,22 @@ eq('empty state: no cards / all hidden by the lane filter / some shown', [emptyS
   eq('Více: arrange and help', moreItems({ readOnly: false, locked: false }), [{ id: 'arrange', disabled: false }, { id: 'help', disabled: false }]);
   eq('Více, locked canvas: arrange greyed', moreItems({ readOnly: false, locked: true }), [{ id: 'arrange', disabled: true }, { id: 'help', disabled: false }]);
   eq('Více, read-only: only the help', moreItems({ readOnly: true, locked: false }), [{ id: 'help', disabled: false }]);
+}
+
+// #138: a gesture begun on a lane name in the ruler
+{
+  const tap = { t: 'select', ids: [] as string[], mode: 'replace' };
+  eq('a tap on a lane name (any pointer) selects the lane', [laneLabelAction(tap, 'mouse'), laneLabelAction(tap, 'touch'), laneLabelAction(tap, 'pen')], ['select-lane', 'select-lane', 'select-lane']);
+  eq('a double tap on it makes no card under the ruler', laneLabelAction({ t: 'create' }, 'touch'), 'skip');
+  eq('a long press with a finger / pen shows the whole name', [laneLabelAction({ t: 'menu', hit: null }, 'touch'), laneLabelAction({ t: 'menu', hit: null }, 'pen')], ['tip', 'tip']);
+  eq('a right click keeps the canvas menu', laneLabelAction({ t: 'menu', hit: null }, 'mouse'), null);
+  eq('drags, cards and additive taps run as on the canvas', [
+    laneLabelAction({ t: 'viewport' }, 'touch'),
+    laneLabelAction({ t: 'lasso-commit' }, 'mouse'),
+    laneLabelAction({ t: 'select', ids: ['b1'], mode: 'replace' }, 'mouse'),
+    laneLabelAction({ t: 'select', ids: [], mode: 'add' }, 'mouse'),
+    laneLabelAction({ t: 'menu', hit: 'b1' }, 'touch'),
+  ], [null, null, null, null, null]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

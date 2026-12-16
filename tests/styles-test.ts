@@ -184,6 +184,22 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   }
 }
 
+// ---- a lane hidden by the filter is not told by transparency alone (#137); the phone reads lane
+// names from the bottom up (#138); the empty card lies over the controls, under the help (#139)
+{
+  const canvas = rules(readStyle('canvas.css'));
+  const one = (list: ReturnType<typeof rules>, sel: string, media?: string) =>
+    list.find((r) => r.path[r.path.length - 1] === sel && (media ? r.path[0] === media : r.path.length === 1));
+  const dim = declMap(one(canvas, '.cv-rlabel.dim')?.body ?? '');
+  eq('hidden lane: no opacity, a muted colour, italics, a dashed stripe', [dim.has('opacity'), dim.get('color'), dim.get('font-style'), dim.get('border-left-style')], [false, 'var(--text-3)', 'italic', 'dashed']);
+  const spine = declMap(one(canvas, '.cv-ruler-left .cv-rlabel > strong', '@media (max-width: 480px)')?.body ?? '');
+  eq('phone: lane names vertical, read from the bottom up', [spine.get('writing-mode'), spine.get('transform')], ['vertical-rl', 'rotate(180deg)']);
+  eq('lane names take taps (the rest of the ruler does not)', [declMap(one(canvas, '.cv-ruler-left .cv-rlabel')?.body ?? '').get('pointer-events'), declMap(one(canvas, '.cv-ruler')?.body ?? '').get('pointer-events')], ['auto', 'none']);
+  const bb = rules(readStyle('beatboard-1b.css'));
+  const z = (list: ReturnType<typeof rules>, sel: string) => Number(declMap(one(list, sel)?.body ?? '').get('z-index'));
+  eq('z order: controls < empty card < help', [z(canvas, '.cv-hud') < z(bb, '.cv-empty'), z(bb, '.cv-empty') < z(bb, '.cv-help')], [true, true]);
+}
+
 function declMapEntries(body: string): [string, string][] {
   return [...declMap(body)];
 }

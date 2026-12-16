@@ -8,7 +8,7 @@
 }
 .cv-help {
   position: absolute;
-  z-index: 7;
+  z-index: 8;
   left: calc(var(--cv-ruler-w) + 12px);
   /* Above the controls, however many rows they take (--cv-hud-h, set by the canvas; #129). */
   bottom: calc(22px + var(--cv-hud-h, 54px) + var(--cv-sheet-h, 0px));
@@ -61,6 +61,8 @@
   top: max(calc(var(--cv-free-t) + var(--cv-empty-min) / 2), calc(var(--cv-free-t) + (100% - var(--cv-free-t) - var(--cv-free-b)) / 2));
   transform: translate(-50%, -50%);
   pointer-events: none;
+  /* Over the controls (a very low canvas – they do nothing without cards), under the help (#139). */
+  z-index: 7;
   padding: 16px 20px;
   /* A set width: centred by a shift, the card would otherwise shrink to the space right of its left edge. */
   width: min(380px, calc(100% - var(--cv-ruler-w) - 24px));

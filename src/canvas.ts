@@ -388,6 +388,18 @@ export function moreItems(s: { readOnly: boolean; locked: boolean }): { id: 'arr
   return [...(s.readOnly ? [] : [{ id: 'arrange' as const, disabled: s.locked }]), { id: 'help' as const, disabled: false }];
 }
 
+/**
+ * A gesture that began on a lane name in the left ruler (#138): what it does instead of the canvas intent.
+ * A tap (it would clear the selection) selects the lane; a double tap makes no card under the ruler; a
+ * long press with a finger / pen shows the whole name (a right click keeps the canvas menu). Null = as usual.
+ */
+export function laneLabelAction(it: { t: string; ids?: string[]; mode?: string; hit?: string | null }, pointer: 'mouse' | 'touch' | 'pen'): 'select-lane' | 'tip' | 'skip' | null {
+  if (it.t === 'select' && it.ids?.length === 0 && it.mode === 'replace') return 'select-lane';
+  if (it.t === 'create') return 'skip';
+  if (it.t === 'menu' && !it.hit && pointer !== 'mouse') return 'tip';
+  return null;
+}
+
 /** Heights of the inspector's bottom sheet in a narrow window (D-068), as parts of the board's height. */
 export type SheetSnap = 'low' | 'mid' | 'high';
 export const SHEET_SNAPS: Record<SheetSnap, number> = { low: 0.3, mid: 0.55, high: 0.85 };

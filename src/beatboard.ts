@@ -184,6 +184,7 @@ export class BeatBoard {
         this.laneFilter = '';
         this.render();
       },
+      selectLane: (laneId) => this.select({ kind: 'lane', id: laneId }),
       focusInspector: () => this.focusInspector(),
       showTemplates: (anchor, fallback) => this.showTemplateMenu(anchor, fallback),
       gestureEnded: () => {
