@@ -587,7 +587,7 @@ export class BeatBoard {
     }
     t.append(this.looseBtn);
     this.renderLoose();
-    const cov = menuButton(btn('btn bb-coverage', 'Pokrytí ▾', 'Kartičky bez scény, scény bez kartičky, vytvoření chybějících scén'));
+    const cov = menuButton(btn('btn bb-coverage', 'Pokrytí ▾', 'Kartičky bez scény, scény bez kartičky, vytvoření chybějících scén a kartiček'));
     cov.addEventListener('click', () => this.showCoverage(cov));
     t.append(cov);
     t.append(h('span', 'spacer'));

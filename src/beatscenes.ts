@@ -161,8 +161,17 @@ export function cardsForScenes(b: BeatBoardData, scenes: SceneInfo[], spans: { s
       } else t = lo + (ta === undefined ? 0 : 0.01 * (k + 1)); // neighbours out of order: right after the previous card
       // Keep the script order among the new cards (rounding never swaps two of them).
       const prev = times[times.length - 1];
-      t = r2(Math.min(Math.max(t, prev === undefined ? 0 : prev + 0.01), last));
+      t = r2(Math.max(t, prev === undefined ? 0 : prev + 0.01));
       times.push(t);
+    }
+    // Past the end of the timeline (or of the room before the next card): pull the run back, 0.01 min
+    // apart, but never before the previous card (no room left = the same time as it; sortBeats then
+    // decides by lane and id – only on an extremely crowded timeline).
+    const cap = Math.min(last, tb !== undefined && tb > lo ? r2(tb - 0.01) : last);
+    const floor = ta !== undefined && ta <= last ? ta : 0;
+    for (let k = n - 1; k >= 0; k--) {
+      const max = k === n - 1 ? cap : r2(times[k + 1] - 0.01);
+      if (times[k] > max) times[k] = Math.max(r2(max), floor);
     }
     for (let k = 0; k < n; k++) {
       const s = scenes[i + k];

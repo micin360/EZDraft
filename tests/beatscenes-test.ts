@@ -408,9 +408,50 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bscn').keys()].sort();
   const end = emptyBoard();
   newBeat(end, 'lane1', 99.99, { sceneId: 's7' });
   const ec = cardsForScenes(end, scenes, spans, total).filter((c) => c.sceneId === 's8' || c.sceneId === 's9');
-  eq('cards: never beyond the timeline', ec.every((c) => c.start <= 99.99 && c.start >= 0), true);
+  eq('cards: never beyond the timeline, never before the previous card', pick(ec), [['s8', 99.99, 0.5], ['s9', 99.99, 0.5]]);
+  // No room before the next card: pulled back before it, 0.01 apart (too little room -> ties the previous card).
+  const tight = emptyBoard();
+  newBeat(tight, 'lane1', 40, { sceneId: 's3' });
+  newBeat(tight, 'lane1', 40.02, { sceneId: 's6' });
+  eq('cards: no room between two cards -> pulled back before the next one (may tie the previous card)', pick(cardsForScenes(tight, scenes, spans, total).filter((c) => c.sceneId === 's4' || c.sceneId === 's5')), [['s4', 40, 0.5], ['s5', 40.01, 0.5]]);
+  // Three scenes in a gap of 0.02 min: none goes before the previous card.
+  const t3 = emptyBoard();
+  newBeat(t3, 'lane1', 40, { sceneId: 's3' });
+  newBeat(t3, 'lane1', 40.02, { sceneId: 's7' });
+  eq('cards: no room for three -> never before the previous card', pick(cardsForScenes(t3, scenes, spans, total).filter((c) => ['s4', 's5', 's6'].includes(c.sceneId))), [['s4', 40, 0.5], ['s5', 40, 0.5], ['s6', 40.01, 0.5]]);
+  // The next card right at the start: the cards before it stay at 0.
+  const t0 = emptyBoard();
+  newBeat(t0, 'lane1', 0.01, { sceneId: 's3' });
+  eq('cards: next card near the start -> not below 0', pick(cardsForScenes(t0, scenes, spans, total).filter((c) => ['s0', 's1', 's2'].includes(c.sceneId))), [['s0', 0, 0.5], ['s1', 0, 0.5], ['s2', 0, 0.5]]);
+  // Scenes of no length (all spans at one place): still strictly in order.
+  const flat = scenes.map(() => ({ start: 0, length: 0 }));
+  eq('cards: zero-length scenes, no card -> 0.01 apart', pick(cardsForScenes(emptyBoard(), scenes.slice(0, 3), flat.slice(0, 3), total)), [['s0', 0, 0.5], ['s1', 0.01, 0.5], ['s2', 0.02, 0.5]]);
+  // Neighbours in the script at one place (s1 == s0): evenly spread between their cards.
+  const ev = emptyBoard();
+  newBeat(ev, 'lane1', 10, { sceneId: 's3' });
+  newBeat(ev, 'lane1', 40, { sceneId: 's6' });
+  eq('cards: neighbours at one script place -> evenly spread', pick(cardsForScenes(ev, scenes, flat, total).filter((c) => c.sceneId === 's4' || c.sceneId === 's5')), [['s4', 20, 0.5], ['s5', 30, 0.5]]);
+  // The previous scene of no length: the next card goes right after its card, not onto it.
+  const z = emptyBoard();
+  newBeat(z, 'lane1', 30, { sceneId: 's3' });
+  newBeat(z, 'lane1', 60, { sceneId: 's6' });
+  const zs = spans.map((x, i) => (i === 3 || i === 4 ? { start: 30, length: 0 } : x));
+  eq('cards: next to a scene of no length -> after its card', pick(cardsForScenes(z, scenes, zs, total).filter((c) => c.sceneId === 's4')), [['s4', 30.01, 0.5]]);
+  // A neighbour card beyond the timeline: the new cards stay on it.
+  const far = emptyBoard();
+  newBeat(far, 'lane1', 150, { sceneId: 's7' });
+  eq('cards: previous card beyond the timeline -> new ones at its end, in order', pick(cardsForScenes(far, scenes, spans, total).filter((c) => c.sceneId === 's8' || c.sceneId === 's9')), [['s8', 99.98, 0.5], ['s9', 99.99, 0.5]]);
+  // Any card type covers a scene and anchors it; several cards of a scene -> the earliest one.
+  const kinds = emptyBoard();
+  const note = newBeat(kinds, 'lane2', 30, { sceneId: 's3' });
+  setCardTypes(kinds, [note.id], 'note');
+  newBeat(kinds, 'lane1', 70, { sceneId: 's5' });
+  newBeat(kinds, 'lane1', 50, { sceneId: 's5' });
+  const kc = cardsForScenes(kinds, scenes, spans, total);
+  eq('cards: a note covers its scene', kc.some((c) => c.sceneId === 's3'), false);
+  eq('cards: the earliest card of a scene is its anchor', pick(kc.filter((c) => c.sceneId === 's4')), [['s4', 40, 10]]);
 
-  // Everything covered / no scenes / a card covering a deleted scene does not count.
+  // Everything covered / no scenes.
   const full = emptyBoard();
   scenes.forEach((s, i) => newBeat(full, 'lane1', i * 10, { sceneId: s.id }));
   eq('cards: all covered -> none', cardsForScenes(full, scenes, spans, total), []);
