@@ -119,7 +119,7 @@ export function projectEntries(p: Project): Map<string, string> {
   const { pos, type } = p.beatBoard.canvas ?? {};
   if (pos) for (const [id, v] of Object.entries(pos)) if (ids.has(id)) e.set(`bpos/${id}`, s({ x: v.x, y: v.y }));
   if (type) for (const [id, t] of Object.entries(type)) if (ids.has(id) && t !== DEFAULT_CARD_TYPE) e.set(`btype/${id}`, s({ t }));
-  // Causal links (D-104): only links whose cards exist – deleting a card deletes its links.
+  // Causal links (D-111): only links whose cards exist – deleting a card deletes its links.
   const links = p.beatBoard.canvas?.links;
   if (links) for (const [id, l] of Object.entries(links)) if (ids.has(l.f) && (l.t === undefined || ids.has(l.t))) e.set(`bedge/${id}`, s(l));
   for (const n of p.notes) e.set(`notes/${n.id}`, s(n));

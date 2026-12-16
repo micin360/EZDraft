@@ -8,7 +8,7 @@
  *
  * Rendering: the world is one element moved by a CSS transform; cards are kept in a map by id and
  * only the ones in (or near) the view are in the DOM; a card is rebuilt only when what it shows
- * changed. One SVG layer under the cards draws the causal links of stage 2 (D-104).
+ * changed. One SVG layer under the cards draws the causal links of stage 2 (D-111).
  */
 import { BeatBoardData, CARD_TYPE_LABELS, CARD_TYPES, CardType, CanvasView as ViewState } from './types';
 import { actIndexAt, actRanges, cardTypeOf, fmtMin } from './story';
@@ -95,7 +95,7 @@ export interface BoardHost {
   showTemplates(anchor: HTMLElement, fallback: HTMLElement): void;
   /** A gesture ended: collaborators' changes waiting meanwhile can be shown now. */
   gestureEnded(): void;
-  /** Edits a link in the inspector (its label field focused, D-104). */
+  /** Edits a link in the inspector (its label field focused, D-111). */
   focusLink(linkId: string): void;
 }
 
@@ -180,7 +180,7 @@ export class CanvasView {
   private helpEl!: HTMLElement;
   /** A view change replays the pointer into the gesture (not again from inside that replay). */
   private replaying = false;
-  /** Causal links (D-104): their SVG layer, the selected link, a link being drawn from a card's handle, picking its other card. */
+  /** Causal links (D-111): their SVG layer, the selected link, a link being drawn from a card's handle, picking its other card. */
   private linksEl: SVGSVGElement;
   private selLink: string | null = null;
   private linking: { from: string; pointer: number; x0: number; y0: number; moved: boolean } | null = null;
@@ -221,7 +221,7 @@ export class CanvasView {
     this.world = h('div', 'cv-world');
     this.bandsEl = h('div', 'cv-bands');
     this.bandsEl.setAttribute('aria-hidden', 'true');
-    // Causal links (D-104); not for screen readers – the inspector lists every link of a card.
+    // Causal links (D-111); not for screen readers – the inspector lists every link of a card.
     const links = (this.linksEl = document.createElementNS(SVG_NS, 'svg'));
     links.setAttribute('class', 'cv-links');
     links.setAttribute('aria-hidden', 'true');
@@ -293,7 +293,7 @@ export class CanvasView {
     this.el.addEventListener('contextmenu', (e) => {
       if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-lock')) return;
       e.preventDefault();
-      // A right click on a link: the link's menu (D-104).
+      // A right click on a link: the link's menu (D-111).
       const onLink = (e.target as Element).closest?.('[data-link]');
       if (onLink && !this.g.active) {
         const id = onLink.getAttribute('data-link')!;
@@ -543,7 +543,7 @@ export class CanvasView {
     const f = document.activeElement;
     this.el.tabIndex = canvasTabIndex(!!f && f !== this.el && this.el.contains(f) && !!(f as HTMLElement).closest('.cv-card'));
     const d = this.host.data();
-    // Links (D-104): another selection of cards ends a selected link (Delete is the cards' again); a card
+    // Links (D-111): another selection of cards ends a selected link (Delete is the cards' again); a card
     // the link was being drawn from that is gone (deleted, undone, by a colleague) ends the drawing.
     const selSig = [...this.host.selection()].join('\n');
     if (selSig !== this.selSig) {
@@ -744,7 +744,7 @@ export class CanvasView {
       const t = cardTypeOf(d, id);
       const lane = d.lanes.find((x) => x.id === b.laneId);
       const scene = b.sceneId ? sceneLabel.get(b.sceneId) : undefined;
-      // The handle to draw a link from: on the one selected card, when links may be changed (D-104).
+      // The handle to draw a link from: on the one selected card, when links may be changed (D-111).
       const handle = sel.size === 1 && sel.has(id) && !this.frozen();
       const sig = JSON.stringify([b.title, b.text.slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id), handle]);
       let node = this.cards.get(id);
@@ -814,7 +814,7 @@ export class CanvasView {
     return { x: p.x, y: p.y, w: CARD_W, h: CARD_H };
   }
 
-  /** The causal links (D-104): cause -> effect solid with an arrow, setup -> payoff dashed with a diamond, an open setup a stub with „?“. */
+  /** The causal links (D-111): cause -> effect solid with an arrow, setup -> payoff dashed with a diamond, an open setup a stub with „?“. */
   private renderLinks(l: Layout | null = this.lay) {
     if (!l) return;
     const d = this.host.data();
@@ -868,7 +868,7 @@ export class CanvasView {
     this.linksEl.replaceChildren(...out);
   }
 
-  // ------------------------------------------------------------------ causal links (D-104)
+  // ------------------------------------------------------------------ causal links (D-111)
 
   /** A change of links: like a move, through the host (undo, save, the canvas lock). */
   private linkEdit(fn: () => boolean | string | null | void, said?: string, failed = 'Vazba už neexistuje nebo by tím vznikla podruhé.') {
@@ -1184,7 +1184,7 @@ export class CanvasView {
     this.hideLaneTip(); // any press – the controls too
     // The empty-state card takes its own presses (over the controls on a very low canvas, D-102).
     if (t.closest('.cv-hud, .cv-help, .cv-empty, .cv-lock-btn') || (!name && t.closest('.cv-ruler'))) return;
-    // Causal links (D-104): picking the other card and a press on a link are clicks (onLinkClick), no gesture.
+    // Causal links (D-111): picking the other card and a press on a link are clicks (onLinkClick), no gesture.
     if (t.closest('.cv-hint')) return;
     if (this.pick && !this.g.active && t.closest('.cv-card')) return;
     if (t.closest('[data-link]') && !this.g.active && e.button === 0) return;
@@ -1440,7 +1440,7 @@ export class CanvasView {
       items.push({ separator: true, label: '' });
       if (ids.length === 1) items.push({ label: 'Upravit v inspektoru', hint: 'Enter', action: () => this.host.focusInspector() });
       if (ids.length === 1) {
-        // Causal links (D-104); in the inspector also by the keyboard.
+        // Causal links (D-111); in the inspector also by the keyboard.
         items.push({ label: 'Propojit s…', disabled: frozen, action: () => this.startPick(hit) });
         items.push({
           label: 'Označit jako přípravu',

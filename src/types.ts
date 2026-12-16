@@ -154,12 +154,12 @@ export interface BeatCanvas {
   pos?: Record<string, CanvasPos>;
   /** Beat id -> card type; only values other than DEFAULT_CARD_TYPE. Unknown well-formed values are kept. */
   type?: Record<string, string>;
-  /** Link id -> causal link between cards (stage 2, D-104; see links.ts). */
+  /** Link id -> causal link between cards (stage 2, D-111; see links.ts). */
   links?: Record<string, CanvasLink>;
 }
 
 /**
- * Causal link (D-104): `f` cause / setup, `t` effect / payoff (missing = an open setup), `k` kind
+ * Causal link (D-111): `f` cause / setup, `t` effect / payoff (missing = an open setup), `k` kind
  * (missing = cause -> effect, 'setup' = setup -> payoff; unknown well-formed kinds are kept),
  * `l` label (at most LINK_LABEL_MAX characters).
  */

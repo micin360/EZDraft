@@ -1,5 +1,5 @@
 /**
- * Causal links of the Beat Board (stage 2, D-103 / D-104) – pure logic (no DOM, testable in Node).
+ * Causal links of the Beat Board (stage 2, D-110 / D-111) – pure logic (no DOM, testable in Node).
  *
  * A link goes from a card `f` to a card `t`: "cause -> effect" (kind not stored) or "setup -> payoff"
  * (`k: 'setup'`). A setup may have no payoff yet (`t` missing) – an open setup, listed as a loose end.

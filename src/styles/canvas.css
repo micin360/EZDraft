@@ -509,7 +509,7 @@
 }
 
 
-/* Causal links (D-104): the kind by line style and marker, never by colour alone (D-058). */
+/* Causal links (D-111): the kind by line style and marker, never by colour alone (D-058). */
 .cv-link-line {
   fill: none;
   stroke: var(--text-2);

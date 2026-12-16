@@ -1,4 +1,4 @@
-// Causal links of the Beat Board (stage 2, D-103 / D-104): commands, validation, sync, history, merge.
+// Causal links of the Beat Board (stage 2, D-110 / D-111): commands, validation, sync, history, merge.
 import * as Y from 'yjs';
 import {
   addLink,
@@ -307,7 +307,7 @@ const edges = (e: SyncEngine) => [...e.doc.getMap<string>('bedge').keys()].sort(
   setLinkLabel(r.beatBoard, 'k1', 'z druhého');
   const m = merge3(base, l, r).project;
   eq('merge: links from both sides', [Object.keys(m.beatBoard.canvas.links!).length, m.beatBoard.canvas.links!.k1.l], [2, 'z druhého']);
-  // Both sides change the same link: the local one wins silently (decision after G4, D-104).
+  // Both sides change the same link: the local one wins silently (decision after G4, D-111).
   const l2 = clone(base);
   const r2 = clone(base);
   setLinkLabel(l2.beatBoard, 'k1', 'moje');

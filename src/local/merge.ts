@@ -61,7 +61,7 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   noteTags: { name: 'short' },
 };
 /** Whole collections that are positions / derived data – never reported (local). */
-const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge']); // bedge: causal links (D-104), a concurrent edit of one link is merged silently
+const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge']); // bedge: causal links (D-111), a concurrent edit of one link is merged silently
 /** Whole collections whose items are one value (scene numbers, card types) – never merged in parts. */
 const VALUE_COLS = new Set(['scenenums', 'btype']);
 

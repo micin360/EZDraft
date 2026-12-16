@@ -894,7 +894,7 @@ const EXPECT = () => ({
   const exp = EXPECT();
   delete (exp.bpos as Record<string, string>).k2;
   delete (exp.btype as Record<string, string>).k2;
-  delete (exp.bedge as Record<string, string>).e1; // k2 -> k3: goes with k2 (D-104)
+  delete (exp.bedge as Record<string, string>).e1; // k2 -> k3: goes with k2 (D-111)
   eq('K10: deleted card k2 – beat, position, type and its link gone; k1 / k3 as expected', [doc.getMap('beats').has('k2'), canvasOf(doc)], [false, exp]);
   await ctrl.leave();
 }
@@ -1163,7 +1163,7 @@ for (const missing of ['type', 'pos', 'links'] as const) {
   await seedCanvas(pid);
   const f = oldFile(pid);
   const full = teamCanvas().beatBoard.canvas;
-  // The other parts known (the links too – a file of this version); `links` missing = a file of the version before them (D-104).
+  // The other parts known (the links too – a file of this version); `links` missing = a file of the version before them (D-111).
   f.beatBoard.canvas = missing === 'type' ? { pos: clone(full.pos), links: clone(full.links) } : missing === 'pos' ? { type: clone(full.type), links: clone(full.links) } : { pos: clone(full.pos), type: clone(full.type) };
   local = normalizeProject(f);
   editorBlocks = clone(local.blocks);

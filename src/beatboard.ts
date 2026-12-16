@@ -135,7 +135,7 @@ export class BeatBoard {
   private dragLaneH = new Map<string, number>();
   private history = new BoardHistory(UNDO_LIMIT);
   private notice: HTMLElement;
-  /** „Volné konce (N)“ in the toolbar (D-104); kept across toolbar renders, updated by renderLoose. */
+  /** „Volné konce (N)“ in the toolbar (D-111); kept across toolbar renders, updated by renderLoose. */
   private looseBtn: HTMLButtonElement = (() => {
     const le = menuButton(btn('btn bb-loose', 'Volné konce (0)', 'Přípravy, které zatím nemají vyplacení'));
     le.hidden = true;
@@ -511,7 +511,7 @@ export class BeatBoard {
     this.renderLoose();
   }
 
-  /** „Volné konce (N)“ (D-104): open setups still waiting for their payoff – shown only when there are some. */
+  /** „Volné konce (N)“ (D-111): open setups still waiting for their payoff – shown only when there are some. */
   private renderLoose() {
     const n = looseEnds(this.data).length;
     const b = this.looseBtn;
@@ -1550,7 +1550,7 @@ export class BeatBoard {
     if (this.mode === 'canvas') this.canvas.reveal(id);
   }
 
-  /** A change of the causal links: like positions, not while the canvas is locked (D-090 (4), D-104). */
+  /** A change of the causal links: like positions, not while the canvas is locked (D-090 (4), D-111). */
   private editLinks(fn: () => void) {
     if (this.readOnly) return;
     if (this.canvasLock) return this.lockedAttempt();
@@ -1559,7 +1559,7 @@ export class BeatBoard {
     this.changed();
   }
 
-  /** „Vazby“ of one card (D-104): every link listed with a jump and a removal; new ones by choosing. */
+  /** „Vazby“ of one card (D-111): every link listed with a jump and a removal; new ones by choosing. */
   private linksSection(beatId: string): HTMLElement {
     const d = this.data;
     const ro = this.readOnly;
@@ -1617,7 +1617,7 @@ export class BeatBoard {
     list('Vyplácí (přípravu)', groups.paysOff, (l) => l.from);
     if (!Object.values(groups).some((x) => x.length)) sec.append(h('p', 'muted small', 'Kartička zatím nemá žádné vazby. Na plátně je vytvoříte tažením z úchytu vybrané kartičky.'));
     if (!ro) {
-      // Adding by choosing – also with the keyboard and a screen reader (D-104).
+      // Adding by choosing – also with the keyboard and a screen reader (D-111).
       const add = h('div', 'bb-link-add');
       const kind = h('select', 'bb-field');
       kind.setAttribute('aria-label', 'Druh nové vazby');
