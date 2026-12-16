@@ -474,7 +474,7 @@ export class BeatBoard {
       const msg =
         list.length > 1
           ? `Smazat ${list.length} ${list.length <= 4 ? 'kartičky' : 'kartiček'} ze všech pohledů Beat Boardu?\n\nVrátit je můžete pomocí Ctrl+Z.`
-          : `Smazat kartičku „${list[0].title || 'Bez názvu'}“ i s jejím obsahem ze všech pohledů?\n\nVrátit ji můžete pomocí Ctrl+Z.`;
+          : `Smazat kartičku „${list[0].title || 'Bez názvu'}“ i s jejím obsahem${hasLinks(this.data, list[0]) ? ' a vazbami' : ''} ze všech pohledů?\n\nVrátit ji můžete pomocí Ctrl+Z.`;
       this.asking = true; // one dialog at a time (Delete key repeat)
       try {
         if (!(await ask(msg, { ok: 'Smazat', cancel: 'Zrušit' }))) return;
@@ -1640,8 +1640,8 @@ export class BeatBoard {
         const target = to.value === '*' ? undefined : to.value;
         let made: string | null = null;
         this.editLinks(() => (made = addLink(this.data, beatId, target, k)));
-        if (this.canvasLock) return;
-        if (!made) this.showNotice('Taková vazba už existuje.');
+        if (this.canvasLock || this.readOnly) return;
+        if (!made) this.showNotice(target && !this.beat(target) ? 'Kartička mezitím zmizela.' : 'Taková vazba už existuje.');
         else this.inspector.querySelector<HTMLElement>('.bb-link-add select')?.focus();
       });
       add.append(kind, to, ok);

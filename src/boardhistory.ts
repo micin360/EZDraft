@@ -97,10 +97,15 @@ export function applyEntries(b: BeatBoardData, set: Change): void {
   }
   for (const [id, v] of get('link')) {
     if (!safeKey(id)) continue;
-    const links = (b.canvas.links ??= {});
     if (v === undefined) {
-      if (hasOwn(links, id)) delete links[id];
-    } else links[id] = JSON.parse(v) as CanvasLink;
+      // A removal never makes an unknown section known (it would then delete the shared links).
+      if (b.canvas.links && hasOwn(b.canvas.links, id)) delete b.canvas.links[id];
+      continue;
+    }
+    const l = JSON.parse(v) as CanvasLink;
+    // Like positions: not for a card that is gone meanwhile (a colleague deleted it).
+    if (!ids.has(l.f) || (l.t !== undefined && !ids.has(l.t))) continue;
+    (b.canvas.links ??= {})[id] = l;
   }
 }
 

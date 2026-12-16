@@ -2,6 +2,7 @@
 import * as Y from 'yjs';
 import {
   addLink,
+  cleanLabel,
   edgePoint,
   hasLinks,
   LINK_LABEL_MAX,
@@ -18,7 +19,7 @@ import {
   timeConflict,
 } from '../src/links';
 import { deleteBeats, newBeat } from '../src/story';
-import { BeatBoardData, emptyBoard, newProject, normalizeProject, Project } from '../src/types';
+import { BeatBoardData, cleanLink, emptyBoard, newProject, normalizeProject, Project } from '../src/types';
 import { applyEntries, boardEntries, BoardHistory } from '../src/boardhistory';
 import { SyncEngine, LOCAL_ORIGIN, REMOTE_ORIGIN } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
@@ -63,6 +64,13 @@ function board(): { b: BeatBoardData; A: string; B: string; C: string } {
   eq('time conflict: effect after its cause -> none', timeConflict(b, shownLinks(b).find((l) => l.id === k1)!), false);
 
   eq('label: cut to the limit', [setLinkLabel(b, k1!, 'x'.repeat(100)), b.canvas.links![k1!].l!.length], [true, LINK_LABEL_MAX]);
+  // The label is what validation keeps (no space at the end after the cut, never half an emoji).
+  const spaced = 'a'.repeat(59) + ' b';
+  const emoji = 'a'.repeat(59) + '😀😀';
+  eq('label: no space at the end after the cut', cleanLabel(spaced), 'a'.repeat(59));
+  eq('label: an emoji is never cut in half', cleanLabel(emoji), 'a'.repeat(59) + '😀');
+  const ids1 = new Set([A, B]);
+  eq('label: validation keeps the same label', [cleanLink({ f: A, t: B, l: spaced }, ids1)?.l, cleanLink({ f: A, t: B, l: emoji }, ids1)?.l], [cleanLabel(spaced), cleanLabel(emoji)]);
   setLinkLabel(b, k1!, '   ');
   eq('label: empty -> removed', 'l' in b.canvas.links![k1!], false);
   eq('reverse: swaps the cards', [reverseLink(b, k1!), b.canvas.links![k1!]], [true, { f: B, t: A }]);
@@ -71,6 +79,15 @@ function board(): { b: BeatBoardData; A: string; B: string; C: string } {
   eq('kind: an open setup cannot become a cause; it cannot be reversed', [setLinkKind(b, open2, 'cause'), reverseLink(b, open2)], [false, false]);
   eq('target: an open setup gets its payoff; not itself', [setLinkTarget(b, open2, B), setLinkTarget(b, open2, C), b.canvas.links![open2].t], [false, true, C]);
   eq('remove', [removeLink(b, open2), open2 in b.canvas.links!, removeLink(b, open2)], [true, false, false]);
+  // A change never makes a second copy of a shown link (it would hide one and bring it back later).
+  const ab = addLink(b, A, C, 'cause')!;
+  const ba = addLink(b, C, A, 'cause')!;
+  eq('reverse: refused when the reversed link exists', [reverseLink(b, ab), b.canvas.links![ab]], [false, { f: A, t: C }]);
+  const abs = addLink(b, A, C, 'setup')!;
+  eq('kind: refused when that kind of link exists', [setLinkKind(b, abs, 'cause'), b.canvas.links![abs].k], [false, 'setup']);
+  const op = addLink(b, A, undefined, 'setup')!;
+  eq('target: refused when the setup already pays off there', [setLinkTarget(b, op, C), b.canvas.links![op].t], [false, undefined]);
+  for (const id of [ab, ba, abs, op]) removeLink(b, id);
   eq('prototype keys are never links', [removeLink(b, '__proto__'), setLinkLabel(b, 'constructor', 'x')], [false, false]);
 
   eq('hasLinks', [hasLinks(b, b.beats.find((x) => x.id === A)!)], [true]);
@@ -131,19 +148,23 @@ const project = (): Project => {
     ghost: { f: A, t: 'nope' },
     badKind: { f: A, t: B, k: 'NO WAY' },
     future: { f: B, t: A, k: 'mirror' },
+    futureOpen: { f: B, k: 'mirror' },
     cause: { f: B, t: A, k: 'cause' },
     num: { f: 1, t: B },
     ['x'.repeat(65)]: { f: A, t: B },
-    __proto__: { f: A, t: B },
     notObj: 'x',
   };
-  const n = normalizeProject(JSON.parse(JSON.stringify(raw)));
-  eq('validation: valid links kept (unknown kind kept, cause not stored, label cleaned)', n.beatBoard.canvas.links, {
+  // Prototype keys as JSON really carries them (own properties, not the literal's prototype).
+  const json = JSON.stringify(raw).replace('"notObj":"x"', `"notObj":"x","__proto__":{"f":"${A}","t":"${B}"},"constructor":{"f":"${A}","t":"${B}"}`);
+  const n = normalizeProject(JSON.parse(json));
+  eq('validation: valid links kept (unknown kinds kept also without the other end, cause not stored, label cleaned)', n.beatBoard.canvas.links, {
     ok: { f: A, t: B, l: 'a b' },
     open: { f: A, k: 'setup' },
     future: { f: B, t: A, k: 'mirror' },
+    futureOpen: { f: B, k: 'mirror' },
     cause: { f: B, t: A },
   });
+  eq('validation: prototype keys never become links, Object.prototype untouched', [Object.prototype.hasOwnProperty.call(n.beatBoard.canvas.links, '__proto__'), Object.prototype.hasOwnProperty.call(n.beatBoard.canvas.links, 'constructor'), ({} as Record<string, unknown>).f], [false, false, undefined]);
   const none = clone(p) as unknown as { beatBoard: { canvas: Record<string, unknown> } };
   delete none.beatBoard.canvas.links;
   eq('validation: a file without links -> the section stays unknown', normalizeProject(JSON.parse(JSON.stringify(none))).beatBoard.canvas.links, undefined);
@@ -198,6 +219,17 @@ const edges = (e: SyncEngine) => [...e.doc.getMap<string>('bedge').keys()].sort(
   a.pushData(del);
   eq('sync: a card deleted from an unknown section takes its links along', edges(a).includes('k1'), false);
   eq('sync: other links stay', edges(a).length, before.length - 1);
+  // The deleted card at the other end (t) of a link takes it along too; a colleague's link this window
+  // never saw stays (it is no deletion of this window).
+  a.doc.getMap<string>('bedge').set('tB', JSON.stringify({ f: C, t: B }));
+  const cur = clone(a.read(clone(p0))); // this window has seen tB (its shadow)
+  delete (cur.beatBoard.canvas as { links?: unknown }).links;
+  b.doc.transact(() => b.doc.getMap<string>('bedge').set('late', JSON.stringify({ f: C, t: B, l: 'kolega' })), LOCAL_ORIGIN); // not seen by a yet
+  deleteBeats(cur.beatBoard, [B]);
+  a.pushData(cur);
+  eq('sync: a deleted effect / payoff (t) takes its links along', a.doc.getMap('bedge').has('tB'), false);
+  s();
+  eq('sync: a link to the deleted card written by a colleague meanwhile stays (orphan)', a.doc.getMap('bedge').has('late'), true);
 
   // An orphan in the document (a colleague's link to a card deleted meanwhile) is neither shown nor deleted.
   a.doc.getMap<string>('bedge').set('orph', JSON.stringify({ f: 'ghost', t: B }));
@@ -209,7 +241,7 @@ const edges = (e: SyncEngine) => [...e.doc.getMap<string>('bedge').keys()].sort(
   const empty = clone(r2);
   empty.beatBoard.canvas.links = {};
   a.pushData(empty);
-  eq('sync: known and empty -> links deleted (the orphan stays)', edges(a), ['orph']);
+  eq('sync: known and empty -> links deleted (the orphans stay)', edges(a), ['late', 'orph']);
 }
 
 // ------------------------------------------------------------------ history (D-057)
@@ -240,13 +272,28 @@ const edges = (e: SyncEngine) => [...e.doc.getMap<string>('bedge').keys()].sort(
   change(() => deleteBeats(b, [B]));
   const r = h.undo(b, frozen);
   eq('history: undoing a deletion of a card takes its links along also when locked', [r?.refused ?? false, b.canvas.links![k]], [false, { f: A, t: B }]);
+  change(() => deleteBeats(b, [A]));
+  const r2 = h.undo(b, frozen);
+  eq('history: … also for the card at the cause end (f)', [r2?.refused ?? false, b.canvas.links![k]], [false, { f: A, t: B }]);
+  // A link put back whose card a colleague deleted meanwhile is not restored (like a position).
+  change(() => removeLink(b, k));
+  b.beats = b.beats.filter((x) => x.id !== B); // the colleague's deletion
+  h.undo(b);
+  eq('history: a link to a card deleted meanwhile is not put back', k in b.canvas.links!, false);
   // applyEntries: a link entry written and removed
   const b2 = emptyBoard();
+  newBeat(b2, 'lane1', 0, { id: 'a' } as never);
+  b2.beats[0].id = 'a';
+  newBeat(b2, 'lane1', 1).id = 'b';
+  b2.beats[1].id = 'b';
   applyEntries(b2, new Map([['link:z', JSON.stringify({ f: 'a', t: 'b' })]]));
-  applyEntries(b2, new Map([['link:__proto__', JSON.stringify({ f: 'a' })]]));
+  applyEntries(b2, new Map([['link:__proto__', JSON.stringify({ f: 'a', k: 'setup' })]]));
   eq('applyEntries: link written, prototype key ignored', Object.keys(b2.canvas.links!), ['z']);
   applyEntries(b2, new Map([['link:z', undefined]]));
   eq('applyEntries: link removed', b2.canvas.links, {});
+  delete b2.canvas.links;
+  applyEntries(b2, new Map([['link:y', undefined]]));
+  eq('applyEntries: a removal keeps an unknown section unknown', b2.canvas.links, undefined);
 }
 
 // ------------------------------------------------------------------ 3-way merge of files
@@ -260,6 +307,13 @@ const edges = (e: SyncEngine) => [...e.doc.getMap<string>('bedge').keys()].sort(
   setLinkLabel(r.beatBoard, 'k1', 'z druhého');
   const m = merge3(base, l, r).project;
   eq('merge: links from both sides', [Object.keys(m.beatBoard.canvas.links!).length, m.beatBoard.canvas.links!.k1.l], [2, 'z druhého']);
+  // Both sides change the same link: the local one wins silently (decision after G4, D-104).
+  const l2 = clone(base);
+  const r2 = clone(base);
+  setLinkLabel(l2.beatBoard, 'k1', 'moje');
+  setLinkLabel(r2.beatBoard, 'k1', 'cizí');
+  const m2 = merge3(base, l2, r2);
+  eq('merge: the same link changed on both sides -> local, no conflict record', [m2.project.beatBoard.canvas.links!.k1.l, (m2.project.mergeConflicts ?? []).length], ['moje', 0]);
   const old = (p: Project) => {
     const c = clone(p);
     delete (c.beatBoard.canvas as { links?: unknown }).links;

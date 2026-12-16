@@ -83,9 +83,9 @@ export function timeConflict(b: BeatBoardData, l: ShownLink): boolean {
   return !!f && !!t && t.start < f.start;
 }
 
-/** Whether a shown link with these cards and kind already exists. */
-function exists(b: BeatBoardData, from: string, to: string | undefined, kind: LinkKind): boolean {
-  return shownLinks(b).some((l) => l.from === from && l.to === to && l.kind === kind);
+/** Whether a shown link with these cards and kind already exists (other than `except`). */
+function exists(b: BeatBoardData, from: string, to: string | undefined, kind: LinkKind, except?: string): boolean {
+  return shownLinks(b).some((l) => l.id !== except && l.from === from && l.to === to && l.kind === kind);
 }
 
 function beatExists(b: BeatBoardData, id: string | undefined): id is string {
@@ -120,15 +120,18 @@ export function addLink(b: BeatBoardData, from: string, to: string | undefined, 
   return id;
 }
 
+/** One line, at most LINK_LABEL_MAX characters (never half an emoji), no spaces at the ends – the same as validation (cleanLink). */
 export function cleanLabel(s: string): string {
-  return s.replace(/\s+/g, ' ').trim().slice(0, LINK_LABEL_MAX);
+  return Array.from(s.replace(/\s+/g, ' ').trim()).slice(0, LINK_LABEL_MAX).join('').trim();
 }
 
+/** Changes a link; refused when it is gone or the change would make it a second copy of a shown link. */
 function edit(b: BeatBoardData, id: string, fn: (l: CanvasLink) => CanvasLink | null): boolean {
   const links = b.canvas.links;
   if (!links || !safeKey(id) || !hasOwn(links, id)) return false;
   const next = fn({ ...links[id] });
   if (!next) return false;
+  if (exists(b, next.f, next.t, linkKind(next), id)) return false;
   links[id] = next;
   return true;
 }

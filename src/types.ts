@@ -889,13 +889,16 @@ export function cleanLink(v: unknown, ids: ReadonlySet<string>): CanvasLink | nu
   if (k !== undefined && (typeof k !== 'string' || !CARD_TYPE_RE.test(k))) return null;
   const out: CanvasLink = { f };
   if (t === undefined) {
-    if (k !== 'setup') return null;
+    // Only a setup (or a kind of a newer app version) may wait for its other end.
+    if (k === undefined || k === 'cause') return null;
   } else {
     if (typeof t !== 'string' || !safeKey(t) || !ids.has(t) || t === f) return null;
     out.t = t;
   }
   if (k !== undefined && k !== 'cause') out.k = k;
-  if (typeof l === 'string' && l.trim()) out.l = l.replace(/\s+/g, ' ').trim().slice(0, 60);
+  // As cleanLabel (links.ts): one line, 60 characters (never half an emoji), no spaces at the ends.
+  const label = typeof l === 'string' ? Array.from(l.replace(/\s+/g, ' ').trim()).slice(0, 60).join('').trim() : '';
+  if (label) out.l = label;
   return out;
 }
 

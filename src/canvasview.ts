@@ -185,6 +185,8 @@ export class CanvasView {
   private selLink: string | null = null;
   private linking: { from: string; pointer: number; x0: number; y0: number; moved: boolean } | null = null;
   private pick: { from: string; link?: string } | null = null;
+  /** The selected cards at the last render: a new selection ends a selected link. */
+  private selSig = '';
   /** The click that follows releasing the handle is not a pick (see linkMove). */
   private skipClickUntil = 0;
 
@@ -373,6 +375,7 @@ export class CanvasView {
     this.el.tabIndex = canvasTabIndex(false);
     this.autoscroll(0, 0);
     if (!this.helpEl.hidden) this.toggleHelp(false, false);
+    this.endLinking();
     this.hintEl.hidden = true;
     cancelAnimationFrame(this.frame);
     if (this.g.active) this.run(this.g.cancel());
@@ -471,7 +474,7 @@ export class CanvasView {
     if (e.key === 'Escape' && this.selectMode && !this.g.busy) return this.done(e, () => this.setSelectMode(false));
     // Keys inside the controls, the help or the empty state are theirs (never a move / delete of cards).
     if ((e.target as HTMLElement).closest('.cv-hud, .cv-help, .cv-empty, .cv-lock')) return false;
-    this.hintEl.hidden = true;
+    if (!this.pick) this.hintEl.hidden = true;
     const ro = this.host.readOnly();
     const sel = [...this.host.selection()];
     if (e.code === 'Space' && !mod) {
@@ -481,7 +484,8 @@ export class CanvasView {
     }
     if (e.key === 'Escape' && (this.pick || this.linking)) return this.done(e, () => this.endLinking('Propojení zrušeno.'));
     if (e.key === 'Escape' && this.selLink) return this.done(e, () => this.selectLink(null));
-    if ((e.key === 'Delete' || e.key === 'Backspace') && this.selLink) {
+    // Delete is the link's only while it is selected and the focus is not on a card (Tab moves it there).
+    if ((e.key === 'Delete' || e.key === 'Backspace') && this.selLink && !(e.target as HTMLElement).closest('.cv-card')) {
       const id = this.selLink;
       return this.done(e, () => this.linkEdit(() => removeLink(this.host.data(), id), 'Vazba smazána.'));
     }
@@ -504,6 +508,7 @@ export class CanvasView {
       return this.done(e, () => this.host.select(this.host.data().beats.filter((b) => this.host.laneVisible(b.laneId)).map((b) => b.id), 'replace'));
     }
     if (e.key === 'Tab' && !mod && !e.altKey) {
+      if (this.selLink) this.selectLink(null); // the keyboard goes back to the cards
       const cur = sel[sel.length - 1] ?? null;
       const next = tabTarget(this.host.data(), cur, e.shiftKey ? -1 : 1, (id) => this.visibleBeat(id), e.target === this.el);
       // Past the last (Shift: first) card, Tab leaves the canvas – to its control panel (D-060).
@@ -538,6 +543,16 @@ export class CanvasView {
     const f = document.activeElement;
     this.el.tabIndex = canvasTabIndex(!!f && f !== this.el && this.el.contains(f) && !!(f as HTMLElement).closest('.cv-card'));
     const d = this.host.data();
+    // Links (D-104): another selection of cards ends a selected link (Delete is the cards' again); a card
+    // the link was being drawn from that is gone (deleted, undone, by a colleague) ends the drawing.
+    const selSig = [...this.host.selection()].join('\n');
+    if (selSig !== this.selSig) {
+      this.selSig = selSig;
+      this.selLink = null;
+    }
+    const from = this.pick?.from ?? this.linking?.from;
+    const gone = (id: string | undefined) => !!id && !d.beats.some((b) => b.id === id);
+    if (gone(from) || (this.pick?.link && !d.canvas.links?.[this.pick.link])) this.endLinking('Kartička nebo vazba mezitím zmizela – propojení zrušeno.');
     const l = (this.lay = layout(d));
     const vp = this.vp();
     this.renderBands(l);
@@ -856,7 +871,7 @@ export class CanvasView {
   // ------------------------------------------------------------------ causal links (D-104)
 
   /** A change of links: like a move, through the host (undo, save, the canvas lock). */
-  private linkEdit(fn: () => boolean | string | null | void, said?: string) {
+  private linkEdit(fn: () => boolean | string | null | void, said?: string, failed = 'Vazba už neexistuje nebo by tím vznikla podruhé.') {
     if (this.frozen()) {
       if (!this.host.readOnly()) this.host.lockedAttempt();
       return;
@@ -865,7 +880,7 @@ export class CanvasView {
     this.host.mutate(() => {
       ok = fn();
     });
-    if (ok === false || ok === null) this.say('Taková vazba už existuje nebo ji nejde vytvořit.');
+    if (ok === false || ok === null) this.say(failed);
     else if (said) this.say(said);
   }
 
@@ -895,10 +910,14 @@ export class CanvasView {
     this.endLinking();
     this.pick = { from, link };
     this.el.classList.add('is-picking');
-    this.hintEl.textContent = link ? 'Klepněte na kartičku, která přípravu vyplácí. Esc zruší.' : 'Klepněte na kartičku, se kterou ji chcete propojit. Esc zruší.';
+    const text = link ? 'Klepněte na kartičku, která přípravu vyplácí.' : 'Klepněte na kartičku, se kterou ji chcete propojit.';
+    // A way out also without Esc (touch); the canvas can still be panned / zoomed meanwhile.
+    const cancel = btn('btn cv-hint-cancel', 'Zrušit', 'Zrušit propojení (Esc)');
+    cancel.addEventListener('click', () => this.endLinking('Propojení zrušeno.'));
+    this.hintEl.replaceChildren(h('span', '', text + ' '), cancel);
     this.hintEl.dataset.pick = '1';
     this.hintEl.hidden = false;
-    this.say(this.hintEl.textContent);
+    this.say(text);
   }
 
   /** Menu of the kinds of a new link from `from` to `to` (none = only an open setup), at canvas point (x, y). */
@@ -906,7 +925,7 @@ export class CanvasView {
     const r = this.el.getBoundingClientRect();
     const items: MenuItem[] = (to === undefined ? (['setup'] as LinkKind[]) : LINK_KINDS).map((k) => ({
       label: to === undefined ? 'Příprava (zatím bez vyplacení)' : LINK_KIND_LABELS[k],
-      action: () => this.linkEdit(() => addLink(this.host.data(), from, to, k), 'Vazba vytvořena.'),
+      action: () => this.linkEdit(() => addLink(this.host.data(), from, to, k), 'Vazba vytvořena.', 'Taková vazba už existuje (nebo kartička mezitím zmizela).'),
     }));
     showContextMenu(r.left + x, r.top + y, items, { fallbackFocus: this.el, label: 'Druh vazby' });
   }
@@ -924,7 +943,7 @@ export class CanvasView {
       action: () => this.linkEdit(() => setLinkKind(this.host.data(), id, kind)),
     }));
     items.push({ separator: true, label: '' });
-    items.push({ label: 'Popisek…', disabled: this.host.readOnly(), action: () => this.host.focusLink(id) });
+    items.push({ label: 'Popisek…', disabled: frozen, action: () => this.host.focusLink(id) });
     if (k.to === undefined) items.push({ label: 'Propojit s vyplacením…', disabled: frozen, action: () => this.startPick(k.from, id) });
     else items.push({ label: 'Otočit směr', disabled: frozen, action: () => this.linkEdit(() => reverseLink(this.host.data(), id)) });
     items.push({ label: 'Smazat vazbu', hint: 'Delete', danger: true, disabled: frozen, action: () => this.linkEdit(() => removeLink(this.host.data(), id), 'Vazba smazána.') });
@@ -939,8 +958,10 @@ export class CanvasView {
     if (this.pick) {
       const { from, link } = this.pick;
       const hit = this.hitAt(t);
+      // Only a card is picked; a press elsewhere pans / zooms (the hint's „Zrušit“ or Esc cancels).
+      if (!hit) return;
       this.endLinking();
-      if (!hit || hit === from) return this.say('Propojení zrušeno.');
+      if (hit === from) return this.say('Propojení zrušeno.');
       if (link) this.linkEdit(() => setLinkTarget(this.host.data(), link, hit), 'Příprava propojena s vyplacením.');
       else this.kindMenu(from, hit, p.x, p.y);
       return;
@@ -1164,7 +1185,8 @@ export class CanvasView {
     // The empty-state card takes its own presses (over the controls on a very low canvas, D-102).
     if (t.closest('.cv-hud, .cv-help, .cv-empty, .cv-lock-btn') || (!name && t.closest('.cv-ruler'))) return;
     // Causal links (D-104): picking the other card and a press on a link are clicks (onLinkClick), no gesture.
-    if (this.pick && !this.g.active) return;
+    if (t.closest('.cv-hint')) return;
+    if (this.pick && !this.g.active && t.closest('.cv-card')) return;
     if (t.closest('[data-link]') && !this.g.active && e.button === 0) return;
     if (this.selLink) this.selectLink(null);
     if (t.closest('.cv-link-handle') && !this.g.active && e.button === 0 && !this.frozen()) {
@@ -1181,7 +1203,7 @@ export class CanvasView {
       }
       return;
     }
-    this.hintEl.hidden = true;
+    if (!this.pick) this.hintEl.hidden = true;
     // A gesture on a lane name runs as on the canvas (drags pan / lasso); its tap / long press is the lane's.
     // A pen's barrel button counts as a right click: the canvas menu (D-102).
     if (!this.g.active) {
