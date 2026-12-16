@@ -13,6 +13,9 @@ EZDraft je bezplatný, lokální práce funguje bez internetu, uživatel nesmí 
 
 **D-002 – Název a identifikátor** · 2026-11-18 · platí
 Soubory a identifikátory zatím nesou název „AIDraft“; název ani identifikátor aplikace se nemění bez výslovného rozhodnutí uživatele.
+**D-105 – Google Drive API zůstává na bezplatném Standard Tier** · 2026-12-16 · platí (rozhodnutí uživatele 2026-12-16; upřesňuje D-001 zásadu 4) · bez změny kódu · issue #135
+Standard Tier Google Workspace API je výchozí a zdarma; na placený Scaled Tier (poplatky od 1. 4. 2027) se projekt dostane jen výslovným zapsáním s propojeným účtem Cloud Billing – automaticky to nenastane, po překročení kvóty Disk vrací 403/429 (omezení), ne poplatek (zdroje čtené 2026-12-16: https://developers.google.com/workspace/guides/quota-pricing, https://developers.google.com/workspace/drive/api/guides/quotas). Limity Standard (1 000 000 jednotek za minutu na projekt, 325 000 na uživatele, bez denního limitu počtu požadavků) jsou pro EZDraft řádově dostatečné; 403/429 aplikace zvládá opakováním s odstupem a frontou (D-082). **Pojistky:** Google Cloud projekt aplikace se do Scaled Tier nezapisuje; Firebase zůstává na tarifu Spark bez propojené fakturace (bez ní Scaled zapnout nejde); případné propojení fakturace (Blaze) je rozhodnutí R3 a předchází mu rozpočet s upozorněním. **Ruční kontrola 2026-12-16 (vlastník, Google Cloud konzole):** projekt je na Standard Tier a nemá propojenou fakturaci.
+
 
 ## Proces
 
@@ -30,6 +33,9 @@ GitHub (`main`) je jediný zdroj pravdy; platí stejně pro cloudové relace i l
 Jedna relace = jedno issue: uživatel otevře novou relaci, napíše `/issue N`, práce skončí `/finish` (PR s „Closes #N“, shrnutí do issue) a relaci archivuje koordinátor **po pokynu uživatele**. Otevřené body, rizika, technický dluh, nápady a ruční ověření žijí jako issues (šablony Úkol / Chyba / Nápad; štítky typu, rizika R0–R3, oblasti, `needs-decision`); `docs/status.md` je jen krátký přehled. Issues zakládá koordinátor po souhlasu uživatele se seznamem. Opakované postupy jsou skills: `/issue` (`/issue new` = společný rozbor toho, co se uživateli nelíbí, a po jeho souhlasu založení nového issue; bez změn kódu – doplněno 2026-12-02), `/finish`, `/g4` (nezávislá kontrola + mutace, `mutate.py`), `/browser` (ověření v Chromiu), `/backlog`. Brány G1–G5 a pravidla D-010 – D-012 platí beze změny.
 
 ## Data a validace
+
+**D-106 – Limity velikosti vkládaných obrázků** · 2026-12-16 · platí (G2 schváleno uživatelem 2026-12-16, limit 1 MB; navazuje na D-084, D-097) · `src/imagefit.ts`, `src/images.ts` · issue #94
+Vybraný soubor nad 25 MB se odmítne před načtením („Obrázek „název“ je příliš velký (X MB). Vložit jde obrázek do 25 MB.“). Obrázek se po zmenšení (Beat Board 900 px, Bible 800 px) vejde do 1 MB: nejdřív JPEG 0,85 (průhledný PNG), pak JPEG 0,7, pak menší rozměry ×0,75 (nejvýš 6 kroků); průhledný zůstane PNG a zmenšují se jen rozměry; nevejde-li se ani tak, odmítne se s hláškou. Z více vybraných se vloží ty, které vyhoví, ostatní se ohlásí. Platí jen pro nové vkládání – stávající projekty s většími obrázky se otevřou beze změny, bez migrace, formát beze změny. CSP v Tauri z issue je splněná rozhodnutím D-097.
 
 **D-020 – Jediná cesta validace** · 2026-11-18 · platí · `src/types.ts`
 Projekty ze souborů i ze synchronizace procházejí `normalizeProject`. Kompatibilita se stávajícími projekty je povinná. Chybějící id dostávají deterministická náhradní id (`autoId(kind, i)`), aby byla stejná na všech zařízeních.
