@@ -74,11 +74,15 @@ const cloud = {
 } as unknown as CloudController;
 const store = { listLocal: async () => [] } as unknown as ProjectStore;
 const none = async () => null;
+let currentProject: { name: string; where: string } | null = null;
+let continued = 0;
+let deleteResult: DeleteResult = 'deleted';
+let deleteGate: Promise<void> | null = null;
 const host: HubHost = {
   cloud,
   store,
-  current: () => null,
-  continueCurrent: () => undefined,
+  current: () => currentProject,
+  continueCurrent: () => void continued++,
   openSettings: () => undefined,
   newProject: async () => undefined,
   openFile: async () => undefined,
@@ -111,8 +115,9 @@ const host: HubHost = {
   },
   deleteDeviceCopy: async (key, at): Promise<DeleteResult> => {
     calls.push(`delete ${key} ${at}`);
-    kept = kept.filter((d) => d.key !== key);
-    return 'deleted';
+    if (deleteGate) await deleteGate;
+    if (deleteResult === 'deleted') kept = kept.filter((d) => d.key !== key);
+    return deleteResult;
   },
 };
 
@@ -198,6 +203,68 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
   eq('… the card gone, the result above the lists, focused', [card(copy), note?.textContent, note?.getAttribute('role'), document.activeElement === note], [null, 'Zahozeno: kopie projektu – Film.', 'status', true]);
   eq('… the image card stays', texts(section(), '.hub-backup .hub-title'), ['Film']);
 }
+
+// ---- Náhled of a version that is gone / not an image: said in the card, never an empty image
+{
+  const prev = () => card(image)!.querySelector<HTMLButtonElement>('.btn.primary')!;
+  const saved = contents[image.key];
+  delete contents[image.key];
+  prev().click();
+  await settle();
+  const miss = card(image)!.querySelector('.hub-dthumb-missing');
+  eq('preview of a version that is gone: said (role status), no image, expanded', [miss?.textContent, miss?.getAttribute('role'), card(image)!.querySelector('.hub-dthumb'), prev().getAttribute('aria-expanded')], ['Uložená verze už tu není.', 'status', null, 'true']);
+  prev().click();
+  contents[image.key] = 'data:image/svg+xml;base64,PHN2Zy8+';
+  prev().click();
+  await settle();
+  eq('preview of something that is not a raster image (SVG): not shown, said', [card(image)!.querySelector('.hub-dthumb-missing')?.textContent, card(image)!.querySelector('.hub-dthumb')], ['Obrázek nejde zobrazit (není to podporovaný obrázek).', null]);
+  prev().click();
+  contents[image.key] = saved;
+}
+
+// ---- Escape in the question with a project open: only „Zpět“, never back to the project
+{
+  currentProject = { name: 'Film', where: 'local' };
+  card(image)!.querySelector<HTMLButtonElement>('.hub-discard')!.click();
+  card(image)!.querySelector('.hub-backup-confirm')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  eq('Escape in the question (project open): the question closed, the Hub stays', [!!card(image)!.querySelector('.hub-backup-confirm'), continued, focused()], [false, 0, 'button.btn.hub-discard "Zahodit"']);
+  // The same key elsewhere in the Hub goes back to the project (so the check above can fail).
+  card(image)!.querySelector('.hub-discard')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  eq('… Escape elsewhere in the Hub goes back to the open project', continued, 1);
+  currentProject = null;
+}
+
+// ---- Zahodit that removes nothing (changed meanwhile): the card stays with why
+{
+  deleteResult = 'changed';
+  card(image)!.querySelector<HTMLButtonElement>('.hub-discard')!.click();
+  [...card(image)!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm .btn')].find((x) => x.textContent === 'Zahodit')!.click();
+  await settle();
+  eq('discard refused (changed): the card stays, its message in the card', [!!card(image), card(image)?.querySelector('[role="alert"]')?.textContent], [true, 'Uložená verze se mezitím změnila – nic se nesmazalo.']);
+  eq('… the card’s first action focused', focused(), 'button.btn.primary "Náhled"');
+  deleteResult = 'deleted';
+}
+
+// ---- a double click while the deletion runs deletes once
+{
+  let release!: () => void;
+  deleteGate = new Promise((r) => (release = r));
+  const before = calls.filter((x) => x.startsWith('delete')).length;
+  card(image)!.querySelector<HTMLButtonElement>('.hub-discard')!.click();
+  const yes = [...card(image)!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm .btn')].find((x) => x.textContent === 'Zahodit')!;
+  yes.click();
+  yes.click();
+  await settle();
+  eq('while it runs: the card’s buttons disabled', [...card(image)!.querySelectorAll<HTMLButtonElement>('.btn')].every((b) => b.disabled), true);
+  release();
+  deleteGate = null;
+  await settle();
+  eq('double click: deleted once', calls.filter((x) => x.startsWith('delete')).length - before, 1);
+  eq('… the section gone with its last card', section(), null);
+}
+
+// ---- no request leaves a DOM test (the window's fetch refuses unless a suite fakes it)
+eq('window.fetch refuses the network', await (win as unknown as Window).fetch('https://example.invalid/').then(() => 'sent', () => 'refused'), 'refused');
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

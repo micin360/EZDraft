@@ -34,6 +34,13 @@ Object.defineProperty(win, 'localStorage', {
 });
 g.localStorage = win.localStorage;
 
+// No request ever leaves a DOM test: the window's fetch (src/cloud/drive.ts calls window.fetch) goes to
+// the global one, which refuses until a suite fakes it (globalThis.fetch = …); happy-dom's own would
+// reach the network. Its XMLHttpRequest and WebSocket are not offered either.
+g.fetch = () => Promise.reject(new Error('Síť v DOM testech není – nahraďte globalThis.fetch.'));
+Object.defineProperty(win, 'fetch', { configurable: true, value: (...a: Parameters<typeof fetch>) => (globalThis.fetch as typeof fetch)(...a) });
+for (const k of ['XMLHttpRequest', 'WebSocket']) Object.defineProperty(win, k, { configurable: true, value: undefined });
+
 // happy-dom rejects an id selector with escaped characters (`#dc-ccopy\:\~\:…` from CSS.escape), which
 // browsers accept (checked in Edge, #125): such a lone `#id` is looked up by its id instead.
 {
