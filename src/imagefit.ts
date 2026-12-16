@@ -54,3 +54,53 @@ export function inputRefusal(name: string, bytes: number): string | null {
 export function fitRefusal(name: string): string {
   return `Obrázek „${name}“ se nepodařilo zmenšit pod ${mb(MAX_IMAGE_BYTES)} MB.`;
 }
+
+/** A picked file: its name, its size if known before reading (null = only after), and how to read it. */
+export interface PickedFile<B> {
+  name: string;
+  size: number | null;
+  read: () => Promise<B>;
+  /** The size of what was read (when `size` was not known). */
+  sizeOf?: (b: B) => number;
+}
+
+/**
+ * The picked files fitted one by one (#94): a file over the input limit refused before it is read (after
+ * it, when its size was not known), one that can't be read or fitted refused with its name – the others
+ * are inserted. `fit` throws a message for the user.
+ */
+export async function collectImages<B>(files: readonly PickedFile<B>[], fit: (b: B, name: string) => Promise<string>): Promise<{ out: string[]; refused: string[] }> {
+  const out: string[] = [];
+  const refused: string[] = [];
+  for (const f of files) {
+    const early = f.size === null ? null : inputRefusal(f.name, f.size);
+    if (early) {
+      refused.push(early);
+      continue;
+    }
+    let b: B;
+    try {
+      b = await f.read();
+    } catch {
+      refused.push(`Obrázek „${f.name}“ se nepodařilo načíst.`);
+      continue;
+    }
+    const late = f.size === null && f.sizeOf ? inputRefusal(f.name, f.sizeOf(b)) : null;
+    if (late) {
+      refused.push(late);
+      continue;
+    }
+    try {
+      out.push(await fit(b, f.name));
+    } catch (e) {
+      refused.push(e instanceof Error ? e.message : String(e));
+    }
+  }
+  return { out, refused };
+}
+
+/** Whether RGBA pixel data has a pixel that is not fully opaque (#94: only then the image stays PNG). */
+export function hasAlpha(rgba: ArrayLike<number>): boolean {
+  for (let i = 3; i < rgba.length; i += 4) if (rgba[i] < 255) return true;
+  return false;
+}

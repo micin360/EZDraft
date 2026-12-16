@@ -5,7 +5,7 @@
  * src/imagefit.ts.
  */
 import { isTauri, notify } from './fileio';
-import { fitImage, fitRefusal, inputRefusal } from './imagefit';
+import { collectImages, fitImage, fitRefusal, hasAlpha, type PickedFile } from './imagefit';
 
 const MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
 
@@ -20,7 +20,9 @@ export async function downscale(blob: Blob, max: number, name = 'obrázek'): Pro
       i.src = url;
     });
     const base = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
-    const alpha = blob.type === 'image/png' || blob.type === 'image/webp' || blob.type === 'image/gif';
+    // Kept PNG only when it really has transparent pixels (checked on a small copy – smoothing keeps any
+    // transparency in it); a photo saved as PNG becomes a smaller JPEG.
+    const alpha = (blob.type === 'image/png' || blob.type === 'image/webp' || blob.type === 'image/gif') && transparent(img);
     const out = await fitImage(async (scale, type, quality) => {
       const w = Math.max(1, Math.round(img.naturalWidth * base * scale));
       const h = Math.max(1, Math.round(img.naturalHeight * base * scale));
@@ -37,44 +39,42 @@ export async function downscale(blob: Blob, max: number, name = 'obrázek'): Pro
   }
 }
 
+/** Whether a loaded image has a pixel that is not fully opaque (unknown = assumed it has). */
+function transparent(img: HTMLImageElement): boolean {
+  try {
+    const k = Math.min(1, 256 / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * k));
+    const h = Math.max(1, Math.round(img.naturalHeight * k));
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const g = c.getContext('2d', { willReadFrequently: true })!;
+    g.drawImage(img, 0, 0, w, h);
+    return hasAlpha(g.getImageData(0, 0, w, h).data);
+  } catch {
+    return true;
+  }
+}
+
 /**
  * Lets the user choose one or more images; returns them as downscaled data: URLs. Images over the
  * limits are left out with a message; when none is left, the message is thrown (the caller shows it).
  */
 export async function pickImages(max = 800, multiple = true): Promise<string[]> {
-  const out: string[] = [];
-  const refused: string[] = [];
-  const one = async (name: string, size: number, read: () => Promise<Blob>) => {
-    const why = inputRefusal(name, size);
-    if (why) {
-      refused.push(why);
-      return;
-    }
-    try {
-      out.push(await downscale(await read(), max, name));
-    } catch (e) {
-      refused.push(e instanceof Error ? e.message : String(e));
-    }
-  };
+  const fit = (b: Blob, name: string) => downscale(b, max, name);
+  let picked: PickedFile<Blob>[] = [];
   if (isTauri()) {
     const { open } = await import('@tauri-apps/plugin-dialog');
     const { readFile, stat } = await import('@tauri-apps/plugin-fs');
-    const picked = await open({ multiple, directory: false, filters: [{ name: 'Obrázky', extensions: Object.keys(MIME) }] });
-    if (!picked) return [];
-    const paths = Array.isArray(picked) ? picked : [picked];
+    const chosen = await open({ multiple, directory: false, filters: [{ name: 'Obrázky', extensions: Object.keys(MIME) }] });
+    if (!chosen) return [];
+    const paths = Array.isArray(chosen) ? chosen : [chosen];
     for (const p of paths) {
       const ext = (p.split('.').pop() ?? '').toLowerCase();
-      const name = p.split(/[\\/]/).pop() ?? p;
       const type = MIME[ext] ?? 'image/jpeg';
       // The size before reading; if it can't be told, the bytes read are checked instead.
       const size = await stat(p).then((s) => s.size, () => null);
-      if (size !== null) await one(name, size, async () => new Blob([await readFile(p)], { type }));
-      else {
-        // Read here (a failure only this file's, G4).
-        const bytes = await readFile(p).catch(() => null);
-        if (bytes) await one(name, bytes.length, async () => new Blob([bytes], { type }));
-        else refused.push(`Obrázek „${name}“ se nepodařilo načíst.`);
-      }
+      picked.push({ name: p.split(/[\\/]/).pop() ?? p, size, read: async () => new Blob([await readFile(p)], { type }), sizeOf: (b) => b.size });
     }
   } else {
     const files = await new Promise<File[]>((resolve) => {
@@ -85,8 +85,9 @@ export async function pickImages(max = 800, multiple = true): Promise<string[]> 
       input.addEventListener('change', () => resolve(Array.from(input.files ?? [])));
       input.click();
     });
-    for (const f of files) await one(f.name, f.size, async () => f);
+    picked = files.map((f) => ({ name: f.name, size: f.size, read: async () => f }));
   }
+  const { out, refused } = await collectImages(picked, fit);
   if (refused.length && !out.length) throw new Error(refused.join('\n'));
   if (refused.length) void notify(refused.join('\n'));
   return out;
