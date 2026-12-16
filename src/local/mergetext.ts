@@ -649,17 +649,13 @@ export function mergeMarked(base: string, local: string, remote: string, check?:
   // that side as it is – never a sentence or a marker twice.
   if (holds(base, local, remote)) return { text: local, found: [] };
   if (holds(base, remote, local)) return { text: remote, found: [] };
-  // Versions of the remote side's markers left out below: the conflict is known (its old wide scope).
-  let ownMarks: string[] = [];
   if (!HAS_MARK.test(base)) {
     // ... or has it as a marker's version (the other side's sentence kept in a marker): the local side
     // as it is.
-    if (choices(local).some((v) => holds(base, v, remote))) return { text: local, found: [] };
+    if (choices(local, base, remote).some((v) => holds(base, v, remote))) return { text: local, found: [] };
     // A marker of the remote side holding text the local side has (not the base's): the local side's
     // own version, kept by the other side in a marker – never brought back as a marker of itself.
-    const own = withoutOwn(remote, local, base);
-    ownMarks = own.dropped;
-    remote = own.text;
+    remote = withoutOwn(remote, local, base);
   }
   // Versions the base had in its markers / sentences that the local side has dropped since (resolved
   // or rewritten): never brought back from the other side's markers.
@@ -772,7 +768,7 @@ export function mergeMarked(base: string, local: string, remote: string, check?:
       const alt = side(s, e, 'r');
       const core = stripMarkers(kept).trim();
       const altCore = stripMarkers(alt).trim();
-      const marks = [...tokens(kept), ...tokens(alt)].filter(isMarker).map(markerOther).concat(ownMarks);
+      const marks = [...tokens(kept), ...tokens(alt)].filter(isMarker).map(markerOther);
       if (marks.some((m) => sameVersion(m, core) || sameVersion(m, altCore))) return true;
       return !!opts.seen?.(core, altCore) || check?.(core, altCore) === 'skip';
     });
@@ -911,33 +907,51 @@ function holds(base: string, l: string, r: string): boolean {
   const own = hunks(tr, tokens(base), 0, false);
   const other = hunks(tr, tokens(l), 0, false);
   const apart = (e: number, s: number) => e <= s && tr.slice(e, s).some((t) => !/^\s+$/.test(t));
-  return other.every((h) => own.every((o) => apart(h.e, o.s) || apart(o.e, h.s)));
+  if (!other.every((h) => own.every((o) => apart(h.e, o.s) || apart(o.e, h.s)))) return false;
+  // The two diffs may align an edit differently (a full stop matched on one, not the other): checked
+  // by merging l's own edits alone (the base with them) with r as usual – it must give l, no conflict.
+  const t = [...tr];
+  for (const h of [...own, ...other].sort((x, y) => y.s - x.s)) t.splice(h.s, h.e - h.s, ...h.t);
+  const ps = pieces(base, t.join(''), r);
+  return ps.every((p) => 's' in p) && ps.map((p) => (p as { s: string }).s).join('') === l;
 }
 
-/** The text with every sentence with markers replaced by one of its marker versions, in all ways (a few). */
-function choices(t: string): string[] {
+/**
+ * The text with sentences with markers replaced by one of their marker versions with a word `other`
+ * typed (not in `base`: the other side's sentence kept in a marker, never a version the text's own side
+ * added), in all ways – a few: more than 16 = none.
+ */
+function choices(t: string, base: string, other: string): string[] {
   if (!HAS_MARK.test(t)) return [];
   const tt = tokens(t);
-  const us = markedUnits(tt);
-  if (!us.length || us.reduce((n, u) => n * u.versions.length, 1) > 16) return [];
+  const had = new Set(tokens(stripMarkers(base)));
+  const typed = new Set(tokens(stripMarkers(other)).filter((w) => ANCHOR.test(w) && !had.has(w)));
+  const vs = markedUnits(tt).map((u) => ({ u, vs: [u.versions[0], ...u.versions.slice(1).filter((v) => tokens(v).some((w) => typed.has(w)))] }));
+  if (!vs.length || vs.reduce((n, x) => n * x.vs.length, 1) > 16) return [];
   let out: Map<Unit, string>[] = [new Map()];
-  for (const u of us) out = out.flatMap((m) => u.versions.map((v) => new Map(m).set(u, v)));
+  for (const { u, vs: us } of vs) out = out.flatMap((m) => us.map((v) => new Map(m).set(u, v)));
   return out.slice(1).map((m) => replaceUnits(tt, m));
 }
 
-/** `t` without the markers whose version is a part of `own` and not of `base` (and their versions). */
-function withoutOwn(t: string, own: string, base: string): { text: string; dropped: string[] } {
-  if (!HAS_MARK.test(t)) return { text: t, dropped: [] };
-  const o = vnorm(stripMarkers(own));
-  const b = vnorm(stripMarkers(base));
+/**
+ * `t` without the markers that hold the `own` side's version of their sentence: the sentence with that
+ * version instead (markers aside) has nothing `own` does not have – never a version that only happens
+ * to be somewhere in `own`, nor one the base had.
+ */
+function withoutOwn(t: string, own: string, base: string): string {
+  if (!HAS_MARK.test(t)) return t;
+  const o = stripMarkers(own);
+  const b = stripMarkers(base);
+  const bn = vnorm(b);
   const tt = tokens(t);
-  const dropped: string[] = [];
-  const keep = tt.filter((x) => {
-    if (!isMarker(x)) return true;
-    const v = vnorm(markerOther(x));
-    if (!v || !o.includes(v) || b.includes(v)) return true;
-    dropped.push(markerOther(x));
-    return false;
-  });
-  return { text: dropped.length ? keep.join('') : t, dropped };
+  const drop = new Set<number>();
+  for (const u of markedUnits(tt)) {
+    for (let i = u.s; i < u.e; i++) {
+      if (!isMarker(tt[i])) continue;
+      const v = markerOther(tt[i]);
+      if (!vnorm(v) || bn.includes(vnorm(v))) continue;
+      if (holds(b, o, stripMarkers(replaceUnits(tt, new Map([[u, v]]))))) drop.add(i);
+    }
+  }
+  return drop.size ? tt.filter((_, i) => !drop.has(i)).join('') : t;
 }

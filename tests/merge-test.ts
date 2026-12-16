@@ -1315,6 +1315,20 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const cm = mergeMarked(cb, cx, cy).text;
   eq('#134: a conflict merged again with either side: one marker, unchanged', [mergeMarked(cb, cm, cy).text, mergeMarked(cb, cm, cx).text, mergeMarked(cb, cx, cm).text], [cm, cm, cm]);
   eq('… the other side merging it: as merging the two sides that way', mergeMarked(cb, cy, cm).text, mergeMarked(cb, cy, cx).text);
+  // A remote marker is left out only when it holds the local side's version of its own sentence –
+  // never because its version happens to be somewhere else in the local text (G4).
+  eq('#134: a marker whose version is elsewhere in the local text stays', [
+    mergeMarked('Jana čeká. Petr spí.', 'Jana čeká. Petr spí. Pak řekla, že Jana přišla.', 'Jana odešla. ⟦druhá verze: Jana přišla.⟧ Petr spí.').text,
+    mergeMarked('Jana čeká. Petr spí.', 'Jana čeká. Petr spí. Ano.', 'Jana odešla. ⟦druhá verze: Ano.⟧ Petr spí.').text,
+  ], ['Jana odešla. ⟦druhá verze: Jana přišla.⟧ Petr spí. Pak řekla, že Jana přišla.', 'Jana odešla. ⟦druhá verze: Ano.⟧ Petr spí. Ano.']);
+  // A side is taken as it is only when it really has the other's edits (G4): never through a full stop
+  // the two diffs align differently, a marker version the side added itself, or an edit next to it.
+  eq('#134: a deleted sentence is not "had" by a side that edited the one before', mergeText('Petr jde. Jana spí.', 'Karel jde. Jana spí.', 'Petr jde.').text, 'Karel jde.');
+  eq('#134: a marker the local side added itself never stands for a deleted line', mergeMarked('jde atd. prší.\n„domů!“ řekl.', 'jde atd. prší. ⟦druhá verze: Jana Q402x?⟧\n„domů!“ řekl.', 'jde atd. prší.').text, 'jde atd. prší. ⟦druhá verze: Jana Q402x?⟧');
+  eq('#134: a marker with the other side\'s sentence, that side edited more: its edit kept', mergeMarked('Dé jde ven.', 'Gé hraje. ⟦druhá verze: Há spí.⟧ Dé jde ven.', 'Há spí. Dé jde domů.').text, 'Gé hraje. ⟦druhá verze: Há spí.⟧ Dé jde domů.');
+  eq('#134: a marker with a version of the base stays', mergeMarked('Jana čeká. Petr jde.', 'Jana čeká. Petr jde domů.', 'Jana spí. ⟦druhá verze: Jana čeká.⟧ Petr jde domů.').text, 'Jana spí. ⟦druhá verze: Jana čeká.⟧ Petr jde domů.');
+  eq('… also when the local side has the other\'s edits elsewhere', mergeMarked('Jana čeká. Petr jde. Ema sedí.', 'Jana čeká. Petr běží. Ema sedí. Karel.', 'Jana spí. ⟦druhá verze: Jana čeká.⟧ Petr jde. Ema sedí. Karel.').text, 'Jana spí. ⟦druhá verze: Jana čeká.⟧ Petr běží. Ema sedí. Karel.');
+  eq('#134: lines without full stops are sentences too: edits in two lines merge', mergeText('Petr prší\nčeká Jana pak domů\nčeká prší čeká pak', 'Petr prší\ndomů čeká venku Nové300\nčeká prší čeká pak', 'Petr prší\nčeká Jana pak domů\nvenku čeká prší Nové301'), { text: 'Petr prší\ndomů čeká venku Nové300\nvenku čeká prší Nové301', conflict: false });
   // An unchanged sentence is never pulled apart to match words of an edited one next to it.
   eq('#134: edits in two different sentences merge, no marker mixing them', mergeText('Petr prší. čeká Jana pak domů. čeká prší čeká pak.', 'Petr prší. domů čeká venku Nové300. čeká prší čeká pak.', 'Petr prší. čeká Jana pak domů. venku čeká prší Nové301'), { text: 'Petr prší. domů čeká venku Nové300. venku čeká prší Nové301', conflict: false });
   // Still a conflict where it is one: neighbouring edits, an edit undone by the other side.
