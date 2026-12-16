@@ -294,7 +294,7 @@ export class Stripboard {
             this.changed();
           },
         });
-        showContextMenu(r.left, r.bottom + 4, [add('lunch'), add('move'), add('note'), add('end')]);
+        showContextMenu(r.left, r.bottom + 4, [add('lunch'), add('move'), add('note'), add('end')], { opener: more });
       });
       const up = btn('btn small-btn', '▲', 'Posunout den dříve');
       up.disabled = i === 0;

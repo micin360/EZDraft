@@ -1045,7 +1045,7 @@ export class BeatBoard {
           action: () => void this.useTemplate(x.id).then((used) => used && fallback?.isConnected && fallback.focus({ preventScroll: true })),
         }),
       ),
-      { fallbackFocus: fallback },
+      { fallbackFocus: fallback, opener: anchor },
     );
   }
 
@@ -1634,7 +1634,7 @@ export class BeatBoard {
             ...others.map((o): MenuItem => ({ label: `Přesunout beaty do „${o.name || 'Linka'}“ a smazat`, action: () => drop(o.id) })),
             { separator: true, label: '' },
             { label: `Smazat linku i s ${count} beaty`, danger: true, action: () => drop(null) },
-          ]);
+          ], { opener: del });
         });
         actions.append(del);
       }

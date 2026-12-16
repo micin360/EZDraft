@@ -2176,8 +2176,9 @@ elButtons.replaceChildren(
 
 const actions: Record<string, () => void> = {
   fileMenu: () => {
-    const r = $('#btn-file').getBoundingClientRect();
-    showContextMenu(r.left, r.bottom + 4, fileMenu());
+    const b = $('#btn-file');
+    const r = b.getBoundingClientRect();
+    showContextMenu(r.left, r.bottom + 4, fileMenu(), { opener: b });
   },
   exportFountain: () => void cmdExportFountain(),
   print: cmdPrint,

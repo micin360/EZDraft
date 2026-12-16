@@ -139,7 +139,7 @@ export class ConflictPanel {
     this.bulkBtn.setAttribute('aria-haspopup', 'menu');
     this.bulkBtn.addEventListener('click', () => {
       const r = this.bulkBtn.getBoundingClientRect();
-      showContextMenu(r.left, r.bottom + 2, this.bulkItems(), { returnFocus: this.bulkBtn });
+      showContextMenu(r.left, r.bottom + 2, this.bulkItems(), { returnFocus: this.bulkBtn, opener: this.bulkBtn });
     });
     filters.append(this.bulkBtn);
     this.list = h('ul', 'cf-list');

@@ -330,6 +330,38 @@ async function main() {
     op.remove();
   }
 
+  // #131: a menu button given as `opener` (WebKit does not focus a clicked button)
+  {
+    const other = opener('elsewhere'); // the focus stays on another element, as after a click in Safari
+    const mb = doc.createElement('button');
+    const asOpener = mb as unknown as HTMLElement;
+    mb.id = 'menu-button';
+    mb.textContent = 'Soubor';
+    doc.body.append(mb);
+    showContextMenu(0, 24, fileMenu(), { opener: asOpener });
+    await tick();
+    eq('named by its opener (not by the focused element)', menus()[0].getAttribute('aria-label'), 'Soubor');
+    eq('the opener is a menu button, expanded while open', [mb.getAttribute('aria-haspopup'), mb.getAttribute('aria-expanded')], ['menu', 'true']);
+    key('ArrowDown');
+    key('ArrowRight');
+    key('Escape');
+    eq('closing a submenu does not collapse the opener', mb.getAttribute('aria-expanded'), 'true');
+    key('Escape');
+    eq('Esc: collapsed, the focus on the opener', [mb.getAttribute('aria-expanded'), active()], ['false', 'menu-button']);
+    other.focus();
+    showContextMenu(0, 24, fileMenu(), { opener: asOpener });
+    await tick();
+    dispatch('pointerdown', doc.body);
+    eq('closed by a click elsewhere: collapsed too, the focus not pulled back to it', [mb.getAttribute('aria-expanded'), active() === 'menu-button'], ['false', false]);
+    showContextMenu(0, 24, fileMenu(), { opener: asOpener, label: 'Účet' });
+    await tick();
+    eq('an explicit label still wins', menus()[0].getAttribute('aria-label'), 'Účet');
+    closeContextMenu();
+    eq('closed by code: collapsed', mb.getAttribute('aria-expanded'), 'false');
+    mb.remove();
+    other.remove();
+  }
+
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 }

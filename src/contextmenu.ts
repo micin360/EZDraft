@@ -20,6 +20,11 @@ export interface MenuItem {
 export interface MenuOptions {
   /** The menu's name for screen readers; default = the button that opened it, else „Nabídka“ (#131). */
   label?: string;
+  /**
+   * The button that opens this menu (a menu button): names the menu, carries `aria-expanded` while it
+   * is open and gets the focus back – also where a click does not focus a button (WebKit; #131).
+   */
+  opener?: HTMLElement;
   /** Where the focus goes back after Esc / a chosen item; default = the element focused at opening
    * (not a contenteditable – focusing it again could move its caret). false = never. */
   returnFocus?: HTMLElement | false;
@@ -65,14 +70,17 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
   returnTo =
     opts.returnFocus === false
       ? null
-      : (opts.returnFocus ?? (before && before !== document.body && !before.isContentEditable ? before : null));
+      : (opts.returnFocus ?? opts.opener ?? (before && before !== document.body && !before.isContentEditable ? before : null));
   fallbackFocus = opts.returnFocus === false ? null : (opts.fallbackFocus ?? null);
   restore = opts.restore ?? null;
   // Named by the focused button only when the menu opens at it (a right click elsewhere keeps an older
   // focus – that button did not open this menu).
   const at = before?.getBoundingClientRect();
   const fromIt = !!at && x >= at.left - 8 && x <= at.right + 8 && y >= at.top - 8 && y <= at.bottom + 16;
-  openLevel(0, x, y, items, undefined, null, opts.label ?? menuLabel(fromIt ? before : null));
+  openLevel(0, x, y, items, undefined, opts.opener ?? null, opts.label ?? menuLabel(opts.opener ?? (fromIt ? before : null)));
+  // A menu button: announced as one, expanded while the menu is open (collapsed again on close).
+  opts.opener?.setAttribute('aria-haspopup', 'menu');
+  opts.opener?.setAttribute('aria-expanded', 'true');
   if (!listening) {
     listening = true;
     // Register after the opening event has finished propagating.

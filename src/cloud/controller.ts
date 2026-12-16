@@ -1305,7 +1305,7 @@ export class CloudController {
       items.push({ label: 'Projekty…', action: () => this.host.openHub() });
       items.push({ separator: true, label: '' }, ...this.shareMenuItems(), { separator: true, label: '' });
       items.push({ label: `Odhlásit (${this.user!.email})`, action: () => void this.doSignOut() });
-      showContextMenu(r.left, r.bottom + 4, items);
+      showContextMenu(r.left, r.bottom + 4, items, { opener: b, label: 'Účet' });
     });
     el.append(b);
   }
