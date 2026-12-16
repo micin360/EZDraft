@@ -11,7 +11,10 @@
  *    opening, so a window delivering a leftover snapshot and a window opening the project never interleave.
  * Taking over is negotiated over a BroadcastChannel: ask → the holder saves what is typed, turns
  * read-only and releases → the asking window takes the lock and loads the project again. A holder
- * that doesn't answer is never overruled (no `steal`): the user is told to close it.
+ * that doesn't answer is overruled only when the user confirms it (`forceTakeOver`, issue #53, D-071):
+ * the lock is stolen and a new lock generation is written to the device (`setGenStore`) – every write of
+ * the old holder checks it in its own transaction, so a window that wakes up later never overwrites the
+ * new holder's work; it learns that it lost the lock (`setLost`).
  *
  * Without Web Locks (old web views, no secure context) or BroadcastChannel nothing changes:
  * `supported` is false and the store behaves as before (every window edits).
@@ -23,7 +26,7 @@
 
 /** The part of `navigator.locks` used here (replaceable in tests). */
 export interface LockApi {
-  request(name: string, options: { ifAvailable?: boolean; signal?: AbortSignal }, cb: (lock: unknown) => unknown): Promise<unknown>;
+  request(name: string, options: { ifAvailable?: boolean; signal?: AbortSignal; steal?: boolean }, cb: (lock: unknown) => unknown): Promise<unknown>;
   query(): Promise<{ held?: { name?: string }[]; pending?: { name?: string }[] }>;
 }
 
@@ -109,6 +112,16 @@ export type TakeOverResult = { ok: true } | { ok: false; why: string };
 export type HandOver = (key: string) => Promise<TakeOverResult>;
 
 export const NO_ANSWER = 'Druhé okno neodpovídá – zavřete ho a zkuste to znovu.';
+/** The project was handed over (or free) but another window took it first (never forced, #53). */
+export const TAKEN = 'Úpravy mezitím převzalo jiné okno – zkuste to znovu.';
+/** Forcing a take-over failed: the new lock generation could not be stored (nothing taken). */
+export const NO_GEN = 'Úpravy se nepodařilo převzít – úložiště prohlížeče je nedostupné.';
+
+/** Where the lock generation of a project is kept (the device's storage; replaceable in tests). */
+export interface LockGenStore {
+  read(key: string): Promise<string | null>;
+  write(key: string, gen: string): Promise<void>;
+}
 const NOT_FINISHED = 'Druhé okno nedokončilo ukládání – zkuste to znovu.';
 const BUSY = 'Úpravy právě přebírá jiné okno.';
 
@@ -156,6 +169,14 @@ export class ProjectLocks {
   private taken: ((key: string) => void) | null = null;
   private onMoved: ((key: string, to: MovedTo) => void) | null = null;
   private onDropped: ((key: string) => void) | null = null;
+  private onLost: ((key: string) => void) | null = null;
+  private genStore: LockGenStore | null = null;
+  /**
+   * The lock generation seen when this window last took a project's lock (kept after releasing it): a
+   * forced take-over writes a new one – a write of this window checks it (`genOf`). Undefined = never
+   * learned (no lock taken here, or the storage could not be read).
+   */
+  private gens = new Map<string, string | null>();
   /** Edit locks being requested by this window (a second request of the same key joins it). */
   private acquiring = new Map<string, Promise<boolean>>();
   private seq = 0;
@@ -192,6 +213,17 @@ export class ProjectLocks {
   /** What a window does when another one discarded a project's unsent changes (#78). */
   setDropped(fn: (key: string) => void) {
     this.onDropped = fn;
+  }
+
+  /** Where lock generations are kept, and what this window does when another one forced its lock away (#53). */
+  setGenStore(g: LockGenStore, lost: (key: string) => void) {
+    this.genStore = g;
+    this.onLost = lost;
+  }
+
+  /** The lock generation this window saw when it last took `key` (#53; undefined = never learned). */
+  genOf(key: string): string | null | undefined {
+    return this.gens.get(key);
   }
 
   /** Tells the other windows that the unsent changes of `key` were discarded here (#78). */
@@ -232,6 +264,7 @@ export class ProjectLocks {
   private request(api: LockApi, key: string, waitMs: number): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       let timer = 0;
+      let mine: (() => void) | null = null;
       const ctrl = waitMs ? new AbortController() : null;
       if (ctrl) timer = window.setTimeout(() => ctrl.abort(), waitMs);
       api
@@ -241,17 +274,37 @@ export class ProjectLocks {
             resolve(this.held.has(key));
             return undefined;
           }
-          // Held until released (never settles otherwise).
+          // Held until released (never settles otherwise); the lock generation learned first (#53).
           return new Promise<void>((release) => {
+            mine = release;
             this.held.set(key, release);
-            resolve(true);
+            void this.learnGen(key).then(() => resolve(this.held.get(key) === release));
           });
         })
         .catch(() => {
           clearTimeout(timer);
+          // Held, then the request ended by itself: another window forced it away (#53).
+          if (mine) this.stolen(key, mine);
           resolve(this.held.has(key));
         });
     });
+  }
+
+  /** The lock generation now in the device's storage, remembered as this window's (#53). */
+  private async learnGen(key: string) {
+    if (!this.genStore) return;
+    try {
+      this.gens.set(key, await this.genStore.read(key));
+    } catch {
+      this.gens.delete(key); // unknown: as before (no check)
+    }
+  }
+
+  /** The request of a held lock ended by itself (stolen by another window, #53). */
+  private stolen(key: string, release: () => void) {
+    if (this.held.get(key) !== release) return;
+    this.held.delete(key);
+    this.onLost?.(key);
   }
 
   release(key: string) {
@@ -372,7 +425,54 @@ export class ProjectLocks {
       const r = await this.ask(key);
       if (!r.ok) return r;
     }
-    return (await this.acquire(key, this.times.acquireMs ?? 5000)) ? { ok: true } : { ok: false, why: NO_ANSWER };
+    // Handed over (or free), but taken by a third window meanwhile: not "no answer" (never forced, #53).
+    return (await this.acquire(key, this.times.acquireMs ?? 5000)) ? { ok: true } : { ok: false, why: TAKEN };
+  }
+
+  /** Forcing a take-over works here (#53): locks between windows and a place for the lock generation. */
+  get canForce(): boolean {
+    return this.supported && !!this.genStore;
+  }
+
+  /**
+   * Forces editing over from a window that doesn't answer (#53 – only after the user confirmed it). Asked
+   * once more first (it may have woken up meanwhile, or another window holds it now): an answer = the usual
+   * take-over. Still no answer: a new lock generation is stored first – from then on every write of the old
+   * holder is refused (checked in its own transaction) – then the lock is stolen; the old holder learns it
+   * lost the lock. The generation not stored = nothing done at all.
+   */
+  async forceTakeOver(key: string): Promise<TakeOverResult> {
+    const api = this.api;
+    const g = this.genStore;
+    if (!api || !this.bus || this.held.has(key)) return { ok: true };
+    if (!g) return { ok: false, why: NO_ANSWER };
+    const again = await this.takeOver(key);
+    if (again.ok || again.why !== NO_ANSWER) return again;
+    if (this.held.has(key)) return { ok: true };
+    const gen = `${this.id}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      await g.write(key, gen);
+    } catch {
+      return { ok: false, why: NO_GEN };
+    }
+    const ok = await new Promise<boolean>((resolve) => {
+      let mine: (() => void) | null = null;
+      api
+        .request(lockName.edit(key), { steal: true }, () => {
+          return new Promise<void>((release) => {
+            mine = release;
+            this.held.set(key, release);
+            this.gens.set(key, gen);
+            resolve(true);
+          });
+        })
+        .catch(() => {
+          if (mine) this.stolen(key, mine);
+          resolve(false);
+        });
+    });
+    if (ok) this.bus.post({ t: 'taken', key, req: this.id } satisfies Msg);
+    return ok ? { ok: true } : { ok: false, why: TAKEN };
   }
 
   private ask(key: string): Promise<TakeOverResult> {

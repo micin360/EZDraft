@@ -51,7 +51,7 @@ import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { syncQueue } from './local/syncqueue';
-import { lockApiFrom, lockBusFrom, ProjectLocks } from './local/projectlock';
+import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
 
@@ -870,11 +870,21 @@ function renderLockBanner() {
       : s === 'handing'
         ? 'Úpravy přebírá jiné okno – ukládám poslední změny…'
         : s === 'free'
-          ? 'Druhé okno se zavřelo. Můžete pokračovat v úpravách.'
+          ? store.lockNote === 'lost' && store.lostCopy === 'failed' && store.pending
+            ? 'Druhé okno se zavřelo. Vaše neuložené změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako.'
+            : 'Druhé okno se zavřelo. Můžete pokračovat v úpravách.'
           : store.lockNote === 'handed'
             ? 'Úpravy převzalo jiné okno. Vaše poslední změny jsou uložené.'
+            : store.lockNote === 'lost'
+              ? store.lostCopy === 'copy'
+                ? isTauri()
+                  ? 'Úpravy převzalo jiné okno. Vaše neuložené změny jsou uložené jako samostatný projekt (Dokumenty › AIDraft).'
+                  : 'Úpravy převzalo jiné okno. Vaše neuložené změny jsou v Projektech mezi kopiemi z konfliktů.'
+                : store.lostCopy === 'failed'
+                  ? 'Úpravy převzalo jiné okno. Vaše neuložené změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako.'
+                  : 'Úpravy převzalo jiné okno. Tady projekt můžete jen číst.'
             : 'Tento projekt je otevřený i v jiném okně, kde se upravuje. Tady ho můžete jen číst; text nemusí být aktuální.';
-  btn.textContent = s === 'free' ? 'Pokračovat v úpravách' : s === 'taking' ? 'Zkusit znovu' : store.lockNote === 'handed' ? 'Převzít zpět' : 'Převzít úpravy';
+  btn.textContent = s === 'free' ? 'Pokračovat v úpravách' : s === 'taking' ? 'Zkusit znovu' : store.lockNote === 'handed' || store.lockNote === 'lost' ? 'Převzít zpět' : 'Převzít úpravy';
   btn.title = 'Úpravy se přesunou sem, v druhém okně bude projekt jen ke čtení.';
   btn.hidden = s === 'handing' && !takingOver;
   btn.disabled = takingOver;
@@ -905,7 +915,17 @@ async function cmdTakeOver() {
   takingOver = true;
   applyReadOnly();
   try {
-    const r = await store.takeOver();
+    let r = await store.takeOver();
+    // A window that doesn't answer (frozen, asleep): taken over only when the user confirms it (#53).
+    if (!r.ok && r.why === NO_ANSWER && store.canForce && store.loc.kind === 'drive' && store.loc.fileId === fileId) {
+      const force = await ask(
+        'Druhé okno neodpovídá. Převzít úpravy i tak?\n\nCo v něm zůstalo neuložené, se při jeho probuzení uloží jako konfliktní kopie v tomto zařízení.',
+        { ok: 'Převzít i tak', cancel: 'Zrušit' },
+      );
+      if (!force) return;
+      if (store.loc.kind !== 'drive' || store.loc.fileId !== fileId) return;
+      r = await store.forceTakeOver();
+    }
     if (!r.ok) {
       void notify(`Úpravy se nepodařilo převzít.\n${r.why}`);
       return;

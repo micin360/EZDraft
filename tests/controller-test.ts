@@ -143,7 +143,7 @@ const elById = (id: string) => {
 const uncaught: unknown[] = [];
 process.on('uncaughtException', (e) => uncaught.push(e));
 
-const { CloudController, REMOTE_APPLY_FAILED } = await import('../src/cloud/controller');
+const { CloudController, REMOTE_APPLY_FAILED, NEWER_SHARED } = await import('../src/cloud/controller');
 type Ctrl = InstanceType<typeof CloudController>;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
@@ -872,6 +872,210 @@ const EXPECT = () => ({
   await ctrl.leave();
   (ctrl as unknown as { canvasUnknown: Map<string, unknown> }).canvasUnknown.delete(pid);
   await deleteDocs(canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
+}
+
+// #116 (variant A, D-031 unchanged): the safe mode entered while a save of the owner's file is already
+// planned. The planned save still writes the file with the state shown (here partly applied: the note
+// shown, the script not), but it is never remembered as synchronised – the next opening keeps it as a
+// conflict copy (or shows the shared state), never replays it over the colleague's work.
+{
+  const pid = 'p116';
+  const { decideOwner, workPrint: wp, readPrint } = await import('../src/cloud/ownersync');
+  const proj = project();
+  proj.share = { pid, owner: 'u1' };
+  const o = await open('editor', proj);
+  priv.info = { pid, title: 'Test', role: 'owner', link: 'edit', local: false, ownerName: '' };
+  local.share = { pid, owner: 'u1' };
+  await deleteDocs(`synced:${pid}`, `wrote:${fileLoc}`);
+  const print0 = wp(o.s.peek(local));
+  await putDoc({ key: `synced:${pid}`, content: print0, version: fileLoc! });
+  laterAutosave = true;
+  fileChangedCalls = 0;
+  fileOnDisk = null;
+  // A colleague's change shown -> the file save is planned (the autosave comes later).
+  await o.colleagueEdits((cp) => (cp.notes[0].text = 'od kolegy'));
+  const planned = fileChangedCalls;
+  // The next one is shown only in part (the note), then showing fails -> safe mode.
+  const apply = host.applyRemote;
+  host.applyRemote = (pp: Project) => {
+    local.notes = clone(pp.notes);
+    throw new Error('vykreslení selhalo napůl');
+  };
+  uncaught.length = 0;
+  await o.colleagueEdits((cp) => {
+    cp.notes[0].text = 'druhá změna kolegy';
+    cp.blocks[1].text = 'Petr sedí a čeká.';
+  });
+  host.applyRemote = apply;
+  // The planned autosave runs now (store.pending – also on a project switch or closing the window).
+  writeOwnerFile();
+  await ctrl.synced();
+  await wait(30);
+  const file = fileOnDisk as Project | null;
+  const synced = readPrint(await getDoc(`synced:${pid}`));
+  const wrote = readPrint(await getDoc(`wrote:${fileLoc}`));
+  const shared = wp(o.s.engine.read(clone(local)));
+  const decision = decideOwner({ file: wp(file!), fileOwn: wp(file!), shared, loc: fileLoc, synced, wrote });
+  eq('#116 A: safe mode with a planned save -> the file is written with the partly shown state', [planned > 0, readOnly, file?.notes[0].text, file?.blocks[1].text], [true, true, 'druhá změna kolegy', 'Petr sedí.']);
+  eq('#116 A: … never remembered as synchronised (print unchanged)', synced?.print === print0, true);
+  eq('#116 A: … the next opening keeps it as a copy, never replays it', decision, 'copy');
+  laterAutosave = false;
+  await ctrl.leave();
+}
+
+// #140: a newer app writes the shared project (`f/rw` above this app's level) – read-only: colleagues'
+// changes shown, nothing sent (edits, data, leaving), the owner's file not saved from it; edits not sent
+// yet kept as a conflict copy. Up to this app's level: as before; damaged: as newer.
+{
+  const { APP_LEVEL } = await import('../src/caps');
+  const newer = (cp: Project, rw = APP_LEVEL + 1) => (cp.rev = { updatedAt: 1, version: 1, rw });
+  {
+    const o = await open('editor', project());
+    conflictCopies.length = 0;
+    await o.colleagueEdits((cp) => {
+      newer(cp);
+      cp.notes[0].text = 'od novější verze';
+    });
+    eq('#140: f/rw above this level -> read-only, status says so, the change shown, no copy (nothing unsent)', [readOnly, statusEl().textContent.includes(NEWER_SHARED), local.notes[0].text, conflictCopies.length, o.s.engine.writeLevel()], [true, true, 'od novější verze', 0, APP_LEVEL + 1]);
+    const w = o.localWrites();
+    local.notes[0].text = 'moje úprava';
+    ctrl.localEdit();
+    ctrl.changed();
+    await wait(250);
+    priv.events().status('offline');
+    priv.events().status('online');
+    await o.colleagueEdits((cp) => (cp.notes[0].text = 'další od novější'));
+    eq('#140: nothing sent by localEdit / changed / remote / reconnect; status stays', [o.localWrites() - w, statusEl().textContent.includes(NEWER_SHARED), readOnly], [0, true, true]);
+    eq('#140: … the document has only the newer app\'s state', dump(o.s.engine.doc).includes('moje úprava'), false);
+    const wl = o.localWrites();
+    await ctrl.leave();
+    eq('#140: leave() sends nothing either, and clears the mode', [o.localWrites() - wl, (ctrl as unknown as { docTooNew: boolean }).docTooNew, readOnly], [0, false, false]);
+  }
+  {
+    // Edits shown but not sent yet (the 150 ms data timer) -> kept as a conflict copy.
+    const o = await open('editor', project());
+    conflictCopies.length = 0;
+    local.notes[0].text = 'neodeslaná úprava';
+    await o.colleagueEdits((cp) => newer(cp));
+    eq('#140: unsent edits -> a conflict copy with them, nothing sent', [conflictCopies.length, conflictCopies[0]?.notes[0].text, dump(o.s.engine.doc).includes('neodeslaná úprava')], [1, 'neodeslaná úprava', false]);
+    await ctrl.leave();
+  }
+  {
+    // Up to this app's level: as before.
+    const o = await open('editor', project());
+    await o.colleagueEdits((cp) => newer(cp, APP_LEVEL));
+    const w = o.localWrites();
+    local.notes[0].text = 'smím psát';
+    ctrl.changed();
+    await wait(250);
+    eq('#140: f/rw up to this level -> edits sent as before', [readOnly, o.localWrites() > w, statusEl().textContent.includes(NEWER_SHARED)], [false, true, false]);
+    await ctrl.leave();
+  }
+  {
+    // Damaged: as newer (never taken for "anyone may write").
+    const o = await open('editor', project());
+    const col = new SyncEngine();
+    Y.applyUpdate(col.doc, Y.encodeStateAsUpdate(o.s.engine.doc));
+    const sv = Y.encodeStateVector(o.s.engine.doc);
+    col.doc.getMap('f').set('rw', 'poškozeno');
+    Y.applyUpdate(o.s.engine.doc, Y.encodeStateAsUpdate(col.doc, sv), REMOTE_ORIGIN);
+    await wait(80);
+    eq('#140: a damaged f/rw -> read-only', [readOnly, statusEl().textContent.includes(NEWER_SHARED)], [true, true]);
+    await ctrl.leave();
+  }
+  {
+    // The owner: a newer app's change is shown, but the file is not saved from it.
+    const pid = 'p140';
+    const proj = project();
+    proj.share = { pid, owner: 'u1' };
+    const o = await open('editor', proj);
+    priv.info = { pid, title: 'Test', role: 'owner', link: 'edit', local: false, ownerName: '' };
+    local.share = { pid, owner: 'u1' };
+    fileChangedCalls = 0;
+    await o.colleagueEdits((cp) => {
+      newer(cp);
+      cp.notes[0].text = 'od novější verze';
+    });
+    eq('#140: owner – shown, the file not saved from it', [local.notes[0].text, fileChangedCalls, readOnly], ['od novější verze', 0, true]);
+    await ctrl.leave();
+  }
+  {
+    // G4: the copy fails -> the unsent edits stay shown (the shared state not applied over them), Save as asked for.
+    const o = await open('editor', project());
+    conflictCopies.length = 0;
+    conflictOk = false;
+    local.notes[0].text = 'neodeslaná, kopie selže';
+    await o.colleagueEdits((cp) => {
+      newer(cp);
+      cp.notes[0].text = 'od novější verze';
+    });
+    conflictOk = true;
+    await o.colleagueEdits((cp) => (cp.notes[0].text = 'další od novější'));
+    eq('#140 G4: the copy failed -> own edits stay shown, Save as asked for, nothing sent', [conflictCopies.length, local.notes[0].text, statusEl().textContent.includes('Uložit jako'), dump(o.s.engine.doc).includes('neodeslaná, kopie selže')], [1, 'neodeslaná, kopie selže', true, false]);
+    await ctrl.leave();
+  }
+  {
+    // G4: a read error and a status change keep the newer app's status; before the remote event is handled
+    // (the level arrived, the timer not run yet) an edit sends nothing either.
+    const o = await open('editor', project());
+    const col = new SyncEngine();
+    Y.applyUpdate(col.doc, Y.encodeStateAsUpdate(o.s.engine.doc));
+    const sv = Y.encodeStateVector(o.s.engine.doc);
+    col.doc.getMap('f').set('rw', String(APP_LEVEL + 1));
+    const w = o.localWrites();
+    Y.applyUpdate(o.s.engine.doc, Y.encodeStateAsUpdate(col.doc, sv), REMOTE_ORIGIN);
+    local.notes[0].text = 'hned po příchodu';
+    editorBlocks[0] = { ...editorBlocks[0], text: 'blok hned po příchodu' };
+    ctrl.localEdit(); // synchronous: would send the block at once
+    ctrl.changed();
+    await wait(250);
+    eq('#140 G4: an edit right after the level arrived – nothing sent, kept as a copy', [o.localWrites() - w, conflictCopies.length > 0 && conflictCopies[conflictCopies.length - 1].notes[0].text], [0, 'hned po příchodu']);
+    (priv as unknown as { setStatus(s: string): void }).setStatus('online');
+    eq('#140 G4: the status stays (also after a read error clears)', statusEl().textContent.includes(NEWER_SHARED), true);
+    await ctrl.leave();
+  }
+  {
+    // G4: the outbox keeps the items of a document a newer app writes (they wait for the update).
+    const { yjsDelivery } = await import('../src/cloud/session');
+    const doc = new Y.Doc();
+    let sent = 0;
+    const t = { sendBatch: async () => void sent++ } as unknown as Transport;
+    const live = new Map([['pQ', { t, doc, canWrite: true, uid: 'u1' }]]);
+    const item = { seq: 1, kind: 'yjs', key: 'pQ', payload: new Uint8Array([0, 0]), timestamp: 1, attempts: 0, uid: 'u1' } as never;
+    doc.getMap('f').set('rw', String(APP_LEVEL + 1));
+    const why = await yjsDelivery(live, 'w')([item], async () => undefined).then(() => 'delivered', (e: Error) => `${e.name}: ${e.message}`);
+    eq('#140 G4: outbox – not delivered into a newer app\'s document (kept: NotReady)', [why.includes('novější verze'), sent], [true, 0]);
+  }
+  {
+    // The engine: f/rw raised from a project's write level, never lowered or deleted.
+    const e = new SyncEngine();
+    const p = project();
+    e.pushData(p);
+    eq('#140 engine: no write level -> no f/rw (format unchanged)', [e.doc.getMap('f').has('rw'), e.writeLevel()], [false, 1]);
+    p.rev = { updatedAt: 1, version: 1, rw: 2 };
+    e.pushData(p);
+    eq('#140 engine: rev.rw 2 -> f/rw 2', [e.doc.getMap('f').get('rw'), e.writeLevel()], ['2', 2]);
+    {
+      // Sent like any other edit (a local transaction – the session sends only those, G4).
+      const e2 = new SyncEngine();
+      const origins: unknown[] = [];
+      e2.doc.on('update', (_u: Uint8Array, o: unknown) => origins.push(o));
+      e2.pushData(p);
+      const { LOCAL_ORIGIN } = await import('../src/cloud/engine');
+      eq('#140 engine: f/rw written in a local transaction (sent)', [e2.writeLevel(), origins.length > 0 && origins.every((o) => o === LOCAL_ORIGIN)], [2, true]);
+      const e3 = new SyncEngine();
+      e3.seed(p);
+      eq('#140 engine: a shared project seeded with its level', e3.writeLevel(), 2);
+    }
+    e.read(p);
+    p.rev = { updatedAt: 1, version: 2 };
+    e.pushData(p);
+    eq('#140 engine: a project without rw never lowers or deletes it', e.doc.getMap('f').get('rw'), '2');
+    e.doc.getMap('f').set('rw', '7');
+    p.rev = { updatedAt: 1, version: 3, rw: 2 };
+    e.pushData(p);
+    eq('#140 engine: never lowered', e.writeLevel(), 7);
+  }
 }
 
 // K10 (#31). Same as K4, but the owner also deletes card k2 offline: under the protection the deleted
@@ -2204,6 +2408,32 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await wait(150);
     const d = dump(priv.session!.engine.doc);
     eq('F6b F1: only the file changed (this device wrote it) -> replayed although older, queued, no copy', [has(d, 'o1'), (await outbox(pid)) > q0, conflictCopies.length], [true, true, 0]);
+    await ctrl.leave();
+  }
+  // #140 (G4): a newer app writes the shared project – the owner's changed file is never replayed into it:
+  // kept as a copy once (not again at the next opening of the same file), the status says why
+  {
+    const { APP_LEVEL } = await import('../src/caps');
+    const pid = 'pF140';
+    const shared = B0();
+    shared.rev = { updatedAt: 1, version: 1, rw: APP_LEVEL + 1 };
+    const file = withBlock(B0(), 'o1', 'Úprava vlastníka.');
+    await setup(pid, shared, file, { synced: B0(), wrote: file });
+    const q0 = await outbox(pid);
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    const d = dump(priv.session!.engine.doc);
+    eq('#140 F: the owner\'s file not replayed (nothing queued), kept as one copy, read-only, the status says why', [has(d, 'o1'), (await outbox(pid)) - q0, conflictCopies.length, conflictCopies[0]?.blocks.some((b) => b.id === 'o1'), readOnly, statusEl().textContent.includes(NEWER_SHARED)], [false, 0, 1, true, true, true]);
+    await ctrl.leave();
+    local = normalizeProject(clone(file));
+    local.share = { pid, owner: 'u1' };
+    editorBlocks = clone(local.blocks);
+    ctrl.noteLoaded(local);
+    conflictCopies.length = 0;
+    await wait(20);
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('#140 F: the same file opened again -> no second copy', [conflictCopies.length, statusEl().textContent.includes(NEWER_SHARED)], [0, true]);
     await ctrl.leave();
   }
   // F2. Only the shared copy changed – shown, nothing of the file replayed, even though the file is NEWER
