@@ -65,6 +65,8 @@ export interface StoreHost {
   setRev(rev: NonNullable<Project['rev']>): void;
   /** The lowest app level that may write the project shown (D-099, `rev.rw`); none = 1. */
   writeLevel?(): number;
+  /** A newer app's version found where a project is saved (#144): its card on the start page is marked. */
+  newerSeen?(key: string): void;
   /**
    * The file was changed elsewhere and has been merged: `merged` = result for the `snapshot`
    * that was being saved. The host merges in whatever was typed since and shows it; it returns how
@@ -1377,6 +1379,7 @@ export class ProjectStore {
   private foundNewer(key: string) {
     if (this.newerAt.has(key)) return;
     this.newerAt.add(key);
+    this.host.newerSeen?.(key);
     clearTimeout(this.timer);
     this.timer = 0;
     // Drive: what was typed before it was found still goes to the device and the outbox (delivered and merged
@@ -3131,8 +3134,10 @@ export class ProjectStore {
     if (accept && !accept(r.content)) throw new Declined();
     this.set({ kind: 'drive', fileId: r.fileId, folderId: r.folderId }, r.name);
     // A newer app's version on Drive under this device's own work (#128): read-only; read again = decided again.
-    if (r.newer) this.newerAt.add(`drive:${r.fileId}`);
-    else this.newerAt.delete(`drive:${r.fileId}`);
+    if (r.newer) {
+      this.newerAt.add(`drive:${r.fileId}`);
+      this.host.newerSeen?.(`drive:${r.fileId}`);
+    } else this.newerAt.delete(`drive:${r.fileId}`);
     // Read from Drive (online): its name there. Opened offline the name is only a hint (a backup may have none).
     if (r.savedAt !== null) nameDrive(r.fileId, r.name);
     if (r.savedAt !== null) this.savedAt = r.savedAt;

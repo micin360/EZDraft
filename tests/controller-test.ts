@@ -207,6 +207,7 @@ async function wroteFile(content: string) {
 }
 /** main.ts: !store.readOnly – false while another window of this device edits the project (D-071). */
 let mayOpenOwn = true;
+let shareBlocked: string | null = null;
 /** host.canvasLockChanged calls (D-090 (4)). */
 let lockCalls = 0;
 const host = {
@@ -291,6 +292,7 @@ const host = {
     }
   },
   mayOpenOwn: () => mayOpenOwn,
+  shareBlocked: () => shareBlocked,
   canvasLockChanged: () => void lockCalls++,
   async saveCurrent(still: () => boolean) {
     await duringSave?.();
@@ -1811,6 +1813,13 @@ for (const where of ['local copy', 'connecting'] as const) {
   await ctrl.startSharing();
   await wait(10);
   eq('SO3: read-only window – „Sdílet“ creates no live copy (told to share from the other window)', [priv.session === null, priv.info, local.share?.pid ?? null, alerts.length === 1 && alerts[0].includes('upravuje v jiném okně')], [true, null, pid, true]);
+  // #144: a newer EZDraft's project (read-only too): told why – not "another window".
+  shareBlocked = 'Projekt uložila novější verze EZDraftu – sdílet ho půjde po aktualizaci EZDraftu.';
+  alerts.length = 0;
+  await ctrl.startSharing();
+  await wait(10);
+  eq('#144: „Sdílet“ a newer app\'s project – its own message, no live copy', [priv.session === null, priv.info, alerts], [true, null, [shareBlocked]]);
+  shareBlocked = null;
   mayOpenOwn = true;
   await ctrl.reconnect();
   eq('SO2: editing here again – reconnect opens the live copy', [(priv.info as { pid: string } | null)?.pid, priv.loaded], [pid, true]);

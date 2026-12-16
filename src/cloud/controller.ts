@@ -82,6 +82,8 @@ export interface CloudHost {
    * opened here as the owner (that window keeps the file and the shared copy in step). Missing = true.
    */
   mayOpenOwn?(): boolean;
+  /** Why the open project can't be shared at all now (#144: a newer EZDraft saved it), or null. */
+  shareBlocked?(): string | null;
   /** `canvasLock()` changed (D-090 (4)). */
   canvasLockChanged?(): void;
 }
@@ -1182,6 +1184,8 @@ export class CloudController {
   async startSharing() {
     if (!this.user) return void notify('Pro sdílení se nejdřív přihlaste účtem Google (tlačítko vpravo nahoře).');
     // Edited in another window of this device: shared from there (its file keeps the live copy, D-071).
+    const blocked = this.host.shareBlocked?.();
+    if (blocked) return void notify(blocked);
     if (this.host.mayOpenOwn?.() === false) return void notify('Projekt se upravuje v jiném okně – sdílení zapněte tam, nebo úpravy nejdřív převezměte.');
     if (this.info && !this.info.local) return this.openShare();
     try {

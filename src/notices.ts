@@ -47,6 +47,9 @@ export function newerBannerText(newer: 'opened' | 'found', where: 'local' | 'dri
     : `Soubor projektu mezitím uložila novější verze EZDraftu, proto je tady jen ke čtení. Vaše poslední změny jsou uložené jako samostatný projekt s „(konflikt …)“ v názvu. ${update}.`;
 }
 
+/** „Sdílet“ a newer EZDraft's project (#144): not shared from an app that can't write it. */
+export const NEWER_SHARE_MSG = 'Projekt uložila novější verze EZDraftu – sdílet ho půjde po aktualizaci EZDraftu.';
+
 /** Before Save as of a newer EZDraft's project (#128): the copy can't have what this version can't read. */
 export const newerCopyAsk = (name: string) =>
   `Projekt uložila novější verze EZDraftu. Kopii „${name}“ uloží tato starší verze – části, kterým nerozumí, v ní mohou chybět. Původní projekt zůstane beze změny. Uložit kopii?`;

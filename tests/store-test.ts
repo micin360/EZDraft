@@ -5646,7 +5646,8 @@ eq('no network request was made', network, 0);
     upload: async () => ({ version: '1' }),
     open: async () => ({ file: { name: 'NovQ.aidraft.json', modifiedTime: new Date().toISOString(), version: '1' }, content: ownJson('Báze.', 5), folderId: null }),
   };
-  const sQ = new ProjectStore({ project: () => shownD, changed() {}, setRev: (r) => void (shownD.rev = r), applyMerged() {}, writeLevel: () => writeLevelOf(shownD) }, ioQ as never);
+  const seenQ: string[] = [];
+  const sQ = new ProjectStore({ project: () => shownD, changed() {}, setRev: (r) => void (shownD.rev = r), applyMerged() {}, writeLevel: () => writeLevelOf(shownD), newerSeen: (k) => void seenQ.push(k) }, ioQ as never);
   await sQ.openDrive('dNQ', '', undefined, load);
   shownD = { ...shownD, blocks: [...shownD.blocks, { id: 'q1', type: 'action', text: 'Odeslané.' }] };
   sQ.changed();
@@ -5659,6 +5660,7 @@ eq('no network request was made', network, 0);
   await wait(30);
   const queuedQ = await outbox('dNQ');
   eq('#128 G4 Drive: delivery of the open project finds a newer version -> found, typed text queued', [sQ.newer, queuedQ.some((c) => c.includes('Napsané před nálezem.'))], ['found', true]);
+  eq('#144: the start page is told (its card marked)', seenQ, ['drive:dNQ']);
   sQ.set({ kind: 'memory' }, 'x');
   await syncQueue.discard('drive-save', 'dNQ');
 

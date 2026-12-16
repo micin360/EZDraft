@@ -25,6 +25,7 @@ const DISCARD_MSG: Record<Exclude<BackupDiscard, 'done'>, string> = {
   recent: `Záloha se změnila před méně než ${RECENT_MIN} minutami – okno, které ji zapisuje, možná ještě běží. Zahodit ji půjde ${RECENT_MIN} minut po poslední změně, stáhnout hned.`,
 };
 import { networkDirs } from './network';
+import { localKeyOfPath } from './newerseen';
 
 export interface HubHost {
   cloud: CloudController;
@@ -76,6 +77,8 @@ export interface HubHost {
   deleteDeviceCopy(key: string, at: number): Promise<DeleteResult>;
   /** A network folder whose access is not confirmed in this run (#115): true = reachable now. */
   confirmFolder?(dir: string): Promise<boolean>;
+  /** Projects this device found saved by a newer EZDraft (#144): `local:<dir>/<file>` / `drive:<id>`. */
+  newerKeys?(): Set<string>;
 }
 
 type Rescued = { pid: string; title: string; at: number };
@@ -269,7 +272,11 @@ export class ProjectsHub {
 
   // ------------------------------------------------------------------ rendering
 
+  /** Projects found saved by a newer EZDraft (#144), read for each drawing. */
+  private newer = new Set<string>();
+
   private render() {
+    this.newer = this.host.newerKeys?.() ?? new Set();
     const c = this.host.cloud;
     const parts: HTMLElement[] = [];
 
@@ -477,8 +484,11 @@ export class ProjectsHub {
             .filter((p) => this.matches(p.name))
             .map((p) => {
               const isOpen = store.loc.kind === 'local' && store.loc.dir === p.dir;
-              return this.card(p.name, `${formatDate(new Date(p.modified).toISOString())}${isOpen ? ' · otevřený' : ''}`, () =>
-                isOpen ? this.host.continueCurrent() : void this.host.openLocal(p),
+              return this.card(
+                p.name,
+                `${formatDate(new Date(p.modified).toISOString())}${isOpen ? ' · otevřený' : ''}`,
+                () => (isOpen ? this.host.continueCurrent() : void this.host.openLocal(p)),
+                `local:${p.dir}/${p.file}`,
               );
             })
         : [];
@@ -503,6 +513,7 @@ export class ProjectsHub {
             p.name,
             `${formatDate(new Date(p.modified).toISOString())} · ${p.dir}${isOpen ? ' · otevřený' : ''}`,
             () => (isOpen ? this.host.continueCurrent() : void this.host.openLocal(p)),
+            `local:${p.dir}/${p.file}`,
           );
         });
       cards.unshift(...locked);
@@ -569,7 +580,7 @@ export class ProjectsHub {
           this.section(
             'Další nedávné soubory',
             recent.map((r) => {
-              const card = this.card(r.name, r.path, () => void this.host.openRecent(r));
+              const card = this.card(r.name, r.path, () => void this.host.openRecent(r), localKeyOfPath(r.path));
               card.addEventListener('contextmenu', (e) => {
                 e.preventDefault();
                 showContextMenu(e.clientX, e.clientY, [
@@ -1281,10 +1292,17 @@ export class ProjectsHub {
     }
   }
 
-  private card(title: string, meta: string, open: (() => void) | null): HTMLElement {
+  private card(title: string, meta: string, open: (() => void) | null, key?: string): HTMLElement {
     const card = h('article', 'hub-card hub-project');
     const main = btn('hub-open', '');
     main.append(h('strong', 'hub-title', title || 'Bez názvu'), h('span', 'muted small hub-path', meta));
+    // Saved by a newer EZDraft, as found here before (#144): it opens read-only until this one is updated.
+    if (key && this.newer.has(key)) {
+      const b = h('span', 'hub-badge', 'Novější verze');
+      b.title = 'Projekt uložila novější verze EZDraftu – tady ho jde jen číst. Aktualizujte EZDraft.';
+      b.append(h('span', 'hub-sr', ' EZDraftu – tady jen ke čtení'));
+      main.append(b);
+    }
     if (open) main.addEventListener('click', open);
     else main.disabled = true;
     card.append(main);
@@ -1294,8 +1312,11 @@ export class ProjectsHub {
   private driveCard(f: DriveFile): HTMLElement {
     const store = this.host.store;
     const isOpen = store.loc.kind === 'drive' && store.loc.fileId === f.id;
-    const card = this.card(fileTitle(f.name), `${formatDate(f.modifiedTime)}${isOpen ? ' · otevřený' : ''}`, () =>
-      isOpen ? this.host.continueCurrent() : void this.host.openDrive(f),
+    const card = this.card(
+      fileTitle(f.name),
+      `${formatDate(f.modifiedTime)}${isOpen ? ' · otevřený' : ''}`,
+      () => (isOpen ? this.host.continueCurrent() : void this.host.openDrive(f)),
+      `drive:${f.id}`,
     );
     const more = btn('hub-more', '⋯', 'Další akce');
     const menu = (x: number, y: number) =>
