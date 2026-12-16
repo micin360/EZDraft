@@ -22,7 +22,7 @@ import { currentAccount } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, setWindowTitle, writeText, type Prepared } from './fileio';
-import { NoticeQueue, sticky, type Notice } from './notices';
+import { NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
@@ -42,7 +42,7 @@ import { revisionColor } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
-import { FileDamaged, LOCKED_MSG, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly } from './store';
+import { FileDamaged, LOCKED_MSG, type DiscardResult, type UnsentDamaged, NewProjectTarget, noteCopiesSeen, onOlderVersionSaved, ProjectStore, startCopyLog, projectNameFromFile, sanitizeName, cutName, StaleOpen, storeDeviceOnly } from './store';
 import { MenuItem } from './contextmenu';
 import { DriveFile, DriveGone, rootFolderId, trashDriveProject } from './cloud/drive';
 import { merge3, sameContent } from './local/merge';
@@ -357,6 +357,11 @@ $('#conflict-status').addEventListener('click', () => conflictPanel.open(true, '
 // A message naming a conflict copy shows the whole list (a copy may be resolved already, #29).
 $('#notice-show').addEventListener('click', () => conflictPanel.open(true, noticeFilter));
 $('#notice-close').addEventListener('click', () => hideNotice());
+// How to update (#127): the page of the app's versions – in the system browser on the desktop.
+$('#notice-update').addEventListener('click', () => {
+  if (isTauri()) void import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(UPDATE_URL)).catch(() => notify(`Stránku se nepodařilo otevřít: ${UPDATE_URL}`));
+  else window.open(UPDATE_URL, '_blank', 'noopener');
+});
 // A conflict copy kept in this browser (#115): downloaded right in the click (a browser blocks it later).
 $('#notice-download').addEventListener('click', () => {
   const d = notices.shown?.download;
@@ -371,15 +376,22 @@ let noticeTimer = 0;
 let noticeFilter: 'open' | 'all' = 'open';
 /** Messages waiting while one that stays is shown (#29): each shown after the one before is closed. */
 const notices = new NoticeQueue();
-function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download']) {
+function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], update = false) {
   // A message that stays still showing: the next one waits until it is closed – never replaces it unread.
-  if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}) }) === 'show') renderNotice(notices.shown!);
+  if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(update ? { update } : {}) }) === 'show') renderNotice(notices.shown!);
 }
+/** An older app saved a project (#127, D-098): said when that project is the one shown. */
+const olderPending = new OlderPending();
+const showOlder = (loc: string) => showNotice(olderNoticeText(loc), 0, 0, undefined, true);
+onOlderVersionSaved((loc) => {
+  if (olderPending.told(loc)) showOlder(loc);
+});
 function renderNotice(n: Notice) {
   clearTimeout(noticeTimer);
   noticeFilter = n.copies || n.download ? 'all' : 'open';
   const dl = $('#notice-download') as HTMLButtonElement;
   dl.hidden = !n.download;
+  $('#notice-update').hidden = !n.update;
   dl.textContent = 'Stáhnout kopii';
   const show = $('#notice-show');
   show.hidden = n.conflicts === 0 && !n.download;
@@ -1383,6 +1395,9 @@ function loadProject(p: Project) {
   restoredNote = null;
   // Another project: the merge message and the highlighted conflict belong to the previous one.
   dropNotices();
+  // … but an older app's save of this one, told before it was shown, is said now (#127).
+  const loc = store.locKey;
+  if (olderPending.shown(loc)) showOlder(loc!);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
   conflictPanel.discardPending();
