@@ -604,7 +604,9 @@
   width: 1px;
   height: 1px;
   overflow: hidden;
+  margin: -1px;
   clip: rect(0 0 0 0);
+  clip-path: inset(50%);
   white-space: nowrap;
 }
 .bb-pace {
@@ -629,9 +631,23 @@
 }
 .tl-act-real,
 .ab-act-real {
+  display: inline-flex;
+  gap: 3px;
+  min-width: 0;
   font-size: 11px;
   color: var(--ui-muted);
   white-space: nowrap;
+}
+.tl-act-real {
+  flex: 0 1 auto;
+  overflow: hidden;
+}
+.tl-act-real .bb-real-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bb-over {
+  flex: none;
 }
 .tl-act-real.over,
 .ab-act-real.over,
@@ -646,7 +662,6 @@
   font-weight: 500;
   text-transform: none;
   letter-spacing: 0;
-  white-space: nowrap;
 }
 .bb-pace-sec {
   margin: 0 0 12px;
@@ -671,7 +686,12 @@
   font-weight: 600;
 }
 .bb-pace-list dd.off::before {
-  content: '± ';
+  content: '± ' / '';
+}
+.bb-pace-h {
+  display: block;
+  margin: 0;
+  font-weight: inherit;
 }
 .bb-pace-cards {
   display: flex;
@@ -681,7 +701,32 @@
   padding: 0;
   list-style: none;
 }
-.tl-beat-title > .bb-pace {
-  margin-right: 3px;
-  vertical-align: 1px;
+.bb-pace-cards .btn {
+  max-width: 100%;
+  white-space: normal;
+  text-align: left;
+}
+@media (pointer: coarse) {
+  .bb-pace-cards {
+    gap: 6px;
+  }
+  .bb-pace-cards .btn {
+    min-height: var(--touch); /* D-089 */
+  }
+}
+.tl-beat.has-pace .tl-beat-title {
+  padding-right: 20px;
+}
+/* A narrow beat: a notch in the top right corner instead of the mark (a shape, not just colour). */
+.tl-beat.pace-notch::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  border-style: solid;
+  border-width: 0 9px 9px 0;
+  border-color: transparent var(--warning) transparent transparent;
+}
+.ab-foot > .bb-pace {
+  margin-left: auto;
 }

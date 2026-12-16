@@ -53,6 +53,7 @@ const scenes = (n: number) => Array.from({ length: n }, (_, i) => ({ id: 's' + i
   const none = newBeat(b, 'lane1', 50, { sceneId: 'gone' });
   const multi = newBeat(b, 'lane1', 60, { sceneId: 's7', length: 10 });
   addMoreScene(b, multi.id, 's6'); // script: s6 + s7 = 30–40 min, 10 min
+  newBeat(b, 'lane1', 95, { sceneId: 's9', length: 5 }); // the script covers the whole plan
   const p = beatPace(b, ok, t)!;
   eq('pace: plan and script', [p.planStart, p.planLength, p.realStart, p.realLength, p.lengthDiff], [20, 5, 10, 5, 0]);
   eq('pace: relative positions', [p.planPos, p.realPos], [0.2, 0.2]);
@@ -72,16 +73,50 @@ const scenes = (n: number) => Array.from({ length: n }, (_, i) => ({ id: 's' + i
   eq('pace: +50 % exactly -> not off', beatPace(b2, half, t2)!.lengthOff, false);
   half.length = 3.9;
   eq('pace: over 50 % and ≥ 2 min -> off', beatPace(b2, half, t2)!.lengthOff, true);
-  const small = newBeat(b2, 'lane1', 0, { sceneId: 's0', length: 2.5 });
-  eq('pace: under 2 minutes -> not off', beatPace(b2, small, times([1]))!.lengthOff, false);
+  const b2s = emptyBoard();
+  const small = newBeat(b2s, 'lane1', 0, { sceneId: 's0', length: 2.5 });
+  eq('pace: under 2 minutes -> not off', beatPace(b2s, small, times([1]))!.lengthOff, false);
   small.length = 4.5;
-  eq('pace: shorter than planned -> off', [beatPace(b2, small, times([1.5]))!.lengthDiff, beatPace(b2, small, times([1.5]))!.lengthOff], [-3, true]);
-  // Position: 10 % exactly is not off.
+  eq('pace: shorter than planned -> off', [beatPace(b2s, small, times([1.5]))!.lengthDiff, beatPace(b2s, small, times([1.5]))!.lengthOff], [-3, true]);
+  // Position: 10 % exactly is not off (the script covers the whole plan).
   const b3 = emptyBoard();
   const at = newBeat(b3, 'lane1', 30, { sceneId: 's2', length: 5 });
+  newBeat(b3, 'lane1', 90, { sceneId: 's9', length: 10 });
   eq('pace: 10 % apart -> not off', beatPace(b3, at, times(Array(10).fill(5)))!.posOff, false);
   at.start = 30.5;
   eq('pace: more than 10 % apart -> off', beatPace(b3, at, times(Array(10).fill(5)))!.posOff, true);
+  // Edges: exactly 2 minutes over 50 % -> off; 40 % against 30 % is exactly 10 % -> not off.
+  const e2 = emptyBoard();
+  const ex = newBeat(e2, 'lane1', 0, { sceneId: 's0', length: 3 });
+  eq('pace: exactly 2 min (over 50 %) -> off', beatPace(e2, ex, times([5]))!.lengthOff, true);
+  const e3 = emptyBoard();
+  const ey = newBeat(e3, 'lane1', 40, { sceneId: 's3', length: 5 });
+  newBeat(e3, 'lane1', 95, { sceneId: 's9', length: 5 });
+  eq('pace: 40 % against 30 % -> not off (no rounding error)', beatPace(e3, ey, times(Array(10).fill(5)))!.posOff, false);
+  // Pages of a card with scenes far apart: from the first to the last one.
+  const far = emptyBoard();
+  const fc = newBeat(far, 'lane1', 0, { sceneId: 's1', length: 10 });
+  addMoreScene(far, fc.id, 's7');
+  const fp = beatPace(far, fc, times(Array(10).fill(5)))!;
+  eq('pace: scenes far apart -> pages from the first to the last', [fp.realStart, fp.realEnd, fp.realLength, pagesOf(fp.realStart, fp.realEnd - fp.realStart)], [5, 40, 10, 'str. 6–40']);
+  // A script still being written: half the plan has scenes (cards up to 50 min) – the script is laid
+  // over that half, so a card in its place is not shifted.
+  const w = emptyBoard();
+  const w1 = newBeat(w, 'lane1', 20, { sceneId: 's2', length: 5 });
+  newBeat(w, 'lane1', 45, { sceneId: 's4', length: 5 });
+  const wt = times([10, 10, 10, 10, 10]); // 50 min written
+  const wp = beatPace(w, w1, wt)!;
+  eq('pace: a half-written script -> laid over the covered half', [wp.planPos, wp.realPos, wp.posOff], [0.2, 0.2, false]);
+  // A scene shared by two cards is split by their planned lengths (no false ± on both).
+  const sh = emptyBoard();
+  const sa = newBeat(sh, 'lane1', 0, { sceneId: 's0', length: 3 });
+  const sb = newBeat(sh, 'lane2', 3, { sceneId: 's0', length: 3 });
+  const st = times([6]);
+  eq('pace: a shared scene split by plan', [beatPace(sh, sa, st)!.realLength, beatPace(sh, sb, st)!.lengthOff], [3, false]);
+  const sz = emptyBoard();
+  const za = newBeat(sz, 'lane1', 0, { sceneId: 's0', length: 0 });
+  newBeat(sz, 'lane1', 0, { sceneId: 's0', length: 0 });
+  eq('pace: shared, no planned length -> equal shares', beatPace(sz, za, st)!.realLength, 3);
   eq('pace: an empty script -> position 0', beatPace(b3, at, { byId: new Map([['s2', { start: 0, length: 0 }]]), total: 0 })!.realPos, 0);
   eq('pace text', [paceText(pl), paceText(ps), paceText(p)], [
     'Tempo se liší od plánu: délka ve scénáři +3 min proti plánu.',
@@ -106,6 +141,10 @@ const scenes = (n: number) => Array.from({ length: n }, (_, i) => ({ id: 's' + i
     [2, 25, 0, 0],
   ]);
   eq('acts: over the plan', a.map((x) => x.over), [true, false, false]);
+  const nolink = emptyBoard();
+  newBeat(nolink, 'lane1', 10, { title: 'bez scény' });
+  newBeat(nolink, 'lane1', 20, { sceneId: 'gone' });
+  eq('acts: no card with an existing scene -> nothing shown (not all in act 1)', actPaces(nolink, scenes(6), t), []);
   eq('acts: no scenes -> nothing real', actPaces(b, [], t).map((x) => x.real), [0, 0, 0]);
   // A card beyond the timeline counts to the last act.
   const c = emptyBoard();

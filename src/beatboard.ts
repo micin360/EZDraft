@@ -25,7 +25,7 @@ import { pickImages } from './images';
 import { ask, notify } from './fileio';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
-import { actPaces, beatPace, offCardsOfAct, pagesOf, paceOff, paceText, runsOver, scriptTimes, signedMin, type BeatPace, type ScriptTimes } from './pacing';
+import { actPaces, beatPace, offCardsOfAct, pagesOf, paceIndex, paceOff, paceText, runsOver, scriptTimes, signedMin, type BeatPace, type PaceIndex, type ScriptTimes } from './pacing';
 import { addMoreScene, coverage, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
 import { addLink, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
 import {
@@ -116,6 +116,8 @@ export class BeatBoard {
   private data: BeatBoardData = emptyBoard();
   private ctx: BeatBoardContext = { scenes: [], blocks: [], pageSize: 'a4' };
   private timesCache: ScriptTimes | null = null;
+  /** Per render (cards change between renders). */
+  private paceCache: PaceIndex | null = null;
   private toolbar: HTMLElement;
   private timelineHost: HTMLElement;
   private actsHost: HTMLElement;
@@ -274,7 +276,12 @@ export class BeatBoard {
   setContext(ctx: BeatBoardContext) {
     this.ctx = ctx;
     this.timesCache = null;
-    if (this.visible && !this.busy()) this.renderMain();
+    if (this.visible && !this.busy()) {
+      this.renderMain();
+      // The pace in the inspector follows the script too (the script beside the Beat Board), but never
+      // while the user types in it.
+      if (!this.inspector.contains(document.activeElement)) this.renderInspector();
+    }
   }
 
   setVisible(v: boolean) {
@@ -399,13 +406,20 @@ export class BeatBoard {
 
   /** „scénář 31 min“ of an act (#161); running over the plan = „▲“ with the words, never just colour. */
   private actPaceEl(real: number, over: boolean, cls: string): HTMLElement {
-    const e = h('span', cls + (over ? ' over' : ''), `${over ? '▲ ' : ''}scénář ${fmtMin(real)} min`);
+    const e = h('span', cls + (over ? ' over' : ''));
+    // The „▲“ never gets cut off in a narrow act: the words may (they are in the tooltip and inspector).
+    if (over) e.append(h('span', 'bb-over', '▲'));
+    e.append(h('span', 'bb-real-text', `scénář ${fmtMin(real)} min`));
     if (over) e.append(h('span', 'bb-sr', ' – delší než plán'));
     return e;
   }
 
   private actPaceText(real: number, plan: number, over: boolean): string {
-    return `plán ${fmtMin(plan)} · scénář ${fmtMin(real)} min (${signedMin(real - plan)})${over ? ' – scénář je delší než plán' : ''}`;
+    return `plán ${fmtMin(plan)} min · scénář ${fmtMin(real)} min (${signedMin(real - plan)})${over ? ' – scénář je delší než plán' : ''}`;
+  }
+
+  private paceIdx(): PaceIndex {
+    return (this.paceCache ??= paceIndex(this.data, this.times()));
   }
 
   /** Real places of the scenes in the script (#160): computed once per script context. */
@@ -415,7 +429,7 @@ export class BeatBoard {
 
   /** The pace mark of a card whose pace is off the plan (#160): a shape with text, never just colour. */
   private paceMark(b: Beat): HTMLElement | null {
-    const p = beatPace(this.data, b, this.times());
+    const p = beatPace(this.data, b, this.times(), this.paceIdx());
     if (!paceOff(p)) return null;
     const m = h('span', 'bb-pace', '±');
     const t = paceText(p!);
@@ -702,6 +716,7 @@ export class BeatBoard {
   }
 
   private renderTimeline() {
+    this.paceCache = null; // also while dragging (no renderMain then)
     const z = this.zoom();
     const total = totalLength(this.data);
     const width = total * z + 40;
@@ -738,7 +753,7 @@ export class BeatBoard {
     // Acts
     const actsRow = this.row('tl-acts', h('span', 'tl-head-label', 'Akty'));
     const at = actsRow.querySelector<HTMLElement>('.tl-track')!;
-    const paces = this.ctx.scenes.length ? actPaces(this.data, this.ctx.scenes, this.times()) : [];
+    const paces = this.ctx.scenes.length ? actPaces(this.data, this.ctx.scenes, this.times(), this.paceIdx()) : [];
     for (const r of ranges) {
       const a = h('div', 'tl-act' + (this.sel?.kind === 'act' && this.sel.id === r.act.id ? ' selected' : ''));
       a.dataset.act = String(r.index);
@@ -816,7 +831,7 @@ export class BeatBoard {
       const real = this.times().total;
       const over = runsOver(real, total);
       const sum = h('span', 'tl-script-sum' + (over ? ' over' : ''), `${over ? '▲ ' : ''}${fmtMin(real)} / ${fmtMin(total)} min`);
-      sum.title = `Scénář má odhadem ${fmtMin(real)} min (1 strana = 1 min), plán ${fmtMin(total)} min${over ? ' – scénář je delší než plán' : ''}.`;
+      sum.title = `Scénář má odhadem ${fmtMin(real)} min (1 strana = 1 min), plán ${fmtMin(total)} min${over ? ' – scénář je delší než plán' : ''}. Scény jsou na ose přepočtené na délku plánu.`;
       scriptHead.append(sum);
     }
     const scriptRow = this.row('tl-script', scriptHead);
@@ -887,9 +902,12 @@ export class BeatBoard {
     if (b.image) meta.push('🖼');
     if (meta.length) el.append(h('span', 'tl-beat-meta', meta.join('  ')));
     const pace = this.paceMark(b);
-    // A narrow beat has no room in the corner: the mark leads its title (where the type icon would be).
-    if (pace && b.length * z >= 56) el.append(pace);
-    else if (pace) title.prepend(pace);
+    // A narrow beat has no room for the mark: a notch in its corner instead (a shape; the words are in
+    // the tooltip and the inspector).
+    if (pace && b.length * z >= 72) {
+      el.append(pace);
+      el.classList.add('has-pace');
+    } else if (pace) el.classList.add('pace-notch');
     el.title = `${b.title || 'Beat'} · ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${pace ? `\n${pace.title}` : ''}${b.text ? `\n${b.text}` : ''}`;
     if (!this.readOnly) el.append(h('span', 'tl-h tl-h-l'), h('span', 'tl-h tl-h-r'));
     return el;
@@ -1025,12 +1043,13 @@ export class BeatBoard {
   // ------------------------------------------------------------------ acts view
 
   private renderActs() {
+    this.paceCache = null; // also while dragging (no renderMain then)
     const ro = this.readOnly;
     const keep = [...this.actsHost.querySelectorAll<HTMLElement>('.ab-list')].map((l) => l.scrollTop);
     const keepX = this.actsHost.querySelector<HTMLElement>('.ab-cols')?.scrollLeft ?? 0;
     const cols = h('div', 'ab-cols');
     const groups = beatsByAct(this.data, (b) => this.laneVisible(b));
-    const paces = this.ctx.scenes.length ? actPaces(this.data, this.ctx.scenes, this.times()) : [];
+    const paces = this.ctx.scenes.length ? actPaces(this.data, this.ctx.scenes, this.times(), this.paceIdx()) : [];
     for (const g of groups) {
       const col = h('section', 'ab-col');
       col.style.setProperty('--c', g.act.color);
@@ -1323,6 +1342,7 @@ export class BeatBoard {
   }
 
   private renderInspector() {
+    this.paceCache = null;
     const item = this.selected();
     const wasOpen = this.host.classList.contains('has-inspector');
     this.host.classList.toggle('has-inspector', !!item);
@@ -1664,21 +1684,23 @@ export class BeatBoard {
 
   /** „Tempo“ of a card (#160): the plan against the script, in words. */
   private paceSection(b: Beat): HTMLElement {
-    const sec = h('section', 'bb-pace-sec');
-    sec.setAttribute('aria-label', 'Tempo');
-    sec.append(h('span', 'bb-label-text', 'Tempo'));
-    const p: BeatPace | null = beatPace(this.data, b, this.times());
+    const sec = h('div', 'bb-pace-sec');
+    sec.append(h('h4', 'bb-label-text bb-pace-h', 'Tempo'));
+    const p: BeatPace | null = beatPace(this.data, b, this.times(), this.paceIdx());
     if (!p) {
-      sec.append(h('p', 'muted small', 'Bez scény – tempo nelze porovnat.'));
+      sec.append(h('p', 'muted small', scenesOfBeat(this.data, b).length ? 'Scéna kartičky byla ze scénáře smazána – tempo nelze porovnat.' : 'Bez scény – tempo nelze porovnat.'));
       return sec;
     }
     const dl = h('dl', 'bb-pace-list');
     const row = (k: string, v: string, off = false) => dl.append(h('dt', '', k), h('dd', off ? 'off' : '', v));
     row('Plán', `${fmtMin(p.planStart)}–${fmtMin(p.planStart + p.planLength)} min (${fmtMin(p.planLength)} min)`);
-    row('Scénář', `${pagesOf(p.realStart, p.realLength)} (${fmtMin(p.realLength)} min)`);
+    row('Scénář', `${pagesOf(p.realStart, p.realEnd - p.realStart)} (${fmtMin(p.realLength)} min)`);
     row('Délka', `${signedMin(p.lengthDiff)} proti plánu`, p.lengthOff);
     row('Místo v příběhu', `plán ${Math.round(p.planPos * 100)} % · scénář ${Math.round(p.realPos * 100)} %`, p.posOff);
-    sec.append(dl, h('p', 'muted small' + (paceOff(p) ? ' bb-pace-note' : ''), (paceOff(p) ? '± ' : '') + paceText(p) + ' Odhad: 1 strana = 1 min.'));
+    const notes = [' Odhad: 1 strana = 1 min.'];
+    if (p.covered < 1) notes.push(` Scénář zatím pokrývá ${Math.round(p.covered * 100)} % plánu (po poslední kartičku se scénou) – místo se porovnává s touto částí.`);
+    if (scenesOfBeat(this.data, b).some((id) => (this.paceIdx().cards.get(id)?.length ?? 0) > 1)) notes.push(' Scénu sdílí víc kartiček – její délka se dělí podle jejich plánu.');
+    sec.append(dl, h('p', 'muted small' + (paceOff(p) ? ' bb-pace-note' : ''), (paceOff(p) ? '± ' : '') + paceText(p) + notes.join('')));
     return sec;
   }
 
@@ -1869,18 +1891,26 @@ export class BeatBoard {
     parts.push(h('p', 'muted small', `${fmtMin(r.start)}–${fmtMin(r.end)} min · ${n} ${n === 1 ? 'beat' : n >= 2 && n <= 4 ? 'beaty' : 'beatů'}. Pozdější beaty se při změně délky posunou s aktem.`));
     // Pace of the act (#161): the script against the plan, and the cards whose pace is off.
     if (this.ctx.scenes.length) {
-      const ap = actPaces(this.data, this.ctx.scenes, this.times())[i];
+      const ap = actPaces(this.data, this.ctx.scenes, this.times(), this.paceIdx())[i];
       if (ap) {
-        const sec = h('section', 'bb-pace-sec');
-        sec.setAttribute('aria-label', 'Tempo aktu');
-        sec.append(h('span', 'bb-label-text', 'Tempo'), h('p', 'small' + (ap.over ? ' bb-pace-note' : ' muted'), `${ap.over ? '▲ ' : ''}${this.actPaceText(ap.real, ap.plan, ap.over)} · ${ap.scenes} ${ap.scenes === 1 ? 'scéna' : ap.scenes >= 2 && ap.scenes <= 4 ? 'scény' : 'scén'}.`));
-        const off = offCardsOfAct(this.data, i, this.times());
+        const sec = h('div', 'bb-pace-sec');
+        sec.append(
+          h('h4', 'bb-label-text bb-pace-h', 'Tempo'),
+          h(
+            'p',
+            'small' + (ap.over ? ' bb-pace-note' : ' muted'),
+            ap.scenes
+              ? `${ap.over ? '▲ ' : ''}${this.actPaceText(ap.real, ap.plan, ap.over)} · ${ap.scenes} ${ap.scenes === 1 ? 'scéna' : ap.scenes >= 2 && ap.scenes <= 4 ? 'scény' : 'scén'}.`
+              : `Plán ${fmtMin(ap.plan)} min. Žádná scéna scénáře se k aktu zatím nepočítá.`,
+          ),
+        );
+        const off = offCardsOfAct(this.data, i, this.times(), this.paceIdx());
         if (off.length) {
           const list = h('ul', 'bb-pace-cards');
           list.setAttribute('aria-label', 'Kartičky s jiným tempem než v plánu');
           for (const c of off) {
             const li = h('li');
-            const go = btn('btn small-btn', `± ${c.title || 'Bez názvu'}`, paceText(beatPace(this.data, c, this.times())!));
+            const go = btn('btn small-btn', `± ${c.title || 'Bez názvu'}`, paceText(beatPace(this.data, c, this.times(), this.paceIdx())!));
             go.addEventListener('click', () => this.jumpToBeat(c.id));
             li.append(go);
             list.append(li);
