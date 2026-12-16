@@ -6,7 +6,7 @@
  * Bump `APP_LEVEL` when older apps would misread something this one writes; behaviour that older apps
  * would misread is written only when both versions of a merge come from a level that has it.
  */
-import type { Project } from './types';
+import { normalizeRev, type Project } from './types';
 
 /** The level of this app. */
 export const APP_LEVEL = 2;
@@ -21,6 +21,16 @@ export const levelOf = (p: Stamped): number => p?.rev?.lv ?? 1;
 /** The save stamp: the next version, now, written by this app's level. */
 export function nextRev(p: Stamped, now = Date.now()): NonNullable<Project['rev']> {
   return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL };
+}
+
+/** The save stamp of a project's JSON (as `normalizeProject` reads it), without reading the rest; none = null. */
+export function stampOf(json: string): Pick<Project, 'rev'> | null {
+  try {
+    const r = (JSON.parse(json) as { rev?: unknown } | null)?.rev;
+    return r && typeof r === 'object' ? { rev: normalizeRev(r as NonNullable<Project['rev']>) } : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

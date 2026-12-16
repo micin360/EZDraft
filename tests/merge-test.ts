@@ -1062,6 +1062,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
 {
   const N = { narrow: true };
   const mm = (b: string, l: string, r: string) => mergeMarked(b, l, r, undefined, N);
+  const narrowT0 = 'Gé hraje. ⟦druhá verze: Há spí.⟧ Dé jde ven.';
   // [name, base, X, Y, result with X local, result with Y local]
   const cases: [string, string, string, string, string, string][] = [
     ['#112 T1: both inserted a sentence at the start', 'Dé jde ven.', 'Gé hraje. Dé jde ven.', 'Há spí. Dé jde ven.', 'Gé hraje. ⟦druhá verze: Há spí.⟧ Dé jde ven.', 'Há spí. ⟦druhá verze: Gé hraje.⟧ Dé jde ven.'],
@@ -1114,6 +1115,34 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const v1 = mergeMarkedV1('Dé jde ven.', 'Há spí. Dé jde ven.', m2).text;
   eq('#112: an older app merges a narrow marker: every sentence kept', ['Gé hraje.', 'Há spí.', 'Dé jde ven.'].every((w) => v1.includes(w)) && !/⟦[^⟧]*⟦/.test(v1), true);
 
+  // G4: a new line both sides added at the same place (#111, no full stop – a song): the marker holds
+  // only that line; edge cases that keep the whole sentence; an emoji never split.
+  const lineCases: [string, string, string, string, string][] = [
+    ['#111: a new line at the end', 'Hej hou\nhej hou', 'Hej hou\nhej hou\ndo práce jdu', 'Hej hou\nhej hou\ndo školy jdu', 'Hej hou\nhej hou\ndo práce jdu ⟦druhá verze: do školy jdu⟧'],
+    ['#111: a new line at the start', 'hej hou\ndo práce jdu', 'Ahoj hou\nhej hou\ndo práce jdu', 'Nazdar hou\nhej hou\ndo práce jdu', 'Ahoj hou ⟦druhá verze: Nazdar hou⟧\nhej hou\ndo práce jdu'],
+    ['#111: a new line in the middle', 'Hej hou\ndo práce jdu', 'Hej hou\nhej hola\ndo práce jdu', 'Hej hou\nhej haló\ndo práce jdu', 'Hej hou\nhej hola ⟦druhá verze: hej haló⟧\ndo práce jdu'],
+    ['G4: glued to the sentence before on one side: as before', 'Dé jde ven.', 'Dé jde ven.Gé hraje.', 'Dé jde ven. Há spí.', mergeMarkedV1('Dé jde ven.', 'Dé jde ven.Gé hraje.', 'Dé jde ven. Há spí.').text],
+    ['G4: an abbreviation before the new sentence: as before', 'Řekl atd. Dé jde ven.', 'Řekl atd. Gé hraje. Dé jde ven.', 'Řekl atd. Há spí. Dé jde ven.', mergeMarkedV1('Řekl atd. Dé jde ven.', 'Řekl atd. Gé hraje. Dé jde ven.', 'Řekl atd. Há spí. Dé jde ven.').text],
+    ['G4: a single letter before the new sentence: as before', 'Plán B. Dé jde ven.', 'Plán B. Gé hraje. Dé jde ven.', 'Plán B. Há spí. Dé jde ven.', mergeMarkedV1('Plán B. Dé jde ven.', 'Plán B. Gé hraje. Dé jde ven.', 'Plán B. Há spí. Dé jde ven.').text],
+    ['G4: a line break inside one side: as before', 'Dé jde ven.', 'Gé\nhraje. Dé jde ven.', 'Há spí. Dé jde ven.', mergeMarkedV1('Dé jde ven.', 'Gé\nhraje. Dé jde ven.', 'Há spí. Dé jde ven.').text],
+    ['G4: an emoji in the sentences', 'Dé jde ven.', 'Gé hraje 😀. Dé jde ven.', 'Há spí 👨‍👩‍👧. Dé jde ven.', 'Gé hraje 😀. ⟦druhá verze: Há spí 👨‍👩‍👧.⟧ Dé jde ven.'],
+  ];
+  for (const [name, b, x, y, ex] of lineCases) {
+    const m = mm(b, x, y);
+    const again = [mm(b, m.text, x), mm(b, m.text, y), mm(b, x, m.text)];
+    eq(`${name}: X local, merged again unchanged`, [m.text, ...again.map((q) => [q.text, q.found.length])], [ex, ...again.map(() => [ex, 0])]);
+  }
+  eq('#111: a new line: without narrow markers as the older app', mergeMarked('Hej hou\nhej hou', 'Hej hou\nhej hou\ndo práce jdu', 'Hej hou\nhej hou\ndo školy jdu').text, 'Hej hou\nhej hou\ndo práce jdu ⟦druhá verze: hej hou\ndo školy jdu⟧');
+  // G4 Z3: a narrow marker already there, merged with a side of an older app (narrow ones may not be
+  // written): kept as it is, not moved after the next sentence or reported again.
+  const z3 = mergeMarked('Dé jde ven.', narrowT0, 'Há spí. Dé jde ven.');
+  eq('G4: an existing narrow marker vs an older side: unchanged, nothing reported', [z3.text, z3.found.length], [narrowT0, 0]);
+  // Two devices' markers aligned after another marker (Z5 of the plan, also without narrow markers): one
+  // space in the marker, never two (the older app wrote "⟦druhá verze:  D.⟧").
+  const zb = 'A. ⟦druhá verze: B.⟧ C.';
+  const zl = 'A. ⟦druhá verze: B.⟧ D. ⟦druhá verze: C.⟧';
+  const zr = 'A. ⟦druhá verze: B.⟧ C. ⟦druhá verze: D.⟧';
+  eq('D-098: a canonical form after a marker has one space in its marker (both orders)', [mergeMarked(zb, zl, zr).text, mergeMarked(zb, zr, zl).text, mergeMarkedV1(zb, zl, zr).text], ['A. ⟦druhá verze: B.⟧ C. ⟦druhá verze: D.⟧', 'A. ⟦druhá verze: B.⟧ C. ⟦druhá verze: D.⟧', 'A. ⟦druhá verze: B.⟧ C. ⟦druhá verze:  D.⟧']);
   // #111: a line break ends a marker's scope like a sentence end (unchanged behaviour), with and
   // without narrow markers; edits on different lines merge without a conflict.
   const song = 'Hej hou\nhej hou\ndo práce jdu';
@@ -1145,6 +1174,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('#112 merge3: both sides level 2 -> narrow (as reported: new elements)', g(undefined, 2, 2), [`b0:Áčko.|x1:${narrowT}`, 2]);
   eq('#112 merge3: one side older -> wide, the result at the lower level', [g(2, 2, undefined), g(2, undefined, 2), g(undefined, undefined, undefined)], [[`b0:Áčko.|x1:${wideT}`, null], [`b0:Áčko.|x1:${wideT}`, null], [`b0:Áčko.|x1:${wideT}`, null]]);
   eq('#112 merge3: a higher level on one side -> the lower one', g(undefined, 3, 2), [`b0:Áčko.|x1:${narrowT}`, 2]);
+  eq('G4: both sides at a higher level -> the result at this app\'s level (never above it)', g(undefined, 3, 3), [`b0:Áčko.|x1:${narrowT}`, 2]);
   // In one element.
   const one2 = (t: string) => P(2, [B('x', 'action', t)]);
   eq('#112 merge3: in one element', merge3(one2('Dé jde ven.'), one2('Gé hraje. Dé jde ven.'), one2('Há spí. Dé jde ven.')).project.blocks[0].text, narrowT);

@@ -969,15 +969,15 @@ function cleanRes(r: Record<string, unknown>): NonNullable<MergeConflict['res']>
   return out;
 }
 
-/** Validates and fills in a project loaded from JSON. */
 /** The save stamp; a writer's level (D-098) only as a whole number 2…1000, never added. */
-function normalizeRev(r: NonNullable<Project['rev']>): NonNullable<Project['rev']> {
+export function normalizeRev(r: NonNullable<Project['rev']>): NonNullable<Project['rev']> {
   const out: NonNullable<Project['rev']> = { updatedAt: num(r.updatedAt, 0), version: Math.max(0, Math.floor(num(r.version, 0))) };
   const lv = r.lv;
   if (typeof lv === 'number' && Number.isInteger(lv) && lv >= 2 && lv <= 1000) out.lv = lv;
   return out;
 }
 
+/** Validates and fills in a project loaded from JSON. */
 export function normalizeProject(raw: unknown): Project {
   const p = raw as Partial<Project> | null;
   if (!p || typeof p !== 'object' || !Array.isArray(p.blocks)) {

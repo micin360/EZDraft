@@ -5274,6 +5274,8 @@ eq('no network request was made', network, 0);
 {
   const told: string[] = [];
   const off = onOlderVersionSaved((loc) => told.push(loc));
+  // Told after the step that found it (never under a file's lock).
+  const tick = () => new Promise((r) => setTimeout(r, 0));
   const stamped = (text: string, version: number, lv?: number) => {
     const p = newProject([{ id: 'a1', type: 'action', text }]);
     p.rev = { updatedAt: version, version, ...(lv ? { lv } : {}) };
@@ -5293,6 +5295,7 @@ eq('no network request was made', network, 0);
     await syncQueue.enqueue('drive-save', id, mine, true);
     await deliverDriveSnapshot(id, mine, io).catch(() => undefined);
     await syncQueue.discard('drive-save', id);
+    await tick();
     const up = uploads.length ? (JSON.parse(uploads[uploads.length - 1]) as Project) : null;
     return { text: up?.blocks[0].text, lv: up?.rev?.lv ?? null };
   };
@@ -5318,15 +5321,18 @@ eq('no network request was made', network, 0);
   writeFile(path, stamped('Dé jde ven.', 5, 2));
   told.length = 0;
   await openFromPath(path);
+  await tick();
   eq('D-098 local: opened at level 2 -> not told', told, []);
   store.set({ kind: 'memory' }, 'Bez názvu');
   writeFile(path, stamped('Dé jde ven. Há spí.', 6));
   await openFromPath(path);
+  await tick();
   eq('D-098 local: saved by an older app since -> told', told, [`local:${dir}/Lv.aidraft.json`]);
   // The base is now the older app's version: opening again tells nothing more.
   store.set({ kind: 'memory' }, 'Bez názvu');
   told.length = 0;
   await openFromPath(path);
+  await tick();
   eq('D-098 local: opened again -> not told again', told, []);
   // A file an older app made (no level in the base): never told.
   const path2 = pathOf('Lv2');
@@ -5335,10 +5341,74 @@ eq('no network request was made', network, 0);
   store.set({ kind: 'memory' }, 'Bez názvu');
   writeFile(path2, stamped('Áčko. Béčko.', 2));
   await openFromPath(path2);
+  await tick();
   eq('D-098 local: a file an older app made -> not told', told, []);
   // A save writes this app's level.
   await userEdits('Nová věta.');
   eq('D-098: a save writes the level', [open.rev?.lv, (JSON.parse(files.get(path2)!) as Project).rev?.lv], [2, 2]);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  // The same older version found again (a merge that did not finish, a read-only window): told once.
+  told.length = 0;
+  await deliver('dLv5', b, stamped('Há spí. Dé jde ven.', 6), mine);
+  await deliver('dLv5', b, stamped('Há spí. Dé jde ven.', 6), mine);
+  eq('D-098 Drive: the same older version twice -> told once', told, ['drive:dLv5']);
+  // Opening from Drive: an older app saved it since the device's base -> told, also when the opening
+  // was overtaken (the base is replaced either way); opened again -> not again.
+  const dOpen = (id: string, content: string) =>
+    new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }, {
+      open: async () => ({ file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: '7' }, content, folderId: null }),
+    } as never);
+  told.length = 0;
+  await putDoc({ key: 'base:drive:uT:dLvO', content: b, version: '1' });
+  await dOpen('dLvO', stamped('Dé jde ven. Há spí.', 6)).openDrive('dLvO', '', () => false).catch(() => undefined);
+  await tick();
+  eq('D-098 Drive open (overtaken): saved by an older app -> told', told, ['drive:dLvO']);
+  await putDoc({ key: 'base:drive:uT:dLvP', content: b, version: '1' });
+  await dOpen('dLvP', stamped('Dé jde ven.', 6, 2)).openDrive('dLvP').catch(() => undefined);
+  await tick();
+  eq('D-098 Drive open: both at level 2 -> not told', told, ['drive:dLvO']);
+  // Saving a local file an older app wrote since (G4): told once; the merged file without a level.
+  // Another window of this app merging that version and writing the result: that window tells it, this
+  // one doesn't again (its write is no older app's).
+  {
+    let shownB: Project = newProject();
+    const storeB = new ProjectStore({
+      project: () => shownB,
+      changed() {},
+      setRev(rev) {
+        shownB.rev = rev;
+      },
+      applyMerged(_s, merged) {
+        shownB = merged;
+      },
+    });
+    const pW = pathOf('LvW');
+    const dirW = pW.replace(/\/[^/]*$/, '');
+    writeFile(pW, stamped('Dé jde ven.', 5, 2));
+    open = newProject();
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    await openFromPath(pW);
+    storeB.set({ kind: 'memory' }, 'Bez názvu');
+    shownB = normalizeProject(JSON.parse(await storeB.openLocal(pW)));
+    await tick();
+    told.length = 0;
+    writeFile(pW, stamped('Dé jde ven. Há spí.', 6));
+    shownB = { ...shownB, blocks: [...shownB.blocks, { id: 'lvwB', type: 'action', text: 'Okno B.' }] };
+    storeB.changed();
+    await storeB.save();
+    await tick();
+    const afterB = JSON.parse(files.get(pW)!) as Project;
+    eq('D-098 local save: an older app wrote the file -> told once, merged without a level', [told, afterB.rev?.lv ?? null, afterB.blocks.map((x) => x.text)], [[`local:${dirW}/LvW.aidraft.json`], null, ['Dé jde ven. Há spí.', 'Okno B.']]);
+    await userEdits('Okno A.');
+    await tick();
+    eq('D-098 local save: another window wrote the merge -> not told again', told, [`local:${dirW}/LvW.aidraft.json`]);
+    storeB.set({ kind: 'memory' }, 'Bez názvu');
+    store.set({ kind: 'memory' }, 'Bez názvu');
+  }
+  // Save as (a new local file): stamped with this app's level.
+  open = JSON.parse(stamped('Uložit jako.', 3)) as Project;
+  await store.createLocal('LvNovy');
+  eq('D-098: save as writes the level', [(JSON.parse(files.get(pathOf('LvNovy'))!) as Project).rev?.lv, open.rev?.lv], [2, 2]);
   store.set({ kind: 'memory' }, 'Bez názvu');
   off();
 }

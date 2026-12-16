@@ -657,7 +657,10 @@ export function mergeMarked(base: string, local: string, remote: string, check?:
   // the wide (older) scope already knows – a record of it in any state, or a marker with one of its
   // versions on either side: older projects stay as they are and nothing is reported again.
   const narrow = new Set<number>();
-  if (opts.narrow) {
+  // A narrow marker already there (written by a newer app) is kept as it is also when new ones may not
+  // be written (one side older): never moved after the next sentence and reported again.
+  const hasMarks = (a: Atom) => !('t' in a) && (HAS_MARK.test(a.l) || HAS_MARK.test(a.r));
+  if (opts.narrow || atoms.some(hasMarks)) {
     const wide = groupsOf(narrow);
     const known = wide.map(([s, e]) => {
       const kept = side(s, e, 'l');
@@ -673,33 +676,51 @@ export function mergeMarked(base: string, local: string, remote: string, check?:
       const g = wide.findIndex(([s, e]) => s <= ci && ci < e);
       if (g >= 0 && known[g]) return;
       const next = tok(ci + 1);
+      if (!opts.narrow && !hasMarks(a)) return;
       if (next !== null && isMarker(next)) return;
-      if (!oneSentence(a.l, next) || !oneSentence(a.r, next)) return;
-      if (startsSentence(ci, /^\s/.test(a.l) && /^\s/.test(a.r))) narrow.add(ci);
+      const ul = unit(a.l, next);
+      const ur = unit(a.r, next);
+      if (!ul || !ur) return;
+      // One whole sentence on each side at a sentence border, or one whole line at a line border (#111).
+      if (ul.sentence && ur.sentence && startsSentence(ci, /^\s/.test(a.l) && /^\s/.test(a.r))) narrow.add(ci);
+      else if (ul.line && ur.line && startsLine(ci, /^[^\S\n]*\n/.test(a.l) && /^[^\S\n]*\n/.test(a.r))) narrow.add(ci);
     });
   }
   const groups = groupsOf(narrow);
 
-  /** A side of a conflict is exactly one whole sentence (and the markers after it, from before). */
-  function oneSentence(x: string, next: string | null): boolean {
+  /**
+   * A side of a conflict as one unit (and the markers after it, from before): no sentence end inside;
+   * `sentence` = it ends a sentence, `line` = a line ends after it (or the text). Else null.
+   */
+  function unit(x: string, next: string | null): { sentence: boolean; line: boolean } | null {
     const t = tokens(x);
     let a = 0;
     while (a < t.length && /^\s+$/.test(t[a])) a++;
     let c = t.length;
     while (c > a && (/^\s+$/.test(t[c - 1]) || isMarker(t[c - 1]))) c--;
     const body = t.slice(a, c);
-    if (!body.some((y) => ANCHOR.test(y)) || body.some((y) => isMarker(y) || /\n/.test(y))) return false;
+    if (!body.some((y) => ANCHOR.test(y)) || body.some((y) => isMarker(y) || /\n/.test(y))) return null;
     // Judged with what follows it (white space, a marker, the end – or the next agreed token).
     const ctx = [...t.slice(0, c), ...(c < t.length ? [t[c]] : next !== null ? [next] : [])];
     let k = c - 1;
     while (k > a && CLOSE.test(t[k])) k--;
     while (k > a && END.test(t[k - 1])) k--;
-    let ends = false;
-    for (let i = k; i < c; i++) if (END.test(t[i]) && sentenceEnd(ctx, i) === c) ends = true;
-    if (!ends) return false;
+    let sentence = false;
+    for (let i = k; i < c; i++) if (END.test(t[i]) && sentenceEnd(ctx, i) === c) sentence = true;
     // No other sentence end inside.
-    for (let i = a; i < k; i++) if (sentenceEnd(ctx, i) >= 0) return false;
-    return true;
+    for (let i = a; i < (sentence ? k : c); i++) if (sentenceEnd(ctx, i) >= 0) return null;
+    // A line ends after it: a line break in the white space after it (its own or the next agreed token), or the end.
+    const after = t.slice(c).filter((y) => !isMarker(y)).join('');
+    const line = /\n/.test(after) || (!after.trim() && (next === null ? true : /\n/.test(next) && /^\s+$/.test(next)));
+    return sentence || line ? { sentence, line } : null;
+  }
+  /** Whether a line starts at conflict `ci` (`nl`: both its sides start with a line break). */
+  function startsLine(ci: number, nl: boolean): boolean {
+    let p = ci;
+    while (p - 1 >= 0 && tok(p - 1) !== null && isMarker(tok(p - 1)!)) p--;
+    if (p === 0 || nl) return true;
+    const t = tok(p - 1);
+    return t !== null && /\n/.test(t);
   }
   /** Whether a sentence starts at conflict `ci` (`ws`: both its sides start with white space). */
   function startsSentence(ci: number, ws: boolean): boolean {

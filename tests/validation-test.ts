@@ -2,7 +2,7 @@
 import * as Y from 'yjs';
 import { SyncEngine, SyncReadError, stableStringify } from '../src/cloud/engine';
 import { newProject, normalizeBoard, normalizeProject, Block, Project } from '../src/types';
-import { normalizeBoard as normalizeBoardV1 } from './fixtures/types-v1';
+import { normalizeBoard as normalizeBoardV1, normalizeProject as normalizeProjectV1 } from './fixtures/types-v1';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -438,6 +438,7 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
   eq('rev.lv: missing / junk / out of range dropped', [lv(undefined), lv('2'), lv(-1), lv(1), lv(2.5), lv(1e9), lv({})], ['none', 'none', 'none', 'none', 'none', 'none', 'none']);
   const raw = { ...newProject([{ id: 'a', type: 'action', text: 'x' }]), rev: { updatedAt: 5, version: 3, lv: 2 } };
   eq('rev.lv survives a save (JSON round trip)', JSON.parse(JSON.stringify(normalizeProject(JSON.parse(JSON.stringify(raw))))).rev, { updatedAt: 5, version: 3, lv: 2 });
+  eq('an older app drops the level (the signal of D-098 rests on it)', normalizeProjectV1(JSON.parse(JSON.stringify(raw))).rev, { updatedAt: 5, version: 3 });
   eq('a project without a stamp gets none (the level is never added)', 'rev' in normalizeProject(JSON.parse(JSON.stringify(newProject([{ id: 'a', type: 'action', text: 'x' }])))), false);
 }
 

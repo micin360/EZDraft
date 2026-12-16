@@ -18,7 +18,7 @@ import * as Y from 'yjs';
 import { CONFLICT_LIMITS, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
-import { LV_NARROW_MARKERS, levelOf, nextRev } from '../caps';
+import { APP_LEVEL, LV_NARROW_MARKERS, levelOf, nextRev } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
@@ -389,7 +389,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const seen = (kind: string, place: ConflictPlace, kept: string, other: string) => known.has(valueConflictId(kind, place, kept, other));
   // Narrow markers (D-098): only when both versions were written by an app that writes them – the same
   // on both devices, whichever side is local.
-  const lv = Math.min(levelOf(local), levelOf(remote));
+  // (Never above this app's own level: it can't vouch for what a newer one writes.)
+  const lv = Math.min(levelOf(local), levelOf(remote), APP_LEVEL);
   const narrow = lv >= LV_NARROW_MARKERS;
   const cands: Candidate[] = [];
 
