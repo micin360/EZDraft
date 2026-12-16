@@ -585,6 +585,10 @@ for (const [label, backup, faults] of [
   store.set({ kind: 'memory' }, 'Ukázkový scénář');
   const r3 = await opener.openBackupData(data({ project: JSON.parse(fileText) }), { onDiffers: 'unsaved' });
   eq('T7c (#66) Hub: the same content as the file – the file opened and bound', [r3.r, r3.detached ?? null, r3.kept, where()], [true, null, false, 'Gama.aidraft.json']);
+  open = projectNamed('Ukázkový scénář', 'Ukázka.');
+  store.set({ kind: 'memory' }, 'Ukázkový scénář');
+  const r4 = await opener.openBackupData(data({ pending: false }), { force: 'foreign' });
+  eq('T7c (#66) the single key another window may write (Web Locks refused): a copy, never bound to the file', [r4.r, r4.detached, where(), await userEdits('Píšu do kopie.'), files.get(pathOf('Gama')) === fileText], [true, 'foreign', 'memory', false, true]);
 }
 
 // ==================================================================== T8: Fountain import

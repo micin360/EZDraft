@@ -552,6 +552,22 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   eq('B17c zámky odmítnuty, jediný klíč s prací: start ho vrátí jako vlastní, nic nezměněno', [JSON.stringify(t?.data) === legacy, t?.own, A.b.supported, ls.getItem(LEGACY_KEY) === legacy], [true, true, false, true]);
 }
 
+{
+  // #66: Web Locks refused and the single key changed lately – not by this tab: another window may still write it
+  const refuse = (l: LockApi): LockApi => ({ request: () => Promise.reject(new Error('refused')), query: l.query.bind(l) });
+  const legacy = JSON.stringify(bk('Cizí', memory, { at: Date.now() - 60_000 }));
+  const { ls, win } = device({ [LEGACY_KEY]: legacy });
+  const A = win('a', undefined, { wrap: refuse });
+  const t = await A.b.start();
+  eq('B17d čerstvý jediný klíč, zámky odmítnuty: jako cizí (kopie), nic nezměněno', [t?.foreign, t?.own, ls.getItem(LEGACY_KEY) === legacy], [true, false, true]);
+  await A.b.write(bk('Moje', memory, { at: Date.now() }));
+  eq('B17d po zápisu okno zná jediný klíč jako svůj (nápověda pro reload)', A.session.getItem(WINDOW_HINT), 'v1');
+  const R = win('a2', A.session.copy(), { wrap: refuse });
+  eq('B17d reload téhož okna: čerstvý jediný klíč je vlastní', [(await R.b.start())?.foreign ?? false, titleOf((await R.b.start())?.data)], [false, 'Moje']);
+  const { win: win2 } = device({ [LEGACY_KEY]: JSON.stringify(bk('Starý', memory, { at: Date.now() - 11 * 60_000 })) });
+  eq('B17d starší než 10 min: vlastní jako dosud', (await win2('b', undefined, { wrap: refuse }).b.start())?.foreign ?? false, false);
+}
+
 // ------------------------------------------------------------------ B18 – own backup could not be opened after a reload
 {
   const { ls, locks, win } = device();
@@ -1263,6 +1279,29 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   eq('B41 neznámý čas (0) se nezapamatuje', [C.b.tell(xId, 0), C.b.isTold(xId, 0)], [false, false]);
 }
 {
+  // Told by another window between reading the list and taking the backup's lock: still left (checked under the lock).
+  const { ls, locks, win } = device();
+  const A = win('a');
+  await A.b.start();
+  await A.b.write(bk('Mimo soubor', drive('dJ'), { pending: true }));
+  const xId = A.b.id!;
+  locks.crash('a');
+  const xAt = (JSON.parse(ls.getItem(slotKey(xId))!) as BackupData).at!;
+  const D = win('d');
+  const C = win('c', undefined, {
+    wrap: (l) => ({
+      query: l.query.bind(l),
+      request: (name, opts, cb) => {
+        if (name === lockName.backup(xId)) D.b.tell(xId, xAt);
+        return l.request(name, opts, cb);
+      },
+    }),
+  });
+  const t = await C.b.start();
+  await wait(0);
+  eq('B41b ohlášeno jiným oknem těsně před převzetím: start ji pod zámkem pustí, zámek volný', [t, locks.holder(lockName.backup(xId))], [null, undefined]);
+}
+{
   // Not stored (quota, broken value): told again – never an exception, nothing else touched.
   const { ls, locks, win } = device();
   const A = win('a');
@@ -1305,12 +1344,29 @@ eq('B34 discardBlock', [discardBlock({ elsewhere: true, recent: true }), discard
   C.b.tell(aId, at(aId));
   C.b.tell(bId, at(bId));
   C.b.tell('jinaz1', 7); // a backup that isn't there
+  C.b.tell(bId, at(bId) - 1); // an older time of an existing backup…
+  eq('B43 starší čas = neohlášeno', C.b.isTold(bId, at(bId)), false);
+  C.b.tell(bId, at(bId)); // … replaced by the current one
   eq('B43 Zahodit ohlášenou zálohu', await C.b.discard(aId, at(aId)), 'done');
   await C.b.cleanup();
   eq('B43 úklid: zůstane jen příznak existující zálohy se stejným at', JSON.parse(ls.getItem(TOLD_KEY)!), { [bId]: at(bId) });
   ls.removeItem(slotKey(bId));
   await C.b.cleanup();
   eq('B43 úklid: žádný platný příznak = klíč smazán', ls.getItem(TOLD_KEY), null);
+}
+{
+  // A told entry with an older time of a backup that is still there (changed since) is dropped by cleanup.
+  const { ls, locks, win } = device();
+  const A = win('a');
+  await A.b.start();
+  await A.b.write(bk('Změněná', drive('dK'), { pending: true }));
+  const id = A.b.id!;
+  locks.crash('a');
+  const at = (JSON.parse(ls.getItem(slotKey(id))!) as BackupData).at!;
+  const C = win('c');
+  C.b.tell(id, at - 1);
+  await C.b.cleanup();
+  eq('B43b úklid: příznak se starším časem existující zálohy smazán', ls.getItem(TOLD_KEY), null);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

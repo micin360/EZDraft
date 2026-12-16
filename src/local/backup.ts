@@ -116,6 +116,11 @@ export interface Taken {
   data: BackupData;
   /** This window's own backup (a reload) – nothing new for the user. */
   own: boolean;
+  /**
+   * Web Locks refuse this window and the single key changed lately, not by this tab (#66): another window may
+   * still write it – opened as an unsaved copy with a warning, never bound to its file.
+   */
+  foreign?: boolean;
   adopt(): void;
   abandon(): void;
 }
@@ -479,7 +484,10 @@ export class WindowBackups {
       // Web Locks refuse this window: the single key as before – what it holds is restored, never
       // overwritten unseen by the first write (#66).
       this.failed = true;
-      return this.single();
+      const t = this.single();
+      // Changed lately and not by this tab before a reload: another window without locks may still write it.
+      if (t && hint !== LEGACY_ID && recentLegacy(LEGACY_ID, t.info.at, this.clock())) return { ...t, own: false, foreign: true };
+      return t;
     }
     // A reload of a window that continued in the old single key (no room for its copy – #103 – or a build
     // before it): its own work, recent or not. The page before may still hold the lock for a moment; a
@@ -659,7 +667,12 @@ export class WindowBackups {
   private async doWrite(data: BackupData, epoch: number): Promise<WriteResult> {
     if (!this.o.storage) return 'off';
     const json = JSON.stringify(data);
-    if (!this.supported) return this.put(LEGACY_KEY, json) ? 'ok' : 'quota';
+    if (!this.supported) {
+      if (!this.put(LEGACY_KEY, json)) return 'quota';
+      // Web Locks refuse this window: after a reload the single key is told as its own, not another window's (#66).
+      if (this.failed) this.hint(LEGACY_ID);
+      return 'ok';
+    }
     if (!this.slot) return 'off';
     // Someone else wrote into this window's key (an older version of the app, a second process without
     // shared locks): that content is theirs – this window moves to a new backup.

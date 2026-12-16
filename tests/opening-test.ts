@@ -101,9 +101,10 @@ function gapLocks(api: LockApi): LockApi {
 
 type Win = ReturnType<typeof win>;
 let nId = 0;
-function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean } = {}) {
+function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean; refuse?: boolean } = {}) {
   const w = {
     id,
+    pendingShared: undefined as string | null | undefined,
     shown: newProject(),
     dirty: false,
     notes: [] as string[],
@@ -128,7 +129,8 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean 
     io,
     { locks: new ProjectLocks(lockApi, bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 }), queue },
   );
-  const backups = new WindowBackups({ storage: ls, session, locks: opts.noLocks ? null : lockApi, newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60 });
+  const refused: LockApi = { request: () => Promise.reject(new Error('refused')), query: () => lockApi.query() };
+  const backups = new WindowBackups({ storage: ls, session, locks: opts.noLocks ? null : opts.refuse ? refused : lockApi, newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60 });
   const attempts = new OpenAttempts({ project: () => w.shown, store });
   /** Timers by hand: `fire()` runs a scheduled backup now. */
   const timers = new Map<number, () => void>();
@@ -176,7 +178,9 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean 
     setDirty: (d) => {
       w.dirty = d && store.loc.kind === 'memory';
     },
-    setPendingShared() {},
+    setPendingShared(pid) {
+      w.pendingShared = pid;
+    },
     notify: (m) => void w.notes.push(m),
     addRecent() {},
     errMsg: (e) => (e instanceof Error ? e.message : String(e)),
@@ -1213,7 +1217,43 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const p = proj('K8', 'K8 soubor', 'K8 jen v záloze');
   p.share = { pid: 'pidK8', owner: 'uT' };
   const r = await S.opener.openBackupData({ project: p, loc: { kind: 'drive', fileId: 'dK8', folderId: null }, name: 'dK8', dirty: false, guestPid: 'pidHost', uid: 'uT', backupId: 'k8', at: 1, pending: true } as never, { force: 'differs' });
-  eq('K7: an own shared project – opened unsaved without its sharing', [r.detached, S.store.loc.kind, S.w.shown.share ?? null, texts(S.w.shown)], ['differs', 'memory', null, ['K8 soubor', 'K8 jen v záloze']]);
+  eq('K7: an own shared project – opened unsaved without its sharing, never joined as a guest', [r.detached, S.store.loc.kind, S.w.shown.share ?? null, S.w.pendingShared, texts(S.w.shown)], ['differs', 'memory', null, null, ['K8 soubor', 'K8 jen v záloze']]);
+}
+{
+  // K8: Hub „Obnovit“ online: the file is read as any opening (the device copy follows Drive) – nothing of the
+  // backup in the device copy, the outbox or on Drive
+  for (const k of Object.keys(ls.snapshot())) if (k.startsWith(LEGACY_KEY) || k === TOLD_KEY) ls.removeItem(k);
+  const E = win('K9e');
+  await E.backups.start().then((t) => t?.abandon());
+  await wait(0);
+  onDrive('dK9', proj('K9', 'K9 soubor'));
+  const id = await crashedWith('K9', 'dK9', 'K9 jen v záloze');
+  onDrive('dK9', proj('K9', 'K9 soubor', 'K9 z jiného zařízení')); // newer on Drive
+  const r = await E.opener.restoreBackup(id);
+  const q = await queued('dK9');
+  eq('K8: online – opened unsaved from the backup', [r.opened?.detached, E.store.loc.kind, texts(E.w.shown)], ['differs', 'memory', ['K9 soubor', 'K9 jen v záloze']]);
+  eq('K8: online – nothing of the backup in the device copy, the outbox or on Drive', [String((await db.docs.get('cache:drive:uT:dK9'))?.content ?? '').includes('K9 jen v záloze'), q.some((i) => String(i.payload).includes('K9 jen v záloze')), drive.get('dK9')!.uploads.some((u) => u.includes('K9 jen v záloze'))], [false, false, false]);
+  await db.sync_queue.clear();
+}
+{
+  // K9: Web Locks refused, the single key changed lately by another window – opened as an unsaved copy with a warning
+  for (const k of Object.keys(ls.snapshot())) if (k.startsWith(LEGACY_KEY) || k === TOLD_KEY) ls.removeItem(k);
+  onDrive('dK10', proj('K10', 'K10 soubor'));
+  const copy = JSON.stringify(proj('K10', 'K10 soubor'));
+  await putDoc({ key: 'cache:drive:uT:dK10', content: copy });
+  const p = proj('K10', 'K10 soubor', 'K10 z jiného okna');
+  p.share = { pid: 'pidK10', owner: 'uT' };
+  ls.setItem(LEGACY_KEY, JSON.stringify({ project: p, loc: { kind: 'drive', fileId: 'dK10', folderId: null }, name: 'dK10', dirty: false, guestPid: null, uid: 'uT', backupId: 'k10', at: Date.now() - 30_000, pending: false }));
+  const R = win('K10r', undefined, { refuse: true });
+  const res = await R.opener.restoreLast();
+  eq('K9: opened as an unsaved copy without sharing, the advice stays', [res.r, R.store.loc.kind, texts(R.w.shown), R.w.shown.share ?? null, R.w.pendingShared, res.stay, res.note?.includes('jiné otevřené okno')], [true, 'memory', ['K10 soubor', 'K10 z jiného okna'], null, null, true, true]);
+  eq('K9: the file untouched – device copy byte for byte, nothing queued or uploaded', [(await db.docs.get('cache:drive:uT:dK10'))?.content === copy, (await queued('dK10')).length, drive.get('dK10')!.uploads.length], [true, 0, 0]);
+  // A project without a file in it: the same warning, a copy.
+  ls.setItem(LEGACY_KEY, JSON.stringify({ project: proj('K11', 'K11 cizí'), loc: { kind: 'memory' }, name: 'K11', dirty: true, guestPid: 'pidGuest', backupId: 'k11', at: Date.now() - 30_000 }));
+  const R2 = win('K11r', undefined, { refuse: true });
+  const res2 = await R2.opener.restoreLast();
+  eq('K9b: without a file – unsaved copy, warned, never joined as a guest', [res2.r, R2.store.loc.kind, texts(R2.w.shown), R2.w.pendingShared, res2.stay, res2.note?.includes('jiné otevřené okno')], [true, 'memory', ['K11 cizí'], null, true, true]);
+  ls.removeItem(LEGACY_KEY);
 }
 
 eq('no network request was made', network, 0);
