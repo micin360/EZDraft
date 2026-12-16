@@ -125,6 +125,10 @@ export class BeatBoard {
   private layerChar = '';
   /** The script row of the last timeline render (the playhead reads the scene under it). */
   private spansCache: SceneSpan[] = [];
+  /** The editor scene the playhead last followed (a return from the editor moves it only for another one). */
+  private followed = '';
+  /** The layer windows of the last timeline render (the readout says the value under the playhead). */
+  private heatCache: { what: string; cells: HeatCell[] } | null = null;
   /** Announces playhead moves that do not come from the focused slider itself. */
   private phLive!: HTMLElement;
   /** Per render (cards change between renders). */
@@ -281,6 +285,7 @@ export class BeatBoard {
     this.sel = null;
     this.multi.clear();
     this.playhead = 0;
+    this.followed = '';
     this.layerChar = '';
     this.history.reset(boardEntries(data));
     this.render();
@@ -471,13 +476,17 @@ export class BeatBoard {
     return this.data.view.mode;
   }
   private select(s: Selection) {
-    // A selected card brings the playhead to its start (#162).
+    // A selected card brings the playhead to its start (#162) – unless the playhead already lies in it
+    // (picked under the playhead, or the user is comparing places inside a long card).
     const card = s?.kind === 'beat' ? this.beat(s.id) : undefined;
-    if (card && (this.sel?.kind !== 'beat' || this.sel.id !== card.id)) this.setPlayhead(card.start, false);
+    const inside = card && cardsAt(this.data, this.playhead).some((x) => x.id === card.id);
+    const moved = !!card && !inside && (this.sel?.kind !== 'beat' || this.sel.id !== card.id);
+    if (moved) this.setPlayhead(card!.start, false);
     this.sel = s;
     this.multi = new Set(s?.kind === 'beat' ? [s.id] : []);
     this.renderInspector();
     this.renderMain();
+    if (moved) this.revealPlayhead();
   }
 
   /** A drag / gesture is running in any view (re-renders wait). */
@@ -919,7 +928,9 @@ export class BeatBoard {
 
   /** Puts the playhead in the editor's scene (the Beat Board opens / comes back: main.ts). */
   followScene(sceneId: string | undefined) {
-    if (!sceneId) return;
+    // The same scene as last time: the playhead the user may have set by hand stays.
+    if (!sceneId || sceneId === this.followed) return;
+    this.followed = sceneId;
     const t = timeOfScene(scriptTimeline(this.ctx.blocks, this.ctx.scenes, this.ctx.pageSize, totalLength(this.data)), sceneId);
     if (t !== null) this.setPlayhead(t, false);
   }
@@ -944,7 +955,9 @@ export class BeatBoard {
     const t = this.playhead;
     const span = spanAt(this.spansCache, t);
     const under = cardsAt(this.data, t);
-    const text = playheadText(this.data, t, span, under);
+    const cell = this.heatCache?.cells.find((c, i, all) => t >= c.start && (t < c.end || i === all.length - 1));
+    const text = playheadText(this.data, t, span, under) + (cell && this.heatCache ? ` · ${this.heatCache.what}: ${cell.text}` : '');
+    sc.style.setProperty('--tl-w', `${sc.clientWidth}px`);
     const ph = sc.querySelector<HTMLElement>('.tl-ph');
     if (ph) {
       ph.style.left = `${t * z}px`;
@@ -954,7 +967,10 @@ export class BeatBoard {
     const line = sc.querySelector<HTMLElement>('.tl-ph-line');
     if (line) line.style.left = `${HEAD_W + t * z}px`;
     const read = sc.querySelector<HTMLElement>('.tl-ph-text');
-    if (read) read.textContent = text;
+    if (read) {
+      read.textContent = text;
+      read.title = text;
+    }
     const open = sc.querySelector<HTMLButtonElement>('.tl-ph-open');
     if (open) {
       open.disabled = !span;
@@ -1026,11 +1042,11 @@ export class BeatBoard {
     at(e);
     this.scroll?.querySelector<HTMLElement>('.tl-ph')?.focus({ preventScroll: true });
     const move = (ev: PointerEvent) => at(ev);
+    // No live announcement after the drag: the focused slider reads its own value (no double reading).
     const up = () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
-      this.announcePlayhead();
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
@@ -1049,7 +1065,7 @@ export class BeatBoard {
     if (chars.length) {
       const g = document.createElement('optgroup');
       g.label = 'Vrstva: postava';
-      for (const c of chars) g.append(new Option(`Postava: ${c}`, `character:${c}`, false, kind === 'character' && c === cur));
+      for (const c of chars) g.append(new Option(`Vrstva: postava ${c}`, `character:${c}`, false, kind === 'character' && c === cur));
       sel.append(g);
     }
     sel.addEventListener('change', () => {
@@ -1072,6 +1088,7 @@ export class BeatBoard {
   /** The layer row under the acts, or null when none is on. Windows follow the ruler's steps. */
   private heatRow(step: number): HTMLElement | null {
     const kind = getSetting('timelineLayer');
+    this.heatCache = null;
     if (kind === 'none') return null;
     let cells: HeatCell[];
     let what: string;
@@ -1091,8 +1108,11 @@ export class BeatBoard {
         what = `Postava ${name}`;
       }
     }
+    this.heatCache = { what, cells };
+    const legend = kind === 'density' ? 'výš = víc dění' : kind === 'pace' ? 'výš = víc mimo plán' : 'výš = víc ve scéně';
     const head = h('span', 'tl-head-label', 'Vrstva');
-    head.append(h('span', 'tl-heat-what', what));
+    head.append(h('span', 'tl-heat-what', what), h('span', 'tl-heat-legend', legend));
+    head.title = `${what}: ${legend}. ${kind === 'density' ? 'Počítají se kartičky, dějové zlomy dvakrát a konce vazeb v úseku.' : kind === 'pace' ? 'Kartičky, jejichž délka nebo místo se liší od scénáře (Tempo).' : 'Podíl úseku, kdy postava mluví ve scéně.'}${kind === 'density' ? '' : ' Scény jsou na ose přepočtené na délku plánu.'} Hodnotu pod playheadem ukáže řádek Playhead.`;
     const row = this.row('tl-heat', head);
     const track = row.querySelector<HTMLElement>('.tl-track')!;
     track.setAttribute('role', 'img');
@@ -1107,7 +1127,7 @@ export class BeatBoard {
         const bar = h('span', 'tl-heat-bar');
         // Strength = height and depth of one colour (never colour alone).
         bar.style.height = `${Math.round(4 + c.strength * 18)}px`;
-        bar.style.opacity = String(Math.round((0.3 + 0.7 * c.strength) * 100) / 100);
+        bar.style.opacity = String(Math.round((0.5 + 0.45 * c.strength) * 100) / 100);
         cell.append(bar);
       }
       track.append(cell);
