@@ -125,12 +125,20 @@ export interface LockGenStore {
 const NOT_FINISHED = 'Druhé okno nedokončilo ukládání – zkuste to znovu.';
 const BUSY = 'Úpravy právě přebírá jiné okno.';
 
+/**
+ * The lock protocol of this app (#53): 2 = knows forced take-overs (checks the lock generation). Windows
+ * of an older app send no version – they would not notice that their lock was stolen.
+ */
+const PROTO = 2;
+
 type Msg =
   | { t: 'ask'; key: string; req: string }
+  | { t: 'who'; key: string; req: string }
+  | { t: 'here'; key: string; req: string; v: number }
   | { t: 'ack'; key: string; req: string }
   | { t: 'ready'; key: string; req: string }
   | { t: 'refuse'; key: string; req: string; why: string }
-  | { t: 'taken'; key: string; req: string }
+  | { t: 'taken'; key: string; req: string; v?: number }
   | { t: 'moved'; key: string; req: string; to: MovedTo }
   | { t: 'dropped'; key: string; req: string };
 
@@ -141,7 +149,7 @@ const isMsg = (m: unknown): m is Msg => {
     const to = (o as { to?: Partial<MovedTo> }).to;
     return !!to && typeof to === 'object' && typeof to.dir === 'string' && typeof to.file === 'string' && typeof to.name === 'string' && typeof to.from === 'string';
   }
-  return ['ask', 'ack', 'ready', 'refuse', 'taken', 'dropped'].includes(o.t as string);
+  return ['ask', 'ack', 'ready', 'refuse', 'taken', 'dropped', 'who', 'here'].includes(o.t as string);
 };
 
 export interface LockTimes {
@@ -177,6 +185,8 @@ export class ProjectLocks {
    * learned (no lock taken here, or the storage could not be read).
    */
   private gens = new Map<string, string | null>();
+  /** The protocol of the window last known to edit a project (#53; 0 = an older app's). */
+  private holderProto = new Map<string, number>();
   /** Edit locks being requested by this window (a second request of the same key joins it). */
   private acquiring = new Map<string, Promise<boolean>>();
   private seq = 0;
@@ -187,7 +197,11 @@ export class ProjectLocks {
     private bus: LockBus | null,
     private times: LockTimes = {},
   ) {
-    if (api && bus) bus.listen((m) => void this.onMessage(m));
+    if (api && bus) {
+      bus.listen((m) => void this.onMessage(m));
+      // The windows editing now say which protocol they know (an older app's say nothing, #53).
+      bus.post({ t: 'who', key: '', req: this.id } satisfies Msg);
+    }
   }
 
   /** Locks between windows work here (otherwise every window edits, as before). */
@@ -254,7 +268,7 @@ export class ProjectLocks {
     const p = this.request(api, key, waitMs).then((ok) => {
       this.acquiring.delete(key);
       // The others learn that somebody edits it now (an offer to continue no longer holds).
-      if (ok) this.bus?.post({ t: 'taken', key, req: this.id } satisfies Msg);
+      if (ok) this.bus?.post({ t: 'taken', key, req: this.id, v: PROTO } satisfies Msg);
       return ok;
     });
     this.acquiring.set(key, p);
@@ -429,6 +443,14 @@ export class ProjectLocks {
     return (await this.acquire(key, this.times.acquireMs ?? 5000)) ? { ok: true } : { ok: false, why: TAKEN };
   }
 
+  /**
+   * The window editing `key` is known to notice a forced take-over (#53: it said so when it took the lock,
+   * or when this window started). False = an older app's, or not known: its later saves are only merged.
+   */
+  holderAware(key: string): boolean {
+    return (this.holderProto.get(key) ?? 0) >= PROTO;
+  }
+
   /** Forcing a take-over works here (#53): locks between windows and a place for the lock generation. */
   get canForce(): boolean {
     return this.supported && !!this.genStore;
@@ -471,7 +493,7 @@ export class ProjectLocks {
           resolve(false);
         });
     });
-    if (ok) this.bus.post({ t: 'taken', key, req: this.id } satisfies Msg);
+    if (ok) this.bus.post({ t: 'taken', key, req: this.id, v: PROTO } satisfies Msg);
     return ok ? { ok: true } : { ok: false, why: TAKEN };
   }
 
@@ -507,7 +529,16 @@ export class ProjectLocks {
       return;
     }
     if (m.t === 'taken') {
+      this.holderProto.set(m.key, typeof m.v === 'number' ? m.v : 0);
       if (!this.held.has(m.key)) this.taken?.(m.key);
+      return;
+    }
+    if (m.t === 'who') {
+      for (const key of this.held.keys()) this.bus!.post({ t: 'here', key, req: this.id, v: PROTO } satisfies Msg);
+      return;
+    }
+    if (m.t === 'here') {
+      if (!this.held.has(m.key)) this.holderProto.set(m.key, typeof m.v === 'number' ? m.v : 0);
       return;
     }
     if (m.t !== 'ask') {

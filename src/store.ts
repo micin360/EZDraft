@@ -1525,6 +1525,15 @@ export class ProjectStore {
     return r;
   }
 
+  /**
+   * The window editing the project is known to notice a forced take-over (#53). False = possibly an older
+   * app's: what it saves later is merged with the work here (D-096), not refused.
+   */
+  get forceAware(): boolean {
+    const k = this.driveKey;
+    return !!k && !!this.locks?.holderAware(k);
+  }
+
   /** Editing can be forced over from a window that doesn't answer (#53). */
   get canForce(): boolean {
     return !!this.locks?.canForce && !!this.driveKey;

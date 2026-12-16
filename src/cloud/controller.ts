@@ -11,7 +11,7 @@
  */
 import * as Y from 'yjs';
 import { newProject, normalizeProject, Project } from '../types';
-import { APP_LEVEL } from '../caps';
+import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import { decideOwner, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
@@ -563,7 +563,9 @@ export class CloudController {
     // Owner of this live copy, and the shown content really changes -> the file must follow it.
     const before = this.host.project();
     // (Never what a newer app wrote, #140: this app would save it incompletely.)
-    const save = this.info?.role === 'owner' && !this.info.local && !!this.info.pid && before.share?.pid === this.info.pid && !this.docTooNew && !sameShared(before, p);
+    // A higher write level of the document alone too (#140): the file keeps it, an older app opens it read-only.
+    const raised = withWriteLevel(before.rev, writeLevelOf(p)) !== before.rev;
+    const save = this.info?.role === 'owner' && !this.info.local && !!this.info.pid && before.share?.pid === this.info.pid && !this.docTooNew && (raised || !sameShared(before, p));
     try {
       this.host.applyRemote(p);
     } catch (e) {
@@ -1089,6 +1091,7 @@ export class CloudController {
     if (this.docTooNew || this.session !== s || s.engine.writeLevel() <= APP_LEVEL) return;
     const unsent = this.mayWrite ? (JSON.parse(JSON.stringify(this.host.project())) as Project) : null;
     this.docTooNew = true;
+    s.engine.noWrites = true;
     clearTimeout(this.dataTimer);
     this.host.setReadOnly(true);
     this.setStatus('error', NEWER_SHARED);

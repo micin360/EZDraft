@@ -1431,7 +1431,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
     eq('#142 G4: a new sentence that is a part of a base sentence: once', r.split('pak pak Petr.').length - 1, 2);
   }
   // A marker the first merge added right next to the other side's edit (a pure insertion) does not keep
-  // the result from being the side that holds all changes (D-100 (1)): merged again, unchanged.
+  // the result from being the side that holds all changes (D-113 (1)): merged again, unchanged.
   {
     const mb = 'rychle Jana! prší rychle spí prší pak. Jana domů. čeká čeká domů Jana rychle. domů čeká čeká čeká rychle.';
     const mx = 'Jana Jana rychle Nové304. prší rychle spí prší pak. Jana domů. čeká čeká domů Jana rychle. domů čeká čeká čeká rychle.';
@@ -1495,7 +1495,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
     }
   }
   eq('#142 fuzz 500 (few words): nothing lost, no typed word twice in the visible text, no nested marker, symmetric without a conflict', [lost, twice, nested, asym], [0, 0, 0, 0]);
-  // Merged again with a side (D-100): a few cases still change with few, repeated words (measured 2 of 500; bound 5).
+  // Merged again with a side (D-113): a few cases still change with few, repeated words (measured 2 of 500; bound 5).
   console.log('  #142 fuzz: merged again changed in', changed);
   eq('#142 fuzz 500: merged again changes at most as measured', changed <= 5, true);
 }

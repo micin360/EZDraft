@@ -388,7 +388,7 @@ onDrive('dA', proj('Začátek.'));
   bus.mute('K1');
   hub.holdLosses('K1'); // K1 doesn't learn that its lock was stolen (a frozen tab)
   const r0 = await K2.store.takeOver();
-  eq('FT1: no answer -> not taken, forcing possible', [r0.ok, !r0.ok && r0.why, K2.store.canForce], [false, NO_ANSWER, true]);
+  eq('FT1: no answer -> not taken, forcing possible (the holder knows it)', [r0.ok, !r0.ok && r0.why, K2.store.canForce, K2.store.forceAware], [false, NO_ANSWER, true, true]);
   const r = await K2.store.forceTakeOver();
   const gen = (await getDoc('lockgen:drive:dK'))?.content;
   eq('FT1: forced – K2 holds the lock, a new lock generation on the device, read-only until loaded', [r.ok, hub.holder(lockName.edit('drive:dK')), K2.store.lockState, typeof gen], [true, 'K2', 'taking', 'string']);
@@ -487,6 +487,28 @@ onDrive('dA', proj('Začátek.'));
   await wait(20);
   eq('FT10: stolen between the device copy and the outbox – nothing queued, the work in a copy', [saved, (await queued('dN')).some((i) => has(i.payload as string, 'N1 rozepsáno.')), N1.store.lockNote, N1.copies.length], [false, false, 'lost', 1]);
   hub.wakeLosses('N1');
+}
+{
+  // G4 (Z2): the editing window says which lock protocol it knows – when it takes the lock, and to a window
+  // started later; an older app's window says nothing (the dialog then warns that its saves are merged).
+  const P1 = new ProjectLocks(hub.client('V1'), bus.client('V1'));
+  await P1.acquire('drive:v1');
+  await wait(20);
+  const P2 = new ProjectLocks(hub.client('V2'), bus.client('V2')); // started after: asks who edits
+  await wait(20);
+  const P3 = new ProjectLocks(hub.client('V3'), bus.client('V3'));
+  await wait(5);
+  const old = hub.client('V0'); // an older app's window: takes the lock, says "taken" without a version
+  void old.request(lockName.edit('drive:v0'), { ifAvailable: true }, () => new Promise(() => undefined));
+  bus.client('V0').post({ t: 'taken', key: 'drive:v0', req: 'V0' });
+  await wait(20);
+  eq('Z2: a window of this app is known to notice a forced take-over, an older app\'s not', [P2.holderAware('drive:v1'), P3.holderAware('drive:v1'), P3.holderAware('drive:v0'), P3.holderAware('drive:nikdo')], [true, true, false, false]);
+  const P4 = new ProjectLocks(hub.client('V4'), bus.client('V4'));
+  await P4.acquire('drive:v4'); // taken after P3 started: P3 learns it from „taken“
+  await wait(20);
+  eq('Z2: a lock taken later – known from its „taken“', P3.holderAware('drive:v4'), true);
+  P1.release('drive:v1');
+  P4.release('drive:v4');
 }
 {
   // G4 Z4: handed over, but a third window took the lock first – not "no answer" (forcing not offered);

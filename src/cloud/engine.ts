@@ -17,7 +17,7 @@
 import * as Y from 'yjs';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, normalizeProject, Project, RW_UNREADABLE, ShootingSchedule, StripItem } from '../types';
 import { textDiff } from '../revisions';
-import { writeLevelOf } from '../caps';
+import { withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
   IMG_MAP,
@@ -216,6 +216,9 @@ const noImages = (): ImageState => ({ refs: new Map(), unresolved: new Map(), re
  * The lowest app level that may write a shared document (#140: `f/rw`, a JSON integer 1…1000; missing = 1,
  * anything else = RW_UNREADABLE – a newer app's).
  */
+/** An element's type, synopsis and colour as one value (#140). */
+const metaOf = (b: Block) => `${b.type}\u0000${b.synopsis ?? ''}\u0000${b.color ?? ''}`;
+
 export function docWriteLevel(doc: Y.Doc): number {
   const v = doc.getMap<string>('f').get('rw');
   if (v === undefined) return 1;
@@ -241,6 +244,13 @@ export class SyncEngine {
   /** `mode`: how images are written (doclayout.ts) – merges always inline. */
   constructor(readonly mode: ImageMode = DEFAULT_IMAGE_MODE) {}
   private shadowText = new Map<string, string>();
+  /** Type, synopsis and colour of each element as last read or pushed (#140: `differsFromRead`). */
+  private shadowMeta = new Map<string, string>();
+  /**
+   * Nothing is written here any more (#140: a newer app writes the document): reading doesn't remove
+   * duplicated elements either – that would be a write of this session.
+   */
+  noWrites = false;
   private shadowOrder = '';
   private shadowIds = new Set<string>();
   private shadowKV = new Map<string, string>();
@@ -311,11 +321,18 @@ export class SyncEngine {
    */
   read(base: Project, commit = true): Project {
     // A peek (commit false) changes nothing: no dedupe, the synchronised state stays as it was.
-    if (commit) this.dedupe();
+    if (commit && !this.noWrites) this.dedupe();
     // Elements without an id are left out (an id made up here would differ on every device).
+    // Duplicates left in the document (read-only, nothing removed there, #140): only the first is shown.
+    const seenIds = new Set<string>();
     const blocks = this.blocks
       .toArray()
-      .filter((m) => blockId(m))
+      .filter((m) => {
+        const id = blockId(m);
+        if (!id || seenIds.has(id)) return false;
+        seenIds.add(id);
+        return true;
+      })
       .map(mapToBlock);
 
     const kv = new Map<string, string>();
@@ -407,9 +424,10 @@ export class SyncEngine {
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
         ),
         mergeConflicts,
-        // Local, never synchronised: where the project lives and its revision stamp.
+        // Local, never synchronised: where the project lives and its revision stamp – raised to the
+        // document's write level (#140), so a file saved from it keeps it.
         share: base.share,
-        rev: base.rev,
+        rev: withWriteLevel(base.rev, docWriteLevel(this.doc)),
       });
       // Inside the try: a project too large to serialise is a read error, never an uncaught one (G4 Z1).
       if (commit) entries = projectEntries(result);
@@ -422,6 +440,7 @@ export class SyncEngine {
     this.img = images;
     rotateAddresses();
     this.shadowText = new Map(blocks.map((b) => [b.id, b.text]));
+    this.shadowMeta = new Map(blocks.map((b) => [b.id, metaOf(b)]));
     this.shadowIds = new Set(blocks.map((b) => b.id));
     this.shadowOrder = blocks.map((b) => b.id).join('\n');
     // Shadow = the VALIDATED value of every entry the document has. pushData writes only what the
@@ -457,7 +476,7 @@ export class SyncEngine {
   /** Whether `p` has something the last read shared state doesn't (#140: edits not sent yet). */
   differsFromRead(p: Project): boolean {
     if (p.blocks.map((b) => b.id).join('\n') !== this.shadowOrder) return true;
-    if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text)) return true;
+    if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text || this.shadowMeta.get(b.id) !== metaOf(b))) return true;
     const cur = projectEntries(p);
     for (const [k, v] of cur) if (this.shadowKV.get(k) !== v) return true;
     for (const k of this.shadowKV.keys()) if (!cur.has(k)) return true;
@@ -507,6 +526,7 @@ export class SyncEngine {
         if (m.get('type') !== b.type) m.set('type', b.type);
         if ((m.get('synopsis') ?? '') !== (b.synopsis ?? '')) b.synopsis ? m.set('synopsis', b.synopsis) : m.delete('synopsis');
         if ((m.get('color') ?? '') !== (b.color ?? '')) b.color ? m.set('color', b.color) : m.delete('color');
+        this.shadowMeta.set(b.id, metaOf(b));
         const shadow = this.shadowText.get(b.id);
         if (shadow === undefined || shadow === b.text) continue;
         const yt = m.get('text');

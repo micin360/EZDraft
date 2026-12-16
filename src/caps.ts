@@ -25,6 +25,16 @@ export const levelOf = (p: Stamped): number => p?.rev?.lv ?? 1;
  */
 export const writeLevelOf = (p: Stamped): number => p?.rev?.rw ?? 1;
 
+/**
+ * A shared document's write level (`f/rw`, #140) taken into a project's stamp: only raised, and only up to
+ * this app's level (a higher one makes the session read-only – such a project is never saved here). So the
+ * owner's file and a guest's copy keep the level when saved, and an older app opens them read-only (D-099).
+ */
+export function withWriteLevel(rev: Project['rev'], rw: number): Project['rev'] {
+  if (rw < 2 || rw > APP_LEVEL || rw <= ((rev?.rw ?? 1) as number)) return rev;
+  return { ...(rev ?? { updatedAt: 0, version: 0 }), rw };
+}
+
 /** Written by a newer app this one must not write over (#128): opened read-only, never merged or saved into. */
 export const tooNew = (p: Stamped): boolean => writeLevelOf(p) > APP_LEVEL;
 
