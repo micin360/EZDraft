@@ -3,6 +3,8 @@
  * download) is never replaced unread – the next ones wait and are shown one by one after it is closed.
  * Another project drops them all (they belong to the previous one).
  */
+import { CANVAS_PARTS, type CanvasPart } from './caps';
+
 export interface Notice {
   text: string;
   conflicts: number;
@@ -23,11 +25,33 @@ export const sticky = (n: Notice) => n.conflicts > 0 || !!n.download || !!n.back
 /** Where the app's versions are published ("Jak aktualizovat", #127). */
 export const UPDATE_URL = 'https://github.com/micin360/EZDraft/releases';
 
-/** The message: an older app saved the project at `loc` (`drive:<id>` / `local:<path>`, D-098). */
-export function olderNoticeText(loc: string): string {
-  const where = loc.startsWith('drive:')
-    ? 'Projekt na Google Disku mezitím uložilo zařízení se starší verzí EZDraftu. Aktualizujte EZDraft i tam'
-    : 'Soubor projektu mezitím uložil EZDraft ve starší verzi (na tomto nebo jiném zařízení). Aktualizujte EZDraft';
+/** What the canvas parts are called in the message (#149). */
+const PART_NAMES: Record<CanvasPart, string> = {
+  pos: 'rozmístění kartiček na plátně',
+  type: 'typy kartiček',
+  links: 'vazby mezi kartičkami',
+  scenes: 'další scény kartiček',
+};
+
+/**
+ * The message: an older app saved the project at `loc` (`drive:<id>` / `local:<path>`, D-098). `lost`: the
+ * canvas parts this device knew and that version doesn't have (#149, D-114) – named, as they may be missing now.
+ */
+export function olderNoticeText(loc: string, lost: readonly CanvasPart[] = []): string {
+  const drive = loc.startsWith('drive:');
+  const update = drive ? 'Aktualizujte EZDraft i tam' : 'Aktualizujte EZDraft';
+  if (lost.length) {
+    const names = lost.map((p) => PART_NAMES[p]);
+    const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} a ${names[names.length - 1]}` : names[0];
+    const who = drive
+      ? 'Projekt na Google Disku mezitím uložilo zařízení se starší verzí EZDraftu'
+      : 'Soubor projektu mezitím uložil EZDraft ve starší verzi (na tomto nebo jiném zařízení)';
+    const may = lost.length === 1 && lost[0] === 'pos' ? 'může' : 'mohou';
+    return `${who}, která nezná ${list} – v projektu teď ${may} chybět. ${update}. Text scénáře se neztratí.`;
+  }
+  const where = drive
+    ? `Projekt na Google Disku mezitím uložilo zařízení se starší verzí EZDraftu. ${update}`
+    : `Soubor projektu mezitím uložil EZDraft ve starší verzi (na tomto nebo jiném zařízení). ${update}`;
   return `${where} – jinak se u konfliktů mohou druhé verze zobrazit prohozeně. Text se neztratí.`;
 }
 
@@ -60,15 +84,17 @@ export const newerCopyAsk = (name: string) =>
  * is loaded. One message per project at a time; told again after it was closed = said again (a newer save).
  */
 export class OlderPending {
-  /** Told and not closed yet. */
-  private locs = new Set<string>();
+  /** Told and not closed yet, with the canvas parts any of its told saves may have left out (#149). */
+  private locs = new Map<string, Set<CanvasPart>>();
   /** The project whose message is in the bar (shown or waiting in the queue), null = none. */
   private up: string | null = null;
   constructor(private current: () => string | null) {}
 
   /** Told for `loc`: true = show it now (its project is shown and its message isn't up already). */
-  told(loc: string): boolean {
-    this.locs.add(loc);
+  told(loc: string, lost: readonly CanvasPart[] = []): boolean {
+    const had = this.locs.get(loc) ?? new Set<CanvasPart>();
+    for (const p of lost) had.add(p);
+    this.locs.set(loc, had);
     if (loc !== this.current() || this.up === loc) return false;
     this.up = loc;
     return true;
@@ -86,7 +112,18 @@ export class OlderPending {
     return true;
   }
 
-  /** Its message closed by the user: said again only when told again. */
+  /** Whether `loc`'s message is in the bar now (shown or waiting in the queue). */
+  isUp(loc: string): boolean {
+    return this.up === loc;
+  }
+
+  /** The canvas parts to name in `loc`'s message (#149), in a fixed order; none = []. */
+  lost(loc: string): CanvasPart[] {
+    const had = this.locs.get(loc);
+    return had ? CANVAS_PARTS.filter((p) => had.has(p)) : [];
+  }
+
+  /** Its message closed by the user: said again only when told again (with that save's parts only). */
   closed(): void {
     if (this.up) this.locs.delete(this.up);
     this.up = null;
@@ -111,6 +148,21 @@ export class NoticeQueue {
   close(): Notice | null {
     this.shown = this.waiting.shift() ?? null;
     return this.shown;
+  }
+
+  /**
+   * The text of the message `pick` finds (shown or waiting) replaced – a later save told more (#149).
+   * 'shown' = the bar shows it now (its text is to be set there too), 'waiting', or null = none such.
+   */
+  retext(pick: (n: Notice) => boolean, text: string): 'shown' | 'waiting' | null {
+    if (this.shown && pick(this.shown)) {
+      this.shown = { ...this.shown, text };
+      return 'shown';
+    }
+    const i = this.waiting.findIndex(pick);
+    if (i < 0) return null;
+    this.waiting[i] = { ...this.waiting[i], text };
+    return 'waiting';
   }
 
   /** Another project: nothing shown, nothing waiting. */

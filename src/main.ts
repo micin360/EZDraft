@@ -450,9 +450,15 @@ function showNotice(text: string, conflicts: number, copies = 0, download?: Noti
 }
 /** An older app saved a project (#127, D-098): said when that project is the one shown. */
 const olderPending = new OlderPending(() => store.locKey);
-const showOlder = (loc: string) => showNotice(olderNoticeText(loc), 0, 0, undefined, undefined, false, true);
-onOlderVersionSaved((loc) => {
-  if (olderPending.told(loc)) showOlder(loc);
+const showOlder = (loc: string) => showNotice(olderNoticeText(loc, olderPending.lost(loc)), 0, 0, undefined, undefined, false, true);
+onOlderVersionSaved((loc, lost) => {
+  // The canvas parts that save may have left out are named (#149) – also when its message is up already.
+  const had = olderPending.lost(loc).length;
+  if (olderPending.told(loc, lost)) showOlder(loc);
+  else if (olderPending.isUp(loc) && olderPending.lost(loc).length > had) {
+    // The only message with „Jak aktualizovat“ is this one (one per project at a time).
+    if (notices.retext((n) => !!n.update, olderNoticeText(loc, olderPending.lost(loc))) === 'shown') $('#notice-text').textContent = notices.shown!.text;
+  }
 });
 function renderNotice(n: Notice) {
   clearTimeout(noticeTimer);
@@ -475,7 +481,8 @@ function renderNotice(n: Notice) {
   show.classList.toggle('primary', !n.download && !n.backup);
   $('#notice').hidden = false;
   // Set after showing it, so screen readers announce it.
-  requestAnimationFrame(() => ($('#notice-text').textContent = n.text));
+  // (Its text possibly replaced meanwhile – a later save told more, #149.)
+  requestAnimationFrame(() => ($('#notice-text').textContent = notices.shown?.text ?? n.text));
   if (!sticky(n)) noticeTimer = window.setTimeout(hideNotice, 8000);
 }
 function hideNotice() {

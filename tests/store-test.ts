@@ -5303,7 +5303,8 @@ eq('no network request was made', network, 0);
 // told (Drive delivery, opening a local file); narrow markers only when both sides are at level 2.
 {
   const told: string[] = [];
-  const off = onOlderVersionSaved((loc) => told.push(loc));
+  const lostTold: string[][] = [];
+  const off = onOlderVersionSaved((loc, lost) => (told.push(loc), lostTold.push(lost)));
   // Told after the step that found it (never under a file's lock).
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const stamped = (text: string, version: number, lv?: number) => {
@@ -5327,7 +5328,7 @@ eq('no network request was made', network, 0);
     await syncQueue.discard('drive-save', id);
     await tick();
     const up = uploads.length ? (JSON.parse(uploads[uploads.length - 1]) as Project) : null;
-    return { text: up?.blocks[0].text, lv: up?.rev?.lv ?? null };
+    return { text: up?.blocks[0].text, lv: up?.rev?.lv ?? null, links: up?.beatBoard.canvas?.links, scenes: up?.beatBoard.canvas?.scenes };
   };
   const b = stamped('Dé jde ven.', 5, 2);
   const mine = stamped('Gé hraje. Dé jde ven.', 6, 2);
@@ -5375,7 +5376,7 @@ eq('no network request was made', network, 0);
   eq('D-098 local: a file an older app made -> not told', told, []);
   // A save writes this app's level.
   await userEdits('Nová věta.');
-  eq('D-098: a save writes the level', [open.rev?.lv, (JSON.parse(files.get(path2)!) as Project).rev?.lv], [2, 2]);
+  eq('D-098: a save writes the level', [open.rev?.lv, (JSON.parse(files.get(path2)!) as Project).rev?.lv], [3, 3]);
   store.set({ kind: 'memory' }, 'Bez názvu');
   // The same older version found again (a merge that did not finish, a read-only window): told once.
   told.length = 0;
@@ -5397,6 +5398,45 @@ eq('no network request was made', network, 0);
   await dOpen('dLvP', stamped('Dé jde ven.', 6, 2)).openDrive('dLvP').catch(() => undefined);
   await tick();
   eq('D-098 Drive open: both at level 2 -> not told', told, ['drive:dLvO']);
+  // #149 (D-114): an older app (level 2, before the causal links and further scenes) saved a project whose
+  // base had them – told with the parts named; this device's own unsent edits merged keep them.
+  {
+    const withCanvas = (text: string, version: number, lv: number, parts: boolean) => {
+      const p = JSON.parse(stamped(text, version, lv)) as Project;
+      p.beatBoard.beats.push({ id: 'k1', title: 'K1', text: '', color: '', laneId: 'lane1', start: 1, length: 4, comments: [] }, { id: 'k2', title: 'K2', text: '', color: '', laneId: 'lane1', start: 6, length: 4, comments: [] });
+      const raw = JSON.parse(JSON.stringify(p)) as { beatBoard: { canvas: Record<string, unknown> } };
+      raw.beatBoard.canvas = parts ? { pos: {}, type: {}, links: { e1: { f: 'k1', t: 'k2' } }, scenes: { k1: ['s9'] } } : { pos: {}, type: {} };
+      return JSON.stringify(raw);
+    };
+    told.length = 0;
+    lostTold.length = 0;
+    const r = await deliver('dLv149', withCanvas('Dé jde ven.', 5, 3, true), withCanvas('Há spí. Dé jde ven.', 6, 2, false), withCanvas('Gé hraje. Dé jde ven.', 6, 3, true));
+    eq('#149 Drive: a level-2 save without links / scenes -> told, both named', [told, lostTold], [['drive:dLv149'], [['links', 'scenes']]]);
+    eq('#149 Drive: own unsent edits merged -> links and further scenes kept, uploaded at the lower level', [r.links, r.scenes, r.lv], [{ e1: { f: 'k1', t: 'k2' } }, { k1: ['s9'] }, 2]);
+    told.length = 0;
+    lostTold.length = 0;
+    await deliver('dLv149b', withCanvas('Dé jde ven.', 5, 3, true), withCanvas('Há spí. Dé jde ven.', 6, 2, true), withCanvas('Gé hraje. Dé jde ven.', 6, 3, true));
+    eq('#149 Drive: a level-2 save that has them (a build that knows them) -> not told (A)', [told, lostTold], [[], []]);
+    // G4 C2: a merge with the older version got its lower level (2) – that app's next save is told still.
+    await deliver('dLv149c', withCanvas('Dé jde ven.', 5, 2, true), withCanvas('Há spí. Dé jde ven.', 6, 2, false), withCanvas('Gé hraje. Dé jde ven.', 6, 3, true));
+    eq('#149 Drive: base at level 2 with links, a save without them -> told, named', [told, lostTold], [['drive:dLv149c'], [['links', 'scenes']]]);
+    // An older version brought back (lower revision) without them: not a later save, not told.
+    told.length = 0;
+    lostTold.length = 0;
+    await deliver('dLv149d', withCanvas('Dé jde ven.', 5, 3, true), withCanvas('Há spí. Dé jde ven.', 4, 2, false), withCanvas('Gé hraje. Dé jde ven.', 6, 3, true));
+    eq('#149 Drive: an older revision without them -> not told', told, []);
+    // Opening a local file a build without them saved since this device read it: told, the file untouched.
+    const p149 = pathOf('Lv149');
+    writeFile(p149, withCanvas('Dé jde ven.', 5, 3, true));
+    await openFromPath(p149);
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    const older149 = withCanvas('Dé jde ven. Há spí.', 6, 2, false);
+    writeFile(p149, older149);
+    await openFromPath(p149);
+    await tick();
+    eq('#149 local: opened after a save without links / scenes -> told, named; the file as it was', [told, lostTold, files.get(p149) === older149], [[`local:${p149.replace(/\/[^/]*$/, '')}/Lv149.aidraft.json`], [['links', 'scenes']], true]);
+    store.set({ kind: 'memory' }, 'Bez názvu');
+  }
   // Saving a local file an older app wrote since (G4): told once; the merged file without a level.
   // Another window of this app merging that version and writing the result: that window tells it, this
   // one doesn't again (its write is no older app's).
@@ -5438,7 +5478,7 @@ eq('no network request was made', network, 0);
   // Save as (a new local file): stamped with this app's level.
   open = JSON.parse(stamped('Uložit jako.', 3)) as Project;
   await store.createLocal('LvNovy');
-  eq('D-098: save as writes the level', [(JSON.parse(files.get(pathOf('LvNovy'))!) as Project).rev?.lv, open.rev?.lv], [2, 2]);
+  eq('D-098: save as writes the level', [(JSON.parse(files.get(pathOf('LvNovy'))!) as Project).rev?.lv, open.rev?.lv], [3, 3]);
   store.set({ kind: 'memory' }, 'Bez názvu');
   off();
 }
@@ -5456,7 +5496,7 @@ eq('no network request was made', network, 0);
   h.saveConflictCopy = async (p) => (copies.push(JSON.stringify(p)), { name: 'Nov (konflikt)', content: JSON.stringify(p) });
   /** A newer app's version: a field and an element type this app doesn't know. */
   const newerJson = (text: string, version = 9) =>
-    JSON.stringify({ ...newProject([{ id: 'n1', type: 'action', text }, { id: 'n2', type: 'novytyp' as never, text: 'Nový prvek.' }]), future: { x: 1 }, rev: { updatedAt: version, version, lv: 3, rw: 3 } });
+    JSON.stringify({ ...newProject([{ id: 'n1', type: 'action', text }, { id: 'n2', type: 'novytyp' as never, text: 'Nový prvek.' }]), future: { x: 1 }, rev: { updatedAt: version, version, lv: 4, rw: 4 } });
   const ownJson = (text: string, version = 1) => JSON.stringify({ ...projectNamed('Nov', text), rev: { updatedAt: version, version, lv: 2 } });
   const reset = () => {
     store.set({ kind: 'memory' }, 'Bez názvu');
@@ -5520,7 +5560,7 @@ eq('no network request was made', network, 0);
   store.pickFolder = realPick;
   const copy = files.get(pathOf('Nov1 (kopie)')) ?? '';
   const cp = JSON.parse(copy || '{}') as Project & { future?: unknown };
-  eq('#128 Save as: own copy, original untouched, editable', [cp.rev?.rw ?? null, cp.rev?.lv, 'future' in cp, cp.blocks?.map((b) => b.text), files.get(p1) === N1, store.newer, open.rev?.rw ?? null], [null, 2, false, ['Novější text.'], true, null, null]);
+  eq('#128 Save as: own copy, original untouched, editable', [cp.rev?.rw ?? null, cp.rev?.lv, 'future' in cp, cp.blocks?.map((b) => b.text), files.get(p1) === N1, store.newer, open.rev?.rw ?? null], [null, 3, false, ['Novější text.'], true, null, null]);
   reset();
 
   // Drive delivery: a newer app's version on Drive, as the base, or queued -> refused (the snapshot waits),
@@ -5569,7 +5609,7 @@ eq('no network request was made', network, 0);
   const seen5: [string, number | undefined][] = [];
   (s2 as unknown as { host: { newerSeen?: (k: string, rw?: number) => void } }).host.newerSeen = (k, rw) => void seen5.push([k, rw]);
   await s2.openDrive('dN5', '', undefined, load);
-  eq('#144: own work over a newer version on Drive -> the start page told, with its write level', seen5, [['drive:dN5', 3]]);
+  eq('#144: own work over a newer version on Drive -> the start page told, with its write level', seen5, [['drive:dN5', 4]]);
   eq('#128 Drive open: own unsent work over a newer version -> that work shown, read-only, still queued, base untouched', [shownD.blocks.map((b) => b.text).includes('Báze. Moje.'), s2.newer, s2.readOnly, (await outbox('dN5')).includes(mineD), (await getDoc('base:drive:uT:dN5'))?.content === base], [true, 'found', true, true, true]);
   s2.set({ kind: 'memory' }, 'x');
   await syncQueue.discard('drive-save', 'dN5');
@@ -5581,7 +5621,7 @@ eq('no network request was made', network, 0);
     { create: async () => { throw new Error('offline'); } } as never,
   );
   const failed = await sFail.saveAsDrive().then(() => 'saved', () => 'failed');
-  eq('#128 G4: Save as failed -> still read-only, the stamp unchanged', [failed, sFail.newer, shownD.rev?.rw], ['failed', 'opened', 3]);
+  eq('#128 G4: Save as failed -> still read-only, the stamp unchanged', [failed, sFail.newer, shownD.rev?.rw], ['failed', 'opened', 4]);
 
   // G4: writeLocal's other branches – a newer app's file is never written over:
   // the same text, only what this app can't read differs (nothing to merge) …
@@ -5589,7 +5629,7 @@ eq('no network request was made', network, 0);
   writeFile(p4, ownJson('Stejný text.'));
   reset();
   await openFromPath(p4);
-  const same = JSON.stringify({ ...(JSON.parse(ownJson('Stejný text.', 9)) as object), future: { x: 1 }, rev: { updatedAt: 9, version: 9, lv: 3, rw: 3 } });
+  const same = JSON.stringify({ ...(JSON.parse(ownJson('Stejný text.', 9)) as object), future: { x: 1 }, rev: { updatedAt: 9, version: 9, lv: 4, rw: 4 } });
   writeFile(p4, same);
   copies.length = 0;
   store.changed();

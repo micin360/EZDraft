@@ -70,6 +70,42 @@ eq('stays: conflicts or a file to download; else not', [sticky(plain('a')), stic
   cur = null;
   eq('#127: a project not saved anywhere: nothing', [p.loaded(null), p.told('drive:z')], [false, false]);
 }
+// #149 (D-114): the canvas parts an older app may have left out are named; the message says what may be missing.
+{
+  eq('#149: Drive – the parts named, update there',
+    olderNoticeText('drive:d1', ['links', 'scenes']),
+    'Projekt na Google Disku mezitím uložilo zařízení se starší verzí EZDraftu, která nezná vazby mezi kartičkami a další scény kartiček – v projektu teď mohou chybět. Aktualizujte EZDraft i tam. Text scénáře se neztratí.');
+  eq('#149: file – three parts listed with commas and „a“',
+    olderNoticeText('local:C:/P/a.aidraft.json', ['type', 'links', 'scenes']),
+    'Soubor projektu mezitím uložil EZDraft ve starší verzi (na tomto nebo jiném zařízení), která nezná typy kartiček, vazby mezi kartičkami a další scény kartiček – v projektu teď mohou chybět. Aktualizujte EZDraft. Text scénáře se neztratí.');
+  eq('#149: one singular part', olderNoticeText('drive:d1', ['pos']).includes('nezná rozmístění kartiček na plátně – v projektu teď může chybět.'), true);
+  eq('#149: one plural part', olderNoticeText('drive:d1', ['links']).includes('nezná vazby mezi kartičkami – v projektu teď mohou chybět.'), true);
+  eq('#149: all four parts', olderNoticeText('drive:d1', ['pos', 'type', 'links', 'scenes']).includes('nezná rozmístění kartiček na plátně, typy kartiček, vazby mezi kartičkami a další scény kartiček – v projektu teď mohou chybět.'), true);
+  eq('#149: none lost = the message of #127', olderNoticeText('drive:d1', []), olderNoticeText('drive:d1'));
+  let cur: string | null = 'local:x';
+  const p = new OlderPending(() => cur);
+  eq('#149: no parts told -> none', [p.told('local:x'), p.lost('local:x'), p.lost('local:never')], [true, [], []]);
+  p.told('local:x', ['scenes']);
+  p.told('local:x', ['links', 'scenes']);
+  eq('#149: parts of every told save, in a fixed order', p.lost('local:x'), ['links', 'scenes']);
+  p.closed();
+  eq('#149: closed -> forgotten; told again = that save\'s parts only', [p.lost('local:x'), p.told('local:x', ['pos']), p.lost('local:x')], [[], true, ['pos']]);
+  cur = 'local:y';
+  eq('#149: told for a project not shown: waits', p.told('local:z', ['links']), false);
+  // A later save told while the message is up: its text replaced where it is (shown or waiting).
+  const q = new NoticeQueue();
+  const up = (loc: string) => ({ text: olderNoticeText(loc, p.lost(loc)), conflicts: 0, copies: 0, update: true });
+  cur = 'local:u';
+  eq('#149: told without parts -> shown, the message of #127', [p.told('local:u', []), q.offer(up('local:u')), q.shown?.text], [true, 'show', olderNoticeText('local:u')]);
+  eq('#149: told again with parts -> not shown twice, but up', [p.told('local:u', ['links']), p.isUp('local:u'), p.isUp('local:x')], [false, true, false]);
+  eq('#149: the shown text replaced', [q.retext((n) => !!n.update, olderNoticeText('local:u', p.lost('local:u'))), q.shown?.text.includes('vazby mezi kartičkami')], ['shown', true]);
+  q.drop();
+  q.offer(withConflicts('k'));
+  q.offer(up('local:u'));
+  eq('#149: a waiting one replaced; none = null', [q.retext((n) => !!n.update, 'nový'), q.close()?.text, new NoticeQueue().retext(() => true, 'x')], ['waiting', 'nový', null]);
+  p.closed();
+  eq('#149: a waiting project keeps its parts until loaded', [p.lost('local:z'), p.loaded('local:z'), p.lost('local:z')], [['links'], true, ['links']]);
+}
 // #128: the bar of a newer app's project – what can be done, where the own work is, update.
 {
   const opened = newerBannerText('opened', 'local');
