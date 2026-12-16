@@ -28,7 +28,7 @@ import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
-import { beatsOfScene } from './beatscenes';
+import { beatsOfScene, scenesOfBeat } from './beatscenes';
 import type { CanvasLockInfo } from './canvasview';
 import { Stripboard } from './stripboard';
 import { openScheduleExport } from './schedulereport';
@@ -188,7 +188,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
   change: () => {
     setDirty(true);
     scheduleAutosave();
-    sidebar.refresh();
+    refreshSceneCards();
   },
   openScene: (id) => {
     if (!state.split) showView('editor');
@@ -208,6 +208,16 @@ const beatBoard = new BeatBoard($('#beat-view'), {
     return id;
   },
 }, $('#ctx-beats'));
+
+/** The panel of scenes shows the cards of each scene (D-112): re-rendered only when that changes. */
+let sceneCardsSig = '';
+function refreshSceneCards() {
+  const b = state.project.beatBoard;
+  const sig = JSON.stringify(b.beats.map((x) => [x.id, x.title, x.start, x.laneId, scenesOfBeat(b, x)]).filter((x) => (x[4] as string[]).length));
+  if (sig === sceneCardsSig) return;
+  sceneCardsSig = sig;
+  sidebar.refresh();
+}
 
 const scriptNotes = new ScriptNotes({
   editor,

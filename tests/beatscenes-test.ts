@@ -13,7 +13,7 @@ import {
 import { deleteBeats, newBeat, setCardTypes } from '../src/story';
 import { BeatBoardData, cleanSceneList, emptyBoard, newProject, normalizeProject, Project, SCENE_LIST_MAX } from '../src/types';
 import type { SceneInfo } from '../src/scenes';
-import { applyEntries, boardEntries, BoardHistory } from '../src/boardhistory';
+import { applyEntries, boardEntries, BoardHistory, canvasKey } from '../src/boardhistory';
 import { SyncEngine, LOCAL_ORIGIN, REMOTE_ORIGIN } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 
@@ -92,7 +92,12 @@ const beatOf = (b: BeatBoardData, id: string) => b.beats.find((x) => x.id === id
   const scenes = [scene('s1', '1', 0), scene('s2', '2', 1), scene('s3', '3', 2)];
   addMoreScene(b, C, 's2'); // a note card covers s2 (its main scene)
   const cov = coverage(b, scenes);
-  eq('coverage: "scene" cards without an existing scene (deleted scene counts as none), notes left out', cov.cards.map((x) => x.id), [A, B]);
+  eq('coverage: "scene" cards without an existing scene (deleted scene counts as none)', cov.cards.map((x) => x.id), [A, B]);
+  const D = newBeat(b, 'lane1', 3, { title: 'D' }).id;
+  const E = newBeat(b, 'lane1', 4, { title: 'E' }).id;
+  setCardTypes(b, [D], 'note');
+  setCardTypes(b, [E], 'turn');
+  eq('coverage: notes and turns without a scene are left out', coverage(b, scenes).cards.map((x) => x.id), [A, B]);
   eq('coverage: scenes without a card', cov.scenes.map((s) => s.id), ['s1', 's3']);
   addMoreScene(b, B, 's3');
   eq('coverage: a further scene that exists covers the card and the scene', [coverage(b, scenes).cards.map((x) => x.id), coverage(b, scenes).scenes.map((s) => s.id)], [[A], ['s1']]);
@@ -217,6 +222,24 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bscn').keys()].sort();
   let writes = 0;
   c.doc.on('update', () => writes++);
   c.pushData(r3);
+  // Broken entries from a collaborator: skipped when read, never rewritten or deleted by a push.
+  const d = new SyncEngine();
+  const p2 = project();
+  d.seed(p2);
+  const [A2, B2] = p2.beatBoard.beats.map((x) => x.id);
+  const bm = d.doc.getMap<string>('bscn');
+  d.doc.transact(() => {
+    bm.set(A2, '{"s":"x"}');
+    bm.set(B2, '{"s":[1,""]}');
+    bm.set('nojson', 'nope');
+    bm.set('__proto__', '{"s":["s1"]}');
+  });
+  const before2 = JSON.stringify([...bm.entries()].sort());
+  const r4 = d.read(clone(p2));
+  let w2 = 0;
+  d.doc.on('update', () => w2++);
+  d.pushData(r4);
+  eq('sync: broken entries skipped locally, a push leaves them as they are', [r4.beatBoard.canvas.scenes, w2, JSON.stringify([...bm.entries()].sort()) === before2], [{}, 0, true]);
   eq('sync: an entry over the limit is read cut, a push leaves it unchanged', [r3.beatBoard.canvas.scenes![A1].length, writes, c.doc.getMap('bscn').get(A1) === long], [50, 0, true]);
 }
 
@@ -241,7 +264,8 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bscn').keys()].sort();
   h.undo(b);
   eq('history: undoing the deletion brings the card and its scenes back', [b.beats.some((x) => x.id === A), b.canvas.scenes![A]], [true, ['s2']]);
   // The canvas locked (D-090 (4)): a change of the scenes is refused, deleting a card stays undoable.
-  const frozen = (key: string) => /^(pos|type|link|scn):/.test(key);
+  const frozen = canvasKey; // what the Beat Board uses while the canvas is locked
+  eq('locked canvas: positions, types, links and scenes frozen; cards not', ['pos:a', 'type:a', 'link:a', 'scn:a', 'beat:a', 'img:a'].map(frozen), [true, true, true, true, false, false]);
   change(() => addMoreScene(b, A, 's3'));
   eq('history: a change of the scenes is refused on the locked canvas', h.undo(b, frozen)?.refused, true);
   h.undo(b);
@@ -253,6 +277,19 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bscn').keys()].sort();
   b.beats = b.beats.filter((x) => x.id !== A);
   h.undo(b);
   eq('history: scenes of a card deleted meanwhile are not put back', A in b.canvas.scenes!, false);
+  // Undoing a card's creation is blocked when a colleague gave it scenes meanwhile (their work stays).
+  {
+    const { b: q } = board();
+    const hq = new BoardHistory(100);
+    hq.reset(boardEntries(q));
+    hq.record('');
+    const N = newBeat(q, 'lane1', 2, { title: 'N' }).id;
+    hq.commit(boardEntries(q));
+    q.canvas.scenes = { [N]: ['s2'] }; // the colleague's change
+    hq.external(boardEntries(q), false);
+    hq.undo(q);
+    eq('history: a card the colleague gave scenes meanwhile is not removed by undo', [q.beats.some((x) => x.id === N), q.canvas.scenes![N]], [true, ['s2']]);
+  }
   // applyEntries
   applyEntries(b, new Map([[`scn:${B}`, JSON.stringify(['s4'])], ['scn:__proto__', JSON.stringify(['s9'])], ['scn:ghost', JSON.stringify(['s9'])]]));
   eq('applyEntries: written for an existing card only, prototype key ignored', b.canvas.scenes, { [B]: ['s4'] });

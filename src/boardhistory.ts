@@ -117,6 +117,11 @@ export function applyEntries(b: BeatBoardData, set: Change): void {
   }
 }
 
+/** History entries of the canvas (positions, types, links, further scenes): frozen while it is locked (D-090 (4)). */
+export function canvasKey(k: string): boolean {
+  return /^(pos|type|link|scn):/.test(k);
+}
+
 export interface UndoResult {
   /** Entries put back. */
   applied: number;

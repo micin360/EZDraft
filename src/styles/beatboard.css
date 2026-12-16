@@ -435,6 +435,10 @@
   background: var(--c);
 }
 .ab-scene {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 0 5px;
   border-radius: 4px;
   font: 700 11px 'Courier Prime', 'Courier New', monospace;

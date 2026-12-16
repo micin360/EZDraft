@@ -24,7 +24,7 @@ import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
 import { attachPinch } from './contentzoom';
-import { BoardHistory, boardEntries } from './boardhistory';
+import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
 import { addMoreScene, coverage, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat } from './beatscenes';
 import { addLink, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
 import {
@@ -310,7 +310,7 @@ export class BeatBoard {
 
   /** Entries of the canvas (positions, types, links): frozen while it is locked. */
   private frozen(): ((key: string) => boolean) | undefined {
-    return this.canvasLock ? (k) => k.startsWith('pos:') || k.startsWith('type:') || k.startsWith('link:') || k.startsWith('scn:') : undefined;
+    return this.canvasLock ? canvasKey : undefined;
   }
 
   /** The data was replaced by collaborators' changes. */
@@ -1587,21 +1587,27 @@ export class BeatBoard {
     }
     if (!ro) {
       const have = new Set(scenesOfBeat(this.data, b));
+      // A choice and a button (as for links): arrow keys on a closed select fire `change` on Windows.
+      const pick = h('div', 'bb-link-add');
       const add = h('select', 'bb-field');
-      add.setAttribute('aria-label', 'Přidat další scénu ke kartičce');
-      add.append(new Option('+ Další scéna…', ''));
+      add.setAttribute('aria-label', 'Další scéna ke kartičce');
+      add.append(new Option('— vyberte scénu —', ''));
       for (const s of this.ctx.scenes) if (!have.has(s.id)) add.append(new Option(`${s.label}. ${s.heading}`, s.id));
+      const ok = btn('btn small-btn', '+ Další scéna');
       const full = more.length >= SCENE_LIST_MAX;
-      add.disabled = locked || full || add.options.length <= 1;
-      if (locked) add.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
-      else if (full) add.title = `Kartička může mít nejvýš ${SCENE_LIST_MAX} dalších scén.`;
-      add.addEventListener('change', () => {
+      add.disabled = ok.disabled = locked || full || add.options.length <= 1;
+      if (locked) ok.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+      else if (full) ok.title = `Kartička může mít nejvýš ${SCENE_LIST_MAX} dalších scén.`;
+      ok.addEventListener('click', () => {
         const id = add.value;
-        if (!id) return;
+        if (!id) return add.focus();
         this.editLinks(() => addMoreScene(this.data, beatId, id));
-        this.inspector.querySelector<HTMLElement>('.bb-more-scenes select')?.focus();
+        // Focus stays in the row: the choice, or (no scene left to add) the last scene's „Odebrat“.
+        const row = this.inspector.querySelector<HTMLElement>('.bb-more-scenes');
+        (row?.querySelector<HTMLElement>('select:not(:disabled)') ?? row?.querySelector<HTMLElement>('.bb-scene-item:last-child button:last-child') ?? null)?.focus();
       });
-      row.append(add);
+      pick.append(add, ok);
+      row.append(pick);
     }
     return row;
   }
