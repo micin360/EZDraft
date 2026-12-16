@@ -540,6 +540,18 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   eq('B17b zámky odmítnuty: zápis do jediného klíče', [await A.b.write(bk('A')), Object.keys(ls.snapshot())], ['ok', [LEGACY_KEY]]);
 }
 
+{
+  // #66: Web Locks refuse the window, the single key holds work – restored at startup (as without Web Locks),
+  // never overwritten unseen by the first write.
+  const legacy = JSON.stringify(bk('Práce', drive('dX'), { pending: true }));
+  const { ls, win } = device({ [LEGACY_KEY]: legacy });
+  const A = win('a', undefined, {
+    wrap: (l) => ({ request: () => Promise.reject(new Error('refused')), query: l.query.bind(l) }),
+  });
+  const t = await A.b.start();
+  eq('B17c zámky odmítnuty, jediný klíč s prací: start ho vrátí jako vlastní, nic nezměněno', [JSON.stringify(t?.data) === legacy, t?.own, A.b.supported, ls.getItem(LEGACY_KEY) === legacy], [true, true, false, true]);
+}
+
 // ------------------------------------------------------------------ B18 – own backup could not be opened after a reload
 {
   const { ls, locks, win } = device();

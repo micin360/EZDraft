@@ -443,8 +443,11 @@ export class WindowBackups {
       }
     }
     if (!this.slot && !(await this.fresh())) {
+      // Web Locks refuse this window: the single key as before – what it holds is restored, never
+      // overwritten unseen by the first write (#66).
       this.failed = true;
-      return null;
+      const data = parseBackup(this.get(LEGACY_KEY));
+      return data ? { info: describe(LEGACY_ID, data), data, own: true, adopt: () => undefined, abandon: () => undefined } : null;
     }
     // A reload of a window that continued in the old single key (no room for its copy – #103 – or a build
     // before it): its own work, recent or not. The page before may still hold the lock for a moment; a
