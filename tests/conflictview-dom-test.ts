@@ -1,0 +1,184 @@
+// The conflict panel in a DOM (#125, D-108): a project copy kept on this device (download in two
+// steps, open), an image's previews (enlarge with aria-pressed), discarding a kept image version
+// (confirmed, the focus kept in place), a deleted record taken back („Vrátit“). The real ConflictPanel
+// with a fake host. The app's modules are imported after the DOM is installed (never reordered before it).
+import { focused, holdLongTimers, settle } from './dom-setup';
+import { resolveObjectURL } from 'node:buffer';
+import type { ConflictPanelHost, DevicePanelHost } from '../src/conflictview';
+import type { DeleteResult, DeviceCopy } from '../src/local/devicecopies';
+import type { MergeConflict } from '../src/types';
+const { ConflictPanel, UNDO_DELETE_MS } = await import('../src/conflictview');
+const { ANCHOR_MS } = await import('../src/fileio');
+const { newProject } = await import('../src/types');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const PNG2 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+const AT = '2026-12-01T10:00:00.000Z';
+const timers = holdLongTimers(5000);
+
+const copyRec: MergeConflict = { id: 'mcCopy', state: 'open', kind: 'copy', copy: { file: 'Film (konflikt)', src: 'drive' }, at: AT };
+const imgRec: MergeConflict = { id: 'mcImg', state: 'resolved', kind: 'image', place: { col: 'beats', item: 'k1', field: 'image' }, kept: PNG, onDevice: true, at: AT, res: { how: 'kept' } };
+const p = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }]);
+p.mergeConflicts = [copyRec, imgRec];
+
+const row = (over: Partial<DeviceCopy>): DeviceCopy => ({ kind: 'project', title: 'Film', at: Date.parse(AT), size: 2048, owners: null, key: 'k', updatedAt: 1, ...over });
+let rows = new Map<string, DeviceCopy[]>([
+  ['mcCopy', [row({ kind: 'project', key: 'ccopy:~:local:abc', rec: 'mcCopy' })]],
+  ['mcImg', [row({ kind: 'image', key: 'cimg:mcImg:h1', rec: 'mcImg', size: 70 })]],
+]);
+const calls: string[] = [];
+const contents: Record<string, string> = { 'ccopy:~:local:abc': '{"blocks":[]}', 'cimg:mcImg:h1': PNG2 };
+let confirmAnswer = true;
+const device: DevicePanelHost = {
+  copies: async (ids) => {
+    calls.push(`copies ${ids.join(',')}`);
+    return new Map([...rows].filter(([k]) => ids.includes(k)));
+  },
+  read: async (key) => contents[key] ?? null,
+  remove: async (key, at): Promise<DeleteResult> => {
+    calls.push(`remove ${key} ${at}`);
+    rows = new Map([...rows].map(([k, v]) => [k, v.filter((d) => d.key !== key)]));
+    return 'deleted';
+  },
+  openCopy: async (key) => {
+    calls.push(`open ${key}`);
+    return null;
+  },
+  useOther: async () => null,
+};
+const panelEl = document.createElement('aside');
+document.body.append(panelEl);
+const host: ConflictPanelHost = {
+  panel: panelEl,
+  project: () => p,
+  goTo: () => undefined,
+  resolve: () => null,
+  removeMarker: () => null,
+  bulk: (ids, action) => {
+    calls.push(`bulk ${action} ${ids.join(',')}`);
+    if (action === 'delete') p.mergeConflicts = p.mergeConflicts!.filter((c) => !ids.includes(c.id));
+    return { done: ids.length, failed: 0 };
+  },
+  confirm: async (m) => {
+    calls.push(`confirm ${m.slice(0, 30)}`);
+    return confirmAnswer;
+  },
+  showPanel: () => undefined,
+  count: () => undefined,
+  readOnly: () => false,
+  device,
+};
+
+const panel = new ConflictPanel(host);
+panel.open(true, 'all');
+await settle();
+const item = (id: string) => panelEl.querySelector<HTMLElement>(`li[data-id="${id}"]`)!;
+const buttons = (el: Element) => [...el.querySelectorAll<HTMLElement>('button, a')].map((b) => b.textContent!.trim());
+
+// ---- the project copy's card
+{
+  const li = item('mcCopy');
+  eq('copy: kept in this browser, said in the card', li.querySelector('.cf-note')?.textContent, 'Kopie je uložená v tomto prohlížeči (ne jako soubor). Stáhněte si ji, nebo ji otevřete.');
+  eq('copy: the place button (kind, place)', [li.querySelector('.cf-go .cf-kind')?.textContent, li.querySelector('.cf-go .cf-place')?.textContent], ['Kopie', 'Konfliktní kopie projektu „Film (konflikt)“']);
+  eq('copy: its actions (open record: mark resolved; device: download, open)', buttons(li).slice(1), ['Označit jako vyřešené', 'Stáhnout kopii', 'Otevřít kopii']);
+  const dl = [...li.querySelectorAll<HTMLButtonElement>('.cf-device button')];
+  eq('copy: the device buttons name their place', dl.map((b) => b.getAttribute('aria-label')), ['Stáhnout kopii – Konfliktní kopie projektu „Film (konflikt)“', 'Otevřít kopii – Konfliktní kopie projektu „Film (konflikt)“']);
+  dl[1].click();
+  await settle();
+  eq('copy: „Otevřít kopii“ asks the host for that row', calls.filter((c) => c.startsWith('open')), ['open ccopy:~:local:abc']);
+
+  // Download in two steps: the button becomes a link „Uložit soubor“ (focused), said in the card.
+  dl[0].click();
+  await settle();
+  const a = li.querySelector<HTMLAnchorElement>('.cf-device a');
+  eq('download step 1: the button replaced by a link to the file', [!!a, li.querySelector('.cf-device button')?.textContent, a?.getAttribute('download'), a?.textContent], [true, 'Otevřít kopii', 'Film.aidraft.json', 'Uložit soubor (13 B)']);
+  eq('… the file is the kept copy', await resolveObjectURL(a!.href)?.text(), '{"blocks":[]}');
+  eq('… the link has the focus', focused().startsWith('a.btn "Uložit soubor'), true);
+  eq('… said in the card (role status)', [li.querySelector('.cf-dev-msg')?.textContent, li.querySelector('.cf-dev-msg')?.getAttribute('role')], ['Soubor je připravený. Klikněte na Uložit soubor.', 'status']);
+  eq('… the link expires after ANCHOR_MS (a held timer)', timers.held().includes(ANCHOR_MS), true);
+  timers.runHeld();
+  const back = li.querySelector<HTMLButtonElement>('.cf-device button');
+  eq('expired: the button is back, focused, said', [li.querySelector('.cf-device a'), back?.textContent, focused(), li.querySelector('.cf-dev-msg')?.textContent], [null, 'Stáhnout kopii', 'button.btn "Stáhnout kopii"', 'Odkaz na soubor vypršel – připravte ho znovu tlačítkem Stáhnout.']);
+}
+
+// ---- an image's previews: enlarged on a click, aria-pressed says so
+{
+  const li = item('mcImg');
+  const zooms = [...li.querySelectorAll<HTMLButtonElement>('.cf-zoom')];
+  eq('image: the other version (kept on this device) has a preview (mine: the card is gone)', [zooms.length, li.querySelector('.cf-mine .cf-img-missing')?.textContent], [1, '(kartička už v projektu není)']);
+  const z = zooms[0];
+  eq('zoom: not pressed, labelled with the action and the image', [z.getAttribute('aria-pressed'), z.getAttribute('aria-label')], ['false', 'Zvětšit: Druhá verze obrázku – Místo už v projektu není']);
+  z.click();
+  eq('zoom click: enlarged, aria-pressed true', [z.getAttribute('aria-pressed'), z.closest('figure')!.classList.contains('cf-img-big')], ['true', true]);
+  z.click();
+  eq('zoom again: back, aria-pressed false', [z.getAttribute('aria-pressed'), z.closest('figure')!.classList.contains('cf-img-big')], ['false', false]);
+}
+
+// ---- discarding the kept image version: confirmed, then the focus stays at the record
+{
+  const li = item('mcImg');
+  const x = li.querySelector<HTMLButtonElement>('.cf-discard')!;
+  eq('discard: offered once resolved, with the size', x.textContent, 'Zahodit uloženou druhou verzi (70 B)');
+  confirmAnswer = false;
+  x.click();
+  await settle();
+  eq('discard cancelled: nothing removed', calls.filter((c) => c.startsWith('remove')), []);
+  confirmAnswer = true;
+  x.focus();
+  x.click();
+  await settle();
+  eq('discard confirmed: only the version shown (its updatedAt)', calls.filter((c) => c.startsWith('remove')), ['remove cimg:mcImg:h1 1']);
+  eq('… said in the panel’s live region', panelEl.querySelector('.cf-live')?.textContent, 'Uložený obrázek zahozen, uvolněno 70 B.');
+  const after = item('mcImg');
+  eq('… the record stays, without its device actions', [!!after, after.querySelector('.cf-discard'), after.querySelector('.cf-device')], [true, null, null]);
+  eq('… the focus kept on the same record', after.contains(document.activeElement), true);
+}
+
+// ---- deleting a resolved record: 6 s to take it back; „Vrátit“ cancels the deletion for good
+{
+  const del = () => item('mcImg').querySelector<HTMLButtonElement>('.cf-actions:not(.cf-device) button')!;
+  eq('the resolved record offers „Smazat záznam“', del().textContent, 'Smazat záznam');
+  del().click();
+  await settle();
+  const undo = panelEl.querySelector<HTMLButtonElement>('li.cf-undo button');
+  eq('deleted: the record hidden, „Vrátit“ on top, nothing deleted yet', [!!panelEl.querySelector('li[data-id="mcImg"]'), undo?.textContent, calls.filter((c) => c.startsWith('bulk'))], [false, 'Vrátit', []]);
+  eq('… done after UNDO_DELETE_MS (a held timer)', timers.held().filter((ms) => ms === UNDO_DELETE_MS).length, 1);
+  undo!.click();
+  eq('Vrátit: the record back, focused, said', [item('mcImg')?.contains(document.activeElement), panelEl.querySelector('.cf-live')?.textContent], [true, 'Smazání vráceno.']);
+  eq('… its timer cancelled (none held)', timers.held().filter((ms) => ms === UNDO_DELETE_MS).length, 0);
+  timers.runHeld();
+  eq('… nothing deleted even when the time would be up', [calls.filter((c) => c.startsWith('bulk')), !!item('mcImg')], [[], true]);
+  // Not taken back: deleted when the time is up.
+  del().click();
+  await settle();
+  timers.runHeld();
+  eq('not taken back: deleted when the time is up', [calls.filter((c) => c.startsWith('bulk')), panelEl.querySelector('li[data-id="mcImg"]'), panelEl.querySelector('li.cf-undo')], [['bulk delete mcImg'], null, null]);
+}
+
+// ---- an OPEN image conflict: its kept version may be the only one – downloadable, never discardable
+{
+  const openRec: MergeConflict = { id: 'mcOpen', state: 'open', kind: 'image', place: { col: 'beats', item: 'k2', field: 'image' }, kept: PNG, onDevice: true, at: AT };
+  const p2 = newProject([{ id: 's1', type: 'scene', text: 'INT. BYT - DEN' }]);
+  p2.mergeConflicts = [openRec];
+  rows.set('mcOpen', [row({ kind: 'image', key: 'cimg:mcOpen:h2', rec: 'mcOpen', size: 70 })]);
+  contents['cimg:mcOpen:h2'] = PNG2;
+  for (const ro of [false, true]) {
+    const el = document.createElement('aside');
+    document.body.append(el);
+    new ConflictPanel({ ...host, panel: el, project: () => p2, readOnly: () => ro }).open(true, 'all');
+    await settle();
+    const dev = el.querySelector('li[data-id="mcOpen"] .cf-device');
+    eq(`open conflict${ro ? ', read-only' : ''}: the kept version downloadable, no „Zahodit“`, [[...(dev?.querySelectorAll('button') ?? [])].map((b) => b.textContent), el.querySelector('.cf-discard')], [['Stáhnout druhou verzi'], null]);
+    el.remove();
+  }
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
