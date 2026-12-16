@@ -15,8 +15,9 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, normalizeProject, Project, ShootingSchedule, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, normalizeProject, Project, RW_UNREADABLE, ShootingSchedule, StripItem } from '../types';
 import { textDiff } from '../revisions';
+import { writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
   IMG_MAP,
@@ -211,6 +212,22 @@ interface ImageState {
 }
 const noImages = (): ImageState => ({ refs: new Map(), unresolved: new Map(), repairs: new Map(), orphanImgs: new Set(), orphanRefs: new Set() });
 
+/**
+ * The lowest app level that may write a shared document (#140: `f/rw`, a JSON integer 1…1000; missing = 1,
+ * anything else = RW_UNREADABLE – a newer app's).
+ */
+export function docWriteLevel(doc: Y.Doc): number {
+  const v = doc.getMap<string>('f').get('rw');
+  if (v === undefined) return 1;
+  try {
+    const n: unknown = JSON.parse(v);
+    if (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 1000) return n;
+  } catch {
+    /* damaged */
+  }
+  return RW_UNREADABLE;
+}
+
 export class SyncEngine {
   readonly doc = new Y.Doc();
   private img: ImageState = noImages();
@@ -241,6 +258,7 @@ export class SyncEngine {
   /** Fills an empty document from a local project (creating a cloud project / hosting a session). */
   seed(p: Project) {
     this.doc.transact(() => {
+      this.raiseWriteLevel(p); // #140: the level of the project shared
       this.blocks.push(p.blocks.map(blockToMap));
       for (const [k, v] of projectEntries(p)) {
         const [col, key] = splitKey(k);
@@ -429,6 +447,30 @@ export class SyncEngine {
   }
 
   /**
+   * The lowest app level that may write this shared project (#140, `f/rw`, as `rev.rw` of a file): 1 when
+   * missing, RW_UNREADABLE when damaged (as if newer – never taken for "anyone may write").
+   */
+  writeLevel(): number {
+    return docWriteLevel(this.doc);
+  }
+
+  /** Whether `p` has something the last read shared state doesn't (#140: edits not sent yet). */
+  differsFromRead(p: Project): boolean {
+    if (p.blocks.map((b) => b.id).join('\n') !== this.shadowOrder) return true;
+    if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text)) return true;
+    const cur = projectEntries(p);
+    for (const [k, v] of cur) if (this.shadowKV.get(k) !== v) return true;
+    for (const k of this.shadowKV.keys()) if (!cur.has(k)) return true;
+    return false;
+  }
+
+  /** Raises `f/rw` to the project's write level (#140): only from 2 up, never lowered or deleted. */
+  private raiseWriteLevel(p: Project) {
+    const rw = writeLevelOf(p);
+    if (rw >= 2 && rw < RW_UNREADABLE && rw > this.writeLevel()) this.map('f').set('rw', JSON.stringify(rw));
+  }
+
+  /**
    * Two documents seeded independently with the same content (e.g. two windows hosting the same
    * room) merge into duplicated elements. Keep the first occurrence of every element id.
    */
@@ -554,6 +596,8 @@ export class SyncEngine {
     /** Addresses an item stopped referencing in this push (candidates of phase 2's cleanup). */
     const dropped = new Set<string>();
     this.doc.transact((tr) => {
+      // In the local transaction: sent like any other edit (#140).
+      this.raiseWriteLevel(p);
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
         const [col, key] = splitKey(k);

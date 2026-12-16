@@ -1,11 +1,13 @@
 /**
  * Team report: a Markdown summary of the Beat Board (act by act, with discussions) and all
- * ScriptNotes (with replies), meant to be sent to collaborators or pasted into a team chat / wiki.
+ * ScriptNotes (with replies) and the open merge conflicts (#45), meant to be sent to collaborators or
+ * pasted into a team chat / wiki.
  */
 import { Comment, Project } from './types';
 import { beatsByAct, fmtMin } from './story';
 import type { SceneInfo } from './scenes';
 import { formatDate, getAuthor } from './identity';
+import { placeLabel } from './conflicts';
 
 const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' ').trim();
 
@@ -59,5 +61,34 @@ export function teamReport(p: Project, scenes: SceneInfo[], blockOrder: Map<stri
     out.push(...thread(n.replies, '  '));
   }
   out.push('');
+  // ---- Open merge conflicts (#45): where, the version kept and the other one – to agree on them as a
+  // team. Left out when there are none; images only named (never their data).
+  const conflicts = (p.mergeConflicts ?? []).filter((c) => c.state === 'open');
+  if (conflicts.length) {
+    out.push(`## Otevřené konflikty sloučení (${conflicts.length})`, '');
+    const version = (c: (typeof conflicts)[number], v: string | undefined) => {
+      // An image never with its data (also a data: URL in a record of another kind).
+      if (c.kind === 'image' || (v && /^data:/i.test(v.trim()))) return '_(obrázek)_';
+      if (v === undefined) return '_(nezachováno)_';
+      let t = v;
+      if (c.kind === 'value') {
+        try {
+          const x: unknown = JSON.parse(v);
+          t = typeof x === 'string' ? x : JSON.stringify(x);
+        } catch {
+          // kept as it is
+        }
+      }
+      const one = [...oneLine(t)]; // code points: an emoji is never cut in half
+      return one.length ? `„${one.length > 300 ? one.slice(0, 300).join('') + '…' : one.join('')}“` : '_(prázdné)_';
+    };
+    for (const c of conflicts) {
+      const by = [c.by ? oneLine(c.by) : '', c.at ? formatDate(c.at) : ''].filter(Boolean).join(', ');
+      out.push(`- ⚠️ **${oneLine(placeLabel(p, c))}**${by ? ` _(${by})_` : ''}`);
+      if (c.kind === 'copy' || c.kind === 'summary') continue;
+      out.push(`  - Ponecháno: ${version(c, c.kept)}`, `  - Druhá verze: ${version(c, c.other)}`);
+    }
+    out.push('');
+  }
   return out.join('\n');
 }
