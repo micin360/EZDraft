@@ -240,6 +240,9 @@
   left: 0;
   width: 100%;
   border-left: 4px solid var(--c);
+  /* A lane name: a tap selects the lane, a long press shows the whole name (#138); drags still pan. */
+  pointer-events: auto;
+  cursor: pointer;
 }
 .cv-rlabel {
   position: absolute;
@@ -250,8 +253,32 @@
   text-overflow: ellipsis;
   font-size: 12px;
 }
+/* A lane hidden by the filter: a muted colour that still reads (4.5:1), italics and a dashed stripe –
+   never told by transparency alone (#137, WCAG 1.4.1 / 1.4.3). */
 .cv-rlabel.dim {
-  opacity: 0.45;
+  color: var(--text-3);
+  font-style: italic;
+  border-left-style: dashed;
+}
+/* The whole name of a lane after a long press on it (#138). */
+.cv-lane-tip {
+  position: absolute;
+  z-index: 8;
+  left: calc(var(--cv-ruler-w) + 6px);
+  max-width: calc(100% - var(--cv-ruler-w) - 18px);
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--ui-panel);
+  border: 1px solid var(--ui-border);
+  border-left: 4px solid var(--c);
+  box-shadow: var(--sh-2);
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.cv-lane-tip[hidden] {
+  display: none;
 }
 .cv-lasso {
   position: absolute;
@@ -272,6 +299,10 @@
   left: calc(var(--cv-ruler-w) + 12px);
   bottom: 12px;
   display: flex;
+  /* Never wider than the canvas: a narrow window wraps the controls into two rows (#129). */
+  flex-wrap: wrap;
+  max-width: calc(100% - var(--cv-ruler-w) - 24px);
+  box-sizing: border-box;
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--ui-border);
@@ -307,9 +338,6 @@
 }
 .cv-hint {
   top: calc(var(--cv-ruler-h) + 12px);
-}
-.cv-empty {
-  top: 40%;
 }
 /* Locked canvas (D-090 (4)): a bar at the top, the reason in words (never colour alone) + a way out. */
 .cv-lock {
@@ -353,15 +381,48 @@
   overflow: hidden;
   clip: rect(0 0 0 0);
 }
+/* Beside the editor or the inspector a narrower ruler; a phone narrows it further below (#136 –
+   the phone rule must come later to win). */
+.views.split .cv,
+.bb.has-inspector .cv {
+  --cv-ruler-w: 96px;
+}
+/* „Více ▾“ only on a phone (#136). */
+.cv-hud .cv-more {
+  display: none;
+}
+@media (max-width: 480px) {
+  /* A phone: a narrow lane ruler with vertical names, „Uspořádat“ and „?“ under „Více ▾“ (#136). */
+  .bb,
+  .views.split .cv,
+  .bb.has-inspector .cv {
+    --cv-ruler-w: 44px;
+  }
+  .cv-ruler-left .cv-rlabel {
+    padding: 6px 4px 6px 2px;
+  }
+  /* Read from the bottom up, like the label of a vertical axis or a book spine (#138). */
+  .cv-ruler-left .cv-rlabel > strong {
+    display: block;
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+    max-height: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cv-hud .cv-wide {
+    display: none;
+  }
+  .cv-hud .cv-more {
+    display: inline-flex;
+  }
+}
 @media (pointer: coarse) {
   .cv-hud .btn {
     min-height: 44px;
     min-width: 44px;
   }
-}
-.views.split .cv,
-.bb.has-inspector .cv {
-  --cv-ruler-w: 96px;
 }
 @media (prefers-reduced-motion: reduce) {
   .cv-world,

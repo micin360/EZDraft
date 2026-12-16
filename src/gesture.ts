@@ -42,6 +42,8 @@ export interface GestureEnv {
   vp: Viewport;
   /** The visible canvas (for auto-scroll at its edge, C2); none = no auto-scroll. */
   area?: EdgeArea;
+  /** Floating panels over the canvas (canvas px): no auto-scroll over them (D-099). */
+  holes?: readonly Rect[];
 }
 export type Intent =
   | { t: 'select'; ids: string[]; mode: 'replace' | 'add' | 'toggle' }
@@ -113,6 +115,16 @@ export class Gestures {
   /** A move or a lasso is running (anchored in the world: a view change moves what it shows). */
   get moving(): boolean {
     return this.st.s === 'drag' || this.st.s === 'lasso';
+  }
+
+  /**
+   * May the wheel change the view now (D-099)? Always when no gesture runs; during a move / lasso only
+   * a pan (`zoom` = Ctrl / Cmd + wheel stays off – the scale under the hand would change); never while
+   * panning, pinching or before a press became a move (its anchor is the view at the press).
+   */
+  wheelAllowed(zoom: boolean): boolean {
+    if (!this.busy) return true;
+    return this.moving && !zoom;
   }
 
   /** The pointer that drives the running move / lasso. */
@@ -288,7 +300,7 @@ export class Gestures {
   /** Auto-scroll for a move / lasso near the edge: told only when the speed changes. */
   private scroll = { vx: 0, vy: 0 };
   private edge(p: PointerSample, env: GestureEnv): Intent[] {
-    const v = env.area ? edgeSpeed(p, env.area) : { vx: 0, vy: 0 };
+    const v = env.area ? edgeSpeed(p, env.area, env.holes) : { vx: 0, vy: 0 };
     if (v.vx === this.scroll.vx && v.vy === this.scroll.vy) return [];
     this.scroll = v;
     return [{ t: 'autoscroll', vx: v.vx, vy: v.vy }];

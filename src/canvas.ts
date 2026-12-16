@@ -206,15 +206,37 @@ export function nextCard(b: BeatBoardData, current: string | null, dir: 1 | -1, 
  * Tab / Shift+Tab on the canvas: the card to focus, or null = leave the canvas (past the last card,
  * Shift: before the first; also with no visible card) – no keyboard trap (WCAG 2.1.2, D-060).
  */
-export function tabTarget(b: BeatBoardData, current: string | null, dir: 1 | -1, visible: (id: string) => boolean = () => true): string | null {
+export function tabTarget(
+  b: BeatBoardData,
+  current: string | null,
+  dir: 1 | -1,
+  visible: (id: string) => boolean = () => true,
+  fromCanvas = false,
+): string | null {
+  // From the canvas itself (`fromCanvas`, no card focused): Shift+Tab leaves it, Tab goes to the
+  // current card – not past it (D-099).
+  if (fromCanvas && dir < 0) return null;
   const order = sortBeats(b, b.beats.filter((x) => visible(x.id))).map((x) => x.id);
   if (!order.length) return null;
   const i = current ? order.indexOf(current) : -1;
+  if (fromCanvas) return i < 0 ? order[0] : order[i];
   // No (visible) current card – none selected, or it is gone / filtered out: into the canvas.
   if (i < 0) return dir > 0 ? order[0] : order[order.length - 1];
   const j = i + dir;
   // Past the end: no wrap-around, the canvas is left.
   return j < 0 || j >= order.length ? null : order[j];
+}
+
+/**
+ * The canvas element's own tabIndex (D-099): out of the Tab order while a card has the focus (Shift+Tab
+ * from the first card leaves the canvas in one press), in it otherwise – also when no card could take
+ * the focus (filtered out, out of view), so the canvas stays reachable.
+ */
+export const canvasTabIndex = (focusOnCard: boolean): 0 | -1 => (focusOnCard ? -1 : 0);
+
+/** Story order of the visible cards (`aria-posinset` / `aria-setsize`, D-099): id → 1-based position. */
+export function storyPositions(b: BeatBoardData, visible: (id: string) => boolean = () => true): Map<string, number> {
+  return new Map(sortBeats(b, b.beats.filter((x) => visible(x.id))).map((x, i) => [x.id, i + 1]));
 }
 
 /**
@@ -326,7 +348,9 @@ export interface EdgeArea {
  * to see more of: +x = right). Zero outside the edge zone; faster the closer to the edge (and beyond
  * it). `area`: the canvas without its rulers.
  */
-export function edgeSpeed(p: Pt, area: EdgeArea): { vx: number; vy: number } {
+export function edgeSpeed(p: Pt, area: EdgeArea, holes: readonly Rect[] = []): { vx: number; vy: number } {
+  // Over a floating panel (controls, help, lock bar) nothing scrolls (D-099).
+  if (holes.some((r) => r.w > 0 && r.h > 0 && p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h)) return { vx: 0, vy: 0 };
   const axis = (v: number, lo: number, hi: number) => {
     if (hi - lo < EDGE_PX * 2) return 0; // too small a canvas: no zones that would always fire
     if (v < lo + EDGE_PX) return -Math.min(1, (lo + EDGE_PX - v) / EDGE_PX) * EDGE_SPEED;
@@ -334,6 +358,57 @@ export function edgeSpeed(p: Pt, area: EdgeArea): { vx: number; vy: number } {
     return 0;
   };
   return { vx: Math.round(axis(p.x, area.left, area.right)), vy: Math.round(axis(p.y, area.top, area.bottom)) };
+}
+
+/** Free bottom edge beside the floating controls below which the bottom zone moves above them (D-099). */
+export const EDGE_FREE_PX = 80;
+
+/**
+ * The bottom of the auto-scroll area with the floating controls `hud` (canvas px; null / empty = hidden):
+ * unchanged while at least EDGE_FREE_PX of the bottom edge is left beside them (the zone works there,
+ * the controls are a hole); otherwise (a narrow window) the bottom zone starts just above them.
+ */
+export function edgeBottom(area: EdgeArea, hud: Rect | null): number {
+  if (!hud || hud.w <= 0 || hud.h <= 0) return area.bottom;
+  if (hud.y + hud.h <= area.bottom - EDGE_PX) return area.bottom; // above the bottom zone
+  const free = Math.max(hud.x - area.left, area.right - (hud.x + hud.w));
+  return free >= EDGE_FREE_PX ? area.bottom : Math.min(area.bottom, hud.y);
+}
+
+/** Buttons of the empty canvas (D-068, D-099): none when read-only; on a locked canvas no new card nor template. */
+export function emptyActions(s: { state: 'none' | 'empty' | 'filtered'; readOnly: boolean; locked: boolean }): ('create' | 'templates' | 'all-lanes')[] {
+  if (s.state === 'filtered') return ['all-lanes'];
+  if (s.state === 'none' || s.readOnly || s.locked) return [];
+  return ['create', 'templates'];
+}
+
+/** Items of „Více ▾“ on a phone (#136, D-101): „Uspořádat“ (greyed on a locked canvas, none when
+ *  read-only – the same as its button) and the help. */
+export function moreItems(s: { readOnly: boolean; locked: boolean }): { id: 'arrange' | 'help'; disabled: boolean }[] {
+  return [...(s.readOnly ? [] : [{ id: 'arrange' as const, disabled: s.locked }]), { id: 'help' as const, disabled: false }];
+}
+
+/**
+ * A gesture that began on a lane name in the left ruler (#138): what it does instead of the canvas intent.
+ * A tap (it would clear the selection) selects the lane; a double tap makes no card under the ruler; a
+ * long press with a finger / pen shows the whole name (a right click keeps the canvas menu). Null = as usual.
+ */
+export function laneLabelAction(it: { t: string; ids?: string[]; mode?: string; hit?: string | null }, pointer: 'mouse' | 'touch' | 'pen'): 'select-lane' | 'tip' | 'skip' | null {
+  if (it.t === 'select' && it.ids?.length === 0 && it.mode === 'replace') return 'select-lane';
+  if (it.t === 'create') return 'skip';
+  if (it.t === 'menu' && !it.hit && pointer !== 'mouse') return 'tip';
+  return null;
+}
+
+/** The pointer a lane-name gesture counts as: any button but the main one (a pen's barrel button) is a right click. */
+export function laneGestureKind(button: number, pointerType: string): 'mouse' | 'touch' | 'pen' {
+  if (button !== 0) return 'mouse';
+  return pointerType === 'touch' ? 'touch' : pointerType === 'pen' ? 'pen' : 'mouse';
+}
+
+/** The whole name of a lane in its bubble / tooltip: a lane hidden by the filter says so (#137, #138). */
+export function laneTitle(name: string, visible: boolean): string {
+  return visible ? name : `${name} – skrytá filtrem`;
 }
 
 /** Heights of the inspector's bottom sheet in a narrow window (D-068), as parts of the board's height. */

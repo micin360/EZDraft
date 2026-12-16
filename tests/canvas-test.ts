@@ -1,5 +1,14 @@
 // Beat Board canvas – pure logic: automatic layout, viewport maths, lasso, snapping, commands.
 import {
+  canvasTabIndex,
+  storyPositions,
+  edgeBottom,
+  EDGE_FREE_PX,
+  emptyActions,
+  moreItems,
+  laneLabelAction,
+  laneTitle,
+  laneGestureKind,
   emptyState,
   sheetAfterDrag,
   sheetAfterKey,
@@ -34,6 +43,7 @@ import {
   wheelViewport,
   zoomAt,
 } from '../src/canvas';
+import { Gestures, LONG_PRESS_MS, type GestureEnv, type Intent, type PointerKind, type PointerSample } from '../src/gesture';
 import { newBeat } from '../src/story';
 import { emptyBoard, BeatBoardData } from '../src/types';
 import { stableStringify } from '../src/cloud/engine';
@@ -295,6 +305,103 @@ const id = (b: BeatBoardData, t: string) => b.beats.find((x) => x.title === t)!.
 }
 
 eq('empty state: no cards / all hidden by the lane filter / some shown', [emptyState(0, 0), emptyState(3, 0), emptyState(3, 1)], ['empty', 'filtered', 'none']);
+
+// D-099: Tab from the canvas itself, its own Tab stop, the place in the story
+{
+  const b = board();
+  const [a, c, f] = [id(b, 'a'), id(b, 'c'), id(b, 'f')];
+  eq('from the canvas: Shift+Tab leaves it even with a selection', [tabTarget(b, c, -1, undefined, true), tabTarget(b, null, -1, undefined, true)], [null, null]);
+  eq('from the canvas: Tab goes to the selected card itself (not past it), none selected = the first', [tabTarget(b, c, 1, undefined, true), tabTarget(b, null, 1, undefined, true), tabTarget(b, f, 1, undefined, true)], [c, a, f]);
+  const onlyLane1 = (x: string) => b.beats.find((y) => y.id === x)!.laneId === 'lane1';
+  eq('from the canvas: the selected card is filtered out -> the first visible; nothing visible -> leave', [tabTarget(b, id(b, 'e'), 1, onlyLane1, true), tabTarget(b, c, 1, () => false, true)], [a, null]);
+  eq('the canvas is a Tab stop unless a card has the focus', [canvasTabIndex(true), canvasTabIndex(false)], [-1, 0]);
+  const pos = storyPositions(b);
+  eq('story positions: 1-based, in story order, all cards', [pos.get(a), pos.get(id(b, 'b')), pos.get(f), pos.size], [1, 2, 6, 6]);
+  const vis = storyPositions(b, onlyLane1);
+  eq('story positions: only the visible cards count', [vis.has(id(b, 'e')), vis.get(a), vis.size], [false, 1, [...b.beats].filter((x) => onlyLane1(x.id)).length]);
+}
+
+// D-099: no auto-scroll over the floating panels; the bottom zone above the controls in a narrow window
+{
+  const a = { left: 100, top: 30, right: 1000, bottom: 700 };
+  const hud = { x: 112, y: 646, w: 300, h: 42 };
+  eq('holes: over the controls nothing scrolls (also in the left zone)', [edgeSpeed({ x: 200, y: 680 }, a, [hud]), edgeSpeed({ x: 115, y: 660 }, a, [hud])], [{ vx: 0, vy: 0 }, { vx: 0, vy: 0 }]);
+  eq('holes: beside the controls the bottom zone works', edgeSpeed({ x: 600, y: 700 }, a, [hud]), { vx: 0, vy: EDGE_SPEED });
+  eq('holes: just below the controls (outside their box) it scrolls', edgeSpeed({ x: 200, y: 695 }, a, [hud]).vy > 0, true);
+  eq('holes: an empty box (hidden panel) is no hole', edgeSpeed({ x: 200, y: 690 }, a, [{ x: 0, y: 0, w: 0, h: 0 }, { x: 112, y: 646, w: 300, h: 0 }]), edgeSpeed({ x: 200, y: 690 }, a));
+  eq('holes: none -> as before', edgeSpeed({ x: 980, y: 300 }, a, []), edgeSpeed({ x: 980, y: 300 }, a));
+  eq('bottom: enough room beside the controls -> unchanged; no controls / hidden -> unchanged', [edgeBottom(a, hud), edgeBottom(a, null), edgeBottom(a, { x: 112, y: 646, w: 0, h: 0 })], [700, 700, 700]);
+  const narrow = { left: 96, top: 30, right: 390, bottom: 700 };
+  const wide = { x: 108, y: 646, w: 390 - 108 - EDGE_FREE_PX + 1, h: 54 };
+  eq('bottom: less than EDGE_FREE_PX beside the controls -> the zone starts above them', edgeBottom(narrow, wide), 646);
+  eq('bottom: exactly EDGE_FREE_PX left -> unchanged', edgeBottom(narrow, { ...wide, w: wide.w - 1 }), 700);
+  eq('bottom: room on the left counts too', edgeBottom(narrow, { ...wide, x: 96 + EDGE_FREE_PX }), 700);
+  eq('bottom: controls above the bottom zone -> unchanged', edgeBottom(narrow, { ...wide, y: 500 }), 700);
+  const lifted = { ...narrow, bottom: edgeBottom(narrow, wide) };
+  eq('narrow window: just above the controls it scrolls down, over them not', [edgeSpeed({ x: 200, y: 640 }, lifted, [wide]).vy > 0, edgeSpeed({ x: 200, y: 660 }, lifted, [wide]).vy], [true, 0]);
+}
+
+// D-099: buttons of the empty canvas
+{
+  const st = (state: 'none' | 'empty' | 'filtered', readOnly = false, locked = false) => emptyActions({ state, readOnly, locked });
+  eq('empty canvas: a new card and the templates', st('empty'), ['create', 'templates']);
+  eq('empty canvas, read-only / locked: no buttons', [st('empty', true), st('empty', false, true)], [[], []]);
+  eq('all hidden by the filter: only „show all lanes“ (also read-only), never templates', [st('filtered'), st('filtered', true)], [['all-lanes'], ['all-lanes']]);
+  eq('cards shown: nothing', st('none'), []);
+}
+
+// D-101: „Více ▾“ on a phone
+{
+  eq('Více: arrange and help', moreItems({ readOnly: false, locked: false }), [{ id: 'arrange', disabled: false }, { id: 'help', disabled: false }]);
+  eq('Více, locked canvas: arrange greyed', moreItems({ readOnly: false, locked: true }), [{ id: 'arrange', disabled: true }, { id: 'help', disabled: false }]);
+  eq('Více, read-only: only the help', moreItems({ readOnly: true, locked: false }), [{ id: 'help', disabled: false }]);
+}
+
+// #138: a gesture begun on a lane name in the ruler
+{
+  const tap = { t: 'select', ids: [] as string[], mode: 'replace' };
+  eq('a tap on a lane name (any pointer) selects the lane', [laneLabelAction(tap, 'mouse'), laneLabelAction(tap, 'touch'), laneLabelAction(tap, 'pen')], ['select-lane', 'select-lane', 'select-lane']);
+  eq('a double tap on it makes no card under the ruler', laneLabelAction({ t: 'create' }, 'touch'), 'skip');
+  eq('a long press with a finger / pen shows the whole name', [laneLabelAction({ t: 'menu', hit: null }, 'touch'), laneLabelAction({ t: 'menu', hit: null }, 'pen')], ['tip', 'tip']);
+  eq('a right click keeps the canvas menu', laneLabelAction({ t: 'menu', hit: null }, 'mouse'), null);
+  eq('drags and card intents run as on the canvas', [
+    laneLabelAction({ t: 'viewport' }, 'touch'),
+    laneLabelAction({ t: 'lasso-commit' }, 'mouse'),
+    laneLabelAction({ t: 'select', ids: ['b1'], mode: 'replace' }, 'mouse'),
+    laneLabelAction({ t: 'menu', hit: 'b1' }, 'touch'),
+  ], [null, null, null, null]);
+  eq('a pen barrel button / a right button counts as the mouse (the canvas menu)', [laneGestureKind(2, 'pen'), laneGestureKind(5, 'pen'), laneGestureKind(0, 'pen'), laneGestureKind(0, 'touch'), laneGestureKind(2, 'mouse')], ['mouse', 'mouse', 'pen', 'touch', 'mouse']);
+  eq('the name of a hidden lane says so', [laneTitle('A-linka', true), laneTitle('A-linka', false)], ['A-linka', 'A-linka – skrytá filtrem']);
+  // The real gesture machine on a lane name: what each gesture turns into.
+  const env: GestureEnv = { readOnly: false, spaceHeld: false, selectMode: false, selected: new Set(), vp: { x: 0, y: 0, zoom: 1 } };
+  const on = (out: Intent[], kind: 'mouse' | 'touch' | 'pen') => out.map((it) => laneLabelAction(it, kind) ?? it.t);
+  const s = (id: number, kind: PointerKind, t: number, x = 20, y = 200, button = 0): PointerSample => ({ id, kind, x, y, t, button, shift: false, mod: false, alt: false });
+  {
+    const g = new Gestures();
+    g.pointerDown(s(1, 'touch', 0), null, env);
+    eq('finger tap on a name: the lane', on(g.pointerUp(s(1, 'touch', 80), env), 'touch'), ['select-lane']);
+    g.pointerDown(s(2, 'touch', 200), null, env);
+    eq('finger double tap: no card', on(g.pointerUp(s(2, 'touch', 260), env), 'touch'), ['skip']);
+  }
+  {
+    const g = new Gestures();
+    g.pointerDown(s(1, 'touch', 0), null, env);
+    eq('finger long press: the bubble', on(g.timer(LONG_PRESS_MS + 5, env), 'touch'), ['tip']);
+    eq('the system menu after it: nothing more', g.contextMenu(20, 200, null, env, LONG_PRESS_MS + 50).length, 0);
+  }
+  {
+    const g = new Gestures();
+    g.pointerDown(s(1, 'mouse', 0), null, env);
+    eq('mouse click on a name: the lane', on(g.pointerUp(s(1, 'mouse', 60), env), 'mouse'), ['select-lane']);
+    eq('right click on a name: the canvas menu', on(g.contextMenu(20, 200, null, env, 1000), 'mouse'), ['menu']);
+  }
+  {
+    const g = new Gestures();
+    g.pointerDown(s(1, 'touch', 0), null, env);
+    const moved = on(g.pointerMove(s(1, 'touch', 30, 80, 260), env), 'touch');
+    eq('a drag from a name: a pan, no lane', [moved.includes('select-lane'), moved.includes('tip'), on(g.pointerUp(s(1, 'touch', 60, 80, 260), env), 'touch').includes('select-lane')], [false, false, false]);
+  }
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

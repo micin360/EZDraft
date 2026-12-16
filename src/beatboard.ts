@@ -18,7 +18,8 @@ import { SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type SheetSnap
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
-import { MenuItem, showContextMenu } from './contextmenu';
+import { MenuItem, menuButton, showContextMenu } from './contextmenu';
+import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
@@ -98,10 +99,10 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
 function btn(cls: string, text: string, label?: string): HTMLButtonElement {
   const b = h('button', cls, text);
   b.type = 'button';
-  if (label) {
-    b.setAttribute('aria-label', label);
-    b.title = label;
-  }
+  // The name = the visible text; the explanation is the tooltip / description (#130).
+  const name = buttonName(text, label);
+  if (name) b.setAttribute('aria-label', name);
+  if (label) b.title = label;
   return b;
 }
 
@@ -183,7 +184,9 @@ export class BeatBoard {
         this.laneFilter = '';
         this.render();
       },
+      selectLane: (laneId) => this.select({ kind: 'lane', id: laneId }),
       focusInspector: () => this.focusInspector(),
+      showTemplates: (anchor, fallback) => this.showTemplateMenu(anchor, fallback),
       gestureEnded: () => {
         if (this.pendingExternal) this.refreshExternal();
       },
@@ -531,21 +534,8 @@ export class BeatBoard {
       this.changed();
       this.focusInspector();
     });
-    const tpl = btn('btn', 'Struktura ▾', 'Šablony struktury (tři akty, Save the Cat, Hrdinova cesta, videohra)');
-    tpl.addEventListener('click', () => {
-      const r = tpl.getBoundingClientRect();
-      showContextMenu(
-        r.left,
-        r.bottom + 4,
-        STRUCTURE_TEMPLATES.map(
-          (x): MenuItem => ({
-            label: x.name,
-            hint: `${x.acts.length} akty`,
-            action: () => void this.useTemplate(x.id),
-          }),
-        ),
-      );
-    });
+    const tpl = menuButton(btn('btn', 'Struktura ▾', 'Šablony struktury (tři akty, Save the Cat, Hrdinova cesta, videohra)'));
+    tpl.addEventListener('click', () => this.showTemplateMenu(tpl));
     add.append(addBeat, addLaneBtn, addActBtn, tpl);
     t.append(add);
 
@@ -967,6 +957,8 @@ export class BeatBoard {
       col.append(head, list);
       if (!ro) {
         const add = btn('btn small-btn ab-add', '+ Beat', `Přidat beat do: ${g.act.name}`);
+        // One per act: the name starts with the visible text and says which act (WCAG 2.5.3, #130).
+        add.setAttribute('aria-label', `+ Beat – ${g.act.name || 'akt'}`);
         add.addEventListener('click', () => {
           this.record();
           const last = g.beats[g.beats.length - 1];
@@ -1039,18 +1031,40 @@ export class BeatBoard {
     this.focusInspector();
   }
 
-  private async useTemplate(id: string) {
+  /** The structure templates menu below `anchor` („Struktura ▾“, the empty canvas – D-099). */
+  private showTemplateMenu(anchor: HTMLElement, fallback?: HTMLElement) {
+    const r = anchor.getBoundingClientRect();
+    showContextMenu(
+      r.left,
+      r.bottom + 4,
+      STRUCTURE_TEMPLATES.map(
+        (x): MenuItem => ({
+          label: x.name,
+          hint: `${x.acts.length} akty`,
+          // From the empty canvas the button is gone once a template is used: the focus goes to
+          // the canvas then (never lost on the page, D-099).
+          action: () => void this.useTemplate(x.id).then((used) => used && fallback?.isConnected && fallback.focus({ preventScroll: true })),
+        }),
+      ),
+      { fallbackFocus: fallback, opener: anchor },
+    );
+  }
+
+  /** True when the template was applied. */
+  private async useTemplate(id: string): Promise<boolean> {
     const tpl = STRUCTURE_TEMPLATES.find((x) => x.id === id);
-    if (!tpl || this.readOnly) return;
+    if (!tpl || this.readOnly) return false;
     const msg = this.data.beats.length
       ? `Použít šablonu „${tpl.name}“?\n\nAkty se nahradí strukturou šablony a její beaty se přidají do linky „Struktura“. Vaše beaty zůstanou na svých místech.`
       : `Použít šablonu „${tpl.name}“? Akty se nahradí a beaty šablony se přidají do linky „Struktura“.`;
-    if (!(await ask(msg))) return;
+    // The project may have become read-only while the question was open (another window, sharing).
+    if (!(await ask(msg)) || this.readOnly) return false;
     this.record();
     applyTemplate(this.data, tpl);
     this.setZoomPref(0); // the new structure fits the window
     this.sel = null;
     this.changed();
+    return true;
   }
 
   private deleteSelectedBeat() {
@@ -1250,6 +1264,7 @@ export class BeatBoard {
     CARD_TYPES.forEach((t, i) => {
       const b = btn('btn bb-type', '', `${CARD_TYPE_LABELS[t]} (klávesa ${i + 1} na plátně)`);
       b.append(typeIcon(t), h('span', '', CARD_TYPE_LABELS[t]));
+      b.setAttribute('aria-label', CARD_TYPE_LABELS[t]); // the visible word (#130); the key in the tooltip
       b.setAttribute('aria-pressed', String(ids.every((id) => cardTypeOf(this.data, id) === t)));
       b.disabled = this.readOnly || !!this.canvasLock;
       if (this.canvasLock) b.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
@@ -1606,6 +1621,8 @@ export class BeatBoard {
       actions.append(up, down);
       if (this.data.lanes.length > 1) {
         const del = btn('btn small-btn danger', 'Smazat linku');
+        // With beats it asks where they go (a menu); an empty lane is deleted at once.
+        if (count) menuButton(del);
         del.addEventListener('click', () => {
           const others = this.data.lanes.filter((x) => x.id !== l.id);
           const drop = (moveTo: string | null) => {
@@ -1620,7 +1637,7 @@ export class BeatBoard {
             ...others.map((o): MenuItem => ({ label: `Přesunout beaty do „${o.name || 'Linka'}“ a smazat`, action: () => drop(o.id) })),
             { separator: true, label: '' },
             { label: `Smazat linku i s ${count} beaty`, danger: true, action: () => drop(null) },
-          ]);
+          ], { opener: del });
         });
         actions.append(del);
       }

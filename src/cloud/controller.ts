@@ -36,7 +36,7 @@ import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, 
 import { syncQueue } from '../local/syncqueue';
 import { connectivity } from '../local/connectivity';
 import { sameShared } from '../local/merge';
-import { MenuItem, showContextMenu } from '../contextmenu';
+import { MenuItem, menuButton, showContextMenu } from '../contextmenu';
 import { ask, notify } from '../fileio';
 import { getAuthor } from '../identity';
 
@@ -1287,7 +1287,7 @@ export class CloudController {
       el.append(b);
       return;
     }
-    const b = btn('btn account-btn', '');
+    const b = menuButton(btn('btn account-btn', ''));
     if (this.user.photo) {
       const img = h('img', 'account-photo');
       img.src = this.user.photo;
@@ -1305,7 +1305,7 @@ export class CloudController {
       items.push({ label: 'Projekty…', action: () => this.host.openHub() });
       items.push({ separator: true, label: '' }, ...this.shareMenuItems(), { separator: true, label: '' });
       items.push({ label: `Odhlásit (${this.user!.email})`, action: () => void this.doSignOut() });
-      showContextMenu(r.left, r.bottom + 4, items);
+      showContextMenu(r.left, r.bottom + 4, items, { opener: b, label: 'Účet' });
     });
     el.append(b);
   }

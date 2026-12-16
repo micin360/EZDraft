@@ -171,6 +171,43 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   eq('no opacity on conflict items (it lowers the contrast of their buttons)', dimmed.map((r) => r.path.join(' ')), []);
 }
 
+// ---- a phone keeps the 44 px lane ruler beside the inspector and the editor too (#136, D-101):
+// the last rule setting the ruler width for each canvas state is the phone one.
+{
+  const all = rules(readStyle('canvas.css')).filter((r) => declMap(r.body).has('--cv-ruler-w'));
+  for (const sel of ['.bb', '.views.split .cv', '.bb.has-inspector .cv']) {
+    const hits = all
+      .filter((r) => (r.path[r.path.length - 1] ?? '').split(',').some((s) => s.replace(/\s+/g, ' ').trim() === sel))
+      .sort((a, b) => a.line - b.line);
+    const last = hits[hits.length - 1];
+    eq(`ruler width of ${sel}: the phone rule comes last`, last ? [last.path[0], declMap(last.body).get('--cv-ruler-w')] : null, ['@media (max-width: 480px)', '44px']);
+  }
+}
+
+// ---- a lane hidden by the filter is not told by transparency alone (#137); the phone reads lane
+// names from the bottom up (#138); the empty card lies over the controls, under the help (#139)
+{
+  const canvas = rules(readStyle('canvas.css'));
+  const one = (list: ReturnType<typeof rules>, sel: string, media?: string) =>
+    list.find((r) => r.path[r.path.length - 1] === sel && (media ? r.path[0] === media : r.path.length === 1));
+  const dim = declMap(one(canvas, '.cv-rlabel.dim')?.body ?? '');
+  eq('hidden lane: no opacity, a muted colour, italics, a dashed stripe', [dim.has('opacity'), dim.get('color'), dim.get('font-style'), dim.get('border-left-style')], [false, 'var(--text-3)', 'italic', 'dashed']);
+  const spine = declMap(one(canvas, '.cv-ruler-left .cv-rlabel > strong', '@media (max-width: 480px)')?.body ?? '');
+  eq('phone: lane names vertical, read from the bottom up', [spine.get('writing-mode'), spine.get('transform')], ['vertical-rl', 'rotate(180deg)']);
+  eq('lane names take taps (the rest of the ruler does not)', [declMap(one(canvas, '.cv-ruler-left .cv-rlabel')?.body ?? '').get('pointer-events'), declMap(one(canvas, '.cv-ruler')?.body ?? '').get('pointer-events')], ['auto', 'none']);
+  const bb = rules(readStyle('beatboard-1b.css'));
+  const z = (list: ReturnType<typeof rules>, sel: string) => Number(declMap(one(list, sel)?.body ?? '').get('z-index'));
+  eq('z order: controls < empty card < help', [z(canvas, '.cv-hud') < z(bb, '.cv-empty'), z(bb, '.cv-empty') < z(bb, '.cv-help')], [true, true]);
+  eq('the empty card takes its presses (none reach a covered control)', declMap(one(bb, '.cv-empty')?.body ?? '').get('pointer-events'), 'auto');
+  const tip = declMap(one(canvas, '.cv-lane-tip')?.body ?? '');
+  eq('the lane bubble: over the empty card, takes no presses', [Number(tip.get('z-index')) > z(bb, '.cv-empty'), tip.get('pointer-events')], [true, 'none']);
+  const at = (sel: string) => canvas.findIndex((r) => r.path.length === 1 && r.path[0] === sel);
+  eq('the hidden-lane rule comes after the lane label rule (same specificity – its dashed stripe wins)', at('.cv-rlabel.dim') > at('.cv-ruler-left .cv-rlabel'), true);
+  eq('act names in the top ruler stay pass-through', declMap(one(canvas, '.cv-ruler-top .cv-rlabel')?.body ?? '').has('pointer-events'), false);
+  const index = readProjectFile('src/styles.css');
+  eq('beatboard-1b.css is imported after canvas.css (its z-index / pointer-events win)', index.indexOf('beatboard-1b.css') > index.indexOf('canvas.css'), true);
+}
+
 function declMapEntries(body: string): [string, string][] {
   return [...declMap(body)];
 }
