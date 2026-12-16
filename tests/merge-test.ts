@@ -1397,5 +1397,68 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('#143: different words still a conflict', mergeText('Jde.', 'Jde domů.', 'Jde\nven.').conflict, true);
 }
 
+// #142: a sentence one side typed, the other typed it too and rewrote the sentence after it – the
+// words of the new sentence are never matched with the rewritten one (never repeated); #145: a marker
+// holding the own sentence with the other side's certain edits is the own version (never a second
+// marker when that side merges the result again).
+{
+  const b = 'Jana jde jde venku čeká. spí čeká čeká domů domů. pak čeká spí spí? Jana čeká pak pak Petr. Petr Petr.';
+  const x = 'Jana jde jde venku čeká. spí čeká čeká domů domů. Nové604 rychle Petr pak Jana? pak čeká spí spí? Jana čeká pak pak Petr. Petr Petr.';
+  const y = 'Jana jde jde venku čeká. spí čeká čeká domů domů. Nové604 rychle Petr pak Jana? čeká prší Nové605. Jana čeká pak pak Petr. Petr Petr.';
+  eq('#142: the typed sentence once, the rewrite kept (both orders, no conflict)', [mergeMarked(b, x, y), mergeMarked(b, y, x)], [{ text: y, found: [] }, { text: y, found: [] }]);
+  eq('#142: a sentence both typed at the end, a deleted one before it: no conflict', mergeText('A1 A2 A3 A4! S5 S6 S7 S8. S9 S10 S11 S12.', 'A1 A2 A3 A4! S5 S6 S7 S8. T1 T2 T3 T4 N6.', 'A1 A2 A3 A4! S5 S6 S7 S8 N7.\nT1 T2 T3 T4 N6.'), { text: 'A1 A2 A3 A4! S5 S6 S7 S8 N7.\nT1 T2 T3 T4 N6.', conflict: false });
+  eq('#142: a new sentence with base words in it, typed only on one side: as before', mergeText('Petr jde. Jana spí.', 'Petr jde. Jana jde domů. Jana spí.', 'Petr běží. Jana spí.'), { text: 'Petr běží. Jana jde domů. Jana spí.', conflict: false });
+
+  const b2 = 'Petr rychle. pak Jana. Jana Jana čeká Jana.';
+  const x2 = 'Petr rychle. spí jde rychle Jana Jana Nové502. Jana Jana čeká Jana.';
+  const y2 = 'Petr rychle. pak Jana Nové503. Jana Jana čeká Jana.';
+  const m2 = mergeMarked(b2, x2, y2).text;
+  eq('#145: the first merge: one marker with the other version (certain edits in it)', m2, 'Petr rychle. spí jde rychle Jana Jana Nové502. ⟦druhá verze: spí jde rychle Jana Nové503.⟧ Jana Jana čeká Jana.');
+  const ym = mergeMarked(b2, y2, m2);
+  eq('#145: the other side merging it: one marker, as merging the two sides that way', [ym.text, (ym.text.match(/⟦/g) ?? []).length], [mergeMarked(b2, y2, x2).text, 1]);
+  eq('#145: merged again with either side as the other: unchanged, nothing reported', [mergeMarked(b2, m2, x2), mergeMarked(b2, m2, y2), mergeMarked(b2, x2, m2)], [{ text: m2, found: [] }, { text: m2, found: [] }, { text: m2, found: [] }]);
+  // A marker with a version the own side never had stays (only the own version with certain edits goes).
+  const other = 'Petr rychle. spí jde rychle Jana Jana Nové502. ⟦druhá verze: spí jde rychle Jana Nové999.⟧ Jana Jana čeká Jana.';
+  eq('#145: a marker with a version the own side never had stays', mergeMarked(b2, y2, other).text.includes('Nové999'), true);
+
+  // Fuzz with few words (each repeated – the alignment can pair them wrongly): nothing typed is lost,
+  // a typed word is never twice in the visible text of the first merge.
+  let seed = 142;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const W = ['Petr', 'jde', 'domů', 'Jana', 'čeká', 'venku', 'prší', 'rychle', 'pak', 'spí'];
+  let fresh = 0;
+  const sent = () => Array.from({ length: 2 + Math.floor(rnd() * 4) }, () => W[Math.floor(rnd() * W.length)]).join(' ') + (rnd() < 0.7 ? '.' : rnd() < 0.5 ? '!' : '?');
+  const edit = (t: string) => {
+    const ss = t.split(/(?<=[.!?])\s/);
+    const i = Math.floor(rnd() * ss.length);
+    const k = rnd();
+    if (k < 0.35) ss[i] = sent().replace(/[.!?]$/, ` Nové${fresh++}.`);
+    else if (k < 0.7) ss.splice(i + (rnd() < 0.5 ? 0 : 1), 0, `Nové${fresh++} ${sent()}`);
+    else ss[i] = ss[i].replace(/[.!?]$/, ` Nové${fresh++}$&`);
+    const j = rnd() < 0.15 ? Math.floor(rnd() * ss.length) : -1;
+    return ss.map((v, q) => v + (q < ss.length - 1 ? (q === j ? '\n' : ' ') : '')).join('');
+  };
+  const typedIn = (t: string) => t.match(/Nové\d+/g) ?? [];
+  let lost = 0;
+  let twice = 0;
+  let nested = 0;
+  for (let i = 0; i < 500; i++) {
+    const b = Array.from({ length: 2 + Math.floor(rnd() * 4) }, sent).join(' ');
+    const x = edit(b);
+    const y = rnd() < 0.3 ? edit(x) : edit(b);
+    const typed = new Set([...typedIn(x), ...typedIn(y)]);
+    for (const m of [mergeMarked(b, x, y).text, mergeMarked(b, y, x).text]) {
+      if ([...typed].some((v) => !m.includes(v))) lost++;
+      const vis = typedIn(stripMarkers(m));
+      if (new Set(vis).size !== vis.length) twice++;
+      for (const q of [mergeMarked(b, m, x).text, mergeMarked(b, m, y).text, mergeMarked(b, y, m).text, mergeMarked(b, x, m).text]) {
+        if ([...typed].some((v) => !q.includes(v))) lost++;
+        if (/⟦[^⟧]*⟦/.test(q)) nested++;
+      }
+    }
+  }
+  eq('#142 fuzz 500 (few words): nothing lost, no typed word twice in the visible text, no nested marker', [lost, twice, nested], [0, 0, 0]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

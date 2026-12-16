@@ -198,9 +198,15 @@ export function matchMap(a: string[], b: string[], overSpace = true): Int32Array
  * each) stays matched as a whole and words are aligned only between such sentences – an unchanged
  * sentence is never pulled apart to match its words with a neighbouring edited one.
  */
-function sentenceMatch(a: string[], b: string[]): Int32Array {
+function sentenceMatch(a: string[], b: string[], both: Set<string> = new Set()): Int32Array {
   const sa = sentencesOf(a);
   const sb = sentencesOf(b);
+  // A sentence both sides typed the same (`both`, not in `a`) never takes words of `a` (#142): its words
+  // matched there would pull a sentence the other side rewrote apart, and repeat them.
+  if (sb.some((x) => both.has(x.key))) {
+    b = [...b];
+    for (const x of sb) if (both.has(x.key)) for (let k = x.s; k < x.e; k++) b[k] = '\u0002' + b[k];
+  }
   const once = (ss: Seg[]) => {
     const n = new Map<string, number>();
     for (const x of ss) n.set(x.key, (n.get(x.key) ?? 0) + 1);
@@ -369,14 +375,15 @@ function resolve(b: string, l: string, r: string): string | { l: string; r: stri
   const rd = onlyDeleted(r);
   const ld = onlyDeleted(l);
   const same = !!rd && !!ld && [...rd].sort().join("\u0000") === [...ld].sort().join("\u0000");
-  if (rd && !same) {
-    const lw = new Set(wordsOf(l));
-    if (rd.every((t) => !lw.has(t))) return l;
-  }
-  if (ld && !same) {
-    const rw = new Set(wordsOf(r));
-    if (ld.every((t) => !rw.has(t))) return r;
-  }
+  // (Judged by the words deleted, when there are any: a full stop deleted with a sentence may be kept
+  // by the other side after the sentence before it – #142.)
+  const noneIn = (d: string[], x: string) => {
+    const xw = new Set(wordsOf(x));
+    const dw = d.some((t) => ANCHOR.test(t)) ? d.filter((t) => ANCHOR.test(t)) : d;
+    return dw.every((t) => !xw.has(t));
+  };
+  if (rd && !same && noneIn(rd, l)) return l;
+  if (ld && !same && noneIn(ld, r)) return r;
   // The same edits on both sides, plus more on one side -> that side.
   const key = (h: { s: number; e: number; t: string[] }) => `${h.s}:${h.e}:${h.t.join('')}`;
   const fl = new Set(hunks(bt, tokens(l), 0, false).map(key));
@@ -441,8 +448,17 @@ function pieces(base: string, local: string, remote: string): Piece[] {
   const B = tokens(base);
   const L = tokens(local);
   const R = tokens(remote);
-  const mL = sentenceMatch(B, L);
-  const mR = sentenceMatch(B, R);
+  // Sentences both sides typed the same (once in each, without a marker after it; nowhere in the base
+  // text).
+  const keysOf = (t: string[]) => {
+    const n = new Map<string, number>();
+    for (const x of sentencesOf(t)) n.set(x.key, (n.get(x.key) ?? 0) + (x.e < t.length && isMarker(t[x.e]) ? 2 : 1));
+    return n;
+  };
+  const kr = keysOf(R);
+  const both = new Set([...keysOf(L)].filter(([k, n]) => n === 1 && kr.get(k) === 1 && !base.includes(k)).map(([k]) => k));
+  const mL = sentenceMatch(B, L, both);
+  const mR = sentenceMatch(B, R, both);
   // Regions (base / local / remote text) and the agreed tokens between them.
   type Region = { b: string; l: string; r: string };
   const seq: (string | Region)[] = [];
@@ -488,15 +504,76 @@ function pieces(base: string, local: string, remote: string): Piece[] {
   }
   const out: Piece[] = [];
   for (const it of joined) {
-    const p = typeof it === 'string' ? it : resolve(it.b, it.l, it.r);
-    if (typeof p !== 'string') out.push(p);
-    else if (p) {
-      const last = out[out.length - 1];
-      if (last && 's' in last) last.s += p;
-      else out.push({ s: p });
+    for (const p of typeof it === 'string' ? [it] : resolveEdges(it.b, it.l, it.r)) {
+      if (typeof p !== 'string') out.push(p);
+      else if (p) {
+        const last = out[out.length - 1];
+        if (last && 's' in last) last.s += p;
+        else out.push({ s: p });
+      }
     }
   }
   return out;
+}
+
+/**
+ * `resolve` for a region whose both sides start or end with the same new whole sentence(s) (#142: one
+ * side typed a sentence, the other typed it too and rewrote the one next to it): those sentences are
+ * agreed, the rest is resolved on its own – never a conflict of a sentence with itself, nor its words
+ * twice.
+ */
+function resolveEdges(b: string, l: string, r: string): (string | { l: string; r: string })[] {
+  const whole = resolve(b, l, r);
+  if (typeof whole === 'string') return [whole];
+  const tl = tokens(l);
+  const tr = tokens(r);
+  const ws = (t: string[], k: number) => k >= 0 && k < t.length && /^\s+$/.test(t[k]);
+  /** A sentence ends exactly before token `k` of `t` (white space or the end after it). */
+  const endsAt = (t: string[], k: number) => {
+    if (k < t.length && !ws(t, k)) return false;
+    let j = k - 1;
+    while (j > 0 && CLOSE.test(t[j])) j--;
+    return j >= 0 && END.test(t[j]) && sentenceEnd([...t.slice(0, k), ' '], j) === k;
+  };
+  /** Whole new sentences (a word, no marker, not in the base there). */
+  const ok = (x: string[], inBase: boolean) => x.some((y) => ANCHOR.test(y)) && !x.some(isMarker) && !inBase;
+  let n = 0;
+  while (n < tl.length && n < tr.length && tl[n] === tr[n]) n++;
+  let lead = 0;
+  for (let k = n; k > 0 && !lead; k--) if (endsAt(tl, k) && endsAt(tr, k)) lead = k;
+  if (lead && !ok(tl.slice(0, lead), b.startsWith(tl.slice(0, lead).join('')))) lead = 0;
+  // The trailing ones: a sentence starts there on both sides (after white space after a sentence end).
+  let m = 0;
+  while (m < tl.length - lead && m < tr.length - lead && tl[tl.length - 1 - m] === tr[tr.length - 1 - m]) m++;
+  let trail = 0;
+  for (let k = m; k > 0 && !trail; k--) {
+    const at = (t: string[]) => t.length - k;
+    if (ws(tl, at(tl) - 1) && ws(tr, at(tr) - 1) && endsAt(tl, at(tl) - 1) && endsAt(tr, at(tr) - 1)) trail = k;
+  }
+  if (trail && !ok(tl.slice(tl.length - trail), b.endsWith(tl.slice(tl.length - trail).join('')))) trail = 0;
+  if (!lead && !trail) return [whole];
+  const pick = (x: string, y: string) => {
+    const nl = (t: string) => t.split('\n').length;
+    return nl(x) !== nl(y) ? (nl(x) > nl(y) ? x : y) : y.length > x.length ? y : x;
+  };
+  // Each side: [white space after the lead, middle, white space before the trail].
+  const cut = (t: string[]) => {
+    let s = lead;
+    const s0 = s;
+    if (lead && ws(t, s)) s++;
+    let e = t.length - trail;
+    const e0 = e;
+    if (trail && e - 1 >= s && ws(t, e - 1)) e--;
+    return [t.slice(s0, s).join(''), t.slice(s, e).join(''), t.slice(e, e0).join('')] as const;
+  };
+  const [ll, ml, tl2] = cut(tl);
+  const [lr, mr, tr2] = cut(tr);
+  const head = tl.slice(0, lead).join('');
+  const tail = tl.slice(tl.length - trail).join('');
+  const rest = resolve(b.trim(), ml, mr);
+  if (typeof rest !== 'string') return [head + (ll || lr), rest, (tl2 || tr2) + tail];
+  if (!rest) return [head + (head && tail ? pick(ll || tl2, lr || tr2) : '') + tail];
+  return [head + (head ? pick(ll, lr) : '') + rest + (tail ? pick(tl2, tr2) : '') + tail];
 }
 
 // ------------------------------------------------------------------ sentences
@@ -934,7 +1011,9 @@ function holds(base: string, l: string, r: string): boolean {
   const own = hunks(tr, tokens(base), 0, false);
   const other = hunks(tr, tokens(l), 0, false);
   const apart = (e: number, s: number) => e <= s && tr.slice(e, s).some((t) => !/^\s+$/.test(t));
-  if (!other.every((h) => own.every((o) => apart(h.e, o.s) || apart(o.e, h.s)))) return false;
+  // (A marker only added – a pure insertion – may sit right next to an edit: checked below.)
+  const markerOnly = (h: Hunk) => h.s === h.e && h.t.some(isMarker) && h.t.every((t) => isMarker(t) || /^\s+$/.test(t));
+  if (!other.every((h) => markerOnly(h) || own.every((o) => apart(h.e, o.s) || apart(o.e, h.s)))) return false;
   // The two diffs may align an edit differently (a full stop matched on one, not the other): checked
   // by merging l's own edits alone (the base with them) with r as usual – it must give l, no conflict.
   const t = [...tr];
@@ -971,13 +1050,28 @@ function withoutOwn(t: string, own: string, base: string): string {
   const b = stripMarkers(base);
   const bn = vnorm(b);
   const tt = tokens(t);
+  // The own side with the certain edits of `t` (#145): a marker of the first merge holds the own
+  // sentence with them (D-063 – "use the other" never drops them), still the own version.
+  let withSure: string | null | undefined;
+  const sure = () => {
+    if (withSure === undefined) {
+      const ps = pieces(b, o, stripMarkers(t));
+      withSure = ps.some((p) => !('s' in p)) ? ps.map((p) => ('s' in p ? p.s : p.l)).join('') : null;
+    }
+    return withSure;
+  };
   const drop = new Set<number>();
   for (const u of markedUnits(tt)) {
     for (let i = u.s; i < u.e; i++) {
       if (!isMarker(tt[i])) continue;
       const v = markerOther(tt[i]);
       if (!vnorm(v) || bn.includes(vnorm(v))) continue;
-      if (holds(b, o, stripMarkers(replaceUnits(tt, new Map([[u, v]]))))) drop.add(i);
+      const tv = stripMarkers(replaceUnits(tt, new Map([[u, v]])));
+      if (holds(b, o, tv)) drop.add(i);
+      else {
+        const s = sure();
+        if (s !== null && s !== o && holds(b, s, tv)) drop.add(i);
+      }
     }
   }
   return drop.size ? tt.filter((_, i) => !drop.has(i)).join('') : t;
