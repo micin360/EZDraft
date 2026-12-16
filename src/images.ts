@@ -16,7 +16,7 @@ export async function downscale(blob: Blob, max: number, name = 'obrázek'): Pro
     const img = await new Promise<HTMLImageElement>((res, rej) => {
       const i = new Image();
       i.onload = () => res(i);
-      i.onerror = () => rej(new Error('Obrázek se nepodařilo načíst.'));
+      i.onerror = () => rej(new Error(`Obrázek „${name}“ se nepodařilo načíst.`));
       i.src = url;
     });
     const base = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
@@ -70,8 +70,10 @@ export async function pickImages(max = 800, multiple = true): Promise<string[]> 
       const size = await stat(p).then((s) => s.size, () => null);
       if (size !== null) await one(name, size, async () => new Blob([await readFile(p)], { type }));
       else {
-        const bytes = await readFile(p);
-        await one(name, bytes.length, async () => new Blob([bytes], { type }));
+        // Read here (a failure only this file's, G4).
+        const bytes = await readFile(p).catch(() => null);
+        if (bytes) await one(name, bytes.length, async () => new Blob([bytes], { type }));
+        else refused.push(`Obrázek „${name}“ se nepodařilo načíst.`);
       }
     }
   } else {

@@ -47,6 +47,7 @@ const fake = (full: number) => {
   const f = fake(MAX_IMAGE_BYTES);
   eq('#94: exactly at the limit fits', [!!(await fitImage(f.enc, true)), f.calls.length], [true, 1]);
 }
+eq('#94 G4: just over 25 MB never reads as 25 MB', inputRefusal('a.png', MAX_INPUT_BYTES + 1), 'Obrázek „a.png“ je příliš velký (25,1 MB). Vložit jde obrázek do 25 MB.');
 eq('#94: a file up to 25 MB is accepted, over it refused with its name and size', [inputRefusal('a.png', MAX_INPUT_BYTES), inputRefusal('velká fotka.jpg', 30 * 1024 * 1024)], [null, 'Obrázek „velká fotka.jpg“ je příliš velký (30 MB). Vložit jde obrázek do 25 MB.']);
 eq('#94: the message when it does not fit', fitRefusal('x.png'), 'Obrázek „x.png“ se nepodařilo zmenšit pod 1 MB.');
 

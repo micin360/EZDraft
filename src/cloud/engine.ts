@@ -206,6 +206,22 @@ interface ImageState {
 }
 const noImages = (): ImageState => ({ refs: new Map(), unresolved: new Map(), repairs: new Map(), orphanImgs: new Set(), orphanRefs: new Set() });
 
+/**
+ * The lowest app level that may write a shared document (#140: `f/rw`, a JSON integer 1…1000; missing = 1,
+ * anything else = RW_UNREADABLE – a newer app's).
+ */
+export function docWriteLevel(doc: Y.Doc): number {
+  const v = doc.getMap<string>('f').get('rw');
+  if (v === undefined) return 1;
+  try {
+    const n: unknown = JSON.parse(v);
+    if (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 1000) return n;
+  } catch {
+    /* damaged */
+  }
+  return RW_UNREADABLE;
+}
+
 export class SyncEngine {
   readonly doc = new Y.Doc();
   private img: ImageState = noImages();
@@ -236,6 +252,7 @@ export class SyncEngine {
   /** Fills an empty document from a local project (creating a cloud project / hosting a session). */
   seed(p: Project) {
     this.doc.transact(() => {
+      this.raiseWriteLevel(p); // #140: the level of the project shared
       this.blocks.push(p.blocks.map(blockToMap));
       for (const [k, v] of projectEntries(p)) {
         const [col, key] = splitKey(k);
@@ -426,15 +443,7 @@ export class SyncEngine {
    * missing, RW_UNREADABLE when damaged (as if newer – never taken for "anyone may write").
    */
   writeLevel(): number {
-    const v = this.map('f').get('rw');
-    if (v === undefined) return 1;
-    try {
-      const n: unknown = JSON.parse(v);
-      if (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 1000) return n;
-    } catch {
-      /* damaged */
-    }
-    return RW_UNREADABLE;
+    return docWriteLevel(this.doc);
   }
 
   /** Whether `p` has something the last read shared state doesn't (#140: edits not sent yet). */
@@ -545,7 +554,6 @@ export class SyncEngine {
    * before the shared document was shown (D-060 (1)). Like an unknown section: written, nothing deleted.
    */
   pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
-    this.raiseWriteLevel(p);
     const cur = projectEntries(p);
     // A canvas section that is unknown (project last saved by an app version without the canvas,
     // e.g. in a merge or a file replayed by the owner) deletes nothing: its absence is not a deletion.
@@ -565,6 +573,8 @@ export class SyncEngine {
     /** Addresses an item stopped referencing in this push (candidates of phase 2's cleanup). */
     const dropped = new Set<string>();
     this.doc.transact((tr) => {
+      // In the local transaction: sent like any other edit (#140).
+      this.raiseWriteLevel(p);
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
         const [col, key] = splitKey(k);

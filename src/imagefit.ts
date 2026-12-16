@@ -45,7 +45,9 @@ const mb = (n: number) => (n / (1024 * 1024)).toLocaleString('cs-CZ', { maximumF
 /** Why a picked file is refused (Czech, for the user), or null when it may be inserted. */
 export function inputRefusal(name: string, bytes: number): string | null {
   if (bytes <= MAX_INPUT_BYTES) return null;
-  return `Obrázek „${name}“ je příliš velký (${mb(bytes)} MB). Vložit jde obrázek do ${mb(MAX_INPUT_BYTES)} MB.`;
+  // Rounded up (G4): just over the limit never reads as the limit itself.
+  const over = (Math.ceil((bytes / (1024 * 1024)) * 10) / 10).toLocaleString('cs-CZ', { maximumFractionDigits: 1 });
+  return `Obrázek „${name}“ je příliš velký (${over} MB). Vložit jde obrázek do ${mb(MAX_INPUT_BYTES)} MB.`;
 }
 
 /** The message for an image that does not fit even when made smaller. */

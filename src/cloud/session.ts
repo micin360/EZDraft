@@ -10,7 +10,8 @@
  */
 import * as Y from 'yjs';
 import type { Block, Project } from '../types';
-import { CanvasCollection, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
+import { CanvasCollection, docWriteLevel, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
+import { APP_LEVEL } from '../caps';
 import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
 import type { Role } from './firestore';
 import { copyKey, db, deleteDocs, deviceId, getDoc, goneKey, itemOwner, legacyCopyKey, legacyShareKey, ownsLegacy, requestPersistence, shareKey, updateDoc, type QueueItem } from '../local/db';
@@ -51,7 +52,9 @@ const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8
  *  - what was sent is applied to this window's document: items queued by another window would
  *    otherwise never show here (the transport skips the documents it sent itself);
  *  - a session without the right to write (viewer) never delivers: NotReady keeps the items (#59);
- *  - nor does a session of another account: an edit is sent only under the account that made it (#63).
+ *  - nor does a session of another account: an edit is sent only under the account that made it (#63);
+ *  - nor into a document a newer app writes (#140, `f/rw` above this app's level): the items wait on the
+ *    device until the app is updated (as Drive saves do, D-099).
  *    The queue hands over the items of one account at a time.
  */
 export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueHandler {
@@ -62,6 +65,7 @@ export function yjsDelivery(live: Map<string, LiveSession>, win: string): QueueH
     // Never "delivered" by a viewer: the items would be removed without reaching the server (#59).
     if (!l.canWrite) throw new NotReady('Projekt je otevřený jen pro čtení – změny počkají na právo úprav.');
     if (items.some((i) => itemOwner(i) !== l.uid)) throw new NotReady('Změny jiného účtu – odešlou se, až se přihlásí.');
+    if (docWriteLevel(l.doc) > APP_LEVEL) throw new NotReady('Sdílený projekt upravuje novější verze EZDraftu – změny se odešlou po aktualizaci EZDraftu.');
     const attempt = randomHex(4);
     const idOf = (seq: number) => `${deviceId}-${win}-${seq}-${attempt}`;
     const payloads = items.map((i) => i.payload as Uint8Array);
@@ -377,7 +381,7 @@ export class CollabSession {
   static async forget(pid: string, uid: string) {
     await syncQueue.discard('yjs', pid, (i) => mine(i, uid));
     const legacy = ownsLegacy(uid) ? [legacyCopyKey(pid), legacyShareKey(pid)] : [];
-    await deleteDocs(copyKey(uid, pid), shareKey(uid, pid), ...legacy, `synced:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
+    await deleteDocs(copyKey(uid, pid), shareKey(uid, pid), ...legacy, `synced:${pid}`, `newercopy:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
   }
 
   // ------------------------------------------------------------------ connection
