@@ -50,5 +50,12 @@ const ids = new Set([...html.matchAll(/\bid="([\w-]+)"/g)].map((m) => m[1]));
   eq('no emoji left in the toolbar markup', /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(html.slice(head[0], head[1])), false);
 }
 
+// ---- the tab icon (#98): a link to a file in public/, so the browser never asks for /favicon.ico (404)
+{
+  const icon = /<link rel="icon"[^>]*href="\/([\w.-]+)"/.exec(html)?.[1] ?? '';
+  eq('index.html links a tab icon', icon, 'favicon.png');
+  eq('the tab icon is in public/ and a PNG', readProjectFile(`public/${icon}`).startsWith('\uFFFDPNG'), true);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
