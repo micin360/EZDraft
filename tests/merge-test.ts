@@ -3,7 +3,7 @@ import { stripMarkers, isMarker, markerOther, valueConflictId, valueHash } from 
 import { mergeMarked } from '../src/local/mergetext';
 import { mergeMarked as mergeMarkedV1 } from './fixtures/mergetext-v1';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
-import { NewerVersion } from '../src/caps';
+import { APP_LEVEL, NewerVersion } from '../src/caps';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -1185,7 +1185,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('#112 merge3: both sides level 2 -> narrow (as reported: new elements)', g(undefined, 2, 2), [`b0:Áčko.|x1:${narrowT}`, 2]);
   eq('#112 merge3: one side older -> wide, the result at the lower level', [g(2, 2, undefined), g(2, undefined, 2), g(undefined, undefined, undefined)], [[`b0:Áčko.|x1:${wideT}`, null], [`b0:Áčko.|x1:${wideT}`, null], [`b0:Áčko.|x1:${wideT}`, null]]);
   eq('#112 merge3: a higher level on one side -> the lower one', g(undefined, 3, 2), [`b0:Áčko.|x1:${narrowT}`, 2]);
-  eq('G4: both sides at a higher level -> the result at this app\'s level (never above it)', g(undefined, 3, 3), [`b0:Áčko.|x1:${narrowT}`, 2]);
+  eq('G4: both sides at a higher level -> the result at this app\'s level (never above it)', g(undefined, APP_LEVEL + 1, APP_LEVEL + 1), [`b0:Áčko.|x1:${narrowT}`, APP_LEVEL]);
   // In one element.
   const one2 = (t: string) => P(2, [B('x', 'action', t)]);
   eq('#112 merge3: in one element', merge3(one2('Dé jde ven.'), one2('Gé hraje. Dé jde ven.'), one2('Há spí. Dé jde ven.')).project.blocks[0].text, narrowT);
@@ -1202,7 +1202,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const rr = wideRec('resolved');
   eq('#112 merge3 K4: resolved before the update -> stays resolved, nothing reported', [rr.project.blocks[0].text, rr.report.found.length], ['Gé hraje. Dé jde ven.', 0]);
   // The save stamp: this app's level; merged = the lower of the two.
-  eq('D-098: bumpRev writes the level', bumpRev(clone(base)).rev?.lv, 2);
+  eq('D-098: bumpRev writes the level', bumpRev(clone(base)).rev?.lv, APP_LEVEL);
 
   // Fuzz: whole sentences inserted / replaced at sentence borders (narrow markers) – nothing lost, the
   // result merged again unchanged, both devices converge, an unchanged sentence never in a marker, an
@@ -1290,9 +1290,9 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
     return p;
   };
   const tries = [
-    [at('A.', 3), at('A. B.'), at('A. C.')],
-    [at('A.'), at('A. B.', 3), at('A. C.')],
-    [at('A.'), at('A. B.'), at('A. C.', 3)],
+    [at('A.', APP_LEVEL + 1), at('A. B.'), at('A. C.')],
+    [at('A.'), at('A. B.', APP_LEVEL + 1), at('A. C.')],
+    [at('A.'), at('A. B.'), at('A. C.', APP_LEVEL + 1)],
   ] as const;
   eq('#128 merge3: a newer app\'s version on any side -> refused', tries.map(([b, l, r]) => {
     try {

@@ -450,9 +450,10 @@ function showNotice(text: string, conflicts: number, copies = 0, download?: Noti
 }
 /** An older app saved a project (#127, D-098): said when that project is the one shown. */
 const olderPending = new OlderPending(() => store.locKey);
-const showOlder = (loc: string) => showNotice(olderNoticeText(loc), 0, 0, undefined, undefined, false, true);
-onOlderVersionSaved((loc) => {
-  if (olderPending.told(loc)) showOlder(loc);
+const showOlder = (loc: string) => showNotice(olderNoticeText(loc, olderPending.lost(loc)), 0, 0, undefined, undefined, false, true);
+onOlderVersionSaved((loc, lost) => {
+  // The canvas parts that save may have left out are named (#149).
+  if (olderPending.told(loc, lost)) showOlder(loc);
 });
 function renderNotice(n: Notice) {
   clearTimeout(noticeTimer);
