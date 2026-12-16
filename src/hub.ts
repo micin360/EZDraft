@@ -79,6 +79,8 @@ export interface HubHost {
   confirmFolder?(dir: string): Promise<boolean>;
   /** Projects this device found saved by a newer EZDraft (#144): `local:<dir>/<file>` / `drive:<id>`. */
   newerKeys?(): Set<string>;
+  /** Projects another window of this device edits now (#55, D-071 edit locks): `drive:<id>`. */
+  editedElsewhere?(): Promise<Set<string>>;
 }
 
 type Rescued = { pid: string; title: string; at: number };
@@ -164,7 +166,10 @@ export class ProjectsHub {
     });
     // Back in this window: another one may have been closed or opened meanwhile – the backups only (#67).
     const back = () => {
-      if (document.visibilityState !== 'hidden') void this.refreshBackups();
+      if (document.visibilityState !== 'hidden') {
+        void this.refreshBackups();
+        void this.refreshElsewhere();
+      }
     };
     window.addEventListener('focus', back);
     document.addEventListener('visibilitychange', back);
@@ -218,6 +223,10 @@ export class ProjectsHub {
     // A backup action ended meanwhile: its list is newer than this one (#67).
     if (gen === this.backupsGen) this.backups = backups;
     this.rescued = rescued;
+    // Read after the lists (a Drive listing may take seconds; one local query), the newest read wins (#55).
+    const eg = ++this.elsewhereGen;
+    const elsewhere = await this.readElsewhere();
+    if (eg === this.elsewhereGen) this.elsewhere = elsewhere;
     this.loading = false;
     if (this.visible) this.render();
   }
@@ -274,6 +283,39 @@ export class ProjectsHub {
 
   /** Projects found saved by a newer EZDraft (#144), read for each drawing. */
   private newer = new Set<string>();
+  /** Projects another window edits (#55), read with the lists and again when the window is in front. */
+  private elsewhere = new Set<string>();
+  private elsewhereGen = 0;
+
+  private readElsewhere(): Promise<Set<string>> {
+    return (this.host.editedElsewhere?.() ?? Promise.resolve(new Set<string>())).catch(() => new Set<string>());
+  }
+
+  /** „Otevřeno v jiném okně“ in a project card's button (#55): opening it shows it read-only. */
+  private elsewhereBadge(): HTMLElement {
+    const b = h('span', 'hub-badge elsewhere hub-edited', 'Otevřeno v jiném okně');
+    b.title = 'Projekt teď upravuje jiné okno – tady se otevře jen ke čtení.';
+    b.append(h('span', 'hub-sr', ' – tady jen ke čtení'));
+    return b;
+  }
+
+  /**
+   * The window is in front again: another one may have opened or closed a project – only the badges
+   * change (added / removed in place), nothing is redrawn and the focus stays (#55).
+   */
+  private async refreshElsewhere() {
+    if (!this.visible || this.loading) return;
+    const gen = ++this.elsewhereGen;
+    const next = await this.readElsewhere();
+    if (!this.visible || this.loading || gen !== this.elsewhereGen) return;
+    this.elsewhere = next;
+    for (const main of this.body.querySelectorAll<HTMLElement>('.hub-project .hub-open[data-lock-key]')) {
+      const on = next.has(main.dataset.lockKey!);
+      const badge = main.querySelector('.hub-edited');
+      if (on && !badge) main.append(this.elsewhereBadge());
+      else if (!on && badge) badge.remove();
+    }
+  }
 
   private render() {
     this.newer = this.host.newerKeys?.() ?? new Set();
@@ -1302,6 +1344,11 @@ export class ProjectsHub {
       b.title = 'Projekt uložila novější verze EZDraftu – tady ho jde jen číst. Aktualizujte EZDraft.';
       b.append(h('span', 'hub-sr', ' EZDraftu – tady jen ke čtení'));
       main.append(b);
+    }
+    // Edited by another window of this device (#55): only Drive projects have an edit lock (D-070, D-071).
+    if (key?.startsWith('drive:')) {
+      main.dataset.lockKey = key;
+      if (this.elsewhere.has(key)) main.append(this.elsewhereBadge());
     }
     if (open) main.addEventListener('click', open);
     else main.disabled = true;
