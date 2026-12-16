@@ -274,7 +274,7 @@ const { db, deleteDocs, getDoc, putDoc } = await import('../src/local/db');
 const { syncQueue, SyncQueue, NotReady } = await import('../src/local/syncqueue');
 const { localLockKey, lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG } = await import('../src/local/access');
-const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged } = await import('../src/store');
+const { FILE_MISSING_MSG, ProjectStore, deliverDriveSnapshot, opensAsProjectFile, storeDeviceOnly, StaleOpen, DriveDamaged, onOlderVersionSaved } = await import('../src/store');
 type FileDamaged = import('../src/store').FileDamaged;
 connectivity.report(false); // the Drive outbox keeps everything (nothing is delivered in the test)
 
@@ -5269,5 +5269,79 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
 }
 
 eq('no network request was made', network, 0);
+// D-098 / #127: a version saved by an older app (no `rev.lv`) since this device knew one at level 2 is
+// told (Drive delivery, opening a local file); narrow markers only when both sides are at level 2.
+{
+  const told: string[] = [];
+  const off = onOlderVersionSaved((loc) => told.push(loc));
+  const stamped = (text: string, version: number, lv?: number) => {
+    const p = newProject([{ id: 'a1', type: 'action', text }]);
+    p.rev = { updatedAt: version, version, ...(lv ? { lv } : {}) };
+    return JSON.stringify(p);
+  };
+  const deliver = async (id: string, base: string, remote: string, mine: string) => {
+    const uploads: string[] = [];
+    const io = {
+      version: async () => '2',
+      read: async () => remote,
+      upload: async (_id: string, content: string) => {
+        uploads.push(content);
+        return { version: '3' };
+      },
+    };
+    await putDoc({ key: `base:drive:uT:${id}`, content: base, version: '1' });
+    await syncQueue.enqueue('drive-save', id, mine, true);
+    await deliverDriveSnapshot(id, mine, io).catch(() => undefined);
+    await syncQueue.discard('drive-save', id);
+    const up = uploads.length ? (JSON.parse(uploads[uploads.length - 1]) as Project) : null;
+    return { text: up?.blocks[0].text, lv: up?.rev?.lv ?? null };
+  };
+  const b = stamped('Dé jde ven.', 5, 2);
+  const mine = stamped('Gé hraje. Dé jde ven.', 6, 2);
+  // An older app saved Drive's version: told once, merged with the wide marker, uploaded at level 1.
+  told.length = 0;
+  const r1 = await deliver('dLv1', b, stamped('Há spí. Dé jde ven.', 6), mine);
+  eq('D-098 Drive: saved by an older app -> told, the wide marker, no level', [told, r1.text, r1.lv], [['drive:dLv1'], 'Gé hraje. Dé jde ven. ⟦druhá verze: Há spí. Dé jde ven.⟧', null]);
+  // Both at level 2: not told, the narrow marker.
+  told.length = 0;
+  const r2 = await deliver('dLv2', b, stamped('Há spí. Dé jde ven.', 6, 2), mine);
+  eq('D-098 Drive: both at level 2 -> not told, the narrow marker', [told, r2.text, r2.lv], [[], 'Gé hraje. ⟦druhá verze: Há spí.⟧ Dé jde ven.', 2]);
+  // An older version brought back (lower revision), or a base an older app made: never told.
+  told.length = 0;
+  await deliver('dLv3', b, stamped('Há spí. Dé jde ven.', 4), mine);
+  await deliver('dLv4', stamped('Dé jde ven.', 5), stamped('Há spí. Dé jde ven.', 6), mine);
+  eq('D-098 Drive: an older version brought back / a base without a level -> not told', told, []);
+
+  // Opening a local file an older app saved since this device read it at level 2: told once it is open.
+  const path = pathOf('Lv');
+  const dir = path.replace(/\/[^/]*$/, '');
+  writeFile(path, stamped('Dé jde ven.', 5, 2));
+  told.length = 0;
+  await openFromPath(path);
+  eq('D-098 local: opened at level 2 -> not told', told, []);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  writeFile(path, stamped('Dé jde ven. Há spí.', 6));
+  await openFromPath(path);
+  eq('D-098 local: saved by an older app since -> told', told, [`local:${dir}/Lv.aidraft.json`]);
+  // The base is now the older app's version: opening again tells nothing more.
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  told.length = 0;
+  await openFromPath(path);
+  eq('D-098 local: opened again -> not told again', told, []);
+  // A file an older app made (no level in the base): never told.
+  const path2 = pathOf('Lv2');
+  writeFile(path2, stamped('Áčko.', 1));
+  await openFromPath(path2);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  writeFile(path2, stamped('Áčko. Béčko.', 2));
+  await openFromPath(path2);
+  eq('D-098 local: a file an older app made -> not told', told, []);
+  // A save writes this app's level.
+  await userEdits('Nová věta.');
+  eq('D-098: a save writes the level', [open.rev?.lv, (JSON.parse(files.get(path2)!) as Project).rev?.lv], [2, 2]);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  off();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

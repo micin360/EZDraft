@@ -1,5 +1,7 @@
 import { merge3, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
-import { stripMarkers } from '../src/conflicts';
+import { stripMarkers, isMarker, markerOther, valueConflictId, valueHash } from '../src/conflicts';
+import { mergeMarked } from '../src/local/mergetext';
+import { mergeMarked as mergeMarkedV1 } from './fixtures/mergetext-v1';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
 
 let fails = 0;
@@ -1054,6 +1056,189 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   eq('fuzz 400 (#32): symmetric without a conflict', asym, 0);
   eq('fuzz 400 (#32): … checked in most cases', checked >= 200, true);
   eq('fuzz 400 (#32): merging the result again changes nothing', idem, 0);
+}
+
+// ==================================================================== #112 / #111: narrow markers (D-098)
+{
+  const N = { narrow: true };
+  const mm = (b: string, l: string, r: string) => mergeMarked(b, l, r, undefined, N);
+  // [name, base, X, Y, result with X local, result with Y local]
+  const cases: [string, string, string, string, string, string][] = [
+    ['#112 T1: both inserted a sentence at the start', 'Dé jde ven.', 'Gé hraje. Dé jde ven.', 'Há spí. Dé jde ven.', 'Gé hraje. ⟦druhá verze: Há spí.⟧ Dé jde ven.', 'Há spí. ⟦druhá verze: Gé hraje.⟧ Dé jde ven.'],
+    ['#112 T2: … at the end', 'Dé jde ven.', 'Dé jde ven. Gé hraje.', 'Dé jde ven. Há spí.', 'Dé jde ven. Gé hraje. ⟦druhá verze: Há spí.⟧', 'Dé jde ven. Há spí. ⟦druhá verze: Gé hraje.⟧'],
+    ['#112 T3: … in the middle', 'Áčko. Dé jde ven.', 'Áčko. Gé hraje. Dé jde ven.', 'Áčko. Há spí. Dé jde ven.', 'Áčko. Gé hraje. ⟦druhá verze: Há spí.⟧ Dé jde ven.', 'Áčko. Há spí. ⟦druhá verze: Gé hraje.⟧ Dé jde ven.'],
+    ['#112 T5: ?! and …', 'Dé jde ven.', 'Gé hraje?! Dé jde ven.', 'Há spí… Dé jde ven.', 'Gé hraje?! ⟦druhá verze: Há spí…⟧ Dé jde ven.', 'Há spí… ⟦druhá verze: Gé hraje?!⟧ Dé jde ven.'],
+    ['#112 T6: a line break after the sentence (#111)', 'Dé jde ven.', 'Gé hraje.\nDé jde ven.', 'Há spí.\nDé jde ven.', 'Gé hraje. ⟦druhá verze: Há spí.⟧\nDé jde ven.', 'Há spí. ⟦druhá verze: Gé hraje.⟧\nDé jde ven.'],
+    ['#112 T7: before a line break', 'Dé jde ven.\nKonec.', 'Dé jde ven. Gé hraje.\nKonec.', 'Dé jde ven. Há spí.\nKonec.', 'Dé jde ven. Gé hraje. ⟦druhá verze: Há spí.⟧\nKonec.', 'Dé jde ven. Há spí. ⟦druhá verze: Gé hraje.⟧\nKonec.'],
+    ['#112: quotes after the full stop', 'Dé jde ven.', '„Gé hraje.“ Dé jde ven.', '„Há spí.“ Dé jde ven.', '„Gé hraje.“ ⟦druhá verze: „Há spí.“⟧ Dé jde ven.', '„Há spí.“ ⟦druhá verze: „Gé hraje.“⟧ Dé jde ven.'],
+    ['#112 N6: two conflicts = two markers', 'Dé jde ven.', 'Gé hraje. Dé jde domů.', 'Há spí. Dé jde pryč.', 'Gé hraje. ⟦druhá verze: Há spí.⟧ Dé jde domů. ⟦druhá verze: Dé jde pryč.⟧', 'Há spí. ⟦druhá verze: Gé hraje.⟧ Dé jde pryč. ⟦druhá verze: Dé jde domů.⟧'],
+    // The whole sentence as before (D-063): not one whole sentence on each side.
+    ['#112 T4: more sentences on one side: as before', 'Dé jde ven.', 'Gé hraje. Ef zpívá. Dé jde ven.', 'Há spí. Dé jde ven.', 'Gé hraje. Ef zpívá. Dé jde ven. ⟦druhá verze: Há spí. Dé jde ven.⟧', 'Há spí. Dé jde ven. ⟦druhá verze: Gé hraje. Ef zpívá. Dé jde ven.⟧'],
+    ['#112 N1: an abbreviation is no sentence end', 'Dé jde ven.', 'Gé hraje atd. Dé jde ven.', 'Há spí. Dé jde ven.', 'Gé hraje atd. Dé jde ven. ⟦druhá verze: Há spí. Dé jde ven.⟧', 'Há spí. Dé jde ven. ⟦druhá verze: Gé hraje atd. Dé jde ven.⟧'],
+    ['#112 N1: … a number', 'Dé jde ven.', 'Kapitola 3. Dé jde ven.', 'Há spí. Dé jde ven.', 'Kapitola 3. Dé jde ven. ⟦druhá verze: Há spí. Dé jde ven.⟧', 'Há spí. Dé jde ven. ⟦druhá verze: Kapitola 3. Dé jde ven.⟧'],
+    ['#112 N2: only one side a whole sentence', 'Dé jde ven.', 'Gé hraje. Dé jde ven.', 'Há spí a Dé jde ven.', 'Gé hraje. Dé jde ven. ⟦druhá verze: Há spí a Dé jde ven.⟧', 'Há spí a Dé jde ven. ⟦druhá verze: Gé hraje. Dé jde ven.⟧'],
+    ['#112 N3: glued to the next sentence', 'Dé jde ven.', 'Gé hraje.Dé jde ven.', 'Há spí.Dé jde ven.', 'Gé hraje.Dé jde ven. ⟦druhá verze: Há spí.Dé jde ven.⟧', 'Há spí.Dé jde ven. ⟦druhá verze: Gé hraje.Dé jde ven.⟧'],
+    ['#112 N4: one side deleted', 'Áčko. Dé jde ven.', 'Áčko bečko. Dé jde ven.', 'Dé jde ven.', 'Áčko bečko. Dé jde ven. ⟦druhá verze: Dé jde ven.⟧', 'Dé jde ven. ⟦druhá verze: Áčko bečko. Dé jde ven.⟧'],
+    // Older text with a wide marker (K1): unchanged, nothing reported; the other side keeps its version.
+    ['#112 K1: an older wide marker stays as it is', 'Dé jde ven.', 'Gé hraje. Dé jde ven. ⟦druhá verze: Há spí. Dé jde ven.⟧', 'Há spí. Dé jde ven.', 'Gé hraje. Dé jde ven. ⟦druhá verze: Há spí. Dé jde ven.⟧', 'Há spí. Dé jde ven. ⟦druhá verze: Gé hraje. Dé jde ven.⟧'],
+  ];
+  cases.forEach(([name, b, x, y, ex, ey], ci) => {
+    const mx = mm(b, x, y);
+    const my = mm(b, y, x);
+    eq(`${name}: X local, Y local`, [mx.text, my.text], [ex, ey]);
+    // Merged again with either side as the other one, or itself: unchanged, nothing reported.
+    const again = [mm(b, mx.text, x), mm(b, mx.text, y), mm(b, x, mx.text), mm(b, mx.text, mx.text)];
+    eq(`${name}: merged again unchanged`, again.map((a) => [a.text, a.found.length]), again.map(() => [ex, 0]));
+    // Both devices' results merged: the same text, nothing reported (narrow markers); the wide scope
+    // as before (with several sentences in a marker the two results do not converge – as before).
+    const c1 = mm(b, mx.text, my.text);
+    const c2 = mm(b, my.text, mx.text);
+    if (ci < 8) eq(`${name}: both results converge`, [c1.text === c2.text, c1.found.length, c2.found.length, /⟦druhá verze: \s/.test(c1.text)], [true, 0, 0, false]);
+    else eq(`${name}: both results merged as before`, [c1.text, c2.text], [mergeMarkedV1(b, mx.text, my.text).text, mergeMarkedV1(b, my.text, mx.text).text]);
+    // Without narrow markers: exactly as before (the frozen old merge).
+    eq(`${name}: not allowed -> as the older app`, [mergeMarked(b, x, y).text, mergeMarked(b, y, x).text], [mergeMarkedV1(b, x, y).text, mergeMarkedV1(b, y, x).text]);
+  });
+  eq('#112 T1: the record holds only the sentences', mm('Dé jde ven.', 'Gé hraje. Dé jde ven.', 'Há spí. Dé jde ven.').found, [{ kept: 'Gé hraje.', other: 'Há spí.' }]);
+  // Z1: the older wide text comes from the other side: as before (no marker with the own version).
+  eq('#112 Z1: an older wide marker on the other side: as before', mm('Dé jde ven.', 'Há spí. Dé jde ven.', 'Gé hraje. Dé jde ven. ⟦druhá verze: Há spí. Dé jde ven.⟧').text, 'Há spí. Dé jde ven. ⟦druhá verze: Gé hraje. Dé jde ven.⟧');
+  // The wide conflict known (a record in any state) or resolved: the wide scope as before.
+  const wideSeen = mergeMarked('Dé jde ven.', 'Gé hraje. Dé jde ven.', 'Há spí. Dé jde ven.', undefined, { narrow: true, seen: (k, o) => k === 'Gé hraje. Dé jde ven.' && o === 'Há spí. Dé jde ven.' });
+  eq('#112: a record of the wide conflict -> the wide marker', wideSeen.text, 'Gé hraje. Dé jde ven. ⟦druhá verze: Há spí. Dé jde ven.⟧');
+  const wideSkip = mergeMarked('Dé jde ven.', 'Gé hraje. Dé jde ven.', 'Há spí. Dé jde ven.', (k) => (k === 'Gé hraje. Dé jde ven.' ? 'skip' : 'report'), N);
+  eq('#112: resolved with the wide versions -> nothing reported', [wideSkip.text, wideSkip.found.length], ['Gé hraje. Dé jde ven.', 0]);
+  // Three devices: a third sentence at the same place merged into a narrow result.
+  const m2 = mm('Dé jde ven.', 'Gé hraje. Dé jde ven.', 'Há spí. Dé jde ven.').text;
+  const m3x = mm('Dé jde ven.', m2, 'Ix běží. Dé jde ven.');
+  eq('#112: three devices: each sentence once, its own marker', [m3x.text, m3x.found], ['Gé hraje. ⟦druhá verze: Há spí.⟧ ⟦druhá verze: Ix běží.⟧ Dé jde ven.', [{ kept: 'Gé hraje.', other: 'Ix běží.' }]]);
+  // An older app merging a narrow marker: nothing lost, no marker inside a marker.
+  const v1 = mergeMarkedV1('Dé jde ven.', 'Há spí. Dé jde ven.', m2).text;
+  eq('#112: an older app merges a narrow marker: every sentence kept', ['Gé hraje.', 'Há spí.', 'Dé jde ven.'].every((w) => v1.includes(w)) && !/⟦[^⟧]*⟦/.test(v1), true);
+
+  // #111: a line break ends a marker's scope like a sentence end (unchanged behaviour), with and
+  // without narrow markers; edits on different lines merge without a conflict.
+  const song = 'Hej hou\nhej hou\ndo práce jdu';
+  for (const opt of [{}, N]) {
+    const tag = opt === N ? ' (narrow)' : '';
+    const m111 = (l: string, r: string) => mergeMarked(song, l, r, undefined, opt).text;
+    eq(`#111 L1: the first line${tag}`, m111('Ahoj hou\nhej hou\ndo práce jdu', 'Nazdar hou\nhej hou\ndo práce jdu'), 'Ahoj hou ⟦druhá verze: Nazdar hou⟧\nhej hou\ndo práce jdu');
+    eq(`#111 L2: the middle line${tag}`, m111('Hej hou\nhej hola\ndo práce jdu', 'Hej hou\nhej haló\ndo práce jdu'), 'Hej hou\nhej hola ⟦druhá verze: hej haló⟧\ndo práce jdu');
+    eq(`#111 L3: the last line${tag}`, m111('Hej hou\nhej hou\ndo školy jdu', 'Hej hou\nhej hou\ndo dílny jdu'), 'Hej hou\nhej hou\ndo školy jdu ⟦druhá verze: do dílny jdu⟧');
+    eq(`#111 L4: different lines merge${tag}`, [m111('Ahoj hou\nhej hou\ndo práce jdu', 'Hej hou\nhej hou\ndo školy jdu'), m111('Hej hou\nhej hou\ndo školy jdu', 'Ahoj hou\nhej hou\ndo práce jdu')], ['Ahoj hou\nhej hou\ndo školy jdu', 'Ahoj hou\nhej hou\ndo školy jdu']);
+    eq(`#111 L5: neighbouring lines merge${tag}`, m111('Hej hola\nhej hou\ndo práce jdu', 'Hej hou\nahoj hou\ndo práce jdu'), 'Hej hola\nahoj hou\ndo práce jdu');
+  }
+
+  // merge3: narrow markers only when both sides were written at level 2 (D-098).
+  const P = (lv: number | undefined, bs: Block[]) => {
+    const p = newProject(bs);
+    if (lv) p.rev = { updatedAt: 1, version: 1, lv };
+    return p;
+  };
+  const b0 = [B('b0', 'action', 'Áčko.'), B('b1', 'action', 'Dé jde ven.')];
+  const xs = [B('b0', 'action', 'Áčko.'), B('x1', 'action', 'Gé hraje. Dé jde ven.')];
+  const ys = [B('b0', 'action', 'Áčko.'), B('y1', 'action', 'Há spí. Dé jde ven.')];
+  const narrowT = 'Gé hraje. ⟦druhá verze: Há spí.⟧ Dé jde ven.';
+  const wideT = 'Gé hraje. Dé jde ven. ⟦druhá verze: Há spí. Dé jde ven.⟧';
+  const g = (bl: number | undefined, xl: number | undefined, yl: number | undefined) => {
+    const r = merge3(P(bl, b0), P(xl, xs), P(yl, ys));
+    return [texts(r.project).join('|'), r.project.rev?.lv ?? null];
+  };
+  eq('#112 merge3: both sides level 2 -> narrow (as reported: new elements)', g(undefined, 2, 2), [`b0:Áčko.|x1:${narrowT}`, 2]);
+  eq('#112 merge3: one side older -> wide, the result at the lower level', [g(2, 2, undefined), g(2, undefined, 2), g(undefined, undefined, undefined)], [[`b0:Áčko.|x1:${wideT}`, null], [`b0:Áčko.|x1:${wideT}`, null], [`b0:Áčko.|x1:${wideT}`, null]]);
+  eq('#112 merge3: a higher level on one side -> the lower one', g(undefined, 3, 2), [`b0:Áčko.|x1:${narrowT}`, 2]);
+  // In one element.
+  const one2 = (t: string) => P(2, [B('x', 'action', t)]);
+  eq('#112 merge3: in one element', merge3(one2('Dé jde ven.'), one2('Gé hraje. Dé jde ven.'), one2('Há spí. Dé jde ven.')).project.blocks[0].text, narrowT);
+  // A record of the wide conflict already in the project (any state): the wide marker, no new record.
+  const wideRec = (state: 'open' | 'resolved') => {
+    const place = { col: 'blocks', item: 'x', field: 'text' };
+    const id = valueConflictId('text', place, 'Gé hraje. Dé jde ven.', 'Há spí. Dé jde ven.');
+    const l = one2('Gé hraje. Dé jde ven.');
+    l.mergeConflicts = [{ id, state, kind: 'text', place, kept: 'Gé hraje. Dé jde ven.', other: 'Há spí. Dé jde ven.', at: '2026-12-01T00:00:00.000Z', ...(state === 'resolved' ? { res: { chosen: valueHash('Gé hraje. Dé jde ven.') } } : {}) }] as Project['mergeConflicts'];
+    return merge3(one2('Dé jde ven.'), l, one2('Há spí. Dé jde ven.'));
+  };
+  const ro = wideRec('open');
+  eq('#112 merge3: an open wide record -> the wide marker, no new record', [ro.project.blocks[0].text, ro.report.found.length], [wideT, 0]);
+  const rr = wideRec('resolved');
+  eq('#112 merge3 K4: resolved before the update -> stays resolved, nothing reported', [rr.project.blocks[0].text, rr.report.found.length], ['Gé hraje. Dé jde ven.', 0]);
+  // The save stamp: this app's level; merged = the lower of the two.
+  eq('D-098: bumpRev writes the level', bumpRev(clone(base)).rev?.lv, 2);
+
+  // Fuzz: whole sentences inserted / replaced at sentence borders (narrow markers) – nothing lost, the
+  // result merged again unchanged, both devices converge, an unchanged sentence never in a marker, an
+  // older app merging the result loses nothing.
+  let seed = 112;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  let w = 0;
+  const sentence = () => {
+    const n = 1 + Math.floor(rnd() * 3);
+    const ws = Array.from({ length: n }, () => `Slovo${++w}`);
+    return ws.join(' ') + (rnd() < 0.15 ? ' atd.' : rnd() < 0.5 ? '.' : rnd() < 0.5 ? '!' : '?');
+  };
+  /** A side: a new sentence inserted at `k` (or a sentence of the base replaced). */
+  const edit = (ss: string[], k: number) => {
+    const o = [...ss];
+    if (rnd() < 0.8 || !o.length) o.splice(k, 0, sentence());
+    else o[Math.min(k, o.length - 1)] = sentence();
+    return o;
+  };
+  const glue = (o: string[], nl: Set<string>) => o.map((x, i) => x + (i < o.length - 1 ? (nl.has(x) ? '\n' : ' ') : '')).join('');
+  let lost = 0;
+  let idem = 0;
+  let conv = 0;
+  let inMarker = 0;
+  let oldLost = 0;
+  let narrowSeen = 0;
+  const words = (t: string) => new Set(t.match(/Slovo\d+/g) ?? []);
+  const markerWords = (t: string) => new Set((t.match(/⟦[^⟧]*⟧/g) ?? []).join(' ').match(/Slovo\d+/g) ?? []);
+  /** One sentence (no sentence end inside). */
+  const single = (t: string) => /^[^.!?…]*[.!?…]+$/.test(t.trim());
+  for (let i = 0; i < 400; i++) {
+    const ss = Array.from({ length: 1 + Math.floor(rnd() * 4) }, sentence);
+    // Line breaks after some sentences of the base (#111).
+    const nl = new Set(ss.filter(() => rnd() < 0.2));
+    const k = Math.floor(rnd() * (ss.length + 1));
+    const xs = edit(ss, k);
+    const ys = edit(ss, rnd() < 0.7 ? k : Math.floor(rnd() * (ss.length + 1)));
+    const b = glue(ss, nl);
+    const x = glue(xs, nl);
+    const y = glue(ys, nl);
+    const mx = mm(b, x, y);
+    const my = mm(b, y, x);
+    const narrowed = mx.text !== mergeMarked(b, x, y).text || my.text !== mergeMarked(b, y, x).text;
+    if (narrowed) narrowSeen++;
+    const typed = [...new Set([...words(x), ...words(y)])].filter((v) => !words(b).has(v));
+    for (const t of [mx.text, my.text]) if (typed.some((v) => !words(t).has(v))) lost++;
+    const again = [mm(b, mx.text, x), mm(b, mx.text, y), mm(b, x, mx.text)];
+    if (!narrowed) {
+      // No narrow marker: exactly as the older app, merged again too (merging a result again with the
+      // old base can repeat a sentence – a known older issue, not this change's).
+      const v = mergeMarkedV1(b, x, y).text;
+      const va = [mergeMarkedV1(b, v, x), mergeMarkedV1(b, v, y), mergeMarkedV1(b, x, v)];
+      if (mx.text !== v || again.some((q, j) => q.text !== va[j].text)) idem++;
+    } else if (again.some((q) => q.text !== mx.text || q.found.length)) idem++;
+    // Converge when every conflict was one sentence against one sentence (narrow; the wide scope with
+    // more sentences in a marker did not converge before either).
+    if (narrowed && [...mx.found, ...my.found].every((f) => single(f.kept) && single(f.other))) {
+      const c1 = mm(b, mx.text, my.text);
+      const c2 = mm(b, my.text, mx.text);
+      if (c1.text !== c2.text || c1.found.length || c2.found.length) conv++;
+    }
+    // A sentence of the base both sides kept whole (no abbreviation around: the wide scope): never in a
+    // narrow marker.
+    if (narrowed && ![x, y].some((t) => t.includes('atd.'))) {
+      const mw = markerWords(mx.text);
+      if (ss.filter((t) => xs.includes(t) && ys.includes(t)).some((t) => [...words(t)].some((v) => mw.has(v)))) inMarker++;
+    }
+    for (const t of [mergeMarkedV1(b, mx.text, y).text, mergeMarkedV1(b, y, mx.text).text]) if (typed.some((v) => !words(t).has(v)) || /⟦[^⟧]*⟦/.test(t)) oldLost++;
+  }
+  eq('fuzz #112: no word lost', lost, 0);
+  eq('fuzz #112: merged again unchanged', idem, 0);
+  eq('fuzz #112: both devices converge', conv, 0);
+  eq('fuzz #112: a sentence both sides kept is never in a marker', inMarker, 0);
+  eq('fuzz #112: an older app merging the result loses nothing', oldLost, 0);
+  eq('fuzz #112: … narrow markers in many cases', narrowSeen >= 60, true);
+  void isMarker;
+  void markerOther;
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
