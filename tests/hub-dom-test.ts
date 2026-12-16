@@ -2,7 +2,7 @@
 // card (Otevřít jako neuložený / Stáhnout / Zahodit confirmed in the card, „Zpět“ gives the focus back),
 // an image's card (Náhled with aria-expanded), the download in two steps and its link expiring.
 // The real ProjectsHub with a fake host. Also: src/ never imports happy-dom (test-only, D-108).
-import { focused, holdLongTimers, settle, win } from './dom-setup';
+import { blockedRequests, focused, holdLongTimers, NO_NETWORK, settle, win } from './dom-setup';
 import { resolveObjectURL } from 'node:buffer';
 import 'fake-indexeddb/auto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
@@ -264,7 +264,20 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
 }
 
 // ---- no request leaves a DOM test (the window's fetch refuses unless a suite fakes it)
-eq('window.fetch refuses the network', await (win as unknown as Window).fetch('https://example.invalid/').then(() => 'sent', () => 'refused'), 'refused');
+eq('window.fetch refuses the network (our refusal, not a failed lookup)', await (win as unknown as Window).fetch('https://example.invalid/').then(() => 'sent', (e: Error) => e.message), NO_NETWORK);
+{
+  const G = globalThis as unknown as Record<string, unknown>;
+  const W = win as unknown as Record<string, unknown>;
+  eq('no XMLHttpRequest / WebSocket / EventSource, neither in the window nor globally', [W.XMLHttpRequest, W.WebSocket, W.EventSource, G.XMLHttpRequest, G.WebSocket, G.EventSource].map((x) => typeof x), Array(6).fill('undefined'));
+  // What happy-dom would send itself (here a preload of a fetch) is refused by its interceptor, never sent.
+  const link = win.document.createElement('link');
+  link.setAttribute('rel', 'preload');
+  link.setAttribute('as', 'fetch');
+  link.setAttribute('href', 'https://example.invalid/preload');
+  win.document.head.append(link);
+  await settle(20);
+  eq('happy-dom’s own requests are refused by the interceptor', blockedRequests.some((r) => r.includes('example.invalid/preload')), true);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
