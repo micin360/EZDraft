@@ -23,8 +23,8 @@ export const UPDATE_URL = 'https://github.com/micin360/EZDraft/releases';
 export function olderNoticeText(loc: string): string {
   const where = loc.startsWith('drive:')
     ? 'Projekt na Google Disku mezitím uložilo zařízení se starší verzí EZDraftu. Aktualizujte EZDraft i tam'
-    : 'Soubor projektu mezitím uložil EZDraft ve starší verzi (na tomto nebo jiném zařízení). Aktualizujte ho';
-  return `${where} – jinak se u konfliktů mohou druhé verze zobrazit prohozeně nebo se značkou navíc. Text se neztratí.`;
+    : 'Soubor projektu mezitím uložil EZDraft ve starší verzi (na tomto nebo jiném zařízení). Aktualizujte EZDraft';
+  return `${where} – jinak se u konfliktů mohou druhé verze zobrazit prohozeně. Text se neztratí.`;
 }
 
 /**

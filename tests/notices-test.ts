@@ -39,9 +39,9 @@ eq('stays: conflicts or a file to download; else not', [sticky(plain('a')), stic
   const q = new NoticeQueue();
   q.offer(withConflicts('a'));
   eq('#127: after unread conflicts it waits; then shown', [q.offer(older('drive:d1')), q.close()?.update, q.offer(plain('b')), q.shown?.update], ['wait', true, 'wait', true]);
-  const END = ' – jinak se u konfliktů mohou druhé verze zobrazit prohozeně nebo se značkou navíc. Text se neztratí.';
+  const END = ' – jinak se u konfliktů mohou druhé verze zobrazit prohozeně. Text se neztratí.';
   eq('#127: the whole Drive wording', olderNoticeText('drive:d1'), 'Projekt na Google Disku mezitím uložilo zařízení se starší verzí EZDraftu. Aktualizujte EZDraft i tam' + END);
-  eq('#127: the whole file wording – also for a path with "Drive" in it', [olderNoticeText('local:C:/Users/x/OneDrive/a.aidraft.json'), olderNoticeText('local:/Volumes/GoogleDrive/b.aidraft.json')], Array(2).fill('Soubor projektu mezitím uložil EZDraft ve starší verzi (na tomto nebo jiném zařízení). Aktualizujte ho' + END));
+  eq('#127: the whole file wording – also for a path with "Drive" in it', [olderNoticeText('local:C:/Users/x/OneDrive/a.aidraft.json'), olderNoticeText('local:/Volumes/GoogleDrive/b.aidraft.json')], Array(2).fill('Soubor projektu mezitím uložil EZDraft ve starší verzi (na tomto nebo jiném zařízení). Aktualizujte EZDraft' + END));
   let cur: string | null = 'local:b';
   const p = new OlderPending(() => cur);
   eq('#127: told before its project is shown: waits', p.told('local:a'), false);
