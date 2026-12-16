@@ -1,6 +1,6 @@
 // #94: size limits of inserted images – a file over 25 MB refused, the downscaled image fitted under
 // 1 MB (lower JPEG quality, then smaller), a transparent one stays PNG; null when nothing fits.
-import { dataUrlBytes, fitImage, fitRefusal, inputRefusal, MAX_IMAGE_BYTES, MAX_INPUT_BYTES } from '../src/imagefit';
+import { collectImages, dataUrlBytes, fitImage, fitRefusal, hasAlpha, inputRefusal, MAX_IMAGE_BYTES, MAX_INPUT_BYTES } from '../src/imagefit';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -50,6 +50,33 @@ const fake = (full: number) => {
 eq('#94 G4: just over 25 MB never reads as 25 MB', inputRefusal('a.png', MAX_INPUT_BYTES + 1), 'Obrázek „a.png“ je příliš velký (25,1 MB). Vložit jde obrázek do 25 MB.');
 eq('#94: a file up to 25 MB is accepted, over it refused with its name and size', [inputRefusal('a.png', MAX_INPUT_BYTES), inputRefusal('velká fotka.jpg', 30 * 1024 * 1024)], [null, 'Obrázek „velká fotka.jpg“ je příliš velký (30 MB). Vložit jde obrázek do 25 MB.']);
 eq('#94: the message when it does not fit', fitRefusal('x.png'), 'Obrázek „x.png“ se nepodařilo zmenšit pod 1 MB.');
+
+// Several picked files (#94 G4): each refused on its own, with its name; the others inserted
+{
+  const reads: string[] = [];
+  const f = (name: string, size: number | null, opt: { bytes?: number; readFails?: boolean; fitFails?: boolean } = {}) => ({
+    name,
+    size,
+    read: async () => {
+      reads.push(name);
+      if (opt.readFails) throw new Error('EIO');
+      return { name, bytes: opt.bytes ?? 10, fitFails: !!opt.fitFails };
+    },
+    sizeOf: (b: { bytes: number }) => b.bytes,
+  });
+  const fit = async (b: { name: string; fitFails: boolean }) => {
+    if (b.fitFails) throw new Error(fitRefusal(b.name));
+    return `data:image/jpeg;base64,${b.name}`;
+  };
+  const r = await collectImages(
+    [f('a.jpg', 100), f('velky.jpg', MAX_INPUT_BYTES + 1), f('nectu.png', 50, { readFails: true }), f('bez-velikosti.jpg', null, { bytes: MAX_INPUT_BYTES + 1 }), f('nevejde.png', 50, { fitFails: true }), f('b.png', null)],
+    fit,
+  );
+  eq('#94 G4: several files – accepted ones in order, each refusal with its name', [r.out, r.refused.map((m) => m.match(/„([^“]+)“/)?.[1])], [['data:image/jpeg;base64,a.jpg', 'data:image/jpeg;base64,b.png'], ['velky.jpg', 'nectu.png', 'bez-velikosti.jpg', 'nevejde.png']]);
+  eq('#94 G4: a file over the limit is never read; one of unknown size is checked after reading', [reads.includes('velky.jpg'), reads.includes('bez-velikosti.jpg')], [false, true]);
+  eq('#94 G4: a file that can\'t be read', r.refused[1], 'Obrázek „nectu.png“ se nepodařilo načíst.');
+}
+eq('#94 G4: transparency – only a pixel not fully opaque counts', [hasAlpha([1, 2, 3, 255, 4, 5, 6, 255]), hasAlpha([1, 2, 3, 255, 4, 5, 6, 254]), hasAlpha([])], [false, true, false]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

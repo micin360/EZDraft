@@ -10,6 +10,7 @@ import { imageAddress } from '../src/cloud/doclayout';
 import type { Transport, TransportHandlers } from '../src/cloud/transport';
 import { NoAccessError, SharedGoneError } from '../src/cloud/transport';
 import { newProject, normalizeProject, Block, Project } from '../src/types';
+import { withWriteLevel, writeLevelOf } from '../src/caps';
 import { layout, moveCards } from '../src/canvas';
 import { deleteBeats, setCardTypes } from '../src/story';
 import { addLink } from '../src/links';
@@ -247,7 +248,7 @@ const host = {
     } else {
       const before = clone(prev);
       for (const k of Object.keys(prev) as (keyof Project)[]) if (!(k in pp) && k !== 'share' && k !== 'rev') delete prev[k];
-      Object.assign(prev, clone(pp), { share: before.share ?? pp.share, rev: before.rev ?? pp.rev });
+      Object.assign(prev, clone(pp), { share: before.share ?? pp.share, rev: withWriteLevel(before.rev ?? pp.rev, writeLevelOf(pp)) });
       applySharedConflicts(prev, before);
     }
     editorBlocks = clone(local.blocks);
@@ -961,6 +962,46 @@ const EXPECT = () => ({
     await ctrl.leave();
   }
   {
+    // G4 2: an element's synopsis changed here and not sent yet is an unsent edit too -> in the copy.
+    const o = await open('editor', project());
+    conflictCopies.length = 0;
+    local.blocks = local.blocks.map((b, i) => (i === 0 ? { ...b, synopsis: 'nová synopse' } : b));
+    editorBlocks = clone(local.blocks);
+    await o.colleagueEdits((cp) => newer(cp));
+    eq('#140 (G4 2): an unsent synopsis -> a conflict copy with it', [conflictCopies.length, conflictCopies[0]?.blocks[0].synopsis], [1, 'nová synopse']);
+    await ctrl.leave();
+  }
+  {
+    // … a synopsis already sent is no unsent edit: no copy.
+    const o = await open('editor', project());
+    conflictCopies.length = 0;
+    local.blocks = local.blocks.map((b, i) => (i === 0 ? { ...b, synopsis: 'odeslaná synopse' } : b));
+    editorBlocks = clone(local.blocks);
+    ctrl.localEdit();
+    await o.colleagueEdits((cp) => newer(cp));
+    eq('#140 (G4 2): a synopsis sent before -> no copy', [conflictCopies.length, readOnly], [0, true]);
+    await ctrl.leave();
+  }
+  {
+    // G4 2: duplicated elements in a newer app's document – reading doesn't remove them (no write).
+    const o = await open('editor', project());
+    const col = new SyncEngine();
+    Y.applyUpdate(col.doc, Y.encodeStateAsUpdate(o.s.engine.doc));
+    const sv = Y.encodeStateVector(o.s.engine.doc);
+    col.doc.getMap('f').set('rw', String(APP_LEVEL + 1));
+    const first = col.doc.getArray<Y.Map<unknown>>('blocks').get(0);
+    const dup = new Y.Map<unknown>();
+    for (const [k, v] of first.entries()) dup.set(k, v instanceof Y.Text ? new Y.Text(v.toString()) : v);
+    col.doc.getArray<Y.Map<unknown>>('blocks').push([dup]);
+    const w = o.localWrites();
+    const n0 = o.s.engine.doc.getArray('blocks').length;
+    Y.applyUpdate(o.s.engine.doc, Y.encodeStateAsUpdate(col.doc, sv), REMOTE_ORIGIN);
+    await wait(80);
+    await o.colleagueEdits((cp) => (cp.notes[0].text = 'ještě jednou'));
+    eq('#140 (G4 2): a duplicate in a newer app\'s document – read-only, nothing written by reading', [readOnly, o.localWrites() - w, o.s.engine.doc.getArray('blocks').length - n0, new Set(local.blocks.map((b) => b.id)).size === local.blocks.length], [true, 0, 1, true]);
+    await ctrl.leave();
+  }
+  {
     // Up to this app's level: as before.
     const o = await open('editor', project());
     await o.colleagueEdits((cp) => newer(cp, APP_LEVEL));
@@ -969,6 +1010,8 @@ const EXPECT = () => ({
     ctrl.changed();
     await wait(250);
     eq('#140: f/rw up to this level -> edits sent as before', [readOnly, o.localWrites() > w, statusEl().textContent.includes(NEWER_SHARED)], [false, true, false]);
+    const { nextRev } = await import('../src/caps');
+    eq('#140 (G4 1, A): the document\'s level taken into the open project\'s stamp, kept by its next save', [local.rev?.rw, nextRev(local).rw], [APP_LEVEL, APP_LEVEL]);
     await ctrl.leave();
   }
   {
@@ -1066,6 +1109,14 @@ const EXPECT = () => ({
       const e3 = new SyncEngine();
       e3.seed(p);
       eq('#140 engine: a shared project seeded with its level', e3.writeLevel(), 2);
+      // Read into a project without a level (a guest's, an owner's older file): the stamp gets it (G4 1, A)
+      const plain = project();
+      eq('#140 engine: read – the document\'s level into the stamp (raised only, up to this app\'s level)', [e3.read(plain).rev?.rw, e3.read({ ...plain, rev: { updatedAt: 5, version: 3 } }).rev], [2, { updatedAt: 5, version: 3, rw: 2 }]);
+      e3.doc.getMap('f').set('rw', String(APP_LEVEL + 1));
+      eq('#140 engine: a level above this app never into the stamp (read-only session)', e3.read(plain).rev?.rw, undefined);
+      const e4 = new SyncEngine();
+      e4.seed(plain);
+      eq('#140 engine: no level in the document – the stamp unchanged', [e4.read(plain).rev, e4.read({ ...plain, rev: { updatedAt: 1, version: 1, rw: 2 } }).rev?.rw], [plain.rev, 2]);
     }
     e.read(p);
     p.rev = { updatedAt: 1, version: 2 };
@@ -2434,6 +2485,20 @@ async function colleagueChange(edit: (cp: Project) => void) {
     await ctrl.openCloud(pid, true);
     await wait(150);
     eq('#140 F: the same file opened again -> no second copy', [conflictCopies.length, statusEl().textContent.includes(NEWER_SHARED)], [0, true]);
+    await ctrl.leave();
+  }
+  // #140 (G4 1, A): the document's write level alone (the file the same as the shared state) – the open
+  // project gets it and the owner's file is saved with it (an older app then opens it read-only)
+  {
+    const { APP_LEVEL, nextRev } = await import('../src/caps');
+    const pid = 'pF140b';
+    const shared = B0();
+    shared.rev = { updatedAt: 1, version: 1, rw: APP_LEVEL };
+    const file = B0();
+    await setup(pid, shared, file, { synced: B0(), wrote: file });
+    await ctrl.openCloud(pid, true);
+    await wait(150);
+    eq('#140 (G4 1, A): the level alone -> the open project has it, the file is saved (with it)', [local.rev?.rw, fileChangedCalls > 0, nextRev(local).rw, conflictCopies.length], [APP_LEVEL, true, APP_LEVEL, 0]);
     await ctrl.leave();
   }
   // F2. Only the shared copy changed – shown, nothing of the file replayed, even though the file is NEWER
