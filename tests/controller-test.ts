@@ -871,6 +871,55 @@ const EXPECT = () => ({
   await deleteDocs(canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'));
 }
 
+// #116 (variant A, D-031 unchanged): the safe mode entered while a save of the owner's file is already
+// planned. The planned save still writes the file with the state shown (here partly applied: the note
+// shown, the script not), but it is never remembered as synchronised – the next opening keeps it as a
+// conflict copy (or shows the shared state), never replays it over the colleague's work.
+{
+  const pid = 'p116';
+  const { decideOwner, workPrint: wp, readPrint } = await import('../src/cloud/ownersync');
+  const proj = project();
+  proj.share = { pid, owner: 'u1' };
+  const o = await open('editor', proj);
+  priv.info = { pid, title: 'Test', role: 'owner', link: 'edit', local: false, ownerName: '' };
+  local.share = { pid, owner: 'u1' };
+  await deleteDocs(`synced:${pid}`, `wrote:${fileLoc}`);
+  const print0 = wp(o.s.peek(local));
+  await putDoc({ key: `synced:${pid}`, content: print0, version: fileLoc! });
+  laterAutosave = true;
+  fileChangedCalls = 0;
+  fileOnDisk = null;
+  // A colleague's change shown -> the file save is planned (the autosave comes later).
+  await o.colleagueEdits((cp) => (cp.notes[0].text = 'od kolegy'));
+  const planned = fileChangedCalls;
+  // The next one is shown only in part (the note), then showing fails -> safe mode.
+  const apply = host.applyRemote;
+  host.applyRemote = (pp: Project) => {
+    local.notes = clone(pp.notes);
+    throw new Error('vykreslení selhalo napůl');
+  };
+  uncaught.length = 0;
+  await o.colleagueEdits((cp) => {
+    cp.notes[0].text = 'druhá změna kolegy';
+    cp.blocks[1].text = 'Petr sedí a čeká.';
+  });
+  host.applyRemote = apply;
+  // The planned autosave runs now (store.pending – also on a project switch or closing the window).
+  writeOwnerFile();
+  await ctrl.synced();
+  await wait(30);
+  const file = fileOnDisk as Project | null;
+  const synced = readPrint(await getDoc(`synced:${pid}`));
+  const wrote = readPrint(await getDoc(`wrote:${fileLoc}`));
+  const shared = wp(o.s.engine.read(clone(local)));
+  const decision = decideOwner({ file: wp(file!), fileOwn: wp(file!), shared, loc: fileLoc, synced, wrote });
+  eq('#116 A: safe mode with a planned save -> the file is written with the partly shown state', [planned > 0, readOnly, file?.notes[0].text, file?.blocks[1].text], [true, true, 'druhá změna kolegy', 'Petr sedí.']);
+  eq('#116 A: … never remembered as synchronised (print unchanged)', synced?.print === print0, true);
+  eq('#116 A: … the next opening keeps it as a copy, never replays it', decision, 'copy');
+  laterAutosave = false;
+  await ctrl.leave();
+}
+
 // K10 (#31). Same as K4, but the owner also deletes card k2 offline: under the protection the deleted
 // card's position and type go with it (no invisible orphans), the colleagues' others survive
 {
