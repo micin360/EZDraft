@@ -110,7 +110,7 @@
 .cv-hud {
   bottom: calc(12px + var(--cv-sheet-h, 0px));
 }
-/* While cards are moved or a lasso drawn the controls step back – nothing scrolls over them (D-098). */
+/* While cards are moved or a lasso drawn the controls step back – nothing scrolls over them (D-099). */
 .cv.is-moving .cv-hud,
 .cv.is-lasso .cv-hud {
   opacity: 0.5;

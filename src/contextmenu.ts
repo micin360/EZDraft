@@ -31,7 +31,7 @@ export interface MenuOptions {
   /** Used instead when the return element is no longer in the document (e.g. a deleted card). */
   fallbackFocus?: HTMLElement;
   /** Replaces the focus return after Esc / a chosen item / Tab (e.g. the caret and selection in the
-   * script, D-098). Runs before the chosen item's action. */
+   * script, D-099). Runs before the chosen item's action. */
   restore?: (reason: 'escape' | 'item') => void;
 }
 

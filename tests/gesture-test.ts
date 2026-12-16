@@ -369,7 +369,7 @@ const last = <T extends Intent['t']>(xs: Intent[], t: T) => xs.filter((i) => i.t
   eq('C2 G4: nothing moving after release', g.moving, false);
 }
 
-// D-098: the wheel during a gesture – pans during a move / lasso only, never zooms then
+// D-099: the wheel during a gesture – pans during a move / lasso only, never zooms then
 {
   const g = new Gestures();
   const w = () => [g.wheelAllowed(false), g.wheelAllowed(true)];

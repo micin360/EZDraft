@@ -302,7 +302,7 @@ const id = (b: BeatBoardData, t: string) => b.beats.find((x) => x.title === t)!.
 
 eq('empty state: no cards / all hidden by the lane filter / some shown', [emptyState(0, 0), emptyState(3, 0), emptyState(3, 1)], ['empty', 'filtered', 'none']);
 
-// D-098: Tab from the canvas itself, its own Tab stop, the place in the story
+// D-099: Tab from the canvas itself, its own Tab stop, the place in the story
 {
   const b = board();
   const [a, c, f] = [id(b, 'a'), id(b, 'c'), id(b, 'f')];
@@ -317,7 +317,7 @@ eq('empty state: no cards / all hidden by the lane filter / some shown', [emptyS
   eq('story positions: only the visible cards count', [vis.has(id(b, 'e')), vis.get(a), vis.size], [false, 1, [...b.beats].filter((x) => onlyLane1(x.id)).length]);
 }
 
-// D-098: no auto-scroll over the floating panels; the bottom zone above the controls in a narrow window
+// D-099: no auto-scroll over the floating panels; the bottom zone above the controls in a narrow window
 {
   const a = { left: 100, top: 30, right: 1000, bottom: 700 };
   const hud = { x: 112, y: 646, w: 300, h: 42 };
@@ -337,7 +337,7 @@ eq('empty state: no cards / all hidden by the lane filter / some shown', [emptyS
   eq('narrow window: just above the controls it scrolls down, over them not', [edgeSpeed({ x: 200, y: 640 }, lifted, [wide]).vy > 0, edgeSpeed({ x: 200, y: 660 }, lifted, [wide]).vy], [true, 0]);
 }
 
-// D-098: buttons of the empty canvas
+// D-099: buttons of the empty canvas
 {
   const st = (state: 'none' | 'empty' | 'filtered', readOnly = false, locked = false) => emptyActions({ state, readOnly, locked });
   eq('empty canvas: a new card and the templates', st('empty'), ['create', 'templates']);
@@ -346,7 +346,7 @@ eq('empty state: no cards / all hidden by the lane filter / some shown', [emptyS
   eq('cards shown: nothing', st('none'), []);
 }
 
-// D-100: „Více ▾“ on a phone
+// D-101: „Více ▾“ on a phone
 {
   eq('Více: arrange and help', moreItems({ readOnly: false, locked: false }), [{ id: 'arrange', disabled: false }, { id: 'help', disabled: false }]);
   eq('Více, locked canvas: arrange greyed', moreItems({ readOnly: false, locked: true }), [{ id: 'arrange', disabled: true }, { id: 'help', disabled: false }]);

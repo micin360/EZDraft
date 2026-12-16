@@ -13,6 +13,13 @@ const withConflicts = (text: string) => ({ text, conflicts: 2, copies: 0 });
 const copy = (text: string) => ({ text, conflicts: 0, copies: 1, download: { name: 'a.aidraft.json', content: '{}' } });
 
 eq('stays: conflicts or a file to download; else not', [sticky(plain('a')), sticky(withConflicts('b')), sticky(copy('c'))], [false, true, true]);
+{
+  // #66: a backup with changes that aren't in its file waits for a decision – never replaced unread.
+  const kept = { text: 'záloha', conflicts: 0, copies: 0, backup: { id: 'x1', at: 5 } };
+  const q = new NoticeQueue();
+  eq('#66 a kept backup’s message stays', sticky(kept), true);
+  eq('#66 … and is not replaced by the next message', [q.offer(kept), q.offer(plain('dál')), q.shown?.text, q.pending], ['show', 'wait', 'záloha', 1]);
+}
 
 {
   const q = new NoticeQueue();

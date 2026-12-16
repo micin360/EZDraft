@@ -1030,7 +1030,7 @@ export class BeatBoard {
     this.focusInspector();
   }
 
-  /** The structure templates menu below `anchor` („Struktura ▾“, the empty canvas – D-098). */
+  /** The structure templates menu below `anchor` („Struktura ▾“, the empty canvas – D-099). */
   private showTemplateMenu(anchor: HTMLElement, fallback?: HTMLElement) {
     const r = anchor.getBoundingClientRect();
     showContextMenu(
@@ -1041,7 +1041,7 @@ export class BeatBoard {
           label: x.name,
           hint: `${x.acts.length} akty`,
           // From the empty canvas the button is gone once a template is used: the focus goes to
-          // the canvas then (never lost on the page, D-098).
+          // the canvas then (never lost on the page, D-099).
           action: () => void this.useTemplate(x.id).then((used) => used && fallback?.isConnected && fallback.focus({ preventScroll: true })),
         }),
       ),

@@ -188,7 +188,7 @@ export class ScriptEditor {
   }
 
   /**
-   * Back to a saved selection (the script's context menu closed by Esc / „Kopírovat“, D-098): the
+   * Back to a saved selection (the script's context menu closed by Esc / „Kopírovat“, D-099): the
    * focus and exactly that range; if the text under it was re-rendered meanwhile (a collaborator),
    * only the last caret. Focus first – focusing may move the caret.
    */

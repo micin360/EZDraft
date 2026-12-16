@@ -42,7 +42,7 @@ export interface GestureEnv {
   vp: Viewport;
   /** The visible canvas (for auto-scroll at its edge, C2); none = no auto-scroll. */
   area?: EdgeArea;
-  /** Floating panels over the canvas (canvas px): no auto-scroll over them (D-098). */
+  /** Floating panels over the canvas (canvas px): no auto-scroll over them (D-099). */
   holes?: readonly Rect[];
 }
 export type Intent =
@@ -118,7 +118,7 @@ export class Gestures {
   }
 
   /**
-   * May the wheel change the view now (D-098)? Always when no gesture runs; during a move / lasso only
+   * May the wheel change the view now (D-099)? Always when no gesture runs; during a move / lasso only
    * a pan (`zoom` = Ctrl / Cmd + wheel stays off – the scale under the hand would change); never while
    * panning, pinching or before a press became a move (its anchor is the view at the press).
    */

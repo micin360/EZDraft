@@ -214,7 +214,7 @@ export function tabTarget(
   fromCanvas = false,
 ): string | null {
   // From the canvas itself (`fromCanvas`, no card focused): Shift+Tab leaves it, Tab goes to the
-  // current card – not past it (D-098).
+  // current card – not past it (D-099).
   if (fromCanvas && dir < 0) return null;
   const order = sortBeats(b, b.beats.filter((x) => visible(x.id))).map((x) => x.id);
   if (!order.length) return null;
@@ -228,13 +228,13 @@ export function tabTarget(
 }
 
 /**
- * The canvas element's own tabIndex (D-098): out of the Tab order while a card has the focus (Shift+Tab
+ * The canvas element's own tabIndex (D-099): out of the Tab order while a card has the focus (Shift+Tab
  * from the first card leaves the canvas in one press), in it otherwise – also when no card could take
  * the focus (filtered out, out of view), so the canvas stays reachable.
  */
 export const canvasTabIndex = (focusOnCard: boolean): 0 | -1 => (focusOnCard ? -1 : 0);
 
-/** Story order of the visible cards (`aria-posinset` / `aria-setsize`, D-098): id → 1-based position. */
+/** Story order of the visible cards (`aria-posinset` / `aria-setsize`, D-099): id → 1-based position. */
 export function storyPositions(b: BeatBoardData, visible: (id: string) => boolean = () => true): Map<string, number> {
   return new Map(sortBeats(b, b.beats.filter((x) => visible(x.id))).map((x, i) => [x.id, i + 1]));
 }
@@ -349,7 +349,7 @@ export interface EdgeArea {
  * it). `area`: the canvas without its rulers.
  */
 export function edgeSpeed(p: Pt, area: EdgeArea, holes: readonly Rect[] = []): { vx: number; vy: number } {
-  // Over a floating panel (controls, help, lock bar) nothing scrolls (D-098).
+  // Over a floating panel (controls, help, lock bar) nothing scrolls (D-099).
   if (holes.some((r) => r.w > 0 && r.h > 0 && p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h)) return { vx: 0, vy: 0 };
   const axis = (v: number, lo: number, hi: number) => {
     if (hi - lo < EDGE_PX * 2) return 0; // too small a canvas: no zones that would always fire
@@ -360,7 +360,7 @@ export function edgeSpeed(p: Pt, area: EdgeArea, holes: readonly Rect[] = []): {
   return { vx: Math.round(axis(p.x, area.left, area.right)), vy: Math.round(axis(p.y, area.top, area.bottom)) };
 }
 
-/** Free bottom edge beside the floating controls below which the bottom zone moves above them (D-098). */
+/** Free bottom edge beside the floating controls below which the bottom zone moves above them (D-099). */
 export const EDGE_FREE_PX = 80;
 
 /**
@@ -375,14 +375,14 @@ export function edgeBottom(area: EdgeArea, hud: Rect | null): number {
   return free >= EDGE_FREE_PX ? area.bottom : Math.min(area.bottom, hud.y);
 }
 
-/** Buttons of the empty canvas (D-068, D-098): none when read-only; on a locked canvas no new card nor template. */
+/** Buttons of the empty canvas (D-068, D-099): none when read-only; on a locked canvas no new card nor template. */
 export function emptyActions(s: { state: 'none' | 'empty' | 'filtered'; readOnly: boolean; locked: boolean }): ('create' | 'templates' | 'all-lanes')[] {
   if (s.state === 'filtered') return ['all-lanes'];
   if (s.state === 'none' || s.readOnly || s.locked) return [];
   return ['create', 'templates'];
 }
 
-/** Items of „Více ▾“ on a phone (#136, D-100): „Uspořádat“ (greyed on a locked canvas, none when
+/** Items of „Více ▾“ on a phone (#136, D-101): „Uspořádat“ (greyed on a locked canvas, none when
  *  read-only – the same as its button) and the help. */
 export function moreItems(s: { readOnly: boolean; locked: boolean }): { id: 'arrange' | 'help'; disabled: boolean }[] {
   return [...(s.readOnly ? [] : [{ id: 'arrange' as const, disabled: s.locked }]), { id: 'help' as const, disabled: false }];

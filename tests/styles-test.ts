@@ -171,7 +171,7 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   eq('no opacity on conflict items (it lowers the contrast of their buttons)', dimmed.map((r) => r.path.join(' ')), []);
 }
 
-// ---- a phone keeps the 44 px lane ruler beside the inspector and the editor too (#136, D-100):
+// ---- a phone keeps the 44 px lane ruler beside the inspector and the editor too (#136, D-101):
 // the last rule setting the ruler width for each canvas state is the phone one.
 {
   const all = rules(readStyle('canvas.css')).filter((r) => declMap(r.body).has('--cv-ruler-w'));

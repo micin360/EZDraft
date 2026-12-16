@@ -1,4 +1,4 @@
-// Menus wired to the DOM (D-098, issue #39): the real showContextMenu on a tiny fake DOM – keys,
+// Menus wired to the DOM (D-099, issue #39): the real showContextMenu on a tiny fake DOM – keys,
 // submenus, where the focus goes, listeners. Sequential Tab and real layout need a browser (/browser).
 import { click, dispatch, fakeDocument as doc, fakeWindow as win, FakeEl, key, pointer, tick } from './fakes/minidom';
 import { closeContextMenu, MenuItem, menuButton, menuLabel, showContextMenu, typeAhead } from '../src/contextmenu';
@@ -53,7 +53,7 @@ async function main() {
     op.remove();
   }
 
-  // Esc / ← in a submenu: only that level, focus on the item that opened it (D-098)
+  // Esc / ← in a submenu: only that level, focus on the item that opened it (D-099)
   {
     const op = await open();
     // Below the menu (the canvas clearing its selection, main.ts closing a panel): bubbling listeners.
@@ -196,7 +196,7 @@ async function main() {
     fb.remove();
   }
 
-  // `restore` (the script: caret + selection back, D-098)
+  // `restore` (the script: caret + selection back, D-099)
   {
     const calls: string[] = [];
     const ed = doc.createElement('div');
