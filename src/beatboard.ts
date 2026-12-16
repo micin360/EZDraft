@@ -25,6 +25,7 @@ import { pickImages } from './images';
 import { ask, notify } from './fileio';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries } from './boardhistory';
+import { addMoreScene, coverage, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat } from './beatscenes';
 import { addLink, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
 import {
   actIndexAt,
@@ -309,7 +310,7 @@ export class BeatBoard {
 
   /** Entries of the canvas (positions, types, links): frozen while it is locked. */
   private frozen(): ((key: string) => boolean) | undefined {
-    return this.canvasLock ? (k) => k.startsWith('pos:') || k.startsWith('type:') || k.startsWith('link:') : undefined;
+    return this.canvasLock ? (k) => k.startsWith('pos:') || k.startsWith('type:') || k.startsWith('link:') || k.startsWith('scn:') : undefined;
   }
 
   /** The data was replaced by collaborators' changes. */
@@ -586,6 +587,9 @@ export class BeatBoard {
     }
     t.append(this.looseBtn);
     this.renderLoose();
+    const cov = menuButton(btn('btn bb-coverage', 'Pokrytí ▾', 'Kartičky bez scény, scény bez kartičky, vytvoření chybějících scén'));
+    cov.addEventListener('click', () => this.showCoverage(cov));
+    t.append(cov);
     t.append(h('span', 'spacer'));
     if (this.mode === 'timeline') {
       const z = h('div', 'group');
@@ -776,7 +780,7 @@ export class BeatBoard {
     const scriptRow = this.row('tl-script', h('span', 'tl-head-label', 'Scénář'));
     const st = scriptRow.querySelector<HTMLElement>('.tl-track')!;
     actLines(st);
-    const linked = new Set(this.data.beats.map((b) => b.sceneId).filter(Boolean));
+    const linked = new Set(this.data.beats.flatMap((b) => scenesOfBeat(this.data, b)));
     for (const span of scriptTimeline(this.ctx.blocks, this.ctx.scenes, this.ctx.pageSize, total)) {
       const s = h('button', 'tl-scene' + (linked.has(span.scene.id) ? ' linked' : ''));
       s.type = 'button';
@@ -835,8 +839,8 @@ export class BeatBoard {
     if (b.length * z >= 56) title.prepend(typeIcon(type));
     el.append(title);
     const meta: string[] = [];
-    const scene = b.sceneId ? this.ctx.scenes.find((s) => s.id === b.sceneId) : undefined;
-    if (scene) meta.push(`Sc. ${scene.label}`);
+    const scLabel = sceneLabelOf(this.data, b, this.sceneLabels());
+    if (scLabel) meta.push(scLabel);
     if (b.comments.length) meta.push(`💬 ${b.comments.length}`);
     if (b.image) meta.push('🖼');
     if (meta.length) el.append(h('span', 'tl-beat-meta', meta.join('  ')));
@@ -1038,8 +1042,8 @@ export class BeatBoard {
     const chip = h('span', 'ab-lane', lane?.name || 'Linka');
     chip.style.setProperty('--c', lane?.color ?? c);
     foot.append(chip, h('span', 'muted small', `${fmtMin(b.start)} min`));
-    const scene = b.sceneId ? this.ctx.scenes.find((s) => s.id === b.sceneId) : undefined;
-    if (scene) foot.append(h('span', 'ab-scene', `Sc. ${scene.label}`));
+    const scLabel = sceneLabelOf(this.data, b, this.sceneLabels());
+    if (scLabel) foot.append(h('span', 'ab-scene', scLabel));
     if (b.comments.length) foot.append(h('span', 'muted small', `💬 ${b.comments.length}`));
     card.append(foot);
     card.addEventListener('click', () => this.select({ kind: 'beat', id: b.id }));
@@ -1465,6 +1469,7 @@ export class BeatBoard {
     }
     if (sceneBtns.childElementCount) sceneRow.append(sceneBtns);
     parts.push(sceneRow);
+    parts.push(this.moreScenesRow(beatId));
     parts.push(this.linksSection(beatId));
 
     // Image
@@ -1539,6 +1544,112 @@ export class BeatBoard {
       parts.push(actions);
     }
     this.insBody.replaceChildren(...parts);
+  }
+
+  /** Scene id -> its label („12“, „12A“) in the script now. */
+  private sceneLabels(): Map<string, string> {
+    return new Map(this.ctx.scenes.map((s) => [s.id, s.label]));
+  }
+
+  /** Further scenes of a card (D-112): each with „Otevřít“ and „Odebrat“, more added by choosing. */
+  private moreScenesRow(beatId: string): HTMLElement {
+    const row = h('div', 'bb-row bb-more-scenes');
+    const b = this.beat(beatId);
+    if (!b) return row;
+    const ro = this.readOnly;
+    const locked = !!this.canvasLock;
+    const byId = new Map(this.ctx.scenes.map((s) => [s.id, s]));
+    const more = moreScenes(this.data, beatId);
+    if (!b.sceneId && !more.length) return row; // the main scene first (the select above)
+    row.append(h('span', 'bb-label-text', 'Další scény'));
+    if (more.length) {
+      const ul = h('ul', 'bb-scene-list');
+      for (const id of more) {
+        const s = byId.get(id);
+        const li = h('li', 'bb-scene-item');
+        li.append(h('span', 'bb-scene-name', s ? `${s.label}. ${s.heading}` : '(scéna byla smazána)'));
+        const acts = h('div', 'bb-actions');
+        if (s) {
+          const open = btn('btn small-btn', 'Otevřít', `Otevřít scénu ${s.label}`);
+          open.addEventListener('click', () => this.ev.openScene(id));
+          acts.append(open);
+        }
+        if (!ro) {
+          const rm = btn('btn small-btn', 'Odebrat', s ? `Odebrat scénu ${s.label} z kartičky` : 'Odebrat smazanou scénu z kartičky');
+          rm.disabled = locked;
+          rm.addEventListener('click', () => this.editLinks(() => removeMoreScene(this.data, beatId, id)));
+          acts.append(rm);
+        }
+        li.append(acts);
+        ul.append(li);
+      }
+      row.append(ul);
+    }
+    if (!ro) {
+      const have = new Set(scenesOfBeat(this.data, b));
+      const add = h('select', 'bb-field');
+      add.setAttribute('aria-label', 'Přidat další scénu ke kartičce');
+      add.append(new Option('+ Další scéna…', ''));
+      for (const s of this.ctx.scenes) if (!have.has(s.id)) add.append(new Option(`${s.label}. ${s.heading}`, s.id));
+      add.disabled = locked || add.options.length <= 1;
+      if (locked) add.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+      add.addEventListener('change', () => {
+        const id = add.value;
+        if (!id) return;
+        this.editLinks(() => addMoreScene(this.data, beatId, id));
+        this.inspector.querySelector<HTMLElement>('.bb-more-scenes select')?.focus();
+      });
+      row.append(add);
+    }
+    return row;
+  }
+
+  /** „Pokrytí ▾“ (D-112): „Scéna“ cards without a scene, scenes without a card, creating the missing scenes. */
+  private showCoverage(anchor: HTMLElement) {
+    const cov = coverage(this.data, this.ctx.scenes);
+    const items: MenuItem[] = [];
+    items.push({ label: `Kartičky typu Scéna bez scény (${cov.cards.length})`, disabled: !cov.cards.length, submenu: cov.cards.length ? cov.cards.map((b) => ({ label: b.title || 'Bez názvu', action: () => this.jumpToBeat(b.id) })) : undefined });
+    items.push({ label: `Scény bez kartičky (${cov.scenes.length})`, disabled: !cov.scenes.length, submenu: cov.scenes.length ? cov.scenes.map((s) => ({ label: `${s.label}. ${s.heading}`, action: () => this.ev.openScene(s.id) })) : undefined });
+    items.push({ separator: true, label: '' });
+    items.push({ label: `Vytvořit chybějící scény (${cov.cards.length})`, disabled: this.readOnly || !cov.cards.length, action: () => void this.createMissingScenes() });
+    const r = anchor.getBoundingClientRect();
+    showContextMenu(r.left, r.bottom + 4, items, { opener: anchor, label: 'Pokrytí scénáře' });
+  }
+
+  /**
+   * One empty scene (synopsis = the card) for every „Scéna“ card without a scene, in story order, each at
+   * its place by the order of the cards – after asking. The script's own undo takes them back.
+   */
+  private async createMissingScenes() {
+    if (this.readOnly || this.asking) return;
+    const cards = coverage(this.data, this.ctx.scenes).cards;
+    if (!cards.length) return;
+    this.asking = true;
+    try {
+      const n = cards.length;
+      const ok = await ask(`Vložit do scénáře ${n} ${n === 1 ? 'novou scénu' : n <= 4 ? 'nové scény' : 'nových scén'} se synopsí z kartiček?\n\nScény se vloží podle pořadí kartiček; vrátit je můžete pomocí Zpět v editoru.`, { ok: 'Vložit', cancel: 'Zrušit' });
+      if (!ok || this.readOnly) return;
+    } finally {
+      this.asking = false;
+    }
+    this.record();
+    let made = 0;
+    // In story order: each new scene goes after the scene of the card before it (sceneInsertIndex).
+    for (const c of coverage(this.data, this.ctx.scenes).cards) {
+      const cur = this.beat(c.id);
+      if (!cur) continue;
+      const id = this.ev.createScene(cur);
+      if (!id) continue;
+      cur.sceneId = id;
+      made++;
+    }
+    this.changed();
+    this.showNotice(made ? `Vloženo ${made} ${made === 1 ? 'scéna' : made <= 4 ? 'scény' : 'scén'} do scénáře.` : 'Žádná scéna nebyla vložena.');
+  }
+
+  /** Selects a card from outside the Beat Board (the panel of scenes, D-112). */
+  revealBeat(id: string) {
+    this.jumpToBeat(id);
   }
 
   /** Selects a card (its view stays; the canvas brings it into view). */

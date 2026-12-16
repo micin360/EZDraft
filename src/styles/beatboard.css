@@ -569,3 +569,27 @@
 .bb-loose[hidden] {
   display: none;
 }
+
+/* Inspector: further scenes of a card (D-112). */
+.bb-scene-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bb-scene-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+}
+.bb-scene-name {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bb-more-scenes select {
+  max-width: 100%;
+}

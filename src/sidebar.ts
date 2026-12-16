@@ -10,6 +10,10 @@ export interface SidebarEvents {
   remove(index: number): void;
   /** Inserts a new scene before scene `index` (the scene index from SceneInfo). */
   insert(index: number): void;
+  /** Beat Board cards linked to a scene, in story order (D-112). */
+  beatsOf?(sceneId: string): { id: string; title: string }[];
+  /** Opens a card on the Beat Board. */
+  openBeat?(beatId: string): void;
 }
 
 export class Sidebar {
@@ -51,6 +55,11 @@ export class Sidebar {
       const add = t.closest<HTMLElement>('.scene-add');
       if (add) {
         this.ev.insert(Number(add.dataset.before));
+        return;
+      }
+      const beat = t.closest<HTMLElement>('.scene-beat');
+      if (beat) {
+        this.ev.openBeat?.(beat.dataset.beat ?? '');
         return;
       }
       const li = t.closest<HTMLElement>('.scene-item');
@@ -118,6 +127,11 @@ export class Sidebar {
     this.fillSelect(this.charSel, 'Všechny postavy', scenes.flatMap((s) => s.characters));
     this.fillSelect(this.locSel, 'Všechny lokace', scenes.map((s) => s.location));
     this.renderList();
+  }
+
+  /** Re-renders the list (the card links under each scene changed). */
+  refresh() {
+    if (!isSorting(this.list)) this.renderList();
   }
 
   setActive(index: number) {
@@ -201,6 +215,19 @@ export class Sidebar {
       if (s.synopsis) main.append(span('scene-synopsis', s.synopsis));
 
       li.append(top, main);
+      const beats = this.ev.beatsOf?.(s.id) ?? [];
+      if (beats.length) {
+        const row = document.createElement('div');
+        row.className = 'scene-beats';
+        for (const x of beats) {
+          const title = x.title.trim() || 'Kartička bez názvu';
+          const btn = button('scene-beat', title, `Otevřít kartičku „${title}“ na Beat Boardu`);
+          btn.dataset.beat = x.id;
+          btn.title = title;
+          row.append(btn);
+        }
+        li.append(row);
+      }
       items.push(li);
       slot(s.index + 1, `Vložit novou scénu za scénu ${s.label}`);
     });

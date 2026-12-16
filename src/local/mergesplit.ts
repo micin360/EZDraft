@@ -964,6 +964,16 @@ function removeBlock(p: Project, id: string, keep?: string): void {
   // Became a part of `keep` (A8, a join): what pointed to it points to the element that stays.
   for (const n of p.notes ?? []) if (n.blockId === id) n.blockId = keep;
   for (const b of p.beatBoard?.beats ?? []) if (b.sceneId === id) b.sceneId = keep;
+  // Further scenes of a card (D-112): the same, never twice, never the card's main scene again.
+  const more = p.beatBoard?.canvas?.scenes;
+  if (more) {
+    for (const beatId of Object.keys(more)) {
+      const main = p.beatBoard.beats.find((b) => b.id === beatId)?.sceneId;
+      const list = [...new Set(more[beatId].map((x) => (x === id ? keep : x)))].filter((x) => x !== main);
+      if (list.length) more[beatId] = list;
+      else delete more[beatId];
+    }
+  }
   if (p.bible?.links) {
     const has = new Set(p.bible.links.filter((l) => l.sceneId === keep).map((l) => l.entityId));
     p.bible.links = p.bible.links.filter((l) => l.sceneId !== id || !has.has(l.entityId));

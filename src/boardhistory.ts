@@ -39,6 +39,8 @@ export function boardEntries(b: BeatBoardData): Entries {
   if (pos) for (const id of Object.keys(pos)) if (ids.has(id)) e.set(`pos:${id}`, JSON.stringify(pos[id]));
   if (type) for (const id of Object.keys(type)) if (ids.has(id)) e.set(`type:${id}`, type[id]);
   if (links) for (const id of Object.keys(links)) e.set(`link:${id}`, stableStringify(links[id]));
+  const scenes = b.canvas.scenes;
+  if (scenes) for (const id of Object.keys(scenes)) if (ids.has(id)) e.set(`scn:${id}`, JSON.stringify(scenes[id]));
   return e;
 }
 
@@ -106,6 +108,12 @@ export function applyEntries(b: BeatBoardData, set: Change): void {
     // Like positions: not for a card that is gone meanwhile (a colleague deleted it).
     if (!ids.has(l.f) || (l.t !== undefined && !ids.has(l.t))) continue;
     (b.canvas.links ??= {})[id] = l;
+  }
+  for (const [id, v] of get('scn')) {
+    if (!safeKey(id)) continue;
+    if (v === undefined) {
+      if (b.canvas.scenes && hasOwn(b.canvas.scenes, id)) delete b.canvas.scenes[id];
+    } else if (ids.has(id)) (b.canvas.scenes ??= {})[id] = JSON.parse(v) as string[];
   }
 }
 
@@ -258,10 +266,10 @@ export class BoardHistory {
       if (!k.startsWith('beat:') || v !== undefined || !cur.has(k)) continue;
       const id = k.slice(5);
       const comFrom = from.get(`com:${id}`) ?? '[]';
-      const sat = [`img:${id}`, `pos:${id}`, `type:${id}`];
+      const sat = [`img:${id}`, `pos:${id}`, `type:${id}`, `scn:${id}`];
       if (cur.get(`com:${id}`) !== comFrom || sat.some((s) => cur.get(s) !== from.get(s))) blocked.add(id);
     }
-    const owner = (k: string) => (/^(beat|img|pos|type):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
+    const owner = (k: string) => (/^(beat|img|pos|type|scn):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
     for (const [k, v] of to) {
       if (k.startsWith('com:')) continue;
       if (blocked.has(owner(k))) skipped++;

@@ -377,7 +377,7 @@ export class CollabSession {
   static async forget(pid: string, uid: string) {
     await syncQueue.discard('yjs', pid, (i) => mine(i, uid));
     const legacy = ownsLegacy(uid) ? [legacyCopyKey(pid), legacyShareKey(pid)] : [];
-    await deleteDocs(copyKey(uid, pid), shareKey(uid, pid), ...legacy, `synced:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'), canvasMarkKey(pid, 'bedge'));
+    await deleteDocs(copyKey(uid, pid), shareKey(uid, pid), ...legacy, `synced:${pid}`, canvasMarkKey(pid, 'bpos'), canvasMarkKey(pid, 'btype'), canvasMarkKey(pid, 'bedge'), canvasMarkKey(pid, 'bscn'));
   }
 
   // ------------------------------------------------------------------ connection

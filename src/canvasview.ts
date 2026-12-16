@@ -55,6 +55,7 @@ import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { getSetting } from './settings';
 import { askSelectLeave, dismissSelectLeave } from './settingsview';
 import { buttonName } from './btnname';
+import { sceneLabelOf } from './beatscenes';
 import { addLink, LINK_KIND_LABELS, LINK_KINDS, linkLine, removeLink, reverseLink, setLinkKind, setLinkTarget, shownLinks, timeConflict, type Box, type LinkKind } from './links';
 
 /** The canvas is locked (D-090 (4)): what it says and the way out it offers. */
@@ -743,7 +744,7 @@ export class CanvasView {
       const p = l.pos.get(id)!;
       const t = cardTypeOf(d, id);
       const lane = d.lanes.find((x) => x.id === b.laneId);
-      const scene = b.sceneId ? sceneLabel.get(b.sceneId) : undefined;
+      const scene = sceneLabelOf(d, b, sceneLabel) || undefined; // „Sc. 3, 5“ (D-112)
       // The handle to draw a link from: on the one selected card, when links may be changed (D-111).
       const handle = sel.size === 1 && sel.has(id) && !this.frozen();
       const sig = JSON.stringify([b.title, b.text.slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id), handle]);
@@ -780,7 +781,7 @@ export class CanvasView {
       const chip = h('span', 'ab-lane', lane?.name || 'Linka');
       chip.style.setProperty('--c', lane?.color ?? beatColor(d, b));
       foot.append(chip);
-      if (scene) foot.append(h('span', 'ab-scene', `Sc. ${scene}`));
+      if (scene) foot.append(h('span', 'ab-scene', scene));
       if (b.comments.length) foot.append(h('span', 'cv-badge', `💬 ${b.comments.length}`));
       if (b.image) {
         const img = h('img', 'cv-card-img');

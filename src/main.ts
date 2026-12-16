@@ -28,6 +28,7 @@ import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
 import { BeatBoard } from './beatboard';
+import { beatsOfScene } from './beatscenes';
 import type { CanvasLockInfo } from './canvasview';
 import { Stripboard } from './stripboard';
 import { openScheduleExport } from './schedulereport';
@@ -114,6 +115,11 @@ const sidebar = new Sidebar($('#sidebar'), {
   move: (from, to) => moveScenes(from, to),
   remove: (index) => void removeScene(index),
   insert: (index) => insertSceneAt(index),
+  beatsOf: (sid) => beatsOfScene(state.project.beatBoard, sid).map((b) => ({ id: b.id, title: b.title })),
+  openBeat: (id) => {
+    showView('beats');
+    beatBoard.revealBeat(id);
+  },
 });
 
 const board = new Board($('#board-view'), {
@@ -182,6 +188,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
   change: () => {
     setDirty(true);
     scheduleAutosave();
+    sidebar.refresh();
   },
   openScene: (id) => {
     if (!state.split) showView('editor');
