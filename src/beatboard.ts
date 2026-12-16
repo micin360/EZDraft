@@ -26,7 +26,7 @@ import { ask, notify } from './fileio';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
 import { actPaces, beatPace, offCardsOfAct, pagesOf, paceIndex, paceOff, paceText, runsOver, scriptTimes, signedMin, type BeatPace, type PaceIndex, type ScriptTimes } from './pacing';
-import { addMoreScene, coverage, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
+import { addMoreScene, cardsForScenes, coverage, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
 import { addLink, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
 import {
   actIndexAt,
@@ -632,7 +632,7 @@ export class BeatBoard {
     }
     t.append(this.looseBtn);
     this.renderLoose();
-    const cov = menuButton(btn('btn bb-coverage', 'Pokrytí ▾', 'Kartičky bez scény, scény bez kartičky, vytvoření chybějících scén'));
+    const cov = menuButton(btn('btn bb-coverage', 'Pokrytí ▾', 'Kartičky bez scény, scény bez kartičky, vytvoření chybějících scén a kartiček'));
     cov.addEventListener('click', () => this.showCoverage(cov));
     t.append(cov);
     t.append(h('span', 'spacer'));
@@ -1713,6 +1713,7 @@ export class BeatBoard {
     items.push({ separator: true, label: '' });
     // Not while the canvas is locked (D-090 (4)): the card types and scenes shown may be incomplete.
     items.push({ label: `Vytvořit chybějící scény (${cov.cards.length})`, disabled: this.readOnly || !!this.canvasLock || !cov.cards.length, hint: this.canvasLock ? 'zamčeno' : undefined, action: () => void this.createMissingScenes() });
+    items.push({ label: `Vytvořit kartičky pro scény (${cov.scenes.length})`, disabled: this.readOnly || !!this.canvasLock || !cov.scenes.length, hint: this.canvasLock ? 'zamčeno' : undefined, action: () => void this.createMissingCards() });
     const r = anchor.getBoundingClientRect();
     showContextMenu(r.left, r.bottom + 4, items, { opener: anchor, label: 'Pokrytí scénáře' });
   }
@@ -1748,6 +1749,45 @@ export class BeatBoard {
     }
     this.changed();
     this.showNotice(made === 1 ? 'Do scénáře byla vložena 1 scéna.' : made >= 2 && made <= 4 ? `Do scénáře byly vloženy ${made} scény.` : made ? `Do scénáře bylo vloženo ${made} scén.` : 'Žádná scéna nebyla vložena.');
+  }
+
+  /**
+   * One „Scéna“ card for every scene without a card (#157), in script order on the timeline, in the first (or the filtered)
+   * lane, without a canvas position – after asking. One Beat Board undo step takes them all back; the
+   * script is never changed.
+   */
+  private async createMissingCards() {
+    if (this.readOnly || this.asking) return;
+    if (this.canvasLock) return this.lockedAttempt();
+    const n = coverage(this.data, this.ctx.scenes).scenes.length;
+    if (!n) return;
+    this.asking = true;
+    try {
+      const ok = await ask(`Vytvořit ${n} ${n === 1 ? 'kartičku' : n <= 4 ? 'kartičky' : 'kartiček'} pro scény, které zatím žádnou kartičku nemají?\n\nKartičky se seřadí na časové ose podle scénáře; vrátit je můžete pomocí Zpět v Beat Boardu.`, { ok: 'Vytvořit', cancel: 'Zrušit' });
+      if (!ok || this.readOnly) return;
+    } finally {
+      this.asking = false;
+    }
+    if (this.canvasLock) return this.lockedAttempt(); // locked while asking
+    // The first lane – or the lane shown by the filter, so the new cards are not hidden.
+    const lane = this.lane(this.laneFilter) ?? this.data.lanes[0];
+    if (!lane) return;
+    // Computed again: the script or the board may have changed while asking.
+    const total = totalLength(this.data);
+    const spans = scriptTimeline(this.ctx.blocks, this.ctx.scenes, this.ctx.pageSize, total);
+    const cards = cardsForScenes(this.data, this.ctx.scenes, spans, total);
+    if (!cards.length) return this.showNotice('Všechny scény už kartičku mají.');
+    this.record();
+    let first = '';
+    for (const c of cards) {
+      const beat = newBeat(this.data, lane.id, c.start, { title: c.title, text: c.text, length: c.length, sceneId: c.sceneId });
+      first ||= beat.id;
+    }
+    this.sel = { kind: 'beat', id: first };
+    this.multi = new Set([first]);
+    this.changed();
+    const made = cards.length;
+    this.showNotice(made === 1 ? 'Vytvořena 1 kartička.' : made <= 4 ? `Vytvořeny ${made} kartičky.` : `Vytvořeno ${made} kartiček.`);
   }
 
   /** Selects a card from outside the Beat Board (the panel of scenes, D-112). */
