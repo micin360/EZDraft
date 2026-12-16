@@ -15,7 +15,7 @@ Poslední aktualizace: 2026-12-16 · `main` = `origin/main`
 
 Synchronizace (ve větvi `micin360/issues-sync-142-145`): slučování bez zopakované věty a bez druhé značky (D-113 (6), #142, #145); „Převzít i tak“ u okna, které neodpovídá, s generací zámku v zařízení (D-071, #53); sdílený projekt, který upravuje novější verze, jen ke čtení – `f/rw` (D-099, #140); limity obrázků 25 MB / 1 MB (D-106, #94); otevřené konflikty v Podkladech pro tým (D-065, #45); Drive API na Standard Tier (D-105, #135); bezpečný režim a naplánované uložení – test (D-031, #116).
 
-Beat Board – etapa 2 Kauzální vazby (D-110, D-111, #42 – ve větvi): příčina → následek a příprava → vyplacení, šipky na plátně, Vazby v inspektoru, Volné konce, varování při časovém rozporu. Etapa 3 Napojení na scénář (D-110, #43): G1 a G2 schváleny, implementace po PR etapy 2.
+Beat Board – etapa 2 Kauzální vazby (D-110, D-111, #42 – ve větvi): příčina → následek a příprava → vyplacení, šipky na plátně, Vazby v inspektoru, Volné konce, varování při časovém rozporu. Etapa 3 Napojení na scénář (D-110, D-112, #43 – ve větvi): další scény kartičky, štítky „Sc. 3, 5“, kartičky v panelu scén, „Pokrytí ▾“ a vytvoření chybějících scén.
 
 ## Prostředí nového klonu
 

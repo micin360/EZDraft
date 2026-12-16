@@ -754,6 +754,16 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
     { s2: '2' },
     ['s2'],
   ]);
+  // Further scenes of cards (D-112) move to the kept heading too: never twice, never the main scene again.
+  const yt = clone(ys);
+  yt.beatBoard.beats.push(
+    { id: 'k2', title: 'K2', text: '', color: '', laneId: 'x', start: 1, length: 5, comments: [], sceneId: 's1' } as any,
+    { id: 'k3', title: 'K3', text: '', color: '', laneId: 'x', start: 2, length: 5, comments: [], sceneId: 's2' } as any,
+    { id: 'k4', title: 'K4', text: '', color: '', laneId: 'x', start: 3, length: 5, comments: [], sceneId: 's3' } as any,
+  );
+  yt.beatBoard.canvas.scenes = { k2: ['s3', 's2', 's9'], k3: ['s3'], k4: ['s2', 's8'] };
+  const pt = run(bs, xs, yt).m.project;
+  eq('A8 on headings: further scenes of cards moved, repeats and the main scene dropped (also when the main scene moved)', [pt.beatBoard.canvas.scenes, pt.beatBoard.beats.find((b) => b.id === 'k4')?.sceneId], [{ k2: ['s2', 's9'], k4: ['s8'] }, 's2']);
   // Both sides deleted the head and kept the same split-off part (each its own new element): once.
   const bd2 = P([B('b0', 'action', 'Hlava věta. Pak tělo. Konec bloku.'), B('b1', 'action', 'Další.')]);
   const xd2 = clone(bd2);

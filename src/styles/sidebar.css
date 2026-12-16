@@ -243,3 +243,28 @@ body.is-sorting .scene-ins {
     max-width: 120px;
   }
 }
+
+/* Beat Board cards linked to a scene (D-112). */
+.scene-beats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 8px 6px;
+}
+.scene-beat {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  padding: 2px 6px;
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ui-muted);
+  cursor: pointer;
+}
+.scene-beat:hover,
+.scene-beat:focus-visible {
+  color: inherit;
+}

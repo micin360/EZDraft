@@ -156,6 +156,11 @@ export interface BeatCanvas {
   type?: Record<string, string>;
   /** Link id -> causal link between cards (stage 2, D-111; see links.ts). */
   links?: Record<string, CanvasLink>;
+  /**
+   * Beat id -> further scenes of the card besides `Beat.sceneId` (stage 3, D-112; see beatscenes.ts).
+   * Apart from the beat, so an app version that doesn't know them never drops them with a beat edit.
+   */
+  scenes?: Record<string, string[]>;
 }
 
 /**
@@ -214,7 +219,7 @@ export function emptyBoard(kind: 'film' | 'game' = 'film'): BeatBoardData {
     ],
     lanes,
     beats: [],
-    canvas: { pos: {}, type: {}, links: {} },
+    canvas: { pos: {}, type: {}, links: {}, scenes: {} },
     view: { mode: 'timeline', zoom: 0 },
   };
 }
@@ -875,8 +880,30 @@ function normalizeCanvas(raw: unknown, beats: Beat[]): BeatCanvas {
     }
     out.links = links;
   }
+  if (isObj(c.scenes)) {
+    const scenes: Record<string, string[]> = {};
+    for (const k of Object.keys(c.scenes)) {
+      const v = cleanSceneList(c.scenes[k]);
+      if (safeKey(k) && ids.has(k) && v.length) scenes[k] = v;
+    }
+    out.scenes = scenes;
+  }
   return out;
 }
+
+/** Further scenes of a card (D-112): distinct ids of scene headings (strings up to 64 characters), at most 50. */
+export function cleanSceneList(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const out = new Set<string>();
+  for (const x of v) {
+    if (typeof x === 'string' && x && x.length <= 64) out.add(x);
+    if (out.size >= SCENE_LIST_MAX) break; // a huge list from a collaborator is not walked through
+  }
+  return [...out];
+}
+
+/** At most this many further scenes per card (D-112). */
+export const SCENE_LIST_MAX = 50;
 
 /**
  * A valid causal link or null: both cards exist (an open setup has no `t`), no link to itself, a
