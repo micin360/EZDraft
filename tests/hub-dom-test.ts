@@ -2,8 +2,9 @@
 // card (Otevřít jako neuložený / Stáhnout / Zahodit confirmed in the card, „Zpět“ gives the focus back),
 // an image's card (Náhled with aria-expanded), the download in two steps and its link expiring.
 // The real ProjectsHub with a fake host. Also: src/ never imports happy-dom (test-only, D-108).
+import { focused, holdLongTimers, settle, win } from './dom-setup';
+import { resolveObjectURL } from 'node:buffer';
 import 'fake-indexeddb/auto';
-import { focused, holdLongTimers, settle } from './dom-setup';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CloudController } from '../src/cloud/controller';
@@ -36,6 +37,18 @@ const eq = (name: string, a: unknown, b: unknown) => {
   eq('src/ is found (the check below never runs on nothing)', files.length > 50, true);
   eq('no file in src/ imports happy-dom', files.filter((f) => /happy-dom/.test(readFileSync(f, 'utf8'))), []);
   const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+  // The shims in dom-setup.ts are for this version: an update has to look at them again.
+  const hd = JSON.parse(readFileSync(join(process.cwd(), 'node_modules', 'happy-dom', 'package.json'), 'utf8')) as { version: string };
+  eq('happy-dom is the version D-108 names (update = review the shims in dom-setup.ts)', [hd.version, pkg.devDependencies?.['happy-dom']], ['21.0.4', '21.0.4']);
+  // Canary: happy-dom itself still rejects an escaped id selector – once it doesn't, drop the shim.
+  // (The document's own querySelector – the shim is on Element only.)
+  let rejects = false;
+  try {
+    (win.document as unknown as Document).querySelector('#dc-ccopy\\:\\~\\:local');
+  } catch {
+    rejects = true;
+  }
+  eq('the querySelector shim is still needed (happy-dom rejects an escaped ~ in #id)', rejects, true);
   eq('happy-dom only among devDependencies', ['happy-dom' in (pkg.dependencies ?? {}), 'happy-dom' in (pkg.devDependencies ?? {})], [false, true]);
 }
 
@@ -44,7 +57,8 @@ const timers = holdLongTimers(5000);
 const AT = Date.parse('2026-12-01T10:00:00.000Z');
 const copy: DeviceCopy = { kind: 'project', title: 'Film', at: AT, size: 2048, owners: null, key: 'ccopy:~:local:abc', updatedAt: 7 };
 const image: DeviceCopy = { kind: 'image', title: 'Film', at: AT, size: 70, owners: null, key: 'cimg:mcImg:h1', updatedAt: 9 };
-let kept: DeviceCopy[] = [copy, image];
+// The image first: the copy's card is then not the section's first (the focus is looked up by its card).
+let kept: DeviceCopy[] = [image, copy];
 const contents: Record<string, string> = { [copy.key]: '{"blocks":[]}', [image.key]: PNG };
 const calls: string[] = [];
 
@@ -138,11 +152,19 @@ const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTM
   b.click();
   await settle();
   const a = c.querySelector<HTMLAnchorElement>('.hub-backup-actions a');
-  eq('download step 1: a link „Uložit soubor“ in place of the button', [a?.textContent?.startsWith('Uložit soubor ('), a?.getAttribute('download'), texts(c, '.hub-backup-actions .btn')], [true, 'Film.aidraft.json', ['Otevřít jako neuložený', a?.textContent?.trim(), 'Zahodit']]);
+  eq('download step 1: a link „Uložit soubor“ in place of the button', [a?.textContent, a?.getAttribute('download'), texts(c, '.hub-backup-actions .btn')], ['Uložit soubor (13 B)', 'Film.aidraft.json', ['Otevřít jako neuložený', 'Uložit soubor (13 B)', 'Zahodit']]);
+  eq('… the file is the kept copy', await resolveObjectURL(a!.href)?.text(), '{"blocks":[]}');
   eq('… the link has the focus, said in the card', [focused().startsWith('a.btn "Uložit soubor'), c.querySelector('.hub-dl-msg')?.textContent], [true, 'Soubor je připravený. Klikněte na Uložit soubor.']);
   eq('… it expires after ANCHOR_MS', timers.held().includes(ANCHOR_MS), true);
   timers.runHeld();
   eq('expired: the button is back and focused, said', [c.querySelector('.hub-backup-actions a'), focused(), c.querySelector('.hub-dl-msg')?.textContent], [null, 'button.btn "Stáhnout"', 'Odkaz na soubor vypršel – připravte ho znovu tlačítkem Stáhnout.']);
+  // Expiring while the focus is elsewhere: the button comes back, the focus stays where it is.
+  b.click();
+  await settle();
+  const other = c.querySelector<HTMLButtonElement>('.hub-discard')!;
+  other.focus();
+  timers.runHeld();
+  eq('expired with the focus elsewhere: the button back, the focus not taken', [!!c.querySelector('.hub-backup-actions a'), c.contains(b), focused()], [false, true, 'button.btn.hub-discard "Zahodit"']);
 }
 
 // ---- Otevřít jako neuložený: the host's message stays in the card

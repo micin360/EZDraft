@@ -2,17 +2,19 @@
 // HTMLElement, CSS, requestAnimationFrame, …) are installed on globalThis before the app's modules
 // load. Import it first in a *-dom-test.ts suite. Only for the tests – src/ never imports happy-dom
 // (checked by tests/hub-dom-test.ts). Not a suite (no -test suffix).
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Window as HappyWindow } from 'happy-dom';
 
 // Loaded from node_modules when the suite runs, not bundled: esbuild's ESM bundle can't hold happy-dom's
-// CommonJS dependencies (ws requires Node built-ins). npm test runs in the project root.
-const { Window } = (await import(pathToFileURL(join(process.cwd(), 'node_modules', 'happy-dom', 'lib', 'index.js')).href)) as typeof import('happy-dom');
+// CommonJS dependencies (ws requires Node built-ins). Resolved from the project (npm test runs in its root).
+const entry = createRequire(join(process.cwd(), 'package.json')).resolve('happy-dom');
+const { Window } = (await import(pathToFileURL(entry).href)) as typeof import('happy-dom');
 export const win: HappyWindow = new Window({ url: 'http://localhost/', width: 1280, height: 800 });
 const g = globalThis as unknown as Record<string, unknown>;
 // The window's own names first (document, HTMLElement, …), then the ones Node also has where the
-// app expects the browser's (the window's timers, so a test can stand in for them; its CSS, Event).
+// app expects the browser's (its events, CSS, animation frames). The timers stay Node's – see holdLongTimers.
 for (const k of Object.getOwnPropertyNames(win)) {
   if (k in g || k === 'undefined' || k === 'globalThis') continue;
   try {
@@ -48,19 +50,36 @@ g.localStorage = win.localStorage;
 
 /**
  * Timers longer than `min` ms are held (not run) until `runHeld()` – e.g. the 10 min after which a
- * prepared download link expires (ANCHOR_MS), or the 6 s to take a deletion back.
+ * prepared download link expires (ANCHOR_MS), or the 6 s to take a deletion back. As in a browser,
+ * `window.setTimeout` and the bare `setTimeout` are one timer list: shorter ones run as Node timers,
+ * and `clearTimeout` (bare or the window's) cancels either kind – a held one is dropped, never run.
  */
 export function holdLongTimers(min: number) {
-  const held: { f: () => void; ms: number }[] = [];
-  const orig = win.setTimeout.bind(win);
-  (win as unknown as { setTimeout: unknown }).setTimeout = (f: () => void, ms = 0, ...a: unknown[]) => {
-    if (ms < min) return orig(f, ms, ...a);
-    held.push({ f, ms });
-    return 0;
+  const held = new Map<number, { f: () => void; ms: number }>();
+  let next = -1;
+  const nodeSet = globalThis.setTimeout;
+  const nodeClear = globalThis.clearTimeout;
+  const set = (f: () => void, ms = 0, ...a: unknown[]): unknown => {
+    if (ms < min) return nodeSet(f, ms, ...a);
+    const id = next--;
+    held.set(id, { f, ms });
+    return id;
   };
+  const clear = (id: unknown) => {
+    if (typeof id === 'number' && id < 0) held.delete(id);
+    else nodeClear(id as Parameters<typeof clearTimeout>[0]);
+  };
+  for (const t of [win as unknown as Record<string, unknown>, globalThis as unknown as Record<string, unknown>]) {
+    t.setTimeout = set;
+    t.clearTimeout = clear;
+  }
   return {
-    held: () => held.map((x) => x.ms),
-    runHeld: () => held.splice(0).forEach((x) => x.f()),
+    held: () => [...held.values()].map((x) => x.ms),
+    runHeld: () => {
+      const due = [...held.values()];
+      held.clear();
+      due.forEach((x) => x.f());
+    },
   };
 }
 
