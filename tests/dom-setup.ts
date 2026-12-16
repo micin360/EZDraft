@@ -11,7 +11,19 @@ import type { Window as HappyWindow } from 'happy-dom';
 // CommonJS dependencies (ws requires Node built-ins). Resolved from the project (npm test runs in its root).
 const entry = createRequire(join(process.cwd(), 'package.json')).resolve('happy-dom');
 const { Window } = (await import(pathToFileURL(entry).href)) as typeof import('happy-dom');
-export const win: HappyWindow = new Window({ url: 'http://localhost/', width: 1280, height: 800 });
+/** Requests happy-dom itself tried to send (XHR, preload, navigation, …) – refused, never sent. */
+export const blockedRequests: string[] = [];
+const refuse = (where: string) => ({ request }: { request: { url: string } }): never => {
+  blockedRequests.push(`${where} ${request.url}`);
+  throw new Error('Síť v DOM testech není.');
+};
+export const win: HappyWindow = new Window({
+  url: 'http://localhost/',
+  width: 1280,
+  height: 800,
+  // Every request happy-dom makes on its own goes through this interceptor: refused before it is sent.
+  settings: { fetch: { interceptor: { beforeAsyncRequest: refuse('async'), beforeSyncRequest: refuse('sync') } }, navigation: { disableMainFrameNavigation: true } } as never,
+});
 const g = globalThis as unknown as Record<string, unknown>;
 // The window's own names first (document, HTMLElement, …), then the ones Node also has where the
 // app expects the browser's (its events, CSS, animation frames). The timers stay Node's – see holdLongTimers.
@@ -35,11 +47,16 @@ Object.defineProperty(win, 'localStorage', {
 g.localStorage = win.localStorage;
 
 // No request ever leaves a DOM test: the window's fetch (src/cloud/drive.ts calls window.fetch) goes to
-// the global one, which refuses until a suite fakes it (globalThis.fetch = …); happy-dom's own would
-// reach the network. Its XMLHttpRequest and WebSocket are not offered either.
-g.fetch = () => Promise.reject(new Error('Síť v DOM testech není – nahraďte globalThis.fetch.'));
+// the global one, which refuses until a suite fakes it (globalThis.fetch = …); whatever happy-dom sends
+// itself (XHR, preload, navigation) is refused by its interceptor above. XMLHttpRequest, WebSocket and
+// EventSource are offered neither by the window nor globally (Node has its own WebSocket).
+export const NO_NETWORK = 'Síť v DOM testech není – nahraďte globalThis.fetch.';
+g.fetch = () => Promise.reject(new Error(NO_NETWORK));
 Object.defineProperty(win, 'fetch', { configurable: true, value: (...a: Parameters<typeof fetch>) => (globalThis.fetch as typeof fetch)(...a) });
-for (const k of ['XMLHttpRequest', 'WebSocket']) Object.defineProperty(win, k, { configurable: true, value: undefined });
+for (const k of ['XMLHttpRequest', 'WebSocket', 'EventSource']) {
+  Object.defineProperty(win, k, { configurable: true, value: undefined });
+  Object.defineProperty(globalThis, k, { configurable: true, writable: true, value: undefined });
+}
 
 // happy-dom rejects an id selector with escaped characters (`#dc-ccopy\:\~\:…` from CSS.escape), which
 // browsers accept (checked in Edge, #125): such a lone `#id` is looked up by its id instead.

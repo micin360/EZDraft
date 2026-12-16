@@ -2,7 +2,7 @@
 // project cards (never local, network or recent files); added / removed in place when the window is in
 // front again (no redraw, the focus stays); an older query never overwrites a newer one; none when the
 // query fails. The real ProjectsHub and src/cloud/drive.ts with a fake host and a fake fetch.
-import { focused, settle, win } from './dom-setup';
+import { settle, win } from './dom-setup';
 import 'fake-indexeddb/auto';
 import type { CloudController } from '../src/cloud/controller';
 import type { HubHost } from '../src/hub';
@@ -174,7 +174,19 @@ const back = async () => {
   answer = new Error('locks unavailable');
   await back();
   eq('query failed: no badge anywhere', badges(), { Gama: 0, Alfa: 0, Beta: 0, Delta: 0 });
-  eq('… the Hub still works (the focus where it was)', focused().startsWith('button.hub-open'), true);
+  eq('… the Hub still works (the focus where it was, on Beta)', document.activeElement === openBtn('Beta'), true);
+  answer = new Set(['drive:dA']);
+}
+
+// ---- visibilitychange to visible asks again; a hidden Hub never asks
+{
+  win.document.dispatchEvent(new win.Event('visibilitychange'));
+  await settle();
+  eq('visible again (visibilitychange): asked, Alfa’s badge back', badges(), { Gama: 0, Alfa: 1, Beta: 0, Delta: 0 });
+  hub.hide();
+  const q = queries;
+  await back();
+  eq('Hub hidden: back in the window asks nothing', queries, q);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
