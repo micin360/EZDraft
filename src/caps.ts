@@ -3,13 +3,19 @@
  * apps drop it when they read or save a project (they build `rev` from its known fields only), so a
  * version without it was last written by an older app. Missing = 1.
  *
- * Bump `APP_LEVEL` when older apps would misread something this one writes; behaviour that older apps
- * would misread is written only when both versions of a merge come from a level that has it.
+ * Bump `APP_LEVEL` when older apps would misread something this one writes, or drop it when they save
+ * (#149, D-114: a new section of the project – a newer device then tells that an older app saved the
+ * project, and which of the parts it knew are missing now); behaviour that older apps would misread is
+ * written only when both versions of a merge come from a level that has it. A write level (`rev.rw`)
+ * only for a change whose loss would damage the script or its structure (D-099).
+ *
+ * Levels: 2 = narrow conflict markers, `rev.lv` / `rev.rw` (D-098, D-099); 3 = the canvas' causal links
+ * and further scenes of a card (D-111, D-112).
  */
 import { normalizeRev, type Project } from './types';
 
 /** The level of this app. */
-export const APP_LEVEL = 2;
+export const APP_LEVEL = 3;
 /** Narrow conflict markers (#112): written only when both sides are at least this level. */
 export const LV_NARROW_MARKERS = 2;
 
@@ -71,8 +77,38 @@ export function stampOf(json: string): Pick<Project, 'rev'> | null {
  * base) or an older version brought back (not newer).
  */
 export function olderSaved(base: Stamped, other: Stamped): boolean {
-  if (!base?.rev || !other?.rev) return false;
   const b = levelOf(base);
-  if (b < 2 || levelOf(other) >= b) return false;
+  return b >= 2 && levelOf(other) < b && savedSince(base, other);
+}
+
+/** `other` is a later save than `base` (a higher revision or a later time); either without a stamp = no. */
+export function savedSince(base: Stamped, other: Stamped): boolean {
+  if (!base?.rev || !other?.rev) return false;
   return other.rev.version > base.rev.version || other.rev.updatedAt > base.rev.updatedAt;
+}
+
+/** The canvas parts an older app drops when it saves (it doesn't know them) – in the order they are named. */
+export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes'] as const;
+export type CanvasPart = (typeof CANVAS_PARTS)[number];
+
+/**
+ * The canvas parts `base` (a project's JSON this device knew) has with something in them that `other` (the
+ * version an older app saved since) doesn't have at all (#149): what that app may have left out. Only a
+ * part missing altogether counts – an empty one is known (the user emptied it). Unreadable = none.
+ */
+export function droppedParts(base: string, other: string): CanvasPart[] {
+  const canvas = (json: string): Record<string, unknown> | null => {
+    try {
+      const c = (JSON.parse(json) as { beatBoard?: { canvas?: unknown } } | null)?.beatBoard?.canvas;
+      return c && typeof c === 'object' && !Array.isArray(c) ? (c as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  };
+  const b = canvas(base);
+  const full = (v: unknown) => !!v && typeof v === 'object' && Object.keys(v).length > 0;
+  const had = b ? CANVAS_PARTS.filter((k) => full(b[k])) : [];
+  if (!had.length) return []; // nothing to lose: the other version isn't read
+  const o = canvas(other) ?? {};
+  return had.filter((k) => !Object.prototype.hasOwnProperty.call(o, k));
 }
