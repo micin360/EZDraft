@@ -18,6 +18,7 @@ import * as Y from 'yjs';
 import { CONFLICT_LIMITS, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
+import { LV_NARROW_MARKERS, levelOf, nextRev } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
@@ -75,6 +76,10 @@ interface JsonCtx {
   path: string;
   out: Candidate[];
   check: (kind: string, place: ConflictPlace, kept: string, other: string) => 'skip' | 'report';
+  /** Whether a conflict of these versions has a record already, in any state (D-098). */
+  seen?: (kind: string, place: ConflictPlace, kept: string, other: string) => boolean;
+  /** Narrow markers allowed: both sides written by an app that has them (D-098, #112). */
+  narrow?: boolean;
 }
 /** A conflict found by a merge, before it becomes a record. */
 export interface Candidate {
@@ -129,7 +134,11 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
   if (typeof local === 'string' && typeof remote === 'string') {
     const b = typeof base === 'string' ? base : '';
     if (fk === 'long') {
-      const m = mergeMarked(b, local, remote, ctx ? (k, o) => ctx.check('text', { col: ctx.col, item: ctx.item, field: ctx.path || key }, k, o) : undefined);
+      const place = ctx ? { col: ctx.col, item: ctx.item, field: ctx.path || key } : undefined;
+      const m = mergeMarked(b, local, remote, ctx && place ? (k, o) => ctx.check('text', place, k, o) : undefined, {
+        narrow: !!ctx?.narrow,
+        seen: ctx?.seen && place ? (k, o) => ctx.seen!('text', place, k, o) : undefined,
+      });
       for (const f of m.found) if (ctx) ctx.out.push({ kind: 'text', place: { col: ctx.col, item: ctx.item, field: ctx.path || key }, kept: f.kept, other: f.other });
       return m.text;
     }
@@ -377,6 +386,11 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     }
     return 'report';
   };
+  const seen = (kind: string, place: ConflictPlace, kept: string, other: string) => known.has(valueConflictId(kind, place, kept, other));
+  // Narrow markers (D-098): only when both versions were written by an app that writes them – the same
+  // on both devices, whichever side is local.
+  const lv = Math.min(levelOf(local), levelOf(remote));
+  const narrow = lv >= LV_NARROW_MARKERS;
   const cands: Candidate[] = [];
 
   // Items changed differently on both sides: merged field by field instead of one side winning.
@@ -416,7 +430,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       }
       const item = k.slice(slash + 1);
       // Settings in `f`: the item is the setting (meta …); its fields follow that name's rules.
-      const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: cands, check };
+      const ctx: JsonCtx = { col, item, scope: col === 'f' ? item : col, path: '', out: cands, check, seen, narrow };
       const merged = mergeJson(bv === undefined ? NONE : JSON.parse(bv), JSON.parse(lv), JSON.parse(rv), col === 'f' ? item : '', ctx);
       a.doc.getMap<string>(col).set(item, stableStringify(merged));
     }
@@ -443,7 +457,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const L = byId(local);
   const R = byId(remote);
   const M = byId(merged);
-  const blockCtx = (item: string, field: string): JsonCtx => ({ col: 'blocks', item, scope: 'blocks', path: field, out: cands, check });
+  const blockCtx = (item: string, field: string): JsonCtx => ({ col: 'blocks', item, scope: 'blocks', path: field, out: cands, check, seen, narrow });
   for (const m of merged.blocks) {
     const v = ap.views.get(m.id);
     const l = v ? v.local : L.get(m.id);
@@ -537,6 +551,9 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   merged.rev = {
     updatedAt: Date.now(),
     version: Math.max(local.rev?.version ?? 0, remote.rev?.version ?? 0) + 1,
+    // The lower level of the two (D-098): a merge with an older app's version never passes for a newer
+    // one (a merge of this result again, e.g. with what was typed meanwhile, writes no narrow markers).
+    ...(lv >= 2 ? { lv } : {}),
   };
   return { project: merged, report };
 }
@@ -626,6 +643,6 @@ export function sameWork(a: Project, b: Project): boolean {
 
 /** Next revision stamp for a save. */
 export function bumpRev(p: Project): Project {
-  p.rev = { updatedAt: Date.now(), version: (p.rev?.version ?? 0) + 1 };
+  p.rev = nextRev(p);
   return p;
 }

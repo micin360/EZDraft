@@ -38,6 +38,7 @@ import { putImageCopies } from './local/devicecopies';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
 import { FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
+import { nextRev, olderSaved } from './caps';
 import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
 
@@ -61,7 +62,7 @@ export interface StoreHost {
   /** Name / location / save state changed (window title, status bar, Hub). */
   changed(): void;
   /** The saved revision stamp (kept in the open project). */
-  setRev(rev: { updatedAt: number; version: number }): void;
+  setRev(rev: NonNullable<Project['rev']>): void;
   /**
    * The file was changed elsewhere and has been merged: `merged` = result for the `snapshot`
    * that was being saved. The host merges in whatever was typed since and shows it; it returns how
@@ -420,6 +421,7 @@ async function deliverDriveRound(
     const remote = await readRemote(fileId, remoteVersion, io, a, sent);
     if (sent === remote && remote !== base.content) await putDoc({ key, content: remote, version: remoteVersion });
     else if (remote !== base.content && !sameShared(parse(remote), parse(content))) {
+      if (olderSince(base.content, remote)) tellOlder(`drive:${fileId}`);
       const snapshot = parse(content);
       const res = merge3(parse(base.content), snapshot, parse(remote), { by: authorTag() });
       const merged = res.project;
@@ -831,7 +833,31 @@ export class DeviceUnreadable extends Error {
 }
 
 /** A Drive project read to be opened (not bound yet). */
-type DriveRead = { fileId: string; content: string; folderId: string | null; name: string; savedAt: number | null; write: boolean; uid: string; head?: unknown };
+type DriveRead = { fileId: string; content: string; folderId: string | null; name: string; savedAt: number | null; write: boolean; uid: string; head?: unknown; older?: boolean };
+
+/**
+ * An older app saved a project here since this device last knew it (#127, D-098): `loc` = `drive:<id>`
+ * or `local:<dir>/<file>`. Told to every listener (the app shows it); never for other windows of this app.
+ */
+const olderListeners = new Set<(loc: string) => void>();
+export function onOlderVersionSaved(fn: (loc: string) => void): () => void {
+  olderListeners.add(fn);
+  return () => olderListeners.delete(fn);
+}
+/** Whether `other` was saved by an older app since `base` (both JSON; anything unreadable = no). */
+function olderSince(base: string | undefined, other: string | undefined): boolean {
+  if (!base || !other) return false;
+  return olderSaved(tryParse(base), tryParse(other));
+}
+function tellOlder(loc: string): void {
+  for (const fn of [...olderListeners]) {
+    try {
+      fn(loc);
+    } catch {
+      /* a listener's failure never stops a save */
+    }
+  }
+}
 
 /** What a Drive project's content in a window already holds (#117): see ProjectStore.syncs. */
 type DriveSync = { last: string; seen: string[]; bases: string[]; opened?: string };
@@ -1543,7 +1569,7 @@ export class ProjectStore {
         // What this window knew of the device when the content was taken (a merge shown later is not in it, D-096, #117).
         const known = this.knownOf(loc, this.driveAccount);
         const p = this.host.project();
-        p.rev = { updatedAt: Date.now(), version: (p.rev?.version ?? 0) + 1 };
+        p.rev = nextRev(p);
         this.host.setRev(p.rev);
         if (loc.kind === 'local') await this.writeLocal(loc.dir, loc.file, p);
         else if (loc.kind === 'drive') {
@@ -1998,7 +2024,7 @@ export class ProjectStore {
       if (!this.autosaves || this.locked) return { kind: 'stale' } as const;
       at = this.edits;
       const snapshot = this.host.project();
-      snapshot.rev = { updatedAt: Date.now(), version: (snapshot.rev?.version ?? 0) + 1 };
+      snapshot.rev = nextRev(snapshot);
       this.host.setRev(snapshot.rev);
       let toWrite = snapshot;
       const mine = this.bases.get(lk);
@@ -2225,6 +2251,7 @@ export class ProjectStore {
             // Only a real difference is merged and reported (not e.g. another window saving the same content).
             // A file that isn't a project (damaged, #27) is never merged: the command reports it.
             if (disk !== base.content && tryParse(disk) && !sameShared(parse(disk), toWrite)) {
+              if (!otherWindow && olderSince(base.content, disk)) tellOlder(`local:${dir}/${file}`);
               const snapshot = toWrite;
               const res = merge3(parse(base.content), snapshot, parse(disk), { by: authorTag() });
               toWrite = res.project;
@@ -2803,17 +2830,20 @@ export class ProjectStore {
       // its content (main.ts) – a save in between would write the open project into this file. An
       // overtaken opening (F8) records only what really is in the file (harmless for other windows).
       // A file that isn't a project (damaged, #27) never replaces the device's last good version.
+      // The base known before (#127): read before it is replaced.
+      const prev = tryParse(content) ? await getDoc(`base:local:${dir}/${file}`).catch(() => undefined) : undefined;
       if (tryParse(content)) await putDoc({ key: `base:local:${dir}/${file}`, content, version });
-      return { content, version };
+      return { content, version, older: olderSince(prev?.content, content) };
     };
     // Read under the file's short lock (#52: never in the middle of another window's write or rename);
     // another window not finishing it -> read without the lock, as before (the base never newer than the content).
-    const { content, version } = await this.localIo(dir, file, read).catch((e) => (e instanceof IoBusy ? read() : Promise.reject(e)));
+    const { content, version, older } = await this.localIo(dir, file, read).catch((e) => (e instanceof IoBusy ? read() : Promise.reject(e)));
     // Bound only after the lock (no wait between binding and loading the content, see above).
     if (still && !still()) throw new StaleOpen();
     this.set({ kind: 'local', dir, file }, projectNameFromFile(file));
     if (tryParse(content)) this.bases.set(`local:${dir}/${file}`, { content, version });
     this.fileOpened(content);
+    if (older) tellOlder(`local:${dir}/${file}`);
     return content;
   }
 
@@ -2822,7 +2852,7 @@ export class ProjectStore {
   /** A new Drive project with the open project; bound only while `still()` holds (F8). */
   async createDrive(name: string, still?: () => boolean): Promise<void> {
     const p = this.host.project();
-    p.rev = { updatedAt: Date.now(), version: (p.rev?.version ?? 0) + 1 };
+    p.rev = nextRev(p);
     this.host.setRev(p.rev);
     const content = JSON.stringify(p);
     // Under the signed-in account (D-080) – without one nothing is created.
@@ -2951,6 +2981,7 @@ export class ProjectStore {
     this.loadedFor(r.fileId, r.write);
     // What waited while the project was being opened here is delivered now (a merge reaches what is shown).
     if (r.write) this.queue.flushSoon();
+    if (r.older) tellOlder(`drive:${r.fileId}`);
     return r.content;
   }
 
@@ -2966,6 +2997,9 @@ export class ProjectStore {
     const before = await newestOnDevice(fileId, a, write);
     try {
       const r = await (this.driveIO.open ?? readDriveProject)(fileId);
+      // The base known before (#127): read before it may be replaced below.
+      const prevBase = await getDoc(driveBaseKey(uid, fileId)).catch(() => undefined);
+      const older = olderSince(prevBase?.content, r.content);
       // Not a project (damaged, emptied – #78): never the device copy or the base; remembered, so a
       // delivery doesn't download it again.
       const damaged = !tryParse(r.content);
@@ -3012,7 +3046,7 @@ export class ProjectStore {
         // would show the older copy and its next save could go over what Drive has). Not stored: as before.
         if (write && (await putDocs({ key: driveBaseKey(uid, fileId), content: r.content, version: r.file.version ?? '' }, { key: driveCacheKey(uid, fileId), content }))) head = content;
       }
-      return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write, uid, head };
+      return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write, uid, head, older };
     } catch (e) {
       // Damaged on Drive (#78): not opened from the device copy as if offline.
       if (e instanceof DeviceUnreadable || e instanceof DriveDamaged) throw e;
