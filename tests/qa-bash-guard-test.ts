@@ -39,6 +39,7 @@ const allowed = [
   // A path-like pattern is only text to look for (#38): grep reads the pipe.
   'git diff main...HEAD --stat | grep -A 1 node_modules/',
   'npm test | grep tests/hub-dom',
+  'npm test | grep /hub-dom',
 ];
 eq('allowed commands', allowed.map((c) => [c, cmd(c)]), allowed.map((c) => [c, 0]));
 
@@ -67,7 +68,9 @@ const blocked = [
   'git grep -n x -- ../outside',
   'npm test | grep -A3 x src',
   'npm test | grep x /etc/passwd',
-  'npm test | grep /x .env.local',
+  'npm test | grep /x src/hub.ts',
+  'npm test | grep -f /etc/passwd',
+  'npm test | grep -e /x /etc/passwd',
   'git grep -nOecho x src',
   'git grep -nOrm x',
   'git grep --untracked --no-exclude-standard -n x',
