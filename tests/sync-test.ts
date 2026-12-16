@@ -402,7 +402,7 @@ eq('late joiner', texts(C.read(newProject())), texts(A.read(pa)));
     const fresh = new SyncEngine();
     Y.applyUpdate(fresh.doc, Y.encodeStateAsUpdate(old.doc));
     const rf = fresh.read(clone(board0));
-    eq('document of an old version: new version reads and pushes without writing anything', [updates(fresh, () => fresh.pushData(rf)), rf.beatBoard.canvas], [0, { pos: {}, type: {} }]);
+    eq('document of an old version: new version reads and pushes without writing anything', [updates(fresh, () => fresh.pushData(rf)), rf.beatBoard.canvas], [0, { pos: {}, type: {}, links: {} }]);
     const relay = new Y.Doc();
     Y.applyUpdate(relay, Y.encodeStateAsUpdate(n.doc));
     const again = new SyncEngine();
