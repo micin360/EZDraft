@@ -13,9 +13,9 @@ EZDraft je bezplatný, lokální práce funguje bez internetu, uživatel nesmí 
 
 **D-002 – Název a identifikátor** · 2026-11-18 · platí
 Soubory a identifikátory zatím nesou název „AIDraft“; název ani identifikátor aplikace se nemění bez výslovného rozhodnutí uživatele.
+
 **D-105 – Google Drive API zůstává na bezplatném Standard Tier** · 2026-12-16 · platí (rozhodnutí uživatele 2026-12-16; upřesňuje D-001 zásadu 4) · bez změny kódu · issue #135
 Standard Tier Google Workspace API je výchozí a zdarma; na placený Scaled Tier (poplatky od 1. 4. 2027) se projekt dostane jen výslovným zapsáním s propojeným účtem Cloud Billing – automaticky to nenastane, po překročení kvóty Disk vrací 403/429 (omezení), ne poplatek (zdroje čtené 2026-12-16: https://developers.google.com/workspace/guides/quota-pricing, https://developers.google.com/workspace/drive/api/guides/quotas). Limity Standard (1 000 000 jednotek za minutu na projekt, 325 000 na uživatele, bez denního limitu počtu požadavků) jsou pro EZDraft řádově dostatečné; 403/429 aplikace zvládá opakováním s odstupem a frontou (D-082). **Pojistky:** Google Cloud projekt aplikace se do Scaled Tier nezapisuje; Firebase zůstává na tarifu Spark bez propojené fakturace (bez ní Scaled zapnout nejde); případné propojení fakturace (Blaze) je rozhodnutí R3 a předchází mu rozpočet s upozorněním. **Ruční kontrola 2026-12-16 (vlastník, Google Cloud konzole):** projekt je na Standard Tier a nemá propojenou fakturaci.
-
 
 ## Proces
 
