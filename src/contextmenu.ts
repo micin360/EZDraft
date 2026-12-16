@@ -68,7 +68,11 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
       : (opts.returnFocus ?? (before && before !== document.body && !before.isContentEditable ? before : null));
   fallbackFocus = opts.returnFocus === false ? null : (opts.fallbackFocus ?? null);
   restore = opts.restore ?? null;
-  openLevel(0, x, y, items, undefined, null, opts.label ?? menuLabel(before));
+  // Named by the focused button only when the menu opens at it (a right click elsewhere keeps an older
+  // focus – that button did not open this menu).
+  const at = before?.getBoundingClientRect();
+  const fromIt = !!at && x >= at.left - 8 && x <= at.right + 8 && y >= at.top - 8 && y <= at.bottom + 16;
+  openLevel(0, x, y, items, undefined, null, opts.label ?? menuLabel(fromIt ? before : null));
   if (!listening) {
     listening = true;
     // Register after the opening event has finished propagating.
@@ -83,9 +87,13 @@ export function showContextMenu(x: number, y: number, items: MenuItem[], opts: M
 }
 
 /** The name of a menu opened from `el`: the opening button's visible words (#131). */
-export function menuLabel(el: { tagName?: string; textContent: string | null; getAttribute(k: string): string | null } | null): string {
+export function menuLabel(
+  el: { tagName?: string; textContent: string | null; getAttribute(k: string): string | null; children?: ArrayLike<{ textContent: string | null }> } | null,
+): string {
   if (!el || el.tagName?.toLowerCase() !== 'button') return 'Nabídka';
-  const text = (el.textContent ?? '').trim();
+  // A button made of parts (a project card: name + path / date) – its first part names it.
+  const parts = el.children && el.children.length > 1 ? el.children[0] : el;
+  const text = (parts.textContent ?? '').trim();
   const name = buttonName(text, el.getAttribute('aria-label') ?? undefined);
   return name ?? (/[\p{L}\p{N}]/u.test(text) ? text : 'Nabídka');
 }
@@ -107,13 +115,13 @@ export function typeAhead(labels: readonly string[], from: number, key: string):
   return -1;
 }
 
-function openLevel(level: number, x: number, y: number, items: MenuItem[], anchor?: DOMRect, opener: HTMLElement | null = null, label = 'Nabídka') {
+function openLevel(level: number, x: number, y: number, items: MenuItem[], anchor?: DOMRect, opener: HTMLElement | null = null, name = 'Nabídka') {
   removeLevels(level);
   openers[level] = opener;
   const menu = document.createElement('div');
   menu.className = 'ctx-menu';
   menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', label);
+  menu.setAttribute('aria-label', name);
   for (const it of items) {
     if (it.separator) {
       const s = document.createElement('div');

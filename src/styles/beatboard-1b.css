@@ -13,7 +13,8 @@
   /* Above the controls, however many rows they take (--cv-hud-h, set by the canvas; #129). */
   bottom: calc(22px + var(--cv-hud-h, 54px) + var(--cv-sheet-h, 0px));
   width: min(360px, calc(100% - var(--cv-ruler-w) - 24px));
-  max-height: calc(100% - var(--cv-sheet-h, 0px) - 100px);
+  /* Never above the canvas, however many rows the controls take (#129). */
+  max-height: calc(100% - var(--cv-sheet-h, 0px) - var(--cv-hud-h, 54px) - 46px);
   overflow: auto;
   padding: 10px 14px 12px;
   box-sizing: border-box;

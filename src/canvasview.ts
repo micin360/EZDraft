@@ -482,9 +482,6 @@ export class CanvasView {
   /** (Re)renders what changed: bands, visible cards, rulers, controls. Cheap when nothing changed. */
   render() {
     if (!this.shown) return;
-    // The help panel sits above the controls, which wrap into two rows in a narrow window (#129).
-    const hudH = `${this.hud.offsetHeight || 42}px`;
-    if (this.el.style.getPropertyValue('--cv-hud-h') !== hudH) this.el.style.setProperty('--cv-hud-h', hudH);
     // A focused card removed from the page sends no focusout: the canvas is a Tab stop again (D-098).
     const f = document.activeElement;
     this.el.tabIndex = canvasTabIndex(!!f && f !== this.el && this.el.contains(f) && !!(f as HTMLElement).closest('.cv-card'));
@@ -499,6 +496,7 @@ export class CanvasView {
     this.arrangeBtn.hidden = ro;
     this.arrangeBtn.disabled = !!lock;
     this.arrangeBtn.title = lock ? 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.' : this.arrangeTitle;
+    this.syncHudHeight(); // after the buttons shown / hidden above (they change the wrapping)
     this.el.classList.toggle('read-only', ro);
     this.el.classList.toggle('locked', !!lock);
     this.renderLock(lock);
@@ -569,7 +567,10 @@ export class CanvasView {
     const vp = this.vp();
     this.world.style.transform = `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})`;
     this.el.dataset.lod = vp.zoom >= 0.6 ? '0' : vp.zoom >= 0.3 ? '1' : '2';
-    this.zoomLabel.textContent = `${Math.round(vp.zoom * 100)} %`;
+    const pct = `${Math.round(vp.zoom * 100)} %`;
+    this.zoomLabel.textContent = pct;
+    // The name starts with the visible value and says what it does (WCAG 2.5.3 + 4.1.2, #130).
+    this.zoomLabel.setAttribute('aria-label', `${pct} – skutečná velikost`);
     this.el.style.setProperty('--cv-dot', `${24 * vp.zoom}px`);
     this.el.style.backgroundPosition = `${vp.x}px ${vp.y}px`;
     this.renderRulers(vp);
@@ -828,7 +829,19 @@ export class CanvasView {
   }
 
   /** Help open / closed; closed with the keyboard: the focus back on „?“. */
+  /**
+   * The help panel sits above the controls, which wrap into two rows in a narrow window (#129): their
+   * real height as --cv-hud-h. Hidden controls (sheet at 85 %) keep the last real one.
+   */
+  private syncHudHeight() {
+    const px = this.hud.offsetHeight;
+    if (!px) return;
+    const v = `${px}px`;
+    if (this.el.style.getPropertyValue('--cv-hud-h') !== v) this.el.style.setProperty('--cv-hud-h', v);
+  }
+
   private toggleHelp(open = this.helpEl.hidden, refocus = true) {
+    if (open) this.syncHudHeight(); // the controls may have rewrapped since the last render
     this.helpEl.hidden = !open;
     this.helpBtn.setAttribute('aria-expanded', String(open));
     if (open) this.helpEl.querySelector<HTMLElement>('.btn.icon')?.focus();

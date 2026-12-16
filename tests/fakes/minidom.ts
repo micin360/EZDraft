@@ -14,6 +14,9 @@ export interface FakeEvent {
   key?: string;
   pointerType?: string;
   shiftKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
   defaultPrevented: boolean;
   stopped: boolean;
   preventDefault(): void;
@@ -177,7 +180,7 @@ export function dispatch(type: string, target: FakeEl, extra: Partial<FakeEvent>
 }
 
 /** A key pressed on the focused element. */
-export const key = (k: string, shiftKey = false) => dispatch('keydown', doc.activeElement, { key: k, shiftKey });
+export const key = (k: string, shiftKey = false, mods: Partial<FakeEvent> = {}) => dispatch('keydown', doc.activeElement, { key: k, shiftKey, ...mods });
 export const click = (el: FakeEl) => dispatch('click', el);
 export const pointer = (type: string, el: FakeEl, pointerType = 'mouse') => dispatch(type, el, { pointerType });
 export const tick = () => new Promise<void>((r) => setTimeout(r, 0));

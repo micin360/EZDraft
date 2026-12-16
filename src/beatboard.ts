@@ -956,6 +956,8 @@ export class BeatBoard {
       col.append(head, list);
       if (!ro) {
         const add = btn('btn small-btn ab-add', '+ Beat', `Přidat beat do: ${g.act.name}`);
+        // One per act: the name starts with the visible text and says which act (WCAG 2.5.3, #130).
+        add.setAttribute('aria-label', `+ Beat – ${g.act.name || 'akt'}`);
         add.addEventListener('click', () => {
           this.record();
           const last = g.beats[g.beats.length - 1];

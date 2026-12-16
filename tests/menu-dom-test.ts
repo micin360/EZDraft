@@ -256,6 +256,11 @@ async function main() {
     showContextMenu(0, 0, fileMenu());
     await tick();
     eq('the root menu is named by the opening button\'s visible word', menus()[0].getAttribute('aria-label'), 'Soubor');
+    closeContextMenu();
+    op.focus();
+    showContextMenu(0, 24, fileMenu()); // below the button, like every button menu (r.bottom + 4)
+    await tick();
+    eq('opened just below the focused button: named by it', menus()[0].getAttribute('aria-label'), 'Soubor');
     key('ArrowDown');
     key('ArrowDown');
     key('ArrowRight');
@@ -265,6 +270,11 @@ async function main() {
     showContextMenu(0, 0, fileMenu(), { label: 'Kartička' });
     await tick();
     eq('an explicit name wins', menus()[0].getAttribute('aria-label'), 'Kartička');
+    closeContextMenu();
+    op.focus();
+    showContextMenu(600, 500, fileMenu());
+    await tick();
+    eq('a right click elsewhere while the button keeps the focus: not named by it', menus()[0].getAttribute('aria-label'), 'Nabídka');
     closeContextMenu();
     op.remove();
     const div = doc.createElement('div');
@@ -276,14 +286,18 @@ async function main() {
     closeContextMenu();
     div.remove();
     const b = (text: string, aria: string | null = null) => ({ tagName: 'BUTTON', textContent: text, getAttribute: () => aria });
+    const card = { tagName: 'BUTTON', textContent: 'Můj filmC:/cesta', getAttribute: () => null, children: [{ textContent: 'Můj film' }, { textContent: 'C:/cesta' }] };
+    eq('menuLabel: a button made of parts is named by its first part', menuLabel(card), 'Můj film');
     eq('menuLabel: decorative arrow dropped, symbol-only = its explanation, none = „Nabídka“', [menuLabel(b('Struktura ▾')), menuLabel(b('⋯', 'Další akce')), menuLabel(b('⋯')), menuLabel(null)], ['Struktura', 'Další akce', 'Nabídka', 'Nabídka']);
   }
 
   // #131: type-ahead
   {
     const op = await open();
-    key('e');
-    eq('a letter: the next item starting with it', active(), 'Exportovat');
+    const hit = key('e');
+    eq('a letter: the next item starting with it (the key is used)', [active(), hit.defaultPrevented], ['Exportovat', true]);
+    const ctrl = [key('k', false, { ctrlKey: true }), key('k', false, { metaKey: true }), key('k', false, { altKey: true })];
+    eq('with Ctrl / Cmd / Alt it is a shortcut, not a search', [active(), ctrl.map((x) => x.defaultPrevented)], ['Exportovat', [false, false, false]]);
     key('K');
     eq('upper case is the same', active(), 'Konec');
     key('n');
@@ -292,6 +306,11 @@ async function main() {
     eq('only a disabled item starts with it: the focus stays', active(), 'Nový');
     const e = key('x');
     eq('no item: nothing happens, the key is not swallowed', [active(), e.defaultPrevented, menus().length], ['Nový', false, 1]);
+    item('Exportovat').focus();
+    key('ArrowRight');
+    key('f');
+    eq('in a submenu: searches that submenu', [menus().length, active()], [2, 'Fountain']);
+    key('Escape');
     key('Escape');
     op.remove();
     eq('typeAhead: the next one after the current, cyclic; diacritics ignored', [typeAhead(['Nový', 'Uložit', 'Účty'], 1, 'u'), typeAhead(['Nový', 'Uložit', 'Účty'], 2, 'ú'), typeAhead(['A', 'B'], 0, ' ')], [2, 1, -1]);
