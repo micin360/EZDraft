@@ -21,7 +21,7 @@ import { openSettings } from './settingsview';
 import { currentAccount } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
-import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, setWindowTitle, writeText, type Prepared } from './fileio';
+import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NoticeQueue, sticky, type Notice } from './notices';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
@@ -51,7 +51,7 @@ import { SceneBreakdown } from './breakdown';
 import { syncQueue } from './local/syncqueue';
 import { lockApiFrom, lockBusFrom, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { BackupWriter, detachedMessage, KEPT_NOTE, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
+import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -366,14 +366,50 @@ $('#notice-download').addEventListener('click', () => {
   $('#notice-text').textContent = `Kopie se stahuje jako soubor „${safeFileName(d.name)}“. Zůstává uložená i v tomto prohlížeči – najdete ji na úvodní stránce v sekci Kopie z konfliktů.`;
 });
 
+// A backup with changes that aren't in its file (#66): its content opened unsaved (the file untouched) …
+$('#notice-backup-open').addEventListener('click', async () => {
+  const b = notices.shown?.backup;
+  if (!b) return;
+  const btn = $('#notice-backup-open') as HTMLButtonElement;
+  btn.disabled = true;
+  try {
+    const msg = await restoreBackup(b.id, { unsaved: true, at: b.at });
+    // Opened: its own message is shown (loading the project closed this one). Not: said here.
+    if (msg && notices.shown?.backup === b) $('#notice-text').textContent = msg;
+  } finally {
+    btn.disabled = false;
+  }
+});
+// … downloaded (the backup stays) – in the click itself (a browser blocks it later) …
+$('#notice-backup-download').addEventListener('click', async () => {
+  const b = notices.shown?.backup;
+  if (!b) return;
+  const r = backupFile(b.id);
+  const say = (m: string) => {
+    if (notices.shown?.backup === b) $('#notice-text').textContent = m;
+  };
+  if (typeof r === 'string') return say(r);
+  if (!isTauri()) {
+    downloadNow(r.name, r.content);
+    return say(`Záloha se stahuje jako soubor „${safeFileName(r.name)}“. Zůstává i na úvodní stránce.`);
+  }
+  try {
+    if (await saveFile(r.name, r.content, r.filter)) say(`Uloženo: ${safeFileName(r.name)}. Záloha zůstává i na úvodní stránce.`);
+  } catch (e) {
+    say(`Zálohu se nepodařilo uložit: ${errMsg(e)}`);
+  }
+});
+// … or left for the start page (the Hub shows it; startup doesn't open it again).
+$('#notice-later').addEventListener('click', () => hideNotice());
+
 /** The message after a merge as a bar (D-064): with conflicts or a file to download it stays until closed, else 8 s. */
 let noticeTimer = 0;
 let noticeFilter: 'open' | 'all' = 'open';
 /** Messages waiting while one that stays is shown (#29): each shown after the one before is closed. */
 const notices = new NoticeQueue();
-function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download']) {
+function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup']) {
   // A message that stays still showing: the next one waits until it is closed – never replaces it unread.
-  if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}) }) === 'show') renderNotice(notices.shown!);
+  if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(backup ? { backup } : {}) }) === 'show') renderNotice(notices.shown!);
 }
 function renderNotice(n: Notice) {
   clearTimeout(noticeTimer);
@@ -381,6 +417,12 @@ function renderNotice(n: Notice) {
   const dl = $('#notice-download') as HTMLButtonElement;
   dl.hidden = !n.download;
   dl.textContent = 'Stáhnout kopii';
+  $('#notice-backup-open').hidden = !n.backup;
+  $('#notice-backup-download').hidden = !n.backup;
+  $('#notice-later').hidden = !n.backup;
+  // Told now (#66): startup leaves this backup for the Hub from here on – until it changes. Not stored =
+  // told again next time (never left unseen).
+  if (n.backup) backups.tell(n.backup.id, n.backup.at);
   const show = $('#notice-show');
   show.hidden = n.conflicts === 0 && !n.download;
   // Only a copy (no conflicts): it is shown in the list, not "conflicts" (G4 UI 2.17).
@@ -1330,16 +1372,22 @@ function scheduleAutosave() {
   writer.schedule();
 }
 
-/** Shown once the Hub is left: the project came from a backup of a window that ended unexpectedly. */
-let restoredNote: string | null = null;
+/**
+ * Shown once the Hub is left: the project came from a backup of a window that ended unexpectedly; `backup` –
+ * the file was opened, its backup (changes that aren't in it) waits for a decision (#66).
+ */
+let restoredNote: { text: string; backup?: Notice['backup'] } | null = null;
 function showRestoredNote() {
-  if (restoredNote) showNotice(restoredNote, 0);
+  if (restoredNote) showNotice(restoredNote.text, 0, 0, undefined, restoredNote.backup);
   restoredNote = null;
 }
 
-/** Hub: „Obnovit“ an abandoned backup. A message for its card, or null (done / cancelled). */
-async function restoreBackup(id: string): Promise<string | null> {
-  const { msg, opened } = await opener.restoreBackup(id);
+/**
+ * Hub: „Obnovit“ an abandoned backup; `unsaved` – its content over its file (#66: the message about it, `at` as
+ * told). A message for its card, or null (done / cancelled).
+ */
+async function restoreBackup(id: string, opts: { unsaved?: boolean; at?: number } = {}): Promise<string | null> {
+  const { msg, opened } = await opener.restoreBackup(id, opts);
   if (!opened) return msg;
   // Unsaved work stays unsaved (afterOpen marks an opened project as saved): asked before it is closed.
   if (opened.used && (opened.data.dirty || opened.detached) && store.loc.kind === 'memory' && !cloud.isGuest) {
@@ -1348,8 +1396,9 @@ async function restoreBackup(id: string): Promise<string | null> {
     scheduleAutosave();
   }
   if (opened.detached) showNotice(detachedMessage(opened.detached, opened.data.name || '', !!access), 0);
-  else if (opened.kept) showNotice(KEPT_NOTE, 0);
-  const pid = opened.data.guestPid;
+  else if (opened.kept) showNotice(keptNote(opened.data.name || ''), 0);
+  // A copy opened over its file (#66) is never joined to the shared project it came from.
+  const pid = opened.detached === 'differs' ? null : opened.data.guestPid;
   if (pid && cloud.user) void cloud.openCloud(pid);
   return null;
 }
@@ -1365,6 +1414,11 @@ async function recentGone(path: string): Promise<boolean> {
 
 /** Hub: „Stáhnout“ – the backup's project as a file; the backup stays. */
 async function downloadBackup(id: string): Promise<Prepared | string> {
+  return backupFile(id);
+}
+
+/** A backup's project as a file (read right away: a download from the message bar happens in the click). */
+function backupFile(id: string): Prepared | string {
   const data = backups.read(id);
   if (!data) return 'Tuto zálohu už obnovilo nebo zahodilo jiné okno.';
   return projectFile(JSON.stringify(data.project, null, 2), `${describeBackup(id, data).title || 'Bez názvu'} (záloha)`);
@@ -2378,9 +2432,9 @@ showView('editor');
 updateTypeIndicator('scene');
 void (async () => {
   // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
-  const { r: restored, note } = await opener.restoreLast(() => cloud.startAccount());
+  const { r: restored, note, kept } = await opener.restoreLast(() => cloud.startAccount());
   // Set after loading (loading a project clears it).
-  if (restored === true) restoredNote = note;
+  if (restored === true && note) restoredNote = { text: note, ...(kept ? { backup: kept } : {}) };
   // Nothing restored: the sample is unsaved by nature. A restored project keeps its own state (a
   // backup with unsaved work stays unsaved); one opened by the user meanwhile is left as it is (F8).
   if (restored === false) setDirty(false);

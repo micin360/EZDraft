@@ -877,6 +877,13 @@ function distance(a: Project, b: Project): number {
   return d;
 }
 
+/** An opening its caller declined once the content was read – nothing was bound to it (#66). */
+export class Declined extends Error {
+  constructor() {
+    super('Otevření souboru bylo odmítnuto.');
+  }
+}
+
 export class StaleOpen extends Error {
   constructor() {
     super('Otevírání bylo nahrazeno novějším.');
@@ -2781,7 +2788,7 @@ export class ProjectStore {
 
   /** Opens a project file from disk; returns its raw content and sets the location. */
   /** Reads a local file; binds to it only while `still()` holds (F8: a newer opening wins). */
-  async openLocal(path: string, still?: () => boolean): Promise<string> {
+  async openLocal(path: string, still?: () => boolean, accept?: (content: string) => boolean): Promise<string> {
     const { readTextFile } = await import('@tauri-apps/plugin-fs');
     const { dirname, basename } = await import('@tauri-apps/api/path');
     const file = await basename(path);
@@ -2811,6 +2818,8 @@ export class ProjectStore {
     const { content, version } = await this.localIo(dir, file, read).catch((e) => (e instanceof IoBusy ? read() : Promise.reject(e)));
     // Bound only after the lock (no wait between binding and loading the content, see above).
     if (still && !still()) throw new StaleOpen();
+    // The caller decides on the content before anything is bound (#66: a backup opened unsaved instead).
+    if (accept && !accept(content)) throw new Declined();
     this.set({ kind: 'local', dir, file }, projectNameFromFile(file));
     if (tryParse(content)) this.bases.set(`local:${dir}/${file}`, { content, version });
     this.fileOpened(content);
@@ -2890,15 +2899,15 @@ export class ProjectStore {
    * Opens a Drive project. Online: from Drive (unsent local changes are kept and merged on
    * delivery). Offline: from the copy in the local database.
    */
-  async openDrive(fileId: string, nameHint = '', still?: () => boolean, load?: (content: string) => void): Promise<string> {
+  async openDrive(fileId: string, nameHint = '', still?: () => boolean, load?: (content: string) => void, accept?: (content: string) => boolean): Promise<string> {
     const L = this.locks;
-    if (!L) return this.bindDrive(await this.readDrive(fileId, nameHint, true), still, load);
+    if (!L) return this.bindDrive(await this.readDrive(fileId, nameHint, true), still, load, accept);
     // D-071: edited by another window -> opened read-only (nothing written on the device).
     const key = `drive:${fileId}`;
     this.openingKeys.set(key, (this.openingKeys.get(key) ?? 0) + 1);
     try {
       const had = L.holds(key);
-      if (!had && !(await L.acquire(key, 250))) return this.bindDrive(await this.readDrive(fileId, nameHint, false), still, load);
+      if (!had && !(await L.acquire(key, 250))) return this.bindDrive(await this.readDrive(fileId, nameHint, false), still, load, accept);
       try {
         // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
         // Waited for at most DRIVE_IO_WAIT_MS (a delivery's requests all have deadlines, D-082).
@@ -2908,7 +2917,7 @@ export class ProjectStore {
         // Bound only after the io lock (#36): between its release and here the previous project is
         // still shown – the store must not be bound to this one yet (a backup or a delivery would
         // take the previous content for this project's). Delivery waits meanwhile (openingKeys).
-        return this.bindDrive(got, still, load);
+        return this.bindDrive(got, still, load, accept);
       } catch (e) {
         // Not bound to it and no other opening of it running here: the lock is given up.
         if (this.driveKey !== key && (this.openingKeys.get(key) ?? 0) <= 1) L.release(key);
@@ -2933,11 +2942,13 @@ export class ProjectStore {
   /**
    * The project read: bound and loaded in one synchronous step (nothing may run between binding the
    * store to it and showing its content – #36). `load` throws = not loaded (the caller undoes the binding).
+   * `accept` false = declined before anything is bound or known (#66; the lock is given up by openDrive).
    */
-  private bindDrive(r: DriveRead, still?: () => boolean, load?: (content: string) => void): string {
+  private bindDrive(r: DriveRead, still?: () => boolean, load?: (content: string) => void, accept?: (content: string) => boolean): string {
     if (still && !still()) throw new StaleOpen();
     // Another account signed in while it was read: its rows are not this one's (D-080).
     if (currentAccount() !== r.uid) throw new StaleOpen();
+    if (accept && !accept(r.content)) throw new Declined();
     this.set({ kind: 'drive', fileId: r.fileId, folderId: r.folderId }, r.name);
     // Read from Drive (online): its name there. Opened offline the name is only a hint (a backup may have none).
     if (r.savedAt !== null) nameDrive(r.fileId, r.name);

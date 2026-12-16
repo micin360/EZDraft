@@ -41,6 +41,11 @@ export interface SessionKV {
 export const LEGACY_KEY = 'aidraft.autosave.v1';
 export const LEGACY_ID = 'v1';
 const SLOT_PREFIX = `${LEGACY_KEY}:`;
+/**
+ * Backups whose changes aren't in their file, told to the user once (#66): `{ [id]: at }`. Startup doesn't take
+ * such a backup over again (the Hub shows it) – until it changes (another `at`). Outside the backups' prefix.
+ */
+export const TOLD_KEY = 'aidraft.backupTold';
 /** sessionStorage: the id of this tab's backup before a reload. */
 export const WINDOW_HINT = 'aidraft.window';
 export const ID_RE = /^[a-z0-9]{1,40}$/;
@@ -399,12 +404,40 @@ export class WindowBackups {
     return this.started;
   }
 
-  private async doStart(): Promise<Taken | null> {
-    if (!this.supported) {
-      // As before: the single key.
-      const data = parseBackup(this.get(LEGACY_KEY));
-      return data ? { info: describe(LEGACY_ID, data), data, own: true, adopt: () => undefined, abandon: () => undefined } : null;
+  /** Without (working) Web Locks: the single key, as before – this window continues in it. */
+  private single(): Taken | null {
+    const data = parseBackup(this.get(LEGACY_KEY));
+    return data ? { info: describe(LEGACY_ID, data), data, own: true, adopt: () => undefined, abandon: () => undefined } : null;
+  }
+
+  /** What is told (#66); unreadable = nothing. */
+  private toldMap(): Record<string, number> {
+    try {
+      const m = JSON.parse(this.get(TOLD_KEY) ?? '{}') as unknown;
+      return m && typeof m === 'object' && !Array.isArray(m) ? (m as Record<string, number>) : {};
+    } catch {
+      return {};
     }
+  }
+
+  /**
+   * The user was told about this backup (its changes aren't in its file – #66): startup leaves it for the Hub
+   * until it changes. An unknown time (0) is never recorded (told again). False = not stored (told again – safe).
+   */
+  tell(id: string, at: number): boolean {
+    if (!this.o.storage || !ID_RE.test(id) || !(at > 0)) return false;
+    const m = this.toldMap();
+    m[id] = at;
+    return this.put(TOLD_KEY, JSON.stringify(m));
+  }
+
+  /** Was the user told about this backup as it is (the same `at`)? */
+  isTold(id: string, at: number): boolean {
+    return at > 0 && this.toldMap()[id] === at;
+  }
+
+  private async doStart(): Promise<Taken | null> {
+    if (!this.supported) return this.single(); // as before: the single key
     // A reload: this tab's own backup. The page before may still hold its lock for a moment; a
     // duplicated tab (the original holds it for good) gives up after the wait and gets a new id.
     let hint: string | null = null;
@@ -446,8 +479,7 @@ export class WindowBackups {
       // Web Locks refuse this window: the single key as before – what it holds is restored, never
       // overwritten unseen by the first write (#66).
       this.failed = true;
-      const data = parseBackup(this.get(LEGACY_KEY));
-      return data ? { info: describe(LEGACY_ID, data), data, own: true, adopt: () => undefined, abandon: () => undefined } : null;
+      return this.single();
     }
     // A reload of a window that continued in the old single key (no room for its copy – #103 – or a build
     // before it): its own work, recent or not. The page before may still hold the lock for a moment; a
@@ -463,21 +495,25 @@ export class WindowBackups {
         return { ...own, own: true };
       }
     }
-    // The old single key changed lately: its window may still run (#103) – the Hub shows it instead.
-    const taken = await this.takeFirst((await this.abandoned()).filter((e) => !e.info.elsewhere && !e.info.recent), true);
+    // The old single key changed lately: its window may still run (#103) – the Hub shows it instead. A backup
+    // the user was told about (its changes aren't in its file – #66) waits in the Hub too.
+    const taken = await this.takeFirst(
+      (await this.abandoned()).filter((e) => !e.info.elsewhere && !e.info.recent && !this.isTold(e.info.id, e.info.at)),
+      true,
+    );
     void this.cleanup();
     return taken;
   }
 
   /**
-   * The first of these backups whose lock is free (taken `ifAvailable`: never two windows). `skipRecent`
-   * (startup): the old single key is judged again as read under its lock – an older tab may have written it
-   * since the list was read (#103).
+   * The first of these backups whose lock is free (taken `ifAvailable`: never two windows). `atStart`: the
+   * old single key is judged again as read under its lock – an older tab may have written it since the list
+   * was read (#103); so is a backup told about (#66 – another window may have told it meanwhile).
    */
-  private async takeFirst(list: { info: BackupInfo }[], skipRecent = false): Promise<Taken | null> {
+  private async takeFirst(list: { info: BackupInfo }[], atStart = false): Promise<Taken | null> {
     for (const e of list) {
       const t = await this.take(e.info.id);
-      if (t && skipRecent && recentLegacy(t.info.id, t.info.at, this.clock())) {
+      if (t && atStart && (recentLegacy(t.info.id, t.info.at, this.clock()) || this.isTold(t.info.id, t.info.at))) {
         t.abandon();
         continue;
       }
@@ -708,6 +744,22 @@ export class WindowBackups {
       }
       release();
     }
+    this.pruneTold();
     return n;
+  }
+
+  /** Told entries of backups that are gone or changed since (#66) are dropped. */
+  private pruneTold() {
+    const m = this.toldMap();
+    const ids = Object.keys(m);
+    if (!ids.length) return;
+    const keep: Record<string, number> = {};
+    for (const id of ids) {
+      const d = ID_RE.test(id) ? parseBackup(this.get(slotKey(id))) : null;
+      if (d && describe(id, d).at === m[id]) keep[id] = m[id];
+    }
+    if (Object.keys(keep).length === ids.length) return;
+    if (Object.keys(keep).length) this.put(TOLD_KEY, JSON.stringify(keep));
+    else this.remove(TOLD_KEY);
   }
 }

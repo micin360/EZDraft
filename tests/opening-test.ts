@@ -24,7 +24,7 @@ const { lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
 const { DriveGone } = await import('../src/cloud/drive');
 const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener } = await import('../src/opening');
-const { LEGACY_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
+const { LEGACY_KEY, TOLD_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
 type DriveIO = import('../src/store').DriveIO;
 type BackupData = import('../src/local/backup').BackupData;
 connectivity.report(false); // nothing is delivered on its own
@@ -101,7 +101,7 @@ function gapLocks(api: LockApi): LockApi {
 
 type Win = ReturnType<typeof win>;
 let nId = 0;
-function win(id: string, session = new FakeStorage()) {
+function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean } = {}) {
   const w = {
     id,
     shown: newProject(),
@@ -128,7 +128,7 @@ function win(id: string, session = new FakeStorage()) {
     io,
     { locks: new ProjectLocks(lockApi, bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 }), queue },
   );
-  const backups = new WindowBackups({ storage: ls, session, locks: lockApi, newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60 });
+  const backups = new WindowBackups({ storage: ls, session, locks: opts.noLocks ? null : lockApi, newId: () => `${id.toLowerCase()}w${++nId}`, reloadWaitMs: 60 });
   const attempts = new OpenAttempts({ project: () => w.shown, store });
   /** Timers by hand: `fire()` runs a scheduled backup now. */
   const timers = new Map<number, () => void>();
@@ -494,8 +494,9 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await db.sync_queue.clear();
 }
 {
-  // R4b (#67): Hub „Obnovit“ of a backup whose file is the project open in THIS window: refused with its own
-  // message (not „another window“), nothing taken, the backup byte for byte
+  // R4b (#67, changed by #66): Hub „Obnovit“ of a backup with changes not in its file while that file is the
+  // project open in THIS window: the backup's content opened unsaved (the file not read), adopted – nothing of
+  // it in the file, the device copy or the outbox
   onDrive('dR4b', proj('R4b', 'R4b soubor'));
   const id = await crashedWith('R4b', 'dR4b', 'R4b neuloženo');
   const raw = ls.getItem(slotKey(id));
@@ -506,8 +507,13 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   C.type('R4b tady');
   await C.fire();
   await wait(0);
+  const copy = (await db.docs.get('cache:drive:uT:dR4b'))?.content;
+  const q0 = (await queued('dR4b')).length;
   const r = await C.opener.restoreBackup(id);
-  eq('R4b: refused – the file is open in this window; nothing taken, the backup byte for byte', [r.msg?.includes('otevřený v tomto okně'), r.opened, hub.holder(lockName.backup(id)), ls.getItem(slotKey(id)) === raw], [true, null, null, true]);
+  eq('R4b: opened unsaved from the backup (not refused), adopted', [r.msg, r.opened?.detached, C.store.loc.kind, texts(C.w.shown), C.backups.id === id], [null, 'differs', 'memory', ['R4b soubor', 'R4b neuloženo'], true]);
+  const q = await queued('dR4b');
+  eq('R4b: nothing of the backup in the device copy, the outbox or on Drive', [(await db.docs.get('cache:drive:uT:dR4b'))?.content === copy, q.length === q0 && q.every((i) => !String(i.payload).includes('R4b neuloženo')), drive.get('dR4b')!.uploads.some((u) => u.includes('R4b neuloženo'))], [true, true, false]);
+  void raw;
   await db.sync_queue.clear();
 }
 {
@@ -1087,6 +1093,127 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   eq('#33 L6: … a read-only project is not reconnected', [await saveAndLeave(r.host), r.log], [false, ['save1', 'leave', 'save2', 'ask:true']]);
   r = leaveRig({ fail: [2], answer: true, changeOnLeave: true });
   eq('#33 L7: the save after leaving fails, accepted – switched', [await saveAndLeave(r.host), r.log], [true, ['save1', 'leave', 'save2', 'ask:true']]);
+}
+
+// ==================================================================== #66 – a backup with changes that aren't in its file
+{
+  // Only the backups made here (the earlier ones would be taken first).
+  for (const k of Object.keys(ls.snapshot())) if (k.startsWith(LEGACY_KEY) || k === TOLD_KEY) ls.removeItem(k);
+  const E = win('K4e'); // started before K4's window ends: nothing of it taken at its start
+  await E.backups.start().then((t) => t?.abandon());
+
+  // K1: startup – the file opened, the backup kept and told (with its id and time) once
+  onDrive('dK1', proj('K1', 'K1 soubor'));
+  const id = await crashedWith('K1', 'dK1', 'K1 jen v záloze');
+  const raw = ls.getItem(slotKey(id))!;
+  const at = (JSON.parse(raw) as BackupData).at!;
+  const copy = JSON.stringify(proj('K1', 'K1 soubor'));
+  await putDoc({ key: 'cache:drive:uT:dK1', content: copy });
+  driveOffline = true;
+  const B = win('K1b');
+  const res = await B.opener.restoreLast();
+  eq('K1: the file opened, bound; told with the backup’s id and time; the backup byte for byte, not taken', [res.r, texts(B.w.shown), B.store.locKey, res.kept, res.note?.includes('obsahuje změny, které nejsou v souboru'), ls.getItem(slotKey(id)) === raw, B.backups.id !== id, hub.holder(lockName.backup(id))], [true, ['K1 soubor'], 'drive:dK1', { id, at }, true, true, true, undefined]);
+  // The message shown (main.ts): told.
+  B.backups.tell(id, at);
+  eq('K1: told = { id: at } stored', JSON.parse(ls.getItem(TOLD_KEY)!), { [id]: at });
+  await B.fire();
+  hub.crash('K1b');
+
+  // K2: the next startup leaves it for the Hub – the last project (B's backup of the file) instead
+  const C = win('K1c');
+  const res2 = await C.opener.restoreLast();
+  const listed = (await C.backups.list()).find((b) => b.id === id);
+  eq('K2: next startup – not taken, nothing told; the file opened from the last window’s backup; the backup byte for byte, in the Hub', [res2.r, res2.kept, res2.note, texts(C.w.shown), C.store.locKey, ls.getItem(slotKey(id)) === raw, !!listed?.unsaved, listed?.here], [true, undefined, null, ['K1 soubor'], 'drive:dK1', true, true, true]);
+
+  // K3: „Otevřít zálohu“ (or Hub „Obnovit“) with the file open here: the backup's content unsaved, the file not read
+  const r = await C.opener.restoreBackup(id, { unsaved: true, at });
+  eq('K3: opened unsaved from the backup, adopted', [r.msg, r.opened?.detached, C.store.loc.kind, texts(C.w.shown), C.backups.id === id], [null, 'differs', 'memory', ['K1 soubor', 'K1 jen v záloze'], true]);
+  await C.fire();
+  eq('K3: the device copy byte for byte, nothing queued, nothing uploaded; the backup now the unsaved project', [(await db.docs.get('cache:drive:uT:dK1'))?.content === copy, (await queued('dK1')).length, drive.get('dK1')!.uploads.length, locOf(slot(C)), texts(slot(C)?.project)], [true, 0, 0, 'memory', ['K1 soubor', 'K1 jen v záloze']]);
+  eq('K3: the file’s lock given up', hub.holder(lockName.edit('drive:dK1')) === 'K1c', false);
+
+  // K3b: the message's backup changed meanwhile (another `at`): not opened, the Hub shows it as it is
+  onDrive('dK3', proj('K3', 'K3 soubor'));
+  driveOffline = false;
+  const id3 = await crashedWith('K3', 'dK3', 'K3 jen v záloze');
+  driveOffline = true;
+  const raw3 = ls.getItem(slotKey(id3))!;
+  const r3 = await E.opener.restoreBackup(id3, { unsaved: true, at: 1 });
+  await wait(0);
+  eq('K3b: changed since told – refused, nothing taken, the backup byte for byte', [r3.msg?.includes('mezitím změnila'), r3.opened, hub.holder(lockName.backup(id3)), ls.getItem(slotKey(id3)) === raw3], [true, undefined, undefined, true]);
+  ls.removeItem(slotKey(id3));
+
+  // K4: Hub „Obnovit“ in a window with another project: the file read, it differs – declined before binding
+  onDrive('dK4', proj('K4', 'K4 soubor'));
+  driveOffline = false;
+  const id4 = await crashedWith('K4', 'dK4', 'K4 jen v záloze');
+  driveOffline = true;
+  const copy4 = JSON.stringify(proj('K4', 'K4 soubor'));
+  await putDoc({ key: 'cache:drive:uT:dK4', content: copy4 });
+  const r4 = await E.opener.restoreBackup(id4);
+  eq('K4: opened unsaved from the backup, adopted; the file’s lock not held', [r4.opened?.detached, E.store.loc.kind, texts(E.w.shown), E.backups.id === id4, hub.holder(lockName.edit('drive:dK4'))], ['differs', 'memory', ['K4 soubor', 'K4 jen v záloze'], true, undefined]);
+  await E.fire();
+  eq('K4: the device copy byte for byte, nothing queued, nothing uploaded', [(await db.docs.get('cache:drive:uT:dK4'))?.content === copy4, (await queued('dK4')).length, drive.get('dK4')!.uploads.length], [true, 0, 0]);
+
+  // K4b: the same backup as its file: Hub „Obnovit“ opens the file as before (bound, adopted)
+  onDrive('dK5', proj('K5', 'K5 soubor'));
+  driveOffline = false;
+  const id5 = await crashedWith('K5', 'dK5', 'K5 napsáno');
+  driveOffline = true;
+  const p5 = JSON.parse(ls.getItem(slotKey(id5))!) as BackupData;
+  await putDoc({ key: 'cache:drive:uT:dK5', content: JSON.stringify(p5.project) });
+  const F = win('K5f');
+  await F.backups.start().then((t) => t?.abandon());
+  await wait(0);
+  const r5 = await F.opener.restoreBackup(id5);
+  eq('K4b: the same content – the file opened and bound, adopted, not unsaved', [r5.opened?.detached ?? null, r5.opened?.kept, F.store.locKey, F.backups.id === id5], [null, false, 'drive:dK5', true]);
+
+  // K5: the told backup changed by another window (another `at`): told again at the next startup
+  onDrive('dK6', proj('K6', 'K6 soubor'));
+  driveOffline = false;
+  const id6 = await crashedWith('K6', 'dK6', 'K6 jen v záloze');
+  driveOffline = true;
+  await putDoc({ key: 'cache:drive:uT:dK6', content: JSON.stringify(proj('K6', 'K6 soubor')) });
+  const d6 = JSON.parse(ls.getItem(slotKey(id6))!) as BackupData;
+  F.backups.tell(id6, d6.at!);
+  ls.setItem(slotKey(id6), JSON.stringify({ ...d6, at: d6.at! + 7 }));
+  const G = win('K6g');
+  const res6 = await G.opener.restoreLast();
+  eq('K5: changed since told – taken and told again (the new time)', res6.kept, { id: id6, at: d6.at! + 7 });
+  hub.crash('K6g');
+  driveOffline = false;
+  await db.sync_queue.clear();
+}
+{
+  // K6: without Web Locks the single key is the window's backup – a backup that differs from its file is opened
+  // unsaved (never the file: the first write would replace the backup)
+  for (const k of Object.keys(ls.snapshot())) if (k.startsWith(LEGACY_KEY) || k === TOLD_KEY) ls.removeItem(k);
+  onDrive('dK7', proj('K7', 'K7 soubor'));
+  const copy = JSON.stringify(proj('K7', 'K7 soubor'));
+  await putDoc({ key: 'cache:drive:uT:dK7', content: copy });
+  const backup = { project: proj('K7', 'K7 soubor', 'K7 jen v záloze'), loc: { kind: 'drive', fileId: 'dK7', folderId: null }, name: 'dK7', dirty: false, guestPid: null, uid: 'uT', backupId: 'k7', at: Date.now(), pending: true };
+  ls.setItem(LEGACY_KEY, JSON.stringify(backup));
+  driveOffline = true;
+  const N = win('K7n', undefined, { noLocks: true });
+  const res = await N.opener.restoreLast();
+  eq('K6: no Web Locks – the backup opened unsaved, nothing told for later', [res.r, res.kept, N.store.loc.kind, texts(N.w.shown), N.w.dirty, res.note?.includes('neuložený projekt')], [true, undefined, 'memory', ['K7 soubor', 'K7 jen v záloze'], true, true]);
+  N.type('K7 dál');
+  await N.fire();
+  const single = JSON.parse(ls.getItem(LEGACY_KEY)!) as BackupData;
+  eq('K6: the single key keeps the backup’s work (and what was typed); the device copy byte for byte, nothing queued', [texts(single.project), (await db.docs.get('cache:drive:uT:dK7'))?.content === copy, (await queued('dK7')).length, drive.get('dK7')!.uploads.length], [['K7 soubor', 'K7 jen v záloze', 'K7 dál'], true, 0, 0]);
+  driveOffline = false;
+  ls.removeItem(LEGACY_KEY);
+}
+{
+  // K7: an own shared project's backup opened over its file: a copy without its sharing
+  for (const k of Object.keys(ls.snapshot())) if (k.startsWith(LEGACY_KEY) || k === TOLD_KEY) ls.removeItem(k);
+  const S = win('K8s');
+  await S.backups.start().then((t) => t?.abandon());
+  await wait(0);
+  const p = proj('K8', 'K8 soubor', 'K8 jen v záloze');
+  p.share = { pid: 'pidK8', owner: 'uT' };
+  const r = await S.opener.openBackupData({ project: p, loc: { kind: 'drive', fileId: 'dK8', folderId: null }, name: 'dK8', dirty: false, guestPid: 'pidHost', uid: 'uT', backupId: 'k8', at: 1, pending: true } as never, { force: 'differs' });
+  eq('K7: an own shared project – opened unsaved without its sharing', [r.detached, S.store.loc.kind, S.w.shown.share ?? null, texts(S.w.shown)], ['differs', 'memory', null, ['K8 soubor', 'K8 jen v záloze']]);
 }
 
 eq('no network request was made', network, 0);

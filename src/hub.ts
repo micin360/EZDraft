@@ -631,7 +631,8 @@ export class ProjectsHub {
     else if (b.here) badges.append(h('span', 'hub-badge elsewhere', 'Otevřeno v tomto okně'));
     // Outlined (information); amber only while its window may still run.
     if (b.id === LEGACY_ID) badges.append(h('span', b.recent ? 'hub-badge elsewhere' : 'hub-badge', 'Ze starší verze'));
-    if (b.unsaved) badges.append(h('span', 'hub-badge', 'Neuloženo'));
+    // A file's backup with changes not yet in it (#66) – not „unsaved“ like a project without a file.
+    if (b.unsaved) badges.append(h('span', 'hub-badge', b.locKey ? 'Změny mimo soubor' : 'Neuloženo'));
     if (badges.childElementCount) body.append(badges);
     // The old single key: written without a lock, whether its window still runs can't be told (#103).
     let legacy: HTMLElement | null = null;
@@ -647,13 +648,17 @@ export class ProjectsHub {
       body.append(legacy);
     }
     let hint: HTMLElement | null = null;
-    if (b.elsewhere || b.here) {
+    // Changes not yet in its file (#66): „Obnovit“ opens them unsaved whenever they differ – even over the
+    // file open in this window.
+    const outside = !!b.locKey && b.unsaved;
+    if (b.elsewhere || b.here || outside) {
       hint = h(
         'p',
-        'small hub-elsewhere',
-        b.elsewhere
-          ? 'Zavřete to okno, pak půjde záloha obnovit nebo zahodit. Stáhnout ji můžete hned.'
-          : 'Obnovit půjde, až tu otevřete jiný projekt. Stáhnout nebo zahodit ji můžete hned.',
+        b.elsewhere || b.here ? 'small hub-elsewhere' : 'small',
+        b.elsewhere ? 'Zavřete to okno, pak půjde záloha obnovit nebo zahodit. Stáhnout ji můžete hned.'
+        : b.here && outside ? 'Obnovit ji otevře jako neuložený projekt – soubor zůstane beze změny. Stáhnout nebo zahodit ji můžete hned.'
+        : b.here ? 'Obnovit půjde, až tu otevřete jiný projekt. Stáhnout nebo zahodit ji můžete hned.'
+        : 'Obsahuje změny, které možná nejsou v souboru. Liší-li se od něj, Obnovit ji otevře jako neuložený projekt – soubor zůstane beze změny.',
       );
       hint.id = `${tid}-elsewhere`;
       body.append(hint);
