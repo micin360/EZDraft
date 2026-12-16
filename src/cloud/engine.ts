@@ -15,8 +15,9 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, normalizeProject, Project, ShootingSchedule, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, normalizeProject, Project, RW_UNREADABLE, ShootingSchedule, StripItem } from '../types';
 import { textDiff } from '../revisions';
+import { writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
   IMG_MAP,
@@ -421,6 +422,38 @@ export class SyncEngine {
   }
 
   /**
+   * The lowest app level that may write this shared project (#140, `f/rw`, as `rev.rw` of a file): 1 when
+   * missing, RW_UNREADABLE when damaged (as if newer – never taken for "anyone may write").
+   */
+  writeLevel(): number {
+    const v = this.map('f').get('rw');
+    if (v === undefined) return 1;
+    try {
+      const n: unknown = JSON.parse(v);
+      if (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 1000) return n;
+    } catch {
+      /* damaged */
+    }
+    return RW_UNREADABLE;
+  }
+
+  /** Whether `p` has something the last read shared state doesn't (#140: edits not sent yet). */
+  differsFromRead(p: Project): boolean {
+    if (p.blocks.map((b) => b.id).join('\n') !== this.shadowOrder) return true;
+    if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text)) return true;
+    const cur = projectEntries(p);
+    for (const [k, v] of cur) if (this.shadowKV.get(k) !== v) return true;
+    for (const k of this.shadowKV.keys()) if (!cur.has(k)) return true;
+    return false;
+  }
+
+  /** Raises `f/rw` to the project's write level (#140): only from 2 up, never lowered or deleted. */
+  private raiseWriteLevel(p: Project) {
+    const rw = writeLevelOf(p);
+    if (rw >= 2 && rw < RW_UNREADABLE && rw > this.writeLevel()) this.map('f').set('rw', JSON.stringify(rw));
+  }
+
+  /**
    * Two documents seeded independently with the same content (e.g. two windows hosting the same
    * room) merge into duplicated elements. Keep the first occurrence of every element id.
    */
@@ -512,6 +545,7 @@ export class SyncEngine {
    * before the shared document was shown (D-060 (1)). Like an unknown section: written, nothing deleted.
    */
   pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
+    this.raiseWriteLevel(p);
     const cur = projectEntries(p);
     // A canvas section that is unknown (project last saved by an app version without the canvas,
     // e.g. in a merge or a file replayed by the owner) deletes nothing: its absence is not a deletion.

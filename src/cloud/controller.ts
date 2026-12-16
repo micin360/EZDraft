@@ -11,6 +11,7 @@
  */
 import * as Y from 'yjs';
 import { newProject, normalizeProject, Project } from '../types';
+import { APP_LEVEL } from '../caps';
 import { decideOwner, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
@@ -162,6 +163,11 @@ export const REMOTE_READ_FAILED =
 export const REMOTE_APPLY_FAILED =
   'změny od kolegů se nepodařilo zobrazit – úpravy jsou pozastavené, aby se nepřepsala data kolegů; opusťte sdílený projekt a otevřete ho znovu';
 
+/** Status bar text while a newer app writes the shared project (#140): this one only shows it. */
+export const NEWER_SHARED = 'sdílený projekt upravuje novější verze EZDraftu – tato verze ho jen zobrazuje; aktualizujte EZDraft';
+/** Why the window's unsent edits were kept as a conflict copy (#140). */
+const NEWER_SHARED_COPY = 'Sdílený projekt upravuje novější verze EZDraftu. Vaše úpravy, které se nestihly odeslat, jsou uložené jako konfliktní kopie.';
+
 export class CloudController {
   user: CloudUser | null = null;
   session: CollabSession | null = null;
@@ -184,6 +190,11 @@ export class CloudController {
    */
   private remoteApplyFailed = false;
   private remoteApplyDetail = '';
+  /**
+   * The shared document is written by a newer app (#140, `f/rw` above APP_LEVEL): read-only like the
+   * safe mode – shown, never written to (edits, data, leaving) nor saved into the owner's file.
+   */
+  private docTooNew = false;
   /**
    * The open document shows this session's shared content. Until it does (while the session is
    * being opened, or when opening failed) the local state belongs to another project or an older
@@ -259,7 +270,7 @@ export class CloudController {
   /** Local changes may be sent to the shared document. */
   private get canSend(): boolean {
     // Never into a session whose project is not the open one any more (D-033).
-    return this.loaded && !this.remoteApplyFailed && this.belongs();
+    return this.loaded && !this.remoteApplyFailed && !this.docTooNew && this.belongs();
   }
   private accountEl = document.getElementById('account')!;
   private presenceEl = document.getElementById('presence')!;
@@ -537,7 +548,8 @@ export class CloudController {
   private applyRemote(p: Project) {
     // Owner of this live copy, and the shown content really changes -> the file must follow it.
     const before = this.host.project();
-    const save = this.info?.role === 'owner' && !this.info.local && !!this.info.pid && before.share?.pid === this.info.pid && !sameShared(before, p);
+    // (Never what a newer app wrote, #140: this app would save it incompletely.)
+    const save = this.info?.role === 'owner' && !this.info.local && !!this.info.pid && before.share?.pid === this.info.pid && !this.docTooNew && !sameShared(before, p);
     try {
       this.host.applyRemote(p);
     } catch (e) {
@@ -593,6 +605,8 @@ export class CloudController {
         // Safe read-only mode: nothing is read, applied or sent until the session is opened again.
         // A session that doesn't belong to the open project (switched while opening) shows nothing.
         if (!s || this.remoteApplyFailed || !this.belongs()) return;
+        // A newer app writes the project now: read-only before anything of ours is sent (#140).
+        this.checkWriteLevel(s);
         // Outgoing: local changes not yet pushed go first, so nothing of ours is overwritten – but
         // only once the open document shows this session (before that it isn't the shared state).
         if (this.canSend) {
@@ -627,6 +641,7 @@ export class CloudController {
         if (!current()) return;
         // The safe read-only mode stays visible whatever the connection does.
         if (this.remoteApplyFailed) this.setStatus('error', REMOTE_APPLY_FAILED, this.remoteApplyDetail);
+        else if (this.docTooNew) this.setStatus('error', NEWER_SHARED);
         // A failed read of collaborators' changes stays visible until they are read successfully again
         // (also after the connection dropped and came back).
         else if (this.remoteReadError !== null && st === 'online') this.setStatus('error', REMOTE_READ_FAILED, this.remoteReadError);
@@ -688,7 +703,7 @@ export class CloudController {
     } finally {
       this.holdReadOnly = false;
       const s = this.session;
-      this.host.setReadOnly(!!s && (s.role === 'viewer' || this.remoteApplyFailed));
+      this.host.setReadOnly(!!s && (s.role === 'viewer' || this.remoteApplyFailed || this.docTooNew));
     }
   }
 
@@ -711,6 +726,7 @@ export class CloudController {
     this.remoteReadError = null;
     this.remoteApplyFailed = false;
     this.remoteApplyDetail = '';
+    this.docTooNew = false;
     this.status = 'online';
     this.statusMsg = '';
     this.statusDetail = '';
@@ -842,6 +858,7 @@ export class CloudController {
       if (persisted) {
         // Instant, works offline.
         s.markReady();
+        this.checkWriteLevel(s);
         if (own) {
           const r = await this.reconcileOwner(s, keepCanvas, prints, live, user?.uid ?? null);
           if (r === 'stale') return this.stale(s);
@@ -861,6 +878,7 @@ export class CloudController {
         await s.start();
         if (!live()) return this.stale(s);
         this.setStatus('online');
+        this.checkWriteLevel(s);
         if (own) {
           const file = this.host.project();
           const server = s.read(file);
@@ -908,7 +926,7 @@ export class CloudController {
       // Records only the open project had (a conflict copy, K1c; the file's list) go to collaborators now.
       if ((copied || own) && this.session === s && this.canSend) s.pushData(this.host.project());
       // Collaborators' changes shown during the opening: now the file follows them (D-034).
-      if ((this.unsavedRemote || copied) && this.session === s) {
+      if ((this.unsavedRemote || copied) && this.session === s && !this.docTooNew) {
         this.host.fileChanged(); // unsaved until written: saved with the next change or before a switch / closing
         // The file still holds the version kept as a copy: saved at once, or an opening before the
         // autosave (a closed tab, a crash) would copy it again (#33, D-095). With canvas collections to
@@ -1035,6 +1053,21 @@ export class CloudController {
    * of the local copy or the print is deleted). `keepCanvas`: canvas collections the file may hold only
    * partly (see `canvasUnknown`) – nothing in them is deleted.
    */
+  /**
+   * #140: the shared document says a newer app writes it (`f/rw` above this app's level) – the session
+   * turns read-only (nothing more is sent, the owner's file is not saved from it) and stays so until it
+   * is opened again. Edits shown here but not sent yet are kept as a conflict copy (when they differ).
+   */
+  private checkWriteLevel(s: CollabSession) {
+    if (this.docTooNew || this.session !== s || s.engine.writeLevel() <= APP_LEVEL) return;
+    const unsent = this.canSend ? JSON.parse(JSON.stringify(this.host.project())) as Project : null;
+    this.docTooNew = true;
+    clearTimeout(this.dataTimer);
+    this.host.setReadOnly(true);
+    this.setStatus('error', NEWER_SHARED);
+    if (unsent && s.engine.differsFromRead(unsent)) void this.host.saveConflictCopy(unsent, NEWER_SHARED_COPY, this.user?.uid ?? null);
+  }
+
   private async reconcileOwner(
     s: CollabSession,
     keepCanvas: ReadonlySet<CanvasCollection>,
@@ -1044,7 +1077,9 @@ export class CloudController {
   ): Promise<'shown' | 'copied' | 'stale'> {
     const file = this.host.project();
     const shared = s.peek(file);
-    const d = decideOwner({ file: workPrint(file, { keep: keepCanvas, shared }), fileOwn: workPrint(file), shared: workPrint(shared), ...prints });
+    const d0 = decideOwner({ file: workPrint(file, { keep: keepCanvas, shared }), fileOwn: workPrint(file), shared: workPrint(shared), ...prints });
+    // A newer app writes the shared project (#140): the file is never replayed into it – kept as a copy.
+    const d = d0 === 'replay' && this.docTooNew ? 'copy' : d0;
     if (d === 'replay') {
       s.read(file);
       s.pushBlocks(file.blocks);
@@ -1061,7 +1096,7 @@ export class CloudController {
       try {
         r = await this.host.saveConflictCopy(file, BOTH_CHANGED, uid);
       } finally {
-        if (this.session === s) this.host.setReadOnly(s.role === 'viewer' || this.remoteApplyFailed);
+        if (this.session === s) this.host.setReadOnly(s.role === 'viewer' || this.remoteApplyFailed || this.docTooNew);
       }
       if (!live()) return 'stale';
       if (r !== true) {
@@ -1092,6 +1127,7 @@ export class CloudController {
       !this.info.local &&
       this.loaded &&
       !this.remoteApplyFailed &&
+      !this.docTooNew &&
       this.host.project().share?.pid === pid &&
       this.host.locKey() === loc;
     this.syncIO = this.syncIO
