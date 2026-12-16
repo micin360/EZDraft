@@ -50,6 +50,7 @@ import type { SceneInfo } from './scenes';
 import { MenuItem, showContextMenu } from './contextmenu';
 import { getSetting } from './settings';
 import { askSelectLeave, dismissSelectLeave } from './settingsview';
+import { buttonName } from './btnname';
 
 /** The canvas is locked (D-090 (4)): what it says and the way out it offers. */
 export interface CanvasLockInfo {
@@ -117,7 +118,9 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
 function btn(cls: string, text: string, label: string): HTMLButtonElement {
   const b = h('button', cls, text);
   b.type = 'button';
-  b.setAttribute('aria-label', label);
+  // The name = the visible text; the explanation is the tooltip / description (#130).
+  const name = buttonName(text, label);
+  if (name) b.setAttribute('aria-label', name);
   b.title = label;
   return b;
 }
@@ -520,14 +523,12 @@ export class CanvasView {
         const row = h('div', 'cv-empty-actions');
         if (acts.includes('create')) {
           const make = btn('btn primary cv-empty-btn', 'Vytvořit kartičku', 'Vytvořit první kartičku');
-          make.setAttribute('aria-label', 'Vytvořit kartičku'); // the name = the visible text (WCAG 2.5.3)
           make.addEventListener('click', () => this.createInView());
           row.append(make);
         }
         if (acts.includes('templates')) {
           // The same menu as „Struktura ▾“ (D-098); after a template the button is gone – focus to the canvas.
           const tpl = btn('btn cv-empty-btn', 'Začít ze šablony…', 'Šablony struktury (tři akty, Save the Cat, Hrdinova cesta, videohra)');
-          tpl.setAttribute('aria-label', 'Začít ze šablony…');
           tpl.setAttribute('aria-haspopup', 'menu');
           tpl.addEventListener('click', () => this.host.showTemplates(tpl, this.el));
           row.append(tpl);

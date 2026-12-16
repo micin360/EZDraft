@@ -19,6 +19,7 @@ import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
 import { MenuItem, showContextMenu } from './contextmenu';
+import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
 import { ask, notify } from './fileio';
@@ -98,10 +99,10 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
 function btn(cls: string, text: string, label?: string): HTMLButtonElement {
   const b = h('button', cls, text);
   b.type = 'button';
-  if (label) {
-    b.setAttribute('aria-label', label);
-    b.title = label;
-  }
+  // The name = the visible text; the explanation is the tooltip / description (#130).
+  const name = buttonName(text, label);
+  if (name) b.setAttribute('aria-label', name);
+  if (label) b.title = label;
   return b;
 }
 
@@ -1260,6 +1261,7 @@ export class BeatBoard {
     CARD_TYPES.forEach((t, i) => {
       const b = btn('btn bb-type', '', `${CARD_TYPE_LABELS[t]} (klávesa ${i + 1} na plátně)`);
       b.append(typeIcon(t), h('span', '', CARD_TYPE_LABELS[t]));
+      b.setAttribute('aria-label', CARD_TYPE_LABELS[t]); // the visible word (#130); the key in the tooltip
       b.setAttribute('aria-pressed', String(ids.every((id) => cardTypeOf(this.data, id) === t)));
       b.disabled = this.readOnly || !!this.canvasLock;
       if (this.canvasLock) b.title = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
