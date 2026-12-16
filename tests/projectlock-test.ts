@@ -96,12 +96,14 @@ type Win = {
   /** Conflict copies kept (only a window made `withCopies`), and whether keeping one fails. */
   copies: string[];
   copyFails: boolean;
+  /** Live sessions ended (host.afterHandOver). */
+  leaves: number;
   queue: InstanceType<typeof SyncQueue>;
   locks: InstanceType<typeof ProjectLocks>;
   store: InstanceType<typeof ProjectStore>;
 };
 function win(id: string, withCopies = false): Win {
-  const w = { id, shown: newProject(), merges: 0, lockChanges: 0, veto: null, copies: [], copyFails: false } as unknown as Win;
+  const w = { id, shown: newProject(), merges: 0, lockChanges: 0, veto: null, copies: [], copyFails: false, leaves: 0 } as unknown as Win;
   w.queue = new SyncQueue();
   w.locks = new ProjectLocks(hub.client(id), bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 });
   w.store = new ProjectStore(
@@ -120,6 +122,7 @@ function win(id: string, withCopies = false): Win {
       },
       mergeNotice() {},
       prepareHandOver: () => w.veto,
+      afterHandOver: async () => void w.leaves++,
       ...(withCopies
         ? {
             saveConflictCopy: async (p: Project) => {
@@ -421,7 +424,7 @@ onDrive('dA', proj('Začátek.'));
   bus.mute('L1');
   const r = await L2.store.forceTakeOver();
   await wait(20);
-  eq('FT6: nothing unsaved – read-only, no copy', [r.ok, L1.store.lockNote, L1.store.lostCopy, L1.store.readOnly, L1.copies.length], [true, 'lost', 'none', true, 0]);
+  eq('FT6: nothing unsaved – read-only, no copy, its live session ended', [r.ok, L1.store.lockNote, L1.store.lostCopy, L1.store.readOnly, L1.copies.length, L1.leaves], [true, 'lost', 'none', true, 0, 1]);
   await openIn(L2, 'dL');
   const L3 = win('L3', true);
   await openIn(L3, 'dL');
@@ -462,6 +465,28 @@ onDrive('dA', proj('Začátek.'));
   await wait(20);
   eq('FT8: the generation not stored -> nothing done: the old holder keeps editing', [r.ok, !r.ok && r.why, hub.holder(lockName.edit('drive:dM')), M1.store.lockState, M1.store.lockNote, M1.copies.length], [false, NO_GEN, 'M1', 'own', 'opened', 0]);
   eq('FT9: without a place for the generation forcing is not offered', new ProjectLocks(hub.client('X9'), bus.client('X9')).canForce, false);
+}
+{
+  // The steal falls between the window's device copy and its outbox item: the item is refused in its own
+  // transaction (the device copy stays – the new holder takes it as a leftover), the work kept as a copy
+  onDrive('dN', proj('N.'));
+  const N1 = win('N1', true);
+  const N2 = win('N2', true);
+  await openIn(N1, 'dN');
+  await openIn(N2, 'dN');
+  const orig = N1.queue.enqueue.bind(N1.queue);
+  N1.queue.enqueue = (async (...a: Parameters<typeof orig>) => {
+    N1.queue.enqueue = orig;
+    bus.mute('N1');
+    hub.holdLosses('N1');
+    await N2.store.forceTakeOver();
+    return orig(...a);
+  }) as typeof orig;
+  typeIn(N1, 'N1 rozepsáno.');
+  const saved = await N1.store.save();
+  await wait(20);
+  eq('FT10: stolen between the device copy and the outbox – nothing queued, the work in a copy', [saved, (await queued('dN')).some((i) => has(i.payload as string, 'N1 rozepsáno.')), N1.store.lockNote, N1.copies.length], [false, false, 'lost', 1]);
+  hub.wakeLosses('N1');
 }
 {
   // G4 Z4: handed over, but a third window took the lock first – not "no answer" (forcing not offered);
