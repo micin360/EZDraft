@@ -1022,7 +1022,8 @@ const EXPECT = () => ({
     const w = o.localWrites();
     Y.applyUpdate(o.s.engine.doc, Y.encodeStateAsUpdate(col.doc, sv), REMOTE_ORIGIN);
     local.notes[0].text = 'hned po příchodu';
-    ctrl.localEdit();
+    editorBlocks[0] = { ...editorBlocks[0], text: 'blok hned po příchodu' };
+    ctrl.localEdit(); // synchronous: would send the block at once
     ctrl.changed();
     await wait(250);
     eq('#140 G4: an edit right after the level arrived – nothing sent, kept as a copy', [o.localWrites() - w, conflictCopies.length > 0 && conflictCopies[conflictCopies.length - 1].notes[0].text], [0, 'hned po příchodu']);

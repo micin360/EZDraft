@@ -21,6 +21,8 @@ export class FakeLockHub {
   private held = new Map<string, { client: string; token: object; req: Req }>();
   /** Clients whose stolen locks' AbortErrors wait (a frozen tab), until `wakeLosses`. */
   private frozen = new Map<string, (() => void)[]>();
+  /** Requests whose lock was stolen: they end with AbortError only (never settle as released). */
+  private stolen = new Set<Req>();
   private queue = new Map<string, Req[]>();
   private dead = new Set<string>();
   /** grant / release / abort, in order. */
@@ -42,6 +44,7 @@ export class FakeLockHub {
             const h = this.held.get(name);
             if (h) {
               this.held.delete(name);
+              this.stolen.add(h.req);
               this.log.push(`steal ${id} ${name}`);
               const end = () => h.req.reject(abortError());
               const f = this.frozen.get(h.client);
@@ -112,11 +115,11 @@ export class FakeLockHub {
       .then(
         (v) => {
           this.free(r.name, token);
-          r.resolve(v);
+          if (!this.stolen.has(r)) r.resolve(v);
         },
         (e) => {
           this.free(r.name, token);
-          r.reject(e);
+          if (!this.stolen.has(r)) r.reject(e);
         },
       );
   }
@@ -159,6 +162,11 @@ export class FakeBusHub {
   /** The window gets no messages (frozen / never answers). */
   mute(id: string) {
     this.muted.add(id);
+  }
+
+  /** The window gets messages again (woke up). */
+  unmute(id: string) {
+    this.muted.delete(id);
   }
 
   crash(id: string) {

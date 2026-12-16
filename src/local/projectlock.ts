@@ -112,6 +112,8 @@ export type TakeOverResult = { ok: true } | { ok: false; why: string };
 export type HandOver = (key: string) => Promise<TakeOverResult>;
 
 export const NO_ANSWER = 'Druhé okno neodpovídá – zavřete ho a zkuste to znovu.';
+/** The project was handed over (or free) but another window took it first (never forced, #53). */
+export const TAKEN = 'Úpravy mezitím převzalo jiné okno – zkuste to znovu.';
 /** Forcing a take-over failed: the new lock generation could not be stored (nothing taken). */
 export const NO_GEN = 'Úpravy se nepodařilo převzít – úložiště prohlížeče je nedostupné.';
 
@@ -423,7 +425,8 @@ export class ProjectLocks {
       const r = await this.ask(key);
       if (!r.ok) return r;
     }
-    return (await this.acquire(key, this.times.acquireMs ?? 5000)) ? { ok: true } : { ok: false, why: NO_ANSWER };
+    // Handed over (or free), but taken by a third window meanwhile: not "no answer" (never forced, #53).
+    return (await this.acquire(key, this.times.acquireMs ?? 5000)) ? { ok: true } : { ok: false, why: TAKEN };
   }
 
   /** Forcing a take-over works here (#53): locks between windows and a place for the lock generation. */
@@ -432,18 +435,26 @@ export class ProjectLocks {
   }
 
   /**
-   * Forces editing over from a window that doesn't answer (#53 – only after the user confirmed it): the
-   * lock is stolen, then a new lock generation is stored – from then on every write of the old holder
-   * is refused (checked in its own transaction) and it learns that it lost the lock. The generation not
-   * stored = nothing forced (the lock given up again: the old holder's writes would not be refused).
+   * Forces editing over from a window that doesn't answer (#53 – only after the user confirmed it). Asked
+   * once more first (it may have woken up meanwhile, or another window holds it now): an answer = the usual
+   * take-over. Still no answer: a new lock generation is stored first – from then on every write of the old
+   * holder is refused (checked in its own transaction) – then the lock is stolen; the old holder learns it
+   * lost the lock. The generation not stored = nothing done at all.
    */
   async forceTakeOver(key: string): Promise<TakeOverResult> {
     const api = this.api;
     const g = this.genStore;
     if (!api || !this.bus || this.held.has(key)) return { ok: true };
     if (!g) return { ok: false, why: NO_ANSWER };
-    this.stopWatch(key);
+    const again = await this.takeOver(key);
+    if (again.ok || again.why !== NO_ANSWER) return again;
+    if (this.held.has(key)) return { ok: true };
     const gen = `${this.id}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      await g.write(key, gen);
+    } catch {
+      return { ok: false, why: NO_GEN };
+    }
     const ok = await new Promise<boolean>((resolve) => {
       let mine: (() => void) | null = null;
       api
@@ -451,16 +462,8 @@ export class ProjectLocks {
           return new Promise<void>((release) => {
             mine = release;
             this.held.set(key, release);
-            g.write(key, gen).then(
-              () => {
-                if (this.held.get(key) === release) this.gens.set(key, gen);
-                resolve(this.held.get(key) === release);
-              },
-              () => {
-                if (this.held.get(key) === release) this.release(key);
-                resolve(false);
-              },
-            );
+            this.gens.set(key, gen);
+            resolve(true);
           });
         })
         .catch(() => {
@@ -469,7 +472,7 @@ export class ProjectLocks {
         });
     });
     if (ok) this.bus.post({ t: 'taken', key, req: this.id } satisfies Msg);
-    return ok ? { ok: true } : { ok: false, why: NO_GEN };
+    return ok ? { ok: true } : { ok: false, why: TAKEN };
   }
 
   private ask(key: string): Promise<TakeOverResult> {

@@ -1509,6 +1509,9 @@ export class ProjectStore {
   async takeOver(): Promise<{ ok: true } | { ok: false; why: string }> {
     const k = this.driveKey;
     if (!this.locks || !k) return { ok: true };
+    const keep = await this.keepLostWork();
+    if (keep) return { ok: false, why: keep };
+    if (this.driveKey !== k) return { ok: false, why: 'Mezitím se otevřel jiný projekt.' };
     const r = await this.locks.takeOver(k);
     if (this.driveKey !== k) {
       if (r.ok) this.locks.release(k);
@@ -1535,6 +1538,9 @@ export class ProjectStore {
   async forceTakeOver(): Promise<{ ok: true } | { ok: false; why: string }> {
     const k = this.driveKey;
     if (!this.locks || !k) return { ok: true };
+    const keep = await this.keepLostWork();
+    if (keep) return { ok: false, why: keep };
+    if (this.driveKey !== k) return { ok: false, why: 'Mezitím se otevřel jiný projekt.' };
     const r = await this.locks.forceTakeOver(k);
     if (this.driveKey !== k) {
       if (r.ok) this.locks.release(k);
@@ -1546,6 +1552,23 @@ export class ProjectStore {
     } else this.watchLock();
     this.lockChanged();
     return r;
+  }
+
+  /**
+   * Before a window that lost editing (#53) takes it again: what was typed and is kept nowhere (its copy
+   * failed) goes to a copy first – loading the project would replace it. Null = may go on, else why not.
+   */
+  private async keepLostWork(): Promise<string | null> {
+    if (this.lockNote !== 'lost' || !this.pending) return null;
+    const kept = this.host.saveConflictCopy ? await this.host.saveConflictCopy(this.host.project(), LOST_COPY_WHY).catch(() => false) : false;
+    if (kept === true || (typeof kept === 'object' && 'name' in kept)) {
+      this.pending = false;
+      this.error = null;
+      this.lostCopy = 'copy';
+      this.lockChanged();
+      return null;
+    }
+    return 'Vaše neuložené změny se nepodařilo uložit jako kopii – uložte je nejdřív přes Soubor → Uložit jako (převzetím by se nahradily).';
   }
 
   /**

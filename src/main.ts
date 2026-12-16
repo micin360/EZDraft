@@ -870,12 +870,16 @@ function renderLockBanner() {
       : s === 'handing'
         ? 'Úpravy přebírá jiné okno – ukládám poslední změny…'
         : s === 'free'
-          ? 'Druhé okno se zavřelo. Můžete pokračovat v úpravách.'
+          ? store.lockNote === 'lost' && store.lostCopy === 'failed' && store.pending
+            ? 'Druhé okno se zavřelo. Vaše neuložené změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako.'
+            : 'Druhé okno se zavřelo. Můžete pokračovat v úpravách.'
           : store.lockNote === 'handed'
             ? 'Úpravy převzalo jiné okno. Vaše poslední změny jsou uložené.'
             : store.lockNote === 'lost'
               ? store.lostCopy === 'copy'
-                ? 'Úpravy převzalo jiné okno. Vaše neuložené změny jsou v Projektech mezi kopiemi z konfliktů.'
+                ? isTauri()
+                  ? 'Úpravy převzalo jiné okno. Vaše neuložené změny jsou uložené jako samostatný projekt (Dokumenty › AIDraft).'
+                  : 'Úpravy převzalo jiné okno. Vaše neuložené změny jsou v Projektech mezi kopiemi z konfliktů.'
                 : store.lostCopy === 'failed'
                   ? 'Úpravy převzalo jiné okno. Vaše neuložené změny se nepodařilo uložit jako kopii – uložte je přes Soubor → Uložit jako.'
                   : 'Úpravy převzalo jiné okno. Tady projekt můžete jen číst.'

@@ -30,7 +30,7 @@ const { db, getDoc, putDoc } = await import('../src/local/db');
 // Drive rows and saves are an account's (D-080): the tests run signed in as a test account.
 (await import('../src/local/db')).setCurrentAccount('uT');
 const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
-const { IoBusy, localLockKey, lockApiFrom, lockName, NO_ANSWER, NO_GEN, ProjectLocks } = await import('../src/local/projectlock');
+const { IoBusy, localLockKey, lockApiFrom, lockName, NO_ANSWER, NO_GEN, ProjectLocks, TAKEN } = await import('../src/local/projectlock');
 const { ProjectStore, StaleOpen } = await import('../src/store');
 type DriveIO = import('../src/store').DriveIO;
 type QueueItem = import('../src/local/db').QueueItem;
@@ -433,6 +433,16 @@ onDrive('dA', proj('Začátek.'));
   const r2 = await L2.store.forceTakeOver();
   await wait(20);
   eq('FT7: the copy fails – the work stays in the window (unsaved), Save as asked for', [r2.ok, L3.store.lockNote, L3.store.lostCopy, L3.store.pending, L3.store.readOnly, /Uložit jako/.test(L3.store.error ?? '')], [true, 'lost', 'failed', true, true, true]);
+  // G4 Z1: taking editing back would load the project over that work – refused while it can't be kept …
+  bus.crash('L2');
+  hub.crash('L2');
+  await wait(80);
+  const back = await L3.store.takeOver();
+  eq('FT7: taking it back while the work is kept nowhere – refused, the work still shown', [back.ok, !back.ok && /Uložit jako/.test(back.why), L3.store.pending, has(JSON.stringify(L3.shown), 'L3 rozepsáno.'), hub.holder(lockName.edit('drive:dL')) === 'L3'], [false, true, true, true, false]);
+  // … and kept as a copy first when it can be
+  L3.copyFails = false;
+  const back2 = await L3.store.takeOver();
+  eq('FT7: … the copy works now – kept first, then taken back', [back2.ok, L3.copies.length, has(L3.copies[0], 'L3 rozepsáno.'), L3.store.pending, L3.store.lostCopy], [true, 1, true, false, 'copy']);
 }
 {
   // The new generation can't be stored: nothing forced (the lock given up – a woken window would not be refused)
@@ -449,8 +459,29 @@ onDrive('dA', proj('Začátek.'));
   };
   const r = await M2.store.forceTakeOver();
   (db.docs as unknown as { put: unknown }).put = put;
-  eq('FT8: the generation not stored -> not taken, the lock not held here', [r.ok, !r.ok && r.why, M2.store.lockState === 'own' || M2.store.lockState === 'taking', hub.holder(lockName.edit('drive:dM')) === 'M2'], [false, NO_GEN, false, false]);
+  await wait(20);
+  eq('FT8: the generation not stored -> nothing done: the old holder keeps editing', [r.ok, !r.ok && r.why, hub.holder(lockName.edit('drive:dM')), M1.store.lockState, M1.store.lockNote, M1.copies.length], [false, NO_GEN, 'M1', 'own', 'opened', 0]);
   eq('FT9: without a place for the generation forcing is not offered', new ProjectLocks(hub.client('X9'), bus.client('X9')).canForce, false);
+}
+{
+  // G4 Z4: handed over, but a third window took the lock first – not "no answer" (forcing not offered);
+  // forcing asks once more first: the window that answers hands it over the usual way.
+  const t = { ackMs: 200, readyMs: 1000, acquireMs: 150, settleMs: 20 };
+  const gens = new Map<string, string>();
+  const gs = { read: async (k: string) => gens.get(k) ?? null, write: async (k: string, v: string) => void gens.set(k, v) };
+  const X = new ProjectLocks(hub.client('Z4x'), bus.client('Z4x'), t);
+  const Y = new ProjectLocks(hub.client('Z4y'), bus.client('Z4y'), t);
+  const Z = new ProjectLocks(hub.client('Z4z'), bus.client('Z4z'), t);
+  for (const l of [X, Y, Z]) l.setGenStore(gs, () => undefined);
+  await X.acquire('drive:z4');
+  const zWaits = Z.acquire('drive:z4', 3000); // queued first: gets the lock when X lets it go
+  bus.mute('Z4z'); // (it would otherwise answer Y's request too, once it holds the lock)
+  const ry = await Y.takeOver('drive:z4');
+  await zWaits;
+  eq('Z4: handed over to a third window -> „taken meanwhile“, not „no answer“', [ry.ok, !ry.ok && ry.why, hub.holder(lockName.edit('drive:z4'))], [false, TAKEN, 'Z4z']);
+  bus.unmute('Z4z'); // the holder answers now (e.g. woke up after the user was asked)
+  const rf = await Y.forceTakeOver('drive:z4');
+  eq('Z4: forcing asks again – the answering window hands over, nothing stolen, no new generation', [rf.ok, hub.holder(lockName.edit('drive:z4')), hub.log.some((l) => l.startsWith('steal') && l.includes('z4')), gens.has('drive:z4')], [true, 'Z4y', false, false]);
 }
 
 // ==================================================================== OR: a leftover of a window that is gone
