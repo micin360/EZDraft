@@ -171,6 +171,19 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   eq('no opacity on conflict items (it lowers the contrast of their buttons)', dimmed.map((r) => r.path.join(' ')), []);
 }
 
+// ---- a phone keeps the 44 px lane ruler beside the inspector and the editor too (#136, D-100):
+// the last rule setting the ruler width for each canvas state is the phone one.
+{
+  const all = rules(readStyle('canvas.css')).filter((r) => declMap(r.body).has('--cv-ruler-w'));
+  for (const sel of ['.bb', '.views.split .cv', '.bb.has-inspector .cv']) {
+    const hits = all
+      .filter((r) => (r.path[r.path.length - 1] ?? '').split(',').some((s) => s.replace(/\s+/g, ' ').trim() === sel))
+      .sort((a, b) => a.line - b.line);
+    const last = hits[hits.length - 1];
+    eq(`ruler width of ${sel}: the phone rule comes last`, last ? [last.path[0], declMap(last.body).get('--cv-ruler-w')] : null, ['@media (max-width: 480px)', '44px']);
+  }
+}
+
 function declMapEntries(body: string): [string, string][] {
   return [...declMap(body)];
 }

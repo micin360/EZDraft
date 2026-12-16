@@ -35,6 +35,7 @@ import {
   storyPositions,
   edgeBottom,
   emptyActions,
+  moreItems,
   toScreen,
   toWorld,
   visibleIds,
@@ -47,7 +48,7 @@ import {
 } from './canvas';
 import { DOUBLE_MS, Gestures, GestureEnv, Intent, PointerKind, PointerSample } from './gesture';
 import type { SceneInfo } from './scenes';
-import { MenuItem, showContextMenu } from './contextmenu';
+import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { getSetting } from './settings';
 import { askSelectLeave, dismissSelectLeave } from './settingsview';
 import { buttonName } from './btnname';
@@ -247,7 +248,7 @@ export class CanvasView {
     // On a phone (≤ 480 px, CSS) the rarer „Uspořádat“ and „?“ go into „Více ▾“; „Vybrat“ stays (#136).
     this.arrangeBtn.classList.add('cv-wide');
     this.helpBtn.classList.add('cv-wide');
-    this.moreBtn = btn('btn cv-more', 'Více ▾', 'Další ovládání plátna: uspořádat, nápověda');
+    this.moreBtn = menuButton(btn('btn cv-more', 'Více ▾', 'Další ovládání plátna: uspořádat, nápověda'));
     this.moreBtn.addEventListener('click', () => this.showMore());
     this.hud.append(out, this.zoomLabel, inn, fit, this.selectBtn, this.arrangeBtn, this.helpBtn, this.moreBtn);
     this.helpEl = this.buildHelp();
@@ -507,6 +508,9 @@ export class CanvasView {
     this.el.classList.toggle('read-only', ro);
     this.el.classList.toggle('locked', !!lock);
     this.renderLock(lock);
+    // The empty-state card is centred below the lock bar (on a phone it is over 100 px tall, #136).
+    const lockH = `${lock ? this.lockEl.offsetHeight + 12 : 0}px`;
+    if (this.el.style.getPropertyValue('--cv-lock-h') !== lockH) this.el.style.setProperty('--cv-lock-h', lockH);
     if (lock) this.hintEl.hidden = true;
     const state = emptyState(d.beats.length, d.beats.filter((b) => this.host.laneVisible(b.laneId)).length);
     this.emptyEl.hidden = state === 'none';
@@ -534,7 +538,7 @@ export class CanvasView {
         if (acts.includes('templates')) {
           // The same menu as „Struktura ▾“ (D-098); after a template the button is gone – focus to the canvas.
           const tpl = btn('btn cv-empty-btn', 'Začít ze šablony…', 'Šablony struktury (tři akty, Save the Cat, Hrdinova cesta, videohra)');
-          tpl.setAttribute('aria-haspopup', 'menu');
+          menuButton(tpl);
           tpl.addEventListener('click', () => this.host.showTemplates(tpl, this.el));
           row.append(tpl);
         }
@@ -859,9 +863,13 @@ export class CanvasView {
   /** „Více ▾“ (#136): the controls that do not fit on a phone, as a menu of the button. */
   private showMore() {
     const r = this.moreBtn.getBoundingClientRect();
-    const items: MenuItem[] = [];
-    if (!this.arrangeBtn.hidden) items.push({ label: 'Uspořádat', disabled: this.arrangeBtn.disabled, action: () => this.arrangeCards() });
-    items.push({ label: 'Nápověda k ovládání plátna', action: () => this.toggleHelp(true) });
+    const ro = this.host.readOnly();
+    const items = moreItems({ readOnly: ro, locked: !ro && !!this.host.canvasLock() }).map(
+      (it): MenuItem =>
+        it.id === 'arrange'
+          ? { label: 'Uspořádat', disabled: it.disabled, action: () => this.arrangeCards() }
+          : { label: 'Nápověda k ovládání plátna', action: () => this.toggleHelp(true) },
+    );
     showContextMenu(r.left, r.bottom + 4, items, { opener: this.moreBtn });
   }
 

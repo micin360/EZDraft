@@ -1,7 +1,7 @@
 // Menus wired to the DOM (D-098, issue #39): the real showContextMenu on a tiny fake DOM – keys,
 // submenus, where the focus goes, listeners. Sequential Tab and real layout need a browser (/browser).
 import { click, dispatch, fakeDocument as doc, fakeWindow as win, FakeEl, key, pointer, tick } from './fakes/minidom';
-import { closeContextMenu, MenuItem, menuLabel, showContextMenu, typeAhead } from '../src/contextmenu';
+import { closeContextMenu, MenuItem, menuButton, menuLabel, showContextMenu, typeAhead } from '../src/contextmenu';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -360,6 +360,89 @@ async function main() {
     eq('closed by code: collapsed', mb.getAttribute('aria-expanded'), 'false');
     mb.remove();
     other.remove();
+  }
+
+  // #136: menu buttons – announced from the start, a second press closes, one replaces another,
+  // an item collapses before its action, a menu without an opener leaves buttons alone
+  {
+    const mk = (id: string, text: string) => {
+      const b = doc.createElement('button');
+      b.id = id;
+      b.textContent = text;
+      doc.body.append(b);
+      return b;
+    };
+    const a = mk('btn-a', 'Více ▾');
+    const b = mk('btn-b', 'Struktura ▾');
+    const A = a as unknown as HTMLElement;
+    const B = b as unknown as HTMLElement;
+    eq('menuButton: a collapsed menu button before its first menu', [menuButton(A) === A, a.getAttribute('aria-haspopup'), a.getAttribute('aria-expanded')], [true, 'menu', 'false']);
+    a.focus();
+    showContextMenu(0, 24, fileMenu(), { opener: A });
+    await tick();
+    pointer('pointerdown', a);
+    eq('pressing its own button does not close it on pointerdown (the click toggles)', [menus().length, a.getAttribute('aria-expanded')], [1, 'true']);
+    showContextMenu(0, 24, fileMenu(), { opener: A });
+    eq('the second press closes it, the focus on the button', [menus().length, a.getAttribute('aria-expanded'), active()], [0, 'false', 'btn-a']);
+    showContextMenu(0, 24, fileMenu(), { opener: A });
+    await tick();
+    showContextMenu(0, 24, fileMenu(), { opener: B });
+    await tick();
+    eq('another button opens its menu over it: the first collapsed, the second expanded', [menus().length, a.getAttribute('aria-expanded'), b.getAttribute('aria-expanded'), menus()[0].getAttribute('aria-label')], [1, 'false', 'true', 'Struktura']);
+    log.length = 0;
+    click(item('Nový'));
+    eq('an item: collapsed and the focus on its button before the action', [b.getAttribute('aria-expanded'), active(), log], ['false', 'btn-b', ['new']]);
+    eq('the first button untouched since', a.getAttribute('aria-expanded'), 'false');
+    // returnFocus next to opener: returnFocus wins (conflicts' bulk button passes both).
+    const back = opener('back');
+    showContextMenu(0, 24, fileMenu(), { opener: A, returnFocus: back as unknown as HTMLElement });
+    await tick();
+    key('Escape');
+    eq('returnFocus wins over opener', active(), 'back');
+    // A right click elsewhere while a menu button has the focus: that button is no opener.
+    a.focus();
+    showContextMenu(600, 400, fileMenu());
+    await tick();
+    eq('a menu without an opener does not expand the focused button', a.getAttribute('aria-expanded'), 'false');
+    closeContextMenu();
+    // The opener removed while its menu is open (a re-rendered toolbar): Esc goes to the fallback.
+    const fb = opener('fallback');
+    showContextMenu(0, 24, fileMenu(), { opener: B, fallbackFocus: fb as unknown as HTMLElement });
+    await tick();
+    b.remove();
+    key('Escape');
+    eq('a vanished opener: the focus on the fallback', [menus().length, active()], [0, 'fallback']);
+    // At the bottom of the window the menu opens above its button, not over it.
+    a.rect = { left: 0, top: 760 };
+    showContextMenu(0, 784, fileMenu(), { opener: A });
+    eq('no room below: above the button (760 − 20 − 4)', menus()[0].style.top, '736px');
+    closeContextMenu();
+    a.rect = { left: 0, top: 100 };
+    showContextMenu(0, 124, fileMenu(), { opener: A });
+    eq('room below: below the button', menus()[0].style.top, '124px');
+    closeContextMenu();
+    showContextMenu(0, 784, fileMenu());
+    eq('a context menu without a button is only pushed into the window', menus()[0].style.top, '772px');
+    closeContextMenu();
+    // A submenu stays beside its item (only a menu button's own menu goes above it).
+    showContextMenu(0, 24, fileMenu());
+    await tick();
+    item('Exportovat').rect = { left: 0, top: 780 };
+    item('Exportovat').focus();
+    key('ArrowRight');
+    eq('a submenu low in the window: pushed in beside its item, not above it', menus()[1].style.top, '772px');
+    closeContextMenu();
+    // A right click at a focused plain button: that button is not made a menu button.
+    const plain = mk('plain', 'Kopírovat');
+    plain.focus();
+    showContextMenu(10, 10, fileMenu());
+    await tick();
+    key('Escape');
+    eq('a context menu at a focused plain button: no aria-expanded added to it', plain.getAttribute('aria-expanded'), null);
+    plain.remove();
+    a.remove();
+    back.remove();
+    fb.remove();
   }
 
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

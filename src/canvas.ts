@@ -382,6 +382,12 @@ export function emptyActions(s: { state: 'none' | 'empty' | 'filtered'; readOnly
   return ['create', 'templates'];
 }
 
+/** Items of „Více ▾“ on a phone (#136, D-100): „Uspořádat“ (greyed on a locked canvas, none when
+ *  read-only – the same as its button) and the help. */
+export function moreItems(s: { readOnly: boolean; locked: boolean }): { id: 'arrange' | 'help'; disabled: boolean }[] {
+  return [...(s.readOnly ? [] : [{ id: 'arrange' as const, disabled: s.locked }]), { id: 'help' as const, disabled: false }];
+}
+
 /** Heights of the inspector's bottom sheet in a narrow window (D-068), as parts of the board's height. */
 export type SheetSnap = 'low' | 'mid' | 'high';
 export const SHEET_SNAPS: Record<SheetSnap, number> = { low: 0.3, mid: 0.55, high: 0.85 };

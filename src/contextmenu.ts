@@ -62,7 +62,19 @@ let returnTo: HTMLElement | null = null;
 let fallbackFocus: HTMLElement | null = null;
 let restore: MenuOptions['restore'] | null = null;
 
+/** Marks `el` as a menu button from the start: announced as one and collapsed until its menu opens (#136). */
+export function menuButton<T extends HTMLElement>(el: T): T {
+  el.setAttribute('aria-haspopup', 'menu');
+  el.setAttribute('aria-expanded', 'false');
+  return el;
+}
+
 export function showContextMenu(x: number, y: number, items: MenuItem[], opts: MenuOptions = {}) {
+  // A second press on the button whose menu is open closes it (a menu button toggles, #136).
+  if (opts.opener && stack.length && openers[0] === opts.opener) {
+    close('escape');
+    return;
+  }
   // The focused element before this menu (if one is open, the one before that menu).
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const before = stack.some((m) => m.contains(active)) ? returnTo : active;
@@ -124,6 +136,8 @@ export function typeAhead(labels: readonly string[], from: number, key: string):
 }
 
 function openLevel(level: number, x: number, y: number, items: MenuItem[], anchor?: DOMRect, opener: HTMLElement | null = null, name = 'Nabídka') {
+  // The menu of a button: kept off the button – above it when there is no room below (#136).
+  const button = level === 0 ? opener?.getBoundingClientRect() : undefined;
   removeLevels(level);
   openers[level] = opener;
   const menu = document.createElement('div');
@@ -194,7 +208,9 @@ function openLevel(level: number, x: number, y: number, items: MenuItem[], ancho
   // A submenu that doesn't fit on the right opens on the left of its parent item.
   if (left + w > window.innerWidth - 8) left = anchor ? anchor.left - w + 4 : window.innerWidth - w - 8;
   menu.style.left = `${Math.max(8, left)}px`;
-  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - h - 8))}px`;
+  let top = y;
+  if (top + h > window.innerHeight - 8 && button && button.top - h - 4 >= 8) top = button.top - h - 4;
+  menu.style.top = `${Math.max(8, Math.min(top, window.innerHeight - h - 8))}px`;
   stack[level] = menu;
   if (level === 0) menu.querySelector<HTMLElement>('.ctx-item:not(:disabled)')?.focus({ preventScroll: true });
 }
@@ -242,6 +258,8 @@ const onResize = () => close('resize');
 const onBlur = () => close('blur');
 
 function onOutside(e: Event) {
+  // A press on the menu's own button is left to its click, which closes the menu (a toggle).
+  if (openers[0]?.contains(e.target as Node)) return;
   if (!stack.some((m) => m.contains(e.target as Node))) close('outside');
 }
 

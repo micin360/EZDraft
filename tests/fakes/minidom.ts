@@ -73,8 +73,11 @@ export class FakeEl extends Listeners {
   get offsetHeight() {
     return 20;
   }
+  /** A set box (top / left); otherwise 100 × 20 at the origin. */
+  rect: { left: number; top: number } | null = null;
   getBoundingClientRect() {
-    return { left: 0, top: 0, right: 100, bottom: 20, width: 100, height: 20, x: 0, y: 0 };
+    const { left, top } = this.rect ?? { left: 0, top: 0 };
+    return { left, top, right: left + 100, bottom: top + 20, width: 100, height: 20, x: left, y: top };
   }
   setAttribute(k: string, v: string) {
     this.attrs.set(k, String(v));

@@ -5,7 +5,7 @@
  * be deleted (confirmed, then 6 s to take it back); bulk actions in the menu „Hromadně“.
  */
 import { bulkTargets, canDeleteConflict, currentImage, deviceCopyWhere, imageCopyOf, markerRange, placeLabel, viewConflict, type BulkAction, type DeviceOther } from './conflicts';
-import { showContextMenu, type MenuItem } from './contextmenu';
+import { menuButton, showContextMenu, type MenuItem } from './contextmenu';
 import { armDownload, sizeLabel } from './fileio';
 import { imageBlob, showableImage } from './imagedata';
 import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
@@ -136,7 +136,7 @@ export class ConflictPanel {
     }
     this.bulkBtn = h('button', 'btn cf-bulk', 'Hromadně ▾');
     this.bulkBtn.type = 'button';
-    this.bulkBtn.setAttribute('aria-haspopup', 'menu');
+    menuButton(this.bulkBtn);
     this.bulkBtn.addEventListener('click', () => {
       const r = this.bulkBtn.getBoundingClientRect();
       showContextMenu(r.left, r.bottom + 2, this.bulkItems(), { returnFocus: this.bulkBtn, opener: this.bulkBtn });

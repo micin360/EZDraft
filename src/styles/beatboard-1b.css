@@ -54,15 +54,32 @@
 .cv-empty {
   --cv-free-b: calc(var(--cv-sheet-h, 0px) + var(--cv-hud-h, 54px) + 24px);
   left: calc(var(--cv-ruler-w) + (100% - var(--cv-ruler-w)) / 2);
-  top: calc(var(--cv-ruler-h) + (100% - var(--cv-ruler-h) - var(--cv-free-b)) / 2);
+  --cv-free-t: calc(var(--cv-ruler-h) + var(--cv-lock-h, 0px));
+  top: calc(var(--cv-free-t) + (100% - var(--cv-free-t) - var(--cv-free-b)) / 2);
   transform: translate(-50%, -50%);
   pointer-events: none;
   padding: 16px 20px;
   /* A set width: centred by a shift, the card would otherwise shrink to the space right of its left edge. */
   width: min(380px, calc(100% - var(--cv-ruler-w) - 24px));
-  max-height: calc(100% - var(--cv-ruler-h) - var(--cv-free-b));
-  overflow: auto;
+  /* A low canvas (a bottom sheet, a phone held sideways) shortens only the explanation: the title and the
+     buttons stay whole and reachable (the card takes no touches – it could not be scrolled). */
+  max-height: max(9.5rem, calc(100% - var(--cv-free-t) - var(--cv-free-b)));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow: hidden;
   box-sizing: border-box;
+}
+.cv-empty > * {
+  flex-shrink: 0;
+}
+.cv-empty > .cv-empty-text {
+  flex-shrink: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.cv-empty > .cv-empty-actions {
+  align-self: stretch;
 }
 .cv-empty .btn {
   pointer-events: auto;

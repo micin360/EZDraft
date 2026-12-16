@@ -354,6 +354,12 @@
   overflow: hidden;
   clip: rect(0 0 0 0);
 }
+/* Beside the editor or the inspector a narrower ruler; a phone narrows it further below (#136 –
+   the phone rule must come later to win). */
+.views.split .cv,
+.bb.has-inspector .cv {
+  --cv-ruler-w: 96px;
+}
 /* „Více ▾“ only on a phone (#136). */
 .cv-hud .cv-more {
   display: none;
@@ -381,10 +387,6 @@
     min-height: 44px;
     min-width: 44px;
   }
-}
-.views.split .cv,
-.bb.has-inspector .cv {
-  --cv-ruler-w: 96px;
 }
 @media (prefers-reduced-motion: reduce) {
   .cv-world,

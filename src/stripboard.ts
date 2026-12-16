@@ -22,7 +22,7 @@ import {
   stripTone,
 } from './schedule';
 import { enableMultiSort } from './multisort';
-import { MenuItem, showContextMenu } from './contextmenu';
+import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { ask } from './fileio';
 
 export interface StripboardHost {
@@ -284,7 +284,7 @@ export class Stripboard {
         addBanner(d, 'lunch');
         this.changed();
       });
-      const more = btn('btn small-btn', '+ Banner ▾', 'Přidat oddělovač');
+      const more = menuButton(btn('btn small-btn', '+ Banner ▾', 'Přidat oddělovač'));
       more.addEventListener('click', () => {
         const r = more.getBoundingClientRect();
         const add = (kind: BannerKind): MenuItem => ({

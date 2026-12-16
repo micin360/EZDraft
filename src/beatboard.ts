@@ -18,7 +18,7 @@ import { SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type SheetSnap
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
-import { MenuItem, showContextMenu } from './contextmenu';
+import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
@@ -533,7 +533,7 @@ export class BeatBoard {
       this.changed();
       this.focusInspector();
     });
-    const tpl = btn('btn', 'Struktura ▾', 'Šablony struktury (tři akty, Save the Cat, Hrdinova cesta, videohra)');
+    const tpl = menuButton(btn('btn', 'Struktura ▾', 'Šablony struktury (tři akty, Save the Cat, Hrdinova cesta, videohra)'));
     tpl.addEventListener('click', () => this.showTemplateMenu(tpl));
     add.append(addBeat, addLaneBtn, addActBtn, tpl);
     t.append(add);
@@ -1620,6 +1620,8 @@ export class BeatBoard {
       actions.append(up, down);
       if (this.data.lanes.length > 1) {
         const del = btn('btn small-btn danger', 'Smazat linku');
+        // With beats it asks where they go (a menu); an empty lane is deleted at once.
+        if (count) menuButton(del);
         del.addEventListener('click', () => {
           const others = this.data.lanes.filter((x) => x.id !== l.id);
           const drop = (moveTo: string | null) => {

@@ -5,6 +5,7 @@ import {
   edgeBottom,
   EDGE_FREE_PX,
   emptyActions,
+  moreItems,
   emptyState,
   sheetAfterDrag,
   sheetAfterKey,
@@ -343,6 +344,13 @@ eq('empty state: no cards / all hidden by the lane filter / some shown', [emptyS
   eq('empty canvas, read-only / locked: no buttons', [st('empty', true), st('empty', false, true)], [[], []]);
   eq('all hidden by the filter: only „show all lanes“ (also read-only), never templates', [st('filtered'), st('filtered', true)], [['all-lanes'], ['all-lanes']]);
   eq('cards shown: nothing', st('none'), []);
+}
+
+// D-100: „Více ▾“ on a phone
+{
+  eq('Více: arrange and help', moreItems({ readOnly: false, locked: false }), [{ id: 'arrange', disabled: false }, { id: 'help', disabled: false }]);
+  eq('Více, locked canvas: arrange greyed', moreItems({ readOnly: false, locked: true }), [{ id: 'arrange', disabled: true }, { id: 'help', disabled: false }]);
+  eq('Více, read-only: only the help', moreItems({ readOnly: true, locked: false }), [{ id: 'help', disabled: false }]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
