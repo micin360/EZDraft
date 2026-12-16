@@ -683,6 +683,9 @@ const access: AccessGate | null =
       })
     : null;
 
+// The project locks between windows (D-071); the Hub reads which projects another window edits (#55).
+const projectLocks = new ProjectLocks(lockApiFrom(window), lockBusFrom());
+
 const store: ProjectStore = new ProjectStore({
   project: () => currentProject(),
   changed: () => {
@@ -753,7 +756,7 @@ const store: ProjectStore = new ProjectStore({
         return (await access.file(await join(dir, file), { auto })).kind === 'same';
       }
     : undefined,
-}, undefined, { locks: new ProjectLocks(lockApiFrom(window), lockBusFrom()) });
+}, undefined, { locks: projectLocks });
 
 // ------------------------------------------------------------------ project edited in another window (D-071)
 
@@ -1079,6 +1082,7 @@ const hub = new ProjectsHub({
   },
   recent: () => recentFiles(),
   newerKeys: () => newerKeys(),
+  editedElsewhere: () => projectLocks.editedElsewhere(),
   forgetRecent: (p) => removeRecent(p),
   isDesktop: () => isTauri(),
   backups: () => backups.list(),
