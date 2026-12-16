@@ -273,6 +273,26 @@ export class ProjectLocks {
   }
 
   /**
+   * The project keys (`drive:<id>`) another window edits now – one query, for the Hub's badges (#55).
+   * Empty without locks or when the query fails (a badge is only a hint; opening checks again).
+   */
+  async editedElsewhere(): Promise<Set<string>> {
+    const out = new Set<string>();
+    if (!this.api || !this.bus) return out;
+    const prefix = lockName.edit('');
+    try {
+      const q = await this.api.query();
+      for (const l of q.held ?? []) {
+        const key = l.name?.startsWith(prefix) ? l.name.slice(prefix.length) : '';
+        if (key && !this.held.has(key)) out.add(key);
+      }
+    } catch {
+      /* unknown: no badges */
+    }
+    return out;
+  }
+
+  /**
    * Runs `fn` under the project's short exclusive lock (waits for it). `waitMs` > 0: waits at most that
    * long, then IoBusy (`fn` not run). Not reentrant: `fn` must never take the same lock or wait for the user.
    */

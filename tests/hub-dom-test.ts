@@ -1,0 +1,270 @@
+// The Hub in a DOM (#125, D-108): the section „Kopie z konfliktů v tomto zařízení“ – a project copy's
+// card (Otevřít jako neuložený / Stáhnout / Zahodit confirmed in the card, „Zpět“ gives the focus back),
+// an image's card (Náhled with aria-expanded), the download in two steps and its link expiring.
+// The real ProjectsHub with a fake host. Also: src/ never imports happy-dom (test-only, D-108).
+import { focused, holdLongTimers, settle, win } from './dom-setup';
+import { resolveObjectURL } from 'node:buffer';
+import 'fake-indexeddb/auto';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import type { CloudController } from '../src/cloud/controller';
+import type { HubHost } from '../src/hub';
+import type { DeleteResult, DeviceCopy } from '../src/local/devicecopies';
+import type { ProjectStore } from '../src/store';
+
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { ANCHOR_MS } = await import('../src/fileio');
+const { ProjectsHub } = await import('../src/hub');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+// ---- happy-dom is for the tests only: nothing in src/ imports it
+{
+  const files: string[] = [];
+  const walk = (d: string) => {
+    for (const f of readdirSync(d)) {
+      const p = join(d, f);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (/\.(ts|js|mjs)$/.test(f)) files.push(p);
+    }
+  };
+  walk(join(process.cwd(), 'src'));
+  eq('src/ is found (the check below never runs on nothing)', files.length > 50, true);
+  eq('no file in src/ imports happy-dom', files.filter((f) => /happy-dom/.test(readFileSync(f, 'utf8'))), []);
+  const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string> };
+  // The shims in dom-setup.ts are for this version: an update has to look at them again.
+  const hd = JSON.parse(readFileSync(join(process.cwd(), 'node_modules', 'happy-dom', 'package.json'), 'utf8')) as { version: string };
+  eq('happy-dom is the version D-108 names (update = review the shims in dom-setup.ts)', [hd.version, pkg.devDependencies?.['happy-dom']], ['21.0.4', '21.0.4']);
+  // Canary: happy-dom itself still rejects an escaped id selector – once it doesn't, drop the shim.
+  // (The document's own querySelector – the shim is on Element only.)
+  let rejects = false;
+  try {
+    (win.document as unknown as Document).querySelector('#dc-ccopy\\:\\~\\:local');
+  } catch {
+    rejects = true;
+  }
+  eq('the querySelector shim is still needed (happy-dom rejects an escaped ~ in #id)', rejects, true);
+  eq('happy-dom only among devDependencies', ['happy-dom' in (pkg.dependencies ?? {}), 'happy-dom' in (pkg.devDependencies ?? {})], [false, true]);
+}
+
+const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const timers = holdLongTimers(5000);
+const AT = Date.parse('2026-12-01T10:00:00.000Z');
+const copy: DeviceCopy = { kind: 'project', title: 'Film', at: AT, size: 2048, owners: null, key: 'ccopy:~:local:abc', updatedAt: 7 };
+const image: DeviceCopy = { kind: 'image', title: 'Film', at: AT, size: 70, owners: null, key: 'cimg:mcImg:h1', updatedAt: 9 };
+// The image first: the copy's card is then not the section's first (the focus is looked up by its card).
+let kept: DeviceCopy[] = [image, copy];
+const contents: Record<string, string> = { [copy.key]: '{"blocks":[]}', [image.key]: PNG };
+const calls: string[] = [];
+
+const cloud = {
+  configured: false,
+  user: null,
+  hasDrive: false,
+  subscribe: () => () => undefined,
+  signInInteractive: async () => undefined,
+  listShared: async () => [],
+  listRescued: async () => [],
+  discardRescued: async () => undefined,
+} as unknown as CloudController;
+const store = { listLocal: async () => [] } as unknown as ProjectStore;
+const none = async () => null;
+let currentProject: { name: string; where: string } | null = null;
+let continued = 0;
+let deleteResult: DeleteResult = 'deleted';
+let deleteGate: Promise<void> | null = null;
+const host: HubHost = {
+  cloud,
+  store,
+  current: () => currentProject,
+  continueCurrent: () => void continued++,
+  openSettings: () => undefined,
+  newProject: async () => undefined,
+  openFile: async () => undefined,
+  openLocal: async () => undefined,
+  openDrive: async () => undefined,
+  openShared: async () => undefined,
+  trashDrive: async () => false,
+  openRecent: async () => undefined,
+  recent: () => [],
+  forgetRecent: () => undefined,
+  isDesktop: () => false,
+  backups: async () => [],
+  restoreBackup: none,
+  downloadBackup: async () => 'no',
+  discardBackup: async () => 'changed',
+  openRescued: none,
+  unsentDamaged: async () => [],
+  openUnsent: none,
+  downloadUnsent: async () => 'no',
+  discardUnsent: none,
+  droppedVersions: async () => [],
+  openDropped: none,
+  downloadDropped: async () => 'no',
+  deleteDropped: async () => false,
+  deviceCopies: async () => kept,
+  readDeviceCopy: async (key) => contents[key] ?? null,
+  openDeviceCopy: async (key) => {
+    calls.push(`open ${key}`);
+    return 'Kopie je otevřená jako neuložený projekt.';
+  },
+  deleteDeviceCopy: async (key, at): Promise<DeleteResult> => {
+    calls.push(`delete ${key} ${at}`);
+    if (deleteGate) await deleteGate;
+    if (deleteResult === 'deleted') kept = kept.filter((d) => d.key !== key);
+    return deleteResult;
+  },
+};
+
+const hub = new ProjectsHub(host);
+await hub.show();
+await settle();
+const section = () => document.querySelector<HTMLElement>('section.hub-recovery[aria-labelledby="hub-dcopy-h"]');
+const card = (d: DeviceCopy) => document.getElementById(`dc-${d.key}`)?.closest<HTMLElement>('.hub-backup') ?? null;
+const texts = (el: Element | null, sel: string) => [...(el?.querySelectorAll<HTMLElement>(sel) ?? [])].map((b) => b.textContent!.trim());
+
+// ---- the section and its cards
+{
+  eq('the section is shown, with its heading', section()?.querySelector('h2')?.textContent, 'Kopie z konfliktů v tomto zařízení');
+  eq('… on the web it warns that the browser may delete the data', /Safari po 7 dnech/.test(section()?.textContent ?? ''), true);
+  eq('a card per kept version', texts(section(), '.hub-backup .hub-title'), ['Film', 'Film']);
+  eq('project copy: its actions', texts(card(copy), '.hub-backup-actions .btn'), ['Otevřít jako neuložený', 'Stáhnout', 'Zahodit']);
+  eq('… labelled with what and which project', [...card(copy)!.querySelectorAll('.hub-backup-actions .btn')].map((b) => b.getAttribute('aria-label')), ['Otevřít kopii jako neuložený projekt: Film', 'Stáhnout: kopie projektu – Film', 'Zahodit: kopie projektu – Film']);
+  eq('image: Náhled first, collapsed', [texts(card(image), '.hub-backup-actions .btn'), card(image)!.querySelector('.btn.primary')?.getAttribute('aria-expanded')], [['Náhled', 'Stáhnout', 'Zahodit'], 'false']);
+}
+
+// ---- Náhled: shown on demand, aria-expanded says so
+{
+  const b = card(image)!.querySelector<HTMLButtonElement>('.btn.primary')!;
+  b.click();
+  await settle();
+  const img = card(image)!.querySelector<HTMLImageElement>('.hub-dthumb');
+  eq('preview: the image shown, aria-expanded true', [img?.getAttribute('src') === PNG, img?.alt, b.getAttribute('aria-expanded')], [true, 'druhá verze obrázku – Film', 'true']);
+  b.click();
+  await settle();
+  eq('preview again: hidden, aria-expanded false', [card(image)!.querySelector('.hub-dthumb'), b.getAttribute('aria-expanded')], [null, 'false']);
+}
+
+// ---- Stáhnout in two steps; the link expires
+{
+  const c = card(copy)!;
+  const b = [...c.querySelectorAll<HTMLButtonElement>('.hub-backup-actions .btn')].find((x) => x.textContent === 'Stáhnout')!;
+  b.click();
+  await settle();
+  const a = c.querySelector<HTMLAnchorElement>('.hub-backup-actions a');
+  eq('download step 1: a link „Uložit soubor“ in place of the button', [a?.textContent, a?.getAttribute('download'), texts(c, '.hub-backup-actions .btn')], ['Uložit soubor (13 B)', 'Film.aidraft.json', ['Otevřít jako neuložený', 'Uložit soubor (13 B)', 'Zahodit']]);
+  eq('… the file is the kept copy', await resolveObjectURL(a!.href)?.text(), '{"blocks":[]}');
+  eq('… the link has the focus, said in the card', [focused().startsWith('a.btn "Uložit soubor'), c.querySelector('.hub-dl-msg')?.textContent], [true, 'Soubor je připravený. Klikněte na Uložit soubor.']);
+  eq('… it expires after ANCHOR_MS', timers.held().includes(ANCHOR_MS), true);
+  timers.runHeld();
+  eq('expired: the button is back and focused, said', [c.querySelector('.hub-backup-actions a'), focused(), c.querySelector('.hub-dl-msg')?.textContent], [null, 'button.btn "Stáhnout"', 'Odkaz na soubor vypršel – připravte ho znovu tlačítkem Stáhnout.']);
+  // Expiring while the focus is elsewhere: the button comes back, the focus stays where it is.
+  b.click();
+  await settle();
+  const other = c.querySelector<HTMLButtonElement>('.hub-discard')!;
+  other.focus();
+  timers.runHeld();
+  eq('expired with the focus elsewhere: the button back, the focus not taken', [!!c.querySelector('.hub-backup-actions a'), c.contains(b), focused()], [false, true, 'button.btn.hub-discard "Zahodit"']);
+}
+
+// ---- Otevřít jako neuložený: the host's message stays in the card
+{
+  card(copy)!.querySelector<HTMLButtonElement>('.btn.primary')!.click();
+  await settle();
+  eq('open: asked for that copy', calls.filter((x) => x.startsWith('open')), [`open ${copy.key}`]);
+  eq('… its message in the card, the card’s first action focused', [card(copy)?.querySelector('[role="alert"]')?.textContent, focused()], ['Kopie je otevřená jako neuložený projekt.', 'button.btn.primary "Otevřít jako neuložený"']);
+}
+
+// ---- Zahodit: asked in the card, „Zpět“ (the safe choice) focused; Zpět gives the focus back
+{
+  const disc = () => card(copy)!.querySelector<HTMLButtonElement>('.hub-backup-actions .hub-discard')!;
+  disc().click();
+  const ask = card(copy)!.querySelector<HTMLElement>('.hub-backup-confirm');
+  eq('discard: the question replaces the buttons', [!!ask, ask?.getAttribute('role'), texts(ask, '.btn'), card(copy)!.querySelector('.hub-backup-actions:not(.hub-backup-confirm)')], [true, 'group', ['Zahodit', 'Zpět'], null]);
+  eq('… says what is lost', /Zahodit kopii projektu „Film“ z tohoto zařízení\? Uvolní se 2 kB\./.test(ask?.querySelector('.hub-confirm-text')?.textContent ?? ''), true);
+  eq('… „Zpět“ focused', focused(), 'button.btn "Zpět"');
+  [...ask!.querySelectorAll<HTMLButtonElement>('.btn')].find((x) => x.textContent === 'Zpět')!.click();
+  eq('Zpět: the buttons back, „Zahodit“ focused, nothing deleted', [!!card(copy)!.querySelector('.hub-backup-confirm'), focused(), calls.filter((x) => x.startsWith('delete'))], [false, 'button.btn.hub-discard "Zahodit"', []]);
+  // Escape in the question = Zpět
+  disc().click();
+  card(copy)!.querySelector('.hub-backup-confirm')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  eq('Escape in the question = Zpět', [!!card(copy)!.querySelector('.hub-backup-confirm'), focused()], [false, 'button.btn.hub-discard "Zahodit"']);
+  // Confirmed: only the version shown is deleted; the card goes, its message above the lists, focused
+  disc().click();
+  [...card(copy)!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm .btn')].find((x) => x.textContent === 'Zahodit')!.click();
+  await settle();
+  eq('confirmed: the version shown deleted (its updatedAt)', calls.filter((x) => x.startsWith('delete')), [`delete ${copy.key} 7`]);
+  const note = document.getElementById('hub-recovery-note');
+  eq('… the card gone, the result above the lists, focused', [card(copy), note?.textContent, note?.getAttribute('role'), document.activeElement === note], [null, 'Zahozeno: kopie projektu – Film.', 'status', true]);
+  eq('… the image card stays', texts(section(), '.hub-backup .hub-title'), ['Film']);
+}
+
+// ---- Náhled of a version that is gone / not an image: said in the card, never an empty image
+{
+  const prev = () => card(image)!.querySelector<HTMLButtonElement>('.btn.primary')!;
+  const saved = contents[image.key];
+  delete contents[image.key];
+  prev().click();
+  await settle();
+  const miss = card(image)!.querySelector('.hub-dthumb-missing');
+  eq('preview of a version that is gone: said (role status), no image, expanded', [miss?.textContent, miss?.getAttribute('role'), card(image)!.querySelector('.hub-dthumb'), prev().getAttribute('aria-expanded')], ['Uložená verze už tu není.', 'status', null, 'true']);
+  prev().click();
+  contents[image.key] = 'data:image/svg+xml;base64,PHN2Zy8+';
+  prev().click();
+  await settle();
+  eq('preview of something that is not a raster image (SVG): not shown, said', [card(image)!.querySelector('.hub-dthumb-missing')?.textContent, card(image)!.querySelector('.hub-dthumb')], ['Obrázek nejde zobrazit (není to podporovaný obrázek).', null]);
+  prev().click();
+  contents[image.key] = saved;
+}
+
+// ---- Escape in the question with a project open: only „Zpět“, never back to the project
+{
+  currentProject = { name: 'Film', where: 'local' };
+  card(image)!.querySelector<HTMLButtonElement>('.hub-discard')!.click();
+  card(image)!.querySelector('.hub-backup-confirm')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  eq('Escape in the question (project open): the question closed, the Hub stays', [!!card(image)!.querySelector('.hub-backup-confirm'), continued, focused()], [false, 0, 'button.btn.hub-discard "Zahodit"']);
+  // The same key elsewhere in the Hub goes back to the project (so the check above can fail).
+  card(image)!.querySelector('.hub-discard')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  eq('… Escape elsewhere in the Hub goes back to the open project', continued, 1);
+  currentProject = null;
+}
+
+// ---- Zahodit that removes nothing (changed meanwhile): the card stays with why
+{
+  deleteResult = 'changed';
+  card(image)!.querySelector<HTMLButtonElement>('.hub-discard')!.click();
+  [...card(image)!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm .btn')].find((x) => x.textContent === 'Zahodit')!.click();
+  await settle();
+  eq('discard refused (changed): the card stays, its message in the card', [!!card(image), card(image)?.querySelector('[role="alert"]')?.textContent], [true, 'Uložená verze se mezitím změnila – nic se nesmazalo.']);
+  eq('… the card’s first action focused', focused(), 'button.btn.primary "Náhled"');
+  deleteResult = 'deleted';
+}
+
+// ---- a double click while the deletion runs deletes once
+{
+  let release!: () => void;
+  deleteGate = new Promise((r) => (release = r));
+  const before = calls.filter((x) => x.startsWith('delete')).length;
+  card(image)!.querySelector<HTMLButtonElement>('.hub-discard')!.click();
+  const yes = [...card(image)!.querySelectorAll<HTMLButtonElement>('.hub-backup-confirm .btn')].find((x) => x.textContent === 'Zahodit')!;
+  yes.click();
+  yes.click();
+  await settle();
+  eq('while it runs: the card’s buttons disabled', [...card(image)!.querySelectorAll<HTMLButtonElement>('.btn')].every((b) => b.disabled), true);
+  release();
+  deleteGate = null;
+  await settle();
+  eq('double click: deleted once', calls.filter((x) => x.startsWith('delete')).length - before, 1);
+  eq('… the section gone with its last card', section(), null);
+}
+
+// ---- no request leaves a DOM test (the window's fetch refuses unless a suite fakes it)
+eq('window.fetch refuses the network', await (win as unknown as Window).fetch('https://example.invalid/').then(() => 'sent', () => 'refused'), 'refused');
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
