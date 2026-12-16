@@ -55,7 +55,10 @@
   --cv-free-b: calc(var(--cv-sheet-h, 0px) + var(--cv-hud-h, 54px) + 24px);
   left: calc(var(--cv-ruler-w) + (100% - var(--cv-ruler-w)) / 2);
   --cv-free-t: calc(var(--cv-ruler-h) + var(--cv-lock-h, 0px));
-  top: calc(var(--cv-free-t) + (100% - var(--cv-free-t) - var(--cv-free-b)) / 2);
+  /* The least height that keeps the title and the buttons (side by side; stacked on a phone). */
+  --cv-empty-min: 108px;
+  /* Never above the canvas: on a very low one the card starts at the top of the free area. */
+  top: max(calc(var(--cv-free-t) + var(--cv-empty-min) / 2), calc(var(--cv-free-t) + (100% - var(--cv-free-t) - var(--cv-free-b)) / 2));
   transform: translate(-50%, -50%);
   pointer-events: none;
   padding: 16px 20px;
@@ -63,7 +66,7 @@
   width: min(380px, calc(100% - var(--cv-ruler-w) - 24px));
   /* A low canvas (a bottom sheet, a phone held sideways) shortens only the explanation: the title and the
      buttons stay whole and reachable (the card takes no touches – it could not be scrolled). */
-  max-height: max(9.5rem, calc(100% - var(--cv-free-t) - var(--cv-free-b)));
+  max-height: max(var(--cv-empty-min), calc(100% - var(--cv-free-t) - var(--cv-free-b)));
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -101,6 +104,9 @@
   gap: 8px;
 }
 @media (max-width: 480px) {
+  .cv-empty {
+    --cv-empty-min: 160px;
+  }
   .cv-empty-actions {
     flex-direction: column;
     align-items: stretch;
