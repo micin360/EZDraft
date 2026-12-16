@@ -1393,6 +1393,7 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const want = 'Nové domů jde.\nPetr pak spí. Jana spí. Pak odejde.';
   eq('#143: a line break typed on one side, a space on the other: kept (both orders)', [mergeText(b, x, y), mergeText(b, y, x)], [{ text: want, conflict: false }, { text: want, conflict: false }]);
   eq('#143: only white space changed on both: the line break wins, the same both ways', [mergeText('A B C', 'A  B C', 'A\nB C').text, mergeText('A B C', 'A\nB C', 'A  B C').text], ['A\nB C', 'A\nB C']);
+  eq('#143: spaces only, no line break: the wider space kept, the same both ways', [mergeText('A B C', 'A  B C', 'A   B C').text, mergeText('A B C', 'A   B C', 'A  B C').text], ['A   B C', 'A   B C']);
   eq('#143: different words still a conflict', mergeText('Jde.', 'Jde domů.', 'Jde\nven.').conflict, true);
 }
 
