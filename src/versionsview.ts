@@ -22,7 +22,7 @@ export interface VersionsHost {
   importFile(): Promise<string | null>;
   /** A version's project JSON (null = gone). */
   read(key: string): Promise<string | null>;
-  /** Opens a version as a new unsaved project; why not, or null. */
+  /** Opens a version as a new unsaved project; why not, '' (the user kept the open project), or null (opened). */
   restore(v: VersionEntry, content: string): Promise<string | null>;
   rename(v: VersionEntry, name: string): Promise<ChangeResult>;
   remove(v: VersionEntry): Promise<ChangeResult>;
@@ -81,7 +81,7 @@ export function summaryText(d: VersionDiff): string {
   if (d.rough) return `Verze se liší příliš (${d.scenes.length} scén) – níže jsou jen scény, ve kterých je rozdíl.`;
   if (!d.scenes.length) return 'Scénář je stejný jako v této verzi.';
   const parts = [d.changed && `změněno ${d.changed}`, d.added && `přidáno ${d.added}`, d.deleted && `smazáno ${d.deleted}`, d.moved && `přesunuto ${d.moved}`].filter(Boolean);
-  return `Od této verze: ${parts.join(', ')} (prvky scénáře ve ${d.scenes.length} ${d.scenes.length === 1 ? 'scéně' : 'scénách'}).`;
+  return `Od této verze: ${parts.join(', ')} · scén se změnou: ${d.scenes.length}.`;
 }
 
 export class VersionsDialog {
@@ -327,8 +327,8 @@ export class VersionsDialog {
     const content = await this.host.read(v.key);
     if (content === null) return this.say('Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.');
     const why = await this.host.restore(v, content);
-    if (why) this.say(why);
-    else this.el.close();
+    if (why === null) this.el.close();
+    else if (why) this.say(why);
   }
 
   private async rename(v: VersionEntry) {

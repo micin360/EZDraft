@@ -99,7 +99,7 @@ eq('selected is pressed', $$('.ver-item')[0].getAttribute('aria-pressed'), 'true
 eq('detail actions', $$('.ver-actions button').map((b) => b.textContent), ['Porovnat s aktuálním', 'Obnovit jako nový projekt', 'Stáhnout', 'Ponechat…', 'Smazat…']);
 btn('Porovnat s aktuálním')!.click();
 await settle(30);
-eq('summary in the status', status(), 'Od této verze: změněno 1, smazáno 1 (prvky scénáře ve 2 scénách).');
+eq('summary in the status', status(), 'Od této verze: změněno 1, smazáno 1 · scén se změnou: 2.');
 eq('scenes listed', $$('.ver-scene-head').map((h) => h.textContent), ['INT. KUCHYŇ - DEN', 'EXT. ZAHRADA - NOC']);
 eq('inserted word marked', $$('.ver-text ins').map((e) => e.textContent), [' polévku']);
 eq('deleted element struck through', $$('.ver-change.del .ver-text').map((e) => e.textContent), ['Tma.']);

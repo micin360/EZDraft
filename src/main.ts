@@ -1580,6 +1580,11 @@ function currentProject(): Project {
 
 function loadProject(p: Project) {
   versionClock.reset();
+  // A version on opening – also the project restored at start (if it differs from the last one), once
+  // it is shown and bound to its location (#176).
+  window.setTimeout(() => {
+    if (state.project === p) void keepAutoVersion('open');
+  }, 3000);
   // Before any edit: an own shared project loaded without the canvas gets the mark (D-060 (1)).
   cloud.noteLoaded(p);
   writer.projectLoaded();
@@ -1694,11 +1699,6 @@ function afterOpen() {
   // Conflict copies another device made that this one doesn't know yet (taken over without a merge
   // shown here): told once (#29).
   void store.announceCopies(state.project);
-  // A version on opening (if it differs from the last one), once the project is shown (#176).
-  const opened = state.project;
-  window.setTimeout(() => {
-    if (state.project === opened) void keepAutoVersion('open');
-  }, 3000);
 }
 
 // ------------------------------------------------------------------ versions (#176, D-121)
@@ -1805,7 +1805,10 @@ const versionsDialog = new VersionsDialog({
     }
     // A new project: never bound to the sharing it came from.
     delete p.share;
-    return openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80));
+    const before = state.project;
+    const why = await openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80));
+    // Not switched (the user kept the open project): '' – the dialog stays.
+    return why ?? (state.project === before ? '' : null);
   },
   rename: (v, name) => nameVersion(v.key, v.updatedAt, name, currentAccount()),
   remove: (v) => deleteVersion(v.key, v.updatedAt, currentAccount()),
