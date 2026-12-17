@@ -20,7 +20,7 @@ import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
-import { relatedMenu, revealItems, revealMenu } from './navigate';
+import { relatedMenu, revealItems, revealMenu, showFound } from './navigate';
 import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
@@ -2673,6 +2673,19 @@ export class BeatBoard {
     this.followScene(sceneId);
   }
 
+  /**
+   * Shows a story line asked for from another window (#193, D-132): on the timeline (the canvas and the
+   * acts have no lines), in sight, selected (its inspector) and its name focused.
+   */
+  showLine(id: string) {
+    if (!this.lane(id)) return;
+    if (this.laneFilter && this.laneFilter !== id) this.laneFilter = '';
+    if (this.mode !== 'timeline') this.setMode('timeline');
+    this.select({ kind: 'lane', id });
+    const head = this.host.querySelector<HTMLElement>(`[data-lane-head="${CSS.escape(id)}"]`);
+    if (head) showFound(head);
+  }
+
   /** Selects a card (its view stays; the canvas brings it into view). */
   private jumpToBeat(id: string) {
     const b = this.beat(id);
@@ -3207,6 +3220,8 @@ export class BeatBoard {
       this.laneFilter === id
         ? { label: 'Zobrazit všechny linky', action: () => this.setLaneFilter('') }
         : { label: 'Zobrazit jen tuto linku', action: () => this.setLaneFilter(id) },
+      // The line on the Nástěnka, its scenes and its cards (#193).
+      ...revealMenu({ kind: 'line', id }, ['beats']),
       { separator: true, label: '' },
       { label: 'Posunout výš', disabled: ro || i === 0, action: () => this.moveLane(id, -1) },
       { label: 'Posunout níž', disabled: ro || i === this.data.lanes.length - 1, action: () => this.moveLane(id, 1) },

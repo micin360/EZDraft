@@ -444,5 +444,11 @@ eq('scrollEdges: start, middle, end, nothing to scroll', [scrollEdges(0, 300, 60
   eq('applyFromPanel: the meta exactly, in the step (replaceBlocks exactMeta), no setMeta before it', [/editor\.replaceBlocks\(p\.blocks, focus, true\)/.test(body), /editor\.setMeta\(/.test(body)], [true, false]);
 }
 
+// #193: a story line shown from another window – the Beat Board's lane, the Nástěnka's legend, gone said.
+{
+  const main = readProjectFile('src/main.ts');
+  eq('revealIn handles a line: gone check, Beat Board showLine, Nástěnka revealLine by its scene key, its related', [/t\.kind === 'line' \? !state\.project\.beatBoard\.lanes\.some\(\(l\) => l\.id === t\.id\)/.test(main), /else if \(t\.kind === 'line'\) beatBoard\.showLine\(t\.id\);/.test(main), /board\.revealLine\(sceneKey\(lane\)\)/.test(main), /if \(t\.kind === 'line'\) return lineRelated\(/.test(main), /lineMenu: \(key\) =>/.test(main)], [true, true, true, true, true]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

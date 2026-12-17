@@ -66,7 +66,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
-import { beatRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
+import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { promptText } from './promptdialog';
 
@@ -282,6 +282,12 @@ const board = new Board($('#board-view'), {
       items.map((it) => (it.action ? { ...it, action: () => done((it.action!(), !state.project.beatBoard.lanes.some((l) => l.id === lane.id))) } : it)),
       { opener: anchor },
     );
+  },
+  // A line's menu in the legend (#193): the line on the Beat Board, its scenes and cards (the legend's id
+  // is the line's scene key).
+  lineMenu: (key) => {
+    const lane = laneOf(state.project.beatBoard.lanes, key);
+    return lane ? revealMenu({ kind: 'line', id: lane.id }, ['board']) : [];
   },
   setPlotLineColor: (id, color) => {
     if (refused()) return;
@@ -2587,9 +2593,10 @@ async function revealIn(t: RevealTarget, place: View) {
     t.kind === 'scene' ? !state.scenes.some((s) => s.id === t.id)
     : t.kind === 'beat' ? !state.project.beatBoard.beats.some((b) => b.id === t.id)
     : t.kind === 'day' ? !state.project.schedule.days.some((d) => d.id === t.id)
+    : t.kind === 'line' ? !state.project.beatBoard.lanes.some((l) => l.id === t.id)
     : !state.project.bible.entities.some((e) => e.id === t.id);
   if (gone) {
-    const what: Record<RevealTarget['kind'], string> = { scene: 'Tato scéna už ve scénáři není.', beat: 'Tato kartička už na Beat Boardu není.', day: 'Tento natáčecí den už v plánu není.', entity: 'Tato položka už v Bibli není.' };
+    const what: Record<RevealTarget['kind'], string> = { scene: 'Tato scéna už ve scénáři není.', beat: 'Tato kartička už na Beat Boardu není.', day: 'Tento natáčecí den už v plánu není.', entity: 'Tato položka už v Bibli není.', line: 'Tato linka už neexistuje.' };
     void notify(what[t.kind]);
     return;
   }
@@ -2599,13 +2606,19 @@ async function revealIn(t: RevealTarget, place: View) {
     focusSceneEnd(t.id);
   } else if (place === 'board') {
     if (state.view !== 'board') showView('board');
-    requestAnimationFrame(() => board.revealScene(t.id));
+    // A line: its name in the legend (the legend's id is the line's scene key).
+    requestAnimationFrame(() => {
+      const lane = t.kind === 'line' ? state.project.beatBoard.lanes.find((l) => l.id === t.id) : undefined;
+      if (lane) board.revealLine(sceneKey(lane));
+      else board.revealScene(t.id);
+    });
   } else if (place === 'schedule') {
     if (state.view !== 'schedule') showView('schedule');
     requestAnimationFrame(() => (t.kind === 'day' ? stripboard.revealDays([t.id, ...(t.more ?? [])]) : stripboard.revealScene(t.id)));
   } else if (place === 'beats') {
     if (state.view !== 'beats') showView('beats');
     if (t.kind === 'scene') beatBoard.showScene(t.id);
+    else if (t.kind === 'line') beatBoard.showLine(t.id);
     else beatBoard.revealBeat(t.id);
   } else if (place === 'bible') {
     if (state.view !== 'bible') showView('bible');
@@ -2621,6 +2634,7 @@ setRelated((t) => {
     const s = state.scenes.find((x) => x.id === t.id);
     return s ? sceneRelated(p.beatBoard, p.bible, s) : [];
   }
+  if (t.kind === 'line') return lineRelated(p.beatBoard, state.scenes, t.id);
   if (t.kind === 'beat') {
     const b = p.beatBoard.beats.find((x) => x.id === t.id);
     return b ? beatRelated(p.beatBoard, p.bible, state.scenes, b) : [];

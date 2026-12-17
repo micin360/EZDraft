@@ -1,7 +1,7 @@
 import { SceneInfo } from './scenes';
 import { PlotLine } from './types';
 import { enableSortable, isSorting } from './sortable';
-import { showContextMenu } from './contextmenu';
+import { showContextMenu, type MenuItem } from './contextmenu';
 import { revealMenu, showFound } from './navigate';
 import { icon } from './icons';
 import { openColorPop } from './colorpop';
@@ -29,6 +29,8 @@ export interface BoardEvents {
   removePlotLine(id: string, anchor: HTMLElement): void;
   /** Changes the colour of a plot line (the scenes pick it up through their colour id). */
   setPlotLineColor(id: string, color: string): void;
+  /** A line's menu items beyond the legend's own (where else to show it, #193); none = no menu. */
+  lineMenu?(id: string): MenuItem[];
   remove(index: number): void;
 }
 
@@ -127,6 +129,23 @@ export class Board {
       if (!t.dataset.plot) return;
       this.ev.renamePlotLine(t.dataset.plot, t.value);
       this.shownSig = boardSig(this.scenes, this.plot); // the line's name, as typed, is shown already
+    });
+
+    // A line's menu (right click, the menu key): where else it is shown, its scenes and cards (#193).
+    // Shift + right click: the browser's own menu (spelling of the name), as in the script (D-129).
+    this.legend.addEventListener('contextmenu', (e) => {
+      if (e.shiftKey) return;
+      const item = (e.target as HTMLElement).closest<HTMLElement>('.legend-item');
+      const id = item?.querySelector<HTMLElement>('[data-plot]')?.dataset.plot;
+      const items = id ? (this.ev.lineMenu?.(id) ?? []) : [];
+      if (!item || !items.length) return;
+      e.preventDefault();
+      const name = item.querySelector('input')?.value || 'Linka';
+      const r = item.getBoundingClientRect();
+      // The menu key gives no pointer position: under the line then.
+      const x = e.clientX || r.left;
+      const y = e.clientY || r.bottom + 4;
+      showContextMenu(x, y, items, { label: `Linka ${name}`, fallbackFocus: item.querySelector('input') ?? undefined });
     });
 
     this.legend.addEventListener('click', (e) => {
@@ -252,6 +271,12 @@ export class Board {
     if (!input) return;
     input.focus();
     input.select();
+  }
+
+  /** Shows a story line's name in the legend (from another window, #193) – `id` = its key as in the legend. */
+  revealLine(id: string) {
+    const input = this.legend.querySelector<HTMLInputElement>(`input[data-plot="${CSS.escape(id)}"]`);
+    if (input) showFound(input);
   }
 
   /** Brings a scene's card into view and highlights it (from another window, #193). */

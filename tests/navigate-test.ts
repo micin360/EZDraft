@@ -1,5 +1,5 @@
 // "Ukázat v …" between workspaces (#193): places per target, the menu items, the one registered revealer.
-import { beatRelated, canReveal, FLASH_MS, flash, placeLabel, PLACES, RELATED_MAX, relatedMenu, reveal, revealItems, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from '../src/navigate';
+import { beatRelated, canReveal, lineRelated, FLASH_MS, flash, placeLabel, PLACES, RELATED_MAX, relatedMenu, reveal, revealItems, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from '../src/navigate';
 import { emptyBoard, newProject } from '../src/types';
 import { newBeat } from '../src/story';
 import { link, newEntity } from '../src/bible';
@@ -131,6 +131,32 @@ const scene: RevealTarget = { kind: 'scene', id: 's1' };
   eq('menu: an empty group is not shown', revealMenu({ kind: 'scene', id: 's1' }, ['board', 'editor']).map((x) => x.label), ['Ukázat v']);
   setRelated(null);
   setRevealer(null);
+}
+
+// A story line (#193, D-132): on the Nástěnka (legend) and the Beat Board; its scenes and its cards.
+{
+  const line: RevealTarget = { kind: 'line', id: 'lane2' };
+  eq('a line: the Nástěnka and the Beat Board', [PLACES.line, canReveal(line, 'editor')], [['board', 'beats'], false]);
+  eq('a line\'s menu on the Beat Board: „Ukázat v ▸ Nástěnka“', labels(revealMenu(line, ['beats'])[0].submenu ?? []), ['Nástěnka']);
+  const p = newProject([
+    { id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN', color: 'a' },
+    { id: 's2', type: 'scene', text: 'EXT. NÁBŘEŽÍ - NOC', color: 'b' },
+    { id: 's3', type: 'scene', text: '', color: 'lane2' },
+    { id: 's4', type: 'scene', text: 'INT. BYT - NOC' },
+  ]);
+  const b = p.beatBoard;
+  newBeat(b, 'lane2', 8, { title: 'Druhá' });
+  newBeat(b, 'lane2', 2, { title: '' });
+  newBeat(b, 'lane1', 1, { title: 'Jinde' });
+  const scenes = getScenes(p.blocks, undefined, b.lanes);
+  const g = lineRelated(b, scenes, 'lane2');
+  eq('a line\'s scenes (by alias or id, script order) and cards (story order)', g.map((x) => [x.label, x.items.map((i) => [i.label, i.target.kind, i.place])]), [
+    ['Scény v lince', [['2. EXT. NÁBŘEŽÍ - NOC', 'scene', 'editor'], ['3. (scéna bez záhlaví)', 'scene', 'editor']]],
+    ['Kartičky v lince', [['Bez názvu', 'beat', 'beats'], ['Druhá', 'beat', 'beats']]],
+  ]);
+  eq('one of each: singular labels; none = empty groups', [lineRelated(b, scenes, 'lane1').map((x) => x.label), lineRelated(b, scenes, 'lane3').map((x) => x.items.length)], [['Scéna v lince', 'Kartička v lince'], [0, 0]]);
+  for (let i = 0; i < RELATED_MAX + 3; i++) newBeat(b, 'lane3', i);
+  eq('at most RELATED_MAX cards', lineRelated(b, scenes, 'lane3')[1].items.length, RELATED_MAX);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
