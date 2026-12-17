@@ -49,6 +49,8 @@ type DFile = { content: string; version: number; uploads: { by: string; content:
 const drive = new Map<string, DFile>();
 let driveOffline = false;
 let uploadGate: Promise<void> | null = null;
+/** Called when an upload starts (test-only: a step waits for the delivery to be in the middle, not for a fixed time). */
+let atUpload: (() => void) | null = null;
 /** The upload ends like gfetch after its deadline (D-082) – test-only. */
 let uploadTimesOut = false;
 /** Reading Drive's content waits for it (test-only: an opening runs in the middle of a delivery). */
@@ -60,6 +62,7 @@ const io = (by: string): DriveIO => ({
     return drive.get(id)!.content;
   },
   upload: async (id, content) => {
+    atUpload?.();
     if (uploadGate) await uploadGate;
     if (uploadTimesOut) throw new Error('Google Disk neodpověděl do 60 s – zkusí se to znovu.');
     const f = drive.get(id)!;
@@ -751,8 +754,11 @@ onDrive('dA', proj('Začátek.'));
   const Z5 = win('Z5');
   let open!: () => void;
   uploadGate = new Promise<void>((r) => (open = r));
+  const atGate = new Promise<void>((r) => (atUpload = r));
   const delivering = deliver(Y5, 'dO5');
-  await wait(10);
+  // The delivery is at the upload (holding its lock) – waited for, not a fixed 10 ms (flaky under load).
+  await Promise.race([atGate, wait(5_000)]);
+  atUpload = null;
   const opening = openIn(Z5, 'dO5');
   await wait(10);
   // P2: a third window's delivery doesn't wait behind it (busy -> tried later)

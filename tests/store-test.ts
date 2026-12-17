@@ -3525,8 +3525,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     newer.rev = { updatedAt: Date.now() + 60_000, version: 99 };
     await putDoc({ key: `base:local:${path}`, content: JSON.stringify(newer), version: 'jinde' });
     const r = await A.store.replaceDamaged(asked[0]);
-    await wait(0);
-    await wait(0);
+    // The message follows the device's list of known copies (IndexedDB, not awaited by replaceDamaged):
+    // waited for, bounded – never a fixed number of timer ticks (flaky under load).
+    for (let i = 0; i < 200 && !A.notices.length; i++) await wait(5);
     eq('#29 replace: merged (the other instance\'s block in), the copy named in the message', [r.kind, n(files.get(path), 'Jiná instance.'), A.notices.length, /„Poskozeny29 \(konflikt\)“/.test(A.notices[0] ?? '')], ['replaced', 1, 1, true]);
   }
   {
@@ -3827,8 +3828,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     B.shown = JSON.parse(JSON.stringify(other)) as Project;
     type(B, 'Od B.');
     await B.store.save();
-    await wait(0);
-    await wait(0);
+    // The message follows the list of known copies (IndexedDB): waited for, bounded (as #29 replace).
+    for (let i = 0; i < 200 && !B.notices.length; i++) await wait(5);
     const tB = B.notices[0] ?? '';
     eq('#29 local: the other device is told – the copy named, where it is, never "nothing lost"', [B.notices.length, /„Baze29 \(konflikt\)“/.test(tB), /v zařízení, kde vznikla/.test(tB), /nic se neztratilo/i.test(tB), n(files.get(path), 'Od B.'), recs(files.get(path)).length], [1, true, true, false, 1, 1]);
   }
@@ -3921,11 +3922,14 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let onDrive = D0;
   let ver = 1;
   const uploads: string[] = [];
+  /** File ids uploaded, in order (the fake Drive is one file for all ids: a stray upload is visible). */
+  const upIds: string[] = [];
   const io = {
     version: async () => String(ver),
     read: async () => onDrive,
     upload: async (_id: string, c: string) => {
       if (!connectivity.online) throw new Error('offline');
+      upIds.push(_id);
       onDrive = c;
       ver++;
       uploads.push(c);
@@ -4030,6 +4034,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   offB();
   eq("D-080 legacy: … and doesn't count it as its own", stB.pending, 0);
   // Nobody owns the earlier data: the account that delivers the earlier item takes it over – exactly one.
+  // Nobody signed in meanwhile: an outbox pass running in the background (it may take H over for uB)
+  // stops at the account check and never uploads H into the test's one shared Drive file.
+  setAcc(null);
   localStorage.setItem('aidraft.cloud.legacyUid', '');
   const { driveAcc } = await import('../src/store');
   const [ra, rb] = await Promise.all([driveAcc(H, 'uA'), driveAcc(H, 'uB')]);
@@ -4054,9 +4061,10 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     return {};
   };
   setAcc('uA');
+  const upJ0 = upIds.length;
   for (let i = 0; i < 6 && (await qdb.sync_queue.where('key').equals(J).count()); i++) await syncQueue.flush();
   io.copy = copy0;
-  eq("D-080 legacy: A's snapshot of the previous version merged against the earlier base – both changes, no copy", [texts(onDrive).includes('Změna kolegy na Disku.'), texts(onDrive).includes('Moje změna z dřívější verze.'), copies], [true, true, 0]);
+  eq("D-080 legacy: A's snapshot of the previous version merged against the earlier base – both changes, no copy", [texts(onDrive).includes('Změna kolegy na Disku.'), texts(onDrive).includes('Moje změna z dřívější verze.'), copies, upIds.slice(upJ0).every((id) => id === J)], [true, true, 0, true]);
 
   // T3: another account signed in while the project was read – not bound, nothing written for it.
   setAcc('uA');
