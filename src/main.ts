@@ -13,7 +13,7 @@ import type { MergeConflict } from './types';
 import { ScriptEditor } from './editor';
 import { formatRuntime, paginate, Pagination } from './paginate';
 import { characterStats, countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
-import { iso, stripInvisible } from './shorttext';
+import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
 import { toFountain } from './fountain';
@@ -22,9 +22,12 @@ import { openSettings } from './settingsview';
 import { currentAccount } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
+import { addVersion, deleteVersion, listVersions, moveVersions, nameVersion, readVersion, type VersionReason } from './local/versions';
+import { VersionsDialog } from './versionsview';
+import { parseFountain } from './fountain';
 import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
-import { APP_LEVEL, withWriteLevel, writeLevelOf } from './caps';
+import { APP_LEVEL, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
@@ -89,6 +92,30 @@ const state = {
   localEdit: false,
   /** The next refresh moves revision marks without attributing the change (a conflict marker removed). */
   noRevision: false,
+};
+
+// Versions of the project on this device (#176, D-121) – before any project is loaded.
+/** Automatic versions: at most one per hour of writing; before merged changes at most every 10 min. */
+const VERSION_HOURLY_MS = 60 * 60_000;
+const VERSION_MERGE_MS = 10 * 60_000;
+/** Largest file imported as a version (characters). */
+const VERSION_IMPORT_MAX = 60 * 1024 * 1024;
+
+const versionClock = {
+  /** Key of an unsaved project (no location): one per loaded project. */
+  mem: `mem:${uid()}`,
+  /** Last local edit / automatic version / version before a merge (ms). */
+  edited: 0,
+  auto: Date.now(),
+  merge: 0,
+  /** The storage was full: said once per run. */
+  fullSaid: false,
+  reset() {
+    this.mem = `mem:${uid()}`;
+    this.edited = 0;
+    this.auto = Date.now();
+    this.merge = 0;
+  },
 };
 
 // ------------------------------------------------------------------ components
@@ -727,6 +754,8 @@ const store: ProjectStore = new ProjectStore({
   applyMerged: (snapshot, merged) => {
     // Include whatever was typed while the merge was running.
     const cur = currentProject();
+    // What was shown before the merged changes: kept as a version (at most every 10 min, #176).
+    keepMergeVersion(cur);
     const res = sameContent(cur, snapshot) ? null : merge3(snapshot, cur, merged, { by: authorTag() });
     const result = res ? res.project : merged;
     applyRemoteProject(result);
@@ -987,7 +1016,10 @@ const cloud = new CloudController({
   paperWrap: $('#paper-wrap'),
   project: () => state.project,
   loadShared: (p, title) => opener.loadShared(p, title),
-  applyRemote: (p) => applyRemoteProject(p),
+  applyRemote: (p) => {
+    keepMergeVersion(currentProject());
+    applyRemoteProject(p);
+  },
   setReadOnly: (ro) => {
     cloudReadOnly = ro;
     applyReadOnly();
@@ -1412,6 +1444,7 @@ function updateTypeIndicator(type: ElementType) {
 /** Something changed: autosave to the project's location (+ live sharing). */
 function setDirty(d: boolean) {
   if (d) {
+    versionClock.edited = Date.now();
     cloud.changed();
     if (!cloud.isGuest) store.changed();
     // Another window edits the project: nothing here is saved – shown (D-071).
@@ -1546,6 +1579,7 @@ function currentProject(): Project {
 }
 
 function loadProject(p: Project) {
+  versionClock.reset();
   // Before any edit: an own shared project loaded without the canvas gets the mark (D-060 (1)).
   cloud.noteLoaded(p);
   writer.projectLoaded();
@@ -1660,7 +1694,128 @@ function afterOpen() {
   // Conflict copies another device made that this one doesn't know yet (taken over without a merge
   // shown here): told once (#29).
   void store.announceCopies(state.project);
+  // A version on opening (if it differs from the last one), once the project is shown (#176).
+  const opened = state.project;
+  window.setTimeout(() => {
+    if (state.project === opened) void keepAutoVersion('open');
+  }, 3000);
 }
+
+// ------------------------------------------------------------------ versions (#176, D-121)
+
+/** The key the open project's versions are kept under. */
+function versionProj(): string {
+  if (store.locKey) return store.locKey;
+  if (cloud.isGuest && cloud.info?.pid) return `shared:${cloud.info.pid}`;
+  return versionClock.mem;
+}
+
+/** Versions of a Drive or shared project belong to the signed-in account; a local / unsaved one to everybody. */
+function versionOwner(proj: string): string | null {
+  return proj.startsWith('drive:') || proj.startsWith('shared:') ? currentAccount() : null;
+}
+
+function blockStats(blocks: Block[], pageSize: PageSize) {
+  return { pages: paginate(blocks, pageSize).pageCount, scenes: getScenes(blocks).length, words: blocks.reduce((n, b) => n + countWords(b.text), 0) };
+}
+
+async function keepVersion(kind: 'named' | 'auto', reason: VersionReason, name: string, p: Project = currentProject()) {
+  const proj = versionProj();
+  const r = await addVersion({
+    proj,
+    title: projectName(),
+    name,
+    kind,
+    reason,
+    content: JSON.stringify(p),
+    stats: blockStats(p.blocks, p.pageSize),
+    owner: versionOwner(proj),
+  });
+  if (r.kind === 'full' && !versionClock.fullSaid) {
+    versionClock.fullSaid = true;
+    showNotice('Úložiště v tomto zařízení je téměř plné – automatické verze projektu se teď neukládají. Smažte nepotřebné verze (Soubor → Verze projektu…) nebo si projekt stáhněte jako soubor.', 0);
+  }
+  return r;
+}
+
+async function keepAutoVersion(reason: VersionReason, p?: Project) {
+  if (getSetting('autoVersions') !== 'on') return;
+  versionClock.auto = Date.now();
+  await keepVersion('auto', reason, '', p);
+}
+
+/** The project as shown before merged / collaborators' changes: a version, at most every 10 min. */
+function keepMergeVersion(p: Project) {
+  const now = Date.now();
+  if (now - versionClock.merge < VERSION_MERGE_MS || getSetting('autoVersions') !== 'on') return;
+  versionClock.merge = now;
+  // A copy now (the open project changes right after this).
+  void keepAutoVersion('merge', JSON.parse(JSON.stringify(p)) as Project);
+}
+
+// An hour of writing since the last automatic version: another one (checked every 5 min).
+window.setInterval(() => {
+  const now = Date.now();
+  if (versionClock.edited > versionClock.auto && now - versionClock.auto >= VERSION_HOURLY_MS) void keepAutoVersion('hourly');
+}, 5 * 60_000);
+
+/** A project file or a Fountain screenplay picked by the user, kept as a named version of the open project. */
+async function importVersionFile(): Promise<string | null> {
+  let f;
+  try {
+    f = await openScript();
+  } catch (e) {
+    return `Soubor se nepodařilo otevřít: ${errMsg(e)}`;
+  }
+  if (!f) return '';
+  if (f.content.length > VERSION_IMPORT_MAX) return 'Soubor je na verzi příliš velký.';
+  let p: Project;
+  try {
+    if (/\.json$/i.test(f.name) || f.content.trimStart().startsWith('{')) {
+      if (tooNewJson(f.content)) return 'Soubor uložila novější verze EZDraftu – aktualizujte aplikaci, pak ho půjde načíst.';
+      p = normalizeProject(JSON.parse(f.content));
+    } else {
+      const { meta, blocks } = parseFountain(f.content);
+      p = newProject(blocks);
+      p.meta = { ...p.meta, ...meta };
+    }
+  } catch {
+    return 'Soubor není projekt EZDraftu ani scénář Fountain.';
+  }
+  delete p.share;
+  const name = cleanShortText(projectNameFromFile(f.name), 80) || 'Ze souboru';
+  const r = await keepVersion('named', 'import', name, p);
+  return r.kind === 'added' ? null : 'Verzi se nepodařilo uložit – úložiště v zařízení je plné nebo nedostupné.';
+}
+
+const versionsDialog = new VersionsDialog({
+  proj: () => versionProj(),
+  list: (proj) => listVersions(currentAccount(), proj),
+  blocks: () => editor.getBlocks(),
+  saveNamed: (name) => keepVersion('named', 'manual', name),
+  importFile: () => importVersionFile(),
+  read: (key) => readVersion(key, currentAccount()),
+  restore: async (v, content) => {
+    if (tooNewJson(content)) return 'Tuto verzi uložila novější verze EZDraftu – otevřete ji tam, nebo ji stáhněte a otevřete po aktualizaci.';
+    let p: Project;
+    try {
+      p = normalizeProject(JSON.parse(content));
+    } catch {
+      return 'Verzi se nepodařilo přečíst jako projekt – stáhněte ji jako soubor.';
+    }
+    // A new project: never bound to the sharing it came from.
+    delete p.share;
+    return openAsUnsaved(JSON.stringify(p), cutName(`${v.title || 'Projekt'} (verze ${new Date(v.at).toLocaleDateString('cs-CZ')})`, 80));
+  },
+  rename: (v, name) => nameVersion(v.key, v.updatedAt, name, currentAccount()),
+  remove: (v) => deleteVersion(v.key, v.updatedAt, currentAccount()),
+  goTo: (id) => {
+    showView('editor');
+    if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);
+  },
+  prompt: (title, label, value) => promptText(title, label, value),
+  confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
+});
 
 /** Ctrl+N: the Hub has the "new project" card (name, template, where). */
 function cmdNew() {
@@ -1793,6 +1948,7 @@ async function cmdRename() {
   try {
     await store.flush();
     const renamed = state.project;
+    const fromKey = versionProj();
     try {
       await store.rename(name);
     } catch (e) {
@@ -1804,6 +1960,9 @@ async function cmdRename() {
       if (state.project !== renamed) return;
       await store.rename(name);
     }
+    // The versions go with the project (#176) – only while it is still the open one (else its key is unknown here).
+    const toKey = store.locKey;
+    if (state.project === renamed && toKey) void moveVersions(fromKey, toKey);
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
     if (state.project !== renamed) return;
     // The title page follows the project name when it was empty or the same.
@@ -1883,6 +2042,7 @@ function fileMenu(): MenuItem[] {
       ],
     },
     { label: 'Přejmenovat projekt…', hint: 'F2', disabled: guest, action: () => void cmdRename() },
+    { label: 'Verze projektu…', action: () => void versionsDialog.open() },
     { label: 'Konflikty sloučení', action: () => conflictPanel.open(true) },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,

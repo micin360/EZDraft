@@ -1,0 +1,202 @@
+/* ------------------------------------------------------------------ versions of a project (#176, D-121) */
+dialog.versions-dialog {
+  width: min(980px, calc(100vw - 32px));
+  height: min(720px, calc(100dvh - 48px));
+  display: none;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+dialog.versions-dialog[open] {
+  display: flex;
+}
+.ver-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.ver-head h2 {
+  flex: 1;
+  margin: 0;
+}
+.ver-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+dialog .ver-scope {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0 0 0 auto;
+}
+.ver-status {
+  margin: 0;
+  min-height: 1.2em;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.ver-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(220px, 300px) 1fr;
+  gap: var(--sp-4);
+}
+.ver-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  display: grid;
+  align-content: start;
+  gap: var(--sp-1);
+}
+.ver-item {
+  width: 100%;
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: var(--sp-2) var(--sp-3);
+  min-height: var(--ctl-h);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-panel);
+  color: var(--text-1);
+  font: inherit;
+  cursor: pointer;
+}
+.ver-item:hover {
+  background: var(--bg-hover);
+}
+.ver-item[aria-pressed='true'] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  background: var(--accent-weak);
+}
+.ver-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.ver-name {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.ver-name:not(.named) {
+  font-weight: 500;
+  color: var(--text-2);
+}
+.ver-info {
+  font-size: var(--fs-mini);
+  color: var(--text-2);
+}
+.ver-detail {
+  min-height: 0;
+  overflow-y: auto;
+}
+.ver-detail h3 {
+  margin-top: 0;
+}
+.ver-meta {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-mini);
+  color: var(--text-2);
+}
+.ver-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+.ver-summary {
+  font-weight: 500;
+}
+.ver-scene {
+  margin: var(--sp-3) 0;
+}
+.ver-scene-head {
+  display: block;
+  margin: 0 0 var(--sp-1);
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  font: 600 var(--fs-sm) / 1.4 'Courier Prime', 'Courier New', monospace;
+  text-align: left;
+  text-transform: uppercase;
+}
+button.ver-scene-head {
+  cursor: pointer;
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+.ver-changes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--sp-1);
+}
+.ver-change {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px var(--sp-2);
+  padding: var(--sp-1) var(--sp-2);
+  border-left: 3px solid var(--border);
+  border-radius: 0 var(--r-1) var(--r-1) 0;
+  background: var(--bg-app);
+}
+.ver-change.add {
+  border-left-color: var(--success);
+}
+.ver-change.del {
+  border-left-color: var(--danger);
+}
+.ver-change.chg {
+  border-left-color: var(--accent);
+}
+.ver-change.move {
+  border-left-color: var(--warning-solid);
+}
+.ver-tag {
+  grid-column: 1;
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  color: var(--text-2);
+}
+.ver-text {
+  grid-column: 1;
+  font-size: var(--fs-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ver-change.del .ver-text {
+  text-decoration: line-through;
+  color: var(--text-2);
+}
+.ver-text ins {
+  background: var(--accent-weak);
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+.ver-text del {
+  color: var(--text-2);
+  text-decoration: line-through;
+}
+.ver-go {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  align-self: center;
+}
+.ver-note {
+  margin: 0;
+}
+@media (max-width: 720px) {
+  .ver-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(120px, 35%) 1fr;
+  }
+  dialog .ver-scope {
+    margin-left: 0;
+  }
+}

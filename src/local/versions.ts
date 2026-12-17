@@ -145,8 +145,8 @@ export function restoreImages(body: string, images: Map<string, string>): string
 
 const canCompress = () => typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
 
-async function streamBytes(input: Uint8Array, stream: TransformStream<Uint8Array, Uint8Array>): Promise<Uint8Array> {
-  const out = new Blob([input as BlobPart]).stream().pipeThrough(stream);
+async function streamBytes(input: Uint8Array, stream: CompressionStream | DecompressionStream): Promise<Uint8Array> {
+  const out = new Blob([input as BlobPart]).stream().pipeThrough(stream as unknown as TransformStream<Uint8Array, Uint8Array>);
   return new Uint8Array(await new Response(out).arrayBuffer());
 }
 
