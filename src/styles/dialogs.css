@@ -157,15 +157,16 @@ dialog.stats-dialog {
 .stats-sort {
   width: 100%;
   min-height: var(--ctl-h);
-  padding: 6px 8px;
+  padding: 0 var(--sp-2);
   border: 0;
   background: none;
-  color: inherit;
+  color: var(--text-2);
   font: inherit;
   font-weight: 600;
   text-align: inherit;
   cursor: pointer;
   white-space: nowrap;
+  font-size: var(--fs-mini);
 }
 .stats-table th.num,
 .stats-table td.num {
