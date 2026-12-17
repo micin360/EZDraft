@@ -8,7 +8,7 @@
  *   Drive save, an upload). A file that differs from it came from elsewhere (another device, a backup).
  */
 import { hash53 } from '../conflicts';
-import type { Project } from '../types';
+import { linesBeforeJoin, type Project } from '../types';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, type CanvasCollection } from './engine';
 
 /**
@@ -18,11 +18,55 @@ import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, type CanvasColle
  * keepCanvas: written, never deleted).
  */
 export function workPrint(p: Project, fill?: { keep: ReadonlySet<CanvasCollection>; shared: Project }): string {
+  return printOf(p, projectEntries(p), fill && { keep: fill.keep, entries: projectEntries(fill.shared) });
+}
+
+/**
+ * The work print as an app before one list of story lines took it (D-132): the lines and the plot lines as
+ * that app had them before the join. Null = not a project read from such an app's data (or its lines
+ * changed since) – there is nothing older to compare with.
+ */
+export function workPrintBefore(p: Project, fill?: { keep: ReadonlySet<CanvasCollection>; shared: Project }): string | null {
+  const own = entriesBefore(p);
+  if (!own) return null;
+  // The shared canvas filled in as it is (already one list when a newer app wrote it meanwhile).
+  return printOf(p, own, fill && { keep: fill.keep, entries: entriesBefore(fill.shared) ?? projectEntries(fill.shared) });
+}
+
+function entriesBefore(p: Project): Map<string, string> | null {
+  const before = linesBeforeJoin(p.beatBoard);
+  if (!before) return null;
+  const e = projectEntries({ ...p, beatBoard: { ...p.beatBoard, lanes: before.lanes } });
+  e.set('f/plotLines', stableStringify(before.plotLines));
+  return e;
+}
+
+/**
+ * The owner's decision (decideOwner) – also over prints stored before this app joined the story lines
+ * (D-132): when the prints of now say „copy“, the same prints as the older app took them decide (the update
+ * alone never makes a conflict copy).
+ */
+export function decideOwnerOf(
+  file: Project,
+  shared: Project,
+  keep: ReadonlySet<CanvasCollection>,
+  prints: Pick<Parameters<typeof decideOwner>[0], 'loc' | 'synced' | 'wrote'>,
+): OwnerDecision {
+  const d = decideOwner({ file: workPrint(file, { keep, shared }), fileOwn: workPrint(file), shared: workPrint(shared), ...prints });
+  if (d !== 'copy' || !prints.synced) return d;
+  const f = workPrintBefore(file, { keep, shared });
+  const own = workPrintBefore(file);
+  if (f === null || own === null) return d;
+  // A shared copy a newer app already joined has changed since (it is never the stored print).
+  return decideOwner({ file: f, fileOwn: own, shared: workPrintBefore(shared) ?? workPrint(shared), ...prints });
+}
+
+function printOf(p: Project, own: Map<string, string>, fill?: { keep: ReadonlySet<CanvasCollection>; entries: Map<string, string> }): string {
   const blocks = p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '']);
   const entries = new Map<string, string>();
   const skip = (k: string) => (CONFLICT_COLLECTIONS as readonly string[]).includes(k.slice(0, k.indexOf('/')));
-  if (fill?.keep.size) for (const [k, v] of projectEntries(fill.shared)) if (fill.keep.has(k.slice(0, k.indexOf('/')) as CanvasCollection)) entries.set(k, v);
-  for (const [k, v] of projectEntries(p)) if (!skip(k)) entries.set(k, v);
+  if (fill?.keep.size) for (const [k, v] of fill.entries) if (fill.keep.has(k.slice(0, k.indexOf('/')) as CanvasCollection)) entries.set(k, v);
+  for (const [k, v] of own) if (!skip(k)) entries.set(k, v);
   const text = stableStringify([blocks, [...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
   return `${hash53(text, 1).toString(36)}.${hash53(text, 2).toString(36)}.${text.length.toString(36)}`;
 }

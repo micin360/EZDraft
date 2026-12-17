@@ -15,7 +15,7 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, normalizeProject, Project, RW_UNREADABLE, ShootingSchedule, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, StripItem } from '../types';
 import { textDiff } from '../revisions';
 import { withWriteLevel, writeLevelOf } from '../caps';
 import {
@@ -47,7 +47,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', ...CONFLICT_COLLECTIONS] as const;
+const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -104,7 +104,8 @@ export function projectEntries(p: Project): Map<string, string> {
   const s = stableStringify;
   const { marks, ...revRest } = p.revisions;
   e.set('f/meta', s(p.meta));
-  e.set('f/plotLines', s(p.plotLines));
+  // The old list of plot lines: derived from the lines (D-132), for older apps (read-only for them).
+  e.set('f/plotLines', s(plotMirror(p.beatBoard.lanes)));
   e.set('f/pageSize', s(p.pageSize));
   e.set('f/noteTags', s(p.noteTags));
   e.set('f/rev', s(revRest));
@@ -112,7 +113,12 @@ export function projectEntries(p: Project): Map<string, string> {
   // Beat Board: every beat, act and lane is its own item (beats are positioned by start / lane).
   for (const b of p.beatBoard.beats) e.set(`beats/${b.id}`, s(b));
   p.beatBoard.acts.forEach((a, i) => e.set(`acts/${a.id}`, s({ ...a, o: i })));
-  p.beatBoard.lanes.forEach((l, i) => e.set(`lanes/${l.id}`, s({ ...l, o: i })));
+  // A line's aliases (D-132) apart from the line: an older app rewriting the line (it drops fields it
+  // doesn't know) never takes them away. Only for lines that exist – deleting a line deletes them too.
+  p.beatBoard.lanes.forEach(({ aka, ...l }, i) => {
+    e.set(`lanes/${l.id}`, s({ ...l, o: i }));
+    if (aka?.length) e.set(`laka/${l.id}`, s({ a: aka }));
+  });
   // Canvas: position and card type of a beat are separate items (moving a card, editing its text and
   // changing its type never overwrite each other). Only for beats that exist, so deleting a beat
   // deletes them too, in the same transaction. The default type is never stored.
@@ -226,13 +232,14 @@ export function docWriteLevel(doc: Y.Doc): number {
   const v = doc.getMap<string>('f').get('rw');
   if (v === undefined) return 1;
   try {
-    const n: unknown = JSON.parse(v);
-    if (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 1000) return n;
+    return levelValue(JSON.parse(v));
   } catch {
-    /* damaged */
+    return RW_UNREADABLE; // damaged
   }
-  return RW_UNREADABLE;
 }
+
+/** A parsed `f/rw` as a write level (see docWriteLevel). */
+const levelValue = (n: unknown): number => (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 1000 ? n : RW_UNREADABLE);
 
 export class SyncEngine {
   readonly doc = new Y.Doc();
@@ -364,7 +371,10 @@ export class SyncEngine {
           .sort((a, b) => ord(a) - ord(b) || (a.id < b.id ? -1 : 1))
           .map(({ o: _o, ...x }) => x);
       const acts = ordered<Project['beatBoard']['acts'][number] & { o?: unknown }>('acts');
-      const lanes = ordered<Project['beatBoard']['lanes'][number] & { o?: unknown }>('lanes');
+      const aliases = new Map(items<{ id: string; a?: unknown }>('laka').map((x) => [x.id, x.a]));
+      const lanes = ordered<Project['beatBoard']['lanes'][number] & { o?: unknown }>('lanes').map((l) =>
+        aliases.has(l.id) ? { ...l, aka: aliases.get(l.id) as string[] } : l,
+      );
       hasActsOrLanes = acts.length > 0 || lanes.length > 0;
       const beats = items<Project['beatBoard']['beats'][number]>('beats').sort(
         (a, b) => (typeof a.start === 'number' ? a.start : 0) - (typeof b.start === 'number' ? b.start : 0) || (a.id < b.id ? -1 : 1),
@@ -392,6 +402,10 @@ export class SyncEngine {
       const strips = items<StripItem & { day: string; o?: number }>('strips').filter((s) => typeof s.day === 'string');
 
       // Raw project in the same shape as a project file -> the same validation as a file from disk.
+      // The document's write level (#140), from the entries already parsed (missing = 1, unreadable = newer).
+      const level = !kv.has('f/rw') ? 1 : values.has('f/rw') ? levelValue(values.get('f/rw')) : RW_UNREADABLE;
+      // One list of lines (D-132): joined the same way on every client – how only by the document's level.
+      const linesMigrated = level >= LINES_LEVEL;
       result = normalizeProject({
         format: 'aidraft',
         version: 1,
@@ -431,8 +445,8 @@ export class SyncEngine {
         // Local, never synchronised: where the project lives and its revision stamp – raised to the
         // document's write level (#140), so a file saved from it keeps it.
         share: base.share,
-        rev: withWriteLevel(base.rev, docWriteLevel(this.doc)),
-      });
+        rev: withWriteLevel(base.rev, level),
+      }, { linesMigrated });
       // Inside the try: a project too large to serialise is a read error, never an uncaught one (G4 Z1).
       if (commit) entries = projectEntries(result);
     } catch (e) {
@@ -487,9 +501,12 @@ export class SyncEngine {
     return false;
   }
 
-  /** Raises `f/rw` to the project's write level (#140): only from 2 up, never lowered or deleted. */
+  /**
+   * Raises `f/rw` to the project's write level (#140), at least that of one list of lines (D-132 – what
+   * this app writes is one list): only from 2 up, never lowered or deleted.
+   */
   private raiseWriteLevel(p: Project) {
-    const rw = writeLevelOf(p);
+    const rw = Math.max(writeLevelOf(p), LINES_LEVEL);
     if (rw >= 2 && rw < RW_UNREADABLE && rw > this.writeLevel()) this.map('f').set('rw', JSON.stringify(rw));
   }
 

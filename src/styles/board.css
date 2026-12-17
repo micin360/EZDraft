@@ -66,9 +66,25 @@
   width: 16px;
   height: 16px;
 }
-.legend-del:hover {
+.legend-del:hover:not(:disabled) {
   color: var(--danger);
   background: var(--bg-hover);
+}
+.legend-del:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+/* A change of the story lines made on the Nástěnka, with „Zpět“ (D-132). */
+.board-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -8px 0 12px;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.board-notice[hidden] {
+  display: none;
 }
 @media (hover: hover) {
   .legend-add:hover {

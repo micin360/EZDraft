@@ -331,7 +331,7 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bchr').keys()].sort();
   moveInChrono(p.beatBoard, p.beatBoard.beats[3].id, 0);
   const saved = clone(p) as unknown as { beatBoard: { canvas: Record<string, unknown> } };
   delete saved.beatBoard.canvas.chrono; // saved by a level-3 app: it doesn't know the chronology
-  eq('level: 4 (D-114: a new part older apps drop)', [APP_LEVEL, CANVAS_PARTS.includes('chrono')], [4, true]);
+  eq('level: at least 4 (D-114: a new part older apps drop)', [APP_LEVEL >= 4, CANVAS_PARTS.includes('chrono')], [true, true]);
   eq('older save: the chronology named as missing', droppedParts(JSON.stringify(p), JSON.stringify(saved)), ['chrono']);
   eq('older save: an empty chronology is nothing to lose', droppedParts(JSON.stringify(project()), JSON.stringify(saved)), []);
   eq('notice: the part named, singular', /nezná chronologii příběhu – v projektu teď může chybět/.test(olderNoticeText('drive:x', ['chrono'])), true);

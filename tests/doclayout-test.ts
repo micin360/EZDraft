@@ -152,7 +152,9 @@ for (const [name, src] of [['inline', (() => { const o = new OldEngine(); o.seed
     const e = new SyncEngine(mode);
     Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(src));
     const p = e.read(newProject());
-    eq(`T4 ${name} document, ${mode}: first push writes nothing`, bytesOf(e.doc, () => e.pushData(p)), 0);
+    // D-132: a document of an older app gets the join of the story lines once (aliases, f/rw – no image).
+    const first = bytesOf(e.doc, () => e.pushData(p));
+    eq(`T4 ${name} document, ${mode}: first push writes only the join of the lines, the next nothing`, [first < 300, e.writeLevel(), bytesOf(e.doc, () => e.pushData(e.read(p)))], [true, 5, 0]);
   }
 }
 

@@ -15,7 +15,7 @@
  * The result is deterministic (fixed replica ids).
  */
 import * as Y from 'yjs';
-import { CONFLICT_LIMITS, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
+import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
@@ -413,6 +413,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       const rv = er.get(k);
       const bv = eb.get(k);
       if (rv === undefined || lv === rv || lv === bv || rv === bv) continue;
+      // The old list of plot lines is derived from the lines (D-132): merged there (and reported once), never here.
+      if (k === 'f/plotLines') continue;
       const slash = k.indexOf('/');
       const col = k.slice(0, slash);
       // Conflict records: never merged field by field (their state lives in marks that are only
@@ -559,7 +561,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   report.lostEdits = lostRecs.length;
   report.lostBlocks = new Set(lostRecs.map((c) => c.place!.item)).size;
   report.splitBlocks = new Set(lostRecs.map((c) => c.place!.item).filter((id) => splitHere.has(id))).size;
-  const rw = Math.max(writeLevelOf(local), writeLevelOf(remote));
+  // At least one list of lines (D-132): the merge is written by this app – older apps open it read-only.
+  const rw = Math.max(writeLevelOf(local), writeLevelOf(remote), LINES_LEVEL);
   merged.rev = {
     updatedAt: Date.now(),
     version: Math.max(local.rev?.version ?? 0, remote.rev?.version ?? 0) + 1,

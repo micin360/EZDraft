@@ -17,7 +17,7 @@ type Kinds<T> = Record<keyof T, 'text' | 'other'>;
 const BEAT: Kinds<Beat> = { id: 'other', title: 'text', text: 'text', color: 'other', laneId: 'other', start: 'other', length: 'other', image: 'other', sceneId: 'other', comments: 'other' };
 const COMMENT: Kinds<Comment> = { id: 'other', author: 'text', text: 'text', created: 'other' };
 const ACT: Kinds<StoryAct> = { id: 'other', name: 'text', color: 'other', length: 'other' };
-const LANE: Kinds<StoryLane> = { id: 'other', name: 'text', color: 'other' };
+const LANE: Kinds<StoryLane> = { id: 'other', name: 'text', color: 'other', aka: 'other' };
 const PLOT: Kinds<PlotLine> = { id: 'other', name: 'text', color: 'other' };
 const TAG: Kinds<NoteTag> = { id: 'other', name: 'text', color: 'other' };
 // `quote` is a copy of the script's text (the note's anchor): kept exactly as the script has it.
@@ -80,7 +80,9 @@ const p = normalizeProject(JSON.parse(JSON.stringify(raw)));
 const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/;
 const checks: [string, Record<string, unknown> | undefined, Kinds<never> | Record<string, string>][] = [
   ['meta', p.meta as never, META],
-  ['plot line', p.plotLines[0] as never, PLOT],
+  // One list of lines (D-132): the plot line (another name) is a line of its own, mirrored in plotLines.
+  ['plot line', p.plotLines.find((x) => x.id === 'pl1') as never, PLOT],
+  ['plot line as a line', p.beatBoard.lanes.find((x) => x.id === 'pl1') as never, LANE],
   ['act', p.beatBoard.acts[0] as never, ACT],
   ['lane', p.beatBoard.lanes[0] as never, LANE],
   ['card', p.beatBoard.beats[0] as never, BEAT],
@@ -99,11 +101,11 @@ let n = 0;
 for (const [what, obj, kinds] of checks) {
   const fields = texts(kinds as Kinds<Record<string, unknown>>);
   const got = fields.map((k) => obj?.[k]);
-  const tag = { meta: 'meta', 'plot line': 'plot', act: 'act', lane: 'lane', card: 'beat', 'card comment': 'beat-comment', 'note tag': 'tag', note: 'note', 'note reply': 'reply', revision: 'rev', 'Bible entity': 'entity', 'Bible link': 'elink', 'shooting day': 'day', banner: 'strip', 'budget item': 'budget' }[what]!;
+  const tag = { meta: 'meta', 'plot line': 'plot', 'plot line as a line': 'plot', act: 'act', lane: 'lane', card: 'beat', 'card comment': 'beat-comment', 'note tag': 'tag', note: 'note', 'note reply': 'reply', revision: 'rev', 'Bible entity': 'entity', 'Bible link': 'elink', 'shooting day': 'day', banner: 'strip', 'budget item': 'budget' }[what]!;
   eq(`${what}: every text field cleaned, its text kept (${fields.join(', ')})`, got, fields.map((k) => `${tag}.${k} Žluťoučký`));
   n += fields.length;
 }
-eq('… all 29 text fields checked', n, 29);
+eq('… all 30 text fields checked (a plot line twice: mirrored and as a line, D-132)', n, 30);
 eq('Bible aliases and scene numbers cleaned', [p.bible.entities[0]?.aliases, p.sceneLock.numbers.s1], [['JANA'], '12A']);
 // The script's own text stays as written (the editor, the notes' anchors and revision marks count on it).
 eq('the script and a note quote are NOT changed', [p.blocks.map((b) => b.text), p.notes[0]?.quote], [['INT. BYT\u200B - DEN', 'Text\u202E scénáře.'], 'Text\u202E']);

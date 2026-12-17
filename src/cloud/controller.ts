@@ -12,7 +12,7 @@
 import * as Y from 'yjs';
 import { newProject, normalizeProject, Project } from '../types';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
-import { decideOwner, readPrint, workPrint } from './ownersync';
+import { decideOwner, decideOwnerOf, readPrint, workPrint } from './ownersync';
 import type { ScriptEditor } from '../editor';
 import { cloudConfig } from './config';
 import { adoptTokens, CloudUser, hasDriveAccess, signIn, signOutUser, wasSignedIn, watchUser } from './auth';
@@ -904,7 +904,7 @@ export class CloudController {
           const server = s.read(file);
           // No local copy to replay into: the file is kept as a copy unless it is the shared state or
           // unchanged since it last was (F6b). A difference only in the conflict list is no reason for one.
-          const d0 = decideOwner({ file: workPrint(file, { keep: keepCanvas, shared: server }), fileOwn: workPrint(file), shared: workPrint(server), ...prints });
+          const d0 = decideOwnerOf(file, server, keepCanvas, prints);
           // A newer app writes it (#140): a copy once per content of the file (never saved from the session).
           const memo = this.docTooNew ? `newercopy:${pid}` : null;
           const filePrint = memo ? workPrint(file) : '';
@@ -1125,7 +1125,7 @@ export class CloudController {
   ): Promise<'shown' | 'copied' | 'stale'> {
     const file = this.host.project();
     const shared = s.peek(file);
-    const d0 = decideOwner({ file: workPrint(file, { keep: keepCanvas, shared }), fileOwn: workPrint(file), shared: workPrint(shared), ...prints });
+    const d0 = decideOwnerOf(file, shared, keepCanvas, prints);
     // A newer app writes the shared project (#140): the file is never replayed into it – kept as a copy,
     // once per content of the file (it is not saved from the session: the next opening finds it the same).
     const memo = this.docTooNew && this.info?.pid ? `newercopy:${this.info.pid}` : null;

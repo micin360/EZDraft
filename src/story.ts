@@ -120,10 +120,17 @@ export function addLane(b: BeatBoardData, name = ''): StoryLane {
   return lane;
 }
 
-/** Removes a lane; its beats move to `moveTo` or are deleted (null). */
+/**
+ * Removes a lane; its beats move to `moveTo` or are deleted (null). Its scenes (D-132) go along to `moveTo`:
+ * the lane's id and aliases become the target's aliases (the target keeps its own scene key) – no scene is
+ * rewritten; without a target they keep their line's key and show no line (an undo brings it back).
+ */
 export function removeLane(b: BeatBoardData, laneId: string, moveTo: string | null): void {
   if (b.lanes.length <= 1) return;
+  const gone = b.lanes.find((l) => l.id === laneId);
   b.lanes = b.lanes.filter((l) => l.id !== laneId);
+  const to = moveTo ? b.lanes.find((l) => l.id === moveTo) : undefined;
+  if (gone && to) to.aka = [...(to.aka ?? [to.id]), gone.id, ...(gone.aka ?? [])].filter((a, i, all) => all.indexOf(a) === i).slice(0, 16);
   if (moveTo) for (const beat of b.beats) if (beat.laneId === laneId) beat.laneId = moveTo;
   deleteBeats(
     b,

@@ -10,12 +10,14 @@
  * only for a change whose loss would damage the script or its structure (D-099).
  *
  * Levels: 2 = narrow conflict markers, `rev.lv` / `rev.rw` (D-098, D-099); 3 = the canvas' causal links
- * and further scenes of a card (D-111, D-112); 4 = the story's chronology (D-119).
+ * and further scenes of a card (D-111, D-112); 4 = the story's chronology (D-119); 5 = one list of story
+ * lines (D-132) – the first write level: an older app would edit the old list of plot lines, which is only
+ * a mirror now, so every project this app saves (or a shared one it writes) is read-only for older apps.
  */
-import { normalizeRev, type Project } from './types';
+import { LINES_LEVEL, normalizeRev, type Project } from './types';
 
 /** The level of this app. */
-export const APP_LEVEL = 4;
+export const APP_LEVEL = 5;
 /** Narrow conflict markers (#112): written only when both sides are at least this level. */
 export const LV_NARROW_MARKERS = 2;
 
@@ -54,10 +56,14 @@ export class NewerVersion extends Error {
   }
 }
 
-/** The save stamp: the next version, now, written by this app's level (a write level up to it kept, D-099). */
+/**
+ * The save stamp: the next version, now, written by this app's level. The write level is at least that of
+ * one list of lines (D-132) – a saved project is one list, older apps open it read-only; a higher one up to
+ * this app's level is kept (D-099).
+ */
 export function nextRev(p: Stamped, now = Date.now()): NonNullable<Project['rev']> {
   const rw = writeLevelOf(p);
-  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL, ...(rw >= 2 && rw <= APP_LEVEL ? { rw } : {}) };
+  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL, rw: rw > LINES_LEVEL && rw <= APP_LEVEL ? rw : LINES_LEVEL };
 }
 
 /** The save stamp of a project's JSON (as `normalizeProject` reads it), without reading the rest; none = null. */

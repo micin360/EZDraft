@@ -117,7 +117,8 @@ eq('delete scene blocks', del.length, sample.length - getScenes(sample)[0].end);
 
 // project model: old files (without board / notes) still load
 const old = normalizeProject({ format: 'aidraft', version: 1, meta: { title: 'X' }, blocks: [{ id: 'b1', type: 'scene', text: 'INT. A - DEN' }] });
-eq('old project board', [old.beatBoard.beats.length, old.beatBoard.acts.length, old.beatBoard.lanes.length, old.beatBoard.view.mode], [0, 3, 3, 'timeline']);
+// One list of lines (D-132): the Beat Board's three, then the script's C, D, Motiv, Flashback (A and B joined).
+eq('old project board', [old.beatBoard.beats.length, old.beatBoard.acts.length, old.beatBoard.lanes.map((l) => [l.id, l.aka ?? []]), old.beatBoard.view.mode], [0, 3, [['lane1', ['a']], ['lane2', ['b']], ['lane3', []], ['c', []], ['d', []], ['e', []], ['f', []]], 'timeline']);
 eq('old project tags', old.noteTags.map((t) => t.name), ['Dialog', 'Struktura', 'Postava', 'Gameplay', 'Otázka', 'Opravit']);
 eq('old project notes', old.notes, []);
 const withBoard = normalizeProject({

@@ -4,8 +4,8 @@ import { initTheme } from './theme';
 import { getSetting, setSetting, type SettingKey } from './settings';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
-import { applySharedBoard, sceneInsertIndex } from './story';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, newProject, normalizeProject, PageSize, plotMirror, Project, sceneKey, TitleMeta, uid } from './types';
+import { addLane, applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
@@ -82,8 +82,6 @@ applyIcons();
 
 const ZOOM_KEY = 'aidraft.zoom';
 const SPLIT_KEY = 'aidraft.split';
-/** Colours for new plot lines; the first one not used yet is picked. */
-const PLOT_COLORS = ['#d6409f', '#e5734d', '#3e8ef7', '#46a758', '#f5a524', '#8e4ec6', '#12a594', '#e5484d', '#3e63dd', '#30a46c'];
 
 /** A narrow window starts with the scene panel closed (not stored) until the user opens it. */
 let scenePanelNarrow = window.innerWidth < 900;
@@ -102,7 +100,12 @@ const state = {
   localEdit: false,
   /** The next refresh moves revision marks without attributing the change (a conflict marker removed). */
   noRevision: false,
+  /** The story lines the scenes' views show (`linesSig`, D-132). */
+  linesShown: '',
 };
+
+/** What the story lines are now (D-132) – a change makes the scenes' views follow. */
+const linesSig = () => JSON.stringify(state.project.beatBoard.lanes);
 
 // Versions of the project on this device (#176, D-121) – before any project is loaded.
 /** Automatic versions: at most one per hour of writing; before merged changes at most every 10 min. */
@@ -188,55 +191,88 @@ const board = new Board($('#board-view'), {
     refresh();
     board.render(state.scenes, state.project.plotLines);
   },
+  // The story lines are one list (D-132): the legend changes the Beat Board's lines – one step of its
+  // history each (said with „Zpět“ here); the legend's ids are the lines' scene keys.
   renamePlotLine: (id, name) => {
     if (refused()) return;
-    const pl = state.project.plotLines.find((p) => p.id === id);
-    if (pl) pl.name = stripInvisible(name); // D-120
-    setDirty(true);
-    scheduleRefresh();
+    const lane = laneOf(state.project.beatBoard.lanes, id);
+    const clean = stripInvisible(name); // D-120
+    const renamed = () => {
+      if (!lane || lane.name === clean) return false;
+      lane.name = clean;
+      return true;
+    };
+    if (lane && beatBoard.lineEdit(renamed, `line-name:${lane.id}`)) {
+      board.lineNotice(`Linka přejmenována na „${clean || 'Linka'}“.`, undoLines);
+    }
   },
   addPlotLine: () => {
     if (refused()) return '';
-    const plot = state.project.plotLines;
-    const used = new Set(plot.map((p) => p.color.toLowerCase()));
-    const color = PLOT_COLORS.find((c) => !used.has(c.toLowerCase())) ?? `hsl(${(plot.length * 47) % 360} 65% 55%)`;
-    const line = { id: uid(), name: 'Nová linka', color };
-    plot.push(line);
-    setDirty(true);
-    board.render(state.scenes, state.project.plotLines);
-    scheduleRefresh();
-    return line.id;
-  },
-  removePlotLine: (id) => {
-    if (refused()) return;
-    const plot = state.project.plotLines;
-    const i = plot.findIndex((p) => p.id === id);
-    if (i < 0) return;
-    plot.splice(i, 1);
-    // Scenes keep their text; only the (now missing) plot-line colour is dropped.
-    for (const b of editor.getBlocks()) if (b.color === id) editor.setMeta(b.id, { color: '' });
-    // Not a step – and no step of the script brings the deleted line back to a scene (#195).
-    editor.forgetColor(id);
-    setDirty(true);
+    let key = '';
+    beatBoard.lineEdit((b) => {
+      const l = addLane(b, 'Nová linka');
+      key = sceneKey(l);
+      return true;
+    });
+    if (!key) return '';
     refresh();
     board.render(state.scenes, state.project.plotLines);
+    board.lineNotice('Přidána linka „Nová linka“.', undoLines);
+    return key;
+  },
+  removePlotLine: (id, anchor) => {
+    if (refused()) return;
+    const lane = laneOf(state.project.beatBoard.lanes, id);
+    if (!lane) return;
+    const name = lane.name || 'Linka';
+    const done = (ok: boolean) => {
+      if (!ok) return;
+      refresh();
+      board.render(state.scenes, state.project.plotLines);
+      board.lineNotice(`Linka „${name}“ smazána.`, undoLines);
+    };
+    // Something in the line: where its cards and scenes go (the Beat Board's menu); empty: deleted at once.
+    const items = beatBoard.lineDeleteMenu(lane.id);
+    if (!items) return done(beatBoard.deleteLine(lane.id));
+    const r = anchor.getBoundingClientRect();
+    showContextMenu(
+      r.left,
+      r.bottom + 4,
+      items.map((it) => (it.action ? { ...it, action: () => done((it.action!(), !laneOf(state.project.beatBoard.lanes, lane.id))) } : it)),
+      { opener: anchor },
+    );
   },
   setPlotLineColor: (id, color) => {
     if (refused()) return;
-    const pl = state.project.plotLines.find((p) => p.id === id);
-    if (!pl || pl.color === color) return;
-    pl.color = color;
-    setDirty(true);
+    const lane = laneOf(state.project.beatBoard.lanes, id);
+    if (!lane || lane.color === color) return;
+    const recoloured = () => {
+      lane.color = color;
+      return true;
+    };
+    if (!beatBoard.lineEdit(recoloured)) return;
+    refresh();
     board.render(state.scenes, state.project.plotLines);
-    scheduleRefresh();
+    board.lineNotice(`Barva linky „${lane.name || 'Linka'}“ změněna.`, undoLines);
   },
 });
+
+/** „Zpět“ of a change of the lines made on the Nástěnka: a step of the Beat Board's history (D-132). */
+function undoLines() {
+  if (refused()) return;
+  beatBoard.undo();
+  refresh();
+  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+}
 
 const beatBoard = new BeatBoard($('#beat-view'), {
   change: () => {
     setDirty(true);
     scheduleAutosave();
     refreshSceneCards();
+    // The lines changed (one list, D-132): the scenes' views follow – the Nástěnka, the panel of scenes,
+    // the plan, the breakdown (the scenes' line keys are worked out again in refresh).
+    if (linesSig() !== state.linesShown) scheduleRefresh();
   },
   openScene: (id) => {
     if (!state.split) showView('editor');
@@ -341,7 +377,7 @@ function exportSchedulePdf(dayId?: string) {
     () => {
       // Without conflict markers (D-063) – the scenes' descriptions too.
       const out = withoutMarkers(currentProject());
-      return { project: out, scenes: getScenes(out.blocks, out.sceneLock) };
+      return { project: out, scenes: getScenes(out.blocks, out.sceneLock, out.beatBoard.lanes) };
     },
     (m) => void notify(m),
     dayId,
@@ -1530,7 +1566,11 @@ function refresh() {
   const pag = paginate(blocks, state.project.pageSize);
   state.pagination = pag;
   editor.applyPagination(pag);
-  state.scenes = getScenes(blocks, state.project.sceneLock);
+  // One list of lines (D-132): the old list of plot lines is derived (the views read it), and the scenes'
+  // line keys follow the lines' aliases.
+  state.project.plotLines = plotMirror(state.project.beatBoard.lanes);
+  state.linesShown = linesSig();
+  state.scenes = getScenes(blocks, state.project.sceneLock, state.project.beatBoard.lanes);
   editor.applySceneLabels(new Map(state.scenes.map((s) => [s.id, s.label])));
   revisions.paint();
   conflictMarks.paint(state.project);
@@ -1706,7 +1746,8 @@ function backupFile(id: string): Prepared | string {
 // ------------------------------------------------------------------ project / files
 
 function currentProject(): Project {
-  return { ...state.project, blocks: editor.getBlocks() };
+  // The old list of plot lines is only ever written derived from the lines (D-132).
+  return { ...state.project, blocks: editor.getBlocks(), plotLines: plotMirror(state.project.beatBoard.lanes) };
 }
 
 function loadProject(p: Project) {

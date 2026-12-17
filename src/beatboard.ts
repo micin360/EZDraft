@@ -12,7 +12,8 @@
  * scene in the script", image, discussion), structure templates and undo. Pointer Events throughout,
  * so mouse, pen and touch work the same.
  */
-import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, PageSize, SCENE_LIST_MAX, StoryAct, StoryLane } from './types';
+import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, PageSize, SCENE_LIST_MAX, StoryAct, StoryLane } from './types';
+import { plural } from './workspacestatus';
 import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
 import { SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type SheetSnap } from './canvas';
 import { getSetting, onSetting, setSetting } from './settings';
@@ -3055,17 +3056,60 @@ export class BeatBoard {
     this.changed();
   }
 
-  /** Where the cards of a deleted lane go (a menu); null = the lane is empty (deleted without asking). */
+  /** The scenes of the script in a line (its id or an alias, D-132). */
+  private sceneCount(id: string): number {
+    const lanes = this.data.lanes;
+    return this.ctx.scenes.filter((s) => laneOf(lanes, s.color)?.id === id).length;
+  }
+
+  /**
+   * Where the cards and scenes of a deleted line go (a menu, D-132); null = nothing is in the line (deleted
+   * without asking). Moving takes both along (the scenes through the line's aliases); deleting deletes the
+   * cards, the scenes keep their text and show no line. One undo step either way.
+   */
   private laneDeleteItems(id: string): MenuItem[] | null {
     const count = this.data.beats.filter((b) => b.laneId === id).length;
-    if (!count) return null;
+    const scenes = this.sceneCount(id);
+    if (!count && !scenes) return null;
+    const what = [count ? plural(count, 'beat', 'beaty', 'beatů') : '', scenes ? plural(scenes, 'scénu', 'scény', 'scén') : ''].filter(Boolean).join(' a ');
     return [
       ...this.data.lanes
         .filter((x) => x.id !== id)
-        .map((o): MenuItem => ({ label: `Přesunout beaty do „${o.name || 'Linka'}“ a smazat`, action: () => this.dropLane(id, o.id) })),
+        .map((o): MenuItem => ({ label: `Přesunout ${what} do „${o.name || 'Linka'}“ a smazat`, action: () => this.dropLane(id, o.id) })),
       { separator: true, label: '' },
-      { label: `Smazat linku i s ${count} beaty`, danger: true, action: () => this.dropLane(id, null) },
+      {
+        label: count ? `Smazat linku i s ${plural(count, 'beatem', 'beaty', 'beaty')}` : 'Smazat linku',
+        hint: scenes ? 'scény zůstanou bez linky' : undefined,
+        danger: true,
+        action: () => this.dropLane(id, null),
+      },
     ];
+  }
+
+  // ------------------------------------------------------------------ the lines from other views (D-132)
+
+  /**
+   * A change of the story lines from another view (the Nástěnka's legend): one undo step of the Beat Board
+   * (`tag`: repeated within 500 ms = one step, typing a name). False = nothing changed / read-only.
+   */
+  lineEdit(fn: (b: BeatBoardData) => boolean, tag = ''): boolean {
+    if (this.readOnly) return false;
+    this.record(tag);
+    if (!fn(this.data)) return false;
+    this.changed();
+    return true;
+  }
+
+  /** Where a deleted line's cards and scenes go (null = nothing in it) – the same menu as the Beat Board's. */
+  lineDeleteMenu(id: string): MenuItem[] | null {
+    return this.readOnly || this.data.lanes.length <= 1 ? null : this.laneDeleteItems(id);
+  }
+
+  /** Deletes a line (nothing in it, or after `lineDeleteMenu`); false = refused (the last line, read-only). */
+  deleteLine(id: string, moveTo: string | null = null): boolean {
+    const before = this.data.lanes.length;
+    this.dropLane(id, moveTo);
+    return this.data.lanes.length < before;
   }
 
   /** The menu of a lane's name on the timeline (right click, the menu key; #195). */

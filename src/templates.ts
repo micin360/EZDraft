@@ -1,5 +1,5 @@
 /** Starting points offered by the Projects Hub. */
-import { Block, ElementType, emptyBoard, newProject, Project, uid } from './types';
+import { Block, ElementType, emptyBoard, newProject, plotMirror, Project, uid } from './types';
 import { sampleBlocks } from './sample';
 
 export type TemplateId = 'film' | 'game' | 'sample';
@@ -23,6 +23,8 @@ export function templateProject(id: TemplateId, title: string): Project {
         b('action', ''),
       ]);
       p.beatBoard = emptyBoard('game');
+      // A game's lines only (D-132): Příběh, Gameplay, Postavy – no film plot lines.
+      p.plotLines = plotMirror(p.beatBoard.lanes);
       break;
     case 'sample':
       p = newProject(sampleBlocks());
