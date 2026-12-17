@@ -9,6 +9,7 @@
  * Every request has a deadline (D-082): a stuck call never holds a project's lock or the outbox.
  */
 import { driveToken } from './auth';
+import { sha256 as sha256Hex } from './sha256';
 import { isTauri } from '../fileio';
 import { currentAccount, onAccountChange } from '../local/db';
 
@@ -748,4 +749,95 @@ export async function createVersionFile(
       return f;
     },
   );
+}
+
+/** A version file's metadata as Drive gives it now (unchecked – drive data is never trusted as it is). */
+export interface DriveVersionMeta extends DriveVersionFile {
+  mimeType?: string;
+  ownedByMe?: boolean;
+  trashed?: boolean;
+  createdTime?: string;
+  sha256Checksum?: string;
+}
+
+const VMETA = `${VFIELDS},mimeType,ownedByMe,trashed,createdTime,sha256Checksum`;
+
+/** A version file's metadata read again (before anything is done with it); undefined = gone (404). */
+export async function versionFileMeta(id: string): Promise<DriveVersionMeta | undefined> {
+  if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) return undefined;
+  try {
+    return await gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VMETA}`, {}, json<DriveVersionMeta>);
+  } catch (e) {
+    if (e instanceof DriveError && e.status === 404) return undefined;
+    throw e;
+  }
+}
+
+/** A downloaded version file larger than it may be (its content never read past the cap). */
+export class DriveVersionTooLarge extends DriveError {
+  constructor() {
+    super('Verze na Google Disku je větší, než může být.', 0, 'aidraftTooLarge');
+  }
+}
+
+/** A downloaded version file that is not text (invalid UTF-8). */
+export class DriveVersionNotText extends DriveError {
+  constructor() {
+    super('Verze na Google Disku není čitelný soubor projektu.', 0, 'aidraftNotText');
+  }
+}
+
+/**
+ * A version file's content, read piece by piece and never past `max` bytes (the raw bytes counted,
+ * the download cancelled above). Its SHA-256 is of the raw bytes; invalid UTF-8 is refused.
+ */
+export async function readVersionFile(id: string, max: number): Promise<{ text: string; sha256: string }> {
+  if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new DriveVersionNotText();
+  const bytes = await gfetch(
+    `${API}/files/${encodeURIComponent(id)}?alt=media`,
+    {},
+    async (r, tick) => {
+      const parts: Uint8Array[] = [];
+      let n = 0;
+      if (!r.body) {
+        const all = new Uint8Array(await r.arrayBuffer());
+        if (all.length > max) throw new DriveVersionTooLarge();
+        return all;
+      }
+      const reader = r.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        n += value.length;
+        if (n > max) {
+          await reader.cancel().catch(() => undefined);
+          throw new DriveVersionTooLarge();
+        }
+        parts.push(value);
+        tick();
+      }
+      const out = new Uint8Array(n);
+      let at = 0;
+      for (const part of parts) {
+        out.set(part, at);
+        at += part.length;
+      }
+      return out;
+    },
+    READ_MS,
+    { idleMs: READ_IDLE_MS },
+  );
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new DriveVersionNotText();
+  }
+  return { text, sha256: await sha256Bytes(bytes) };
+}
+
+async function sha256Bytes(b: Uint8Array): Promise<string> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return sha256Hex(b);
+  const buf = await crypto.subtle.digest('SHA-256', b as Uint8Array<ArrayBuffer>);
+  return Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, '0')).join('');
 }

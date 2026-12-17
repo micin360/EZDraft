@@ -6,7 +6,7 @@ import './offline-setup';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 import { FakeDrive } from './fakes/drive';
 const { setCurrentAccount, db } = await import('../src/local/db');
-const { scaleDriveTimeouts, listDriveProjects, createVersionFile, DriveTimeout } = await import('../src/cloud/drive');
+const { scaleDriveTimeouts, listDriveProjects, createVersionFile, DriveTimeout, readVersionFile, versionFileMeta, DriveVersionTooLarge, DriveVersionNotText } = await import('../src/cloud/drive');
 const { addVersion, driveCopy, readVersion, setDriveCopy } = await import('../src/local/versions');
 const { deliverVersion, VERSIONS_LIMIT_BYTES, reserveOf, versionId, versionFileName } = await import('../src/cloud/driveversions');
 const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
@@ -369,6 +369,28 @@ async function main() {
     eq('… with room for it: sent', await deliverVersion(rv2, on), 'sent');
     drive.limit = null;
     drive.otherUsage = 0;
+  }
+
+  // ---- reading a version file from Drive (part 2): never past the cap, SHA-256 of the raw bytes, UTF-8 only
+  {
+    fresh();
+    await db.docs.clear();
+    const it = await keep('stáhnout');
+    await deliverVersion(it, on);
+    const f = drive.marked({ aidraftVer: 'v' })[0];
+    drive.chunk = 1000;
+    const got = await readVersionFile(f.id, 10 * 1024 * 1024);
+    eq('read back: the same text, its SHA-256 the mark\'s and Drive\'s', [got.text === f.content, got.sha256 === f.appProperties.sha, got.sha256 === (await versionFileMeta(f.id))?.sha256Checksum], [true, true, true]);
+    const size = new TextEncoder().encode(f.content!).length;
+    eq('past the cap: refused (DriveVersionTooLarge)', await readVersionFile(f.id, size - 1).then(() => 'read', (e: unknown) => (e instanceof DriveVersionTooLarge ? 'too large' : String(e))), 'too large');
+    eq('… exactly the cap: read', (await readVersionFile(f.id, size)).text === f.content, true);
+    drive.intercept = (m, u) => (u.searchParams.get('alt') === 'media' ? new Response(new Uint8Array([0x7b, 0xff, 0xfe, 0x7d])) : undefined);
+    eq('not UTF-8: refused', await readVersionFile(f.id, 1000).then(() => 'read', (e: unknown) => (e instanceof DriveVersionNotText ? 'not text' : String(e))), 'not text');
+    drive.intercept = null;
+    eq('an ID that is not Drive\'s: never asked', [await versionFileMeta('../x?alt=media'), await readVersionFile('a/b', 10).then(() => 'read', (e: unknown) => (e instanceof DriveVersionNotText ? 'refused' : String(e)))], [undefined, 'refused']);
+    eq('metadata read again: owner, trash, type, created, checksum', await versionFileMeta(f.id).then((m) => m && [m.ownedByMe, m.trashed, m.mimeType, typeof m.createdTime, /^[0-9a-f]{64}$/.test(m.sha256Checksum ?? '')]), [true, false, 'application/json', 'string', true]);
+    eq('a file gone: undefined', await versionFileMeta('nonexistent'), undefined);
+    drive.chunk = 64 * 1024;
   }
 
   // ---- large content: the resumable upload

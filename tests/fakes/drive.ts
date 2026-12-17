@@ -4,6 +4,8 @@
  * storageQuotaExceeded when full) and injected failures. Only what src/cloud/drive.ts asks is answered;
  * anything else is a 400 (a test then fails loudly). No request leaves the test.
  */
+import { createHash } from 'node:crypto';
+
 export interface FakeFile {
   id: string;
   name: string;
@@ -15,6 +17,10 @@ export interface FakeFile {
   trashed: boolean;
   version: number;
   ownedByMe: boolean;
+  /** The order it was made in (Drive's createdTime). */
+  created: number;
+  /** The size Drive says (a test can make it lie); undefined = the content's. */
+  reportedSize?: string;
 }
 
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -33,6 +39,9 @@ export class FakeDrive {
   /** Runs once a file is created, before the answer (e.g. the answer is lost). */
   afterCreate: ((f: FakeFile) => void) | null = null;
   private nextId = 1;
+  private made = 0;
+  /** Bytes per piece of a downloaded body (alt=media comes piece by piece, as from the network). */
+  chunk = 64 * 1024;
   private sessions = new Map<string, { meta: Record<string, unknown> }>();
 
   constructor() {
@@ -40,7 +49,7 @@ export class FakeDrive {
   }
 
   add(f: Partial<FakeFile> & { id: string; name: string }): FakeFile {
-    const file: FakeFile = { mimeType: 'application/json', parents: ['root'], appProperties: {}, trashed: false, version: 1, ownedByMe: true, ...f };
+    const file: FakeFile = { mimeType: 'application/json', parents: ['root'], appProperties: {}, trashed: false, version: 1, ownedByMe: true, created: this.made++, ...f };
     this.files.set(file.id, file);
     return file;
   }
@@ -85,7 +94,38 @@ export class FakeDrive {
   }
 
   view(f: FakeFile) {
-    return { id: f.id, name: f.name, mimeType: f.mimeType, parents: f.parents, appProperties: f.appProperties, description: f.description, version: String(f.version), size: f.mimeType === FOLDER ? undefined : String(this.size(f)), trashed: f.trashed, ownedByMe: f.ownedByMe, modifiedTime: new Date(0).toISOString() };
+    const folder = f.mimeType === FOLDER;
+    return {
+      id: f.id,
+      name: f.name,
+      mimeType: f.mimeType,
+      parents: f.parents,
+      appProperties: f.appProperties,
+      description: f.description,
+      version: String(f.version),
+      size: folder ? undefined : (f.reportedSize ?? String(this.size(f))),
+      sha256Checksum: folder || f.content === undefined ? undefined : createHash('sha256').update(f.content, 'utf8').digest('hex'),
+      trashed: f.trashed,
+      ownedByMe: f.ownedByMe,
+      createdTime: new Date(Date.UTC(2026, 0, 1) + f.created * 1000).toISOString(),
+      modifiedTime: new Date(0).toISOString(),
+    };
+  }
+
+  /** A file's content piece by piece (a stream, like a download over the network). */
+  private media(f: FakeFile): Response {
+    const bytes = new TextEncoder().encode(f.content ?? '');
+    const size = this.chunk;
+    let at = 0;
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        pull(c) {
+          if (at >= bytes.length) return c.close();
+          c.enqueue(bytes.slice(at, at + size));
+          at += size;
+        },
+      }),
+    );
   }
 
   /** Only the fields asked for (`a,b` or `nextPageToken,files(a,b)`), as Drive answers; none asked = all. */
@@ -124,13 +164,22 @@ export class FakeDrive {
     if (one) {
       const f = this.files.get(decodeURIComponent(one[1]));
       if (!f) return err(404, 'notFound', `File not found: ${one[1]}.`);
-      if (method === 'GET') return url.searchParams.get('alt') === 'media' ? new Response(f.content ?? '') : json(this.pick(this.view(f), url.searchParams.get('fields'), false));
+      if (method === 'GET') return url.searchParams.get('alt') === 'media' ? this.media(f) : json(this.pick(this.view(f), url.searchParams.get('fields'), false));
       if (method === 'PATCH') {
-        const ch = JSON.parse(body || '{}') as Partial<FakeFile>;
+        // Metadata only (as drive.ts sends it): name, description, trashed, appProperties merged
+        // (a null value clears its key); never parents or content here.
+        const ch = JSON.parse(body || '{}') as { name?: unknown; description?: unknown; trashed?: unknown; appProperties?: Record<string, string | null>; parents?: unknown; addParents?: unknown };
+        if (ch.parents !== undefined || url.searchParams.has('addParents') || url.searchParams.has('removeParents')) return err(400, 'forbiddenInTest', 'parents are never changed');
         if (typeof ch.trashed === 'boolean') f.trashed = ch.trashed;
         if (typeof ch.name === 'string') f.name = ch.name;
+        if (typeof ch.description === 'string') f.description = ch.description;
+        if (ch.appProperties && typeof ch.appProperties === 'object')
+          for (const [k, v] of Object.entries(ch.appProperties)) {
+            if (v === null) delete f.appProperties[k];
+            else f.appProperties[k] = String(v);
+          }
         f.version++;
-        return json(this.view(f));
+        return json(this.pick(this.view(f), url.searchParams.get('fields'), false));
       }
       if (method === 'DELETE') return err(400, 'forbiddenInTest', 'DELETE is never sent');
     }
