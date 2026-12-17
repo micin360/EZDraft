@@ -3341,7 +3341,6 @@ export class BeatBoard {
     this.insBody.replaceChildren(...parts);
   }
 
-  /** Right click / the menu key on the timeline or in the acts: a card's or a lane's menu (#195). */
   /**
    * A long press with a finger or a pen (#195): the menu of the card (timeline, acts) or the lane's head
    * (timeline) – WebKit on the iPad sends no contextmenu. As on the canvas (D-060 (5)): 400 ms without moving,
@@ -3398,6 +3397,7 @@ export class BeatBoard {
     this.press = { id: pid, stop };
   }
 
+  /** Right click / the menu key on the timeline or in the acts: a card's or a lane's menu (#195). */
   private onViewMenu(e: MouseEvent) {
     const t = e.target as HTMLElement;
     // The system's menu of a long press that opened ours already (Android, a pen): not a second one; one
