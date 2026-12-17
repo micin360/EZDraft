@@ -66,7 +66,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
-import { beatRelated, reveal, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
+import { beatRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
@@ -2880,10 +2880,25 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// Right-click on selected script text -> ScriptNote. Without a selection the native menu (spelling) stays.
+// Right-click on selected script text -> ScriptNote. Without a selection the native menu (spelling) stays –
+// except on a scene heading: the scene's menu, as in the other windows (#193); Shift + right-click keeps
+// the native one there too.
 $('#script').addEventListener('contextmenu', (e) => {
   const sel = window.getSelection();
-  if (!sel || sel.isCollapsed) return;
+  if (!sel || sel.isCollapsed) {
+    if (e.shiftKey) return;
+    const head = (e.target as HTMLElement).closest<HTMLElement>('.el[data-type="scene"]');
+    const s = state.scenes.find((x) => x.id === head?.dataset.id);
+    if (!s) return;
+    e.preventDefault();
+    // Esc / Tab put the caret back into the script (D-099); a chosen item shows another window.
+    const caret = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+    showContextMenu(e.clientX, e.clientY, revealMenu({ kind: 'scene', id: s.id }, ['editor', state.view]), {
+      label: `Scéna ${s.label}`,
+      restore: (reason) => reason !== 'item' && (caret ? editor.restoreSelection(caret) : editor.restoreCaret()),
+    });
+    return;
+  }
   const anchor = editor.selectionAnchor();
   if (!anchor) return;
   e.preventDefault();
