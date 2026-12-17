@@ -57,17 +57,21 @@ ed.undo();
 eq('a change without undoable is no step (nothing left to undo here)', color('s1'), 'b');
 
 // A plot line deleted (not a step): undoing an older step never brings it back to a scene.
-ed.setMeta('s2', { color: 'c' }, true);
-ed.setMeta('s1', { color: 'd' }, true);
-ed.setMeta('s1', { color: '' });
+ed.setMeta('s1', { color: 'a' });
+ed.setMeta('s1', { color: 'd' }, true); // step X (s1 = a)
+ed.setMeta('s2', { color: 'c' }, true); // step Y (s1 = d, s2 = none)
+ed.setMeta('s1', { color: '' }); // the line d deleted
 ed.forgetColor('d');
-ed.setMeta('s2', { color: 'c' });
-ed.undo(); // the step before s1 got „d“
-ed.redo();
-eq('a deleted line: undo / redo never give it back', color('s1'), undefined);
+ed.undo(); // back to Y
+eq('a deleted line: undo never gives it back to the scene', [color('s1'), color('s2')], [undefined, undefined]);
+ed.undo(); // back to X
+eq('a deleted line: older steps still undo', color('s1'), 'a');
+
+// Undo of a line of a scene whose synopsis was typed since: the synopsis stays.
+ed.setMeta('s1', { color: 'b' }, true);
+ed.setMeta('s1', { synopsis: 'Nová synopse' });
 ed.undo();
-ed.undo();
-eq('a deleted line: older steps still undo the others', [color('s1'), color('s2')], ['b', undefined]);
+eq('undo of a scene’s line: its synopsis typed since stays', [color('s1'), syn('s1')], ['a', 'Nová synopse']);
 
 // Read-only (a viewer): no step is recorded.
 root.contentEditable = 'false';

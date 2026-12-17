@@ -83,7 +83,7 @@ eq('legend: the line’s name field keeps the focus', [(document.activeElement a
 card('s3').querySelector<HTMLElement>('.right')!.focus();
 blocks = blocks.filter((b) => b.id !== 's3');
 draw();
-eq('scene gone: no other card gets the focus', document.activeElement?.closest('.card'), null);
+eq('scene gone: no other card gets the focus', !!document.activeElement?.closest('.card'), false);
 
 // The focus outside the Nástěnka (a field of another panel): a redraw (a collaborator) never takes it.
 const other = document.createElement('input');
@@ -91,7 +91,7 @@ other.dataset.plot = 'c';
 document.body.append(other);
 other.focus();
 draw();
-eq('focus outside the board: kept there', document.activeElement, other);
+eq('focus outside the board: kept there', [document.activeElement === other, (document.activeElement as HTMLElement).closest('.board-legend') !== null], [true, false]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
