@@ -87,6 +87,10 @@ export interface BoardHost {
   /** Lane for a new card (same rule as "+ Beat"). */
   laneForNew(): string;
   laneVisible(laneId: string): boolean;
+  /** The highlight (#165 / #166): cards and links that stay undimmed; null = nothing highlighted. */
+  highlight(): { ids: ReadonlySet<string>; links: ReadonlySet<string> } | null;
+  /** Why a card is dimmed by the highlight (its tooltip; the same words in all three views). */
+  dimNote(id: string): string;
   /** Turns the lane filter off (all lanes shown). */
   showAllLanes(): void;
   /** Selects a lane (its name tapped in the ruler, #138): the inspector shows it. */
@@ -725,6 +729,7 @@ export class CanvasView {
     const byId = new Map(d.beats.map((b) => [b.id, b]));
     const sceneLabel = new Map(this.host.scenes().map((s) => [s.id, s.label]));
     const focusId = [...sel].pop() ?? (d.beats.length ? d.beats[0].id : '');
+    const hl = this.host.highlight();
     // Only the cards in view are rendered: the reader gets the place in the whole story (D-099).
     const pos = storyPositions(d, (id) => {
       const b = byId.get(id);
@@ -747,7 +752,10 @@ export class CanvasView {
       const scene = sceneLabelOf(d, b, sceneLabel) || undefined; // „Sc. 3, 5“ (D-112)
       // The handle to draw a link from: on the one selected card, when links may be changed (D-111).
       const handle = sel.size === 1 && sel.has(id) && !this.frozen();
-      const sig = JSON.stringify([b.title, b.text.slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id), handle]);
+      // The reason is in the signature: switching the highlight updates the tooltip too.
+      const note = hl && !hl.ids.has(id) ? this.host.dimNote(id) : '';
+      const dim = !!note;
+      const sig = JSON.stringify([note, b.title, b.text.slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id), handle]);
       let node = this.cards.get(id);
       if (!node) {
         const el = h('article', 'cv-card');
@@ -769,6 +777,15 @@ export class CanvasView {
       el.dataset.type = t;
       el.classList.toggle('selected', sel.has(id));
       el.classList.toggle('auto', l.auto.has(id));
+      // Dimmed by the highlight (#165 / #166): opacity and no colour – the card stays selectable.
+      el.classList.toggle('dim', dim);
+      if (dim) {
+        el.setAttribute('aria-description', 'mimo zvýraznění');
+        el.title = note;
+      } else {
+        el.removeAttribute('aria-description');
+        el.removeAttribute('title');
+      }
       el.setAttribute('aria-selected', String(sel.has(id)));
       const act = d.acts[actIndexAt(d, b.start)];
       el.setAttribute('aria-label', `${CARD_TYPE_LABELS[t]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}, ${act?.name || 'akt'}${b.comments.length ? `, ${b.comments.length} komentářů` : ''}`);
@@ -830,7 +847,14 @@ export class CanvasView {
     arrow.append(svg('path', { d: 'M0 0L10 5L0 10z', class: 'cv-mk' }));
     const diamond = svg('marker', { id: 'cv-mk-diamond', viewBox: '0 0 12 12', refX: '11', refY: '6', markerWidth: '12', markerHeight: '12', orient: 'auto', markerUnits: 'userSpaceOnUse' });
     diamond.append(svg('path', { d: 'M0 6L6 1L12 6L6 11z', class: 'cv-mk' }));
-    defs.append(arrow, diamond);
+    // Markers lie in <defs> (not in a link's group): the highlighted links have their own (#166).
+    const arrowHl = arrow.cloneNode(true) as SVGElement;
+    arrowHl.setAttribute('id', 'cv-mk-arrow-hl');
+    arrowHl.firstElementChild!.setAttribute('class', 'cv-mk hl');
+    const diamondHl = diamond.cloneNode(true) as SVGElement;
+    diamondHl.setAttribute('id', 'cv-mk-diamond-hl');
+    diamondHl.firstElementChild!.setAttribute('class', 'cv-mk hl');
+    defs.append(arrow, diamond, arrowHl, diamondHl);
     const out: SVGElement[] = [defs];
     const byId = new Map(d.beats.map((b) => [b.id, b]));
     const shown = (id: string) => {
@@ -838,6 +862,7 @@ export class CanvasView {
       return !!b && this.host.laneVisible(b.laneId);
     };
     let selFound = false;
+    const hl = this.host.highlight();
     for (const k of shownLinks(d)) {
       if (!shown(k.from) || (k.to !== undefined && !shown(k.to))) continue;
       const a = this.boxOfCard(l, k.from);
@@ -846,11 +871,11 @@ export class CanvasView {
       const ln = linkLine(a, b);
       const warn = timeConflict(d, k);
       if (k.id === this.selLink) selFound = true;
-      const g = svg('g', { class: `cv-link ${k.kind}${k.to === undefined ? ' open' : ''}${warn ? ' warn' : ''}${k.id === this.selLink ? ' selected' : ''}`, 'data-link': k.id });
+      const g = svg('g', { class: `cv-link ${k.kind}${k.to === undefined ? ' open' : ''}${warn ? ' warn' : ''}${k.id === this.selLink ? ' selected' : ''}${hl ? (hl.links.has(k.id) ? ' hl' : ' dim') : ''}`, 'data-link': k.id });
       const dAttr = `M${ln.x1} ${ln.y1}L${ln.x2} ${ln.y2}`;
       g.append(svg('path', { d: dAttr, class: 'cv-link-hit' }));
       const line = svg('path', { d: dAttr, class: 'cv-link-line' });
-      if (k.to !== undefined) line.setAttribute('marker-end', `url(#${k.kind === 'setup' ? 'cv-mk-diamond' : 'cv-mk-arrow'})`);
+      if (k.to !== undefined) line.setAttribute('marker-end', `url(#${k.kind === 'setup' ? 'cv-mk-diamond' : 'cv-mk-arrow'}${hl?.links.has(k.id) ? '-hl' : ''})`);
       g.append(line);
       const mx = (ln.x1 + ln.x2) / 2;
       const my = (ln.y1 + ln.y2) / 2;

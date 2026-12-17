@@ -3,8 +3,12 @@ import * as Y from 'yjs';
 import {
   addMoreScene,
   beatsOfScene,
+  beatsWithCharacter,
   cardsForScenes,
+  charactersOfBeat,
   coverage,
+  dimReason,
+  highlightSet,
   moreScenes,
   removeMoreScene,
   sceneLabelOf,
@@ -12,6 +16,7 @@ import {
   setMainScene,
   setMoreScenes,
 } from '../src/beatscenes';
+import { addLink } from '../src/links';
 import { deleteBeats, newBeat, scriptTimeline, setCardTypes, totalLength } from '../src/story';
 import { BeatBoardData, cleanSceneList, emptyBoard, newProject, normalizeProject, Project, SCENE_LIST_MAX } from '../src/types';
 import type { SceneInfo } from '../src/scenes';
@@ -469,6 +474,55 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bscn').keys()].sort();
   ] as SceneInfo[];
   const rc = cardsForScenes(empty, real, scriptTimeline(blocks, real, 'a4', total), total);
   eq('cards: real script spans -> two cards in order within the timeline', [rc.length, rc[0].start, rc[1].start > rc[0].start, rc[1].start < 100], [2, 0, true, true]);
+}
+
+// ------------------------------------------------------------------ characters of a card (#165)
+{
+  const { b, A, B, C } = board();
+  const who = (id: string, label: string, i: number, characters: string[]) => ({ ...scene(id, label, i), characters }) as SceneInfo;
+  const scenes = [who('s1', '1', 0, ['JANA', 'PETR']), who('s2', '2', 1, ['PETR']), who('s3', '3', 2, ['ADAM']), who('s4', '4', 3, [])];
+  beatOf(b, A).sceneId = 's1';
+  setMoreScenes(b, A, ['s2', 'gone']);
+  beatOf(b, B).sceneId = 'gone';
+  beatOf(b, C).sceneId = 's4';
+  eq('characters: from all scenes of the card, most scenes first, then alphabetically', charactersOfBeat(b, beatOf(b, A), scenes), ['PETR', 'JANA']);
+  eq('characters: a deleted scene / a scene without dialogue -> none', [charactersOfBeat(b, beatOf(b, B), scenes), charactersOfBeat(b, beatOf(b, C), scenes)], [[], []]);
+  eq('characters: ties alphabetically (Czech order)', charactersOfBeat(b, { ...beatOf(b, A), sceneId: 's9' }, [who('s9', '9', 0, ['ŠÁRKA', 'CYRIL', 'ČENĚK'])]), ['CYRIL', 'ČENĚK', 'ŠÁRKA']);
+  eq('characters: Czech order – CH after H', charactersOfBeat(b, { ...beatOf(b, A), sceneId: 's8' }, [who('s8', '8', 0, ['IVAN', 'CHARLIE', 'HANA'])]), ['HANA', 'CHARLIE', 'IVAN']);
+  eq('with a character: cards whose scenes have them', [...beatsWithCharacter(b, scenes, 'PETR')], [A]);
+  eq('with a character: nobody of that name / only in a further scene', [beatsWithCharacter(b, scenes, 'NIKDO').size, [...beatsWithCharacter(b, [who('s2', '2', 1, ['EVA'])], 'EVA')]], [0, [A]]);
+}
+
+// ------------------------------------------------------------------ highlight (#165 / #166)
+{
+  const { b, A, B, C } = board();
+  const who = (id: string, i: number, characters: string[]) => ({ ...scene(id, id, i), characters }) as SceneInfo;
+  const scenes = [who('s1', 0, ['JANA']), who('s2', 1, ['PETR'])];
+  beatOf(b, A).sceneId = 's1';
+  beatOf(b, B).sceneId = 's2';
+  const D = newBeat(b, 'lane1', 12, { title: 'D' }).id; // no scene
+  beatOf(b, D).sceneId = 's1';
+  const ab = addLink(b, A, B, 'cause')!;
+  const ad = addLink(b, A, D, 'cause')!;
+  const openA = addLink(b, A, undefined, 'setup')!;
+  const openB = addLink(b, B, undefined, 'setup')!;
+  const jana = highlightSet(b, scenes, { kind: 'character', name: 'JANA' })!;
+  eq('highlight: character – cards, links with both cards lit and their open setups', [[...jana.ids].sort(), [...jana.links].sort()], [[A, D].sort(), [ad, openA].sort()]);
+  eq('highlight: none / a chain whose card is gone -> null', [highlightSet(b, scenes, null), highlightSet(b, scenes, { kind: 'chain', id: 'gone' })], [null, null]);
+  const ch = highlightSet(b, scenes, { kind: 'chain', id: B })!;
+  eq('highlight: chain – the card, its causes and effects; walked links and links between its cards', [[...ch.ids].sort(), [...ch.links].sort()], [[A, B].sort(), [ab, openB].sort()]);
+  const cd = addLink(b, D, B, 'cause')!; // D -> B: D becomes a cause of B, A -> D a link between chain cards
+  const ch2 = highlightSet(b, scenes, { kind: 'chain', id: B })!;
+  eq('highlight: chain lights a link between two of its cards', [ch2.links.has(ad), ch2.links.has(cd), ch2.links.has(openA)], [true, true, false]);
+  eq('dim reason: lit / not speaking / no existing scene / not in the chain / no highlight', [
+    dimReason(b, scenes, { kind: 'character', name: 'JANA' }, jana, beatOf(b, A)),
+    dimReason(b, scenes, { kind: 'character', name: 'JANA' }, jana, beatOf(b, B)),
+    dimReason(b, scenes, { kind: 'character', name: 'JANA' }, jana, beatOf(b, C)),
+    dimReason(b, scenes, { kind: 'chain', id: B }, ch2, beatOf(b, C)),
+    dimReason(b, scenes, null, null, beatOf(b, C)),
+  ], ['', 'not-speaking', 'no-scene', 'not-in-chain', '']);
+  beatOf(b, C).sceneId = 'deleted';
+  eq('dim reason: a deleted scene = no existing scene', dimReason(b, scenes, { kind: 'character', name: 'JANA' }, jana, beatOf(b, C)), 'no-scene');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

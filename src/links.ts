@@ -70,6 +70,69 @@ export function linksOfBeat(b: BeatBoardData, id: string) {
   };
 }
 
+/** One card of a chain (#166): how many links away from the chosen card, and the link that reached it. */
+export interface ChainStep {
+  id: string;
+  depth: number;
+  via: ShownLink;
+}
+
+/** The causes and effects of a card along its links (#166). */
+export interface Chain {
+  /** Cards it comes from (causes, setups), nearest first, then in story order. */
+  before: ChainStep[];
+  /** Cards it leads to (effects, payoffs), nearest first, then in story order. */
+  after: ChainStep[];
+  /** Open setups (no payoff yet) of the card and of the cards after it. */
+  open: ShownLink[];
+  /** Ids of the links walked (for highlighting). */
+  links: Set<string>;
+}
+
+/**
+ * The chain of a card: both kinds of links (D-111) walked against and along their direction, each card
+ * once per direction (a cycle ends at the card itself; a card of a cycle is both a cause and an effect).
+ */
+export function chainOf(b: BeatBoardData, id: string): Chain {
+  const all = shownLinks(b);
+  const lane = new Map(b.lanes.map((l, i) => [l.id, i]));
+  const beat = new Map(b.beats.map((x) => [x.id, x]));
+  // Story order as sortBeats (story.ts imports this module – no import back).
+  const story = (x: string, y: string) => {
+    const p = beat.get(x)!;
+    const q = beat.get(y)!;
+    return p.start - q.start || (lane.get(p.laneId) ?? 0) - (lane.get(q.laneId) ?? 0) || (x < y ? -1 : 1);
+  };
+  const links = new Set<string>();
+  const walk = (next: (cur: string) => { to: string | undefined; l: ShownLink }[]): ChainStep[] => {
+    const seen = new Set([id]);
+    const out: ChainStep[] = [];
+    let level = [id];
+    for (let depth = 1; level.length; depth++) {
+      const found: ChainStep[] = [];
+      for (const cur of level) {
+        for (const { to, l } of next(cur)) {
+          if (to === undefined) continue;
+          links.add(l.id);
+          if (seen.has(to)) continue;
+          seen.add(to);
+          found.push({ id: to, depth, via: l });
+        }
+      }
+      found.sort((x, y) => story(x.id, y.id));
+      out.push(...found);
+      level = found.map((x) => x.id);
+    }
+    return out;
+  };
+  const before = walk((cur) => all.filter((l) => l.to === cur).map((l) => ({ to: l.from, l })));
+  const after = walk((cur) => all.filter((l) => l.from === cur).map((l) => ({ to: l.to, l })));
+  const from = new Set([id, ...after.map((x) => x.id)]);
+  const open = all.filter((l) => l.to === undefined && from.has(l.from));
+  for (const l of open) links.add(l.id);
+  return { before, after, open, links };
+}
+
 /** Open setups (no payoff yet) – the loose ends. */
 export function looseEnds(b: BeatBoardData): ShownLink[] {
   return shownLinks(b).filter((l) => l.kind === 'setup' && l.to === undefined);
