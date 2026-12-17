@@ -349,11 +349,11 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     );
     eq(`main.ts switches to "${w.id}" from its action`, main.includes(`  ${w.action}: () => switchWorkspace('${w.id}'),`), true);
   }
-  // #195: Ctrl+Z / Y no view took = ↶ / ↷; the Nástěnka redraws after a step; its plot line chips and
+  // #195: Ctrl+Z / Y no view took = ↶ / ↷; the Nástěnka's plot line chips and
   // the panel of scenes' menu write the scene's line as one step of the script's history.
   eq('main.ts: unhandled Ctrl+Z / Y run the toolbar’s undo / redo', /undoKey\(e, keyContext\(document[^\n]*layoutOf\(state\.view, state\.split\)\);\n\s*if \(step\) \{\n\s*e\.preventDefault\(\);\n\s*actions\[step\]\(\);/.test(main), true);
-  eq('main.ts: ↶ / ↷ of the editor redraw the Nástěnka', (main.match(/editor\.(undo|redo)\(\);\n\s*redrawBoardAfterStep\(\);/g) ?? []).length, 2);
-  eq('main.ts: the scene’s plot line (chips, panel menu) is an undo step', (main.match(/editor\.setMeta\(id, \{ color \}, true\)/g) ?? []).length, 2);
+  eq('main.ts: the scene’s plot line (chips, panel menu) is an undo step', (main.match(/editor\.setMeta\(id, \{ color \}, 'step'\)/g) ?? []).length, 2);
+  eq('main.ts: a deleted plot line is forgotten by the script’s history', /editor\.forgetColor\(id\);/.test(main), true);
 
   eq('main.ts takes View from the registry', /import \{[^}]*\btype View\b[^}]*\} from '\.\/workspaces'/.test(main) && !/^type View =/m.test(main), true);
   const show = main.slice(main.indexOf('function showView('), main.indexOf('function setSplit('));

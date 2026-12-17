@@ -1478,13 +1478,6 @@ async function toggleSceneLock() {
 // ------------------------------------------------------------------ refresh / status
 
 let refreshTimer = 0;
-/** ↶ / ↷ on the Nástěnka: its cards show the step at once (refresh() never redraws the board, #195). */
-function redrawBoardAfterStep() {
-  if (state.view !== 'board') return;
-  refresh();
-  board.render(state.scenes, state.project.plotLines);
-}
-
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
   refreshTimer = window.setTimeout(refresh, 200);
@@ -2731,18 +2724,12 @@ const actions: Record<string, () => void> = {
   undo: () => {
     const owner = historyOwner(layoutOf(state.view, state.split));
     if (owner === 'beatBoard') beatBoard.undo();
-    else if (owner === 'editor') {
-      editor.undo();
-      redrawBoardAfterStep();
-    }
+    else if (owner === 'editor') editor.undo();
   },
   redo: () => {
     const owner = historyOwner(layoutOf(state.view, state.split));
     if (owner === 'beatBoard') beatBoard.redo();
-    else if (owner === 'editor') {
-      editor.redo();
-      redrawBoardAfterStep();
-    }
+    else if (owner === 'editor') editor.redo();
   },
 };
 
