@@ -1,5 +1,5 @@
 // Script check (#180, D-123): each check, what it must not report, Bible exceptions, ids, hidden findings.
-import { checkScript, editDistance, fold, SIM_LEN_MAX, SIMILAR_MAX, IGNORED_KEY, IGNORED_PER_PROJECT, IGNORED_PROJECTS, loadIgnored, NAME_CAP, saveIgnored, similarNames, similarPlaces, type CheckKind } from '../src/scriptcheck';
+import { checkScript, editDistance, fold, ignoredKey, moveIgnored, SIM_LEN_MAX, SIMILAR_MAX, IGNORED_KEY, IGNORED_PER_PROJECT, IGNORED_PROJECTS, loadIgnored, NAME_CAP, saveIgnored, similarNames, similarPlaces, type CheckKind } from '../src/scriptcheck';
 import { newEntity } from '../src/bible';
 import { newProject, type Block, type ElementType } from '../src/types';
 
@@ -239,6 +239,26 @@ const only = (k: CheckKind, p: ReturnType<typeof proj>) => checkScript(p).findin
   eq('odd values filtered, "__proto__" only an own key', [[...loadIgnored(st, 'p1')], [...loadIgnored(st, 'p2')], [...loadIgnored(st, 'toString')], [...loadIgnored(st, '__proto__')], ({} as { ids?: unknown }).ids], [['ok'], [], [], ['evil'], undefined]);
   const full = { getItem: () => null, setItem: () => { throw new Error('QuotaExceededError'); } };
   eq('storage full: false, no throw', saveIgnored(full, 'p1', ['a']), false);
+}
+
+// ---- hidden findings: per account, and they follow the project (PM 2026-12-17, D-123)
+{
+  const mem = new Map<string, string>();
+  const st = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
+  eq('key per account (none = ~)', [ignoredKey('uidA', 'drive:f1'), ignoredKey(null, 'local:C:/x.json'), ignoredKey('', 'mem:1')], ['uidA|drive:f1', '~|local:C:/x.json', '~|mem:1']);
+  saveIgnored(st, ignoredKey('uidA', 'drive:f1'), ['a1']);
+  eq('another account on the same computer: nothing hidden', [...loadIgnored(st, ignoredKey('uidB', 'drive:f1'))], []);
+  eq('signed out: nothing of the account', [...loadIgnored(st, ignoredKey(null, 'drive:f1'))], []);
+  saveIgnored(st, ignoredKey(null, 'mem:9'), ['x', 'y']);
+  saveIgnored(st, ignoredKey('uidB', 'mem:9'), ['b']);
+  saveIgnored(st, ignoredKey(null, 'local:C:/f.json'), ['y', 'z']);
+  const read = () => JSON.parse(mem.get(IGNORED_KEY)!) as Record<string, { ids: string[] }>;
+  eq('moved for every account: merged into the new place, gone from the old', [moveIgnored(st, 'mem:9', 'local:C:/f.json'), Object.keys(read()).sort(), read()['~|local:C:/f.json'].ids.sort(), read()['uidB|local:C:/f.json'].ids], [true, ['uidA|drive:f1', 'uidB|local:C:/f.json', '~|local:C:/f.json'], ['x', 'y', 'z'], ['b']]);
+  const before = mem.get(IGNORED_KEY);
+  eq('nothing to move / the same place: nothing written', [moveIgnored(st, 'mem:none', 'x'), moveIgnored(st, 'a', 'a'), mem.get(IGNORED_KEY) === before], [true, true, true]);
+  eq('a place that only ends the same is not moved', [moveIgnored(st, 'f1', 'g1'), Object.keys(read()).includes('uidA|drive:f1')], [true, true]);
+  const full = { getItem: st.getItem, setItem: () => { throw new Error('QuotaExceededError'); } };
+  eq('storage full: one write, nothing changed (never lost)', [moveIgnored(full, 'local:C:/f.json', 'local:C:/g.json'), mem.get(IGNORED_KEY) === before], [false, true]);
 }
 
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');

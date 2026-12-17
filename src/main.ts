@@ -57,6 +57,7 @@ import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { ScriptCheckPanel } from './scriptcheckview';
+import { ignoredKey, moveIgnored } from './scriptcheck';
 import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
@@ -372,7 +373,7 @@ const breakdown = new SceneBreakdown($('#breakdown-panel'), {
 // Script check (#180, D-123): the same column as the Rozpis scény, one of them at a time.
 const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
   project: () => state.project,
-  projKey: () => versionProj(),
+  projKey: () => ignoredKey(currentAccount(), versionProj()),
   goToBlock: (id) => {
     if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
     if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);
@@ -399,6 +400,16 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
     }
   },
 });
+
+/** Hidden findings (of every account on this device, like versions) follow the project to its new place (D-123). */
+function moveCheckIgnored(from: string, to: string) {
+  try {
+    moveIgnored(localStorage, from, to);
+    scriptCheck.refresh(true);
+  } catch {
+    /* storage blocked: they stay where they were */
+  }
+}
 
 // ------------------------------------------------------------------ merge conflicts (D-064, K3)
 
@@ -1810,7 +1821,10 @@ function keepMergeVersion(project: () => Project) {
 // Once per run, when the app is idle: automatic versions of all projects pruned – also of projects
 // not opened any more (#176). Named versions never.
 window.setTimeout(() => void pruneAll(), 60_000);
-onAccountChange(() => versionsDialog.refresh());
+onAccountChange(() => {
+  versionsDialog.refresh();
+  scriptCheck.refresh(true); // the hidden findings belong to the account (D-123)
+});
 
 // An hour of writing since the last automatic version: another one (checked every 5 min).
 window.setInterval(() => {
@@ -2003,7 +2017,10 @@ async function cmdSaveAs(target: 'local' | 'drive') {
       setDirty(false);
       scheduleAutosave();
       // An unsaved project's versions go with it to its first file (#176); a file's stay with that file.
-      if (fromKey.startsWith('mem:') && store.locKey) void moveVersions(fromKey, store.locKey);
+      if (fromKey.startsWith('mem:') && store.locKey) {
+        void moveVersions(fromKey, store.locKey);
+        moveCheckIgnored(fromKey, store.locKey); // the hidden findings too (D-123)
+      }
     }
   } catch (e) {
     if (e instanceof StaleOpen) return;
@@ -2035,7 +2052,10 @@ async function cmdRename() {
     }
     // The versions go with the project (#176) – only while it is still the open one (else its key is unknown here).
     const toKey = store.locKey;
-    if (state.project === renamed && toKey) void moveVersions(fromKey, toKey);
+    if (state.project === renamed && toKey) {
+      void moveVersions(fromKey, toKey);
+      moveCheckIgnored(fromKey, toKey); // the hidden findings too (D-123)
+    }
     // Another project opened meanwhile: nothing of it changes (renamed on the disk only, G4).
     if (state.project !== renamed) return;
     // The title page follows the project name when it was empty or the same.
