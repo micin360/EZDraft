@@ -156,6 +156,14 @@ const sidebar = new Sidebar($('#sidebar'), {
     showView('beats');
     beatBoard.revealBeat(id);
   },
+  // The scene's plot line from the panel of scenes (#195): the same write as the Nástěnka's chips.
+  plotLine: (id, color) => {
+    if (refused()) return;
+    editor.setMeta(id, { color });
+    setDirty(true);
+    refresh();
+    if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+  },
 });
 
 const board = new Board($('#board-view'), {
