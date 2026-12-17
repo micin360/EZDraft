@@ -24,7 +24,8 @@ import {
   DriveError,
   DriveGone,
   driveFileVersion,
-  isDriveFull,
+  driveLasting,
+  type DriveLasting,
   PROJECT_EXT,
   readDriveContent,
   readDriveProject,
@@ -325,6 +326,57 @@ export class DriveFull extends Refused {
   }
 }
 
+/** What the user is told for a write Drive keeps refusing (#185 follow-up); `full` is DriveFull's. */
+const REFUSED_WRITE: Record<Exclude<DriveLasting, 'full'>, { message: string; short: string }> = {
+  gone: {
+    message:
+      'Soubor projektu na Google Disku nejde najít (byl smazán, nebo k němu tento účet nemá přístup) – nic se do něj neodeslalo. Změny zůstávají uložené v tomto zařízení. Pokud je soubor v koši na drive.google.com, obnovte ho; jinak projekt uložte jinam přes Soubor → Uložit jako.',
+    short: 'soubor na Google Disku nejde najít – změny čekají v zařízení',
+  },
+  denied: {
+    message:
+      'Google Disk zápis do projektu odmítl – tento účet k souboru nemá oprávnění k úpravám, EZDraft ho nesmí měnit, nebo to nedovoluje nastavení organizace. Změny zůstávají uložené v tomto zařízení. Požádejte vlastníka souboru o oprávnění k úpravám, nebo projekt uložte jinam přes Soubor → Uložit jako.',
+    short: 'Google Disk zápis odmítl – změny čekají v zařízení',
+  },
+  limit: {
+    message:
+      'Google Disk nedovolil vytvořit další soubor nebo složku (limit počtu položek nebo hloubky složek na Disku). Změny zůstávají uložené v tomto zařízení. Uklidit můžete na drive.google.com, nebo projekt uložte jinam přes Soubor → Uložit jako.',
+    short: 'Google Disk odmítl další soubor – změny čekají v zařízení',
+  },
+  invalid: {
+    message:
+      'Google Disk požadavek na uložení projektu odmítl jako neplatný – nic se neodeslalo. Změny zůstávají uložené v tomto zařízení. Zkuste to znovu později (tlačítko Zkusit znovu), nebo projekt uložte jinam přes Soubor → Uložit jako.',
+    short: 'Google Disk uložení odmítl – změny čekají v zařízení',
+  },
+};
+
+/**
+ * Drive keeps refusing this write until the user acts (#185 follow-up: the file gone, no permission, a
+ * limit on items): no upload every minute – tried again after half an hour (or at once with „Zkusit
+ * znovu“ or on coming back to the app), the changes wait on the device, never dropped.
+ */
+export class DriveRefusedWrite extends Refused {
+  constructor(
+    readonly why: Exclude<DriveLasting, 'full'>,
+    reason = '',
+  ) {
+    super(
+      // Drive's own reason (a plain identifier) helps when asking for help.
+      REFUSED_WRITE[why].message + (reason ? ` (kód Google Disku: ${reason})` : ''),
+      DRIVE_FULL_RETRY_MS,
+      REFUSED_WRITE[why].short,
+      `drive-${why}`,
+    );
+  }
+}
+
+/** The lasting refusal a Drive delivery error stands for, or null (a passing failure: tried again soon). */
+export function driveRefusal(e: unknown): DriveFull | DriveRefusedWrite | null {
+  const why = driveLasting(e);
+  if (!why) return null;
+  return why === 'full' ? new DriveFull() : new DriveRefusedWrite(why, e instanceof DriveError ? e.reason : '');
+}
+
 /** A delivery to a Drive file a newer app wrote is tried again after this long (only its version is read meanwhile). */
 const DRIVE_NEWER_RETRY_MS = 30 * 60_000;
 
@@ -349,8 +401,12 @@ const newerSeen = new Map<string, string>();
 const damagedSeen = new Map<string, string>();
 /** Damaged versions the user was told about (once each). */
 const damagedTold = new Set<string>();
-/** Accounts told their Drive is full (#185): once until a delivery of theirs goes through again. */
-const fullTold = new Set<string>();
+/**
+ * Lasting Drive refusals the user was told about (#185): a full Drive once per account (`uid:full`),
+ * the others once per file and kind (`uid:fileId:code`) – until a delivery goes through again.
+ */
+const refusalTold = new Set<string>();
+const toldKey = (uid: string, fileId: string, r: Refused) => (r.code === 'drive-full' ? `${uid}:full` : `${uid}:${fileId}:${r.code}`);
 
 /** Notes what was read from Drive: an unreadable version is remembered (not downloaded again), a readable one forgets it. */
 function noteRemote(uid: string, fileId: string, version: string, readable: boolean) {
@@ -735,7 +791,13 @@ async function makeCopy(io: DriveIO, fileId: string, name: string, content: stri
     return got;
   } catch (e) {
     // A lasting refusal (bad or gone IDs, no permission): forgotten; a passing failure keeps them.
-    if (key && e instanceof DriveError && lastingRefusal(e)) await deleteDocs(key).catch(() => undefined);
+    if (key && e instanceof DriveError && lastingRefusal(e)) {
+      await deleteDocs(key).catch(() => undefined);
+      // Refused for the earlier attempt's IDs only (bad, gone, taken): the next try makes new ones –
+      // a passing failure, not a lasting refusal of the delivery (#185 follow-up).
+      if (ids && [400, 404, 409].includes(e.status))
+        throw new DriveError('Google Disk: rozpracovanou záložní kopii nešlo dokončit – zkusí se to znovu s novou.', 0);
+    }
     throw e;
   }
 }
@@ -2807,16 +2869,25 @@ export class ProjectStore {
   /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge). */
   private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc) {
     await this.deliverDriveMerged(fileId, content, shown, a).then(
-      () => void fullTold.delete(a.uid),
+      () => {
+        refusalTold.delete(`${a.uid}:full`);
+        for (const k of [...refusalTold]) if (k.startsWith(`${a.uid}:${fileId}:`)) refusalTold.delete(k);
+      },
       (e) => {
-        // The account's Drive is full (#185): a lasting refusal – waits on the device, told once (the
-        // status bar keeps saying it); never retried every few seconds.
-        if (isDriveFull(e)) {
-          if (shown && this.loc.kind === 'drive' && this.loc.fileId === fileId && !fullTold.has(a.uid)) {
-            fullTold.add(a.uid);
-            void notify(new DriveFull().message);
+        // Drive keeps refusing (#185: full, the file gone, no permission, a limit on items): a lasting
+        // refusal – waits on the device, the open project told once (the status bar keeps saying it);
+        // never retried every few seconds.
+        // Another account signed in meanwhile (its token answered – 404, 403): nothing said about this
+        // account's file – it waits for its account (D-080), never a lasting refusal (#185 follow-up).
+        if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
+        const r = driveRefusal(e);
+        if (r) {
+          const k = toldKey(a.uid, fileId, r);
+          if (shown && this.loc.kind === 'drive' && this.loc.fileId === fileId && !refusalTold.has(k)) {
+            refusalTold.add(k);
+            void notify(r.message);
           }
-          throw new DriveFull();
+          throw r;
         }
         // The open project's file is damaged on Drive (#78): told once per damaged version.
         if (e instanceof DriveDamaged && shown && this.loc.kind === 'drive' && this.loc.fileId === fileId) {

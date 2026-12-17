@@ -582,6 +582,74 @@ const ev = { remote() {}, peers() {}, status() {} };
   eq('#78 removed by another window: the refusal is gone after the next pass', now().refused, null);
 }
 
+// #185 follow-up: the connection back keeps a refused target's retry (the target answered – the
+// connection was never the reason), a failed one is tried at once. Back in the app (retryRefused): a
+// refusal with a code is tried again now, at most once per gap; one without a code (#78): nothing.
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let code = 'drive-full';
+  let refuse = true;
+  const tries = { b: 0, c: 0 };
+  q.register('drive-save', async (items) => {
+    const k = items[0].key;
+    if (k === 'ref-c') {
+      tries.c++;
+      throw new Error('server 503');
+    }
+    if (k !== 'ref-b') throw new NotReady('jiný test');
+    tries.b++;
+    if (refuse) throw new Refused('Disk je plný.', 300_000, 'plný', code);
+  });
+  type St = { refused: { key: string; code: string } | null; online: boolean };
+  let st: St | null = null;
+  q.subscribe((x) => (st = x as unknown as St));
+  await wait(600);
+  await db.sync_queue.add({ kind: 'drive-save', key: 'ref-b', payload: 'A', timestamp: Date.now(), attempts: 0 });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'ref-c', payload: 'C', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  eq('#185 refused with a code, the other failed', [(st as unknown as St).refused?.code, tries.b, tries.c], ['drive-full', 1, 1]);
+  connectivity.report(false);
+  await wait(20);
+  eq('#185 offline: no try back in the app', q.retryRefused(0), false);
+  const retryAt = (q as unknown as { retryAt: Map<string, number> }).retryAt;
+  const refusedAt = retryAt.get('drive-save\u0000ref-b');
+  connectivity.report(true);
+  eq('#185 connection back: the failed target\'s wait dropped, the refused one\'s kept', [retryAt.has('drive-save\u0000ref-c'), retryAt.get('drive-save\u0000ref-b') === refusedAt && !!refusedAt], [false, true]);
+  await until(() => tries.c >= 2, 1_500);
+  await wait(200);
+  eq('#185 connection back: the failed target tried at once, the refused one keeps its retry', [tries.c >= 2, tries.b], [true, 1]);
+  eq('#185 back in the app: the refused target tried again now', q.retryRefused(60_000), true);
+  await until(() => tries.b === 2, 1_500);
+  eq('#185 … tried', tries.b, 2);
+  eq('#185 back in the app again within the gap: not tried', q.retryRefused(60_000), false);
+  await wait(200);
+  eq('#185 … no try', tries.b, 2);
+  // Only refusals with a code are tried: a failed target's backoff stands
+  const cBefore = tries.c;
+  const retryRefusedAgain = (q as unknown as { refusedRetried: number });
+  retryRefusedAgain.refusedRetried = 0;
+  eq('#185 back in the app (the default gap): tried', q.retryRefused(), true);
+  eq('#185 … at once again (within 90 s): not', q.retryRefused(), false);
+  await until(() => tries.b === 3, 1_500);
+  await wait(100);
+  eq('#185 … only the refused target with a code tried (the failed one waits for its backoff)', [tries.b, tries.c], [3, cBefore]);
+  // A refusal without a code (a damaged file, #78): the app coming back starts nothing
+  code = '';
+  await q.flush();
+  eq('#185 a refusal without a code: no try back in the app', [(st as unknown as St).refused?.key, (st as unknown as St).refused?.code, q.retryRefused(0)], ['ref-b', '', false]);
+  // Fixed meanwhile: delivered on the next try, nothing refused any more
+  code = 'drive-denied';
+  await q.flush();
+  refuse = false;
+  eq('#185 fixed: back in the app tries it', q.retryRefused(0), true);
+  await until(async () => (await db.sync_queue.where('key').equals('ref-b').count()) === 0, 1_500);
+  await db.sync_queue.where('key').equals('ref-c').delete();
+  q.flushSoon();
+  await until(() => (st as unknown as St).refused === null, 1_500);
+  eq('#185 … delivered, no refusal: back in the app starts nothing', [(st as unknown as St).refused, q.retryRefused(0)], [null, false]);
+}
+
 let accountNow = false;
 // #168: NotReady while nothing of this account is pending (another account's save, nobody signed in) –
 // tried again later, never at once (it used to loop every ~1 ms, reading the whole queue each time).
