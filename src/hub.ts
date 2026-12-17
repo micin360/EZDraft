@@ -849,16 +849,28 @@ export class ProjectsHub {
   private unsentSection(): HTMLElement {
     const sec = h('section', 'hub-section hub-recovery');
     sec.setAttribute('aria-labelledby', 'hub-unsent-h');
-    const head = h('h2', '', 'Neodeslané změny – soubor na Disku je poškozený');
+    const damaged = this.unsent.some((u) => u.why === 'damaged');
+    const large = this.unsent.some((u) => u.why === 'large');
+    const head = h('h2', '', damaged && large ? 'Neodeslané změny projektů z Google Disku' : large ? 'Neodeslané změny – projekt je větší než 200 MB' : 'Neodeslané změny – soubor na Disku je poškozený');
     head.id = 'hub-unsent-h';
-    sec.append(
-      head,
-      h(
-        'p',
-        'muted small hub-recovery-lead',
-        'Soubor projektu na Google Disku není platný projekt, proto se do něj nic nezapisuje a změny čekají v tomto zařízení. Obnovte poslední nepoškozenou verzi na Disku (Informace o souboru → Spravovat verze) – změny se pak odešlou samy. Nebo je otevřete a uložte jinam přes Soubor → Uložit jako, případně je zahoďte.',
-      ),
-    );
+    sec.append(head);
+    if (damaged)
+      sec.append(
+        h(
+          'p',
+          'muted small hub-recovery-lead',
+          'Soubor projektu na Google Disku není platný projekt, proto se do něj nic nezapisuje a změny čekají v tomto zařízení. Obnovte poslední nepoškozenou verzi na Disku (Informace o souboru → Spravovat verze) – změny se pak odešlou samy. Nebo je otevřete a uložte jinam přes Soubor → Uložit jako, případně je zahoďte.',
+        ),
+      );
+    // #218 (D-131): a project above 200 MB is neither sent to Drive nor read from it.
+    if (large)
+      sec.append(
+        h(
+          'p',
+          'muted small hub-recovery-lead',
+          'Projekt (v tomto zařízení nebo na Google Disku) je větší než 200 MB, proto se na Disk nic neodesílá a změny čekají v tomto zařízení. Zmenšete ho (třeba menšími obrázky) – změny se pak odešlou samy. Nebo je otevřete a uložte jako soubor přes Soubor → Uložit jako, případně je zahoďte.',
+        ),
+      );
     const grid = h('div', 'hub-grid');
     grid.append(...this.unsent.map((u) => this.unsentCard(u)));
     sec.append(grid);
@@ -878,6 +890,7 @@ export class ProjectsHub {
     when.dateTime = iso;
     meta.append(when, ' · Google Disk');
     body.append(t, meta, h('span', 'hub-badge', 'Neodesláno'));
+    if (this.unsent.some((x) => x.why !== u.why)) body.append(h('span', 'muted small', u.why === 'large' ? 'Větší než 200 MB.' : 'Soubor na Disku je poškozený.'));
     card.append(body);
     this.cardMsg(card, id);
     const actions = h('div', 'hub-backup-actions');

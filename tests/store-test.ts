@@ -2057,6 +2057,198 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     eq('#78 discard: deleting a discarded version – only the one shown', [await qz.deleteDropped(dropped[0].key, dropped[0].at + 1), await qz.deleteDropped(dropped[0].key, dropped[0].at), (await qz.listDropped()).some((d) => d.fileId === F)], [false, true, false]);
     await syncQueue.discard('drive-save', F);
   }
+  // #218 (D-131): changes refused as too large – offered in the Hub, discarded only while still too large,
+  // kept among the discarded ones (as #78); small enough again = sent as usual
+  {
+    const { DriveTooLarge: TL, setDriveCapsForTests: caps } = await import('../src/cloud/drive');
+    const F = 'dL218';
+    uploads.length = 0;
+    onDrive = remote;
+    version = '2';
+    await putDoc({ key: `base:drive:uT:${F}`, content: base, version: '2', updatedAt: 1000 });
+    await syncQueue.enqueue('drive-save', F, mine, true, 'uT');
+    // The file on Drive above the cap (its size read with the version)
+    versionError = new TL();
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const u = (await qz.unsentDamaged()).find((x) => x.fileId === F);
+    eq('#218 too large on Drive: offered with why "large", my newest content, refused drive-large', [u?.why, u?.token.why, u?.content === mine, syncQueue.refusedAs('drive-save', F)], ['large', 'large', true, 'drive-large']);
+    // Drive's file small again meanwhile: nothing dropped, sent as usual, no longer offered
+    versionError = null;
+    // Offline queue (nothing delivered meanwhile): "sendable again" alone takes it off the Hub
+    connectivity.report(false);
+    eq('#218 discard: sendable again -> repaired, nothing dropped, no longer offered', [await qz.discardDamaged(u!.token), (await syncQueue.pendingFor('drive-save', F, 'uT')).length, (await qz.unsentDamaged()).some((x) => x.fileId === F)], ['repaired', 1, false]);
+    connectivity.report(true);
+    for (let k = 0; k < 5 && (await outbox(F)).length; k++) await syncQueue.flush();
+    eq('#218 … delivered, not offered any more', [await outbox(F), (await qz.unsentDamaged()).some((x) => x.fileId === F), mineUp(uploads.at(-1), false)], [[], false, true]);
+    // Too large again: offline the check can't be made -> nothing dropped
+    await syncQueue.enqueue('drive-save', F, mine.replace('Neodeslaná úprava.', 'Další úprava.'), true, 'uT');
+    versionError = new TL();
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const u2 = (await qz.unsentDamaged()).find((x) => x.fileId === F)!;
+    versionError = new Error('Failed to fetch');
+    const off = await qz.discardDamaged(u2.token).then((r) => r, (e) => e);
+    eq('#218 discard offline: refused (throws), nothing dropped', [off instanceof Error, (await syncQueue.pendingFor('drive-save', F, 'uT')).length], [true, 1]);
+    // Still too large: dropped – kept among the discarded, the device copy back to the base, the refusal gone
+    versionError = new TL();
+    const baseNow = await getDoc(`base:drive:uT:${F}`);
+    const before = Date.now();
+    eq('#218 discard: still too large -> discarded', await qz.discardDamaged(u2.token), 'discarded');
+    const dropped = (await qz.listDropped()).filter((d) => d.fileId === F);
+    eq('#218 discard: kept among the discarded (same content), items gone, copy = base, base kept, refusal gone, not offered', [
+      dropped.length, (await qz.droppedContent(dropped[0]?.key ?? '')) === u2.content, (await qz.droppedAt(F)) >= before,
+      (await syncQueue.pendingFor('drive-save', F, 'uT')).length, (await getDoc(`cache:drive:uT:${F}`))?.content === baseNow?.content,
+      (await getDoc(`base:drive:uT:${F}`))?.version === baseNow?.version, syncQueue.refusedAs('drive-save', F) ?? null, (await qz.unsentDamaged()).some((x) => x.fileId === F),
+    ], [1, true, true, 0, true, true, null, false]);
+    versionError = null;
+    // Saved again after the discard (offline, nothing delivered): not offered as too large – nothing refused it yet
+    connectivity.report(false);
+    await syncQueue.enqueue('drive-save', F, mine, true, 'uT');
+    eq('#218 after a discard, new changes: not offered as too large', (await qz.unsentDamaged()).some((x) => x.fileId === F), false);
+    connectivity.report(true);
+    for (let k = 0; k < 5 && (await outbox(F)).length; k++) await syncQueue.flush();
+    for (const d of dropped) await qz.deleteDropped(d.key, d.at);
+    // This device's own content above the cap (Drive's file fine): discarded without asking Drive's size
+    caps(2 * 1024 * 1024, 1.6 * 1024 * 1024);
+    const G = 'dM218';
+    await putDoc({ key: `base:drive:uT:${G}`, content: base, version: '2', updatedAt: 1000 });
+    const huge = JSON.stringify({ ...JSON.parse(mine), pad: 'x'.repeat(2 * 1024 * 1024 + 1) });
+    await syncQueue.enqueue('drive-save', G, huge, true, 'uT');
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    const g = (await qz.unsentDamaged()).find((x) => x.fileId === G);
+    let asked = 0;
+    const v0 = io.version;
+    io.version = async () => (asked++, v0());
+    const gr = g ? await qz.discardDamaged(g.token) : 'none';
+    io.version = v0;
+    eq('#218 own content too large: offered, discarded without reading Drive, kept', [g?.why, gr, asked, (await qz.listDropped()).filter((d) => d.fileId === G).length], ['large', 'discarded', 0, 1]);
+    for (const d of (await qz.listDropped()).filter((x) => x.fileId === G)) await qz.deleteDropped(d.key, d.at);
+    caps(200 * 1024 * 1024, 160 * 1024 * 1024);
+    // Another refusal after "too large" (the file gone): no longer offered as too large
+    const H = 'dN218';
+    await putDoc({ key: `base:drive:uT:${H}`, content: base, version: '2', updatedAt: 1000 });
+    await syncQueue.enqueue('drive-save', H, mine, true, 'uT');
+    versionError = new TL();
+    await syncQueue.flush();
+    const listed = (await qz.unsentDamaged()).some((x) => x.fileId === H);
+    versionError = new (await import('../src/cloud/drive')).DriveError('Google Disk: File not found.', 404);
+    await syncQueue.flush();
+    versionError = null;
+    eq('#218 refused as too large, then as gone: offered only while too large', [listed, (await qz.unsentDamaged()).some((x) => x.fileId === H)], [true, false]);
+    await syncQueue.discard('drive-save', H);
+    // … then as written by a newer app (#128): no longer offered as too large either
+    await syncQueue.enqueue('drive-save', H, mine, true, 'uT');
+    versionError = new TL();
+    await syncQueue.flush();
+    const listed2 = (await qz.unsentDamaged()).some((x) => x.fileId === H);
+    versionError = null;
+    onDrive = JSON.stringify({ ...JSON.parse(remote), rev: { lv: 99, rw: 99 } });
+    version = '60';
+    await syncQueue.flush();
+    eq('#218 refused as too large, then a newer app\'s version: no longer offered as too large', [listed2, (await qz.unsentDamaged()).some((x) => x.fileId === H && x.why === 'large')], [true, false]);
+    onDrive = remote;
+    version = '2';
+    await syncQueue.discard('drive-save', H);
+    // Each half under the cap, merged above it (refused at the upload): still too large – discarded, never
+    // "sendable again"; nothing uploaded, nothing comes back
+    caps(2 * 1024 * 1024, 1.6 * 1024 * 1024);
+    const { utf8Bytes: u8 } = await import('../src/cloud/drive');
+    const J = 'dJ218';
+    const half = (id: string, ch: string) => {
+      const p = JSON.parse(base) as Project;
+      p.blocks.push({ id, type: 'action', text: ch.repeat(1200 * 1024) });
+      return JSON.stringify(p);
+    };
+    const mineBig = half('j1', 'a');
+    onDrive = half('j2', 'b');
+    version = '70';
+    await putDoc({ key: `base:drive:uT:${J}`, content: base, version: '2', updatedAt: 1000 });
+    const up0 = io.upload;
+    io.upload = async (id: string, c: string) => {
+      if (u8(c) > 2 * 1024 * 1024) throw new TL(true);
+      return up0(id, c);
+    };
+    uploads.length = 0;
+    await syncQueue.enqueue('drive-save', J, mineBig, true, 'uT');
+    for (let k = 0; k < 3; k++) await syncQueue.flush();
+    const j = (await qz.unsentDamaged()).find((x) => x.fileId === J);
+    const jr = j ? await qz.discardDamaged(j.token) : 'none';
+    for (let k = 0; k < 2; k++) await syncQueue.flush();
+    eq('#218 merged above the cap: offered, still too large -> discarded; nothing uploaded, nothing queued again, no "sent" row', [
+      syncQueue.refusedAs('drive-save', J) ?? null, j?.why, jr, uploads.length, (await syncQueue.pendingFor('drive-save', J, 'uT')).length, (await getDoc(`sent:drive:uT:${J}`)) ?? null,
+    ], [null, 'large', 'discarded', 0, 0, null]);
+    io.upload = up0;
+    for (const d of (await qz.listDropped()).filter((x) => x.fileId === J)) await qz.deleteDropped(d.key, d.at);
+    // Changed since shown: something new too large -> nothing dropped; made small -> sendable (repaired)
+    const K = 'dK218';
+    await putDoc({ key: `base:drive:uT:${K}`, content: base, version: '2', updatedAt: 1000 });
+    onDrive = base;
+    version = '2';
+    const hugeK = (t: string) => JSON.stringify({ ...JSON.parse(mine), pad: t.repeat(2 * 1024 * 1024 + 1) });
+    await syncQueue.enqueue('drive-save', K, hugeK('x'), true, 'uT');
+    await syncQueue.flush();
+    const k1 = (await qz.unsentDamaged()).find((x) => x.fileId === K)!;
+    await syncQueue.enqueue('drive-save', K, hugeK('y'), true, 'uT');
+    const kc = await qz.discardDamaged(k1.token);
+    const k2 = (await qz.unsentDamaged()).find((x) => x.fileId === K)!;
+    await syncQueue.enqueue('drive-save', K, mine, true, 'uT');
+    const kr = await qz.discardDamaged(k2.token);
+    for (let k = 0; k < 5 && (await outbox(K)).length; k++) await syncQueue.flush();
+    eq('#218 discard: changed since shown (still too large) -> changed, nothing dropped; made small -> repaired, delivered', [
+      kc, kr, (await qz.listDropped()).some((d) => d.fileId === K), await outbox(K), mineUp(uploads.at(-1), false),
+    ], ['changed', 'repaired', false, [], true]);
+    // Nothing unsent any more (sent meanwhile): discarding finds it changed; the open project's check says sendable
+    await syncQueue.enqueue('drive-save', K, hugeK('w'), true, 'uT');
+    await syncQueue.flush();
+    const k0 = (await qz.unsentDamaged()).find((x) => x.fileId === K)!;
+    await syncQueue.discard('drive-save', K);
+    eq('#218 nothing unsent any more: discard -> changed, nothing dropped; stillUnsendable -> false', [
+      await qz.discardDamaged(k0.token), (await qz.listDropped()).some((d) => d.fileId === K), await qz.stillUnsendable(k0),
+    ], ['changed', false, false]);
+    // The file gone on Drive when discarding (404 with the version): DriveGone, nothing dropped
+    const hugeSmallOwn = mine.replace('Neodeslaná úprava.', 'Malá úprava.');
+    await syncQueue.enqueue('drive-save', K, hugeSmallOwn, true, 'uT');
+    versionError = new TL();
+    await syncQueue.flush();
+    const k5 = (await qz.unsentDamaged()).find((x) => x.fileId === K)!;
+    versionError = new (await import('../src/cloud/drive')).DriveError('Google Disk: File not found.', 404);
+    const gone = await qz.discardDamaged(k5.token).then((r) => r, (e) => e);
+    versionError = null;
+    eq('#218 discard, the file gone on Drive: DriveGone, nothing dropped', [gone instanceof (await import('../src/cloud/drive')).DriveGone, (await syncQueue.pendingFor('drive-save', K, 'uT')).length, (await qz.listDropped()).some((d) => d.fileId === K)], [true, 1, false]);
+    for (let k = 0; k < 5 && (await outbox(K)).length; k++) await syncQueue.flush();
+    // Damaged and too large known for one file: said as damaged (#78 first)
+    await syncQueue.enqueue('drive-save', K, mine, true, 'uT');
+    versionError = new TL();
+    await syncQueue.flush();
+    versionError = null;
+    onDrive = '{"blocks":';
+    version = '80';
+    await syncQueue.flush();
+    versionError = new TL();
+    await syncQueue.flush();
+    versionError = null;
+    const both = (await qz.unsentDamaged()).filter((x) => x.fileId === K).map((x) => x.why);
+    eq('#218 damaged and too large for one file: offered once, as damaged', both, ['damaged']);
+    onDrive = base;
+    version = '81';
+    for (let k = 0; k < 5 && (await outbox(K)).length; k++) await syncQueue.flush();
+    // The open project's check reads what is unsent now, not what the Hub showed
+    await syncQueue.enqueue('drive-save', K, hugeK('z'), true, 'uT');
+    await syncQueue.flush();
+    const k3 = (await qz.unsentDamaged()).find((x) => x.fileId === K)!;
+    await syncQueue.enqueue('drive-save', K, mine.replace('Neodeslaná úprava.', 'Zmenšeno.'), true, 'uT');
+    eq('#218 stillUnsendable: on what is unsent now (made small since shown) -> false', [k3.why, await qz.stillUnsendable(k3)], ['large', false]);
+    for (let k = 0; k < 5 && (await outbox(K)).length; k++) await syncQueue.flush();
+    // A card of a project near the cap: not parsed – its name on Drive, sharing found in the text
+    (await import('../src/store')).noteDriveNames([{ id: K, name: 'Velký film.aidraft.json' }]);
+    await syncQueue.enqueue('drive-save', K, JSON.stringify({ ...JSON.parse(mine), share: { id: 's1' }, pad: 'q'.repeat(2 * 1024 * 1024 + 1) }), true, 'uT');
+    await syncQueue.flush();
+    const k4 = (await qz.unsentDamaged()).find((x) => x.fileId === K);
+    eq('#218 a card above the cap: titled by its Drive name, shared found', [k4?.title, k4?.shared], ['Velký film', true]);
+    await syncQueue.discard('drive-save', K);
+    caps(200 * 1024 * 1024, 160 * 1024 * 1024);
+    onDrive = remote;
+    version = '2';
+  }
   // #78 (G4): what a discard keeps and checks – earlier versions' data not taken over, other rows,
   // a change of the device copy only, the sent note, the account
   {

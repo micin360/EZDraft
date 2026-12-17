@@ -1168,32 +1168,48 @@ syncQueue.subscribe((s) => {
     el.dataset.sig = sig;
     el.textContent = text;
     el.dataset.state = refused ? 'error' : '';
+    // The reason after „⚠ Neodesláno“ and its buttons (left out on a narrow window – the Hub explains it):
+    // last, so a bar too narrow for it cuts the reason, never the buttons (#218).
+    let why: HTMLElement | null = null;
     if (refused) {
-      // The reason after „⚠ Neodesláno“ (left out on a narrow window – the Hub explains it).
-      const why = document.createElement('span');
+      why = document.createElement('span');
       why.className = 'sync-why';
       why.textContent = refused.replace(/^⚠ Neodesláno/, '');
-      el.append(why);
     }
     // Drive keeps refusing (#185: full, the file gone, no permission, a limit): once fixed on Drive,
     // sent at once – not after the half hour.
     if (refused && s.refused!.code.startsWith('drive-')) {
-      const again = document.createElement('button');
-      again.type = 'button';
-      again.className = 'sync-fix';
-      again.textContent = 'Zkusit znovu';
-      again.setAttribute('aria-label', 'Zkusit znovu odeslat změny na Google Disk');
-      again.addEventListener('click', () => syncQueue.flushSoon());
-      el.append(' ', again);
-      // Too large for Drive (#192, D-131): never stuck – the open project's own copy saved as a file.
-      if (s.refused!.code === 'drive-large' && store.loc.kind === 'drive' && store.loc.fileId === s.refused!.key) {
+      // Too large for Drive and open here (#192, D-131): never stuck – its own copy saved as a file. Two
+      // buttons at most (the bar's start clips a third): no „Zkusit znovu“ then – tried again on coming
+      // back to the app and at once when it is saved small enough.
+      const openLarge = s.refused!.code === 'drive-large' && store.loc.kind === 'drive' && store.loc.fileId === s.refused!.key;
+      if (!openLarge) {
+        const again = document.createElement('button');
+        again.type = 'button';
+        again.className = 'sync-fix';
+        again.textContent = 'Zkusit znovu';
+        again.setAttribute('aria-label', 'Zkusit znovu odeslat změny na Google Disk');
+        again.addEventListener('click', () => syncQueue.flushSoon());
+        el.append(' ', again);
+      }
+      if (openLarge) {
         const asFile = document.createElement('button');
         asFile.type = 'button';
         asFile.className = 'sync-fix';
-        asFile.textContent = 'Uložit jako soubor';
+        asFile.textContent = 'Uložit jako…';
         asFile.setAttribute('aria-label', 'Uložit projekt jako soubor v tomto zařízení');
         asFile.addEventListener('click', () => void cmdSaveAs('local'));
         el.append(' ', asFile);
+      }
+      // Too large (#218): the way out for any project (open, download, discard) is in the Hub.
+      if (s.refused!.code === 'drive-large') {
+        const fix = document.createElement('button');
+        fix.type = 'button';
+        fix.className = 'sync-fix';
+        fix.textContent = 'Co s tím?';
+        fix.setAttribute('aria-label', 'Co s tím? Neodeslané změny v Projektech');
+        fix.addEventListener('click', () => void hub.showUnsent());
+        el.append(' ', fix);
       }
     }
     // A damaged Drive file: the way out (restore on Drive, open / save elsewhere, discard) is in the Hub.
@@ -1206,6 +1222,7 @@ syncQueue.subscribe((s) => {
       fix.addEventListener('click', () => void hub.showUnsent());
       el.append(' ', fix);
     }
+    if (why) el.append(why);
   }
   el.hidden = !text;
   el.title = refused ? s.refused!.detail : (s.lastError ?? '');
@@ -1370,21 +1387,28 @@ const DISCARD_MSG: Record<Exclude<DiscardResult, 'discarded' | 'open'>, string> 
   storage: 'Úložiště v zařízení teď nejde zapsat – nic nebylo zahozeno.',
 };
 
-/** Hub: „Zahodit“ unsent changes of a damaged Drive file (#78). A message for the card, or null (done). */
+/** Too large no more (#218): sent as usual. */
+const SENDABLE_MSG = 'Projekt teď není větší než 200 MB (v zařízení ani na Google Disku) – změny se zkusí odeslat znovu, nic nebylo zahozeno.';
+
+/** Hub: „Zahodit“ unsent changes of a damaged Drive file (#78) or a project too large (#218). A message for the card, or null (done). */
 async function discardUnsent(u: UnsentDamaged): Promise<string | null> {
   let r: DiscardResult;
+  const repaired = u.why === 'large' ? SENDABLE_MSG : DISCARD_MSG.repaired;
   try {
     // Bound here: kept open as an unsaved project first (another keystroke would queue the changes
-    // again) – only once the file is known to be still damaged (checked again when dropping).
+    // again) – only once they are known to be still unsendable (checked again when dropping).
     if (store.loc.kind === 'drive' && store.loc.fileId === u.fileId) {
-      if (!(await store.stillDamaged(u.fileId))) return DISCARD_MSG.repaired;
+      if (!(await store.stillUnsendable(u))) return repaired;
       if (!(await detachDamaged(u.fileId))) return DISCARD_MSG.elsewhere;
     }
     r = await store.discardDamaged(u.token);
   } catch (e) {
     if (e instanceof DriveGone) return 'Soubor na Google Disku už neexistuje (byl smazán nebo je v koši) – nic nebylo zahozeno. Otevřete změny jako neuložený projekt a uložte je přes Soubor → Uložit jako.';
-    return `Zahodit lze jen online (ověří se, že je soubor na Disku pořád poškozený): ${errMsg(e)}`;
+    return u.why === 'large'
+      ? `Zahodit lze jen online (ověří se, že je projekt pořád větší než 200 MB): ${errMsg(e)}`
+      : `Zahodit lze jen online (ověří se, že je soubor na Disku pořád poškozený): ${errMsg(e)}`;
   }
+  if (r === 'repaired') return repaired;
   // Shown in the Hub (the card is gone; the window's notice is hidden under the Hub).
   if (r === 'discarded') {
     return `Neodeslané změny projektu „${u.title}“ byly zahozeny a uloženy mezi zahozené změny níže. Soubor na Google Disku zůstal beze změny.${u.shared ? ' Sdílená kopie projektu (a kolegové) o změny nepřišla.' : ''}`;

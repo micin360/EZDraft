@@ -279,5 +279,37 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   eq('happy-dom’s own requests are refused by the interceptor', blockedRequests.some((r) => r.includes('example.invalid/preload')), true);
 }
 
+{
+  // #218: unsent changes refused as too large – their own heading and explanation; with a damaged file
+  // too, both explained and each card says its reason
+  type U = Awaited<ReturnType<HubHost['unsentDamaged']>>[number];
+  const un = (fileId: string, why: 'damaged' | 'large'): U => ({
+    fileId, title: `P ${fileId}`, at: Date.UTC(2026, 11, 17), count: 1, content: '{"blocks":[]}', why, shared: false,
+    token: { uid: 'uT', fileId, seqs: [1], copy: null, why },
+  });
+  const show = async (list: U[]) => {
+    host.unsentDamaged = async () => list;
+    await hub.show();
+    await settle();
+    const sec = document.querySelector<HTMLElement>('section[aria-labelledby="hub-unsent-h"]');
+    return {
+      head: document.getElementById('hub-unsent-h')?.textContent,
+      leads: [...(sec?.querySelectorAll('.hub-recovery-lead') ?? [])].map((p) => /200 MB/.test(p.textContent!) ? 'large' : /poškozen|nepoškozen/.test(p.textContent!) ? 'damaged' : '?'),
+      reasons: [...(sec?.querySelectorAll('.hub-backup-body > .muted.small:not(.hub-path)') ?? [])].map((x) => x.textContent),
+      buttons: texts(sec, '.hub-backup-actions button'),
+    };
+  };
+  eq('#218 Hub: only too large -> its heading, its explanation, no reason per card, open/download/discard', await show([un('a', 'large')]), {
+    head: 'Neodeslané změny – projekt je větší než 200 MB', leads: ['large'], reasons: [], buttons: ['Otevřít jako neuložený', 'Stáhnout', 'Zahodit'],
+  });
+  const dOnly = await show([un('b', 'damaged')]);
+  eq('#218 Hub: only damaged -> as before (#78): its heading, its explanation, no reason per card', [dOnly.head, dOnly.leads, dOnly.reasons], ['Neodeslané změny – soubor na Disku je poškozený', ['damaged'], []]);
+  eq('#218 Hub: both -> a common heading, both explained, each card its reason', await show([un('a', 'large'), un('b', 'damaged')]), {
+    head: 'Neodeslané změny projektů z Google Disku', leads: ['damaged', 'large'], reasons: ['Větší než 200 MB.', 'Soubor na Disku je poškozený.'],
+    buttons: ['Otevřít jako neuložený', 'Stáhnout', 'Zahodit', 'Otevřít jako neuložený', 'Stáhnout', 'Zahodit'],
+  });
+  host.unsentDamaged = async () => [];
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
