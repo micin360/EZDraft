@@ -371,12 +371,46 @@ export function loadIgnored(storage: StorageLike, proj: string): Set<string> {
   return new Set(Object.prototype.hasOwnProperty.call(all, proj) ? all[proj].ids : []);
 }
 
+/**
+ * Key of a project's hidden findings: the signed-in account (`~` = none) and the project's place, so another
+ * account on a shared computer never sees them (like device copies and versions, D-078).
+ */
+export function ignoredKey(account: string | null | undefined, proj: string): string {
+  return `${account || '~'}|${proj}`;
+}
+
+/**
+ * The project moved (Save As of an unsaved project, rename): the hidden findings of every account on this
+ * device go with it, as versions do (D-121). One write – a full storage changes nothing; false = not moved.
+ */
+export function moveIgnored(storage: StorageLike, fromPlace: string, toPlace: string, now = Date.now()): boolean {
+  if (fromPlace === toPlace) return true;
+  const all = readAll(storage);
+  let moved = false;
+  for (const key of Object.keys(all)) {
+    const bar = key.indexOf('|');
+    if (bar < 0 || key.slice(bar + 1) !== fromPlace) continue;
+    const to = key.slice(0, bar + 1) + toPlace;
+    const ids = [...new Set([...(Object.prototype.hasOwnProperty.call(all, to) ? all[to].ids : []), ...all[key].ids])].slice(-IGNORED_PER_PROJECT);
+    all[to] = { t: now, ids };
+    delete all[key];
+    moved = true;
+  }
+  if (!moved) return true;
+  return writeAll(storage, all);
+}
+
 /** Saves the hidden findings of a project (newest kept within the limits); false = not saved. */
 export function saveIgnored(storage: StorageLike, proj: string, ids: Iterable<string>, now = Date.now()): boolean {
   const all = readAll(storage);
   const list = [...ids].filter((x) => x.length <= 200).slice(-IGNORED_PER_PROJECT);
   if (list.length) all[proj] = { t: now, ids: list };
   else delete all[proj];
+  return writeAll(storage, all);
+}
+
+/** Everything back to the storage, the least recently changed projects over the limit dropped. */
+function writeAll(storage: StorageLike, all: IgnoredStore): boolean {
   const keep = Object.entries(all)
     .sort((a, b) => b[1].t - a[1].t)
     .slice(0, IGNORED_PROJECTS);
@@ -384,6 +418,6 @@ export function saveIgnored(storage: StorageLike, proj: string, ids: Iterable<st
     storage.setItem(IGNORED_KEY, JSON.stringify(Object.fromEntries(keep)));
     return true;
   } catch {
-    return false; // storage full or blocked: the finding stays hidden until the panel is drawn again
+    return false; // storage full or blocked: nothing changed there
   }
 }
