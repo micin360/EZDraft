@@ -1,5 +1,5 @@
 // "Ukázat v …" between workspaces (#193): places per target, the menu items, the one registered revealer.
-import { canReveal, FLASH_MS, flash, placeLabel, PLACES, RELATED_MAX, reveal, revealItems, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from '../src/navigate';
+import { beatRelated, canReveal, FLASH_MS, flash, placeLabel, PLACES, RELATED_MAX, relatedMenu, reveal, revealItems, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from '../src/navigate';
 import { emptyBoard, newProject } from '../src/types';
 import { newBeat } from '../src/story';
 import { link, newEntity } from '../src/bible';
@@ -20,6 +20,7 @@ const scene: RevealTarget = { kind: 'scene', id: 's1' };
 {
   eq('every place is a real workspace', Object.values(PLACES).flat().every((p) => isWorkspaceId(p)), true);
   eq('a scene: script, Nástěnka, Beat Board, Natáčení', PLACES.scene, ['editor', 'board', 'beats', 'schedule']);
+  eq('a shooting day: only the Natáčení', [PLACES.day, canReveal({ kind: 'day', id: 'd' }, 'budget')], [['schedule'], false]);
   eq('place labels: the Editor reads „Scénář“', ['editor', 'board', 'beats', 'schedule', 'bible'].map((p) => placeLabel(p as never)), ['Scénář', 'Nástěnka', 'Beat Board', 'Natáčení', 'Bible']);
   eq('canReveal: a scene not in the Bible, a card only on the Beat Board', [canReveal(scene, 'bible'), canReveal({ kind: 'beat', id: 'b' }, 'beats'), canReveal({ kind: 'beat', id: 'b' }, 'board')], [false, true, false]);
 }
@@ -97,6 +98,13 @@ const scene: RevealTarget = { kind: 'scene', id: 's1' };
     ['Bez názvu', 'Další', 'Pozdě'],
     ['Petr', 'Kavárna', 'Les', 'Hrnek'],
   ]);
+  // A card's Bible entries: of all its scenes (main first), each once.
+  eq('card: Bible entries of its scenes, each once', beatRelated(b, p.bible, scenes, more).map((x) => [x.label, x.items.map((i) => i.label)]), [['V Bibli', ['Les', 'Petr', 'Kavárna', 'Hrnek']]]);
+  eq('card: without a scene – nothing', beatRelated(b, p.bible, scenes, newBeat(b, 'lane3', 1, { title: 'X' }))[0].items, []);
+  const gone = newBeat(b, 'lane3', 2, { title: 'Y' });
+  gone.sceneId = 'deleted';
+  addMoreScene(b, gone.id, 's1');
+  eq('card: a deleted main scene skipped, its further scene counts', beatRelated(b, p.bible, scenes, gone)[0].items.map((i) => i.label), ['Petr', 'Kavárna', 'Les', 'Hrnek']);
   for (let i = 0; i < RELATED_MAX + 3; i++) {
     const e = newEntity('prop', i ? `R${String(i).padStart(2, '0')}` : '  ');
     p.bible.entities.push(e);
@@ -105,6 +113,10 @@ const scene: RevealTarget = { kind: 'scene', id: 's1' };
   const bib = sceneRelated(b, p.bible, scenes[1])[1].items;
   eq('related: Bible group capped too; the place first, an empty name is named', [bib.length, bib[0].label, bib[1].label], [RELATED_MAX, 'Les', 'Bez názvu']);
   for (let i = 0; i < RELATED_MAX + 3; i++) newBeat(b, 'lane2', i, { title: `K${i}` }).sceneId = 's2';
+  const both = newBeat(b, 'lane3', 3, { title: 'Obě' });
+  both.sceneId = 's2';
+  addMoreScene(b, both.id, 's1');
+  eq('card: capped at RELATED_MAX across its scenes', beatRelated(b, p.bible, scenes, both)[0].items.length, RELATED_MAX);
   eq('related: at most RELATED_MAX items', sceneRelated(b, p.bible, scenes[1])[0].items.length, RELATED_MAX);
 
   const went: string[] = [];
@@ -114,6 +126,7 @@ const scene: RevealTarget = { kind: 'scene', id: 's1' };
   eq('menu: Ukázat v, then the related groups (empty ones left out)', m.map((x) => x.label), ['Ukázat v', 'Kartičky na Beat Boardu', 'V Bibli']);
   m[2].submenu?.[0].action?.();
   eq('menu: a related item goes through the revealer', went, [`entity:${petr.id}@bible`]);
+  eq('relatedMenu: the groups alone, without „Ukázat v“', relatedMenu({ kind: 'scene', id: 's1' }).map((x) => x.label), ['Kartičky na Beat Boardu', 'V Bibli']);
   setRelated(() => [{ label: 'Prázdné', items: [] }]);
   eq('menu: an empty group is not shown', revealMenu({ kind: 'scene', id: 's1' }, ['board', 'editor']).map((x) => x.label), ['Ukázat v']);
   setRelated(null);

@@ -19,6 +19,10 @@ const { BeatBoard } = await import('../src/beatboard');
 const { emptyBoard, newProject } = await import('../src/types');
 const { newBeat } = await import('../src/story');
 const { getScenes } = await import('../src/scenes');
+const { addDay, moveStrip } = await import('../src/schedule');
+const { BudgetView } = await import('../src/budgetview');
+const { newEntity } = await import('../src/bible');
+const { setRevealer } = await import('../src/navigate');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -53,6 +57,18 @@ const scenes = getScenes(blocks);
   eq('schedule: shown – search cleared (the field too), all strips back', [search.value, strip('s2').hidden, strip('s3').hidden], ['', false, false]);
   eq('schedule: the strip focused and highlighted', [focused().startsWith('div.strip'), strip('s2').classList.contains('reveal-flash')], [true, true]);
   sb.revealScene('nothing'); // no such strip: nothing happens, no error
+
+  // Days (from the budget, #193): the first one focused, every one highlighted, unknown ones skipped.
+  const d1 = addDay(project.schedule);
+  const d2 = addDay(project.schedule);
+  const d3 = addDay(project.schedule);
+  sb.refresh();
+  (document.activeElement as HTMLElement | null)?.blur();
+  sb.setVisible(true);
+  const day = (id: string) => [...root.querySelectorAll<HTMLElement>('.sched-day')].find((x) => x.dataset.day === id)!;
+  sb.revealDays([d3.id, 'gone', d1.id]);
+  eq('days: the first focused, all asked for highlighted, the others not', [document.activeElement === day(d3.id), day(d3.id).classList.contains('reveal-flash'), day(d1.id).classList.contains('reveal-flash'), day(d2.id).classList.contains('reveal-flash')], [true, true, true, false]);
+  sb.revealDays(['gone']); // none there: nothing happens
 }
 
 {
@@ -97,6 +113,47 @@ const scenes = getScenes(blocks);
   bb.showScene('s3');
   await settle();
   eq('beats: a scene without a card – nothing selected', [selected().length, ph().includes('Sc. 3')], [0, true]);
+}
+
+{
+  // Rozpočet → the days of a Bible line in the Natáčení (#193), as the plan is when clicked.
+  const bl: Block[] = [
+    { id: 'k1', type: 'scene', text: 'INT. BYT - DEN' },
+    { id: 'k2', type: 'character', text: 'JANA' },
+    { id: 'k3', type: 'dialogue', text: 'Ahoj.' },
+    { id: 'k4', type: 'scene', text: 'EXT. LES - NOC' },
+    { id: 'k5', type: 'scene', text: 'INT. BYT - NOC' },
+    { id: 'k6', type: 'character', text: 'JANA' },
+    { id: 'k7', type: 'dialogue', text: 'Ne.' },
+  ];
+  const sc = getScenes(bl);
+  const project = newProject(bl);
+  const jana = newEntity('character', 'Jana', { dayRate: 1000 });
+  project.bible.entities.push(jana);
+  const [d1, d2, d3] = [addDay(project.schedule), addDay(project.schedule), addDay(project.schedule)];
+  moveStrip(project.schedule, 'k1', d1.id, 0);
+  moveStrip(project.schedule, 'k4', d2.id, 0);
+  moveStrip(project.schedule, 'k5', d3.id, 0);
+  const went: unknown[] = [];
+  let opened = 0;
+  setRevealer((t, place) => went.push([t, place]));
+  const root = document.createElement('div');
+  document.body.append(root);
+  const bv = new BudgetView(root, { project: () => project, scenes: () => sc, change: () => {}, readOnly: () => true, openInBible: () => {}, openSchedule: () => opened++ });
+  bv.setVisible(true);
+  const daysBtn = () => root.querySelector<HTMLButtonElement>('.budget-auto .c-qty button')!;
+  eq('budget: the line says 2 days, the button is named by its text', [daysBtn().textContent, daysBtn().getAttribute('aria-label')], ['2 dny', null]);
+  daysBtn().click();
+  eq('budget: its days in the Natáčení (first, then the rest)', went, [[{ kind: 'day', id: d1.id, more: [d3.id] }, 'schedule']]);
+  // The plan changes after the row was drawn (a collaborator): the click goes by the plan as it is now.
+  const btn = daysBtn();
+  project.schedule.days.reverse();
+  btn.click();
+  eq('budget: the days as the plan is now', went[1], [{ kind: 'day', id: d3.id, more: [d1.id] }, 'schedule']);
+  project.schedule.days.forEach((d) => (d.items = []));
+  btn.click();
+  eq('budget: no days any more – the Natáčení opened', [went.length, opened], [2, 1]);
+  setRevealer(null);
 }
 
 await settle();

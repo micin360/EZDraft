@@ -25,7 +25,7 @@ import { enableMultiSort } from './multisort';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { ask } from './fileio';
 import { stripInvisible } from './shorttext';
-import { revealMenu, showFound } from './navigate';
+import { flash, revealMenu, showFound } from './navigate';
 
 export interface StripboardHost {
   project(): Project;
@@ -118,6 +118,14 @@ export class Stripboard {
     // A strip hidden by the search: the search is cleared so the shown strip is really there.
     if (strip.hidden) this.clearSearch();
     showFound(strip);
+  }
+
+  /** Brings shooting days into view (#193): the first one focused, all of them highlighted. */
+  revealDays(ids: readonly string[]) {
+    const els = ids.map((id) => Array.from(this.root.querySelectorAll<HTMLElement>('.sched-day')).find((x) => x.dataset.day === id)).filter((x): x is HTMLElement => !!x);
+    if (!els.length) return;
+    showFound(els[0]);
+    for (const el of els.slice(1)) flash(el);
   }
 
   /** Script / data changed elsewhere. */

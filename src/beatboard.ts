@@ -19,7 +19,7 @@ import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
-import { revealItems, revealMenu } from './navigate';
+import { relatedMenu, revealItems, revealMenu } from './navigate';
 import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
@@ -2268,10 +2268,13 @@ export class BeatBoard {
       open.addEventListener('click', () => this.ev.openScene(b.sceneId!));
       // The same scene in the other windows (Nástěnka, Natáčení – #193).
       const sceneId = b.sceneId;
-      const show = menuButton(btn('btn small-btn', 'Ukázat v ▾', 'Ukázat scénu v jiném okně'));
+      const show = menuButton(btn('btn small-btn', 'Ukázat v ▾', 'Ukázat scénu v jiném okně a položky Bible kartičky'));
       show.addEventListener('click', () => {
         const r = show.getBoundingClientRect();
-        showContextMenu(r.left, r.bottom + 4, revealItems({ kind: 'scene', id: sceneId }, ['beats', 'editor']), { opener: show, label: 'Ukázat v' });
+        // The scene in the other windows, then the card's Bible entries (#193).
+        const rel = relatedMenu({ kind: 'beat', id: beatId });
+        const items = [...revealItems({ kind: 'scene', id: sceneId }, ['beats', 'editor']), ...(rel.length ? [{ separator: true, label: '' }, ...rel] : [])];
+        showContextMenu(r.left, r.bottom + 4, items, { opener: show, label: 'Ukázat v' });
       });
       sceneBtns.append(open, show);
     } else if (!ro) {

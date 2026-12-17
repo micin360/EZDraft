@@ -6,11 +6,12 @@
  */
 import { BUDGET_CATEGORIES, BUDGET_UNITS, BudgetCategoryId, BudgetItem, BudgetUnit, CURRENCIES, Currency, Project } from './types';
 import type { SceneInfo } from './scenes';
-import { budgetCsv, budgetLines, BudgetLine, BudgetSummary, formatMoney, formatNumber, newItem, parseAmount, shootingDayCount, summarize } from './budget';
+import { budgetCsv, budgetLines, BudgetLine, BudgetSummary, entityDays, formatMoney, formatNumber, newItem, parseAmount, shootingDayCount, summarize } from './budget';
 import { PageDoc, PageTable, printPages } from './printpages';
 import { ask, notify, saveTextFile } from './fileio';
 import { withoutMarkers } from './conflicts';
 import { iso, stripInvisible } from './shorttext';
+import { reveal } from './navigate';
 
 export interface BudgetViewHost {
   project(): Project;
@@ -297,8 +298,17 @@ export class BudgetView {
     item.append(h('span', 'budget-badge', 'Bible'), open);
     item.append(h('div', 'muted small', a.days.length ? `${a.kind === 'character' ? 'Natáčí' : 'Natáčí se'} ve dnech ${a.days.join(', ')}` : 'Zatím v žádném natáčecím dni'));
     const qty = h('td', 'c-qty');
-    const days = btn('budget-link', `${a.days.length} ${a.days.length === 1 ? 'den' : a.days.length >= 2 && a.days.length <= 4 ? 'dny' : 'dnů'}`, 'Počet natáčecích dnů – z natáčecího plánu');
-    days.addEventListener('click', () => this.host.openSchedule());
+    const days = btn('budget-link', `${a.days.length} ${a.days.length === 1 ? 'den' : a.days.length >= 2 && a.days.length <= 4 ? 'dny' : 'dnů'}`);
+    days.title = 'Počet natáčecích dnů – z natáčecího plánu; ukáže je v Natáčení';
+    // The days themselves in the Natáčení (#193), not just the window – as the plan is now (the row
+    // may have been drawn before a change of the plan).
+    days.addEventListener('click', () => {
+      const p = this.host.project();
+      const e = p.bible.entities.find((x) => x.id === a.entityId);
+      const ids = e ? entityDays(e, p, this.host.scenes()).map((n) => p.schedule.days[n - 1]?.id).filter((x): x is string => !!x) : [];
+      if (ids.length) reveal({ kind: 'day', id: ids[0], more: ids.slice(1) }, 'schedule');
+      else this.host.openSchedule();
+    });
     qty.append(days);
     const rate = h('td', 'c-rate');
     rate.append(
