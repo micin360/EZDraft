@@ -558,7 +558,7 @@ const ev = { remote() {}, peers() {}, status() {} };
   await db.sync_queue.add({ kind: 'drive-save', key: 'ref-a', payload: 'A', timestamp: Date.now(), attempts: 0 });
   await q.flush();
   const row = (await db.sync_queue.where('key').equals('ref-a').toArray())[0];
-  eq('#78 refused: kept (attempt counted), online, named with its short text and detail', [row?.attempts, now().online, now().refused, now().lastError], [1, true, { kind: 'drive-save', key: 'ref-a', short: 'soubor je poškozený', detail: 'Soubor je poškozený – podrobnosti.' }, 'Soubor je poškozený – podrobnosti.']);
+  eq('#78 refused: kept (attempt counted), online, named with its short text and detail', [row?.attempts, now().online, now().refused, now().lastError], [1, true, { kind: 'drive-save', key: 'ref-a', short: 'soubor je poškozený', detail: 'Soubor je poškozený – podrobnosti.', code: '' }, 'Soubor je poškozený – podrobnosti.']);
   await wait(300);
   eq('#78 refused: not retried before its delay by a scheduled pass', tries, 1);
   refuse = false;

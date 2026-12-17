@@ -1455,6 +1455,11 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   const copies: { name: string; content: string }[] = [];
   let failCopy = true;
   let failUploads = 0;
+  /** Thrown by every upload while set (#185: Drive full). */
+  let uploadError: Error | null = null;
+  /** Thrown by a conflict copy while set (#185). */
+  let copyError: Error | null = null;
+  let uploadTries = 0;
   let version = '2';
   let onDrive = remote;
   let duringOpen: (() => Promise<void>) | null = null;
@@ -1466,6 +1471,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     version: async () => version,
     read: async () => (reads++, onDrive),
     upload: async (_id: string, c: string) => {
+      uploadTries++;
+      if (uploadError) throw uploadError;
       if (failUploads > 0 && failUploads--) throw new Error('Disk nedostupný');
       uploads.push(c);
       version = String(Number(version) + 1);
@@ -1479,6 +1486,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       return { file: { name: 'Online.aidraft.json', modifiedTime: new Date().toISOString(), version }, content: openContent ?? onDrive, folderId: 'f' };
     },
     copy: async (name: string, content: string) => {
+      if (copyError) throw copyError;
       if (failCopy) throw new Error('Disk nedostupný');
       copies.push({ name, content });
     },
@@ -1632,6 +1640,118 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   eq('#78 damaged again: refused again', [uploads.length, (await outbox('dDb')).length], [0, 1]);
   await syncQueue.discard('drive-save', 'dDb');
   eq('#78 discarded: the refusal is gone', (qst as unknown as { refused: unknown }).refused, null);
+
+  // #185: the account's Drive is full – a lasting refusal: said plainly (not "sending"), tried again
+  // after half an hour (not every few seconds), nothing removed; room again → delivered, refusal gone
+  {
+    const { DriveError: DE, DRIVE_FULL_MSG: FULL, DRIVE_FULL_REASON } = await import('../src/cloud/drive');
+    const { DriveFull } = await import('../src/store');
+    const { Refused } = await import('../src/local/syncqueue');
+    type St = { refused: { key: string; code: string; short: string; detail: string } | null; lastError: string | null; online: boolean };
+    const T = 'drive-save\u0000dFu';
+    const retryAt = () => (syncQueue as unknown as { retryAt: Map<string, number> }).retryAt.get(T) ?? 0;
+    uploads.length = 0;
+    copies.length = 0;
+    onDrive = remote;
+    version = '2';
+    // Known here (a base of Drive's version): a plain upload, no conflict copy
+    await putDoc({ key: 'base:drive:uT:dFu', content: base, version: '2', updatedAt: 1000 });
+    uploadError = new DE(FULL, 403, DRIVE_FULL_REASON);
+    uploadTries = 0;
+    const d0 = dialogs.length;
+    const fullDialogs = () => dialogs.slice(d0).filter((m) => m.includes('Google Disk je plný')).length;
+    // Another project open in this window: refused, but no dialog (the status bar says it)
+    await syncQueue.enqueue('drive-save', 'dFu', mine, true);
+    await syncQueue.flush();
+    eq('#185 full Drive, another project open: refused drive-full, no dialog', [(qst as unknown as St).refused?.code, fullDialogs()], ['drive-full', 0]);
+    // The project open here (its file): told once
+    const qzL = qz as unknown as { loc: unknown };
+    const wasLoc = qzL.loc;
+    qzL.loc = { kind: 'drive', fileId: 'dFu', folderId: 'f' };
+    await syncQueue.flush();
+    const sf = qst as unknown as St;
+    eq('#185 full Drive: refused (online, the file named, code drive-full), a plain Czech message', [
+      sf.refused?.key,
+      sf.refused?.code,
+      sf.online,
+      sf.refused?.short,
+      /Google Disk je plný/.test(sf.refused?.detail ?? '') && /zůstávají uložené v tomto zařízení/.test(sf.refused?.detail ?? ''),
+      connectivity.online,
+    ], ['dFu', 'drive-full', true, 'Google Disk je plný – změny čekají v zařízení', true, true]);
+    eq('#185 full Drive: one try per pass (two flushes), next try in about 30 minutes (not the short backoff), nothing removed', [
+      uploadTries,
+      retryAt() - Date.now() > 29 * 60_000,
+      await outbox('dFu'),
+      uploads.length,
+      copies.length,
+    ], [2, true, [mine], 0, 0]);
+    // A save meanwhile wakes the queue, but the refused target waits for its retry (no upload)
+    const t1 = uploadTries;
+    const savedP = JSON.parse(mine) as Project;
+    savedP.blocks.push({ id: 'z5s', type: 'action', text: 'Uloženo mezitím.' });
+    await syncQueue.enqueue('drive-save', 'dFu', JSON.stringify(savedP), true);
+    await new Promise((r) => setTimeout(r, 300));
+    eq('#185 full Drive: a new save does not try again before the retry (no upload attempt)', uploadTries, t1);
+    eq('#185 DriveFull is a lasting refusal (Refused) with a 30 min retry', [new DriveFull() instanceof Refused, new DriveFull().retryMs, new DriveFull().code], [true, 30 * 60_000, 'drive-full']);
+    // A newer snapshot meanwhile: queued too, nothing of either lost
+    const newerF = JSON.parse(mine) as Project;
+    newerF.blocks.push({ id: 'z5f', type: 'action', text: 'Psáno při plném Disku.' });
+    await syncQueue.enqueue('drive-save', 'dFu', JSON.stringify(newerF), true);
+    await syncQueue.flush();
+    eq('#185 full Drive: a newer snapshot waits too (nothing uploaded, still refused)', [uploads.length, (await outbox('dFu')).length >= 1, has((await outbox('dFu')).at(-1) ?? '', 'z5f'), (qst as unknown as St).refused?.code], [0, true, true, 'drive-full']);
+    eq('#185 full Drive: the open project told once (a dialog), not again on the next try', fullDialogs(), 1);
+    // Room again ("Zkusit znovu" = flushSoon): delivered with the newest work, refusal gone
+    uploadError = null;
+    for (let k = 0; k < 5 && (await outbox('dFu')).length; k++) await syncQueue.flush();
+    eq('#185 room again: delivered (the newest work), nothing left, refusal gone', [has(uploads.at(-1) ?? '', 'z5f'), await outbox('dFu'), (qst as unknown as St).refused], [true, [], null]);
+    // Not shown in this window (another window's leftover, another project): refused the same – the long
+    // retry, nothing lost – but no dialog; shown again later: told again (a delivery went through meanwhile)
+    const qzS = qz as unknown as { driveAccount: string | null };
+    const was = qzS.driveAccount;
+    qzS.driveAccount = null;
+    uploadError = new DE(FULL, 403, DRIVE_FULL_REASON);
+    await syncQueue.enqueue('drive-save', 'dFu', mine, true);
+    await syncQueue.flush();
+    eq('#185 full Drive, not shown here: refused drive-full, the long retry, kept, no dialog', [
+      (qst as unknown as St).refused?.code,
+      retryAt() - Date.now() > 29 * 60_000,
+      await outbox('dFu'),
+      fullDialogs(),
+    ], ['drive-full', true, [mine], 1]);
+    qzS.driveAccount = was;
+    await syncQueue.flush();
+    eq('#185 full Drive again after a delivery went through: told again', fullDialogs(), 2);
+    uploadError = null;
+    for (let k = 0; k < 5 && (await outbox('dFu')).length; k++) await syncQueue.flush();
+    // A rate limit stays a passing failure (short backoff), never "Drive full"
+    uploadError = new DE('Google Disk: User rate limit exceeded.', 403, 'userRateLimitExceeded');
+    newerF.blocks.push({ id: 'z5r', type: 'action', text: 'Při limitu.' });
+    await syncQueue.enqueue('drive-save', 'dFu', JSON.stringify(newerF), true);
+    await syncQueue.flush();
+    eq('#185 a rate limit: not refused, retried within a minute', [(qst as unknown as St).refused, retryAt() > Date.now() && retryAt() - Date.now() <= 60_000, (await outbox('dFu')).length], [null, true, 1]);
+    uploadError = null;
+    await syncQueue.discard('drive-save', 'dFu');
+    qzL.loc = wasLoc;
+
+    // Full while a conflict copy is made (nothing known here, Drive differs): the same refusal, nothing
+    // written on the device, mine waits; room again → copy and upload
+    uploads.length = 0;
+    copies.length = 0;
+    onDrive = remote;
+    version = '2';
+    copyError = new DE(FULL, 403, DRIVE_FULL_REASON);
+    await syncQueue.enqueue('drive-save', 'dFc', mine, true);
+    await syncQueue.flush();
+    eq('#185 full Drive at the conflict copy: refused drive-full, no base, nothing uploaded, mine waits', [
+      (qst as unknown as St).refused?.code,
+      (await getDoc('base:drive:uT:dFc')) ?? null,
+      uploads.length,
+      await outbox('dFc'),
+    ], ['drive-full', null, 0, [mine]]);
+    copyError = null;
+    for (let k = 0; k < 5 && (await outbox('dFc')).length; k++) await syncQueue.flush();
+    eq('#185 … room again: the copy made, mine uploaded, refusal gone', [copies.length, mineUp(uploads.at(-1), true), await outbox('dFc'), (qst as unknown as St).refused], [1, true, [], null]);
+  }
 
   // #78: the base's version unknown – Drive is read (never uploaded blindly): damaged = waits
   uploads.length = 0;
@@ -4141,11 +4261,11 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
 // D-082: a new Drive project tried again by hand after an unfinished attempt (timed out, offline) reuses
 // that attempt's generated IDs – what it made on Drive is taken over, no second "<name> (2)"
 {
-  const { DriveTimeout, DriveError } = await import('../src/cloud/drive');
+  const { DriveTimeout, DriveError, DRIVE_FULL_MSG } = await import('../src/cloud/drive');
   type Ids = { folder: string; file: string };
   type Reuse = { ids?: Ids; known?: string[]; onPending?: (ids: Ids, sum: string) => unknown };
   const seen: { file: string; known: string[] }[] = [];
-  let outcome: 'timeout' | 'offline' | 'refused' | 'busy' | 'gone' | 'bad' | 'ok' = 'timeout';
+  let outcome: 'timeout' | 'offline' | 'refused' | 'busy' | 'gone' | 'bad' | 'full' | 'rate' | 'ok' = 'timeout';
   let n = 0;
   let gate: Promise<void> | null = null;
   const order: string[] = [];
@@ -4166,6 +4286,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       if (outcome === 'refused') throw new DriveError('The user does not have sufficient permissions for this file.', 403);
       if (outcome === 'gone') throw new DriveError('zmizel', 409);
       if (outcome === 'bad') throw new DriveError('Invalid value for id', 400);
+      // #185: Drive's reason decides, whatever the message says
+      if (outcome === 'full') throw new DriveError(DRIVE_FULL_MSG, 403, 'storageQuotaExceeded');
+      if (outcome === 'rate') throw new DriveError('Google Disk: Too many requests.', 403, 'userRateLimitExceeded');
       return { file: { id: ids.file, version: '1' }, folderId: ids.folder, name };
     },
   };
@@ -4230,6 +4353,31 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   outcome = 'bad';
   await fail(qc.createDrive('Ručně'));
   eq('create by hand: IDs refused as invalid (400) -> forgotten', await pend(), undefined);
+  // #185: Drive full – the IDs are kept (Drive may have made the folder): used again once there is room
+  seen.length = 0;
+  outcome = 'timeout';
+  await fail(qc.createDrive('Plný'));
+  outcome = 'full';
+  const eFull = await qc.createDrive('Plný').then(() => null, (e: unknown) => e as Error);
+  const afterFull = await pend();
+  outcome = 'ok';
+  await fail(qc.createDrive('Plný'));
+  eq('create by hand: Drive full -> the error kept, the IDs kept and used again once there is room', [
+    eFull?.message,
+    !!afterFull,
+    seen.map((s) => s.file),
+    seen[1].file === seen[2].file && seen[1].file !== 'new',
+  ], [DRIVE_FULL_MSG, true, ['new', seen[0].file === 'new' ? seen[1].file : '', seen[1].file], true]);
+  // A rate limit whose message names no limit: Drive's reason decides – the IDs kept
+  await deleteDocs('pending:drive:uT');
+  seen.length = 0;
+  outcome = 'timeout';
+  await fail(qc.createDrive('Pomalý'));
+  outcome = 'rate';
+  await fail(qc.createDrive('Pomalý'));
+  const afterRate = await pend();
+  eq('create by hand: a refusal with a passing reason (message without "limit") keeps the IDs', [!!afterRate, seen[1].file === seen[0].file || seen[0].file === 'new', seen[1].file !== 'new'], [true, true, true]);
+  await deleteDocs('pending:drive:uT');
 
   // Projects whose block IDs were filled in on load (block~0 …, the same in any such file): never taken
   // as "the same project"

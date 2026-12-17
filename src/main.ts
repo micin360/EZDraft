@@ -1121,7 +1121,8 @@ syncQueue.subscribe((s) => {
   const el = $('#sync-status');
   // A target refusing its changes for good (a damaged file on Drive, #78): said plainly, not as "sending".
   const refused = s.online && s.refused
-    ? `⚠ Neodesláno – ${s.refused.short}${s.refused.kind === 'drive-save' && !(store.loc.kind === 'drive' && store.loc.fileId === s.refused.key) ? ' (jiný projekt na Google Disku)' : ''}`
+    ? // A full Drive is the account's, not one project's (#185): no "another project" note.
+      `⚠ Neodesláno – ${s.refused.short}${s.refused.kind === 'drive-save' && s.refused.code !== 'drive-full' && !(store.loc.kind === 'drive' && store.loc.fileId === s.refused.key) ? ' (jiný projekt na Google Disku)' : ''}`
     : '';
   const text = refused
     ? '⚠ Neodesláno'
@@ -1136,7 +1137,7 @@ syncQueue.subscribe((s) => {
           `⏸ ${s.waiting} ${s.waiting === 1 ? 'změna čeká' : s.waiting < 5 ? 'změny čekají' : 'změn čeká'} – odešlou se, až bude projekt otevřený s právem úprav`
         : '';
   // Rebuilt only when it changes: the status is emitted often, a focused „Co s tím?“ must stay (#78).
-  const sig = `${text}\u0000${refused}`;
+  const sig = `${text}\u0000${refused}\u0000${s.refused?.code ?? ''}`;
   if (el.dataset.sig !== sig) {
     el.dataset.sig = sig;
     el.textContent = text;
@@ -1148,8 +1149,18 @@ syncQueue.subscribe((s) => {
       why.textContent = refused.replace(/^⚠ Neodesláno/, '');
       el.append(why);
     }
+    // A full Drive (#185): once there is room, sent at once – not after the half hour.
+    if (refused && s.refused!.code === 'drive-full') {
+      const again = document.createElement('button');
+      again.type = 'button';
+      again.className = 'sync-fix';
+      again.textContent = 'Zkusit znovu';
+      again.setAttribute('aria-label', 'Zkusit znovu odeslat změny na Google Disk');
+      again.addEventListener('click', () => syncQueue.flushSoon());
+      el.append(' ', again);
+    }
     // A damaged Drive file: the way out (restore on Drive, open / save elsewhere, discard) is in the Hub.
-    if (refused && s.refused!.kind === 'drive-save') {
+    else if (refused && s.refused!.kind === 'drive-save') {
       const fix = document.createElement('button');
       fix.type = 'button';
       fix.className = 'sync-fix';

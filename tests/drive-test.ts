@@ -11,8 +11,10 @@ const { refreshFor } = await import('../src/cloud/auth');
 const {
   createDriveProject,
   driveFileVersion,
+  DRIVE_FULL_MSG,
   DriveError,
   DriveGone,
+  isDriveFull,
   DriveTimeout,
   readDriveContent,
   readDriveProject,
@@ -95,6 +97,42 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   handler = async () => json({ error: { message: 'forbidden' } }, 403);
   const f = await outcome(driveFileVersion('x'));
   eq('T54-5b: an HTTP error stays an error with its status', [f.kind, f.status], ['error', 403]);
+  // #185: Drive's reason is kept; a full Drive is said plainly in Czech (Drive's own message is English)
+  const errOf = async (body: unknown, status: number) => {
+    handler = async () => (typeof body === 'string' ? new Response(body, { status }) : json(body, status));
+    return (await outcome(updateDriveProject('x', '{"a":1}'))).err as DriveError;
+  };
+  const full = await errOf({ error: { code: 403, message: 'The user\'s Drive storage quota has been exceeded.', errors: [{ domain: 'usageLimits', reason: 'storageQuotaExceeded', message: 'x' }] } }, 403);
+  eq('#185 full Drive: reason storageQuotaExceeded, status 403, the Czech message, isDriveFull', [full.reason, full.status, full.message, isDriveFull(full)], ['storageQuotaExceeded', 403, DRIVE_FULL_MSG, true]);
+  const rate = await errOf({ error: { message: 'User rate limit exceeded.', errors: [{ reason: 'userRateLimitExceeded' }] } }, 403);
+  eq('#185 a rate limit: its reason, Drive\'s message, not "full"', [rate.reason, rate.message, isDriveFull(rate)], ['userRateLimitExceeded', 'Google Disk: User rate limit exceeded.', false]);
+  // One at a time: the fake fetch has one handler
+  const seq = async (cases: [unknown, number][]) => {
+    const out: DriveError[] = [];
+    for (const [body, status] of cases) out.push(await errOf(body, status));
+    return out;
+  };
+  const odd = await seq([
+    [{ error: { message: 'x', errors: [{ reason: 'storage Quota<b>' }] } }, 403],
+    [{ error: { message: 'x', errors: [{ reason: 42 }] } }, 403],
+    [{ error: { message: 'x', errors: 'storageQuotaExceeded' } }, 403],
+    [{ error: { message: 'x', errors: [] } }, 403],
+    ['<html>not json</html>', 403],
+    [{ error: { message: { reason: 'storageQuotaExceeded' } } }, 403],
+  ]);
+  eq('#185 a reason that is not a plain name, or none: empty, never "full"; the message falls back to the status', [odd.map((e) => e.reason), odd.map((e) => isDriveFull(e)), odd[4].message, odd[5].message], [
+    ['', '', '', '', '', ''],
+    [false, false, false, false, false, false],
+    'Google Disk: 403',
+    'Google Disk: 403',
+  ]);
+  const two = await seq([
+    [{ error: { message: 'x', errors: [{ reason: 'storageQuotaExceeded' }, { reason: 'other' }] } }, 403],
+    [{ error: { message: 'x', errors: [{ reason: 'other' }, { reason: 'storageQuotaExceeded' }] } }, 403],
+    [{ error: { message: 'x', errors: [null, { reason: 'bad reason' }, { reason: 'userRateLimitExceeded' }] } }, 403],
+  ]);
+  eq('#185 several reasons: a full Drive wins wherever listed, else the first plain one', two.map((e) => e.reason), ['storageQuotaExceeded', 'storageQuotaExceeded', 'userRateLimitExceeded']);
+  eq('#185 isDriveFull: only a DriveError with that reason', [isDriveFull(new Error('storageQuotaExceeded')), isDriveFull(new DriveError('x', 403)), isDriveFull(null)], [false, false, false]);
   handler = async () => json({ error: { message: 'File not found' } }, 404);
   eq('T54-5c: 404 when opening is still "gone"', (await outcome(readDriveProject('x'))).kind, 'gone');
 

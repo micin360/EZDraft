@@ -19,9 +19,12 @@ import {
   createDriveProject,
   type CreateReuse,
   type DriveIds,
+  DRIVE_FULL_MSG,
+  DRIVE_KEEP_IDS_REASONS,
   DriveError,
   DriveGone,
   driveFileVersion,
+  isDriveFull,
   PROJECT_EXT,
   readDriveContent,
   readDriveProject,
@@ -262,9 +265,12 @@ const PENDING_CREATE_MS = 24 * 3600_000;
 const PENDING_BLOCKS = 200;
 /** Block IDs filled in for a file without them (normalizeProject: block~0, block~1 …) – the same in any such project. */
 const FILLED_ID = /^block~\d+$/;
-/** Drive refused for good (not a rate limit / quota): the same IDs would fail again. */
-const lastingRefusal = (e: { status: number; message: string }) =>
-  [400, 404, 409].includes(e.status) || (e.status === 403 && !/rate|limit|quota/i.test(e.message));
+/**
+ * Drive refused for good (not a rate limit, nor a full Drive – #185): the same IDs would fail again.
+ * Drive's reason decides; without one, its message.
+ */
+const lastingRefusal = (e: { status: number; message: string; reason?: string }) =>
+  !DRIVE_KEEP_IDS_REASONS.has(e.reason ?? '') && ([400, 404, 409].includes(e.status) || (e.status === 403 && !/rate|limit|quota/i.test(e.message)));
 function parsePending(row: { content?: string } | undefined): { name: string; ids: DriveIds; at: number; sums: string[]; blocks: string[] } | null {
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
   try {
@@ -301,6 +307,24 @@ export class DriveDamaged extends Refused {
   }
 }
 
+/** A delivery while the account's Drive is full is tried again after this long (or at once with „Zkusit znovu“). */
+const DRIVE_FULL_RETRY_MS = 30 * 60_000;
+
+/**
+ * The account's Google Drive is full (#185): nothing more is sent until there is room – the changes
+ * stay on the device (in the outbox), tried again every half hour, never dropped.
+ */
+export class DriveFull extends Refused {
+  constructor() {
+    super(
+      `${DRIVE_FULL_MSG} Změny zůstávají uložené v tomto zařízení a odešlou se, až bude na Disku místo.`,
+      DRIVE_FULL_RETRY_MS,
+      'Google Disk je plný – změny čekají v zařízení',
+      'drive-full',
+    );
+  }
+}
+
 /** A delivery to a Drive file a newer app wrote is tried again after this long (only its version is read meanwhile). */
 const DRIVE_NEWER_RETRY_MS = 30 * 60_000;
 
@@ -325,6 +349,8 @@ const newerSeen = new Map<string, string>();
 const damagedSeen = new Map<string, string>();
 /** Damaged versions the user was told about (once each). */
 const damagedTold = new Set<string>();
+/** Accounts told their Drive is full (#185): once until a delivery of theirs goes through again. */
+const fullTold = new Set<string>();
 
 /** Notes what was read from Drive: an unreadable version is remembered (not downloaded again), a readable one forgets it. */
 function noteRemote(uid: string, fileId: string, version: string, readable: boolean) {
@@ -2780,19 +2806,31 @@ export class ProjectStore {
 
   /** Uploads the newest snapshot of a Drive project, merging remote changes first (`shown`: this window shows the merge). */
   private async deliverDrive(fileId: string, content: string, shown: boolean, a: DriveAcc) {
-    await this.deliverDriveMerged(fileId, content, shown, a).catch((e) => {
-      // The open project's file is damaged on Drive (#78): told once per damaged version.
-      if (e instanceof DriveDamaged && shown && this.loc.kind === 'drive' && this.loc.fileId === fileId) {
-        const k = `${a.uid}:${fileId}:${damagedSeen.get(`${a.uid}:${fileId}`) ?? ''}`;
-        if (!damagedTold.has(k)) {
-          damagedTold.add(k);
-          void notify(e.message);
+    await this.deliverDriveMerged(fileId, content, shown, a).then(
+      () => void fullTold.delete(a.uid),
+      (e) => {
+        // The account's Drive is full (#185): a lasting refusal – waits on the device, told once (the
+        // status bar keeps saying it); never retried every few seconds.
+        if (isDriveFull(e)) {
+          if (shown && this.loc.kind === 'drive' && this.loc.fileId === fileId && !fullTold.has(a.uid)) {
+            fullTold.add(a.uid);
+            void notify(new DriveFull().message);
+          }
+          throw new DriveFull();
         }
-      }
-      // A newer app wrote it (#128): the open project turns read-only – its work waits on the device.
-      if (e instanceof DriveNewer && shown && this.loc.kind === 'drive' && this.loc.fileId === fileId) this.foundNewer(`drive:${fileId}`);
-      throw e;
-    });
+        // The open project's file is damaged on Drive (#78): told once per damaged version.
+        if (e instanceof DriveDamaged && shown && this.loc.kind === 'drive' && this.loc.fileId === fileId) {
+          const k = `${a.uid}:${fileId}:${damagedSeen.get(`${a.uid}:${fileId}`) ?? ''}`;
+          if (!damagedTold.has(k)) {
+            damagedTold.add(k);
+            void notify(e.message);
+          }
+        }
+        // A newer app wrote it (#128): the open project turns read-only – its work waits on the device.
+        if (e instanceof DriveNewer && shown && this.loc.kind === 'drive' && this.loc.fileId === fileId) this.foundNewer(`drive:${fileId}`);
+        throw e;
+      },
+    );
   }
 
   private async deliverDriveMerged(fileId: string, content: string, shown: boolean, a: DriveAcc) {

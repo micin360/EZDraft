@@ -139,27 +139,51 @@ async function attempt<T>(
   }
   if (!res.ok && !accept?.(res.status)) {
     let msg = `${res.status}`;
+    let reason = '';
     try {
-      const j = (await res.json()) as { error?: { message?: string } };
-      msg = j.error?.message ?? msg;
+      const j = (await res.json()) as { error?: { message?: unknown; errors?: { reason?: unknown }[] } };
+      if (typeof j.error?.message === 'string') msg = j.error.message;
+      // Only plain identifiers (never shown, compared only); a full Drive wins wherever it is listed.
+      const all = (Array.isArray(j.error?.errors) ? j.error.errors.slice(0, 10) : [])
+        .map((x) => x?.reason)
+        .filter((r): r is string => typeof r === 'string' && /^[A-Za-z]{1,64}$/.test(r));
+      reason = all.includes(DRIVE_FULL_REASON) ? DRIVE_FULL_REASON : (all[0] ?? '');
     } catch {
       /* ignore */
     }
-    throw new DriveError(`Google Disk: ${msg}`, res.status);
+    // The account's storage is full (#185): said plainly – Drive's own message is English.
+    if (reason === DRIVE_FULL_REASON) throw new DriveError(DRIVE_FULL_MSG, res.status, reason);
+    throw new DriveError(`Google Disk: ${msg}`, res.status, reason);
   }
   tick(); // the answer came: an idle deadline counts from now
   return read(res, tick);
 }
 
-/** A failed Drive request; `status` is the HTTP status (404: the file doesn't exist; 0: no answer). */
+/**
+ * A failed Drive request; `status` is the HTTP status (404: the file doesn't exist; 0: no answer),
+ * `reason` Drive's own reason of the refusal (`error.errors[0].reason`, e.g. storageQuotaExceeded), or ''.
+ */
 export class DriveError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly reason = '',
   ) {
     super(message);
   }
 }
+
+/** Drive's reason when the account's storage is full (#185). */
+export const DRIVE_FULL_REASON = 'storageQuotaExceeded';
+export const DRIVE_FULL_MSG =
+  'Google Disk je plný – na účtu Google už není volné místo. Uvolněte místo na Disku (smažte nepotřebné soubory a vysypte koš) nebo projekt uložte jinam přes Soubor → Uložit jako.';
+/** The write failed because the account's Drive storage is full – not a passing failure. */
+export const isDriveFull = (e: unknown): e is DriveError => e instanceof DriveError && e.reason === DRIVE_FULL_REASON;
+/**
+ * Refusals that say nothing against what was sent (rate limits, a daily limit, a full Drive): the IDs
+ * of an unfinished creation stay for the next attempt.
+ */
+export const DRIVE_KEEP_IDS_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'dailyLimitExceeded', 'sharingRateLimitExceeded', DRIVE_FULL_REASON]);
 
 /**
  * Drive didn't answer in time; the request was cancelled (it may still have been carried out). Not a
