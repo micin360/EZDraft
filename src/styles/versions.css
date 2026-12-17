@@ -60,18 +60,20 @@ dialog .ver-scope {
   padding: var(--sp-2) var(--sp-3);
   min-height: var(--ctl-h);
   border: 1px solid var(--border);
-  border-radius: var(--r-2);
+  border-radius: var(--r-3);
   background: var(--bg-panel);
   color: var(--text-1);
   font: inherit;
   cursor: pointer;
 }
-.ver-item:hover {
-  background: var(--bg-hover);
+@media (hover: hover) {
+  .ver-item:not([aria-pressed='true']):hover {
+    background: var(--bg-hover);
+  }
 }
 .ver-item[aria-pressed='true'] {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  border-color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px var(--accent-text);
   background: var(--accent-weak);
 }
 .ver-item:focus-visible {
@@ -220,26 +222,24 @@ button.ver-scene-head {
   justify-self: start;
   margin-top: 2px;
   padding: 0 var(--sp-2);
-  border: 1px solid var(--border);
-  border-radius: 999px;
+  border: 1px solid currentColor;
+  border-radius: var(--r-chip);
   font-size: var(--fs-micro);
   font-weight: 600;
-  line-height: 1.6;
+  line-height: 18px;
+  background: var(--bg-panel);
   color: var(--text-2);
 }
 .ver-src-both {
-  border-color: var(--success);
   color: var(--success);
 }
 .ver-src-drive {
-  border-color: var(--accent);
   color: var(--accent-text);
 }
 .ver-src-wait {
   border-style: dashed;
 }
 .ver-src-warn {
-  border-color: var(--warning);
   color: var(--warning);
 }
 .ver-source {
@@ -277,7 +277,7 @@ button.ver-scene-head {
 .ver-bar {
   height: 6px;
   max-width: 320px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--border);
   overflow: hidden;
 }
@@ -319,7 +319,7 @@ dialog.ver-choose {
   min-height: var(--ctl-h);
   padding: var(--sp-2) var(--sp-3);
   border: 1px solid var(--border);
-  border-radius: var(--r-2);
+  border-radius: var(--r-3);
   cursor: pointer;
 }
 .ver-choice input:disabled + span {
