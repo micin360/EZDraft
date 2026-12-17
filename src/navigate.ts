@@ -7,7 +7,7 @@
  * main.ts, which owns the views, registers the one function that switches the workspace and asks the
  * target view to bring the thing into sight (`setRevealer`). Nothing here changes project data.
  *
- * New kinds of targets (e.g. a plot line) are added to `RevealTarget` and `PLACES`.
+ * New kinds of targets are added to `RevealTarget` and `PLACES`.
  */
 import type { MenuItem } from './contextmenu';
 import type { WorkspaceId } from './workspaces';
@@ -17,6 +17,8 @@ import type { SceneInfo } from './scenes';
 import { detectInScene, linksOfScene } from './bible';
 import { beatsOfScene, scenesOfBeat } from './beatscenes';
 import type { Beat } from './types';
+import { lineMap } from './types';
+import { sortBeats } from './story';
 
 export type RevealTarget =
   /** A scene of the script (SceneInfo.id = the id of its heading block). */
@@ -26,7 +28,9 @@ export type RevealTarget =
   /** A Project Bible entry. */
   | { kind: 'entity'; id: string }
   /** A shooting day; `more` = further days highlighted with it (e.g. all days of a budget line). */
-  | { kind: 'day'; id: string; more?: readonly string[] };
+  | { kind: 'day'; id: string; more?: readonly string[] }
+  /** A story line (D-132: one list – the id of a `beatBoard.lanes` line). */
+  | { kind: 'line'; id: string };
 
 export type RevealKind = RevealTarget['kind'];
 
@@ -36,6 +40,7 @@ export const PLACES: Record<RevealKind, readonly WorkspaceId[]> = {
   beat: ['beats'],
   entity: ['bible'],
   day: ['schedule'],
+  line: ['board', 'beats'],
 };
 
 /** Menu text of a place ("Scénář" reads better than the switcher's "Editor" here). */
@@ -133,6 +138,26 @@ export function sceneRelated(board: BeatBoardData, bible: ProjectBible, scene: S
     {
       label: 'V Bibli',
       items: entities.slice(0, RELATED_MAX).map((e) => ({ label: e.name.trim() || 'Bez názvu', target: { kind: 'entity', id: e.id } as RevealTarget, place: 'bible' as WorkspaceId })),
+    },
+  ];
+}
+
+/**
+ * What a story line is connected to (#193, D-132): its scenes (script order; a scene's line by its key –
+ * id or alias) and its cards (story order), at most RELATED_MAX each.
+ */
+export function lineRelated(board: BeatBoardData, scenes: readonly SceneInfo[], laneId: string): RelatedGroup[] {
+  const lines = lineMap(board.lanes);
+  const inLine = scenes.filter((s) => !!s.color && lines.get(s.color)?.id === laneId);
+  const cards = sortBeats(board, board.beats.filter((b) => b.laneId === laneId));
+  return [
+    {
+      label: inLine.length === 1 ? 'Scéna v lince' : 'Scény v lince',
+      items: inLine.slice(0, RELATED_MAX).map((s) => ({ label: `${s.label}. ${s.heading}`, target: { kind: 'scene', id: s.id } as RevealTarget, place: 'editor' as WorkspaceId })),
+    },
+    {
+      label: cards.length === 1 ? 'Kartička v lince' : 'Kartičky v lince',
+      items: cards.slice(0, RELATED_MAX).map((b) => ({ label: b.title.trim() || 'Bez názvu', target: { kind: 'beat', id: b.id } as RevealTarget, place: 'beats' as WorkspaceId })),
     },
   ];
 }

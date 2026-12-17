@@ -163,6 +163,37 @@ eq('the last line can\'t be deleted', (() => {
   return [one.lineDeleteMenu('lane1'), one.deleteLine('lane1'), d.lanes.length];
 })(), [null, false, 1]);
 
+// ------------------------------------------------------------------ a line shown from another window (#193)
+{
+  const { setRevealer } = await import('../src/navigate');
+  const shown: string[] = [];
+  setRevealer((t, place) => shown.push(`${t.kind}:${t.id}@${place}`));
+  // The lane's menu (on its name, the timeline): „Ukázat v ▸ Nástěnka“, its scenes and cards.
+  host.querySelector<HTMLElement>('[data-lane-head="lane2"]')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+  await settle();
+  const items = () => [...document.querySelectorAll<HTMLElement>('.ctx-menu .ctx-item')].map((x) => x.textContent ?? '');
+  eq('the lane\'s menu offers „Ukázat v“ (no Beat Board in it)', items().some((x) => x.startsWith('Ukázat v')), true);
+  document.querySelector<HTMLElement>('.ctx-menu .ctx-item')!.parentElement!.querySelectorAll<HTMLElement>('.ctx-item').forEach((x) => x.textContent?.startsWith('Ukázat v') && x.click());
+  await settle();
+  eq('… its submenu: the Nástěnka only', items().filter((x) => ['Nástěnka', 'Beat Board', 'Scénář'].includes(x)), ['Nástěnka']);
+  closeContextMenu();
+  // From the acts: the timeline (the line's row); a filter of this very line stays.
+  (bb as unknown as { setMode(m: string): void }).setMode('acts');
+  (bb as unknown as { setLaneFilter(id: string): void }).setLaneFilter('lane2');
+  bb.showLine('lane2');
+  await settle();
+  eq('showLine from the acts: the timeline; the same line\'s filter kept', [(bb as unknown as { mode: string }).mode, (bb as unknown as { laneFilter: string }).laneFilter, document.activeElement === host.querySelector('[data-lane-head="lane2"]')], ['timeline', 'lane2', true]);
+  (bb as unknown as { setLaneFilter(id: string): void }).setLaneFilter('');
+  (bb as unknown as { setLaneFilter(id: string): void }).setLaneFilter('lane1');
+  bb.showLine('lane2');
+  await settle();
+  const head = host.querySelector<HTMLElement>('[data-lane-head="lane2"]');
+  eq('showLine: the timeline, the line selected and its name focused (a filter for another line dropped)', [!!head, head?.classList.contains('selected'), document.activeElement === head], [true, true, true]);
+  bb.showLine('nope');
+  eq('showLine of a line that isn\'t there: nothing (no error)', document.activeElement === head, true);
+  setRevealer(null);
+}
+
 // ------------------------------------------------------------------ the panel of scenes
 const sbHost = document.createElement('div');
 document.body.append(sbHost);
@@ -211,6 +242,30 @@ await settle();
 const last = bHost.querySelector<HTMLButtonElement>('.legend-del');
 last?.click();
 eq('the last line in the legend: its delete disabled, nothing asked', [last?.disabled, last?.title, removed.length], [true, 'Poslední linku smazat nejde', 1]);
+// The legend's line menu (#193): what lineMenu gives, under the line for the menu key.
+{
+  const asked: string[] = [];
+  const b2Host = document.createElement('div');
+  document.body.append(b2Host);
+  const b2 = new Board(b2Host, { open: () => {}, move: () => {}, synopsis: () => {}, color: () => {}, renamePlotLine: () => {}, addPlotLine: () => '', insert: () => {}, removePlotLine: () => {}, setPlotLineColor: () => {}, remove: () => {}, lineMenu: (id) => (asked.push(id), id === 'b' ? [{ label: 'Ukázat na Beat Boardu', action: () => asked.push('go') }] : []) });
+  b2.render(scenes(), plotMirror(data.lanes));
+  await settle();
+  const input = (k: string) => b2Host.querySelector<HTMLInputElement>(`input[data-plot="${k}"]`)!;
+  const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+  input('b').dispatchEvent(ev);
+  await settle();
+  const it2 = [...document.querySelectorAll<HTMLElement>('.ctx-menu .ctx-item')].find((x) => x.textContent === 'Ukázat na Beat Boardu');
+  it2?.click();
+  eq('the legend\'s menu: asked for the line\'s key, shown, its item works', [asked, ev.defaultPrevented], [['b', 'go'], true]);
+  const ev2 = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+  input('a').dispatchEvent(ev2);
+  eq('… no items: the browser\'s own menu (spelling) stays', ev2.defaultPrevented, false);
+  const ev3 = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, shiftKey: true });
+  input('b').dispatchEvent(ev3);
+  eq('… Shift: the browser\'s own menu too (as in the script, D-129)', ev3.defaultPrevented, false);
+  b2.revealLine('b');
+  eq('revealLine: the line\'s name focused', document.activeElement === input('b'), true);
+}
 let undo = 0;
 board.lineNotice('Linka přejmenována na „X“.', () => undo++);
 const note = bHost.querySelector<HTMLElement>('.board-notice')!;
