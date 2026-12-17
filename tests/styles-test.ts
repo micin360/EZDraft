@@ -63,6 +63,7 @@ const pairs: [string, string, number][] = [
   ['--border-ctl', '--bg-app', 3],
   ['--border-ctl', '--bg-input', 3],
   ['--accent-text', '--accent-weak', 3], // outline of a pressed toggle
+  ['--accent-text', '--bg-elevated', 3], // frame of a pressed version in the dialog (#194 part 6)
   ['--border-ctl', '--bg-hover', 3], // frame of an assigned chip (#194)
   ['--text-1', '--accent-weak', 4.5], // the active scene, pressed toggles (#194)
   ['--text-2', '--accent-weak', 4.5],
@@ -216,8 +217,8 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
 
 // ---- shape and type only through tokens (#194): one radius scale (--r-*), one type scale (--fs-*)
 {
-  // The page, print and the call sheet keep their own units; versions.css joins once #184 is merged.
-  const allowFiles = new Set(['tokens.css', 'fonts.css', 'paper.css', 'print.css', 'schedulereport.css', 'versions.css']);
+  // The page, print and the call sheet keep their own units.
+  const allowFiles = new Set(['tokens.css', 'fonts.css', 'paper.css', 'print.css', 'schedulereport.css']);
   // Deliberate exceptions: the initials in the 22 px avatar and the card title of the zoomed-out canvas.
   const allowSel = new Set(['.bible-avatar.small', ".cv[data-lod='1'] .cv-card-title"]);
   const radius = (v: string) => v.split(/\s+/).every((p) => /^var\(--r-[a-z0-9-]+\)$/.test(p) || /^(0|50%|[12]px)$/.test(p)) || /^calc\(var\(--r-[a-z0-9-]+\) [+-] [12]px\)$/.test(v);
@@ -241,9 +242,10 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   eq('border-radius only from the --r-* scale (or 0, 50 %, a 1–2 px detail)', badR, []);
   eq('font-size only from the --fs-* scale', badF, []);
   eq('every --r-* / --fs-* used is defined', undef, []);
-  // The legacy --ui-* aliases stay defined for versions.css only (#184); everything else uses the semantic layer.
-  const legacy = styleFiles().filter((f) => f !== 'tokens.css' && f !== 'versions.css' && /var\(--ui-/.test(readStyle(f)));
-  eq('no legacy --ui-* alias outside tokens (and versions.css until #184)', legacy, []);
+  // The legacy --ui-* aliases are gone (#194): nothing may use them again.
+  const legacy = styleFiles().filter((f) => f !== 'tokens.css' && /var\(--ui-/.test(readStyle(f)));
+  eq('no legacy --ui-* alias anywhere', legacy, []);
+  eq('the --ui-* aliases are no longer defined', styleFiles().filter((f) => /--ui-[\w-]+\s*:/.test(readStyle(f))), []);
   // The strip legend sits in the context bar, outside .sched: it needs the strip colours too (#194).
   const strips = rules(readStyle('schedule.css')).find((r) => /--strip-int-day/.test(r.body));
   eq('the strip legend gets the strip colours in the context bar', strips?.path[0].split(/,\s*/).includes('.sched-legend'), true);
@@ -266,8 +268,22 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
     eq(`chip ${sel}: --chip-h, --fs-mini`, pick(final(sel), ['min-height', 'font-size']), ['var(--chip-h)', 'var(--fs-mini)']);
   for (const sel of ['.bible-chip', '.sn-chip', '.bd-chip', '.bb-hl-chip'])
     eq(`chip ${sel}: pill`, final(sel).get('border-radius'), 'var(--r-chip)');
-  for (const sel of ['.badge', '.hub-badge', '.sn-badge', '.budget-badge'])
+  for (const sel of ['.badge', '.hub-badge', '.sn-badge', '.budget-badge', '.ver-src'])
     eq(`badge ${sel}: pill, 11 px / 600, 18 px line`, pick(final(sel), ['border-radius', 'font-size', 'font-weight', 'line-height']), ['var(--r-pill)', 'var(--fs-micro)', '600', '18px'].map((v, i) => (i === 0 && sel !== '.badge' ? 'var(--r-chip)' : v)));
+  // Badges are outlined in their text colour and sit on their own plate (#194 part 6).
+  for (const sel of ['.hub-badge', '.sn-badge', '.ver-src'])
+    eq(`badge ${sel}: frame in its text colour`, final(sel).get('border'), '1px solid currentColor');
+  eq('badge .ver-src: own plate (contrast on a pressed item)', final('.ver-src').get('background'), 'var(--bg-panel)');
+  for (const sel of ['.ver-src-both', '.ver-src-drive', '.ver-src-warn'])
+    eq(`badge ${sel}: no separate frame colour`, final(sel).has('border-color'), false);
+  // Versions dialog (#194 part 6): item cards and choices are cards, the pressed one has a 3:1 frame,
+  // hover only where there is a mouse.
+  for (const sel of ['.ver-item', '.ver-choice']) eq(`card ${sel}: --r-3`, final(sel).get('border-radius'), 'var(--r-3)');
+  for (const sel of [".ver-item[aria-pressed='true']", ".hub-template[aria-pressed='true']", ".bb-type[aria-pressed='true']"])
+    eq(`pressed ${sel}: --accent-text frame`, final(sel).get('border-color'), 'var(--accent-text)');
+  eq('pressed .ver-item: inset ring in --accent-text', final(".ver-item[aria-pressed='true']").get('box-shadow'), 'inset 0 0 0 1px var(--accent-text)');
+  const verHover = rules(readStyle('versions.css')).filter((r) => /:hover/.test(r.path[r.path.length - 1]));
+  eq('versions.css: hover only under @media (hover: hover)', verHover.length > 0 && verHover.every((r) => r.path[0] === '@media (hover: hover)'), true);
   // Fields (#194 part 2): one height, one shape, one frame – read over the whole cascade.
   for (const sel of ['.bible-input', '.bb-field', '.hub-input', '.sn-filters select', '.sb-filters select', '.thread-form textarea', '.sched-date', '.sched-call'])
     eq(`field ${sel}: --ctl-h (44 px on touch)`, final(sel).get('min-height'), 'var(--ctl-h)');

@@ -1,9 +1,9 @@
 /* ------------------------------------------------------------------ tokens
-   Three layers (issue #81):
+   Two layers (issue #81):
    1. primitives  – fixed values, never switched by the theme (--n-*, --d-*, --blue-*);
    2. semantic    – what components use (--bg-*, --text-*, --border*, --accent*, status colours, shadows);
                     the ONLY layer the dark theme overrides;
-   3. legacy aliases (--ui-*) so older rules keep working.
+   (the old alias layer is gone – every rule uses the semantic layer, #194).
    Paper zone (--paper, --ink, --line, --page-*, --paper-*): never in a theme block – the script page is
    white with black text in both themes and in print (guarded by tests/paper-test.ts).
    Theme: no data-theme on <html> = follow the system; data-theme="light" / "dark" = the user's choice
@@ -140,13 +140,6 @@
   --dur-fast: 100ms;
   --dur: 160ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
-
-  /* legacy aliases */
-  --ui-bg: var(--bg-app);
-  --ui-panel: var(--bg-panel);
-  --ui-border: var(--border);
-  --ui-text: var(--text-1);
-  --ui-muted: var(--text-2);
 
   color-scheme: light;
   font-family: var(--font-ui);

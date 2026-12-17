@@ -41,7 +41,7 @@
 }
 .bb-type[aria-pressed='true'] {
   background: var(--accent-weak);
-  border-color: var(--accent);
+  border-color: var(--accent-text);
 }
 .bb-notice {
   position: absolute;
