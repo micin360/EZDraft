@@ -3828,8 +3828,8 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     B.shown = JSON.parse(JSON.stringify(other)) as Project;
     type(B, 'Od B.');
     await B.store.save();
-    await wait(0);
-    await wait(0);
+    // The message follows the list of known copies (IndexedDB): waited for, bounded (as #29 replace).
+    for (let i = 0; i < 200 && !B.notices.length; i++) await wait(5);
     const tB = B.notices[0] ?? '';
     eq('#29 local: the other device is told – the copy named, where it is, never "nothing lost"', [B.notices.length, /„Baze29 \(konflikt\)“/.test(tB), /v zařízení, kde vznikla/.test(tB), /nic se neztratilo/i.test(tB), n(files.get(path), 'Od B.'), recs(files.get(path)).length], [1, true, true, false, 1, 1]);
   }

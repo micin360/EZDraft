@@ -582,6 +582,7 @@ const ev = { remote() {}, peers() {}, status() {} };
   eq('#78 removed by another window: the refusal is gone after the next pass', now().refused, null);
 }
 
+let accountNow = false;
 // #168: NotReady while nothing of this account is pending (another account's save, nobody signed in) –
 // tried again later, never at once (it used to loop every ~1 ms, reading the whole queue each time).
 {
@@ -589,16 +590,29 @@ const ev = { remote() {}, peers() {}, status() {} };
   connectivity.report(true);
   const q = new SyncQueue({ locks: null, busyMs: () => 20 });
   let calls = 0;
+  const got: string[] = [];
   q.register('drive-save', async (items) => {
     if (items[0].key !== 'spin1') throw new NotReady('jiný test');
     calls++;
-    throw new NotReady('Uložení jiného účtu');
+    // The item is uX's: delivered only once uX is signed in.
+    if (!accountNow) throw new NotReady('Uložení jiného účtu');
+    got.push(items[0].payload as string);
   });
+  await wait(600); // the constructor's first pass is over (as #78)
   await db.sync_queue.add({ kind: 'drive-save', key: 'spin1', payload: 'x', timestamp: Date.now(), attempts: 0, uid: 'uX' });
   await q.flush();
+  const c0 = calls;
   await wait(300);
-  eq('NotReady with nothing of this account pending: not retried at once (no busy loop)', calls <= 2, true);
-  await db.sync_queue.where('key').equals('spin1').delete();
+  eq('NotReady with nothing of this account pending: not retried at once (no busy loop)', calls - c0 <= 1, true);
+  const kept = await db.sync_queue.where('key').equals('spin1').toArray();
+  eq('… the item is kept as it was (nothing deleted, no attempt counted)', kept.map((x) => [x.payload, x.uid, x.attempts]), [['x', 'uX', 0]]);
+  // The account it belongs to signs in: the queue wakes at once (not after the 5 s).
+  accountNow = true;
+  setCurrentAccount('uX');
+  const t0 = Date.now();
+  q.accountChanged();
+  const done = await until(async () => got.length === 1, 3_000);
+  eq('… the account change wakes it at once and delivers', [done, Date.now() - t0 < 3_000, await db.sync_queue.where('key').equals('spin1').count()], [true, true, 0]);
   setCurrentAccount('u1');
 }
 
