@@ -830,7 +830,7 @@ export class ProjectOpener {
       const p = newProject(parsed.blocks);
       p.meta = { ...p.meta, ...parsed.meta };
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
-      const name = sanitizeName(parsed.meta.title || projectNameFromFile(f.name));
+      const name = sanitizeName(parsed.meta.title || projectNameFromFile(f.name.replace(/\.fdx$/i, '')));
       store.set({ kind: 'memory' }, name);
       this.h.load(normalizeProject(JSON.parse(JSON.stringify(p))));
       if (isTauri()) await store.createLocal(name, undefined, o.still);

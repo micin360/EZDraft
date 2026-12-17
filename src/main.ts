@@ -1812,7 +1812,7 @@ async function importVersionFile(): Promise<string | null> {
     return 'Soubor není projekt EZDraftu ani scénář Fountain nebo Final Draft.';
   }
   delete p.share;
-  const name = cleanShortText(projectNameFromFile(f.name), 80) || 'Ze souboru';
+  const name = cleanShortText(projectNameFromFile(f.name.replace(/\.fdx$/i, '')), 80) || 'Ze souboru';
   const r = await keepVersion('named', 'import', name, snapshotOf(p));
   return r.kind === 'added' ? null : 'Verzi se nepodařilo uložit – úložiště v zařízení je plné nebo nedostupné.';
 }
@@ -1897,7 +1897,7 @@ async function cmdOpen() {
         multiple: false,
         directory: false,
         defaultPath,
-        filters: [{ name: 'Projekty a scénáře (AIDraft, Fountain, Causality)', extensions: ['json', 'fountain', 'txt', 'cau'] }],
+        filters: [{ name: 'Projekty a scénáře (AIDraft, Fountain, Final Draft, Causality)', extensions: ['json', 'fountain', 'fdx', 'txt', 'cau'] }],
       });
       if (!path || typeof path !== 'string') return;
       await openFromPath(path);

@@ -171,5 +171,26 @@ eq('a Fountain file is not FDX', looksLikeFdx('a.fountain', 'INT. DŮM - DEN\n\n
   eq('control characters out of the script text', parseFdx('<FinalDraft><Content><Paragraph><Text>a\u0001b\tc</Text></Paragraph></Content></FinalDraft>').blocks[0].text, 'ab c');
 }
 
+
+// ---- G4: prototype names, huge title page / summary, numbers in capitals, more limits
+{
+  throws('&constructor; is no entity', () => parseXml('<a>&constructor;</a>'), 'neznámou entitu');
+  throws('&__proto__; is no entity', () => parseXml('<a>&__proto__;</a>'), 'neznámou entitu');
+  const proto = parseFdx('<FinalDraft><Content><Paragraph Type="constructor"><Text>a</Text></Paragraph><Paragraph Type="__proto__"><Text>b</Text></Paragraph><Paragraph Type="toString"><Text>c</Text></Paragraph></Content></FinalDraft>');
+  eq('Type="constructor" & co.: action, counted as unknown', [shape(proto.blocks), proto.unknown], [[['action', 'a'], ['action', 'b'], ['action', 'c']], 3]);
+  const huge = 'x'.repeat(190_000) + '\u200B';
+  const many = Array.from({ length: 50 }, () => `<Paragraph><Text>${huge}</Text></Paragraph>`).join('');
+  const t = Date.now();
+  const big = parseFdx(`<FinalDraft><Content><Paragraph Type="Scene Heading"><SceneProperties><Summary>${many}</Summary></SceneProperties><Text>INT. A</Text></Paragraph></Content><TitlePage><Content><Paragraph Alignment="Center"><Text>T</Text></Paragraph>${many.replaceAll('<Paragraph>', '<Paragraph Alignment="Left">')}</Content></TitlePage></FinalDraft>`);
+  eq('a huge summary and contact: cut first, quickly', [big.blocks[0].synopsis?.length, big.meta.contact?.length, Date.now() - t < 3000], [10_000, 2000, true]);
+  const emoji = parseFdx(`<FinalDraft><Content><Paragraph Type="Scene Heading"><SceneProperties><Summary><Paragraph><Text>${'😀'.repeat(12_000)}</Text></Paragraph></Summary></SceneProperties><Text>INT. A</Text></Paragraph></Content></FinalDraft>`);
+  eq('never half an emoji at the end', /[\uD800-\uDBFF]$/.test(emoji.blocks[0].synopsis ?? ''), false);
+  const lower = parseFdx('<FinalDraft><Content><Paragraph Type="Scene Heading" Number="12a"><Text>INT. A</Text></Paragraph><Paragraph Type="Scene Heading" Number="12b"><Text>INT. B</Text></Paragraph></Content></FinalDraft>');
+  eq('scene numbers in capitals', Object.values(lower.sceneLock?.numbers ?? {}), ['12A', '12B']);
+  throws('DOCTYPE after a BOM', () => parseFdx('\uFEFF<!doctype x><FinalDraft><Content/></FinalDraft>'), 'DTD');
+  throws('too many attributes', () => parseXml(`<a ${Array.from({ length: 100 }, (_, i) => `a${i}="1"`).join(' ')}></a>`), 'atributů');
+  throws('millions of text pieces', () => parseXml('<a>' + 'x<?p?>'.repeat(FDX_LIMITS.nodes + 1) + '</a>'), 'příliš mnoho prvků');
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

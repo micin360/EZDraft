@@ -8,7 +8,7 @@
  * is taken: paragraphs by type, the title page, scene summaries and scene numbers.
  */
 import { lockScenes, sceneLabels } from './scenes';
-import { cleanShortText, stripInvisible } from './shorttext';
+import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
 import { uid, type Block, type ElementType, type SceneLock, type TitleMeta } from './types';
 
 /** Limits of an imported file. */
@@ -53,12 +53,17 @@ function nameAt(src: string, at: number): string | null {
 /** Characters allowed in XML 1.0 (besides surrogate pairs, which JavaScript strings carry as such). */
 const validChar = (c: number) => c === 0x9 || c === 0xa || c === 0xd || (c >= 0x20 && c <= 0xd7ff) || (c >= 0xe000 && c <= 0xfffd) || (c >= 0x10000 && c <= 0x10ffff);
 const ENTITIES: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
+/** Own keys only: `constructor`, `__proto__` … of Object.prototype are never a known entity or type. */
+const own = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+/** Attributes on one element (FDX has a handful). */
+const MAX_ATTRS = 64;
 
 function decode(s: string): string {
   return s.replace(/&([^;&\s]{1,12});/g, (all, e: string) => {
-    if (e in ENTITIES) return ENTITIES[e];
+    if (own(ENTITIES, e)) return ENTITIES[e];
     const m = /^#(x[0-9a-fA-F]{1,6}|[0-9]{1,7})$/.exec(e);
-    if (!m) throw new FdxError(`Soubor obsahuje neznámou entitu ${all.slice(0, 20)}.`);
+    // Nothing of the file repeated in the message (it may hold direction characters).
+    if (!m) throw new FdxError('Soubor obsahuje neznámou entitu (jen &lt; &gt; &amp; &quot; &apos; a číselné odkazy jsou dovolené).');
     const c = m[1][0] === 'x' ? parseInt(m[1].slice(1), 16) : parseInt(m[1], 10);
     return validChar(c) ? String.fromCodePoint(c) : '';
   });
@@ -74,7 +79,10 @@ export function parseXml(src: string): XNode {
   let nodes = 0;
   const top = () => stack[stack.length - 1];
   const text = (t: string) => {
-    if (t) top().children.push(t);
+    if (!t) return;
+    // Text counts too (a file of empty instructions between letters would be millions of pieces).
+    if (++nodes > FDX_LIMITS.nodes) throw new FdxError('Soubor má příliš mnoho prvků.');
+    top().children.push(t);
   };
   while (i < src.length) {
     const lt = src.indexOf('<', i);
@@ -116,6 +124,7 @@ export function parseXml(src: string): XNode {
         if (src[j] === '>' || src.startsWith('/>', j)) break;
         const a = nameAt(src, j);
         if (!a) throw new FdxError('Poškozený soubor (neplatný atribut).');
+        if (Object.keys(node.attrs).length >= MAX_ATTRS) throw new FdxError('Poškozený soubor (příliš mnoho atributů).');
         j += a.length;
         while (/\s/.test(src[j] ?? '')) j++;
         if (src[j] !== '=') throw new FdxError('Poškozený soubor (atribut bez hodnoty).');
@@ -175,8 +184,23 @@ const TYPE: Record<string, ElementType> = {
   Transition: 'transition',
 };
 
+const SYNOPSIS_MAX = 10_000;
+const CONTACT_MAX = 2_000;
+/**
+ * Lines joined, cut first (never cleaning megabytes), cleaned (D-120), then clipped to `max` characters
+ * as the user sees them (never half an emoji).
+ */
+function clipped(lines: string[], max: number): string {
+  let s = '';
+  for (const l of lines) {
+    s += (s ? '\n' : '') + l;
+    if (s.length > max * 4) break;
+  }
+  return clipGraphemes(stripInvisible(s.slice(0, max * 4)).trim(), max).trim();
+}
+
 /** A scene number usable as a locked number ("12", "12A", "A1"). */
-const SCENE_NO = /^[0-9A-Za-z][0-9A-Za-z.-]{0,9}$/;
+const SCENE_NO = /^[0-9A-Z][0-9A-Z.-]{0,9}$/;
 
 const CREDIT = /^(written\s+by|screenplay\s+by|teleplay\s+by|story\s+by|by|scénář|napsal[a]?|autor)(?=[\s:]|$)/iu;
 const DATE = /^(\d{1,4}\s?[./-]\s?\d{1,2}\s?[./-]\s?\d{1,4}|(draft|verze|revize)(?=[\s:]).*\d)/iu;
@@ -205,7 +229,7 @@ function titleMeta(lines: { align: string; text: string }[]): Partial<TitleMeta>
   if (contact.length) meta.contact = contact.join('\n');
   const out: Partial<TitleMeta> = {};
   for (const [k, v] of Object.entries(meta) as [keyof TitleMeta, string][]) {
-    const clean = k === 'contact' ? stripInvisible(v).slice(0, 2000) : cleanShortText(v, 300);
+    const clean = k === 'contact' ? clipped([v], CONTACT_MAX) : cleanShortText(v, 300);
     if (clean) out[k] = clean;
   }
   return out;
@@ -233,7 +257,7 @@ export function parseFdx(src: string): ParsedFdx {
       return;
     }
     const typeName = p.attrs.Type ?? 'Action';
-    let type = TYPE[typeName];
+    let type = own(TYPE, typeName) ? TYPE[typeName] : undefined;
     if (!type) {
       type = 'action';
       unknown++;
@@ -242,14 +266,15 @@ export function parseFdx(src: string): ParsedFdx {
     const b: Block = { id: uid(), type, text: type === 'scene' ? text.replace(/\n+/g, ' ') : text };
     if (type === 'scene') {
       scenes++;
-      const no = (p.attrs.Number ?? '').trim();
+      // Locked numbers are capitals and digits ("12A", "A1" – scenes.ts adds letters after them).
+      const no = (p.attrs.Number ?? '').trim().toUpperCase();
       if (no && SCENE_NO.test(no)) {
         numbers[b.id] = no;
         numbered++;
       }
       const sum = kid(kid(p, 'SceneProperties'), 'Summary');
-      const summary = sum ? kids(sum, 'Paragraph').map(paraText).join('\n').trim() : '';
-      if (summary) b.synopsis = stripInvisible(summary).slice(0, 10_000);
+      const summary = sum ? clipped(kids(sum, 'Paragraph').map(paraText), SYNOPSIS_MAX) : '';
+      if (summary) b.synopsis = summary;
     }
     blocks.push(b);
   };
