@@ -229,8 +229,11 @@ const noImages = (): ImageState => ({ refs: new Map(), unresolved: new Map(), re
 const metaOf = (b: Block) => `${b.type}\u0000${b.synopsis ?? ''}\u0000${b.color ?? ''}`;
 
 export function docWriteLevel(doc: Y.Doc): number {
-  const v = doc.getMap<string>('f').get('rw');
-  if (v === undefined) return 1;
+  const f = doc.getMap<unknown>('f');
+  if (!f.has('rw')) return 1;
+  const v = f.get('rw');
+  // Not the JSON text this app writes (a faulty client): as damaged – read() sees it the same (G4).
+  if (typeof v !== 'string') return RW_UNREADABLE;
   try {
     return levelValue(JSON.parse(v));
   } catch {
@@ -266,6 +269,13 @@ export class SyncEngine {
   private shadowKV = new Map<string, string>();
   /** Parsed entries by key; an entry is parsed again only when its JSON text changed. */
   private parsed = new Map<string, { raw: string; value: unknown }>();
+  /**
+   * D-132: a document below one list of lines – the entries only the join (as read here) differs in from
+   * it. They are written (with `f/rw` 5) only along with the first real edit of this session.
+   */
+  private joinOnly = new Map<string, string>();
+  /** Whether the user's script edits were written in this session (pushBlocks). */
+  private edited = false;
 
   get blocks(): Y.Array<Y.Map<unknown>> {
     return this.doc.getArray<Y.Map<unknown>>('blocks');
@@ -355,6 +365,7 @@ export class SyncEngine {
     let values: Map<string, unknown>;
     let images: ImageState;
     let entries = new Map<string, string>();
+    let level = 1;
     try {
       values = this.parseEntries(kv);
       images = this.joinImages(kv, values, base);
@@ -403,7 +414,7 @@ export class SyncEngine {
 
       // Raw project in the same shape as a project file -> the same validation as a file from disk.
       // The document's write level (#140), from the entries already parsed (missing = 1, unreadable = newer).
-      const level = !kv.has('f/rw') ? 1 : values.has('f/rw') ? levelValue(values.get('f/rw')) : RW_UNREADABLE;
+      level = !f.has('rw') ? 1 : values.has('f/rw') ? levelValue(values.get('f/rw')) : RW_UNREADABLE;
       // One list of lines (D-132): joined the same way on every client – how only by the document's level.
       const linesMigrated = level >= LINES_LEVEL;
       result = normalizeProject({
@@ -411,7 +422,8 @@ export class SyncEngine {
         version: 1,
         blocks: blocks.length ? blocks : base.blocks,
         meta: get('f/meta', base.meta),
-        plotLines: get('f/plotLines', base.plotLines),
+        // Never the local project's (G4): the join must come out the same on every client – none = the defaults.
+        plotLines: get('f/plotLines', []),
         pageSize: get('f/pageSize', base.pageSize),
         noteTags: get('f/noteTags', base.noteTags),
         notes: items('notes'),
@@ -475,6 +487,7 @@ export class SyncEngine {
       for (const [k, v] of values) if (k.startsWith('beats/') && isObj(v) && 'kind' in v) shadow.set(k, kv.get(k)!);
     }
     this.shadowKV = shadow;
+    this.joinOnly = new Map(level < LINES_LEVEL ? [...entries].filter(([k, v]) => shadow.get(k) !== v) : []);
     return result;
   }
 
@@ -530,10 +543,17 @@ export class SyncEngine {
     }, LOCAL_ORIGIN);
   }
 
+  /** Whether `cur` changes something beyond the join of lines not written yet (D-132). */
+  private userChanged(cur: Map<string, string>): boolean {
+    for (const [k, v] of cur) if (this.shadowKV.get(k) !== v && this.joinOnly.get(k) !== v) return true;
+    for (const k of this.shadowKV.keys()) if (!cur.has(k)) return true;
+    return false;
+  }
+
   /** Pushes local script edits (call synchronously on every editor change). */
   pushBlocks(dom: Block[]) {
     const arr = this.blocks;
-    this.doc.transact(() => {
+    this.doc.transact((tr) => {
       const order = dom.map((b) => b.id).join('\n');
       if (order !== this.shadowOrder) this.pushStructure(dom);
       const byId = new Map<string, Y.Map<unknown>>();
@@ -550,6 +570,7 @@ export class SyncEngine {
         this.shadowMeta.set(b.id, metaOf(b));
         const shadow = this.shadowText.get(b.id);
         if (shadow === undefined || shadow === b.text) continue;
+        this.edited = true;
         const yt = m.get('text');
         if (yt instanceof Y.Text) {
           applyLocalEdit(yt, shadow, b.text);
@@ -560,6 +581,7 @@ export class SyncEngine {
           this.shadowText.set(b.id, b.text);
         }
       }
+      if (tr.changed.size) this.edited = true; // structure, type, synopsis or colour (D-132)
     }, LOCAL_ORIGIN);
   }
 
@@ -604,6 +626,9 @@ export class SyncEngine {
    */
   pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
     const cur = projectEntries(p);
+    // D-132: merely having a document of an older app open (remote updates, leaving) never joins its
+    // lines – that would make it read-only for the older app. The join goes with the first real edit.
+    if (this.writeLevel() < LINES_LEVEL && !this.edited && !this.userChanged(cur)) return;
     // A canvas section that is unknown (project last saved by an app version without the canvas,
     // e.g. in a merge or a file replayed by the owner) deletes nothing: its absence is not a deletion.
     const canvas = p.beatBoard.canvas;

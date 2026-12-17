@@ -18,7 +18,7 @@ const BEAT: Kinds<Beat> = { id: 'other', title: 'text', text: 'text', color: 'ot
 const COMMENT: Kinds<Comment> = { id: 'other', author: 'text', text: 'text', created: 'other' };
 const ACT: Kinds<StoryAct> = { id: 'other', name: 'text', color: 'other', length: 'other' };
 const LANE: Kinds<StoryLane> = { id: 'other', name: 'text', color: 'other', aka: 'other' };
-const PLOT: Kinds<PlotLine> = { id: 'other', name: 'text', color: 'other' };
+const PLOT: Kinds<PlotLine> = { id: 'other', name: 'text', color: 'other', m: 'other' };
 const TAG: Kinds<NoteTag> = { id: 'other', name: 'text', color: 'other' };
 // `quote` is a copy of the script's text (the note's anchor): kept exactly as the script has it.
 const NOTE: Kinds<ScriptNote> = { id: 'other', blockId: 'other', start: 'other', end: 'other', quote: 'other', tag: 'other', text: 'text', author: 'text', created: 'other', draft: 'text', resolved: 'other', replies: 'other' };

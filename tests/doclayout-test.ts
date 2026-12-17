@@ -152,9 +152,8 @@ for (const [name, src] of [['inline', (() => { const o = new OldEngine(); o.seed
     const e = new SyncEngine(mode);
     Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(src));
     const p = e.read(newProject());
-    // D-132: a document of an older app gets the join of the story lines once (aliases, f/rw – no image).
-    const first = bytesOf(e.doc, () => e.pushData(p));
-    eq(`T4 ${name} document, ${mode}: first push writes only the join of the lines, the next nothing`, [first < 300, e.writeLevel(), bytesOf(e.doc, () => e.pushData(e.read(p)))], [true, 5, 0]);
+    // D-132: a document of an older app isn't joined without an edit (it stays writable for the older app).
+    eq(`T4 ${name} document, ${mode}: first push writes nothing, the next neither`, [bytesOf(e.doc, () => e.pushData(p)), bytesOf(e.doc, () => e.pushData(e.read(p)))], [0, 0]);
   }
 }
 

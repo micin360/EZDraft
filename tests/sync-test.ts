@@ -402,10 +402,12 @@ eq('late joiner', texts(C.read(newProject())), texts(A.read(pa)));
     const fresh = new SyncEngine();
     Y.applyUpdate(fresh.doc, Y.encodeStateAsUpdate(old.doc));
     const rf = fresh.read(clone(board0));
-    // D-132: the first push writes the join of the story lines once (one transaction, with f/rw 5), then nothing.
+    // D-132: without an edit nothing is written (no join of the story lines); the first edit takes it along in
+    // its one transaction (with f/rw 5), then nothing.
     const firstPush = updates(fresh, () => fresh.pushData(rf));
-    const againPush = updates(fresh, () => fresh.pushData(fresh.read(rf)));
-    eq('document of an old version: new version reads, its first push writes the join of the lines once, then nothing', [firstPush, againPush, fresh.writeLevel(), rf.beatBoard.canvas], [1, 0, 5, { pos: {}, type: {}, links: {}, scenes: {}, chrono: {} }]);
+    const editPush = updates(fresh, () => fresh.pushData({ ...rf, pageSize: 'letter' }));
+    const againPush = updates(fresh, () => fresh.pushData(fresh.read({ ...rf, pageSize: 'letter' })));
+    eq('document of an old version: new version reads, writes nothing until an edit, which takes the join of the lines along once', [firstPush, editPush, againPush, fresh.writeLevel(), rf.beatBoard.canvas], [0, 1, 0, 5, { pos: {}, type: {}, links: {}, scenes: {}, chrono: {} }]);
     const relay = new Y.Doc();
     Y.applyUpdate(relay, Y.encodeStateAsUpdate(n.doc));
     const again = new SyncEngine();

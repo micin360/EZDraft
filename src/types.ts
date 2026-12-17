@@ -37,6 +37,11 @@ export interface PlotLine {
   id: string;
   name: string;
   color: string;
+  /**
+   * 1 = an entry of the derived mirror this app writes (D-132). Once the project is one list, only entries
+   * without it (written by an older app, which drops the mark) can bring a line – a stale mirror never does.
+   */
+  m?: 1;
 }
 
 export type PageSize = 'letter' | 'a4';
@@ -863,7 +868,7 @@ export function normalizeBoard(raw: unknown): BeatBoardData {
 /** The level from which a project's story lines are one list (`rev.rw` / the shared `f/rw`, D-132). */
 export const LINES_LEVEL = 5;
 /** At most this many aliases a line keeps, each at most this long. */
-const AKA_MAX = 16;
+export const AKA_MAX = 64;
 const AKA_LEN = 200;
 
 /**
@@ -911,7 +916,7 @@ export const laneOf = (lanes: readonly StoryLane[], key: string | undefined): St
  * The old list of plot lines, derived (D-132): written for older apps, which show it read-only. Never
  * read as the truth once the project is one list – the lines are `beatBoard.lanes`.
  */
-export const plotMirror = (lanes: readonly StoryLane[]): PlotLine[] => lanes.map((l) => ({ id: sceneKey(l), name: l.name, color: l.color }));
+export const plotMirror = (lanes: readonly StoryLane[]): PlotLine[] => lanes.map((l) => ({ id: sceneKey(l), name: l.name, color: l.color, m: 1 }));
 
 /**
  * Joins the script's plot lines into the Beat Board's lines (#196, D-132) – the same on every device and
@@ -920,7 +925,8 @@ export const plotMirror = (lanes: readonly StoryLane[]): PlotLine[] => lanes.map
  * names never) and becomes its alias – the line keeps its name and colour; an unpaired one becomes a new
  * line with its own id (order: the board's lines, then these). Nothing is deleted, no id is rewritten.
  * Once joined (`migrated`), the plot lines are only a mirror: an entry no line has is taken over only when a
- * scene uses it (written by an app before levels), so a stale mirror never brings a deleted line back.
+ * scene uses it and an older app wrote it (no mark `m`), so a stale mirror never brings a deleted line back.
+ * Pairing is linear (a map by name), also for a huge list from a collaborator.
  */
 export function unifyLines(plotLines: readonly PlotLine[], lanes: readonly StoryLane[], blocks: readonly Block[], migrated: boolean): StoryLane[] {
   const owner = lineMap(lanes);
@@ -931,21 +937,28 @@ export function unifyLines(plotLines: readonly PlotLine[], lanes: readonly Story
     if (seen.has(pl.id)) continue;
     seen.add(pl.id);
     if (owner.has(pl.id)) continue;
-    if (used && !used.has(pl.id)) continue;
+    if (used && (pl.m === 1 || !used.has(pl.id))) continue;
     if (!safeKey(pl.id) || pl.id.length > AKA_LEN) continue;
     pending.push(pl);
   }
   const out: StoryLane[] = lanes.map((l) => (l.aka ? { ...l, aka: [...l.aka] } : { ...l }));
   if (!pending.length) return out;
   const plotIds = new Set(plotLines.map((x) => x.id));
-  const free = out.filter((l) => !l.aka?.length && !plotIds.has(l.id));
-  const taken = new Set<StoryLane>();
+  /** Free lines by name, in order; each taken once (the queue's head moves on). */
+  const free = new Map<string, StoryLane[]>();
+  for (const l of out) {
+    if (l.aka?.length || plotIds.has(l.id)) continue;
+    const k = lineKey(l.name);
+    if (!k) continue;
+    const q = free.get(k);
+    if (q) q.push(l);
+    else free.set(k, [l]);
+  }
   const added: StoryLane[] = [];
   for (const pl of pending) {
     const k = lineKey(pl.name);
-    const lane = k ? free.find((l) => !taken.has(l) && lineKey(l.name) === k) : undefined;
+    const lane = k ? free.get(k)?.shift() : undefined;
     if (lane) {
-      taken.add(lane);
       lane.aka = [pl.id];
     } else added.push({ id: pl.id, name: pl.name, color: pl.color || LANE_COLORS[(out.length + added.length) % LANE_COLORS.length] });
   }
@@ -1275,7 +1288,7 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
   });
   const plotLines = (Array.isArray(p.plotLines) ? (p.plotLines as unknown[]) : [])
     .filter(isObj)
-    .map((x) => ({ id: str(x.id), name: txt(x.name), color: str(x.color) }))
+    .map((x): PlotLine => ({ id: str(x.id), name: txt(x.name), color: str(x.color), ...(x.m === 1 ? { m: 1 as const } : {}) }))
     .filter((x) => x.id);
   const noteTags = (Array.isArray(p.noteTags) ? (p.noteTags as unknown[]) : [])
     .filter(isObj)

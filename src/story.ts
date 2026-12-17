@@ -3,7 +3,7 @@
  * act ranges on the timeline, beats per act, moving beats between acts, resizing / adding /
  * removing acts and lanes, structure templates, and where the script's scenes lie on the timeline.
  */
-import { ACT_COLORS, Beat, BeatBoardData, Block, CARD_TYPES, CardType, DEFAULT_CARD_TYPE, hasOwn, LANE_COLORS, laneOf, PageSize, safeKey, StoryAct, StoryLane, uid } from './types';
+import { ACT_COLORS, AKA_MAX, Beat, BeatBoardData, Block, CARD_TYPES, CardType, DEFAULT_CARD_TYPE, hasOwn, LANE_COLORS, laneOf, PageSize, safeKey, StoryAct, StoryLane, uid } from './types';
 import type { SceneInfo } from './scenes';
 import { sceneEighths } from './schedule';
 import { removeLinksOfBeats } from './links';
@@ -130,7 +130,8 @@ export function removeLane(b: BeatBoardData, laneId: string, moveTo: string | nu
   const gone = b.lanes.find((l) => l.id === laneId);
   b.lanes = b.lanes.filter((l) => l.id !== laneId);
   const to = moveTo ? b.lanes.find((l) => l.id === moveTo) : undefined;
-  if (gone && to) to.aka = [...(to.aka ?? [to.id]), gone.id, ...(gone.aka ?? [])].filter((a, i, all) => all.indexOf(a) === i).slice(0, 16);
+  // Only what validation keeps (cleanAka) – an alias over the limit would leave its scenes without a line.
+  if (gone && to) to.aka = [...(to.aka ?? [to.id]), gone.id, ...(gone.aka ?? [])].filter((a, i, all) => all.indexOf(a) === i && a.length <= 200 && safeKey(a)).slice(0, AKA_MAX);
   if (moveTo) for (const beat of b.beats) if (beat.laneId === laneId) beat.laneId = moveTo;
   deleteBeats(
     b,

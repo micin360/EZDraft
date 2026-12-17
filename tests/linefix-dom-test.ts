@@ -130,11 +130,31 @@ eq('deleting a line with a card and a scene: where they go (counted), or delete 
 ]);
 const empty = addLane(data, 'Prázdná');
 eq('an empty line: nothing asked', bb.lineDeleteMenu(empty.id), null);
+eq('a line with a scene only (no card): still asked where the scene goes', (bb.lineDeleteMenu('lane1') ?? []).filter((m) => !m.separator).map((m) => [m.label, m.hint ?? '']).filter(([l]) => l.includes('scén') || l.startsWith('Smazat')).slice(0, 1).concat((bb.lineDeleteMenu('lane1') ?? []).filter((m) => m.danger).map((m) => [m.label, m.hint ?? ''])), [['Přesunout 1 scénu do „B-linka“ a smazat', ''], ['Smazat linku', 'scény zůstanou bez linky']]);
 eq('… deleted at once', [bb.deleteLine(empty.id), data.lanes.some((l) => l.id === empty.id)], [true, false]);
 menu!.find((m) => m.label.includes('„A-linka“'))!.action!();
 eq('moved into A-linka: the card there, B-linka\'s scenes too (its keys are A-linka\'s aliases)', [data.beats[0].laneId, laneOf(data.lanes, 'b')?.id, sceneKey(data.lanes[0])], ['lane1', 'lane1', 'a']);
 bb.undo();
 eq('… one undo: the line, its card and its scenes back', [data.lanes.map((l) => l.id).includes('lane2'), data.beats[0].laneId, laneOf(data.lanes, 'b')?.id, data.lanes[0].aka], [true, 'lane2', 'lane2', ['a']]);
+// Deleting with its cards (no move): the scenes keep their key (without a line); one undo brings it all back.
+const menu2 = bb.lineDeleteMenu('lane2');
+menu2!.find((m) => m.danger)!.action!();
+eq('deleted with its card: the line and card gone, its scene\'s key names no line', [data.lanes.some((l) => l.id === 'lane2'), data.beats.some((b) => b.laneId === 'lane2'), laneOf(data.lanes, 'b')], [false, false, undefined]);
+bb.undo();
+eq('… one undo: the line and its card back, the scene in it again', [data.lanes.some((l) => l.id === 'lane2'), data.beats[0].laneId, laneOf(data.lanes, 'b')?.id], [true, 'lane2', 'lane2']);
+// „Zpět“ from another view undoes only its own step (G4).
+bb.lineEdit((b) => ((b.lanes[0].name = 'První'), true));
+const mark1 = bb.undoMark();
+bb.lineEdit((b) => ((b.lanes[1].name = 'Druhá'), true));
+eq('a step made since: the other view\'s „Zpět“ undoes nothing', [bb.undoStep(mark1), data.lanes[0].name, data.lanes[1].name], [false, 'První', 'Druhá']);
+eq('… its own step (still the last): undone', [bb.undoStep(bb.undoMark()), data.lanes[1].name, bb.undoStep(undefined)], [true, 'B-linka', false]);
+bb.undo();
+// Typing a name on: joined into the step still open – one undo gives the whole name back.
+bb.lineEdit((b) => ((b.lanes[0].name = 'H'), true), 'line-name:lane1');
+const typing = bb.undoMark();
+// (no tag – only `join` keeps it in the step, as after the 500 ms of a tag)
+bb.lineEdit((b) => ((b.lanes[0].name = 'Hlavní linka'), true), '', true);
+eq('typing a name on: one step', [bb.undoMark() === typing, bb.undoStep(typing), data.lanes[0].name], [true, true, 'A-linka']);
 eq('the last line can\'t be deleted', (() => {
   const one = new BeatBoard(document.createElement('div'), { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null });
   const d = newProject().beatBoard;
@@ -197,6 +217,8 @@ const note = bHost.querySelector<HTMLElement>('.board-notice')!;
 eq('a change of the lines said with „Zpět“ (role status)', [note.hidden, note.getAttribute('role'), note.querySelector('span')?.textContent], [false, 'status', 'Linka přejmenována na „X“.']);
 note.querySelector('button')!.click();
 eq('„Zpět“ undoes it and the note goes', [undo, note.hidden], [1, true]);
+board.lineNotice('Mezitím přibyla jiná změna.');
+eq('a note without „Zpět“: no button', [note.hidden, note.querySelector('button')!.hidden], [false, true]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

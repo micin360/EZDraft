@@ -2,7 +2,7 @@
 // (normalizeProject), its compatibility with the app before it (app level 4, frozen in tests/fixtures/*-v4),
 // the shared document (aliases apart from the line, f/rw 5), merge, conflicts and the owner's prints.
 import * as Y from 'yjs';
-import { emptyBoard, laneOf, lineKey, newProject, normalizeProject, plotMirror, sceneKey, unifyLines, DEFAULT_PLOTLINES, type Block, type PlotLine, type Project, type StoryLane } from '../src/types';
+import { emptyBoard, laneOf, lineKey, linesJoined, newProject, normalizeProject, plotMirror, sceneKey, unifyLines, DEFAULT_PLOTLINES, type Block, type PlotLine, type Project, type StoryLane } from '../src/types';
 import { removeLane } from '../src/story';
 import { getScenes } from '../src/scenes';
 import { templateProject } from '../src/templates';
@@ -76,7 +76,7 @@ const oldProject = (patch: Record<string, unknown> = {}) => clone(v4.normalizePr
   eq('aka: only strings 1…200, safe, unique', raw(['x', 'x', '', 5, '__proto__', 'y'.repeat(201), 'w']), ['x', 'w']);
   eq('aka: never another line\'s id, never an alias an earlier line has', raw(['m', 'n', 'x'], [{ id: 'm', name: 'M', color: '' }]), ['n', 'x']);
   eq('aka: the own id only first', [raw(['k', 'x']), raw(['x', 'k'])], [['k', 'x'], ['x']]);
-  eq('aka: at most 16', raw(Array.from({ length: 20 }, (_, i) => `a${i}`))?.length, 16);
+  eq('aka: at most 64', raw(Array.from({ length: 70 }, (_, i) => `a${i}`))?.length, 64);
   eq('aka: none = no field at all', 'aka' in normalizeProject({ blocks: [], plotLines: [{ id: 'k', name: 'K', color: '' }], beatBoard: { acts: [], beats: [], lanes: [{ id: 'k', name: 'K', color: '', aka: [] }] } }).beatBoard.lanes[0], false);
   const two = (b: ReturnType<typeof emptyBoard>) => b;
   const b = two(normalizeProject(oldProject()).beatBoard);
@@ -156,9 +156,14 @@ const oldProject = (patch: Record<string, unknown> = {}) => clone(v4.normalizePr
   const pa = a.read(newProject());
   const pb = b.read(newProject());
   eq('two devices read the older document the same', stableStringify(projectEntries(pa)), stableStringify(projectEntries(pb)));
-  eq('the first push writes the join once', [writes(a, () => a.pushData(pa)), writes(a, () => a.pushData(a.read(pa)))], [1, 0]);
+  // D-132: opened only (a remote update, leaving) – nothing written, the older app may still write it.
+  eq('opening alone, a remote update or leaving writes nothing (still the older level)', [writes(a, () => a.pushData(pa)), writes(a, () => a.pushData(a.read(pa))), writes(a, () => a.pushData(pa)), a.doc.getMap('f').get('rw') ?? null, a.doc.getMap('laka').size], [0, 0, 0, null, 0]);
+  // The first real edit (here a script one) takes the join along, once.
+  const typed = pa.blocks.map((x, i) => (i === 1 ? { ...x, text: x.text + ' – noc' } : x));
+  eq('the first push after a script edit writes the join once', [writes(a, () => a.pushBlocks(typed)), writes(a, () => a.pushData({ ...pa, blocks: typed })), writes(a, () => a.pushData(a.read(pa)))], [1, 1, 0]);
   eq('in the document: aliases apart (laka), lines without them, f/rw 5, the old plot lines left as they were', [a.doc.getMap('laka').get('lane1'), JSON.parse(a.doc.getMap<string>('lanes').get('lane1')!).aka, a.doc.getMap('f').get('rw'), a.doc.getMap('f').get('plotLines') === plotBefore, a.doc.getMap('lanes').has('c')], ['{"a":["a"]}', undefined, '5', true, true]);
-  b.pushData(pb); // the other device joined it too, offline
+  // The other device joined it too, offline – with a board edit (no script edit): that is a real edit too.
+  eq('… a board edit alone too, and only then', [writes(b, () => b.pushData(pb)), writes(b, () => b.pushData({ ...pb, pageSize: 'letter' })), b.doc.getMap('f').get('rw')], [0, 1, '5']);
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   const ra = a.read(pa);
@@ -171,7 +176,7 @@ const oldProject = (patch: Record<string, unknown> = {}) => clone(v4.normalizePr
   o2.doc.getMap('lanes').set('lane1', JSON.stringify({ id: 'lane1', name: 'Hlavní', color: '#3e8ef7', o: 0 }));
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(o2.doc));
   const r2 = a.read(ra);
-  eq('an older write of the line: renamed, the alias kept, the scenes still in it', [r2.beatBoard.lanes[0].name, r2.beatBoard.lanes[0].aka, getScenes(r2.blocks, undefined, r2.beatBoard.lanes)[0].color, r2.plotLines[0]], ['Hlavní', ['a'], 'a', { id: 'a', name: 'Hlavní', color: '#3e8ef7' }]);
+  eq('an older write of the line: renamed, the alias kept, the scenes still in it', [r2.beatBoard.lanes[0].name, r2.beatBoard.lanes[0].aka, getScenes(r2.blocks, undefined, r2.beatBoard.lanes)[0].color, r2.plotLines[0]], ['Hlavní', ['a'], 'a', { id: 'a', name: 'Hlavní', color: '#3e8ef7', m: 1 }]);
   // Deleting a line deletes its aliases; the mirror is written with the change.
   const del = clone(r2);
   removeLane(del.beatBoard, 'lane1', 'lane2');
@@ -240,6 +245,170 @@ const oldProject = (patch: Record<string, unknown> = {}) => clone(v4.normalizePr
     file.beatBoard.lanes[0].name = 'Jiné';
     return workPrintBefore(file);
   })(), null);
+}
+
+// ------------------------------------------------------------------ 9. G4: the stale mirror, an older app's queue, limits
+{
+  const writes = (e: { doc: Y.Doc }, f: () => void) => {
+    let n = 0;
+    const on = () => n++;
+    e.doc.on('update', on);
+    f();
+    e.doc.off('update', on);
+    return n;
+  };
+  /** A project already one list (saved by this app: write level 5). */
+  const joined = () => normalizeProject(clone({ ...normalizeProject(oldProject()), rev: nextRev(normalizeProject(oldProject()), 1) }));
+  const j = joined();
+  eq('this app\'s mirror is marked (m: 1); a file saved by it as well', [j.plotLines.every((x) => x.m === 1), j.rev?.rw], [true, 5]);
+  eq('a file of this app (rw 5): a stale unmarked entry no scene uses never becomes a line', normalizeProject(clone({ ...j, plotLines: [...j.plotLines, { id: 'zz', name: 'Stará', color: '#000000' }] })).beatBoard.lanes.some((l) => l.id === 'zz'), false);
+  eq('the app before it drops the mark (its validation) – and still shows every scene\'s line', (() => {
+    const o = v4.normalizeProject(clone(j));
+    return [o.plotLines.some((x) => 'm' in x), o.blocks.filter((b) => b.color).map((b) => o.plotLines.find((x) => x.id === b.color)?.name)];
+  })(), [false, ['A-linka', 'B-linka', 'Motiv']]);
+
+  // A line deleted without moving (its scene keeps the key) while another device edits another line: the
+  // other device's mirror (with the deleted line) may win – the line never comes back.
+  const gone = (p: Project) => [p.beatBoard.lanes.some((l) => l.id === 'e'), laneOf(p.beatBoard.lanes, 'e')?.id ?? null, getScenes(p.blocks, undefined, p.beatBoard.lanes).find((x) => x.id === 's3')?.color];
+  const deleteE = (p: Project) => {
+    removeLane(p.beatBoard, 'e', null);
+    p.plotLines = plotMirror(p.beatBoard.lanes);
+    return p;
+  };
+  const renameD = (p: Project) => {
+    p.beatBoard.lanes.find((l) => l.id === 'd')!.name = 'Déčko';
+    p.plotLines = plotMirror(p.beatBoard.lanes);
+    return p;
+  };
+  for (const [x, y] of [[1, 2], [2, 1]]) {
+    const a = new SyncEngine();
+    const b = new SyncEngine();
+    a.doc.clientID = x;
+    b.doc.clientID = y;
+    a.seed(j);
+    Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+    const pa = a.read(j);
+    const pb = b.read(j);
+    a.pushData(deleteE(clone(pa)));
+    b.pushData(renameD(clone(pb)));
+    Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
+    Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+    const ra = a.read(pa);
+    const rb = b.read(pb);
+    a.pushData(ra);
+    b.pushData(rb);
+    eq(`a line deleted while another device edits another (clients ${x}/${y}): it stays deleted, its scene keeps the key`, [gone(ra), gone(rb), a.doc.getMap('lanes').has('e'), ra.beatBoard.lanes.find((l) => l.id === 'd')?.name], [[false, null, 'e'], [false, null, 'e'], false, 'Déčko']);
+  }
+  for (const flip of [false, true]) {
+    const l = deleteE(clone(j));
+    const r = renameD(clone(j));
+    const m = flip ? merge3(j, r, l) : merge3(j, l, r);
+    eq(`merge: a line deleted on one side, another renamed on the other (${flip ? 'remote' : 'local'} deletes): it stays deleted`, [gone(m.project), m.project.beatBoard.lanes.find((x) => x.id === 'd')?.name], [[false, null, 'e'], 'Déčko']);
+  }
+
+  // The app before it, offline from before the join, queued a new plot line and gave a scene it: after the
+  // join it still arrives (its entries have no mark) and becomes a line.
+  {
+    const raw = oldProject();
+    const old = new EngineV4();
+    old.seed(raw as never);
+    const a = new SyncEngine();
+    const o = new EngineV4();
+    Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(old.doc));
+    Y.applyUpdate(o.doc, Y.encodeStateAsUpdate(old.doc));
+    const pa = a.read(newProject());
+    a.pushData({ ...pa, pageSize: 'letter' }); // joined (a real edit)
+    const po = o.read(raw as never);
+    po.plotLines = [...po.plotLines, { id: 'q', name: 'Nová', color: '#123456' }];
+    po.blocks = po.blocks.map((x) => (x.id === 's1' ? { ...x, color: 'q' } : x));
+    o.pushBlocks(po.blocks as never);
+    o.pushData(po as never);
+    Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(o.doc));
+    const ra = a.read(pa);
+    eq('an older app\'s queued plot line (no mark) used by a scene: a line after the join', [a.writeLevel(), laneOf(ra.beatBoard.lanes, 'q')?.name, getScenes(ra.blocks, undefined, ra.beatBoard.lanes).find((x) => x.id === 's1')?.color], [5, 'Nová', 'q']);
+    eq('… the app before it reads the joined document: every scene\'s line shown', (() => {
+      const o2 = new EngineV4();
+      Y.applyUpdate(o2.doc, Y.encodeStateAsUpdate(a.doc));
+      const r = o2.read(raw as never);
+      return r.blocks.filter((x) => x.color).map((x) => r.plotLines.find((pl) => pl.id === x.color)?.name ?? null);
+    })(), ['Nová', 'B-linka', 'Motiv']);
+  }
+
+  // A script edit other than text (a scene's synopsis) is a real edit too: the join goes with it.
+  {
+    const old = new EngineV4();
+    old.seed(oldProject() as never);
+    const a = new SyncEngine();
+    Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(old.doc));
+    const pa = a.read(newProject());
+    const meta = pa.blocks.map((x, i) => (i === 0 ? { ...x, synopsis: 'Začátek' } : x));
+    a.pushBlocks(meta);
+    eq('a synopsis edit (no text): the next push joins', [writes(a, () => a.pushData({ ...pa, blocks: meta })), a.writeLevel()], [1, 5]);
+  }
+  // A damaged f/plotLines in an older document: the join is the same on every client (never the local project's).
+  {
+    const old = new EngineV4();
+    old.seed(oldProject() as never);
+    old.doc.getMap<string>('f').set('plotLines', '{broken');
+    const a = new SyncEngine();
+    const b = new SyncEngine();
+    Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(old.doc));
+    Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(old.doc));
+    const mine = newProject();
+    mine.plotLines = [{ id: 'mine', name: 'Moje', color: '#000000' }];
+    eq('damaged plot lines: two clients with different local projects join the same', brief(a.read(newProject()).beatBoard.lanes), brief(b.read(mine).beatBoard.lanes));
+  }
+
+  // The level of a document: the same in both readings (a faulty client's non-JSON value = unreadable).
+  {
+    const e = new SyncEngine();
+    e.seed(j);
+    (e.doc.getMap('f') as Y.Map<unknown>).set('rw', 5);
+    e.doc.getMap<string>('f').set('plotLines', JSON.stringify([...j.plotLines, { id: 'zz', name: 'Stará', color: '#000000' }]));
+    eq('f/rw not a JSON text: as damaged (newer) – read-only, never read as level 1', [e.writeLevel() > APP_LEVEL, brief(e.read(j).beatBoard.lanes)], [true, brief(j.beatBoard.lanes)]);
+  }
+
+  // A huge list from a collaborator joins in linear time.
+  {
+    const n = 20000;
+    const plots: PlotLine[] = Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `Linka ${i}`, color: '#111111' }));
+    const lanes: StoryLane[] = Array.from({ length: n }, (_, i) => ({ id: `l${i}`, name: `Jiná ${i}`, color: '#222222' }));
+    const t = Date.now();
+    const out = unifyLines(plots, lanes, [], false);
+    eq('20 000 plot lines × 20 000 lines: joined in under a second', [out.length, Date.now() - t < 1000], [2 * n, true]);
+    const same = unifyLines(plots.slice(0, 3), lanes.slice(0, 2).concat([{ id: 'l9', name: ' linka  1 ', color: '' }, { id: 'l8', name: 'LINKA 1', color: '' }]), [], false);
+    eq('… pairing still 1 : 1 in order by name', same.map((l) => [l.id, l.aka ?? []]), [['l0', []], ['l1', []], ['l9', ['p1']], ['l8', []], ['p0', []], ['p2', []]]);
+  }
+
+  // linesJoined: only for an older app's lists that the join changed.
+  eq('linesJoined: an older app\'s project yes; a new one, a joined one, an unchanged one no', [linesJoined(normalizeProject(oldProject()).beatBoard), linesJoined(newProject().beatBoard), linesJoined(j.beatBoard), linesJoined(normalizeProject({ blocks: [], plotLines: [{ id: 'k', name: 'K', color: '#222222' }], beatBoard: { acts: [], beats: [], lanes: [{ id: 'k', name: 'K', color: '#222222' }] } }).beatBoard)], [true, false, false, false]);
+
+  // An old conflict record of a plot line's colour still finds its line.
+  {
+    const p = normalizeProject(oldProject());
+    p.mergeConflicts = [{ id: 'mcC', state: 'open', kind: 'value', place: { col: 'f', item: 'plotLines', field: 'plotLines[b].color' }, kept: '#e5484d', other: '#000000' }];
+    eq('an old record of a plot line\'s colour: „Použít druhou“ recolours its line', [resolveConflict(p, 'mcC', 'other').ok, p.beatBoard.lanes[1].color], [true, '#000000']);
+  }
+
+  // The owner edited the file in the app before it, the shared copy unchanged: replayed, never a copy.
+  {
+    const printV4 = (p: v4.Project) => {
+      const blocks = p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '']);
+      const entries = [...entriesV4(p)].filter(([k]) => !/^(conflicts|cres|cgone)\//.test(k)).sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0));
+      const text = stableV4([blocks, entries]);
+      return `${hash53(text, 1).toString(36)}.${hash53(text, 2).toString(36)}.${text.length.toString(36)}`;
+    };
+    const raw = oldProject();
+    const old = new EngineV4();
+    old.seed(raw as never);
+    const s = new SyncEngine();
+    Y.applyUpdate(s.doc, Y.encodeStateAsUpdate(old.doc));
+    const editedRaw = clone({ ...raw, blocks: raw.blocks.map((x, i) => (i === 0 ? { ...x, text: 'INT. JINDE - DEN' } : x)) });
+    const file = normalizeProject(clone(editedRaw));
+    const shared = s.read(normalizeProject(clone(raw)));
+    const prints = { loc: 'local:x', synced: { print: printV4(v4.normalizeProject(clone(raw))), loc: 'local:x' }, wrote: { print: printV4(v4.normalizeProject(clone(editedRaw))), loc: 'local:x' } };
+    eq('only the file changed (in the app before it), the shared copy not: replayed, never a copy', decideOwnerOf(file, shared, new Set<never>(), prints), 'replay');
+  }
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -12,7 +12,7 @@
  * scene in the script", image, discussion), structure templates and undo. Pointer Events throughout,
  * so mouse, pen and touch work the same.
  */
-import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, PageSize, SCENE_LIST_MAX, sceneKey, StoryAct, StoryLane } from './types';
+import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, StoryAct, StoryLane } from './types';
 import { plural } from './workspacestatus';
 import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
 import { SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type SheetSnap } from './canvas';
@@ -494,9 +494,12 @@ export class BeatBoard {
       this.notice.append(' ', b);
     }
     this.notice.hidden = false;
-    this.noticeTimer = window.setTimeout(() => {
-      if (!this.notice.contains(document.activeElement)) this.notice.hidden = true;
-    }, undo ? 8000 : 4000);
+    // Never taken away from under the focus – but gone soon after it leaves (G4: never shown for good).
+    const hide = () => {
+      if (this.notice.contains(document.activeElement)) this.noticeTimer = window.setTimeout(hide, 2000);
+      else this.notice.hidden = true;
+    };
+    this.noticeTimer = window.setTimeout(hide, undo ? 8000 : 4000);
   }
 
   // ------------------------------------------------------------------ data helpers
@@ -3109,8 +3112,8 @@ export class BeatBoard {
 
   /** The scenes of the script in a line (its id or an alias, D-132). */
   private sceneCount(id: string): number {
-    const lanes = this.data.lanes;
-    return this.ctx.scenes.filter((s) => laneOf(lanes, s.color)?.id === id).length;
+    const lines = lineMap(this.data.lanes);
+    return this.ctx.scenes.filter((s) => s.color && lines.get(s.color)?.id === id).length;
   }
 
   /**
@@ -3143,11 +3146,27 @@ export class BeatBoard {
    * A change of the story lines from another view (the Nástěnka's legend): one undo step of the Beat Board
    * (`tag`: repeated within 500 ms = one step, typing a name). False = nothing changed / read-only.
    */
-  lineEdit(fn: (b: BeatBoardData) => boolean, tag = ''): boolean {
+  lineEdit(fn: (b: BeatBoardData) => boolean, tag = '', join = false): boolean {
     if (this.readOnly) return false;
-    this.record(tag);
+    // `join`: part of the step still open (typing a name on and on – the caller checked undoMark()).
+    if (!join) this.record(tag);
     if (!fn(this.data)) return false;
     this.changed();
+    return true;
+  }
+
+  /** The step ↶ undoes now (identity; undefined = none): what another view's „Zpět“ may undo (G4). */
+  undoMark(): object | undefined {
+    return this.history.top;
+  }
+
+  /**
+   * „Zpět“ of a step made from another view: undone only while it still is the last step – false = another
+   * step came since (nothing undone, never a different change).
+   */
+  undoStep(mark: object | undefined): boolean {
+    if (this.readOnly || !mark || this.history.top !== mark) return false;
+    this.undo();
     return true;
   }
 

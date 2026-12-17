@@ -160,7 +160,8 @@ const sidebar = new Sidebar($('#sidebar'), {
     const board = state.project.beatBoard;
     return beatsOfScene(board, sid).map((b) => {
       // A card in another line than this scene (its main one, D-132): shown, never forced.
-      const off = sceneLineMismatch(board, b, state.scenes) ? board.lanes.find((l) => l.id === b.laneId) : undefined;
+      // Only under its main scene – the further ones (D-112) don't count, as the menu's alignment.
+      const off = b.sceneId === sid && sceneLineMismatch(board, b, state.scenes) ? board.lanes.find((l) => l.id === b.laneId) : undefined;
       return { id: b.id, title: b.title, ...(off ? { line: off.name || 'Linka' } : {}) };
     });
   },
@@ -234,9 +235,16 @@ const board = new Board($('#board-view'), {
       lane.name = clean;
       return true;
     };
-    if (lane && beatBoard.lineEdit(renamed, `line-name:${lane.id}`)) {
-      board.lineNotice(`Linka přejmenována na „${clean || 'Linka'}“.`, undoLines);
-    }
+    if (!lane) return;
+    // Typing the name on: one step while nothing else came in between (G4) – „Zpět“ gives the whole name back.
+    const r = renaming;
+    const join = !!r && r.id === lane.id && Date.now() - r.at < 3000 && beatBoard.undoMark() === r.mark;
+    if (!beatBoard.lineEdit(renamed, `line-name:${lane.id}`, join)) return;
+    const mark = beatBoard.undoMark();
+    renaming = { id: lane.id, mark, at: Date.now() };
+    // Said once the typing pauses (never on every key – a screen reader would read each).
+    clearTimeout(renameNoticeTimer);
+    renameNoticeTimer = window.setTimeout(() => board.lineNotice(`Linka přejmenována na „${lane.name || 'Linka'}“.`, undoLines(mark)), 800);
   },
   addPlotLine: () => {
     if (refused()) return '';
@@ -249,7 +257,7 @@ const board = new Board($('#board-view'), {
     if (!key) return '';
     refresh();
     board.render(state.scenes, state.project.plotLines);
-    board.lineNotice('Přidána linka „Nová linka“.', undoLines);
+    board.lineNotice('Přidána linka „Nová linka“.', undoLines(beatBoard.undoMark()));
     return key;
   },
   removePlotLine: (id, anchor) => {
@@ -261,7 +269,7 @@ const board = new Board($('#board-view'), {
       if (!ok) return;
       refresh();
       board.render(state.scenes, state.project.plotLines);
-      board.lineNotice(`Linka „${name}“ smazána.`, undoLines);
+      board.lineNotice(`Linka „${name}“ smazána.`, undoLines(beatBoard.undoMark()));
     };
     // Something in the line: where its cards and scenes go (the Beat Board's menu); empty: deleted at once.
     const items = beatBoard.lineDeleteMenu(lane.id);
@@ -286,16 +294,29 @@ const board = new Board($('#board-view'), {
     if (!beatBoard.lineEdit(recoloured)) return;
     refresh();
     board.render(state.scenes, state.project.plotLines);
-    board.lineNotice(`Barva linky „${lane.name || 'Linka'}“ změněna.`, undoLines);
+    board.lineNotice(`Barva linky „${lane.name || 'Linka'}“ změněna.`, undoLines(beatBoard.undoMark()));
   },
 });
 
-/** „Zpět“ of a change of the lines made on the Nástěnka: a step of the Beat Board's history (D-132). */
-function undoLines() {
-  if (refused()) return;
-  beatBoard.undo();
-  refresh();
-  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+/** The name of a line being typed on the Nástěnka (its step, see renamePlotLine). */
+let renaming: { id: string; mark: object | undefined; at: number } | null = null;
+let renameNoticeTimer = 0;
+
+/**
+ * „Zpět“ of a change of the lines made on the Nástěnka: its step of the Beat Board's history (D-132) – only
+ * while it still is the last one (G4: never another change made since, e.g. on the Beat Board).
+ */
+function undoLines(mark: object | undefined) {
+  return () => {
+    if (refused()) return;
+    if (!beatBoard.undoStep(mark)) {
+      board.lineNotice('Mezitím přibyla jiná změna Beat Boardu – tuto vraťte na Beat Boardu (↶).');
+      return;
+    }
+    renaming = null;
+    refresh();
+    if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+  };
 }
 
 const beatBoard = new BeatBoard($('#beat-view'), {
@@ -325,11 +346,13 @@ const beatBoard = new BeatBoard($('#beat-view'), {
     return id;
   },
   // „Dát scéně linku kartičky“ (D-132): a step of the script's history – „Zpět“ on the Beat Board undoes it.
+  // Its „Zpět“ puts the scene's line back – only while the scene still has the one given (G4: never the
+  // script's last step, which may be typing done since).
   sceneLine: (sceneId, key) => {
+    const was = editor.getBlocks().find((b) => b.id === sceneId)?.color;
     if (!setSceneLine(sceneId, key)) return null;
     return () => {
-      editor.undo();
-      refresh();
+      if (editor.getBlocks().find((b) => b.id === sceneId)?.color === key) setSceneLine(sceneId, was);
     };
   },
 }, $('#ctx-beats'));

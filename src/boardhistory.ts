@@ -242,6 +242,11 @@ export class BoardHistory {
     if (!gesture) this.open = null;
   }
 
+  /** The step ↶ undoes now (its identity – another view's „Zpět“ undoes only its own step). */
+  get top(): object | undefined {
+    return this.undoStack[this.undoStack.length - 1];
+  }
+
   get canUndo() {
     return this.undoStack.length > 0;
   }

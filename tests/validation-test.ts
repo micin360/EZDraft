@@ -122,7 +122,7 @@ function richProject(): Project {
   eq('no prototype pollution from "__proto__" key', [Object.getPrototypeOf(p.meta) === Object.prototype, ({} as Record<string, unknown>).x], [true, undefined]);
   eq('meta as a string -> defaults', normalizeProject({ blocks: [], meta: 'abc' }).meta, { title: '', credit: 'Scénář', author: '', source: '', draftDate: '', contact: '' });
   // D-132: the plot lines are a mirror of the one list of lines – the junk is gone, „A“ is a line of its own.
-  eq('plotLines with junk entries', p.plotLines.filter((x) => x.id === 'a'), [{ id: 'a', name: 'A', color: '#f00' }]);
+  eq('plotLines with junk entries', p.plotLines.filter((x) => x.id === 'a'), [{ id: 'a', name: 'A', color: '#f00', m: 1 }]);
   eq('plotLines with junk entries: nothing else of them', p.plotLines.length, p.beatBoard.lanes.length);
   eq('noteTags with only junk -> defaults', p.noteTags.length > 0 && p.noteTags.every((t) => typeof t.id === 'string' && t.id.length > 0), true);
   eq('block text object -> empty text (not "[object Object]")', p.blocks[0].text, '');

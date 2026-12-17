@@ -171,19 +171,22 @@ export class Board {
    * A change of the lines made here (D-132): said for screen readers too, with „Zpět“ – the step is in the
    * Beat Board's history, which ↶ on the Nástěnka (the script's history) doesn't reach. Gone after 8 s.
    */
-  lineNotice(text: string, undo: () => void) {
+  lineNotice(text: string, undo?: () => void) {
     clearTimeout(this.noticeTimer);
     this.notice.querySelector('span')!.textContent = text;
     const b = this.notice.querySelector('button')!;
+    b.hidden = !undo;
     b.onclick = () => {
       this.notice.hidden = true;
-      undo();
+      undo?.();
     };
     this.notice.hidden = false;
-    this.noticeTimer = window.setTimeout(() => {
-      // Never taken away from under the focus (a keyboard user on „Zpět“).
-      if (!this.notice.contains(document.activeElement)) this.notice.hidden = true;
-    }, 8000);
+    // Never taken away from under the focus (a keyboard user on „Zpět“) – but gone soon after it leaves.
+    const hide = () => {
+      if (this.notice.contains(document.activeElement)) this.noticeTimer = window.setTimeout(hide, 2000);
+      else this.notice.hidden = true;
+    };
+    this.noticeTimer = window.setTimeout(hide, undo ? 8000 : 4000);
   }
 
   private openMenu(index: number, x: number, y: number) {
