@@ -71,6 +71,21 @@ eq('forgetting a line no scene had changes nothing', color('s2'), undefined);
   // Without exactMeta (reordering scenes …) an emptied synopsis / colour is kept, as before.
   e2.replaceBlocks([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - NOC' }, { id: 's2', type: 'scene', text: 'EXT. NÁBŘEŽÍ - NOC' }]);
   eq('replaceBlocks without exactMeta keeps the meta', all()[1], ['s2', 'EXT. NÁBŘEŽÍ - NOC', 'Útěk', 'b']);
+  e2.undo();
+  // Only the meta changed (no text): still one step; then a scene deleted and a new one added.
+  const before = all();
+  e2.replaceBlocks([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - NOC', synopsis: 'Ráno', color: 'c' }, { id: 's2', type: 'scene', text: 'EXT. NÁBŘEŽÍ - NOC', synopsis: 'Útěk', color: 'b' }], undefined, true);
+  eq('meta only: set', all()[0], ['s1', 'INT. KAVÁRNA - NOC', 'Ráno', 'c']);
+  e2.replaceBlocks([{ id: 's3', type: 'scene', text: 'INT. BYT - NOC', synopsis: 'Nová' }, { id: 's1', type: 'scene', text: 'INT. KAVÁRNA - NOC', synopsis: 'Ráno', color: 'c' }], undefined, true);
+  eq('a scene deleted (s2) and a new one (s3)', all(), [['s3', 'INT. BYT - NOC', 'Nová', ''], ['s1', 'INT. KAVÁRNA - NOC', 'Ráno', 'c']]);
+  e2.undo();
+  eq('… Zpět: the deleted scene back with its synopsis and colour, the new one gone', all(), [['s1', 'INT. KAVÁRNA - NOC', 'Ráno', 'c'], ['s2', 'EXT. NÁBŘEŽÍ - NOC', 'Útěk', 'b']]);
+  e2.undo();
+  eq('… Zpět again: the meta-only step undone, the earlier one untouched', all(), before);
+  // A block id coming back later (without meta) never revives an old synopsis.
+  e2.replaceBlocks([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - NOC' }], undefined, true);
+  e2.replaceBlocks([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - NOC' }, { id: 's2', type: 'scene', text: 'EXT. NÁBŘEŽÍ - NOC' }]);
+  eq('a block gone in an exact change keeps no meta to come back with', all()[1], ['s2', 'EXT. NÁBŘEŽÍ - NOC', '', '']);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

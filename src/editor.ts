@@ -132,12 +132,16 @@ export class ScriptEditor {
    */
   replaceBlocks(blocks: Block[], focusId?: string, exactMeta = false) {
     this.record();
-    if (exactMeta)
+    if (exactMeta) {
+      // Exactly: a block no longer there keeps no meta either (Zpět restores it from the step).
+      const ids = new Set(blocks.map((b) => b.id));
+      for (const id of [...this.meta.keys()]) if (!ids.has(id)) this.meta.delete(id);
       for (const b of blocks) {
         const m = { ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) };
         if (m.synopsis || m.color) this.meta.set(b.id, m);
         else this.meta.delete(b.id);
       }
+    }
     // New blocks may bring their synopsis / colour (e.g. a scene created from a Beat Board beat).
     else for (const b of blocks) if (b.synopsis || b.color) this.meta.set(b.id, { ...this.meta.get(b.id), ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) });
     this.render(blocks);
