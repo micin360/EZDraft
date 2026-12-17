@@ -437,5 +437,12 @@ eq('scrollEdges: start, middle, end, nothing to scroll', [scrollEdges(0, 300, 60
   eq('beatboard.ts follows a scale set in another window, not its own writes', /onSetting\('timelineZoom', \(\) => \{\s*if \(!this\.ownZoom && this\.mode === 'timeline'\) this\.renderMain\(\);/.test(bb), true);
 }
 
+// #193: the conflict panel's synopsis / colour are part of the script's undo step (never set before it).
+{
+  const main = readProjectFile('src/main.ts');
+  const body = main.slice(main.indexOf('function applyFromPanel('), main.indexOf('\n}\n', main.indexOf('function applyFromPanel(')));
+  eq('applyFromPanel: the meta exactly, in the step (replaceBlocks exactMeta), no setMeta before it', [/editor\.replaceBlocks\(p\.blocks, focus, true\)/.test(body), /editor\.setMeta\(/.test(body)], [true, false]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
