@@ -4,10 +4,10 @@
  * project, downloading, naming and deleting (confirmed, only the row shown).
  */
 import { armDownload, type Prepared } from './fileio';
-import type { AddResult, ChangeResult, VersionEntry, VersionReason } from './local/versions';
-import { cleanShortText, iso } from './shorttext';
-import { ELEMENT_LABELS, type Block } from './types';
-import { diffVersions, type Change, type VersionDiff } from './versiondiff';
+import type { AddResult, ChangeResult, ReadResult, VersionEntry, VersionReason } from './local/versions';
+import { cleanShortText, clipGraphemes, iso } from './shorttext';
+import { ELEMENT_LABELS, normalizeProject, type Block } from './types';
+import { diffVersions, wordDiff, type Change, type VersionDiff } from './versiondiff';
 
 export interface VersionsHost {
   /** The project's key now (`local:…`, `drive:…`, `shared:…`, `mem:…`). */
@@ -20,8 +20,8 @@ export interface VersionsHost {
   saveNamed(name: string): Promise<AddResult>;
   /** Picks a project or Fountain file and keeps it as a named version of this project; why not, or null (cancelled: ''). */
   importFile(): Promise<string | null>;
-  /** A version's project JSON (null = gone). */
-  read(key: string): Promise<string | null>;
+  /** A version's project JSON and its missing images (null = gone). */
+  read(key: string): Promise<ReadResult | null>;
   /** Opens a version as a new unsaved project; why not, '' (the user kept the open project), or null (opened). */
   restore(v: VersionEntry, content: string): Promise<string | null>;
   rename(v: VersionEntry, name: string): Promise<ChangeResult>;
@@ -204,9 +204,9 @@ export class VersionsDialog {
     const meta = h('p', 'ver-meta', `${whenLabel(v.at)} · ${REASON[v.reason] ?? ''} · projekt ${iso(v.title || 'Bez názvu')} · ${sizeText(v.size)}`);
     const acts = h('div', 'ver-actions');
     const compare = button('Porovnat s aktuálním', 'btn primary');
-    compare.addEventListener('click', () => void this.compare(v));
+    compare.addEventListener('click', () => void this.compare(v, compare));
     const restore = button('Obnovit jako nový projekt');
-    restore.addEventListener('click', () => void this.restore(v));
+    restore.addEventListener('click', () => void this.restore(v, restore));
     const download = button('Stáhnout');
     armDownload(download, () => this.prepareDownload(v), (m) => this.say(m));
     const keep = button(v.kind === 'auto' ? 'Ponechat…' : 'Přejmenovat…');
@@ -220,10 +220,22 @@ export class VersionsDialog {
   }
 
   private async prepareDownload(v: VersionEntry): Promise<Prepared | string> {
-    const content = await this.host.read(v.key);
-    if (content === null) return 'Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.';
-    const name = cleanShortText(`${v.title || 'Projekt'} – ${versionLabel(v)}`, 120).replace(/[\\/:*?"<>|]/g, '_');
-    return { name: `${name}.aidraft.json`, content, filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
+    const r = await this.host.read(v.key);
+    if (r === null) return 'Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.';
+    let content = r.content;
+    // A version is a project of its own: never bound to the sharing it came from (as when restored).
+    try {
+      const p = JSON.parse(content) as Record<string, unknown>;
+      if (p && typeof p === 'object' && 'share' in p) {
+        delete p.share;
+        content = JSON.stringify(p);
+      }
+    } catch {
+      /* downloaded as it is */
+    }
+    if (r.missing) this.say(`Pozor: ${r.missing} obrázků této verze už v zařízení není – soubor je bez nich.`);
+    // The file name is made safe by the download itself (safeFileName).
+    return { name: `${cleanShortText(`${v.title || 'Projekt'} – ${versionLabel(v)}`, 120)}.aidraft.json`, content, filter: { name: 'Projekt AIDraft (.json)', extensions: ['json'] } };
   }
 
   private async saveNamed() {
@@ -236,8 +248,10 @@ export class VersionsDialog {
       this.selected = r.key;
       this.scope.value = 'this';
       await this.reload();
-      this.say(`Verze „${name}“ je uložená v tomto zařízení.`);
-    } else this.say('Verzi se nepodařilo uložit – úložiště v zařízení je plné nebo nedostupné. Stáhněte si projekt jako soubor.');
+      this.say(`Verze „${iso(name)}“ je uložená v tomto zařízení.`);
+      this.focusSelected();
+    } else if (r.kind === 'account') this.say('Projekt patří účtu, který tu teď není přihlášený – přihlaste se jím, pak verzi uložíte.');
+    else this.say('Verzi se nepodařilo uložit – úložiště v zařízení je plné nebo nedostupné. Stáhněte si projekt jako soubor.');
   }
 
   private async importFile() {
@@ -252,21 +266,27 @@ export class VersionsDialog {
     this.say('Soubor je uložený jako verze tohoto projektu.');
   }
 
-  private async compare(v: VersionEntry) {
-    const content = await this.host.read(v.key);
-    const box = this.detail.querySelector('.ver-diff');
+  private async compare(v: VersionEntry, btn: HTMLButtonElement) {
+    const box = this.detail.querySelector<HTMLElement>('.ver-diff');
     if (!box) return;
-    let blocks: Block[];
+    btn.disabled = true;
     try {
-      const p = content === null ? null : (JSON.parse(content) as { blocks?: unknown });
-      if (!p || !Array.isArray(p.blocks)) throw new Error('bad');
-      blocks = (p.blocks as Block[]).filter((b) => b && typeof b.text === 'string' && typeof b.type === 'string');
-    } catch {
-      return this.say('Verzi se nepodařilo přečíst.');
+      const r = await this.host.read(v.key);
+      // Another version was chosen meanwhile: its detail is shown, this result is not.
+      if (!box.isConnected || this.selected !== v.key) return;
+      let blocks: Block[];
+      try {
+        if (!r) throw new Error('gone');
+        blocks = normalizeProject(JSON.parse(r.content)).blocks;
+      } catch {
+        return this.say('Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.');
+      }
+      const d = diffVersions(blocks, this.host.blocks());
+      this.renderDiff(box, d);
+      this.say(summaryText(d));
+    } finally {
+      btn.disabled = false;
     }
-    const d = diffVersions(blocks, this.host.blocks());
-    this.renderDiff(box as HTMLElement, d);
-    this.say(summaryText(d));
   }
 
   private renderDiff(box: HTMLElement, d: VersionDiff) {
@@ -276,6 +296,7 @@ export class VersionsDialog {
       const sec = h('section', 'ver-scene');
       const head = s.headingId && !s.removed ? button(s.heading || 'Před první scénou', 'ver-scene-head') : h('h4', 'ver-scene-head', s.heading || 'Před první scénou');
       if (s.removed) head.append(h('span', 'ver-tag del', ' (scéna jen ve verzi)'));
+      if (s.removed && head instanceof HTMLHeadingElement) head.prepend(h('span', 'ver-sr', 'Smazaná scéna: '));
       if (head instanceof HTMLButtonElement) {
         head.title = 'Přejít na scénu v editoru';
         head.addEventListener('click', () => {
@@ -291,11 +312,13 @@ export class VersionsDialog {
         const li = h('li', `ver-change ${c.kind}`);
         li.append(h('span', `ver-tag ${c.kind}`, `${KIND[c.kind]} · ${ELEMENT_LABELS[c.type] ?? c.type}`));
         const text = h('span', 'ver-text');
-        if (c.kind === 'chg' && c.words) {
-          for (const w of c.words) {
+        if (c.kind === 'chg' && c.old !== undefined) {
+          // Word parts only for what is shown (computed here, not for the whole comparison).
+          for (const w of wordDiff(c.old, c.text)) {
             if (w.k === 'same') text.append(w.t);
             else {
-              const m = h(w.k === 'ins' ? 'ins' : 'del', '', w.t);
+              const m = h(w.k === 'ins' ? 'ins' : 'del');
+              m.append(h('span', 'ver-sr', w.k === 'ins' ? ' [přidáno: ' : ' [smazáno: '), w.t, h('span', 'ver-sr', '] '));
               text.append(m);
             }
           }
@@ -303,7 +326,7 @@ export class VersionsDialog {
         li.append(text);
         if (c.id && c.kind !== 'del') {
           const go = button('Ukázat', 'btn ver-go');
-          go.setAttribute('aria-label', `Ukázat v editoru: ${(c.text || '').slice(0, 40)}`);
+          go.setAttribute('aria-label', `Ukázat v editoru: ${clipGraphemes(c.text || '', 40)}`);
           go.addEventListener('click', () => {
             this.el.close();
             this.host.goTo(c.id!);
@@ -314,8 +337,8 @@ export class VersionsDialog {
       }
       sec.append(ul);
       out.push(sec);
-      if (shown >= SHOW_MAX) {
-        const total = d.added + d.deleted + d.changed + d.moved;
+      const total = d.added + d.deleted + d.changed + d.moved;
+      if (shown >= SHOW_MAX && total > shown) {
         out.push(h('p', 'muted', `Zobrazeno prvních ${SHOW_MAX} změn z ${total}.`));
         break;
       }
@@ -323,12 +346,19 @@ export class VersionsDialog {
     box.replaceChildren(...out);
   }
 
-  private async restore(v: VersionEntry) {
-    const content = await this.host.read(v.key);
-    if (content === null) return this.say('Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.');
-    const why = await this.host.restore(v, content);
-    if (why === null) this.el.close();
-    else if (why) this.say(why);
+  private async restore(v: VersionEntry, btn: HTMLButtonElement) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const r = await this.host.read(v.key);
+      if (r === null) return this.say('Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.');
+      if (r.missing && !(await this.host.confirm(`Verzi ${iso(versionLabel(v))} chybí ${r.missing} obrázků (v zařízení už nejsou). Obnovit ji i tak bez nich?`, 'Obnovit bez obrázků'))) return;
+      const why = await this.host.restore(v, r.content);
+      if (why === null) this.el.close();
+      else if (why) this.say(why);
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   private async rename(v: VersionEntry) {
@@ -338,7 +368,8 @@ export class VersionsDialog {
     if (!name) return this.say('Verze potřebuje název.');
     const r = await this.host.rename(v, name);
     await this.reload();
-    this.say(r === 'done' ? `Verze se jmenuje „${name}“ a nebude se mazat automaticky.` : CHANGE_MSG[r]);
+    this.say(r === 'done' ? `Verze se jmenuje „${iso(name)}“ a nebude se mazat automaticky.` : CHANGE_MSG[r]);
+    this.focusSelected();
   }
 
   private async remove(v: VersionEntry) {
@@ -346,5 +377,22 @@ export class VersionsDialog {
     const r = await this.host.remove(v);
     await this.reload();
     this.say(r === 'done' ? 'Verze je smazaná.' : CHANGE_MSG[r]);
+    this.focusSelected();
+  }
+
+  /** After the list was rebuilt: the focus on the chosen version (or the first one, or the list). */
+  private focusSelected() {
+    const items = [...this.listEl.querySelectorAll<HTMLButtonElement>('.ver-item')];
+    const el = items.find((b) => b.dataset.key === this.selected) ?? items[0];
+    if (el) el.focus();
+    else {
+      this.listEl.tabIndex = -1;
+      this.listEl.focus();
+    }
+  }
+
+  /** The signed-in account changed: what is shown is reloaded (another account's versions are not). */
+  refresh(): void {
+    if (this.el.open) void this.reload();
   }
 }

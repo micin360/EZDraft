@@ -42,6 +42,8 @@ const json = (blocks: B[]) => JSON.stringify({ format: 'aidraft', blocks });
 const stats = { pages: 1, scenes: 2, words: 4 };
 
 let prompts: (string | null)[] = [];
+/** A slow read (a big project): resolves when the test says so. */
+let gate: Promise<void> | null = null;
 let confirms: boolean[] = [];
 let confirmText = '';
 const jumped: string[] = [];
@@ -52,7 +54,10 @@ const dlg = new VersionsDialog({
   blocks: () => current as never,
   saveNamed: (name) => addVersion({ proj: PROJ, title: 'Film', name, kind: 'named', reason: 'manual', content: json(current), stats, owner: null }),
   importFile: async () => '',
-  read: (key) => readVersion(key, null),
+  read: async (key) => {
+    if (gate) await gate;
+    return readVersion(key, null);
+  },
   restore: async (v, content) => {
     restored.push({ title: v.title, content });
     return null;
@@ -70,7 +75,8 @@ const dlg = new VersionsDialog({
 const $ = <T extends Element = HTMLElement>(sel: string) => dlg.el.querySelector<T>(sel as never) as unknown as T;
 const $$ = (sel: string) => [...dlg.el.querySelectorAll<HTMLElement>(sel)];
 const btn = (text: string) => $$('button').find((b) => b.textContent === text) as HTMLButtonElement | undefined;
-const status = () => $('.ver-status').textContent;
+// The status without the isolates around names (D-120).
+const status = () => $('.ver-status').textContent?.replace(/[\u2068\u2069]/g, '');
 
 // ---- empty
 await dlg.open();
@@ -101,7 +107,8 @@ btn('Porovnat s aktuálním')!.click();
 await settle(30);
 eq('summary in the status', status(), 'Od této verze: změněno 1, smazáno 1 · scén se změnou: 2.');
 eq('scenes listed', $$('.ver-scene-head').map((h) => h.textContent), ['INT. KUCHYŇ - DEN', 'EXT. ZAHRADA - NOC']);
-eq('inserted word marked', $$('.ver-text ins').map((e) => e.textContent), [' polévku']);
+eq('inserted word marked', $$('.ver-text ins').map((e) => [...e.childNodes].filter((n) => !(n as HTMLElement).classList?.contains('ver-sr')).map((n) => n.textContent).join('')), [' polévku']);
+eq('a screen reader hears what was added', $$('.ver-text ins .ver-sr').map((e) => e.textContent), [' [přidáno: ', '] ']);
 eq('deleted element struck through', $$('.ver-change.del .ver-text').map((e) => e.textContent), ['Tma.']);
 ($$('.ver-scene-head')[1] as HTMLButtonElement).click();
 eq('a scene heading jumps to the editor and closes', [jumped, dlg.el.open], [['s2'], false]);
@@ -150,6 +157,23 @@ btn('Přejmenovat…')!.click();
 await settle(30);
 eq('stale: told, list reloaded', [status()?.startsWith('Verze se mezitím změnila'), $$('.ver-name').map((n) => n.textContent).includes('Jinde')], [true, true]);
 
+// ---- a slow comparison is not shown under another version chosen meanwhile
+{
+  await dlg.open();
+  let open!: () => void;
+  gate = new Promise<void>((r) => (open = r));
+  $$('.ver-item')[0].click();
+  btn('Porovnat s aktuálním')!.click();
+  await settle();
+  $$('.ver-item')[1].click();
+  await settle();
+  open();
+  gate = null;
+  await settle(30);
+  eq('the late result is dropped', [$$('.ver-scene').length, $('.ver-detail h3').textContent], [0, $$('.ver-name')[1].textContent]);
+  eq('… and not said either', status()?.startsWith('Od této verze') || status()?.startsWith('Scénář je stejný'), false);
+}
+
 // ---- delete: confirmed only
 const jinde = $$('.ver-item').find((b) => b.textContent?.includes('Jinde'))!;
 jinde.click();
@@ -163,6 +187,7 @@ confirms = [true];
 btn('Smazat…')!.click();
 await settle(30);
 eq('confirmed: deleted', [$$('.ver-item').length, status()], [1, 'Verze je smazaná.']);
+
 
 eq('label of an unnamed named version', versionLabel({ name: '', kind: 'named' }), 'Verze bez názvu');
 await db.docs.clear();

@@ -19,12 +19,13 @@ import { Board } from './board';
 import { toFountain } from './fountain';
 import { authorTag } from './identity';
 import { openSettings } from './settingsview';
-import { currentAccount } from './local/db';
+import { currentAccount, onAccountChange } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
-import { addVersion, deleteVersion, listVersions, moveVersions, nameVersion, readVersion, type VersionReason } from './local/versions';
+import { addVersion, deleteVersion, listVersions, moveVersions, nameVersion, pruneAll, readVersion, type AddResult, type VersionReason } from './local/versions';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
+import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
@@ -755,7 +756,7 @@ const store: ProjectStore = new ProjectStore({
     // Include whatever was typed while the merge was running.
     const cur = currentProject();
     // What was shown before the merged changes: kept as a version (at most every 10 min, #176).
-    keepMergeVersion(cur);
+    keepMergeVersion(() => cur);
     const res = sameContent(cur, snapshot) ? null : merge3(snapshot, cur, merged, { by: authorTag() });
     const result = res ? res.project : merged;
     applyRemoteProject(result);
@@ -1017,7 +1018,7 @@ const cloud = new CloudController({
   project: () => state.project,
   loadShared: (p, title) => opener.loadShared(p, title),
   applyRemote: (p) => {
-    keepMergeVersion(currentProject());
+    keepMergeVersion(currentProject);
     applyRemoteProject(p);
   },
   setReadOnly: (ro) => {
@@ -1583,7 +1584,10 @@ function loadProject(p: Project) {
   // A version on opening – also the project restored at start (if it differs from the last one), once
   // it is shown and bound to its location (#176).
   window.setTimeout(() => {
-    if (state.project === p) void keepAutoVersion('open');
+    // Not the sample, not an unsaved project (its backup covers it), not a newer app's version (this app
+    // may not read all of it).
+    if (state.project !== p || writer.showingSample || store.newer || versionProj().startsWith('mem:')) return;
+    void keepAutoVersion('open');
   }, 3000);
   // Before any edit: an own shared project loaded without the canvas gets the mark (D-060 (1)).
   cloud.noteLoaded(p);
@@ -1665,6 +1669,7 @@ function serialize(kind: FileKind): string {
   if (kind === 'json') return JSON.stringify(p, null, 2);
   // Exported text without conflict markers (D-063): the kept version.
   const out = withoutMarkers(p);
+  if (kind === 'fdx') return toFdx(out.meta, out.blocks, out.sceneLock);
   return toFountain(out.meta, out.blocks);
 }
 
@@ -1710,27 +1715,31 @@ function versionProj(): string {
   return versionClock.mem;
 }
 
-/** Versions of a Drive or shared project belong to the signed-in account; a local / unsaved one to everybody. */
-function versionOwner(proj: string): string | null {
-  return proj.startsWith('drive:') || proj.startsWith('shared:') ? currentAccount() : null;
+/**
+ * The account a version of the open project belongs to: a Drive project's its account (D-080), a shared
+ * one's the signed-in account; a local / unsaved one everybody's (null). `undefined` = not known (a Drive
+ * project without its account signed in) – no version then, never one everybody would see.
+ */
+function versionOwner(proj: string): string | null | undefined {
+  if (proj.startsWith('drive:')) return store.driveAccount && store.driveAccount === currentAccount() ? store.driveAccount : undefined;
+  if (proj.startsWith('shared:')) return currentAccount() ?? undefined;
+  return null;
 }
 
-function blockStats(blocks: Block[], pageSize: PageSize) {
-  return { pages: paginate(blocks, pageSize).pageCount, scenes: getScenes(blocks).length, words: blocks.reduce((n, b) => n + countWords(b.text), 0) };
+type Snapshot = { content: string; stats: { pages: number; scenes: number; words: number } };
+
+/** The project as it is now (taken at once – the open project changes right after a merge). */
+function snapshotOf(p: Project): Snapshot {
+  const pages = paginate(p.blocks, p.pageSize).pageCount;
+  return { content: JSON.stringify(p), stats: { pages, scenes: getScenes(p.blocks).length, words: p.blocks.reduce((n, b) => n + countWords(b.text), 0) } };
 }
 
-async function keepVersion(kind: 'named' | 'auto', reason: VersionReason, name: string, p: Project = currentProject()) {
+async function keepVersion(kind: 'named' | 'auto', reason: VersionReason, name: string, snap?: Snapshot): Promise<AddResult> {
   const proj = versionProj();
-  const r = await addVersion({
-    proj,
-    title: projectName(),
-    name,
-    kind,
-    reason,
-    content: JSON.stringify(p),
-    stats: blockStats(p.blocks, p.pageSize),
-    owner: versionOwner(proj),
-  });
+  const owner = versionOwner(proj);
+  if (owner === undefined) return { kind: 'account' };
+  const s = snap ?? snapshotOf(currentProject());
+  const r = await addVersion({ proj, title: projectName(), name, kind, reason, content: s.content, stats: s.stats, owner });
   if (r.kind === 'full' && !versionClock.fullSaid) {
     versionClock.fullSaid = true;
     showNotice('Úložiště v tomto zařízení je téměř plné – automatické verze projektu se teď neukládají. Smažte nepotřebné verze (Soubor → Verze projektu…) nebo si projekt stáhněte jako soubor.', 0);
@@ -1738,20 +1747,32 @@ async function keepVersion(kind: 'named' | 'auto', reason: VersionReason, name: 
   return r;
 }
 
-async function keepAutoVersion(reason: VersionReason, p?: Project) {
+async function keepAutoVersion(reason: VersionReason, snap?: Snapshot) {
   if (getSetting('autoVersions') !== 'on') return;
   versionClock.auto = Date.now();
-  await keepVersion('auto', reason, '', p);
+  await keepVersion('auto', reason, '', snap);
 }
 
-/** The project as shown before merged / collaborators' changes: a version, at most every 10 min. */
-function keepMergeVersion(p: Project) {
-  const now = Date.now();
-  if (now - versionClock.merge < VERSION_MERGE_MS || getSetting('autoVersions') !== 'on') return;
-  versionClock.merge = now;
-  // A copy now (the open project changes right after this).
-  void keepAutoVersion('merge', JSON.parse(JSON.stringify(p)) as Project);
+/**
+ * The project as shown before merged / collaborators' changes: a version, at most every 10 min. Never
+ * stops the changes from being applied (any failure here is only a missing version).
+ */
+function keepMergeVersion(project: () => Project) {
+  try {
+    const now = Date.now();
+    if (now - versionClock.merge < VERSION_MERGE_MS || getSetting('autoVersions') !== 'on') return;
+    if (writer.showingSample) return;
+    versionClock.merge = now;
+    void keepAutoVersion('merge', snapshotOf(project())).catch(() => undefined);
+  } catch {
+    /* no version this time */
+  }
 }
+
+// Once per run, when the app is idle: automatic versions of all projects pruned – also of projects
+// not opened any more (#176). Named versions never.
+window.setTimeout(() => void pruneAll(), 60_000);
+onAccountChange(() => versionsDialog.refresh());
 
 // An hour of writing since the last automatic version: another one (checked every 5 min).
 window.setInterval(() => {
@@ -1768,10 +1789,17 @@ async function importVersionFile(): Promise<string | null> {
     return `Soubor se nepodařilo otevřít: ${errMsg(e)}`;
   }
   if (!f) return '';
+  if (versionOwner(versionProj()) === undefined) return 'Projekt patří účtu, který tu teď není přihlášený – přihlaste se jím.';
   if (f.content.length > VERSION_IMPORT_MAX) return 'Soubor je na verzi příliš velký.';
   let p: Project;
   try {
-    if (/\.json$/i.test(f.name) || f.content.trimStart().startsWith('{')) {
+    if (looksLikeFdx(f.name, f.content)) {
+      const parsed = parseFdx(f.content);
+      p = newProject(parsed.blocks);
+      p.meta = { ...p.meta, ...parsed.meta };
+      if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
+      p = normalizeProject(JSON.parse(JSON.stringify(p)));
+    } else if (/\.json$/i.test(f.name) || f.content.trimStart().startsWith('{')) {
       if (tooNewJson(f.content)) return 'Soubor uložila novější verze EZDraftu – aktualizujte aplikaci, pak ho půjde načíst.';
       p = normalizeProject(JSON.parse(f.content));
     } else {
@@ -1779,12 +1807,13 @@ async function importVersionFile(): Promise<string | null> {
       p = newProject(blocks);
       p.meta = { ...p.meta, ...meta };
     }
-  } catch {
-    return 'Soubor není projekt EZDraftu ani scénář Fountain.';
+  } catch (e) {
+    if (e instanceof FdxError) return e.message;
+    return 'Soubor není projekt EZDraftu ani scénář Fountain nebo Final Draft.';
   }
   delete p.share;
   const name = cleanShortText(projectNameFromFile(f.name), 80) || 'Ze souboru';
-  const r = await keepVersion('named', 'import', name, p);
+  const r = await keepVersion('named', 'import', name, snapshotOf(p));
   return r.kind === 'added' ? null : 'Verzi se nepodařilo uložit – úložiště v zařízení je plné nebo nedostupné.';
 }
 
@@ -1930,10 +1959,13 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     if (store.newer === 'opened' && !(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
     // Another project opened while saving as: it is never bound to this copy (F8).
     const still = attempts.stillFn();
+    const fromKey = versionProj();
     const ok = target === 'drive' ? await store.saveAsDrive(still) : await store.saveAsLocal(still);
     if (ok && still()) {
       setDirty(false);
       scheduleAutosave();
+      // An unsaved project's versions go with it to its first file (#176); a file's stay with that file.
+      if (fromKey.startsWith('mem:') && store.locKey) void moveVersions(fromKey, store.locKey);
     }
   } catch (e) {
     if (e instanceof StaleOpen) return;
@@ -2058,11 +2090,24 @@ function fileMenu(): MenuItem[] {
         { label: 'PDF natáčecího plánu…', hint: state.view === 'schedule' ? 'Ctrl+P' : undefined, action: () => exportSchedulePdf() },
         { label: 'PDF rozpočtu…', hint: state.view === 'budget' ? 'Ctrl+P' : undefined, action: () => void budgetView.exportPdf() },
         { label: 'Fountain (.fountain)…', action: () => void cmdExportFountain() },
+        { label: 'Final Draft (.fdx)…', action: () => void cmdExportFdx() },
         { label: 'Podklady pro tým (.md)…', action: () => void cmdExportTeam() },
       ],
     },
     { label: 'Titulní strana a dokument…', action: () => openTitleDialog() },
   ];
+}
+
+/** Final Draft XML (#177, D-122). */
+async function cmdExportFdx() {
+  try {
+    const content = serialize('fdx');
+    if (!isTauri()) return downloadText(suggestName('fdx'), content);
+    const path = await pickSavePath(suggestName('fdx'), 'fdx');
+    if (path) await writeText(path, content);
+  } catch (e) {
+    void notify(`Export se nezdařil.\n${errMsg(e)}`);
+  }
 }
 
 async function cmdExportFountain() {
@@ -2528,6 +2573,7 @@ const actions: Record<string, () => void> = {
     showContextMenu(r.left, r.bottom + 4, fileMenu(), { opener: b });
   },
   exportFountain: () => void cmdExportFountain(),
+  exportFdx: () => void cmdExportFdx(),
   print: cmdPrint,
   title: openTitleDialog,
   stats: openStatsDialog,

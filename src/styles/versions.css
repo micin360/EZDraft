@@ -126,6 +126,7 @@ dialog .ver-scope {
   text-transform: uppercase;
 }
 button.ver-scene-head {
+  min-height: var(--ctl-h);
   cursor: pointer;
   color: var(--accent-text);
   text-decoration: underline;
@@ -199,4 +200,14 @@ button.ver-scene-head {
   dialog .ver-scope {
     margin-left: 0;
   }
+}
+.ver-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  margin: -1px;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

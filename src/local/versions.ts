@@ -18,6 +18,7 @@
  * - Rows of an account are seen only by that account; rows without one (a local file, an unsaved
  *   project) by all (D-078: this separates accounts, it is no confidentiality).
  */
+import { sha256Text } from '../cloud/sha256';
 import { db, requestPersistence, type DocRow } from './db';
 
 export type VersionKind = 'named' | 'auto';
@@ -63,7 +64,10 @@ const IMG_REF = 'ezver-img:';
 /** Images shorter than this stay inline (not worth a row). */
 const IMG_MIN = 1024;
 
-/** Pruning of automatic versions: all of the last day, then the newest of each day for 30 days, 60 at most. */
+/**
+ * Pruning of automatic versions: the last day's (the newest 60 of them), then the newest of each day for
+ * 30 days – a busy day never takes the daily history.
+ */
 export const AUTO_ALL_MS = 24 * 3600_000;
 export const AUTO_DAYS = 30;
 export const AUTO_MAX = 60;
@@ -80,6 +84,8 @@ export const visibleTo = (m: Pick<VersionMeta, 'owner'>, viewer: string | null) 
 // ------------------------------------------------------------------ content
 
 async function sha256(s: string): Promise<string> {
+  // crypto.subtle only in a secure context (a web served over http has none): the same hash in JS then.
+  if (typeof crypto === 'undefined' || !crypto.subtle) return sha256Text(s);
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -173,19 +179,17 @@ const dayOf = (t: number) => {
 /** Keys of automatic versions to remove (of one project): see AUTO_* above. Named ones never. */
 export function pruneAuto(autos: readonly { key: string; at: number }[], now: number): string[] {
   const sorted = [...autos].sort((a, b) => b.at - a.at);
-  const keep: string[] = [];
   const drop: string[] = [];
   const days = new Set<string>();
+  let recent = 0;
   for (const v of sorted) {
     const age = now - v.at;
-    if (age < AUTO_ALL_MS) keep.push(v.key);
-    else if (age < AUTO_DAYS * 24 * 3600_000 && !days.has(dayOf(v.at))) {
-      days.add(dayOf(v.at));
-      keep.push(v.key);
-    } else drop.push(v.key);
+    if (age < AUTO_ALL_MS) {
+      if (++recent > AUTO_MAX) drop.push(v.key);
+    } else if (age < AUTO_DAYS * 24 * 3600_000 && !days.has(dayOf(v.at))) days.add(dayOf(v.at));
+    else drop.push(v.key);
   }
-  // `keep` is newest first: the oldest above the limit go.
-  return [...drop, ...keep.slice(AUTO_MAX)];
+  return drop;
 }
 
 // ------------------------------------------------------------------ storage
@@ -233,7 +237,8 @@ export interface AddVersion {
   owner: string | null;
 }
 
-export type AddResult = { kind: 'added'; key: string } | { kind: 'same' } | { kind: 'full' } | { kind: 'failed' };
+/** 'account': the project's account is not signed in (decided by the app – no version then). */
+export type AddResult = { kind: 'added'; key: string } | { kind: 'same' } | { kind: 'full' } | { kind: 'failed' } | { kind: 'account' };
 
 /**
  * Keeps a version. An automatic one is not kept when the project's newest version has the same content,
@@ -285,12 +290,20 @@ export async function addVersion(a: AddVersion, now = Date.now()): Promise<AddRe
   return { kind: 'added', key };
 }
 
-/** Removes the rows of versions and the images nobody refers to any more – one transaction. */
-async function removeRows(keys: string[]): Promise<void> {
+/**
+ * Removes the rows of versions and the images nobody refers to any more – one transaction. `seen`: only
+ * rows that are still automatic and unchanged since (pruning must never take a version named meanwhile).
+ */
+export async function removeRows(keys: string[], seen?: Map<string, number>): Promise<void> {
   if (!keys.length) return;
   await db.transaction('rw', db.docs, async () => {
-    const gone = new Set(keys);
     const metas = await allMetas();
+    if (seen) {
+      const still = new Set(metas.filter((m) => m.kind === 'auto' && seen.get(m.key) === m.updatedAt).map((m) => m.key));
+      keys = keys.filter((k) => still.has(k));
+      if (!keys.length) return;
+    }
+    const gone = new Set(keys);
     const candidates = new Set<string>();
     for (const m of metas) if (gone.has(m.key)) for (const h of m.imgs) candidates.add(h);
     for (const m of metas) if (!gone.has(m.key)) for (const h of m.imgs) candidates.delete(h);
@@ -303,15 +316,42 @@ export async function pruneProject(proj: string, owner: string | null, now = Dat
   try {
     const autos = (await allMetas()).filter((m) => m.proj === proj && m.owner === owner && m.kind === 'auto');
     const drop = pruneAuto(autos, now);
-    await removeRows(drop);
+    await removeRows(drop, new Map(autos.map((m) => [m.key, m.updatedAt])));
     return drop.length;
   } catch {
     return 0;
   }
 }
 
+/**
+ * Prunes the automatic versions of every project on the device – also of projects that are not opened
+ * any more (deleted, renamed outside the app, unsaved). Named ones never go. The number removed.
+ */
+export async function pruneAll(now = Date.now()): Promise<number> {
+  try {
+    const autos = (await allMetas()).filter((m) => m.kind === 'auto');
+    const groups = new Map<string, VersionEntry[]>();
+    for (const m of autos) {
+      const g = `${m.owner ?? '~'}\u0000${m.proj}`;
+      groups.set(g, [...(groups.get(g) ?? []), m]);
+    }
+    const drop = [...groups.values()].flatMap((g) => pruneAuto(g, now));
+    await removeRows(drop, new Map(autos.map((m) => [m.key, m.updatedAt])));
+    return drop.length;
+  } catch {
+    return 0;
+  }
+}
+
+export interface ReadResult {
+  /** The project JSON with its images back. */
+  content: string;
+  /** Images that are not on the device any more (their references stay in the content). */
+  missing: number;
+}
+
 /** The version's project JSON (images back), or null (gone, not the viewer's, unreadable). */
-export async function readVersion(key: string, viewer: string | null): Promise<string | null> {
+export async function readVersion(key: string, viewer: string | null): Promise<ReadResult | null> {
   try {
     const metaRow = await db.docs.get(metaKey(key));
     const m = metaRow?.info as VersionMeta | undefined;
@@ -321,11 +361,13 @@ export async function readVersion(key: string, viewer: string | null): Promise<s
     const body = row.state ? await decompress(row.state) : (row.content ?? null);
     if (body === null) return null;
     const images = new Map<string, string>();
+    let missing = 0;
     for (const h of Array.isArray(m.imgs) ? m.imgs : []) {
       const img = await db.docs.get(imgKey(h));
       if (typeof img?.content === 'string') images.set(h, img.content);
+      else missing++;
     }
-    return restoreImages(body, images);
+    return { content: restoreImages(body, images), missing };
   } catch {
     return null;
   }

@@ -3,11 +3,13 @@
  * (with the changed words) or moved, grouped by the scene they are in. Pure logic, no DOM.
  *
  * Elements equal in type and text are matched first (Myers' diff over the element sequence, the common
- * start and end trimmed). In each gap between matched elements the old and new ones are paired – same
- * id first, then the same type with similar words – as changed; the rest are deleted / added. An added
- * element whose exact text was deleted elsewhere is a move. A comparison bigger than the limit falls
- * back to a rough one by scenes (`rough`).
+ * start and end trimmed). Then moves: an added element whose exact text was deleted in another gap (cues –
+ * character, parenthetical, transition – and empty lines never). In each gap the remaining old and new
+ * ones are paired – same id first, then the same type with ≥ 50 % common words (a scene heading by its
+ * location) – as changed; the rest are deleted / added, deletions before an added scene heading. A
+ * comparison bigger than the limit falls back to a rough one by scenes (`rough`).
  */
+import { parseHeading } from './scenes';
 import type { Block, ElementType } from './types';
 
 export type ChangeKind = 'add' | 'del' | 'chg' | 'move';
@@ -23,9 +25,8 @@ export interface Change {
   type: ElementType;
   /** The new text ('del': the old one). */
   text: string;
-  /** 'chg': the old text and the word parts. */
+  /** 'chg': the old text (its word parts: wordDiff(old, text)). */
   old?: string;
-  words?: WordPart[];
   /** The element in the newer version (to jump to); none for 'del'. */
   id?: string;
 }
@@ -131,14 +132,16 @@ export function matchSequences(a: readonly string[], b: readonly string[], max =
 const tokens = (s: string) => s.match(/\s+|[\p{L}\p{N}]+|[^\s\p{L}\p{N}]/gu) ?? [];
 const wordsOf = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
 
-/** Share of words two texts have in common (0–1). */
-export function similarity(a: string, b: string): number {
-  const wa = wordsOf(a);
-  const wb = wordsOf(b);
+function setSimilarity(wa: Set<string>, wb: Set<string>, a: string, b: string): number {
   if (!wa.size && !wb.size) return a.trim() === b.trim() ? 1 : 0;
   let same = 0;
   for (const w of wa) if (wb.has(w)) same++;
   return same / Math.max(wa.size, wb.size);
+}
+
+/** Share of words two texts have in common (0–1). */
+export function similarity(a: string, b: string): number {
+  return setSimilarity(wordsOf(a), wordsOf(b), a, b);
 }
 
 /** The words of a changed text: kept, removed and inserted (whole text replaced when too long). */
@@ -165,48 +168,84 @@ export function wordDiff(a: string, b: string): WordPart[] {
   return out;
 }
 
-type Step = { kind: 'same'; b: Block } | { kind: 'del'; a: Block } | { kind: 'add'; b: Block } | { kind: 'chg'; a: Block; b: Block };
+type Step = { kind: 'same'; b: Block } | { kind: 'del'; a: Block } | { kind: 'add'; b: Block } | { kind: 'chg'; a: Block; b: Block } | { kind: 'move'; b: Block };
 
-/** Pairs the old and new elements of one gap as changed; the rest deleted / added (in order). */
-function pairGap(olds: Block[], news: Block[]): Step[] {
+/** Gaps bigger than this (old × new elements) pair changed elements by id only (no word comparison). */
+const PAIR_MAX = 250_000;
+/** Cues are short and repeat (PETR, (pauza), STŘIH NA:) – never taken as moved. */
+const MOVABLE = (b: Block) => b.type !== 'character' && b.type !== 'parenthetical' && b.type !== 'transition' && !!b.text.trim();
+
+/** The words two elements are compared by: a scene heading by its location only (INT., DEN … are common). */
+function compareText(b: Block): string {
+  return b.type === 'scene' ? parseHeading(b.text).location : b.text;
+}
+
+/**
+ * One gap between matched elements: old and new ones paired as changed (same id first, then the same
+ * type with similar words); the rest deleted / added. `moved`: new elements that are moves (emitted as
+ * such, never paired). Deleted elements come before an added scene heading, so they stay in their scene.
+ */
+function pairGap(olds: Block[], news: Block[], moved: Set<Block>): Step[] {
   const pairOf = new Map<number, number>(); // new index → old index
   const used = new Set<number>();
+  const byId = new Map(olds.map((a, i) => [a.id, i]));
   news.forEach((b, j) => {
-    const i = olds.findIndex((a, i2) => !used.has(i2) && a.id === b.id);
-    if (i >= 0) {
+    if (moved.has(b)) return;
+    const i = byId.get(b.id);
+    if (i !== undefined && !used.has(i)) {
       pairOf.set(j, i);
       used.add(i);
     }
   });
-  news.forEach((b, j) => {
-    if (pairOf.has(j)) return;
-    let best = -1;
-    let bestScore = 0.5;
-    olds.forEach((a, i) => {
-      if (used.has(i) || a.type !== b.type) return;
-      const sc = similarity(a.text, b.text);
-      if (sc >= bestScore) {
-        best = i;
-        bestScore = sc;
+  if (olds.length * news.length <= PAIR_MAX) {
+    const ow = olds.map((a) => wordsOf(compareText(a)));
+    news.forEach((b, j) => {
+      if (pairOf.has(j) || moved.has(b)) return;
+      const nw = wordsOf(compareText(b));
+      let best = -1;
+      let bestScore = 0.5;
+      olds.forEach((a, i) => {
+        if (used.has(i) || a.type !== b.type) return;
+        const sc = setSimilarity(ow[i], nw, compareText(a), compareText(b));
+        if (sc >= bestScore && (best < 0 || sc > bestScore)) {
+          best = i;
+          bestScore = sc;
+        }
+      });
+      if (best >= 0) {
+        pairOf.set(j, best);
+        used.add(best);
       }
     });
-    if (best >= 0) {
-      pairOf.set(j, best);
-      used.add(best);
-    }
-  });
-  // Keep the order: old elements before the first new one that pairs with a later old one.
+  }
   const steps: Step[] = [];
   let i = 0;
+  const flushTo = (end: number) => {
+    for (; i < end; i++) if (!used.has(i)) steps.push({ kind: 'del', a: olds[i] });
+  };
   news.forEach((b, j) => {
     const p = pairOf.get(j);
     if (p !== undefined) {
-      for (; i < p; i++) if (!used.has(i)) steps.push({ kind: 'del', a: olds[i] });
+      flushTo(p);
       i = Math.max(i, p + 1);
       steps.push({ kind: 'chg', a: olds[p], b });
-    } else steps.push({ kind: 'add', b });
+      return;
+    }
+    // A new scene starts: what was deleted before the next paired element belongs to the scene before it.
+    if (b.type === 'scene') {
+      let next = olds.length;
+      for (let k = j + 1; k < news.length; k++) {
+        const q = pairOf.get(k);
+        if (q !== undefined) {
+          next = q;
+          break;
+        }
+      }
+      flushTo(next);
+    }
+    steps.push(moved.has(b) ? { kind: 'move', b } : { kind: 'add', b });
   });
-  for (; i < olds.length; i++) if (!used.has(i)) steps.push({ kind: 'del', a: olds[i] });
+  flushTo(olds.length);
   return steps;
 }
 
@@ -228,52 +267,59 @@ function roughDiff(older: Block[], newer: Block[]): VersionDiff {
   return { scenes, added: 0, deleted: 0, changed: 0, moved: 0, rough: true };
 }
 
-/** What changed from `older` to `newer`. */
+/** What changed from `older` to `newer`. Word parts of changed elements: `wordDiff` (on demand). */
 export function diffVersions(older: Block[], newer: Block[], max = MAX_EDITS): VersionDiff {
   const pairs = matchSequences(older.map(keyOf), newer.map(keyOf), max);
   if (!pairs) return roughDiff(older, newer);
-  const steps: Step[] = [];
+  // The gaps between matched elements.
+  const gaps: { olds: Block[]; news: Block[]; same?: Block }[] = [];
   let i = 0;
   let j = 0;
   for (const [pi, pj] of [...pairs, [older.length, newer.length] as [number, number]]) {
-    steps.push(...pairGap(older.slice(i, pi), newer.slice(j, pj)));
-    if (pi < older.length) steps.push({ kind: 'same', b: newer[pj] });
+    gaps.push({ olds: older.slice(i, pi), news: newer.slice(j, pj), same: pi < older.length ? newer[pj] : undefined });
     i = pi + 1;
     j = pj + 1;
   }
-  // Moves: an added element whose exact text was deleted elsewhere (non-empty, the first match).
-  const deleted = new Map<string, number[]>();
-  steps.forEach((s, n) => {
-    if (s.kind === 'del' && s.a.text.trim()) deleted.set(keyOf(s.a), [...(deleted.get(keyOf(s.a)) ?? []), n]);
+  // Moves first: an added element whose exact text was deleted elsewhere (not a cue, not empty).
+  const deleted = new Map<string, { gap: number; block: Block }[]>();
+  gaps.forEach((g, n) => {
+    for (const a of g.olds) if (MOVABLE(a)) deleted.set(keyOf(a), [...(deleted.get(keyOf(a)) ?? []), { gap: n, block: a }]);
   });
-  const movedFrom = new Set<number>();
-  const movedTo = new Set<number>();
-  steps.forEach((s, n) => {
-    if (s.kind !== 'add') return;
-    const list = deleted.get(keyOf(s.b));
-    const from = list?.find((x) => !movedFrom.has(x));
-    if (from === undefined) return;
-    movedFrom.add(from);
-    movedTo.add(n);
+  const moved = new Set<Block>();
+  const movedFrom = new Set<Block>();
+  gaps.forEach((g, n) => {
+    for (const b of g.news) {
+      if (!MOVABLE(b)) continue;
+      const list = deleted.get(keyOf(b));
+      const from = list?.find((x) => x.gap !== n && !movedFrom.has(x.block));
+      if (!from) continue;
+      movedFrom.add(from.block);
+      moved.add(b);
+    }
   });
+  const steps: Step[] = [];
+  for (const g of gaps) {
+    steps.push(...pairGap(g.olds.filter((a) => !movedFrom.has(a)), g.news, moved));
+    if (g.same) steps.push({ kind: 'same', b: g.same });
+  }
 
   const diff: VersionDiff = { scenes: [], added: 0, deleted: 0, changed: 0, moved: 0, rough: false };
   let cur: SceneChanges = { heading: '', changes: [] };
   const flush = () => {
     if (cur.changes.length) diff.scenes.push(cur);
   };
-  steps.forEach((s, n) => {
+  for (const s of steps) {
     // The scene an element belongs to: a heading in the newer version starts one; a heading only in the
     // older version starts a removed one (its elements that stayed are elsewhere now).
     if (s.kind !== 'del' && s.b.type === 'scene') {
       flush();
       cur = { heading: s.b.text, headingId: s.b.id, changes: [] };
-    } else if (s.kind === 'del' && s.a.type === 'scene' && !movedFrom.has(n)) {
+    } else if (s.kind === 'del' && s.a.type === 'scene') {
       flush();
       cur = { heading: s.a.text, removed: true, changes: [] };
     }
-    if (s.kind === 'same' || movedFrom.has(n)) return;
-    if (s.kind === 'add' && movedTo.has(n)) {
+    if (s.kind === 'same') continue;
+    if (s.kind === 'move') {
       cur.changes.push({ kind: 'move', type: s.b.type, text: s.b.text, id: s.b.id });
       diff.moved++;
     } else if (s.kind === 'add') {
@@ -283,10 +329,10 @@ export function diffVersions(older: Block[], newer: Block[], max = MAX_EDITS): V
       cur.changes.push({ kind: 'del', type: s.a.type, text: s.a.text });
       diff.deleted++;
     } else {
-      cur.changes.push({ kind: 'chg', type: s.b.type, text: s.b.text, old: s.a.text, words: wordDiff(s.a.text, s.b.text), id: s.b.id });
+      cur.changes.push({ kind: 'chg', type: s.b.type, text: s.b.text, old: s.a.text, id: s.b.id });
       diff.changed++;
     }
-  });
+  }
   flush();
   return diff;
 }

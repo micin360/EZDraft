@@ -10,8 +10,10 @@ import {
   moveVersions,
   nameVersion,
   prepare,
+  pruneAll,
   pruneAuto,
   readVersion,
+  removeRows,
   restoreImages,
   VIMG,
   VINF,
@@ -60,7 +62,7 @@ async function main() {
     const list = await listVersions(null, 'local:C:/p.aidraft.json');
     eq('listed newest first', list.map((v) => v.name || v.kind), ['Draft 2', 'auto', 'auto']);
     eq('stats kept', [list[0].pages, list[0].scenes, list[0].words], [1, 2, 3]);
-    if (r1.kind === 'added') eq('read back byte for byte', await readVersion(r1.key, null), project('one'));
+    if (r1.kind === 'added') eq('read back byte for byte', await readVersion(r1.key, null), { content: project('one'), missing: 0 });
     const row = await db.docs.get(r1.kind === 'added' ? r1.key : '');
     eq('stored compressed', [row?.version, row?.state instanceof Uint8Array, row?.content], ['gzip', true, undefined]);
     eq('unknown key: null', await readVersion('ver:~:nope', null), null);
@@ -101,7 +103,7 @@ async function main() {
     eq('its own image went', (await keys(VIMG)).map((k) => k.length > VIMG.length), [true]);
     eq('deleted again: gone', await deleteVersion(r1.key, named.updatedAt, null), 'gone');
     eq('a shared image stays while a version uses it', [await deleteVersion(r2.key, await seen(r2.key), null), (await keys(VIMG)).length], ['done', 1]);
-    eq('the remaining version reads with its image', (await readVersion(r3.key, null))?.includes(IMG2), true);
+    eq('the remaining version reads with its image', (await readVersion(r3.key, null))?.content.includes(IMG2), true);
     eq('the last one takes the image with it', [await deleteVersion(r3.key, await seen(r3.key), null), (await keys(VIMG)).length, (await keys(VINF)).length], ['done', 0, 0]);
   }
 
@@ -115,7 +117,12 @@ async function main() {
     eq('one per older day', days, ['b']);
     eq('older than 30 days go', pruneAuto([v('a', now - 31 * D), v('b', now - H)], now), ['a']);
     const many = Array.from({ length: AUTO_MAX + 5 }, (_, i) => v(`k${i}`, now - i * 60_000));
-    eq('at most the limit', pruneAuto(many, now), ['k60', 'k61', 'k62', 'k63', 'k64']);
+    eq('at most the limit of the last day', pruneAuto(many, now), ['k60', 'k61', 'k62', 'k63', 'k64']);
+    // A busy day (70 versions) never takes the daily history of the last 30 days.
+    const daily = Array.from({ length: 28 }, (_, i) => v(`d${i}`, now - (i + 2) * D));
+    const busy = Array.from({ length: 70 }, (_, i) => v(`b${i}`, now - i * 10 * 60_000));
+    const dropped = pruneAuto([...daily, ...busy], now);
+    eq('a busy day: only its own oldest go, the daily ones stay', [dropped.length, dropped.every((k) => k.startsWith('b'))], [10, true]);
   }
 
   // ---- pruning when adding: named never
@@ -132,8 +139,67 @@ async function main() {
     eq('another project’s old version is not pruned by this one', (await listVersions(null, 'local:C:/q.aidraft.json')).length, 1);
   }
 
+  // ---- pruning never takes a version named meanwhile (only rows still automatic and unchanged)
+  {
+    await db.docs.clear();
+    const D = 24 * H;
+    const x = await add({ content: project('stale') }, T);
+    if (x.kind !== 'added') throw new Error('not added');
+    const seenAt = (await listVersions(null)).find((m) => m.key === x.key)!.updatedAt;
+    // Named in another window after the pruning read the list, before it removed anything.
+    await nameVersion(x.key, seenAt, 'Ponechat', null, T + 41 * D);
+    await removeRows([x.key], new Map([[x.key, seenAt]]));
+    eq('a version named meanwhile is not removed', (await listVersions(null)).some((m) => m.key === x.key && m.name === 'Ponechat'), true);
+    await removeRows([x.key]);
+    eq('(without the guard it would be)', (await listVersions(null)).some((m) => m.key === x.key), false);
+  }
+
+  // ---- all projects pruned once per run, also projects not opened any more; named never
+  {
+    await db.docs.clear();
+    const D = 24 * H;
+    await add({ content: project('m1'), proj: 'mem:a' }, T);
+    await add({ content: project('m2'), proj: 'mem:b' }, T + 1);
+    await add({ content: project('keep'), proj: 'mem:c', kind: 'named', name: 'N', reason: 'manual' }, T + 2);
+    await add({ content: project('new'), proj: 'mem:d' }, T + 39 * D);
+    eq('old automatic versions of every project removed', [await pruneAll(T + 40 * D), (await listVersions(null)).map((m) => m.proj).sort()], [2, ['mem:c', 'mem:d']]);
+    eq('their images went with them only if nobody uses them', (await keys(VIMG)).length, 1);
+  }
+
+  // ---- a missing image is counted (the restore asks), never invented
+  {
+    await db.docs.clear();
+    const r = await add({ content: project('img') });
+    if (r.kind !== 'added') throw new Error('not added');
+    for (const k of await keys(VIMG)) await db.docs.delete(k);
+    const back = await readVersion(r.key, null);
+    eq('missing image counted, reference kept', [back?.missing, back?.content.includes('ezver-img:')], [1, true]);
+  }
+
+  // ---- without CompressionStream / crypto.subtle: plain JSON, the same print
+  {
+    await db.docs.clear();
+    const p1 = await prepare(project('x'));
+    const cs = globalThis.CompressionStream;
+    const subtle = Object.getOwnPropertyDescriptor(globalThis.crypto, 'subtle');
+    Object.defineProperty(globalThis, 'CompressionStream', { configurable: true, writable: true, value: undefined });
+    Object.defineProperty(globalThis.crypto, 'subtle', { configurable: true, value: undefined });
+    try {
+      eq('the same print without crypto.subtle', (await prepare(project('x'))).fp, p1.fp);
+      const r = await add({ content: project('plain') });
+      const row = r.kind === 'added' ? await db.docs.get(r.key) : undefined;
+      eq('stored as plain JSON', [row?.state, typeof row?.content], [undefined, 'string']);
+      eq('reads back', r.kind === 'added' ? (await readVersion(r.key, null))?.content : null, project('plain'));
+    } finally {
+      Object.defineProperty(globalThis, 'CompressionStream', { configurable: true, writable: true, value: cs });
+      if (subtle) Object.defineProperty(globalThis.crypto, 'subtle', subtle);
+    }
+  }
+
   // ---- moving with the project
   {
+    await db.docs.clear();
+    await add({ content: project('q'), proj: 'local:C:/q.aidraft.json' }, T);
     eq('versions follow a rename', await moveVersions('local:C:/q.aidraft.json', 'local:C:/r.aidraft.json'), 1);
     eq('found under the new name', [(await listVersions(null, 'local:C:/q.aidraft.json')).length, (await listVersions(null, 'local:C:/r.aidraft.json')).length], [0, 1]);
   }
