@@ -584,7 +584,7 @@ export async function trashDriveProject(fileId: string, folderId: string | null)
 // by name, and only the account's own ('me' in owners). Never marked `aidraft` (no version is ever
 // listed as a project).
 
-const VER_TAG = 'aidraftVer';
+export const VER_TAG = 'aidraftVer';
 const VFIELDS = 'id,name,size,appProperties,version,parents,description';
 export const VERSIONS_FOLDER_NAME = 'AIDraft – verze projektů';
 
@@ -727,7 +727,7 @@ export async function createVersionFile(
   id: string,
   name: string,
   description: string,
-  marks: { of: string; vid: string; sha: string; kind: string; at: string },
+  marks: { of: string; vid: string; sha: string; kind: string; at: string; nm?: string; st?: string },
   content: string,
 ): Promise<DriveVersionFile> {
   const same = sameAccount();
@@ -764,7 +764,7 @@ const VMETA = `${VFIELDS},mimeType,ownedByMe,trashed,createdTime,sha256Checksum`
 
 /** A version file's metadata read again (before anything is done with it); undefined = gone (404). */
 export async function versionFileMeta(id: string): Promise<DriveVersionMeta | undefined> {
-  if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) return undefined;
+  if (!isDriveId(id)) return undefined;
   try {
     return await gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VMETA}`, {}, json<DriveVersionMeta>);
   } catch (e) {
@@ -792,7 +792,7 @@ export class DriveVersionNotText extends DriveError {
  * the download cancelled above). Its SHA-256 is of the raw bytes; invalid UTF-8 is refused.
  */
 export async function readVersionFile(id: string, max: number): Promise<{ text: string; sha256: string }> {
-  if (!/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new DriveVersionNotText();
+  if (!isDriveId(id)) throw new DriveVersionNotText();
   const bytes = await gfetch(
     `${API}/files/${encodeURIComponent(id)}?alt=media`,
     {},
@@ -840,4 +840,31 @@ async function sha256Bytes(b: Uint8Array): Promise<string> {
   if (typeof crypto === 'undefined' || !crypto.subtle) return sha256Hex(b);
   const buf = await crypto.subtle.digest('SHA-256', b as Uint8Array<ArrayBuffer>);
   return Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+/** A Drive ID as Drive makes them (anything else is never put into a request). */
+export const isDriveId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(id);
+
+/** The versions folders of a project (the account's own, marked; normally one). */
+export async function versionFolderIds(projFileId: string): Promise<string[]> {
+  return (await findMarked({ [VER_TAG]: 'folder', of: projFileId }, true)).map((f) => f.id);
+}
+
+/** What may change on a version file: its name, description, marks (null = removed) and the trash. Never its content or place. */
+export interface VersionFileChange {
+  name?: string;
+  description?: string;
+  appProperties?: Record<string, string | null>;
+  trashed?: boolean;
+}
+
+/** Changes a version file's metadata; Drive's answer (the metadata after the change). */
+export async function patchVersionFile(id: string, change: VersionFileChange): Promise<DriveVersionMeta> {
+  if (!isDriveId(id)) throw new DriveError('Google Disk: neplatný identifikátor verze.', 400, 'aidraftBadId');
+  const body: VersionFileChange = {};
+  if (change.name !== undefined) body.name = change.name;
+  if (change.description !== undefined) body.description = change.description;
+  if (change.appProperties) body.appProperties = change.appProperties;
+  if (change.trashed !== undefined) body.trashed = change.trashed;
+  return gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VMETA}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, json<DriveVersionMeta>);
 }

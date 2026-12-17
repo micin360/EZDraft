@@ -27,6 +27,7 @@ import {
   VIMG,
   VINF,
   type AddVersion,
+  type DriveCopy,
 } from '../src/local/versions';
 
 let fails = 0;
@@ -351,11 +352,20 @@ async function main() {
     eq('named later: queued for Drive (named, pending)', [await nameVersion(keyOf(f4), seen, 'Teď pojmenovaná', 'u1', day0 + 7 * H, toDrive), queued, (await driveCopy(keyOf(f4)))?.kind, (await driveCopy(keyOf(f4)))?.state], ['done', [keyOf(f4)], 'named', 'pending']);
     const seen2 = (await listVersions('u1', DP)).find((v) => v.key === keyOf(f4))!.updatedAt;
     queued.length = 0;
-    eq('… renamed again while queued: not queued twice', [await nameVersion(keyOf(f4), seen2, 'Jinak', 'u1', day0 + 8 * H, toDrive), queued], ['done', []]);
-    // One of the day kept on the device and named: tried again
-    await setDriveCopy(keyOf(f1), { state: 'full' });
+    // A delivery running now may have read the old name: another item (the copy stays one, pending)
+    eq('… renamed again while queued: queued again, the copy still pending and named', [await nameVersion(keyOf(f4), seen2, 'Jinak', 'u1', day0 + 8 * H, toDrive), queued, (await driveCopy(keyOf(f4)))?.state], ['done', [keyOf(f4)], 'pending']);
+    // Sent already: renamed = queued (its new name goes to its file), the copy stays sent with its file
+    await setDriveCopy(keyOf(f4), { state: 'sent', fileId: 'F4', sentName: 'Jinak', sentKind: 'named' });
+    queued.length = 0;
+    const seen2b = (await listVersions('u1', DP)).find((v) => v.key === keyOf(f4))!.updatedAt;
+    const c4 = [await nameVersion(keyOf(f4), seen2b, 'Potřetí', 'u1', day0 + 8 * H + 1, toDrive), queued, await driveCopy(keyOf(f4))];
+    eq('a sent version renamed: queued, still sent with its file and the name it has on Drive', [c4[0], c4[1], (c4[2] as DriveCopy).state, (c4[2] as DriveCopy).fileId, (c4[2] as DriveCopy).sentName], ['done', [keyOf(f4)], 'sent', 'F4', 'Jinak']);
+    // One of the day kept on the device and named: tried again (why and the old file forgotten)
+    queued.length = 0;
+    await setDriveCopy(keyOf(f1), { state: 'full', why: 'full' });
     const seen3 = (await listVersions('u1', DP)).find((v) => v.key === keyOf(f1))!.updatedAt;
     eq('a version kept on the device (full Drive) named later: queued again', [await nameVersion(keyOf(f1), seen3, 'Teď', 'u1', day0 + 9 * H, toDrive), queued, (await driveCopy(keyOf(f1)))?.state], ['done', [keyOf(f1)], 'pending']);
+    eq('… its reason gone', (await driveCopy(keyOf(f1)))?.why, undefined);
     // A local project's version named: never queued
     queued.length = 0;
     const loc = await addVersion({ proj: 'local:C:/y', title: 'L', name: '', kind: 'auto', reason: 'hourly', stats: { pages: 1, scenes: 1, words: 1 }, content: project('loc'), owner: 'u1' }, day0, toDrive);

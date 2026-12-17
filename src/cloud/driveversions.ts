@@ -16,6 +16,12 @@
 import {
   createVersionFile,
   DriveError,
+  patchVersionFile,
+  versionFileMeta,
+  versionFolderIds,
+  VER_TAG,
+  type DriveVersionFile,
+  type DriveVersionMeta,
   DriveUploadNotStarted,
   driveLasting,
   driveProjectOwnership,
@@ -32,7 +38,7 @@ import { sha256Text } from './sha256';
 import { currentAccount, db, type QueueItem } from '../local/db';
 import { lockApiFrom } from '../local/projectlock';
 import { NotReady } from '../local/syncqueue';
-import { dropDriveCopy, driveCopy, keepDriveId, readVersionForDrive, setDriveCopy, VER, type DriveCopyState, type VersionMeta } from '../local/versions';
+import { dropDriveCopy, driveCopy, keepDriveId, readVersionForDrive, setDriveCopy, versionMeta, VER, type DriveCopy, type DriveCopyState, type DriveWhy, type VersionMeta } from '../local/versions';
 import { cleanShortText } from '../shorttext';
 
 /** Bytes of a project's versions on Drive (files not in the trash). */
@@ -71,10 +77,90 @@ async function sha256(s: string): Promise<string> {
 export interface VersionDeliveryOptions {
   /** Drive versions are on (the setting); off = what waits stays on the device. */
   enabled: () => boolean;
+  /** Now (ms) – pruning's clock (tests). */
+  now?: () => number;
 }
 
 /** What one delivery did (tests and the dialog's labels). */
-export type VersionDelivery = 'sent' | 'found' | 'gone' | DriveCopyState;
+export type VersionDelivery = 'sent' | 'found' | 'renamed' | 'gone' | DriveCopyState;
+
+/** Pruning of automatic versions on Drive (owner's decision 1A): the newest ones always, then one a day, then one a week. */
+export const DRIVE_KEEP_NEWEST = 3;
+export const DRIVE_DAILY_DAYS = 30;
+export const DRIVE_WEEKLY_DAYS = 183;
+/** Files moved to the trash in one delivery at most. */
+export const DRIVE_PRUNE_MAX = 10;
+const DAY = 24 * 3600_000;
+
+/** Drive's limit is 124 bytes per property (key + value): the name's mark is clipped to fit. */
+export const NAME_MARK_BYTES = 120;
+export function nameMark(name: string): string {
+  const enc = new TextEncoder();
+  let out = '';
+  let n = 0;
+  for (const ch of Array.from(name)) {
+    n += enc.encode(ch).length;
+    if (n > NAME_MARK_BYTES) break;
+    out += ch;
+  }
+  return out;
+}
+/** Pages/scenes/words of the version (shown for a version only on Drive). */
+export const statsMark = (m: Pick<VersionMeta, 'pages' | 'scenes' | 'words'>) => `${m.pages}/${m.scenes}/${m.words}`;
+const descriptionOf = (m: Pick<VersionMeta, 'title' | 'name'>) => cleanShortText(`Verze projektu ${m.title || 'Projekt'} z EZDraftu${m.name ? ` – ${m.name}` : ''}`, 300);
+/** The marks that follow the version's name and kind (a renamed version sends them again). */
+const nameMarks = (m: VersionMeta) => ({ kind: m.kind, nm: m.name ? nameMark(m.name) : null, st: statsMark(m) });
+
+/** A version ID as the app makes them (`<t36>-<rnd>`). */
+export const isVersionId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-z]{1,12}-[0-9a-z]{1,12}$/.test(v);
+
+/** An automatic version file on Drive as pruning sees it. */
+export interface PruneFile {
+  id: string;
+  at: number;
+  size: number;
+}
+
+/**
+ * Files to move to the trash (pure): of the project's automatic versions on Drive (`files`, plus the one
+ * being sent with id ''), the DRIVE_KEEP_NEWEST newest stay, then the newest of each day for
+ * DRIVE_DAILY_DAYS, then the newest of each week for DRIVE_WEEKLY_DAYS; the rest goes. When `used` (all
+ * the project's versions on Drive) and `need` (the one being sent) are above the limit, the oldest
+ * of the kept ones go too until it fits – never the newest ones. The oldest first.
+ */
+export function drivePrunePlan(files: readonly PruneFile[], used: number, need: number, now: number, limit = VERSIONS_LIMIT_BYTES): string[] {
+  const sorted = [...files].sort((a, b) => b.at - a.at);
+  const drop: PruneFile[] = [];
+  const kept: PruneFile[] = [];
+  const days = new Set<number>();
+  const weeks = new Set<number>();
+  sorted.forEach((f, i) => {
+    const age = now - f.at;
+    const day = Math.floor(f.at / DAY);
+    const week = Math.floor(f.at / (7 * DAY));
+    if (i < DRIVE_KEEP_NEWEST || !f.id) {
+      // The newest ones stand for their day and week too.
+      days.add(day);
+      weeks.add(week);
+      return;
+    }
+    if (age < DRIVE_DAILY_DAYS * DAY && !days.has(day)) {
+      days.add(day);
+      kept.push(f);
+    } else if (age >= DRIVE_DAILY_DAYS * DAY && age < DRIVE_WEEKLY_DAYS * DAY && !weeks.has(week)) {
+      weeks.add(week);
+      kept.push(f);
+    } else drop.push(f);
+  });
+  let left = used - drop.reduce((n, f) => n + f.size, 0);
+  // Room for the new one: the oldest kept ones go (never the newest DRIVE_KEEP_NEWEST).
+  for (const f of [...kept].reverse()) {
+    if (left + need <= limit) break;
+    drop.push(f);
+    left -= f.size;
+  }
+  return drop.sort((a, b) => a.at - b.at).map((f) => f.id);
+}
 
 /**
  * The outbox handler of 'drive-version' items. Throws NotReady (another account, not signed in) or a
@@ -95,14 +181,20 @@ export async function deliverVersion(item: QueueItem, opts: VersionDeliveryOptio
     if (currentAccount() !== uid) throw new NotReady('Přihlášený účet se změnil – verze se odešle pod původním.');
   };
   const copy = await driveCopy(key);
-  // Deleted or pruned on the device, sent already, or not this account's: nothing to send.
-  if (!copy || copy.state !== 'pending' || copy.owner !== uid || !key.startsWith(VER) || !copy.proj.startsWith('drive:')) return 'gone';
-  const mark = async (state: DriveCopyState, more: { fileId?: string } = {}) => {
+  // Deleted or pruned on the device, or not this account's: nothing to send.
+  if (!copy || copy.owner !== uid || !key.startsWith(VER) || !copy.proj.startsWith('drive:')) return 'gone';
+  const fileId = copy.proj.slice('drive:'.length);
+  const vid = versionId(key);
+  // Sent already: its new name (renamed on the device) goes to its file.
+  if (copy.state === 'sent') return renameSent(key, copy, uid, fileId, vid, opts, still);
+  if (copy.state !== 'pending') return 'gone';
+  const mark = async (state: DriveCopyState, more: Partial<DriveCopy> = {}) => {
     await setDriveCopy(key, { state, ...more });
     return state;
   };
-  if (!opts.enabled()) return mark('local');
-  const fileId = copy.proj.slice('drive:'.length);
+  /** Kept on the device only, and why (shown in the dialog). */
+  const keep = (why: DriveWhy) => mark(why === 'limit' || why === 'full' ? why : 'local', { why });
+  if (!opts.enabled()) return keep('off');
   // Read first (the device only): a storage error is passing (thrown, tried again); a version deleted
   // meanwhile is gone; a damaged one is never sent and never retried.
   const read = await readVersionForDrive(key, uid);
@@ -110,27 +202,32 @@ export async function deliverVersion(item: QueueItem, opts: VersionDeliveryOptio
     await dropDriveCopy(key);
     return 'gone';
   }
-  if (read === 'damaged') return mark('local');
+  if (read === 'damaged') return keep('damaged');
   // An image missing on the device: never a partial backup on Drive (kept on the device).
-  if (read.missing > 0) return mark('local');
+  if (read.missing > 0) return keep('missing-image');
   let content: string;
   try {
     content = driveContent(read.content);
   } catch {
-    return mark('local'); // not a project's JSON (a damaged row): never sent, never retried
+    return keep('damaged'); // not a project's JSON (a damaged row): never sent, never retried
   }
-  const vid = versionId(key);
   const m = read.meta;
+  const sent = (f: { id: string }, more: Partial<DriveCopy> = {}) => mark('sent', { fileId: f.id, why: undefined, sentName: m.name, sentKind: m.kind, ...more });
+  const size = new TextEncoder().encode(content).length;
+  // Larger than all of a project's versions on Drive may be (owner's decision 4B): on the device only.
+  if (size > VERSIONS_LIMIT_BYTES) return keep('size');
   try {
     // Only the owner's own project (a guest's or another account's file: kept on the device, 3A).
     const own = await driveProjectOwnership(fileId);
     still();
-    if (own !== 'own') return mark('local');
-    // An earlier attempt's file (it timed out after Drive made it): that one, never a second.
+    if (own !== 'own') return keep('not-own');
+    // An earlier attempt's file (it timed out after Drive made it): that one, never a second – named
+    // meanwhile, it gets the name too.
     const found = await findVersionFile(fileId, vid);
     still();
     if (found) {
-      await mark('sent', { fileId: found.id });
+      await sendName(found, m, fileId, vid, still);
+      await sent(found);
       return 'found';
     }
     // Made under the kept ID but not listed yet: that one too (before the limit counts it as used).
@@ -138,19 +235,22 @@ export async function deliverVersion(item: QueueItem, opts: VersionDeliveryOptio
       const earlier = await versionFileById(copy.id, vid);
       still();
       if (earlier) {
-        await mark('sent', { fileId: earlier.id });
+        await sendName(earlier, m, fileId, vid, still);
+        await sent(earlier);
         return 'found';
       }
     }
-    const size = new TextEncoder().encode(content).length;
-    // At most VERSIONS_LIMIT_BYTES per project on Drive: above, the version stays on the device.
-    const used = (await listVersionFiles(fileId)).reduce((n, f) => n + (Number(f.size) || 0), 0);
+    // At most VERSIONS_LIMIT_BYTES per project on Drive: older automatic versions go to the trash
+    // (pruning, 1A), above even then the version stays on the device.
+    const files = await listVersionFiles(fileId);
     still();
-    if (used + size > VERSIONS_LIMIT_BYTES) return mark('limit');
+    let used = files.reduce((n, f) => n + (Number(f.size) || 0), 0);
+    used -= await pruneOnDrive(uid, fileId, files, used, size, m, opts.now?.() ?? Date.now(), still);
+    if (used + size > VERSIONS_LIMIT_BYTES) return keep('limit');
     // The reserve: versions never take the room the project itself is saved to.
     const quota = await driveStorageQuota();
     still();
-    if (quota.limit !== null && quota.limit - quota.usage - size < reserveOf(quota.limit)) return mark('full');
+    if (quota.limit !== null && quota.limit - quota.usage - size < reserveOf(quota.limit)) return keep('full');
     // One window and one lane at a time make the account's folders (never two of the same).
     const folder = await oneFolderRun(uid, () => versionsFolderId(fileId, m.title, folderIds(uid, fileId)));
     still();
@@ -168,15 +268,16 @@ export async function deliverVersion(item: QueueItem, opts: VersionDeliveryOptio
     const sha = await sha256(content);
     still();
     try {
+      const marks = nameMarks(m);
       const f = await createVersionFile(
         folder,
         id,
         versionFileName(m),
-        cleanShortText(`Verze projektu ${m.title || 'Projekt'} z EZDraftu${m.name ? ` – ${m.name}` : ''}`, 300),
-        { of: fileId, vid, sha, kind: m.kind, at: String(m.at) },
+        descriptionOf(m),
+        { of: fileId, vid, sha, kind: marks.kind, at: String(m.at), st: marks.st, ...(marks.nm ? { nm: marks.nm } : {}) },
         content,
       );
-      await mark('sent', { fileId: f.id });
+      await sent(f);
       return 'sent';
     } catch (e) {
       // The generated ID taken by something else: a new one next time.
@@ -188,13 +289,113 @@ export async function deliverVersion(item: QueueItem, opts: VersionDeliveryOptio
     still();
     const why = driveLasting(e);
     // A full Drive: kept on the device, never tried in a loop (the project's own saves are told, #185).
-    if (why === 'full') return mark('full');
+    if (why === 'full') return keep('full');
     // Refused for good at any step (no permission, a limit on items, refused as invalid): kept on the device.
-    if (why === 'denied' || why === 'invalid' || why === 'limit') return mark('local');
+    if (why === 'denied' || why === 'invalid' || why === 'limit') return keep('denied');
     // An upload Drive never lets start here (no session given, a large version): not tried for ever.
-    if (e instanceof DriveUploadNotStarted && item.attempts >= 2) return mark('local');
+    if (e instanceof DriveUploadNotStarted && item.attempts >= 2) return keep('upload');
     throw e;
   }
+}
+
+/**
+ * A sent version renamed on the device: its file on Drive gets the name (2A). Its file gone there
+ * (trashed, deleted, not the account's any more): kept on the device only ('drive-gone').
+ */
+async function renameSent(key: string, copy: DriveCopy, uid: string, fileId: string, vid: string, opts: VersionDeliveryOptions, still: () => void): Promise<VersionDelivery> {
+  if (!copy.fileId || !opts.enabled()) return 'gone';
+  const m = await versionMeta(key, uid);
+  if (!m) return 'gone';
+  // Its file has this name already (another item of the same rename, or nothing renamed).
+  if (copy.sentName !== undefined && m.name === copy.sentName && m.kind === (copy.sentKind ?? copy.kind)) return 'gone';
+  try {
+    const f = await versionFileMeta(copy.fileId);
+    still();
+    const r = !f || f.trashed || f.ownedByMe !== true ? 'gone' : await sendName(f, m, fileId, vid, still);
+    if (r === 'gone') {
+      await setDriveCopy(key, { state: 'local', why: 'drive-gone', fileId: undefined, id: undefined, sentName: undefined, sentKind: undefined });
+      return 'local';
+    }
+    // Moved out of the versions folder by the user: left as it is (read only, 9A).
+    await setDriveCopy(key, { sentName: m.name, sentKind: m.kind });
+    return r === 'renamed' ? 'renamed' : 'sent';
+  } catch (e) {
+    if (e instanceof NotReady) throw e;
+    still();
+    // Refused for good: the name stays as it was on Drive (never tried in a loop).
+    if (driveLasting(e) !== null) {
+      await setDriveCopy(key, { sentName: m.name, sentKind: m.kind });
+      return 'sent';
+    }
+    throw e;
+  }
+}
+
+/**
+ * Sends the version's name and kind to its file when they differ there. Never touches a file that is
+ * not this version's (marks), nor one moved out of the project's versions folder (read only, 9A).
+ */
+async function sendName(f: DriveVersionMeta, m: VersionMeta, projFileId: string, vid: string, still: () => void): Promise<'renamed' | 'same' | 'moved' | 'gone'> {
+  const ap = f.appProperties ?? {};
+  if (f.trashed || f.ownedByMe === false || ap[VER_TAG] !== 'v' || ap.of !== projFileId || ap.vid !== vid) return 'gone';
+  const want = nameMarks(m);
+  const name = versionFileName(m);
+  if (f.name === name && ap.kind === want.kind && (ap.nm ?? null) === want.nm && ap.st === want.st) return 'same';
+  const folders = await versionFolderIds(projFileId);
+  still();
+  if (!f.parents?.some((p) => folders.includes(p))) return 'moved';
+  await patchVersionFile(f.id, { name, description: descriptionOf(m), appProperties: want });
+  return 'renamed';
+}
+
+/**
+ * Moves the project's automatic versions that pruning lets go to the Drive trash (never deleted, never
+ * emptied; at most DRIVE_PRUNE_MAX). Only the account's own files in the project's versions folder, of
+ * an automatic version not named on this device, each checked again right before (another window may
+ * prune or name it meanwhile). The bytes freed.
+ */
+async function pruneOnDrive(uid: string, projFileId: string, files: DriveVersionFile[], used: number, need: number, m: VersionMeta, now: number, still: () => void): Promise<number> {
+  const autos = files.filter((f) => f.appProperties?.kind === 'auto' && isVersionId(f.appProperties.vid) && Number.isFinite(Number(f.appProperties.at)) && Number(f.appProperties.at) > 0);
+  const plan: PruneFile[] = autos.map((f) => ({ id: f.id, at: Number(f.appProperties!.at), size: Number(f.size) || 0 }));
+  if (m.kind === 'auto') plan.push({ id: '', at: m.at, size: need });
+  const drop = drivePrunePlan(plan, used, need, now);
+  if (!drop.length) return 0;
+  const folders = await versionFolderIds(projFileId);
+  still();
+  const byId = new Map(autos.map((f) => [f.id, f]));
+  const locks = lockApiFrom(globalThis);
+  let freed = 0;
+  for (const id of drop.slice(0, DRIVE_PRUNE_MAX)) {
+    const f = byId.get(id);
+    const vid = f?.appProperties?.vid;
+    if (!f || !vid || !f.parents?.some((p) => folders.includes(p))) continue;
+    // Named on this device (kept by the user): never pruned on Drive either.
+    const own = await versionMeta(`${VER}${uid}:${vid}`, uid).catch(() => null);
+    if (own && own.kind !== 'auto') continue;
+    const one = async () => {
+      const now2 = await versionFileMeta(id);
+      still();
+      const ap = now2?.appProperties;
+      if (!now2 || now2.trashed || now2.ownedByMe !== true || ap?.[VER_TAG] !== 'v' || ap.kind !== 'auto' || ap.vid !== vid || ap.of !== projFileId) return 0;
+      if (f.version && now2.version !== f.version) return 0; // changed since listed: left for the next run
+      const after = await patchVersionFile(id, { trashed: true });
+      // Named on Drive in the very moment: back from the trash.
+      if (after.appProperties?.kind !== 'auto') {
+        await patchVersionFile(id, { trashed: false });
+        return 0;
+      }
+      return Number(now2.size) || 0;
+    };
+    try {
+      freed += await (locks ? (locks.request(`aidraft:verprune:${uid}:${id}`, {}, one) as Promise<number>) : one());
+    } catch (e) {
+      if (e instanceof NotReady) throw e;
+      // Refused for good (no permission): the rest is not tried this time; a passing failure: tried again.
+      if (driveLasting(e) !== null) break;
+      throw e;
+    }
+  }
+  return freed;
 }
 
 /** Runs of one account's folder making: one after another in this window and (Web Lock) on the device. */
