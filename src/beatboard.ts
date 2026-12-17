@@ -3047,10 +3047,7 @@ export class BeatBoard {
     if (this.readOnly || this.data.lanes.length <= 1 || !this.lane(id) || (moveTo && (moveTo === id || !this.lane(moveTo)))) return;
     this.record();
     removeLane(this.data, id, moveTo);
-    if (this.laneFilter === id) {
-      this.laneFilter = '';
-      this.renderToolbar();
-    }
+    // A filter for this lane goes with it (syncLaneFilter, on the redraw).
     this.sel = null;
     this.changed();
   }
