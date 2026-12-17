@@ -241,6 +241,9 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   // The legacy --ui-* aliases stay defined for versions.css only (#184); everything else uses the semantic layer.
   const legacy = styleFiles().filter((f) => !allowFiles.has(f) && /var\(--ui-/.test(readStyle(f)));
   eq('no legacy --ui-* alias outside tokens (and versions.css until #184)', legacy, []);
+  // The strip legend sits in the context bar, outside .sched: it needs the strip colours too (#194).
+  const strips = rules(readStyle('schedule.css')).find((r) => /--strip-int-day/.test(r.body));
+  eq('the strip legend gets the strip colours in the context bar', strips?.path[0].split(/,\s*/).includes('.sched-legend'), true);
   // One chip and one badge (#194, D-127): read from the cascade as it ends up – a later rule with the
   // same selector must not take the height, shape or frame back (as .cf-chip once did).
   const all = styleFiles().flatMap((f) => rules(readStyle(f)).filter((r) => r.path.length === 1).map((r) => ({ f, r })));
