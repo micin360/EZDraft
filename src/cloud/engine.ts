@@ -47,7 +47,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'bpos', 'btype', 'bedge', 'bscn', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', ...CONFLICT_COLLECTIONS] as const;
+const COLLECTIONS = ['beats', 'acts', 'lanes', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -126,6 +126,9 @@ export function projectEntries(p: Project): Map<string, string> {
   // Further scenes of a card (D-112): apart from the beat; only for cards that exist.
   const more = p.beatBoard.canvas?.scenes;
   if (more) for (const [id, list] of Object.entries(more)) if (ids.has(id) && list.length) e.set(`bscn/${id}`, s({ s: list }));
+  // Chronology of the story (D-119): a card's order key and label, apart from the beat; only for cards that exist.
+  const chrono = p.beatBoard.canvas?.chrono;
+  if (chrono) for (const [id, c] of Object.entries(chrono)) if (ids.has(id)) e.set(`bchr/${id}`, s(c.l ? { o: c.o, l: c.l } : { o: c.o }));
   for (const n of p.notes) e.set(`notes/${n.id}`, s(n));
   for (const [id, m] of Object.entries(marks)) e.set(`revmarks/${id}`, s(m));
   for (const [id, n] of Object.entries(p.sceneLock.numbers)) e.set(`scenenums/${id}`, s(n));
@@ -409,6 +412,7 @@ export class SyncEngine {
             type: Object.fromEntries(items<{ id: string; t?: unknown }>('btype').map((x) => [x.id, x.t])),
             links: Object.fromEntries(items<{ id: string }>('bedge').map(({ id, ...v }) => [id, v])),
             scenes: Object.fromEntries(items<{ id: string; s?: unknown }>('bscn').map((x) => [x.id, x.s])),
+            chrono: Object.fromEntries(items<{ id: string }>('bchr').map(({ id, ...v }) => [id, v])),
           },
           view: base.beatBoard.view,
         },
@@ -591,13 +595,14 @@ export class SyncEngine {
     if (!canvas?.type) keep.add('btype');
     if (!canvas?.links) keep.add('bedge');
     if (!canvas?.scenes) keep.add('bscn');
+    if (!canvas?.chrono) keep.add('bchr');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected
     // section: a missing beat is a deletion, not an unknown (#31). Only records this window has seen
     // (the shadow); a colleague's concurrent write stays.
     const goneBeats = new Set<string>();
-    if (keep.has('bpos') || keep.has('btype') || keep.has('bedge') || keep.has('bscn')) {
+    if (keep.has('bpos') || keep.has('btype') || keep.has('bedge') || keep.has('bscn') || keep.has('bchr')) {
       for (const k of this.shadowKV.keys()) if (k.startsWith('beats/') && !cur.has(k)) goneBeats.add(k.slice(6));
     }
     /** Links (as seen by this window) of a deleted beat – they go with it, also from a protected section. */
@@ -648,7 +653,7 @@ export class SyncEngine {
       for (const k of [...this.shadowKV.keys()]) {
         if (cur.has(k)) continue;
         const [col, key] = splitKey(k);
-        if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn') && goneBeats.has(key)) && !(col === 'bedge' && goneLinks.has(key))) continue;
+        if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr') && goneBeats.has(key)) && !(col === 'bedge' && goneLinks.has(key))) continue;
         this.map(col).delete(key);
         this.shadowKV.delete(k);
         // A split item goes with its references (its images: phase 2's cleanup below).
@@ -897,8 +902,8 @@ export class SyncEngine {
   }
 }
 
-/** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes). */
-export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn';
+/** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes, chronology). */
+export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr';
 
 /**
  * Applies the local change shadow -> local onto the shared text. If a collaborator edited the

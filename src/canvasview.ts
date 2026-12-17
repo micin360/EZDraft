@@ -57,6 +57,7 @@ import { askSelectLeave, dismissSelectLeave } from './settingsview';
 import { buttonName } from './btnname';
 import { sceneLabelOf } from './beatscenes';
 import { addLink, LINK_KIND_LABELS, LINK_KINDS, linkLine, removeLink, reverseLink, setLinkKind, setLinkTarget, shownLinks, timeConflict, type Box, type LinkKind } from './links';
+import { chronoRanks, hasChrono } from './chrono';
 
 /** The canvas is locked (D-090 (4)): what it says and the way out it offers. */
 export interface CanvasLockInfo {
@@ -862,6 +863,9 @@ export class CanvasView {
       return !!b && this.host.laneVisible(b.laneId);
     };
     let selFound = false;
+    // With a chronology (D-119) the warning compares the order things happen in – computed once.
+    const ranks = hasChrono(d) ? chronoRanks(d) : null;
+    const where = ranks ? 'v ději' : 'na časové ose';
     const hl = this.host.highlight();
     for (const k of shownLinks(d)) {
       if (!shown(k.from) || (k.to !== undefined && !shown(k.to))) continue;
@@ -869,7 +873,7 @@ export class CanvasView {
       const b = k.to !== undefined ? this.boxOfCard(l, k.to) : null;
       if (!a || (k.to !== undefined && !b)) continue;
       const ln = linkLine(a, b);
-      const warn = timeConflict(d, k);
+      const warn = timeConflict(d, k, ranks);
       if (k.id === this.selLink) selFound = true;
       const g = svg('g', { class: `cv-link ${k.kind}${k.to === undefined ? ' open' : ''}${warn ? ' warn' : ''}${k.id === this.selLink ? ' selected' : ''}${hl ? (hl.links.has(k.id) ? ' hl' : ' dim') : ''}`, 'data-link': k.id });
       const dAttr = `M${ln.x1} ${ln.y1}L${ln.x2} ${ln.y2}`;
@@ -885,7 +889,7 @@ export class CanvasView {
         g.append(svg('text', { x: String(mx), y: String(my + 4), class: 'cv-link-warn' }, '!'));
       }
       if (k.label) g.append(svg('text', { x: String(mx), y: String(my - (warn ? 14 : 6)), class: 'cv-link-label' }, k.label));
-      const title = svg('title', {}, `${LINK_KIND_LABELS[k.kind]}${k.label ? `: ${k.label}` : ''}${warn ? ' (na časové ose obráceně)' : ''}`);
+      const title = svg('title', {}, `${LINK_KIND_LABELS[k.kind]}${k.label ? `: ${k.label}` : ''}${warn ? ` (${where} obráceně)` : ''}`);
       g.append(title);
       out.push(g);
     }
@@ -1129,7 +1133,7 @@ export class CanvasView {
         'Tažení z úchytu vybrané kartičky na jinou kartičku = nová vazba',
         'Klepnutí na úchyt a pak na kartičku = vazba prstem',
         'Klepnutí na šipku = menu (druh, popisek, směr, smazání)',
-        'Plná šipka = příčina → následek; čárkovaná s kosočtvercem = příprava → vyplacení; „?“ = příprava bez vyplacení; „!“ = na časové ose obráceně',
+        'Plná šipka = příčina → následek; čárkovaná s kosočtvercem = příprava → vyplacení; „?“ = příprava bez vyplacení; „!“ = na časové ose (nebo v ději, když je chronologie) obráceně',
       ]),
       group('Šablony struktury', ['Struktura ▾ v liště nad plátnem: tři akty, Save the Cat, Hrdinova cesta, videohra', 'Na prázdném plátně také tlačítko „Začít ze šablony…“']),
       h('p', 'muted small', 'Táhnete-li kartičku nebo laso k okraji plochy, plátno se samo posune; během tažení posouvá plochu i kolečko.'),

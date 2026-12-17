@@ -5384,7 +5384,7 @@ eq('no network request was made', network, 0);
   eq('D-098 local: a file an older app made -> not told', told, []);
   // A save writes this app's level.
   await userEdits('Nová věta.');
-  eq('D-098: a save writes the level', [open.rev?.lv, (JSON.parse(files.get(path2)!) as Project).rev?.lv], [3, 3]);
+  eq('D-098: a save writes the level', [open.rev?.lv, (JSON.parse(files.get(path2)!) as Project).rev?.lv], [4, 4]);
   store.set({ kind: 'memory' }, 'Bez názvu');
   // The same older version found again (a merge that did not finish, a read-only window): told once.
   told.length = 0;
@@ -5486,7 +5486,7 @@ eq('no network request was made', network, 0);
   // Save as (a new local file): stamped with this app's level.
   open = JSON.parse(stamped('Uložit jako.', 3)) as Project;
   await store.createLocal('LvNovy');
-  eq('D-098: save as writes the level', [(JSON.parse(files.get(pathOf('LvNovy'))!) as Project).rev?.lv, open.rev?.lv], [3, 3]);
+  eq('D-098: save as writes the level', [(JSON.parse(files.get(pathOf('LvNovy'))!) as Project).rev?.lv, open.rev?.lv], [4, 4]);
   store.set({ kind: 'memory' }, 'Bez názvu');
   off();
 }
@@ -5504,7 +5504,7 @@ eq('no network request was made', network, 0);
   h.saveConflictCopy = async (p) => (copies.push(JSON.stringify(p)), { name: 'Nov (konflikt)', content: JSON.stringify(p) });
   /** A newer app's version: a field and an element type this app doesn't know. */
   const newerJson = (text: string, version = 9) =>
-    JSON.stringify({ ...newProject([{ id: 'n1', type: 'action', text }, { id: 'n2', type: 'novytyp' as never, text: 'Nový prvek.' }]), future: { x: 1 }, rev: { updatedAt: version, version, lv: 4, rw: 4 } });
+    JSON.stringify({ ...newProject([{ id: 'n1', type: 'action', text }, { id: 'n2', type: 'novytyp' as never, text: 'Nový prvek.' }]), future: { x: 1 }, rev: { updatedAt: version, version, lv: 5, rw: 5 } });
   const ownJson = (text: string, version = 1) => JSON.stringify({ ...projectNamed('Nov', text), rev: { updatedAt: version, version, lv: 2 } });
   const reset = () => {
     store.set({ kind: 'memory' }, 'Bez názvu');
@@ -5568,7 +5568,7 @@ eq('no network request was made', network, 0);
   store.pickFolder = realPick;
   const copy = files.get(pathOf('Nov1 (kopie)')) ?? '';
   const cp = JSON.parse(copy || '{}') as Project & { future?: unknown };
-  eq('#128 Save as: own copy, original untouched, editable', [cp.rev?.rw ?? null, cp.rev?.lv, 'future' in cp, cp.blocks?.map((b) => b.text), files.get(p1) === N1, store.newer, open.rev?.rw ?? null], [null, 3, false, ['Novější text.'], true, null, null]);
+  eq('#128 Save as: own copy, original untouched, editable', [cp.rev?.rw ?? null, cp.rev?.lv, 'future' in cp, cp.blocks?.map((b) => b.text), files.get(p1) === N1, store.newer, open.rev?.rw ?? null], [null, 4, false, ['Novější text.'], true, null, null]);
   reset();
 
   // Drive delivery: a newer app's version on Drive, as the base, or queued -> refused (the snapshot waits),
@@ -5617,7 +5617,7 @@ eq('no network request was made', network, 0);
   const seen5: [string, number | undefined][] = [];
   (s2 as unknown as { host: { newerSeen?: (k: string, rw?: number) => void } }).host.newerSeen = (k, rw) => void seen5.push([k, rw]);
   await s2.openDrive('dN5', '', undefined, load);
-  eq('#144: own work over a newer version on Drive -> the start page told, with its write level', seen5, [['drive:dN5', 4]]);
+  eq('#144: own work over a newer version on Drive -> the start page told, with its write level', seen5, [['drive:dN5', 5]]);
   eq('#128 Drive open: own unsent work over a newer version -> that work shown, read-only, still queued, base untouched', [shownD.blocks.map((b) => b.text).includes('Báze. Moje.'), s2.newer, s2.readOnly, (await outbox('dN5')).includes(mineD), (await getDoc('base:drive:uT:dN5'))?.content === base], [true, 'found', true, true, true]);
   s2.set({ kind: 'memory' }, 'x');
   await syncQueue.discard('drive-save', 'dN5');
@@ -5629,7 +5629,7 @@ eq('no network request was made', network, 0);
     { create: async () => { throw new Error('offline'); } } as never,
   );
   const failed = await sFail.saveAsDrive().then(() => 'saved', () => 'failed');
-  eq('#128 G4: Save as failed -> still read-only, the stamp unchanged', [failed, sFail.newer, shownD.rev?.rw], ['failed', 'opened', 4]);
+  eq('#128 G4: Save as failed -> still read-only, the stamp unchanged', [failed, sFail.newer, shownD.rev?.rw], ['failed', 'opened', 5]);
 
   // G4: writeLocal's other branches – a newer app's file is never written over:
   // the same text, only what this app can't read differs (nothing to merge) …
@@ -5637,7 +5637,7 @@ eq('no network request was made', network, 0);
   writeFile(p4, ownJson('Stejný text.'));
   reset();
   await openFromPath(p4);
-  const same = JSON.stringify({ ...(JSON.parse(ownJson('Stejný text.', 9)) as object), future: { x: 1 }, rev: { updatedAt: 9, version: 9, lv: 4, rw: 4 } });
+  const same = JSON.stringify({ ...(JSON.parse(ownJson('Stejný text.', 9)) as object), future: { x: 1 }, rev: { updatedAt: 9, version: 9, lv: 5, rw: 5 } });
   writeFile(p4, same);
   copies.length = 0;
   store.changed();

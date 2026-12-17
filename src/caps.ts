@@ -10,12 +10,12 @@
  * only for a change whose loss would damage the script or its structure (D-099).
  *
  * Levels: 2 = narrow conflict markers, `rev.lv` / `rev.rw` (D-098, D-099); 3 = the canvas' causal links
- * and further scenes of a card (D-111, D-112).
+ * and further scenes of a card (D-111, D-112); 4 = the story's chronology (D-119).
  */
 import { normalizeRev, type Project } from './types';
 
 /** The level of this app. */
-export const APP_LEVEL = 3;
+export const APP_LEVEL = 4;
 /** Narrow conflict markers (#112): written only when both sides are at least this level. */
 export const LV_NARROW_MARKERS = 2;
 
@@ -88,7 +88,7 @@ export function savedSince(base: Stamped, other: Stamped): boolean {
 }
 
 /** The canvas parts an older app drops when it saves (it doesn't know them) – in the order they are named. */
-export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes'] as const;
+export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono'] as const;
 export type CanvasPart = (typeof CANVAS_PARTS)[number];
 
 /**

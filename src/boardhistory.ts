@@ -10,7 +10,7 @@
  *
  * Pure logic (no DOM), testable in Node.
  */
-import type { Beat, BeatBoardData, CanvasLink, Comment, StoryAct, StoryLane } from './types';
+import type { Beat, BeatBoardData, CanvasLink, ChronoEntry, Comment, StoryAct, StoryLane } from './types';
 import { hasOwn, safeKey } from './types';
 import { stableStringify } from './cloud/engine';
 
@@ -41,6 +41,8 @@ export function boardEntries(b: BeatBoardData): Entries {
   if (links) for (const id of Object.keys(links)) e.set(`link:${id}`, stableStringify(links[id]));
   const scenes = b.canvas.scenes;
   if (scenes) for (const id of Object.keys(scenes)) if (ids.has(id)) e.set(`scn:${id}`, JSON.stringify(scenes[id]));
+  const chrono = b.canvas.chrono;
+  if (chrono) for (const id of Object.keys(chrono)) if (ids.has(id)) e.set(`chr:${id}`, stableStringify(chrono[id]));
   return e;
 }
 
@@ -115,11 +117,18 @@ export function applyEntries(b: BeatBoardData, set: Change): void {
       if (b.canvas.scenes && hasOwn(b.canvas.scenes, id)) delete b.canvas.scenes[id];
     } else if (ids.has(id)) (b.canvas.scenes ??= {})[id] = JSON.parse(v) as string[];
   }
+  for (const [id, v] of get('chr')) {
+    if (!safeKey(id)) continue;
+    if (v === undefined) {
+      // A removal never makes an unknown section known (it would then delete the shared chronology).
+      if (b.canvas.chrono && hasOwn(b.canvas.chrono, id)) delete b.canvas.chrono[id];
+    } else if (ids.has(id)) (b.canvas.chrono ??= {})[id] = JSON.parse(v) as ChronoEntry;
+  }
 }
 
-/** History entries of the canvas (positions, types, links, further scenes): frozen while it is locked (D-090 (4)). */
+/** History entries of the canvas (positions, types, links, further scenes, chronology): frozen while it is locked (D-090 (4)). */
 export function canvasKey(k: string): boolean {
-  return /^(pos|type|link|scn):/.test(k);
+  return /^(pos|type|link|scn|chr):/.test(k);
 }
 
 export interface UndoResult {
@@ -271,10 +280,10 @@ export class BoardHistory {
       if (!k.startsWith('beat:') || v !== undefined || !cur.has(k)) continue;
       const id = k.slice(5);
       const comFrom = from.get(`com:${id}`) ?? '[]';
-      const sat = [`img:${id}`, `pos:${id}`, `type:${id}`, `scn:${id}`];
+      const sat = [`img:${id}`, `pos:${id}`, `type:${id}`, `scn:${id}`, `chr:${id}`];
       if (cur.get(`com:${id}`) !== comFrom || sat.some((s) => cur.get(s) !== from.get(s))) blocked.add(id);
     }
-    const owner = (k: string) => (/^(beat|img|pos|type|scn):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
+    const owner = (k: string) => (/^(beat|img|pos|type|scn|chr):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
     for (const [k, v] of to) {
       if (k.startsWith('com:')) continue;
       if (blocked.has(owner(k))) skipped++;

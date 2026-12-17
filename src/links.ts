@@ -9,6 +9,7 @@
  */
 import type { Beat, BeatBoardData, CanvasLink } from './types';
 import { hasOwn, safeKey, uid } from './types';
+import { chronoRanks, hasChrono } from './chrono';
 
 export type LinkKind = 'cause' | 'setup';
 export const LINK_KINDS: LinkKind[] = ['cause', 'setup'];
@@ -138,12 +139,19 @@ export function looseEnds(b: BeatBoardData): ShownLink[] {
   return shownLinks(b).filter((l) => l.kind === 'setup' && l.to === undefined);
 }
 
-/** The effect / payoff starts on the timeline before its cause / setup (shown as a gentle warning only). */
-export function timeConflict(b: BeatBoardData, l: ShownLink): boolean {
+/**
+ * The effect / payoff comes before its cause / setup (shown as a gentle warning only): in the story's
+ * chronology when the project has one (D-119), else on the timeline. `ranks`: chronoRanks computed once
+ * for many links (null = no chronology).
+ */
+export function timeConflict(b: BeatBoardData, l: ShownLink, ranks?: ReadonlyMap<string, number> | null): boolean {
   if (l.to === undefined) return false;
   const f = b.beats.find((x) => x.id === l.from);
   const t = b.beats.find((x) => x.id === l.to);
-  return !!f && !!t && t.start < f.start;
+  if (!f || !t) return false;
+  // With a chronology (D-119) the order the things happen in decides, not where the script tells them.
+  const r = ranks === undefined ? (hasChrono(b) ? chronoRanks(b) : null) : ranks;
+  return r ? (r.get(t.id) ?? 0) < (r.get(f.id) ?? 0) : t.start < f.start;
 }
 
 /** Whether a shown link with these cards and kind already exists (other than `except`). */

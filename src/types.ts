@@ -161,6 +161,17 @@ export interface BeatCanvas {
    * Apart from the beat, so an app version that doesn't know them never drops them with a beat edit.
    */
   scenes?: Record<string, string[]>;
+  /**
+   * Beat id -> the card's place in the story's chronology (#167, D-119; see chrono.ts). Apart from the
+   * beat for the same reason as `scenes`.
+   */
+  chrono?: Record<string, ChronoEntry>;
+}
+
+/** A card in the chronology (D-119): `o` fractional order key, `l` optional label („Den 3 · ráno“). */
+export interface ChronoEntry {
+  o: string;
+  l?: string;
 }
 
 /**
@@ -219,7 +230,7 @@ export function emptyBoard(kind: 'film' | 'game' = 'film'): BeatBoardData {
     ],
     lanes,
     beats: [],
-    canvas: { pos: {}, type: {}, links: {}, scenes: {} },
+    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {} },
     view: { mode: 'timeline', zoom: 0 },
   };
 }
@@ -888,6 +899,14 @@ function normalizeCanvas(raw: unknown, beats: Beat[]): BeatCanvas {
     }
     out.scenes = scenes;
   }
+  if (isObj(c.chrono)) {
+    const chrono: Record<string, ChronoEntry> = {};
+    for (const k of Object.keys(c.chrono)) {
+      const v = cleanChrono(c.chrono[k]);
+      if (safeKey(k) && ids.has(k) && v) chrono[k] = v;
+    }
+    out.chrono = chrono;
+  }
   return out;
 }
 
@@ -900,6 +919,39 @@ export function cleanSceneList(v: unknown): string[] {
     if (out.size >= SCENE_LIST_MAX) break; // a huge list from a collaborator is not walked through
   }
   return [...out];
+}
+
+// ------------------------------------------------------------------ chronology (#167, D-119; see chrono.ts)
+
+/** Digits of the order keys, in their sort order (ASCII order = string comparison). */
+export const KEY_DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+/** At most this long (a key from a collaborator is validated against it, see cleanChrono). */
+export const KEY_MAX = 64;
+export const CHRONO_LABEL_MAX = 40;
+
+const KEY_RE = new RegExp(`^[${KEY_DIGITS}]{1,${KEY_MAX}}$`);
+/** A valid order key: only key digits, at most KEY_MAX, not ending with the lowest digit. */
+export const isKey = (v: unknown): v is string => typeof v === 'string' && KEY_RE.test(v) && !v.endsWith(KEY_DIGITS[0]);
+
+/** One line, at most CHRONO_LABEL_MAX characters (never half an emoji), no spaces at the ends. */
+export function cleanChronoLabel(s: string): string {
+  return Array.from(s.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim())
+    .slice(0, CHRONO_LABEL_MAX)
+    .join('')
+    .trim();
+}
+
+/** A stored entry, validated (null = broken: left out of the local copy only, D-021). */
+export function cleanChrono(v: unknown): ChronoEntry | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const { o, l } = v as { o?: unknown; l?: unknown };
+  if (!isKey(o)) return null;
+  const out: ChronoEntry = { o };
+  if (typeof l === 'string') {
+    const c = cleanChronoLabel(l);
+    if (c) out.l = c;
+  }
+  return out;
 }
 
 /** At most this many further scenes per card (D-112). */

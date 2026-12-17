@@ -62,6 +62,11 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
 };
 /** Whole collections that are positions / derived data – never reported (local). */
 const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge', 'bscn']); // bedge: causal links (D-111), a concurrent edit of one link is merged silently
+/**
+ * Collections merged field by field, every field silently (local wins only where both sides changed it):
+ * the chronology (D-119) – one side's first ordering must not drop the other side's label.
+ */
+const SILENT_FIELD_COLS = new Set(['bchr']);
 /** Whole collections whose items are one value (scene numbers, card types) – never merged in parts. */
 const VALUE_COLS = new Set(['scenenums', 'btype']);
 
@@ -92,6 +97,7 @@ export interface Candidate {
 function fieldKind(ctx: JsonCtx | undefined, key: string, v: unknown): FieldKind {
   if (!ctx) return typeof v === 'string' ? 'short' : 'value';
   if (SILENT_COLS.has(ctx.col)) return 'silent';
+  if (SILENT_FIELD_COLS.has(ctx.col)) return ctx.path ? 'silent' : 'value';
   if (VALUE_COLS.has(ctx.col)) return 'value';
   const k = FIELDS[ctx.scope]?.[key];
   if (k) return k;
@@ -129,6 +135,8 @@ export function mergeJson(base: unknown, local: unknown, remote: unknown, key = 
     const place = { col: ctx.col, item: ctx.item, field: ctx.path || key };
     if (ctx.check(kind, place, kept, other) === 'report') ctx.out.push({ kind, place, kept, other });
   };
+  // A whole record of a field-by-field silent collection that is not an object on both sides: the local one.
+  if (ctx && SILENT_FIELD_COLS.has(ctx.col) && !ctx.path && !(isObj(local) && isObj(remote))) return local;
   const fk = fieldKind(ctx, key, local);
   if (fk === 'silent') return local;
   if (typeof local === 'string' && typeof remote === 'string') {
@@ -443,7 +451,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const merged = a.read(local);
   // A canvas part neither side knows (both saved by a version without the canvas) stays unknown: the
   // merge never turns it into a known but possibly incomplete one (D-090 (5), #31).
-  for (const part of ['pos', 'type', 'links', 'scenes'] as const) {
+  for (const part of ['pos', 'type', 'links', 'scenes', 'chrono'] as const) {
     if (!local.beatBoard.canvas?.[part] && !remote.beatBoard.canvas?.[part]) delete merged.beatBoard.canvas[part];
   }
   a.doc.destroy();

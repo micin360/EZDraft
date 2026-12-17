@@ -393,17 +393,21 @@ eq('script: junk elements ignored', r.blocks.map((b) => b.id), ['s1', 'a1', 'c1'
   const empty = new SyncEngine();
   empty.seed(newProject([B('s1', 'scene', 'INT. A - DEN')]));
   const re = empty.read(newProject());
-  eq('read() of a document without canvas entries returns known, empty sections', re.beatBoard.canvas, { pos: {}, type: {}, links: {}, scenes: {} });
+  eq('read() of a document without canvas entries returns known, empty sections', re.beatBoard.canvas, { pos: {}, type: {}, links: {}, scenes: {}, chrono: {} });
   e.doc.transact(() => {
     e.doc.getMap('bpos').set('y', '{"x":"a","y":1}');
     e.doc.getMap('bpos').set('ghost', '{"x":1,"y":1}');
     e.doc.getMap('bpos').set('__proto__', '{"x":1,"y":1}');
     e.doc.getMap('btype').set('y', '{rozbité');
     e.doc.getMap('bpos').set('x', '{"x":5000000,"y":0}');
+    e.doc.getMap('bchr').set('x', '{"o":"V","l":"Noc"}');
+    e.doc.getMap('bchr').set('y', '{"o":"a0"}');
+    e.doc.getMap('bchr').set('ghost', '{"o":"V"}');
+    e.doc.getMap('bchr').set('__proto__', '{"o":"V"}');
   });
   const before = dump(e);
   const r = e.read(p);
-  eq('broken / orphan / prototype / out-of-range entries: skipped or clamped locally', r.beatBoard.canvas, { pos: { x: { x: 1000000, y: 0 } }, type: { x: 'turn' }, links: {}, scenes: {} });
+  eq('broken / orphan / prototype / out-of-range entries: skipped or clamped locally', r.beatBoard.canvas, { pos: { x: { x: 1000000, y: 0 } }, type: { x: 'turn' }, links: {}, scenes: {}, chrono: { x: { o: 'V', l: 'Noc' } } });
   eq('pushing the read project writes nothing; the entries stay byte-identical', [updatesDuring(e, () => e.pushData(r)), dump(e) === before], [0, true]);
   r.beatBoard.beats[0].text = 'změna';
   e.pushData(r);
