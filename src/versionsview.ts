@@ -48,7 +48,8 @@ export interface VersionsHost {
   online(): boolean;
   /** Shows an element of the current script (the dialog closes). */
   goTo(blockId: string): void;
-  prompt(title: string, label: string, value: string): Promise<string | null>;
+  /** `ok` = the confirm button's word for this action (Uložit, Přejmenovat, Ponechat). */
+  prompt(title: string, label: string, value: string, ok: string): Promise<string | null>;
   confirm(message: string, ok: string): Promise<boolean>;
 }
 
@@ -565,7 +566,7 @@ export class VersionsDialog {
   }
 
   private async saveNamed() {
-    const raw = await this.host.prompt('Uložit verzi', 'Název verze (např. Druhý draft)', '');
+    const raw = await this.host.prompt('Uložit verzi', 'Název verze (např. Druhý draft)', '', 'Uložit');
     if (raw === null) return;
     const name = cleanShortText(raw, NAME_MAX);
     if (!name) return this.say('Verze potřebuje název.');
@@ -688,7 +689,7 @@ export class VersionsDialog {
   }
 
   private async rename(v: VersionEntry) {
-    const raw = await this.host.prompt(v.kind === 'auto' ? 'Ponechat verzi' : 'Přejmenovat verzi', 'Název verze', v.name);
+    const raw = await this.host.prompt(v.kind === 'auto' ? 'Ponechat verzi' : 'Přejmenovat verzi', 'Název verze', v.name, v.kind === 'auto' ? 'Ponechat' : 'Přejmenovat');
     if (raw === null) return;
     const name = cleanShortText(raw, NAME_MAX);
     if (!name) return this.say('Verze potřebuje název.');

@@ -42,6 +42,8 @@ const json = (blocks: B[]) => JSON.stringify({ format: 'aidraft', blocks });
 const stats = { pages: 1, scenes: 2, words: 4 };
 
 let prompts: (string | null)[] = [];
+/** The confirm button's word of each prompt asked (title → ok). */
+const promptOk: string[] = [];
 /** A slow read (a big project): resolves when the test says so. */
 let gate: Promise<void> | null = null;
 let confirms: boolean[] = [];
@@ -99,7 +101,10 @@ const dlg = new VersionsDialog({
     return deleteVersion(v.key, v.updatedAt, null);
   },
   goTo: (id) => jumped.push(id),
-  prompt: async () => prompts.shift() ?? null,
+  prompt: async (title, _label, _value, ok) => {
+    promptOk.push(`${title} → ${ok}`);
+    return prompts.shift() ?? null;
+  },
   confirm: async (m) => {
     confirmText = m;
     return confirms.shift() ?? false;
@@ -189,6 +194,7 @@ await nameVersion(target.key, target.updatedAt, 'Jinde', null);
 prompts = ['Nové'];
 btn('Přejmenovat…')!.click();
 await settle(30);
+eq('the confirm button names the action (not always „Přejmenovat“)', promptOk, ['Uložit verzi → Uložit', 'Uložit verzi → Uložit', 'Uložit verzi → Uložit', 'Ponechat verzi → Ponechat', 'Přejmenovat verzi → Přejmenovat']);
 eq('stale: told, list reloaded', [status()?.startsWith('Verze se mezitím změnila'), $$('.ver-name').map((n) => n.textContent).includes('Jinde')], [true, true]);
 
 // ---- a slow comparison is not shown under another version chosen meanwhile
