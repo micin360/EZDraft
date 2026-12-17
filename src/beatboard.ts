@@ -30,6 +30,7 @@ import { characterLayer, characters, densityLayer, paceLayer, summary, type Heat
 import { actPaces, beatPace, offCardsOfAct, pagesOf, paceIndex, paceOff, paceText, runsOver, scriptTimes, signedMin, type BeatPace, type PaceIndex, type ScriptTimes } from './pacing';
 import { addMoreScene, cardsForScenes, charactersOfBeat, coverage, dimReason, highlightSet, type Highlight, type HighlightSet, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
 import { addLink, chainOf, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
+import { clipGraphemes, graphemeCount, stripInvisible, UNITS_PER_CHAR } from './shorttext';
 import { chronoJumps, chronoLabel, chronoOrder, clearChrono, dropInChrono, hasChrono, JUMP_TEXT, moveInChrono, setChronoLabel, stepInChrono, CHRONO_LABEL_MAX, type ChronoJump } from './chrono';
 import {
   actIndexAt,
@@ -108,6 +109,23 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
   if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text;
   return e;
+}
+
+/**
+ * At most `max` characters as the user sees them (D-120: an emoji is one, not two or eleven UTF-16 units
+ * as with maxLength); `maxLength` only stops an endless paste.
+ */
+function limitChars(f: HTMLInputElement, max: number) {
+  f.maxLength = max * UNITS_PER_CHAR;
+  // Registered first: the field's own listeners see the clipped value.
+  // Invisible characters are not counted (they are not stored): over the limit, they go from the field too.
+  const clip = () => {
+    const v = stripInvisible(f.value);
+    if (graphemeCount(v) > max) f.value = clipGraphemes(v, max);
+  };
+  // Never in the middle of an IME composition (it would break it): clipped when it ends.
+  f.addEventListener('input', (e) => !(e as InputEvent).isComposing && clip());
+  f.addEventListener('compositionend', clip);
 }
 
 function btn(cls: string, text: string, label?: string): HTMLButtonElement {
@@ -2121,7 +2139,7 @@ export class BeatBoard {
     };
     const parts: HTMLElement[] = [close, h('h3', '', CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)])];
     parts.push(this.typeRow([beatId]));
-    parts.push(this.field('Název', this.textInput(b.title, (v) => live((x) => (x.title = v)), false, 'bb-title-input')));
+    parts.push(this.field('Název', this.textInput(b.title, (v) => live((x) => (x.title = stripInvisible(v))), false, 'bb-title-input')));
     parts.push(this.field('Popis', this.textInput(b.text, (v) => live((x) => (x.text = v)), true)));
 
     const lane = h('select', 'bb-field');
@@ -2362,7 +2380,7 @@ export class BeatBoard {
     }
     const inp = h('input', 'bb-field bb-chrono-label');
     inp.value = chronoLabel(this.data, beatId);
-    inp.maxLength = CHRONO_LABEL_MAX;
+    limitChars(inp, CHRONO_LABEL_MAX);
     inp.placeholder = 'např. o 10 let dříve';
     inp.disabled = ro || locked;
     let recorded = false;
@@ -2702,7 +2720,7 @@ export class BeatBoard {
         } else li.append(h('span', 'bb-link-open', 'zatím bez vyplacení'));
         const label = h('input', 'bb-field bb-link-label');
         label.value = l.label;
-        label.maxLength = LINK_LABEL_MAX;
+        limitChars(label, LINK_LABEL_MAX);
         label.placeholder = 'Popisek';
         label.setAttribute('aria-label', `Popisek vazby ${name(target) || 'bez vyplacení'}`);
         label.disabled = ro || locked;
@@ -2785,7 +2803,7 @@ export class BeatBoard {
           a.name,
           (v) => {
             const x = this.data.acts[at()];
-            if (x) x.name = v;
+            if (x) x.name = stripInvisible(v);
           },
           false,
           'bb-title-input',
@@ -2878,7 +2896,7 @@ export class BeatBoard {
           l.name,
           (v) => {
             const x = live();
-            if (x) x.name = v;
+            if (x) x.name = stripInvisible(v);
           },
           false,
           'bb-title-input',

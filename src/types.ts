@@ -1,3 +1,5 @@
+import { cleanShortText } from './shorttext';
+
 export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition';
 
 /** Order used for Ctrl/Cmd + 1…6. */
@@ -927,18 +929,18 @@ export function cleanSceneList(v: unknown): string[] {
 export const KEY_DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
 /** At most this long (a key from a collaborator is validated against it, see cleanChrono). */
 export const KEY_MAX = 64;
+/** Longest label of a card in the chronology (characters as the user sees them, D-120). */
 export const CHRONO_LABEL_MAX = 40;
+/** Longest label of a link (characters as the user sees them, D-120). */
+export const LINK_LABEL_MAX = 60;
 
 const KEY_RE = new RegExp(`^[${KEY_DIGITS}]{1,${KEY_MAX}}$`);
 /** A valid order key: only key digits, at most KEY_MAX, not ending with the lowest digit. */
 export const isKey = (v: unknown): v is string => typeof v === 'string' && KEY_RE.test(v) && !v.endsWith(KEY_DIGITS[0]);
 
-/** One line, at most CHRONO_LABEL_MAX characters (never half an emoji), no spaces at the ends. */
+/** One line, at most CHRONO_LABEL_MAX characters as the user sees them, no invisible characters (D-120). */
 export function cleanChronoLabel(s: string): string {
-  return Array.from(s.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim())
-    .slice(0, CHRONO_LABEL_MAX)
-    .join('')
-    .trim();
+  return cleanShortText(s, CHRONO_LABEL_MAX);
 }
 
 /** A stored entry, validated (null = broken: left out of the local copy only, D-021). */
@@ -959,7 +961,7 @@ export const SCENE_LIST_MAX = 50;
 
 /**
  * A valid causal link or null: both cards exist (an open setup has no `t`), no link to itself, a
- * well-formed kind ('cause' is the default and not stored), a label of at most 60 characters.
+ * well-formed kind ('cause' is the default and not stored), a label of at most LINK_LABEL_MAX characters.
  */
 export function cleanLink(v: unknown, ids: ReadonlySet<string>): CanvasLink | null {
   if (!isObj(v)) return null;
@@ -975,8 +977,8 @@ export function cleanLink(v: unknown, ids: ReadonlySet<string>): CanvasLink | nu
     out.t = t;
   }
   if (k !== undefined && k !== 'cause') out.k = k;
-  // As cleanLabel (links.ts): one line, 60 characters (never half an emoji), no spaces at the ends.
-  const label = typeof l === 'string' ? Array.from(l.replace(/\s+/g, ' ').trim()).slice(0, 60).join('').trim() : '';
+  // As cleanLabel (links.ts): one line, LINK_LABEL_MAX characters, no invisible characters (D-120).
+  const label = typeof l === 'string' ? cleanShortText(l, LINK_LABEL_MAX) : '';
   if (label) out.l = label;
   return out;
 }

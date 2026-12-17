@@ -8,14 +8,14 @@
  * deleted on its behalf; the commands below create it only when the user adds a link.
  */
 import type { Beat, BeatBoardData, CanvasLink } from './types';
-import { hasOwn, safeKey, uid } from './types';
+import { hasOwn, LINK_LABEL_MAX, safeKey, uid } from './types';
+import { cleanShortText } from './shorttext';
 import { chronoRanks, hasChrono } from './chrono';
 
 export type LinkKind = 'cause' | 'setup';
 export const LINK_KINDS: LinkKind[] = ['cause', 'setup'];
 export const LINK_KIND_LABELS: Record<LinkKind, string> = { cause: 'Příčina → následek', setup: 'Příprava → vyplacení' };
-/** Longest label of a link (characters). */
-export const LINK_LABEL_MAX = 60;
+export { LINK_LABEL_MAX } from './types';
 
 /** A link as shown: validated, with its id and a known kind. */
 export interface ShownLink {
@@ -191,9 +191,12 @@ export function addLink(b: BeatBoardData, from: string, to: string | undefined, 
   return id;
 }
 
-/** One line, at most LINK_LABEL_MAX characters (never half an emoji), no spaces at the ends – the same as validation (cleanLink). */
+/**
+ * One line, at most LINK_LABEL_MAX characters as the user sees them, no invisible characters (D-120) –
+ * the same as validation (cleanLink).
+ */
 export function cleanLabel(s: string): string {
-  return Array.from(s.replace(/\s+/g, ' ').trim()).slice(0, LINK_LABEL_MAX).join('').trim();
+  return cleanShortText(s, LINK_LABEL_MAX);
 }
 
 /** Changes a link; refused when it is gone or the change would make it a second copy of a shown link. */

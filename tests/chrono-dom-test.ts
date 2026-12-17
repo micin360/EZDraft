@@ -105,7 +105,13 @@ ins().querySelector<HTMLButtonElement>('.bb-chrono-down')!.click();
 await settle();
 eq('↓ Později: one place later, the focus stays on it, told', [order(), focused(), live()], [['A', 'B', 'N'], 'button.btn.small-btn.bb-chrono-down "\u2193\uFE0E Později"', 'V ději: 2. z 3']);
 const label = ins().querySelector<HTMLInputElement>('.bb-chrono-label')!;
-eq('label: limited to 40', label.maxLength, 40);
+// #172, D-120: 40 characters as the user sees them (an emoji family is one), maxLength only a size cap.
+eq('label: maxLength is only the size cap (40 × 10 units)', label.maxLength, 400);
+label.focus();
+label.value = '👨\u200D👩\u200D👧'.repeat(45);
+label.dispatchEvent(new Event('input', { bubbles: true }));
+eq('label: 45 family emoji typed – the field keeps 40 whole ones', label.value, '👨\u200D👩\u200D👧'.repeat(40));
+await settle();
 label.focus();
 label.value = 'o  10 let dříve ';
 label.dispatchEvent(new Event('input', { bubbles: true }));

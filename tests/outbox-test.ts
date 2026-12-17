@@ -616,5 +616,54 @@ let accountNow = false;
   setCurrentAccount('u1');
 }
 
+// #172: a wake-up (here flushSoon – the project finished opening) that comes WHILE the target is being
+// delivered finds it busy; the delivery then ends NotReady. It is tried again at once, not after the 5 s.
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let ready = false;
+  let calls = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const got: string[] = [];
+  q.register('drive-save', async (items) => {
+    if (items[0].key !== 'wake1') throw new NotReady('jiný test');
+    calls++;
+    // The first delivery: the project is still opening (it finishes while this one runs).
+    if (calls === 1) {
+      await gate;
+      throw new NotReady('Projekt se právě otevírá.');
+    }
+    if (!ready) throw new NotReady('Projekt se právě otevírá.');
+    got.push(items[0].payload as string);
+  });
+  await wait(600); // the constructor's first pass is over
+  await db.sync_queue.add({ kind: 'drive-save', key: 'wake1', payload: 'w', timestamp: Date.now(), attempts: 0, uid: 'u1' });
+  q.flushSoon();
+  eq('#172 the delivery has started', await until(() => calls === 1), true);
+  ready = true;
+  q.flushSoon(); // while it is being delivered
+  await wait(20);
+  const t0 = Date.now();
+  release();
+  const done = await until(() => got.length === 1, 4_000);
+  eq('#172 a wake-up during a delivery that ends NotReady: delivered at once, not after 5 s', [done, Date.now() - t0 < 1_500, calls], [true, true, 2]);
+  eq('… and removed from the queue', await db.sync_queue.where('key').equals('wake1').count(), 0);
+  // Without a wake-up during the delivery it still waits (no busy loop, #168).
+  let calls2 = 0;
+  q.register('drive-save', async (items) => {
+    if (items[0].key !== 'wake2') throw new NotReady('jiný test');
+    calls2++;
+    throw new NotReady('Uložení jiného účtu');
+  });
+  await wait(50);
+  await db.sync_queue.add({ kind: 'drive-save', key: 'wake2', payload: 'w', timestamp: Date.now(), attempts: 0, uid: 'u1' });
+  q.flushSoon();
+  await until(() => calls2 >= 1);
+  await wait(400);
+  eq('#172 NotReady with no wake-up meanwhile: not retried at once', calls2, 1);
+  await db.sync_queue.where('key').equals('wake2').delete();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -9,6 +9,7 @@ import { BIBLE_CATEGORIES, BIBLE_LABELS, link, linkAllDetected, newEntity, remov
 import { pickImages } from './images';
 import { enableSortable } from './sortable';
 import { formatNumber, parseAmount } from './budget';
+import { stripInvisible } from './shorttext';
 
 /** Person silhouette for the "use as avatar" button (static markup). */
 const AVATAR_ICON =
@@ -216,7 +217,8 @@ export class BibleView {
     const o = this.orig;
     const e = this.entityOf(d);
     if (!d || !o || !e || !this.isDirty()) return;
-    const name = d.name.trim();
+    // No bidirectional controls or zero-width characters in a name (D-120).
+    const name = stripInvisible(d.name).trim();
     if (!name) {
       void notify('Jméno nesmí být prázdné.');
       this.detailEl.querySelector<HTMLInputElement>('input[name="name"]')?.focus();
@@ -232,7 +234,7 @@ export class BibleView {
     if (!sameField(d, o, 'category')) e.category = d.category.trim();
     if (!sameField(d, o, 'description')) e.description = d.description;
     if (!sameField(d, o, 'aliases'))
-      e.aliases = [...new Set(d.aliases.split(',').map((x) => x.trim()).filter(Boolean))];
+      e.aliases = [...new Set(d.aliases.split(',').map((x) => stripInvisible(x).trim()).filter(Boolean))];
     if (!sameField(d, o, 'images')) e.images = [...d.images];
     if (!sameField(d, o, 'dayRate')) {
       if (rate > 0) e.dayRate = rate;
