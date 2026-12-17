@@ -14,7 +14,7 @@
  * (merge3, CRDT) instead of one silently overwriting the other.
  */
 import { MergeConflict, normalizeConflicts, normalizeProject, Project } from './types';
-import { isTauri, notify } from './fileio';
+import { confirmPathSize, isTauri, notify } from './fileio';
 import {
   createDriveProject,
   type CreateReuse,
@@ -3350,10 +3350,13 @@ export class ProjectStore {
 
   /** Opens a project file from disk; returns its raw content and sets the location. */
   /** Reads a local file; binds to it only while `still()` holds (F8: a newer opening wins). */
-  async openLocal(path: string, still?: () => boolean, accept?: (content: string) => boolean): Promise<string> {
+  async openLocal(path: string, still?: () => boolean, accept?: (content: string) => boolean, sized = false): Promise<string> {
     const { readTextFile } = await import('@tauri-apps/plugin-fs');
     const { dirname, basename } = await import('@tauri-apps/api/path');
     const file = await basename(path);
+    // Above 200 MB only when the user confirms (#219, D-131): declined = nothing read, nothing bound.
+    // `sized`: confirmed by the caller already (before the open project was left).
+    if (!sized) await confirmPathSize(path);
     if (!opensAsProjectFile(file)) return readTextFile(path);
     const dir = await dirname(path);
     const read = async () => {

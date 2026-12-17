@@ -2,7 +2,7 @@
 import './offline-setup';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ANCHOR_MS, armDownload, blobFor, downloadNow, REVOKE_MS, revokeLater, safeFileName, sizeLabel, withExtension } from '../src/fileio';
+import { ANCHOR_MS, armDownload, blobFor, confirmOpenSize, downloadNow, LargeFileDeclined, LOCAL_OPEN_MAX, openScript, REVOKE_MS, revokeLater, safeFileName, sizeLabel, withExtension } from '../src/fileio';
 import { checkImageDataUrl, imageBlob, MAX_IMAGE_BYTES, sniffImage } from '../src/imagedata';
 
 let fails = 0;
@@ -149,6 +149,54 @@ eq('blob types by extension', [blobFor('a.json', '{}').type, blobFor('a.csv', ''
   const names = cap.permissions.filter((p): p is string => typeof p === 'string');
   eq('binary files can be written (image download, #35)', names.includes('fs:allow-write-file'), true);
   eq('no broader fs permissions than needed', names.filter((n) => /^fs:allow-(write|open|remove|truncate|copy-file|create|write-text-file-stream)$/.test(n)), []);
+}
+
+{
+  // #219: a local file above 200 MB is read only when the user confirms (browser: window.confirm)
+  const w = globalThis as unknown as { confirm: (m: string) => boolean };
+  const confirm0 = w.confirm;
+  const asked: string[] = [];
+  let answer = false;
+  w.confirm = (m) => (asked.push(m), answer);
+  await confirmOpenSize('maly.json', LOCAL_OPEN_MAX);
+  eq('#219 exactly 200 MB: not asked', asked.length, 0);
+  const no = await confirmOpenSize('velky.json', 250 * 1024 * 1024).then(() => null, (e) => e);
+  eq('#219 above, declined: LargeFileDeclined with the name; asked with the name and its size', [no instanceof LargeFileDeclined, (no as LargeFileDeclined | null)?.fileName, /velky\.json/.test(asked[0] ?? ''), /má 250 MB/.test(asked[0] ?? '')], [true, 'velky.json', true, true]);
+  answer = true;
+  eq('#219 above, confirmed: goes on', await confirmOpenSize('velky.json', LOCAL_OPEN_MAX + 1).then(() => 'ok', () => 'no'), 'ok');
+  w.confirm = () => {
+    throw new Error('dialog selhal');
+  };
+  eq('#219 the dialog failing: not confirmed', (await confirmOpenSize('velky.json', LOCAL_OPEN_MAX + 1).then(() => null, (e) => e)) instanceof LargeFileDeclined, true);
+  // The browser's file picker: the size checked before the file is read
+  let reads = 0;
+  const pick = async (size: number, ok: boolean) => {
+    w.confirm = () => ok;
+    const g = globalThis as unknown as { document?: unknown };
+    const doc0 = g.document;
+    // A file input that picks one file at once (no DOM here).
+    g.document = {
+      createElement: () => {
+        let on: (() => void) | null = null;
+        return {
+          files: [{ name: 'obri.json', size, text: async () => (reads++, '{"blocks":[]}') }],
+          addEventListener: (_: string, f: () => void) => void (on = f),
+          click: () => on?.(),
+        };
+      },
+    };
+    try {
+      return await openScript().then((f) => f?.content ?? null, (e) => e);
+    } finally {
+      g.document = doc0;
+    }
+  };
+  reads = 0;
+  const declined = await pick(LOCAL_OPEN_MAX + 1, false);
+  eq('#219 picker: above 200 MB, declined -> LargeFileDeclined, never read', [declined instanceof LargeFileDeclined, reads], [true, 0]);
+  eq('#219 picker: above 200 MB, confirmed -> read', [await pick(LOCAL_OPEN_MAX + 1, true), reads], ['{"blocks":[]}', 1]);
+  eq('#219 picker: small -> read without asking', await pick(10, false), '{"blocks":[]}');
+  w.confirm = confirm0;
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
