@@ -9,6 +9,7 @@ import { BIBLE_LABELS, detectInScene, findByName, isLinked, link, linkAllDetecte
 import { avatar } from './bibleview';
 import { notify } from './fileio';
 import { stripInvisible } from './shorttext';
+import { reveal } from './navigate';
 
 export interface BreakdownHost {
   project(): Project;
@@ -62,7 +63,7 @@ export class SceneBreakdown {
     const scene = this.host.scenes()[this.host.currentScene()];
     const b = this.host.project().bible;
     const key = scene
-      ? JSON.stringify([scene.id, scene.heading, scene.characters, scene.color, this.host.project().plotLines.find((l) => l.id === scene.color) ?? null, b.links.filter((l) => l.sceneId === scene.id).map((l) => l.entityId), b.entities.map((e) => [e.id, e.name, e.aliases, e.images[0]?.length ?? 0])])
+      ? JSON.stringify([scene.id, scene.heading, scene.characters, scene.color, this.host.project().plotLines.find((l) => l.id === scene.color) ?? null, b.links.filter((l) => l.sceneId === scene.id).map((l) => l.entityId), b.entities.map((e) => [e.id, e.name, e.aliases, e.images[0]?.length ?? 0]), sceneDays(this.host.project(), scene.id).map((d) => [d.id, d.n, d.date])])
       : 'none';
     if (!force && key === this.lastKey) return;
     this.lastKey = key;
@@ -93,6 +94,8 @@ export class SceneBreakdown {
       title.append(tag);
     }
     const body = h('div', 'bd-body');
+    const days = sceneDays(this.host.project(), scene.id);
+    if (days.length) body.append(this.daysRow(scene.label, days));
     for (const kind of BIBLE_KINDS) body.append(this.section(scene, kind));
 
     if (!this.host.readOnly()) {
@@ -107,6 +110,23 @@ export class SceneBreakdown {
       body.append(all);
     }
     p.replaceChildren(head, title, body);
+  }
+
+  /** The shooting days the scene is planned on – each leads to the day in Natáčení (D-129). */
+  private daysRow(label: string, days: SceneDay[]): HTMLElement {
+    const row = h('p', 'bd-days');
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', `Natáčecí dny scény ${label}`);
+    row.append('Natáčení: ');
+    days.forEach((d, i) => {
+      if (i) row.append(', ');
+      const b = btn('stats-link', `Den ${d.n}${d.date ? ` (${shortDate(d.date)})` : ''}`);
+      b.title = `Ukázat den ${d.n} se scénou ${label} v Natáčení`;
+      b.setAttribute('aria-label', `Den ${d.n}${d.date ? `, ${longDate(d.date)}` : ''} – ukázat v Natáčení`);
+      b.addEventListener('click', () => reveal({ kind: 'day', id: d.id }, 'schedule'));
+      row.append(b);
+    });
+    return row;
   }
 
   private section(scene: SceneInfo, kind: BibleKind): HTMLElement {
@@ -205,4 +225,30 @@ export class SceneBreakdown {
     }
     return sec;
   }
+}
+
+interface SceneDay {
+  id: string;
+  /** 1-based number of the day in the schedule. */
+  n: number;
+  date: string;
+}
+
+/** Shooting days that contain a strip of the scene, in schedule order. */
+export function sceneDays(p: Project, sceneId: string): SceneDay[] {
+  const out: SceneDay[] = [];
+  p.schedule.days.forEach((d, i) => {
+    if (d.items.some((it) => it.sceneId === sceneId)) out.push({ id: d.id, n: i + 1, date: d.date });
+  });
+  return out;
+}
+
+function longDate(iso: string): string {
+  const d = new Date(iso + 'T12:00:00');
+  return isNaN(+d) ? iso : d.toLocaleDateString('cs-CZ', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+function shortDate(iso: string): string {
+  const d = new Date(iso + 'T12:00:00');
+  return isNaN(+d) ? iso : d.toLocaleDateString('cs-CZ', { day: 'numeric', month: 'numeric' });
 }

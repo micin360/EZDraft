@@ -23,6 +23,7 @@ const { addDay, moveStrip } = await import('../src/schedule');
 const { BudgetView } = await import('../src/budgetview');
 const { newEntity } = await import('../src/bible');
 const { setRevealer } = await import('../src/navigate');
+const { SceneBreakdown } = await import('../src/breakdown');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -195,5 +196,44 @@ const scenes = getScenes(blocks);
 }
 
 await settle();
+// Rozpis scény: the days the scene is planned on lead to that day in the Natáčení (D-129).
+{
+  const project = newProject(blocks);
+  const panel = document.createElement('div');
+  document.body.append(panel);
+  let cur = 1;
+  const bd = new SceneBreakdown(panel, { project: () => project, scenes: () => scenes, currentScene: () => cur, change: () => {}, openInBible: () => {}, showPanel: () => {}, readOnly: () => true });
+  const went: unknown[] = [];
+  setRevealer((t, place) => went.push([t, place]));
+  bd.open(true);
+  bd.refresh(); // settles its key – a later plan change alone must re-render
+  eq('breakdown: an unplanned scene – no days row', panel.querySelector('.bd-days'), null);
+  const [d1, d2, d3] = [addDay(project.schedule), addDay(project.schedule), addDay(project.schedule)];
+  d2.date = '2026-03-05';
+  moveStrip(project.schedule, 's2', d3.id, 0);
+  moveStrip(project.schedule, 's1', d1.id, 0);
+  d2.items.push({ ...d3.items[0], id: 'split' }); // a scene shot over two days
+  bd.refresh();
+  const links = () => [...panel.querySelectorAll<HTMLButtonElement>('.bd-days button')];
+  eq('breakdown: the days of the scene, in plan order, refreshed on a plan change', links().map((b) => b.textContent), ['Den 2 (5. 3.)', 'Den 3']);
+  links()[1].click();
+  eq('breakdown: a day leads to that day in the Natáčení', went, [[{ kind: 'day', id: d3.id }, 'schedule']]);
+  eq('breakdown: the button names the whole date', links()[0].getAttribute('aria-label'), 'Den 2, 5. března 2026 – ukázat v Natáčení');
+  d3.date = '2026-03-09';
+  bd.refresh();
+  eq('breakdown: a changed date alone re-renders', links().map((b) => b.textContent), ['Den 2 (5. 3.)', 'Den 3 (9. 3.)']);
+  project.schedule.days.splice(1, 1); // day 2 removed – day 3 becomes day 2
+  bd.refresh();
+  eq('breakdown: a removed day – the rest renumbered', links().map((b) => b.textContent), ['Den 2 (9. 3.)']);
+  links()[0].click();
+  eq('breakdown: the first button too', went[1], [{ kind: 'day', id: d3.id }, 'schedule']);
+  cur = 0;
+  bd.refresh();
+  eq('breakdown: another scene – its own day', links().map((b) => b.textContent), ['Den 1']);
+  eq('breakdown: nothing in the project changed by showing or clicking', [project.schedule.days.length, d1.items.length, d3.items.length], [2, 1, 1]);
+  setRevealer(null);
+  panel.remove();
+}
+
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 if (fails) process.exitCode = 1;
