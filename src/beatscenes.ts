@@ -10,6 +10,7 @@ import type { Beat, BeatBoardData } from './types';
 import { hasOwn, safeKey, SCENE_LIST_MAX } from './types';
 import type { SceneInfo } from './scenes';
 import { cardTypeOf, sortBeats } from './story';
+import { chainOf, shownLinks } from './links';
 
 /** Every scene of a card: the main one first, then the further ones (no repeats). */
 export function scenesOfBeat(b: BeatBoardData, beat: Beat): string[] {
@@ -99,6 +100,61 @@ export function coverage(b: BeatBoardData, scenes: SceneInfo[]): { cards: Beat[]
     ),
     scenes: scenes.filter((s) => !covered.has(s.id)),
   };
+}
+
+/**
+ * Characters who speak in a card's scenes that exist (#165), most of its scenes first, then
+ * alphabetically. A card without an existing scene knows no characters.
+ */
+export function charactersOfBeat(b: BeatBoardData, beat: Beat, scenes: readonly SceneInfo[]): string[] {
+  const byId = new Map(scenes.map((s) => [s.id, s]));
+  const n = new Map<string, number>();
+  for (const id of scenesOfBeat(b, beat)) for (const c of byId.get(id)?.characters ?? []) n.set(c, (n.get(c) ?? 0) + 1);
+  return [...n.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0], 'cs')).map(([c]) => c);
+}
+
+/** Ids of the cards in whose existing scenes a character speaks (#165). */
+export function beatsWithCharacter(b: BeatBoardData, scenes: readonly SceneInfo[], name: string): Set<string> {
+  const has = new Set(scenes.filter((s) => s.characters.includes(name)).map((s) => s.id));
+  return new Set(b.beats.filter((x) => scenesOfBeat(b, x).some((id) => has.has(id))).map((x) => x.id));
+}
+
+/** What is highlighted on the Beat Board (#165 / #166): one at a time, kept only in the session. */
+export type Highlight = { kind: 'character'; name: string } | { kind: 'chain'; id: string };
+
+/** The cards and links that stay undimmed. */
+export interface HighlightSet {
+  ids: Set<string>;
+  links: Set<string>;
+}
+
+/**
+ * Cards and links of a highlight; null = nothing to highlight (none, or the chain's card is gone).
+ * A link stays lit when both its cards are lit (an open setup: its card, for a character), and every
+ * link the chain walked.
+ */
+export function highlightSet(b: BeatBoardData, scenes: readonly SceneInfo[], hl: Highlight | null): HighlightSet | null {
+  if (!hl) return null;
+  let ids: Set<string>;
+  const links = new Set<string>();
+  if (hl.kind === 'chain') {
+    if (!b.beats.some((x) => x.id === hl.id)) return null;
+    const c = chainOf(b, hl.id);
+    ids = new Set([hl.id, ...c.before.map((x) => x.id), ...c.after.map((x) => x.id)]);
+    for (const id of c.links) links.add(id);
+  } else ids = beatsWithCharacter(b, scenes, hl.name);
+  for (const l of shownLinks(b)) if (ids.has(l.from) && (l.to === undefined ? hl.kind === 'character' : ids.has(l.to))) links.add(l.id);
+  return { ids, links };
+}
+
+/** Why a card is dimmed by a highlight ('' = it is not). */
+export type DimReason = '' | 'no-scene' | 'not-speaking' | 'not-in-chain';
+
+export function dimReason(b: BeatBoardData, scenes: readonly SceneInfo[], hl: Highlight | null, set: HighlightSet | null, beat: Beat): DimReason {
+  if (!hl || !set || set.ids.has(beat.id)) return '';
+  if (hl.kind === 'chain') return 'not-in-chain';
+  const exist = new Set(scenes.map((s) => s.id));
+  return scenesOfBeat(b, beat).some((id) => exist.has(id)) ? 'not-speaking' : 'no-scene';
 }
 
 /** Short label of a card's scenes, e.g. "Sc. 3" or "Sc. 3, 5, 7" (only scenes that exist). */

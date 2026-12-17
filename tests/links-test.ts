@@ -2,6 +2,7 @@
 import * as Y from 'yjs';
 import {
   addLink,
+  chainOf,
   cleanLabel,
   edgePoint,
   hasLinks,
@@ -320,6 +321,52 @@ const edges = (e: SyncEngine) => [...e.doc.getMap<string>('bedge').keys()].sort(
     return c;
   };
   eq('merge: no side knows the links -> they stay unknown', merge3(old(base), old(base), old(base)).project.beatBoard.canvas.links, undefined);
+}
+
+// ------------------------------------------------------------------ chain (#166)
+{
+  const b = emptyBoard();
+  const [P, Q, R, S, T, U] = ['P', 'Q', 'R', 'S', 'T', 'U'].map((x, i) => newBeat(b, 'lane1', i * 5, { title: x }).id);
+  const V = newBeat(b, 'lane2', 0, { title: 'V' }).id; // same start as P, lower lane
+  addLink(b, P, R, 'cause');
+  addLink(b, Q, R, 'setup');
+  addLink(b, V, Q, 'cause');
+  addLink(b, R, S, 'cause');
+  addLink(b, S, T, 'setup');
+  addLink(b, T, R, 'cause'); // a cycle R -> S -> T -> R
+  const openId = addLink(b, S, undefined, 'setup');
+  addLink(b, U, P, 'cause'); // U comes before P (later in the story, still a cause)
+  const c = chainOf(b, R);
+  const ids = (x: { id: string; depth: number }[]) => x.map((y) => [b.beats.find((q) => q.id === y.id)!.title, y.depth]);
+  eq('chain: causes nearest first, then in story order; both kinds', ids(c.before), [['P', 1], ['Q', 1], ['T', 1], ['V', 2], ['S', 2], ['U', 2]]);
+  eq('chain: effects; a cycle ends at the card (its cards are causes and effects)', ids(c.after), [['S', 1], ['T', 2]]);
+  const s = chainOf(b, S);
+  eq('chain: effects nearest first', ids(s.after), [['T', 1], ['R', 2]]);
+  eq('chain: open setups of the card and the cards after it', [s.open.map((l) => l.id), chainOf(b, P).open.map((l) => l.id), chainOf(b, U).open.length], [[openId], [openId], 1]);
+  eq('chain: the walked links (and the open one) are highlighted', [chainOf(b, P).links.size, chainOf(b, V).links.has(openId!)], [6, true]);
+  eq('chain: a card without links', [chainOf(b, newBeat(b, 'lane1', 50).id)].map((x) => [x.before.length, x.after.length, x.open.length, x.links.size]), [[0, 0, 0, 0]]);
+  eq('chain: an unknown card', chainOf(b, 'nope').before.length, 0);
+}
+
+{
+  // #166 (G4): open setups only of the card and the cards after it; equal starts by lane order, not id
+  const b = emptyBoard();
+  const W = newBeat(b, 'lane1', 0, { title: 'W' }).id;
+  const Z = newBeat(b, 'lane1', 10, { title: 'Z' }).id;
+  addLink(b, W, Z, 'cause');
+  addLink(b, W, undefined, 'setup'); // W's open setup: W is before Z
+  eq('chain: an open setup of a cause is not the card\'s', [chainOf(b, Z).open.length, chainOf(b, W).open.length], [0, 1]);
+  const lanes = emptyBoard().lanes;
+  const g = emptyBoard();
+  const T = newBeat(g, lanes[0].id, 20, { title: 'T' }).id;
+  // ids against the lane order: the card in the first lane gets the larger id
+  const x1 = newBeat(g, lanes[1].id, 5, { title: 'X1' });
+  const x0 = newBeat(g, lanes[0].id, 5, { title: 'X0' });
+  x1.id = 'a-second-lane';
+  x0.id = 'z-first-lane';
+  addLink(g, x1.id, T, 'cause');
+  addLink(g, x0.id, T, 'cause');
+  eq('chain: equal starts in the story order of lanes (not ids)', chainOf(g, T).before.map((s) => s.id), ['z-first-lane', 'a-second-lane']);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
