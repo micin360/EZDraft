@@ -32,8 +32,8 @@
   color: var(--text-2);
   font-size: var(--fs-lg);
   cursor: pointer;
-  min-width: 28px;
-  min-height: 28px;
+  min-width: var(--chip-h); /* the touch size on a coarse pointer (D-089) */
+  min-height: var(--chip-h);
 }
 .thread-text {
   margin-top: 2px;

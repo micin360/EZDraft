@@ -115,19 +115,6 @@
   overflow: auto;
   margin: 8px 0;
 }
-.cloud-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: var(--r-3);
-  background: var(--bg-app);
-  border: 1px solid var(--border);
-}
-.cloud-item-text {
-  flex: 1;
-  display: grid;
-}
 .share-row {
   display: flex;
   gap: 6px;

@@ -64,6 +64,9 @@ const pairs: [string, string, number][] = [
   ['--border-ctl', '--bg-input', 3],
   ['--accent-text', '--accent-weak', 3], // outline of a pressed toggle
   ['--border-ctl', '--bg-hover', 3], // frame of an assigned chip (#194)
+  ['--text-1', '--accent-weak', 4.5], // the active scene, pressed toggles (#194)
+  ['--text-2', '--accent-weak', 4.5],
+  ['--text-3', '--accent-weak', 4.5],
   ['--conflict', '--conflict-weak', 3], // frame of a pressed conflict filter (#194)
   ['--conflict', '--bg-panel', 3],
   ['--focus-ring', '--bg-panel', 3],
@@ -282,6 +285,18 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   for (const sel of ['.sn-item', '.rev-item', '.thread-item', '.cf-item', '.hub-template', '.stat', '.ab-card'])
     eq(`item card ${sel}`, pick(final(sel), ['background', 'border-radius']), ['var(--bg-app)', 'var(--r-3)']);
   eq('the conflict filter keeps the chip frame on all four sides', [...final('.cf-chip').keys()].filter((p) => p.startsWith('border')), []);
+  // Final check across the windows (#194): touch sizes on a coarse pointer, no colour under text.
+  const coarse = rules(readStyle('layout.css')).filter((r) => r.path[0] === '@media (pointer: coarse)');
+  const touchSel = coarse.filter((r) => /min-height:\s*var\(--ctl-h\)/.test(r.body)).flatMap((r) => r.path[1].split(/,\s*/));
+  for (const sel of ['.legend-del', '.drag-handle', '.reorder-h button', '.card-foot .chip', '.thread-del', '.banner-del'])
+    eq(`touch size on a coarse pointer: ${sel}`, touchSel.includes(sel), true);
+  // …and no later rule outside the media block takes a smaller literal size back (as threads.css did).
+  for (const sel of ['.legend-del', '.drag-handle', '.reorder-h button', '.card-foot .chip', '.thread-del', '.banner-del'])
+    eq(`no fixed smaller size wins over the touch rule: ${sel}`, pick(final(sel), ['min-width', 'min-height']).filter((v) => v && /^\d/.test(v)), []);
+  eq('a colour swatch has a touch-size press area', coarse.some((r) => r.path[1] === '.swatch::after' && /var\(--touch\)/.test(r.body) && /content:/.test(r.body)) && coarse.some((r) => r.path[1] === '.swatch' && /position:\s*relative/.test(r.body)), true);
+  eq('no white text on the active scene', all.filter(({ r }) => r.path[0].includes('.scene-item.active') && /color:\s*var\(--on-solid\)/.test(r.body)).length, 0);
+  eq('the active scene keeps normal text (no scene colour under it)', pick(final('.scene-item.active'), ['background', 'color']), ['var(--accent-weak)', undefined]);
+  eq('the inspector description stays a tall area', final('.bb-field.bb-area').get('min-height'), '110px');
   const t = declMap(lightRoot.body);
   eq('chips are 24 px with a mouse, the touch size on a coarse pointer', [t.get('--chip-h'), /--chip-h:\s*var\(--touch\)/.test(tokens)], ['24px', true]);
 }
