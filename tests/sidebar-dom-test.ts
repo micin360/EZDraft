@@ -59,7 +59,7 @@ const sub = () => {
 };
 
 open('s1');
-eq('scene menu: „Dějová linka ▸“ between go-to and delete', items(), ['Přejít na scénu', 'Dějová linka▸', 'Smazat scénu']);
+eq('scene menu: „Dějová linka ▸“ after „Ukázat v ▸“, before delete', items(), ['Přejít na scénu', 'Ukázat v▸', 'Dějová linka▸', 'Smazat scénu']);
 let s = sub();
 eq('the lines, ✓ at the scene’s, then „Bez linky“', s.map((x) => x.textContent), ['✓ A-linka', 'B-linka', 'C-linka', 'D-linka', 'Motiv', 'Flashback', 'Bez linky']);
 s[1].click();
@@ -86,7 +86,7 @@ document.body.append(host2);
 const sb2 = new Sidebar(host2, { select: () => {}, move: () => {}, remove: () => {}, insert: () => {}, plotLine: () => {} });
 sb2.update(scenes, [], 0);
 host2.querySelector<HTMLElement>('.scene-item')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
-eq('no plot lines: no submenu', items(), ['Přejít na scénu', 'Smazat scénu']);
+eq('no plot lines: no submenu', items(), ['Přejít na scénu', 'Ukázat v▸', 'Smazat scénu']);
 closeContextMenu();
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
