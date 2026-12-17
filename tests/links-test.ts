@@ -2,6 +2,7 @@
 import * as Y from 'yjs';
 import {
   addLink,
+  chainOf,
   cleanLabel,
   edgePoint,
   hasLinks,
@@ -320,6 +321,31 @@ const edges = (e: SyncEngine) => [...e.doc.getMap<string>('bedge').keys()].sort(
     return c;
   };
   eq('merge: no side knows the links -> they stay unknown', merge3(old(base), old(base), old(base)).project.beatBoard.canvas.links, undefined);
+}
+
+// ------------------------------------------------------------------ chain (#166)
+{
+  const b = emptyBoard();
+  const [P, Q, R, S, T, U] = ['P', 'Q', 'R', 'S', 'T', 'U'].map((x, i) => newBeat(b, 'lane1', i * 5, { title: x }).id);
+  const V = newBeat(b, 'lane2', 0, { title: 'V' }).id; // same start as P, lower lane
+  addLink(b, P, R, 'cause');
+  addLink(b, Q, R, 'setup');
+  addLink(b, V, Q, 'cause');
+  addLink(b, R, S, 'cause');
+  addLink(b, S, T, 'setup');
+  addLink(b, T, R, 'cause'); // a cycle R -> S -> T -> R
+  const openId = addLink(b, S, undefined, 'setup');
+  addLink(b, U, P, 'cause'); // U comes before P (later in the story, still a cause)
+  const c = chainOf(b, R);
+  const ids = (x: { id: string; depth: number }[]) => x.map((y) => [b.beats.find((q) => q.id === y.id)!.title, y.depth]);
+  eq('chain: causes nearest first, then in story order; both kinds', ids(c.before), [['P', 1], ['Q', 1], ['T', 1], ['V', 2], ['S', 2], ['U', 2]]);
+  eq('chain: effects; a cycle ends at the card (its cards are causes and effects)', ids(c.after), [['S', 1], ['T', 2]]);
+  const s = chainOf(b, S);
+  eq('chain: effects nearest first', ids(s.after), [['T', 1], ['R', 2]]);
+  eq('chain: open setups of the card and the cards after it', [s.open.map((l) => l.id), chainOf(b, P).open.map((l) => l.id), chainOf(b, U).open.length], [[openId], [openId], 1]);
+  eq('chain: the walked links (and the open one) are highlighted', [chainOf(b, P).links.size, chainOf(b, V).links.has(openId!)], [6, true]);
+  eq('chain: a card without links', [chainOf(b, newBeat(b, 'lane1', 50).id)].map((x) => [x.before.length, x.after.length, x.open.length, x.links.size]), [[0, 0, 0, 0]]);
+  eq('chain: an unknown card', chainOf(b, 'nope').before.length, 0);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

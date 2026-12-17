@@ -28,8 +28,8 @@ import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
 import { cardsAt, clampTime, keyTime, playheadText, spanAt, timeOfScene } from './playhead';
 import { characterLayer, characters, densityLayer, paceLayer, summary, type HeatCell, type LayerKind } from './heatmap';
 import { actPaces, beatPace, offCardsOfAct, pagesOf, paceIndex, paceOff, paceText, runsOver, scriptTimes, signedMin, type BeatPace, type PaceIndex, type ScriptTimes } from './pacing';
-import { addMoreScene, cardsForScenes, coverage, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
-import { addLink, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
+import { addMoreScene, beatsWithCharacter, cardsForScenes, charactersOfBeat, coverage, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
+import { addLink, chainOf, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
 import {
   actIndexAt,
   actRanges,
@@ -75,6 +75,14 @@ const MAX_ZOOM = 80;
 const SNAP = 0.5;
 const UNDO_LIMIT = 100;
 const BEAT_COLORS = ['#f5c451', '#f0a35e', '#e5484d', '#e66fb3', '#b18cf0', '#3e8ef7', '#2ec4b6', '#46a758', '#9a9ca8', '#2b2d33'];
+
+/** What is highlighted (#165 / #166). */
+type Highlight = { kind: 'character'; name: string } | { kind: 'chain'; id: string } | null;
+/** The cards and links that stay undimmed. */
+interface HighlightSet {
+  ids: Set<string>;
+  links: Set<string>;
+}
 
 type Selection = { kind: 'beat' | 'act' | 'lane'; id: string } | null;
 
@@ -150,6 +158,15 @@ export class BeatBoard {
   /** A delete confirmation is open. */
   private asking = false;
   private laneFilter = '';
+  /**
+   * One highlight at a time (#165 / #166): a character or the chain of a card; the other cards are
+   * dimmed in all three views. Only in this session (like the lane filter), never saved.
+   */
+  private hl: Highlight = null;
+  /** Cards and links of the highlight (undefined = not computed since the last render). */
+  private hlCache: HighlightSet | null | undefined;
+  /** The character select and the chip of the highlight in the toolbar (kept across toolbar renders). */
+  private hlBox = h('div', 'group bb-hl-group');
   private drag: Drag | null = null;
   /** Lane heights during a drag (lanes only grow while dragging). */
   private dragLaneH = new Map<string, number>();
@@ -215,6 +232,7 @@ export class BeatBoard {
       setTypes: (ids, t) => this.setTypes(ids, t),
       laneForNew: () => this.laneForNew(),
       laneVisible: (laneId) => !this.laneFilter || laneId === this.laneFilter,
+      highlight: () => this.highlight(),
       showAllLanes: () => {
         this.laneFilter = '';
         this.render();
@@ -291,6 +309,8 @@ export class BeatBoard {
     this.playhead = 0;
     this.followed = '';
     this.layerChar = '';
+    this.hl = null;
+    this.hlCache = undefined;
     this.history.reset(boardEntries(data));
     this.render();
     if (this.visible && this.mode === 'canvas') this.canvas.show(null);
@@ -300,6 +320,7 @@ export class BeatBoard {
   setContext(ctx: BeatBoardContext) {
     this.ctx = ctx;
     this.timesCache = null;
+    this.hlCache = undefined;
     if (this.visible && !this.busy()) {
       this.renderMain();
       // The pace in the inspector follows the script too (the script beside the Beat Board), but never
@@ -580,6 +601,8 @@ export class BeatBoard {
   }
 
   private renderMain() {
+    this.hlCache = undefined;
+    this.renderHighlight();
     this.timelineHost.hidden = this.mode !== 'timeline';
     this.actsHost.hidden = this.mode !== 'acts';
     this.canvas.el.hidden = this.mode !== 'canvas';
@@ -662,6 +685,7 @@ export class BeatBoard {
       });
       t.append(f);
     }
+    t.append(this.hlBox);
     t.append(this.looseBtn);
     this.renderLoose();
     const cov = menuButton(btn('btn bb-coverage', 'Pokrytí ▾', 'Kartičky bez scény, scény bez kartičky, vytvoření chybějících scén a kartiček'));
@@ -790,11 +814,11 @@ export class BeatBoard {
     const ph = h('div', 'tl-ph');
     ph.tabIndex = 0;
     ph.setAttribute('role', 'slider');
-    ph.setAttribute('aria-label', 'Playhead – místo v příběhu');
+    ph.setAttribute('aria-label', 'Playhead – ukazatel místa v příběhu');
     ph.setAttribute('aria-valuemin', '0');
     ph.setAttribute('aria-valuemax', String(total));
     ph.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight PageUp PageDown Home End Enter');
-    ph.title = 'Playhead: táhněte v pravítku, šipky ±0,5 min (Shift ±5), PageUp / PageDown = předchozí / další kartička, Enter = vybrat kartičku';
+    ph.title = 'Playhead (ukazatel místa v příběhu): táhněte v pravítku, šipky ±0,5 min (Shift ±5), PageUp / PageDown = předchozí / další kartička, Enter = vybrat kartičku';
     ph.addEventListener('keydown', (e) => this.onPlayheadKey(e));
     rt.append(ph);
     // Acts
@@ -995,7 +1019,9 @@ export class BeatBoard {
 
   /** The readout under the acts: where the playhead is, and what to do there. */
   private playheadBar(): HTMLElement {
-    const row = this.row('tl-phbar', h('span', 'tl-head-label', 'Playhead'));
+    const phLabel = h('span', 'tl-head-label', 'Playhead');
+    phLabel.title = 'Playhead – ukazatel místa v příběhu';
+    const row = this.row('tl-phbar', phLabel);
     const track = row.querySelector<HTMLElement>('.tl-track')!;
     const read = h('div', 'tl-ph-read');
     const text = h('span', 'tl-ph-text');
@@ -1196,7 +1222,9 @@ export class BeatBoard {
       el.append(pace);
       el.classList.add('has-pace');
     } else if (pace) el.classList.add('pace-notch');
-    el.title = `${b.title || 'Beat'} · ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${pace ? `\n${pace.title}` : ''}${b.text ? `\n${b.text}` : ''}`;
+    const dim = this.dimNote(b);
+    el.title = `${b.title || 'Beat'} · ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${pace ? `\n${pace.title}` : ''}${dim ? `\n${dim}` : ''}${b.text ? `\n${b.text}` : ''}`;
+    this.markDim(el, dim);
     if (!this.readOnly) el.append(h('span', 'tl-h tl-h-l'), h('span', 'tl-h tl-h-r'));
     return el;
   }
@@ -1408,6 +1436,9 @@ export class BeatBoard {
     const pace = this.paceMark(b);
     if (pace) foot.append(pace);
     card.append(foot);
+    const dim = this.dimNote(b);
+    if (dim) card.title = dim;
+    this.markDim(card, dim);
     card.addEventListener('click', () => this.select({ kind: 'beat', id: b.id }));
     card.addEventListener('dblclick', () => this.focusInspector());
     return card;
@@ -1500,10 +1531,16 @@ export class BeatBoard {
         return;
       }
       if (e.key === 'Escape' && this.sel) this.select(null);
+      else if (e.key === 'Escape' && this.hl) this.setHighlight(null);
       return;
     }
     if (e.key === 'Escape' && this.sel) {
       this.select(null);
+      return;
+    }
+    // Esc: the selection first, then the highlight (#165).
+    if (e.key === 'Escape' && this.hl) {
+      this.setHighlight(null);
       return;
     }
     if (this.sel?.kind !== 'beat' || this.readOnly) return;
@@ -1832,7 +1869,9 @@ export class BeatBoard {
     if (sceneBtns.childElementCount) sceneRow.append(sceneBtns);
     parts.push(sceneRow);
     parts.push(this.moreScenesRow(beatId));
+    parts.push(this.charactersRow(b));
     parts.push(this.linksSection(beatId));
+    parts.push(this.chainSection(beatId));
 
     // Image
     const imgRow = h('div', 'bb-row');
@@ -2103,6 +2142,155 @@ export class BeatBoard {
     this.record();
     fn();
     this.changed();
+  }
+
+  // ------------------------------------------------------------------ highlight (#165 / #166)
+
+  /** Cards and links of the highlight, or null when nothing is highlighted. */
+  private highlight(): HighlightSet | null {
+    if (this.hlCache === undefined) this.hlCache = this.computeHighlight();
+    return this.hlCache;
+  }
+
+  private computeHighlight(): HighlightSet | null {
+    const x = this.hl;
+    if (!x) return null;
+    if (x.kind === 'chain') {
+      // The card is gone (also deleted by a colleague): nothing to highlight any more.
+      if (!this.beat(x.id)) {
+        this.hl = null;
+        return null;
+      }
+      const c = chainOf(this.data, x.id);
+      return { ids: new Set([x.id, ...c.before.map((y) => y.id), ...c.after.map((y) => y.id)]), links: c.links };
+    }
+    const ids = beatsWithCharacter(this.data, this.ctx.scenes, x.name);
+    const links = shownLinks(this.data).filter((l) => ids.has(l.from) && (l.to === undefined || ids.has(l.to)));
+    return { ids, links: new Set(links.map((l) => l.id)) };
+  }
+
+  private setHighlight(x: Highlight) {
+    this.hl = x;
+    this.hlCache = undefined;
+    this.renderMain();
+    this.renderInspector();
+    this.phLive.textContent = this.hl ? this.highlightText() : 'Zvýraznění zrušeno.';
+  }
+
+  /** „postava JANA (5 z 12 kartiček)“ / „řetěz Útěk (4 z 12 kartiček)“. */
+  private highlightText(): string {
+    const set = this.highlight();
+    const x = this.hl;
+    if (!x || !set) return '';
+    const what = x.kind === 'character' ? `postava ${x.name}` : `řetěz „${this.beat(x.id)?.title || 'Bez názvu'}“`;
+    return `Zvýrazněno: ${what} (${set.ids.size} z ${this.data.beats.length} kartiček)`;
+  }
+
+  /** Why a card is dimmed (the tooltip, and what a screen reader hears), or '' when it is not. */
+  private dimNote(b: Beat): string {
+    const set = this.highlight();
+    if (!set || set.ids.has(b.id)) return '';
+    if (this.hl?.kind === 'character') {
+      const known = scenesOfBeat(this.data, b).some((id) => this.ctx.scenes.some((s) => s.id === id));
+      return known ? `Mimo zvýraznění: ${this.hl.name} v jejích scénách nemluví.` : 'Mimo zvýraznění: kartička nemá scénu ve scénáři, její postavy nejsou známé.';
+    }
+    return 'Mimo zvýraznění: kartička není v řetězu.';
+  }
+
+  private markDim(el: HTMLElement, note: string) {
+    el.classList.toggle('dim', !!note);
+    if (note) el.setAttribute('aria-description', 'mimo zvýraznění');
+    else el.removeAttribute('aria-description');
+  }
+
+  /** The character select and the chip „Zvýrazněno: … ×“ in the toolbar (all three views). */
+  private renderHighlight() {
+    const box = this.hlBox;
+    const focused = box.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.hl : undefined;
+    const x = this.hl;
+    const chars = characters(this.ctx.scenes);
+    const cur = x?.kind === 'character' ? x.name : '';
+    if (cur && !chars.includes(cur)) chars.push(cur); // gone from the script meanwhile: still shown (0 cards)
+    const sel = h('select', 'bb-field bb-char-filter');
+    sel.dataset.hl = 'select';
+    sel.setAttribute('aria-label', 'Zvýraznit postavu');
+    sel.title = chars.length ? 'Zvýraznit kartičky, v jejichž scénách postava mluví (ostatní se ztlumí)' : 'Ve scénáři zatím nemluví žádná postava';
+    sel.append(new Option(chars.length ? 'Postava: všechny' : 'Postava: nikdo nemluví', '', false, !cur));
+    for (const c of chars) sel.append(new Option(`Postava: ${c}`, c, false, c === cur));
+    sel.disabled = !chars.length;
+    sel.addEventListener('change', () => {
+      if (sel.value) this.setHighlight({ kind: 'character', name: sel.value });
+      else if (this.hl?.kind === 'character') this.setHighlight(null);
+    });
+    const parts: HTMLElement[] = [sel];
+    if (x && this.highlight()) {
+      const chip = h('span', 'bb-hl-chip', this.highlightText());
+      const off = btn('btn small-btn bb-hl-off', '×', 'Zrušit zvýraznění (Esc)');
+      off.dataset.hl = 'off';
+      off.addEventListener('click', () => this.setHighlight(null));
+      chip.append(off);
+      parts.push(chip);
+    }
+    box.replaceChildren(...parts);
+    if (focused) box.querySelector<HTMLElement>(`[data-hl="${focused}"]`)?.focus() ?? sel.focus();
+  }
+
+  /** „Postavy“ of a card: who speaks in its scenes; a name highlights that character (#165). */
+  private charactersRow(b: Beat): HTMLElement {
+    const row = h('div', 'bb-row bb-chars');
+    row.append(h('span', 'bb-label-text', 'Postavy'));
+    const names = charactersOfBeat(this.data, b, this.ctx.scenes);
+    if (!names.length) {
+      const known = scenesOfBeat(this.data, b).some((id) => this.ctx.scenes.some((s) => s.id === id));
+      row.append(h('p', 'muted small', known ? 'Ve scénách kartičky nikdo nemluví.' : 'Kartička nemá scénu ve scénáři.'));
+      return row;
+    }
+    const list = h('div', 'bb-chips');
+    for (const n of names) {
+      const on = this.hl?.kind === 'character' && this.hl.name === n;
+      const c = btn('btn small-btn bb-char', n, on ? 'Zrušit zvýraznění postavy' : `Zvýraznit kartičky s postavou ${n}`);
+      c.setAttribute('aria-pressed', String(on));
+      c.addEventListener('click', () => this.setHighlight(on ? null : { kind: 'character', name: n }));
+      list.append(c);
+    }
+    row.append(list);
+    return row;
+  }
+
+  /** „Řetěz“ of a card: its causes and effects along the links, nearest first (#166). */
+  private chainSection(beatId: string): HTMLElement {
+    const sec = h('section', 'bb-chain');
+    sec.setAttribute('aria-label', 'Řetěz příčin a následků');
+    sec.append(h('h4', '', 'Řetěz'));
+    const c = chainOf(this.data, beatId);
+    if (!c.before.length && !c.after.length && !c.open.length) {
+      sec.append(h('p', 'muted small', 'Kartička není propojená s jinými – řetěz vznikne z vazeb.'));
+      return sec;
+    }
+    const list = (title: string, steps: { id: string; depth: number }[]) => {
+      if (!steps.length) return;
+      sec.append(h('h5', 'bb-links-title', title));
+      const ol = h('ol', 'bb-chain-list');
+      for (const st of steps) {
+        const li = h('li', st.depth > 1 ? 'far' : '');
+        const name = this.beat(st.id)?.title || 'Bez názvu';
+        const go = btn('btn small-btn bb-link-go', name, 'Přejít na kartičku');
+        go.addEventListener('click', () => this.jumpToBeat(st.id));
+        li.append(go);
+        if (st.depth > 1) li.append(h('span', 'muted small', ` ${st.depth}. krok`));
+        ol.append(li);
+      }
+      sec.append(ol);
+    };
+    list('Příčiny', c.before);
+    list('Následky', c.after);
+    if (c.open.length) sec.append(h('p', 'muted small', `Otevřené přípravy bez vyplacení: ${c.open.length}`));
+    const on = this.hl?.kind === 'chain' && this.hl.id === beatId;
+    const tog = btn('btn small-btn bb-chain-hl', on ? 'Zrušit zvýraznění' : 'Zvýraznit řetěz', on ? 'Zrušit zvýraznění řetězu (Esc)' : 'Ztlumit kartičky mimo řetěz na ose, v Aktech i na plátně');
+    tog.setAttribute('aria-pressed', String(on));
+    tog.addEventListener('click', () => this.setHighlight(on ? null : { kind: 'chain', id: beatId }));
+    sec.append(tog);
+    return sec;
   }
 
   /** „Vazby“ of one card (D-111): every link listed with a jump and a removal; new ones by choosing. */

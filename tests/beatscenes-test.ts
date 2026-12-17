@@ -3,7 +3,9 @@ import * as Y from 'yjs';
 import {
   addMoreScene,
   beatsOfScene,
+  beatsWithCharacter,
   cardsForScenes,
+  charactersOfBeat,
   coverage,
   moreScenes,
   removeMoreScene,
@@ -469,6 +471,22 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bscn').keys()].sort();
   ] as SceneInfo[];
   const rc = cardsForScenes(empty, real, scriptTimeline(blocks, real, 'a4', total), total);
   eq('cards: real script spans -> two cards in order within the timeline', [rc.length, rc[0].start, rc[1].start > rc[0].start, rc[1].start < 100], [2, 0, true, true]);
+}
+
+// ------------------------------------------------------------------ characters of a card (#165)
+{
+  const { b, A, B, C } = board();
+  const who = (id: string, label: string, i: number, characters: string[]) => ({ ...scene(id, label, i), characters }) as SceneInfo;
+  const scenes = [who('s1', '1', 0, ['JANA', 'PETR']), who('s2', '2', 1, ['PETR']), who('s3', '3', 2, ['ADAM']), who('s4', '4', 3, [])];
+  beatOf(b, A).sceneId = 's1';
+  setMoreScenes(b, A, ['s2', 'gone']);
+  beatOf(b, B).sceneId = 'gone';
+  beatOf(b, C).sceneId = 's4';
+  eq('characters: from all scenes of the card, most scenes first, then alphabetically', charactersOfBeat(b, beatOf(b, A), scenes), ['PETR', 'JANA']);
+  eq('characters: a deleted scene / a scene without dialogue -> none', [charactersOfBeat(b, beatOf(b, B), scenes), charactersOfBeat(b, beatOf(b, C), scenes)], [[], []]);
+  eq('characters: ties alphabetically (Czech order)', charactersOfBeat(b, { ...beatOf(b, A), sceneId: 's9' }, [who('s9', '9', 0, ['ŠÁRKA', 'CYRIL', 'ČENĚK'])]), ['CYRIL', 'ČENĚK', 'ŠÁRKA']);
+  eq('with a character: cards whose scenes have them', [...beatsWithCharacter(b, scenes, 'PETR')], [A]);
+  eq('with a character: nobody of that name / only in a further scene', [beatsWithCharacter(b, scenes, 'NIKDO').size, [...beatsWithCharacter(b, [who('s2', '2', 1, ['EVA'])], 'EVA')]], [0, [A]]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

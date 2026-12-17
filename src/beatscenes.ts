@@ -101,6 +101,23 @@ export function coverage(b: BeatBoardData, scenes: SceneInfo[]): { cards: Beat[]
   };
 }
 
+/**
+ * Characters who speak in a card's scenes that exist (#165), most of its scenes first, then
+ * alphabetically. A card without an existing scene knows no characters.
+ */
+export function charactersOfBeat(b: BeatBoardData, beat: Beat, scenes: readonly SceneInfo[]): string[] {
+  const byId = new Map(scenes.map((s) => [s.id, s]));
+  const n = new Map<string, number>();
+  for (const id of scenesOfBeat(b, beat)) for (const c of byId.get(id)?.characters ?? []) n.set(c, (n.get(c) ?? 0) + 1);
+  return [...n.entries()].sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0], 'cs')).map(([c]) => c);
+}
+
+/** Ids of the cards in whose existing scenes a character speaks (#165). */
+export function beatsWithCharacter(b: BeatBoardData, scenes: readonly SceneInfo[], name: string): Set<string> {
+  const has = new Set(scenes.filter((s) => s.characters.includes(name)).map((s) => s.id));
+  return new Set(b.beats.filter((x) => scenesOfBeat(b, x).some((id) => has.has(id))).map((x) => x.id));
+}
+
 /** Short label of a card's scenes, e.g. "Sc. 3" or "Sc. 3, 5, 7" (only scenes that exist). */
 export function sceneLabelOf(b: BeatBoardData, beat: Beat, label: ReadonlyMap<string, string>): string {
   const parts = scenesOfBeat(b, beat)
