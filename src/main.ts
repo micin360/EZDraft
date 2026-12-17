@@ -68,6 +68,7 @@ import { describe as describeBackup, KV, SessionKV, WindowBackups } from './loca
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
 import { beatRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
+import { promptText } from './promptdialog';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -2007,7 +2008,7 @@ const versionsDialog = new VersionsDialog({
     showView('editor');
     if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);
   },
-  prompt: (title, label, value) => promptText(title, label, value),
+  prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   confirm: (message, ok) => ask(message, { ok, cancel: 'Zrušit' }),
 });
 
@@ -2143,7 +2144,7 @@ async function cmdRename() {
   if (cloud.isGuest) return;
   if (store.readOnly) return flashLockBanner();
   const old = store.name;
-  const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old);
+  const name = await promptText('Přejmenovat projekt', 'Nový název projektu', old, 'Přejmenovat');
   if (!name || sanitizeName(name) === old) return;
   try {
     await store.flush();
@@ -2180,47 +2181,6 @@ async function cmdRename() {
 /** A failure's text; missing access where it can't be confirmed (iPadOS, Android) never advises confirming it (#115). */
 function accessErr(e: unknown): string {
   return e instanceof FileForbidden && !access ? FORBIDDEN_NO_GATE_MSG : errMsg(e);
-}
-
-/** Small text prompt (window.prompt is not available in every web view). */
-function promptText(title: string, label: string, value: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    const d = document.createElement('dialog');
-    d.className = 'prompt-dialog';
-    const form = document.createElement('form');
-    form.method = 'dialog';
-    const h2 = document.createElement('h2');
-    h2.textContent = title;
-    const l = document.createElement('label');
-    l.textContent = label;
-    const input = document.createElement('input');
-    input.value = value;
-    l.append(input);
-    const actions = document.createElement('div');
-    actions.className = 'dlg-actions';
-    const cancel = document.createElement('button');
-    cancel.className = 'btn';
-    cancel.value = 'cancel';
-    cancel.textContent = 'Zrušit';
-    const ok = document.createElement('button');
-    ok.className = 'btn primary';
-    ok.value = 'ok';
-    ok.textContent = 'Přejmenovat';
-    actions.append(cancel, ok);
-    form.append(h2, l, actions);
-    d.append(form);
-    document.body.append(d);
-    let result: string | null = null;
-    form.addEventListener('submit', (e) => {
-      if ((e as SubmitEvent).submitter === ok && input.value.trim()) result = input.value.trim();
-    });
-    d.addEventListener('close', () => {
-      d.remove();
-      resolve(result);
-    });
-    d.showModal();
-    input.select();
-  });
 }
 
 /** Contents of the "Soubor" menu. */
