@@ -22,7 +22,6 @@
  *   project) by all (D-078: this separates accounts, it is no confidentiality).
  */
 import { sha256Text } from '../cloud/sha256';
-import { checkImageDataUrl } from '../imagedata';
 import { cleanShortText } from '../shorttext';
 import { db, requestPersistence, type DocRow } from './db';
 
@@ -363,9 +362,10 @@ export async function setDriveCopy(key: string, change: Partial<DriveCopy>): Pro
  */
 async function forDrive(a: AddVersion, fp: string, now: number): Promise<boolean> {
   if (a.kind === 'named') return true;
-  const mine = [...(await allCopies()).values()].filter((c) => c.proj === a.proj && c.owner === a.owner && (c.state === 'pending' || c.state === 'sent'));
+  const mine = [...(await allCopies()).values()].filter((c) => c.proj === a.proj && c.owner === a.owner);
+  // At most one try a day: also one kept on the device (not the account's project, a limit, a full Drive).
   if (mine.some((c) => c.kind === 'auto' && c.day === utcDay(now))) return false;
-  const newest = mine.sort((x, y) => y.at - x.at)[0];
+  const newest = mine.filter((c) => c.state === 'pending' || c.state === 'sent').sort((x, y) => y.at - x.at)[0];
   return !newest || newest.fp !== fp;
 }
 
@@ -592,8 +592,9 @@ export async function readVersionForDrive(key: string, viewer: string | null): P
   let missing = 0;
   for (const h of m.imgs) {
     const img = await db.docs.get(imgKey(h));
-    // Only an image whose content is its print and a raster image (never SVG or another type, D-125).
-    if (typeof img?.content === 'string' && checkImageDataUrl(img.content) && (await sha256(img.content)) === h) images.set(h, img.content);
+    // Only an image whose content is its print (the project's own image: its type as the project had it,
+    // D-125; shown only through the app's own checks).
+    if (typeof img?.content === 'string' && img.content.startsWith('data:image/') && (await sha256(img.content)) === h) images.set(h, img.content);
     else missing++;
   }
   try {
@@ -628,8 +629,25 @@ async function changeMeta(key: string, seen: number, viewer: string | null, fn: 
 }
 
 /** Names a version (an automatic one becomes named – it is kept). */
-export function nameVersion(key: string, seen: number, name: string, viewer: string | null, now = Date.now()): Promise<ChangeResult> {
-  return changeMeta(key, seen, viewer, (m) => ({ ...m, name, kind: 'named' }), Math.max(now, seen + 1));
+export async function nameVersion(key: string, seen: number, name: string, viewer: string | null, now = Date.now(), drive?: VersionToDrive): Promise<ChangeResult> {
+  const r = await changeMeta(key, seen, viewer, (m) => ({ ...m, name, kind: 'named' }), Math.max(now, seen + 1));
+  // Named now: it goes to Drive like every named one (D-125) unless it is queued or there already.
+  if (r === 'done' && drive) await queueNamed(key, viewer, drive, now).catch(() => false);
+  return r;
+}
+
+/** Queues a version that became named for Drive (its project on Drive, the viewer's own). */
+async function queueNamed(key: string, viewer: string | null, drive: VersionToDrive, now: number): Promise<boolean> {
+  const m = cleanMeta((await db.docs.get(metaKey(key)))?.info);
+  if (!m || !m.owner || m.owner !== viewer || !m.proj.startsWith('drive:')) return false;
+  const c = await driveCopy(key);
+  if (c && (c.state === 'pending' || c.state === 'sent')) return false;
+  const copy: DriveCopy = { state: 'pending', proj: m.proj, owner: m.owner, kind: 'named', at: m.at, day: utcDay(m.at), fp: m.fp, ...(c?.id ? { id: c.id } : {}) };
+  return drive.enqueue(key, async () => {
+    if (!(await db.docs.get(metaKey(key)))) return false;
+    await db.docs.put({ key: driveKey(key), info: copy, updatedAt: now });
+    return true;
+  });
 }
 
 /** Deletes the version the user saw (same `updatedAt`) and the images only it referred to. */

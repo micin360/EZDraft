@@ -26,6 +26,8 @@ export interface VersionsHost {
   restore(v: VersionEntry, content: string): Promise<string | null>;
   rename(v: VersionEntry, name: string): Promise<ChangeResult>;
   remove(v: VersionEntry): Promise<ChangeResult>;
+  /** The version has a copy on Google Drive (sent there; deleting here leaves it there, D-125). */
+  onDrive(v: VersionEntry): Promise<boolean>;
   /** Shows an element of the current script (the dialog closes). */
   goTo(blockId: string): void;
   prompt(title: string, label: string, value: string): Promise<string | null>;
@@ -373,7 +375,8 @@ export class VersionsDialog {
   }
 
   private async remove(v: VersionEntry) {
-    if (!(await this.host.confirm(`Smazat verzi ${iso(versionLabel(v))} z ${whenLabel(v.at)}? Tuto akci nejde vrátit.`, 'Smazat'))) return;
+    const drive = (await this.host.onDrive(v).catch(() => false)) ? '\n\nJejí kopie na Google Disku (složka „AIDraft – verze projektů“) zůstane.' : '';
+    if (!(await this.host.confirm(`Smazat verzi ${iso(versionLabel(v))} z ${whenLabel(v.at)}? Tuto akci nejde vrátit.${drive}`, 'Smazat'))) return;
     const r = await this.host.remove(v);
     await this.reload();
     this.say(r === 'done' ? 'Verze je smazaná.' : CHANGE_MSG[r]);

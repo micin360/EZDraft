@@ -22,7 +22,7 @@ import { openSettings } from './settingsview';
 import { currentAccount, onAccountChange } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
-import { addVersion, deleteVersion, listVersions, moveVersions, nameVersion, pruneAll, readVersion, type AddResult, type VersionReason } from './local/versions';
+import { addVersion, deleteVersion, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, type AddResult, type VersionReason } from './local/versions';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
@@ -1924,8 +1924,17 @@ const versionsDialog = new VersionsDialog({
     // Not switched (the user kept the open project): '' – the dialog stays.
     return why ?? (state.project === before ? '' : null);
   },
-  rename: (v, name) => nameVersion(v.key, v.updatedAt, name, currentAccount()),
+  rename: (v, name) => {
+    const owner = currentAccount();
+    // Named now: to Drive like every named version of the owner's Drive project (#184, D-125).
+    const toDrive =
+      owner && v.proj.startsWith('drive:') && getSetting('driveVersions') === 'on'
+        ? { enqueue: (key: string, write: () => Promise<boolean>) => syncQueue.enqueue('drive-version', key, v.proj, false, owner, write) }
+        : undefined;
+    return nameVersion(v.key, v.updatedAt, name, owner, Date.now(), toDrive);
+  },
   remove: (v) => deleteVersion(v.key, v.updatedAt, currentAccount()),
+  onDrive: async (v) => (await driveCopy(v.key))?.state === 'sent',
   goTo: (id) => {
     showView('editor');
     if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);
@@ -1955,7 +1964,7 @@ async function openFromDrive(f: DriveFile) {
 }
 
 async function trashDrive(f: DriveFile): Promise<boolean> {
-  if (!(await ask(`Přesunout projekt „${iso(projectNameFromFile(f.name))}“ do koše na Google Disku?\n\nZ koše ho lze 30 dní obnovit. Jeho verze ve složce AIDraft › Verze projektů zůstávají.`))) return false;
+  if (!(await ask(`Přesunout projekt „${iso(projectNameFromFile(f.name))}“ do koše na Google Disku?\n\nZ koše ho lze 30 dní obnovit. Jeho verze ve složce „AIDraft – verze projektů“ zůstávají.`))) return false;
   try {
     const root = await rootFolderId();
     const parent = f.parents?.[0];

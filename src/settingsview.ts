@@ -61,7 +61,7 @@ function build(): HTMLDialogElement {
           <label class="set-radio"><input type="checkbox" name="autoVersions" aria-describedby="set-versions-hint"><span><b>Automatické verze</b></span></label>
           <p id="set-versions-hint" class="muted small">Při otevření projektu, během psaní (nejvýš jednou za hodinu) a před sloučením změn z jiného zařízení se v tomto zařízení uloží verze projektu (Soubor → Verze projektu…). Pojmenované verze se ukládají vždy.</p>
           <label class="set-radio"><input type="checkbox" name="driveVersions" aria-describedby="set-drive-versions-hint"><span><b>Verze na Google Disku</b></span></label>
-          <p id="set-drive-versions-hint" class="muted small">U projektů na vašem Google Disku se pojmenované verze a jedna automatická denně uloží i na Disk (složka AIDraft › Verze projektů), takže je neztratíte se zařízením. Nejvýš 200 MB na projekt a nikdy na úkor místa pro samotné projekty. U sdílených projektů zůstávají verze jen v tomto zařízení.</p>
+          <p id="set-drive-versions-hint" class="muted small">U projektů na vašem Google Disku se pojmenované verze a jedna automatická denně uloží i na Disk (složka „AIDraft – verze projektů“, odděleně od složky AIDraft), takže je neztratíte se zařízením. Nejvýš 200 MB na projekt a nikdy na úkor místa pro samotné projekty. U sdílených projektů zůstávají verze jen v tomto zařízení.</p>
         </section>
         <section class="set-sec" aria-labelledby="set-h-canvas">
           <h3 id="set-h-canvas">Plátno Beat Boardu</h3>

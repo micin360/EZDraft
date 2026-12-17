@@ -261,7 +261,10 @@ async function main() {
     await db.docs.put({ key: VIMG + h, content: 'data:image/svg+xml;base64,' + btoa('<svg onload="x()">' + ' '.repeat(2000) + '</svg>'), updatedAt: 1 });
     const SVG = 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg">' + ' '.repeat(3000) + '</svg>');
     const rs = await add({ content: project('svg', SVG) }, T + 5 * H);
-    eq('an SVG image of the project itself (its own print): not given back (raster only, D-125)', rs.kind === 'added' ? (await readVersion(rs.key, null))?.missing : -1, 1);
+    const rsr = rs.kind === 'added' ? await readVersion(rs.key, null) : null;
+    eq('an SVG image of the project itself (its own print): given back as the project had it (D-125)', [rsr?.missing, rsr && JSON.parse(rsr.content).bible.entries[0].images[0] === SVG], [0, true]);
+    await db.docs.put({ key: VIMG + h, content: 'xyz-not-an-image', updatedAt: 1 });
+    eq('a row that is not an image at all: missing', r.kind === 'added' ? (await readVersion(r.key, null))?.missing : -1, 1);
     eq('an SVG under the print: missing', r.kind === 'added' ? (await readVersion(r.key, null))?.missing : -1, 1);
   }
 
@@ -337,6 +340,27 @@ async function main() {
     await addD({ content: project('fB') }, day0 + 2 * H); // the same day: only on the device
     const f3 = await addD({ content: project('fA') }, day0 + 24 * H); // differs from the newest on the device (fB)
     eq('a new day\'s automatic one with the newest queued content: kept on the device, not queued', [f3.kind, queued, await driveCopy(keyOf(f3))], ['added', [keyOf(f1)], null]);
+    // At most one try a day: the day's automatic one kept on the device (limit, full Drive…) still counts
+    await setDriveCopy(keyOf(f1), { state: 'full' });
+    queued.length = 0;
+    await addD({ content: project('fC') }, day0 + 5 * H);
+    eq('the day\'s automatic one kept on the device: no second try that day', queued, []);
+    // An automatic one named later: queued for Drive like every named one
+    const f4 = await addD({ content: project('fD') }, day0 + 6 * H);
+    const seen = (await listVersions('u1', DP)).find((v) => v.key === keyOf(f4))!.updatedAt;
+    eq('named later: queued for Drive (named, pending)', [await nameVersion(keyOf(f4), seen, 'Teď pojmenovaná', 'u1', day0 + 7 * H, toDrive), queued, (await driveCopy(keyOf(f4)))?.kind, (await driveCopy(keyOf(f4)))?.state], ['done', [keyOf(f4)], 'named', 'pending']);
+    const seen2 = (await listVersions('u1', DP)).find((v) => v.key === keyOf(f4))!.updatedAt;
+    queued.length = 0;
+    eq('… renamed again while queued: not queued twice', [await nameVersion(keyOf(f4), seen2, 'Jinak', 'u1', day0 + 8 * H, toDrive), queued], ['done', []]);
+    // One of the day kept on the device and named: tried again
+    await setDriveCopy(keyOf(f1), { state: 'full' });
+    const seen3 = (await listVersions('u1', DP)).find((v) => v.key === keyOf(f1))!.updatedAt;
+    eq('a version kept on the device (full Drive) named later: queued again', [await nameVersion(keyOf(f1), seen3, 'Teď', 'u1', day0 + 9 * H, toDrive), queued, (await driveCopy(keyOf(f1)))?.state], ['done', [keyOf(f1)], 'pending']);
+    // A local project's version named: never queued
+    queued.length = 0;
+    const loc = await addVersion({ proj: 'local:C:/y', title: 'L', name: '', kind: 'auto', reason: 'hourly', stats: { pages: 1, scenes: 1, words: 1 }, content: project('loc'), owner: 'u1' }, day0, toDrive);
+    const seen4 = (await listVersions('u1', 'local:C:/y'))[0].updatedAt;
+    eq('a local project\'s version named: never queued', [await nameVersion(keyOf(loc), seen4, 'X', 'u1', day0 + H, toDrive), queued], ['done', []]);
   }
 }
 

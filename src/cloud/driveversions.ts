@@ -7,7 +7,7 @@
  * - Only a project on the signed-in account's own Drive (3A: a guest's versions stay on the device), only
  *   under the account that kept the version (D-080).
  * - A version file is a standalone readable project file (images inside, no `share`), in its own tree
- *   (AIDraft/Verze projektů/<project>), marked and found by `appProperties` (drive.ts), with its SHA-256.
+ *   (AIDraft – verze projektů/<project>, apart from AIDraft and its sharing), marked and found by `appProperties` (drive.ts), with its SHA-256.
  * - Repeatable: a file an earlier attempt made is found by its version ID (`vid`), and its file ID is
  *   generated once and kept – a retry never makes a second file.
  * - Versions never fill the Drive the project is saved to: at most VERSIONS_LIMIT_BYTES per project, and
@@ -111,6 +111,8 @@ export async function deliverVersion(item: QueueItem, opts: VersionDeliveryOptio
     return 'gone';
   }
   if (read === 'damaged') return mark('local');
+  // An image missing on the device: never a partial backup on Drive (kept on the device).
+  if (read.missing > 0) return mark('local');
   let content: string;
   try {
     content = driveContent(read.content);

@@ -576,15 +576,16 @@ export async function trashDriveProject(fileId: string, folderId: string | null)
 
 // ------------------------------------------------------------------ versions (#184, D-125)
 //
-// AIDraft/Verze projektů/<project>/<version>.aidraft.json – a tree apart from the projects (sharing a
-// project's folder never shares its history; trashing a project never trashes its versions). Folders
+// „AIDraft – verze projektů“/<project>/<version>.aidraft.json in My Drive – a tree apart from AIDraft
+// (sharing AIDraft or a project's folder never shares the history; trashing a project never trashes
+// its versions). Folders
 // and files are found by their marks (appProperties `aidraftVer`, `of` = the project's file ID), never
 // by name, and only the account's own ('me' in owners). Never marked `aidraft` (no version is ever
 // listed as a project).
 
 const VER_TAG = 'aidraftVer';
 const VFIELDS = 'id,name,size,appProperties,version,parents,description';
-export const VERSIONS_FOLDER_NAME = 'Verze projektů';
+export const VERSIONS_FOLDER_NAME = 'AIDraft – verze projektů';
 
 /** A version file (or folder) on Drive as listed. */
 export interface DriveVersionFile {
@@ -629,7 +630,7 @@ async function findMarked(marks: Record<string, string>, folder: boolean, maxPag
   return out;
 }
 
-/** The folders' IDs generated up front and kept until made (`root` = Verze projektů, `folder` = the project's). */
+/** The folders' IDs generated up front and kept until made (`root` = AIDraft – verze projektů, `folder` = the project's). */
 export interface VersionFolderIds {
   id(slot: 'root' | 'folder'): Promise<string>;
   /** The kept ID is not ours (taken by something else): a new one next time. */
@@ -640,7 +641,7 @@ export interface VersionFolderIds {
  * Makes a marked folder under its generated ID. Made already by an earlier attempt (409, the list not
  * showing it yet): that folder, when it is the account's own with the same marks in the same place.
  */
-async function markedFolder(name: string, parent: string, marks: Record<string, string>, ids: VersionFolderIds, slot: 'root' | 'folder'): Promise<string> {
+async function markedFolder(name: string, parent: string | null, marks: Record<string, string>, ids: VersionFolderIds, slot: 'root' | 'folder'): Promise<string> {
   const id = await ids.id(slot);
   return taken(
     () => createFolder(name, parent, marks, id),
@@ -651,7 +652,7 @@ async function markedFolder(name: string, parent: string, marks: Record<string, 
         json<{ id: string; mimeType?: string; parents?: string[]; appProperties?: Record<string, string>; trashed?: boolean; ownedByMe?: boolean }>,
       );
       const same = Object.entries(marks).every(([k, v]) => f.appProperties?.[k] === v);
-      if (f.trashed || f.ownedByMe !== true || f.mimeType !== FOLDER_MIME || !same || !f.parents?.includes(parent)) {
+      if (f.trashed || f.ownedByMe !== true || f.mimeType !== FOLDER_MIME || !same || (parent !== null && !f.parents?.includes(parent))) {
         await ids.drop(slot);
         throw new DriveError('Google Disk: identifikátor složky verzí je obsazený jiným souborem.', 409);
       }
@@ -661,7 +662,7 @@ async function markedFolder(name: string, parent: string, marks: Record<string, 
 }
 
 /**
- * The project's versions folder (made on first use, in AIDraft/Verze projektů). Repeatable: a folder an
+ * The project's versions folder (made on first use, in „AIDraft – verze projektů“ in My Drive). Repeatable: a folder an
  * earlier attempt made is found by its marks or under its kept ID (no second one); of several, always
  * the oldest.
  */
@@ -672,11 +673,8 @@ export async function versionsFolderId(projFileId: string, title: string, ids: V
   same();
   let root = (await findMarked({ [VER_TAG]: 'root' }, true))[0]?.id;
   same();
-  if (!root) {
-    const parent = await rootFolderId();
-    same();
-    root = await markedFolder(VERSIONS_FOLDER_NAME, parent, { [VER_TAG]: 'root' }, ids, 'root');
-  }
+  // In My Drive itself, never inside AIDraft (whose sharing it would inherit, D-125).
+  root ??= await markedFolder(VERSIONS_FOLDER_NAME, null, { [VER_TAG]: 'root' }, ids, 'root');
   same();
   return markedFolder(Array.from(title).slice(0, 200).join('') || 'Projekt', root, { [VER_TAG]: 'folder', of: projFileId }, ids, 'folder');
 }

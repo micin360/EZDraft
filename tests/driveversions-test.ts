@@ -70,7 +70,7 @@ async function main() {
     const f = files[0];
     const folder = drive.files.get(f.parents[0])!;
     const root = drive.files.get(folder.parents[0])!;
-    eq('in AIDraft/Verze projektů/<project> (marked folders)', [root.name, root.appProperties.aidraftVer, drive.files.get(root.parents[0])!.name, folder.name, folder.appProperties], ['Verze projektů', 'root', 'AIDraft', 'Film', { aidraftVer: 'folder', of: 'P1' }]);
+    eq('in „AIDraft – verze projektů“/<project> in My Drive, apart from AIDraft (marked folders)', [root.name, root.appProperties.aidraftVer, root.parents, folder.name, folder.appProperties], ['AIDraft – verze projektů', 'root', ['root'], 'Film', { aidraftVer: 'folder', of: 'P1' }]);
     eq('its marks: of, vid, kind, at, SHA-256 – never `aidraft`', [f.appProperties.of, f.appProperties.vid, f.appProperties.kind, 'aidraft' in f.appProperties, /^[0-9a-f]{64}$/.test(f.appProperties.sha)], ['P1', versionId(it.key), 'named', false, true]);
     const body = JSON.parse(f.content!) as { share?: unknown; bible: { entries: { images: string[] }[] } };
     eq('standalone: images inside, no `share`', [body.share, body.bible.entries[0].images[0] === IMG], [undefined, true]);
@@ -304,6 +304,13 @@ async function main() {
 
   // ---- reading on the device: a storage error is tried again, a damaged row never sent, a deleted one dropped
   {
+    // An image missing on the device: never a partial backup on Drive
+    fresh();
+    await db.docs.clear();
+    const mi = await keep('missing image');
+    for (const k of await db.docs.where('key').startsWith('vimg:').primaryKeys()) await db.docs.delete(k);
+    eq('an image missing on the device: kept on the device, nothing uploaded', [await deliverVersion(mi, on), drive.marked({ aidraftVer: 'v' }).length], ['local', 0]);
+
     fresh();
     await db.docs.clear();
     const tr = await keep('transient');
