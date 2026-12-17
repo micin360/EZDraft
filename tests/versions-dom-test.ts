@@ -46,6 +46,8 @@ let prompts: (string | null)[] = [];
 let gate: Promise<void> | null = null;
 let confirms: boolean[] = [];
 let confirmText = '';
+/** Versions said to have a copy on Google Drive. */
+const onDriveKeys = new Set<string>();
 const jumped: string[] = [];
 const restored: { title: string; content: string }[] = [];
 const dlg = new VersionsDialog({
@@ -64,6 +66,7 @@ const dlg = new VersionsDialog({
   },
   rename: (v, name) => nameVersion(v.key, v.updatedAt, name, null),
   remove: (v) => deleteVersion(v.key, v.updatedAt, null),
+  onDrive: async (v) => onDriveKeys.has(v.key),
   goTo: (id) => jumped.push(id),
   prompt: async () => prompts.shift() ?? null,
   confirm: async (m) => {
@@ -182,6 +185,13 @@ btn('Smazat…')!.click();
 await settle(30);
 eq('not confirmed: kept', $$('.ver-item').length, 2);
 eq('the confirmation names the version', confirmText.includes('Jinde'), true);
+eq('… no Drive copy: nothing said about Drive', confirmText.includes('Google Disku'), false);
+onDriveKeys.add((await listVersions(null, PROJ)).find((v) => v.name.includes('Jinde'))?.key ?? '');
+$$('.ver-item').find((b) => b.textContent?.includes('Jinde'))!.click();
+confirms = [false];
+btn('Smazat…')!.click();
+await settle(30);
+eq('a version sent to Drive: the confirmation says its copy there stays', confirmText.includes('Její kopie na Google Disku (složka „AIDraft – verze projektů“) zůstane.'), true);
 $$('.ver-item').find((b) => b.textContent?.includes('Jinde'))!.click();
 confirms = [true];
 btn('Smazat…')!.click();

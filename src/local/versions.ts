@@ -9,6 +9,9 @@
  *                             `ezver-img:<sha256>` references
  *   vinf:<same key>           its small description (VersionMeta) – a list never reads the contents
  *   vimg:<sha256>             an image (data: URL) of one or more versions, kept once by its content
+ *   vdrv:<same key>           its copy on the owner's Google Drive (#184, D-125): DriveCopy – queued,
+ *                             sent, or kept on the device only (why); not in `vinf` (an open dialog
+ *                             would see the description change)
  *
  * Rules:
  * - A version is never written over (a new key each time) and never changes the open project.
@@ -19,6 +22,7 @@
  *   project) by all (D-078: this separates accounts, it is no confidentiality).
  */
 import { sha256Text } from '../cloud/sha256';
+import { cleanShortText } from '../shorttext';
 import { db, requestPersistence, type DocRow } from './db';
 
 export type VersionKind = 'named' | 'auto';
@@ -60,7 +64,18 @@ export interface VersionEntry extends VersionMeta {
 export const VER = 'ver:';
 export const VINF = 'vinf:';
 export const VIMG = 'vimg:';
+export const VDRV = 'vdrv:';
 const IMG_REF = 'ezver-img:';
+/**
+ * A version's content is never read past this many bytes (unpacked): a damaged or planted gzip that
+ * unpacks without end stops here (D-125).
+ */
+export const MAX_VERSION_BYTES = 64 * 1024 * 1024;
+/** Images put back into one version at most (bytes, every reference counted) and images a version lists. */
+export const MAX_RESTORED_IMAGE_BYTES = 512 * 1024 * 1024;
+export const MAX_VERSION_IMAGES = 2000;
+/** Automatic versions waiting for Drive that pruning keeps (the newest ones; older waiting ones may go). */
+export const HOLD_MAX = 30;
 /** Images shorter than this stay inline (not worth a row). */
 const IMG_MIN = 1024;
 
@@ -75,6 +90,7 @@ export const AUTO_MAX = 60;
 export const QUOTA_SHARE = 0.8;
 
 const metaKey = (key: string) => VINF + key;
+const driveKey = (key: string) => VDRV + key;
 const imgKey = (hash: string) => VIMG + hash;
 export const versionKey = (owner: string | null, at: number, salt: string) => `${VER}${owner ?? '~'}:${at.toString(36)}-${salt}`;
 
@@ -139,12 +155,18 @@ export async function prepare(json: string): Promise<Prepared> {
 }
 
 /** The body with its images back; a reference without its image stays (never invented). */
-export function restoreImages(body: string, images: Map<string, string>): string {
+export function restoreImages(body: string, images: Map<string, string>, max = MAX_RESTORED_IMAGE_BYTES): string {
   const parsed = JSON.parse(body) as unknown;
+  // A body referring to its images over and over never grows past the cap (a damaged or crafted row).
+  let added = 0;
   return JSON.stringify(
     mapStrings(parsed, (s) => {
       if (!s.startsWith(IMG_REF)) return s;
-      return images.get(s.slice(IMG_REF.length)) ?? s;
+      const img = images.get(s.slice(IMG_REF.length));
+      if (img === undefined) return s;
+      added += img.length;
+      if (added > max) throw new Error('Verze je větší, než může být.');
+      return img;
     }),
   );
 }
@@ -165,8 +187,23 @@ export async function compress(s: string): Promise<Uint8Array | null> {
   }
 }
 
-export async function decompress(b: Uint8Array): Promise<string> {
-  return new TextDecoder().decode(await streamBytes(b, new DecompressionStream('gzip')));
+/** Unpacks a gzip read piece by piece: more than `max` bytes = an error (nothing larger is ever built). */
+export async function decompress(b: Uint8Array, max = MAX_VERSION_BYTES): Promise<string> {
+  const reader = new Blob([b as BlobPart]).stream().pipeThrough(new DecompressionStream('gzip') as unknown as TransformStream<Uint8Array, Uint8Array>).getReader();
+  const dec = new TextDecoder();
+  let out = '';
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error('Verze je větší, než může být.');
+    }
+    out += dec.decode(value, { stream: true });
+  }
+  return out + dec.decode();
 }
 
 // ------------------------------------------------------------------ pruning (pure)
@@ -194,15 +231,155 @@ export function pruneAuto(autos: readonly { key: string; at: number }[], now: nu
 
 // ------------------------------------------------------------------ storage
 
+const KINDS: readonly VersionKind[] = ['named', 'auto'];
+const REASONS: readonly VersionReason[] = ['manual', 'open', 'hourly', 'merge', 'import'];
+const HASH = /^[0-9a-f]{64}$/;
+const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+
+/**
+ * A description as stored, checked field by field (D-125: never trusted as written – a damaged row or one
+ * another program wrote must not break the list): texts short and clean, numbers numbers, kinds known.
+ * An unknown kind counts as named (never pruned). Null = not a version's description.
+ */
+export function cleanMeta(v: unknown): VersionMeta | null {
+  if (!v || typeof v !== 'object') return null;
+  const m = v as Record<string, unknown>;
+  if (typeof m.proj !== 'string' || !m.proj || m.proj.length > 4096 || typeof m.at !== 'number' || !Number.isFinite(m.at)) return null;
+  const text = (s: unknown, max: number) => (typeof s === 'string' ? cleanShortText(s, max) : '');
+  return {
+    proj: m.proj,
+    title: text(m.title, 200),
+    name: text(m.name, 200),
+    kind: KINDS.includes(m.kind as VersionKind) ? (m.kind as VersionKind) : 'named',
+    reason: REASONS.includes(m.reason as VersionReason) ? (m.reason as VersionReason) : 'manual',
+    at: m.at,
+    size: count(m.size),
+    fp: typeof m.fp === 'string' && HASH.test(m.fp) ? m.fp : '',
+    owner: typeof m.owner === 'string' && m.owner ? m.owner : null,
+    imgs: Array.isArray(m.imgs) ? m.imgs.filter((h): h is string => typeof h === 'string' && HASH.test(h)).slice(0, MAX_VERSION_IMAGES) : [],
+    pages: count(m.pages),
+    scenes: count(m.scenes),
+    words: count(m.words),
+  };
+}
+
 async function allMetas(): Promise<VersionEntry[]> {
   const rows = await db.docs.where('key').startsWith(VINF).toArray();
   const out: VersionEntry[] = [];
   for (const r of rows) {
-    const m = r.info as VersionMeta | undefined;
-    if (!m || typeof m !== 'object' || typeof m.proj !== 'string' || typeof m.at !== 'number') continue;
-    out.push({ ...m, imgs: Array.isArray(m.imgs) ? m.imgs : [], key: r.key.slice(VINF.length), updatedAt: r.updatedAt });
+    const m = cleanMeta(r.info);
+    if (m) out.push({ ...m, key: r.key.slice(VINF.length), updatedAt: r.updatedAt });
   }
   return out;
+}
+
+// ------------------------------------------------------------------ the copy on Drive (#184, D-125)
+
+/** Where a version's copy on Drive stands: queued, sent, or kept on the device only (and why). */
+export type DriveCopyState = 'pending' | 'sent' | 'local' | 'limit' | 'full';
+
+export interface DriveCopy {
+  state: DriveCopyState;
+  proj: string;
+  owner: string;
+  kind: VersionKind;
+  /** When the version was kept (ms) and its day in UTC (one automatic version a day goes to Drive). */
+  at: number;
+  day: string;
+  fp: string;
+  /** The ID generated for its file (kept from the first attempt: a retry never makes a second file). */
+  id?: string;
+  /** Its file on Drive once sent. */
+  fileId?: string;
+}
+
+const utcDay = (t: number) => new Date(t).toISOString().slice(0, 10);
+
+/** The copy rows of the device (checked; a damaged one is skipped). */
+async function allCopies(): Promise<Map<string, DriveCopy>> {
+  const out = new Map<string, DriveCopy>();
+  for (const r of await db.docs.where('key').startsWith(VDRV).toArray()) {
+    const c = r.info as DriveCopy | undefined;
+    if (!c || typeof c !== 'object' || typeof c.proj !== 'string' || typeof c.owner !== 'string' || typeof c.at !== 'number' || typeof c.state !== 'string') continue;
+    out.set(r.key.slice(VDRV.length), c);
+  }
+  return out;
+}
+
+/** A version's copy row, or null. */
+export async function driveCopy(key: string): Promise<DriveCopy | null> {
+  try {
+    const c = (await db.docs.get(driveKey(key)))?.info as DriveCopy | undefined;
+    return c && typeof c === 'object' && typeof c.state === 'string' ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Removes the copy row of a version no longer on the device (nothing left to send). */
+export async function dropDriveCopy(key: string): Promise<void> {
+  await db.transaction('rw', db.docs, async () => {
+    if (!(await db.docs.get(metaKey(key)))) await db.docs.delete(driveKey(key));
+  });
+}
+
+/**
+ * Keeps a generated Drive file ID for the version unless one is kept already: the kept one (another
+ * window's first wins), or null when the version is gone.
+ */
+export async function keepDriveId(key: string, id: string): Promise<string | null> {
+  let out: string | null = null;
+  await db.transaction('rw', db.docs, async () => {
+    const row = await db.docs.get(driveKey(key));
+    const c = row?.info as DriveCopy | undefined;
+    if (!row || !c || !(await db.docs.get(metaKey(key)))) return;
+    if (typeof c.id === 'string' && c.id) {
+      out = c.id;
+      return;
+    }
+    await db.docs.put({ key: driveKey(key), info: { ...c, id }, updatedAt: Date.now() });
+    out = id;
+  });
+  return out;
+}
+
+/** Changes a version's copy row (only while the version is still on the device). False = gone. */
+export async function setDriveCopy(key: string, change: Partial<DriveCopy>): Promise<boolean> {
+  let ok = false;
+  await db.transaction('rw', db.docs, async () => {
+    const row = await db.docs.get(driveKey(key));
+    const c = row?.info as DriveCopy | undefined;
+    if (!row || !c || !(await db.docs.get(metaKey(key)))) return;
+    await db.docs.put({ key: driveKey(key), info: { ...c, ...change }, updatedAt: Date.now() });
+    ok = true;
+  });
+  return ok;
+}
+
+/**
+ * Goes to Drive: a named version always; an automatic one only as the first of its day (UTC) with other
+ * content than the project's newest one queued or sent (one a day, D-125).
+ */
+async function forDrive(a: AddVersion, fp: string, now: number): Promise<boolean> {
+  if (a.kind === 'named') return true;
+  const mine = [...(await allCopies()).values()].filter((c) => c.proj === a.proj && c.owner === a.owner);
+  // At most one try a day: also one kept on the device (not the account's project, a limit, a full Drive).
+  if (mine.some((c) => c.kind === 'auto' && c.day === utcDay(now))) return false;
+  const newest = mine.filter((c) => c.state === 'pending' || c.state === 'sent').sort((x, y) => y.at - x.at)[0];
+  return !newest || newest.fp !== fp;
+}
+
+/**
+ * Keys of automatic versions waiting for Drive that pruning keeps: the newest HOLD_MAX (named ones are
+ * never pruned, so they never take a place).
+ */
+async function held(): Promise<Set<string>> {
+  try {
+    const waiting = [...(await allCopies())].filter(([, c]) => c.state === 'pending' && c.kind === 'auto').sort((x, y) => y[1].at - x[1].at);
+    return new Set(waiting.slice(0, HOLD_MAX).map(([k]) => k));
+  } catch {
+    return new Set();
+  }
 }
 
 /** Versions the viewer sees (of one project, or all), newest first. Unreadable storage: none. */
@@ -237,6 +414,15 @@ export interface AddVersion {
   owner: string | null;
 }
 
+/**
+ * Keeping the version on Drive too (#184): `enqueue` adds the version's outbox item in one transaction
+ * with what `write` writes (SyncQueue.enqueue with a guard). Given only for a project on the owner's
+ * Drive, under its signed-in account, with Drive versions on.
+ */
+export interface VersionToDrive {
+  enqueue: (key: string, write: () => Promise<boolean>) => Promise<boolean>;
+}
+
 /** 'account': the project's account is not signed in (decided by the app – no version then). */
 export type AddResult = { kind: 'added'; key: string } | { kind: 'same' } | { kind: 'full' } | { kind: 'failed' } | { kind: 'account' };
 
@@ -244,7 +430,7 @@ export type AddResult = { kind: 'added'; key: string } | { kind: 'same' } | { ki
  * Keeps a version. An automatic one is not kept when the project's newest version has the same content,
  * or when the storage is nearly full; then the project's automatic versions are pruned.
  */
-export async function addVersion(a: AddVersion, now = Date.now()): Promise<AddResult> {
+export async function addVersion(a: AddVersion, now = Date.now(), drive?: VersionToDrive): Promise<AddResult> {
   let prep: Prepared;
   try {
     prep = await prepare(a.content);
@@ -273,17 +459,34 @@ export async function addVersion(a: AddVersion, now = Date.now()): Promise<AddRe
     words: a.stats.words,
   };
   const key = versionKey(a.owner, now, Math.random().toString(36).slice(2, 10));
-  try {
-    await db.transaction('rw', db.docs, async () => {
-      const row: DocRow = packed ? { key, state: packed, version: 'gzip', updatedAt: now } : { key, content: prep.body, updatedAt: now };
-      await db.docs.add(row);
-      await db.docs.put({ key: metaKey(key), info: meta, updatedAt: now });
-      for (const [h, v] of prep.images) {
-        if (!(await db.docs.get(imgKey(h)))) await db.docs.put({ key: imgKey(h), content: v, updatedAt: now });
-      }
-    });
-  } catch {
-    return { kind: 'failed' };
+  const write = async () => {
+    const row: DocRow = packed ? { key, state: packed, version: 'gzip', updatedAt: now } : { key, content: prep.body, updatedAt: now };
+    await db.docs.add(row);
+    await db.docs.put({ key: metaKey(key), info: meta, updatedAt: now });
+    for (const [h, v] of prep.images) {
+      if (!(await db.docs.get(imgKey(h)))) await db.docs.put({ key: imgKey(h), content: v, updatedAt: now });
+    }
+  };
+  // On Drive too: the version and its outbox item in one transaction (both or neither).
+  const toDrive = drive && a.owner && a.proj.startsWith('drive:') && (await forDrive(a, prep.fp, now).catch(() => false)) ? drive : null;
+  let queued = false;
+  if (toDrive && a.owner) {
+    const copy: DriveCopy = { state: 'pending', proj: a.proj, owner: a.owner, kind: a.kind, at: now, day: utcDay(now), fp: prep.fp };
+    queued = await toDrive
+      .enqueue(key, async () => {
+        await write();
+        await db.docs.put({ key: driveKey(key), info: copy, updatedAt: now });
+        return true;
+      })
+      .catch(() => false);
+  }
+  // Not queued (no Drive, or the outbox could not be written): the version is kept on the device anyway.
+  if (!queued) {
+    try {
+      await db.transaction('rw', db.docs, write);
+    } catch {
+      return { kind: 'failed' };
+    }
   }
   requestPersistence();
   if (a.kind === 'auto') await pruneProject(a.proj, a.owner, now);
@@ -307,7 +510,8 @@ export async function removeRows(keys: string[], seen?: Map<string, number>): Pr
     const candidates = new Set<string>();
     for (const m of metas) if (gone.has(m.key)) for (const h of m.imgs) candidates.add(h);
     for (const m of metas) if (!gone.has(m.key)) for (const h of m.imgs) candidates.delete(h);
-    await db.docs.bulkDelete([...keys, ...keys.map(metaKey), ...[...candidates].map(imgKey)]);
+    // Its Drive copy row too (a queued copy then finds the version gone and is dropped; one on Drive stays there).
+    await db.docs.bulkDelete([...keys, ...keys.map(metaKey), ...keys.map(driveKey), ...[...candidates].map(imgKey)]);
   });
 }
 
@@ -315,7 +519,9 @@ export async function removeRows(keys: string[], seen?: Map<string, number>): Pr
 export async function pruneProject(proj: string, owner: string | null, now = Date.now()): Promise<number> {
   try {
     const autos = (await allMetas()).filter((m) => m.proj === proj && m.owner === owner && m.kind === 'auto');
-    const drop = pruneAuto(autos, now);
+    // Waiting for Drive: kept until sent (D-125).
+    const keep = await held();
+    const drop = pruneAuto(autos, now).filter((k) => !keep.has(k));
     await removeRows(drop, new Map(autos.map((m) => [m.key, m.updatedAt])));
     return drop.length;
   } catch {
@@ -335,7 +541,8 @@ export async function pruneAll(now = Date.now()): Promise<number> {
       const g = `${m.owner ?? '~'}\u0000${m.proj}`;
       groups.set(g, [...(groups.get(g) ?? []), m]);
     }
-    const drop = [...groups.values()].flatMap((g) => pruneAuto(g, now));
+    const keep = await held();
+    const drop = [...groups.values()].flatMap((g) => pruneAuto(g, now)).filter((k) => !keep.has(k));
     await removeRows(drop, new Map(autos.map((m) => [m.key, m.updatedAt])));
     return drop.length;
   } catch {
@@ -348,28 +555,52 @@ export interface ReadResult {
   content: string;
   /** Images that are not on the device any more (their references stay in the content). */
   missing: number;
+  /** Its description (checked). */
+  meta: VersionMeta;
 }
 
 /** The version's project JSON (images back), or null (gone, not the viewer's, unreadable). */
 export async function readVersion(key: string, viewer: string | null): Promise<ReadResult | null> {
   try {
-    const metaRow = await db.docs.get(metaKey(key));
-    const m = metaRow?.info as VersionMeta | undefined;
-    if (!m || !visibleTo(m, viewer)) return null;
-    const row = await db.docs.get(key);
-    if (!row) return null;
-    const body = row.state ? await decompress(row.state) : (row.content ?? null);
-    if (body === null) return null;
-    const images = new Map<string, string>();
-    let missing = 0;
-    for (const h of Array.isArray(m.imgs) ? m.imgs : []) {
-      const img = await db.docs.get(imgKey(h));
-      if (typeof img?.content === 'string') images.set(h, img.content);
-      else missing++;
-    }
-    return { content: restoreImages(body, images), missing };
+    const r = await readVersionForDrive(key, viewer);
+    return typeof r === 'string' ? null : r;
   } catch {
     return null;
+  }
+}
+
+/**
+ * readVersion telling why there is nothing: 'gone' (deleted, or not the viewer's), 'damaged' (a row
+ * that can never be read). A storage error throws (passing: the outbox tries again).
+ */
+export async function readVersionForDrive(key: string, viewer: string | null): Promise<ReadResult | 'gone' | 'damaged'> {
+  const metaRow = await db.docs.get(metaKey(key));
+  if (!metaRow) return 'gone';
+  const m = cleanMeta(metaRow.info);
+  if (!m) return 'damaged';
+  if (!visibleTo(m, viewer)) return 'gone';
+  const row = await db.docs.get(key);
+  if (!row) return 'gone';
+  let body: string | null;
+  try {
+    body = row.state ? await decompress(row.state) : (row.content ?? null);
+  } catch {
+    return 'damaged';
+  }
+  if (body === null || body.length > MAX_VERSION_BYTES) return 'damaged';
+  const images = new Map<string, string>();
+  let missing = 0;
+  for (const h of m.imgs) {
+    const img = await db.docs.get(imgKey(h));
+    // Only an image whose content is its print (the project's own image: its type as the project had it,
+    // D-125; shown only through the app's own checks).
+    if (typeof img?.content === 'string' && img.content.startsWith('data:image/') && (await sha256(img.content)) === h) images.set(h, img.content);
+    else missing++;
+  }
+  try {
+    return { content: restoreImages(body, images), missing, meta: m };
+  } catch {
+    return 'damaged';
   }
 }
 
@@ -398,8 +629,25 @@ async function changeMeta(key: string, seen: number, viewer: string | null, fn: 
 }
 
 /** Names a version (an automatic one becomes named – it is kept). */
-export function nameVersion(key: string, seen: number, name: string, viewer: string | null, now = Date.now()): Promise<ChangeResult> {
-  return changeMeta(key, seen, viewer, (m) => ({ ...m, name, kind: 'named' }), Math.max(now, seen + 1));
+export async function nameVersion(key: string, seen: number, name: string, viewer: string | null, now = Date.now(), drive?: VersionToDrive): Promise<ChangeResult> {
+  const r = await changeMeta(key, seen, viewer, (m) => ({ ...m, name, kind: 'named' }), Math.max(now, seen + 1));
+  // Named now: it goes to Drive like every named one (D-125) unless it is queued or there already.
+  if (r === 'done' && drive) await queueNamed(key, viewer, drive, now).catch(() => false);
+  return r;
+}
+
+/** Queues a version that became named for Drive (its project on Drive, the viewer's own). */
+async function queueNamed(key: string, viewer: string | null, drive: VersionToDrive, now: number): Promise<boolean> {
+  const m = cleanMeta((await db.docs.get(metaKey(key)))?.info);
+  if (!m || !m.owner || m.owner !== viewer || !m.proj.startsWith('drive:')) return false;
+  const c = await driveCopy(key);
+  if (c && (c.state === 'pending' || c.state === 'sent')) return false;
+  const copy: DriveCopy = { state: 'pending', proj: m.proj, owner: m.owner, kind: 'named', at: m.at, day: utcDay(m.at), fp: m.fp, ...(c?.id ? { id: c.id } : {}) };
+  return drive.enqueue(key, async () => {
+    if (!(await db.docs.get(metaKey(key)))) return false;
+    await db.docs.put({ key: driveKey(key), info: copy, updatedAt: now });
+    return true;
+  });
 }
 
 /** Deletes the version the user saw (same `updatedAt`) and the images only it referred to. */

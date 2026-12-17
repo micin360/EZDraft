@@ -60,6 +60,8 @@ function build(): HTMLDialogElement {
           <h3 id="set-h-versions">Verze projektu</h3>
           <label class="set-radio"><input type="checkbox" name="autoVersions" aria-describedby="set-versions-hint"><span><b>Automatické verze</b></span></label>
           <p id="set-versions-hint" class="muted small">Při otevření projektu, během psaní (nejvýš jednou za hodinu) a před sloučením změn z jiného zařízení se v tomto zařízení uloží verze projektu (Soubor → Verze projektu…). Pojmenované verze se ukládají vždy.</p>
+          <label class="set-radio"><input type="checkbox" name="driveVersions" aria-describedby="set-drive-versions-hint"><span><b>Verze na Google Disku</b></span></label>
+          <p id="set-drive-versions-hint" class="muted small">U projektů na vašem Google Disku se pojmenované verze a jedna automatická denně uloží i na Disk (složka „AIDraft – verze projektů“, odděleně od složky AIDraft), takže je neztratíte se zařízením. Nejvýš 200 MB na projekt a nikdy na úkor místa pro samotné projekty. U sdílených projektů zůstávají verze jen v tomto zařízení.</p>
         </section>
         <section class="set-sec" aria-labelledby="set-h-canvas">
           <h3 id="set-h-canvas">Plátno Beat Boardu</h3>
@@ -112,6 +114,8 @@ function build(): HTMLDialogElement {
   }
   const autoVersions = d.querySelector<HTMLInputElement>('input[name="autoVersions"]')!;
   autoVersions.addEventListener('change', () => stored(setSetting('autoVersions', autoVersions.checked ? 'on' : 'off')));
+  const driveVersions = d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!;
+  driveVersions.addEventListener('change', () => stored(setSetting('driveVersions', driveVersions.checked ? 'on' : 'off')));
   // A click on the backdrop closes it (like the other dialogs).
   d.addEventListener('click', (e) => e.target === d && d.close());
   document.body.append(d);
@@ -130,6 +134,7 @@ export function openSettings(focus?: 'selectLeave') {
   const theme = getSetting('theme');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="theme"]')) r.checked = r.value === theme;
   d.querySelector<HTMLInputElement>('input[name="autoVersions"]')!.checked = getSetting('autoVersions') === 'on';
+  d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!.checked = getSetting('driveVersions') === 'on';
   const sheet = getSetting('inspectorSheet');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="sheet"]')) r.checked = r.value === sheet;
   d.showModal();

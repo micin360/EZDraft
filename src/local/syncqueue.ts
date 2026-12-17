@@ -61,13 +61,20 @@ export interface HandlerOptions {
    * another window delivered meanwhile. Busy = tried again shortly, not a failure.
    */
   exclusive?: boolean;
+  /**
+   * At most this many targets of the kind delivered at once (default: every lane). Versions take one
+   * lane, so a long upload of several never holds back the project's own saves (D-125).
+   */
+  lanes?: number;
 }
 
 type Result = 'ok' | 'notReady' | 'failed' | 'refused' | 'busy';
 
 export interface QueueStatus {
-  /** Items of the signed-in account (another account's wait for it and are not counted, #63). */
+  /** Items of the signed-in account (another account's wait for it and are not counted, #63) – changes, not versions. */
   pending: number;
+  /** Versions of the signed-in account waiting for its Drive (#184) – counted apart from changes. */
+  versions: number;
   /**
    * Of `pending`: items the last attempt could not hand to their target (NotReady – the project is
    * not open in this window, or only for reading, #59). They wait; nothing is being sent for them.
@@ -118,7 +125,7 @@ export class SyncQueue {
    */
   private probeAt = 0;
   private listeners = new Set<(s: QueueStatus) => void>();
-  private status: QueueStatus = { pending: 0, waiting: 0, online: connectivity.online, flushing: false, lastError: null, refused: null };
+  private status: QueueStatus = { pending: 0, versions: 0, waiting: 0, online: connectivity.online, flushing: false, lastError: null, refused: null };
 
   /**
    * `locks`: Web Locks of the device (null = none: every window delivers, as before – the handlers'
@@ -187,7 +194,10 @@ export class SyncQueue {
     // One item added (every keystroke of a shared project): counted without reading the whole queue
     // (G4 M5); a coalesced save or a failure is counted again.
     if (ok && !coalesce) {
-      if (itemForAccount({ kind, key, payload, timestamp: 0, attempts: 0, uid }, currentAccount())) this.status.pending++;
+      if (itemForAccount({ kind, key, payload, timestamp: 0, attempts: 0, uid }, currentAccount())) {
+        if (kind === 'drive-version') this.status.versions++;
+        else this.status.pending++;
+      }
       this.emit();
     } else await this.refreshCount();
     // Nothing new to deliver when it wasn't stored: the queue's own back-off is kept.
@@ -389,6 +399,9 @@ export class SyncQueue {
   private fill() {
     for (const [t, job] of this.todo) {
       if (this.active.size >= LANES) break;
+      const kind = t.slice(0, t.indexOf('\u0000')) as QueueKind;
+      const max = this.handlers.get(kind)?.opts.lanes;
+      if (max !== undefined && [...this.active.keys()].filter((a) => a.startsWith(`${kind}\u0000`)).length >= max) continue;
       this.todo.delete(t);
       const lane = this.lane(t, job.groups).catch(() => 'failed' as const);
       this.active.set(t, lane);
@@ -419,7 +432,7 @@ export class SyncQueue {
         const r: Result = !h ? 'notReady' : h.opts.exclusive ? await this.exclusive(kind, key, group[0].uid, h.fn, out) : await this.deliver(h.fn, group, out);
         if (r === 'notReady') {
           notReady = true;
-          waiting += group.filter((i) => itemForAccount(i, currentAccount())).length;
+          waiting += group.filter((i) => i.kind !== 'drive-version' && itemForAccount(i, currentAccount())).length;
         }
         else if (r === 'busy') busy = true;
         else if (r === 'failed') failed = true;
@@ -543,9 +556,12 @@ export class SyncQueue {
   private async refreshCount() {
     try {
       const acc = currentAccount();
-      this.status.pending = (await db.sync_queue.toArray()).filter((i) => itemForAccount(i, acc)).length;
+      const mine = (await db.sync_queue.toArray()).filter((i) => itemForAccount(i, acc));
+      this.status.versions = mine.filter((i) => i.kind === 'drive-version').length;
+      this.status.pending = mine.length - this.status.versions;
     } catch {
       this.status.pending = 0;
+      this.status.versions = 0;
     }
     this.status.waiting = Math.min(this.status.waiting, this.status.pending);
     this.emit();
