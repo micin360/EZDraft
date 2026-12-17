@@ -330,7 +330,7 @@ export class BeatBoard {
         this.focusInspector();
       }
     });
-    // On the board itself: the menu key goes to the focused board (cards aren't focusable), D-126.
+    // On the board itself: the menu key goes to the focused board (cards aren't focusable), D-127.
     host.addEventListener('contextmenu', (e) => this.onViewMenu(e));
     host.addEventListener('keydown', (e) => this.onKey(e));
 
