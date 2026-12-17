@@ -43,8 +43,8 @@ export interface VersionsHost {
   readDrive(item: DriveVersionItem): Promise<DriveVersionRead | string>;
   /** Moves a version file to the Drive trash: null = done, else why not. */
   trashDrive(item: DriveVersionItem): Promise<string | null>;
-  /** Asks again for a version kept on the device only to go to Drive. */
-  retry(v: VersionEntry): Promise<boolean>;
+  /** Asks again for a version kept on the device only to go to Drive; `gone` = sent, but its file is not on Drive any more. */
+  retry(v: VersionEntry, gone: boolean): Promise<boolean>;
   online(): boolean;
   /** Shows an element of the current script (the dialog closes). */
   goTo(blockId: string): void;
@@ -297,17 +297,22 @@ export class VersionsDialog {
     const c = r.copy;
     if (c?.state === 'pending') return 'wait';
     // Sent, but not on Drive any more (the listing says so): on the device only.
-    if (c?.state === 'sent') return this.drive.s === 'ok' ? 'local' : 'both';
+    if (c?.state === 'sent' && this.drive.s !== 'ok') return 'both';
     if (c && r.dev.kind === 'named') return 'warn';
     return 'local';
+  }
+
+  /** Sent, but its file is not on Drive any more (the listing says so). */
+  private goneFromDrive(r: Row): boolean {
+    return !!r.dev && !r.file && r.copy?.state === 'sent' && this.drive.s === 'ok';
   }
 
   /** Why a row's version is on the device only (its copy's reason, or a sent one gone from Drive). */
   private why(r: Row): string {
     if (!r.dev || r.file) return '';
     const c = r.copy;
-    if (c?.state === 'sent' && this.drive.s === 'ok') return WHY['drive-gone'];
-    if (c && (c.state === 'local' || c.state === 'limit' || c.state === 'full')) return WHY[c.why ?? (c.state === 'local' ? 'denied' : c.state)] ?? '';
+    if (this.goneFromDrive(r)) return WHY['drive-gone'];
+    if (c && (c.state === 'local' || c.state === 'limit' || c.state === 'full')) return (c.why ? WHY[c.why] : c.state === 'local' ? '' : WHY[c.state]) || 'Verze zůstala jen v zařízení.';
     return '';
   }
 
@@ -390,9 +395,10 @@ export class VersionsDialog {
       const p = h('p', `ver-source ver-source-${src}`);
       p.append(h('b', '', `${SOURCE_LABEL[src]}${SOURCE_LABEL[src].endsWith('!') ? '' : '.'} `), this.why(r) || (src === 'wait' ? 'Odešle se na Google Disk, až to půjde.' : src === 'both' ? 'Kopie je uložená na Google Disku.' : ''));
       const c = r.copy;
-      if (c && (c.state === 'local' || c.state === 'limit' || c.state === 'full') && c.why !== 'off' && c.why !== 'not-own' && c.why !== 'size') {
+      const gone = this.goneFromDrive(r);
+      if (gone || (c && (c.state === 'local' || c.state === 'limit' || c.state === 'full') && c.why !== 'off' && c.why !== 'not-own' && c.why !== 'size')) {
         const again = button('Zkusit znovu odeslat');
-        again.addEventListener('click', () => void this.retry(v, again));
+        again.addEventListener('click', () => void this.retry(v, again, gone));
         p.append(' ', again);
       }
       where.push(p);
@@ -541,9 +547,9 @@ export class VersionsDialog {
     this.focusSelected();
   }
 
-  private async retry(v: VersionEntry, btn: HTMLButtonElement) {
+  private async retry(v: VersionEntry, btn: HTMLButtonElement, gone: boolean) {
     btn.disabled = true;
-    const ok = await this.host.retry(v).catch(() => false);
+    const ok = await this.host.retry(v, gone).catch(() => false);
     await this.reload();
     this.say(ok ? 'Verze se znovu odešle na Google Disk.' : 'Verzi teď nejde znovu odeslat.');
     this.focusSelected();

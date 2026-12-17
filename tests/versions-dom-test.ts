@@ -77,8 +77,8 @@ const dlg = new VersionsDialog({
     trashed.push(f.fileId);
     return null;
   },
-  retry: async (v) => {
-    retried.push(v.key);
+  retry: async (v, gone) => {
+    retried.push(gone ? `gone:${v.key}` : v.key);
     return true;
   },
   online: () => online,
@@ -261,7 +261,7 @@ eq('a project not on the account\'s Drive: no places said, no room shown', [$$('
   await settle(30);
   const label = (name: string) => $$('.ver-item').find((b) => b.querySelector('.ver-name')?.textContent === name)?.querySelector('.ver-src')?.textContent;
   eq('places: both, waiting, only here! (named, full), only here (auto), only on Drive', [label('Na obou'), label('Čeká'), label('Plný Disk'), label('Automatická verze'), label('Jen tam'), label('Přesunutá')], ['Zařízení i Disk', 'Čeká na odeslání', 'Jen v zařízení!', 'Jen v zařízení', 'Jen na Disku', 'Jen na Disku']);
-  eq('… sent but gone from Drive: only here', label('Smazaná na Disku'), 'Jen v zařízení');
+  eq('… a named one sent but gone from Drive: only here!', label('Smazaná na Disku'), 'Jen v zařízení!');
   eq('one list, newest first (Drive-only ones among them)', $$('.ver-name').map((n) => n.textContent), ['Přesunutá', 'Jen tam', 'Smazaná na Disku', 'Automatická verze', 'Plný Disk', 'Čeká', 'Na obou']);
   eq('the room on Drive', [$('.ver-line')?.textContent, ($('.ver-quota') as HTMLElement).hidden, !!$('.ver-quota .ver-warn'), ($('.ver-bar span') as HTMLElement).style.width], ['Verze na Disku: 30,0 MB z 200 MB', false, false, '15%']);
   // Why it stays here, and asking again
@@ -277,6 +277,9 @@ eq('a project not on the account\'s Drive: no places said, no room shown', [$$('
   $$('.ver-item').find((b) => b.textContent?.includes('Smazaná na Disku'))!.click();
   await settle();
   eq('sent but gone from Drive: said', $('.ver-source')?.textContent?.includes(WHY['drive-gone']), true);
+  btn('Zkusit znovu odeslat')!.click();
+  await settle(30);
+  eq('… sent anew on asking', retried[1], `gone:${kGone}`);
   // A version only on Drive: read from there, checked
   $$('.ver-item').find((b) => b.textContent?.includes('Jen tam'))!.click();
   await settle();

@@ -585,7 +585,7 @@ export async function trashDriveProject(fileId: string, folderId: string | null)
 // listed as a project).
 
 export const VER_TAG = 'aidraftVer';
-const VFIELDS = 'id,name,size,appProperties,version,parents,description';
+const VFIELDS = 'id,name,size,appProperties,version,parents,description,createdTime,shared';
 export const VERSIONS_FOLDER_NAME = 'AIDraft – verze projektů';
 
 /** A version file (or folder) on Drive as listed. */
@@ -598,6 +598,10 @@ export interface DriveVersionFile {
   version?: string;
   parents?: string[];
   description?: string;
+  /** When Drive made it (Drive's clock). */
+  createdTime?: string;
+  /** Shared with anyone: never used for versions (a folder or file another account can edit or handed over). */
+  shared?: boolean;
 }
 
 /** Whether the signed-in account owns the project file: 'gone' = deleted, trashed or not reachable (404). */
@@ -624,7 +628,8 @@ async function findMarked(marks: Record<string, string>, folder: boolean, maxPag
       {},
       json<{ files?: DriveVersionFile[]; nextPageToken?: string }>,
     );
-    if (Array.isArray(r.files)) out.push(...r.files);
+    // Shared items are never the account's versions tree (someone else may edit them, or handed them over).
+    if (Array.isArray(r.files)) out.push(...r.files.filter((f) => f.shared !== true));
     if (!r.nextPageToken) break;
     page = r.nextPageToken;
   }
@@ -648,12 +653,12 @@ async function markedFolder(name: string, parent: string | null, marks: Record<s
     () => createFolder(name, parent, marks, id),
     async () => {
       const f = await gfetch(
-        `${API}/files/${encodeURIComponent(id)}?fields=id,mimeType,parents,appProperties,trashed,ownedByMe`,
+        `${API}/files/${encodeURIComponent(id)}?fields=id,mimeType,parents,appProperties,trashed,ownedByMe,shared`,
         {},
-        json<{ id: string; mimeType?: string; parents?: string[]; appProperties?: Record<string, string>; trashed?: boolean; ownedByMe?: boolean }>,
+        json<{ id: string; mimeType?: string; parents?: string[]; appProperties?: Record<string, string>; trashed?: boolean; ownedByMe?: boolean; shared?: boolean }>,
       );
       const same = Object.entries(marks).every(([k, v]) => f.appProperties?.[k] === v);
-      if (f.trashed || f.ownedByMe !== true || f.mimeType !== FOLDER_MIME || !same || (parent !== null && !f.parents?.includes(parent))) {
+      if (f.trashed || f.shared === true || f.ownedByMe !== true || f.mimeType !== FOLDER_MIME || !same || (parent !== null && !f.parents?.includes(parent))) {
         await ids.drop(slot);
         throw new DriveError('Google Disk: identifikátor složky verzí je obsazený jiným souborem.', 409);
       }
@@ -684,7 +689,7 @@ export async function versionsFolderId(projFileId: string, title: string, ids: V
 export async function versionFileById(id: string, vid: string): Promise<DriveVersionFile | undefined> {
   try {
     const f = await gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VFIELDS},trashed,ownedByMe`, {}, json<DriveVersionFile & { trashed?: boolean; ownedByMe?: boolean }>);
-    return !f.trashed && f.ownedByMe === true && f.appProperties?.[VER_TAG] === 'v' && f.appProperties.vid === vid ? f : undefined;
+    return !f.trashed && f.shared !== true && f.ownedByMe === true && f.appProperties?.[VER_TAG] === 'v' && f.appProperties.vid === vid ? f : undefined;
   } catch (e) {
     if (e instanceof DriveError && e.status === 404) return undefined; // not made (yet)
     throw e;
@@ -744,7 +749,7 @@ export async function createVersionFile(
     () => (n > RESUMABLE_FROM ? upload() : simple()),
     async () => {
       const f = await gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VFIELDS},trashed,ownedByMe`, {}, json<DriveVersionFile & { trashed?: boolean; ownedByMe?: boolean }>);
-      if (f.trashed || f.ownedByMe !== true || f.appProperties?.[VER_TAG] !== 'v' || f.appProperties.vid !== marks.vid || !f.parents?.includes(folderId))
+      if (f.trashed || f.shared === true || f.ownedByMe !== true || f.appProperties?.[VER_TAG] !== 'v' || f.appProperties.vid !== marks.vid || !f.parents?.includes(folderId))
         throw new DriveError('Google Disk: identifikátor verze je obsazený jiným souborem.', 409);
       return f;
     },
@@ -789,40 +794,46 @@ export class DriveVersionNotText extends DriveError {
 
 /**
  * A version file's content, read piece by piece and never past `max` bytes (the raw bytes counted,
- * the download cancelled above). Its SHA-256 is of the raw bytes; invalid UTF-8 is refused.
+ * the download cancelled above). Its SHA-256 is of the raw bytes; invalid UTF-8 is refused. `expected`
+ * (Drive's size): the buffer made once at that size – the download held once in memory, not twice.
  */
-export async function readVersionFile(id: string, max: number): Promise<{ text: string; sha256: string }> {
+export async function readVersionFile(id: string, max: number, expected?: number): Promise<{ text: string; sha256: string }> {
   if (!isDriveId(id)) throw new DriveVersionNotText();
   const bytes = await gfetch(
     `${API}/files/${encodeURIComponent(id)}?alt=media`,
     {},
     async (r, tick) => {
-      const parts: Uint8Array[] = [];
-      let n = 0;
+      const said = Number(r.headers.get('content-length'));
+      if (Number.isFinite(said) && said > max) {
+        await r.body?.cancel().catch(() => undefined);
+        throw new DriveVersionTooLarge();
+      }
       if (!r.body) {
         const all = new Uint8Array(await r.arrayBuffer());
         if (all.length > max) throw new DriveVersionTooLarge();
         return all;
       }
+      let buf = new Uint8Array(Math.min(max, Math.max(64 * 1024, expected ?? 0)));
+      let n = 0;
       const reader = r.body.getReader();
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        n += value.length;
-        if (n > max) {
+        if (n + value.length > max) {
           await reader.cancel().catch(() => undefined);
           throw new DriveVersionTooLarge();
         }
-        parts.push(value);
+        // Larger than said: grown (doubled, never past the cap).
+        if (n + value.length > buf.length) {
+          const bigger = new Uint8Array(Math.min(max, Math.max(n + value.length, buf.length * 2)));
+          bigger.set(buf.subarray(0, n));
+          buf = bigger;
+        }
+        buf.set(value, n);
+        n += value.length;
         tick();
       }
-      const out = new Uint8Array(n);
-      let at = 0;
-      for (const part of parts) {
-        out.set(part, at);
-        at += part.length;
-      }
-      return out;
+      return n === buf.length ? buf : buf.subarray(0, n);
     },
     READ_MS,
     { idleMs: READ_IDLE_MS },

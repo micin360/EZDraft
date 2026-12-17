@@ -21,6 +21,10 @@ export interface FakeFile {
   created: number;
   /** The size Drive says (a test can make it lie); undefined = the content's. */
   reportedSize?: string;
+  /** Shared with someone (Drive's `shared`). */
+  shared?: boolean;
+  /** Drive gives no SHA-256 for it (Drive's own checksum missing). */
+  noChecksum?: boolean;
 }
 
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -40,6 +44,8 @@ export class FakeDrive {
   afterCreate: ((f: FakeFile) => void) | null = null;
   private nextId = 1;
   private made = 0;
+  /** Drive's clock when it was made (files get it + the order, in ms). */
+  epoch = Date.now();
   /** Bytes per piece of a downloaded body (alt=media comes piece by piece, as from the network). */
   chunk = 64 * 1024;
   private sessions = new Map<string, { meta: Record<string, unknown> }>();
@@ -104,10 +110,11 @@ export class FakeDrive {
       description: f.description,
       version: String(f.version),
       size: folder ? undefined : (f.reportedSize ?? String(this.size(f))),
-      sha256Checksum: folder || f.content === undefined ? undefined : createHash('sha256').update(f.content, 'utf8').digest('hex'),
+      shared: !!f.shared,
+      sha256Checksum: folder || f.content === undefined || f.noChecksum ? undefined : createHash('sha256').update(f.content, 'utf8').digest('hex'),
       trashed: f.trashed,
       ownedByMe: f.ownedByMe,
-      createdTime: new Date(Date.UTC(2026, 0, 1) + f.created * 1000).toISOString(),
+      createdTime: new Date(this.epoch + f.created).toISOString(),
       modifiedTime: new Date(0).toISOString(),
     };
   }

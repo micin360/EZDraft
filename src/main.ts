@@ -22,7 +22,7 @@ import { openSettings } from './settingsview';
 import { currentAccount, onAccountChange } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
-import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, retryDriveCopy, retryNamedCopies, type AddResult, type VersionReason } from './local/versions';
+import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
 import { connectivity } from './local/connectivity';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
@@ -62,7 +62,7 @@ import { ignoredKey, moveIgnored } from './scriptcheck';
 import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
-import { driveListing, readDriveVersion, trashDriveVersion, versionDelivery } from './cloud/driveversions';
+import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
@@ -1942,12 +1942,22 @@ const versionsDialog = new VersionsDialog({
   // Named now: to Drive like every named version of the owner's Drive project; one there gets the name (#184, 2A).
   rename: (v, name) => nameVersion(v.key, v.updatedAt, name, currentAccount(), Date.now(), versionsToDrive(v.proj)),
   remove: async (v, drive) => {
-    // The copy on Drive first (to its trash): failing, nothing is deleted on the device (3A).
+    // The copy on Drive first (to its trash): failing, nothing is deleted on the device (3A). Only the
+    // version's own file, and only of the row the user saw (renamed meanwhile: nothing trashed).
     if (drive) {
+      const now = await versionMeta(v.key, currentAccount()).catch(() => null);
+      if (!now) return 'gone';
+      if (now.updatedAt !== v.updatedAt) return 'changed';
+      if (drive.vid !== v.key.slice(v.key.lastIndexOf(':') + 1)) return 'Soubor na Google Disku není kopií této verze – nic se nesmazalo.';
       const why = await trashDriveVersion(drive, driveFileOf(v.proj)).catch((e: unknown) => `Kopii na Google Disku se nepodařilo přesunout do koše: ${errMsg(e)} Nic se nesmazalo.`);
       if (why) return why;
     }
     const r = await deleteVersion(v.key, v.updatedAt, currentAccount());
+    // Not deleted here after its copy went to the trash: the copy back (never one without the other).
+    if (drive && r !== 'done') {
+      const back = await untrashDriveVersion(drive, driveFileOf(v.proj)).catch(() => false);
+      if (!back) return 'Verze v zařízení se nesmazala, ale její kopie zůstala v koši na Google Disku (obnovíte ji tam do 30 dní).';
+    }
     // A copy still waiting to go: never sent now.
     if (r === 'done' && (await driveCopy(v.key)) === null) await syncQueue.discard('drive-version', v.key);
     return r;
@@ -1961,9 +1971,9 @@ const versionsDialog = new VersionsDialog({
     ),
   readDrive: (f) => readDriveVersion(f, driveFileOf(versionProj())),
   trashDrive: (f) => trashDriveVersion(f, driveFileOf(versionProj())),
-  retry: (v) => {
+  retry: (v, gone) => {
     const to = versionsToDrive(v.proj);
-    return to ? retryDriveCopy(v.key, currentAccount(), to) : Promise.resolve(false);
+    return to ? retryDriveCopy(v.key, currentAccount(), to, Date.now(), gone) : Promise.resolve(false);
   },
   online: () => connectivity.online,
   goTo: (id) => {

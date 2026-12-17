@@ -655,7 +655,7 @@ export async function nameVersion(key: string, seen: number, name: string, viewe
  * `retry` = the user asked again) as a new upload; one sent already for its name to be sent again.
  * One queued already gets another item (a delivery running now may have read the old name).
  */
-async function queueCopy(key: string, viewer: string | null, drive: VersionToDrive, now: number, retry: boolean): Promise<boolean> {
+async function queueCopy(key: string, viewer: string | null, drive: VersionToDrive, now: number, retry: boolean, anew = false): Promise<boolean> {
   const m = cleanMeta((await db.docs.get(metaKey(key)))?.info);
   if (!m || !m.owner || m.owner !== viewer || !m.proj.startsWith('drive:')) return false;
   if (!retry && m.kind !== 'named') return false;
@@ -664,10 +664,12 @@ async function queueCopy(key: string, viewer: string | null, drive: VersionToDri
     if (!meta) return false;
     const c = (await db.docs.get(driveKey(key)))?.info as DriveCopy | undefined;
     let copy: DriveCopy;
-    if (c && typeof c === 'object' && (c.state === 'pending' || c.state === 'sent')) copy = { ...c, kind: meta.kind };
+    if (!anew && c && typeof c === 'object' && (c.state === 'pending' || c.state === 'sent')) copy = { ...c, kind: meta.kind };
     else {
       const { why: _why, fileId: _fileId, sentName: _n, sentKind: _k, ...rest } = c && typeof c === 'object' ? c : ({} as Partial<DriveCopy>);
-      copy = { ...rest, state: 'pending', proj: meta.proj, owner: m.owner!, kind: meta.kind, at: meta.at, day: utcDay(meta.at), fp: meta.fp, ...(c?.id ? { id: c.id } : {}) };
+      // Sent anew (its file gone from Drive): a new file, never the old ID.
+      const { id: _id, ...kept } = rest;
+      copy = { ...(anew ? kept : rest), state: 'pending', proj: meta.proj, owner: m.owner!, kind: meta.kind, at: meta.at, day: utcDay(meta.at), fp: meta.fp, ...(!anew && c?.id ? { id: c.id } : {}) };
     }
     await db.docs.put({ key: driveKey(key), info: copy, updatedAt: now });
     return true;
@@ -676,24 +678,33 @@ async function queueCopy(key: string, viewer: string | null, drive: VersionToDri
 
 /**
  * The user asks again for a version kept on the device only to go to Drive ("Zkusit znovu odeslat"):
- * false = not one that may (not the viewer's, not a Drive project's, queued or sent already).
+ * false = not one that may (not the viewer's, not a Drive project's, queued, or sent and still there).
+ * `gone`: sent, but its file is not on Drive any more (the dialog's listing says so) – sent anew.
  */
-export async function retryDriveCopy(key: string, viewer: string | null, drive: VersionToDrive, now = Date.now()): Promise<boolean> {
+export async function retryDriveCopy(key: string, viewer: string | null, drive: VersionToDrive, now = Date.now(), gone = false): Promise<boolean> {
   const c = await driveCopy(key);
-  if (c && (c.state === 'pending' || c.state === 'sent')) return false;
-  return queueCopy(key, viewer, drive, now, true).catch(() => false);
+  if (c && (c.state === 'pending' || (c.state === 'sent' && !gone))) return false;
+  return queueCopy(key, viewer, drive, now, true, !!c && c.state === 'sent').catch(() => false);
 }
 
 /**
- * Once a run (owner's decision 7A): the viewer's named versions kept on the device because Drive was
- * full or their limit reached are queued again. The number queued.
+ * Once a run (owner's decision 7A, 2A after G4): the viewer's named versions kept on the device because
+ * Drive was full or their limit reached are queued again; named ones sent whose file on Drive does not
+ * have their name yet (renamed while Drive versions were off, or sent before names went to Drive) get it.
+ * The number queued.
  */
 export async function retryNamedCopies(viewer: string | null, drive: (proj: string) => VersionToDrive | undefined, now = Date.now()): Promise<number> {
   if (!viewer) return 0;
   let n = 0;
   try {
     for (const [key, c] of await allCopies()) {
-      if (c.owner !== viewer || c.kind !== 'named' || (c.state !== 'full' && c.state !== 'limit')) continue;
+      if (c.owner !== viewer) continue;
+      // The version's own kind (named on the device even when its copy row still says auto).
+      const m = cleanMeta((await db.docs.get(metaKey(key)))?.info);
+      if (!m || m.kind !== 'named') continue;
+      const held = c.state === 'full' || c.state === 'limit';
+      const unnamed = c.state === 'sent' && (c.sentKind !== 'named' || c.sentName !== m.name);
+      if (!held && !unnamed) continue;
       const to = drive(c.proj);
       if (to && (await queueCopy(key, viewer, to, now, true).catch(() => false))) n++;
     }
