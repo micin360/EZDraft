@@ -41,13 +41,19 @@ const sb = new Stripboard(root, { project: () => p, scenes: () => scenes, change
 sb.setVisible(true);
 await settle();
 const strip = (id: string) => root.querySelector<HTMLElement>(`.strip[data-id="${id}"]`)!;
-const dot = strip('s1').querySelector<HTMLElement>('.strip-num .strip-line');
-eq('strip: a dot of the line by the number', [dot?.style.getPropertyValue('--c'), dot?.getAttribute('aria-label')], [p.plotLines[0].color, 'Dějová linka A-linka']);
-eq('strip: the number stays the number', strip('s1').querySelector('.strip-num')?.textContent, '1');
+eq('strip: a stripe of the line’s colour', [strip('s1').classList.contains('has-line'), strip('s1').style.getPropertyValue('--line')], [true, p.plotLines[0].color]);
+eq('strip: the number, then the line for screen readers', strip('s1').querySelector('.strip-num')?.textContent, '1, dějová linka A-linka');
 eq('strip: the line in the tooltip', strip('s1').title.split('\n').slice(0, 2), ['INT. KAVÁRNA - DEN', 'Dějová linka: A-linka']);
 eq('strip: the search finds the line', strip('s1').dataset.search?.includes('a-linka'), true);
-eq('strip without a line: no dot, no line in the tooltip', [!!strip('s2').querySelector('.strip-line'), strip('s2').title.includes('Dějová linka')], [false, false]);
-eq('strip of a deleted line: no dot', !!strip('s3').querySelector('.strip-line'), false);
+eq('strip without a line: no stripe, no words, no line in the tooltip', [strip('s2').classList.contains('has-line'), strip('s2').querySelector('.strip-num')?.textContent, strip('s2').title.includes('Dějová linka')], [false, '2', false]);
+eq('strip of a deleted line: no stripe', strip('s3').classList.contains('has-line'), false);
+// A line without a name: the fallback words.
+p.plotLines[0].name = '';
+sb.refresh();
+await settle();
+eq('strip of an unnamed line: „Dějová linka“', strip('s1').title.split('\n')[1], 'Dějová linka: Dějová linka');
+eq('the search: an unnamed line is found as „dějová linka“', strip('s1').dataset.search?.includes('dějová linka'), true);
+p.plotLines[0].name = 'A-linka';
 
 // ---- Rozpis scény: the line in the title of the scene at the caret.
 const panel = document.createElement('div');
@@ -66,6 +72,20 @@ bd.open(true);
 await settle();
 const line = () => panel.querySelector<HTMLElement>('.bd-title .bd-line');
 eq('breakdown: the scene’s line in its title', [line()?.textContent, line()?.style.getPropertyValue('--c')], ['A-linka', p.plotLines[0].color]);
+eq('breakdown: the words for screen readers', line()?.getAttribute('aria-label'), 'Dějová linka scény: A-linka');
+// A collaborator renames the line / changes the scene's line: the title follows (refresh without force).
+p.plotLines[0].name = 'Hlavní';
+bd.refresh();
+await settle();
+eq('breakdown: a renamed line follows', line()?.textContent, 'Hlavní');
+p.plotLines[0].name = 'A-linka';
+p.blocks[0].color = 'b';
+scenes.splice(0, scenes.length, ...getScenes(p.blocks));
+bd.refresh();
+await settle();
+eq('breakdown: another line of the scene follows', line()?.textContent, 'B-linka');
+p.blocks[0].color = 'a';
+scenes.splice(0, scenes.length, ...getScenes(p.blocks));
 at = 1;
 bd.refresh(true);
 await settle();

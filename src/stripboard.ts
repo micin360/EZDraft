@@ -398,11 +398,11 @@ export class Stripboard {
     if (item?.pageCountEighths) pages.title = `Ručně nastavená délka (ze scénáře ${formatEighths(f.eighths)})`;
     const num = h('span', 'strip-num', s.label);
     if (line) {
-      const dot = h('span', 'strip-line');
-      dot.style.setProperty('--c', line.color);
-      dot.setAttribute('role', 'img');
-      dot.setAttribute('aria-label', `Dějová linka ${lineName}`);
-      num.prepend(dot);
+      // A stripe on the strip's left edge (the number keeps its whole column); the words follow the
+      // number for screen readers („12, dějová linka A-linka“).
+      el.classList.add('has-line');
+      el.style.setProperty('--line', line.color);
+      num.append(h('span', 'strip-line-sr', `, dějová linka ${lineName}`));
     }
     el.append(
       num,
