@@ -388,7 +388,7 @@ export class Stripboard {
     const el = h('div', `strip tone-${stripTone(s.heading)}`);
     el.dataset.id = item ? item.id : s.id;
     el.dataset.scene = s.id;
-    // The scene's plot line (#195): a dot by the number, in the tooltip and found by the search.
+    // The scene's plot line (#195): a stripe on the strip's edge, in the tooltip and found by the search.
     const line = scenePlotLine(s, this.host.project().plotLines);
     const lineName = line ? line.name || 'Dějová linka' : '';
     el.dataset.search = [s.label, s.heading, f.location, ...f.cast, s.synopsis, lineName].join(' ').toLocaleLowerCase('cs');
