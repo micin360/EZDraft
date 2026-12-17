@@ -228,3 +228,24 @@ export function chronoJumps(b: BeatBoardData): Map<string, ChronoJump> {
   }
   return out;
 }
+
+/**
+ * A card dropped at `index` of a shown part of the chronology (`shown` = ids in chronological order,
+ * cards hidden by a lane filter left out; `index` counted without the card): it goes before the shown
+ * card at `index`, or right after the last shown one. Returns the ids written.
+ */
+export function dropInChrono(b: BeatBoardData, id: string, shown: readonly string[], index: number): string[] {
+  const rest = chronoOrder(b)
+    .map((x) => x.id)
+    .filter((x) => x !== id);
+  const vis = shown.filter((x) => x !== id && rest.includes(x));
+  const i = Math.max(0, Math.round(index));
+  const to = i < vis.length ? rest.indexOf(vis[i]) : vis.length ? rest.indexOf(vis[vis.length - 1]) + 1 : rest.length;
+  return moveInChrono(b, id, to);
+}
+
+/** Words for a jump (always with the shape – never colour alone). */
+export const JUMP_TEXT: Record<ChronoJump, { mark: string; text: string }> = {
+  back: { mark: '↶', text: 'návrat do minulosti (flashback)' },
+  forward: { mark: '↷', text: 'skok do budoucnosti (flash-forward)' },
+};

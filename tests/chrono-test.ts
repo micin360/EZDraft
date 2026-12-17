@@ -9,6 +9,7 @@ import {
   cleanChrono,
   cleanChronoLabel,
   clearChrono,
+  dropInChrono,
   hasChrono,
   isKey,
   KEY_DIGITS,
@@ -320,6 +321,22 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bchr').keys()].sort();
   eq('older save: an empty chronology is nothing to lose', droppedParts(JSON.stringify(project()), JSON.stringify(saved)), []);
   eq('notice: the part named, singular', /nezná chronologii příběhu – v projektu teď může chybět/.test(olderNoticeText('drive:x', ['chrono'])), true);
   eq('notice: with others, plural', /vazby mezi kartičkami a chronologii příběhu – v projektu teď mohou chybět/.test(olderNoticeText('local:x', ['links', 'chrono'])), true);
+}
+
+// ---------------------------------------------------------------- a drop into a shown part (lane filter)
+{
+  const { b, A, B, C, D } = board();
+  const ids = () => chronoOrder(b).map((x) => x.id);
+  // Shown: A, C (B and D hidden). D dropped at 0 of the shown -> before A.
+  eq('drop: before the shown card at the index', [dropInChrono(b, D, [A, C], 0).length > 0, ids()], [true, [D, A, B, C]]);
+  dropInChrono(b, C, [D, A, C], 1);
+  eq('drop: index 1 of the shown without the card ([D, A]) -> before A', ids(), [D, C, A, B]);
+  // C dropped at 2 (the end of [D, A]) -> right after A, the last shown: before the hidden B.
+  dropInChrono(b, C, [D, A, C], 2);
+  eq('drop: to the end of the shown part = right after its last card', ids(), [D, A, C, B]);
+  eq('drop: at the same place writes nothing', dropInChrono(b, C, [D, A, C], 2), []);
+  eq('drop: nothing shown -> to the end', [dropInChrono(b, D, [], 0).length > 0, ids()], [true, [A, C, B, D]]);
+  eq('drop: an unknown card -> nothing', dropInChrono(b, 'ghost', [A], 0), []);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

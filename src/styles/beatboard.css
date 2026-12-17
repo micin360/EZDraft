@@ -1019,3 +1019,81 @@
     opacity: 0.6;
   }
 }
+/* ------------------------------------------------------------------ the story's chronology (#167, D-119) */
+.bb-order {
+  align-items: center;
+}
+.bb-order-label {
+  padding: 0 4px 0 2px;
+  font-size: 12px;
+  color: var(--ui-muted);
+}
+.tl-chrono-info {
+  min-height: 28px;
+}
+.tl-chrono-info .tl-track {
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+}
+.tl-chrono-info .tl-track > span {
+  /* The help stays in the view's width while the places scroll. */
+  position: sticky;
+  left: 158px; /* HEAD_W in beatboard.ts + 8 */
+  white-space: normal;
+}
+/* A card told out of its place: a dashed edge (the shape), the ↶ / ↷ mark (with words for readers). */
+.tl-beat.jump,
+.ab-card.jump {
+  outline: 2px dashed currentColor;
+  outline-offset: -4px;
+}
+.ab-card.jump {
+  outline-color: var(--ui-muted);
+}
+.tl-jump,
+.ab-jump,
+.bb-jump {
+  display: inline-block;
+  margin-right: 4px;
+  font-weight: 700;
+}
+.tl-chrono-label {
+  font-style: italic;
+}
+.ab-chrono .ab-col {
+  flex: 1 1 auto;
+  max-width: 640px;
+  border-top-color: var(--accent);
+  cursor: default;
+}
+.ab-chrono .ab-col-head {
+  cursor: default;
+}
+.ab-chrono-no {
+  margin-right: 6px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ui-muted);
+}
+.ab-chrono-label {
+  margin: 0;
+  font-size: 13px;
+  font-style: italic;
+}
+.ab-actchip {
+  padding: 0 6px;
+  border-radius: 4px;
+  border-left: 4px solid var(--c);
+  background: var(--ui-panel);
+  font-size: 11px;
+  font-weight: 600;
+}
+.bb-chrono-sec .bb-chrono-pos {
+  margin: 2px 0 6px;
+}
+@media (forced-colors: active) {
+  .tl-beat.jump,
+  .ab-card.jump {
+    outline-color: CanvasText;
+  }
+}
