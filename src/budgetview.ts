@@ -10,6 +10,7 @@ import { budgetCsv, budgetLines, BudgetLine, BudgetSummary, formatMoney, formatN
 import { PageDoc, PageTable, printPages } from './printpages';
 import { ask, notify, saveTextFile } from './fileio';
 import { withoutMarkers } from './conflicts';
+import { iso } from './shorttext';
 
 export interface BudgetViewHost {
   project(): Project;
@@ -316,7 +317,7 @@ export class BudgetView {
     if (!ro) {
       const x = btn('banner-del', '×', `Odebrat denní sazbu – ${l.description}`);
       x.addEventListener('click', async () => {
-        if (!(await ask(`Odebrat denní sazbu „${l.description}“? Položka zmizí z rozpočtu (v Bibli zůstane).`))) return;
+        if (!(await ask(`Odebrat denní sazbu „${iso(l.description)}“? Položka zmizí z rozpočtu (v Bibli zůstane).`))) return;
         const e = this.host.project().bible.entities.find((y) => y.id === a.entityId);
         if (e) delete e.dayRate;
         this.host.change();

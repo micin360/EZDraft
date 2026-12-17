@@ -538,3 +538,10 @@ body.sidebar-hidden #sidebar {
   font-size: 12px;
 }
 
+
+/* D-120: a name or label (from another device, a file, an account) never reorders the text around it –
+   every inline element outside the script is its own bidi island. The script (editor, printed pages:
+   .screenplay) keeps the normal bidi algorithm of its text. */
+:where(span, strong, em, b, i, small, a, label, mark, q, cite, time, abbr, output):not(:where(.screenplay, .screenplay *)) {
+  unicode-bidi: isolate;
+}

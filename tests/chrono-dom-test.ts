@@ -105,7 +105,27 @@ ins().querySelector<HTMLButtonElement>('.bb-chrono-down')!.click();
 await settle();
 eq('↓ Později: one place later, the focus stays on it, told', [order(), focused(), live()], [['A', 'B', 'N'], 'button.btn.small-btn.bb-chrono-down "\u2193\uFE0E Později"', 'V ději: 2. z 3']);
 const label = ins().querySelector<HTMLInputElement>('.bb-chrono-label')!;
-eq('label: limited to 40', label.maxLength, 40);
+// #172, D-120: 40 characters as the user sees them (an emoji family is one), maxLength only a size cap.
+eq('label: maxLength is only the size cap (40 × 10 units)', label.maxLength, 400);
+label.focus();
+label.value = '👨\u200D👩\u200D👧'.repeat(45);
+label.dispatchEvent(new Event('input', { bubbles: true }));
+eq('label: 45 family emoji typed – the field keeps 40 whole ones', label.value, '👨\u200D👩\u200D👧'.repeat(40));
+await settle();
+// Typed in the middle of a full label: what was typed is cut at the caret (as maxLength), the end stays.
+label.value = 'a'.repeat(5) + 'XYZ' + 'b'.repeat(33); // 41 characters
+label.setSelectionRange(8, 8);
+label.dispatchEvent(new Event('input', { bubbles: true }));
+eq('label: over the limit in the middle – the end kept, the caret after what fits', [label.value, label.selectionStart], ['aaaaaXY' + 'b'.repeat(33), 7]);
+await settle();
+// An IME composition is never cut in the middle; when it ends, the label is clipped.
+label.value = 'あ'.repeat(42);
+label.setSelectionRange(42, 42);
+label.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+eq('label: during an IME composition nothing is cut', label.value.length, 42);
+label.dispatchEvent(new Event('compositionend', { bubbles: true }));
+eq('label: the composition ended – clipped to 40', label.value, 'あ'.repeat(40));
+await settle();
 label.focus();
 label.value = 'o  10 let dříve ';
 label.dispatchEvent(new Event('input', { bubbles: true }));

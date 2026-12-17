@@ -1,6 +1,7 @@
 /** Transport = how Yjs updates and presence travel between collaborators. */
 
 import { isWorkspaceId } from '../workspaces';
+import { cleanShortText } from '../shorttext';
 
 export interface Cursor {
   blockId: string;
@@ -106,7 +107,8 @@ export function readPresence(id: string, x: unknown): Peer | null {
   if (!x || typeof x !== 'object') return null;
   const d = x as Record<string, unknown>;
   if (typeof d.uid !== 'string' || !d.uid || d.uid.length > 128) return null;
-  const name = typeof d.name === 'string' ? d.name.trim().slice(0, 80) : '';
+  // Shown next to the cursor and in the list of who is here: no invisible characters (D-120), 80 characters.
+  const name = typeof d.name === 'string' ? cleanShortText(d.name, 80) : '';
   const c = d.cursor as Record<string, unknown> | null | undefined;
   const cursor =
     c && typeof c === 'object' && typeof c.blockId === 'string' && c.blockId.length <= 200 && nonNegInt(c.start) && nonNegInt(c.end) && c.end >= c.start

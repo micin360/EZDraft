@@ -77,18 +77,21 @@ export function hasChrono(b: BeatBoardData): boolean {
  */
 export function chronoOrder(b: BeatBoardData): Beat[] {
   const story = storyOrder(b);
-  const rank = new Map(story.map((x, i) => [x.id, i]));
-  const keyed = story.filter((x) => entryOf(b, x.id)).sort((x, y) => {
-    const kx = entryOf(b, x.id)!.o;
-    const ky = entryOf(b, y.id)!.o;
-    return kx < ky ? -1 : kx > ky ? 1 : rank.get(x.id)! - rank.get(y.id)!;
-  });
-  const out = [...keyed];
-  for (let i = 0; i < story.length; i++) {
-    const x = story[i];
-    if (entryOf(b, x.id)) continue;
-    const prev = i > 0 ? out.findIndex((y) => y.id === story[i - 1].id) : -1;
-    out.splice(prev + 1, 0, x);
+  // O(n log n) (#172): a card without a key follows the card before it in the story order, so every
+  // keyed card carries the run of cards without a key told right after it; the run at the start of the
+  // story comes first.
+  const key = story.map((x) => entryOf(b, x.id)?.o);
+  const keyed: number[] = [];
+  for (let i = 0; i < story.length; i++) if (key[i] !== undefined) keyed.push(i);
+  keyed.sort((i, j) => (key[i]! < key[j]! ? -1 : key[i]! > key[j]! ? 1 : i - j));
+  const out: Beat[] = [];
+  const run = (from: number) => {
+    for (let i = from; i < story.length && key[i] === undefined; i++) out.push(story[i]);
+  };
+  run(0);
+  for (const i of keyed) {
+    out.push(story[i]);
+    run(i + 1);
   }
   return out;
 }
@@ -276,7 +279,8 @@ export function dropInChrono(b: BeatBoardData, id: string, shown: readonly strin
   const rest = chronoOrder(b)
     .map((x) => x.id)
     .filter((x) => x !== id);
-  const vis = shown.filter((x) => x !== id && rest.includes(x));
+  const known = new Set(rest);
+  const vis = shown.filter((x) => x !== id && known.has(x));
   const i = Math.max(0, Math.round(index));
   const to = i < vis.length ? rest.indexOf(vis[i]) : vis.length ? rest.indexOf(vis[vis.length - 1]) + 1 : rest.length;
   return moveInChrono(b, id, to);

@@ -4,6 +4,7 @@
  */
 import { BibleEntity, BibleKind, ProjectBible, SceneEntityLink, uid } from './types';
 import { characterName, SceneInfo } from './scenes';
+import { stripInvisible } from './shorttext';
 
 export const BIBLE_LABELS: Record<BibleKind, { plural: string; one: string; add: string }> = {
   character: { plural: 'Postavy', one: 'Postava', add: 'Nová postava' },
@@ -17,7 +18,7 @@ export const BIBLE_CATEGORIES: Record<BibleKind, string[]> = {
   prop: ['Rekvizita', 'Kostým', 'Vozidlo', 'Zbraň', 'Speciální efekt', 'Herní předmět'],
 };
 
-/** Comparison key: uppercase, without extensions like (V.O.) and extra spaces. */
+/** Comparison key: uppercase, without extensions like (V.O.), extra spaces and invisible characters (characterName, D-120). */
 export function matchKey(s: string): string {
   return characterName(s);
 }
@@ -27,7 +28,7 @@ export function entityKeys(e: BibleEntity): Set<string> {
 }
 
 export function newEntity(kind: BibleKind, name: string, extra: Partial<BibleEntity> = {}): BibleEntity {
-  return { id: 'e' + uid(), kind, name: name.trim(), description: '', category: '', aliases: [], images: [], updatedAt: Date.now(), ...extra };
+  return { id: 'e' + uid(), kind, name: stripInvisible(name).trim(), description: '', category: '', aliases: [], images: [], updatedAt: Date.now(), ...extra };
 }
 
 /** Nicer name for an entity created from a script cue ("PETR" -> "Petr", "INT. KAVÁRNA" stays readable). */

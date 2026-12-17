@@ -18,6 +18,7 @@ import { firebase } from './firebase';
 import type { CloudUser } from './auth';
 import { clientId, EarlierWriteArrived, NoAccessError, Peer, PresenceInfo, readPresence, SharedGoneError, Transport, TransportHandlers } from './transport';
 import { COMMIT_BYTES, commitTimeoutMs, deleteBatches, PartAssembler, planCommits, STALL_PROBE_BYTES } from './updatelog';
+import { stripInvisible } from '../shorttext';
 
 export type LinkAccess = 'off' | 'view' | 'edit';
 export type Role = 'owner' | 'editor' | 'viewer';
@@ -137,9 +138,10 @@ export async function listCloudProjects(user: CloudUser): Promise<CloudProjectIn
     }
     map.set(d.id, {
       id: d.id,
-      title: String(x.title ?? 'Bez názvu'),
+      // Shown in the Hub, the status bar and the window title (written by the owner or an editor): D-120.
+      title: stripInvisible(String(x.title ?? 'Bez názvu')).trim() || 'Bez názvu',
       owner: String(x.owner ?? ''),
-      ownerName: String(x.ownerName ?? ''),
+      ownerName: stripInvisible(String(x.ownerName ?? '')).trim(),
       link: (x.link ?? 'off') as LinkAccess,
       updatedAt: tsToMs(x.updatedAt),
     });
@@ -212,9 +214,9 @@ export async function joinCloudProject(user: CloudUser, pid: string): Promise<{ 
   const x = snap.data();
   const info: CloudProjectInfo = {
     id: pid,
-    title: String(x.title ?? 'Bez názvu'),
+    title: stripInvisible(String(x.title ?? 'Bez názvu')).trim() || 'Bez názvu',
     owner: String(x.owner ?? ''),
-    ownerName: String(x.ownerName ?? ''),
+    ownerName: stripInvisible(String(x.ownerName ?? '')).trim(),
     link: (x.link ?? 'off') as LinkAccess,
     updatedAt: tsToMs(x.updatedAt),
   };

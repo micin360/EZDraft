@@ -438,5 +438,75 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bchr').keys()].sort();
   void C;
 }
 
+// ------------------------------------------------------------------ #172: the order in O(n log n)
+{
+  // The earlier quadratic algorithm, kept here as the reference.
+  const oldOrder = (b: BeatBoardData) => {
+    const lane = new Map(b.lanes.map((l, i) => [l.id, i]));
+    const story = [...b.beats].sort((x, y) => x.start - y.start || (lane.get(x.laneId) ?? 0) - (lane.get(y.laneId) ?? 0) || (x.id < y.id ? -1 : 1));
+    const c = b.canvas.chrono ?? {};
+    const e = (id: string) => (id !== '__proto__' && id !== 'constructor' && id !== 'prototype' && Object.prototype.hasOwnProperty.call(c, id) ? c[id] : undefined);
+    const rank = new Map(story.map((x, i) => [x.id, i]));
+    const keyed = story.filter((x) => e(x.id)).sort((x, y) => {
+      const kx = e(x.id)!.o;
+      const ky = e(y.id)!.o;
+      return kx < ky ? -1 : kx > ky ? 1 : rank.get(x.id)! - rank.get(y.id)!;
+    });
+    const out = [...keyed];
+    for (let i = 0; i < story.length; i++) {
+      const x = story[i];
+      if (e(x.id)) continue;
+      const prev = i > 0 ? out.findIndex((y) => y.id === story[i - 1].id) : -1;
+      out.splice(prev + 1, 0, x);
+    }
+    return out.map((x) => x.id);
+  };
+  // Random boards: some cards with a key (equal keys too), some without, an unsafe id.
+  let seed = 7;
+  const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648) % n);
+  let same = 0;
+  const TRIES = 300;
+  for (let t = 0; t < TRIES; t++) {
+    const b = emptyBoard();
+    const n = 1 + rnd(25);
+    for (let i = 0; i < n; i++) newBeat(b, rnd(2) ? 'lane1' : 'lane2', rnd(30), { title: String(i) });
+    if (t % 10 === 0) b.beats[0].id = 'constructor';
+    const c: Record<string, { o: string }> = {};
+    for (const x of b.beats) if (rnd(3)) c[x.id] = { o: KEY_DIGITS[1 + rnd(8)] + (rnd(2) ? KEY_DIGITS[1 + rnd(5)] : '') };
+    if (t % 3) b.canvas.chrono = c;
+    if (JSON.stringify(chronoOrder(b).map((x) => x.id)) === JSON.stringify(oldOrder(b))) same++;
+  }
+  eq(`#172 the new order is the earlier one on ${TRIES} random boards (keys, equal keys, cards without a key, unsafe ids)`, same, TRIES);
+
+  // A large project: 50 000 cards, half with a key, told backwards – quadratic work (the earlier
+  // algorithm, ~6·10^8 steps) takes seconds here, O(n log n) some tens of ms.
+  const N = 50_000;
+  const big = emptyBoard();
+  for (let i = 0; i < N; i++) big.beats.push({ id: `c${i}`, title: String(i), text: '', color: '', laneId: i % 2 ? 'lane1' : 'lane2', start: i, length: 1, comments: [] });
+  const keys = keysBetween(null, null, N / 2);
+  big.canvas.chrono = {};
+  big.beats.forEach((x, i) => {
+    if (i % 2 === 0) big.canvas.chrono![x.id] = { o: keys[N / 2 - 1 - i / 2] };
+  });
+  const t0 = Date.now();
+  const order = chronoOrder(big);
+  const ms = Date.now() - t0;
+  eq('#172 50 000 cards: every card once, keyed ones by key, each followed by the card after it', [order.length, new Set(order.map((x) => x.id)).size, order[0].title, order[1].title, order[2].title], [N, N, String(N - 2), String(N - 1), String(N - 4)]);
+  eq(`#172 50 000 cards ordered fast (${ms} ms, limit 1500 ms)`, ms < 1500, true);
+  const t1 = Date.now();
+  chronoJumps(big);
+  eq(`#172 flashbacks of 50 000 cards fast (${Date.now() - t1} ms, limit 1500 ms)`, Date.now() - t1 < 1500, true);
+  const t2 = Date.now();
+  const shown = order.map((x) => x.id);
+  dropInChrono(big, shown[10], shown, N - 1000);
+  eq(`#172 a drop among 50 000 shown cards fast (${Date.now() - t2} ms, limit 1500 ms)`, Date.now() - t2 < 1500, true);
+}
+
+{
+  // #172: a label of invisible characters only is no label – it never starts a chronology (D-119).
+  const { b, A } = board();
+  eq('#172 an invisible-only label: nothing written, no chronology', [setChronoLabel(b, A, '\u200B\u202E\uFEFF'), hasChrono(b)], [[], false]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

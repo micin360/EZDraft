@@ -11,6 +11,7 @@ import { hasOwn, safeKey, SCENE_LIST_MAX } from './types';
 import type { SceneInfo } from './scenes';
 import { cardTypeOf, sortBeats } from './story';
 import { chainOf, shownLinks } from './links';
+import { stripInvisible } from './shorttext';
 
 /** Every scene of a card: the main one first, then the further ones (no repeats). */
 export function scenesOfBeat(b: BeatBoardData, beat: Beat): string[] {
@@ -234,7 +235,7 @@ export function cardsForScenes(b: BeatBoardData, scenes: SceneInfo[], spans: { s
       const next = k + 1 < n ? times[k + 1] : Math.min(hi, total);
       const room = next - times[k];
       const len = Math.max(0.5, Math.min(spans[i + k]?.length ?? 0.5, room));
-      out.push({ sceneId: s.id, title: s.location.trim() || s.heading, text: s.synopsis, start: times[k], length: r2(len) });
+      out.push({ sceneId: s.id, title: stripInvisible(s.location.trim() || s.heading).trim(), text: s.synopsis, start: times[k], length: r2(len) });
     }
     i = j + 1;
   }

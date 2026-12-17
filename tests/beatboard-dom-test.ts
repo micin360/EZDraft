@@ -135,5 +135,48 @@ board['renderMain']();
 await settle();
 eq('chain card gone: highlight off, nothing dimmed, told', [board['hl'], dimmed('.tl-beat').length, live()], [null, 0, 'Zvýraznění zrušeno – kartička řetězu byla smazána.']);
 
+// #172, D-120: names and labels typed in the inspector – no bidi controls or zero-width characters
+// (a ZWJ inside an emoji stays), trailing spaces kept while typing; a link label counted in characters.
+{
+  const typeIn = (f: HTMLInputElement, v: string) => {
+    f.value = v;
+    f.dispatchEvent(new Event('input', { bubbles: true }));
+    f.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const B2 = board['data'].beats[0];
+  board['select']({ kind: 'beat', id: B2.id });
+  await settle();
+  typeIn(host.querySelector<HTMLInputElement>('.bb-title-input')!, '\u202EVelký\u200B třesk 👨\u200D👩\u200D👧 ');
+  await settle();
+  eq('card title: no bidi or zero-width characters, the emoji family kept, a space at the end kept while typing', board['data'].beats[0].title, 'Velký třesk 👨\u200D👩\u200D👧 ');
+  const lane = board['data'].lanes[0];
+  board['select']({ kind: 'lane', id: lane.id });
+  await settle();
+  typeIn(host.querySelector<HTMLInputElement>('.bb-title-input')!, 'A\u2066-linka\u2069');
+  await settle();
+  eq('lane name: cleaned', board['data'].lanes[0].name, 'A-linka');
+  const act = board['data'].acts[0];
+  board['select']({ kind: 'act', id: act.id });
+  await settle();
+  typeIn(host.querySelector<HTMLInputElement>('.bb-title-input')!, '\uFEFFAkt\u200E 1');
+  await settle();
+  eq('act name: cleaned', board['data'].acts[0].name, 'Akt 1');
+  // A link label: maxLength only a size cap, 60 flags fit, the 61st is cut.
+  const d3 = board['data'];
+  const x = newBeat(d3, 'lane1', 40, { title: 'X', length: 5 });
+  const y = newBeat(d3, 'lane1', 50, { title: 'Y', length: 5 });
+  addLink(d3, x.id, y.id, 'cause');
+  board.load(d3);
+  board['select']({ kind: 'beat', id: x.id });
+  await settle();
+  const lab = host.querySelector<HTMLInputElement>('.bb-link-label')!;
+  eq('link label: maxLength is only the size cap', lab.maxLength, 600);
+  typeIn(lab, '\u202E' + '🇨🇿'.repeat(61));
+  await settle();
+  const k = Object.keys(board['data'].canvas.links!).find((id) => board['data'].canvas.links![id].f === x.id)!;
+  eq('link label: 60 flags stored, no bidi control', board['data'].canvas.links![k].l, '🇨🇿'.repeat(60));
+  eq('link label: the field itself keeps 60 flags (the 61st is cut there)', lab.value, '🇨🇿'.repeat(60));
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -103,6 +103,11 @@ export class SyncQueue {
   private timerAt = 0;
   /** Something new to deliver or a target ready since a flush() started (it tries waiting targets again). */
   private dirty = false;
+  /**
+   * Wake-ups (a new item, an account change, the connection back, a handler registered, flushSoon):
+   * a target not handed over (NotReady) waits 5 s – unless one came while it was being delivered (#172).
+   */
+  private wakes = 0;
   /** When a delivery of this queue last reported the connection down (a network error). */
   private netFailAt = 0;
   /**
@@ -125,6 +130,7 @@ export class SyncQueue {
       this.status.online = online;
       this.emit();
       if (online) {
+        this.wakes++;
         this.dirty = true;
         this.retryAt.clear();
         this.backoffs.clear();
@@ -136,6 +142,7 @@ export class SyncQueue {
 
   register(kind: QueueKind, handler: QueueHandler, opts: HandlerOptions = {}) {
     this.handlers.set(kind, { fn: handler, opts });
+    this.wakes++;
     this.dirty = true;
     this.schedule(0);
   }
@@ -179,6 +186,7 @@ export class SyncQueue {
     } else await this.refreshCount();
     // Nothing new to deliver when it wasn't stored: the queue's own back-off is kept.
     if (ok) {
+      this.wakes++;
       this.dirty = true;
       this.schedule(kind === 'yjs' ? 150 : 0);
     }
@@ -225,12 +233,14 @@ export class SyncQueue {
     this.refusedBy.clear();
     this.status.refused = null;
     void this.refreshCount();
+    this.wakes++;
     this.dirty = true;
     this.schedule(0);
   }
 
   /** Try to deliver now (also called when a target connects): also targets waiting after a failure. */
   flushSoon() {
+    this.wakes++;
     this.dirty = true;
     void this.pass(true);
   }
@@ -362,6 +372,7 @@ export class SyncQueue {
   /** One target's groups, one after another; then its retry is planned. */
   private async lane(t: string, groups: QueueItem[][]): Promise<Result> {
     const began = Date.now();
+    const wakes = this.wakes;
     let failed = false;
     let refused = false;
     let notReady = false;
@@ -408,8 +419,9 @@ export class SyncQueue {
       if (busy) this.schedule(this.busyMs());
       // Not handed over (another account's items, nobody signed in, the project opening): tried again later –
       // an account change, the connection, a new item or flushSoon wakes it sooner; never at once (#168: no
-      // busy loop when nothing of this account is pending).
-      else if (notReady) this.schedule(5_000);
+      // busy loop when nothing of this account is pending). A wake-up while it was being delivered found it
+      // busy (its pass started nothing): tried again now, not after the 5 s (#172).
+      else if (notReady) this.schedule(this.wakes !== wakes ? 0 : 5_000);
       // Delivered: what was queued for it meanwhile goes now.
       else this.schedule(0);
     }

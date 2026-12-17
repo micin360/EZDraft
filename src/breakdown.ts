@@ -8,6 +8,7 @@ import type { SceneInfo } from './scenes';
 import { BIBLE_LABELS, detectInScene, findByName, isLinked, link, linkAllDetected, newEntity, titleCase, unlink } from './bible';
 import { avatar } from './bibleview';
 import { notify } from './fileio';
+import { stripInvisible } from './shorttext';
 
 export interface BreakdownHost {
   project(): Project;
@@ -178,7 +179,7 @@ export class SceneBreakdown {
       form.append(input, dl, add);
       form.addEventListener('submit', (ev) => {
         ev.preventDefault();
-        const name = input.value.trim();
+        const name = stripInvisible(input.value).trim(); // D-120
         if (!name) return;
         let e = findByName(bible, kind, name);
         if (!e) {
