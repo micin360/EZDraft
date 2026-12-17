@@ -25,7 +25,7 @@ import { enableMultiSort } from './multisort';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { ask } from './fileio';
 import { stripInvisible } from './shorttext';
-import { flash, revealMenu } from './navigate';
+import { revealMenu, showFound } from './navigate';
 
 export interface StripboardHost {
   project(): Project;
@@ -117,8 +117,7 @@ export class Stripboard {
     if (!strip) return;
     // A strip hidden by the search: the search is cleared so the shown strip is really there.
     if (strip.hidden) this.clearSearch();
-    strip.scrollIntoView({ block: 'center' });
-    flash(strip);
+    showFound(strip);
   }
 
   /** Script / data changed elsewhere. */
@@ -235,7 +234,8 @@ export class Stripboard {
 
   private clearSearch() {
     this.query = '';
-    const input = (this.bar ?? this.root).querySelector<HTMLInputElement>('.sched-search');
+    // The search sits in the bank (in the view), not in the context bar.
+    const input = this.root.querySelector<HTMLInputElement>('.sched-search') ?? this.bar?.querySelector<HTMLInputElement>('.sched-search');
     if (input) input.value = '';
     this.filterBank();
   }

@@ -77,14 +77,44 @@ export function revealMenu(t: RevealTarget, skip: Skip = null): MenuItem[] {
 /** Minimal element shape for `flash` (fakes in Node). */
 export interface FlashElement {
   classList: { add(c: string): void; remove(c: string): void };
+  readonly offsetWidth?: number;
 }
 
 /** Time the `.reveal-flash` highlight stays on (ms); the CSS animation is as long. */
 export const FLASH_MS = 1600;
 
-/** Briefly highlights an element just brought into view (a shown card, strip, row). */
-export function flash(el: FlashElement, setTimer: (fn: () => void, ms: number) => unknown = setTimeout): void {
+const flashTimers = new WeakMap<FlashElement, unknown>();
+
+/**
+ * Briefly highlights an element just brought into view (a shown card, strip, row). Shown again
+ * meanwhile: the highlight starts over and lasts its full time.
+ */
+export function flash(
+  el: FlashElement,
+  setTimer: (fn: () => void, ms: number) => unknown = setTimeout,
+  clearTimer: (t: unknown) => void = (t) => clearTimeout(t as number),
+): void {
+  const before = flashTimers.get(el);
+  if (before !== undefined) clearTimer(before);
   el.classList.remove('reveal-flash');
+  void el.offsetWidth; // a reflow: the animation starts again
   el.classList.add('reveal-flash');
-  setTimer(() => el.classList.remove('reveal-flash'), FLASH_MS);
+  flashTimers.set(
+    el,
+    setTimer(() => {
+      el.classList.remove('reveal-flash');
+      flashTimers.delete(el);
+    }, FLASH_MS),
+  );
+}
+
+/**
+ * The thing asked for, in its window: scrolled into view, focused (keyboard users continue from it,
+ * not from the hidden window's button) and highlighted.
+ */
+export function showFound(el: HTMLElement): void {
+  el.scrollIntoView({ block: 'center' });
+  if (el.tabIndex < 0 && !el.hasAttribute('tabindex')) el.tabIndex = -1;
+  el.focus({ preventScroll: true });
+  flash(el);
 }

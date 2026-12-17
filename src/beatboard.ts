@@ -2536,13 +2536,16 @@ export class BeatBoard {
 
   /**
    * Shows a scene asked for from another window (#193): the playhead goes to it even when it was
-   * there before, and its first card (in story order) is selected.
+   * there before, and its first card (in story order) is selected – none when the scene has no card
+   * (the inspector never shows an unrelated card).
    */
   showScene(sceneId: string) {
-    this.followed = '';
-    this.followScene(sceneId);
     const card = sortBeats(this.data, this.data.beats).find((b) => scenesOfBeat(this.data, b).includes(sceneId));
     if (card) this.jumpToBeat(card.id);
+    else if (this.sel) this.select(null);
+    // After the selection: a selected card moves the playhead to its own start.
+    this.followed = '';
+    this.followScene(sceneId);
   }
 
   /** Selects a card (its view stays; the canvas brings it into view). */

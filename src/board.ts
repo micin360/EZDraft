@@ -2,7 +2,7 @@ import { SceneInfo } from './scenes';
 import { PlotLine } from './types';
 import { enableSortable, isSorting } from './sortable';
 import { showContextMenu } from './contextmenu';
-import { flash, revealMenu } from './navigate';
+import { revealMenu, showFound } from './navigate';
 import { icon } from './icons';
 import { openColorPop } from './colorpop';
 
@@ -224,8 +224,7 @@ export class Board {
     const s = this.scenes.find((x) => x.id === id);
     const card = s && this.grid.querySelector<HTMLElement>(`.card[data-index="${s.index}"]`);
     if (!card) return;
-    card.scrollIntoView({ block: 'center' });
-    flash(card);
+    showFound(card);
   }
 
   render(scenes: SceneInfo[], plot: PlotLine[]) {
