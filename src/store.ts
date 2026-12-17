@@ -41,7 +41,7 @@ import type { QueueItem } from './local/db';
 import { putImageCopies } from './local/devicecopies';
 import { IoBusy, localLockKey, type MovedTo, type ProjectLocks } from './local/projectlock';
 import { localRename, localWrite, outcomeError, type DamagedToken, type Expect } from './local/localfile';
-import { FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
+import { FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { APP_LEVEL, droppedParts, levelOf, LV_NARROW_MARKERS, NewerVersion, nextRev, olderSaved, savedSince, stampOf, tooNewJson, writeLevelOf, type CanvasPart } from './caps';
 import { merge3, mergeNotice, sameExceptRev, sameShared, sameWork, type MergeReport, type NoticeDetail } from './local/merge';
 import { addConflicts, copyConflictId, copySentence, fileCopyConflict, unionConflicts, unseenCopies, valueHash, type SeenCopies } from './conflicts';
@@ -3512,12 +3512,11 @@ export class ProjectStore {
    */
   async pickFolder(title: string): Promise<string | null> {
     if (!isTauri()) return null;
-    const { open } = await import('@tauri-apps/plugin-dialog');
     const base = await this.localBase();
     const { exists, mkdir } = await import('@tauri-apps/plugin-fs');
     if (!(await exists(base))) await mkdir(base, { recursive: true });
-    const parent = await open({ directory: true, recursive: true, defaultPath: base, title });
-    return typeof parent === 'string' ? parent : null;
+    // Granted only after the check for a disk's root or the home folder (#123).
+    return pickFolderChecked(tauriFolderIO, { defaultPath: base, title });
   }
 
   /** The name Save as gives: a newer app's project is copied under another name, never mistaken for it (#128). */

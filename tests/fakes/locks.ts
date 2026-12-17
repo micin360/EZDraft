@@ -33,6 +33,11 @@ export class FakeLockHub {
     return this.queue.get(name)?.length ?? 0;
   }
 
+  /** The clients whose requests wait for a lock of this name, in order (e.g. a window watching who edits). */
+  waiting(name: string): string[] {
+    return (this.queue.get(name) ?? []).map((r) => r.client);
+  }
+
   /** The client holding a lock of this name (undefined = free). */
   holder(name: string): string | undefined {
     return this.held.get(name)?.client;

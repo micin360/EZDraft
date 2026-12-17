@@ -26,7 +26,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--ui-muted);
 }
 .budget-cur select {
@@ -55,34 +55,34 @@
   gap: 4px;
   padding: 12px 14px;
   border: 1px solid var(--ui-border);
-  border-radius: 10px;
+  border-radius: var(--r-3);
   background: var(--ui-panel);
 }
 .budget-kpi.hero {
   grid-column: 1 / -1;
 }
 .budget-kpi-k {
-  font-size: 12px;
+  font-size: var(--fs-mini);
   color: var(--ui-muted);
 }
 .budget-kpi-v {
-  font-size: 20px;
+  font-size: var(--fs-xl);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 .budget-kpi.hero .budget-kpi-v {
-  font-size: 30px;
+  font-size: var(--fs-display);
 }
 .budget-card {
   position: relative;
   border: 1px solid var(--ui-border);
-  border-radius: 10px;
+  border-radius: var(--r-3);
   background: var(--ui-panel);
   padding: 12px 14px;
 }
 .budget-card-title {
   margin: 0 0 8px;
-  font-size: 14px;
+  font-size: var(--fs-md);
 }
 .budget-bars {
   display: grid;
@@ -95,14 +95,14 @@
   gap: 10px;
   min-height: 32px; /* hit target taller than the bar */
   padding: 0 4px;
-  border-radius: 6px;
+  border-radius: var(--r-2);
   cursor: pointer;
 }
 .budget-bar-row:hover {
   background: var(--ui-bg);
 }
 .budget-bar-label {
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 .budget-bar-track {
   height: 18px;
@@ -113,15 +113,15 @@
 .budget-bar {
   height: 18px;
   background: var(--bar);
-  border-radius: 0 4px 4px 0; /* rounded data-end, square at the baseline */
+  border-radius: 0 var(--r-1) var(--r-1) 0; /* rounded data-end, square at the baseline */
   min-width: 2px;
-  transition: width 0.2s ease;
+  transition: width var(--dur) var(--ease);
 }
 .budget-bar.zero {
   background: transparent;
 }
 .budget-bar-value {
-  font-size: 12px;
+  font-size: var(--fs-mini);
   color: var(--ui-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -133,11 +133,11 @@
   z-index: 5;
   width: 250px;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--r-3);
   border: 1px solid var(--ui-border);
   background: var(--ui-bg);
   box-shadow: var(--sh-2);
-  font-size: 12px;
+  font-size: var(--fs-mini);
   pointer-events: none;
   transform: translateY(-100%);
 }
@@ -160,7 +160,7 @@
   margin: 0;
 }
 .budget-subtotal {
-  font-size: 16px;
+  font-size: var(--fs-lg);
   font-variant-numeric: tabular-nums;
 }
 .budget-empty {
@@ -173,7 +173,7 @@
 }
 .budget-table th {
   padding: 4px 6px;
-  font-size: 12px;
+  font-size: var(--fs-mini);
   font-weight: 600;
   color: var(--ui-muted);
   text-align: left;
@@ -223,7 +223,7 @@
   align-items: center;
   gap: 4px;
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--fs-micro);
   color: var(--ui-muted);
   white-space: nowrap;
 }
@@ -233,13 +233,14 @@
 .budget-badge {
   display: inline-block;
   margin-right: 6px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
+  padding: 0 var(--sp-2);
+  border: 1px solid currentColor;
+  border-radius: var(--r-chip);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  line-height: 18px;
   background: var(--accent-weak);
-  color: var(--accent);
+  color: var(--accent-text); /* --accent on --accent-weak is under 4.5:1 in the dark theme */
 }
 .budget-link {
   padding: 0;

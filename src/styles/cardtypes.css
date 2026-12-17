@@ -22,12 +22,12 @@
 }
 .ab-card[data-type='note'] {
   border-style: dashed dashed dashed solid;
-  border-radius: 2px 12px 2px 2px;
+  border-radius: 2px var(--r-4) 2px 2px;
 }
 .ab-card[data-type='turn'] {
   border-width: 3px 3px 3px 5px;
   border-style: double double double solid;
-  border-radius: 14px 2px 14px 2px;
+  border-radius: var(--r-4) 2px var(--r-4) 2px;
 }
 .bb-types {
   display: flex;
@@ -51,10 +51,10 @@
   transform: translateX(-50%);
   max-width: min(520px, 90%);
   padding: 8px 14px;
-  border-radius: 8px;
+  border-radius: var(--r-3);
   background: var(--ui-text);
   color: var(--ui-panel);
-  font-size: 13px;
+  font-size: var(--fs-sm);
   box-shadow: var(--sh-2);
 }
 .bb-notice[hidden] {

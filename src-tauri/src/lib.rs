@@ -10,7 +10,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
-        .invoke_handler(tauri::generate_handler![local_write, local_rename]);
+        .manage(PickedFolder::default())
+        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder]);
 
     // Loopback server for the Google OAuth redirect (desktop only; iPadOS needs a custom URL scheme).
     #[cfg(desktop)]
@@ -154,6 +155,100 @@ async fn local_rename<R: tauri::Runtime>(app: tauri::AppHandle<R>, dir: String, 
     .map_err(|e| e.to_string())
 }
 
+// ------------------------------------------------------------------ picking a folder (#123)
+
+/// The folder the user last picked in `pick_folder`, not granted yet. Only this one path can be granted:
+/// no command that opens any folder the page asks for.
+#[derive(Default)]
+struct PickedFolder(std::sync::Mutex<Option<std::path::PathBuf>>);
+
+/// The folder dialog without the plugin's grant (its `open` adds the picked folder to the scope at once,
+/// before the app could warn about a disk's root or the home folder). `null` = cancelled; `unsupported`
+/// on iPadOS / Android (the plugin has no folder dialog there); else the path, its real path (links and
+/// junctions followed – a link to `C:\` is as wide as `C:\`) and the real paths of the home and app data
+/// folders (a home moved by a junction – `C:\Users\Jana` → `D:\Profiles\Jana` – is still the home).
+#[tauri::command]
+async fn pick_folder<R: tauri::Runtime>(window: tauri::Window<R>, picked: tauri::State<'_, PickedFolder>, default_path: Option<String>, title: String) -> Result<Option<serde_json::Value>, String> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        *picked.0.lock().map_err(|e| e.to_string())? = None;
+        let mut dialog = window.dialog().file().set_parent(&window).set_title(title);
+        if let Some(dir) = default_path.as_deref().and_then(start_dir) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder()).await.map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let path = path.into_path().map_err(|e| e.to_string())?;
+        // A name that isn't valid Unicode can't travel to the page (json! would abort the app).
+        let Some(shown) = path.to_str().map(str::to_owned) else {
+            return Err("název vybrané složky obsahuje neplatné znaky – vyberte jinou složku".into());
+        };
+        let real = |p: &std::path::Path| std::fs::canonicalize(p).ok().and_then(|r| plain_path(&r));
+        let paths = window.path();
+        let home = paths.home_dir().ok().and_then(|d| real(&d));
+        let app_data: Vec<String> = [paths.app_data_dir(), paths.app_local_data_dir()].into_iter().filter_map(|d| d.ok().and_then(|d| real(&d))).collect();
+        let real_path = real(&path);
+        *picked.0.lock().map_err(|e| e.to_string())? = Some(path);
+        Ok(Some(serde_json::json!({ "path": shown, "real": real_path, "realRefs": { "home": home, "appData": app_data } })))
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (window, picked, default_path, title);
+        Ok(Some(serde_json::json!({ "unsupported": true })))
+    }
+}
+
+/// Where the dialog starts: the path with Windows separators fixed (tauri#8074, as the plugin does);
+/// a missing one → its parent.
+#[cfg(desktop)]
+fn start_dir(p: &str) -> Option<std::path::PathBuf> {
+    let p: std::path::PathBuf = std::path::Path::new(p).components().collect();
+    if p.is_dir() {
+        Some(p)
+    } else {
+        p.parent().filter(|d| d.components().count() > 0).map(std::path::Path::to_path_buf)
+    }
+}
+
+/// Grants the folder just picked in `pick_folder` (recursively, for this run – as the plugin's dialog
+/// does). Any other path is refused; `null` only forgets the picked folder (the warning cancelled).
+#[tauri::command]
+fn grant_folder<R: tauri::Runtime>(app: tauri::AppHandle<R>, picked: tauri::State<'_, PickedFolder>, path: Option<String>) -> Result<(), String> {
+    use tauri_plugin_fs::FsExt;
+    let Some(p) = take_picked(&picked.0, path.as_deref())? else {
+        return Ok(());
+    };
+    app.fs_scope().allow_directory(&p, true).map_err(|e| e.to_string())
+}
+
+/// The picked folder taken out if it is `path` (once); `None` asked = forgotten, nothing to grant.
+fn take_picked(held: &std::sync::Mutex<Option<std::path::PathBuf>>, path: Option<&str>) -> Result<Option<std::path::PathBuf>, String> {
+    let mut held = held.lock().map_err(|e| e.to_string())?;
+    let Some(path) = path else {
+        *held = None;
+        return Ok(None);
+    };
+    if held.as_deref() != Some(std::path::Path::new(path)) {
+        return Err("tuto složku uživatel v dialogu nevybral".into());
+    }
+    Ok(held.take())
+}
+
+/// A canonical Windows path without the `\\?\` prefix (`\\?\UNC\server\share` → `\\server\share`).
+/// None = not valid Unicode.
+fn plain_path(p: &std::path::Path) -> Option<String> {
+    let s = p.to_str()?;
+    Some(if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.to_string()
+    })
+}
+
 #[cfg(test)]
 mod scope_tests {
     /// The command's folders are the fs plugin's (capabilities/default.json) – never wider, never drifting apart.
@@ -180,6 +275,30 @@ mod scope_tests {
         for p in super::PROJECT_SCOPE {
             assert!(!p.starts_with("$HOME") && !p.starts_with("$APPDATA"), "{p}");
         }
+    }
+
+    #[test]
+    fn plain_paths() {
+        use std::path::Path;
+        assert_eq!(super::plain_path(Path::new(r"\\?\C:\")).as_deref(), Some(r"C:\"));
+        assert_eq!(super::plain_path(Path::new(r"\\?\UNC\srv\share\a")).as_deref(), Some(r"\\srv\share\a"));
+        assert_eq!(super::plain_path(Path::new("/Users/a")).as_deref(), Some("/Users/a"));
+    }
+
+    /// Only the folder just picked is granted, once; another path never; null forgets it.
+    #[test]
+    fn only_the_picked_folder() {
+        use std::path::PathBuf;
+        let held = std::sync::Mutex::new(Some(PathBuf::from(r"D:\Film")));
+        assert!(super::take_picked(&held, Some(r"D:\Jiná")).is_err());
+        assert!(super::take_picked(&held, Some(r"C:\")).is_err());
+        assert_eq!(super::take_picked(&held, Some(r"D:\Film")).unwrap(), Some(PathBuf::from(r"D:\Film")));
+        assert!(super::take_picked(&held, Some(r"D:\Film")).is_err(), "granted once");
+        let held = std::sync::Mutex::new(Some(PathBuf::from(r"D:\Film")));
+        assert_eq!(super::take_picked(&held, None).unwrap(), None);
+        assert!(super::take_picked(&held, Some(r"D:\Film")).is_err(), "forgotten");
+        let held = std::sync::Mutex::new(None);
+        assert!(super::take_picked(&held, Some("")).is_err());
     }
 
     #[test]

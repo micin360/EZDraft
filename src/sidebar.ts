@@ -2,6 +2,8 @@ import { SceneInfo } from './scenes';
 import { PlotLine } from './types';
 import { enableSortable, isSorting } from './sortable';
 import { showContextMenu } from './contextmenu';
+import { revealMenu } from './navigate';
+import { isWorkspaceId } from './workspaces';
 
 export interface SidebarEvents {
   select(id: string): void;
@@ -115,6 +117,8 @@ export class Sidebar {
   private openMenu(s: SceneInfo, x: number, y: number) {
     showContextMenu(x, y, [
       { label: 'Přejít na scénu', action: () => this.ev.select(s.id) },
+      ...revealMenu({ kind: 'scene', id: s.id }, ['editor', currentView()]),
+      { separator: true, label: '' },
       { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.index) },
     ]);
   }
@@ -249,4 +253,10 @@ function button(cls: string, text: string, label: string): HTMLButtonElement {
   b.textContent = text;
   b.setAttribute('aria-label', label);
   return b;
+}
+
+/** The workspace the panel is shown in (main.ts keeps it on <body>); null when unknown. */
+function currentView() {
+  const v = document.body.dataset.view;
+  return isWorkspaceId(v) ? v : null;
 }

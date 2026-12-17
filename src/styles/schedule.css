@@ -28,7 +28,7 @@
   background: var(--ui-panel);
 }
 .sched-title {
-  font-size: 15px;
+  font-size: var(--fs-head);
 }
 .sched-top .spacer {
   flex: 1;
@@ -40,8 +40,8 @@
 }
 .sched-legend-item {
   padding: 2px 7px;
-  border-radius: 4px;
-  font-size: 11px;
+  border-radius: var(--r-1);
+  font-size: var(--fs-micro);
   font-weight: 600;
   color: #1b1c22;
   background: var(--tone);
@@ -86,7 +86,7 @@
 }
 .sched-day {
   border: 1px solid var(--ui-border);
-  border-radius: 10px;
+  border-radius: var(--r-3);
   background: var(--ui-panel);
   overflow: hidden;
 }
@@ -98,7 +98,7 @@
   padding: 8px 10px;
 }
 .sched-day-num {
-  font-size: 15px;
+  font-size: var(--fs-head);
   min-width: 56px;
 }
 .sched-date {
@@ -125,7 +125,7 @@
   flex-wrap: wrap;
   gap: 4px 14px;
   padding: 0 12px 6px;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--ui-muted);
 }
 .sched-stat b {
@@ -135,7 +135,7 @@
   display: grid;
   gap: 2px;
   padding: 0 12px 8px;
-  font-size: 12px;
+  font-size: var(--fs-mini);
   color: var(--ui-muted);
 }
 .sched-day-list {
@@ -151,10 +151,10 @@
   display: block;
   padding: 10px 4px;
   color: var(--ui-muted);
-  font-size: 13px;
+  font-size: var(--fs-sm);
   text-align: center;
   border: 1px dashed var(--ui-border);
-  border-radius: 6px;
+  border-radius: var(--r-2);
 }
 .sched-call {
   width: 110px;
@@ -177,7 +177,7 @@
   padding: 6px 12px;
   background: #15161b;
   color: #f2f2f5;
-  font-size: 12px;
+  font-size: var(--fs-mini);
   font-weight: 700;
   letter-spacing: 0.03em;
   text-transform: uppercase;
@@ -196,11 +196,11 @@
   min-height: 34px;
   padding: 2px 8px;
   box-sizing: border-box;
-  border-radius: 5px;
+  border-radius: var(--r-1);
   border: 1px solid rgba(0, 0, 0, 0.18);
   color: #1b1c22;
   background: var(--tone, var(--strip-other));
-  font-size: 13px;
+  font-size: var(--fs-sm);
   cursor: grab;
   user-select: none;
   touch-action: pan-y;
@@ -243,7 +243,7 @@
 }
 .strip-ie,
 .strip-dn {
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 700;
 }
 .strip-set {
@@ -265,10 +265,10 @@
   text-align: right;
   padding: 1px 3px;
   border: 1px solid #555;
-  border-radius: 3px;
+  border-radius: var(--r-1);
 }
 .strip-cast {
-  font-size: 12px;
+  font-size: var(--fs-mini);
   color: #3a3c46;
 }
 .strip.banner {
@@ -290,7 +290,7 @@
   background: #4b4f5c;
 }
 .banner-kind {
-  font-size: 12px;
+  font-size: var(--fs-mini);
   font-weight: 800;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -301,7 +301,7 @@
   min-width: 0;
   padding: 3px 6px;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--r-1);
   background: rgba(255, 255, 255, 0.16);
   color: inherit;
   font: inherit;
@@ -329,7 +329,7 @@
 .ms-placeholder {
   box-sizing: border-box;
   border: 2px dashed var(--accent);
-  border-radius: 5px;
+  border-radius: var(--r-1);
   background: var(--accent-weak);
 }
 @media (max-width: 900px) {

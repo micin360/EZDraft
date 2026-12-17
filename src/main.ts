@@ -20,7 +20,7 @@ import { toFountain } from './fountain';
 import { authorTag } from './identity';
 import { openSettings } from './settingsview';
 import { currentAccount, onAccountChange } from './local/db';
-import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
+import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
 import { connectivity } from './local/connectivity';
@@ -66,6 +66,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
+import { setRevealer, type RevealTarget } from './navigate';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -779,8 +780,10 @@ const access: AccessGate | null =
         },
         explain: (text, pickLabel) => ask(text, { ok: pickLabel, cancel: 'Zrušit' }),
         pick: async ({ defaultPath, directory }) => {
+          // A folder: granted only after the check for a disk's root or the home folder (#123).
+          if (directory) return pickFolderChecked(tauriFolderIO, { defaultPath, title: 'Potvrďte přístup ke složce' });
           const { open } = await import('@tauri-apps/plugin-dialog');
-          const r = await open({ defaultPath, directory, recursive: directory, multiple: false, title: directory ? 'Potvrďte přístup ke složce' : 'Potvrďte přístup k souboru' });
+          const r = await open({ defaultPath, directory: false, multiple: false, title: 'Potvrďte přístup k souboru' });
           return typeof r === 'string' ? r : null;
         },
       })
@@ -2456,6 +2459,40 @@ const switchWorkspace = workspaceSwitcher({
   show: showView,
   restoreCaret: () => editor.restoreCaret(),
 });
+
+/**
+ * "Ukázat v …" from any window (#193, navigate.ts): switches the workspace (the Bible may ask first,
+ * D-088) and brings the scene, card or entry into view. A target that no longer exists is said so.
+ */
+async function revealIn(t: RevealTarget, place: View) {
+  const gone =
+    t.kind === 'scene' ? !state.scenes.some((s) => s.id === t.id)
+    : t.kind === 'beat' ? !state.project.beatBoard.beats.some((b) => b.id === t.id)
+    : !state.project.bible.entities.some((e) => e.id === t.id);
+  if (gone) {
+    void notify(t.kind === 'scene' ? 'Tato scéna už ve scénáři není.' : t.kind === 'beat' ? 'Tato kartička už na Beat Boardu není.' : 'Tato položka už v Bibli není.');
+    return;
+  }
+  if (!(await mayLeave(state.view, place, bibleView))) return;
+  if (place === 'editor') {
+    if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
+    focusSceneEnd(t.id);
+  } else if (place === 'board') {
+    if (state.view !== 'board') showView('board');
+    requestAnimationFrame(() => board.revealScene(t.id));
+  } else if (place === 'schedule') {
+    if (state.view !== 'schedule') showView('schedule');
+    requestAnimationFrame(() => stripboard.revealScene(t.id));
+  } else if (place === 'beats') {
+    if (state.view !== 'beats') showView('beats');
+    if (t.kind === 'scene') beatBoard.showScene(t.id);
+    else beatBoard.revealBeat(t.id);
+  } else if (place === 'bible') {
+    if (state.view !== 'bible') showView('bible');
+    void bibleView.focus(t.id);
+  }
+}
+setRevealer((t, place) => void revealIn(t, place));
 
 /** The scene panel as remembered for the workspace on this device (D-088). */
 function applyScenePanel(layout: Layout) {

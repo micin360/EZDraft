@@ -34,6 +34,7 @@ const { IoBusy, localLockKey, lockApiFrom, lockName, NO_ANSWER, NO_GEN, ProjectL
 const { ProjectStore, StaleOpen } = await import('../src/store');
 type DriveIO = import('../src/store').DriveIO;
 type QueueItem = import('../src/local/db').QueueItem;
+type LockTimes = import('../src/local/projectlock').LockTimes;
 connectivity.report(false); // no queue delivers on its own – `deliver` does it by hand
 
 let fails = 0;
@@ -44,13 +45,18 @@ const eq = (name: string, a: unknown, b: unknown) => {
 };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Until a state is reached (a step waits for what it needs, never for a fixed time – a loaded machine is slow). */
-async function until(what: string, cond: () => boolean) {
-  for (let i = 0; i < 5000; i++) {
-    if (cond()) return;
+async function until(what: string, cond: () => boolean | Promise<boolean>) {
+  const end = Date.now() + 20_000;
+  while (!(await cond())) {
+    if (Date.now() > end) throw new Error(`never reached: ${what}`);
     await wait(1);
   }
-  throw new Error(`never reached: ${what}`);
 }
+/**
+ * Everything already started that runs on promises alone has run (a macrotask comes after all microtasks) –
+ * for a check that something did NOT happen when nothing is left that could make it happen later.
+ */
+const drained = () => new Promise<void>((r) => setImmediate(r));
 /** A delivery in the middle of its upload (it holds the project's io lock). */
 function nextUpload(): Promise<void> {
   return new Promise<void>((r) => (atUpload = () => {
@@ -108,6 +114,23 @@ const has = (c: string | undefined, t: string) => texts(c).includes(t);
 // ------------------------------------------------------------------ windows
 const hub = new FakeLockHub();
 const bus = new FakeBusHub();
+/**
+ * A window's lock timers. A timer the test only waits out when a window doesn't answer (ackMs) is short only
+ * in those steps (`unanswered`); everywhere else it is long, so that a loaded machine never runs it out
+ * while the answer is on its way. settleMs is how long a lock that fell free must stay free before a
+ * read-only window offers to continue: a window taking over must take it within that time.
+ */
+const TIMES: LockTimes = { ackMs: 10_000, readyMs: 10_000, acquireMs: 10_000, settleMs: 300 };
+/** Asks a window that never answers (muted): the asking window's wait for the answer is short meanwhile. */
+async function unanswered<T>(asking: Win, fn: () => Promise<T>): Promise<T> {
+  const ack = asking.times.ackMs;
+  asking.times.ackMs = 100;
+  try {
+    return await fn();
+  } finally {
+    asking.times.ackMs = ack;
+  }
+}
 type Win = {
   id: string;
   shown: Project;
@@ -117,16 +140,20 @@ type Win = {
   /** Conflict copies kept (only a window made `withCopies`), and whether keeping one fails. */
   copies: string[];
   copyFails: boolean;
-  /** Live sessions ended (host.afterHandOver). */
+  /** Live sessions ended (host.afterHandOver – the last step of handing over and of losing the lock). */
   leaves: number;
+  /** Every lock state this window showed, in order (lockChanged). */
+  states: string[];
+  /** The window's lock timers (read when used: a step may shorten one, see `unanswered`). */
+  times: LockTimes;
   queue: InstanceType<typeof SyncQueue>;
   locks: InstanceType<typeof ProjectLocks>;
   store: InstanceType<typeof ProjectStore>;
 };
 function win(id: string, withCopies = false): Win {
-  const w = { id, shown: newProject(), merges: 0, lockChanges: 0, veto: null, copies: [], copyFails: false, leaves: 0 } as unknown as Win;
+  const w = { id, shown: newProject(), merges: 0, lockChanges: 0, veto: null, copies: [], copyFails: false, leaves: 0, states: [], times: { ...TIMES } } as unknown as Win;
   w.queue = new SyncQueue();
-  w.locks = new ProjectLocks(hub.client(id), bus.client(id), { ackMs: 300, readyMs: 3000, acquireMs: 1000, settleMs: 30 });
+  w.locks = new ProjectLocks(hub.client(id), bus.client(id), w.times);
   w.store = new ProjectStore(
     {
       project: () => w.shown,
@@ -140,6 +167,7 @@ function win(id: string, withCopies = false): Win {
       },
       lockChanged() {
         w.lockChanges++;
+        if (w.store) w.states.push(w.store.lockState);
       },
       mergeNotice() {},
       prepareHandOver: () => w.veto,
@@ -200,7 +228,7 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   const b = h.client('b');
   let release!: () => void;
   void a.request('L', { ifAvailable: true }, () => new Promise<void>((r) => (release = r)));
-  await wait(0);
+  await until('a holds L', () => h.holder('L') === 'a');
   const got = await b.request('L', { ifAvailable: true }, (l) => l);
   eq('FL1: ifAvailable while held -> the callback gets null', got, null);
   const order: string[] = [];
@@ -210,13 +238,13 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   await Promise.all([pb, pc]);
   eq('FL2: waiting requests are granted in order (FIFO)', order, ['b', 'c']);
   void a.request('M', {}, () => new Promise(() => undefined));
-  await wait(0);
+  await until('a holds M', () => h.holder('M') === 'a');
   const waited = b.request('M', {}, () => 'b got M');
   h.crash('a');
   eq('FL3: a crashed tab releases its locks – the next one gets them', [await waited, h.holder('M')], ['b got M', undefined]);
   const ctrl = new AbortController();
   void h.client('d').request('N', {}, () => new Promise(() => undefined));
-  await wait(0);
+  await until('d holds N', () => h.holder('N') === 'd');
   const aborted = b.request('N', { signal: ctrl.signal }, () => 'no').catch((e: Error) => e.name);
   ctrl.abort();
   eq('FL4: abort while waiting -> AbortError', await aborted, 'AbortError');
@@ -233,12 +261,13 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   eq('PL4: heldElsewhere – own / other / nobody', [await x.heldElsewhere('k'), await y.heldElsewhere('k'), await y.heldElsewhere('k2')], [false, true, false]);
   x.release('k');
   x.release('k');
-  await wait(0);
+  await until('the lock released', () => hub.holder(lockName.edit('k')) === undefined);
   eq('PL5: released (twice is harmless) – nobody holds it', [hub.holder(lockName.edit('k')), await y.heldElsewhere('k')], [undefined, false]);
   await x.withIo('k', async () => {
     throw new Error('x');
   }).catch(() => undefined);
-  eq('PL6: an error under the io lock releases it', await Promise.race([x.withIo('k', async () => 'ran'), wait(200).then(() => 'blocked')]), 'ran');
+  const ioAfter = [hub.holder(lockName.io('k')), await x.withIo('k', async () => 'ran', 10_000).catch((e) => (e instanceof IoBusy ? 'blocked' : String(e)))];
+  eq('PL6: an error under the io lock releases it', ioAfter, [undefined, 'ran']);
   const none = new ProjectLocks(null, null);
   eq('PL7: no Web Locks -> not supported, everything allowed', [none.supported, await none.acquire('k'), await none.heldElsewhere('k')], [false, true, false]);
 }
@@ -260,7 +289,7 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   const y = new ProjectLocks(hub.client('ly'), bus.client('ly'));
   let release!: () => void;
   const held = x.withIo('local:/f', () => new Promise<void>((r) => (release = r)));
-  await wait(0);
+  await until('x holds the io lock', () => hub.holder(lockName.io('local:/f')) === 'lx');
   const t0 = Date.now();
   const busy = await y.withIo('local:/f', async () => 'ran', 60).catch((e) => e);
   eq('LL5: waiting longer than waitMs -> IoBusy, not run', [busy instanceof IoBusy, Date.now() - t0 >= 50], [true, true]);
@@ -277,8 +306,10 @@ const uploads = (id: string, by?: string) => drive.get(id)!.uploads.filter((u) =
   bus.client('lz').post({ t: 'moved', key: 'local:/bad', req: 'z', to: { dir: '/n' } }); // malformed: ignored
   bus.client('lz').post({ t: 'moved', key: 'local:/bad', req: 'z' });
   bus.client('lz').post({ t: 'moved', key: 'local:/bad', req: 'z', to: { dir: '/n', file: 'f', name: 'n' } }); // no exact old path
-  await wait(10);
-  eq('LL8: moved reaches the other windows (not the sender); a malformed one is ignored', got, [['local:/old/p.json', { dir: '/new', file: 'q.json', name: 'q', from: '/old/p.json' }]]);
+  // The bus delivers in order: once the last one is there, the malformed ones before it were handled.
+  x.moved('local:/last.json', { dir: '/d', file: 'last.json', name: 'last', from: '/last.json' });
+  await until('the last moved arrives', () => got.length > 1);
+  eq('LL8: moved reaches the other windows (not the sender); a malformed one is ignored', got, [['local:/old/p.json', { dir: '/new', file: 'q.json', name: 'q', from: '/old/p.json' }], ['local:/last.json', { dir: '/d', file: 'last.json', name: 'last', from: '/last.json' }]]);
   const none = new ProjectLocks(null, null);
   eq('LL9: without Web Locks: withIo runs directly, moved sends nothing', [await none.withIo('local:/f', async () => 'ran', 10), (none.moved('k', { dir: '', file: '', name: '', from: '' }), 'ok')], ['ran', 'ok']);
 }
@@ -322,7 +353,8 @@ onDrive('dA', proj('Začátek.'));
   eq('DL5: rename refused in the read-only window', [renamed.includes('jiném okně'), B.store.name], [true, 'Projekt']);
   eq('DL6: a change in the read-only window plans no save', B.store.statusText(), 'Jen pro čtení');
   const err2 = await deliver(A, 'dA');
-  await wait(20); // A saves what it shows after the merge (K0) – queued for the next delivery
+  // A saves what it shows after the merge (K0) – queued for the next delivery
+  await until('A’s merged state queued', async () => (await queued('dA')).length > 0);
   const left = await queued('dA');
   eq('DL3: A (the holder) delivers it, merged with Drive; A’s merged state queued again', [err2, has(drive.get('dA')!.content, 'A druhá.'), JSON.parse(drive.get('dA')!.content).meta.title, left.length, has(left[0]?.payload as string, 'A druhá.')], [null, true, 'Změna na Disku', 1, true]);
   await deliver(A, 'dA');
@@ -332,8 +364,8 @@ onDrive('dA', proj('Začátek.'));
   const holder = new ProjectLocks(hub.client('H7'), bus.client('H7'));
   await holder.acquire('drive:d7');
   onDrive('d7', proj('Na Disku.'));
-  await putDoc({ key: 'base:drive:uT:d7', content: JSON.stringify(proj('Na Disku.')), version: '1' });
-  await wait(15);
+  // The device copy is newer than the base (its time later – stated, not waited for).
+  await putDoc({ key: 'base:drive:uT:d7', content: JSON.stringify(proj('Na Disku.')), version: '1', updatedAt: Date.now() - 1000 });
   await putDoc({ key: 'cache:drive:uT:d7', content: JSON.stringify(proj('Na Disku.', 'Novější kopie.')) });
   const C = win('C7');
   const before = await rows('d7');
@@ -356,9 +388,12 @@ onDrive('dA', proj('Začátek.'));
   typeIn(A, 'E1 uloženo.');
   await A.store.save();
   typeIn(A, 'E2 rozepsáno.'); // the autosave timer is running
+  const seenA = A.states.length;
   const r = await B.store.takeOver();
-  await wait(80); // A's watch settles: B took the lock – never offered „Pokračovat“
+  // A's watch settles: it finds B holding the lock and waits for it again – never offered „Pokračovat“
+  await until('A watches B’s lock', () => hub.holder(lockName.edit('drive:dA')) === 'B' && hub.waiting(lockName.edit('drive:dA')).includes('A'));
   eq('TO1: taken over – A read-only (handed over), B holds the lock, still read-only until loaded', [r.ok, A.store.lockState, A.store.lockNote, B.store.lockState, B.store.readOnly, hub.holder(lockName.edit('drive:dA'))], [true, 'elsewhere', 'handed', 'taking', true, 'B']);
+  eq('TO1: A was never offered to continue while handing over', A.states.slice(seenA).includes('free'), false);
   const beforeLoad = await rows('dA');
   typeIn(B, 'B před načtením.');
   eq('TO1: before loading, B writes nothing (its older content never saved)', [await B.store.save(), JSON.stringify(await rows('dA')) === JSON.stringify(beforeLoad)], [false, true]);
@@ -392,7 +427,7 @@ onDrive('dA', proj('Začátek.'));
 }
 {
   bus.mute('B');
-  const r = await A.store.takeOver();
+  const r = await unanswered(A, () => A.store.takeOver());
   eq('TO5: the holder doesn’t answer -> not taken (forced only when the user confirms it, FT)', [r.ok, !r.ok && r.why, hub.holder(lockName.edit('drive:dA')), B.store.lockState], [false, NO_ANSWER, 'B', 'own']);
 }
 
@@ -408,22 +443,25 @@ onDrive('dA', proj('Začátek.'));
   typeIn(K1, 'K1 rozepsáno.'); // its autosave timer runs – K1 freezes now
   bus.mute('K1');
   hub.holdLosses('K1'); // K1 doesn't learn that its lock was stolen (a frozen tab)
-  const r0 = await K2.store.takeOver();
+  const r0 = await unanswered(K2, () => K2.store.takeOver());
   eq('FT1: no answer -> not taken, forcing possible (the holder knows it)', [r0.ok, !r0.ok && r0.why, K2.store.canForce, K2.store.forceAware], [false, NO_ANSWER, true, true]);
-  const r = await K2.store.forceTakeOver();
+  const r = await unanswered(K2, () => K2.store.forceTakeOver());
   const gen = (await getDoc('lockgen:drive:dK'))?.content;
   eq('FT1: forced – K2 holds the lock, a new lock generation on the device, read-only until loaded', [r.ok, hub.holder(lockName.edit('drive:dK')), K2.store.lockState, typeof gen], [true, 'K2', 'taking', 'string']);
   const shown = await openIn(K2, 'dK');
   eq('FT1: K2 loads what K1 saved (not what it only typed) – editing', [has(shown, 'K1 uloženo.'), has(shown, 'K1 rozepsáno.'), K2.store.lockState], [true, false, 'own']);
   const before = await rows('dK');
   // K1 wakes up: its save runs before it learns that the lock is gone – refused by the lock generation
+  const leftK1 = K1.leaves;
   eq('FT2: the woken window’s save writes nothing (device copy, outbox)', [await K1.store.save(), JSON.stringify(await rows('dK')) === JSON.stringify(before)], [false, true]);
-  await wait(20);
+  await until('K1 handled the lost lock', () => K1.leaves > leftK1);
   eq('FT2: K1 read-only („lost“), its unsaved work kept as one conflict copy', [K1.store.lockState, K1.store.readOnly, K1.store.lockNote, K1.store.lostCopy, K1.store.pending, K1.copies.length, has(K1.copies[0], 'K1 rozepsáno.')], ['elsewhere', true, 'lost', 'copy', false, 1, true]);
-  hub.wakeLosses('K1'); // the stolen lock's notice comes late
-  await wait(20);
+  const changesK1 = K1.lockChanges;
+  hub.wakeLosses('K1'); // the stolen lock's notice comes late (it ends on promises alone)
+  await drained();
+  const lateK1 = [K1.copies.length, K1.lockChanges - changesK1, K1.leaves - leftK1];
   typeIn(K1, 'K1 po ztrátě.');
-  eq('FT3: the late notice adds no copy; nothing typed after it is saved', [K1.copies.length, await K1.store.save(), JSON.stringify(await rows('dK')) === JSON.stringify(before)], [1, false, true]);
+  eq('FT3: the late notice adds no copy (nothing more done); nothing typed after it is saved', [lateK1, await K1.store.save(), JSON.stringify(await rows('dK')) === JSON.stringify(before)], [[1, 0, 1], false, true]);
   typeIn(K2, 'K2 píše.');
   eq('FT4: the new holder saves as usual', [await K2.store.save(), has((await rows('dK')).cache ?? undefined, 'K2 píše.'), has((await rows('dK')).cache ?? undefined, 'K1 po ztrátě.')], [true, true, false]);
   // A window taking over later the usual way learns the new generation: it saves as usual
@@ -443,8 +481,8 @@ onDrive('dA', proj('Začátek.'));
   await openIn(L1, 'dL');
   await openIn(L2, 'dL');
   bus.mute('L1');
-  const r = await L2.store.forceTakeOver();
-  await wait(20);
+  const r = await unanswered(L2, () => L2.store.forceTakeOver());
+  await until('L1 handled the lost lock', () => L1.leaves > 0);
   eq('FT6: nothing unsaved – read-only, no copy, its live session ended', [r.ok, L1.store.lockNote, L1.store.lostCopy, L1.store.readOnly, L1.copies.length, L1.leaves], [true, 'lost', 'none', true, 0, 1]);
   await openIn(L2, 'dL');
   const L3 = win('L3', true);
@@ -454,13 +492,14 @@ onDrive('dA', proj('Začátek.'));
   typeIn(L3, 'L3 rozepsáno.');
   bus.mute('L3');
   L3.copyFails = true;
-  const r2 = await L2.store.forceTakeOver();
-  await wait(20);
+  const leftL3 = L3.leaves;
+  const r2 = await unanswered(L2, () => L2.store.forceTakeOver());
+  await until('L3 handled the lost lock', () => L3.leaves > leftL3);
   eq('FT7: the copy fails – the work stays in the window (unsaved), Save as asked for', [r2.ok, L3.store.lockNote, L3.store.lostCopy, L3.store.pending, L3.store.readOnly, /Uložit jako/.test(L3.store.error ?? '')], [true, 'lost', 'failed', true, true, true]);
   // G4 Z1: taking editing back would load the project over that work – refused while it can't be kept …
   bus.crash('L2');
   hub.crash('L2');
-  await wait(80);
+  await until('L3 learns that nobody edits', () => L3.store.lockState === 'free');
   const back = await L3.store.takeOver();
   eq('FT7: taking it back while the work is kept nowhere – refused, the work still shown', [back.ok, !back.ok && /Uložit jako/.test(back.why), L3.store.pending, has(JSON.stringify(L3.shown), 'L3 rozepsáno.'), hub.holder(lockName.edit('drive:dL')) === 'L3'], [false, true, true, true, false]);
   // … and kept as a copy first when it can be
@@ -481,10 +520,10 @@ onDrive('dA', proj('Začátek.'));
     if (row.key.startsWith('lockgen:')) return Promise.reject(new Error('plné úložiště'));
     return (put as (...a: unknown[]) => unknown).call(this, row, ...rest);
   };
-  const r = await M2.store.forceTakeOver();
+  const r = await unanswered(M2, () => M2.store.forceTakeOver());
   (db.docs as unknown as { put: unknown }).put = put;
-  await wait(20);
-  eq('FT8: the generation not stored -> nothing done: the old holder keeps editing', [r.ok, !r.ok && r.why, hub.holder(lockName.edit('drive:dM')), M1.store.lockState, M1.store.lockNote, M1.copies.length], [false, NO_GEN, 'M1', 'own', 'opened', 0]);
+  await drained(); // nothing was stolen: nothing is on its way to M1
+  eq('FT8: the generation not stored -> nothing done: the old holder keeps editing', [r.ok, !r.ok && r.why, hub.holder(lockName.edit('drive:dM')), hub.log.some((l) => l.startsWith('steal') && l.includes('dM')), M1.store.lockState, M1.store.lockNote, M1.copies.length], [false, NO_GEN, 'M1', false, 'own', 'opened', 0]);
   eq('FT9: without a place for the generation forcing is not offered', new ProjectLocks(hub.client('X9'), bus.client('X9')).canForce, false);
 }
 {
@@ -500,33 +539,75 @@ onDrive('dA', proj('Začátek.'));
     N1.queue.enqueue = orig;
     bus.mute('N1');
     hub.holdLosses('N1');
-    await N2.store.forceTakeOver();
+    await unanswered(N2, () => N2.store.forceTakeOver());
     return orig(...a);
   }) as typeof orig;
   typeIn(N1, 'N1 rozepsáno.');
+  const leftN1 = N1.leaves;
   const saved = await N1.store.save();
-  await wait(20);
+  await until('N1 handled the lost lock', () => N1.leaves > leftN1);
   eq('FT10: stolen between the device copy and the outbox – nothing queued, the work in a copy', [saved, (await queued('dN')).some((i) => has(i.payload as string, 'N1 rozepsáno.')), N1.store.lockNote, N1.copies.length], [false, false, 'lost', 1]);
   hub.wakeLosses('N1');
+}
+{
+  // FT11a: the lock stolen in the middle of a save, its notice NOT held back – the window learns the loss twice
+  // (the notice, then the save refused by the generation): handled once (one copy, one ended session).
+  onDrive('dF11a', proj('F11a.'));
+  const Q1 = win('Q1', true);
+  const Q2 = win('Q2', true);
+  await openIn(Q1, 'dF11a');
+  await openIn(Q2, 'dF11a');
+  const orig = Q1.queue.enqueue.bind(Q1.queue);
+  Q1.queue.enqueue = (async (...a: Parameters<typeof orig>) => {
+    Q1.queue.enqueue = orig;
+    bus.mute('Q1');
+    await unanswered(Q2, () => Q2.store.forceTakeOver());
+    return orig(...a);
+  }) as typeof orig;
+  typeIn(Q1, 'Q1 rozepsáno.');
+  const saved = await Q1.store.save();
+  await until('Q1 handled the lost lock', () => Q1.leaves > 0);
+  await drained();
+  eq('FT11a: lost twice at once – handled once: one copy, one ended session', [saved, Q1.store.lockNote, Q1.store.lostCopy, Q1.copies.length, Q1.leaves], [false, 'lost', 'copy', 1, 1]);
+}
+{
+  // FT11b: the stolen lock's notice comes only after the window took editing back – the old lock's loss
+  // never touches the new one (still editing, nothing lost, no copy).
+  onDrive('dF11b', proj('F11b.'));
+  const R1 = win('R1', true);
+  const R2 = win('R2', true);
+  await openIn(R1, 'dF11b');
+  await openIn(R2, 'dF11b');
+  bus.mute('R1');
+  hub.holdLosses('R1'); // a frozen tab: the notice waits
+  await unanswered(R2, () => R2.store.forceTakeOver());
+  await openIn(R2, 'dF11b');
+  eq('FT11b: R1 learns the loss from its refused save', [await R1.store.save(), R1.store.lockNote], [false, 'lost']);
+  await until('R1 handled the lost lock', () => R1.leaves > 0);
+  bus.unmute('R1');
+  const back = await R1.store.takeOver(); // R2 answers: handed over the usual way
+  await openIn(R1, 'dF11b');
+  const [leaves, copies] = [R1.leaves, R1.copies.length];
+  hub.wakeLosses('R1'); // the old lock's notice, late (it ends on promises alone)
+  await drained();
+  eq('FT11b: the late notice of the old lock – R1 still edits, nothing lost again', [back.ok, R1.store.lockState, R1.store.lockNote, hub.holder(lockName.edit('drive:dF11b')), R1.leaves - leaves, R1.copies.length - copies], [true, 'own', 'opened', 'R1', 0, 0]);
 }
 {
   // G4 (Z2): the editing window says which lock protocol it knows – when it takes the lock, and to a window
   // started later; an older app's window says nothing (the dialog then warns that its saves are merged).
   const P1 = new ProjectLocks(hub.client('V1'), bus.client('V1'));
   await P1.acquire('drive:v1');
-  await wait(20);
   const P2 = new ProjectLocks(hub.client('V2'), bus.client('V2')); // started after: asks who edits
-  await wait(20);
   const P3 = new ProjectLocks(hub.client('V3'), bus.client('V3'));
-  await wait(5);
+  await until('P2 and P3 learn who edits v1', () => P2.holderAware('drive:v1') && P3.holderAware('drive:v1'));
   const old = hub.client('V0'); // an older app's window: takes the lock, says "taken" without a version
   void old.request(lockName.edit('drive:v0'), { ifAvailable: true }, () => new Promise(() => undefined));
   bus.client('V0').post({ t: 'taken', key: 'drive:v0', req: 'V0' });
-  await wait(20);
-  eq('Z2: a window of this app is known to notice a forced take-over, an older app\'s not', [P2.holderAware('drive:v1'), P3.holderAware('drive:v1'), P3.holderAware('drive:v0'), P3.holderAware('drive:nikdo')], [true, true, false, false]);
   const P4 = new ProjectLocks(hub.client('V4'), bus.client('V4'));
   await P4.acquire('drive:v4'); // taken after P3 started: P3 learns it from „taken“
-  await wait(20);
+  // The bus delivers in order: P4's „taken“ comes after V0's – once P3 knows v4, it has handled v0 too.
+  await until('P3 learns that v4 was taken', () => P3.holderAware('drive:v4'));
+  eq('Z2: a window of this app is known to notice a forced take-over, an older app\'s not', [P2.holderAware('drive:v1'), P3.holderAware('drive:v1'), P3.holderAware('drive:v0'), P3.holderAware('drive:nikdo')], [true, true, false, false]);
   eq('Z2: a lock taken later – known from its „taken“', P3.holderAware('drive:v4'), true);
   P1.release('drive:v1');
   P4.release('drive:v4');
@@ -534,7 +615,8 @@ onDrive('dA', proj('Začátek.'));
 {
   // G4 Z4: handed over, but a third window took the lock first – not "no answer" (forcing not offered);
   // forcing asks once more first: the window that answers hands it over the usual way.
-  const t = { ackMs: 200, readyMs: 1000, acquireMs: 150, settleMs: 20 };
+  // acquireMs is waited out (a third window keeps the lock); the answers are never waited out.
+  const t = { ...TIMES, acquireMs: 150 };
   const gens = new Map<string, string>();
   const gs = { read: async (k: string) => gens.get(k) ?? null, write: async (k: string, v: string) => void gens.set(k, v) };
   const X = new ProjectLocks(hub.client('Z4x'), bus.client('Z4x'), t);
@@ -559,7 +641,7 @@ onDrive('dA', proj('Začátek.'));
   const before = await rows('dA');
   hub.crash('B');
   bus.crash('B');
-  await wait(80);
+  await until('A learns that nobody edits', () => A.store.lockState === 'free');
   eq('TO6: the holder is gone – A is offered to continue, still read-only, nothing written', [A.store.lockState, A.store.readOnly, JSON.stringify(await rows('dA')) === JSON.stringify(before)], ['free', true, true]);
   // OR1: a window with another project delivers the leftover without showing it
   const W = win('W');
@@ -584,7 +666,7 @@ onDrive('dA', proj('Začátek.'));
   bus.crash('P');
   drive.get('dO2')!.content = JSON.stringify(proj('Start O2.', 'Vzdálená změna.'));
   drive.get('dO2')!.version = 2;
-  await wait(80);
+  await until('R learns that nobody edits', () => R.store.lockState === 'free');
   eq('OR2: the read-only window delivers the leftover, merged, without showing it or saving', [await deliver(R, 'dO2'), has(drive.get('dO2')!.content, 'P napsal.'), has(drive.get('dO2')!.content, 'Vzdálená změna.'), R.merges, R.store.pending], [null, true, true, 0, false]);
 }
 {
@@ -688,10 +770,11 @@ onDrive('dA', proj('Začátek.'));
   onDrive('dG', proj('G.'));
   const snap = E.store.snapshot();
   await E.store.openDrive('dG');
-  await wait(0); // released when the new project is bound (after the io lock, #36): the hub frees it a moment later
+  // released when the new project is bound (after the io lock, #36): the hub frees it a moment later
+  await until('dF released', () => hub.holder(lockName.edit('drive:dF')) === undefined);
   eq('F8f: another project bound – the previous one’s lock released', [hub.holder(lockName.edit('drive:dF')), hub.holder(lockName.edit('drive:dG'))], [undefined, 'E']);
   E.store.restoreAfterFailedOpen(snap, false);
-  await wait(400);
+  await until('dF taken again', () => E.store.lockState === 'own');
   eq('F8d: loading it failed – back to the previous project, its lock taken again, the new one released', [E.store.lockState, hub.holder(lockName.edit('drive:dF')), hub.holder(lockName.edit('drive:dG'))], ['own', 'E', undefined]);
 }
 
@@ -707,13 +790,14 @@ onDrive('dA', proj('Začátek.'));
   await K.store.save();
   hub.crash('K');
   bus.crash('K');
-  await wait(80);
+  await until('M learns that nobody edits', () => M.store.lockState === 'free');
   await deliver(win('K2'), 'dZ1');
   const snap = M.store.snapshot();
   onDrive('dQ1', proj('Jiný.'));
   await M.store.openDrive('dQ1');
   M.store.restoreAfterFailedOpen(snap, false);
-  await wait(400);
+  // Read-only before: it only watches the lock again – learns that nobody edits (and never takes it)
+  await until('M watched dZ1 again', () => M.store.lockState === 'free');
   const before = await rows('dZ1');
   typeIn(M, 'Zastaralé M.');
   await M.store.save();
@@ -755,11 +839,11 @@ onDrive('dA', proj('Začátek.'));
   await openIn(J, 'dB2');
   hub.crash('H');
   bus.crash('H');
-  await wait(80);
+  await until('I and J learn that nobody edits', () => I.store.lockState === 'free' && J.store.lockState === 'free');
   const offered = [I.store.lockState, J.store.lockState];
   await I.store.takeOver();
   await openIn(I, 'dB2');
-  await wait(80);
+  await until('J learns that I took the lock', () => J.store.lockState === 'elsewhere');
   eq('B2: both offered to continue; after I continues, J is back to „edited elsewhere“', [offered, I.store.lockState, J.store.lockState], [['free', 'free'], 'own', 'elsewhere']);
 }
 {
@@ -854,7 +938,7 @@ onDrive('dA', proj('Začátek.'));
   drive.get('dP1')!.version = 2;
   await V.store.takeOver();
   const err = await deliver(V, 'dP1');
-  await wait(20);
+  await drained(); // the delivery has ended: what it would show or save here would be done by now
   const d = drive.get('dP1')!.content;
   eq('P1: delivered while taking over – merged on Drive, not shown or saved in the window not loaded yet', [err, V.store.lockState, V.merges, V.store.pending, has(d, 'U uložilo.'), has(d, 'vzdálená P1')], [null, 'taking', 0, false, true, true]);
 }
