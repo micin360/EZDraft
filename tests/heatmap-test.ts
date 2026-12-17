@@ -46,6 +46,7 @@ const span = (scene: SceneInfo, start: number, length: number): SceneSpan => ({ 
   const c = characterLayer(b, 25, spans, 'JANA');
   eq('character: share of each window with the character', c.map((x) => x.value), [0.8, 0, 0.2, 0]);
   eq('character: words', [c[0].text, c[3].text], ['JANA: sc. 1 (80 % úseku)', 'JANA: není ve scéně']);
+  eq('character: the last, shorter window counts against its own length', characterLayer(b, 30, spans, 'ADAM')[3].value, 1);
   eq('character: nobody of that name -> all zero', characterLayer(b, 25, spans, 'NIKDO').every((x) => x.value === 0 && x.strength === 0), true);
 }
 

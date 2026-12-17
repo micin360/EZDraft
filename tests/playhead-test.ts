@@ -36,6 +36,16 @@ const span = (id: string, label: string, start: number, length: number, realStar
   eq('keys: PageDown = the next card start', [keyTime(b, 10, 'PageDown', false), keyTime(b, 12, 'PageDown', false), keyTime(b, 40, 'PageDown', false)], [12, 40, 100]);
   eq('keys: PageUp = the previous card start', [keyTime(b, 12, 'PageUp', false), keyTime(b, 11, 'PageUp', false), keyTime(b, 10, 'PageUp', false)], [10, 10, 0]);
   eq('keys: past the end -> clamped', keyTime(b, 99.8, 'ArrowRight', false), 100);
+  {
+    // A start finer than the playhead's 0.01 (typed in the inspector): found, and PageDown goes past it.
+    const f = emptyBoard();
+    const x = newBeat(f, 'lane1', 0, { length: 3 });
+    x.start = 12.344;
+    const y = newBeat(f, 'lane1', 20, { length: 3 });
+    eq('cards at: a start finer than the playhead', cardsAt(f, clampTime(f, 12.344)).map((q) => q.id), [x.id]);
+    eq('keys: PageDown / PageUp past a fine start', [keyTime(f, 12.34, 'PageDown', false), keyTime(f, 12.34, 'PageUp', false), keyTime(f, 20, 'PageUp', false)], [y.start, 0, 12.34]);
+  }
+  eq('keys: PageUp with a filter and equal starts', keyTime(b, 40, 'PageUp', false, (x) => x.laneId === 'lane2'), 12);
   eq('keys: other keys do nothing', [keyTime(b, 10, 'a', false), keyTime(b, 10, 'Enter', false)], [null, null]);
   eq('keys: PageDown with a filter', keyTime(b, 10, 'PageDown', false, (x) => x.laneId === 'lane1'), 40);
 
@@ -46,6 +56,7 @@ const span = (id: string, label: string, start: number, length: number, realStar
   eq('time of a scene', [timeOfScene(spans, 's2'), timeOfScene(spans, 'nope')], [30, null]);
 
   eq('text: act, scene with page, cards', playheadText(b, 12, spans[0], cardsAt(b, 12)), '12 min · Akt 1 · Sc. 1 MÍSTO 1 (str. 1) · 2 kartičky');
+  eq('text: an act boundary belongs to the next act', playheadText(b, 25, null, []), '25 min · Akt 2 · mimo scénář · žádná kartička');
   eq('text: no scene, no card', playheadText(b, 60, null, []), '60 min · Akt 2 · mimo scénář · žádná kartička');
   eq('text: the end belongs to the last act; page from the real start', playheadText(b, 100, spans[2], [z, a, c, a, c]), '100 min · Akt 3 · Sc. 3 MÍSTO 3 (str. 9) · 5 kartiček');
 }

@@ -99,5 +99,17 @@ const eq = (name: string, a: unknown, b: unknown) => {
   for (const k of ['board', 'beats']) localStorage.removeItem(`aidraft.scenePanel.${k}`);
 }
 
+{
+  // #162: the timeline layer, on the device only
+  eq('timeline layer: none by default', getSetting('timelineLayer'), 'none');
+  setSetting('timelineLayer', 'density');
+  eq('timeline layer: stored', localStorage.getItem('aidraft.timeline.layer'), 'density');
+  localStorage.setItem('aidraft.timeline.layer', 'heat');
+  storageChanged('aidraft.timeline.layer');
+  eq('timeline layer: an invalid value -> none', getSetting('timelineLayer'), 'none');
+  localStorage.removeItem('aidraft.timeline.layer');
+  storageChanged('aidraft.timeline.layer');
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

@@ -10,7 +10,6 @@ import { shownLinks } from './links';
 import { beatPace, paceIndex, type ScriptTimes } from './pacing';
 
 export type LayerKind = 'none' | 'density' | 'character' | 'pace';
-export const LAYER_KINDS: LayerKind[] = ['none', 'density', 'character', 'pace'];
 
 export interface HeatCell {
   start: number;

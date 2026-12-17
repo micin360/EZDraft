@@ -10,6 +10,9 @@ import type { SceneSpan } from './story';
 export const STEP = 0.5;
 export const BIG_STEP = 5;
 
+/** Tolerance of "at the same place": the playhead is rounded to 0.01 min, a card start need not be. */
+const EPS = 0.005;
+
 export const clampTime = (b: BeatBoardData, t: number): number => {
   const total = totalLength(b);
   return Math.round(Math.min(Math.max(0, t), total) * 100) / 100;
@@ -19,7 +22,7 @@ export const clampTime = (b: BeatBoardData, t: number): number => {
 export function cardsAt(b: BeatBoardData, t: number, visible: (beat: Beat) => boolean = () => true): Beat[] {
   return sortBeats(
     b,
-    b.beats.filter((x) => visible(x) && x.start <= t + 1e-9 && (t < x.start + x.length - 1e-9 || Math.abs(x.start - t) < 1e-9)),
+    b.beats.filter((x) => visible(x) && x.start <= t + EPS && (t < x.start + x.length - EPS || Math.abs(x.start - t) < EPS)),
   );
 }
 
@@ -55,11 +58,11 @@ export function keyTime(b: BeatBoardData, t: number, key: string, shift: boolean
     case 'End':
       return clampTime(b, total);
     case 'PageUp': {
-      const starts = [...new Set(b.beats.filter(visible).map((x) => x.start))].filter((s) => s < t - 1e-9).sort((x, y) => y - x);
+      const starts = [...new Set(b.beats.filter(visible).map((x) => x.start))].filter((s) => s < t - EPS).sort((x, y) => y - x);
       return starts.length ? clampTime(b, starts[0]) : 0;
     }
     case 'PageDown': {
-      const starts = [...new Set(b.beats.filter(visible).map((x) => x.start))].filter((s) => s > t + 1e-9).sort((x, y) => x - y);
+      const starts = [...new Set(b.beats.filter(visible).map((x) => x.start))].filter((s) => s > t + EPS).sort((x, y) => x - y);
       return starts.length ? clampTime(b, starts[0]) : clampTime(b, total);
     }
   }

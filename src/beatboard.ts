@@ -239,6 +239,10 @@ export class BeatBoard {
     onSetting('timelineZoom', () => {
       if (!this.ownZoom && this.mode === 'timeline') this.renderMain();
     });
+    // The layer changed in another window of this device (#162).
+    onSetting('timelineLayer', () => {
+      if (this.mode === 'timeline' && !this.drag) this.renderMain();
+    });
     this.inspector = h('aside', 'bb-inspector');
     this.inspector.setAttribute('aria-label', 'Vlastnosti');
     this.buildSheet();
@@ -475,7 +479,8 @@ export class BeatBoard {
   private get mode(): BeatBoardMode {
     return this.data.view.mode;
   }
-  private select(s: Selection) {
+  /** `reveal` = scroll the timeline to the moved playhead (not while a press may start a drag). */
+  private select(s: Selection, reveal = true) {
     // A selected card brings the playhead to its start (#162) – unless the playhead already lies in it
     // (picked under the playhead, or the user is comparing places inside a long card).
     const card = s?.kind === 'beat' ? this.beat(s.id) : undefined;
@@ -486,7 +491,7 @@ export class BeatBoard {
     this.multi = new Set(s?.kind === 'beat' ? [s.id] : []);
     this.renderInspector();
     this.renderMain();
-    if (moved) this.revealPlayhead();
+    if (moved && reveal) this.revealPlayhead();
   }
 
   /** A drag / gesture is running in any view (re-renders wait). */
@@ -932,7 +937,10 @@ export class BeatBoard {
     if (!sceneId || sceneId === this.followed) return;
     this.followed = sceneId;
     const t = timeOfScene(scriptTimeline(this.ctx.blocks, this.ctx.scenes, this.ctx.pageSize, totalLength(this.data)), sceneId);
-    if (t !== null) this.setPlayhead(t, false);
+    if (t === null) return;
+    this.setPlayhead(t, false);
+    // The Beat Board is shown right after this call (main.ts): scroll once it has its size.
+    requestAnimationFrame(() => this.revealPlayhead());
   }
 
   /** Moves the playhead; `announce` = tell screen readers (moves not made on the focused slider). */
@@ -1015,8 +1023,15 @@ export class BeatBoard {
       this.pickAtPlayhead();
       return;
     }
+    const mod = e.ctrlKey || e.metaKey || e.altKey;
+    // Keys that would act on the selected card (delete, move) stay on the slider; Ctrl+Z / Y go on.
+    if (e.key === 'Delete' || e.key === 'Backspace' || (mod && /^Arrow/.test(e.key))) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     const t = keyTime(this.data, this.playhead, e.key, e.shiftKey);
-    if (t === null || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (t === null || mod) return;
     e.preventDefault();
     e.stopPropagation();
     // The focused slider tells screen readers itself (aria-valuetext) – no second announcement.
@@ -1038,12 +1053,18 @@ export class BeatBoard {
   /** Click / drag in the ruler (mouse, pen, touch) moves the playhead. */
   private onRulerDown(e: PointerEvent) {
     e.preventDefault();
-    const at = (ev: PointerEvent) => this.setPlayhead(Math.round(this.timeAt(ev.clientX) * 10) / 10, false);
-    at(e);
+    // Grabbing the handle keeps its offset (no jump by the width of a finger); elsewhere it jumps there.
+    const grab = (e.target as HTMLElement).closest('.tl-ph') ? this.playhead - this.timeAt(e.clientX) : 0;
+    const at = (ev: PointerEvent) => this.setPlayhead(Math.round((this.timeAt(ev.clientX) + grab) * 10) / 10, false);
+    if (!grab) at(e);
     this.scroll?.querySelector<HTMLElement>('.tl-ph')?.focus({ preventScroll: true });
-    const move = (ev: PointerEvent) => at(ev);
+    // Only the pointer that started (a second finger of a pinch does not move the playhead).
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId === e.pointerId) at(ev);
+    };
     // No live announcement after the drag: the focused slider reads its own value (no double reading).
-    const up = () => {
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId) return;
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', up);
@@ -1067,14 +1088,17 @@ export class BeatBoard {
       g.label = 'Vrstva: postava';
       for (const c of chars) g.append(new Option(`Vrstva: postava ${c}`, `character:${c}`, false, kind === 'character' && c === cur));
       sel.append(g);
+    } else if (kind === 'character') {
+      // The layer stays on for when dialogue appears; shown so that "none" can switch it off.
+      sel.append(new Option('Vrstva: postava (nikdo nemluví)', 'character:', false, true));
     }
     sel.addEventListener('change', () => {
       const v = sel.value;
-      if (v.startsWith('character:')) {
-        this.layerChar = v.slice('character:'.length);
-        setSetting('timelineLayer', 'character');
-      } else setSetting('timelineLayer', v as LayerKind);
-      this.renderMain();
+      const kind: LayerKind = v.startsWith('character:') ? 'character' : (v as LayerKind);
+      if (kind === 'character') this.layerChar = v.slice('character:'.length);
+      // A new kind re-renders through onSetting; another character of the same kind does not.
+      if (getSetting('timelineLayer') === kind) this.renderMain();
+      else setSetting('timelineLayer', kind);
     });
     return sel;
   }
@@ -1217,7 +1241,8 @@ export class BeatBoard {
     } else if (beatEl) {
       const b = this.beat(beatEl.dataset.beat!);
       if (!b) return;
-      if (this.sel?.kind !== 'beat' || this.sel.id !== b.id) this.select({ kind: 'beat', id: b.id });
+      // No scrolling here: the drag below measures the scroll offset from `sl` (it would move the card).
+      if (this.sel?.kind !== 'beat' || this.sel.id !== b.id) this.select({ kind: 'beat', id: b.id }, false);
       if (this.readOnly) return;
       e.preventDefault();
       if (t.classList.contains('tl-h-r')) this.drag = { kind: 'resize-r', id: b.id, sx: e.clientX, sl, start: b.start, length: b.length, moved: false };
