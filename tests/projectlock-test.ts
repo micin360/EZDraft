@@ -43,6 +43,21 @@ const eq = (name: string, a: unknown, b: unknown) => {
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Until a state is reached (a step waits for what it needs, never for a fixed time – a loaded machine is slow). */
+async function until(what: string, cond: () => boolean) {
+  for (let i = 0; i < 5000; i++) {
+    if (cond()) return;
+    await wait(1);
+  }
+  throw new Error(`never reached: ${what}`);
+}
+/** A delivery in the middle of its upload (it holds the project's io lock). */
+function nextUpload(): Promise<void> {
+  return new Promise<void>((r) => (atUpload = () => {
+    atUpload = null;
+    r();
+  }));
+}
 
 // ------------------------------------------------------------------ fake Drive (per file)
 type DFile = { content: string; version: number; uploads: { by: string; content: string }[] };
@@ -55,9 +70,12 @@ let atUpload: (() => void) | null = null;
 let uploadTimesOut = false;
 /** Reading Drive's content waits for it (test-only: an opening runs in the middle of a delivery). */
 let readGate: Promise<void> | null = null;
+/** Called when reading Drive's content starts (test-only, like atUpload). */
+let atRead: (() => void) | null = null;
 const io = (by: string): DriveIO => ({
   version: async (id) => String(drive.get(id)!.version),
   read: async (id) => {
+    atRead?.();
     if (readGate) await readGate;
     return drive.get(id)!.content;
   },
@@ -589,10 +607,11 @@ onDrive('dA', proj('Začátek.'));
   const Z = win('Z');
   let open!: () => void;
   uploadGate = new Promise<void>((r) => (open = r));
+  const uploading = nextUpload();
   const delivering = deliver(Y, 'dO4');
-  await wait(10);
+  await uploading;
   const opening = openIn(Z, 'dO4');
-  await wait(10);
+  await until('Z waits for the delivery', () => hub.waiters(lockName.io('drive:dO4')) > 0);
   open();
   uploadGate = null;
   const [err, shown] = await Promise.all([delivering, opening]);
@@ -610,10 +629,11 @@ onDrive('dA', proj('Začátek.'));
   let open!: () => void;
   uploadGate = new Promise<void>((r) => (open = r));
   uploadTimesOut = true;
+  const uploading = nextUpload();
   const delivering = deliver(Y, 'dT54');
-  await wait(10);
+  await uploading;
   const opening = openIn(Z, 'dT54');
-  await wait(10);
+  await until('ZT waits for the delivery', () => hub.waiters(lockName.io('drive:dT54')) > 0);
   open();
   uploadGate = null;
   const [err, shown] = await Promise.all([delivering, opening]);
@@ -640,8 +660,9 @@ onDrive('dA', proj('Začátek.'));
   (Z.store as unknown as { driveIoWaitMs: number }).driveIoWaitMs = 80;
   let open!: () => void;
   uploadGate = new Promise<void>((r) => (open = r));
+  const uploading = nextUpload();
   const delivering = deliver(Y, 'dT54w');
-  await wait(10);
+  await uploading;
   const err = await Z.store.openDrive('dT54w').catch((e: unknown) => e);
   eq('T54-L2: opening gave up after its wait – message, edit lock released, not bound', [
     err instanceof Error && /zkuste to znovu/.test(err.message),
@@ -754,13 +775,12 @@ onDrive('dA', proj('Začátek.'));
   const Z5 = win('Z5');
   let open!: () => void;
   uploadGate = new Promise<void>((r) => (open = r));
-  const atGate = new Promise<void>((r) => (atUpload = r));
+  const uploading = nextUpload();
   const delivering = deliver(Y5, 'dO5');
   // The delivery is at the upload (holding its lock) – waited for, not a fixed 10 ms (flaky under load).
-  await Promise.race([atGate, wait(5_000)]);
-  atUpload = null;
+  await uploading;
   const opening = openIn(Z5, 'dO5');
-  await wait(10);
+  await until('Z5 waits for the delivery', () => hub.waiters(lockName.io('drive:dO5')) > 0);
   // P2: a third window's delivery doesn't wait behind it (busy -> tried later)
   const busy = await deliver(win('Q5'), 'dO5');
   open();
@@ -787,10 +807,14 @@ onDrive('dA', proj('Začátek.'));
   const Z6 = win('Z6');
   let go!: () => void;
   readGate = new Promise<void>((r) => (go = r));
+  const reading = new Promise<void>((r) => (atRead = () => {
+    atRead = null;
+    r();
+  }));
   const delivering = deliver(Y6, 'dO6'); // stops before reading Drive (before the merge)
-  await wait(10);
+  await reading;
   const opening = openIn(Z6, 'dO6');
-  await wait(30);
+  await until('Z6 waits for the delivery', () => hub.waiters(lockName.io('drive:dO6')) > 0);
   readGate = null;
   go();
   const [, shown] = await Promise.all([delivering, opening]);

@@ -411,6 +411,7 @@ export class SyncQueue {
     let busy = false;
     let waiting = 0;
     const out: { refusal?: Refused } = {};
+    let next = 0;
     try {
       for (const group of groups) {
         const { kind, key } = group[0];
@@ -424,39 +425,43 @@ export class SyncQueue {
         else if (r === 'failed') failed = true;
         else if (r === 'refused') refused = failed = true;
       }
+      // Its retry decided BEFORE the target stops counting as being delivered: a pass in between (a timer,
+      // a new item) never finds it free with no retry time – a refused target would be tried again at once
+      // (not after its 30 min) and a failed one without its backoff.
+      if (waiting) this.waitingBy.set(t, waiting);
+      else this.waitingBy.delete(t);
+      if (out.refusal) {
+        const [kind, key] = t.split('\u0000') as [QueueKind, string];
+        this.refusedBy.set(t, { kind, key, short: out.refusal.short, detail: out.refusal.message, code: out.refusal.code });
+      } else if (!failed && !busy && !notReady) this.refusedBy.delete(t); // delivered (another window delivering = still refused)
+      this.status.refused = this.refusedBy.values().next().value ?? null;
+      this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
+      if (failed) {
+        const b = refused ? (out.refusal?.retryMs ?? REFUSED_RETRY_MS) : Math.min(60_000, (this.backoffs.get(t) ?? 0) ? this.backoffs.get(t)! * 2 : 2_000);
+        this.backoffs.set(t, b);
+        this.retryAt.set(t, Date.now() + b);
+        // Reported down by this delivery (network error): probed again after the backoff. Down by
+        // another report only: waits for the connection, as before.
+        if (!connectivity.online && this.netFailAt >= began) this.probeAt = Date.now() + b;
+        next = b;
+      } else {
+        this.backoffs.delete(t);
+        this.retryAt.delete(t);
+        if (busy) next = this.busyMs();
+        // Not handed over (another account's items, nobody signed in, the project opening): tried again later –
+        // an account change, the connection, a new item or flushSoon wakes it sooner; never at once (#168: no
+        // busy loop when nothing of this account is pending). A wake-up while it was being delivered found it
+        // busy (its pass started nothing): tried again now, not after the 5 s (#172).
+        else if (notReady) next = this.wakes !== wakes ? 0 : 5_000;
+        // Delivered: what was queued for it meanwhile goes now.
+        else next = 0;
+      }
     } finally {
       this.active.delete(t);
     }
-    if (waiting) this.waitingBy.set(t, waiting);
-    else this.waitingBy.delete(t);
-    if (out.refusal) {
-      const [kind, key] = t.split('\u0000') as [QueueKind, string];
-      this.refusedBy.set(t, { kind, key, short: out.refusal.short, detail: out.refusal.message, code: out.refusal.code });
-    } else if (!failed && !busy && !notReady) this.refusedBy.delete(t); // delivered (another window delivering = still refused)
-    this.status.refused = this.refusedBy.values().next().value ?? null;
-    this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
     this.status.flushing = this.active.size > 0 || this.todo.size > 0;
+    this.schedule(next);
     await this.refreshCount();
-    if (failed) {
-      const b = refused ? (out.refusal?.retryMs ?? REFUSED_RETRY_MS) : Math.min(60_000, (this.backoffs.get(t) ?? 0) ? this.backoffs.get(t)! * 2 : 2_000);
-      this.backoffs.set(t, b);
-      this.retryAt.set(t, Date.now() + b);
-      // Reported down by this delivery (network error): probed again after the backoff. Down by
-      // another report only: waits for the connection, as before.
-      if (!connectivity.online && this.netFailAt >= began) this.probeAt = Date.now() + b;
-      this.schedule(b);
-    } else {
-      this.backoffs.delete(t);
-      this.retryAt.delete(t);
-      if (busy) this.schedule(this.busyMs());
-      // Not handed over (another account's items, nobody signed in, the project opening): tried again later –
-      // an account change, the connection, a new item or flushSoon wakes it sooner; never at once (#168: no
-      // busy loop when nothing of this account is pending). A wake-up while it was being delivered found it
-      // busy (its pass started nothing): tried again now, not after the 5 s (#172).
-      else if (notReady) this.schedule(this.wakes !== wakes ? 0 : 5_000);
-      // Delivered: what was queued for it meanwhile goes now.
-      else this.schedule(0);
-    }
     if (connectivity.online) this.probeAt = 0;
     return refused ? 'refused' : failed ? 'failed' : notReady ? 'notReady' : busy ? 'busy' : 'ok';
   }
