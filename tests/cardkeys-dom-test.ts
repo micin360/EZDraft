@@ -1,0 +1,85 @@
+// The cards of the timeline and the acts for the keyboard and screen readers (#195): a tab stop with a
+// name (type, title, lane, time), focusing selects, the focus survives the redraw (a selection, ← → / ↑ ↓
+// moving the card), Esc deselects but keeps the focus (never re-selected), Enter opens the inspector.
+// The real BeatBoard in a DOM. The app's modules are imported after the DOM is installed.
+import { settle } from './dom-setup';
+import 'fake-indexeddb/auto';
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+(globalThis as unknown as { Option?: unknown }).Option ??= function (text = '', value?: string, _def = false, selected = false) {
+  const o = document.createElement('option');
+  o.textContent = text;
+  if (value !== undefined) o.value = value;
+  o.selected = selected;
+  return o;
+};
+const { BeatBoard } = await import('../src/beatboard');
+const { emptyBoard } = await import('../src/types');
+const { newBeat } = await import('../src/story');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+const host = document.createElement('div');
+const bar = document.createElement('div');
+document.body.append(bar, host);
+const board = new BeatBoard(host, { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null }, bar);
+const data = emptyBoard();
+const A = newBeat(data, 'lane1', 2, { title: 'Setkání', length: 4 });
+const B = newBeat(data, 'lane2', 10, { title: 'Zrada', length: 5 });
+board.load(data);
+board.setContext({ scenes: [], blocks: [], pageSize: 'A4' as never });
+board.setVisible(true);
+await settle();
+
+const el = (id: string) => host.querySelector<HTMLElement>(`.tl-beat[data-beat="${id}"], .ab-card[data-id="${id}"]`)!;
+const focusedId = () => (document.activeElement as HTMLElement)?.dataset.beat ?? (document.activeElement as HTMLElement)?.dataset.id ?? null;
+const key = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+const sel = () => board['sel'];
+
+eq('timeline card: a tab stop named for screen readers', [el(A.id).tabIndex, el(A.id).getAttribute('role'), el(A.id).getAttribute('aria-label')], [0, 'button', 'Scéna: Setkání, linka A-linka, 2–6 min']);
+eq('not selected yet', el(A.id).getAttribute('aria-pressed'), 'false');
+el(A.id).focus();
+await settle();
+eq('focus selects the card, the focus stays on it after the redraw', [sel(), focusedId()], [{ kind: 'beat', id: A.id }, A.id]);
+eq('the redrawn card says it is selected', el(A.id).getAttribute('aria-pressed'), 'true');
+key('ArrowRight');
+await settle();
+eq('→ moves it, the focus stays on the card', [board['data'].beats.find((b: { id: string }) => b.id === A.id)!.start, focusedId()], [2.5, A.id]);
+key('ArrowDown');
+await settle();
+eq('↓ moves it to the next lane, the focus follows', [board['data'].beats.find((b: { id: string }) => b.id === A.id)!.laneId, focusedId()], ['lane2', A.id]);
+key('Escape');
+await settle();
+eq('Esc deselects, the card keeps the focus and is not selected again', [sel(), focusedId()], [null, A.id]);
+key('Enter');
+await new Promise((r) => setTimeout(r, 5));
+eq('Enter: the card selected, the inspector’s title focused', [sel(), (document.activeElement as HTMLElement).classList.contains('bb-title-input')], [{ kind: 'beat', id: A.id }, true]);
+
+// A lane head focused while a card is selected: the redraw (a move) keeps its focus.
+key('Escape');
+await settle();
+el(A.id).focus();
+await settle();
+const head = () => host.querySelector<HTMLElement>('.tl-lane-head[data-lane-head="lane1"]')!;
+head().focus();
+key('ArrowRight');
+await settle();
+eq('a lane head keeps the focus across a redraw', (document.activeElement as HTMLElement).dataset.laneHead, 'lane1');
+
+// The acts: the same.
+board['setMode']('acts');
+await settle();
+eq('acts card: a tab stop with a name', [el(B.id).tabIndex, el(B.id).getAttribute('aria-label')], [0, 'Scéna: Zrada, linka B-linka, 10–15 min']);
+el(B.id).focus();
+await settle();
+eq('acts: focus selects, kept after the redraw', [sel(), focusedId()], [{ kind: 'beat', id: B.id }, B.id]);
+key('Delete');
+await settle();
+eq('acts: Delete on the focused card deletes it (no text → no question)', board['data'].beats.some((b: { id: string }) => b.id === B.id), false);
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
