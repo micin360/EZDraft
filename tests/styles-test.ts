@@ -238,6 +238,13 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   eq('border-radius only from the --r-* scale (or 0, 50 %, a 1–2 px detail)', badR, []);
   eq('font-size only from the --fs-* scale', badF, []);
   eq('every --r-* / --fs-* used is defined', undef, []);
+  // The legacy --ui-* aliases stay defined for versions.css only (#184); everything else uses the semantic layer.
+  const legacy = styleFiles().filter((f) => f !== 'tokens.css' && f !== 'versions.css' && /var\(--ui-/.test(readStyle(f)));
+  eq('no legacy --ui-* alias outside tokens (and versions.css until #184)', legacy, []);
+  // The strip legend sits in the context bar, outside .sched: it needs the strip colours too (#194).
+  const strips = rules(readStyle('schedule.css')).find((r) => /--strip-int-day/.test(r.body));
+  eq('the strip legend gets the strip colours in the context bar', strips?.path[0].split(/,\s*/).includes('.sched-legend'), true);
+  eq('… all eight of them', [...declMap(strips?.body ?? '').keys()].filter((k) => k.startsWith('--strip-')).length, 8);
   // One chip and one badge (#194, D-127): read from the cascade as it ends up – a later rule with the
   // same selector must not take the height, shape or frame back (as .cf-chip once did).
   const all = styleFiles().flatMap((f) => rules(readStyle(f)).filter((r) => r.path.length === 1).map((r) => ({ f, r })));
@@ -247,6 +254,11 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
     return m;
   };
   const pick = (m: Map<string, string>, keys: string[]) => keys.map((k) => m.get(k));
+  // One table look (#194 part 4): compact cells, hairline rows, small muted headers.
+  for (const sel of ['.budget-table td', '.stats-table td'])
+    eq(`table cell ${sel}`, pick(final(sel), ['padding', 'border-bottom']), ['var(--sp-1) var(--sp-2)', '1px solid var(--border)']);
+  for (const sel of ['.budget-table th', '.stats-sort'])
+    eq(`table header ${sel}: 12 px / 600 / --text-2`, pick(final(sel), ['font-size', 'font-weight', 'color']), ['var(--fs-mini)', '600', 'var(--text-2)']);
   for (const sel of ['.bible-chip', '.sn-chip', '.bd-chip-open', '.bb-hl-chip'])
     eq(`chip ${sel}: --chip-h, --fs-mini`, pick(final(sel), ['min-height', 'font-size']), ['var(--chip-h)', 'var(--fs-mini)']);
   for (const sel of ['.bible-chip', '.sn-chip', '.bd-chip', '.bb-hl-chip'])

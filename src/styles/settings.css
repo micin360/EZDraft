@@ -29,13 +29,13 @@
   padding: 14px 20px;
 }
 .set-head {
-  border-bottom: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--border);
 }
 .set-head h2 {
   margin: 0;
 }
 .set-foot {
-  border-top: 1px solid var(--ui-border);
+  border-top: 1px solid var(--border);
   padding-bottom: max(14px, env(safe-area-inset-bottom));
 }
 .set-body {
@@ -62,7 +62,7 @@
   padding: 0;
   margin-bottom: 8px;
   font-size: var(--fs-sm);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .settings-dialog .set-radio {
   display: flex;
@@ -74,8 +74,8 @@
   padding: 10px 12px;
   box-sizing: border-box;
   border-radius: var(--r-3);
-  background: var(--ui-bg);
-  color: var(--ui-text);
+  background: var(--bg-app);
+  color: var(--text-1);
   font-size: var(--fs-md);
   cursor: pointer;
 }
@@ -91,7 +91,7 @@
   display: block;
   margin-top: 2px;
   font-size: var(--fs-mini);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .settings-dialog .set-radio:has(input:checked) {
   box-shadow: inset 0 0 0 2px var(--accent);
@@ -105,11 +105,11 @@
   padding: 8px 10px;
   border-left: 3px solid var(--accent);
   background: var(--accent-weak);
-  color: var(--ui-text);
+  color: var(--text-1);
 }
 .notice-info {
   background: var(--accent-weak);
-  color: var(--ui-text);
+  color: var(--text-1);
   border-top-color: var(--accent);
 }
 .notice-check {

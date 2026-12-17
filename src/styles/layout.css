@@ -348,7 +348,7 @@ select:not(.invalid):focus-visible {
 .zoom-label {
   min-width: 48px;
   text-align: center;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
 
@@ -419,7 +419,7 @@ body.sidebar-hidden #sidebar {
 .views.split #beat-view {
   grid-column: 1;
   grid-row: 1;
-  border-right: 1px solid var(--ui-border);
+  border-right: 1px solid var(--border);
 }
 .views.split #editor-view {
   grid-column: 2;
@@ -538,7 +538,7 @@ body.sidebar-hidden #sidebar {
   white-space: nowrap;
 }
 .st-k {
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .st b {
   color: var(--text-1);
@@ -547,7 +547,7 @@ body.sidebar-hidden #sidebar {
 }
 .hint {
   margin-left: auto;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-mini);
 }
 

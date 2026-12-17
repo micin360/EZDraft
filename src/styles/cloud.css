@@ -16,7 +16,7 @@
   font-size: var(--fs-mini);
   font-weight: 700;
   box-shadow:
-    0 0 0 2px var(--ui-panel),
+    0 0 0 2px var(--bg-panel),
     0 0 0 4px var(--ring);
 }
 .avatar img {
@@ -36,7 +36,7 @@
 }
 .save-status {
   font-size: var(--fs-mini);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .save-status[data-state='error'] {
   color: var(--danger);
@@ -137,10 +137,10 @@
   flex: 1;
   min-height: var(--ctl-h);
   padding: 0 10px;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: var(--r-3);
-  background: var(--ui-bg);
-  color: var(--ui-text);
+  background: var(--bg-app);
+  color: var(--text-1);
   font: inherit;
 }
 .share-people {

@@ -5,8 +5,8 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--ui-panel);
-  border-right: 1px solid var(--ui-border);
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
 }
 .sn-head {
   display: flex;
@@ -16,14 +16,14 @@
   padding: 10px 10px 6px 12px;
 }
 .sn-count {
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-mini);
 }
 .sn-filters {
   display: grid;
   gap: 6px;
   padding: 0 10px 10px;
-  border-bottom: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--border);
 }
 .sn-chips {
   display: flex;
@@ -102,7 +102,7 @@
   gap: 8px;
 }
 .sn-empty {
-  color: var(--ui-muted);
+  color: var(--text-2);
   line-height: 1.45;
   padding: 8px;
 }
@@ -154,12 +154,12 @@
 .sn-quote {
   margin: 6px 0;
   padding: 2px 0 2px 8px;
-  border-left: 2px solid var(--ui-border);
+  border-left: 2px solid var(--border);
   font-family: 'Courier Prime', 'Courier New', monospace;
   font-size: var(--fs-mini);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .sn-text {
   white-space: pre-wrap;
@@ -169,7 +169,7 @@
 .sn-meta {
   margin-top: 4px;
   font-size: var(--fs-micro);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .sn-actions {
   display: flex;
@@ -252,7 +252,7 @@
   padding: 2px;
 }
 .sn-tag-count {
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-mini);
   min-width: 2ch;
   text-align: right;

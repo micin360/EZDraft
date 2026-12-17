@@ -4,15 +4,15 @@
   flex-direction: column;
   min-height: 0;
   min-width: 0;
-  background: var(--ui-panel);
-  border-top: 1px solid var(--ui-border);
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
 }
 .sb-top {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border-bottom: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--border);
   overflow-x: auto;
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
@@ -27,7 +27,7 @@
   flex: none;
 }
 .sb-count {
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-mini);
   font-variant-numeric: tabular-nums;
 }
@@ -77,7 +77,7 @@
   -webkit-overflow-scrolling: touch;
 }
 .sb-empty {
-  color: var(--ui-muted);
+  color: var(--text-2);
   padding: 12px 6px;
   line-height: 1.4;
 }
@@ -87,7 +87,7 @@
   display: flex;
   flex-direction: column;
   /* Same border colour as the board card, 2px around the whole item. */
-  border: 2px solid var(--c, var(--ui-border));
+  border: 2px solid var(--c, var(--border));
   border-radius: calc(var(--r-3) + 2px);
   background: var(--bg-panel);
   transition: background-color var(--dur-fast) var(--ease);
@@ -116,10 +116,10 @@ body.is-sorting .scene-ins {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: calc(var(--r-3) + 2px);
   background: var(--bg-elevated);
-  color: var(--ui-text);
+  color: var(--text-1);
   font: inherit;
   font-size: var(--fs-head);
   line-height: 1;
@@ -152,7 +152,7 @@ body.is-sorting .scene-ins {
   align-items: center;
   gap: 4px;
   padding: 2px 4px 0;
-  border-bottom: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--border);
 }
 .scene-clip-top .num {
   font-weight: 600;
@@ -189,14 +189,14 @@ body.is-sorting .scene-ins {
 }
 .scene-main .chars {
   font-size: var(--fs-micro);
-  color: var(--ui-muted);
+  color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .scene-main .scene-synopsis {
   font-size: var(--fs-micro);
-  color: var(--ui-muted);
+  color: var(--text-2);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -209,7 +209,7 @@ body.is-sorting .scene-ins {
   flex: none;
   border: 0;
   background: none;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-md);
   line-height: 1;
   cursor: grab;
@@ -227,7 +227,7 @@ body.is-sorting .scene-ins {
   min-height: 24px;
   border: 0;
   background: none;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-micro);
   cursor: pointer;
   touch-action: manipulation;
@@ -258,10 +258,10 @@ body.is-sorting .scene-ins {
   white-space: nowrap;
   font-size: var(--fs-micro);
   padding: 2px 6px;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: var(--r-3);
   background: transparent;
-  color: var(--ui-muted);
+  color: var(--text-2);
   cursor: pointer;
 }
 .scene-beat:hover,

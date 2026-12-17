@@ -8,14 +8,14 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--ui-bg);
+  background: var(--bg-app);
 }
 .bible-tabs {
   display: flex;
   gap: 4px;
   padding: 10px 12px 0;
-  border-bottom: 1px solid var(--ui-border);
-  background: var(--ui-panel);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
 }
 .bible-tab {
   min-height: var(--ctl-h);
@@ -103,7 +103,7 @@ textarea.bible-input {
   display: grid;
   grid-template-columns: minmax(240px, 340px) 1fr;
   gap: 0;
-  border-top: 1px solid var(--ui-border);
+  border-top: 1px solid var(--border);
 }
 .bible-list {
   overflow: auto;
@@ -111,8 +111,8 @@ textarea.bible-input {
   display: grid;
   align-content: start;
   gap: 4px;
-  border-right: 1px solid var(--ui-border);
-  background: var(--ui-panel);
+  border-right: 1px solid var(--border);
+  background: var(--bg-panel);
 }
 .bible-item {
   display: flex;
@@ -186,7 +186,7 @@ textarea.bible-input {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .bible-field {
   display: grid;
@@ -194,10 +194,10 @@ textarea.bible-input {
 }
 .bible-field > span {
   font-size: var(--fs-mini);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .bible-empty {
-  color: var(--ui-muted);
+  color: var(--text-2);
   padding: 12px;
   line-height: 1.45;
 }
@@ -215,8 +215,8 @@ textarea.bible-input {
   box-sizing: border-box;
   border-radius: var(--r-3);
   overflow: hidden;
-  border: 1px solid var(--ui-border);
-  background: var(--ui-panel);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
 }
 .bible-thumb img {
   width: 100%;
@@ -226,7 +226,7 @@ textarea.bible-input {
 .bible-thumb.add {
   display: grid;
   place-items: center;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
@@ -281,8 +281,8 @@ textarea.bible-input {
   gap: 8px;
   margin: 0 -20px;
   padding: 10px 20px;
-  background: var(--ui-bg);
-  border-top: 1px solid var(--ui-border);
+  background: var(--bg-app);
+  border-top: 1px solid var(--border);
   box-shadow: var(--sh-up);
 }
 .bible-savebar[hidden] {
@@ -310,9 +310,9 @@ textarea.bible-input {
   min-width: 0;
   min-height: 34px;
   padding: 0 8px;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: var(--r-3);
-  background: var(--ui-panel);
+  background: var(--bg-panel);
   color: inherit;
   font-family: 'Courier Prime', 'Courier New', monospace;
   font-size: var(--fs-mini);

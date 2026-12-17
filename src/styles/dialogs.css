@@ -62,7 +62,7 @@ dialog textarea::placeholder {
   margin-top: 16px;
 }
 .muted {
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .small {
   font-size: var(--fs-mini);
@@ -84,7 +84,7 @@ dialog textarea::placeholder {
   font-variant-numeric: tabular-nums;
 }
 .stat span {
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-mini);
 }
 .table-wrap {
@@ -99,8 +99,8 @@ dialog textarea::placeholder {
 .stats-table th,
 .stats-table td {
   text-align: left;
-  padding: 6px 8px;
-  border-bottom: 1px solid var(--ui-border);
+  padding: var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--border);
 }
 .stats-table td:not(:first-child),
 .stats-table th:not(:first-child) {
@@ -125,7 +125,7 @@ dialog.stats-dialog {
   flex-wrap: wrap;
   gap: 4px;
   margin: 0 0 12px;
-  border-bottom: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--border);
 }
 .stats-tab {
   min-height: var(--ctl-h);
@@ -151,21 +151,22 @@ dialog.stats-dialog {
 .stats-table thead th {
   position: sticky;
   top: 0;
-  background: var(--ui-panel);
+  background: var(--bg-panel);
   padding: 0;
 }
 .stats-sort {
   width: 100%;
   min-height: var(--ctl-h);
-  padding: 6px 8px;
+  padding: 0 var(--sp-2);
   border: 0;
   background: none;
-  color: inherit;
+  color: var(--text-2);
   font: inherit;
   font-weight: 600;
   text-align: inherit;
   cursor: pointer;
   white-space: nowrap;
+  font-size: var(--fs-mini);
 }
 .stats-table th.num,
 .stats-table td.num {

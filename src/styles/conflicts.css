@@ -27,8 +27,8 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--ui-panel);
-  border-left: 1px solid var(--ui-border);
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
 }
 #conflicts-panel[hidden] {
   display: none;
@@ -46,7 +46,7 @@
   display: flex;
   gap: 6px;
   padding: 0 10px 10px;
-  border-bottom: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--border);
 }
 .cf-chip {
   min-height: var(--touch);
@@ -66,7 +66,7 @@
   gap: 8px;
   padding: 8px 12px;
   margin: 8px 10px;
-  border: 1px dashed var(--ui-border);
+  border: 1px dashed var(--border);
   border-radius: var(--r-2);
 }
 .cf-undo .btn {
@@ -106,8 +106,8 @@
 }
 .cf-item.resolved {
   /* No opacity: it would lower the contrast of the texts and buttons inside (#115). */
-  border-left-color: var(--ui-muted);
-  background: var(--ui-panel);
+  border-left-color: var(--text-2);
+  background: var(--bg-panel);
 }
 .cf-go {
   display: grid;
@@ -139,7 +139,7 @@
 .cf-meta,
 .cf-note {
   font-size: var(--fs-mini);
-  color: var(--ui-muted);
+  color: var(--text-2);
   margin: 4px 0 0;
 }
 .cf-versions {
@@ -150,7 +150,7 @@
 .cf-versions dt {
   font-size: var(--fs-micro);
   font-weight: 700;
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .cf-versions dd {
   margin: 0 0 4px;
@@ -161,7 +161,7 @@
   overflow: auto;
 }
 .cf-mine {
-  border-left: 3px solid var(--ui-text);
+  border-left: 3px solid var(--text-1);
 }
 .cf-other {
   border-left: 3px solid var(--conflict);
@@ -213,15 +213,15 @@
 .cf-img-k {
   font-size: var(--fs-micro);
   font-weight: 700;
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .cf-thumb {
   display: block;
   width: 100%;
   aspect-ratio: 4 / 3;
   object-fit: contain;
-  background: var(--ui-panel);
-  border: 1px solid var(--ui-border);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
   border-radius: var(--r-2);
 }
 /* The thumbnail is a button: a click / tap enlarges it to the panel's width (U3). */
@@ -254,10 +254,10 @@
   place-items: center;
   text-align: center;
   padding: 8px;
-  border: 1px dashed var(--ui-border);
+  border: 1px dashed var(--border);
   border-radius: var(--r-2);
   font-size: var(--fs-mini);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .conflict-status {
   border: 1px solid var(--conflict);

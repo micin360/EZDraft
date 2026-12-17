@@ -94,8 +94,8 @@
   display: flex;
   align-items: center;
   padding: 0 8px;
-  background: var(--ui-panel);
-  border-right: 1px solid var(--ui-border);
+  background: var(--bg-panel);
+  border-right: 1px solid var(--border);
 }
 .tl-track {
   position: relative;
@@ -104,7 +104,7 @@
 .tl-head-label {
   font-size: var(--fs-mini);
   font-weight: 600;
-  color: var(--ui-muted);
+  color: var(--text-2);
   text-transform: uppercase;
   letter-spacing: 0.05em;
 }
@@ -120,7 +120,7 @@
   padding-left: 4px;
   border-left: 1px solid var(--bb-line);
   font-size: var(--fs-micro);
-  color: var(--ui-muted);
+  color: var(--text-2);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -153,7 +153,7 @@
 }
 .tl-act-time {
   font-size: var(--fs-micro);
-  color: var(--ui-muted);
+  color: var(--text-2);
   white-space: nowrap;
 }
 .tl-act-edge {
@@ -299,10 +299,10 @@
   box-sizing: border-box;
   padding: 0 4px;
   overflow: hidden;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: var(--r-1);
-  background: var(--ui-panel);
-  color: var(--ui-muted);
+  background: var(--bg-panel);
+  color: var(--text-2);
   font: 600 var(--fs-micro) 'Courier Prime', 'Courier New', monospace;
   text-align: left;
   white-space: nowrap;
@@ -310,7 +310,7 @@
   cursor: pointer;
 }
 .tl-scene.linked {
-  color: var(--ui-text);
+  color: var(--text-1);
   border-color: var(--accent);
 }
 .tl-hint {
@@ -321,9 +321,9 @@
   max-width: 520px;
   padding: 14px 16px;
   border-radius: var(--r-3);
-  background: var(--ui-panel);
-  border: 1px dashed var(--ui-border);
-  color: var(--ui-muted);
+  background: var(--bg-panel);
+  border: 1px dashed var(--border);
+  color: var(--text-2);
   line-height: 1.5;
   pointer-events: none;
 }
@@ -374,9 +374,9 @@
   content: attr(data-empty);
   display: block;
   padding: 14px 6px;
-  border: 1px dashed var(--ui-border);
+  border: 1px dashed var(--border);
   border-radius: var(--r-3);
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-sm);
   text-align: center;
 }
@@ -414,7 +414,7 @@
 .ab-text {
   margin: 0;
   font-size: var(--fs-sm);
-  color: var(--ui-muted);
+  color: var(--text-2);
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -479,7 +479,7 @@
   max-height: 180px;
   object-fit: contain;
   border-radius: var(--r-2);
-  background: var(--ui-bg);
+  background: var(--bg-app);
 }
 .bb-ins-foot {
   margin-top: 18px;
@@ -497,8 +497,8 @@
   width: min(300px, 88%);
   overflow: auto;
   padding: 12px 14px 24px;
-  background: var(--ui-panel);
-  border-left: 1px solid var(--ui-border);
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
   box-shadow: var(--sh-panel-r);
   box-sizing: border-box;
 }
@@ -626,7 +626,7 @@
   box-sizing: border-box;
   border-radius: var(--r-3);
   border: 1px solid currentColor;
-  background: var(--ui-panel);
+  background: var(--bg-panel);
   color: var(--warning);
   font-size: var(--fs-micro);
   font-weight: 700;
@@ -643,7 +643,7 @@
   gap: 3px;
   min-width: 0;
   font-size: var(--fs-micro);
-  color: var(--ui-muted);
+  color: var(--text-2);
   white-space: nowrap;
 }
 .tl-act-real {
@@ -682,7 +682,7 @@
   font-size: var(--fs-sm);
 }
 .bb-pace-list dt {
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .bb-pace-list dd {
   margin: 0;
@@ -1025,12 +1025,12 @@
   align-items: center;
   /* Its own group – never read as a fourth view tab. */
   padding-left: 10px;
-  border-left: 1px solid var(--ui-border);
+  border-left: 1px solid var(--border);
 }
 .bb-order-label {
   padding: 0 4px 0 2px;
   font-size: var(--fs-mini);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .tl.is-chrono {
   display: flex;
@@ -1057,7 +1057,7 @@
   outline-offset: -4px;
 }
 .ab-card.jump {
-  outline-color: var(--ui-muted);
+  outline-color: var(--text-2);
 }
 .tl-jump,
 .ab-jump,
@@ -1081,7 +1081,7 @@
 .ab-chrono-no {
   margin-right: 6px;
   font-variant-numeric: tabular-nums;
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .ab-chrono-label {
   margin: 0;
@@ -1092,7 +1092,7 @@
   padding: 0 6px;
   border-radius: var(--r-1);
   border-left: 4px solid var(--c);
-  background: var(--ui-panel);
+  background: var(--bg-panel);
   font-size: var(--fs-micro);
   font-weight: 600;
 }

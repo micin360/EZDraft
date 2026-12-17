@@ -5,20 +5,20 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--ui-panel);
-  border-left: 1px solid var(--ui-border);
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
 }
 .bd-title {
   display: flex;
   gap: 8px;
   align-items: baseline;
   padding: 0 12px 10px;
-  border-bottom: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--border);
   font-family: 'Courier Prime', 'Courier New', monospace;
   font-size: var(--fs-sm);
 }
 .bd-num {
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-weight: 700;
 }
 /* The scene's plot line (#195): the dot of the lanes' chips (.ab-lane). */
@@ -93,7 +93,7 @@
   border: 0;
   border-radius: var(--r-chip);
   background: none;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-lg);
   cursor: pointer;
 }

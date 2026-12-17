@@ -29,7 +29,7 @@
   }
   .views.split #beat-view {
     border-right: 0;
-    border-bottom: 1px solid var(--ui-border);
+    border-bottom: 1px solid var(--border);
   }
 }
 @media (max-width: 900px) {
