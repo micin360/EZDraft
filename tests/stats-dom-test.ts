@@ -155,6 +155,19 @@ eq('empty scenes: said', panel.textContent, 'Ve scénáři zatím nejsou žádn�
   sd2.open();
   sd2.select('scenes');
   eq('scenes: every heading is a link', p2.querySelectorAll('tbody .stats-link').length, p2.querySelectorAll('tbody tr').length);
+  // One Tab stop for all the links; ↑ ↓ Home End move between rows (#193).
+  const ls = () => [...p2.querySelectorAll<HTMLButtonElement>('tbody .stats-link')];
+  const key = (el: HTMLElement, k: string) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+  eq('scenes: only the first link is tabbable', ls().map((b) => b.tabIndex), [0, -1]);
+  ls()[0].focus();
+  key(ls()[0], 'ArrowDown');
+  eq('↓: the next row, now the tabbable one', [document.activeElement === ls()[1], ls().map((b) => b.tabIndex)], [true, [-1, 0]]);
+  key(ls()[1], 'ArrowDown'); // the last row: stays
+  key(ls()[1], 'Home');
+  eq('↓ at the end stays, Home to the first', document.activeElement === ls()[0], true);
+  key(ls()[0], 'End');
+  key(ls()[1], 'ArrowUp');
+  eq('End, ↑', document.activeElement === ls()[0], true);
   const first = p2.querySelector<HTMLButtonElement>('tbody .stats-link')!;
   first.click();
   const firstId = ['x1', 'x6'].find((id) => first.textContent === (id === 'x1' ? 'INT. KUCHYŇ - DEN' : 'EXT. LES - NOC'));
@@ -167,6 +180,45 @@ eq('empty scenes: said', panel.textContent, 'Ve scénáři zatím nejsou žádn�
   eq('place link: its Bible entry', went[2], 'entity:e-les@bible');
   d2.close();
   setRevealer(null);
+}
+
+// Roving links (#193): a column with gaps (names not in the Bible), the ends, keys left alone, sorting.
+{
+  const d3 = document.createElement('dialog');
+  d3.innerHTML = `<form method="dialog"><div id="stats-tabs" role="tablist"></div><div id="stats-panel" role="tabpanel"></div><button type="button" id="stats-csv">CSV</button></form>`;
+  document.body.append(d3);
+  const names = ['ALBA', 'BORIS', 'CYRIL', 'DANA', 'EMIL'];
+  const bl: { id: string; type: T; text: string }[] = [{ id: 'y0', type: 'scene', text: 'INT. DŮM - DEN' }];
+  names.forEach((n, k) => {
+    for (let j = 0; j <= 5 - k; j++) bl.push({ id: `y${k}-${j}`, type: 'character', text: n }, { id: `z${k}-${j}`, type: 'dialogue', text: 'Ano.' });
+  });
+  const sd3 = new StatsDialog(d3, {
+    data: () => ({ stats: scriptStats(bl, getScenes(bl), 'a4', paginate(bl, 'a4')), title: 'T' }),
+    save: async () => {},
+    entity: (_k, n) => (n === 'CYRIL' ? null : `e-${n}`),
+  });
+  const p3 = d3.querySelector<HTMLElement>('#stats-panel')!;
+  sd3.open();
+  sd3.select('characters');
+  const ls = () => [...p3.querySelectorAll<HTMLButtonElement>('tbody .stats-link')];
+  const at = () => ls().indexOf(document.activeElement as HTMLButtonElement);
+  const key = (k: string, mod = false) => (document.activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: k, ctrlKey: mod, bubbles: true, cancelable: true }));
+  const oneTabbable = () => ls().filter((b) => b.tabIndex === 0).length === 1;
+  eq('roving: links of the rows in the Bible (CYRIL plain text)', ls().map((b) => b.textContent), ['ALBA', 'BORIS', 'DANA', 'EMIL']);
+  ls()[1].focus();
+  key('ArrowDown');
+  eq('↓ skips the row without a link', [ls()[at()]?.textContent, oneTabbable()], ['DANA', true]);
+  key('End');
+  const atEnd = key('ArrowDown');
+  eq('↓ at the last row: stays, the key is taken', [at(), atEnd], [3, false]);
+  key('ArrowUp');
+  key('Home');
+  eq('Home from the middle: the first row; one tabbable', [at(), oneTabbable(), ls()[0].tabIndex], [0, true, 0]);
+  eq('Enter, Tab and Ctrl+↓ are left alone', [key('Enter'), key('Tab'), key('ArrowDown', true), at()], [true, true, true, 0]);
+  key('End');
+  p3.querySelectorAll<HTMLButtonElement>('.stats-sort')[0].click();
+  eq('after sorting: the first link tabbable again, the focus on the sort button', [ls().map((b) => b.tabIndex), (document.activeElement as HTMLElement).className], [[0, -1, -1, -1], 'stats-sort']);
+  d3.close();
 }
 
 await settle();

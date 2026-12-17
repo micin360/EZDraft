@@ -66,7 +66,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
-import { beatRelated, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
+import { beatRelated, reveal, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
@@ -316,7 +316,8 @@ const bibleView = new BibleView($('#bible-view'), {
     breakdown.refresh(true);
     scriptCheck.refresh();
   },
-  openScene: (id) => openSceneEnd(id),
+  // Through the common reveal (#193): unsaved changes of the entry are asked about first (D-088).
+  openScene: (id) => reveal({ kind: 'scene', id }, 'editor'),
   readOnly: isReadOnly,
 }, $('#ctx-bible'));
 
