@@ -342,6 +342,12 @@ export class BeatBoard {
         this.select({ kind: 'lane', id: head.dataset.laneHead! });
         this.focusInspector();
       }
+      // A card activated by a screen reader (a click without a pointer, G4): as Enter – its inspector.
+      const card = (e.target as HTMLElement).closest<HTMLElement>('.tl-beat');
+      if (card && e.detail === 0 && card.dataset.beat) {
+        if (!(this.sel?.kind === 'beat' && this.sel.id === card.dataset.beat)) this.select({ kind: 'beat', id: card.dataset.beat });
+        this.focusInspector();
+      }
     });
     // On the board itself: the menu key goes to the focused board (cards aren't focusable), D-128.
     host.addEventListener('contextmenu', (e) => this.onViewMenu(e));
@@ -3177,9 +3183,9 @@ export class BeatBoard {
     const head = t.closest<HTMLElement>('[data-lane-head]');
     const card = t.closest<HTMLElement>('.tl-beat, .ab-card');
     const id = card?.dataset.beat ?? card?.dataset.id;
-    // The menu key / Shift+F10 go to the focused board itself (cards aren't focusable): the menu opens
-    // at the element then (the browser's coordinates for a key are not the card's).
-    const byKey = t === this.host;
+    // The menu key / Shift+F10 (no right button – on the board or a focused card, #195): the menu opens at
+    // the element then (the browser's coordinates for a key are not the card's).
+    const byKey = t === this.host || e.button !== 2;
     const at = (el: HTMLElement) => {
       if (!byKey) return { x: e.clientX, y: e.clientY };
       const r = el.getBoundingClientRect();
@@ -3192,7 +3198,8 @@ export class BeatBoard {
     } else if (card && id) {
       e.preventDefault();
       const p = at(card);
-      this.cardContextMenu(id, p.x, p.y, this.host);
+      // By the keyboard on a focused card: the focus goes back to it (G4), else to the board.
+      this.cardContextMenu(id, p.x, p.y, byKey && t === card ? card : this.host);
     } else if (byKey && this.sel?.kind === 'beat') {
       // The menu key with a card selected (the board has the focus): that card's menu.
       const el = view.querySelector<HTMLElement>(`[data-beat="${CSS.escape(this.sel.id)}"], .ab-card[data-id="${CSS.escape(this.sel.id)}"]`);

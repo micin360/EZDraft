@@ -86,6 +86,24 @@ key('ArrowRight');
 await settle();
 eq('a lane head keeps the focus across a redraw', (document.activeElement as HTMLElement).dataset.laneHead, 'lane1');
 
+// A screen reader's activation (a click without a pointer) on a timeline card: selected, its inspector (G4).
+key('Escape');
+await settle();
+el(B.id).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+await new Promise((r) => setTimeout(r, 5));
+eq('a click without a pointer (a screen reader) on a card: selected, the inspector focused', [sel(), (document.activeElement as HTMLElement).classList.contains('bb-title-input')], [{ kind: 'beat', id: B.id }, true]);
+// The menu key on a focused card: its menu, and Esc gives the focus back to the card.
+key('Escape');
+await settle();
+tab(A.id);
+await settle();
+el(A.id).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0 }));
+await settle();
+const menuOpen = !!document.querySelector('.ctx-menu');
+document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+await settle();
+eq('the menu key on a focused card: its menu; Esc back on the card', [menuOpen, focusedId()], [true, A.id]);
+
 // The acts: the same.
 board['setMode']('acts');
 await settle();
