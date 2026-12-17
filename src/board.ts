@@ -43,6 +43,8 @@ export class Board {
 
   /** What the shown cards and legend say (see `update`); kept current while the user types in them. */
   private shownSig = '';
+  /** The scene of the script's caret (see `follow`). */
+  private current: string | null = null;
 
   constructor(private host: HTMLElement, private ev: BoardEvents) {
     host.innerHTML = `
@@ -416,6 +418,31 @@ export class Board {
       }
     });
     this.grid.replaceChildren(...items);
+    this.markCurrent();
+  }
+
+  /**
+   * The scene of the script's caret (#193, like the Beat Board's playhead #162): its card is marked,
+   * and brought into view when it is another scene than last time (a place found by hand stays).
+   */
+  follow(sceneId: string | undefined) {
+    const changed = (sceneId ?? null) !== this.current;
+    this.current = sceneId ?? null;
+    const card = this.markCurrent();
+    if (changed && card) card.scrollIntoView({ block: 'nearest' });
+  }
+
+  private markCurrent(): HTMLElement | null {
+    let found: HTMLElement | null = null;
+    for (const card of Array.from(this.grid.querySelectorAll<HTMLElement>('.card'))) {
+      const on = !!this.current && this.scenes[Number(card.dataset.index)]?.id === this.current;
+      card.classList.toggle('card-current', on);
+      if (on) {
+        card.setAttribute('aria-current', 'true');
+        found = card;
+      } else card.removeAttribute('aria-current');
+    }
+    return found;
   }
 }
 

@@ -1,3 +1,11 @@
+/* The scene of the script's caret on the Nástěnka and in the Natáčení (#193). Before .reveal-flash:
+   a shown thing that is also the current one flashes as any other; a focused one shows its focus ring. */
+.card-current:not(:focus-visible),
+.strip-current:not(:focus-visible) {
+  outline: 2px dashed var(--accent);
+  outline-offset: 2px;
+}
+
 /* "Ukázat v …" (#193, navigate.ts): the card, strip or row just brought into view is briefly outlined. */
 .reveal-flash {
   outline: 3px solid var(--accent);

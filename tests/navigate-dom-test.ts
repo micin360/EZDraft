@@ -57,6 +57,27 @@ const scenes = getScenes(blocks);
   eq('schedule: shown – search cleared (the field too), all strips back', [search.value, strip('s2').hidden, strip('s3').hidden], ['', false, false]);
   eq('schedule: the strip focused and highlighted', [focused().startsWith('div.strip'), strip('s2').classList.contains('reveal-flash')], [true, true]);
   sb.revealScene('nothing'); // no such strip: nothing happens, no error
+  const sproto = (globalThis as unknown as { HTMLElement: { prototype: HTMLElement } }).HTMLElement.prototype;
+  const sorig = sproto.scrollIntoView;
+  const sscrolled: string[] = [];
+  sproto.scrollIntoView = function (this: HTMLElement) {
+    sscrolled.push(this.dataset.scene ?? this.dataset.day ?? '?');
+  };
+  const marked = () => [...root.querySelectorAll<HTMLElement>('[aria-current]')].map((x) => [x.dataset.scene, x.classList.contains('strip-current')]);
+  sb.follow('s3');
+  eq('schedule follow: the strip marked and scrolled to', [marked(), sscrolled], [[['s3', true]], ['s3']]);
+  sb.follow('s3');
+  sb.setVisible(true); // re-rendered
+  eq('schedule follow: the same scene – no scroll; the mark survives a re-render', [marked(), sscrolled], [[['s3', true]], ['s3']]);
+  sb.follow('s1');
+  eq('schedule follow: only the current one', marked(), [['s1', true]]);
+  search.value = 'les';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  sb.follow('s2'); // hidden by the search: marked, not scrolled to
+  eq('schedule follow: a strip hidden by the search – marked, not scrolled', [marked(), sscrolled.length], [[['s2', true]], 2]);
+  search.value = '';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  sproto.scrollIntoView = sorig;
 
   // Days (from the budget, #193): the first one focused, every one highlighted, unknown ones skipped.
   const d1 = addDay(project.schedule);
@@ -80,6 +101,23 @@ const scenes = getScenes(blocks);
   board.revealScene('s3');
   const card = host.querySelector<HTMLElement>('.card[data-index="2"]')!;
   eq('board: the card focused and highlighted', [document.activeElement === card, card.classList.contains('reveal-flash'), card.tabIndex], [true, true, -1]);
+
+  // The scene of the script's caret (#193): marked, scrolled to only when it is another scene.
+  const scrolled: string[] = [];
+  const proto = (globalThis as unknown as { HTMLElement: { prototype: HTMLElement } }).HTMLElement.prototype;
+  const orig = proto.scrollIntoView;
+  proto.scrollIntoView = function (this: HTMLElement) {
+    scrolled.push(this.dataset.index ?? this.dataset.scene ?? '?');
+  };
+  const current = () => [...host.querySelectorAll<HTMLElement>('[aria-current]')].map((c) => [c.dataset.index, c.classList.contains('card-current')]);
+  board.follow('s2');
+  eq('follow: the card marked (aria-current) and scrolled to', [current(), scrolled], [[['1', true]], ['1']]);
+  board.follow('s2');
+  board.render(scenes, []);
+  eq('follow: the same scene again – no scroll; the mark survives a re-render', [current(), scrolled], [[['1', true]], ['1']]);
+  board.follow(undefined);
+  eq('follow: no scene – nothing marked', current(), []);
+  proto.scrollIntoView = orig;
 }
 
 {
