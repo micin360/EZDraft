@@ -1118,7 +1118,7 @@ const cloud = new CloudController({
 });
 
 // Versions of Drive projects on the owner's Drive (#184, D-125): one window at a time per version (never two files).
-syncQueue.register('drive-version', versionDelivery({ enabled: () => getSetting('driveVersions') === 'on' }), { exclusive: true });
+syncQueue.register('drive-version', versionDelivery({ enabled: () => getSetting('driveVersions') === 'on' }), { exclusive: true, lanes: 1 });
 
 // Background sync status (outbox + connection) in the status bar.
 syncQueue.subscribe((s) => {

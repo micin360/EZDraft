@@ -16,6 +16,7 @@
 import {
   createVersionFile,
   DriveError,
+  DriveUploadNotStarted,
   driveLasting,
   driveProjectOwnership,
   driveStorageQuota,
@@ -23,12 +24,15 @@ import {
   listVersionFiles,
   newDriveFileId,
   PROJECT_EXT,
+  versionFileById,
   versionsFolderId,
+  type VersionFolderIds,
 } from './drive';
 import { sha256Text } from './sha256';
-import { currentAccount, type QueueItem } from '../local/db';
+import { currentAccount, db, type QueueItem } from '../local/db';
+import { lockApiFrom } from '../local/projectlock';
 import { NotReady } from '../local/syncqueue';
-import { driveCopy, readVersion, setDriveCopy, VER, type DriveCopyState, type VersionMeta } from '../local/versions';
+import { dropDriveCopy, driveCopy, keepDriveId, readVersionForDrive, setDriveCopy, VER, type DriveCopyState, type VersionMeta } from '../local/versions';
 import { cleanShortText } from '../shorttext';
 
 /** Bytes of a project's versions on Drive (files not in the trash). */
@@ -99,12 +103,14 @@ export async function deliverVersion(item: QueueItem, opts: VersionDeliveryOptio
   };
   if (!opts.enabled()) return mark('local');
   const fileId = copy.proj.slice('drive:'.length);
-  // Only the owner's own project (a guest's or another account's file: kept on the device, 3A).
-  const own = await driveProjectOwnership(fileId);
-  still();
-  if (own !== 'own') return mark('local');
-  const read = await readVersion(key, uid);
-  if (!read) return 'gone';
+  // Read first (the device only): a storage error is passing (thrown, tried again); a version deleted
+  // meanwhile is gone; a damaged one is never sent and never retried.
+  const read = await readVersionForDrive(key, uid);
+  if (read === 'gone') {
+    await dropDriveCopy(key);
+    return 'gone';
+  }
+  if (read === 'damaged') return mark('local');
   let content: string;
   try {
     content = driveContent(read.content);
@@ -112,52 +118,108 @@ export async function deliverVersion(item: QueueItem, opts: VersionDeliveryOptio
     return mark('local'); // not a project's JSON (a damaged row): never sent, never retried
   }
   const vid = versionId(key);
-  // An earlier attempt's file (it timed out after Drive made it): that one, never a second.
-  const found = await findVersionFile(fileId, vid);
-  still();
-  if (found) {
-    await mark('sent', { fileId: found.id });
-    return 'found';
-  }
-  const size = new TextEncoder().encode(content).length;
-  // At most VERSIONS_LIMIT_BYTES per project on Drive: above, the version stays on the device.
-  const used = (await listVersionFiles(fileId)).reduce((n, f) => n + (Number(f.size) || 0), 0);
-  still();
-  if (used + size > VERSIONS_LIMIT_BYTES) return mark('limit');
-  // The reserve: versions never take the room the project itself is saved to.
-  const quota = await driveStorageQuota();
-  still();
-  if (quota.limit !== null && quota.limit - quota.usage - size < reserveOf(quota.limit)) return mark('full');
-  const folder = await versionsFolderId(fileId, read.meta.title);
-  still();
-  // The file's ID generated once and kept before uploading (a retry answers 409 for it).
-  let id = copy.id;
-  if (!id) {
-    id = await newDriveFileId();
-    still();
-    if (!(await setDriveCopy(key, { id }))) return 'gone';
-  }
   const m = read.meta;
   try {
-    const f = await createVersionFile(
-      folder,
-      id,
-      versionFileName(m),
-      cleanShortText(`Verze projektu ${m.title || 'Projekt'} z EZDraftu${m.name ? ` – ${m.name}` : ''}`, 300),
-      { of: fileId, vid, sha: await sha256(content), kind: m.kind, at: String(m.at) },
-      content,
-    );
-    await mark('sent', { fileId: f.id });
-    return 'sent';
+    // Only the owner's own project (a guest's or another account's file: kept on the device, 3A).
+    const own = await driveProjectOwnership(fileId);
+    still();
+    if (own !== 'own') return mark('local');
+    // An earlier attempt's file (it timed out after Drive made it): that one, never a second.
+    const found = await findVersionFile(fileId, vid);
+    still();
+    if (found) {
+      await mark('sent', { fileId: found.id });
+      return 'found';
+    }
+    // Made under the kept ID but not listed yet: that one too (before the limit counts it as used).
+    if (copy.id) {
+      const earlier = await versionFileById(copy.id, vid);
+      still();
+      if (earlier) {
+        await mark('sent', { fileId: earlier.id });
+        return 'found';
+      }
+    }
+    const size = new TextEncoder().encode(content).length;
+    // At most VERSIONS_LIMIT_BYTES per project on Drive: above, the version stays on the device.
+    const used = (await listVersionFiles(fileId)).reduce((n, f) => n + (Number(f.size) || 0), 0);
+    still();
+    if (used + size > VERSIONS_LIMIT_BYTES) return mark('limit');
+    // The reserve: versions never take the room the project itself is saved to.
+    const quota = await driveStorageQuota();
+    still();
+    if (quota.limit !== null && quota.limit - quota.usage - size < reserveOf(quota.limit)) return mark('full');
+    // One window and one lane at a time make the account's folders (never two of the same).
+    const folder = await oneFolderRun(uid, () => versionsFolderId(fileId, m.title, folderIds(uid, fileId)));
+    still();
+    // The file's ID generated once and kept before uploading (a retry answers 409 for it); another
+    // window's ID kept first wins.
+    let id = copy.id;
+    if (!id) {
+      const fresh = await newDriveFileId();
+      still();
+      id = (await keepDriveId(key, fresh)) ?? undefined;
+      if (!id) return 'gone';
+    }
+    // Hashed before the last check: no wait may stand between it and the upload (an account
+    // switched meanwhile would send this account's version with the other account's token).
+    const sha = await sha256(content);
+    still();
+    try {
+      const f = await createVersionFile(
+        folder,
+        id,
+        versionFileName(m),
+        cleanShortText(`Verze projektu ${m.title || 'Projekt'} z EZDraftu${m.name ? ` – ${m.name}` : ''}`, 300),
+        { of: fileId, vid, sha, kind: m.kind, at: String(m.at) },
+        content,
+      );
+      await mark('sent', { fileId: f.id });
+      return 'sent';
+    } catch (e) {
+      // The generated ID taken by something else: a new one next time.
+      if (e instanceof DriveError && e.status === 409) await setDriveCopy(key, { id: undefined });
+      throw e;
+    }
   } catch (e) {
+    if (e instanceof NotReady) throw e;
     still();
     const why = driveLasting(e);
     // A full Drive: kept on the device, never tried in a loop (the project's own saves are told, #185).
     if (why === 'full') return mark('full');
-    // Refused for good (no permission, a limit on items, refused as invalid): kept on the device.
+    // Refused for good at any step (no permission, a limit on items, refused as invalid): kept on the device.
     if (why === 'denied' || why === 'invalid' || why === 'limit') return mark('local');
-    // The generated ID taken by something else: a new one next time.
-    if (e instanceof DriveError && e.status === 409) await setDriveCopy(key, { id: undefined });
+    // An upload Drive never lets start here (no session given, a large version): not tried for ever.
+    if (e instanceof DriveUploadNotStarted && item.attempts >= 2) return mark('local');
     throw e;
   }
+}
+
+/** Runs of one account's folder making: one after another in this window and (Web Lock) on the device. */
+const folderRuns = new Map<string, Promise<unknown>>();
+function oneFolderRun<T>(uid: string, fn: () => Promise<T>): Promise<T> {
+  const locks = lockApiFrom(globalThis);
+  const run = (folderRuns.get(uid) ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(() => (locks ? (locks.request(`aidraft:verfolder:${uid}`, {}, fn) as Promise<T>) : fn()));
+  folderRuns.set(uid, run.catch(() => undefined));
+  return run;
+}
+
+/** The folders' generated IDs, kept on the device per account until a folder is made (D-082 like the files'). */
+const FOLDER_ID = 'vfid:';
+function folderIds(uid: string, projFileId: string): VersionFolderIds {
+  const rowKey = (slot: 'root' | 'folder') => `${FOLDER_ID}${uid}:${slot === 'root' ? 'root' : projFileId}`;
+  return {
+    async id(slot) {
+      const kept = (await db.docs.get(rowKey(slot)))?.info as { id?: unknown } | undefined;
+      if (typeof kept?.id === 'string' && kept.id) return kept.id;
+      const id = await newDriveFileId();
+      await db.docs.put({ key: rowKey(slot), info: { id }, updatedAt: Date.now() });
+      return id;
+    },
+    async drop(slot) {
+      await db.docs.delete(rowKey(slot));
+    },
+  };
 }

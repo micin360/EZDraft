@@ -10,6 +10,8 @@ import {
   decompress,
   driveCopy,
   HOLD_MAX,
+  keepDriveId,
+  setDriveCopy,
   VDRV,
   deleteVersion,
   listVersions,
@@ -18,6 +20,7 @@ import {
   prepare,
   pruneAll,
   pruneAuto,
+  pruneProject,
   readVersion,
   removeRows,
   restoreImages,
@@ -52,6 +55,9 @@ async function main() {
     const q = await prepare(project('x', IMG, 99));
     eq('the print ignores the save stamp', q.fp, p.fp);
     eq('a different text: a different print', (await prepare(project('y'))).fp === p.fp, false);
+    const many = JSON.stringify({ a: Array(5).fill(JSON.parse(p.body).bible.entries[0].images[0]) });
+    eq('references to images past the cap: an error, never a huge string', (() => { try { return restoreImages(many, p.images, 3 * IMG.length); } catch (e) { return (e as Error).message; } })(), 'Verze je větší, než může být.');
+    eq('… within it: all put back', JSON.parse(restoreImages(many, p.images, 5 * IMG.length)).a.every((x: string) => x === IMG), true);
     eq('a reference without its image stays as it is', JSON.parse(restoreImages(p.body, new Map())).bible.entries[0].images[0].startsWith('ezver-img:'), true);
   }
 
@@ -253,6 +259,9 @@ async function main() {
     await db.docs.put({ key: VIMG + h, content: IMG2, updatedAt: 1 });
     eq('an image whose content is not its print: missing, the reference stays', r.kind === 'added' ? (await readVersion(r.key, null))?.missing : -1, 1);
     await db.docs.put({ key: VIMG + h, content: 'data:image/svg+xml;base64,' + btoa('<svg onload="x()">' + ' '.repeat(2000) + '</svg>'), updatedAt: 1 });
+    const SVG = 'data:image/svg+xml;base64,' + btoa('<svg xmlns="http://www.w3.org/2000/svg">' + ' '.repeat(3000) + '</svg>');
+    const rs = await add({ content: project('svg', SVG) }, T + 5 * H);
+    eq('an SVG image of the project itself (its own print): not given back (raster only, D-125)', rs.kind === 'added' ? (await readVersion(rs.key, null))?.missing : -1, 1);
     eq('an SVG under the print: missing', r.kind === 'added' ? (await readVersion(r.key, null))?.missing : -1, 1);
   }
 
@@ -279,6 +288,8 @@ async function main() {
     const keyOf = (r: { kind: string; key?: string }) => (r.kind === 'added' ? (r as { key: string }).key : '');
     eq('to Drive: the first automatic of a day, every named one, the next day\'s first', queued, [keyOf(a1), keyOf(n1), keyOf(a3)]);
     eq('… the second of the day only on the device (kept, no copy row)', [a2.kind, await driveCopy(keyOf(a2))], ['added', null]);
+    eq('a generated Drive ID kept: the first one wins (another window\'s later one is not)', [await keepDriveId(keyOf(a1), 'first'), await keepDriveId(keyOf(a1), 'second'), (await driveCopy(keyOf(a1)))?.id], ['first', 'first', 'first']);
+    await setDriveCopy(keyOf(a1), { id: undefined });
     eq('a queued version has its copy row (pending, its project, account, day)', await driveCopy(keyOf(a1)).then((c) => c && [c.state, c.proj, c.owner, c.kind, c.day]), ['pending', DP, 'u1', 'auto', '2026-12-17']);
     // Same content as the newest sent or queued: not again (a new day)
     const same = await addD({ content: project('d4') }, day0 + 48 * H);
@@ -305,6 +316,27 @@ async function main() {
     // Deleted on the device: its copy row goes too (a queued copy then finds nothing to send)
     await removeRows([keyOf(w)]);
     eq('removed: its copy row goes too', [await driveCopy(keyOf(w)), (await keys(VDRV + keyOf(w))).length], [null, 0]);
+    // The newest HOLD_MAX automatic ones are held; named ones waiting never take a place
+    await db.docs.clear();
+    const waiting: string[] = [];
+    for (let i = 0; i <= HOLD_MAX; i++) waiting.push(keyOf(await addD({ content: project(`h${i}`) }, old + i * 24 * H)));
+    for (let i = 0; i < 3; i++) await addD({ content: project(`hn${i}`), kind: 'named', name: `N${i}`, reason: 'manual' }, old + (HOLD_MAX + 1 + i) * 24 * H);
+    await pruneAll(day0);
+    const left = new Set((await listVersions('u1', DP)).map((v) => v.key));
+    eq('31 automatic ones waiting (+ named ones waiting): only the oldest automatic one pruned', [left.has(waiting[0]), waiting.slice(1).every((k) => left.has(k))], [false, true]);
+    // pruneProject holds them too
+    await db.docs.clear();
+    const wp = await addD({ content: project('p1') }, old);
+    await addD({ content: project('p2') }, old + 24 * H);
+    await pruneProject(DP, 'u1', day0);
+    eq('pruneProject keeps an automatic version waiting for Drive', (await listVersions('u1', DP)).some((v) => v.key === keyOf(wp)), true);
+    // The content of the newest one queued or sent: an automatic one of a new day with it is not queued again
+    await db.docs.clear();
+    queued.length = 0;
+    const f1 = await addD({ content: project('fA') }, day0);
+    await addD({ content: project('fB') }, day0 + 2 * H); // the same day: only on the device
+    const f3 = await addD({ content: project('fA') }, day0 + 24 * H); // differs from the newest on the device (fB)
+    eq('a new day\'s automatic one with the newest queued content: kept on the device, not queued', [f3.kind, queued, await driveCopy(keyOf(f3))], ['added', [keyOf(f1)], null]);
   }
 }
 

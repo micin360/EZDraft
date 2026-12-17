@@ -221,6 +221,13 @@ export function driveLasting(e: unknown): DriveLasting | null {
  * Drive didn't answer in time; the request was cancelled (it may still have been carried out). Not a
  * "no connection" error: the message never matches isNetworkError (the outbox is not paused).
  */
+/** Drive gave no upload session for a large file (an environment that hides its answer's Location). */
+export class DriveUploadNotStarted extends DriveError {
+  constructor() {
+    super('Google Disk: nahrávání se nepodařilo zahájit.', 0);
+  }
+}
+
 /** The signed-in account changed during a multi-step write: stopped before writing under the new one (D-080). */
 export class DriveAccountChanged extends DriveError {
   constructor() {
@@ -334,7 +341,7 @@ async function resumable(url: string, method: 'POST' | 'PATCH', meta: object, co
   );
   if (!session) {
     if (simple && n <= SIMPLE_UPLOAD_MAX) return simple();
-    throw new DriveError('Google Disk: nahrávání se nepodařilo zahájit.', 0);
+    throw new DriveUploadNotStarted();
   }
   let from = 0;
   let stuck = 0;
@@ -611,7 +618,7 @@ async function findMarked(marks: Record<string, string>, folder: boolean, maxPag
   let page = '';
   for (let i = 0; i < maxPages; i++) {
     const r = await gfetch(
-      `${API}/files?q=${q(query)}&fields=nextPageToken,files(${VFIELDS})&pageSize=1000&spaces=drive${page ? `&pageToken=${q(page)}` : ''}`,
+      `${API}/files?q=${q(query)}&fields=nextPageToken,files(${VFIELDS})&pageSize=1000&spaces=drive&orderBy=createdTime${page ? `&pageToken=${q(page)}` : ''}`,
       {},
       json<{ files?: DriveVersionFile[]; nextPageToken?: string }>,
     );
@@ -622,20 +629,67 @@ async function findMarked(marks: Record<string, string>, folder: boolean, maxPag
   return out;
 }
 
+/** The folders' IDs generated up front and kept until made (`root` = Verze projektů, `folder` = the project's). */
+export interface VersionFolderIds {
+  id(slot: 'root' | 'folder'): Promise<string>;
+  /** The kept ID is not ours (taken by something else): a new one next time. */
+  drop(slot: 'root' | 'folder'): Promise<void>;
+}
+
+/**
+ * Makes a marked folder under its generated ID. Made already by an earlier attempt (409, the list not
+ * showing it yet): that folder, when it is the account's own with the same marks in the same place.
+ */
+async function markedFolder(name: string, parent: string, marks: Record<string, string>, ids: VersionFolderIds, slot: 'root' | 'folder'): Promise<string> {
+  const id = await ids.id(slot);
+  return taken(
+    () => createFolder(name, parent, marks, id),
+    async () => {
+      const f = await gfetch(
+        `${API}/files/${encodeURIComponent(id)}?fields=id,mimeType,parents,appProperties,trashed,ownedByMe`,
+        {},
+        json<{ id: string; mimeType?: string; parents?: string[]; appProperties?: Record<string, string>; trashed?: boolean; ownedByMe?: boolean }>,
+      );
+      const same = Object.entries(marks).every(([k, v]) => f.appProperties?.[k] === v);
+      if (f.trashed || f.ownedByMe !== true || f.mimeType !== FOLDER_MIME || !same || !f.parents?.includes(parent)) {
+        await ids.drop(slot);
+        throw new DriveError('Google Disk: identifikátor složky verzí je obsazený jiným souborem.', 409);
+      }
+      return f.id;
+    },
+  );
+}
+
 /**
  * The project's versions folder (made on first use, in AIDraft/Verze projektů). Repeatable: a folder an
- * earlier attempt made is found by its marks (no second one).
+ * earlier attempt made is found by its marks or under its kept ID (no second one); of several, always
+ * the oldest.
  */
-export async function versionsFolderId(projFileId: string, title: string): Promise<string> {
+export async function versionsFolderId(projFileId: string, title: string, ids: VersionFolderIds): Promise<string> {
   const same = sameAccount();
   const mine = (await findMarked({ [VER_TAG]: 'folder', of: projFileId }, true))[0];
   if (mine) return mine.id;
   same();
   let root = (await findMarked({ [VER_TAG]: 'root' }, true))[0]?.id;
   same();
-  root ??= await createFolder(VERSIONS_FOLDER_NAME, await rootFolderId(), { [VER_TAG]: 'root' });
+  if (!root) {
+    const parent = await rootFolderId();
+    same();
+    root = await markedFolder(VERSIONS_FOLDER_NAME, parent, { [VER_TAG]: 'root' }, ids, 'root');
+  }
   same();
-  return createFolder(title.slice(0, 200) || 'Projekt', root, { [VER_TAG]: 'folder', of: projFileId });
+  return markedFolder(Array.from(title).slice(0, 200).join('') || 'Projekt', root, { [VER_TAG]: 'folder', of: projFileId }, ids, 'folder');
+}
+
+/** The version file made under a kept ID (the list not showing it yet), when it is the account's own of this version. */
+export async function versionFileById(id: string, vid: string): Promise<DriveVersionFile | undefined> {
+  try {
+    const f = await gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VFIELDS},trashed,ownedByMe`, {}, json<DriveVersionFile & { trashed?: boolean; ownedByMe?: boolean }>);
+    return !f.trashed && f.ownedByMe === true && f.appProperties?.[VER_TAG] === 'v' && f.appProperties.vid === vid ? f : undefined;
+  } catch (e) {
+    if (e instanceof DriveError && e.status === 404) return undefined; // not made (yet)
+    throw e;
+  }
 }
 
 /** The version file of a project with this version ID (an earlier attempt's upload), if any. */
@@ -690,8 +744,8 @@ export async function createVersionFile(
   return taken<DriveVersionFile>(
     () => (n > RESUMABLE_FROM ? upload() : simple()),
     async () => {
-      const f = await gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VFIELDS},trashed`, {}, json<DriveVersionFile & { trashed?: boolean }>);
-      if (f.trashed || f.appProperties?.[VER_TAG] !== 'v' || f.appProperties.vid !== marks.vid || !f.parents?.includes(folderId))
+      const f = await gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VFIELDS},trashed,ownedByMe`, {}, json<DriveVersionFile & { trashed?: boolean; ownedByMe?: boolean }>);
+      if (f.trashed || f.ownedByMe !== true || f.appProperties?.[VER_TAG] !== 'v' || f.appProperties.vid !== marks.vid || !f.parents?.includes(folderId))
         throw new DriveError('Google Disk: identifikátor verze je obsazený jiným souborem.', 409);
       return f;
     },

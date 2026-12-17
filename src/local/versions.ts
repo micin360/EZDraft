@@ -72,7 +72,10 @@ const IMG_REF = 'ezver-img:';
  * unpacks without end stops here (D-125).
  */
 export const MAX_VERSION_BYTES = 64 * 1024 * 1024;
-/** Versions waiting for Drive that pruning keeps (the newest ones; older waiting ones may go). */
+/** Images put back into one version at most (bytes, every reference counted) and images a version lists. */
+export const MAX_RESTORED_IMAGE_BYTES = 512 * 1024 * 1024;
+export const MAX_VERSION_IMAGES = 2000;
+/** Automatic versions waiting for Drive that pruning keeps (the newest ones; older waiting ones may go). */
 export const HOLD_MAX = 30;
 /** Images shorter than this stay inline (not worth a row). */
 const IMG_MIN = 1024;
@@ -153,12 +156,18 @@ export async function prepare(json: string): Promise<Prepared> {
 }
 
 /** The body with its images back; a reference without its image stays (never invented). */
-export function restoreImages(body: string, images: Map<string, string>): string {
+export function restoreImages(body: string, images: Map<string, string>, max = MAX_RESTORED_IMAGE_BYTES): string {
   const parsed = JSON.parse(body) as unknown;
+  // A body referring to its images over and over never grows past the cap (a damaged or crafted row).
+  let added = 0;
   return JSON.stringify(
     mapStrings(parsed, (s) => {
       if (!s.startsWith(IMG_REF)) return s;
-      return images.get(s.slice(IMG_REF.length)) ?? s;
+      const img = images.get(s.slice(IMG_REF.length));
+      if (img === undefined) return s;
+      added += img.length;
+      if (added > max) throw new Error('Verze je větší, než může být.');
+      return img;
     }),
   );
 }
@@ -248,7 +257,7 @@ export function cleanMeta(v: unknown): VersionMeta | null {
     size: count(m.size),
     fp: typeof m.fp === 'string' && HASH.test(m.fp) ? m.fp : '',
     owner: typeof m.owner === 'string' && m.owner ? m.owner : null,
-    imgs: Array.isArray(m.imgs) ? m.imgs.filter((h): h is string => typeof h === 'string' && HASH.test(h)) : [],
+    imgs: Array.isArray(m.imgs) ? m.imgs.filter((h): h is string => typeof h === 'string' && HASH.test(h)).slice(0, MAX_VERSION_IMAGES) : [],
     pages: count(m.pages),
     scenes: count(m.scenes),
     words: count(m.words),
@@ -308,6 +317,33 @@ export async function driveCopy(key: string): Promise<DriveCopy | null> {
   }
 }
 
+/** Removes the copy row of a version no longer on the device (nothing left to send). */
+export async function dropDriveCopy(key: string): Promise<void> {
+  await db.transaction('rw', db.docs, async () => {
+    if (!(await db.docs.get(metaKey(key)))) await db.docs.delete(driveKey(key));
+  });
+}
+
+/**
+ * Keeps a generated Drive file ID for the version unless one is kept already: the kept one (another
+ * window's first wins), or null when the version is gone.
+ */
+export async function keepDriveId(key: string, id: string): Promise<string | null> {
+  let out: string | null = null;
+  await db.transaction('rw', db.docs, async () => {
+    const row = await db.docs.get(driveKey(key));
+    const c = row?.info as DriveCopy | undefined;
+    if (!row || !c || !(await db.docs.get(metaKey(key)))) return;
+    if (typeof c.id === 'string' && c.id) {
+      out = c.id;
+      return;
+    }
+    await db.docs.put({ key: driveKey(key), info: { ...c, id }, updatedAt: Date.now() });
+    out = id;
+  });
+  return out;
+}
+
 /** Changes a version's copy row (only while the version is still on the device). False = gone. */
 export async function setDriveCopy(key: string, change: Partial<DriveCopy>): Promise<boolean> {
   let ok = false;
@@ -333,10 +369,13 @@ async function forDrive(a: AddVersion, fp: string, now: number): Promise<boolean
   return !newest || newest.fp !== fp;
 }
 
-/** Keys of versions waiting for Drive that pruning keeps: the newest HOLD_MAX. */
+/**
+ * Keys of automatic versions waiting for Drive that pruning keeps: the newest HOLD_MAX (named ones are
+ * never pruned, so they never take a place).
+ */
 async function held(): Promise<Set<string>> {
   try {
-    const waiting = [...(await allCopies())].filter(([, c]) => c.state === 'pending').sort((x, y) => y[1].at - x[1].at);
+    const waiting = [...(await allCopies())].filter(([, c]) => c.state === 'pending' && c.kind === 'auto').sort((x, y) => y[1].at - x[1].at);
     return new Set(waiting.slice(0, HOLD_MAX).map(([k]) => k));
   } catch {
     return new Set();
@@ -523,24 +562,44 @@ export interface ReadResult {
 /** The version's project JSON (images back), or null (gone, not the viewer's, unreadable). */
 export async function readVersion(key: string, viewer: string | null): Promise<ReadResult | null> {
   try {
-    const metaRow = await db.docs.get(metaKey(key));
-    const m = cleanMeta(metaRow?.info);
-    if (!m || !visibleTo(m, viewer)) return null;
-    const row = await db.docs.get(key);
-    if (!row) return null;
-    const body = row.state ? await decompress(row.state) : (row.content ?? null);
-    if (body === null || body.length > MAX_VERSION_BYTES) return null;
-    const images = new Map<string, string>();
-    let missing = 0;
-    for (const h of m.imgs) {
-      const img = await db.docs.get(imgKey(h));
-      // Only an image whose content is its print and a raster image (never SVG or another type, D-125).
-      if (typeof img?.content === 'string' && checkImageDataUrl(img.content) && (await sha256(img.content)) === h) images.set(h, img.content);
-      else missing++;
-    }
-    return { content: restoreImages(body, images), missing, meta: m };
+    const r = await readVersionForDrive(key, viewer);
+    return typeof r === 'string' ? null : r;
   } catch {
     return null;
+  }
+}
+
+/**
+ * readVersion telling why there is nothing: 'gone' (deleted, or not the viewer's), 'damaged' (a row
+ * that can never be read). A storage error throws (passing: the outbox tries again).
+ */
+export async function readVersionForDrive(key: string, viewer: string | null): Promise<ReadResult | 'gone' | 'damaged'> {
+  const metaRow = await db.docs.get(metaKey(key));
+  if (!metaRow) return 'gone';
+  const m = cleanMeta(metaRow.info);
+  if (!m) return 'damaged';
+  if (!visibleTo(m, viewer)) return 'gone';
+  const row = await db.docs.get(key);
+  if (!row) return 'gone';
+  let body: string | null;
+  try {
+    body = row.state ? await decompress(row.state) : (row.content ?? null);
+  } catch {
+    return 'damaged';
+  }
+  if (body === null || body.length > MAX_VERSION_BYTES) return 'damaged';
+  const images = new Map<string, string>();
+  let missing = 0;
+  for (const h of m.imgs) {
+    const img = await db.docs.get(imgKey(h));
+    // Only an image whose content is its print and a raster image (never SVG or another type, D-125).
+    if (typeof img?.content === 'string' && checkImageDataUrl(img.content) && (await sha256(img.content)) === h) images.set(h, img.content);
+    else missing++;
+  }
+  try {
+    return { content: restoreImages(body, images), missing, meta: m };
+  } catch {
+    return 'damaged';
   }
 }
 

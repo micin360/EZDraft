@@ -88,6 +88,15 @@ export class FakeDrive {
     return { id: f.id, name: f.name, mimeType: f.mimeType, parents: f.parents, appProperties: f.appProperties, description: f.description, version: String(f.version), size: f.mimeType === FOLDER ? undefined : String(this.size(f)), trashed: f.trashed, ownedByMe: f.ownedByMe, modifiedTime: new Date(0).toISOString() };
   }
 
+  /** Only the fields asked for (`a,b` or `nextPageToken,files(a,b)`), as Drive answers; none asked = all. */
+  private pick(v: Record<string, unknown>, fields: string | null, list: boolean): Record<string, unknown> {
+    if (!fields) return v;
+    const spec = list ? /files\(([^)]*)\)/.exec(fields)?.[1] : fields;
+    if (spec === undefined) return {};
+    const keep = new Set(spec.split(',').map((x) => x.trim()));
+    return Object.fromEntries(Object.entries(v).filter(([k, x]) => keep.has(k) && x !== undefined));
+  }
+
   /** Drive's query language, as far as drive.ts uses it. */
   private query(q: string): FakeFile[] {
     const marks = [...q.matchAll(/appProperties has \{ key='([^']*)' and value='([^']*)' \}/g)].map((m) => [m[1], m[2]] as const);
@@ -109,13 +118,13 @@ export class FakeDrive {
     const p = url.pathname;
     if (p === '/drive/v3/about') return json({ storageQuota: { ...(this.limit !== null ? { limit: String(this.limit) } : {}), usage: String(this.usage()) } });
     if (p === '/drive/v3/files/generateIds') return json({ ids: Array.from({ length: Number(url.searchParams.get('count') ?? 1) }, () => `gen${this.nextId++}`) });
-    if (p === '/drive/v3/files' && method === 'GET') return json({ files: this.query(url.searchParams.get('q') ?? '').map((f) => this.view(f)) });
+    if (p === '/drive/v3/files' && method === 'GET') return json({ files: this.query(url.searchParams.get('q') ?? '').map((f) => this.pick(this.view(f), url.searchParams.get('fields'), true)) });
     if (p === '/drive/v3/files' && method === 'POST') return this.create(JSON.parse(body) as Record<string, unknown>);
     const one = /^\/drive\/v3\/files\/([^/]+)$/.exec(p);
     if (one) {
       const f = this.files.get(decodeURIComponent(one[1]));
       if (!f) return err(404, 'notFound', `File not found: ${one[1]}.`);
-      if (method === 'GET') return url.searchParams.get('alt') === 'media' ? new Response(f.content ?? '') : json(this.view(f));
+      if (method === 'GET') return url.searchParams.get('alt') === 'media' ? new Response(f.content ?? '') : json(this.pick(this.view(f), url.searchParams.get('fields'), false));
       if (method === 'PATCH') {
         const ch = JSON.parse(body || '{}') as Partial<FakeFile>;
         if (typeof ch.trashed === 'boolean') f.trashed = ch.trashed;

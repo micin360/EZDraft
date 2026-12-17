@@ -61,6 +61,11 @@ export interface HandlerOptions {
    * another window delivered meanwhile. Busy = tried again shortly, not a failure.
    */
   exclusive?: boolean;
+  /**
+   * At most this many targets of the kind delivered at once (default: every lane). Versions take one
+   * lane, so a long upload of several never holds back the project's own saves (D-125).
+   */
+  lanes?: number;
 }
 
 type Result = 'ok' | 'notReady' | 'failed' | 'refused' | 'busy';
@@ -394,6 +399,9 @@ export class SyncQueue {
   private fill() {
     for (const [t, job] of this.todo) {
       if (this.active.size >= LANES) break;
+      const kind = t.slice(0, t.indexOf('\u0000')) as QueueKind;
+      const max = this.handlers.get(kind)?.opts.lanes;
+      if (max !== undefined && [...this.active.keys()].filter((a) => a.startsWith(`${kind}\u0000`)).length >= max) continue;
       this.todo.delete(t);
       const lane = this.lane(t, job.groups).catch(() => 'failed' as const);
       this.active.set(t, lane);
