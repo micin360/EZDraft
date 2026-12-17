@@ -7,6 +7,7 @@ import { removeLane } from '../src/story';
 import { getScenes } from '../src/scenes';
 import { templateProject } from '../src/templates';
 import { APP_LEVEL, nextRev } from '../src/caps';
+import { strayLineScenes, strayLineText } from '../src/notices';
 import { projectEntries, stableStringify, SyncEngine } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { hash53, resolveConflict } from '../src/conflicts';
@@ -134,6 +135,24 @@ const oldProject = (patch: Record<string, unknown> = {}) => clone(v4.normalizePr
   eq('… and still shows every scene\'s line (the mirror)', old.blocks.filter((b) => b.color).map((b) => old.plotLines.find((x) => x.id === b.color)?.name), ['A-linka', 'B-linka', 'Motiv']);
   eq('… with the one list\'s colours', old.plotLines.find((x) => x.id === 'a')?.color, '#3e8ef7');
   eq('opening alone writes no level (the stamp unchanged)', [normalizeProject(oldProject()).rev ?? null, normalizeProject({ ...oldProject(), rev: { updatedAt: 1, version: 2 } }).rev], [null, { updatedAt: 1, version: 2 }]);
+}
+
+// ------------------------------------------------------------------ 5b. „Uložit kopii“ in the app before it (#195)
+{
+  // A line another one was moved into (two aliases, D-132): its second alias's scene loses its line when the
+  // app before it saves a copy (it drops `aka`; the mirror names only the first alias) – told, never fixed.
+  const p = normalizeProject(oldProject({ blocks: [scene('s1', 'a'), scene('s2', 'b'), scene('s3', 'e'), scene('s4', 'x')] }));
+  p.beatBoard.lanes[0].aka = ['a', 'x'];
+  const saved = JSON.stringify({ ...p, rev: nextRev(p, 9) });
+  eq('this app\'s file: nothing to tell (its lines are its own)', strayLineScenes(normalizeProject(JSON.parse(saved))), 0);
+  const old = v4.normalizeProject(JSON.parse(saved));
+  const copy = JSON.stringify({ ...old, rev: caps4.nextRev(old, 10) });
+  const back = normalizeProject(JSON.parse(copy));
+  eq('the copy the app before it saved: level 4, the scene of the second alias without a line', [JSON.parse(copy).rev.lv, back.blocks.filter((b) => b.color && !laneOf(back.beatBoard.lanes, b.color)).map((b) => b.id)], [4, ['s4']]);
+  eq('… counted for the message', strayLineScenes(back), 1);
+  eq('… the other scenes keep their lines (by name, D-132)', ['s1', 's2', 's3'].map((id) => laneOf(back.beatBoard.lanes, back.blocks.find((b) => b.id === id)!.color)?.name), ['A-linka', 'B-linka', 'Motiv']);
+  eq('an older app\'s project with every line known: nothing to tell', strayLineScenes(normalizeProject(oldProject())), 0);
+  eq('the message in Czech plural', [strayLineText(1).slice(0, 13), strayLineText(3).slice(0, 15), strayLineText(5).slice(0, 12)], ['1 scéna má dě', '3 scény mají dě', '5 scén má dě']);
 }
 
 // ------------------------------------------------------------------ 6. the shared document

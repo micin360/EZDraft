@@ -3,7 +3,8 @@
  * download) is never replaced unread – the next ones wait and are shown one by one after it is closed.
  * Another project drops them all (they belong to the previous one).
  */
-import { CANVAS_PARTS, type CanvasPart } from './caps';
+import { CANVAS_PARTS, levelOf, type CanvasPart } from './caps';
+import { LINES_LEVEL, lineMap, type Project } from './types';
 
 export interface Notice {
   text: string;
@@ -25,6 +26,24 @@ export const sticky = (n: Notice) => n.conflicts > 0 || !!n.download || !!n.back
 /** An older app's project whose story lines were joined into one list (D-132), until it is saved. */
 export const LINES_JOINED_MSG =
   'Dějové linky scénáře a Beat Boardu jsou teď jeden seznam (linky se stejným názvem se spojily, barvu mají z Beat Boardu). Starší verze EZDraftu projekt po uložení otevřou jen ke čtení – aktualizujte EZDraft i na ostatních zařízeních.';
+
+/**
+ * Scenes whose story line no line of the project knows (#195, D-133), in a project an older app saved last
+ * (level < 5): that app drops a line's further aliases when it saves (e.g. „Uložit kopii“ of a project of
+ * one list), so the scenes of a line another one was moved into show without a line. Counted, never fixed
+ * (no data are changed). 0 = nothing to say (this app's own saves, or every scene's line known).
+ */
+export function strayLineScenes(p: Pick<Project, 'rev' | 'blocks' | 'beatBoard'>): number {
+  if (levelOf(p) >= LINES_LEVEL) return 0;
+  const lines = lineMap(p.beatBoard.lanes);
+  return p.blocks.filter((b) => b.type === 'scene' && b.color && !lines.has(b.color)).length;
+}
+
+/** The message of `strayLineScenes` (Czech plural). */
+export function strayLineText(n: number): string {
+  const scenes = n === 1 ? '1 scéna má' : n >= 2 && n <= 4 ? `${n} scény mají` : `${n} scén má`;
+  return `${scenes} dějovou linku, kterou projekt nezná – nejspíš ji při uložení zahodila starší verze EZDraftu. Scény se teď ukazují bez linky; linku jim dáte na Nástěnce nebo v panelu scén. Aktualizujte EZDraft i na ostatních zařízeních.`;
+}
 
 /** Where the app's versions are published ("Jak aktualizovat", #127). */
 export const UPDATE_URL = 'https://github.com/micin360/EZDraft/releases';

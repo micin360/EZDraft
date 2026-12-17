@@ -28,7 +28,7 @@ import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
-import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
+import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
@@ -1843,6 +1843,10 @@ function loadProject(p: Project) {
     // One list of story lines (D-132): an older app's project whose lines were joined now – said until it is
     // saved (then it is one list); not the sample, not a newer app's version (read-only, nothing joined).
     if (state.project === p && !writer.showingSample && !store.newer && linesJoined(p.beatBoard)) showNotice(LINES_JOINED_MSG, 0, 0, undefined, undefined, true);
+    // Scenes whose line an older app dropped when it saved (its „Uložit kopii“ of a one-list project, #195):
+    // told, never fixed – the user gives them a line.
+    const stray = state.project === p && !writer.showingSample && !store.newer ? strayLineScenes(p) : 0;
+    if (stray) showNotice(strayLineText(stray), 0, 0, undefined, undefined, true);
   }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
