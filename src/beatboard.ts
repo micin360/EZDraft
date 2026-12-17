@@ -2539,8 +2539,11 @@ export class BeatBoard {
 
   /** Scene id -> its label („12“, „12A“) in the script now. */
   private sceneLabels(): Map<string, string> {
-    return new Map(this.ctx.scenes.map((s) => [s.id, s.label]));
+    // Built once per list of scenes (every card asks while drawing – G4: not once per card).
+    if (this.labels?.of !== this.ctx.scenes) this.labels = { of: this.ctx.scenes, map: new Map(this.ctx.scenes.map((s) => [s.id, s.label])) };
+    return this.labels.map;
   }
+  private labels: { of: readonly unknown[]; map: Map<string, string> } | null = null;
 
   /** Further scenes of a card (D-112): each with „Otevřít“ and „Odebrat“, more added by choosing. */
   private moreScenesRow(beatId: string): HTMLElement {
