@@ -76,13 +76,18 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   // Ctrl+Z / Y no view took (#195): the toolbar's ↶ / ↷; never in a field, the hub, a dialog / menu, with Alt / AltGr.
   eq(
     'undo keys: Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, ⌘+Z; other keys and Alt not',
-    [k('KeyZ'), k('KeyZ', { shiftKey: true }), k('KeyY'), k('KeyZ', { ctrlKey: false, metaKey: true }), k('KeyY', { shiftKey: true }), k('KeyZ', { altKey: true }), k('KeyZ', { ctrlKey: false }), k('KeyX')].map((e) => undoKey(e)),
+    [k('KeyZ'), k('KeyZ', { shiftKey: true }), k('KeyY'), k('KeyZ', { ctrlKey: false, metaKey: true }), k('KeyY', { shiftKey: true }), k('KeyZ', { altKey: true }), k('KeyZ', { ctrlKey: false }), k('KeyX')].map((e) => undoKey(e, {}, 'board')),
     ['undo', 'redo', 'redo', 'undo', null, null, null, null],
   );
   eq(
     'undo keys: not in a field, under the hub, a dialog or a menu, with AltGr or while composing',
-    [undoKey(k('KeyZ'), { inField: true }), undoKey(k('KeyZ'), { hubOpen: true }), undoKey(k('KeyZ'), { modalOpen: true }), undoKey(k('KeyZ', { getModifierState: (x) => x === 'AltGraph' })), undoKey(k('KeyZ', { isComposing: true }))],
+    [undoKey(k('KeyZ'), { inField: true }, 'board'), undoKey(k('KeyZ'), { hubOpen: true }, 'board'), undoKey(k('KeyZ'), { modalOpen: true }, 'board'), undoKey(k('KeyZ', { getModifierState: (x) => x === 'AltGraph' }), {}, 'board'), undoKey(k('KeyZ', { isComposing: true }), {}, 'board')],
     [null, null, null, null, null],
+  );
+  eq(
+    'undo keys: only where there is a history (else the WebView keeps the key)',
+    LAYOUTS.map((l) => undoKey(k('KeyZ'), {}, l)),
+    ['undo', 'undo', 'undo', 'undo', null, null, null, null],
   );
   eq('paper zoom keys only where the paper is', LAYOUTS.map((l) => zoomKeyStep(k('Equal'), l)), [0.1, null, null, 0.1, null, null, null, null]);
   eq(
@@ -346,7 +351,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   }
   // #195: Ctrl+Z / Y no view took = ↶ / ↷; the Nástěnka redraws after a step; its plot line chips and
   // the panel of scenes' menu write the scene's line as one step of the script's history.
-  eq('main.ts: unhandled Ctrl+Z / Y run the toolbar’s undo / redo', /undoKey\(e, keyContext\(document[^\n]*\n\s*if \(step\) \{\n\s*e\.preventDefault\(\);\n\s*actions\[step\]\(\);/.test(main), true);
+  eq('main.ts: unhandled Ctrl+Z / Y run the toolbar’s undo / redo', /undoKey\(e, keyContext\(document[^\n]*layoutOf\(state\.view, state\.split\)\);\n\s*if \(step\) \{\n\s*e\.preventDefault\(\);\n\s*actions\[step\]\(\);/.test(main), true);
   eq('main.ts: ↶ / ↷ of the editor redraw the Nástěnka', (main.match(/editor\.(undo|redo)\(\);\n\s*redrawBoardAfterStep\(\);/g) ?? []).length, 2);
   eq('main.ts: the scene’s plot line (chips, panel menu) is an undo step', (main.match(/editor\.setMeta\(id, \{ color \}, true\)/g) ?? []).length, 2);
 

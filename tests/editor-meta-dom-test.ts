@@ -56,6 +56,19 @@ ed.setMeta('s1', { color: 'b' });
 ed.undo();
 eq('a change without undoable is no step (nothing left to undo here)', color('s1'), 'b');
 
+// A plot line deleted (not a step): undoing an older step never brings it back to a scene.
+ed.setMeta('s2', { color: 'c' }, true);
+ed.setMeta('s1', { color: 'd' }, true);
+ed.setMeta('s1', { color: '' });
+ed.forgetColor('d');
+ed.setMeta('s2', { color: 'c' });
+ed.undo(); // the step before s1 got „d“
+ed.redo();
+eq('a deleted line: undo / redo never give it back', color('s1'), undefined);
+ed.undo();
+ed.undo();
+eq('a deleted line: older steps still undo the others', [color('s1'), color('s2')], ['b', undefined]);
+
 // Read-only (a viewer): no step is recorded.
 root.contentEditable = 'false';
 ed.setMeta('s1', { color: 'c' }, true);

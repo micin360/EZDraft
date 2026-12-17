@@ -148,6 +148,11 @@ export class ScriptEditor {
     this.meta.set(id, m);
   }
 
+  /** A plot line is gone (deleted): no undo / redo step gives it back to a scene (#195). */
+  forgetColor(lineId: string) {
+    for (const s of [...this.undoStack, ...this.redoStack]) for (const b of s.blocks) if (b.color === lineId) delete b.color;
+  }
+
   setTypeAtCaret(type: ElementType) {
     let c = this.getCaret();
     if (!c && this.lastCaret) {

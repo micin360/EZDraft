@@ -85,5 +85,13 @@ blocks = blocks.filter((b) => b.id !== 's3');
 draw();
 eq('scene gone: no other card gets the focus', document.activeElement?.closest('.card'), null);
 
+// The focus outside the Nástěnka (a field of another panel): a redraw (a collaborator) never takes it.
+const other = document.createElement('input');
+other.dataset.plot = 'c';
+document.body.append(other);
+other.focus();
+draw();
+eq('focus outside the board: kept there', document.activeElement, other);
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

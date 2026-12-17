@@ -213,6 +213,8 @@ const board = new Board($('#board-view'), {
     plot.splice(i, 1);
     // Scenes keep their text; only the (now missing) plot-line colour is dropped.
     for (const b of editor.getBlocks()) if (b.color === id) editor.setMeta(b.id, { color: '' });
+    // Not a step – and no step of the script brings the deleted line back to a scene (#195).
+    editor.forgetColor(id);
     setDirty(true);
     refresh();
     board.render(state.scenes, state.project.plotLines);
@@ -2794,7 +2796,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   // Ctrl+Z / Y no view took (the Nástěnka, the page focused): the toolbar's ↶ / ↷ (#195).
-  const step = e.defaultPrevented || (e.target as HTMLElement).isContentEditable ? null : undoKey(e, keyContext(document, e.target instanceof Element ? e.target : null));
+  const step = e.defaultPrevented || (e.target as HTMLElement).isContentEditable ? null : undoKey(e, keyContext(document, e.target instanceof Element ? e.target : null), layoutOf(state.view, state.split));
   if (step) {
     e.preventDefault();
     actions[step]();
