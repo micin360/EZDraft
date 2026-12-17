@@ -1,4 +1,4 @@
-import { Block, SceneLock } from './types';
+import { Block, PlotLine, SceneLock } from './types';
 import { stripInvisible } from './shorttext';
 
 /**
@@ -142,6 +142,14 @@ export interface SceneInfo {
   synopsis: string;
   color?: string;
   preview: string;
+}
+
+/**
+ * The script's plot line of a scene (its heading's colour holds the line's id; #195). Undefined = none,
+ * or a line that is gone (deleted, or by a collaborator meanwhile).
+ */
+export function scenePlotLine(s: Pick<SceneInfo, 'color'>, lines: readonly PlotLine[]): PlotLine | undefined {
+  return s.color ? lines.find((l) => l.id === s.color) : undefined;
 }
 
 export function getScenes(blocks: Block[], lock?: SceneLock): SceneInfo[] {

@@ -21,6 +21,29 @@
   color: var(--ui-muted);
   font-weight: 700;
 }
+/* The scene's plot line (#195): the dot of the lanes' chips (.ab-lane). */
+.bd-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-family: var(--font-ui);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 45%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bd-line::before {
+  flex: none;
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c);
+}
 .bd-body {
   flex: 1;
   overflow: auto;

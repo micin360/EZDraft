@@ -242,6 +242,18 @@
   font-family: 'Courier Prime', 'Courier New', monospace;
   font-weight: 700;
 }
+/* The scene's plot line (#195): a stripe on the left edge, the words only for screen readers. */
+.strip.has-line {
+  box-shadow: inset 5px 0 0 var(--line);
+}
+.strip-line-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
 .strip-ie,
 .strip-dn {
   font-size: var(--fs-micro);

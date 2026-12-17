@@ -4,7 +4,7 @@
  * note) can be inserted; every day shows its summary (pages in 1/8, screen time, locations, cast).
  */
 import { BannerKind, Project, ShootingDay, StripItem } from './types';
-import type { SceneInfo } from './scenes';
+import { scenePlotLine, type SceneInfo } from './scenes';
 import {
   addBanner,
   addDay,
@@ -388,13 +388,24 @@ export class Stripboard {
     const el = h('div', `strip tone-${stripTone(s.heading)}`);
     el.dataset.id = item ? item.id : s.id;
     el.dataset.scene = s.id;
-    el.dataset.search = [s.label, s.heading, f.location, ...f.cast, s.synopsis].join(' ').toLocaleLowerCase('cs');
-    el.title = [s.heading, s.synopsis || s.preview].filter(Boolean).join('\n') + '\n\nDvojklik = otevřít ve scénáři, pravé tlačítko = další akce';
+    // The scene's plot line (#195): a stripe on the strip's edge, in the tooltip and found by the search.
+    const line = scenePlotLine(s, this.host.project().plotLines);
+    const lineName = line ? line.name || 'Dějová linka' : '';
+    el.dataset.search = [s.label, s.heading, f.location, ...f.cast, s.synopsis, lineName].join(' ').toLocaleLowerCase('cs');
+    el.title = [s.heading, lineName && `Dějová linka: ${lineName}`, s.synopsis || s.preview].filter(Boolean).join('\n') + '\n\nDvojklik = otevřít ve scénáři, pravé tlačítko = další akce';
     const { ie, dn } = stripCodes(s.heading);
     const pages = h('span', 'strip-pages' + (item?.pageCountEighths ? ' manual' : ''), formatEighths(eighths));
     if (item?.pageCountEighths) pages.title = `Ručně nastavená délka (ze scénáře ${formatEighths(f.eighths)})`;
+    const num = h('span', 'strip-num', s.label);
+    if (line) {
+      // A stripe on the strip's left edge (the number keeps its whole column); the words follow the
+      // number for screen readers („12, dějová linka A-linka“).
+      el.classList.add('has-line');
+      el.style.setProperty('--line', line.color);
+      num.append(h('span', 'strip-line-sr', `, dějová linka ${lineName}`));
+    }
     el.append(
-      h('span', 'strip-num', s.label),
+      num,
       h('span', 'strip-ie', ie),
       h('span', 'strip-set', f.location || s.heading),
       h('span', 'strip-dn', dn),
