@@ -34,7 +34,7 @@
   display: none;
 }
 .cf-title {
-  font-size: 15px;
+  font-size: var(--fs-head);
   margin: 0;
   flex: 1;
 }
@@ -68,7 +68,7 @@
   padding: 8px 12px;
   margin: 8px 10px;
   border: 1px dashed var(--ui-border);
-  border-radius: 6px;
+  border-radius: var(--r-2);
 }
 .cf-undo .btn {
   min-height: var(--touch);
@@ -98,7 +98,7 @@
 .cf-item {
   border: 1px solid var(--ui-border);
   border-left: 4px solid var(--conflict);
-  border-radius: 6px;
+  border-radius: var(--r-2);
   padding: 8px 10px;
   background: var(--ui-bg);
 }
@@ -125,7 +125,7 @@
   outline-offset: 2px;
 }
 .cf-kind {
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -136,7 +136,7 @@
 }
 .cf-meta,
 .cf-note {
-  font-size: 12px;
+  font-size: var(--fs-mini);
   color: var(--ui-muted);
   margin: 4px 0 0;
 }
@@ -146,7 +146,7 @@
   gap: 2px;
 }
 .cf-versions dt {
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 700;
   color: var(--ui-muted);
 }
@@ -209,7 +209,7 @@
   gap: 2px;
 }
 .cf-img-k {
-  font-size: 11px;
+  font-size: var(--fs-micro);
   font-weight: 700;
   color: var(--ui-muted);
 }
@@ -254,18 +254,18 @@
   padding: 8px;
   border: 1px dashed var(--ui-border);
   border-radius: var(--r-2);
-  font-size: 12px;
+  font-size: var(--fs-mini);
   color: var(--ui-muted);
 }
 .conflict-status {
   border: 1px solid var(--conflict);
   color: var(--conflict);
   background: transparent;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   padding: 2px 10px;
   min-height: 32px;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-mini);
   cursor: pointer;
 }
 .conflict-status[hidden] {

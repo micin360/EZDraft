@@ -52,7 +52,7 @@ body.hub-open #app {
   min-width: 0;
 }
 .hub-brand strong {
-  font-size: 26px;
+  font-size: var(--fs-display);
   letter-spacing: -0.02em;
 }
 /* Header filter tabs (Všechno / Lokální / Network / Cloud) – centered. */
@@ -86,19 +86,19 @@ body.hub-open #app {
   flex-direction: column;
   gap: 8px;
   padding: 16px;
-  border-radius: 14px;
+  border-radius: var(--r-4);
   background: var(--ui-panel);
   border: 1px solid var(--ui-border);
 }
 .hub-kicker {
-  font-size: 12px;
+  font-size: var(--fs-mini);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--accent);
 }
 .hub-title {
-  font-size: 18px;
+  font-size: var(--fs-title);
   overflow-wrap: anywhere;
 }
 .hub-card > h2,
@@ -113,7 +113,7 @@ body.hub-open #app {
   min-height: var(--ctl-h);
   padding: 0 12px;
   border: 1px solid var(--ui-border);
-  border-radius: 10px;
+  border-radius: var(--r-3);
   background: var(--ui-bg);
   color: inherit;
   font: inherit;
@@ -131,7 +131,7 @@ body.hub-open #app {
   align-content: start;
   padding: 10px;
   min-height: 72px;
-  border-radius: 10px;
+  border-radius: var(--r-3);
   border: 1px solid var(--ui-border);
   background: var(--ui-bg);
   color: inherit;
@@ -183,7 +183,7 @@ body.hub-open #app {
   flex: 1;
 }
 .hub-section h2 {
-  font-size: 15px;
+  font-size: var(--fs-head);
   margin: 22px 0 10px;
 }
 .hub-grid {
@@ -224,10 +224,10 @@ body.hub-open #app {
   width: 44px;
   height: 44px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--r-3);
   background: none;
   color: var(--ui-muted);
-  font-size: 18px;
+  font-size: var(--fs-title);
   cursor: pointer;
 }
 .hub-more:hover {
@@ -367,11 +367,12 @@ body.hub-open #app {
 }
 .hub-badge {
   justify-self: start;
-  padding: 2px 8px;
-  border-radius: 999px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-chip);
   border: 1px solid currentColor;
-  font-size: 12px;
-  font-weight: 700;
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  line-height: 18px;
 }
 .hub-backup .hub-error {
   margin: 0;
@@ -410,12 +411,12 @@ body.hub-open #app {
 .hub-seg-btn {
   min-height: 36px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: var(--r-3);
   border: 1px solid var(--ui-border);
   background: var(--ui-bg);
   color: inherit;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   cursor: pointer;
 }
 @media (pointer: coarse) {

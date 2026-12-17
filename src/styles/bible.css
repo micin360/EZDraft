@@ -42,7 +42,7 @@
   min-height: var(--ctl-h);
   padding: 6px 10px;
   border: 1px solid var(--ui-border);
-  border-radius: 8px;
+  border-radius: var(--r-3);
   background: var(--ui-panel);
   color: inherit;
   font: inherit;
@@ -64,23 +64,35 @@ textarea.bible-input {
   align-items: center;
   margin: 0 12px 10px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--r-3);
   background: var(--accent-weak);
 }
 .bible-suggest-text {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   font-weight: 600;
 }
+/* Chips (#194): one pill for every chip – --chip-h tall (44 px on touch), --fs-mini, --r-chip.
+   A suggestion to add (Bible, breakdown) has a dashed accent frame; an assigned item a hairline. */
 .bible-chip {
-  min-height: 32px;
-  padding: 0 10px;
-  border-radius: 16px;
-  border: 1px dashed var(--accent);
-  background: var(--ui-panel);
-  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--chip-h);
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-chip);
+  border: 1px dashed var(--accent-text);
+  background: var(--bg-panel);
+  color: var(--text-1);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-mini);
+  font-weight: 500;
   cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+@media (hover: hover) {
+  .bible-chip:hover {
+    background: var(--accent-weak);
+  }
 }
 .bible-chip.new {
   border-style: dotted;
@@ -109,7 +121,7 @@ textarea.bible-input {
   min-height: 52px;
   padding: 6px 8px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--r-3);
   background: none;
   color: inherit;
   font: inherit;
@@ -140,7 +152,7 @@ textarea.bible-input {
   background: var(--kind);
   color: var(--on-solid);
   font-weight: 700;
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 .bible-avatar img {
   width: 100%;
@@ -150,7 +162,7 @@ textarea.bible-input {
 .bible-avatar.big {
   width: 72px;
   height: 72px;
-  font-size: 22px;
+  font-size: var(--fs-xl);
 }
 .bible-avatar.small {
   width: 22px;
@@ -170,7 +182,7 @@ textarea.bible-input {
   gap: 14px;
 }
 .bible-kind {
-  font-size: 12px;
+  font-size: var(--fs-mini);
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -181,7 +193,7 @@ textarea.bible-input {
   gap: 4px;
 }
 .bible-field > span {
-  font-size: 12px;
+  font-size: var(--fs-mini);
   color: var(--ui-muted);
 }
 .bible-empty {
@@ -201,7 +213,7 @@ textarea.bible-input {
   width: 112px;
   height: 112px;
   box-sizing: border-box;
-  border-radius: 10px;
+  border-radius: var(--r-3);
   overflow: hidden;
   border: 1px solid var(--ui-border);
   background: var(--ui-panel);
@@ -216,7 +228,7 @@ textarea.bible-input {
   place-items: center;
   color: var(--ui-muted);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   cursor: pointer;
   border-style: dashed;
 }
@@ -277,7 +289,7 @@ textarea.bible-input {
   display: none;
 }
 .bible-save-status {
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--accent);
   font-weight: 700;
 }
@@ -299,11 +311,11 @@ textarea.bible-input {
   min-height: 34px;
   padding: 0 8px;
   border: 1px solid var(--ui-border);
-  border-radius: 8px;
+  border-radius: var(--r-3);
   background: var(--ui-panel);
   color: inherit;
   font-family: 'Courier Prime', 'Courier New', monospace;
-  font-size: 12px;
+  font-size: var(--fs-mini);
   font-weight: 700;
   text-align: left;
   cursor: pointer;
@@ -312,8 +324,8 @@ textarea.bible-input {
   white-space: nowrap;
 }
 .small-btn {
-  min-height: 32px;
+  min-height: var(--ctl-h);
   padding: 0 10px;
-  font-size: 12px;
+  font-size: var(--fs-mini);
 }
 

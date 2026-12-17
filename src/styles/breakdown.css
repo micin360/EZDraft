@@ -15,7 +15,7 @@
   padding: 0 12px 10px;
   border-bottom: 1px solid var(--ui-border);
   font-family: 'Courier Prime', 'Courier New', monospace;
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 .bd-num {
   color: var(--ui-muted);
@@ -31,7 +31,7 @@
 }
 .bd-section h3 {
   margin: 0 0 8px;
-  font-size: 14px;
+  font-size: var(--fs-md);
 }
 .bd-chips,
 .bd-suggest {
@@ -46,30 +46,32 @@
 .bd-chip {
   display: inline-flex;
   align-items: center;
-  border-radius: 16px;
-  background: var(--ui-bg);
-  border: 1px solid var(--ui-border);
+  border-radius: var(--r-chip);
+  background: var(--bg-hover);
+  border: 1px solid var(--border-ctl);
 }
 .bd-chip-open {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  padding: 0 4px 0 6px;
+  gap: var(--sp-1);
+  min-height: var(--chip-h);
+  padding: 0 var(--sp-1) 0 var(--sp-3);
   border: 0;
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-mini);
+  font-weight: 500;
   cursor: pointer;
 }
 .bd-chip-x {
-  min-width: 28px;
-  min-height: 32px;
+  min-width: var(--chip-h);
+  min-height: var(--chip-h);
   border: 0;
+  border-radius: var(--r-chip);
   background: none;
   color: var(--ui-muted);
-  font-size: 16px;
+  font-size: var(--fs-lg);
   cursor: pointer;
 }
 .bd-add {

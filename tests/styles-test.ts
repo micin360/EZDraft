@@ -208,6 +208,33 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   eq('beatboard-1b.css is imported after canvas.css (its z-index / pointer-events win)', index.indexOf('beatboard-1b.css') > index.indexOf('canvas.css'), true);
 }
 
+// ---- shape and type only through tokens (#194): one radius scale (--r-*), one type scale (--fs-*)
+{
+  // The page, print and the call sheet keep their own units; versions.css joins once #184 is merged.
+  const allowFiles = new Set(['tokens.css', 'fonts.css', 'paper.css', 'print.css', 'schedulereport.css', 'versions.css']);
+  // Deliberate exceptions: the initials in the 22 px avatar and the card title of the zoomed-out canvas.
+  const allowSel = new Set(['.bible-avatar.small', ".cv[data-lod='1'] .cv-card-title"]);
+  const radius = (v: string) => v.split(/\s+/).every((p) => /^var\(--r-[a-z0-9-]+\)$/.test(p) || /^(0|50%|[12]px)$/.test(p)) || /^calc\(var\(--r-[a-z0-9-]+\) [+-] [12]px\)$/.test(v);
+  const size = (v: string) => /^var\(--fs-[a-z]+\)( !important)?$/.test(v) || /^(inherit|1em|0\.\d+em|\d+%)$/.test(v) || v.startsWith('max(16px');
+  const badR: string[] = [];
+  const badF: string[] = [];
+  for (const f of styleFiles()) {
+    if (allowFiles.has(f)) continue;
+    for (const r of rules(readStyle(f))) {
+      const sel = r.path[r.path.length - 1];
+      if (allowSel.has(sel) || r.path.some((p) => /@media print/.test(p))) continue;
+      for (const [prop, value] of declMapEntries(r.body)) {
+        if (prop === 'border-radius' && !radius(value)) badR.push(`${f}:${r.line} ${sel} { ${value} }`);
+        if (prop === 'font-size' && !size(value)) badF.push(`${f}:${r.line} ${sel} { ${value} }`);
+      }
+    }
+  }
+  eq('border-radius only from the --r-* scale (or 0, 50 %, a 1–2 px detail)', badR, []);
+  eq('font-size only from the --fs-* scale', badF, []);
+  const t = declMap(lightRoot.body);
+  eq('chips are 24 px with a mouse, the touch size on a coarse pointer', [t.get('--chip-h'), /--chip-h:\s*var\(--touch\)/.test(tokens)], ['24px', true]);
+}
+
 function declMapEntries(body: string): [string, string][] {
   return [...declMap(body)];
 }

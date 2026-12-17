@@ -8,10 +8,10 @@
   background: var(--ui-panel);
   color: var(--ui-text);
   border: 1px solid var(--ui-border);
-  border-radius: 10px;
+  border-radius: var(--r-3);
   box-shadow: var(--sh-2);
   font-family: 'Courier Prime', 'Courier New', monospace;
-  font-size: 14px;
+  font-size: var(--fs-md);
   user-select: none;
   -webkit-user-select: none;
 }
@@ -20,7 +20,7 @@
   display: flex;
   align-items: center;
   padding: 0 10px;
-  border-radius: 6px;
+  border-radius: var(--r-2);
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
