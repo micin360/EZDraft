@@ -457,7 +457,8 @@
 }
 
 /* Inspector extras */
-.bb-area {
+/* .bb-field (canvas.css, later) would make the description a 32 px line: the area wins by specificity. */
+.bb-field.bb-area {
   min-height: 110px;
   padding: 8px 10px;
   resize: vertical;

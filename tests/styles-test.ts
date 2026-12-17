@@ -282,6 +282,14 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   for (const sel of ['.sn-item', '.rev-item', '.thread-item', '.cf-item', '.hub-template', '.stat', '.ab-card'])
     eq(`item card ${sel}`, pick(final(sel), ['background', 'border-radius']), ['var(--bg-app)', 'var(--r-3)']);
   eq('the conflict filter keeps the chip frame on all four sides', [...final('.cf-chip').keys()].filter((p) => p.startsWith('border')), []);
+  // Final check across the windows (#194): touch sizes on a coarse pointer, no colour under text.
+  const coarse = rules(readStyle('layout.css')).filter((r) => r.path[0] === '@media (pointer: coarse)');
+  const touchSel = coarse.filter((r) => /min-height:\s*var\(--ctl-h\)/.test(r.body)).flatMap((r) => r.path[1].split(/,\s*/));
+  for (const sel of ['.legend-del', '.drag-handle', '.reorder-h button', '.card-foot .chip', '.thread-del', '.banner-del'])
+    eq(`touch size on a coarse pointer: ${sel}`, touchSel.includes(sel), true);
+  eq('a colour swatch has a touch-size press area', coarse.some((r) => r.path[1] === '.swatch::after' && /var\(--touch\)/.test(r.body)), true);
+  eq('the active scene keeps normal text (no scene colour under it)', pick(final('.scene-item.active'), ['background', 'color']), ['var(--accent-weak)', undefined]);
+  eq('the inspector description stays a tall area', final('.bb-field.bb-area').get('min-height'), '110px');
   const t = declMap(lightRoot.body);
   eq('chips are 24 px with a mouse, the touch size on a coarse pointer', [t.get('--chip-h'), /--chip-h:\s*var\(--touch\)/.test(tokens)], ['24px', true]);
 }

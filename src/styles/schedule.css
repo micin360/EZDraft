@@ -325,6 +325,11 @@
   color: inherit;
   font: inherit;
 }
+/* The focus ring on the dark banner: white (the accent ring was ~1:1 on the violet banner, #194). */
+#schedule-view .banner-label:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 0;
+}
 .banner-label::placeholder {
   color: rgba(255, 255, 255, 0.6);
 }

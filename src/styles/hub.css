@@ -96,7 +96,7 @@ body.hub-open #app {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 .hub-title {
   font-size: var(--fs-title);

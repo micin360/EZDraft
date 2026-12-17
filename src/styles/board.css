@@ -25,7 +25,7 @@
   background: none;
   color: inherit;
   font: inherit;
-  min-height: 32px;
+  min-height: var(--ctl-h);
 }
 .legend-add {
   /* The same box as a legend item: swatch 16 + gaps + input 9em (+ its padding) + trash 24 + item padding/border. */

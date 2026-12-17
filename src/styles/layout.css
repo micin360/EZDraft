@@ -120,9 +120,24 @@
     min-height: var(--ctl-h);
   }
   .bd-chip-x,
-  .bb-ins-close {
+  .bb-ins-close,
+  .legend-del,
+  .drag-handle,
+  .reorder-h button,
+  .card-foot .chip,
+  .thread-del,
+  .banner-del {
     min-width: var(--ctl-h);
     min-height: var(--ctl-h);
+  }
+  /* A colour swatch stays a 16 px dot; its press area reaches the touch size around it. */
+  .swatch {
+    position: relative;
+  }
+  .swatch::after {
+    content: '';
+    position: absolute;
+    inset: calc((16px - var(--touch)) / 2);
   }
   .sn-filters input,
   .sn-filters select,
