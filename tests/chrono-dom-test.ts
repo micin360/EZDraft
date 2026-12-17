@@ -71,22 +71,22 @@ eq('back on the timeline: still „podle děje“', pressed(), ['false', 'true']
 // ---------------------------------------------------------------- keys
 board['select']({ kind: 'beat', id: A.id });
 await settle();
-key(host, 'ArrowLeft');
+key(host, 'ArrowLeft', { altKey: true });
 await settle();
 eq('← on the first card before any chronology: nothing made, nothing saved (G4 B1)', [d().canvas.chrono, changes], [{}, 0]);
 board['select']({ kind: 'beat', id: B.id });
 await settle();
-key(host, 'ArrowLeft');
+key(host, 'ArrowLeft', { altKey: true });
 await settle();
 eq('← : the card happens one place earlier, every card keyed, saved, told', [order(), Object.keys(d().canvas.chrono!).length, changes, live()], [['B', 'A', 'N'], 3, 1, 'V ději: 1. z 3']);
 eq('← : the time in the script stays', d().beats.find((x) => x.id === B.id)!.start, 10);
 eq('B told after A but happening before: ↶ with words, A unmarked', [card(B.id).querySelector('.tl-jump')?.textContent, card(B.id).querySelector('.tl-jump')?.getAttribute('aria-label'), card(B.id).classList.contains('jump'), !!card(A.id).querySelector('.tl-jump')], ['↶', 'návrat do minulosti (flashback)', true, false]);
 eq('the tooltip: the place in the story and in the script', card(B.id).title.split('\n')[0], 'V ději 1. · ve scénáři 2. · návrat do minulosti (flashback)');
 eq('a chronology: the clear button is there', bar.querySelector<HTMLElement>('.bb-chrono-clear')?.hidden, false);
-key(host, 'ArrowLeft');
+key(host, 'ArrowLeft', { altKey: true });
 await settle();
 eq('← at the start: nothing, nothing saved', [order(), changes], [['B', 'A', 'N'], 1]);
-key(host, 'ArrowUp');
+key(host, 'ArrowUp', { altKey: true });
 await settle();
 eq('↑ on the timeline: still the lane (as in the script order)', [d().beats.find((x) => x.id === B.id)!.laneId, order()], ['lane1', ['B', 'A', 'N']]);
 
@@ -166,10 +166,10 @@ eq('acts „podle děje“: one list, numbered, with the act', [!!list(), [...li
 list()!.querySelector<HTMLElement>(`.ab-card[data-id="${N.id}"]`)!.click();
 await settle();
 eq('acts: a click on a card selects it and gives the board the focus', [board['sel']?.id, document.activeElement === host], [N.id, true]);
-key(host, 'ArrowUp');
+key(host, 'ArrowUp', { altKey: true });
 await settle();
 eq('acts: ↑ moves in the story', order(), ['A', 'N', 'B']);
-key(host, 'ArrowRight');
+key(host, 'ArrowRight', { altKey: true });
 await settle();
 eq('acts: → does nothing here (the time is not shown)', [order(), d().beats.find((x) => x.id === N.id)!.start], [['A', 'N', 'B'], 20]);
 board['laneFilter'] = 'lane2';
@@ -179,10 +179,10 @@ eq('acts: the lane filter hides cards, the numbers stay those of the whole story
 board['laneFilter'] = 'lane1';
 board['select']({ kind: 'beat', id: A.id });
 await settle();
-key(host, 'ArrowDown');
+key(host, 'ArrowDown', { altKey: true });
 await settle();
 eq('acts with a filter: ↓ goes past the next SHOWN card (B), not just the hidden N', order(), ['N', 'B', 'A']);
-key(host, 'ArrowUp');
+key(host, 'ArrowUp', { altKey: true });
 await settle();
 eq('acts with a filter: ↑ back before B', order(), ['N', 'A', 'B']);
 // A drop in the list (multisort's onDrop): index 0 of the shown cards without B ([A]) -> right before A (after the hidden N).
@@ -203,7 +203,7 @@ board.setCanvasLock({ text: 'Plátno čeká na sdílený stav.' });
 await settle();
 board['select']({ kind: 'beat', id: B.id });
 await settle();
-key(host, 'ArrowLeft');
+key(host, 'ArrowLeft', { altKey: true });
 await settle();
 eq('locked: ← writes nothing, said', [JSON.stringify(d().canvas.chrono), changes, /zamčené/.test(notice()!)], [before, c1, true]);
 eq('locked: the label field disabled, the reason in the inspector', [ins().querySelector<HTMLInputElement>('.bb-chrono-label')!.disabled, /zamčené/.test(ins().textContent!)], [true, true]);
@@ -249,7 +249,7 @@ eq('locked during a drag that wrote nothing: the earlier steps untouched', JSON.
 board.setCanvasLock(null);
 board.setReadOnly(true);
 await settle();
-key(host, 'ArrowLeft');
+key(host, 'ArrowLeft', { altKey: true });
 await settle();
 eq('read-only: no ↑ ↓, the label disabled, keys write nothing', [!!ins().querySelector('.bb-chrono-up'), ins().querySelector<HTMLInputElement>('.bb-chrono-label')!.disabled, JSON.stringify(d().canvas.chrono), changes], [false, true, before, c1]);
 eq('read-only: no clear button', !!bar.querySelector('.bb-chrono-clear'), false);
