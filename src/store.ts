@@ -448,6 +448,11 @@ const damagedSeen = new Map<string, string>();
 /** Damaged versions the user was told about (once each). */
 const damagedTold = new Set<string>();
 /**
+ * Drive projects (`uid:fileId`) refused in this session as larger than 200 MB (#218, D-131): their unsent
+ * changes are offered in the Hub (open, download, discard – kept among the discarded ones as for #78).
+ */
+const largeSeen = new Set<string>();
+/**
  * Lasting Drive refusals the user was told about (#185): a full Drive once per account (`uid:full`),
  * the others once per file and kind (`uid:fileId:code`) – until a delivery goes through again.
  */
@@ -483,10 +488,12 @@ async function readRemote(fileId: string, version: string, io: DriveIO, a: Drive
   return remote;
 }
 
-/** What `discardDamaged` may drop: exactly the items and device copy shown (#78). */
-export type UnsentToken = { uid: string; fileId: string; seqs: number[]; copy: { at: number; hash: string } | null };
-/** A Drive project's changes that can't be sent because its file on Drive is damaged (#78). */
-export type UnsentDamaged = { fileId: string; title: string; at: number; count: number; content: string; token: UnsentToken; /** Shared live: its changes are in the shared copy too. */ shared: boolean };
+/** Why a Drive project's changes can't be sent: its file on Drive is damaged (#78), or the project is larger than 200 MB (#218). */
+export type UnsentWhy = 'damaged' | 'large';
+/** What `discardDamaged` may drop: exactly the items and device copy shown (#78), and why they wait. */
+export type UnsentToken = { uid: string; fileId: string; seqs: number[]; copy: { at: number; hash: string } | null; why: UnsentWhy };
+/** A Drive project's changes that can't be sent: its file on Drive is damaged (#78) or it is too large (#218). */
+export type UnsentDamaged = { fileId: string; title: string; at: number; count: number; content: string; token: UnsentToken; why: UnsentWhy; /** Shared live: its changes are in the shared copy too. */ shared: boolean };
 /**
  * discarded; changed = something new since shown (nothing dropped); repaired = the file on Drive is
  * readable again (delivered as usual); elsewhere = another window edits the project; busy = being
@@ -2924,6 +2931,7 @@ export class ProjectStore {
       () => {
         refusalTold.delete(`${a.uid}:full`);
         for (const k of [...refusalTold]) if (k.startsWith(`${a.uid}:${fileId}:`)) refusalTold.delete(k);
+        largeSeen.delete(`${a.uid}:${fileId}`);
       },
       (e) => {
         // Drive keeps refusing (#185: full, the file gone, no permission, a limit on items): a lasting
@@ -2933,6 +2941,10 @@ export class ProjectStore {
         // account's file – it waits for its account (D-080), never a lasting refusal (#185 follow-up).
         if (currentAccount() !== a.uid) throw new NotReady('Přihlášený účet se změnil – odešle se pod původním účtem.');
         const r = driveRefusal(e);
+        // Too large (#218): its changes are offered in the Hub; another reason that holds (another refusal, a
+        // damaged file, a newer app's version) = no longer (it says its own). A passing failure says nothing.
+        if (r?.code === 'drive-large') largeSeen.add(`${a.uid}:${fileId}`);
+        else if (r || e instanceof DriveDamaged || e instanceof DriveNewer) largeSeen.delete(`${a.uid}:${fileId}`);
         if (r) {
           const k = toldKey(a.uid, fileId, r);
           if (shown && this.loc.kind === 'drive' && this.loc.fileId === fileId && !refusalTold.has(k)) {
@@ -3001,19 +3013,31 @@ export class ProjectStore {
 
   // ------------------------------------------------------------------ unsent changes of a damaged Drive file (#78)
 
-  /** Drive projects of the signed-in account whose changes wait because the file on Drive is damaged. */
+  /**
+   * Drive projects of the signed-in account whose changes wait because the file on Drive is damaged (#78)
+   * or the project is larger than 200 MB (#218); a damaged file is said first.
+   */
   async unsentDamaged(): Promise<UnsentDamaged[]> {
     const uid = currentAccount();
     if (!uid) return [];
     const out: UnsentDamaged[] = [];
-    for (const k of damagedSeen.keys()) {
+    const whys = new Map<string, UnsentWhy>();
+    for (const k of largeSeen) whys.set(k, 'large');
+    for (const k of damagedSeen.keys()) whys.set(k, 'damaged');
+    for (const [k, why] of whys) {
       if (!k.startsWith(`${uid}:`)) continue;
       const fileId = k.slice(uid.length + 1);
       try {
         const a = await dropAcc(fileId, uid);
         const u = await db.transaction('r', db.docs, db.sync_queue, () => unsentOf(fileId, a));
         if (!u) continue;
-        out.push({ fileId, title: titleOf(u.content, 'Projekt z Google Disku'), at: u.at, count: u.seqs.length, content: u.content, token: { uid, fileId, seqs: u.seqs, copy: u.copy }, shared: !!tryParse(u.content)?.share });
+        // A project near or above the cap (#218) is not parsed for its card (the Hub is the start screen –
+        // two parses of 200 MB could exhaust the memory): its name on Drive, sharing looked for in the text.
+        const big = u.content.length * 3 > DRIVE_NEAR_MAX;
+        const p = big ? null : tryParse(u.content);
+        const title = big ? driveNames.get(fileId)?.name || 'Projekt z Google Disku' : p?.meta?.title || 'Projekt z Google Disku';
+        const shared = big ? /"share"\s*:\s*\{/.test(u.content) : !!p?.share;
+        out.push({ fileId, title, at: u.at, count: u.seqs.length, content: u.content, token: { uid, fileId, seqs: u.seqs, copy: u.copy, why }, why, shared });
       } catch {
         /* storage unreadable: not offered */
       }
@@ -3089,10 +3113,48 @@ export class ProjectStore {
     return !ok;
   }
 
+  /**
+   * Still too large to send (#218, checked now, online): this device's newest unsent content above the cap,
+   * or the file on Drive above it (its size read with the version). False = sendable again (delivered as
+   * usual). Throws offline; DriveGone when the file is gone.
+   */
+  async stillTooLarge(fileId: string, content: string): Promise<boolean> {
+    if (content.length * 3 > DRIVE_READ_MAX && utf8Bytes(content) > DRIVE_READ_MAX) return true;
+    try {
+      await this.driveIO.version(fileId);
+    } catch (e) {
+      if (e instanceof DriveTooLarge) return true;
+      throw e instanceof DriveError && e.status === 404 ? new DriveGone() : e;
+    }
+    const uid = currentAccount();
+    if (uid) largeSeen.delete(`${uid}:${fileId}`);
+    this.queue.flushSoon();
+    return false;
+  }
+
+  /**
+   * Still unsendable for the reason shown (checked now): false = sendable again (repaired). Too large: on
+   * what is unsent now (not what was shown – it may have been made smaller since); nothing unsent = false
+   * (sent meanwhile – the open project is not detached for nothing).
+   */
+  async stillUnsendable(u: { fileId: string; why: UnsentWhy }): Promise<boolean> {
+    if (u.why !== 'large') return this.stillDamaged(u.fileId);
+    const uid = currentAccount();
+    if (!uid) return true;
+    const now = await dropAcc(u.fileId, uid).then((a) => db.transaction('r', db.docs, db.sync_queue, () => unsentOf(u.fileId, a)));
+    return now ? this.stillTooLarge(u.fileId, now.content) : false;
+  }
+
   private async dropUnsent(t: UnsentToken): Promise<DiscardResult> {
     const { uid, fileId } = t;
+    if (t.why === 'large') {
+      // Still too large (checked now, on what is unsent now): made small enough meanwhile = sent as usual.
+      const now = await dropAcc(fileId, uid).then((a) => db.transaction('r', db.docs, db.sync_queue, () => unsentOf(fileId, a)));
+      if (!now) return 'changed';
+      if (!(await this.stillTooLarge(fileId, now.content))) return 'repaired';
+    }
     // Still damaged on Drive (checked now): a file restored meanwhile is delivered as usual instead.
-    if (!(await this.stillDamaged(fileId))) return 'repaired';
+    else if (!(await this.stillDamaged(fileId))) return 'repaired';
     if (currentAccount() !== uid) return 'account';
     const a = await dropAcc(fileId, uid);
     let res = 'changed' as DiscardResult;
@@ -3118,7 +3180,10 @@ export class ProjectStore {
     // Kept only in this device now: the browser asked not to evict it (#115).
     if (res === 'discarded') requestPersistence();
     // The queue's state of the target (refusal, back-off) forgotten here; other windows on their next pass.
-    if (res === 'discarded') await this.queue.discard('drive-save', fileId, () => false);
+    if (res === 'discarded') {
+      largeSeen.delete(`${uid}:${fileId}`);
+      await this.queue.discard('drive-save', fileId, () => false);
+    }
     return res;
   }
 
