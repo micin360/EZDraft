@@ -66,7 +66,7 @@ import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion,
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
-import { sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
+import { beatRelated, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
@@ -2481,9 +2481,11 @@ async function revealIn(t: RevealTarget, place: View) {
   const gone =
     t.kind === 'scene' ? !state.scenes.some((s) => s.id === t.id)
     : t.kind === 'beat' ? !state.project.beatBoard.beats.some((b) => b.id === t.id)
+    : t.kind === 'day' ? !state.project.schedule.days.some((d) => d.id === t.id)
     : !state.project.bible.entities.some((e) => e.id === t.id);
   if (gone) {
-    void notify(t.kind === 'scene' ? 'Tato scéna už ve scénáři není.' : t.kind === 'beat' ? 'Tato kartička už na Beat Boardu není.' : 'Tato položka už v Bibli není.');
+    const what: Record<RevealTarget['kind'], string> = { scene: 'Tato scéna už ve scénáři není.', beat: 'Tato kartička už na Beat Boardu není.', day: 'Tento natáčecí den už v plánu není.', entity: 'Tato položka už v Bibli není.' };
+    void notify(what[t.kind]);
     return;
   }
   if (!(await mayLeave(state.view, place, bibleView))) return;
@@ -2495,7 +2497,7 @@ async function revealIn(t: RevealTarget, place: View) {
     requestAnimationFrame(() => board.revealScene(t.id));
   } else if (place === 'schedule') {
     if (state.view !== 'schedule') showView('schedule');
-    requestAnimationFrame(() => stripboard.revealScene(t.id));
+    requestAnimationFrame(() => (t.kind === 'day' ? stripboard.revealDays([t.id, ...(t.more ?? [])]) : stripboard.revealScene(t.id)));
   } else if (place === 'beats') {
     if (state.view !== 'beats') showView('beats');
     if (t.kind === 'scene') beatBoard.showScene(t.id);
@@ -2507,10 +2509,18 @@ async function revealIn(t: RevealTarget, place: View) {
 }
 setRevealer((t, place) => void revealIn(t, place));
 // A scene's menus also lead to its cards and Bible entries (#193).
+// A card's: the Bible entries of its scenes (#193).
 setRelated((t) => {
-  if (t.kind !== 'scene') return [];
-  const s = state.scenes.find((x) => x.id === t.id);
-  return s ? sceneRelated(state.project.beatBoard, state.project.bible, s) : [];
+  const p = state.project;
+  if (t.kind === 'scene') {
+    const s = state.scenes.find((x) => x.id === t.id);
+    return s ? sceneRelated(p.beatBoard, p.bible, s) : [];
+  }
+  if (t.kind === 'beat') {
+    const b = p.beatBoard.beats.find((x) => x.id === t.id);
+    return b ? beatRelated(p.beatBoard, p.bible, state.scenes, b) : [];
+  }
+  return [];
 });
 
 /** The scene panel as remembered for the workspace on this device (D-088). */

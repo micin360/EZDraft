@@ -15,7 +15,8 @@ import { workspaceLabel } from './workspaces';
 import type { BeatBoardData, BibleKind, ProjectBible } from './types';
 import type { SceneInfo } from './scenes';
 import { detectInScene, linksOfScene } from './bible';
-import { beatsOfScene } from './beatscenes';
+import { beatsOfScene, scenesOfBeat } from './beatscenes';
+import type { Beat } from './types';
 
 export type RevealTarget =
   /** A scene of the script (SceneInfo.id = the id of its heading block). */
@@ -23,7 +24,9 @@ export type RevealTarget =
   /** A Beat Board card. */
   | { kind: 'beat'; id: string }
   /** A Project Bible entry. */
-  | { kind: 'entity'; id: string };
+  | { kind: 'entity'; id: string }
+  /** A shooting day; `more` = further days highlighted with it (e.g. all days of a budget line). */
+  | { kind: 'day'; id: string; more?: readonly string[] };
 
 export type RevealKind = RevealTarget['kind'];
 
@@ -32,6 +35,7 @@ export const PLACES: Record<RevealKind, readonly WorkspaceId[]> = {
   scene: ['editor', 'board', 'beats', 'schedule'],
   beat: ['beats'],
   entity: ['bible'],
+  day: ['schedule'],
 };
 
 /** Menu text of a place ("Scénář" reads better than the switcher's "Editor" here). */
@@ -79,7 +83,12 @@ export function revealItems(t: RevealTarget, skip: Skip = null): MenuItem[] {
  */
 export function revealMenu(t: RevealTarget, skip: Skip = null): MenuItem[] {
   const sub = revealItems(t, skip);
-  const out: MenuItem[] = sub.length ? [{ label: 'Ukázat v', submenu: sub }] : [];
+  return [...(sub.length ? [{ label: 'Ukázat v', submenu: sub }] : []), ...relatedMenu(t)];
+}
+
+/** The things related to the target as submenus, one per group (none when nothing is related). */
+export function relatedMenu(t: RevealTarget): MenuItem[] {
+  const out: MenuItem[] = [];
   for (const g of related ? related(t) : []) {
     if (!g.items.length) continue;
     out.push({ label: g.label, submenu: g.items.map((i): MenuItem => ({ label: i.label, action: () => reveal(i.target, i.place) })) });
@@ -171,4 +180,23 @@ export function showFound(el: HTMLElement): void {
   if (el.tabIndex < 0 && !el.hasAttribute('tabindex')) el.tabIndex = -1;
   el.focus({ preventScroll: true });
   flash(el);
+}
+
+/**
+ * What a card is connected to beyond its scenes: the Bible entries of all its scenes (in the order of
+ * its scenes, each entry once, at most RELATED_MAX). Its scenes themselves are in the inspector.
+ */
+export function beatRelated(board: BeatBoardData, bible: ProjectBible, scenes: readonly SceneInfo[], beat: Beat): RelatedGroup[] {
+  const seen = new Set<string>();
+  const items: RelatedGroup['items'] = [];
+  for (const id of scenesOfBeat(board, beat)) {
+    const s = scenes.find((x) => x.id === id);
+    if (!s) continue;
+    for (const i of sceneRelated(board, bible, s)[1].items) {
+      if (seen.has(i.target.id)) continue;
+      seen.add(i.target.id);
+      items.push(i);
+    }
+  }
+  return [{ label: 'V Bibli', items: items.slice(0, RELATED_MAX) }];
 }
