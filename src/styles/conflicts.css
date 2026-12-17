@@ -50,7 +50,6 @@
 }
 .cf-chip {
   min-height: var(--touch);
-  border-left: 1px solid var(--ui-border);
 }
 .cf-filters {
   flex-wrap: wrap;
@@ -73,10 +72,13 @@
 .cf-undo .btn {
   min-height: var(--touch);
 }
+/* Pressed like every toggle (weak fill, strong frame and text) in the conflict colour – white on the
+   solid violet was under 4.5:1 in the dark theme (#194). */
 .cf-chip[aria-pressed='true'] {
-  background: var(--conflict);
+  background: var(--conflict-weak);
   border-color: var(--conflict);
-  color: var(--on-solid);
+  box-shadow: inset 0 0 0 1px var(--conflict);
+  color: var(--conflict-ink);
 }
 .cf-live {
   position: absolute;

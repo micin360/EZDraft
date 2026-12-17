@@ -303,7 +303,7 @@
   border-radius: var(--r-1);
   background: var(--ui-panel);
   color: var(--ui-muted);
-  font: 600 11px 'Courier Prime', 'Courier New', monospace;
+  font: 600 var(--fs-micro) 'Courier Prime', 'Courier New', monospace;
   text-align: left;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -447,7 +447,7 @@
   white-space: nowrap;
   padding: 0 5px;
   border-radius: var(--r-1);
-  font: 700 11px 'Courier Prime', 'Courier New', monospace;
+  font: 700 var(--fs-micro) 'Courier Prime', 'Courier New', monospace;
   background: var(--accent-weak);
   color: var(--accent);
 }

@@ -177,7 +177,7 @@
   margin-top: 8px;
 }
 .sn-actions .btn {
-  min-height: 32px;
+  min-height: var(--ctl-h); /* 44 px on touch (D-089) */
   min-width: 0;
   padding: 0 8px;
   font-size: var(--fs-mini);

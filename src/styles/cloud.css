@@ -99,7 +99,7 @@
   padding: 1px 5px;
   border-radius: var(--r-1) var(--r-1) var(--r-1) 0;
   color: var(--on-solid);
-  font: 600 10px/1.4 system-ui, sans-serif;
+  font: 600 var(--fs-micro)/1.4 var(--font-ui);
   white-space: nowrap;
 }
 .cloud-dialog {

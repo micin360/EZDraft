@@ -238,7 +238,7 @@
   border-radius: var(--r-chip);
   font-size: var(--fs-micro);
   font-weight: 600;
-  line-height: 16px;
+  line-height: 18px;
   background: var(--accent-weak);
   color: var(--accent-text); /* --accent on --accent-weak is under 4.5:1 in the dark theme */
 }
