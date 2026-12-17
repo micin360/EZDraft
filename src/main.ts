@@ -66,6 +66,7 @@ import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/proje
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
 import { setRevealer, type RevealTarget } from './navigate';
+import { findByName } from './bible';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -2524,6 +2525,7 @@ const statsDialog = new StatsDialog($<HTMLDialogElement>('#dlg-stats'), {
       void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
     }
   },
+  entity: (kind, name) => findByName(state.project.bible, kind, name)?.id ?? null,
 });
 function openStatsDialog() {
   statsDialog.open();

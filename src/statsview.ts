@@ -6,12 +6,16 @@ import { formatRuntime } from './paginate';
 import { formatEighths } from './schedule';
 import { percent, placeCount, statsCsv, type ScriptStats } from './scriptstats';
 import { stripInvisible } from './shorttext';
+import { reveal, type RevealTarget } from './navigate';
+import type { WorkspaceId } from './workspaces';
 
 export interface StatsHost {
   /** Fresh numbers of the open script. */
   data(): { stats: ScriptStats; title: string };
   /** Saves / downloads the CSV. */
   save(name: string, text: string): Promise<void>;
+  /** The Bible entry of a character / place named in the script (null = not in the Bible). */
+  entity?(kind: 'character' | 'location', name: string): string | null;
 }
 
 /** Rows drawn per table (the CSV has all). */
@@ -35,6 +39,15 @@ interface Col<T> {
   num?: boolean;
   /** A bar under the value (share of the largest). */
   bar?: boolean;
+  /** The value as a link to where the row's thing is (#193); null = plain text for this row. */
+  go?(r: T): Go | null;
+}
+
+/** Where a value of the table leads: the target and the window, with its accessible name. */
+interface Go {
+  target: RevealTarget;
+  place: WorkspaceId;
+  label: string;
 }
 
 interface Sort {
@@ -79,6 +92,18 @@ export class StatsDialog {
     });
   }
 
+  /** A value leading elsewhere (#193): the dialog closes and the window shows it. */
+  private link(text: string, go: Go): HTMLButtonElement {
+    const b = h('button', 'stats-link', text);
+    b.type = 'button';
+    b.title = go.label;
+    b.addEventListener('click', () => {
+      this.dlg.close();
+      reveal(go.target, go.place);
+    });
+    return b;
+  }
+
   open() {
     const d = this.host.data();
     this.stats = d.stats;
@@ -118,7 +143,7 @@ export class StatsDialog {
         return this.table(
           s.characters,
           [
-            { label: 'Postava', key: (r) => r.name, text: (r) => r.name },
+            { label: 'Postava', key: (r) => r.name, text: (r) => r.name, go: (r) => this.bibleGo('character', r.name) },
             { label: 'Replik', key: (r) => r.cues, text: (r) => nf(r.cues), num: true, bar: true },
             { label: 'Slov', key: (r) => r.words, text: (r) => nf(r.words), num: true },
             { label: 'Scén', key: (r) => r.scenes, text: (r) => nf(r.scenes), num: true },
@@ -133,7 +158,7 @@ export class StatsDialog {
         return this.table(
           s.locations,
           [
-            { label: 'Místo', key: (r) => r.name, text: (r) => r.name },
+            { label: 'Místo', key: (r) => r.name, text: (r) => r.name, go: (r) => this.bibleGo('location', r.name) },
             { label: 'Scén', key: (r) => r.scenes, text: (r) => nf(r.scenes), num: true },
             { label: 'Délka', key: (r) => r.eighths, text: (r) => len(r.eighths), num: true, bar: true },
             { label: 'INT/EXT', key: (r) => r.settings.join(', '), text: (r) => r.settings.join(', ') },
@@ -159,7 +184,7 @@ export class StatsDialog {
           s.sceneRows,
           [
             { label: 'Číslo', key: (r) => order.get(r) ?? 0, text: (r) => r.label },
-            { label: 'Záhlaví', key: (r) => r.heading, text: (r) => r.heading },
+            { label: 'Záhlaví', key: (r) => r.heading, text: (r) => r.heading, go: (r) => ({ target: { kind: 'scene', id: r.id }, place: 'editor', label: 'Otevřít ve scénáři' }) },
             { label: 'Délka', key: (r) => r.eighths, text: (r) => len(r.eighths), num: true, bar: true },
             { label: 'Slov', key: (r) => r.words, text: (r) => nf(r.words), num: true },
             { label: 'Dialog', key: (r) => r.dialogue, text: (r) => percent(r.dialogue), num: true },
@@ -170,6 +195,11 @@ export class StatsDialog {
         );
       }
     }
+  }
+
+  private bibleGo(kind: 'character' | 'location', name: string): Go | null {
+    const id = this.host.entity?.(kind, name);
+    return id ? { target: { kind: 'entity', id }, place: 'bible', label: 'Otevřít v Bibli' } : null;
   }
 
   private overview(s: ScriptStats): HTMLElement {
@@ -247,7 +277,9 @@ export class StatsDialog {
           bar.style.width = `${(Number(col.key(r)) / max) * 100}%`;
           td.append(bar);
         }
-        td.append(document.createTextNode(col.text(r)));
+        const go = col.go?.(r);
+        if (go) td.append(this.link(col.text(r), go));
+        else td.append(document.createTextNode(col.text(r)));
         tr.append(td);
       }
       body.append(tr);
