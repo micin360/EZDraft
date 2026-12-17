@@ -113,14 +113,16 @@ board['renderMain']();
 await settle();
 eq('a card gets the character\'s scene: no longer dimmed', [chip(), dimmed('.tl-beat')], ['Zvýrazněno: postava JANA (2 z 3 kartiček)', [B.id]]);
 
-// The count is of the cards the user sees: the lane filter (Akty, Plátno) hides N – said, also to a reader.
+// The count is of the cards the user sees: the lane filter hides N – said, also to a reader.
 board['laneFilter'] = 'lane1';
 board['setMode']('acts');
 await settle();
 eq('lane filter: counted from the shown cards, the hidden lit ones told', [chip(), bar.querySelector('.bb-hl-short')?.textContent], ['Zvýrazněno: postava JANA (1 z 2 kartiček) (další 1 skrytá filtrem linek)', 'JANA (1/2 +1 skryté)']);
 board['setMode']('timeline');
 await settle();
-eq('lane filter: the timeline shows every lane – no note there', chip(), 'Zvýrazněno: postava JANA (2 z 3 kartiček)');
+// The filter holds on the timeline too (#195): its rows of other lanes are hidden, counted the same.
+eq('lane filter on the timeline: counted from the shown cards', chip(), 'Zvýrazněno: postava JANA (1 z 2 kartiček) (další 1 skrytá filtrem linek)');
+eq('lane filter on the timeline: only the shown lane has a row', [...host.querySelectorAll<HTMLElement>('.tl-lane')].map((r) => r.dataset.lane), ['lane1']);
 board['laneFilter'] = '';
 board['renderMain']();
 await settle();

@@ -85,6 +85,8 @@ export interface BoardHost {
   /** The only delete path (asks when needed). */
   deleteBeats(ids: string[]): void;
   setTypes(ids: string[], t: CardType): void;
+  /** „Linka ▸“ – the cards' lane, the same submenu in every view (#195). */
+  laneMenu(ids: string[]): MenuItem;
   /** Lane for a new card (same rule as "+ Beat"). */
   laneForNew(): string;
   laneVisible(laneId: string): boolean;
@@ -1468,6 +1470,8 @@ export class CanvasView {
         items.push({ label: `${all ? '✓ ' : ''}${CARD_TYPE_LABELS[t]}`, hint: String(i + 1), disabled: frozen, action: () => this.host.setTypes(ids, t) });
       }
       items.push({ separator: true, label: '' });
+      // The lane is a card's text-like property: not locked with the positions (like the inspector).
+      items.push(this.host.laneMenu(ids));
       if (ids.length === 1) items.push({ label: 'Upravit v inspektoru', hint: 'Enter', action: () => this.host.focusInspector() });
       if (ids.length === 1) {
         // Causal links (D-111); in the inspector also by the keyboard.
