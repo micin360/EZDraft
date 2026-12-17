@@ -3,7 +3,7 @@ import { applyIcons, setIcon } from './icons';
 import { initTheme } from './theme';
 import { getSetting, setSetting, type SettingKey } from './settings';
 import { attachPinch } from './contentzoom';
-import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
+import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
@@ -157,6 +157,14 @@ const sidebar = new Sidebar($('#sidebar'), {
     showView('beats');
     beatBoard.revealBeat(id);
   },
+  // The scene's plot line from the panel of scenes (#195): the same write as the Nástěnka's chips.
+  plotLine: (id, color) => {
+    if (refused()) return;
+    editor.setMeta(id, { color }, 'step');
+    setDirty(true);
+    refresh();
+    if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+  },
 });
 
 const board = new Board($('#board-view'), {
@@ -206,6 +214,8 @@ const board = new Board($('#board-view'), {
     plot.splice(i, 1);
     // Scenes keep their text; only the (now missing) plot-line colour is dropped.
     for (const b of editor.getBlocks()) if (b.color === id) editor.setMeta(b.id, { color: '' });
+    // Not a step – and no step of the script brings the deleted line back to a scene (#195).
+    editor.forgetColor(id);
     setDirty(true);
     refresh();
     board.render(state.scenes, state.project.plotLines);
@@ -2817,6 +2827,13 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {
     e.preventDefault();
     void cmdRename();
+    return;
+  }
+  // Ctrl+Z / Y no view took (the Nástěnka, the page focused): the toolbar's ↶ / ↷ (#195).
+  const step = e.defaultPrevented || (e.target as HTMLElement).isContentEditable ? null : undoKey(e, keyContext(document, e.target instanceof Element ? e.target : null), layoutOf(state.view, state.split));
+  if (step) {
+    e.preventDefault();
+    actions[step]();
     return;
   }
   const mod = (e.ctrlKey || e.metaKey) && !e.altKey;

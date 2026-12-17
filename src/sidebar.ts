@@ -1,7 +1,7 @@
 import { SceneInfo } from './scenes';
 import { PlotLine } from './types';
 import { enableSortable, isSorting } from './sortable';
-import { showContextMenu } from './contextmenu';
+import { MenuItem, showContextMenu } from './contextmenu';
 import { revealMenu } from './navigate';
 import { isWorkspaceId } from './workspaces';
 
@@ -16,6 +16,8 @@ export interface SidebarEvents {
   beatsOf?(sceneId: string): { id: string; title: string }[];
   /** Opens a card on the Beat Board. */
   openBeat?(beatId: string): void;
+  /** Sets the scene's plot line (undefined = none) – the same as its chips on the Nástěnka (#195). */
+  plotLine?(sceneId: string, lineId: string | undefined): void;
 }
 
 export class Sidebar {
@@ -115,12 +117,23 @@ export class Sidebar {
   }
 
   private openMenu(s: SceneInfo, x: number, y: number) {
-    showContextMenu(x, y, [
-      { label: 'Přejít na scénu', action: () => this.ev.select(s.id) },
-      ...revealMenu({ kind: 'scene', id: s.id }, ['editor', currentView()]),
-      { separator: true, label: '' },
-      { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.index) },
-    ]);
+    const items: MenuItem[] = [{ label: 'Přejít na scénu', action: () => this.ev.select(s.id) }, ...revealMenu({ kind: 'scene', id: s.id }, ['editor', currentView()])];
+    // The scene's plot line where the Nástěnka isn't shown (Editor, Beat Board; #195). A line that is
+    // gone counts as none.
+    const set = this.ev.plotLine;
+    if (set && this.plot.length) {
+      const cur = this.plot.some((p) => p.id === s.color) ? s.color : undefined;
+      items.push({
+        label: 'Dějová linka',
+        submenu: [
+          ...this.plot.map((p): MenuItem => ({ label: `${p.id === cur ? '✓ ' : ''}${p.name || 'Dějová linka'}`, action: () => p.id !== cur && set(s.id, p.id) })),
+          { separator: true, label: '' },
+          { label: `${cur ? '' : '✓ '}Bez linky`, action: () => cur && set(s.id, undefined) },
+        ],
+      });
+    }
+    items.push({ separator: true, label: '' }, { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.index) });
+    showContextMenu(x, y, items);
   }
 
   update(scenes: SceneInfo[], plot: PlotLine[], activeIndex: number) {

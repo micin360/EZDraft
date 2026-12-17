@@ -20,6 +20,7 @@ import {
   sidebarOnScreen,
   TOOLS,
   toolState,
+  undoKey,
   workspaceForKey,
   workspaceLabel,
   workspaceSwitcher,
@@ -72,6 +73,22 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     'script', 'script', 'script', 'script', 'script', 'schedule', 'budget', 'script',
   ]);
   const k = (code: string, m: Partial<KeyLike> = {}): KeyLike => ({ code, altKey: false, ctrlKey: true, metaKey: false, shiftKey: false, ...m });
+  // Ctrl+Z / Y no view took (#195): the toolbar's ↶ / ↷; never in a field, the hub, a dialog / menu, with Alt / AltGr.
+  eq(
+    'undo keys: Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, ⌘+Z; other keys and Alt not',
+    [k('KeyZ'), k('KeyZ', { shiftKey: true }), k('KeyY'), k('KeyZ', { ctrlKey: false, metaKey: true }), k('KeyY', { shiftKey: true }), k('KeyZ', { altKey: true }), k('KeyZ', { ctrlKey: false }), k('KeyX')].map((e) => undoKey(e, {}, 'board')),
+    ['undo', 'redo', 'redo', 'undo', null, null, null, null],
+  );
+  eq(
+    'undo keys: not in a field, under the hub, a dialog or a menu, with AltGr or while composing',
+    [undoKey(k('KeyZ'), { inField: true }, 'board'), undoKey(k('KeyZ'), { hubOpen: true }, 'board'), undoKey(k('KeyZ'), { modalOpen: true }, 'board'), undoKey(k('KeyZ', { getModifierState: (x) => x === 'AltGraph' }), {}, 'board'), undoKey(k('KeyZ', { isComposing: true }), {}, 'board')],
+    [null, null, null, null, null],
+  );
+  eq(
+    'undo keys: only where there is a history (else the WebView keeps the key)',
+    LAYOUTS.map((l) => undoKey(k('KeyZ'), {}, l)),
+    ['undo', 'undo', 'undo', 'undo', null, null, null, null],
+  );
   eq('paper zoom keys only where the paper is', LAYOUTS.map((l) => zoomKeyStep(k('Equal'), l)), [0.1, null, null, 0.1, null, null, null, null]);
   eq(
     'paper zoom keys: = + − on both rows, ⌘ too; not with Alt or without a modifier; other keys not',
@@ -332,6 +349,11 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     );
     eq(`main.ts switches to "${w.id}" from its action`, main.includes(`  ${w.action}: () => switchWorkspace('${w.id}'),`), true);
   }
+  // #195: Ctrl+Z / Y no view took = ↶ / ↷; the Nástěnka's plot line chips and
+  // the panel of scenes' menu write the scene's line as one step of the script's history.
+  eq('main.ts: unhandled Ctrl+Z / Y run the toolbar’s undo / redo', /undoKey\(e, keyContext\(document[^\n]*layoutOf\(state\.view, state\.split\)\);\n\s*if \(step\) \{\n\s*e\.preventDefault\(\);\n\s*actions\[step\]\(\);/.test(main), true);
+  eq('main.ts: the scene’s plot line (chips, panel menu) is an undo step', (main.match(/editor\.setMeta\(id, \{ color \}, 'step'\)/g) ?? []).length, 2);
+  eq('main.ts: a deleted plot line is forgotten by the script’s history', /editor\.forgetColor\(id\);/.test(main), true);
 
   eq('main.ts takes View from the registry', /import \{[^}]*\btype View\b[^}]*\} from '\.\/workspaces'/.test(main) && !/^type View =/m.test(main), true);
   const show = main.slice(main.indexOf('function showView('), main.indexOf('function setSplit('));
