@@ -253,6 +253,22 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
     eq(`chip ${sel}: pill`, final(sel).get('border-radius'), 'var(--r-chip)');
   for (const sel of ['.badge', '.hub-badge', '.sn-badge', '.budget-badge'])
     eq(`badge ${sel}: pill, 11 px / 600, 18 px line`, pick(final(sel), ['border-radius', 'font-size', 'font-weight', 'line-height']), ['var(--r-pill)', 'var(--fs-micro)', '600', '18px'].map((v, i) => (i === 0 && sel !== '.badge' ? 'var(--r-chip)' : v)));
+  // Fields (#194 part 2): one height, one shape, one frame – read over the whole cascade.
+  for (const sel of ['.bible-input', '.bb-field', '.hub-input', '.sn-filters select', '.sb-filters select', '.thread-form textarea', '.sched-date', '.sched-call'])
+    eq(`field ${sel}: --ctl-h (44 px on touch)`, final(sel).get('min-height'), 'var(--ctl-h)');
+  for (const sel of ['.bible-input', '.bb-field', '.hub-input', '.sn-filters select', '.sb-filters select', '.thread-form textarea'])
+    eq(`field ${sel}: --r-2, --border-ctl, --bg-input`, pick(final(sel), ['border-radius', 'border', 'background']), ['var(--r-2)', '1px solid var(--border-ctl)', 'var(--bg-input)']);
+  const focus = all.find(({ r }) => /textarea:not\(\.invalid\):focus-visible/.test(r.path[0]) && !/:not\(:focus-visible\)/.test(r.path[0]));
+  eq('one focus look for every field: accent boundary, ring at offset 0, not on .invalid', pick(declMap(focus?.r.body ?? ''), ['border-color', 'outline', 'outline-offset']), ['var(--accent)', '2px solid var(--focus-ring)', '0']);
+  // Cards (#194 part 3): the coloured left edge (tag, lane, conflict) is declared after the frame.
+  for (const sel of ['.sn-item', '.cf-item', '.ab-card', '.cv-lane-tip']) {
+    const keys = [...final(sel).keys()];
+    eq(`card ${sel}: coloured left edge after the frame`, keys.indexOf('border-left') > keys.indexOf('border') && keys.indexOf('border') >= 0, true);
+  }
+  for (const sel of ['.sched-day', '.budget-card', '.budget-kpi', '.hub-card', '.export-card'])
+    eq(`surface card ${sel}`, pick(final(sel), ['background', 'border', 'border-radius', 'box-shadow']), ['var(--bg-panel)', '1px solid var(--border)', 'var(--r-3)', 'var(--sh-1)']);
+  for (const sel of ['.sn-item', '.rev-item', '.thread-item', '.cf-item', '.hub-template', '.stat', '.ab-card'])
+    eq(`item card ${sel}`, pick(final(sel), ['background', 'border-radius']), ['var(--bg-app)', 'var(--r-3)']);
   eq('the conflict filter keeps the chip frame on all four sides', [...final('.cf-chip').keys()].filter((p) => p.startsWith('border')), []);
   const t = declMap(lightRoot.body);
   eq('chips are 24 px with a mouse, the touch size on a coarse pointer', [t.get('--chip-h'), /--chip-h:\s*var\(--touch\)/.test(tokens)], ['24px', true]);

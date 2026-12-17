@@ -447,8 +447,17 @@
   border-radius: var(--r-2);
   background: none;
   color: var(--text-2);
-  font-size: var(--fs-title);
+  font-size: var(--fs-xl);
   cursor: pointer;
+}
+@media (hover: hover) {
+  .bb-ins-close:hover {
+    background: var(--bg-hover);
+    color: var(--text-1);
+  }
+}
+.bb-ins-close:active {
+  background: var(--bg-active);
 }
 .bb-row {
   display: grid;

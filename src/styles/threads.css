@@ -57,6 +57,7 @@
   font: inherit;
   font-size: var(--fs-sm);
   resize: vertical;
+  min-height: var(--ctl-h);
 }
 .thread-send {
   justify-self: end;

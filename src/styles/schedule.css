@@ -104,7 +104,7 @@
 }
 .sched-date {
   width: 150px;
-  min-height: 34px;
+  min-height: var(--ctl-h);
   padding: 4px 8px;
 }
 .sched-weekday {
@@ -159,7 +159,7 @@
 }
 .sched-call {
   width: 110px;
-  min-height: 34px;
+  min-height: var(--ctl-h);
   padding: 4px 8px;
 }
 .sched-print-days {
