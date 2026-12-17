@@ -689,6 +689,32 @@ async function main() {
     eq('a clock a year ahead: nothing pruned that the right clock keeps', recent.map(trashed), [false, false, false, false, false]);
     eq('a time ahead of Drive\'s clock: never pruned, never one of the newest', trashed(ahead), false);
 
+    // Named in another window, or shared, between listing and trashing: never trashed
+    fresh();
+    await db.docs.clear();
+    drive.add({ id: 'VF', name: 'Film', mimeType: 'application/vnd.google-apps.folder', parents: ['aidraft'], appProperties: { aidraftVer: 'folder', of: 'P1' } });
+    [1e3, 2e3, 3e3].forEach((a) => auto(a));
+    const namedThen = auto(300 * D);
+    const sharedThen = auto(301 * D);
+    const vinfNamed = { proj: 'drive:P1', title: 'Film', name: 'Jinde', kind: 'named', reason: 'manual', at: 1, size: 1, fp: '', owner: 'u1', imgs: [], pages: 1, scenes: 1, words: 1 };
+    // The older one is checked first: in that moment it is shared and the other one named here
+    let namedNow = false;
+    drive.intercept = (m, u) => {
+      if (m === 'GET' && u.pathname === `/drive/v3/files/${sharedThen}`) {
+        drive.files.get(sharedThen)!.shared = true;
+        namedNow = true;
+      }
+      return undefined;
+    };
+    const vidNamed = drive.files.get(namedThen)!.appProperties.vid;
+    const docs2 = db.docs as unknown as { get: (k: unknown) => Promise<unknown> };
+    const get2 = docs2.get.bind(db.docs);
+    docs2.get = async (k: unknown) => (k === `vinf:ver:u1:${vidNamed}` && namedNow ? { key: k, info: vinfNamed, updatedAt: 1 } : get2(k));
+    await deliverVersion(await keep('mezitím', { kind: 'auto', name: '', at: T }), { ...on, now: () => T });
+    docs2.get = get2;
+    drive.intercept = null;
+    eq('named here or shared right before trashing: never trashed', [trashed(namedThen), trashed(sharedThen)], [false, false]);
+
     // The account changes while pruning: stopped, nothing trashed under the other account
     fresh();
     await db.docs.clear();
