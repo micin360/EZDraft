@@ -56,6 +56,11 @@ function build(): HTMLDialogElement {
             ).join('')}
           </fieldset>
         </section>
+        <section class="set-sec" aria-labelledby="set-h-versions">
+          <h3 id="set-h-versions">Verze projektu</h3>
+          <label class="set-radio"><input type="checkbox" name="autoVersions" aria-describedby="set-versions-hint"><span><b>Automatické verze</b></span></label>
+          <p id="set-versions-hint" class="muted small">Při otevření projektu, během psaní (nejvýš jednou za hodinu) a před sloučením změn z jiného zařízení se v tomto zařízení uloží verze projektu (Soubor → Verze projektu…). Pojmenované verze se ukládají vždy.</p>
+        </section>
         <section class="set-sec" aria-labelledby="set-h-canvas">
           <h3 id="set-h-canvas">Plátno Beat Boardu</h3>
           <fieldset class="set-radios">
@@ -105,6 +110,8 @@ function build(): HTMLDialogElement {
       if (r.checked) stored(setSetting('inspectorSheet', r.value as SheetStart));
     });
   }
+  const autoVersions = d.querySelector<HTMLInputElement>('input[name="autoVersions"]')!;
+  autoVersions.addEventListener('change', () => stored(setSetting('autoVersions', autoVersions.checked ? 'on' : 'off')));
   // A click on the backdrop closes it (like the other dialogs).
   d.addEventListener('click', (e) => e.target === d && d.close());
   document.body.append(d);
@@ -122,6 +129,7 @@ export function openSettings(focus?: 'selectLeave') {
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="selectLeave"]')) r.checked = r.value === cur;
   const theme = getSetting('theme');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="theme"]')) r.checked = r.value === theme;
+  d.querySelector<HTMLInputElement>('input[name="autoVersions"]')!.checked = getSetting('autoVersions') === 'on';
   const sheet = getSetting('inspectorSheet');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="sheet"]')) r.checked = r.value === sheet;
   d.showModal();

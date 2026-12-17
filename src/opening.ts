@@ -4,6 +4,7 @@
 import { newProject, normalizeProject, Project } from './types';
 import { parseFountain } from './fountain';
 import { looksLikeCausality, parseCausality } from './causality';
+import { importNote, looksLikeFdx, parseFdx } from './fdx';
 import { isTauri, OpenedFile } from './fileio';
 import { currentAccount, legacyOwner } from './local/db';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
@@ -820,8 +821,23 @@ export class ProjectOpener {
   async loadContent(f: OpenedFile, o: OpenAttempt) {
     const { store } = this.h;
     const isCausality = looksLikeCausality(f.name, f.content);
-    const isJson = /\.json$/i.test(f.name) || f.content.trimStart().startsWith('{');
-    if (isCausality) {
+    const isFdx = !isCausality && looksLikeFdx(f.name, f.content);
+    const isJson = !isFdx && (/\.json$/i.test(f.name) || f.content.trimStart().startsWith('{'));
+    if (isFdx) {
+      // Final Draft (#177, D-122): a new project – never bound to the .fdx file; through the one
+      // validation path (normalizeProject) like a project file.
+      const parsed = parseFdx(f.content);
+      const p = newProject(parsed.blocks);
+      p.meta = { ...p.meta, ...parsed.meta };
+      if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
+      const name = sanitizeName(parsed.meta.title || projectNameFromFile(f.name.replace(/\.fdx$/i, '')));
+      store.set({ kind: 'memory' }, name);
+      this.h.load(normalizeProject(JSON.parse(JSON.stringify(p))));
+      if (isTauri()) await store.createLocal(name, undefined, o.still);
+      else store.set({ kind: 'memory' }, name);
+      const note = importNote(parsed);
+      if (note && o.still()) this.h.notify(note);
+    } else if (isCausality) {
       const { meta, blocks } = parseCausality(f.content);
       const p = newProject(blocks);
       p.meta = { ...p.meta, ...meta };

@@ -2,7 +2,7 @@
 
 Krátký přehled pro novou relaci. **Otevřená práce, chyby, rizika, technický dluh, nápady a ruční ověření jsou v [GitHub issues](https://github.com/micin360/EZDraft/issues)** (D-069) – relace začíná `/issue N` nebo `/backlog`.
 
-Poslední aktualizace: 2026-12-16 · `main` = `origin/main`
+Poslední aktualizace: 2026-12-17 · `main` = `origin/main`
 
 ## Hotovo (v `main`)
 
@@ -16,6 +16,8 @@ Poslední aktualizace: 2026-12-16 · `main` = `origin/main`
 Synchronizace (ve větvi `micin360/issues-sync-142-145`): slučování bez zopakované věty a bez druhé značky (D-113 (6), #142, #145); „Převzít i tak“ u okna, které neodpovídá, s generací zámku v zařízení (D-071, #53); sdílený projekt, který upravuje novější verze, jen ke čtení – `f/rw` (D-099, #140); limity obrázků 25 MB / 1 MB (D-106, #94); otevřené konflikty v Podkladech pro tým (D-065, #45); Drive API na Standard Tier (D-105, #135); bezpečný režim a naplánované uložení – test (D-031, #116).
 
 Beat Board – etapa 2 Kauzální vazby (D-110, D-111, #42 – ve větvi): příčina → následek a příprava → vyplacení, šipky na plátně, Vazby v inspektoru, Volné konce, varování při časovém rozporu. Etapa 3 Napojení na scénář (D-110, D-112, #43 – ve větvi): další scény kartičky, štítky „Sc. 3, 5“, kartičky v panelu scén, „Pokrytí ▾“ a vytvoření chybějících scén. Úroveň aplikace 3: novější zařízení ohlásí uložení starší verzí a jmenuje části plátna, které v něm chybí (D-114, #149).
+
+Scénář a soubory (ve větvi `micin360/enhancements-2`): verze projektu v zařízení – pojmenované a automatické, porovnání po scénách, obnova jako nový projekt (D-121, #176); import a export Final Draft .fdx se zamčenými čísly scén a bezpečnou XML čtečkou (D-122, #177). Verze na Google Disku čekají na rozhodnutí vlastníka.
 
 ## Prostředí nového klonu
 
