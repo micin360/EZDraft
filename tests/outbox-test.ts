@@ -582,5 +582,25 @@ const ev = { remote() {}, peers() {}, status() {} };
   eq('#78 removed by another window: the refusal is gone after the next pass', now().refused, null);
 }
 
+// #168: NotReady while nothing of this account is pending (another account's save, nobody signed in) –
+// tried again later, never at once (it used to loop every ~1 ms, reading the whole queue each time).
+{
+  setCurrentAccount(null);
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let calls = 0;
+  q.register('drive-save', async (items) => {
+    if (items[0].key !== 'spin1') throw new NotReady('jiný test');
+    calls++;
+    throw new NotReady('Uložení jiného účtu');
+  });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'spin1', payload: 'x', timestamp: Date.now(), attempts: 0, uid: 'uX' });
+  await q.flush();
+  await wait(300);
+  eq('NotReady with nothing of this account pending: not retried at once (no busy loop)', calls <= 2, true);
+  await db.sync_queue.where('key').equals('spin1').delete();
+  setCurrentAccount('u1');
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
