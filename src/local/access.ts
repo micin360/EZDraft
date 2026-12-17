@@ -47,10 +47,10 @@ export function isForbidden(e: unknown): boolean {
   return s.startsWith('forbidden path: ');
 }
 
-/** Why a picked folder is too wide to grant without a warning (#123); null = not wide. */
+/** Why a picked folder is too wide to grant without a warning (#123, D-126); null = not wide. */
 export type WideKind = 'root' | 'home' | 'abovehome' | 'appdata';
 
-/** Where the user's home and the apps' data live (any of them may be unknown). */
+/** Where the user's home and the app's data live (any of them may be unknown). */
 export interface WideRefs {
   home: string | null;
   /** The app's data folders (roaming and local) – a folder holding one holds other apps' data too. */
@@ -68,23 +68,41 @@ const cmpKey = (p: string) =>
 const holds = (outer: string, inner: string) => inner === outer || inner.startsWith(`${outer}/`);
 
 /**
- * Whether a picked folder would open much more than the project (#123): a disk's root (`C:\`, a mapped
- * `Z:\`, `/`, a macOS volume), the home folder or one holding it (`C:\Users`), or one holding the app's data (AppData –
- * on Windows it has no leading dot, so the hidden-folder rule doesn't protect it). A network share's own
- * folder (`\\server\share`) is not a root: picking it is the usual way to a network project.
+ * A whole disk: a drive's root (`C:\`, a mapped `Z:\`), `/`, `/Volumes` or a macOS volume, a disk's
+ * administrative share (`\\server\C$`, `\\server\ADMIN$`) or a WSL system (`\\wsl.localhost\Ubuntu`,
+ * `\\wsl$\Ubuntu`) – and the folders above those.
+ */
+function isRoot(k: string): boolean {
+  return (
+    k === '' ||
+    /^[a-z]:$/.test(k) ||
+    /^\/volumes(\/[^/]+)?$/.test(k) ||
+    /^\/\/[^/]+(\/([a-z]|admin)\$)?$/.test(k) ||
+    /^\/\/(wsl\.localhost|wsl\$)(\/[^/]+)?$/.test(k)
+  );
+}
+
+/**
+ * Whether a picked folder would open much more than the project (#123, D-126): a whole disk (isRoot),
+ * the home folder or one holding it (`C:\Users`), one holding the app's data, or any folder in the
+ * apps' data (`AppData` on Windows – it has no leading dot, so the hidden-folder rule doesn't protect
+ * it; `~/Library` on macOS, but not its synced folders). A network share's own folder (`\\server\share`) is not a root: picking it
+ * is the usual way to a network project.
  */
 export function wideFolder(path: string, refs: WideRefs): WideKind | null {
   const k = cmpKey(path);
-  if (k === '' || /^[a-z]:$/.test(k) || /^\/volumes\/[^/]+$/.test(k)) return 'root';
-  if (refs.home) {
-    const h = cmpKey(refs.home);
-    if (h && k === h) return 'home';
-    if (h && holds(k, h)) return 'abovehome';
-  }
+  if (isRoot(k)) return 'root';
+  const h = refs.home ? cmpKey(refs.home) : '';
+  if (h && k === h) return 'home';
+  if (h && holds(k, h)) return 'abovehome';
   for (const d of refs.appData) {
     const a = cmpKey(d);
     if (a && holds(k, a)) return 'appdata';
   }
+  // Inside the apps' data: AppData where the home is a Windows path, ~/Library elsewhere – except the
+  // synced folders macOS keeps there (iCloud Drive, Google Drive, OneDrive, Dropbox …): projects live in them.
+  if (h && /^([a-z]:|\/\/)/.test(h) && holds(`${h}/appdata`, k)) return 'appdata';
+  if (h && !/^([a-z]:|\/\/)/.test(h) && holds(`${h}/library`, k) && !holds(`${h}/library/mobile documents`, k) && !holds(`${h}/library/cloudstorage`, k)) return 'appdata';
   return null;
 }
 
@@ -97,31 +115,54 @@ const WIDE_WHAT: Record<WideKind, string> = {
 
 export const NARROWER_LABEL = 'Vybrat užší složku…';
 export const ALLOW_WIDE_LABEL = 'Přesto povolit';
+export const CANCEL_WIDE_LABEL = 'Zrušit';
+/** Where the platform has no folder dialog (iPadOS, Android – the plugin's dialog fails there). */
+export const NO_FOLDER_PICKER_MSG = 'Na tomto zařízení zatím nejde vybrat složku. Projekt můžete uložit na Google Disk (Uložit jako → Google Disk).';
 
 /** The warning before a wide folder is granted (#123, D-126). */
 export function wideWarning(path: string, kind: WideKind): string {
   return `Vybraná složka „${nameOf(path)}“ je ${WIDE_WHAT[kind]}. Přístup k ní by aplikaci do zavření zpřístupnil všechny soubory v ní, včetně nastavení a dat jiných programů. Vyberte raději jen složku, ve které je projekt.\n\n${shownPath(path)}`;
 }
 
-/** `granted` = a platform whose own dialog grants the folder (iPadOS, Android): nothing to check there. */
+/** The warning's answer: only the "allow anyway" button allows; anything else (closed, Esc, unknown) never does. */
+export function wideAnswer(r: unknown): 'narrower' | 'allow' | 'cancel' {
+  return r === NARROWER_LABEL || r === 'Yes' ? 'narrower' : r === ALLOW_WIDE_LABEL ? 'allow' : 'cancel';
+}
+
 export interface PickedFolder {
   path: string;
+  /** The path with links and junctions followed (null = unknown). */
   real: string | null;
-  granted?: boolean;
+  /** The home and app data folders with links followed (a home moved by a junction). */
+  realRefs?: WideRefs | null;
 }
 
 export interface FolderPickIO {
-  /** The folder dialog – nothing granted yet; `real` = the path with links followed (null = unknown). */
-  pick(o: { defaultPath?: string; title: string }): Promise<PickedFolder | null>;
-  /** Grants exactly the folder just picked (recursively, for this run). */
-  grant(path: string): Promise<void>;
+  /** The folder dialog – nothing granted yet. `unsupported` = no folder dialog on this platform. */
+  pick(o: { defaultPath?: string; title: string }): Promise<PickedFolder | null | 'unsupported'>;
+  /** Grants exactly the folder just picked (recursively, for this run); null = forget it, grant nothing. */
+  grant(path: string | null): Promise<void>;
   refs(): Promise<WideRefs>;
   /** The warning; only the answer `allow` grants (closing it never does). */
   warn(text: string): Promise<'narrower' | 'allow' | 'cancel'>;
+  /** Tells that folders can't be picked here. */
+  unsupported(): Promise<void>;
+}
+
+/** The widest reason among the picked path and its real path, against the refs as given and with links followed. */
+function wideOf(picked: PickedFolder, refs: WideRefs): WideKind | null {
+  const all = picked.realRefs ? [refs, picked.realRefs] : [refs];
+  for (const p of picked.real ? [picked.path, picked.real] : [picked.path]) {
+    for (const r of all) {
+      const kind = wideFolder(p, r);
+      if (kind) return kind;
+    }
+  }
+  return null;
 }
 
 /**
- * A folder picked and granted (#123): a wide one only after the warning and the user's explicit
+ * A folder picked and granted (#123, D-126): a wide one only after the warning and the user's explicit
  * "allow anyway"; "pick a narrower one" opens the dialog again inside it. null = cancelled (nothing granted).
  */
 export async function pickFolderChecked(io: FolderPickIO, o: { defaultPath?: string; title: string }): Promise<string | null> {
@@ -129,33 +170,35 @@ export async function pickFolderChecked(io: FolderPickIO, o: { defaultPath?: str
   let refs: WideRefs | null = null;
   for (;;) {
     const picked = await io.pick({ defaultPath, title: o.title });
+    if (picked === 'unsupported') {
+      await io.unsupported();
+      return null;
+    }
     if (!picked) return null;
-    if (picked.granted) return picked.path;
     refs ??= await io.refs();
-    const kind = wideFolder(picked.path, refs) ?? (picked.real ? wideFolder(picked.real, refs) : null);
+    const kind = wideOf(picked, refs);
     if (kind) {
       const answer = await io.warn(wideWarning(picked.path, kind));
       if (answer === 'narrower') {
         defaultPath = picked.path;
         continue;
       }
-      if (answer !== 'allow') return null;
+      if (answer !== 'allow') {
+        await io.grant(null);
+        return null;
+      }
     }
     await io.grant(picked.path);
     return picked.path;
   }
 }
 
-/** The desktop app's folder dialog (src-tauri/src/lib.rs `pick_folder` / `grant_folder`). */
+/** The app's folder dialog (src-tauri/src/lib.rs `pick_folder` / `grant_folder`). */
 export const tauriFolderIO: FolderPickIO = {
   pick: async ({ defaultPath, title }) => {
     const { invoke } = await import('@tauri-apps/api/core');
     const r = await invoke<PickedFolder | { unsupported: true } | null>('pick_folder', { defaultPath: defaultPath ?? null, title });
-    if (!r || !('unsupported' in r)) return r;
-    // iPadOS, Android: the plugin's own dialog (its folder access is the system's, not a desktop scope).
-    const { open } = await import('@tauri-apps/plugin-dialog');
-    const path = await open({ directory: true, recursive: true, defaultPath, title });
-    return typeof path === 'string' ? { path, real: null, granted: true } : null;
+    return r && 'unsupported' in r ? 'unsupported' : r;
   },
   grant: async (path) => {
     const { invoke } = await import('@tauri-apps/api/core');
@@ -169,8 +212,11 @@ export const tauriFolderIO: FolderPickIO = {
   },
   warn: async (text) => {
     const { message } = await import('@tauri-apps/plugin-dialog');
-    const r = await message(dialogText(text), { title: 'AIDraft', kind: 'warning', buttons: { yes: NARROWER_LABEL, no: ALLOW_WIDE_LABEL, cancel: 'Zrušit' } });
-    return r === NARROWER_LABEL || r === 'Yes' ? 'narrower' : r === ALLOW_WIDE_LABEL ? 'allow' : 'cancel';
+    return wideAnswer(await message(dialogText(text), { title: 'AIDraft', kind: 'warning', buttons: { yes: NARROWER_LABEL, no: ALLOW_WIDE_LABEL, cancel: CANCEL_WIDE_LABEL } }));
+  },
+  unsupported: async () => {
+    const { notify } = await import('../fileio');
+    await notify(NO_FOLDER_PICKER_MSG);
   },
 };
 
