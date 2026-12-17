@@ -3,7 +3,7 @@
   min-width: var(--ctl-h);
   min-height: var(--ctl-h);
   padding: 0;
-  font-size: 20px;
+  font-size: var(--fs-xl);
   line-height: 1;
 }
 .settings-dialog {
@@ -65,7 +65,7 @@
 .settings-dialog .set-radios legend {
   padding: 0;
   margin-bottom: 8px;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--ui-muted);
 }
 .settings-dialog .set-radio {
@@ -77,10 +77,10 @@
   margin: 0;
   padding: 10px 12px;
   box-sizing: border-box;
-  border-radius: 10px;
+  border-radius: var(--r-3);
   background: var(--ui-bg);
   color: var(--ui-text);
-  font-size: 14px;
+  font-size: var(--fs-md);
   cursor: pointer;
 }
 .settings-dialog .set-radio input {
@@ -94,7 +94,7 @@
 .settings-dialog .set-radio small {
   display: block;
   margin-top: 2px;
-  font-size: 12px;
+  font-size: var(--fs-mini);
   color: var(--ui-muted);
 }
 .settings-dialog .set-radio:has(input:checked) {

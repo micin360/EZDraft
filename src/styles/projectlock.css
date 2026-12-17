@@ -14,7 +14,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .lock-banner.flash {
-    transition: outline-color 0.2s;
+    transition: outline-color var(--dur) var(--ease);
   }
 }
 @media (max-width: 600px) {

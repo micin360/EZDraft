@@ -28,7 +28,7 @@
 }
 .sb-count {
   color: var(--ui-muted);
-  font-size: 12px;
+  font-size: var(--fs-mini);
   font-variant-numeric: tabular-nums;
 }
 .sb-filters {
@@ -53,7 +53,7 @@
   background: var(--bg-input);
   color: inherit;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--fs-sm);
 }
 .sb-filters .sb-q {
   flex: 1 1 140px;
@@ -121,7 +121,7 @@ body.is-sorting .scene-ins {
   background: var(--bg-elevated);
   color: var(--ui-text);
   font: inherit;
-  font-size: 15px;
+  font-size: var(--fs-head);
   line-height: 1;
   cursor: pointer;
   opacity: 0;
@@ -156,7 +156,7 @@ body.is-sorting .scene-ins {
 }
 .scene-clip-top .num {
   font-weight: 600;
-  font-size: 12px;
+  font-size: var(--fs-mini);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
   margin-right: auto;
@@ -174,7 +174,7 @@ body.is-sorting .scene-ins {
   background: none;
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-mini);
   text-align: left;
   cursor: pointer;
 }
@@ -188,14 +188,14 @@ body.is-sorting .scene-ins {
   overflow-wrap: anywhere;
 }
 .scene-main .chars {
-  font-size: 11px;
+  font-size: var(--fs-micro);
   color: var(--ui-muted);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .scene-main .scene-synopsis {
-  font-size: 11px;
+  font-size: var(--fs-micro);
   color: var(--ui-muted);
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -210,7 +210,7 @@ body.is-sorting .scene-ins {
   border: 0;
   background: none;
   color: var(--ui-muted);
-  font-size: 14px;
+  font-size: var(--fs-md);
   line-height: 1;
   cursor: grab;
   touch-action: none;
@@ -228,7 +228,7 @@ body.is-sorting .scene-ins {
   border: 0;
   background: none;
   color: var(--ui-muted);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   cursor: pointer;
   touch-action: manipulation;
 }
@@ -256,10 +256,10 @@ body.is-sorting .scene-ins {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--fs-micro);
   padding: 2px 6px;
   border: 1px solid var(--ui-border);
-  border-radius: 10px;
+  border-radius: var(--r-3);
   background: transparent;
   color: var(--ui-muted);
   cursor: pointer;

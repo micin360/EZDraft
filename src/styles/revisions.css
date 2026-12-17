@@ -21,10 +21,10 @@
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--r-3);
   background: var(--ui-bg);
   color: var(--ui-text) !important;
-  font-size: 14px !important;
+  font-size: var(--fs-md) !important;
   font-weight: 600;
 }
 .rev-toggle input {
@@ -42,7 +42,7 @@
   align-items: center;
   gap: 10px;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: var(--r-3);
   background: var(--ui-bg);
 }
 .rev-item.current {
@@ -51,7 +51,7 @@
 .rev-chip {
   width: 22px;
   height: 22px;
-  border-radius: 5px;
+  border-radius: var(--r-1);
   border: 2px solid var(--ui-border);
   flex: none;
 }
@@ -61,7 +61,7 @@ dialog .check {
   align-items: center;
   gap: 8px;
   color: var(--ui-text);
-  font-size: 14px;
+  font-size: var(--fs-md);
   margin-bottom: 6px;
 }
 dialog .check input {
@@ -71,13 +71,13 @@ dialog .check input {
 }
 dialog fieldset {
   border: 1px solid var(--ui-border);
-  border-radius: 10px;
+  border-radius: var(--r-3);
   padding: 8px 12px 6px;
   margin: 10px 0;
 }
 dialog legend {
   padding: 0 6px;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   color: var(--ui-muted);
 }
 .script.read-only {

@@ -17,7 +17,7 @@
 }
 .sn-count {
   color: var(--ui-muted);
-  font-size: 12px;
+  font-size: var(--fs-mini);
 }
 .sn-filters {
   display: grid;
@@ -31,16 +31,24 @@
   gap: 4px;
 }
 .sn-chip {
-  min-height: 30px;
-  padding: 0 10px;
-  border-radius: 15px;
-  border: 1px solid var(--ui-border);
-  border-left: 6px solid var(--tag);
-  background: var(--ui-bg);
-  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--chip-h);
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-chip);
+  border: 1px solid var(--border-ctl);
+  background: var(--bg-panel);
+  color: var(--text-1);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-mini);
+  font-weight: 500;
   cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease);
+}
+@media (hover: hover) {
+  .sn-chip:not([aria-pressed='true']):hover {
+    background: var(--bg-hover);
+  }
 }
 .sn-chip[aria-pressed='true'] {
   /* The tag colour is the user's choice: as a frame and a dot, never under the text (contrast, #85). */
@@ -64,7 +72,7 @@
   min-height: 36px;
   padding: 0 10px;
   border: 1px solid var(--ui-border);
-  border-radius: 8px;
+  border-radius: var(--r-3);
   background: var(--ui-bg);
   color: inherit;
   font: inherit;
@@ -82,7 +90,7 @@
   display: flex;
   gap: 6px;
   align-items: center;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   white-space: nowrap;
 }
 .sn-list {
@@ -100,7 +108,7 @@
 }
 .sn-item {
   padding: 10px;
-  border-radius: 10px;
+  border-radius: var(--r-3);
   background: var(--ui-bg);
   border-left: 5px solid var(--tag);
   cursor: pointer;
@@ -116,7 +124,7 @@
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
-  font-size: 11px;
+  font-size: var(--fs-micro);
 }
 .sn-tag {
   font-weight: 700;
@@ -124,11 +132,17 @@
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+/* Badges (#194): a status word – pill, --fs-micro, 600, 18 px line; the colour is the text and frame. */
 .sn-badge {
-  padding: 1px 6px;
-  border-radius: 8px;
-  background: var(--ui-panel);
-  color: var(--ui-muted);
+  display: inline-block;
+  padding: 0 var(--sp-2);
+  border: 1px solid currentColor;
+  border-radius: var(--r-chip);
+  background: var(--bg-panel);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  line-height: 18px;
 }
 .sn-badge.ok {
   color: var(--success);
@@ -141,7 +155,7 @@
   padding: 2px 0 2px 8px;
   border-left: 2px solid var(--ui-border);
   font-family: 'Courier Prime', 'Courier New', monospace;
-  font-size: 12px;
+  font-size: var(--fs-mini);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: var(--ui-muted);
@@ -149,11 +163,11 @@
 .sn-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font-size: 13.5px;
+  font-size: var(--fs-sm);
 }
 .sn-meta {
   margin-top: 4px;
-  font-size: 11px;
+  font-size: var(--fs-micro);
   color: var(--ui-muted);
 }
 .sn-actions {
@@ -163,10 +177,10 @@
   margin-top: 8px;
 }
 .sn-actions .btn {
-  min-height: 32px;
+  min-height: var(--ctl-h); /* 44 px on touch (D-089) */
   min-width: 0;
   padding: 0 8px;
-  font-size: 12px;
+  font-size: var(--fs-mini);
 }
 .sn-thread {
   margin-top: 10px;
@@ -186,7 +200,7 @@
   height: 13px;
   padding: 0;
   border: 0;
-  border-radius: 7px 7px 7px 1px;
+  border-radius: var(--r-2) var(--r-2) var(--r-2) 1px;
   background: var(--tag);
   opacity: 0.8;
   box-shadow: var(--sh-1);
@@ -238,7 +252,7 @@
 }
 .sn-tag-count {
   color: var(--ui-muted);
-  font-size: 12px;
+  font-size: var(--fs-mini);
   min-width: 2ch;
   text-align: right;
 }

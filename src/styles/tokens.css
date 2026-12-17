@@ -112,6 +112,10 @@
   --r-3: 8px;
   --r-4: 12px;
   --r-pill: 999px;
+  /* Shape scale (#194): controls and inputs --r-2, cards, list items, popovers and menus --r-3,
+     dialogs and sheets --r-4, chips and badges --r-chip. Nothing in between. */
+  --r-chip: var(--r-pill);
+  --chip-h: 24px; /* chips and filter pills with a mouse; --touch for coarse pointers below */
   --sp-1: 4px;
   --sp-2: 8px;
   --sp-3: 12px;
@@ -129,7 +133,10 @@
   --fs-sm: 13px;
   --fs-md: 14px;
   --fs-lg: 16px;
+  --fs-head: 15px; /* panel, section and inspector headings (#194) */
   --fs-title: 18px;
+  --fs-xl: 20px; /* figures and big glyphs */
+  --fs-display: 28px; /* the Hub brand and the hero figure of the budget */
   --dur-fast: 100ms;
   --dur: 160ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -150,6 +157,7 @@
     --ctl-h: var(--touch);
     --bar-h: 52px;
     --ctxbar-h: 48px;
+    --chip-h: var(--touch);
   }
 }
 body[data-page-size='a4'] {

@@ -16,7 +16,7 @@
   padding: 0 8px;
   min-height: var(--ctl-h);
   border: 1px solid var(--ui-border);
-  border-radius: 8px;
+  border-radius: var(--r-3);
   background: var(--ui-panel);
 }
 .legend-item input {
@@ -36,14 +36,14 @@
   display: grid;
   place-items: center;
   border: 1px solid var(--ui-border);
-  border-radius: 8px;
+  border-radius: var(--r-3);
   background: var(--ui-panel);
   color: var(--ui-muted);
   font: inherit;
   cursor: pointer;
 }
 .legend-add-plus {
-  font-size: 18px;
+  font-size: var(--fs-title);
   line-height: 1;
 }
 /* The delete (trash) button on the right of a plot line – always visible. */
@@ -55,7 +55,7 @@
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--r-2);
   background: none;
   color: var(--ui-muted);
   cursor: pointer;
@@ -145,7 +145,7 @@
   background: var(--ui-bg);
   color: var(--ui-muted);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-mini);
   cursor: pointer;
 }
 .color-pop-mode[aria-pressed='true'] {
@@ -207,7 +207,7 @@
   background: none;
   color: var(--ui-text);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-mini);
   font-variant-numeric: tabular-nums;
 }
 .color-pop-hex:hover {
@@ -223,7 +223,7 @@
   gap: 8px;
   width: 100%;
   color: var(--ui-muted);
-  font-size: 12px;
+  font-size: var(--fs-mini);
 }
 .color-pop-light input[type='range'] {
   flex: 1;
@@ -318,7 +318,7 @@
   background: var(--bg-elevated);
   color: var(--ui-text);
   font: inherit;
-  font-size: 15px;
+  font-size: var(--fs-head);
   line-height: 1;
   cursor: pointer;
   opacity: 0;
@@ -355,7 +355,7 @@ body.is-sorting .card-ins {
   color: inherit;
   font-family: 'Courier Prime', 'Courier New', monospace;
   font-weight: 700;
-  font-size: 13px;
+  font-size: var(--fs-sm);
   cursor: pointer;
   overflow-wrap: anywhere;
 }
@@ -366,14 +366,14 @@ body.is-sorting .card-ins {
   min-height: 84px;
   padding: 8px;
   border: 1px solid var(--ui-border);
-  border-radius: 8px;
+  border-radius: var(--r-3);
   background: var(--ui-bg);
   color: inherit;
   font: inherit;
   line-height: 1.4;
 }
 .card-chars {
-  font-size: 12px;
+  font-size: var(--fs-mini);
   color: var(--ui-muted);
   min-height: 1em;
 }

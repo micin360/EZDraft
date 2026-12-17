@@ -52,7 +52,7 @@
 }
 .ctx-hint {
   color: var(--ui-muted);
-  font-size: 12px;
+  font-size: var(--fs-mini);
 }
 .ctx-sep {
   height: 1px;
