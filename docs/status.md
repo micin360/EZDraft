@@ -17,7 +17,7 @@ Synchronizace (ve větvi `micin360/issues-sync-142-145`): slučování bez zopak
 
 Beat Board – etapa 2 Kauzální vazby (D-110, D-111, #42 – ve větvi): příčina → následek a příprava → vyplacení, šipky na plátně, Vazby v inspektoru, Volné konce, varování při časovém rozporu. Etapa 3 Napojení na scénář (D-110, D-112, #43 – ve větvi): další scény kartičky, štítky „Sc. 3, 5“, kartičky v panelu scén, „Pokrytí ▾“ a vytvoření chybějících scén. Úroveň aplikace 3: novější zařízení ohlásí uložení starší verzí a jmenuje části plátna, které v něm chybí (D-114, #149).
 
-Scénář a soubory (ve větvi `micin360/enhancements-2`): verze projektu v zařízení – pojmenované a automatické, porovnání po scénách, obnova jako nový projekt (D-121, #176); import a export Final Draft .fdx se zamčenými čísly scén a bezpečnou XML čtečkou (D-122, #177). Verze na Google Disku čekají na rozhodnutí vlastníka.
+Scénář a soubory: verze projektu v zařízení – pojmenované a automatické, porovnání po scénách, obnova jako nový projekt (D-121, #176); import a export Final Draft .fdx s bezpečnou XML čtečkou (D-122, #177; zamykají se jen produkční čísla scén – ve větvi `micin360/enhancements-2`), ruční ověření #179. Verze na Google Disku čekají na rozhodnutí vlastníka. Ve větvi: Kontrola scénáře (D-123, #180) a rozšířené statistiky s CSV chráněným proti vzorcům i v rozpočtu (D-124, #181).
 
 ## Prostředí nového klonu
 

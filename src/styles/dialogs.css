@@ -115,4 +115,70 @@ dialog textarea::placeholder {
   background: var(--accent);
   vertical-align: middle;
 }
+/* Statistics tabs and sorting (#181, D-124) */
+dialog.stats-dialog {
+  width: min(900px, calc(100vw - 32px));
+}
+.stats-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 0 0 12px;
+  border-bottom: 1px solid var(--ui-border);
+}
+.stats-tab {
+  min-height: var(--ctl-h);
+  padding: 0 12px;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  color: var(--ui-muted);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.stats-tab[aria-selected='true'] {
+  color: var(--ui-text);
+  border-bottom-color: var(--accent);
+}
+.stats-panel {
+  min-height: 160px;
+}
+.stats-panel .table-wrap {
+  max-height: min(50vh, 480px);
+}
+.stats-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--ui-panel);
+  padding: 0;
+}
+.stats-sort {
+  width: 100%;
+  min-height: var(--ctl-h);
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-align: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.stats-table th.num,
+.stats-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.stats-table td:not(.num),
+.stats-table th:not(.num) {
+  text-align: left;
+}
+@media (max-width: 600px) {
+  .stats-summary {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
 

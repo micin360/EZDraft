@@ -65,6 +65,11 @@ eq('by content (renamed)', looksLikeFdx('a.txt', '\uFEFF<?xml version="1.0"?>\n<
 eq('a Fountain file is not FDX', looksLikeFdx('a.fountain', 'INT. DŮM - DEN\n\nText.'), false);
 
 // ---- mapping
+
+/** FDX with one scene heading per number. */
+const xmlOf = (nums: string[]) =>
+  `<FinalDraft><Content>${nums.map((n, i) => `<Paragraph Type="Scene Heading" Number="${n}"><Text>INT. ${i}</Text></Paragraph>`).join('')}</Content></FinalDraft>`;
+
 {
   const p = parseFdx(SAMPLE);
   eq('paragraphs mapped by type', shape(p.blocks), [
@@ -84,14 +89,15 @@ eq('a Fountain file is not FDX', looksLikeFdx('a.fountain', 'INT. DŮM - DEN\n\n
   ]);
   eq('scene summary → synopsis', p.blocks[0].synopsis, 'Petr čeká.');
   eq('unknown types counted', p.unknown, 1);
-  eq('all scenes numbered → locked numbers', [p.sceneLock?.locked, Object.values(p.sceneLock?.numbers ?? {})], [true, ['1', '2']]);
+  eq('numbered 1, 2 in order → used, not locked', [p.sceneLock, p.plainNumbers, p.numbered], [null, true, 2]);
   eq('title page', p.meta, { title: 'Kavárna', credit: 'Written by', author: 'Jana Nováková', draftDate: '17. 12. 2026', contact: 'jana@example.com\n+420 000 000 000' });
   eq('note: only the unknown types', importNote(p), '1 odstavec neznámého typu je ve scénáři jako akce.');
-  // Through the one validation path: the lock survives normalizeProject.
-  const proj = newProject(p.blocks);
-  proj.sceneLock = p.sceneLock!;
+  // Through the one validation path: a lock survives normalizeProject.
+  const prod = parseFdx(xmlOf(['3', '7']));
+  const proj = newProject(prod.blocks);
+  proj.sceneLock = prod.sceneLock!;
   const n = normalizeProject(JSON.parse(JSON.stringify(proj)));
-  eq('locked numbers survive validation', [...sceneLabels(n.blocks, n.sceneLock).values()], ['1', '2']);
+  eq('locked numbers survive validation', [n.sceneLock.locked, [...sceneLabels(n.blocks, n.sceneLock).values()]], [true, ['3', '7']]);
 }
 
 // ---- scene numbers: some missing, duplicates, odd values
@@ -104,6 +110,18 @@ eq('a Fountain file is not FDX', looksLikeFdx('a.fountain', 'INT. DŮM - DEN\n\n
   const dup = parseFdx(doc(['1', '1']));
   eq('duplicate numbers: not locked, told', [dup.sceneLock, importNote(dup)?.includes('opakovala')], [null, true]);
   eq('letters kept (12A, A1)', Object.values(parseFdx(doc(['12', '12A', 'A13'])).sceneLock?.numbers ?? {}), ['12', '12A', 'A13']);
+  // Production numbers only (PM 2026-12-17): plain 1 … N in order is used, not locked.
+  const plain = parseFdx(doc(['1', '2', '3']));
+  eq('1, 2, 3 in order: not locked, nothing said', [plain.sceneLock, plain.plainNumbers, importNote(plain)], [null, true, null]);
+  const plainLabels = sceneLabels(plain.blocks, plain.sceneLock ?? undefined);
+  eq('1, 2, 3 in order: the same numbers come out', [...plainLabels.values()], ['1', '2', '3']);
+  eq('another order (1, 3, 2): locked', Object.values(parseFdx(doc(['1', '3', '2'])).sceneLock?.numbers ?? {}), ['1', '3', '2']);
+  eq('a gap (1, 2, 4): locked', parseFdx(doc(['1', '2', '4'])).sceneLock?.locked, true);
+  eq('not from 1 (2, 3): locked', parseFdx(doc(['2', '3'])).sceneLock?.locked, true);
+  eq('a letter (1, 1A, 2): locked', parseFdx(doc(['1', '1A', '2'])).sceneLock?.locked, true);
+  eq('a decimal (1, 1.1): locked', parseFdx(doc(['1', '1.1'])).sceneLock?.locked, true);
+  eq('leading zero (01, 02): locked as written', Object.values(parseFdx(doc(['01', '02'])).sceneLock?.numbers ?? {}), ['01', '02']);
+  eq('a single scene numbered 1: not locked', parseFdx(doc(['1'])).sceneLock, null);
   eq('an unusable number is no number', parseFdx(doc(['1', 'x y z'])).numbered, 1);
   eq('no numbers: nothing said about them', importNote(parseFdx(doc([null, null]))), null);
 }
@@ -129,6 +147,10 @@ eq('a Fountain file is not FDX', looksLikeFdx('a.fountain', 'INT. DŮM - DEN\n\n
   eq('round trip: synopsis', back.blocks[0].synopsis, 'Začátek & konec');
   eq('round trip: title page', back.meta, p.meta);
   eq('round trip: locked numbers incl. a later scene', Object.values(back.sceneLock?.numbers ?? {}), ['1', '1A', '2']);
+  // A locked project numbered 1, 2, 3 in order comes back unlocked with the same numbers.
+  const inOrder = { locked: true, numbers: { s1: '1', s2: '2', s3: '3' } };
+  const plainBack = parseFdx(toFdx(p.meta, p.blocks, inOrder));
+  eq('round trip: locked 1, 2, 3 → same numbers, not locked', [plainBack.sceneLock, [...sceneLabels(plainBack.blocks).values()]], [null, ['1', '2', '3']]);
   const unlocked = parseFdx(toFdx(emptyMeta(), p.blocks));
   eq('unlocked project: no numbers, nothing locked', [unlocked.numbered, unlocked.sceneLock], [0, null]);
   eq('no title page when the meta is empty except the default credit', toFdx(emptyMeta(), p.blocks).includes('TitlePage'), false);

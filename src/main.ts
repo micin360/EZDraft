@@ -12,7 +12,7 @@ import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
 import { ScriptEditor } from './editor';
 import { formatRuntime, paginate, Pagination } from './paginate';
-import { characterStats, countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
+import { countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
@@ -56,6 +56,9 @@ import { DriveFile, DriveGone, rootFolderId, trashDriveProject } from './cloud/d
 import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
+import { ScriptCheckPanel } from './scriptcheckview';
+import { StatsDialog } from './statsview';
+import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
@@ -296,6 +299,7 @@ const bibleView = new BibleView($('#bible-view'), {
     setDirty(true);
     scheduleAutosave();
     breakdown.refresh(true);
+    scriptCheck.refresh();
   },
   openScene: (id) => openSceneEnd(id),
   readOnly: isReadOnly,
@@ -359,9 +363,41 @@ const breakdown = new SceneBreakdown($('#breakdown-panel'), {
     $('#breakdown-panel').hidden = !open;
     $('#btn-breakdown').setAttribute('aria-pressed', String(open));
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
+    if (open && scriptCheck?.isOpen) scriptCheck.open(false); // one panel in the column next to the script
     if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
   readOnly: isReadOnly,
+});
+
+// Script check (#180, D-123): the same column as the Rozpis scény, one of them at a time.
+const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
+  project: () => state.project,
+  projKey: () => versionProj(),
+  goToBlock: (id) => {
+    if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
+    if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);
+  },
+  openInBible: (id) => {
+    showView('bible');
+    void bibleView.focus(id);
+  },
+  showPanel: (open) => {
+    $('#check-panel').hidden = !open;
+    $('#btn-check').setAttribute('aria-pressed', String(open));
+    if (open && breakdown.isOpen) breakdown.open(false);
+    if (open && conflictPanel?.isOpen) conflictPanel.open(false);
+    if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
+  },
+  restoreCaret: () => {
+    if (scriptOnScreen(layoutOf(state.view, state.split))) editor.restoreCaret();
+  },
+  storage: () => {
+    try {
+      return localStorage;
+    } catch {
+      return null;
+    }
+  },
 });
 
 // ------------------------------------------------------------------ merge conflicts (D-064, K3)
@@ -387,6 +423,7 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
     $('#conflicts-panel').hidden = !open;
     if (open && scriptNotes.isOpen) scriptNotes.open(false);
     if (open && breakdown.isOpen) breakdown.open(false);
+    if (open && scriptCheck.isOpen) scriptCheck.open(false);
     // The panel covers the bar's message – but not how to update (#127): that stays until closed.
     if (open && !notices.shown?.update) hideNotice();
     if (!open) {
@@ -1416,6 +1453,7 @@ function refresh() {
   $('#st-scenes').textContent = String(state.scenes.length);
   $('#st-time').textContent = formatRuntime(pag.minutes);
   scriptNotes.refresh();
+  scriptCheck.refresh();
   beatBoard.setContext({ scenes: state.scenes, blocks, pageSize: state.project.pageSize });
   cloud.layout();
   bibleView.refresh();
@@ -2276,6 +2314,7 @@ function showView(v: View) {
   stripboard.setVisible(v === 'schedule');
   budgetView.setVisible(v === 'budget');
   if (v !== 'editor' && !split && breakdown.isOpen) breakdown.open(false);
+  if (v !== 'editor' && !split && scriptCheck.isOpen) scriptCheck.open(false);
   editor.hidePopup();
   if (v !== 'editor' && !split && scriptNotes.isOpen) scriptNotes.open(false);
   if (v === 'board') {
@@ -2370,53 +2409,23 @@ $<HTMLFormElement>('#form-title').addEventListener('submit', (e) => {
   dlg.close();
 });
 
+// Statistics (#181, D-124): the dialog and its numbers live in statsview.ts / scriptstats.ts.
+const statsDialog = new StatsDialog($<HTMLDialogElement>('#dlg-stats'), {
+  data: () => {
+    refresh();
+    const p = state.project;
+    return { stats: scriptStats(p.blocks, state.scenes, p.pageSize, state.pagination!), title: p.meta.title || projectName() };
+  },
+  save: async (name, text) => {
+    try {
+      await saveTextFile(name, text, { name: 'CSV (Excel)', extensions: ['csv'] });
+    } catch (e) {
+      void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+    }
+  },
+});
 function openStatsDialog() {
-  refresh();
-  const blocks = state.project.blocks;
-  const pag = state.pagination!;
-  const stats = characterStats(blocks);
-  const words = blocks.reduce((n, b) => n + countWords(b.text), 0);
-  const summary: [string, string][] = [
-    ['Stran', String(pag.pageCount)],
-    ['Odhad stopáže', formatRuntime(pag.minutes)],
-    ['Scén', String(state.scenes.length)],
-    ['Slov', words.toLocaleString('cs-CZ')],
-    ['Postav', String(stats.length)],
-    ['Replik', String(stats.reduce((n, s) => n + s.cues, 0))],
-  ];
-  $('#stats-summary').replaceChildren(
-    ...summary.map(([k, v]) => {
-      const d = document.createElement('div');
-      d.className = 'stat';
-      const b = document.createElement('strong');
-      b.textContent = v;
-      const s = document.createElement('span');
-      s.textContent = k;
-      d.append(b, s);
-      return d;
-    }),
-  );
-  const max = Math.max(1, ...stats.map((s) => s.cues));
-  $('#stats-rows').replaceChildren(
-    ...stats.map((s) => {
-      const tr = document.createElement('tr');
-      const name = document.createElement('td');
-      name.textContent = s.name;
-      const cues = document.createElement('td');
-      const bar = document.createElement('span');
-      bar.className = 'stat-bar';
-      bar.style.width = `${(s.cues / max) * 100}%`;
-      cues.append(bar, document.createTextNode(String(s.cues)));
-      const w = document.createElement('td');
-      w.textContent = String(s.words);
-      const sc = document.createElement('td');
-      sc.textContent = String(s.scenes);
-      tr.append(name, cues, w, sc);
-      return tr;
-    }),
-  );
-  $('#stats-empty').hidden = stats.length > 0;
-  $<HTMLDialogElement>('#dlg-stats').showModal();
+  statsDialog.open();
 }
 
 // ------------------------------------------------------------------ zoom
@@ -2585,6 +2594,7 @@ const actions: Record<string, () => void> = {
   viewBudget: () => switchWorkspace('budget'),
   viewExport: () => switchWorkspace('export'),
   breakdown: () => breakdown.toggle(),
+  check: () => scriptCheck.toggle(),
   notes: () => scriptNotes.toggle(),
   hub: () => hub.show(),
   revisions: () =>
