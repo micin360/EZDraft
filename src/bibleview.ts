@@ -16,7 +16,7 @@ const AVATAR_ICON =
   '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="8" r="4.2" fill="currentColor"/><path d="M3.5 21c.6-4.6 4.1-7.4 8.5-7.4s7.9 2.8 8.5 7.4z" fill="currentColor"/></svg>';
 import { ask, notify } from './fileio';
 import { showContextMenu } from './contextmenu';
-import { revealMenu } from './navigate';
+import { revealMenu, showFound } from './navigate';
 
 export interface BibleViewHost {
   project(): Project;
@@ -180,6 +180,9 @@ export class BibleView {
     this.search.value = '';
     this.category = '';
     this.render();
+    // Shown like elsewhere (#193): the entry in the list in view, focused, highlighted.
+    const item = this.listEl.querySelector<HTMLElement>('.bible-item.selected');
+    if (item) requestAnimationFrame(() => item.isConnected && showFound(item));
   }
 
   /** Script / data changed elsewhere – refresh without disturbing what is being typed. */

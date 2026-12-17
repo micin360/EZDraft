@@ -123,11 +123,12 @@ eq('empty scenes: said', panel.textContent, 'Ve scénáři zatím nejsou žádn�
 {
   const { setRevealer } = await import('../src/navigate');
   const went: string[] = [];
+  const asked: string[] = [];
   const own: { id: string; type: T; text: string }[] = [
     { id: 'x1', type: 'scene', text: 'INT. KUCHYŇ - DEN' },
     { id: 'x2', type: 'character', text: 'ADAM' },
     { id: 'x3', type: 'dialogue', text: 'Ano.' },
-    { id: 'x4', type: 'character', text: 'EVA' },
+    { id: 'x4', type: 'character', text: '<b>EVA</b>' },
     { id: 'x5', type: 'dialogue', text: 'Ne.' },
     { id: 'x6', type: 'scene', text: 'EXT. LES - NOC' },
   ];
@@ -138,24 +139,32 @@ eq('empty scenes: said', panel.textContent, 'Ve scénáři zatím nejsou žádn�
   const sd2 = new StatsDialog(d2, {
     data: () => ({ stats: scriptStats(own, getScenes(own), 'a4', paginate(own, 'a4')), title: 'T' }),
     save: async () => {},
-    entity: (kind, name) => (kind === 'character' && name === 'ADAM' ? 'e-adam' : null),
+    entity: (kind, name) => {
+      asked.push(`${kind}:${name}`);
+      return kind === 'character' && name === 'ADAM' ? 'e-adam' : kind === 'character' && name.includes('EVA') ? '<img src=x onerror=alert(1)>' : kind === 'location' && name === 'LES' ? 'e-les' : null;
+    },
   });
   const p2 = d2.querySelector<HTMLElement>('#stats-panel')!;
   sd2.open();
   sd2.select('characters');
   const links = () => [...p2.querySelectorAll<HTMLButtonElement>('tbody .stats-link')].map((b) => b.textContent);
-  eq('characters: only the one in the Bible is a link', links(), ['ADAM']);
-  p2.querySelector<HTMLButtonElement>('tbody .stats-link')!.click();
+  eq('characters: only the ones in the Bible are links (asked by kind and name)', [links(), asked.filter((x) => x.startsWith('character:')).sort()], [['<B>EVA</B>', 'ADAM'], ['character:<B>EVA</B>', 'character:ADAM']]);
+  eq('a link is text only (no HTML from the id or the name)', [p2.querySelector('img, b'), p2.querySelectorAll('tbody .stats-link')[0]?.textContent], [null, '<B>EVA</B>']);
+  [...p2.querySelectorAll<HTMLButtonElement>('tbody .stats-link')].find((b) => b.textContent === 'ADAM')!.click();
   eq('character link: dialog closed, Bible entry shown', [d2.open, went], [false, ['entity:e-adam@bible']]);
   sd2.open();
   sd2.select('scenes');
   eq('scenes: every heading is a link', p2.querySelectorAll('tbody .stats-link').length, p2.querySelectorAll('tbody tr').length);
   const first = p2.querySelector<HTMLButtonElement>('tbody .stats-link')!;
   first.click();
-  eq('scene link: to the script', [d2.open, went[1]?.endsWith('@editor'), went[1]?.startsWith('scene:')], [false, true, true]);
+  const firstId = ['x1', 'x6'].find((id) => first.textContent === (id === 'x1' ? 'INT. KUCHYŇ - DEN' : 'EXT. LES - NOC'));
+  eq('scene link: that scene, to the script', [d2.open, went[1]], [false, `scene:${firstId}@editor`]);
   sd2.open();
   sd2.select('locations');
-  eq('places: none in the Bible – plain text', p2.querySelectorAll('tbody .stats-link').length, 0);
+  const placeLinks = [...p2.querySelectorAll<HTMLButtonElement>('tbody .stats-link')];
+  eq('places: the one in the Bible is a link (asked as a location)', [placeLinks.map((b) => b.textContent), asked.includes('location:LES')], [['LES'], true]);
+  placeLinks[0].click();
+  eq('place link: its Bible entry', went[2], 'entity:e-les@bible');
   d2.close();
   setRevealer(null);
 }
