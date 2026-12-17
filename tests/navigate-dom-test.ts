@@ -73,7 +73,7 @@ const scenes = getScenes(blocks);
   document.body.append(bar, host);
   const bb = new BeatBoard(host, { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null }, bar);
   const data = emptyBoard();
-  const late = newBeat(data, 'lane1', 30, { title: 'Pozdě', length: 5 });
+  const late = newBeat(data, 'lane1', 80, { title: 'Pozdě', length: 5 });
   late.sceneId = 's2';
   const early = newBeat(data, 'lane1', 5, { title: 'Brzy', length: 5 });
   early.sceneId = 's2';
@@ -87,6 +87,13 @@ const scenes = getScenes(blocks);
   await settle();
   eq('beats: the scene\'s first card in story order selected', selected().includes(early.id) && !selected().includes(late.id), true);
   eq('beats: the playhead on the scene (after the selection)', ph().includes('Sc. 2'), true);
+  bb.followScene('s2'); // the playhead followed the editor to scene 2 before …
+  bb.revealBeat(late.id); // … and the user moved it away (a card selected)
+  await settle();
+  const away = ph();
+  bb.showScene('s2');
+  await settle();
+  eq('beats: asked for again – the playhead goes back to the scene', [away.includes('Sc. 2'), ph().includes('Sc. 2')], [false, true]);
   bb.showScene('s3');
   await settle();
   eq('beats: a scene without a card – nothing selected', [selected().length, ph().includes('Sc. 3')], [0, true]);
