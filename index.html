@@ -171,22 +171,16 @@
       </form>
     </dialog>
 
-    <dialog id="dlg-stats">
+    <dialog id="dlg-stats" class="stats-dialog">
       <form method="dialog">
         <h2>Statistiky scénáře</h2>
-        <div id="stats-summary" class="stats-summary"></div>
-        <h3>Postavy</h3>
-        <p id="stats-empty" class="muted">Ve scénáři zatím nejsou žádné postavy.</p>
-        <div class="table-wrap">
-          <table class="stats-table">
-            <thead>
-              <tr><th>Postava</th><th>Replik</th><th>Slov v dialogu</th><th>Scén</th></tr>
-            </thead>
-            <tbody id="stats-rows"></tbody>
-          </table>
+        <div id="stats-tabs" class="stats-tabs" role="tablist" aria-label="Části statistik"></div>
+        <div id="stats-panel" class="stats-panel" role="tabpanel"></div>
+        <p class="muted small">Stopáž je odhad podle pravidla 1 strana = 1 minuta. Délky jsou ve stranách a osminách stránky jako v natáčecím plánu.</p>
+        <div class="dlg-actions">
+          <button type="button" class="btn" id="stats-csv">Export CSV / Excel</button>
+          <button class="btn primary" value="close">Zavřít</button>
         </div>
-        <p class="muted small">Stopáž je odhad podle pravidla 1 strana = 1 minuta.</p>
-        <div class="dlg-actions"><button class="btn primary" value="close">Zavřít</button></div>
       </form>
     </dialog>
 

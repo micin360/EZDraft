@@ -7,6 +7,7 @@
  * derived on the fly, so the budget follows every change of the schedule or the Bible.
  */
 import { BibleEntity, BUDGET_CATEGORIES, BUDGET_UNITS, BudgetCategoryId, BudgetItem, BudgetUnit, Currency, Project, uid } from './types';
+import { toCsv } from './csv';
 import type { SceneInfo } from './scenes';
 import { entityKeys, matchKey } from './bible';
 
@@ -131,13 +132,8 @@ export function formatNumber(n: number): string {
 
 // ------------------------------------------------------------------ CSV (Excel)
 
-const csvCell = (v: string | number) => {
-  const s = typeof v === 'number' ? String(v).replace('.', ',') : v;
-  return /[";\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
-
 /**
- * CSV for Excel (Czech locale): UTF-8 with BOM, ";" separator, decimal comma.
+ * CSV for Excel (Czech locale, csv.ts: formulas never run – D-124).
  * Lines, category subtotals, total and average per shooting day.
  */
 export function budgetCsv(lines: BudgetLine[], sum: BudgetSummary, currency: Currency, title: string): string {
@@ -158,5 +154,5 @@ export function budgetCsv(lines: BudgetLine[], sum: BudgetSummary, currency: Cur
   rows.push([]);
   rows.push(['', 'CELKOVÝ ROZPOČET', '', '', '', sum.total, '', '']);
   rows.push(['', 'Průměr na natáčecí den', '', sum.shootingDays, '', sum.perDay, '', '']);
-  return '﻿' + rows.map((r) => r.map(csvCell).join(';')).join('\r\n') + '\r\n';
+  return toCsv(rows);
 }

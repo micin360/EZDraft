@@ -12,7 +12,7 @@ import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
 import { ScriptEditor } from './editor';
 import { formatRuntime, paginate, Pagination } from './paginate';
-import { characterStats, countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
+import { countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
@@ -57,6 +57,8 @@ import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { ScriptCheckPanel } from './scriptcheckview';
+import { StatsDialog } from './statsview';
+import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
@@ -2407,53 +2409,23 @@ $<HTMLFormElement>('#form-title').addEventListener('submit', (e) => {
   dlg.close();
 });
 
+// Statistics (#181, D-124): the dialog and its numbers live in statsview.ts / scriptstats.ts.
+const statsDialog = new StatsDialog($<HTMLDialogElement>('#dlg-stats'), {
+  data: () => {
+    refresh();
+    const p = state.project;
+    return { stats: scriptStats(p.blocks, state.scenes, p.pageSize, state.pagination!), title: p.meta.title || projectName() };
+  },
+  save: async (name, text) => {
+    try {
+      await saveTextFile(name, text, { name: 'CSV (Excel)', extensions: ['csv'] });
+    } catch (e) {
+      void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+    }
+  },
+});
 function openStatsDialog() {
-  refresh();
-  const blocks = state.project.blocks;
-  const pag = state.pagination!;
-  const stats = characterStats(blocks);
-  const words = blocks.reduce((n, b) => n + countWords(b.text), 0);
-  const summary: [string, string][] = [
-    ['Stran', String(pag.pageCount)],
-    ['Odhad stopáže', formatRuntime(pag.minutes)],
-    ['Scén', String(state.scenes.length)],
-    ['Slov', words.toLocaleString('cs-CZ')],
-    ['Postav', String(stats.length)],
-    ['Replik', String(stats.reduce((n, s) => n + s.cues, 0))],
-  ];
-  $('#stats-summary').replaceChildren(
-    ...summary.map(([k, v]) => {
-      const d = document.createElement('div');
-      d.className = 'stat';
-      const b = document.createElement('strong');
-      b.textContent = v;
-      const s = document.createElement('span');
-      s.textContent = k;
-      d.append(b, s);
-      return d;
-    }),
-  );
-  const max = Math.max(1, ...stats.map((s) => s.cues));
-  $('#stats-rows').replaceChildren(
-    ...stats.map((s) => {
-      const tr = document.createElement('tr');
-      const name = document.createElement('td');
-      name.textContent = s.name;
-      const cues = document.createElement('td');
-      const bar = document.createElement('span');
-      bar.className = 'stat-bar';
-      bar.style.width = `${(s.cues / max) * 100}%`;
-      cues.append(bar, document.createTextNode(String(s.cues)));
-      const w = document.createElement('td');
-      w.textContent = String(s.words);
-      const sc = document.createElement('td');
-      sc.textContent = String(s.scenes);
-      tr.append(name, cues, w, sc);
-      return tr;
-    }),
-  );
-  $('#stats-empty').hidden = stats.length > 0;
-  $<HTMLDialogElement>('#dlg-stats').showModal();
+  statsDialog.open();
 }
 
 // ------------------------------------------------------------------ zoom

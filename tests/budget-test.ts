@@ -87,6 +87,9 @@ eq('csv auto row', csv.split('\r\n').find((r) => r.includes('Petr Novák')), 'He
 eq('csv per-day avg uses decimal comma', csv.split('\r\n').find((r) => r.includes('Průměr')), ';Průměr na natáčecí den;;2;;99500;;');
 const q = budgetCsv([{ ...lines[0], description: 'Práva; "Kniha"' }], sum, 'CZK', 'X');
 eq('csv quoting', q.split('\r\n').find((r) => r.includes('Kniha')), 'Above-the-line;"Práva; ""Kniha""";paušál;1;150000;150000;ručně;');
+// D-124: a text a spreadsheet would run as a formula stays text; amounts stay numbers.
+const f = budgetCsv([{ ...lines[0], description: '=HYPERLINK("http://x";"klik")', note: '@SUM(A1)' }], sum, 'CZK', '+Film');
+eq('csv: formulas never run (description, note, title)', [f.split('\r\n').find((r) => r.includes('HYPERLINK')), f.split('\r\n')[0]], [`Above-the-line;"'=HYPERLINK(""http://x"";""klik"")";paušál;1;150000;150000;ručně;'@SUM(A1)`, '\uFEFFRozpočet: +Film']);
 
 // Normalize
 {

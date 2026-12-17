@@ -1,0 +1,114 @@
+// The dialog „Statistiky scénáře“ in a DOM (#181, D-124): tabs (keyboard too), sorting with aria-sort,
+// the row cap, empty tables, names only as text, the CSV export (one at a time).
+// The app's modules are imported after the DOM is installed (never reordered before it).
+import { settle } from './dom-setup';
+const proto = (globalThis as unknown as { HTMLDialogElement: { prototype: HTMLDialogElement } }).HTMLDialogElement.prototype;
+if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
+const { StatsDialog, ROW_MAX } = await import('../src/statsview');
+const { scriptStats } = await import('../src/scriptstats');
+const { getScenes } = await import('../src/scenes');
+const { paginate } = await import('../src/paginate');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+type T = 'scene' | 'action' | 'character' | 'dialogue';
+let blocks: { id: string; type: T; text: string }[] = [
+  { id: 's1', type: 'scene', text: 'INT. KUCHYŇ - DEN' },
+  { id: 'c1', type: 'character', text: '<img src=x onerror=alert(1)>' },
+  { id: 'd1', type: 'dialogue', text: 'Jedna dvě tři.' },
+  { id: 'c2', type: 'character', text: 'ADAM' },
+  { id: 'd2', type: 'dialogue', text: 'Ano.' },
+  { id: 'c3', type: 'character', text: 'ADAM' },
+  { id: 'd3', type: 'dialogue', text: 'Ne.' },
+  { id: 's2', type: 'scene', text: 'EXT. LES - NOC' },
+  { id: 'a2', type: 'action', text: 'Dlouhá akce '.repeat(80) },
+];
+document.body.innerHTML = `<dialog id="dlg-stats"><form method="dialog"><div id="stats-tabs" role="tablist"></div><div id="stats-panel" role="tabpanel"></div><button type="button" id="stats-csv">CSV</button></form></dialog>`;
+const dlg = document.querySelector<HTMLDialogElement>('#dlg-stats')!;
+const saved: [string, string][] = [];
+let release: () => void = () => {};
+const sd = new StatsDialog(dlg, {
+  data: () => {
+    const sc = getScenes(blocks);
+    return { stats: scriptStats(blocks, sc, 'a4', paginate(blocks, 'a4')), title: 'Film: "A/B"\u200B' };
+  },
+  save: (name, text) => {
+    saved.push([name, text]);
+    return new Promise<void>((r) => (release = r));
+  },
+});
+const panel = dlg.querySelector<HTMLElement>('#stats-panel')!;
+const tabs = () => [...dlg.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+const selected = () => tabs().find((t) => t.getAttribute('aria-selected') === 'true')?.textContent;
+const col = (i: number) => [...panel.querySelectorAll('tbody tr')].map((tr) => tr.children[i]?.textContent);
+const sortBtn = (i: number) => panel.querySelectorAll<HTMLButtonElement>('.stats-sort')[i];
+
+sd.open();
+eq('opened on the overview', [dlg.open, selected(), tabs().map((t) => t.tabIndex)], [true, 'Přehled', [0, -1, -1, -1, -1]]);
+eq('overview tiles', [...panel.querySelectorAll('.stat span')].map((x) => x.textContent).slice(0, 6), ['Stran', 'Odhad stopáže', 'Scén', 'Slov', 'Postav', 'Replik']);
+eq('panel labelled by its tab', panel.getAttribute('aria-labelledby'), 'stats-tab-overview');
+
+tabs()[1].click();
+eq('characters: by cues', col(0), ['ADAM', '<IMG SRC=X ONERROR=ALERT >']);
+eq('names only as text', panel.querySelector('img'), null);
+eq('aria-sort on the sorted column', [...panel.querySelectorAll('th')].map((t) => t.getAttribute('aria-sort')), ['none', 'descending', 'none', 'none', 'none', 'none', 'none']);
+sortBtn(2).click();
+eq('another column: numbers from the largest', [col(0), col(2)], [['<IMG SRC=X ONERROR=ALERT >', 'ADAM'], ['3', '2']]);
+eq('focus stays on the header button', document.activeElement === sortBtn(2), true);
+sortBtn(2).click();
+eq('same column again: the other way', [col(2), panel.querySelectorAll('th')[2].getAttribute('aria-sort')], [['2', '3'], 'ascending']);
+sortBtn(0).click();
+eq('text column: A–Z', col(0), ['<IMG SRC=X ONERROR=ALERT >', 'ADAM']);
+
+// Keyboard on the tabs: arrows, Home, End (wrap around).
+const tl = dlg.querySelector<HTMLElement>('#stats-tabs')!;
+const key = (k: string) => tl.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+key('ArrowRight');
+eq('→ next tab, focused', [selected(), (document.activeElement as HTMLElement).textContent], ['Místa', 'Místa']);
+eq('locations: the longest first', col(0), ['LES', 'KUCHYŇ']);
+key('End');
+eq('End: scenes', selected(), 'Scény');
+eq('scenes: the longest first', col(0), ['2', '1']);
+sortBtn(0).click();
+eq('scene number: script order', col(0), ['1', '2']);
+key('ArrowRight');
+eq('→ from the last wraps to the first', selected(), 'Přehled');
+key('ArrowLeft');
+eq('← from the first wraps to the last', selected(), 'Scény');
+key('Home');
+key('ArrowRight');
+eq('sorting remembered per tab', [selected(), col(0)], ['Postavy', ['<IMG SRC=X ONERROR=ALERT >', 'ADAM']]);
+
+// The CSV: file name cleaned, one export at a time.
+const csvBtn = dlg.querySelector<HTMLButtonElement>('#stats-csv')!;
+csvBtn.click();
+csvBtn.click();
+await settle();
+eq('one export at a time, button disabled meanwhile', [saved.length, csvBtn.disabled], [1, true]);
+eq('file name without path characters and invisible ones', saved[0][0], 'Film A B – statistiky.csv'.replace('A B', 'AB'));
+eq('the file is the statistics CSV', saved[0][1].startsWith('\uFEFF"Statistiky scénáře: Film: ""A/B"""'), true);
+release();
+await settle();
+eq('enabled again', csvBtn.disabled, false);
+
+// The row cap and empty tables.
+blocks = [];
+for (let i = 0; i < ROW_MAX + 3; i++) blocks.push({ id: `s${i}`, type: 'scene', text: `INT. MÍSTO ${i} - DEN` });
+sd.open();
+sd.select('locations');
+eq('row cap with a note', [panel.querySelectorAll('tbody tr').length, panel.querySelector('p')?.textContent], [ROW_MAX, `Zobrazeno prvních ${ROW_MAX} z ${(ROW_MAX + 3).toLocaleString('cs-CZ')} řádků – všechny jsou v exportu CSV.`]);
+blocks = [];
+sd.open();
+sd.select('characters');
+eq('empty: said', panel.textContent, 'Ve scénáři zatím nejsou žádné postavy.');
+sd.select('scenes');
+eq('empty scenes: said', panel.textContent, 'Ve scénáři zatím nejsou žádné scény.');
+
+await settle();
+console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
+if (fails) process.exitCode = 1;
