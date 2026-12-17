@@ -233,6 +233,10 @@ export class BeatBoard {
       laneForNew: () => this.laneForNew(),
       laneVisible: (laneId) => !this.laneFilter || laneId === this.laneFilter,
       highlight: () => this.highlight(),
+      dimNote: (id) => {
+        const x = this.beat(id);
+        return x ? this.dimNote(x) : '';
+      },
       showAllLanes: () => {
         this.laneFilter = '';
         this.render();
@@ -2177,12 +2181,14 @@ export class BeatBoard {
     this.phLive.textContent = this.hl ? this.highlightText() : 'Zvýraznění zrušeno.';
   }
 
-  /** „postava JANA (5 z 12 kartiček)“ / „řetěz Útěk (4 z 12 kartiček)“. */
-  private highlightText(): string {
+  /** „postava JANA (5 z 12 kartiček)“ / „řetěz Útěk (4 z 12 kartiček)“; `short` = for a narrow toolbar. */
+  private highlightText(short = false): string {
     const set = this.highlight();
     const x = this.hl;
     if (!x || !set) return '';
-    const what = x.kind === 'character' ? `postava ${x.name}` : `řetěz „${this.beat(x.id)?.title || 'Bez názvu'}“`;
+    const name = x.kind === 'character' ? x.name : this.beat(x.id)?.title || 'Bez názvu';
+    if (short) return `${x.kind === 'character' ? name : `řetěz ${name}`} (${set.ids.size}/${this.data.beats.length})`;
+    const what = x.kind === 'character' ? `postava ${name}` : `řetěz „${name}“`;
     return `Zvýrazněno: ${what} (${set.ids.size} z ${this.data.beats.length} kartiček)`;
   }
 
@@ -2224,7 +2230,10 @@ export class BeatBoard {
     });
     const parts: HTMLElement[] = [sel];
     if (x && this.highlight()) {
-      const chip = h('span', 'bb-hl-chip', this.highlightText());
+      // The text is cut, never the ×; a narrow toolbar shows the short form (the full one in the tooltip).
+      const chip = h('span', 'bb-hl-chip');
+      chip.title = this.highlightText();
+      chip.append(h('span', 'bb-hl-text bb-hl-long', this.highlightText()), h('span', 'bb-hl-text bb-hl-short', this.highlightText(true)));
       const off = btn('btn small-btn bb-hl-off', '×', 'Zrušit zvýraznění (Esc)');
       off.dataset.hl = 'off';
       off.addEventListener('click', () => this.setHighlight(null));
@@ -2286,7 +2295,7 @@ export class BeatBoard {
     list('Následky', c.after);
     if (c.open.length) sec.append(h('p', 'muted small', `Otevřené přípravy bez vyplacení: ${c.open.length}`));
     const on = this.hl?.kind === 'chain' && this.hl.id === beatId;
-    const tog = btn('btn small-btn bb-chain-hl', on ? 'Zrušit zvýraznění' : 'Zvýraznit řetěz', on ? 'Zrušit zvýraznění řetězu (Esc)' : 'Ztlumit kartičky mimo řetěz na ose, v Aktech i na plátně');
+    const tog = btn('btn small-btn bb-chain-hl', on ? 'Zrušit zvýraznění' : 'Zvýraznit řetěz', on ? 'Zrušit zvýraznění řetězu (Esc)' : 'Zvýraznit tuto kartičku, její příčiny a následky; ostatní se ztlumí (Esc ruší)');
     tog.setAttribute('aria-pressed', String(on));
     tog.addEventListener('click', () => this.setHighlight(on ? null : { kind: 'chain', id: beatId }));
     sec.append(tog);

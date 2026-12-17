@@ -605,14 +605,14 @@
 
 /* Highlight (#165 / #166): the rest is dimmed – lighter and without colour, still clickable. */
 .cv-card.dim {
-  opacity: 0.35;
+  opacity: var(--dim-opacity, 0.5);
   filter: grayscale(0.85);
 }
 .cv-card.dim.selected {
-  opacity: 0.7;
+  opacity: 0.8;
 }
 .cv-link.dim {
-  opacity: 0.25;
+  opacity: 0.3;
 }
 .cv-link.hl .cv-link-line {
   stroke: var(--accent);
@@ -620,4 +620,16 @@
 }
 .cv-link.hl .cv-mk {
   fill: var(--accent);
+}
+@media (forced-colors: active) {
+  .cv-card.dim {
+    border-style: dotted;
+    opacity: 0.6;
+  }
+  .cv-link.hl .cv-link-line {
+    stroke: Highlight;
+  }
+  .cv-link.hl .cv-mk {
+    fill: Highlight;
+  }
 }

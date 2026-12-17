@@ -89,6 +89,8 @@ export interface BoardHost {
   laneVisible(laneId: string): boolean;
   /** The highlight (#165 / #166): cards and links that stay undimmed; null = nothing highlighted. */
   highlight(): { ids: ReadonlySet<string>; links: ReadonlySet<string> } | null;
+  /** Why a card is dimmed by the highlight (its tooltip; the same words in all three views). */
+  dimNote(id: string): string;
   /** Turns the lane filter off (all lanes shown). */
   showAllLanes(): void;
   /** Selects a lane (its name tapped in the ruler, #138): the inspector shows it. */
@@ -777,7 +779,7 @@ export class CanvasView {
       el.classList.toggle('dim', dim);
       if (dim) {
         el.setAttribute('aria-description', 'mimo zvýraznění');
-        el.title = 'Mimo zvýraznění';
+        el.title = this.host.dimNote(id);
       } else {
         el.removeAttribute('aria-description');
         el.removeAttribute('title');
