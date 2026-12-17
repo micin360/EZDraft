@@ -137,7 +137,8 @@
   .swatch::after {
     content: '';
     position: absolute;
-    inset: calc((16px - var(--touch)) / 2);
+    /* 44 px tall; sideways only into the gap, so the name field next to it keeps its taps */
+    inset: calc((16px - var(--touch)) / 2) -4px;
   }
   .sn-filters input,
   .sn-filters select,

@@ -334,8 +334,8 @@
   color: rgba(255, 255, 255, 0.6);
 }
 .banner-del {
-  min-width: 26px;
-  min-height: 26px;
+  min-width: var(--chip-h); /* the touch size on a coarse pointer (D-089) */
+  min-height: var(--chip-h);
   border: 0;
   border-radius: 50%;
   background: rgba(0, 0, 0, 0.25);

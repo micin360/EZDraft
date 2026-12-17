@@ -142,7 +142,7 @@ body.is-sorting .scene-ins {
    scene colour never sits under the text (white on the red scene colour was 3.9:1, #194). */
 .scene-item.active {
   background: var(--accent-weak);
-  box-shadow: inset 0 0 0 1px var(--c, var(--accent-text));
+  box-shadow: inset 0 0 0 2px var(--c, var(--accent-text));
 }
 .scene-clip-top {
   display: flex;
