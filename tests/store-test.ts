@@ -1459,6 +1459,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let uploadError: Error | null = null;
   /** Thrown by a conflict copy while set (#185). */
   let copyError: Error | null = null;
+  /** Thrown by reading the version while set; `onVersion` runs once before (#185 follow-up). */
+  let versionError: Error | null = null;
+  let onVersion: (() => void) | null = null;
   let uploadTries = 0;
   let version = '2';
   let onDrive = remote;
@@ -1468,7 +1471,14 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let openContent: string | null = null;
   let reads = 0;
   const io = {
-    version: async () => version,
+    version: async () => {
+      // #185 follow-up: what reading the version does first (a file gone, another account switched in)
+      const f = onVersion;
+      onVersion = null;
+      if (f) f();
+      if (versionError) throw versionError;
+      return version;
+    },
     read: async () => (reads++, onDrive),
     upload: async (_id: string, c: string) => {
       uploadTries++;
@@ -1751,6 +1761,113 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     copyError = null;
     for (let k = 0; k < 5 && (await outbox('dFc')).length; k++) await syncQueue.flush();
     eq('#185 … room again: the copy made, mine uploaded, refusal gone', [copies.length, mineUp(uploads.at(-1), true), await outbox('dFc'), (qst as unknown as St).refused], [1, true, [], null]);
+
+    // #185 follow-up: other refusals Drive repeats until the user acts – no permission, the file gone,
+    // a limit on items – are lasting too: said plainly (Drive's code in the detail), the long retry,
+    // nothing removed, the open project told once per file and kind; a server error stays passing
+    const retryOf = (key: string) => (syncQueue as unknown as { retryAt: Map<string, number> }).retryAt.get(`drive-save\u0000${key}`) ?? 0;
+    const dN = dialogs.length;
+    const told = (word: string) => dialogs.slice(dN).filter((m) => m.includes(word)).length;
+    const lasting = async (key: string, err: Error, viaCopy = false) => {
+      uploads.length = 0;
+      copies.length = 0;
+      onDrive = remote;
+      version = '2';
+      if (!viaCopy) await putDoc({ key: `base:drive:uT:${key}`, content: base, version: '2', updatedAt: 1000 });
+      if (viaCopy) copyError = err;
+      else uploadError = err;
+      await syncQueue.enqueue('drive-save', key, mine, true);
+      await syncQueue.flush();
+      const s = qst as unknown as St;
+      return [s.refused?.code, s.refused?.short, retryOf(key) - Date.now() > 29 * 60_000, await outbox(key), uploads.length, s.online];
+    };
+    qzL.loc = { kind: 'drive', fileId: 'dDn', folderId: 'f' };
+    eq('#185 no permission: refused drive-denied, the long retry, kept, nothing uploaded', await lasting('dDn', new DE('Google Disk: The user does not have sufficient permissions for this file.', 403, 'insufficientFilePermissions')), [
+      'drive-denied', 'Google Disk zápis odmítl – změny čekají v zařízení', true, [mine], 0, true,
+    ]);
+    eq('#185 no permission: the detail plain, with Drive\'s code', [/oprávnění k úpravám/.test((qst as unknown as St).refused?.detail ?? ''), /kód Google Disku: insufficientFilePermissions/.test((qst as unknown as St).refused?.detail ?? '')], [true, true]);
+    await syncQueue.flush();
+    eq('#185 no permission: the open project told once (not again on the next try)', told('oprávnění k úpravám'), 1);
+    uploadError = new DE('Google Disk: File not found: dDn.', 404);
+    await syncQueue.flush();
+    eq('#185 the same file gone next: refused drive-gone, told (another kind)', [(qst as unknown as St).refused?.code, told('nejde najít')], ['drive-gone', 1]);
+    uploadError = null;
+    for (let k = 0; k < 5 && (await outbox('dDn')).length; k++) await syncQueue.flush();
+    eq('#185 permission given / file back: delivered, refusal gone', [mineUp(uploads.at(-1), false), await outbox('dDn'), (qst as unknown as St).refused], [true, [], null]);
+    eq('#185 refused again after a delivery: told again', await lasting('dDn', new DE('Google Disk: forbidden', 403, 'insufficientFilePermissions')).then(() => told('oprávnění k úpravám')), 2);
+    uploadError = null;
+    await syncQueue.discard('drive-save', 'dDn');
+    qzL.loc = wasLoc;
+    eq('#185 the file gone (404): refused drive-gone, the long retry, kept', await lasting('dGo', new DE('Google Disk: File not found: dGo.', 404)), [
+      'drive-gone', 'soubor na Google Disku nejde najít – změny čekají v zařízení', true, [mine], 0, true,
+    ]);
+    eq('#185 the file gone: no Drive code given – none in the detail', /kód Google Disku/.test((qst as unknown as St).refused?.detail ?? ''), false);
+    uploadError = null;
+    await syncQueue.discard('drive-save', 'dGo');
+    eq('#185 refused as invalid (400): its own text, the long retry, kept', await lasting('dIn', new DE('Google Disk: Invalid Value', 400, 'invalid')), [
+      'drive-invalid', 'Google Disk uložení odmítl – změny čekají v zařízení', true, [mine], 0, true,
+    ]);
+    eq('#185 … not told as a missing permission', /oprávnění/.test((qst as unknown as St).refused?.detail ?? ''), false);
+    uploadError = null;
+    await syncQueue.discard('drive-save', 'dIn');
+    eq('#185 a limit on items at the upload: refused drive-limit', (await lasting('dLu', new DE('Google Disk: The limit for this folder has been exceeded.', 403, 'numChildrenInNonRootLimitExceeded')))[0], 'drive-limit');
+    uploadError = null;
+    await syncQueue.discard('drive-save', 'dLu');
+    eq('#185 a limit on items at the conflict copy: refused drive-limit, the long retry, kept, no base', [
+      ...(await lasting('dLi', new DE('Google Disk: limit', 403, 'activeItemCreationLimitExceeded'), true)),
+      (await getDoc('base:drive:uT:dLi')) ?? null,
+    ], ['drive-limit', 'Google Disk odmítl další soubor – změny čekají v zařízení', true, [mine], 0, true, null]);
+    copyError = null;
+    await syncQueue.discard('drive-save', 'dLi');
+    eq('#185 not the open project: no dialog for them', [told('nejde najít'), told('limit počtu')], [1, 0]);
+    // The file gone when its version is read (the first request): refused drive-gone, nothing uploaded
+    versionError = new DE('Google Disk: File not found: dGv.', 404);
+    eq('#185 the file gone at reading its version: refused drive-gone, the long retry, kept', (await lasting('dGv', new Error('nepoužito'), true)).slice(0, 5), [
+      'drive-gone', 'soubor na Google Disku nejde najít – změny čekají v zařízení', true, [mine], 0,
+    ]);
+    versionError = null;
+    copyError = null;
+    await syncQueue.discard('drive-save', 'dGv');
+    const { setCurrentAccount: setAcc } = await import('../src/local/db');
+    // Another account signed in while delivering (its token answers 404): nothing refused – waits for
+    // its account, and is delivered at once when it is back (D-080)
+    uploads.length = 0;
+    await putDoc({ key: 'base:drive:uT:dSw', content: base, version: '2', updatedAt: 1000 });
+    version = '2';
+    await syncQueue.enqueue('drive-save', 'dSw', mine, true);
+    onVersion = () => setAcc('uOther');
+    versionError = new DE('Google Disk: File not found: dSw.', 404);
+    await syncQueue.flush();
+    versionError = null;
+    const swSt = qst as unknown as St;
+    eq('#185 another account switched in mid-delivery (404 with its token): not refused, kept', [swSt.refused, retryOf('dSw') - Date.now() > 60_000, await outbox('dSw')], [null, false, [mine]]);
+    setAcc('uT');
+    for (let k = 0; k < 5 && (await outbox('dSw')).length; k++) await syncQueue.flush();
+    eq('#185 … the account back: delivered', [mineUp(uploads.at(-1), false), await outbox('dSw')], [true, []]);
+    // A conflict copy refused only for an earlier attempt's IDs (gone, 404): forgotten and tried again
+    // with new ones soon – not a lasting refusal, no dialog
+    uploads.length = 0;
+    copies.length = 0;
+    onDrive = remote;
+    version = '2';
+    await putDoc({ key: 'pcopy:drive:uT:dPc', content: JSON.stringify({ name: 'X', ids: { folder: 'oldF', file: 'oldC' }, at: Date.now() }) });
+    copyError = new DE('Google Disk: File not found: oldC.', 404);
+    await syncQueue.enqueue('drive-save', 'dPc', mine, true);
+    await syncQueue.flush();
+    eq('#185 the copy\'s earlier IDs gone: not refused, the IDs forgotten, a short retry, kept', [
+      (qst as unknown as St).refused,
+      (await getDoc('pcopy:drive:uT:dPc')) ?? null,
+      retryOf('dPc') > Date.now() && retryOf('dPc') - Date.now() <= 60_000,
+      await outbox('dPc'),
+    ], [null, null, true, [mine]]);
+    copyError = null;
+    for (let k = 0; k < 5 && (await outbox('dPc')).length; k++) await syncQueue.flush();
+    eq('#185 … next try: a new copy, mine uploaded', [copies.length, mineUp(uploads.at(-1), true), await outbox('dPc')], [1, true, []]);
+    // A server error: passing
+    const sErr = await lasting('dSe', new DE('Google Disk: Backend Error', 503, 'backendError'));
+    eq('#185 a server error: not refused, retried within a minute, kept', [sErr[0], retryOf('dSe') > Date.now() && retryOf('dSe') - Date.now() <= 60_000, sErr[3]], [undefined, true, [mine]]);
+    uploadError = null;
+    await syncQueue.discard('drive-save', 'dSe');
   }
 
   // #78: the base's version unknown – Drive is read (never uploaded blindly): damaged = waits
@@ -4265,7 +4382,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   type Ids = { folder: string; file: string };
   type Reuse = { ids?: Ids; known?: string[]; onPending?: (ids: Ids, sum: string) => unknown };
   const seen: { file: string; known: string[] }[] = [];
-  let outcome: 'timeout' | 'offline' | 'refused' | 'busy' | 'gone' | 'bad' | 'full' | 'rate' | 'ok' = 'timeout';
+  let outcome: 'timeout' | 'offline' | 'refused' | 'busy' | 'gone' | 'bad' | 'full' | 'rate' | 'limit' | 'ok' = 'timeout';
   let n = 0;
   let gate: Promise<void> | null = null;
   const order: string[] = [];
@@ -4289,6 +4406,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       // #185: Drive's reason decides, whatever the message says
       if (outcome === 'full') throw new DriveError(DRIVE_FULL_MSG, 403, 'storageQuotaExceeded');
       if (outcome === 'rate') throw new DriveError('Google Disk: Too many requests.', 403, 'userRateLimitExceeded');
+      if (outcome === 'limit') throw new DriveError('Google Disk: Too many items.', 403, 'activeItemCreationLimitExceeded');
       return { file: { id: ids.file, version: '1' }, folderId: ids.folder, name };
     },
   };
@@ -4377,6 +4495,13 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   await fail(qc.createDrive('Pomalý'));
   const afterRate = await pend();
   eq('create by hand: a refusal with a passing reason (message without "limit") keeps the IDs', [!!afterRate, seen[1].file === seen[0].file || seen[0].file === 'new', seen[1].file !== 'new'], [true, true, true]);
+  await deleteDocs('pending:drive:uT');
+  // A limit on items (the folder may be made already): the IDs kept for the next attempt
+  outcome = 'timeout';
+  await fail(qc.createDrive('Limit'));
+  outcome = 'limit';
+  await fail(qc.createDrive('Limit'));
+  eq('create by hand: a limit on items keeps the IDs', !!(await pend()), true);
   await deleteDocs('pending:drive:uT');
 
   // Projects whose block IDs were filled in on load (block~0 …, the same in any such file): never taken

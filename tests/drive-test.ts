@@ -12,6 +12,8 @@ const {
   createDriveProject,
   driveFileVersion,
   DRIVE_FULL_MSG,
+  DriveAccountChanged,
+  driveLasting,
   DriveError,
   DriveGone,
   isDriveFull,
@@ -133,6 +135,45 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
   ]);
   eq('#185 several reasons: a full Drive wins wherever listed, else the first plain one', two.map((e) => e.reason), ['storageQuotaExceeded', 'storageQuotaExceeded', 'userRateLimitExceeded']);
   eq('#185 isDriveFull: only a DriveError with that reason', [isDriveFull(new Error('storageQuotaExceeded')), isDriveFull(new DriveError('x', 403)), isDriveFull(null)], [false, false, false]);
+  // #185 follow-up: which refusals last until the user acts, and which may pass
+  const E = (status: number, reason = '', message = 'Google Disk: x') => new DriveError(message, status, reason);
+  eq('#185 driveLasting: full, gone, denied, invalid, item limits; rate limits, no reason (a proxy), server errors, timeouts and the rest pass', [
+    driveLasting(E(403, 'storageQuotaExceeded')),
+    driveLasting(E(404)),
+    driveLasting(new DriveGone()),
+    driveLasting(E(403, 'insufficientFilePermissions')),
+    driveLasting(E(403, 'appNotAuthorizedToFile')),
+    driveLasting(E(403)),
+    driveLasting(E(400, 'invalid')),
+    driveLasting(E(400)),
+    driveLasting(E(403, 'activeItemCreationLimitExceeded', 'Google Disk: The limit for the number of items has been exceeded.')),
+    driveLasting(E(403, 'numChildrenInNonRootLimitExceeded', 'Google Disk: limit')),
+    driveLasting(E(403, 'myDriveHierarchyDepthLimitExceeded')),
+    driveLasting(E(403, 'teamDriveFileLimitExceeded')),
+    driveLasting(E(403, 'teamDriveHierarchyTooDeep')),
+    driveLasting(E(403, 'quotaExceeded')),
+    driveLasting(E(403, 'downloadQuotaExceeded')),
+    driveLasting(E(403, 'userRateLimitExceededUnreg')),
+    driveLasting(E(403, 'userRateLimitExceeded')),
+    driveLasting(E(403, 'rateLimitExceeded')),
+    driveLasting(E(403, 'dailyLimitExceeded')),
+    driveLasting(E(403, 'sharingRateLimitExceeded')),
+    driveLasting(E(403, '', 'Google Disk: User Rate Limit Exceeded')),
+    driveLasting(E(429)),
+    driveLasting(E(500)),
+    driveLasting(E(503, 'backendError')),
+    driveLasting(E(401)),
+    driveLasting(E(409)),
+    driveLasting(E(0)),
+    driveLasting(new DriveTimeout(1000)),
+    driveLasting(new DriveAccountChanged()),
+    driveLasting(new Error('Failed to fetch')),
+    driveLasting(null),
+  ], [
+    'full', 'gone', 'gone', 'denied', 'denied', null, 'invalid', null, 'limit', 'limit', 'limit', 'limit', 'limit',
+    null, null, null,
+    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null,
+  ]);
   handler = async () => json({ error: { message: 'File not found' } }, 404);
   eq('T54-5c: 404 when opening is still "gone"', (await outcome(readDriveProject('x'))).kind, 'gone');
 

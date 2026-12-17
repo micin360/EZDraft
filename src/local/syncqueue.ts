@@ -133,8 +133,13 @@ export class SyncQueue {
       if (online) {
         this.wakes++;
         this.dirty = true;
-        this.retryAt.clear();
-        this.backoffs.clear();
+        // Failed for the connection: tried at once. Refused (the target answered – a full or damaged
+        // Drive file, no permission): the connection was never the reason, its retry stands (#185).
+        for (const t of [...this.retryAt.keys()]) {
+          if (this.refusedBy.has(t)) continue;
+          this.retryAt.delete(t);
+          this.backoffs.delete(t);
+        }
         this.schedule(0);
       }
     });
@@ -230,13 +235,39 @@ export class SyncQueue {
 
   /** Another account signed in: its items count (and may be delivered) now. */
   accountChanged() {
-    // Refusals were the previous account's deliveries: found again for this one's.
+    // Refusals were the previous account's deliveries: found again for this one's – their waits too
+    // (a refusal may have come from the other account's token while switching, #185 follow-up).
+    for (const t of this.refusedBy.keys()) {
+      this.retryAt.delete(t);
+      this.backoffs.delete(t);
+    }
     this.refusedBy.clear();
     this.status.refused = null;
     void this.refreshCount();
     this.wakes++;
     this.dirty = true;
     this.schedule(0);
+  }
+
+  /** When retryRefused last started a try (0 = never). */
+  private refusedRetried = 0;
+
+  /**
+   * Back in the app (the window focused or shown again): targets refused for something the user may
+   * have fixed elsewhere – a refusal with a `code` (room made on Drive, the file restored, permission
+   * given, #185) – are tried again now, at most once per `minGapMs`; nothing else is forced (a damaged
+   * file's refusal, a backoff after a failure keep their time). True = a try started.
+   */
+  retryRefused(minGapMs = 90_000): boolean {
+    const due = [...this.refusedBy].filter(([, r]) => r.code).map(([t]) => t);
+    if (!this.status.online || !due.length) return false;
+    if (Date.now() - this.refusedRetried < minGapMs) return false;
+    this.refusedRetried = Date.now();
+    for (const t of due) this.retryAt.delete(t);
+    this.wakes++;
+    this.dirty = true;
+    this.schedule(0);
+    return true;
   }
 
   /** Try to deliver now (also called when a target connects): also targets waiting after a failure. */

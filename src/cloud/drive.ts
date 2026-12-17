@@ -183,7 +183,39 @@ export const isDriveFull = (e: unknown): e is DriveError => e instanceof DriveEr
  * Refusals that say nothing against what was sent (rate limits, a daily limit, a full Drive): the IDs
  * of an unfinished creation stay for the next attempt.
  */
-export const DRIVE_KEEP_IDS_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'dailyLimitExceeded', 'sharingRateLimitExceeded', DRIVE_FULL_REASON]);
+const DRIVE_RATE_REASONS = ['rateLimitExceeded', 'userRateLimitExceeded', 'dailyLimitExceeded', 'sharingRateLimitExceeded'];
+/** Drive's limits on the number or depth of items: no new file or folder until the user tidies up. */
+const DRIVE_ITEM_LIMIT_REASONS = new Set([
+  'activeItemCreationLimitExceeded',
+  'numChildrenInNonRootLimitExceeded',
+  'myDriveHierarchyDepthLimitExceeded',
+  'teamDriveFileLimitExceeded',
+  'teamDriveHierarchyTooDeep',
+]);
+export const DRIVE_KEEP_IDS_REASONS = new Set([...DRIVE_RATE_REASONS, DRIVE_FULL_REASON, ...DRIVE_ITEM_LIMIT_REASONS]);
+
+/**
+ * Why Drive keeps refusing a write until the user acts (#185 follow-up): the account's Drive is full,
+ * the file is gone (deleted, in the trash, no access), writing is denied (permissions, the app may not
+ * change the file), a limit on items, or the request refused as invalid (400). Null = may go through later (rate limits, server
+ * errors, timeouts, no answer) – tried again soon.
+ */
+export type DriveLasting = 'full' | 'gone' | 'denied' | 'limit' | 'invalid';
+export function driveLasting(e: unknown): DriveLasting | null {
+  if (e instanceof DriveGone) return 'gone';
+  if (!(e instanceof DriveError) || e instanceof DriveTimeout || e instanceof DriveAccountChanged) return null;
+  if (e.reason === DRIVE_FULL_REASON) return 'full';
+  if (e.status === 404) return 'gone';
+  if (e.status !== 400 && e.status !== 403) return null; // 401 (sign-in), 409, 429, 5xx, 0: passing
+  if (DRIVE_RATE_REASONS.includes(e.reason)) return null;
+  // No reason given (not Drive's JSON – a proxy, a firewall, a captive portal): passing – Drive itself
+  // always names why it refuses.
+  if (!e.reason) return null;
+  if (DRIVE_ITEM_LIMIT_REASONS.has(e.reason)) return 'limit';
+  // Another rate or quota reason than the ones known: passing (never told as a missing permission)
+  if (/rate|quota/i.test(e.reason)) return null;
+  return e.status === 400 ? 'invalid' : 'denied';
+}
 
 /**
  * Drive didn't answer in time; the request was cancelled (it may still have been carried out). Not a

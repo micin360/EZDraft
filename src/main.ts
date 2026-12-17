@@ -1149,8 +1149,9 @@ syncQueue.subscribe((s) => {
       why.textContent = refused.replace(/^⚠ Neodesláno/, '');
       el.append(why);
     }
-    // A full Drive (#185): once there is room, sent at once – not after the half hour.
-    if (refused && s.refused!.code === 'drive-full') {
+    // Drive keeps refusing (#185: full, the file gone, no permission, a limit): once fixed on Drive,
+    // sent at once – not after the half hour.
+    if (refused && s.refused!.code.startsWith('drive-')) {
       const again = document.createElement('button');
       again.type = 'button';
       again.className = 'sync-fix';
@@ -1172,6 +1173,13 @@ syncQueue.subscribe((s) => {
   }
   el.hidden = !text;
   el.title = refused ? s.refused!.detail : (s.lastError ?? '');
+});
+
+// Back in the app (maybe after making room or restoring the file on drive.google.com): a refused
+// delivery is tried again now (at most every 90 s, #185).
+window.addEventListener('focus', () => void syncQueue.retryRefused());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') syncQueue.retryRefused();
 });
 
 const hub = new ProjectsHub({
