@@ -26,6 +26,7 @@ const DISCARD_MSG: Record<Exclude<BackupDiscard, 'done'>, string> = {
 };
 import { networkDirs } from './network';
 import { localKeyOfPath } from './newerseen';
+import { stripInvisible } from './shorttext';
 
 export interface HubHost {
   cloud: CloudController;
@@ -94,17 +95,19 @@ const FILTERS: { id: HubFilter; label: string }[] = [
   { id: 'cloud', label: 'Cloud' },
 ];
 
+// Project names come from files, Drive, other devices and accounts: every text of the Hub is shown
+// without invisible characters (D-120 – a bidi control in a name can't turn the text around it).
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
-  if (text !== undefined) e.textContent = text;
+  if (text !== undefined) e.textContent = stripInvisible(text);
   return e;
 }
 
 function btn(cls: string, text: string, label?: string): HTMLButtonElement {
   const b = h('button', cls, text);
   b.type = 'button';
-  if (label) b.setAttribute('aria-label', label);
+  if (label) b.setAttribute('aria-label', stripInvisible(label));
   return b;
 }
 

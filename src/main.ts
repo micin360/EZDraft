@@ -13,6 +13,7 @@ import type { MergeConflict } from './types';
 import { ScriptEditor } from './editor';
 import { formatRuntime, paginate, Pagination } from './paginate';
 import { characterStats, countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
+import { iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
 import { Board } from './board';
 import { toFountain } from './fountain';
@@ -145,7 +146,7 @@ const board = new Board($('#board-view'), {
   renamePlotLine: (id, name) => {
     if (refused()) return;
     const pl = state.project.plotLines.find((p) => p.id === id);
-    if (pl) pl.name = name;
+    if (pl) pl.name = stripInvisible(name); // D-120
     setDirty(true);
     scheduleRefresh();
   },
@@ -1189,7 +1190,7 @@ async function offerMergeFailed(fileId: string, differs: boolean) {
   const name = store.name || 'Projekt';
   if (differs) {
     const keep = await ask(
-      `Změny z jiného zařízení se do projektu „${name}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nV tomto okně je ale i text, který ve sloučené verzi chybí (napsaný naposledy). Uložit verzi z tohoto okna jinam, aby se neztratil?`,
+      `Změny z jiného zařízení se do projektu „${iso(name)}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nV tomto okně je ale i text, který ve sloučené verzi chybí (napsaný naposledy). Uložit verzi z tohoto okna jinam, aby se neztratil?`,
       { ok: 'Uložit jako…', cancel: 'Ne' },
     );
     if (keep) return cmdSaveAs('local');
@@ -1199,7 +1200,7 @@ async function offerMergeFailed(fileId: string, differs: boolean) {
     return;
   }
   const reopen = await ask(
-    `Změny z jiného zařízení se do projektu „${name}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nOtevřít projekt znovu z Google Disku (se sloučenými změnami)?`,
+    `Změny z jiného zařízení se do projektu „${iso(name)}“ nepodařilo zobrazit. Aby se na Google Disku nic nepřepsalo, je projekt v tomto okně odpojený a neuložený; sloučená verze se na Disk odešle.\n\nOtevřít projekt znovu z Google Disku (se sloučenými změnami)?`,
     { ok: 'Otevřít znovu z Disku', cancel: 'Ne' },
   );
   if (reopen) return openFromDrive({ id: fileId, name: `${name}.aidraft.json`, modifiedTime: '' });
@@ -1681,7 +1682,7 @@ async function openFromDrive(f: DriveFile) {
 }
 
 async function trashDrive(f: DriveFile): Promise<boolean> {
-  if (!(await ask(`Přesunout projekt „${projectNameFromFile(f.name)}“ do koše na Google Disku?\n\nZ koše ho lze 30 dní obnovit.`))) return false;
+  if (!(await ask(`Přesunout projekt „${iso(projectNameFromFile(f.name))}“ do koše na Google Disku?\n\nZ koše ho lze 30 dní obnovit.`))) return false;
   try {
     const root = await rootFolderId();
     const parent = f.parents?.[0];
@@ -2026,7 +2027,7 @@ async function removeScene(index: number) {
   const blocks = editor.getBlocks();
   const s = getScenes(blocks)[index];
   if (!s) return;
-  const ok = await ask(`Smazat scénu ${s.label}: ${s.heading}?\n\nSmaže se záhlaví i celý obsah scény. Vrátit to jde přes Zpět (Ctrl+Z).`);
+  const ok = await ask(`Smazat scénu ${iso(s.label)}: ${iso(s.heading)}?\n\nSmaže se záhlaví i celý obsah scény. Vrátit to jde přes Zpět (Ctrl+Z).`);
   if (!ok) return;
   editor.replaceBlocks(deleteScene(blocks, index));
   refresh();

@@ -9,7 +9,7 @@ import { BIBLE_CATEGORIES, BIBLE_LABELS, link, linkAllDetected, newEntity, remov
 import { pickImages } from './images';
 import { enableSortable } from './sortable';
 import { formatNumber, parseAmount } from './budget';
-import { stripInvisible } from './shorttext';
+import { iso, stripInvisible } from './shorttext';
 
 /** Person silhouette for the "use as avatar" button (static markup). */
 const AVATAR_ICON =
@@ -262,7 +262,7 @@ export class BibleView {
       return true;
     }
     const e = this.entityOf(this.draft);
-    const save = await ask(`„${e?.name ?? ''}“ má neuložené změny. Uložit je?`, { ok: 'Uložit', cancel: 'Zahodit' });
+    const save = await ask(`„${iso(e?.name ?? '')}“ má neuložené změny. Uložit je?`, { ok: 'Uložit', cancel: 'Zahodit' });
     if (save) {
       this.save();
       if (this.isDirty()) return false; // save refused (e.g. empty name) – stay
@@ -597,7 +597,7 @@ export class BibleView {
     if (!ro) {
       const del = btn('btn danger', `Smazat ${BIBLE_LABELS[e.kind].one.toLowerCase()}`);
       del.addEventListener('click', async () => {
-        if (!(await ask(`Smazat „${e.name}“ z Bible? Odeberou se i její přiřazení ke scénám (text scénáře zůstane).`))) return;
+        if (!(await ask(`Smazat „${iso(e.name)}“ z Bible? Odeberou se i její přiřazení ke scénám (text scénáře zůstane).`))) return;
         removeEntity(this.bible, e.id);
         this.selected = null;
         this.draft = this.orig = null;

@@ -4,6 +4,7 @@
  * it falls back to <input type=file> and downloads so the UI stays testable.
  */
 import { INVISIBLE_CHARS } from './local/access';
+import { dialogText } from './shorttext';
 
 export const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -232,6 +233,8 @@ export async function saveFile(suggestedName: string, content: string | Blob, fi
 }
 
 export async function ask(message: string, labels?: { ok: string; cancel: string }): Promise<boolean> {
+  // Names in it may come from other devices: no bidi controls outside the isolates of iso() (D-120).
+  message = dialogText(message);
   if (isTauri()) {
     const { ask: tauriAsk } = await import('@tauri-apps/plugin-dialog');
     return tauriAsk(message, { title: 'AIDraft', kind: 'warning', okLabel: labels?.ok, cancelLabel: labels?.cancel });
@@ -240,6 +243,7 @@ export async function ask(message: string, labels?: { ok: string; cancel: string
 }
 
 export async function notify(message: string): Promise<void> {
+  message = dialogText(message);
   if (isTauri()) {
     const { message: tauriMessage } = await import('@tauri-apps/plugin-dialog');
     await tauriMessage(message, { title: 'AIDraft' });

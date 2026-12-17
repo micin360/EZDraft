@@ -665,5 +665,31 @@ let accountNow = false;
   await db.sync_queue.where('key').equals('wake2').delete();
 }
 
+// #172 G4: a wake-up during a delivery that stays NotReady – one more attempt, then quiet (no loop).
+{
+  connectivity.report(true);
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  let calls = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  q.register('drive-save', async (items) => {
+    if (items[0].key !== 'wake3') throw new NotReady('jiný test');
+    calls++;
+    if (calls === 1) await gate;
+    throw new NotReady('Uložení jiného účtu');
+  });
+  await wait(600);
+  await db.sync_queue.add({ kind: 'drive-save', key: 'wake3', payload: 'w', timestamp: Date.now(), attempts: 0, uid: 'u1' });
+  q.flushSoon();
+  await until(() => calls === 1);
+  q.flushSoon(); // while it is being delivered
+  await wait(20);
+  release();
+  await until(() => calls === 2, 1_500);
+  await wait(1_000);
+  eq('#172 still NotReady after the wake-up: exactly one more attempt, then the 5 s wait', calls, 2);
+  await db.sync_queue.where('key').equals('wake3').delete();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

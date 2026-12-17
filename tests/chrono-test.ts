@@ -478,26 +478,34 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bchr').keys()].sort();
   }
   eq(`#172 the new order is the earlier one on ${TRIES} random boards (keys, equal keys, cards without a key, unsafe ids)`, same, TRIES);
 
-  // A large project: 5000 cards, half with a key – the old algorithm took seconds here.
+  // A large project: 50 000 cards, half with a key, told backwards – quadratic work (the earlier
+  // algorithm, ~6·10^8 steps) takes seconds here, O(n log n) some tens of ms.
+  const N = 50_000;
   const big = emptyBoard();
-  for (let i = 0; i < 5000; i++) newBeat(big, i % 2 ? 'lane1' : 'lane2', i, { title: String(i) });
-  const keys = keysBetween(null, null, 2500);
+  for (let i = 0; i < N; i++) big.beats.push({ id: `c${i}`, title: String(i), text: '', color: '', laneId: i % 2 ? 'lane1' : 'lane2', start: i, length: 1, comments: [] });
+  const keys = keysBetween(null, null, N / 2);
   big.canvas.chrono = {};
   big.beats.forEach((x, i) => {
-    if (i % 2 === 0) big.canvas.chrono![x.id] = { o: keys[2499 - i / 2] }; // told backwards
+    if (i % 2 === 0) big.canvas.chrono![x.id] = { o: keys[N / 2 - 1 - i / 2] };
   });
   const t0 = Date.now();
   const order = chronoOrder(big);
   const ms = Date.now() - t0;
-  eq('#172 5000 cards: every card once, keyed ones by key, each followed by the card after it', [order.length, new Set(order.map((x) => x.id)).size, order[0].title, order[1].title, order[2].title], [5000, 5000, '4998', '4999', '4996']);
-  eq(`#172 5000 cards ordered fast (${ms} ms, limit 300 ms)`, ms < 300, true);
+  eq('#172 50 000 cards: every card once, keyed ones by key, each followed by the card after it', [order.length, new Set(order.map((x) => x.id)).size, order[0].title, order[1].title, order[2].title], [N, N, String(N - 2), String(N - 1), String(N - 4)]);
+  eq(`#172 50 000 cards ordered fast (${ms} ms, limit 1500 ms)`, ms < 1500, true);
   const t1 = Date.now();
-  for (let i = 0; i < 20; i++) chronoJumps(big);
-  eq(`#172 flashbacks of 5000 cards 20× fast (${Date.now() - t1} ms, limit 2000 ms)`, Date.now() - t1 < 2000, true);
+  chronoJumps(big);
+  eq(`#172 flashbacks of 50 000 cards fast (${Date.now() - t1} ms, limit 1500 ms)`, Date.now() - t1 < 1500, true);
   const t2 = Date.now();
   const shown = order.map((x) => x.id);
-  dropInChrono(big, shown[10], shown, 4000);
-  eq(`#172 a drop among 5000 shown cards fast (${Date.now() - t2} ms, limit 500 ms)`, Date.now() - t2 < 500, true);
+  dropInChrono(big, shown[10], shown, N - 1000);
+  eq(`#172 a drop among 50 000 shown cards fast (${Date.now() - t2} ms, limit 1500 ms)`, Date.now() - t2 < 1500, true);
+}
+
+{
+  // #172: a label of invisible characters only is no label – it never starts a chronology (D-119).
+  const { b, A } = board();
+  eq('#172 an invisible-only label: nothing written, no chronology', [setChronoLabel(b, A, '\u200B\u202E\uFEFF'), hasChrono(b)], [[], false]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -1,4 +1,5 @@
 import { Block, SceneLock } from './types';
+import { stripInvisible } from './shorttext';
 
 /**
  * Scene heading prefixes. Besides the film standard (INT., EXT., INT./EXT., I/E, EST) AIDraft knows
@@ -36,9 +37,9 @@ export function parseHeading(text: string): HeadingParts {
   return { prefix, location: rest.trim(), time: '' };
 }
 
-/** "PETR (V.O.)" -> "PETR" */
+/** "PETR (V.O.)" -> "PETR" (without invisible characters, D-120). */
 export function characterName(text: string): string {
-  return text
+  return stripInvisible(text)
     .toUpperCase()
     .replace(/\(.*?\)/g, ' ')
     .replace(/\^\s*$/, '')
@@ -151,19 +152,22 @@ export function getScenes(blocks: Block[], lock?: SceneLock): SceneInfo[] {
     const b = blocks[i];
     if (b.type === 'scene') {
       if (cur) cur.end = i;
-      const h = parseHeading(b.text);
+      // Shown outside the script (sidebar, Beat Board, breakdown, plan, reports): without invisible
+      // characters (D-120); the script's text itself stays as it is.
+      const text = stripInvisible(b.text);
+      const h = parseHeading(text);
       cur = {
         index: scenes.length,
         number: scenes.length + 1,
         label: labels.get(b.id) ?? String(scenes.length + 1),
         id: b.id,
-        heading: b.text.trim().toUpperCase() || '(scéna bez záhlaví)',
+        heading: text.trim().toUpperCase() || '(scéna bez záhlaví)',
         start: i,
         end: blocks.length,
         location: h.location,
         time: h.time,
         characters: [],
-        synopsis: b.synopsis ?? '',
+        synopsis: stripInvisible(b.synopsis ?? ''),
         color: b.color,
         preview: '',
       };
@@ -173,7 +177,7 @@ export function getScenes(blocks: Block[], lock?: SceneLock): SceneInfo[] {
         const n = characterName(b.text);
         if (n && !cur.characters.includes(n)) cur.characters.push(n);
       } else if (b.type === 'action' && !cur.preview && b.text.trim()) {
-        cur.preview = b.text.trim().slice(0, 180);
+        cur.preview = stripInvisible(b.text).trim().slice(0, 180);
       }
     }
   }

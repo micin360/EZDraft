@@ -175,6 +175,7 @@ eq('chain card gone: highlight off, nothing dimmed, told', [board['hl'], dimmed(
   await settle();
   const k = Object.keys(board['data'].canvas.links!).find((id) => board['data'].canvas.links![id].f === x.id)!;
   eq('link label: 60 flags stored, no bidi control', board['data'].canvas.links![k].l, '🇨🇿'.repeat(60));
+  eq('link label: the field itself keeps 60 flags (the 61st is cut there)', lab.value, '🇨🇿'.repeat(60));
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

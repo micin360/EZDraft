@@ -13,6 +13,7 @@ import type { ScriptEditor } from './editor';
 import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
 import { renderThread } from './thread';
 import { ask, notify } from './fileio';
+import { iso, stripInvisible } from './shorttext';
 
 export interface ScriptNotesHost {
   editor: ScriptEditor;
@@ -395,7 +396,7 @@ export class ScriptNotes {
   }
 
   private async deleteNote(n: ScriptNote) {
-    if (!(await ask(`Smazat poznámku „${(n.text || n.quote).slice(0, 80)}“ včetně diskuse?`))) return;
+    if (!(await ask(`Smazat poznámku „${iso(Array.from(n.text || n.quote).slice(0, 80).join(''))}“ včetně diskuse?`))) return;
     const p = this.host.project();
     p.notes = p.notes.filter((x) => x.id !== n.id);
     if (this.active === n.id) this.active = null;
@@ -542,7 +543,7 @@ export class ScriptNotes {
         name.value = t.name;
         name.setAttribute('aria-label', 'Název štítku');
         name.addEventListener('input', () => {
-          t.name = name.value;
+          t.name = stripInvisible(name.value); // D-120
           this.host.change();
           this.refresh();
         });
@@ -551,7 +552,7 @@ export class ScriptNotes {
         del.disabled = p.noteTags.length <= 1;
         del.addEventListener('click', async () => {
           const rest = p.noteTags.filter((x) => x.id !== t.id);
-          if (count && !(await ask(`Štítek „${t.name}“ má ${count} poznámek. Přesunou se pod „${rest[0].name}“. Pokračovat?`))) return;
+          if (count && !(await ask(`Štítek „${iso(t.name)}“ má ${count} poznámek. Přesunou se pod „${iso(rest[0].name)}“. Pokračovat?`))) return;
           for (const n of p.notes) if (this.tagOf(n, p.noteTags).id === t.id) n.tag = rest[0].id;
           p.noteTags = rest;
           this.filter.delete(t.id);

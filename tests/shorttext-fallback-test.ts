@@ -18,6 +18,7 @@ eq('fallback: code points counted', [graphemeCount(FAMILY), graphemeCount('😀�
 eq('fallback: emoji never cut in half', cleanShortText('😀'.repeat(41), 40), '😀'.repeat(40));
 const cut = cleanShortText('ab' + FAMILY, 4); // a b 👨 ZWJ | 👩 …
 eq('fallback: a cut inside a ZWJ sequence leaves no joiner at the end', [cut, lone(cut)], ['ab👨', false]);
+eq('fallback: never half a flag at the cut', [cleanShortText('a🇨🇿', 2), cleanShortText('🇨🇿🇸🇰', 3)], ['a', '🇨🇿']);
 eq('fallback: bidi controls still removed', cleanShortText('\u202Ecenok', 40), 'cenok');
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

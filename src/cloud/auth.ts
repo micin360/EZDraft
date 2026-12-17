@@ -15,6 +15,7 @@ import { cloudConfig } from './config';
 import { firebase, requestCacheClear } from './firebase';
 import { isTauri } from '../fileio';
 import { currentAccount } from '../local/db';
+import { stripInvisible } from '../shorttext';
 
 export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 
@@ -225,7 +226,8 @@ export function refreshFor(before: { uid?: string; refresh?: string }, now: { ui
 }
 
 function toUser(u: import('firebase/auth').User): CloudUser {
-  return { uid: u.uid, name: u.displayName || u.email || 'Uživatel', email: u.email ?? '', photo: u.photoURL };
+  // The account's name is shown in the app: without invisible characters (D-120).
+  return { uid: u.uid, name: stripInvisible(u.displayName || u.email || '').trim() || 'Uživatel', email: u.email ?? '', photo: u.photoURL };
 }
 
 export async function watchUser(cb: (u: CloudUser | null) => void): Promise<() => void> {

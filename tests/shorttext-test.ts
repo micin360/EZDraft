@@ -1,12 +1,15 @@
 // Short texts of the user (#172, D-120): bidirectional controls and zero-width characters removed from
 // labels and names (a joiner kept where it joins an emoji or letters of a script that needs it), labels
 // counted in characters as the user sees them (grapheme clusters), with a cap on their size.
-import { clipGraphemes, cleanShortText, graphemeCount, graphemes, stripInvisible, UNITS_PER_CHAR } from '../src/shorttext';
+import { clipGraphemes, cleanShortText, dialogText, graphemeCount, graphemes, iso, stripInvisible, UNITS_PER_CHAR } from '../src/shorttext';
+import { nameTag } from '../src/identity';
+import { characterName, getScenes } from '../src/scenes';
 import { CHRONO_LABEL_MAX, cleanChronoLabel, cleanLink, LINK_LABEL_MAX, normalizeProject, newProject } from '../src/types';
 import { addLink, cleanLabel, setLinkLabel } from '../src/links';
 import { setChronoLabel, chronoLabel } from '../src/chrono';
 import { newBeat } from '../src/story';
 import { emptyBoard } from '../src/types';
+import { findByName, matchKey, newEntity } from '../src/bible';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -84,6 +87,60 @@ const RAINBOW = '🏳️\u200D🌈';
   const n = normalizeProject(JSON.parse(JSON.stringify(p)));
   eq('validation: chronology and link labels cleaned the same way', [n.beatBoard.canvas.chrono?.[B]?.l, n.beatBoard.canvas.links?.[k]?.l], ['noc', 'a']);
   eq('validation: clean labels are kept as they were', [normalizeProject(JSON.parse(JSON.stringify(n))).beatBoard.canvas.chrono?.[A]?.l], ['o 10 let dříve']);
+}
+
+// ------------------------------------------------------------------ G4: every default-ignorable character
+{
+  const hidden = ['\u00AD', '\u034F', '\u115F', '\u1160', '\u3164', '\uFFA0', '\u180E', '\u206A', '\u206F', '\uFFF0', '\u{1D173}', '\u{1BCA0}', '\u17B4'];
+  for (const c of hidden) {
+    const hex = c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
+    eq(`U+${hex} (default-ignorable) removed`, [cleanShortText(`a${c}b`, 60), cleanShortText(c, 60)], ['ab', '']);
+  }
+  eq('a Hangul filler alone is no name (looks empty)', cleanLabel('\u3164\u3164'), '');
+  eq('tag characters (hidden ASCII) removed', cleanLabel('ok\u{E0069}\u{E0067}\u{E006E}\u{E006F}\u{E0072}\u{E0065}'), 'ok');
+  const england = '🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}';
+  eq('the flag of England (tags + cancel tag) kept', cleanLabel(england), england);
+  eq('a flag with an unterminated or too long run of tags: tags removed', [cleanLabel('🏴\u{E0067}\u{E0062}x'), cleanLabel('🏴' + '\u{E0061}'.repeat(20) + '\u{E007F}y')], ['🏴x', '🏴y']);
+  eq('emoji, symbol and keycap selectors kept', [cleanLabel('❤️'), cleanLabel('1️⃣'), cleanLabel('❤️\u200D🔥'), cleanLabel('↓\uFE0E')], ['❤️', '1️⃣', '❤️\u200D🔥', '↓\uFE0E']);
+  eq('variation selectors after a Latin letter (look the same, hide bytes): removed', [cleanLabel('A\u{E0100}nna'), cleanLabel('An\uFE00na')], ['Anna', 'Anna']);
+  eq('an emoji selector after a plain letter or doubled: removed', [cleanLabel('a\uFE0F'), cleanLabel('❤\uFE0F\uFE0F')], ['a', '❤\uFE0F']);
+  eq('an ideographic variation selector after a kanji kept (Japanese names)', cleanLabel('葛\u{E0100}飾'), '葛\u{E0100}飾');
+  eq('a Mongolian selector after a Mongolian letter kept, elsewhere removed', [stripInvisible('ᠠ\u180B'), stripInvisible('a\u180B')], ['ᠠ\u180B', 'a']);
+  eq('joiners hidden behind marks in Latin: removed (the base letter decides)', [stripInvisible('An\u034F\u200D\u034Fna'), stripInvisible('Ane\u0301\u200Dna')], ['Anna', 'Ane\u0301na']);
+  eq('joiners between letters of Hebrew, CJK or maths letters: removed', [stripInvisible('ש\u200Cל'), stripInvisible('漢\u200D字'), stripInvisible('𝐀\u200D𝐁')], ['של', '漢字', '𝐀𝐁']);
+  // A pasted book: cut first, done quickly, the same result.
+  const huge = 'a'.repeat(5_000_000);
+  const t0 = Date.now();
+  const r = cleanLabel(huge);
+  eq(`a 5 MB label is cleaned quickly (${Date.now() - t0} ms, limit 300 ms)`, [r === 'a'.repeat(60), Date.now() - t0 < 300], [true, true]);
+  const t1 = Date.now();
+  const r2 = cleanLabel('\u200B'.repeat(2_000_000) + 'abc');
+  eq(`2 M zero-width characters then text: quick (${Date.now() - t1} ms), nothing invisible kept`, [r2, Date.now() - t1 < 1000], ['', true]);
+  eq('a cut of a huge text never leaves half a surrogate pair', /[\uD800-\uDBFF]$/.test(cleanShortText('a' + '😀'.repeat(2_000), 60)), false);
+}
+
+// ------------------------------------------------------------------ G4: names in the Bible and the script
+{
+  eq('matchKey ignores invisible characters (a cue with ZWSP is the same character)', [matchKey('AN\u200BNA (V.O.)'), matchKey('\uFEFFAnna')], ['ANNA', 'ANNA']);
+  const e = newEntity('character', '\u202EAnna\u200B ');
+  eq('a new Bible entity: its name without invisible characters', e.name, 'Anna');
+  const bible = { entities: [newEntity('character', 'Petr', { aliases: ['PE\u200BTR'] })], links: [] } as never;
+  eq('found by name across invisible characters (no duplicate character)', [findByName(bible, 'character', 'PETR')?.name, findByName(bible, 'character', 'P\u2060etr')?.name, findByName(bible, 'character', 'P\u{E0100}etr')?.name], ['Petr', 'Petr', 'Petr']);
+}
+
+// ------------------------------------------------------------------ G4: dialogs, authors, the script's derived names
+{
+  eq('iso: a name isolated, its own controls removed', iso('\u202Eabc\u2069'), '\u2068abc\u2069');
+  eq('dialogText: the isolates of iso kept, everything else invisible removed', dialogText(`Smazat „${iso('\u202Eשלום')}“\u202E?`), 'Smazat „\u2068שלום\u2069“?');
+  eq('dialogText: an unbalanced isolate (a raw name) is removed', [dialogText('a\u2068b'), dialogText('a\u2069b'), dialogText('\u2069\u2068x\u2069\u2068')], ['ab', 'ab', '\u2068x\u2069']);
+  eq('author name on records: no invisible characters', [nameTag('\u202EJana\u200B'), nameTag('\u200B')], ['Jana', undefined]);
+  eq('characterName: a cue with invisible characters is the same character', characterName('JA\u200BNA\u202E (V.O.)'), 'JANA');
+  const sc = getScenes([
+    { id: 's1', type: 'scene', text: 'INT.\u202E BYT - DEN' },
+    { id: 'c1', type: 'character', text: 'PE\u2060TR' },
+    { id: 'a1', type: 'action', text: 'Dveře\u200B.' },
+  ]);
+  eq('getScenes: heading, location, characters and preview shown without invisible characters', [sc[0].heading, sc[0].location, sc[0].characters, sc[0].preview], ['INT. BYT - DEN', 'BYT', ['PETR'], 'Dveře.']);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
