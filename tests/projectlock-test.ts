@@ -550,6 +550,49 @@ onDrive('dA', proj('Začátek.'));
   hub.wakeLosses('N1');
 }
 {
+  // FT11a: the lock stolen in the middle of a save, its notice NOT held back – the window learns the loss twice
+  // (the notice, then the save refused by the generation): handled once (one copy, one ended session).
+  onDrive('dF11a', proj('F11a.'));
+  const Q1 = win('Q1', true);
+  const Q2 = win('Q2', true);
+  await openIn(Q1, 'dF11a');
+  await openIn(Q2, 'dF11a');
+  const orig = Q1.queue.enqueue.bind(Q1.queue);
+  Q1.queue.enqueue = (async (...a: Parameters<typeof orig>) => {
+    Q1.queue.enqueue = orig;
+    bus.mute('Q1');
+    await unanswered(Q2, () => Q2.store.forceTakeOver());
+    return orig(...a);
+  }) as typeof orig;
+  typeIn(Q1, 'Q1 rozepsáno.');
+  const saved = await Q1.store.save();
+  await until('Q1 handled the lost lock', () => Q1.leaves > 0);
+  await drained();
+  eq('FT11a: lost twice at once – handled once: one copy, one ended session', [saved, Q1.store.lockNote, Q1.store.lostCopy, Q1.copies.length, Q1.leaves], [false, 'lost', 'copy', 1, 1]);
+}
+{
+  // FT11b: the stolen lock's notice comes only after the window took editing back – the old lock's loss
+  // never touches the new one (still editing, nothing lost, no copy).
+  onDrive('dF11b', proj('F11b.'));
+  const R1 = win('R1', true);
+  const R2 = win('R2', true);
+  await openIn(R1, 'dF11b');
+  await openIn(R2, 'dF11b');
+  bus.mute('R1');
+  hub.holdLosses('R1'); // a frozen tab: the notice waits
+  await unanswered(R2, () => R2.store.forceTakeOver());
+  await openIn(R2, 'dF11b');
+  eq('FT11b: R1 learns the loss from its refused save', [await R1.store.save(), R1.store.lockNote], [false, 'lost']);
+  await until('R1 handled the lost lock', () => R1.leaves > 0);
+  bus.unmute('R1');
+  const back = await R1.store.takeOver(); // R2 answers: handed over the usual way
+  await openIn(R1, 'dF11b');
+  const [leaves, copies] = [R1.leaves, R1.copies.length];
+  hub.wakeLosses('R1'); // the old lock's notice, late (it ends on promises alone)
+  await drained();
+  eq('FT11b: the late notice of the old lock – R1 still edits, nothing lost again', [back.ok, R1.store.lockState, R1.store.lockNote, hub.holder(lockName.edit('drive:dF11b')), R1.leaves - leaves, R1.copies.length - copies], [true, 'own', 'opened', 'R1', 0, 0]);
+}
+{
   // G4 (Z2): the editing window says which lock protocol it knows – when it takes the lock, and to a window
   // started later; an older app's window says nothing (the dialog then warns that its saves are merged).
   const P1 = new ProjectLocks(hub.client('V1'), bus.client('V1'));
