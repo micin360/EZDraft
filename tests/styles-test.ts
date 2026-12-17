@@ -238,7 +238,7 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   eq('border-radius only from the --r-* scale (or 0, 50 %, a 1–2 px detail)', badR, []);
   eq('font-size only from the --fs-* scale', badF, []);
   eq('every --r-* / --fs-* used is defined', undef, []);
-  // One chip and one badge (#194, D-126): read from the cascade as it ends up – a later rule with the
+  // One chip and one badge (#194, D-127): read from the cascade as it ends up – a later rule with the
   // same selector must not take the height, shape or frame back (as .cf-chip once did).
   const all = styleFiles().flatMap((f) => rules(readStyle(f)).filter((r) => r.path.length === 1).map((r) => ({ f, r })));
   const final = (sel: string) => {
