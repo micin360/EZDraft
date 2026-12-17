@@ -84,6 +84,7 @@ eq('Ctrl+Enter on a card: the inspector isn\'t opened', (document.activeElement 
 el(A.id).focus();
 const head = () => host.querySelector<HTMLElement>('.tl-lane-head[data-lane-head="lane1"]')!;
 head().focus();
+key('ArrowRight');
 board['renderMain']();
 await settle();
 eq('a lane head keeps the focus across a redraw', (document.activeElement as HTMLElement).dataset.laneHead, 'lane1');

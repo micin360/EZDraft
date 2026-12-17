@@ -799,8 +799,14 @@
   outline-offset: 1px;
 }
 /* The selected card has its own ring: no second one. */
-.tl-beat.selected.at-ph {
+.tl-beat.selected.at-ph:not(:focus-visible) {
   outline: none;
+}
+/* The card the keyboard is on (#195, one tab stop per view): a ring of its own, also on a selected card. */
+.tl-beat:focus-visible,
+.ab-card:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 4px;
 }
 .tl-phbar {
   min-height: 34px;
@@ -887,6 +893,10 @@
     border-left-color: Highlight;
   }
   .tl-beat.at-ph {
+    outline-color: Highlight;
+  }
+  .tl-beat:focus-visible,
+  .ab-card:focus-visible {
     outline-color: Highlight;
   }
   .tl-heat-cell {

@@ -67,8 +67,8 @@ await settle();
 eq('character: the chip, the count and the live region', [chip(), live()], ['Zvýrazněno: postava JANA (1 z 3 kartiček)', 'Zvýrazněno: postava JANA (1 z 3 kartiček)']);
 eq('character: dimmed on the timeline (B speaks no JANA, N has no scene)', dimmed('.tl-beat').sort(), [B.id, N.id].sort());
 const nEl = host.querySelector<HTMLElement>(`.tl-beat[data-beat="${N.id}"]`)!;
-eq('character: a dimmed card – aria-description and its reason', [nEl.getAttribute('aria-description'), /nemá scénu/.test(nEl.title)], ['mimo zvýraznění', true]);
-eq('character: a lit card is not dimmed', host.querySelector(`.tl-beat[data-beat="${A.id}"]`)!.hasAttribute('aria-description'), false);
+eq('character: a dimmed card – aria-description and its reason', [nEl.getAttribute('aria-description')?.split('. ')[0], /nemá scénu/.test(nEl.title)], ['mimo zvýraznění', true]);
+eq('character: a lit card is not dimmed', host.querySelector(`.tl-beat[data-beat="${A.id}"]`)!.getAttribute('aria-description')?.includes('mimo zvýraznění'), false);
 
 // Esc in the bar (outside the board's host) ends the highlight; the focus stays in the bar.
 sel().focus();

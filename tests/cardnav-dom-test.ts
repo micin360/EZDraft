@@ -93,6 +93,77 @@ host.focus();
 await go('ArrowRight');
 eq('the board focused, a card selected: → goes from it to the next card', [focusedId(), sel()?.id], [Q.id, Q.id]);
 
+eq('the description says the keys (never the tooltip again)', el(Q.id).getAttribute('aria-description'), 'Šipky: další kartička, Alt+šipky: posun');
+// Delete on a lane's head with a card selected: nothing deleted (G4).
+const headEl = host.querySelector<HTMLElement>('.tl-lane-head[data-lane-head="lane1"]')!;
+headEl.focus();
+await go('Delete');
+await go('Backspace');
+eq('Delete / Backspace on a lane head: the selected card stays', [board['data'].beats.length, sel()?.id], [5, Q.id]);
+el(Q.id).focus();
+
+// A lane's head: the arrows (with Alt too) are not the cards' there.
+headEl.focus();
+await go('ArrowRight');
+await go('ArrowRight', { altKey: true });
+eq('arrows on a lane head: the focus stays, nothing moves', [(document.activeElement as HTMLElement).dataset.laneHead, beat(Q.id).start], ['lane1', 10]);
+// The tie: two cards of the lane below equally far – the earlier one.
+const U = newBeat(data, 'lane3', 5, { title: 'U', length: 1 });
+const V = newBeat(data, 'lane3', 13, { title: 'V', length: 1 });
+board['renderMain']();
+await settle();
+el(S.id).focus();
+await go('ArrowDown');
+eq('↓ with two cards equally far in time: the earlier one', focusedId(), U.id);
+// An empty lane between: skipped.
+U.laneId = 'lane2';
+V.laneId = 'lane2';
+board['renderMain']();
+await settle();
+el(Q.id).focus();
+await go('ArrowDown');
+eq('↓ past an empty lane in the middle (none): to the lane with cards', [focusedId() !== Q.id, beat(focusedId()!).laneId], [true, 'lane2']);
+data.beats = data.beats.filter((b) => b !== U && b !== V);
+board['select']({ kind: 'beat', id: Q.id });
+await settle();
+el(Q.id).focus();
+// Deleted under the focus: the neighbour gets the focus and is the only tab stop (G4).
+const W = newBeat(data, 'lane1', 20, { title: 'W', length: 1 });
+board['renderMain']();
+await settle();
+el(Q.id).focus();
+await go('ArrowRight');
+eq('→ onto the new card between', focusedId(), W.id);
+await go('Delete');
+eq('Delete in the middle: the neighbour focused, the only tab stop', [focusedId(), stops()], [R.id, [R.id]]);
+// Esc, Tab away, back: the stop is the card the keyboard was last on.
+await go('Escape');
+host.querySelector<HTMLElement>('.tl-lane-head')!.focus(); // Tab away (the focus off the cards)
+board['renderMain']();
+await settle();
+eq('nothing selected: the tab stop is the card the keyboard was last on', [stops(), !!(document.activeElement as HTMLElement).dataset.laneHead], [[R.id], true]);
+el(Q.id).focus();
+// Read-only: the arrows go and select, Alt never moves – and is never the browser's.
+board.setReadOnly(true);
+await settle();
+el(Q.id).focus();
+eq('read-only: → goes to the next card', [await go('ArrowRight'), focusedId()], [true, R.id]);
+eq('read-only: Alt+← moves nothing, the browser’s Back prevented', [await go('ArrowLeft', { altKey: true }), beat(R.id).start], [true, 30]);
+eq('read-only: the description says only the arrows', el(R.id).getAttribute('aria-description'), 'Šipky: další kartička');
+board.setReadOnly(false);
+await settle();
+// A lane filter on the timeline: the arrows go only to the shown cards.
+board['setLaneFilter']('lane2');
+await settle();
+el(S.id).focus();
+await go('ArrowUp');
+eq('a lane filter: ↑ finds no hidden lane', focusedId(), S.id);
+board['setLaneFilter']('');
+await settle();
+el(Q.id).focus();
+board['select']({ kind: 'beat', id: Q.id });
+await settle();
+
 // ------------------------------------------------------------------ the acts
 board['setMode']('acts');
 await settle();

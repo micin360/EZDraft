@@ -371,6 +371,11 @@ export class BeatBoard {
       const id = card?.dataset.beat ?? card?.dataset.id;
       if (!card || card !== e.target || !id) return;
       this.roving = id;
+      // The focused card is the view's only tab stop (also after a redraw gave the focus to a neighbour, G4).
+      if (card.tabIndex !== 0) {
+        this.cardView()?.querySelectorAll<HTMLElement>('.tl-beat, .ab-card').forEach((c) => (c.tabIndex = -1));
+        card.tabIndex = 0;
+      }
       if (this.busy() || this.refocusing) return;
       if (performance.now() - this.tabAt > 500) return;
       if (this.sel?.kind === 'beat' && this.selectedBeats().has(id)) return;
@@ -936,6 +941,13 @@ export class BeatBoard {
       `${CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}, ${when}${scene ? `, ${scene}` : ''}${b.comments.length ? `, ${plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')}` : ''}${text ? `. ${text.length > CARD_TEXT_SAID ? `${text.slice(0, CARD_TEXT_SAID - 1).trimEnd()}…` : text}` : ''}`,
     );
     el.setAttribute('aria-selected', String(selected));
+    // The description (G4): what the card's marks say (pace, a jump in the story, dimmed) and its keys –
+    // never the tooltip, which would say the text a second time.
+    const marks = [...el.querySelectorAll<HTMLElement>('.bb-pace, .tl-jump, .ab-jump, .tl-chrono-label, .ab-chrono-label')].map((m) => m.getAttribute('aria-label') ?? m.textContent ?? '');
+    if (el.classList.contains('pace-notch')) marks.push(this.paceMark(b)?.title ?? '');
+    if (el.classList.contains('dim')) marks.unshift('mimo zvýraznění'); // the reason is in the tooltip (#165)
+    marks.push(this.readOnly ? 'Šipky: další kartička' : 'Šipky: další kartička, Alt+šipky: posun');
+    el.setAttribute('aria-description', marks.map((m) => m.trim().replace(/\.$/, '')).filter(Boolean).join('. '));
   }
 
   /** A lane's track / an act's list as the list of its cards for screen readers (#195). */
@@ -1235,6 +1247,7 @@ export class BeatBoard {
     const actLines = (track: HTMLElement) => {
       for (const r of ranges.slice(1)) {
         const l = h('span', 'tl-actline');
+        l.setAttribute('aria-hidden', 'true'); // inside a lane's listbox only its cards count
         l.style.left = `${r.start * z}px`;
         track.append(l);
       }
@@ -1407,7 +1420,6 @@ export class BeatBoard {
     const el = this.beatEl(b, w / Math.max(b.length, 0.01));
     el.querySelectorAll('.tl-h').forEach((x) => x.remove());
     el.classList.add('tl-chrono-card');
-    this.cardA11y(el, b, i + 1);
     el.style.left = `${i * SLOT}px`;
     el.style.width = `${w}px`;
     el.style.top = '8px';
@@ -1422,6 +1434,7 @@ export class BeatBoard {
       else el.querySelector('.tl-beat-title')!.after((meta = h('span', 'tl-beat-meta')));
       meta.prepend(h('span', 'tl-chrono-label', label));
     }
+    this.cardA11y(el, b, i + 1);
     el.title = `V ději ${i + 1}. · ve scénáři ${told}.${jump ? ` · ${JUMP_TEXT[jump].text}` : ''}${label ? ` · ${label}` : ''}\n${el.title}`;
     return el;
   }
@@ -1452,7 +1465,6 @@ export class BeatBoard {
     const place = new Map(order.map((x, i) => [x.id, i + 1]));
     for (const b of shown) {
       const card = this.cardEl(b);
-      this.cardA11y(card, b, place.get(b.id));
       const title = card.querySelector('.ab-title')!;
       const j = jumps.get(b.id);
       if (j) {
@@ -1470,6 +1482,7 @@ export class BeatBoard {
       }
       const label = chronoLabel(this.data, b.id);
       if (label) card.querySelector('.ab-title')!.after(h('p', 'ab-chrono-label', label));
+      this.cardA11y(card, b, place.get(b.id));
       list.append(card);
     }
     col.append(head, list);
@@ -2179,7 +2192,8 @@ export class BeatBoard {
     const b = this.beat(this.sel.id);
     // A card hidden by the lane filter is never moved by keys unseen (#195).
     if (!b || !this.laneVisible(b)) return;
-    if (e.key === 'Delete' || e.key === 'Backspace') {
+    // Delete: on the card / the board – never on a lane's head or another control (G4).
+    if ((e.key === 'Delete' || e.key === 'Backspace') && cur && this.selectedBeats().has(cur)) {
       e.preventDefault();
       this.deleteSelectedBeat();
       return;
@@ -2218,7 +2232,8 @@ export class BeatBoard {
     // The timeline: the card of the other lane nearest in time (in the story: in its place); the earlier on a tie.
     const x = (c: HTMLElement) => parseFloat(c.style.left) || 0;
     const at = x(list[i]);
-    return idOf(other.reduce((best, c) => (Math.abs(x(c) - at) < Math.abs(x(best) - at) ? c : best)));
+    // Half a pixel counts as a tie (the places are scaled by the zoom, never exact).
+    return idOf(other.reduce((best, c) => (Math.abs(x(c) - at) < Math.abs(x(best) - at) - 0.5 ? c : best)));
   }
 
   /** The keyboard goes to a card (#195): selected the same way as by the mouse (the playhead, the inspector). */
@@ -2277,7 +2292,7 @@ export class BeatBoard {
     const others = groups[to].beats.filter((x) => x.id !== b.id);
     const index = horizontal ? Math.min(i, others.length) : i + (back ? -1 : 1);
     if (index < 0 || index > others.length) return;
-    this.record();
+    this.record('arrow'); // a held key is one undo step, as on the timeline
     dropIntoAct(this.data, b.id, to, index, groups[to].beats);
     this.changed();
     const now = beatsByAct(this.data, (x) => this.laneVisible(x)).find((g) => g.beats.some((x) => x.id === b.id));
