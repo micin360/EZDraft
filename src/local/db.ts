@@ -13,7 +13,7 @@
  *                gone:<uid>:<pid>  a guest's shared project whose sharing ended: the local copy with the
  *                               unsent queued updates, kept before they were forgotten (issue #60);
  *                               info = { title, at }. Never removed automatically.
- *                canvas-unknown:<pid>:<bpos|btype|bedge|bscn>  own shared project's file was loaded without this
+ *                canvas-unknown:<pid>:<bpos|btype|bedge|bscn|bchr>  own shared project's file was loaded without this
  *                               canvas section – its absence is no deletion (D-060 (1), cloud/controller)
  *                ccopy:<uid|~>:<pid|local>:<t36>  a conflict copy of a whole project kept in a browser
  *                               (earlier versions: ccopy:<pid>:<t36>); cimg:<record>:<hash> the other

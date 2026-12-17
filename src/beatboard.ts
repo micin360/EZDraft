@@ -30,6 +30,7 @@ import { characterLayer, characters, densityLayer, paceLayer, summary, type Heat
 import { actPaces, beatPace, offCardsOfAct, pagesOf, paceIndex, paceOff, paceText, runsOver, scriptTimes, signedMin, type BeatPace, type PaceIndex, type ScriptTimes } from './pacing';
 import { addMoreScene, cardsForScenes, coverage, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
 import { addLink, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
+import { chronoJumps, chronoLabel, chronoOrder, chronoRanks, clearChrono, hasChrono, moveInChrono, setChronoLabel, stepInChrono, CHRONO_LABEL_MAX } from './chrono';
 import {
   actIndexAt,
   actRanges,
@@ -2137,7 +2138,8 @@ export class BeatBoard {
         label.addEventListener('change', () => this.editLinks(() => setLinkLabel(this.data, l.id, label.value)));
         li.append(label);
         if (timeConflict(d, l)) {
-          li.append(h('p', 'bb-link-warn small', l.kind === 'setup' ? '! Vyplacení je na časové ose dřív než příprava.' : '! Následek je na časové ose dřív než příčina.'));
+          const where = hasChrono(d) ? 'v ději' : 'na časové ose';
+          li.append(h('p', 'bb-link-warn small', l.kind === 'setup' ? `! Vyplacení je ${where} dřív než příprava.` : `! Následek je ${where} dřív než příčina.`));
         }
         if (!ro) {
           const acts = h('div', 'bb-actions');

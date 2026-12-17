@@ -133,18 +133,19 @@ export function removeLane(b: BeatBoardData, laneId: string, moveTo: string | nu
 
 /**
  * The one way beats are deleted: removes them with everything that belongs to them outside the
- * beat (canvas position, card type, causal links and further scenes).
+ * beat (canvas position, card type, causal links, further scenes and its place in the chronology).
  */
 export function deleteBeats(b: BeatBoardData, ids: Iterable<string>): void {
   const del = new Set(ids);
   if (!del.size) return;
   b.beats = b.beats.filter((beat) => !del.has(beat.id));
-  const { pos, type, scenes } = b.canvas;
+  const { pos, type, scenes, chrono } = b.canvas;
   for (const id of del) {
     if (!safeKey(id)) continue;
     if (pos && hasOwn(pos, id)) delete pos[id];
     if (type && hasOwn(type, id)) delete type[id];
     if (scenes && hasOwn(scenes, id)) delete scenes[id];
+    if (chrono && hasOwn(chrono, id)) delete chrono[id];
   }
   removeLinksOfBeats(b, del);
 }

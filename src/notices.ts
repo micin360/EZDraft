@@ -31,6 +31,7 @@ const PART_NAMES: Record<CanvasPart, string> = {
   type: 'typy kartiček',
   links: 'vazby mezi kartičkami',
   scenes: 'další scény kartiček',
+  chrono: 'chronologii příběhu',
 };
 
 /**
@@ -46,7 +47,8 @@ export function olderNoticeText(loc: string, lost: readonly CanvasPart[] = []): 
     const who = drive
       ? 'Projekt na Google Disku mezitím uložilo zařízení se starší verzí EZDraftu'
       : 'Soubor projektu mezitím uložil EZDraft ve starší verzi (na tomto nebo jiném zařízení)';
-    const may = lost.length === 1 && lost[0] === 'pos' ? 'může' : 'mohou';
+    // A single part named in the singular („rozmístění“, „chronologii“): „může“.
+    const may = lost.length === 1 && (lost[0] === 'pos' || lost[0] === 'chrono') ? 'může' : 'mohou';
     return `${who}, která nezná ${list} – v projektu teď ${may} chybět. ${update}. Text scénáře se neztratí.`;
   }
   const where = drive
