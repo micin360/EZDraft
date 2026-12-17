@@ -166,13 +166,13 @@ const board = new Board($('#board-view'), {
   move: (from, to) => moveScenes(from, to),
   synopsis: (id, text) => {
     if (refused()) return;
-    editor.setMeta(id, { synopsis: text });
+    editor.setMeta(id, { synopsis: text }, 'typing'); // Zpět on the Nástěnka undoes it (#193)
     setDirty(true);
     scheduleRefresh();
   },
   color: (id, color) => {
     if (refused()) return;
-    editor.setMeta(id, { color });
+    editor.setMeta(id, { color }, 'step');
     setDirty(true);
     refresh();
     board.render(state.scenes, state.project.plotLines);
@@ -1502,6 +1502,8 @@ function refresh() {
   breakdown.refresh();
   stripboard.refresh();
   budgetView.refresh();
+  // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193).
+  if (state.view === 'board') board.update(state.scenes, state.project.plotLines);
   updateWorkspaceStatus();
   scheduleAutosave();
 }

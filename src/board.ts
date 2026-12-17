@@ -41,7 +41,10 @@ export class Board {
   /** Cards per row in the current layout; the row-break insert slots depend on it. */
   private cols = 1;
 
-  constructor(host: HTMLElement, private ev: BoardEvents) {
+  /** What the shown cards and legend say (see `update`); kept current while the user types in them. */
+  private shownSig = '';
+
+  constructor(private host: HTMLElement, private ev: BoardEvents) {
     host.innerHTML = `
       <div class="board-legend" aria-label="Dějové linky"></div>
       <div class="board-grid"></div>`;
@@ -107,13 +110,16 @@ export class Board {
       const scene = card ? this.scenes[Number(card.dataset.index)] : undefined;
       if (scene) {
         scene.synopsis = t.value;
+        this.shownSig = boardSig(this.scenes, this.plot); // what is typed is shown already
         this.ev.synopsis(scene.id, t.value);
       }
     });
 
     this.legend.addEventListener('input', (e) => {
       const t = e.target as HTMLInputElement;
-      if (t.dataset.plot) this.ev.renamePlotLine(t.dataset.plot, t.value);
+      if (!t.dataset.plot) return;
+      this.ev.renamePlotLine(t.dataset.plot, t.value);
+      this.shownSig = boardSig(this.scenes, this.plot); // the line's name, as typed, is shown already
     });
 
     this.legend.addEventListener('click', (e) => {
@@ -227,8 +233,39 @@ export class Board {
     showFound(card);
   }
 
+  /**
+   * The scenes may have changed elsewhere (Zpět / Znovu, the scene panel, #193): re-rendered only when
+   * something the board shows is different – never for what is being typed on the board itself.
+   * A synopsis or a line name being edited keeps the focus and the caret across the re-render.
+   */
+  update(scenes: SceneInfo[], plot: PlotLine[]) {
+    if (boardSig(scenes, plot) === this.shownSig) {
+      this.scenes = scenes;
+      this.plot = plot;
+      return;
+    }
+    const a = document.activeElement;
+    const field = (a instanceof HTMLTextAreaElement || a instanceof HTMLInputElement) && this.host.contains(a) ? a : null;
+    const card = field?.closest<HTMLElement>('.card');
+    const sceneId = card ? this.scenes[Number(card.dataset.index)]?.id : undefined;
+    const plotId = field?.dataset.plot;
+    const sel = field ? [field.selectionStart ?? 0, field.selectionEnd ?? 0] : null;
+    this.render(scenes, plot);
+    if (!field || !sel) return;
+    const again = sceneId
+      ? this.grid.querySelector<HTMLTextAreaElement>(`.card[data-index="${scenes.find((s) => s.id === sceneId)?.index ?? -1}"] textarea.synopsis`)
+      : plotId
+        ? this.legend.querySelector<HTMLInputElement>(`input[data-plot="${CSS.escape(plotId)}"]`)
+        : null;
+    if (!again) return;
+    again.focus({ preventScroll: true });
+    const n = again.value.length;
+    again.setSelectionRange(Math.min(sel[0], n), Math.min(sel[1], n));
+  }
+
   render(scenes: SceneInfo[], plot: PlotLine[]) {
     if (isSorting(this.grid)) return; // re-rendered after the drop
+    this.shownSig = boardSig(scenes, plot);
     this.scenes = scenes;
     this.plot = plot;
     const cols = this.updateLayout();
@@ -370,4 +407,12 @@ function plusButton(): HTMLButtonElement {
   plus.textContent = '+';
   b.append(plus);
   return b;
+}
+
+/** Everything a card or the legend shows: equal = nothing to re-render (#193). */
+export function boardSig(scenes: readonly SceneInfo[], plot: readonly PlotLine[]): string {
+  return JSON.stringify([
+    scenes.map((s) => [s.id, s.index, s.label, s.heading, s.synopsis, s.preview, s.color ?? '', s.characters]),
+    plot.map((p) => [p.id, p.name, p.color]),
+  ]);
 }

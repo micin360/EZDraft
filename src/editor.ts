@@ -77,6 +77,8 @@ const isEmptyParen = (t: string) => /^\(\s*\)$/.test(t.trim());
 
 export class ScriptEditor {
   private meta = new Map<string, { synopsis?: string; color?: string }>();
+  /** The scene whose synopsis the current typing burst is in (null = script text or none). */
+  private burstMeta: string | null = null;
   private undoStack: Snapshot[] = [];
   private redoStack: Snapshot[] = [];
   private burst = false;
@@ -133,7 +135,14 @@ export class ScriptEditor {
     this.changed();
   }
 
-  setMeta(id: string, patch: { synopsis?: string; color?: string }) {
+  /**
+   * A scene's synopsis / plot-line colour (kept beside the text). `history` = whether Zpět can undo it
+   * (#193): 'step' one step (a colour), 'typing' grouped like keystrokes (a synopsis being typed),
+   * 'none' not recorded (default – e.g. part of a change recorded elsewhere).
+   */
+  setMeta(id: string, patch: { synopsis?: string; color?: string }, history: 'step' | 'typing' | 'none' = 'none') {
+    if (history === 'step') this.record();
+    else if (history === 'typing') this.typingRecord(id);
     const m = { ...this.meta.get(id), ...patch };
     if (!m.color) delete m.color;
     this.meta.set(id, m);
@@ -529,7 +538,10 @@ export class ScriptEditor {
   }
 
   /** Checkpoint for plain typing – consecutive keystrokes are grouped. */
-  private typingRecord() {
+  private typingRecord(metaId: string | null = null) {
+    // Typing somewhere else (another scene's synopsis, the script) starts a step of its own.
+    if (this.burstMeta !== metaId) this.endBurst();
+    this.burstMeta = metaId;
     if (!this.burst) {
       this.pushUndo(this.capture());
       this.burst = true;
@@ -540,10 +552,16 @@ export class ScriptEditor {
 
   private endBurst() {
     this.burst = false;
+    this.burstMeta = null;
     clearTimeout(this.burstTimer);
   }
 
   private restore(s: Snapshot) {
+    // The synopsis and colour go back too (#193): a block's meta is exactly what the snapshot had.
+    for (const b of s.blocks) {
+      if (b.synopsis || b.color) this.meta.set(b.id, { ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) });
+      else this.meta.delete(b.id);
+    }
     this.render(s.blocks);
     const els = this.els();
     if (s.caret && els.length) {
