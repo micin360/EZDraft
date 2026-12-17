@@ -1258,6 +1258,22 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   ls.removeItem(LEGACY_KEY);
 }
 
+{
+  // FDX (#177, D-122): a new unsaved project (never bound to the file), locked numbers, the note said;
+  // a damaged file opens nothing and the project shown stays.
+  const F = win('FDX');
+  const fdx = '<FinalDraft><Content><Paragraph Type="Scene Heading" Number="4"><Text>INT. A</Text></Paragraph><Paragraph Type="Scene Heading" Number="5"><Text>INT. B</Text></Paragraph><Paragraph Type="Outline 1"><Text>x</Text></Paragraph></Content><TitlePage><Content><Paragraph Alignment="Center"><Text>Film</Text></Paragraph></Content></TitlePage></FinalDraft>';
+  await F.opener.openChosen(async () => ({ path: null, name: 'film.fdx', content: fdx }));
+  eq('FDX: opened as a new unsaved project named by its title page', [F.store.loc.kind, F.store.name, F.w.shown.meta.title], ['memory', 'Film', 'Film']);
+  eq('FDX: scene numbers locked', [F.w.shown.sceneLock.locked, Object.values(F.w.shown.sceneLock.numbers)], [true, ['4', '5']]);
+  eq('FDX: the note said', F.w.notes.includes('1 odstavec neznámého typu je ve scénáři jako akce.'), true);
+  await F.opener.openChosen(async () => ({ path: null, name: 'bez-titulu.fdx', content: '<FinalDraft><Content><Paragraph><Text>a</Text></Paragraph></Content></FinalDraft>' }));
+  eq('FDX: without a title page, named by the file without .fdx', F.store.name, 'bez-titulu');
+  const before = F.w.shown;
+  await F.opener.openChosen(async () => ({ path: null, name: 'zly.fdx', content: '<!DOCTYPE x><FinalDraft/>' })).catch(() => undefined); // reported, then rethrown (as for every file)
+  eq('FDX: a refused file opens nothing, told why', [F.w.shown === before, F.w.notes.some((n) => n.includes('DTD'))], [true, true]);
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

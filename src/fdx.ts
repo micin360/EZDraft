@@ -202,7 +202,11 @@ function clipped(lines: string[], max: number): string {
 /** A scene number usable as a locked number ("12", "12A", "A1"). */
 const SCENE_NO = /^[0-9A-Z][0-9A-Z.-]{0,9}$/;
 
-const CREDIT = /^(written\s+by|screenplay\s+by|teleplay\s+by|story\s+by|by|scénář|napsal[a]?|autor)(?=[\s:]|$)/iu;
+const CREDIT_WORDS = String.raw`written\s+by|screenplay\s+by|teleplay\s+by|story\s+by|by|scénář|napsal[a]?|autor`;
+const CREDIT = new RegExp(`^(${CREDIT_WORDS})(?=[\\s:]|$)`, 'iu');
+/** A whole line that is only a credit ("Written by", "Scénář:") – no title then. */
+const CREDIT_ONLY = new RegExp(`^(${CREDIT_WORDS})\\s*:?$`, 'iu');
+const SOURCE = /^(based\s+on|adapted\s+from|from\s+the|podle|na\s+motivy|námět)(?=[\s:]|$)/iu;
 const DATE = /^(\d{1,4}\s?[./-]\s?\d{1,2}\s?[./-]\s?\d{1,4}|(draft|verze|revize)(?=[\s:]).*\d)/iu;
 
 /**
@@ -217,9 +221,9 @@ function titleMeta(lines: { align: string; text: string }[]): Partial<TitleMeta>
   const other = ls.filter((l) => l.align && l.align !== 'Center');
   const meta: Partial<TitleMeta> = {};
   let i = 0;
-  if (center[i]) meta.title = center[i++];
+  if (center[i] && !CREDIT_ONLY.test(center[i])) meta.title = center[i++];
   if (center[i] && CREDIT.test(center[i])) meta.credit = center[i++];
-  if (center[i]) meta.author = center[i++];
+  if (center[i] && !SOURCE.test(center[i])) meta.author = center[i++];
   const contact: string[] = [];
   if (center.length > i) meta.source = center.slice(i).join(' ');
   for (const l of other) {
@@ -292,7 +296,7 @@ export function parseFdx(src: string): ParsedFdx {
 export function importNote(p: ParsedFdx): string | null {
   const parts: string[] = [];
   if (p.numbered > 0 && !p.sceneLock) parts.push(`Čísla scén ze souboru mělo ${p.numbered} z ${p.scenes} scén${p.numbered === p.scenes ? ' (některá se opakovala)' : ''} – čísla nejsou zamčená, scény se číslují 1, 2, 3 …`);
-  if (p.unknown > 0) parts.push(`${p.unknown} odstavců neznámého typu je ve scénáři jako akce.`);
+  if (p.unknown > 0) parts.push(p.unknown === 1 ? '1 odstavec neznámého typu je ve scénáři jako akce.' : `${p.unknown} ${p.unknown < 5 ? 'odstavce' : 'odstavců'} neznámého typu ${p.unknown < 5 ? 'jsou' : 'je'} ve scénáři jako akce.`);
   return parts.length ? parts.join('\n') : null;
 }
 
@@ -344,7 +348,8 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): strin
     ['Right', meta.draftDate],
     ['Left', meta.contact],
   ];
-  if (tp.some(([, v]) => v?.trim())) {
+  // A title page only with something more than the credit (every project has „Scénář“ by default).
+  if (tp.some(([, v]) => v?.trim() && v !== meta.credit)) {
     out.push('  <TitlePage>', '    <Content>');
     for (const [align, v] of tp) {
       for (const line of (v ?? '').trim().split('\n')) if (line.trim()) out.push(`      <Paragraph Alignment="${align}" Type="General"><Text>${xmlText(line.trim())}</Text></Paragraph>`);
