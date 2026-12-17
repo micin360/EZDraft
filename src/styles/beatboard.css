@@ -917,7 +917,7 @@
 }
 #context-bar .ctx-slot .bb-char-filter {
   flex: none;
-  width: 170px;
+  width: 210px;
 }
 .bb-hl-chip {
   display: inline-flex;
@@ -946,7 +946,7 @@
 }
 @media (max-width: 900px) {
   #context-bar .ctx-slot .bb-char-filter {
-    width: 140px;
+    width: 160px;
   }
   .bb-hl-chip {
     max-width: 200px;

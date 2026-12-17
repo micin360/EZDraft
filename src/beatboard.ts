@@ -1113,7 +1113,7 @@ export class BeatBoard {
   /** „Vrstva“ in the timeline toolbar: none / density / a character / pace (device preference, #162). */
   private layerSelect(): HTMLSelectElement {
     const sel = h('select', 'bb-field bb-layer');
-    sel.setAttribute('aria-label', 'Vrstva na časové ose');
+    sel.setAttribute('aria-label', 'Vrstva na časové ose – hustota děje, přítomnost postavy nebo odchylka tempa');
     sel.title = 'Barevná vrstva pod akty: kde je děj hustý, kde je postava, kde se scénář liší od plánu';
     const kind = getSetting('timelineLayer');
     const chars = characters(this.ctx.scenes);
@@ -1121,12 +1121,12 @@ export class BeatBoard {
     sel.append(new Option('Vrstva: žádná', 'none', false, kind === 'none'), new Option('Vrstva: hustota děje', 'density', false, kind === 'density'), new Option('Vrstva: odchylka tempa', 'pace', false, kind === 'pace'));
     if (chars.length) {
       const g = document.createElement('optgroup');
-      g.label = 'Vrstva: postava';
-      for (const c of chars) g.append(new Option(`Vrstva: postava ${c}`, `character:${c}`, false, kind === 'character' && c === cur));
+      g.label = 'Vrstva: přítomnost postavy';
+      for (const c of chars) g.append(new Option(`Vrstva: přítomnost postavy ${c}`, `character:${c}`, false, kind === 'character' && c === cur));
       sel.append(g);
     } else if (kind === 'character') {
       // The layer stays on for when dialogue appears; shown so that "none" can switch it off.
-      sel.append(new Option('Vrstva: postava (nikdo nemluví)', 'character:', false, true));
+      sel.append(new Option('Vrstva: přítomnost postavy (nikdo nemluví)', 'character:', false, true));
     }
     sel.addEventListener('change', () => {
       const v = sel.value;
@@ -1162,10 +1162,10 @@ export class BeatBoard {
       const name = this.layerCharacter(characters(this.ctx.scenes));
       if (!name) {
         cells = [];
-        what = 'Postava';
+        what = 'Přítomnost postavy';
       } else {
         cells = characterLayer(this.data, step, this.spansCache, name);
-        what = `Postava ${name}`;
+        what = `Přítomnost postavy ${name}`;
       }
     }
     this.heatCache = { what, cells };
@@ -2185,15 +2185,21 @@ export class BeatBoard {
     this.phLive.textContent = this.hl ? this.highlightText() : 'Zvýraznění zrušeno.';
   }
 
-  /** „postava JANA (5 z 12 kartiček)“ / „řetěz Útěk (4 z 12 kartiček)“; `short` = for a narrow toolbar. */
+  /** „postava JANA (5 z 12 kartiček)“ (+ „(další 2 skryté filtrem linek)“); `short` = for a narrow toolbar. */
   private highlightText(short = false): string {
     const set = this.highlight();
     const x = this.hl;
     if (!x || !set) return '';
     const name = x.kind === 'character' ? x.name : this.beat(x.id)?.title || 'Bez názvu';
-    if (short) return `${x.kind === 'character' ? name : `řetěz ${name}`} (${set.ids.size}/${this.data.beats.length})`;
+    // Counted from the cards the user sees: the lane filter hides some in Akty and Plátno (not on the timeline).
+    const seen = (b: Beat) => this.mode === 'timeline' || this.laneVisible(b);
+    const shown = this.data.beats.filter(seen);
+    const lit = shown.filter((b) => set.ids.has(b.id)).length;
+    const hidden = this.data.beats.filter((b) => !seen(b) && set.ids.has(b.id)).length;
+    if (short) return `${x.kind === 'character' ? name : `řetěz ${name}`} (${lit}/${shown.length}${hidden ? ` +${hidden} skryté` : ''})`;
     const what = x.kind === 'character' ? `postava ${name}` : `řetěz „${name}“`;
-    return `Zvýrazněno: ${what} (${set.ids.size} z ${this.data.beats.length} kartiček)`;
+    const more = hidden ? ` (${hidden === 1 ? 'další 1 skrytá' : `další ${hidden} skryté`} filtrem linek)` : '';
+    return `Zvýrazněno: ${what} (${lit} z ${shown.length} kartiček)${more}`;
   }
 
   /** Why a card is dimmed (the tooltip, and what a screen reader hears), or '' when it is not. */
@@ -2225,10 +2231,10 @@ export class BeatBoard {
     if (cur && !chars.includes(cur)) chars.push(cur); // gone from the script meanwhile: still shown (0 cards)
     const sel = h('select', 'bb-field bb-char-filter');
     sel.dataset.hl = 'select';
-    sel.setAttribute('aria-label', 'Zvýraznit postavu');
+    sel.setAttribute('aria-label', 'Zvýraznit postavu – ostatní kartičky se ztlumí');
     sel.title = chars.length ? 'Zvýraznit kartičky, v jejichž scénách postava mluví (ostatní se ztlumí)' : 'Ve scénáři zatím nemluví žádná postava';
-    sel.append(new Option(chars.length ? 'Postava: všechny' : 'Postava: nikdo nemluví', '', false, !cur));
-    for (const c of chars) sel.append(new Option(`Postava: ${c}`, c, false, c === cur));
+    sel.append(new Option(chars.length ? 'Zvýraznit postavu: žádnou' : 'Zvýraznit postavu: nikdo nemluví', '', false, !cur));
+    for (const c of chars) sel.append(new Option(`Zvýraznit postavu: ${c}`, c, false, c === cur));
     sel.disabled = !chars.length;
     sel.addEventListener('change', () => {
       if (sel.value) this.setHighlight({ kind: 'character', name: sel.value });

@@ -60,7 +60,7 @@ const dimmed = (cls: string) => [...host.querySelectorAll<HTMLElement>(`${cls}.d
 const live = () => host.querySelector('.bb-sr[aria-live]')?.textContent ?? '';
 const key = (el: Element, k: string) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
 
-eq('select: the characters of the script', [...sel().options].map((o) => o.textContent), ['Postava: všechny', 'Postava: JANA', 'Postava: PETR']);
+eq('select: the characters of the script', [...sel().options].map((o) => o.textContent), ['Zvýraznit postavu: žádnou', 'Zvýraznit postavu: JANA', 'Zvýraznit postavu: PETR']);
 sel().value = 'JANA';
 sel().dispatchEvent(new Event('change', { bubbles: true }));
 await settle();
@@ -112,6 +112,18 @@ board['data'].beats.find((x: { id: string }) => x.id === N.id)!.sceneId = scenes
 board['renderMain']();
 await settle();
 eq('a card gets the character\'s scene: no longer dimmed', [chip(), dimmed('.tl-beat')], ['Zvýrazněno: postava JANA (2 z 3 kartiček)', [B.id]]);
+
+// The count is of the cards the user sees: the lane filter (Akty, Plátno) hides N – said, also to a reader.
+board['laneFilter'] = 'lane1';
+board['setMode']('acts');
+await settle();
+eq('lane filter: counted from the shown cards, the hidden lit ones told', [chip(), bar.querySelector('.bb-hl-short')?.textContent], ['Zvýrazněno: postava JANA (1 z 2 kartiček) (další 1 skrytá filtrem linek)', 'JANA (1/2 +1 skryté)']);
+board['setMode']('timeline');
+await settle();
+eq('lane filter: the timeline shows every lane – no note there', chip(), 'Zvýrazněno: postava JANA (2 z 3 kartiček)');
+board['laneFilter'] = '';
+board['renderMain']();
+await settle();
 
 // The chain's card deleted meanwhile (also by a colleague): the highlight ends and it is told.
 const d2 = structuredClone(board['data']);
