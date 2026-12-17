@@ -45,7 +45,7 @@ const laneOf = (id: string) => d().beats.find((b) => b.id === id)?.laneId;
 const live = () => host.querySelector('.bb-sr[aria-live]')?.textContent ?? '';
 const rows = () => [...host.querySelectorAll<HTMLElement>('.tl-lane')].map((r) => r.dataset.lane);
 const filter = () => bar.querySelector<HTMLSelectElement>('.bb-lane-filter') ?? host.querySelector<HTMLSelectElement>('.bb-lane-filter');
-const key = (k: string) => host.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+const key = (k: string) => host.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, altKey: k.startsWith('Arrow') }));
 
 // ---- The filter in every view: chosen on the timeline, only its lane has a row.
 eq('timeline: the lane filter is offered', !!filter(), true);

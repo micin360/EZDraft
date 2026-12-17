@@ -37,7 +37,7 @@ await settle();
 
 const el = (id: string) => host.querySelector<HTMLElement>(`.tl-beat[data-beat="${id}"], .ab-card[data-id="${id}"]`)!;
 const focusedId = () => (document.activeElement as HTMLElement)?.dataset.beat ?? (document.activeElement as HTMLElement)?.dataset.id ?? null;
-const key = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+const key = (k: string, o: KeyboardEventInit = {}) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...o }));
 const sel = () => board['sel'];
 /** Tab onto a card: only a card reached by Tab is selected by its focus. */
 const tab = (id: string) => {
@@ -45,8 +45,10 @@ const tab = (id: string) => {
   el(id).focus();
 };
 
-eq('timeline card: a tab stop named for screen readers', [el(A.id).tabIndex, el(A.id).getAttribute('role'), el(A.id).getAttribute('aria-label')], [0, 'button', 'Scéna: Setkání, linka A-linka, 2–6 min']);
-eq('not selected yet', el(A.id).getAttribute('aria-pressed'), 'false');
+eq('timeline card: a tab stop named for screen readers', [el(A.id).tabIndex, el(A.id).getAttribute('role'), el(A.id).getAttribute('aria-label')], [0, 'option', 'Scéna: Setkání, linka A-linka, 2–6 min']);
+eq('not selected yet', el(A.id).getAttribute('aria-selected'), 'false');
+eq('one tab stop per view: the other card only by the arrows', el(B.id).tabIndex, -1);
+eq('a lane is a listbox named for it', [el(A.id).parentElement!.getAttribute('role'), el(A.id).parentElement!.getAttribute('aria-label')], ['listbox', 'Linka A-linka']);
 // Focus not by Tab (the window back by Alt+Tab, a click / tap – the click selects on its own): no selection.
 await new Promise((r) => setTimeout(r, 600));
 el(A.id).focus();
@@ -56,13 +58,13 @@ el(A.id).blur();
 tab(A.id);
 await settle();
 eq('focus selects the card, the focus stays on it after the redraw', [sel(), focusedId()], [{ kind: 'beat', id: A.id }, A.id]);
-eq('the redrawn card says it is selected', el(A.id).getAttribute('aria-pressed'), 'true');
-key('ArrowRight');
+eq('the redrawn card says it is selected', el(A.id).getAttribute('aria-selected'), 'true');
+key('ArrowRight', { altKey: true });
 await settle();
-eq('→ moves it, the focus stays on the card', [board['data'].beats.find((b: { id: string }) => b.id === A.id)!.start, focusedId()], [2.5, A.id]);
-key('ArrowDown');
+eq('Alt+→ moves it, the focus stays on the card', [board['data'].beats.find((b: { id: string }) => b.id === A.id)!.start, focusedId()], [2.5, A.id]);
+key('ArrowDown', { altKey: true });
 await settle();
-eq('↓ moves it to the next lane, the focus follows', [board['data'].beats.find((b: { id: string }) => b.id === A.id)!.laneId, focusedId()], ['lane2', A.id]);
+eq('Alt+↓ moves it to the next lane, the focus follows', [board['data'].beats.find((b: { id: string }) => b.id === A.id)!.laneId, focusedId()], ['lane2', A.id]);
 key('Escape');
 await settle();
 eq('Esc deselects, the card keeps the focus and is not selected again', [sel(), focusedId()], [null, A.id]);
@@ -82,7 +84,7 @@ eq('Ctrl+Enter on a card: the inspector isn\'t opened', (document.activeElement 
 el(A.id).focus();
 const head = () => host.querySelector<HTMLElement>('.tl-lane-head[data-lane-head="lane1"]')!;
 head().focus();
-key('ArrowRight');
+board['renderMain']();
 await settle();
 eq('a lane head keeps the focus across a redraw', (document.activeElement as HTMLElement).dataset.laneHead, 'lane1');
 
@@ -107,7 +109,7 @@ eq('the menu key on a focused card: its menu; Esc back on the card', [menuOpen, 
 // The acts: the same.
 board['setMode']('acts');
 await settle();
-eq('acts card: a tab stop with a name', [el(B.id).tabIndex, el(B.id).getAttribute('aria-label')], [0, 'Scéna: Zrada, linka B-linka, 10–15 min']);
+eq('acts card: an option with a name; the selected card is the tab stop', [el(B.id).tabIndex, el(A.id).tabIndex, el(B.id).getAttribute('role'), el(B.id).getAttribute('aria-label')], [-1, 0, 'option', 'Scéna: Zrada, linka B-linka, 10–15 min']);
 tab(B.id);
 await settle();
 eq('acts: focus selects, kept after the redraw', [sel(), focusedId()], [{ kind: 'beat', id: B.id }, B.id]);
