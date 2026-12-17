@@ -217,6 +217,12 @@ export class BeatBoard {
   private dragLaneH = new Map<string, number>();
   /** The last press for a double click / tap the browser can't see (the view redraws between, #195). */
   private lastPress: { what: string; t: number; x: number; y: number } | null = null;
+  /** A card's focus is being given back after a redraw (focusin must not select it). */
+  private refocusing = false;
+  /** When Tab was last pressed in the page: only a card reached by Tab is selected by its focus (G4). */
+  private tabAt = -Infinity;
+  /** When a key was last pressed on the board: a refocused card is scrolled into view only then (G4). */
+  private keyAt = -Infinity;
   private history = new BoardHistory(UNDO_LIMIT);
   private notice: HTMLElement;
   /** „Volné konce (N)“ in the toolbar (D-111); kept across toolbar renders, updated by renderLoose. */
@@ -336,10 +342,34 @@ export class BeatBoard {
         this.select({ kind: 'lane', id: head.dataset.laneHead! });
         this.focusInspector();
       }
+      // A card activated by a screen reader (a click without a pointer, G4): as Enter – its inspector.
+      const card = (e.target as HTMLElement).closest<HTMLElement>('.tl-beat');
+      if (card && e.detail === 0 && card.dataset.beat) {
+        if (!(this.sel?.kind === 'beat' && this.sel.id === card.dataset.beat)) this.select({ kind: 'beat', id: card.dataset.beat });
+        this.focusInspector();
+      }
     });
     // On the board itself: the menu key goes to the focused board (cards aren't focusable), D-128.
     host.addEventListener('contextmenu', (e) => this.onViewMenu(e));
-    host.addEventListener('keydown', (e) => this.onKey(e));
+    host.addEventListener('keydown', (e) => {
+      this.keyAt = performance.now();
+      this.onKey(e);
+    });
+    // Tab anywhere in the page (from the toolbar, the inspector …): the next focusin came by the keyboard.
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab') this.tabAt = performance.now();
+    }, true);
+    // A card reached by Tab (#195): selected – the keys below (arrows, Delete, Enter) then act on it. Only by
+    // Tab (G4): never when the window gets its focus back (Alt+Tab) or a click / tap focuses it (the click
+    // selects on its own – a redraw here would lose a double tap).
+    host.addEventListener('focusin', (e) => {
+      const card = (e.target as HTMLElement).closest?.<HTMLElement>('.tl-beat, .ab-card');
+      const id = card?.dataset.beat ?? card?.dataset.id;
+      if (!card || card !== e.target || !id || this.busy() || this.refocusing) return;
+      if (performance.now() - this.tabAt > 500) return;
+      if (this.sel?.kind === 'beat' && this.selectedBeats().has(id)) return;
+      this.select({ kind: 'beat', id });
+    });
 
     this.actsDnd = enableMultiSort(this.actsHost, {
       item: '.ab-card',
@@ -812,14 +842,90 @@ export class BeatBoard {
     this.syncLaneFilter();
     this.hlCache = undefined;
     this.renderHighlight();
+    // A card / lane head focused by the keyboard keeps the focus across the redraw (its element is replaced).
+    const focused = this.focusedCard();
+    const focusedHead = this.focusedLaneHead();
+    // The cards in their order before the redraw: a focused card that is gone (deleted, undone, filtered
+    // out) gives the focus to its neighbour – never to the page (G4).
+    const order = focused ? this.shownCardIds() : [];
     this.timelineHost.hidden = this.mode !== 'timeline';
     this.actsHost.hidden = this.mode !== 'acts';
     this.canvas.el.hidden = this.mode !== 'canvas';
     if (this.mode === 'timeline') this.renderTimeline();
     else if (this.mode === 'acts') this.renderActs();
     else this.canvas.render();
+    if (focused) this.refocusAfter(focused, order);
+    else if (focusedHead) this.focusLaneHead(focusedHead);
     this.renderLoose();
     this.renderClear();
+  }
+
+  /** The id of the timeline's / acts' card that has the focus (null = none). */
+  private focusedCard(): string | null {
+    const a = document.activeElement as HTMLElement | null;
+    const card = a?.closest?.<HTMLElement>('.tl-beat, .ab-card');
+    if (!card || card !== a || !(this.timelineHost.contains(card) || this.actsHost.contains(card))) return null;
+    return card.dataset.beat ?? card.dataset.id ?? null;
+  }
+
+  /** The ids of the cards the timeline / acts show, in their order. */
+  private shownCardIds(): string[] {
+    const view = this.mode === 'timeline' ? this.timelineHost : this.mode === 'acts' ? this.actsHost : null;
+    return [...(view?.querySelectorAll<HTMLElement>('.tl-beat, .ab-card') ?? [])].map((c) => c.dataset.beat ?? c.dataset.id ?? '');
+  }
+
+  /** The focus back on the card, else on the next shown one, else the previous one, else on the board. */
+  private refocusAfter(id: string, order: string[]) {
+    if (this.focusCard(id)) return;
+    const i = order.indexOf(id);
+    for (const other of [...order.slice(i + 1), ...order.slice(0, Math.max(0, i)).reverse()]) if (this.focusCard(other)) return;
+    this.host.focus({ preventScroll: true });
+  }
+
+  /** The lane whose head (timeline / acts) has the focus. */
+  private focusedLaneHead(): string | null {
+    const a = document.activeElement as HTMLElement | null;
+    if (!a?.matches?.('.tl-lane-head') || !(this.timelineHost.contains(a) || this.actsHost.contains(a))) return null;
+    return a.dataset.laneHead ?? null;
+  }
+
+  private focusLaneHead(id: string) {
+    const view = this.mode === 'timeline' ? this.timelineHost : this.mode === 'acts' ? this.actsHost : null;
+    view?.querySelector<HTMLElement>(`.tl-lane-head[data-lane-head="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+  }
+
+  /** Focuses a card of the timeline / acts (after a redraw, a move); false = not shown (filter, canvas). */
+  private focusCard(id: string): boolean {
+    const view = this.mode === 'timeline' ? this.timelineHost : this.mode === 'acts' ? this.actsHost : null;
+    const el = view?.querySelector<HTMLElement>(`.tl-beat[data-beat="${CSS.escape(id)}"], .ab-card[data-id="${CSS.escape(id)}"]`);
+    if (!el) return false;
+    // Only the focus comes back – never a selection (Esc deselects and the card keeps the focus).
+    this.refocusing = true;
+    try {
+      el.focus({ preventScroll: true });
+    } finally {
+      this.refocusing = false;
+    }
+    // Into view only after a key (a move by the arrows) – never on a collaborator's redraw (G4).
+    if (performance.now() - this.keyAt < 1000) el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    return true;
+  }
+
+  /**
+   * A card of the timeline / acts for the keyboard and screen readers (#195): a tab stop (Tab goes by the
+   * lanes and the time, as on the canvas), named with what the card shows; focusing it selects it.
+   */
+  private cardA11y(el: HTMLElement, b: Beat) {
+    el.tabIndex = 0;
+    el.setAttribute('role', 'button');
+    const lane = this.lane(b.laneId);
+    const scene = sceneLabelOf(this.data, b, this.sceneLabels());
+    const selected = this.sel?.kind === 'beat' && this.selectedBeats().has(b.id);
+    el.setAttribute(
+      'aria-label',
+      `${CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}, ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${scene ? `, ${scene}` : ''}${b.comments.length ? `, ${plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')}` : ''}`,
+    );
+    el.setAttribute('aria-pressed', String(selected));
   }
 
   /** „Zrušit pořadí děje“ only while there is a chronology (it may come and go with any change). */
@@ -1619,6 +1725,7 @@ export class BeatBoard {
     el.title = `${b.title || 'Beat'} · ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${pace ? `\n${pace.title}` : ''}${dim ? `\n${dim}` : ''}${b.text ? `\n${b.text}` : ''}`;
     this.markDim(el, dim);
     if (!this.readOnly) el.append(h('span', 'tl-h tl-h-l'), h('span', 'tl-h tl-h-r'));
+    this.cardA11y(el, b);
     return el;
   }
 
@@ -1871,6 +1978,7 @@ export class BeatBoard {
     const dim = this.dimNote(b);
     if (dim) card.title = dim;
     this.markDim(card, dim);
+    this.cardA11y(card, b);
     card.addEventListener('click', (e) => {
       // A double click opens the inspector: counted here, the first click redraws the card (#195).
       const double = this.isDoublePress(e, `card:${b.id}`);
@@ -1966,6 +2074,14 @@ export class BeatBoard {
       e.preventDefault();
       e.stopPropagation();
       this.redo();
+      return;
+    }
+    // Enter / Space on a card of the timeline / acts (a tab stop, #195): its inspector.
+    if ((e.key === 'Enter' || e.key === ' ') && !mod && t.matches('.tl-beat, .ab-card')) {
+      e.preventDefault();
+      const id = t.dataset.beat ?? t.dataset.id;
+      if (id && !(this.sel?.kind === 'beat' && this.sel.id === id)) this.select({ kind: 'beat', id });
+      this.focusInspector();
       return;
     }
     // Canvas: its own keys (only while it has the focus); nothing of the timeline's keys below.
@@ -2429,8 +2545,11 @@ export class BeatBoard {
 
   /** Scene id -> its label („12“, „12A“) in the script now. */
   private sceneLabels(): Map<string, string> {
-    return new Map(this.ctx.scenes.map((s) => [s.id, s.label]));
+    // Built once per list of scenes (every card asks while drawing – G4: not once per card).
+    if (this.labels?.of !== this.ctx.scenes) this.labels = { of: this.ctx.scenes, map: new Map(this.ctx.scenes.map((s) => [s.id, s.label])) };
+    return this.labels.map;
   }
+  private labels: { of: readonly unknown[]; map: Map<string, string> } | null = null;
 
   /** Further scenes of a card (D-112): each with „Otevřít“ and „Odebrat“, more added by choosing. */
   private moreScenesRow(beatId: string): HTMLElement {
@@ -3064,9 +3183,9 @@ export class BeatBoard {
     const head = t.closest<HTMLElement>('[data-lane-head]');
     const card = t.closest<HTMLElement>('.tl-beat, .ab-card');
     const id = card?.dataset.beat ?? card?.dataset.id;
-    // The menu key / Shift+F10 go to the focused board itself (cards aren't focusable): the menu opens
-    // at the element then (the browser's coordinates for a key are not the card's).
-    const byKey = t === this.host;
+    // The menu key / Shift+F10 (no right button – on the board or a focused card, #195): the menu opens at
+    // the element then (the browser's coordinates for a key are not the card's).
+    const byKey = t === this.host || e.button !== 2;
     const at = (el: HTMLElement) => {
       if (!byKey) return { x: e.clientX, y: e.clientY };
       const r = el.getBoundingClientRect();
@@ -3079,7 +3198,8 @@ export class BeatBoard {
     } else if (card && id) {
       e.preventDefault();
       const p = at(card);
-      this.cardContextMenu(id, p.x, p.y, this.host);
+      // By the keyboard on a focused card: the focus goes back to it (G4), else to the board.
+      this.cardContextMenu(id, p.x, p.y, byKey && t === card ? card : this.host);
     } else if (byKey && this.sel?.kind === 'beat') {
       // The menu key with a card selected (the board has the focus): that card's menu.
       const el = view.querySelector<HTMLElement>(`[data-beat="${CSS.escape(this.sel.id)}"], .ab-card[data-id="${CSS.escape(this.sel.id)}"]`);
