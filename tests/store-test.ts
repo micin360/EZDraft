@@ -6500,6 +6500,13 @@ eq('no network request was made', network, 0);
     switches = 0;
     await openFromPath(pathOf('Alfa'));
     eq('#229 the open file again: the content saved on leaving is opened', [switches, open.blocks.some((b) => b.text === 'Uloženo při odchodu.')], [1, true]);
+    // The open file damaged on the disk meanwhile: left first all the same (leaving decides about it, #27) – never refused unread
+    await openA();
+    oh.h.beforeSwitch = async () => (switches++, true);
+    switches = 0;
+    writeFile(pathOf('Alfa'), '{"blocks": [');
+    await openFromPath(pathOf('Alfa'));
+    eq('#229 the open file damaged on disk: left first (not checked by reading it first)', switches, 1);
     // Soubor → Otevřít in the browser: cancelled or unreadable – never left
     oh.h.beforeSwitch = async () => (switches++, true);
     switches = 0;

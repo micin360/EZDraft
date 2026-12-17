@@ -1392,6 +1392,11 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const n0 = A.w.notes.length;
   await held(() => A.attempts.supersede(), () => A.opener.openDrive({ id: 'dM2', name: 'dM2.aidraft.json' }));
   eq('#229 overtaken while downloading: never asked, nothing said, M1 kept, M2 free', [switches, A.w.notes.length - n0, A.store.locKey, hub.holder(lockName.edit('drive:dM2'))], [0, 0, 'drive:dM1', undefined]);
+  // Another account signed in while downloading (D-080): never asked – nothing left for a project of another account
+  const { setCurrentAccount } = await import('../src/local/db');
+  await held(() => setCurrentAccount('uB'), () => A.opener.openDrive({ id: 'dM2', name: 'dM2.aidraft.json' }));
+  setCurrentAccount('uT');
+  eq('#229 account changed while downloading: never asked, M1 kept, M2 free', [switches, A.store.locKey, hub.holder(lockName.edit('drive:dM2'))], [0, 'drive:dM1', undefined]);
   // (d) left, then loading fails: back on M1 as it was after leaving (renewed), its lock again, joined again
   switches = 0;
   A.w.beforeSwitchHook = async () => {
