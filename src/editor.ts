@@ -125,11 +125,21 @@ export class ScriptEditor {
     });
   }
 
-  /** Replaces the whole document (e.g. after reordering scenes) as one undoable step. */
-  replaceBlocks(blocks: Block[], focusId?: string) {
+  /**
+   * Replaces the whole document (e.g. after reordering scenes) as one undoable step. `exactMeta`: every
+   * block's synopsis / colour become exactly the given ones – emptied ones too – inside the same step
+   * (#193: the conflict panel; Zpět gives them back with the text).
+   */
+  replaceBlocks(blocks: Block[], focusId?: string, exactMeta = false) {
     this.record();
+    if (exactMeta)
+      for (const b of blocks) {
+        const m = { ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) };
+        if (m.synopsis || m.color) this.meta.set(b.id, m);
+        else this.meta.delete(b.id);
+      }
     // New blocks may bring their synopsis / colour (e.g. a scene created from a Beat Board beat).
-    for (const b of blocks) if (b.synopsis || b.color) this.meta.set(b.id, { ...this.meta.get(b.id), ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) });
+    else for (const b of blocks) if (b.synopsis || b.color) this.meta.set(b.id, { ...this.meta.get(b.id), ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) });
     this.render(blocks);
     if (focusId) this.focusBlock(focusId);
     this.changed();

@@ -770,12 +770,9 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
   }
   const now = editor.getBlocks();
   if (JSON.stringify(p.blocks) !== JSON.stringify(now)) {
-    // Synopsis / colour emptied by the action: the editor keeps them as meta, set explicitly.
-    for (const b of p.blocks) {
-      const old = now.find((x) => x.id === b.id);
-      if (old && ((old.synopsis ?? '') !== (b.synopsis ?? '') || (old.color ?? '') !== (b.color ?? ''))) editor.setMeta(b.id, { synopsis: b.synopsis ?? '', color: b.color ?? '' });
-    }
-    editor.replaceBlocks(p.blocks, focus);
+    // Synopsis / colour exactly as the action left them (emptied ones too) – in the same undo step as the
+    // text, so Zpět gives them back as well (#193).
+    editor.replaceBlocks(p.blocks, focus, true);
     state.noRevision = !revision;
     try {
       refresh();

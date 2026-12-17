@@ -44,5 +44,34 @@ ed.forgetColor('zz');
 ed.undo();
 eq('forgetting a line no scene had changes nothing', color('s2'), undefined);
 
+// #193: a change from the conflict panel – text, synopsis and colour (one emptied) as ONE step: Zpět gives
+// all of it back, Znovu all of it again (the meta is never set before the step is recorded).
+{
+  const r2 = document.createElement('div');
+  r2.contentEditable = 'true';
+  document.body.append(r2);
+  const e2 = new ScriptEditor(r2, { change: () => {}, caret: () => {} });
+  e2.load([
+    { id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN', color: 'a', synopsis: 'Setkání' },
+    { id: 's2', type: 'scene', text: 'EXT. NÁBŘEŽÍ - NOC' },
+  ]);
+  await settle();
+  const all = () => e2.getBlocks().map((b) => [b.id, b.text, b.synopsis ?? '', b.color ?? '']);
+  const was = all();
+  e2.replaceBlocks([
+    { id: 's1', type: 'scene', text: 'INT. KAVÁRNA - NOC' },
+    { id: 's2', type: 'scene', text: 'EXT. NÁBŘEŽÍ - NOC', synopsis: 'Útěk', color: 'b' },
+  ], undefined, true);
+  const now = all();
+  eq('the panel\'s change: text, synopsis and colour exactly (emptied ones too)', now, [['s1', 'INT. KAVÁRNA - NOC', '', ''], ['s2', 'EXT. NÁBŘEŽÍ - NOC', 'Útěk', 'b']]);
+  e2.undo();
+  eq('… one Zpět gives all of it back (the meta too)', all(), was);
+  e2.redo();
+  eq('… Znovu all of it again', all(), now);
+  // Without exactMeta (reordering scenes …) an emptied synopsis / colour is kept, as before.
+  e2.replaceBlocks([{ id: 's1', type: 'scene', text: 'INT. KAVÁRNA - NOC' }, { id: 's2', type: 'scene', text: 'EXT. NÁBŘEŽÍ - NOC' }]);
+  eq('replaceBlocks without exactMeta keeps the meta', all()[1], ['s2', 'EXT. NÁBŘEŽÍ - NOC', 'Útěk', 'b']);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
