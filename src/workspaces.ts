@@ -213,6 +213,21 @@ export function zoomKeyStep(e: KeyLike, l: Layout): number | null {
   return null;
 }
 
+/**
+ * Ctrl/⌘+Z, Ctrl/⌘+Shift+Z and Ctrl/⌘+Y that no view took (#195): the same as ↶ / ↷ in the toolbar
+ * (historyOwner) – e.g. on the Nástěnka after clicking a plot line chip, the focus on the page. Null =
+ * not ours: a field (its own text undo), the hub, a dialog or a menu, a held key, AltGr, or nothing to
+ * undo here. The script and the Beat Board handle their keys themselves (the event never comes here).
+ */
+export function undoKey(e: KeyLike, ctx: KeyContext = {}): 'undo' | 'redo' | null {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing) return null;
+  if (e.getModifierState && e.getModifierState('AltGraph')) return null;
+  if (ctx.inField || ctx.hubOpen || ctx.modalOpen) return null;
+  if (e.code === 'KeyZ') return e.shiftKey ? 'redo' : 'undo';
+  if (e.code === 'KeyY' && !e.shiftKey) return 'redo';
+  return null;
+}
+
 /** The parts of the page a shortcut looks at (document in the app, fakes in Node). */
 export interface PageLike {
   readonly body: { readonly classList: { contains(c: string): boolean } };

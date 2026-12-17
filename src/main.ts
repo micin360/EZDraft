@@ -3,7 +3,7 @@ import { applyIcons, setIcon } from './icons';
 import { initTheme } from './theme';
 import { getSetting, setSetting, type SettingKey } from './settings';
 import { attachPinch } from './contentzoom';
-import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
+import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, newProject, normalizeProject, PageSize, Project, TitleMeta, uid } from './types';
 import { applySharedBoard, sceneInsertIndex } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
@@ -159,7 +159,7 @@ const sidebar = new Sidebar($('#sidebar'), {
   // The scene's plot line from the panel of scenes (#195): the same write as the Nástěnka's chips.
   plotLine: (id, color) => {
     if (refused()) return;
-    editor.setMeta(id, { color });
+    editor.setMeta(id, { color }, 'step');
     setDirty(true);
     refresh();
     if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
@@ -1476,6 +1476,13 @@ async function toggleSceneLock() {
 // ------------------------------------------------------------------ refresh / status
 
 let refreshTimer = 0;
+/** ↶ / ↷ on the Nástěnka: its cards show the step at once (refresh() never redraws the board, #195). */
+function redrawBoardAfterStep() {
+  if (state.view !== 'board') return;
+  refresh();
+  board.render(state.scenes, state.project.plotLines);
+}
+
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
   refreshTimer = window.setTimeout(refresh, 200);
@@ -2722,12 +2729,18 @@ const actions: Record<string, () => void> = {
   undo: () => {
     const owner = historyOwner(layoutOf(state.view, state.split));
     if (owner === 'beatBoard') beatBoard.undo();
-    else if (owner === 'editor') editor.undo();
+    else if (owner === 'editor') {
+      editor.undo();
+      redrawBoardAfterStep();
+    }
   },
   redo: () => {
     const owner = historyOwner(layoutOf(state.view, state.split));
     if (owner === 'beatBoard') beatBoard.redo();
-    else if (owner === 'editor') editor.redo();
+    else if (owner === 'editor') {
+      editor.redo();
+      redrawBoardAfterStep();
+    }
   },
 };
 
@@ -2778,6 +2791,13 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {
     e.preventDefault();
     void cmdRename();
+    return;
+  }
+  // Ctrl+Z / Y no view took (the Nástěnka, the page focused): the toolbar's ↶ / ↷ (#195).
+  const step = e.defaultPrevented || (e.target as HTMLElement).isContentEditable ? null : undoKey(e, keyContext(document, e.target instanceof Element ? e.target : null));
+  if (step) {
+    e.preventDefault();
+    actions[step]();
     return;
   }
   const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
