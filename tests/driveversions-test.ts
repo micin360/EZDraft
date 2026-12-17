@@ -408,8 +408,9 @@ async function main() {
     eq('a full Drive: the version kept on the device, its item done, the target never refused', [(await driveCopy(key))?.state, (st as unknown as St).versions, (st as unknown as St).refused], ['full', 0, null]);
     eq('the project\'s change still waits (unaffected)', (st as unknown as St).pending, 1);
     await db.sync_queue.clear();
-    // Versions take one lane: several long uploads never hold back the project's own saves
-    const q2 = new SyncQueue({ locks: null, busyMs: () => 20 });
+    // Versions take one lane: several long uploads never hold back the project's own saves. The same queue
+    // (a second one on the same table would deliver this one's items from its own timers).
+    const q2 = q;
     let active = 0;
     let most = 0;
     const order: string[] = [];
