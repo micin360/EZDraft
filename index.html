@@ -68,6 +68,7 @@
             <span id="lock-icon" class="icon-slot" data-icon="unlock"></span>Čísla scén
           </button>
           <button class="btn" data-tool="stats" data-action="stats" data-icon="chart">Statistiky</button>
+          <button class="btn" id="btn-check" data-tool="check" data-action="check" data-keep-focus aria-pressed="false" data-icon="check" aria-label="Kontrola scénáře – chyby formátu a nejednotné zápisy">Kontrola</button>
           <button class="btn" id="btn-breakdown" data-tool="breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" data-icon="list" aria-label="Rozpis scény – postavy, lokace a rekvizity scény">
             Rozpis scény
           </button>
@@ -119,6 +120,7 @@
           </div>
         </section>
         <aside id="breakdown-panel" class="side-panel" aria-label="Rozpis scény" hidden></aside>
+        <aside id="check-panel" class="side-panel" aria-label="Kontrola scénáře" hidden></aside>
         <aside id="conflicts-panel" class="side-panel" aria-label="Konflikty sloučení" hidden></aside>
       </div>
 

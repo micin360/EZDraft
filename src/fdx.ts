@@ -19,8 +19,13 @@ export class FdxError extends Error {}
 export interface ParsedFdx {
   meta: Partial<TitleMeta>;
   blocks: Block[];
-  /** Scene numbers locked from the file (every scene had a unique number), else null. */
+  /**
+   * Scene numbers locked from the file, else null: only production numbers (every scene has a unique
+   * number and they are not just 1, 2, … N in order – letters, gaps or another order).
+   */
   sceneLock: SceneLock | null;
+  /** Every scene was numbered 1, 2, … N in order: the same numbers come out unlocked, nothing to say. */
+  plainNumbers?: boolean;
   /** Scenes with a number in the file (shown when not all had one). */
   numbered: number;
   scenes: number;
@@ -285,17 +290,21 @@ export function parseFdx(src: string): ParsedFdx {
   for (const p of kids(content, 'Paragraph')) visit(p);
 
   const unique = new Set(Object.values(numbers)).size === numbered;
-  const sceneLock = scenes > 0 && numbered === scenes && unique ? { locked: true, numbers } : null;
+  const all = scenes > 0 && numbered === scenes && unique;
+  // Plain 1, 2, … N in order is what any program numbers automatically: used as is (the same numbers
+  // come out unlocked). Only production numbers are frozen: letters (12A, A1, 12.1), gaps or another order.
+  const plain = all && blocks.filter((b) => b.type === 'scene').every((b, i) => numbers[b.id] === String(i + 1));
+  const sceneLock = all && !plain ? { locked: true, numbers } : null;
 
   const tp = kid(kid(fd, 'TitlePage'), 'Content');
   const meta = tp ? titleMeta(kids(tp, 'Paragraph').flatMap((q) => paraText(q).split('\n').map((text) => ({ align: q.attrs.Alignment ?? '', text })))) : {};
-  return { meta, blocks, sceneLock, numbered, scenes, unknown };
+  return { meta, blocks, sceneLock, plainNumbers: plain, numbered, scenes, unknown };
 }
 
 /** What the import should tell the user (null = nothing). */
 export function importNote(p: ParsedFdx): string | null {
   const parts: string[] = [];
-  if (p.numbered > 0 && !p.sceneLock) parts.push(`Čísla scén ze souboru mělo ${p.numbered} z ${p.scenes} scén${p.numbered === p.scenes ? ' (některá se opakovala)' : ''} – čísla nejsou zamčená, scény se číslují 1, 2, 3 …`);
+  if (p.numbered > 0 && !p.sceneLock && !p.plainNumbers) parts.push(`Čísla scén ze souboru mělo ${p.numbered} z ${p.scenes} scén${p.numbered === p.scenes ? ' (některá se opakovala)' : ''} – čísla nejsou zamčená, scény se číslují 1, 2, 3 …`);
   if (p.unknown > 0) parts.push(p.unknown === 1 ? '1 odstavec neznámého typu je ve scénáři jako akce.' : `${p.unknown} ${p.unknown < 5 ? 'odstavce' : 'odstavců'} neznámého typu ${p.unknown < 5 ? 'jsou' : 'je'} ve scénáři jako akce.`);
   return parts.length ? parts.join('\n') : null;
 }
