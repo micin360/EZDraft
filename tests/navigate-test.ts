@@ -1,5 +1,10 @@
 // "Ukázat v …" between workspaces (#193): places per target, the menu items, the one registered revealer.
-import { canReveal, FLASH_MS, flash, placeLabel, PLACES, reveal, revealItems, revealMenu, setRevealer, type RevealTarget } from '../src/navigate';
+import { canReveal, FLASH_MS, flash, placeLabel, PLACES, RELATED_MAX, reveal, revealItems, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from '../src/navigate';
+import { emptyBoard, newProject } from '../src/types';
+import { newBeat } from '../src/story';
+import { link, newEntity } from '../src/bible';
+import { addMoreScene } from '../src/beatscenes';
+import { getScenes } from '../src/scenes';
 import { isWorkspaceId } from '../src/workspaces';
 import type { MenuItem } from '../src/contextmenu';
 
@@ -48,6 +53,71 @@ const scene: RevealTarget = { kind: 'scene', id: 's1' };
   eq('flash: highlighted, removed after FLASH_MS', [cls.has('reveal-flash'), timers.length, timers[0][1]], [true, 1, FLASH_MS]);
   timers[0][0]();
   eq('flash: the highlight goes away', cls.has('reveal-flash'), false);
+}
+
+{
+  // What a scene is connected to (#193): its cards in story order, its Bible entries (assigned or found).
+  const blocks = [
+    { id: 's1', type: 'scene' as const, text: 'INT. KAVÁRNA - DEN' },
+    { id: 'c1', type: 'character' as const, text: 'PETR' },
+    { id: 'd1', type: 'dialogue' as const, text: 'Ahoj.' },
+    { id: 's2', type: 'scene' as const, text: 'EXT. LES - NOC' },
+  ];
+  const scenes = getScenes(blocks);
+  const p = newProject(blocks);
+  const b = emptyBoard();
+  const late = newBeat(b, 'lane1', 50, { title: 'Pozdě' });
+  late.sceneId = 's1';
+  const early = newBeat(b, 'lane1', 5, { title: '  ' });
+  early.sceneId = 's1';
+  newBeat(b, 'lane1', 20, { title: 'Jinde' }).sceneId = 's2';
+  const petr = newEntity('character', 'Petr');
+  const cup = newEntity('prop', 'Hrnek');
+  const kav = newEntity('location', 'Kavárna');
+  const les = newEntity('location', 'Les');
+  p.bible.entities.push(cup, les, petr, kav);
+  link(p.bible, 's1', cup.id);
+  const g = sceneRelated(b, p.bible, scenes[0]);
+  eq('related: cards in story order (empty title named), entries by kind then name', g.map((x) => [x.label, x.items.map((i) => i.label)]), [
+    ['Kartičky na Beat Boardu', ['Bez názvu', 'Pozdě']],
+    ['V Bibli', ['Petr', 'Kavárna', 'Hrnek']],
+  ]);
+  eq('related: targets and windows', [g[0].items[0].target, g[0].items[0].place, g[1].items[0].target, g[1].items[0].place], [{ kind: 'beat', id: early.id }, 'beats', { kind: 'entity', id: petr.id }, 'bible']);
+  eq('related: one card = singular label', sceneRelated(b, p.bible, scenes[1])[0].label, 'Kartička na Beat Boardu');
+  // A card covering the scene only as a further scene; an entry assigned and found (shown once); a
+  // second place by name; an assignment to an entry no longer in the Bible.
+  const more = newBeat(b, 'lane1', 30, { title: 'Další' });
+  more.sceneId = 's2';
+  addMoreScene(b, more.id, 's1');
+  link(p.bible, 's1', petr.id);
+  link(p.bible, 's1', les.id);
+  p.bible.links.push({ sceneId: 's1', entityId: 'gone' } as never);
+  const g2 = sceneRelated(b, p.bible, scenes[0]);
+  eq('related: further scenes count, each entry once, names in order, missing entries left out', g2.map((x) => x.items.map((i) => i.label)), [
+    ['Bez názvu', 'Další', 'Pozdě'],
+    ['Petr', 'Kavárna', 'Les', 'Hrnek'],
+  ]);
+  for (let i = 0; i < RELATED_MAX + 3; i++) {
+    const e = newEntity('prop', i ? `R${String(i).padStart(2, '0')}` : '  ');
+    p.bible.entities.push(e);
+    link(p.bible, 's2', e.id);
+  }
+  const bib = sceneRelated(b, p.bible, scenes[1])[1].items;
+  eq('related: Bible group capped too; the place first, an empty name is named', [bib.length, bib[0].label, bib[1].label], [RELATED_MAX, 'Les', 'Bez názvu']);
+  for (let i = 0; i < RELATED_MAX + 3; i++) newBeat(b, 'lane2', i, { title: `K${i}` }).sceneId = 's2';
+  eq('related: at most RELATED_MAX items', sceneRelated(b, p.bible, scenes[1])[0].items.length, RELATED_MAX);
+
+  const went: string[] = [];
+  setRevealer((t, place) => went.push(`${t.kind}:${t.id}@${place}`));
+  setRelated((t) => (t.kind === 'scene' && t.id === 's1' ? g : []));
+  const m = revealMenu({ kind: 'scene', id: 's1' }, ['board', 'editor']);
+  eq('menu: Ukázat v, then the related groups (empty ones left out)', m.map((x) => x.label), ['Ukázat v', 'Kartičky na Beat Boardu', 'V Bibli']);
+  m[2].submenu?.[0].action?.();
+  eq('menu: a related item goes through the revealer', went, [`entity:${petr.id}@bible`]);
+  setRelated(() => [{ label: 'Prázdné', items: [] }]);
+  eq('menu: an empty group is not shown', revealMenu({ kind: 'scene', id: 's1' }, ['board', 'editor']).map((x) => x.label), ['Ukázat v']);
+  setRelated(null);
+  setRevealer(null);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

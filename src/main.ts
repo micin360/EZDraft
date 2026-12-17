@@ -65,7 +65,7 @@ import { versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
-import { setRevealer, type RevealTarget } from './navigate';
+import { sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
@@ -2455,6 +2455,12 @@ async function revealIn(t: RevealTarget, place: View) {
   }
 }
 setRevealer((t, place) => void revealIn(t, place));
+// A scene's menus also lead to its cards and Bible entries (#193).
+setRelated((t) => {
+  if (t.kind !== 'scene') return [];
+  const s = state.scenes.find((x) => x.id === t.id);
+  return s ? sceneRelated(state.project.beatBoard, state.project.bible, s) : [];
+});
 
 /** The scene panel as remembered for the workspace on this device (D-088). */
 function applyScenePanel(layout: Layout) {

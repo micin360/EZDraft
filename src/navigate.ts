@@ -1,6 +1,7 @@
 /**
  * Navigation between workspaces (#193): one way for every card, strip, row or link to say "show
- * this thing in that window". Pure logic + one registry – no DOM access (tested in Node).
+ * this thing in that window". Pure logic + two registries (the revealer, the related things) – no
+ * DOM access, no app state (tested in Node).
  *
  * A view never calls another view: it builds its menu with `revealItems` (or calls `reveal`), and
  * main.ts, which owns the views, registers the one function that switches the workspace and asks the
@@ -11,6 +12,10 @@
 import type { MenuItem } from './contextmenu';
 import type { WorkspaceId } from './workspaces';
 import { workspaceLabel } from './workspaces';
+import type { BeatBoardData, BibleKind, ProjectBible } from './types';
+import type { SceneInfo } from './scenes';
+import { detectInScene, linksOfScene } from './bible';
+import { beatsOfScene } from './beatscenes';
 
 export type RevealTarget =
   /** A scene of the script (SceneInfo.id = the id of its heading block). */
@@ -68,10 +73,59 @@ export function revealItems(t: RevealTarget, skip: Skip = null): MenuItem[] {
     .map((p): MenuItem => ({ label: placeLabel(p), action: () => reveal(t, p) }));
 }
 
-/** The whole "Ukázat v ▸" entry for a context menu, or nothing when there is no other place. */
+/**
+ * The whole "Ukázat v ▸" entry for a context menu, or nothing when there is no other place – followed
+ * by the things related to the target (a scene's cards, its Bible entries), each group a submenu.
+ */
 export function revealMenu(t: RevealTarget, skip: Skip = null): MenuItem[] {
   const sub = revealItems(t, skip);
-  return sub.length ? [{ label: 'Ukázat v', submenu: sub }] : [];
+  const out: MenuItem[] = sub.length ? [{ label: 'Ukázat v', submenu: sub }] : [];
+  for (const g of related ? related(t) : []) {
+    if (!g.items.length) continue;
+    out.push({ label: g.label, submenu: g.items.map((i): MenuItem => ({ label: i.label, action: () => reveal(i.target, i.place) })) });
+  }
+  return out;
+}
+
+/** Things related to a target, shown as one submenu. */
+export interface RelatedGroup {
+  label: string;
+  items: { label: string; target: RevealTarget; place: WorkspaceId }[];
+}
+
+let related: ((t: RevealTarget) => RelatedGroup[]) | null = null;
+
+/** main.ts registers where the related things come from (the open project); null = none. */
+export function setRelated(fn: ((t: RevealTarget) => RelatedGroup[]) | null): void {
+  related = fn;
+}
+
+/** At most this many items in a related submenu (a long list is better searched in its window). */
+export const RELATED_MAX = 12;
+
+const KIND_ORDER: BibleKind[] = ['character', 'location', 'prop'];
+
+/**
+ * What a scene is connected to: its Beat Board cards (story order) and its Bible entries – assigned
+ * in the breakdown or found in the script (characters, then places, then props; by name).
+ */
+export function sceneRelated(board: BeatBoardData, bible: ProjectBible, scene: SceneInfo): RelatedGroup[] {
+  const cards = beatsOfScene(board, scene.id);
+  const ids = new Set(linksOfScene(bible, scene.id).map((l) => l.entityId));
+  for (const kind of ['character', 'location'] as const) for (const e of detectInScene(scene, bible, kind).matched) ids.add(e.id);
+  const entities = bible.entities
+    .filter((e) => ids.has(e.id))
+    .sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind) || a.name.localeCompare(b.name, 'cs'));
+  return [
+    {
+      label: cards.length === 1 ? 'Kartička na Beat Boardu' : 'Kartičky na Beat Boardu',
+      items: cards.slice(0, RELATED_MAX).map((b) => ({ label: b.title.trim() || 'Bez názvu', target: { kind: 'beat', id: b.id } as RevealTarget, place: 'beats' as WorkspaceId })),
+    },
+    {
+      label: 'V Bibli',
+      items: entities.slice(0, RELATED_MAX).map((e) => ({ label: e.name.trim() || 'Bez názvu', target: { kind: 'entity', id: e.id } as RevealTarget, place: 'bible' as WorkspaceId })),
+    },
+  ];
 }
 
 /** Minimal element shape for `flash` (fakes in Node). */
