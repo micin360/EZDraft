@@ -303,8 +303,12 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): strin
     if (b.type === 'scene') {
       const no = labels?.get(b.id);
       const summary = b.synopsis?.trim() ? `<SceneProperties><Summary><Paragraph><Text>${xmlText(b.synopsis.trim())}</Text></Paragraph></Summary></SceneProperties>` : '';
-      out.push(para(FDX_TYPE.scene, b.text, no ? ` Number="${xmlText(no)}"` : '', summary));
-    } else out.push(para(FDX_TYPE[b.type] ?? 'Action', b.text));
+      out.push(para(FDX_TYPE.scene, b.text.toUpperCase(), no ? ` Number="${xmlText(no)}"` : '', summary));
+    } else {
+      // Cues and transitions in capitals, as the editor shows them (other programs may not set AllCaps).
+      const text = b.type === 'character' || b.type === 'transition' ? b.text.toUpperCase() : b.text;
+      out.push(para(FDX_TYPE[b.type] ?? 'Action', text));
+    }
   }
   out.push('  </Content>');
   const tp: [string, string][] = [

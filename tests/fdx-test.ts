@@ -139,6 +139,12 @@ eq('a Fountain file is not FDX', looksLikeFdx('a.fountain', 'INT. DŮM - DEN\n\n
   eq('markup escaped', xmlText('a & b < c > "d"'), 'a &amp; b &lt; c &gt; &quot;d&quot;');
   eq('characters XML forbids are dropped', xmlText('a\u0000b\u0007c\uFFFEd😀'), 'abcd😀');
   const xml = toFdx(emptyMeta(), [{ id: 'x', type: 'action', text: ']]> <!DOCTYPE x> &amp;' }]);
+  eq('cues, headings and transitions in capitals', shape(parseFdx(toFdx(emptyMeta(), [{ id: 'a', type: 'scene', text: 'int. dům - den' }, { id: 'b', type: 'character', text: 'Petr' }, { id: 'c', type: 'dialogue', text: 'Ahoj.' }, { id: 'd', type: 'transition', text: 'střih na:' }])).blocks), [
+    ['scene', 'INT. DŮM - DEN'],
+    ['character', 'PETR'],
+    ['dialogue', 'Ahoj.'],
+    ['transition', 'STŘIH NA:'],
+  ]);
   eq('dangerous text stays text', parseFdx(xml).blocks[0].text, ']]> <!DOCTYPE x> &amp;');
 }
 
