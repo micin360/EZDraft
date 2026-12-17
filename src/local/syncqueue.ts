@@ -34,13 +34,14 @@ const REFUSED_RETRY_MS = 30 * 60_000;
 /**
  * A handler's lasting refusal (the target answered, the write can't go now – e.g. the Drive file is
  * damaged, #78): never reported as offline, nothing removed, retried after `retryMs`. `short` is the
- * status bar text, the message the detail.
+ * status bar text, the message the detail; `code` tells refusals apart (e.g. 'drive-full', #185).
  */
 export class Refused extends Error {
   constructor(
     message: string,
     readonly retryMs = REFUSED_RETRY_MS,
     readonly short = message,
+    readonly code = '',
   ) {
     super(message);
   }
@@ -76,7 +77,7 @@ export interface QueueStatus {
   flushing: boolean;
   lastError: string | null;
   /** A target refusing its items for good (a Refused handler error, #78) – the first one; null = none. */
-  refused: { kind: QueueKind; key: string; short: string; detail: string } | null;
+  refused: { kind: QueueKind; key: string; short: string; detail: string; code: string } | null;
 }
 
 /** Targets delivered at the same time (D-082). */
@@ -399,7 +400,7 @@ export class SyncQueue {
     else this.waitingBy.delete(t);
     if (out.refusal) {
       const [kind, key] = t.split('\u0000') as [QueueKind, string];
-      this.refusedBy.set(t, { kind, key, short: out.refusal.short, detail: out.refusal.message });
+      this.refusedBy.set(t, { kind, key, short: out.refusal.short, detail: out.refusal.message, code: out.refusal.code });
     } else if (!failed && !busy && !notReady) this.refusedBy.delete(t); // delivered (another window delivering = still refused)
     this.status.refused = this.refusedBy.values().next().value ?? null;
     this.status.waiting = [...this.waitingBy.values()].reduce((a, b) => a + b, 0);
