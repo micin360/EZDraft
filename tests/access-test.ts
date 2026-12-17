@@ -134,6 +134,7 @@ function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 
       loc = l;
       log.push(`bound:${(l as { kind: string }).kind}`);
     },
+    peekLocal: async (p: string) => (log.push(`peek:${p}`), JSON.stringify(newProject())),
     openLocal: async (p: string) => {
       log.push(`read:${p}`);
       throw 'forbidden path: ' + p;
@@ -172,7 +173,7 @@ function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 
 {
   const { o, log } = opener({ kind: 'other', path: 'E:/Q.aidraft.json' });
   await o.openPath('D:/S/P/P.aidraft.json').catch(() => undefined);
-  eq('openPath, another file picked: that one is opened (never the original)', log.slice(0, 3), ['ask:D:/S/P/P.aidraft.json', 'beforeSwitch', 'read:E:/Q.aidraft.json']);
+  eq('openPath, another file picked: that one is opened (never the original)', log.slice(0, 4), ['ask:D:/S/P/P.aidraft.json', 'peek:E:/Q.aidraft.json', 'beforeSwitch', 'read:E:/Q.aidraft.json']);
 }
 
 const backup = (pending: boolean) => {

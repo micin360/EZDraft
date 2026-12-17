@@ -39,6 +39,14 @@ export class OpenAttempts {
     return o;
   }
 
+  /** The open project's state taken again (it was saved and left meanwhile, #229) – what a failure restores. */
+  renew(o: OpenAttempt) {
+    if (!o.still()) return;
+    o.project = this.d.project();
+    o.store = this.d.store.snapshot();
+    o.locKey = this.d.store.locKey;
+  }
+
   fail(o: OpenAttempt) {
     o.ended = true;
     // Overtaken by a newer opening: that one owns the project and the store now – nothing to undo.
@@ -400,6 +408,9 @@ export interface OpenerHost {
 export const ACCESS_KEPT = 'K souboru zálohy nebyl potvrzen přístup – nic se neotevřelo. Záloha zůstala na úvodní stránce; obnovte ji znovu a přístup potvrďte, nebo ji stáhněte.';
 /** The same where access can't be confirmed (iPadOS, Android). */
 export const ACCESS_KEPT_NO_GATE = 'Aplikace nemá přístup k souboru zálohy – nic se neotevřelo. Záloha zůstala na úvodní stránce, kde ji můžete stáhnout.';
+
+/** A file's content parsed before anything is switched (#229). */
+export type PreparedContent = { kind: 'import'; project: Project; name: string; note: string | null } | { kind: 'project'; project: Project };
 
 export class ProjectOpener {
   constructor(private readonly h: OpenerHost) {}
@@ -763,10 +774,16 @@ export class ProjectOpener {
     }
     // Above 200 MB (#219): confirmed before the open project is left too – cancelling leaves it as it was
     // (a live session is never left for nothing).
+    // Its content read and checked before the open project is left too (#229): a file that is gone, can't
+    // be read or isn't a project / screenplay changes nothing. (Read again below: leaving saves the open
+    // project – into this very file when it is the one open.)
     try {
       await confirmPathSize(path);
+      const { basename } = await import('@tauri-apps/api/path');
+      this.prepareContent({ path, name: await basename(path), content: await store.peekLocal(path) });
     } catch (e) {
       if (e instanceof LargeFileDeclined) return;
+      this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
       throw e;
     }
     if (!(await this.h.beforeSwitch())) return;
@@ -792,20 +809,51 @@ export class ProjectOpener {
     }
   }
 
+  /**
+   * A Drive project. The open project (and its live session) is left only once the project is
+   * downloaded and its content can be opened (#229): a download that fails, a damaged file or a
+   * cancelled question change nothing. Except the project open now itself: left first, so that what
+   * leaving saves is the content then opened.
+   */
   async openDrive(f: { id: string; name: string }) {
-    if (!(await this.h.beforeSwitch())) return;
+    const { store } = this.h;
+    const same = store.loc.kind === 'drive' && store.loc.fileId === f.id;
+    if (same && !(await this.h.beforeSwitch())) return;
     const o = this.h.attempts.begin();
+    let left = same;
+    let parsed: Project | null = null;
     try {
       // Loaded in the same step it is bound: never bound without its content (#36).
-      await this.h.store.openDrive(f.id, projectNameFromFile(f.name), o.still, (content) => {
-        this.h.load(normalizeProject(JSON.parse(content)));
-        o.done = true;
-      });
+      await store.openDrive(
+        f.id,
+        projectNameFromFile(f.name),
+        o.still,
+        (content) => {
+          this.h.load(parsed ?? normalizeProject(JSON.parse(content)));
+          o.done = true;
+        },
+        undefined,
+        same
+          ? undefined
+          : async (content) => {
+              parsed = normalizeProject(JSON.parse(content));
+              if (!o.still()) throw new StaleOpen();
+              if (!(await this.h.beforeSwitch())) return false;
+              left = true;
+              // What leaving changed (saved) belongs to the open project: a failure from here on restores that.
+              this.h.attempts.renew(o);
+              return true;
+            },
+      );
       if (!o.still()) return;
       this.h.afterOpen();
     } catch (e) {
       if (this.h.attempts.overtaken(o, e)) return;
-      this.h.attempts.fail(o);
+      if (!left) {
+        // Nothing switched or bound yet (the open project still saves as before): nothing to undo.
+        o.ended = true;
+        if (e instanceof Declined) return;
+      } else this.h.attempts.fail(o);
       this.h.notify(`Projekt z Google Disku se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
     }
   }
@@ -851,21 +899,33 @@ export class ProjectOpener {
     return true;
   }
 
-  /** A file chosen in the browser (no path): opened unsaved. Throws what failed (reported already). */
+  /**
+   * A file chosen in the browser (no path): opened unsaved. Throws what failed (reported already).
+   * The open project (and its live session) is left only once a file was chosen and its content can be
+   * opened (#229): cancelling the dialog, a file that can't be read or parsed – nothing changes.
+   */
   async openChosen(pick: () => Promise<OpenedFile | null>) {
-    if (!(await this.h.beforeSwitch())) return;
-    // Chosen first: cancelling the file dialog never cancels another opening still running.
-    let o: OpenAttempt | null = null;
+    let f: OpenedFile;
+    let c: PreparedContent;
     try {
-      const f = await pick();
-      if (!f) return;
-      o = this.h.attempts.begin();
-      await this.loadContent(f, o);
+      const picked = await pick();
+      if (!picked) return;
+      f = picked;
+      c = this.prepareContent(f);
     } catch (e) {
-      if (o && this.h.attempts.overtaken(o, e)) return;
-      if (o) this.h.attempts.fail(o);
       // The user chose not to open a file above 200 MB (#219): nothing to say – nothing changed.
       if (e instanceof LargeFileDeclined) return;
+      this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
+      throw e;
+    }
+    if (!(await this.h.beforeSwitch())) return;
+    // Begun only now: cancelling the file dialog never cancels another opening still running.
+    const o = this.h.attempts.begin();
+    try {
+      await this.applyContent(c, f, o);
+    } catch (e) {
+      if (this.h.attempts.overtaken(o, e)) return;
+      this.h.attempts.fail(o);
       this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
       throw e;
     }
@@ -873,7 +933,14 @@ export class ProjectOpener {
 
   /** Loads a JSON project, imports a Fountain screenplay, or imports a Causality (.cau) project. */
   async loadContent(f: OpenedFile, o: OpenAttempt) {
-    const { store } = this.h;
+    await this.applyContent(this.prepareContent(f), f, o);
+  }
+
+  /**
+   * What a file's content opens as, parsed and validated without changing anything (#229): a file that
+   * can't be opened throws here – before the open project (and its live session) is left.
+   */
+  prepareContent(f: OpenedFile): PreparedContent {
     const isCausality = looksLikeCausality(f.name, f.content);
     const isFdx = !isCausality && looksLikeFdx(f.name, f.content);
     const isJson = !isFdx && (/\.json$/i.test(f.name) || f.content.trimStart().startsWith('{'));
@@ -885,35 +952,36 @@ export class ProjectOpener {
       p.meta = { ...p.meta, ...parsed.meta };
       if (parsed.sceneLock) p.sceneLock = parsed.sceneLock;
       const name = sanitizeName(parsed.meta.title || projectNameFromFile(f.name.replace(/\.fdx$/i, '')));
-      store.set({ kind: 'memory' }, name);
-      this.h.load(normalizeProject(JSON.parse(JSON.stringify(p))));
-      if (isTauri()) await store.createLocal(name, undefined, o.still);
-      else store.set({ kind: 'memory' }, name);
-      const note = importNote(parsed);
-      if (note && o.still()) this.h.notify(note);
-    } else if (isCausality) {
+      return { kind: 'import', project: normalizeProject(JSON.parse(JSON.stringify(p))), name, note: importNote(parsed) };
+    }
+    if (isCausality) {
       const { meta, blocks } = parseCausality(f.content);
       const p = newProject(blocks);
       p.meta = { ...p.meta, ...meta };
-      const name = sanitizeName(meta.title || projectNameFromFile(f.name));
-      store.set({ kind: 'memory' }, name); // an import: never bound to the .cau file
-      this.h.load(p);
-      if (isTauri()) await store.createLocal(name, undefined, o.still);
-      else store.set({ kind: 'memory' }, name);
-    } else if (isJson) {
-      this.h.load(normalizeProject(JSON.parse(f.content)));
+      return { kind: 'import', project: p, name: sanitizeName(meta.title || projectNameFromFile(f.name)), note: null };
+    }
+    if (isJson) return { kind: 'project', project: normalizeProject(JSON.parse(f.content)) };
+    const { meta, blocks } = parseFountain(f.content);
+    const p = newProject(blocks);
+    p.meta = { ...p.meta, ...meta };
+    return { kind: 'import', project: p, name: sanitizeName(meta.title || projectNameFromFile(f.name)), note: null };
+  }
+
+  /** Loads what `prepareContent` found. */
+  private async applyContent(c: PreparedContent, f: OpenedFile, o: OpenAttempt) {
+    const { store } = this.h;
+    if (c.kind === 'import') {
+      // An import: never bound to the imported file, nor to the previous file while it is shown (D-037, K0).
+      store.set({ kind: 'memory' }, c.name);
+      this.h.load(c.project);
+      if (isTauri()) await store.createLocal(c.name, undefined, o.still);
+      else store.set({ kind: 'memory' }, c.name);
+      if (c.note && o.still()) this.h.notify(c.note);
+    } else {
+      this.h.load(c.project);
       // Only a project file binds the store when it is opened (.txt / .fountain with a project
       // inside don't): anything else must not stay bound to the previously open file.
       if (!f.path || !opensAsProjectFile(f.name)) store.set({ kind: 'memory' }, projectNameFromFile(f.name));
-    } else {
-      const { meta, blocks } = parseFountain(f.content);
-      const p = newProject(blocks);
-      p.meta = { ...p.meta, ...meta };
-      const name = sanitizeName(meta.title || projectNameFromFile(f.name));
-      store.set({ kind: 'memory' }, name); // not bound to the previous file (D-037, K0)
-      this.h.load(p);
-      if (isTauri()) await store.createLocal(name, undefined, o.still);
-      else store.set({ kind: 'memory' }, name);
     }
     if (!o.still()) throw new StaleOpen();
     o.done = true;

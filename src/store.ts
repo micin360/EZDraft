@@ -3348,6 +3348,12 @@ export class ProjectStore {
     return out.sort((a, b) => b.modified - a.modified);
   }
 
+  /** A file's content read without binding or recording anything (#229: checked before the open project is left). */
+  async peekLocal(path: string): Promise<string> {
+    const { readTextFile } = await import('@tauri-apps/plugin-fs');
+    return readTextFile(path);
+  }
+
   /** Opens a project file from disk; returns its raw content and sets the location. */
   /** Reads a local file; binds to it only while `still()` holds (F8: a newer opening wins). */
   async openLocal(path: string, still?: () => boolean, accept?: (content: string) => boolean, sized = false): Promise<string> {
@@ -3470,15 +3476,28 @@ export class ProjectStore {
    * Opens a Drive project. Online: from Drive (unsent local changes are kept and merged on
    * delivery). Offline: from the copy in the local database.
    */
-  async openDrive(fileId: string, nameHint = '', still?: () => boolean, load?: (content: string) => void, accept?: (content: string) => boolean): Promise<string> {
+  async openDrive(
+    fileId: string,
+    nameHint = '',
+    still?: () => boolean,
+    load?: (content: string) => void,
+    accept?: (content: string) => boolean,
+    ready?: (content: string) => Promise<boolean>,
+  ): Promise<string> {
+    // `ready`: asked once the content is read, before anything is bound (#229: the open project and its
+    // live session are left only then); false = declined, as `accept`.
+    const bind = async (r: DriveRead) => {
+      if (ready && !(await ready(r.content))) throw new Declined();
+      return this.bindDrive(r, still, load, accept);
+    };
     const L = this.locks;
-    if (!L) return this.bindDrive(await this.readDrive(fileId, nameHint, true), still, load, accept);
+    if (!L) return bind(await this.readDrive(fileId, nameHint, true));
     // D-071: edited by another window -> opened read-only (nothing written on the device).
     const key = `drive:${fileId}`;
     this.openingKeys.set(key, (this.openingKeys.get(key) ?? 0) + 1);
     try {
       const had = L.holds(key);
-      if (!had && !(await L.acquire(key, 250))) return this.bindDrive(await this.readDrive(fileId, nameHint, false), still, load, accept);
+      if (!had && !(await L.acquire(key, 250))) return await bind(await this.readDrive(fileId, nameHint, false));
       try {
         // Never while a leftover snapshot of the project is being delivered (both decide on the device's state).
         // Waited for at most DRIVE_IO_WAIT_MS (a delivery's requests all have deadlines, D-082).
@@ -3488,7 +3507,7 @@ export class ProjectStore {
         // Bound only after the io lock (#36): between its release and here the previous project is
         // still shown – the store must not be bound to this one yet (a backup or a delivery would
         // take the previous content for this project's). Delivery waits meanwhile (openingKeys).
-        return this.bindDrive(got, still, load, accept);
+        return await bind(got);
       } catch (e) {
         // Not bound to it and no other opening of it running here: the lock is given up.
         if (this.driveKey !== key && (this.openingKeys.get(key) ?? 0) <= 1) L.release(key);

@@ -6457,5 +6457,55 @@ eq('no network request was made', network, 0);
   h.saveConflictCopy = undefined;
 }
 
+// ==================================================================== #229 – a live session never left for a file that won't open
+{
+  const oh = opener as unknown as { h: { beforeSwitch: () => Promise<boolean> } };
+  const bs0 = oh.h.beforeSwitch;
+  let switches = 0;
+  let readsAtSwitch = -1;
+  oh.h.beforeSwitch = async () => (switches++, (readsAtSwitch = textReads), true);
+  try {
+    // A missing file (e.g. a recent file moved away): reported, A never left, still bound to A
+    await openA();
+    switches = 0;
+    const n0 = opened.length;
+    const gone = await openFromPath('/Stažené/neni-tu.aidraft.json');
+    eq('#229 missing file: reported and rethrown, A never left (no switch), still bound to A', [gone instanceof Error, switches, where(), opened.length - n0], [true, 0, 'Alfa.aidraft.json', 1]);
+    // A damaged project file: the same
+    writeFile('/Stažené/poskozeny.aidraft.json', '{"blocks": [');
+    switches = 0;
+    const bad = await openFromPath('/Stažené/poskozeny.aidraft.json');
+    eq('#229 damaged project file: A never left, still bound to A, shown unchanged', [bad !== null, switches, where(), open.meta.title], [true, 0, 'Alfa.aidraft.json', 'Alfa']);
+    await userEdits('Po nepovedeném otevření.');
+    eq('#229 … the next edit goes into A', files.get(pathOf('Alfa'))!.includes('Po nepovedeném otevření.'), true);
+    // A good file: read (checked) first, left, then read again (what leaving saved is what is opened)
+    writeFile(pathOf('Beta'), JSON.stringify(projectNamed('Beta', 'Projekt Beta.')));
+    switches = 0;
+    textReads = 0;
+    const ok = await openFromPath(pathOf('Beta'));
+    eq('#229 good file: checked before leaving (read once before the switch), then opened', [ok, switches, readsAtSwitch, where(), open.meta.title], [null, 1, 1, 'Beta.aidraft.json', 'Beta']);
+    // The file open now opened again: what leaving saved into it is what is shown (read after the switch)
+    await openA();
+    oh.h.beforeSwitch = async () => {
+      switches++;
+      await userEdits('Uloženo při odchodu.');
+      return true;
+    };
+    switches = 0;
+    await openFromPath(pathOf('Alfa'));
+    eq('#229 the open file again: the content saved on leaving is opened', [switches, open.blocks.some((b) => b.text === 'Uloženo při odchodu.')], [1, true]);
+    // Soubor → Otevřít in the browser: cancelled or unreadable – never left
+    oh.h.beforeSwitch = async () => (switches++, true);
+    switches = 0;
+    await openA();
+    switches = 0;
+    await opener.openChosen(async () => null);
+    const bc = await opener.openChosen(async () => ({ path: null, name: 'zly.json', content: '{nope' })).then(() => null, (e) => e);
+    eq('#229 browser: cancelled and unreadable – no switch, A bound and shown', [switches, bc !== null, where(), open.meta.title], [0, true, 'Alfa.aidraft.json', 'Alfa']);
+  } finally {
+    oh.h.beforeSwitch = bs0;
+  }
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
