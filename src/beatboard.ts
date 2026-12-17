@@ -2247,6 +2247,7 @@ export class BeatBoard {
       parts.push(chip);
     }
     box.replaceChildren(...parts);
+    box.classList.toggle('on', parts.length > 1);
     if (focused) (box.querySelector<HTMLElement>(`[data-hl="${focused}"]`) ?? sel).focus();
   }
 

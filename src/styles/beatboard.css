@@ -960,7 +960,7 @@
 }
 /* A highlight on in a context bar that scrolls (tools hidden at its end): the select and the chip stay
    at the right edge – what is highlighted and the × are never off-screen. The faded 32 px are kept clear. */
-.bar-ctx.fade-end .bb-hl-group:has(.bb-hl-chip) {
+.bar-ctx.fade-end .bb-hl-group.on {
   position: sticky;
   right: 0;
   z-index: 1;
