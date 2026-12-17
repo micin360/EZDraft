@@ -128,17 +128,17 @@ dialog.stats-dialog {
 }
 .stats-tab {
   min-height: var(--ctl-h);
-  padding: 0 12px;
+  padding: 0 var(--sp-3);
   border: 0;
-  border-bottom: 3px solid transparent;
+  border-bottom: 2px solid transparent;
   background: none;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 .stats-tab[aria-selected='true'] {
-  color: var(--ui-text);
+  color: var(--text-1);
   border-bottom-color: var(--accent);
 }
 .stats-panel {

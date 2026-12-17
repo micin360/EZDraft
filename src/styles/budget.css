@@ -30,8 +30,8 @@
   color: var(--ui-muted);
 }
 .budget-cur select {
-  min-height: 34px;
-  padding: 4px 8px;
+  min-height: var(--ctl-h);
+  padding: 0 10px;
 }
 .budget-scroll {
   flex: 1;
@@ -134,12 +134,13 @@
   width: 250px;
   padding: 8px 10px;
   border-radius: var(--r-3);
-  border: 1px solid var(--ui-border);
-  background: var(--ui-bg);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
   box-shadow: var(--sh-2);
   font-size: var(--fs-mini);
   pointer-events: none;
   transform: translateY(-100%);
+  color: var(--text-1);
 }
 .budget-tables {
   display: grid;
@@ -208,7 +209,7 @@
 }
 .budget-table .bible-input {
   width: 100%;
-  min-height: 34px;
+  min-height: var(--ctl-h);
   padding: 4px 8px;
 }
 .budget-num {
