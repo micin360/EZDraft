@@ -138,6 +138,7 @@ const scene: RevealTarget = { kind: 'scene', id: 's1' };
   const line: RevealTarget = { kind: 'line', id: 'lane2' };
   eq('a line: the Nástěnka and the Beat Board', [PLACES.line, canReveal(line, 'editor')], [['board', 'beats'], false]);
   eq('a line\'s menu on the Beat Board: „Ukázat v ▸ Nástěnka“', labels(revealMenu(line, ['beats'])[0].submenu ?? []), ['Nástěnka']);
+  eq('… in the legend: „Ukázat v ▸ Beat Board“; never the Natáčení', [labels(revealMenu(line, ['board'])[0].submenu ?? []), canReveal(line, 'schedule')], [['Beat Board'], false]);
   const p = newProject([
     { id: 's1', type: 'scene', text: 'INT. KAVÁRNA - DEN', color: 'a' },
     { id: 's2', type: 'scene', text: 'EXT. NÁBŘEŽÍ - NOC', color: 'b' },

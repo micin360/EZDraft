@@ -173,7 +173,17 @@ eq('the last line can\'t be deleted', (() => {
   await settle();
   const items = () => [...document.querySelectorAll<HTMLElement>('.ctx-menu .ctx-item')].map((x) => x.textContent ?? '');
   eq('the lane\'s menu offers „Ukázat v“ (no Beat Board in it)', items().some((x) => x.startsWith('Ukázat v')), true);
+  document.querySelector<HTMLElement>('.ctx-menu .ctx-item')!.parentElement!.querySelectorAll<HTMLElement>('.ctx-item').forEach((x) => x.textContent?.startsWith('Ukázat v') && x.click());
+  await settle();
+  eq('… its submenu: the Nástěnka only', items().filter((x) => ['Nástěnka', 'Beat Board', 'Scénář'].includes(x)), ['Nástěnka']);
   closeContextMenu();
+  // From the acts: the timeline (the line's row); a filter of this very line stays.
+  (bb as unknown as { setMode(m: string): void }).setMode('acts');
+  (bb as unknown as { setLaneFilter(id: string): void }).setLaneFilter('lane2');
+  bb.showLine('lane2');
+  await settle();
+  eq('showLine from the acts: the timeline; the same line\'s filter kept', [(bb as unknown as { mode: string }).mode, (bb as unknown as { laneFilter: string }).laneFilter, document.activeElement === host.querySelector('[data-lane-head="lane2"]')], ['timeline', 'lane2', true]);
+  (bb as unknown as { setLaneFilter(id: string): void }).setLaneFilter('');
   (bb as unknown as { setLaneFilter(id: string): void }).setLaneFilter('lane1');
   bb.showLine('lane2');
   await settle();
