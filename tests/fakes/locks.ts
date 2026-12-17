@@ -28,6 +28,11 @@ export class FakeLockHub {
   /** grant / release / abort, in order. */
   log: string[] = [];
 
+  /** Requests waiting for a lock of this name (tests wait for a window to be waiting, not for a time). */
+  waiters(name: string): number {
+    return this.queue.get(name)?.length ?? 0;
+  }
+
   /** The client holding a lock of this name (undefined = free). */
   holder(name: string): string | undefined {
     return this.held.get(name)?.client;

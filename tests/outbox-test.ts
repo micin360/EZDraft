@@ -759,5 +759,47 @@ let accountNow = false;
   await db.sync_queue.where('key').equals('wake3').delete();
 }
 
+{
+  // A refused or failed target is never free to be started again before its retry time is set: the queue
+  // tells its state (emit) only when the target is no longer being delivered AND its retry is known – a
+  // pass in between (a timer, a new item) would otherwise try it again at once (a refused one not after
+  // its 30 min, a failed one without its backoff; seen as a flaky store test, #185).
+  connectivity.report(true);
+  await db.sync_queue.clear();
+  const q = new SyncQueue({ locks: null, busyMs: () => 20 });
+  const seen = new Set<string>();
+  const inner = q as unknown as { active: Map<string, unknown>; retryAt: Map<string, number>; refreshCount: () => Promise<void> };
+  const gaps: string[] = [];
+  // Where a lane ends it awaits refreshCount (storage): checked at that moment – a target already free
+  // there with no retry time is open to any pass meanwhile.
+  const refresh = inner.refreshCount.bind(q);
+  inner.refreshCount = () => {
+    for (const key of ['gap-r', 'gap-f']) {
+      const t = `drive-save\u0000${key}`;
+      if (seen.has(key) && !inner.active.has(t) && !inner.retryAt.has(t) && !gaps.includes(key)) gaps.push(key);
+    }
+    return refresh();
+  };
+  const tries: Record<string, number> = {};
+  q.register('drive-save', async (items) => {
+    seen.add(items[0].key);
+    tries[items[0].key] = (tries[items[0].key] ?? 0) + 1;
+    if (items[0].key === 'gap-r') throw new Refused('Disk je plný.', 30 * 60_000, 'plný', 'drive-full');
+    throw new Error('server 503');
+  });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'gap-r', payload: 'R', timestamp: Date.now(), attempts: 0 });
+  await db.sync_queue.add({ kind: 'drive-save', key: 'gap-f', payload: 'F', timestamp: Date.now(), attempts: 0 });
+  await q.flush();
+  await wait(300);
+  // (flush itself tries a refused target again on purpose – force; the gap is about every other pass)
+  eq('refused / failed: never free with no retry time (no gap for a pass to start it again at once)', [[...seen].sort(), gaps], [['gap-f', 'gap-r'], []]);
+  // What the queue holds: both kept; the refused one tried by no pass but the flush after it (30 min)
+  const rows = (await db.sync_queue.toArray()).sort((x, y) => x.key.localeCompare(y.key));
+  const before = tries['gap-r'];
+  await wait(300);
+  eq('… both still queued, the refused one not tried again by any pass (its 30 min)', [rows.map((r) => [r.key, r.payload]), tries['gap-r'] === before, inner.retryAt.get('drive-save\u0000gap-r')! - Date.now() > 29 * 60_000], [[['gap-f', 'F'], ['gap-r', 'R']], true, true]);
+  await db.sync_queue.clear();
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
