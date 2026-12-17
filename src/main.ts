@@ -1184,6 +1184,16 @@ syncQueue.subscribe((s) => {
       again.setAttribute('aria-label', 'Zkusit znovu odeslat změny na Google Disk');
       again.addEventListener('click', () => syncQueue.flushSoon());
       el.append(' ', again);
+      // Too large for Drive (#192, D-131): never stuck – the open project's own copy saved as a file.
+      if (s.refused!.code === 'drive-large' && store.loc.kind === 'drive' && store.loc.fileId === s.refused!.key) {
+        const asFile = document.createElement('button');
+        asFile.type = 'button';
+        asFile.className = 'sync-fix';
+        asFile.textContent = 'Uložit jako soubor';
+        asFile.setAttribute('aria-label', 'Uložit projekt jako soubor v tomto zařízení');
+        asFile.addEventListener('click', () => void cmdSaveAs('local'));
+        el.append(' ', asFile);
+      }
     }
     // A damaged Drive file: the way out (restore on Drive, open / save elsewhere, discard) is in the Hub.
     else if (refused && s.refused!.kind === 'drive-save') {

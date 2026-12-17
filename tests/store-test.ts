@@ -1467,6 +1467,9 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
   let onDrive = remote;
   let duringOpen: (() => Promise<void>) | null = null;
   let failOpenDrive = false;
+  /** Thrown by reading the content (a delivery) and by opening while set (#192: too large). */
+  let readError: Error | null = null;
+  let openError: Error | null = null;
   /** What opening reads (else the same as `read`): its metadata newer than its content (#78). */
   let openContent: string | null = null;
   let reads = 0;
@@ -1479,7 +1482,11 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       if (versionError) throw versionError;
       return version;
     },
-    read: async () => (reads++, onDrive),
+    read: async () => {
+      reads++;
+      if (readError) throw readError;
+      return onDrive;
+    },
     upload: async (_id: string, c: string) => {
       uploadTries++;
       if (uploadError) throw uploadError;
@@ -1493,6 +1500,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
       duringOpen = null;
       if (f) await f();
       if (failOpenDrive) throw new Error('Disk nedostupný');
+      if (openError) throw openError;
       return { file: { name: 'Online.aidraft.json', modifiedTime: new Date().toISOString(), version }, content: openContent ?? onDrive, folderId: 'f' };
     },
     copy: async (name: string, content: string) => {
@@ -1820,6 +1828,117 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     copyError = null;
     await syncQueue.discard('drive-save', 'dLi');
     eq('#185 not the open project: no dialog for them', [told('nejde najít'), told('limit počtu')], [1, 0]);
+    // #192 (D-131): a project above 200 MB – the upload refused before anything is sent, or Drive's
+    // file too large to read for the merge: lasting drive-large, the long retry, kept, no Drive code
+    const { DriveTooLarge, setDriveCapsForTests } = await import('../src/cloud/drive');
+    // Caps of 2 MB / 1.6 MB here (several projects of 200 MB don't fit in a test's memory); restored below.
+    setDriveCapsForTests(2 * 1024 * 1024, 1.6 * 1024 * 1024);
+    const { DRIVE_READ_MAX } = await import('../src/cloud/drive');
+    qzL.loc = { kind: 'drive', fileId: 'dBg', folderId: 'f' };
+    eq('#192 upload above 200 MB: refused drive-large, the long retry, kept, nothing uploaded', await lasting('dBg', new DriveTooLarge(true)), [
+      'drive-large', 'projekt je větší než 200 MB – změny čekají v zařízení', true, [mine], 0, true,
+    ]);
+    eq('#192 … the detail: kept on the device, the way out, no Drive code', [
+      /zůstávají uložené v tomto zařízení/.test((qst as unknown as St).refused?.detail ?? ''),
+      /Uložit jako soubor/.test((qst as unknown as St).refused?.detail ?? ''),
+      /kód Google Disku/.test((qst as unknown as St).refused?.detail ?? ''),
+    ], [true, true, false]);
+    await syncQueue.flush();
+    eq('#192 … the open project told once', told('větší než 200 MB'), 1);
+    uploadError = null;
+    await syncQueue.discard('drive-save', 'dBg');
+    qzL.loc = wasLoc;
+    const readsBefore = reads;
+    readError = new DriveTooLarge();
+    const rd = await lasting('dBr', new Error('nepoužito'), true);
+    eq('#192 Drive\'s file too large to read for the merge: refused drive-large, the long retry, kept, nothing uploaded', [...rd.slice(0, 5), reads > readsBefore], [
+      'drive-large', 'projekt je větší než 200 MB – změny čekají v zařízení', true, [mine], 0, true,
+    ]);
+    readError = null;
+    copyError = null;
+    for (let k = 0; k < 5 && (await outbox('dBr')).length; k++) await syncQueue.flush();
+    eq('#192 … smaller again: delivered, refusal gone', [await outbox('dBr'), (qst as unknown as St).refused], [[], null]);
+    // Drive's file above the cap by its size (read with the version): refused before it is downloaded
+    {
+      const r0 = reads;
+      versionError = new DriveTooLarge();
+      const v = await lasting('dBv', new Error('nepoužito'), true);
+      versionError = null;
+      copyError = null;
+      eq('#192 too large by the size read with the version: drive-large, nothing downloaded or uploaded', [v[0], v[3], v[4], reads - r0], ['drive-large', [mine], 0, 0]);
+      // Retried at once only for its own refusal; another code or another file: nothing
+      const sq = syncQueue as unknown as { retryAt: Map<string, number> };
+      eq('#192 retryRefusedAs: only the target refused as too large', [
+        syncQueue.refusedAs('drive-save', 'dBv'), syncQueue.retryRefusedAs('drive-save', 'dBv', 'drive-gone'), retryOf('dBv') > Date.now(),
+        syncQueue.retryRefusedAs('drive-save', 'jiný', 'drive-large'),
+        syncQueue.retryRefusedAs('drive-save', 'dBv', 'drive-large'), sq.retryAt.has('drive-save\u0000dBv'),
+      ], ['drive-large', false, true, false, true, false]);
+      for (let k = 0; k < 5 && (await outbox('dBv')).length; k++) await syncQueue.flush();
+      await syncQueue.discard('drive-save', 'dBv');
+    }
+    // Saving a Drive project near and above the cap (#192, D-131): told once from 160 MB; above 200 MB
+    // refused; made small again – sent at once (not after the half hour, no forced flush)
+    {
+      const MBb = 1024 * 1024;
+      let big: Project & { pad?: string } = { ...(JSON.parse(mine) as Project), pad: 'x'.repeat(1.7 * MBb) };
+      const qn = new ProjectStore({ project: () => big, changed() {}, setRev(rev) { big.rev = rev; }, applyMerged() {} }, io);
+      qn.set({ kind: 'drive', fileId: 'dNc', folderId: null }, 'Velký');
+      await putDoc({ key: 'base:drive:uT:dNc', content: base, version: '2' });
+      connectivity.report(false);
+      await qn.save();
+      await qn.save();
+      await new Promise((r) => setTimeout(r, 0));
+      eq('#192 save near the cap: told once (not again at the next save)', told('Projekt má už'), 1);
+      big = { ...big, pad: 'x'.repeat(DRIVE_READ_MAX + 1) };
+      await qn.save();
+      connectivity.report(true);
+      await syncQueue.flush();
+      eq('#192 save above the cap: refused drive-large, the long retry', [syncQueue.refusedAs('drive-save', 'dNc'), retryOf('dNc') - Date.now() > 29 * 60_000], ['drive-large', true]);
+      uploads.length = 0;
+      big = JSON.parse(mine) as Project;
+      await qn.save();
+      const cleared = retryOf('dNc');
+      for (let k = 0; k < 50 && (await outbox('dNc')).length; k++) await new Promise((r) => setTimeout(r, 20));
+      eq('#192 made small again and saved: tried at once, delivered, refusal gone', [cleared, await outbox('dNc'), uploads.length > 0, syncQueue.refusedAs('drive-save', 'dNc') ?? null], [0, [], true, null]);
+      qn.set({ kind: 'memory' }, 'x');
+      // The outbox delivers through the store made last: qz's again (the tests below are about it).
+      syncQueue.register('drive-save', (items) => (qz as unknown as { deliverQueued(i: unknown): Promise<unknown> }).deliverQueued(items) as never);
+    }
+    // A snapshot above the cap on the device: refused before anything is read, merged or noted as sent;
+    // the base, the device copy and the outbox stay as they were
+    {
+      const r0 = reads;
+      uploads.length = 0;
+      copies.length = 0;
+      onDrive = remote;
+      version = '7';
+      await putDoc({ key: 'base:drive:uT:dBd', content: base, version: '2', updatedAt: 1000 });
+      const huge = JSON.stringify({ ...JSON.parse(mine), pad: 'x'.repeat(DRIVE_READ_MAX) });
+      await syncQueue.enqueue('drive-save', 'dBd', huge, true);
+      await syncQueue.flush();
+      const s = qst as unknown as St;
+      const left = await outbox('dBd');
+      eq('#192 snapshot above 200 MB: drive-large; nothing read, uploaded or copied; base kept; no "sent" row; still queued', [
+        s.refused?.code, reads - r0, uploads.length, copies.length,
+        (await getDoc('base:drive:uT:dBd'))?.content === base, (await getDoc('base:drive:uT:dBd'))?.version,
+        (await getDoc('sent:drive:uT:dBd')) ?? null, left.length === 1 && left[0] === huge,
+      ], ['drive-large', 0, 0, 0, true, '2', null, true]);
+      await syncQueue.discard('drive-save', 'dBd');
+    }
+    // Opening one too large on Drive: never stuck – this device's copy opens (as offline); none here = the plain message
+    await putDoc({ key: 'cache:drive:uT:dBo', content: mine });
+    await putDoc({ key: 'base:drive:uT:dBo', content: base, version: '2' });
+    openError = new DriveTooLarge();
+    const opened = await qz.openDrive('dBo').then((c) => c, (e) => e);
+    const none = await qz.openDrive('dBn').then(() => null, (e) => e);
+    openError = null;
+    eq('#192 open too large: the device copy opens; none on the device -> DriveTooLarge with the way out', [
+      typeof opened === 'string' && has(opened, 'z4m'), none instanceof DriveTooLarge, /drive\.google\.com/.test((none as Error | null)?.message ?? ''),
+    ], [true, true, true]);
+    await new Promise((r) => setTimeout(r, 0));
+    eq('#192 open too large: said at once that the device copy opened', told('kopie z tohoto zařízení'), 1);
+    qzL.loc = wasLoc;
+    setDriveCapsForTests(200 * 1024 * 1024, 160 * 1024 * 1024);
     // The file gone when its version is read (the first request): refused drive-gone, nothing uploaded
     versionError = new DE('Google Disk: File not found: dGv.', 404);
     eq('#185 the file gone at reading its version: refused drive-gone, the long retry, kept', (await lasting('dGv', new Error('nepoužito'), true)).slice(0, 5), [

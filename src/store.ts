@@ -21,8 +21,12 @@ import {
   type DriveIds,
   DRIVE_FULL_MSG,
   DRIVE_KEEP_IDS_REASONS,
+  DRIVE_NEAR_MAX,
+  DRIVE_READ_MAX,
+  utf8Bytes,
   DriveError,
   DriveGone,
+  DriveTooLarge,
   driveFileVersion,
   driveLasting,
   type DriveLasting,
@@ -343,6 +347,11 @@ const REFUSED_WRITE: Record<Exclude<DriveLasting, 'full'>, { message: string; sh
       'Google Disk nedovolil vytvořit další soubor nebo složku (limit počtu položek nebo hloubky složek na Disku). Změny zůstávají uložené v tomto zařízení. Uklidit můžete na drive.google.com, nebo projekt uložte jinam přes Soubor → Uložit jako.',
     short: 'Google Disk odmítl další soubor – změny čekají v zařízení',
   },
+  large: {
+    message:
+      'Projekt je větší než 200 MB – na Google Disk se neodesílá ani se z něj nestahuje, aby nezaplnil paměť zařízení. Nic se neodeslalo, změny zůstávají uložené v tomto zařízení. Uložte projekt jako soubor (Uložit jako soubor, nebo Soubor → Uložit jako), případně ho zmenšete, třeba menšími obrázky.',
+    short: 'projekt je větší než 200 MB – změny čekají v zařízení',
+  },
   invalid: {
     message:
       'Google Disk požadavek na uložení projektu odmítl jako neplatný – nic se neodeslalo. Změny zůstávají uložené v tomto zařízení. Zkuste to znovu později (tlačítko Zkusit znovu), nebo projekt uložte jinam přes Soubor → Uložit jako.',
@@ -370,11 +379,48 @@ export class DriveRefusedWrite extends Refused {
   }
 }
 
+/** Drive projects told this session they near the cap (#192, D-131); told again after falling below it. */
+const nearCapTold = new Set<string>();
+/**
+ * A Drive project nearing the 200 MB cap (#192, D-131: from about 80 %) is told once, so its owner can
+ * make it smaller or save it as a file before Drive refuses it; above the cap the refusal says it.
+ */
+function warnNearCap(fileId: string, n: number): boolean {
+  if (n < DRIVE_NEAR_MAX) {
+    nearCapTold.delete(fileId);
+    return false;
+  }
+  if (n > DRIVE_READ_MAX || nearCapTold.has(fileId)) return false;
+  nearCapTold.add(fileId);
+  void notify(
+    `Projekt má už ${Math.floor(n / (1024 * 1024))} MB. Na Google Disk se ukládají projekty do 200 MB – větší zůstane jen v tomto zařízení. Zmenšete ho (třeba menšími obrázky), nebo ho uložte jako soubor (Soubor → Uložit jako).`,
+  );
+  return true;
+}
+/** Drive projects whose last save here was above the cap (#192). */
+const savedTooLarge = new Set<string>();
+/**
+ * A Drive project's save, by its size (#192, D-131): told once near the cap (`told`); `smallAgain` = its
+ * previous save here was above the cap and this one is not (sent at once, not after the half hour – only
+ * then: a file too large on Drive is not asked about again at every save).
+ */
+export function noteSaveSize(fileId: string, content: string): { told: boolean; smallAgain: boolean } {
+  // At most three bytes a unit: counted only when it can be near.
+  const n = content.length * 3 < DRIVE_NEAR_MAX ? 0 : utf8Bytes(content);
+  const told = warnNearCap(fileId, n);
+  if (n > DRIVE_READ_MAX) {
+    savedTooLarge.add(fileId);
+    return { told, smallAgain: false };
+  }
+  return { told, smallAgain: savedTooLarge.delete(fileId) };
+}
+
 /** The lasting refusal a Drive delivery error stands for, or null (a passing failure: tried again soon). */
 export function driveRefusal(e: unknown): DriveFull | DriveRefusedWrite | null {
   const why = driveLasting(e);
   if (!why) return null;
-  return why === 'full' ? new DriveFull() : new DriveRefusedWrite(why, e instanceof DriveError ? e.reason : '');
+  // The app's own reason (too large, #192) is no code of Google Drive's: not shown as one.
+  return why === 'full' ? new DriveFull() : new DriveRefusedWrite(why, e instanceof DriveError && why !== 'large' ? e.reason : '');
 }
 
 /** A delivery to a Drive file a newer app wrote is tried again after this long (only its version is read meanwhile). */
@@ -509,6 +555,9 @@ async function deliverDriveRound(
   // A snapshot or a base of a newer app (#128: queued by its window, or this device went back to an older
   // app): never merged or uploaded – also not "blindly" when Drive's version is the base's.
   if (tooNewJson(content) || tooNewJson(base?.content)) throw new DriveNewer();
+  // Above the cap (#192, D-131): refused before anything is read, merged, kept as a copy or noted as
+  // sent – nothing of it is ever written on the device or Drive. Counted only when it can be above.
+  if (content.length * 3 > DRIVE_READ_MAX && utf8Bytes(content) > DRIVE_READ_MAX) throw new DriveTooLarge(true);
   let upload = content;
   let queued: number | 'stale' | null = null;
   /** The merged snapshot recorded in the outbox (K0) – what a next round starts from. */
@@ -1936,6 +1985,7 @@ export class ProjectStore {
         if (loc.kind === 'local') await this.writeLocal(loc.dir, loc.file, p);
         else if (loc.kind === 'drive') {
           const content = JSON.stringify(p);
+          const size = noteSaveSize(loc.fileId, content);
           // Under the account the project was opened with (D-080) – never under none or another one.
           const uid = this.driveAccount;
           if (!uid) throw new Error('přihlaste se účtem Google, se kterým jste projekt otevřeli');
@@ -1983,6 +2033,8 @@ export class ProjectStore {
             this.refusedNewest = null;
           }
           this.fileWritten(loc, content);
+          // Refused as too large (#192) and small enough now: sent at once, not after the half hour.
+          if (size.smallAgain) this.queue.retryRefusedAs('drive-save', loc.fileId, 'drive-large');
         }
         // Another project may have been opened meanwhile: its state is not this save's.
         if (this.loc === loc) {
@@ -3439,8 +3491,8 @@ export class ProjectStore {
       // Not a project (damaged, emptied – #78): never the device copy or the base; remembered, so a
       // delivery doesn't download it again.
       const damaged = !tryParse(r.content);
-      // Only forgotten here, never remembered: the version comes with the metadata, read alongside the
-      // content – it may be newer than what was read (restored meanwhile). A delivery reads it in order.
+      // Only forgotten here, never remembered: the version comes with the metadata, read before the
+      // content (#192) – the content may be newer than it (changed meanwhile). A delivery reads it in order.
       if (!damaged) noteRemote(uid, fileId, r.file.version ?? '', true);
       // Written by a newer app (#128): shown read-only – nothing on the device replaced by it (own unsent work
       // waits, merged by the newer app once this one is updated).
@@ -3500,6 +3552,12 @@ export class ProjectStore {
       const now = before.unsent ? await newestOnDevice(fileId, a, write) : before;
       const content = now.content ?? before.content;
       if (!content) throw e;
+      // Too large on Drive (#192, D-131): this device's copy opens – said at once, not only after an edit.
+      if (e instanceof DriveTooLarge) {
+        void notify(
+          'Projekt na Google Disku je větší než 200 MB, proto se otevřela jeho kopie z tohoto zařízení (může být starší než verze na Disku). Dokud je projekt na Disku tak velký, nic se do něj neodešle – změny zůstávají v zařízení. Uložte ho jako soubor (Soubor → Uložit jako).',
+        );
+      }
       return { fileId, content, folderId: null, name: nameHint || projectNameFromFile(this.name), savedAt: null, write, uid, head: now.content ? now.head : before.head };
     }
   }
