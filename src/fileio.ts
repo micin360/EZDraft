@@ -17,6 +17,45 @@ export interface OpenedFile {
 
 export const baseName = (p: string): string => p.split(/[\\/]/).pop() || p;
 
+/**
+ * A file on this device is read whole only up to this size without asking (#219) – the same cap as a
+ * project on Google Drive (D-131). Above it the user decides: opening may exhaust the device's memory.
+ */
+export const LOCAL_OPEN_MAX = 200 * 1024 * 1024;
+
+/** The user chose not to open a file above LOCAL_OPEN_MAX: nothing was read, the file is unchanged. */
+export class LargeFileDeclined extends Error {
+  constructor(readonly fileName: string) {
+    super(`Soubor „${fileName}“ je větší než 200 MB a neotevřel se – zůstal beze změny.`);
+  }
+}
+
+/** Asks before a file above LOCAL_OPEN_MAX is read (#219); throws LargeFileDeclined when not confirmed. */
+export async function confirmOpenSize(name: string, bytes: number): Promise<void> {
+  if (!(bytes > LOCAL_OPEN_MAX)) return;
+  const mb = Math.round(bytes / (1024 * 1024));
+  const ok = await ask(
+    `Soubor „${name}“ má ${mb} MB – víc než 200 MB. Načte se celý do paměti, takže otevírání může trvat dlouho a na zařízení s málo pamětí aplikace může spadnout. V souboru se nic nezmění.\n\nOtevřít ho přesto?`,
+    { ok: 'Otevřít', cancel: 'Zrušit' },
+  ).catch(() => false);
+  if (!ok) throw new LargeFileDeclined(name);
+}
+
+/** A local file's size in bytes (0 = unknown: read as before – the size check is a warning, not a lock). */
+export async function fileSize(path: string): Promise<number> {
+  try {
+    const { stat } = await import('@tauri-apps/plugin-fs');
+    return (await stat(path)).size ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Asks before a local file above LOCAL_OPEN_MAX is read (#219, desktop). */
+export async function confirmPathSize(path: string): Promise<void> {
+  await confirmOpenSize(baseName(path), await fileSize(path));
+}
+
 const OPEN_FILTERS = [{ name: 'Scénáře (AIDraft, Fountain, Final Draft, Causality)', extensions: ['json', 'fountain', 'fdx', 'txt', 'cau'] }];
 
 function saveFilters(kind: FileKind) {
@@ -32,16 +71,22 @@ export async function openScript(): Promise<OpenedFile | null> {
     const { readTextFile } = await import('@tauri-apps/plugin-fs');
     const path = await open({ multiple: false, directory: false, filters: OPEN_FILTERS });
     if (!path || typeof path !== 'string') return null;
+    await confirmPathSize(path);
     const content = await readTextFile(path);
     return { path, name: baseName(path), content };
   }
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.fountain,.json,.fdx,.txt,.cau,text/plain,application/json';
     input.addEventListener('change', async () => {
       const f = input.files?.[0];
-      resolve(f ? { path: null, name: f.name, content: await f.text() } : null);
+      try {
+        if (f) await confirmOpenSize(f.name, f.size);
+        resolve(f ? { path: null, name: f.name, content: await f.text() } : null);
+      } catch (e) {
+        reject(e);
+      }
     });
     input.click();
   });
@@ -50,6 +95,7 @@ export async function openScript(): Promise<OpenedFile | null> {
 /** Re-opens a file by path (recent files, Tauri only). */
 export async function readTextPath(path: string): Promise<OpenedFile> {
   const { readTextFile } = await import('@tauri-apps/plugin-fs');
+  await confirmPathSize(path);
   return { path, name: baseName(path), content: await readTextFile(path) };
 }
 

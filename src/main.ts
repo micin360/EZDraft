@@ -27,7 +27,7 @@ import { connectivity } from './local/connectivity';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
-import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
+import { ask, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
@@ -2049,6 +2049,8 @@ async function importVersionFile(): Promise<string | null> {
   try {
     f = await openScript();
   } catch (e) {
+    // Not opened by the user's choice (above 200 MB, #219): nothing to say.
+    if (e instanceof LargeFileDeclined) return '';
     return `Soubor se nepodařilo otevřít: ${errMsg(e)}`;
   }
   if (!f) return '';

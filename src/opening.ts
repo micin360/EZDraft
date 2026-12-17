@@ -5,7 +5,7 @@ import { newProject, normalizeProject, Project } from './types';
 import { parseFountain } from './fountain';
 import { looksLikeCausality, parseCausality } from './causality';
 import { importNote, looksLikeFdx, parseFdx } from './fdx';
-import { isTauri, OpenedFile } from './fileio';
+import { confirmPathSize, isTauri, LargeFileDeclined, OpenedFile } from './fileio';
 import { currentAccount, legacyOwner } from './local/db';
 import { Declined, DeviceUnreadable, DriveDamaged, Location, NewProjectTarget, opensAsProjectFile, ProjectStore, projectNameFromFile, recordWrote, sanitizeName, StaleOpen, StoreSnapshot } from './store';
 import { sameContent } from './local/merge';
@@ -289,7 +289,9 @@ export interface BackupOpenOpts {
    * backup's content over its file (#66); 'foreign' – another window may still write it (Web Locks refused,
    * #66). Opened unsaved either way ('differs' / 'foreign' as a copy without its sharing).
    */
-  force?: 'access' | 'differs' | 'foreign';
+  force?: 'access' | 'differs' | 'foreign' | 'large';
+  /** Its file's size was confirmed already (above 200 MB, #219): not asked again. */
+  sized?: boolean;
   /**
    * The backup holds changes that aren't in its file: 'file' (startup) – the file is opened and the backup kept;
    * 'unsaved' (Hub „Obnovit“, a window without Web Locks) – decided before anything is bound: the backup is
@@ -303,11 +305,14 @@ export interface BackupOpenOpts {
  * holds no project, this device's storage can't be read (unsent changes could be replaced), or the file
  * is gone from Drive (deleted, in the trash).
  */
-export type Detached = 'damaged' | 'device' | 'gone' | 'account' | 'discarded' | 'access' | 'differs' | 'foreign';
+export type Detached = 'damaged' | 'device' | 'gone' | 'account' | 'discarded' | 'access' | 'differs' | 'foreign' | 'large';
 
 /** `canConfirm`: access can be confirmed here (desktop, #115) – iPadOS and Android can't. */
 export function detachedMessage(why: Detached, title: string, canConfirm = true): string {
   const name = title || 'Bez názvu';
+  if (why === 'large') {
+    return `Soubor projektu „${name}“ je větší než 200 MB a jeho otevření jste zrušili. Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapsalo. Uložte ji přes Soubor → Uložit jako (jinak se její změny při otevření jiného projektu ztratí).`;
+  }
   if (why === 'foreign') {
     return `Poslední záloha (projekt „${name}“) se změnila před chvílí a může ji ještě používat jiné otevřené okno aplikace. Otevřel jsem ji jako neuložený projekt – do souboru se nic nezapsalo. Zavřete ostatní okna aplikace a uložte ji přes Soubor → Uložit jako.`;
   }
@@ -499,6 +504,24 @@ export class ProjectOpener {
     return data.pending || data.dirty ? 'denied' : 'none';
   }
 
+  /**
+   * A local backup's file above 200 MB (#219), asked before anything is switched: 'ok' = not above it or
+   * confirmed; 'declined' = not confirmed, the backup holds unsaved work (opened unsaved); 'none' = not
+   * confirmed, nothing unsaved (not opened). Not a local file / not the desktop: 'ok'.
+   */
+  private async backupSize(data: BackupData): Promise<'ok' | 'declined' | 'none'> {
+    const l = data.loc as Location | undefined;
+    if (l?.kind !== 'local' || !isTauri()) return 'ok';
+    const { join } = await import('@tauri-apps/api/path');
+    try {
+      await confirmPathSize(await join(l.dir, l.file));
+      return 'ok';
+    } catch (e) {
+      if (!(e instanceof LargeFileDeclined)) return 'ok'; // read (and failing) as before
+      return data.pending || data.dirty ? 'declined' : 'none';
+    }
+  }
+
   /** See BackupOpenOpts: `force` – the file is not read, the backup opened unsaved. */
   async openBackupData(data: BackupData, opts: BackupOpenOpts = {}): Promise<BackupOpen> {
     const { store } = this.h;
@@ -550,7 +573,7 @@ export class ProjectOpener {
       if (opts.force && loc.kind !== 'memory') detached = opts.force;
       else if (loc.kind === 'local' && isTauri()) {
         const { join } = await import('@tauri-apps/api/path');
-        const content = await store.openLocal(await join(loc.dir, loc.file), o.still, accept);
+        const content = await store.openLocal(await join(loc.dir, loc.file), o.still, accept, opts.sized);
         if (!o.still()) return res('stale'); // the user opened something else meanwhile: that one stays
         this.h.load(fromFile(content));
         return res(true);
@@ -594,7 +617,15 @@ export class ProjectOpener {
       else if (e instanceof DriveGone) detached = 'gone';
       // Damaged on Drive (#78): found before loading – the backup is opened unsaved, never into the file (D-077).
       else if (e instanceof DriveDamaged) detached = 'damaged';
-      else if (loc.kind === 'local' && isForbidden(e)) {
+      // A file above 200 MB the user chose not to open (#219): never bound to it – the backup is opened
+      // unsaved when it holds unsaved work, else nothing is opened (it stays in the Hub).
+      else if (loc.kind === 'local' && e instanceof LargeFileDeclined) {
+        if (!data.pending && !data.dirty) {
+          this.h.attempts.fail(o);
+          return { ...res(false), why: e.message + ' Záloha zůstala na úvodní stránce.' };
+        }
+        detached = 'large';
+      } else if (loc.kind === 'local' && isForbidden(e)) {
         // Access to the file missing (#115): never bound to a file that can't be read or written. With
         // unsaved work the backup is opened unsaved; without, nothing is opened (it stays in the Hub).
         if (!data.pending && !data.dirty) {
@@ -622,7 +653,7 @@ export class ProjectOpener {
       const copy = detached === 'differs' || opts.force === 'foreign';
       if (copy) delete p.share;
       this.h.load(p);
-      if (detached && (loc.kind === 'drive' || detached === 'access' || detached === 'differs' || detached === 'foreign')) {
+      if (detached && (loc.kind === 'drive' || detached === 'access' || detached === 'differs' || detached === 'foreign' || detached === 'large')) {
         // D-077: never written into that file, its device copy or the outbox – unsaved, the user saves it elsewhere.
         store.set({ kind: 'memory' }, name);
         o.done = true;
@@ -690,6 +721,13 @@ export class ProjectOpener {
         t.abandon();
         return { msg: this.accessKept() };
       }
+      // Its file above 200 MB (#219): asked before the open project is left (a live session is never left
+      // for an opening the user then cancels). Declined: opened unsaved with unsaved work, else not opened.
+      const size = unsaved || access === 'denied' ? 'ok' : await this.backupSize(t.data);
+      if (size === 'none') {
+        t.abandon();
+        return { msg: null };
+      }
       let ok = false;
       try {
         ok = await this.h.beforeSwitch();
@@ -700,7 +738,11 @@ export class ProjectOpener {
         t.abandon();
         return { msg: null };
       }
-      const o = await this.openBackup(t, release, unsaved ? { force: 'differs' } : { force: access === 'denied' ? 'access' : undefined, onDiffers: 'unsaved' });
+      const o = await this.openBackup(
+        t,
+        release,
+        unsaved ? { force: 'differs' } : { force: access === 'denied' ? 'access' : size === 'declined' ? 'large' : undefined, onDiffers: 'unsaved', sized: size === 'ok' },
+      );
       if (o.r !== true) return { msg: o.r === 'stale' ? null : (o.why ?? 'Zálohu se nepodařilo otevřít.') };
       this.h.afterOpen();
       return { msg: null, opened: { ...o, data: t.data } };
@@ -719,6 +761,14 @@ export class ProjectOpener {
       if (a.kind === 'cancel') return;
       if (a.kind === 'other') path = a.path;
     }
+    // Above 200 MB (#219): confirmed before the open project is left too – cancelling leaves it as it was
+    // (a live session is never left for nothing).
+    try {
+      await confirmPathSize(path);
+    } catch (e) {
+      if (e instanceof LargeFileDeclined) return;
+      throw e;
+    }
     if (!(await this.h.beforeSwitch())) return;
     const o = this.h.attempts.begin();
     try {
@@ -726,7 +776,7 @@ export class ProjectOpener {
       const { basename } = await import('@tauri-apps/api/path');
       const name = await basename(path);
       if (!o.still()) return;
-      const content = await store.openLocal(path, o.still);
+      const content = await store.openLocal(path, o.still, undefined, true);
       // A newer opening took over while waiting: it owns the project (never this content in its file).
       if (!o.still()) return;
       await this.loadContent({ path, name, content }, o);
@@ -735,6 +785,8 @@ export class ProjectOpener {
     } catch (e) {
       if (this.h.attempts.overtaken(o, e)) return;
       this.h.attempts.fail(o);
+      // The user chose not to open a file above 200 MB (#219): nothing to say – nothing changed.
+      if (e instanceof LargeFileDeclined) return;
       this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
       throw e;
     }
@@ -812,6 +864,8 @@ export class ProjectOpener {
     } catch (e) {
       if (o && this.h.attempts.overtaken(o, e)) return;
       if (o) this.h.attempts.fail(o);
+      // The user chose not to open a file above 200 MB (#219): nothing to say – nothing changed.
+      if (e instanceof LargeFileDeclined) return;
       this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
       throw e;
     }

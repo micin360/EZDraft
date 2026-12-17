@@ -37,6 +37,14 @@ let renameGate: { reached: () => void; release: Promise<void> } | null = null;
 let writeGate: { when: (path: string, text: string) => boolean; reached: () => void; release: Promise<void> } | null = null;
 /** Runs once right after the next stat (test-only: another program writes between the time check and the write). */
 let onStat: ((path: string) => void) | null = null;
+/** #219: sizes a stat reports instead of the content's (a file of 250 MB without holding it); reads counted. */
+const statSize = new Map<string, number>();
+/** #219: paths whose next stat fails (size unknown). */
+const statFails = new Set<string>();
+let textReads = 0;
+/** #219: the answer to the next ask dialogs (null = the dialog fails); what they asked. */
+let askAnswer: boolean | null = null;
+const asked: string[] = [];
 /** Renames whose source is one of these fail (test-only, #72). */
 const failRename = new Set<string>();
 /** A write into a folder that doesn't exist fails, as on a real disk (test-only, #52). */
@@ -50,6 +58,7 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
     const p = args?.path !== undefined ? norm(String(args.path)) : '';
     switch (cmd) {
       case 'plugin:fs|read_text_file': {
+        textReads++;
         if (!files.has(p)) throw new Error(`soubor neexistuje: ${p}`);
         const read = files.get(p)!;
         // Another program writes the file right after this read (once, test-only).
@@ -182,7 +191,9 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         return files.has(p) || dirs.has(p);
       case 'plugin:fs|stat': {
         if (!files.has(p)) throw new Error(`soubor neexistuje: ${p}`);
-        const st = { isFile: true, isDirectory: false, isSymlink: false, size: files.get(p)!.length, mtime: mtimes.get(p) ?? 0, atime: null, birthtime: null, readonly: false };
+        // Once (the size check; the time checks after it work): the size unknown (#219).
+        if (statFails.delete(p)) throw new Error(`stat selhal: ${p}`);
+        const st = { isFile: true, isDirectory: false, isSymlink: false, size: statSize.get(p) ?? files.get(p)!.length, mtime: mtimes.get(p) ?? 0, atime: null, birthtime: null, readonly: false };
         const after = onStat;
         onStat = null;
         after?.(p);
@@ -203,9 +214,17 @@ type Args = Record<string, unknown> & { path?: string; paths?: string[]; message
         return p.split('/').pop();
       case 'plugin:path|resolve_directory':
         return '/Dokumenty';
-      case 'plugin:dialog|message':
+      case 'plugin:dialog|message': {
+        // A question (ask: custom buttons, #219): answered by askAnswer with the button's label.
+        const custom = (args.buttons as { OkCancelCustom?: [string, string] } | undefined)?.OkCancelCustom;
+        if (custom) {
+          asked.push(String(args.message));
+          if (askAnswer === null) throw new Error('dialog selhal');
+          return askAnswer ? custom[0] : custom[1];
+        }
         dialogs.push(String(args.message));
         return;
+      }
       default:
         throw new Error(`neočekávaný příkaz Tauri: ${cmd}`);
     }
@@ -662,6 +681,141 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     bindsTo.push(`${n}:${where() !== 'memory'}:${opensAsProjectFile(n)}`);
   }
   eq('D2: openLocal binds exactly the files opensAsProjectFile names', bindsTo, names.map((n) => `${n}:${/json$/i.test(n)}:${/json$/i.test(n)}`));
+}
+
+// ==================================================================== #219: a local file above 200 MB is opened only when confirmed
+{
+  const { LargeFileDeclined, LOCAL_OPEN_MAX } = await import('../src/fileio');
+  const big = pathOf('Obri');
+  writeFile(big, JSON.stringify(projectNamed('Obří', 'Velký text.')));
+  const before = files.get(big);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  const where0 = where();
+  // Exactly the cap: opened without asking
+  statSize.set(big, LOCAL_OPEN_MAX);
+  asked.length = 0;
+  await store.openLocal(big);
+  eq('#219 exactly 200 MB: opened without asking', [asked.length, where() !== 'memory'], [0, true]);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  // Above it, declined: nothing read, nothing bound, the file unchanged, the size and name in the question
+  statSize.set(big, 250 * 1024 * 1024);
+  askAnswer = false;
+  textReads = 0;
+  const no = await store.openLocal(big).then(() => null, (e) => e);
+  eq('#219 above 200 MB, declined: LargeFileDeclined, nothing read or bound, file unchanged, asked once with its size', [
+    no instanceof LargeFileDeclined, textReads, where(), files.get(big) === before, asked.length, /Obri\.aidraft\.json/.test(asked[0] ?? '') && /má 250 MB/.test(asked[0] ?? ''),
+  ], [true, 0, where0, true, 1, true]);
+  // The dialog failing = not confirmed
+  askAnswer = null;
+  eq('#219 the dialog failing: not opened', (await store.openLocal(big).then(() => null, (e) => e)) instanceof LargeFileDeclined, true);
+  // Confirmed: opened as usual
+  askAnswer = true;
+  const c = await store.openLocal(big);
+  eq('#219 above 200 MB, confirmed: opened and bound as usual', [c === before, where() !== 'memory'], [true, true]);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  // Not a project file (a screenplay to import): asked as well
+  const txt = '/Stažené/obri.fountain';
+  writeFile(txt, 'INT. DŮM - DEN');
+  statSize.set(txt, LOCAL_OPEN_MAX + 5);
+  askAnswer = false;
+  textReads = 0;
+  eq('#219 a large screenplay to import: asked, declined -> not read', [(await store.openLocal(txt).then(() => null, (e) => e)) instanceof LargeFileDeclined, textReads], [true, 0]);
+  // Through the opener: declined quietly (no error dialog), the open project stays
+  const d0 = dialogs.length;
+  const r = await openFromPath(big);
+  eq('#219 opener: declined -> nothing said, nothing opened', [dialogs.length - d0, where()], [0, 'memory']);
+  void r;
+  // Restoring the last backup of a project whose file is above 200 MB, declined: without unsaved work
+  // nothing is opened (the backup stays in the Hub); with it, opened unsaved – never bound to the file
+  askAnswer = false;
+  const loc = { kind: 'local' as const, dir: `${ROOT}/Obri`, file: 'Obri.aidraft.json' };
+  const rb = await restoreLast(loc, projectNamed('Obří', 'Ze zálohy.'));
+  eq('#219 restore, declined, nothing unsaved: not opened, never bound, the file unchanged', [rb.ok, rb.bound, files.get(big) === before], [false, null, true]);
+  const { detachedMessage } = await import('../src/opening');
+  const ru = await opener.openBackupData({ project: projectNamed('Obří', 'Neuloženo.'), loc, name: 'Obří', dirty: true, guestPid: null, backupId: 'x', at: 1, pending: true } as never);
+  eq('#219 restore, declined, unsaved work: edits never reach the large file', [await userEdits('Po obnově.').then(() => where()), files.get(big) === before], ['memory', true]);
+  eq('#219 restore, declined, unsaved work: opened unsaved (memory), says why, the file unchanged', [ru.r, where(), ru.detached, detachedMessage('large', 'Obří').includes('200 MB'), files.get(big) === before], [true, 'memory', 'large', true, true]);
+  // Hub „Obnovit“: asked before the open project is left – declined with unsaved work = opened unsaved
+  // without reading the file; without = not opened; confirmed = read without asking again
+  const op = opener as unknown as { backupSize(d: unknown): Promise<string>; h: { beforeSwitch: () => Promise<boolean> } };
+  const data = (pending: boolean) => ({ project: projectNamed('Obří', 'Záloha.'), loc, name: 'Obří', dirty: false, guestPid: null, backupId: 'x', at: 1, pending });
+  asked.length = 0;
+  askAnswer = false;
+  eq('#219 restore from the Hub: declined -> "declined" with unsaved work, "none" without', [await op.backupSize(data(true)), await op.backupSize(data(false)), asked.length], ['declined', 'none', 2]);
+  askAnswer = true;
+  eq('#219 restore from the Hub: confirmed -> ok; not a local backup -> ok without asking', [await op.backupSize(data(false)), await op.backupSize({ ...data(false), loc: { kind: 'memory' } }), asked.length], ['ok', 'ok', 3]);
+  textReads = 0;
+  const rf = await opener.openBackupData(data(true) as never, { force: 'large' });
+  eq('#219 restore forced as large: the file not read, opened unsaved', [rf.r, rf.detached, textReads, where()], [true, 'large', 0, 'memory']);
+  asked.length = 0;
+  const rs = await opener.openBackupData(data(false) as never, { sized: true });
+  eq('#219 restore with the size confirmed: not asked again, bound to the file', [rs.r, asked.length, where()], [true, 0, 'Obri.aidraft.json']);
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  // Size unknown (stat fails): read as before, without asking
+  statFails.add(big);
+  asked.length = 0;
+  await store.openLocal(big);
+  eq('#219 size unknown: opened without asking', [asked.length, where()], [0, 'Obri.aidraft.json']);
+  statFails.clear();
+  store.set({ kind: 'memory' }, 'Bez názvu');
+  // Hub „Obnovit“ as a whole (a backup store that hands this one out): declined without unsaved work –
+  // nothing left or opened, the backup kept; with it – opened unsaved, the file not read; confirmed – asked once
+  {
+    const oh = op as unknown as { h: { backups: unknown; beforeSwitch: () => Promise<boolean> } };
+    const b0 = oh.h.backups;
+    const bs0 = oh.h.beforeSwitch;
+    let abandoned = 0;
+    let adopted = 0;
+    let sw = 0;
+    const serve = (pending: boolean) => {
+      const d = data(pending);
+      oh.h.backups = { ...noBackups, list: async () => [{ id: 'b219', at: 1 }], take: async () => ({ info: { at: 1 }, data: d, abandon: () => void abandoned++, adopt: () => void adopted++ }) };
+    };
+    oh.h.beforeSwitch = async () => (sw++, true);
+    try {
+      askAnswer = false;
+      asked.length = 0;
+      serve(false);
+      const r1 = await opener.restoreBackup('b219');
+      eq('#219 Hub restore, declined, nothing unsaved: no message, the open project not left, the backup kept', [r1.msg, r1.opened ?? null, sw, abandoned, adopted, asked.length], [null, null, 0, 1, 0, 1]);
+      serve(true);
+      textReads = 0;
+      asked.length = 0;
+      const r2 = await opener.restoreBackup('b219');
+      eq('#219 Hub restore, declined, unsaved work: opened unsaved, the file not read, asked once', [r2.opened?.detached, where(), textReads, asked.length, sw], ['large', 'memory', 0, 1, 1]);
+      askAnswer = true;
+      serve(false);
+      asked.length = 0;
+      const r3 = await opener.restoreBackup('b219');
+      eq('#219 Hub restore, confirmed: asked once (not again when read), bound to the file', [r3.opened?.r, asked.length, where()], [true, 1, 'Obri.aidraft.json']);
+    } finally {
+      oh.h.backups = b0;
+      oh.h.beforeSwitch = bs0;
+    }
+    store.set({ kind: 'memory' }, 'Bez názvu');
+    // Only pending, or only dirty, counts as unsaved work
+    askAnswer = false;
+    // Soubor → Otevřít, declined in the picker: nothing said, nothing thrown
+    const n0 = opened.length;
+    const oc = await opener.openChosen(async () => {
+      throw new LargeFileDeclined('obri.json');
+    }).then(() => 'ok', (e) => e);
+    eq('#219 picker declined: quietly (no message, no error)', [oc, opened.length - n0], ['ok', 0]);
+    eq('#219 unsaved work = pending or dirty', [await op.backupSize({ ...data(true), dirty: false }), await op.backupSize({ ...data(false), dirty: true })], ['declined', 'declined']);
+  }
+  // Declined while another project is open: asked before it is left – it stays open, bound, saved into its own file
+  await openA();
+  askAnswer = false;
+  let switches = 0;
+  const bs = op.h.beforeSwitch;
+  op.h.beforeSwitch = async () => (switches++, true);
+  const ra = await openFromPath(big);
+  op.h.beforeSwitch = bs;
+  eq('#219 declined while A is open: A never left (no switch), still bound to A', [ra, switches, where()], [null, 0, 'Alfa.aidraft.json']);
+  await userEdits('Po zrušení.');
+  eq('#219 … the next edit goes into A, the large file unchanged', [files.get(pathOf('Alfa'))!.includes('Po zrušení.'), files.get(big) === before], [true, true]);
+  statSize.clear();
+  askAnswer = null;
 }
 
 // ==================================================================== Beat Board canvas in project files
