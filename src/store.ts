@@ -3351,7 +3351,13 @@ export class ProjectStore {
   /** A file's content read without binding or recording anything (#229: checked before the open project is left). */
   async peekLocal(path: string): Promise<string> {
     const { readTextFile } = await import('@tauri-apps/plugin-fs');
-    return readTextFile(path);
+    const { dirname, basename } = await import('@tauri-apps/api/path');
+    const file = await basename(path);
+    if (!opensAsProjectFile(file)) return readTextFile(path);
+    // A project file under its short lock, as when it is opened (#52: never half written by another window).
+    const dir = await dirname(path);
+    const read = () => readTextFile(path);
+    return this.localIo(dir, file, read).catch((e) => (e instanceof IoBusy ? read() : Promise.reject(e)));
   }
 
   /** Opens a project file from disk; returns its raw content and sets the location. */
@@ -3487,6 +3493,8 @@ export class ProjectStore {
     // `ready`: asked once the content is read, before anything is bound (#229: the open project and its
     // live session are left only then); false = declined, as `accept`.
     const bind = async (r: DriveRead) => {
+      // Overtaken, or another account signed in while it was read: never asked (nothing left for it).
+      if (ready && ((still && !still()) || currentAccount() !== r.uid)) throw new StaleOpen();
       if (ready && !(await ready(r.content))) throw new Declined();
       return this.bindDrive(r, still, load, accept);
     };

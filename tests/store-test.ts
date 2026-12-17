@@ -6474,8 +6474,14 @@ eq('no network request was made', network, 0);
     // A damaged project file: the same
     writeFile('/Stažené/poskozeny.aidraft.json', '{"blocks": [');
     switches = 0;
+    const n1 = opened.length;
     const bad = await openFromPath('/Stažené/poskozeny.aidraft.json');
-    eq('#229 damaged project file: A never left, still bound to A, shown unchanged', [bad !== null, switches, where(), open.meta.title], [true, 0, 'Alfa.aidraft.json', 'Alfa']);
+    eq('#229 damaged project file: A never left, still bound to A, shown unchanged, told once', [bad !== null, switches, where(), open.meta.title, opened.length - n1], [true, 0, 'Alfa.aidraft.json', 'Alfa', 1]);
+    // A damaged Final Draft file to import: the same
+    writeFile('/Stažené/zly.fdx', '<!DOCTYPE x><FinalDraft/>');
+    const n2 = opened.length;
+    const badFdx = await openFromPath('/Stažené/zly.fdx');
+    eq('#229 damaged .fdx: A never left, still bound to A, told once', [badFdx !== null, switches, where(), opened.length - n2], [true, 0, 'Alfa.aidraft.json', 1]);
     await userEdits('Po nepovedeném otevření.');
     eq('#229 … the next edit goes into A', files.get(pathOf('Alfa'))!.includes('Po nepovedeném otevření.'), true);
     // A good file: read (checked) first, left, then read again (what leaving saved is what is opened)
@@ -6499,9 +6505,11 @@ eq('no network request was made', network, 0);
     switches = 0;
     await openA();
     switches = 0;
+    const n3 = opened.length;
     await opener.openChosen(async () => null);
+    const n4 = opened.length;
     const bc = await opener.openChosen(async () => ({ path: null, name: 'zly.json', content: '{nope' })).then(() => null, (e) => e);
-    eq('#229 browser: cancelled and unreadable – no switch, A bound and shown', [switches, bc !== null, where(), open.meta.title], [0, true, 'Alfa.aidraft.json', 'Alfa']);
+    eq('#229 browser: cancelled (nothing said) and unreadable (told once) – no switch, A bound and shown', [switches, n4 - n3, opened.length - n4, bc !== null, where(), open.meta.title], [0, 0, 1, true, 'Alfa.aidraft.json', 'Alfa']);
   } finally {
     oh.h.beforeSwitch = bs0;
   }

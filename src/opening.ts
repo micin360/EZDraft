@@ -39,6 +39,11 @@ export class OpenAttempts {
     return o;
   }
 
+  /** The project shown is still the one open when `o` began (or was renewed). */
+  shows(o: OpenAttempt): boolean {
+    return this.d.project() === o.project;
+  }
+
   /** The open project's state taken again (it was saved and left meanwhile, #229) – what a failure restores. */
   renew(o: OpenAttempt) {
     if (!o.still()) return;
@@ -393,6 +398,11 @@ export interface OpenerHost {
   afterOpen(): void;
   /** Before switching to another project: false = stay (asked, cancelled). */
   beforeSwitch(): Promise<boolean>;
+  /**
+   * An opening ended without replacing the open project (#229): its live session joined again when it
+   * was left for nothing (nothing happens when it is still joined).
+   */
+  rejoin?(): void;
   setDirty(d: boolean): void;
   /** A colleague's shared project the backup came from (opened once signed in). */
   setPendingShared(pid: string | null): void;
@@ -776,11 +786,13 @@ export class ProjectOpener {
     // (a live session is never left for nothing).
     // Its content read and checked before the open project is left too (#229): a file that is gone, can't
     // be read or isn't a project / screenplay changes nothing. (Read again below: leaving saves the open
-    // project – into this very file when it is the one open.)
+    // project – into this very file when it is the one open: that one is left first, as on Drive.)
     try {
       await confirmPathSize(path);
-      const { basename } = await import('@tauri-apps/api/path');
-      this.prepareContent({ path, name: await basename(path), content: await store.peekLocal(path) });
+      const { basename, dirname } = await import('@tauri-apps/api/path');
+      const name = await basename(path);
+      const same = store.loc.kind === 'local' && store.loc.file === name && store.loc.dir === (await dirname(path));
+      if (!same) this.prepareContent({ path, name, content: await store.peekLocal(path) });
     } catch (e) {
       if (e instanceof LargeFileDeclined) return;
       this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
@@ -800,13 +812,23 @@ export class ProjectOpener {
       // Projects in Documents/AIDraft are listed in the Hub anyway; remember the others.
       if (!path.startsWith(await store.localBase())) this.h.addRecent(path, name);
     } catch (e) {
-      if (this.h.attempts.overtaken(o, e)) return;
+      if (this.h.attempts.overtaken(o, e)) return this.rejoinIf(o);
       this.h.attempts.fail(o);
+      this.rejoinIf(o);
       // The user chose not to open a file above 200 MB (#219): nothing to say – nothing changed.
       if (e instanceof LargeFileDeclined) return;
       this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
       throw e;
     }
+  }
+
+  /**
+   * After an opening that left the open project and then failed or ended (#229): the session joined
+   * again – only while this opening is still the latest (a newer one decides) and the open project is
+   * still the one it left (never another one's session).
+   */
+  private rejoinIf(o: OpenAttempt) {
+    if (o.still() && !o.done && this.h.attempts.shows(o)) this.h.rejoin?.();
   }
 
   /**
@@ -848,12 +870,16 @@ export class ProjectOpener {
       if (!o.still()) return;
       this.h.afterOpen();
     } catch (e) {
-      if (this.h.attempts.overtaken(o, e)) return;
+      // Left and then overtaken, or another account signed in meanwhile: the session joined again.
+      if (this.h.attempts.overtaken(o, e)) return left ? this.rejoinIf(o) : undefined;
       if (!left) {
         // Nothing switched or bound yet (the open project still saves as before): nothing to undo.
         o.ended = true;
         if (e instanceof Declined) return;
-      } else this.h.attempts.fail(o);
+      } else {
+        this.h.attempts.fail(o);
+        this.rejoinIf(o);
+      }
       this.h.notify(`Projekt z Google Disku se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
     }
   }
@@ -924,8 +950,9 @@ export class ProjectOpener {
     try {
       await this.applyContent(c, f, o);
     } catch (e) {
-      if (this.h.attempts.overtaken(o, e)) return;
+      if (this.h.attempts.overtaken(o, e)) return this.rejoinIf(o);
       this.h.attempts.fail(o);
+      this.rejoinIf(o);
       this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
       throw e;
     }
