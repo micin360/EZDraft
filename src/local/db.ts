@@ -28,14 +28,15 @@
  */
 import Dexie, { type Table } from 'dexie';
 
-export type QueueKind = 'yjs' | 'drive-save';
+/** 'drive-version': a version of a Drive project to keep on its owner's Drive too (#184, D-125). */
+export type QueueKind = 'yjs' | 'drive-save' | 'drive-version';
 
 export interface QueueItem {
   seq?: number;
   kind: QueueKind;
-  /** Target: share pid for 'yjs', Drive file id for 'drive-save'. */
+  /** Target: share pid for 'yjs', Drive file id for 'drive-save', the version's key for 'drive-version'. */
   key: string;
-  /** Yjs update (binary) or full project JSON. */
+  /** Yjs update (binary), full project JSON, or the version's project (`drive:<id>`, read when sent). */
   payload: Uint8Array | string;
   /**
    * 'yjs': the account whose edit it is – delivered only by that account's session (issue #63).

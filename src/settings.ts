@@ -54,6 +54,8 @@ const DEFS = {
   timelineLayer: { key: 'aidraft.timeline.layer', def: 'none', parse: oneOf<'none' | 'density' | 'character' | 'pace'>('none', 'density', 'character', 'pace'), write: (v: 'none' | 'density' | 'character' | 'pace') => v } as Def<'none' | 'density' | 'character' | 'pace'>,
   /** Automatic versions of projects kept on this device (#176, D-121). */
   autoVersions: { key: 'aidraft.versions.auto', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
+  /** Versions of Drive projects kept on the owner's Google Drive too (#184, D-125). */
+  driveVersions: { key: 'aidraft.versions.drive', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,

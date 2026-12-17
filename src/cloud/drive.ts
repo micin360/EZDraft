@@ -566,3 +566,134 @@ export async function renameDriveProject(fileId: string, folderId: string | null
 export async function trashDriveProject(fileId: string, folderId: string | null) {
   await gfetch(`${API}/files/${folderId ?? fileId}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }, nothing);
 }
+
+// ------------------------------------------------------------------ versions (#184, D-125)
+//
+// AIDraft/Verze projektů/<project>/<version>.aidraft.json – a tree apart from the projects (sharing a
+// project's folder never shares its history; trashing a project never trashes its versions). Folders
+// and files are found by their marks (appProperties `aidraftVer`, `of` = the project's file ID), never
+// by name, and only the account's own ('me' in owners). Never marked `aidraft` (no version is ever
+// listed as a project).
+
+const VER_TAG = 'aidraftVer';
+const VFIELDS = 'id,name,size,appProperties,version,parents,description';
+export const VERSIONS_FOLDER_NAME = 'Verze projektů';
+
+/** A version file (or folder) on Drive as listed. */
+export interface DriveVersionFile {
+  id: string;
+  name: string;
+  /** Bytes (Drive's `size`, a string; folders have none). */
+  size?: string;
+  appProperties?: Record<string, string>;
+  version?: string;
+  parents?: string[];
+  description?: string;
+}
+
+/** Whether the signed-in account owns the project file: 'gone' = deleted, trashed or not reachable (404). */
+export async function driveProjectOwnership(fileId: string): Promise<'own' | 'other' | 'gone'> {
+  try {
+    const f = await gfetch(`${API}/files/${encodeURIComponent(fileId)}?fields=ownedByMe,trashed`, {}, json<{ ownedByMe?: boolean; trashed?: boolean }>);
+    if (f.trashed) return 'gone';
+    return f.ownedByMe ? 'own' : 'other';
+  } catch (e) {
+    if (e instanceof DriveError && e.status === 404) return 'gone';
+    throw e;
+  }
+}
+
+/** Items of the account marked with all of `marks` (not in the trash); `folder` = folders only, else files only. */
+async function findMarked(marks: Record<string, string>, folder: boolean, maxPages = 20): Promise<DriveVersionFile[]> {
+  const conds = Object.entries(marks).map(([k, v]) => `appProperties has { key='${quote(k)}' and value='${quote(v)}' }`);
+  const query = `${conds.join(' and ')} and 'me' in owners and trashed=false and mimeType ${folder ? '=' : '!='} '${FOLDER_MIME}'`;
+  const out: DriveVersionFile[] = [];
+  let page = '';
+  for (let i = 0; i < maxPages; i++) {
+    const r = await gfetch(
+      `${API}/files?q=${q(query)}&fields=nextPageToken,files(${VFIELDS})&pageSize=1000&spaces=drive${page ? `&pageToken=${q(page)}` : ''}`,
+      {},
+      json<{ files?: DriveVersionFile[]; nextPageToken?: string }>,
+    );
+    if (Array.isArray(r.files)) out.push(...r.files);
+    if (!r.nextPageToken) break;
+    page = r.nextPageToken;
+  }
+  return out;
+}
+
+/**
+ * The project's versions folder (made on first use, in AIDraft/Verze projektů). Repeatable: a folder an
+ * earlier attempt made is found by its marks (no second one).
+ */
+export async function versionsFolderId(projFileId: string, title: string): Promise<string> {
+  const same = sameAccount();
+  const mine = (await findMarked({ [VER_TAG]: 'folder', of: projFileId }, true))[0];
+  if (mine) return mine.id;
+  same();
+  let root = (await findMarked({ [VER_TAG]: 'root' }, true))[0]?.id;
+  same();
+  root ??= await createFolder(VERSIONS_FOLDER_NAME, await rootFolderId(), { [VER_TAG]: 'root' });
+  same();
+  return createFolder(title.slice(0, 200) || 'Projekt', root, { [VER_TAG]: 'folder', of: projFileId });
+}
+
+/** The version file of a project with this version ID (an earlier attempt's upload), if any. */
+export async function findVersionFile(projFileId: string, vid: string): Promise<DriveVersionFile | undefined> {
+  return (await findMarked({ [VER_TAG]: 'v', of: projFileId, vid }, false))[0];
+}
+
+/** Every version file of a project (the account's, not in the trash). */
+export function listVersionFiles(projFileId: string): Promise<DriveVersionFile[]> {
+  return findMarked({ [VER_TAG]: 'v', of: projFileId }, false);
+}
+
+/** The account's storage: `limit` null = unlimited (or not said). */
+export async function driveStorageQuota(): Promise<{ limit: number | null; usage: number }> {
+  const r = await gfetch(`${API}/about?fields=storageQuota(limit,usage)`, {}, json<{ storageQuota?: { limit?: string; usage?: string } }>);
+  const limit = Number(r.storageQuota?.limit);
+  const usage = Number(r.storageQuota?.usage);
+  return { limit: Number.isFinite(limit) && limit > 0 ? limit : null, usage: Number.isFinite(usage) && usage > 0 ? usage : 0 };
+}
+
+/** One ID for a new Drive file, generated up front (a retried upload answers 409 instead of making a second file). */
+export async function newDriveFileId(): Promise<string> {
+  const r = await gfetch(`${API}/files/generateIds?count=1&space=drive&type=files`, {}, json<{ ids?: string[] }>);
+  const id = r.ids?.[0];
+  if (!id) throw new DriveError('Google Disk nevydal identifikátor nového souboru.', 0);
+  return id;
+}
+
+/**
+ * Uploads a version file under its generated ID into the versions folder. Made already by an earlier
+ * attempt (409): that file, when it is the same version (`vid`) still in that folder; anything else
+ * under the ID is never touched.
+ */
+export async function createVersionFile(
+  folderId: string,
+  id: string,
+  name: string,
+  description: string,
+  marks: { of: string; vid: string; sha: string; kind: string; at: string },
+  content: string,
+): Promise<DriveVersionFile> {
+  const same = sameAccount();
+  const meta = { id, name, description, parents: [folderId], mimeType: 'application/json', appProperties: { [VER_TAG]: 'v', ...marks } };
+  const n = encode(content).length;
+  const simple = async () => {
+    const m = multipart(meta, content);
+    return gfetch(`${UPLOAD}/files?uploadType=multipart&fields=${VFIELDS}`, { method: 'POST', headers: { 'Content-Type': m.type }, body: m.body }, json<DriveVersionFile>, uploadMs(n));
+  };
+  same();
+  // resumable() is typed for project files; the fields asked here are the version file's
+  const upload = () => resumable(`${UPLOAD}/files?fields=${VFIELDS}`, 'POST', meta, content, simple as unknown as () => Promise<DriveFile>) as unknown as Promise<DriveVersionFile>;
+  return taken<DriveVersionFile>(
+    () => (n > RESUMABLE_FROM ? upload() : simple()),
+    async () => {
+      const f = await gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VFIELDS},trashed`, {}, json<DriveVersionFile & { trashed?: boolean }>);
+      if (f.trashed || f.appProperties?.[VER_TAG] !== 'v' || f.appProperties.vid !== marks.vid || !f.parents?.includes(folderId))
+        throw new DriveError('Google Disk: identifikátor verze je obsazený jiným souborem.', 409);
+      return f;
+    },
+  );
+}

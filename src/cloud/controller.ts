@@ -1425,8 +1425,15 @@ export class CloudController {
   private async doSignOut() {
     // Unsent changes of this account wait for it (never sent under another, #63) – said before signing out.
     const uid = this.user?.uid ?? null;
-    const unsent = uid ? (await db.sync_queue.toArray().catch(() => [] as QueueItem[])).filter((i) => itemForAccount(i, uid)).length : 0;
-    if (unsent && !(await ask(`Máte ${unsent} ${unsent === 1 ? 'změnu, která se ještě neodeslala' : unsent < 5 ? 'změny, které se ještě neodeslaly' : 'změn, které se ještě neodeslaly'}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte. Odhlásit se?`))) return;
+    const mine = uid ? (await db.sync_queue.toArray().catch(() => [] as QueueItem[])).filter((i) => itemForAccount(i, uid)) : [];
+    // Versions waiting for Drive (#184) counted apart from the projects' changes.
+    const versions = mine.filter((i) => i.kind === 'drive-version').length;
+    const unsent = mine.length - versions;
+    const parts = [
+      unsent ? `${unsent} ${unsent === 1 ? 'změnu, která se ještě neodeslala' : unsent < 5 ? 'změny, které se ještě neodeslaly' : 'změn, které se ještě neodeslaly'}` : '',
+      versions ? `${versions} ${versions === 1 ? 'verzi, která se ještě neuložila' : versions < 5 ? 'verze, které se ještě neuložily' : 'verzí, které se ještě neuložily'} na Google Disk` : '',
+    ].filter(Boolean);
+    if (parts.length && !(await ask(`Máte ${parts.join(' a ')}.\n\nZůstanou v tomto zařízení a odešlou se, až se tímto účtem znovu přihlásíte. Odhlásit se?`))) return;
     await this.leave();
     await signOutUser().catch(() => undefined);
     this.setUser(null);

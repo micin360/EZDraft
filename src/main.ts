@@ -61,6 +61,7 @@ import { ignoredKey, moveIgnored } from './scriptcheck';
 import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
+import { versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
@@ -1116,6 +1117,9 @@ const cloud = new CloudController({
 
 });
 
+// Versions of Drive projects on the owner's Drive (#184, D-125): one window at a time per version (never two files).
+syncQueue.register('drive-version', versionDelivery({ enabled: () => getSetting('driveVersions') === 'on' }), { exclusive: true });
+
 // Background sync status (outbox + connection) in the status bar.
 syncQueue.subscribe((s) => {
   const el = $('#sync-status');
@@ -1129,13 +1133,18 @@ syncQueue.subscribe((s) => {
     : !s.online
     ? s.pending
       ? `⏸ Offline · ${s.pending} ${s.pending === 1 ? 'změna čeká' : s.pending < 5 ? 'změny čekají' : 'změn čeká'} na odeslání`
-      : '⏸ Offline – pracujete lokálně'
+      : s.versions
+        ? `⏸ Offline · ${s.versions} ${s.versions === 1 ? 'verze čeká' : s.versions < 5 ? 'verze čekají' : 'verzí čeká'} na uložení na Google Disk`
+        : '⏸ Offline – pracujete lokálně'
     : s.pending > s.waiting
       ? `⏳ Odesílám ${s.pending - s.waiting} ${s.pending - s.waiting === 1 ? 'změnu' : s.pending - s.waiting < 5 ? 'změny' : 'změn'}…${s.lastError ? ' (zkusím znovu)' : ''}`
       : s.waiting
         ? // Kept for a project that is not open here with the right to edit (closed, or read-only – #59).
           `⏸ ${s.waiting} ${s.waiting === 1 ? 'změna čeká' : s.waiting < 5 ? 'změny čekají' : 'změn čeká'} – odešlou se, až bude projekt otevřený s právem úprav`
-        : '';
+        : // Versions going to Drive (#184): said apart from the project's changes.
+          s.versions
+          ? `⏳ Ukládám ${s.versions} ${s.versions === 1 ? 'verzi' : s.versions < 5 ? 'verze' : 'verzí'} na Google Disk…`
+          : '';
   // Rebuilt only when it changes: the status is emitted often, a focused „Co s tím?“ must stay (#78).
   const sig = `${text}\u0000${refused}\u0000${s.refused?.code ?? ''}`;
   if (el.dataset.sig !== sig) {
@@ -1807,7 +1816,12 @@ async function keepVersion(kind: 'named' | 'auto', reason: VersionReason, name: 
   const owner = versionOwner(proj);
   if (owner === undefined) return { kind: 'account' };
   const s = snap ?? snapshotOf(currentProject());
-  const r = await addVersion({ proj, title: projectName(), name, kind, reason, content: s.content, stats: s.stats, owner });
+  // A version of a project on the owner's own Drive goes there too (#184, D-125; a guest's never: proj is shared:).
+  const toDrive =
+    owner && proj.startsWith('drive:') && !cloud.isGuest && getSetting('driveVersions') === 'on'
+      ? { enqueue: (key: string, write: () => Promise<boolean>) => syncQueue.enqueue('drive-version', key, proj, false, owner, write) }
+      : undefined;
+  const r = await addVersion({ proj, title: projectName(), name, kind, reason, content: s.content, stats: s.stats, owner }, Date.now(), toDrive);
   if (r.kind === 'full' && !versionClock.fullSaid) {
     versionClock.fullSaid = true;
     showNotice('Úložiště v tomto zařízení je téměř plné – automatické verze projektu se teď neukládají. Smažte nepotřebné verze (Soubor → Verze projektu…) nebo si projekt stáhněte jako soubor.', 0);
@@ -1941,7 +1955,7 @@ async function openFromDrive(f: DriveFile) {
 }
 
 async function trashDrive(f: DriveFile): Promise<boolean> {
-  if (!(await ask(`Přesunout projekt „${iso(projectNameFromFile(f.name))}“ do koše na Google Disku?\n\nZ koše ho lze 30 dní obnovit.`))) return false;
+  if (!(await ask(`Přesunout projekt „${iso(projectNameFromFile(f.name))}“ do koše na Google Disku?\n\nZ koše ho lze 30 dní obnovit. Jeho verze ve složce AIDraft › Verze projektů zůstávají.`))) return false;
   try {
     const root = await rootFolderId();
     const parent = f.parents?.[0];

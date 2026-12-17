@@ -5,6 +5,12 @@ import { db } from '../src/local/db';
 import {
   addVersion,
   AUTO_MAX,
+  cleanMeta,
+  compress,
+  decompress,
+  driveCopy,
+  HOLD_MAX,
+  VDRV,
   deleteVersion,
   listVersions,
   moveVersions,
@@ -30,8 +36,9 @@ const keys = async (prefix: string) => (await db.docs.where('key').startsWith(pr
 
 const H = 3600_000;
 const T = 1765800000000;
-const IMG = 'data:image/png;base64,' + 'A'.repeat(4000);
-const IMG2 = 'data:image/png;base64,' + 'B'.repeat(4000);
+// Real PNG headers (D-125: a version's image is given back only as a raster image with its print).
+const IMG = 'data:image/png;base64,iVBORw0KGgo' + 'A'.repeat(3989);
+const IMG2 = 'data:image/png;base64,iVBORw0KGgo' + 'B'.repeat(3989);
 const project = (text: string, img = IMG, rev = 1) => JSON.stringify({ format: 'aidraft', rev: { updatedAt: rev, version: rev }, blocks: [{ id: 'a', type: 'action', text }], bible: { entries: [{ images: [img, 'data:image/png;base64,small'] }] } });
 const add = (o: Partial<AddVersion> & { content: string }, at = T) =>
   addVersion({ proj: 'local:C:/p.aidraft.json', title: 'P', name: '', kind: 'auto', reason: 'hourly', stats: { pages: 1, scenes: 2, words: 3 }, owner: null, ...o }, at);
@@ -62,7 +69,7 @@ async function main() {
     const list = await listVersions(null, 'local:C:/p.aidraft.json');
     eq('listed newest first', list.map((v) => v.name || v.kind), ['Draft 2', 'auto', 'auto']);
     eq('stats kept', [list[0].pages, list[0].scenes, list[0].words], [1, 2, 3]);
-    if (r1.kind === 'added') eq('read back byte for byte', await readVersion(r1.key, null), { content: project('one'), missing: 0 });
+    if (r1.kind === 'added') eq('read back byte for byte', await readVersion(r1.key, null).then((r) => r && { content: r.content, missing: r.missing, kind: r.meta.kind }), { content: project('one'), missing: 0, kind: 'auto' });
     const row = await db.docs.get(r1.kind === 'added' ? r1.key : '');
     eq('stored compressed', [row?.version, row?.state instanceof Uint8Array, row?.content], ['gzip', true, undefined]);
     eq('unknown key: null', await readVersion('ver:~:nope', null), null);
@@ -222,6 +229,82 @@ async function main() {
     eq('damaged descriptions are skipped', (await listVersions(null)).length, 0);
     await db.docs.put({ key: VINF + 'ver:~:x', info: { proj: 'p', at: 1, owner: null, imgs: [] }, updatedAt: 1 });
     eq('a description without content reads as null', await readVersion('ver:~:x', null), null);
+  }
+
+  // ---- D-125: reading is never trusted – descriptions checked, unpacking capped, images by print and type
+  {
+    await db.docs.clear();
+    const m = cleanMeta({ proj: 'p', at: 5, title: 'A\u202Eb\n c', name: 7, kind: 'evil', reason: 'x', size: -3, fp: 'nothex', owner: '', imgs: ['zz', 'a'.repeat(64), 3], pages: 'many', scenes: Infinity, words: 2.7 });
+    eq('a description checked field by field (texts cleaned, unknown kind = named, numbers, prints)', m, {
+      proj: 'p', title: 'Ab c', name: '', kind: 'named', reason: 'manual', at: 5, size: 0, fp: '', owner: null, imgs: ['a'.repeat(64)], pages: 0, scenes: 0, words: 2,
+    });
+    eq('not a description: null', [cleanMeta(null), cleanMeta({ proj: '', at: 1 }), cleanMeta({ proj: 'p', at: NaN }), cleanMeta({ proj: 'p'.repeat(5000), at: 1 })], [null, null, null, null]);
+    await db.docs.put({ key: VINF + 'ver:~:odd', info: { proj: 'p', at: 2, title: 5, kind: 'auto', imgs: 'x' }, updatedAt: 1 });
+    eq('an odd description still lists (cleaned), never breaks the list', (await listVersions(null)).map((v) => [v.title, v.imgs.length, v.kind]), [['', 0, 'auto']]);
+    // A gzip that unpacks beyond the cap: an error, never a huge string
+    const big = await compress('x'.repeat(3 * 1024 * 1024));
+    if (big) {
+      eq('unpacking stops at the cap', await decompress(big, 1024 * 1024).then(() => 'read', (e: unknown) => (e as Error).message), 'Verze je větší, než může být.');
+      eq('… within the cap: read', (await decompress(big, 4 * 1024 * 1024)).length, 3 * 1024 * 1024);
+    }
+    // Images: a row whose content is not its print, or not a raster image (SVG), is counted missing
+    const r = await add({ content: project('img') });
+    const h = r.kind === 'added' ? ((await db.docs.get(VINF + r.key))?.info as { imgs: string[] }).imgs[0] : '';
+    await db.docs.put({ key: VIMG + h, content: IMG2, updatedAt: 1 });
+    eq('an image whose content is not its print: missing, the reference stays', r.kind === 'added' ? (await readVersion(r.key, null))?.missing : -1, 1);
+    await db.docs.put({ key: VIMG + h, content: 'data:image/svg+xml;base64,' + btoa('<svg onload="x()">' + ' '.repeat(2000) + '</svg>'), updatedAt: 1 });
+    eq('an SVG under the print: missing', r.kind === 'added' ? (await readVersion(r.key, null))?.missing : -1, 1);
+  }
+
+  // ---- #184: a version of a Drive project goes to the outbox in the same transaction
+  {
+    await db.docs.clear();
+    const DP = 'drive:F1';
+    const queued: string[] = [];
+    let accept = true;
+    const toDrive = {
+      enqueue: async (key: string, write: () => Promise<boolean>) => {
+        if (!accept) return false;
+        await db.transaction('rw', db.docs, write);
+        queued.push(key);
+        return true;
+      },
+    };
+    const addD = (o: Partial<AddVersion> & { content: string }, at: number) => addVersion({ proj: DP, title: 'D', name: '', kind: 'auto', reason: 'hourly', stats: { pages: 1, scenes: 1, words: 1 }, owner: 'u1', ...o }, at, toDrive);
+    const day0 = Date.UTC(2026, 11, 17, 8);
+    const a1 = await addD({ content: project('d1') }, day0);
+    const a2 = await addD({ content: project('d2') }, day0 + 2 * H);
+    const n1 = await addD({ content: project('d3'), kind: 'named', name: 'Pojmenovaná', reason: 'manual' }, day0 + 3 * H);
+    const a3 = await addD({ content: project('d4') }, day0 + 24 * H);
+    const keyOf = (r: { kind: string; key?: string }) => (r.kind === 'added' ? (r as { key: string }).key : '');
+    eq('to Drive: the first automatic of a day, every named one, the next day\'s first', queued, [keyOf(a1), keyOf(n1), keyOf(a3)]);
+    eq('… the second of the day only on the device (kept, no copy row)', [a2.kind, await driveCopy(keyOf(a2))], ['added', null]);
+    eq('a queued version has its copy row (pending, its project, account, day)', await driveCopy(keyOf(a1)).then((c) => c && [c.state, c.proj, c.owner, c.kind, c.day]), ['pending', DP, 'u1', 'auto', '2026-12-17']);
+    // Same content as the newest sent or queued: not again (a new day)
+    const same = await addD({ content: project('d4') }, day0 + 48 * H);
+    eq('an automatic one with the newest queued content: not kept at all (same)', same.kind, 'same');
+    // A local project or no account: never queued
+    queued.length = 0;
+    await addVersion({ proj: 'local:C:/x', title: 'L', name: 'N', kind: 'named', reason: 'manual', stats: { pages: 1, scenes: 1, words: 1 }, content: project('L'), owner: null }, day0, toDrive);
+    await addVersion({ proj: DP, title: 'L', name: 'N', kind: 'named', reason: 'manual', stats: { pages: 1, scenes: 1, words: 1 }, content: project('L2'), owner: null }, day0, toDrive);
+    eq('a local project, or no account: never queued', queued, []);
+    // The outbox can't be written: the version is still kept on the device (no copy row)
+    accept = false;
+    const kept = await addD({ content: project('d9'), kind: 'named', name: 'X', reason: 'manual' }, day0 + 50 * H);
+    eq('the outbox refused: kept on the device anyway, no copy row', [kept.kind, await driveCopy(keyOf(kept))], ['added', null]);
+    accept = true;
+    // Pruning keeps versions waiting for Drive (the newest HOLD_MAX)
+    await db.docs.clear();
+    queued.length = 0;
+    const old = Date.UTC(2026, 9, 1, 8); // months ago: pruned unless held
+    const w = await addD({ content: project('w1') }, old);
+    await addD({ content: project('w2') }, old + 24 * H); // pruned by its own add? kept as the day's
+    const removed = await pruneAll(day0);
+    eq('pruning keeps an automatic version still waiting for Drive', [await driveCopy(keyOf(w)).then((c) => c?.state), (await listVersions('u1', DP)).some((v) => v.key === keyOf(w)), removed >= 0], ['pending', true, true]);
+    eq('HOLD_MAX', HOLD_MAX, 30);
+    // Deleted on the device: its copy row goes too (a queued copy then finds nothing to send)
+    await removeRows([keyOf(w)]);
+    eq('removed: its copy row goes too', [await driveCopy(keyOf(w)), (await keys(VDRV + keyOf(w))).length], [null, 0]);
   }
 }
 

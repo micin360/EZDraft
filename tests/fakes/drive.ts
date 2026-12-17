@@ -1,0 +1,150 @@
+/**
+ * A Google Drive with state behind `fetch` (#184): files and folders with parents, appProperties, the
+ * trash, `version` (+1 per write), generated IDs (409 when taken), the account's quota (403
+ * storageQuotaExceeded when full) and injected failures. Only what src/cloud/drive.ts asks is answered;
+ * anything else is a 400 (a test then fails loudly). No request leaves the test.
+ */
+export interface FakeFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  parents: string[];
+  appProperties: Record<string, string>;
+  description?: string;
+  content?: string;
+  trashed: boolean;
+  version: number;
+  ownedByMe: boolean;
+}
+
+const FOLDER = 'application/vnd.google-apps.folder';
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...headers } });
+const err = (status: number, reason: string, message = reason) => json({ error: { code: status, message, errors: [{ reason, message }] } }, status);
+
+export class FakeDrive {
+  files = new Map<string, FakeFile>();
+  /** The account's quota in bytes (null = unlimited) and bytes used by other things than these files. */
+  limit: number | null = null;
+  otherUsage = 0;
+  /** Requests seen: method + path (+ uploadType). */
+  log: string[] = [];
+  /** Answers a request before the Drive does (a failure to inject); undefined = go on. */
+  intercept: ((method: string, url: URL, body: string) => Response | Promise<Response> | undefined) | null = null;
+  /** Runs once a file is created, before the answer (e.g. the answer is lost). */
+  afterCreate: ((f: FakeFile) => void) | null = null;
+  private nextId = 1;
+  private sessions = new Map<string, { meta: Record<string, unknown> }>();
+
+  constructor() {
+    this.add({ id: 'root', name: 'My Drive', mimeType: FOLDER, parents: [] });
+  }
+
+  add(f: Partial<FakeFile> & { id: string; name: string }): FakeFile {
+    const file: FakeFile = { mimeType: 'application/json', parents: ['root'], appProperties: {}, trashed: false, version: 1, ownedByMe: true, ...f };
+    this.files.set(file.id, file);
+    return file;
+  }
+
+  size = (f: FakeFile) => (f.content === undefined ? 0 : new TextEncoder().encode(f.content).length);
+  usage = () => this.otherUsage + [...this.files.values()].reduce((n, f) => n + this.size(f), 0);
+  /** Files (not folders) marked with these appProperties. */
+  marked = (marks: Record<string, string>, withTrashed = false) =>
+    [...this.files.values()].filter((f) => f.mimeType !== FOLDER && (withTrashed || !f.trashed) && Object.entries(marks).every(([k, v]) => f.appProperties[k] === v));
+  folders = (marks: Record<string, string>) => [...this.files.values()].filter((f) => f.mimeType === FOLDER && !f.trashed && Object.entries(marks).every(([k, v]) => f.appProperties[k] === v));
+
+  install() {
+    globalThis.fetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      const method = (init.method ?? 'GET').toUpperCase();
+      const body = typeof init.body === 'string' ? init.body : init.body instanceof Uint8Array ? new TextDecoder().decode(init.body) : '';
+      this.log.push(`${method} ${url.pathname}${url.searchParams.get('uploadType') ? `?${url.searchParams.get('uploadType')}` : ''}`);
+      const pre = await this.intercept?.(method, url, body);
+      if (pre) return pre;
+      return this.answer(method, url, body, init);
+    }) as typeof fetch;
+  }
+
+  private create(meta: Record<string, unknown>, content?: string): Response {
+    const id = typeof meta.id === 'string' ? meta.id : `gen${this.nextId++}`;
+    if (this.files.has(id)) return err(409, 'conflict', 'A file already exists with the provided ID.');
+    const size = content === undefined ? 0 : new TextEncoder().encode(content).length;
+    if (this.limit !== null && this.usage() + size > this.limit) return err(403, 'storageQuotaExceeded', "The user's Drive storage quota has been exceeded.");
+    const parents = Array.isArray(meta.parents) ? (meta.parents as string[]) : ['root'];
+    if (parents.some((p) => !this.files.has(p))) return err(404, 'notFound', 'File not found: parent.');
+    const f = this.add({
+      id,
+      name: String(meta.name ?? ''),
+      mimeType: String(meta.mimeType ?? 'application/json'),
+      parents,
+      appProperties: { ...((meta.appProperties as Record<string, string>) ?? {}) },
+      description: typeof meta.description === 'string' ? meta.description : undefined,
+      content,
+    });
+    this.afterCreate?.(f);
+    return json(this.view(f));
+  }
+
+  view(f: FakeFile) {
+    return { id: f.id, name: f.name, mimeType: f.mimeType, parents: f.parents, appProperties: f.appProperties, description: f.description, version: String(f.version), size: f.mimeType === FOLDER ? undefined : String(this.size(f)), trashed: f.trashed, ownedByMe: f.ownedByMe, modifiedTime: new Date(0).toISOString() };
+  }
+
+  /** Drive's query language, as far as drive.ts uses it. */
+  private query(q: string): FakeFile[] {
+    const marks = [...q.matchAll(/appProperties has \{ key='([^']*)' and value='([^']*)' \}/g)].map((m) => [m[1], m[2]] as const);
+    return [...this.files.values()].filter((f) => {
+      if (f.id === 'root') return false;
+      if (/trashed=false/.test(q) && f.trashed) return false;
+      if (/'me' in owners/.test(q) && !f.ownedByMe) return false;
+      const mime = /mimeType (=|!=) '([^']*)'/.exec(q);
+      if (mime && (mime[1] === '=') !== (f.mimeType === mime[2])) return false;
+      const name = /name='([^']*)'/.exec(q);
+      if (name && f.name !== name[1]) return false;
+      const parent = /'([^']*)' in parents/.exec(q);
+      if (parent && !f.parents.includes(parent[1])) return false;
+      return marks.every(([k, v]) => f.appProperties[k] === v);
+    });
+  }
+
+  private answer(method: string, url: URL, body: string, init: RequestInit): Response {
+    const p = url.pathname;
+    if (p === '/drive/v3/about') return json({ storageQuota: { ...(this.limit !== null ? { limit: String(this.limit) } : {}), usage: String(this.usage()) } });
+    if (p === '/drive/v3/files/generateIds') return json({ ids: Array.from({ length: Number(url.searchParams.get('count') ?? 1) }, () => `gen${this.nextId++}`) });
+    if (p === '/drive/v3/files' && method === 'GET') return json({ files: this.query(url.searchParams.get('q') ?? '').map((f) => this.view(f)) });
+    if (p === '/drive/v3/files' && method === 'POST') return this.create(JSON.parse(body) as Record<string, unknown>);
+    const one = /^\/drive\/v3\/files\/([^/]+)$/.exec(p);
+    if (one) {
+      const f = this.files.get(decodeURIComponent(one[1]));
+      if (!f) return err(404, 'notFound', `File not found: ${one[1]}.`);
+      if (method === 'GET') return url.searchParams.get('alt') === 'media' ? new Response(f.content ?? '') : json(this.view(f));
+      if (method === 'PATCH') {
+        const ch = JSON.parse(body || '{}') as Partial<FakeFile>;
+        if (typeof ch.trashed === 'boolean') f.trashed = ch.trashed;
+        if (typeof ch.name === 'string') f.name = ch.name;
+        f.version++;
+        return json(this.view(f));
+      }
+      if (method === 'DELETE') return err(400, 'forbiddenInTest', 'DELETE is never sent');
+    }
+    if (p === '/upload/drive/v3/files' && method === 'POST') {
+      const type = url.searchParams.get('uploadType');
+      if (type === 'multipart') {
+        const boundary = /^--([^\r\n]+)\r\n/.exec(body)?.[1] ?? '';
+        const parts = body.split(`--${boundary}`).slice(1, 3);
+        const strip = (s: string) => s.replace(/^\r\nContent-Type:[^\r\n]*\r\n\r\n/, '').replace(/\r\n$/, '');
+        return this.create(JSON.parse(strip(parts[0])) as Record<string, unknown>, strip(parts[1]));
+      }
+      if (type === 'resumable') {
+        const sid = `s${this.nextId++}`;
+        this.sessions.set(sid, { meta: JSON.parse(body) as Record<string, unknown> });
+        return new Response(null, { status: 200, headers: { Location: `https://www.googleapis.com/upload/drive/v3/files?upload_id=${sid}` } });
+      }
+    }
+    if (p === '/upload/drive/v3/files' && method === 'PUT') {
+      const s = this.sessions.get(url.searchParams.get('upload_id') ?? '');
+      if (!s) return err(404, 'notFound', 'session');
+      void init;
+      return this.create(s.meta, body);
+    }
+    return err(400, 'unknownInFake', `${method} ${p}`);
+  }
+}
