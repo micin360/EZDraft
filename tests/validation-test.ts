@@ -70,7 +70,9 @@ function richProject(): Project {
   const e = new SyncEngine();
   e.seed(p);
   const r = e.read(clone(p));
-  eq('valid project unchanged by sync read', stableStringify(r), stableStringify(p));
+  // D-132: the seed writes the level of one list of lines – the stamp of what is read gets it, nothing else differs.
+  const { rev: rRev, ...rRest } = r;
+  eq('valid project unchanged by sync read', [stableStringify(rRest), rRev?.rw], [stableStringify(p), 5]);
   const before = dump(e);
   eq('valid project: pushData writes nothing', updatesDuring(e, () => e.pushData(r)), 0);
   eq('valid project: document unchanged', dump(e), before);
@@ -119,7 +121,9 @@ function richProject(): Project {
   });
   eq('no prototype pollution from "__proto__" key', [Object.getPrototypeOf(p.meta) === Object.prototype, ({} as Record<string, unknown>).x], [true, undefined]);
   eq('meta as a string -> defaults', normalizeProject({ blocks: [], meta: 'abc' }).meta, { title: '', credit: 'Scénář', author: '', source: '', draftDate: '', contact: '' });
-  eq('plotLines with junk entries', p.plotLines, [{ id: 'a', name: 'A', color: '#f00' }]);
+  // D-132: the plot lines are a mirror of the one list of lines – the junk is gone, „A“ is a line of its own.
+  eq('plotLines with junk entries', p.plotLines.filter((x) => x.id === 'a'), [{ id: 'a', name: 'A', color: '#f00', m: 1 }]);
+  eq('plotLines with junk entries: nothing else of them', p.plotLines.length, p.beatBoard.lanes.length);
   eq('noteTags with only junk -> defaults', p.noteTags.length > 0 && p.noteTags.every((t) => typeof t.id === 'string' && t.id.length > 0), true);
   eq('block text object -> empty text (not "[object Object]")', p.blocks[0].text, '');
 }

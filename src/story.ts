@@ -3,7 +3,7 @@
  * act ranges on the timeline, beats per act, moving beats between acts, resizing / adding /
  * removing acts and lanes, structure templates, and where the script's scenes lie on the timeline.
  */
-import { ACT_COLORS, Beat, BeatBoardData, Block, CARD_TYPES, CardType, DEFAULT_CARD_TYPE, hasOwn, LANE_COLORS, PageSize, safeKey, StoryAct, StoryLane, uid } from './types';
+import { ACT_COLORS, AKA_MAX, Beat, BeatBoardData, Block, CARD_TYPES, CardType, DEFAULT_CARD_TYPE, hasOwn, LANE_COLORS, laneOf, PageSize, safeKey, StoryAct, StoryLane, uid } from './types';
 import type { SceneInfo } from './scenes';
 import { sceneEighths } from './schedule';
 import { removeLinksOfBeats } from './links';
@@ -120,10 +120,18 @@ export function addLane(b: BeatBoardData, name = ''): StoryLane {
   return lane;
 }
 
-/** Removes a lane; its beats move to `moveTo` or are deleted (null). */
+/**
+ * Removes a lane; its beats move to `moveTo` or are deleted (null). Its scenes (D-132) go along to `moveTo`:
+ * the lane's id and aliases become the target's aliases (the target keeps its own scene key) – no scene is
+ * rewritten; without a target they keep their line's key and show no line (an undo brings it back).
+ */
 export function removeLane(b: BeatBoardData, laneId: string, moveTo: string | null): void {
   if (b.lanes.length <= 1) return;
+  const gone = b.lanes.find((l) => l.id === laneId);
   b.lanes = b.lanes.filter((l) => l.id !== laneId);
+  const to = moveTo ? b.lanes.find((l) => l.id === moveTo) : undefined;
+  // Only what validation keeps (cleanAka) – an alias over the limit would leave its scenes without a line.
+  if (gone && to) to.aka = [...(to.aka ?? [to.id]), gone.id, ...(gone.aka ?? [])].filter((a, i, all) => all.indexOf(a) === i && a.length <= 200 && safeKey(a)).slice(0, AKA_MAX);
   if (moveTo) for (const beat of b.beats) if (beat.laneId === laneId) beat.laneId = moveTo;
   deleteBeats(
     b,
@@ -176,6 +184,17 @@ export function applySharedBoard(dst: BeatBoardData, src: BeatBoardData): void {
   dst.lanes = src.lanes;
   dst.beats = src.beats;
   dst.canvas = src.canvas;
+}
+
+/**
+ * The line of a card's main scene when it differs from the card's (D-132: never forced – shown, and put
+ * right by one click either way); undefined = the same, no main scene, or a scene without a known line.
+ * Only the main scene counts (`Beat.sceneId`), not the further ones (D-112).
+ */
+export function sceneLineMismatch(b: BeatBoardData, beat: Beat, scenes: readonly { id: string; color?: string }[]): StoryLane | undefined {
+  if (!beat.sceneId) return undefined;
+  const line = laneOf(b.lanes, scenes.find((s) => s.id === beat.sceneId)?.color);
+  return line && line.id !== beat.laneId ? line : undefined;
 }
 
 export function newBeat(b: BeatBoardData, laneId: string, start: number, patch: Partial<Beat> = {}): Beat {

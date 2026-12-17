@@ -265,3 +265,12 @@ body.is-sorting .scene-ins {
 .scene-beat:focus-visible {
   color: inherit;
 }
+/* A card in another line than its scene (D-132): a dashed edge and ≠ – never colour alone. */
+.scene-beat.off-line {
+  border-style: dashed;
+  border-color: var(--warning);
+}
+.scene-beat-off {
+  margin-right: 4px;
+  font-weight: 600;
+}

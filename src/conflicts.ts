@@ -5,7 +5,7 @@
  * record: the later state wins, content comes from whichever side has it. This is what keeps a
  * resolved conflict resolved when an older file or a device that was offline brings it back.
  */
-import { ConflictKind, ConflictPlace, laterState, MergeConflict, normalizeConflicts, Project } from './types';
+import { ConflictKind, ConflictPlace, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
 import { checkImageDataUrl } from './imagedata';
 
 /** cyrb53 – a small, fast 53-bit string hash (public domain). Not cryptographic; ids only. */
@@ -323,7 +323,14 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
     else if (item === 'rev') root = p.revisions as unknown as Record<string, unknown>;
     else if (item === 'budgetCur') return { obj: p.budget as unknown as Record<string, unknown>, key: 'currency' };
     else if (item === 'pageSize') return { obj: p as unknown as Record<string, unknown>, key: 'pageSize' };
-    else root = p as unknown as Record<string, unknown>;
+    else if (item === 'plotLines') {
+      // A record of the old list of plot lines (D-132): that list is only a mirror now – the line it names
+      // (by id or alias) is changed, never the mirror (rebuilt from the lines on the next validation).
+      const segs = segments(place.field);
+      const lane = segs.length === 2 && segs[0].key === 'plotLines' && segs[0].id !== undefined ? laneOf(p.beatBoard.lanes, segs[0].id) : undefined;
+      const key = segs[1]?.key;
+      return lane && (key === 'name' || key === 'color') ? { obj: lane as unknown as Record<string, unknown>, key } : null;
+    } else root = p as unknown as Record<string, unknown>;
   }
   if (!root) return null;
   const segs = segments(place.field);

@@ -25,8 +25,8 @@ export interface BoardEvents {
   addPlotLine(): string;
   /** Inserts a new scene before scene `index` (the scene index from SceneInfo). */
   insert(index: number): void;
-  /** Removes a plot line and clears its colour from the scenes. */
-  removePlotLine(id: string): void;
+  /** Deletes a story line (asks where its cards and scenes go, from `anchor`; D-132). */
+  removePlotLine(id: string, anchor: HTMLElement): void;
   /** Changes the colour of a plot line (the scenes pick it up through their colour id). */
   setPlotLineColor(id: string, color: string): void;
   remove(index: number): void;
@@ -36,6 +36,9 @@ export interface BoardEvents {
 export class Board {
   private legend: HTMLElement;
   private grid: HTMLElement;
+  /** A change of the lines done here, with „Zpět“ (it is a step of the Beat Board's history, D-132). */
+  private notice: HTMLElement;
+  private noticeTimer = 0;
   private scenes: SceneInfo[] = [];
   private plot: PlotLine[] = [];
   /** Cards per row in the current layout; the row-break insert slots depend on it. */
@@ -49,8 +52,10 @@ export class Board {
   constructor(private host: HTMLElement, private ev: BoardEvents) {
     host.innerHTML = `
       <div class="board-legend" aria-label="Dějové linky"></div>
+      <div class="board-notice" role="status" hidden><span></span><button type="button" class="btn small-btn">Zpět</button></div>
       <div class="board-grid"></div>`;
     this.legend = host.querySelector('.board-legend')!;
+    this.notice = host.querySelector('.board-notice')!;
     this.grid = host.querySelector('.board-grid')!;
     // The cards keep one width in every row – a lone card on the last row must not stretch.
     // When the column count changes, the extra "+" slots at the row breaks must be rebuilt.
@@ -134,7 +139,7 @@ export class Board {
       }
       const del = t.closest<HTMLElement>('.legend-del');
       if (del) {
-        if (del.dataset.plot) this.ev.removePlotLine(del.dataset.plot);
+        if (del.dataset.plot && !(del as HTMLButtonElement).disabled) this.ev.removePlotLine(del.dataset.plot, del);
         return;
       }
       if (!t.closest('.legend-add')) return;
@@ -160,6 +165,28 @@ export class Board {
       e.preventDefault();
       this.openMenu(Number(card.dataset.index), e.clientX, e.clientY);
     });
+  }
+
+  /**
+   * A change of the lines made here (D-132): said for screen readers too, with „Zpět“ – the step is in the
+   * Beat Board's history, which ↶ on the Nástěnka (the script's history) doesn't reach. Gone after 8 s.
+   */
+  lineNotice(text: string, undo?: () => void) {
+    clearTimeout(this.noticeTimer);
+    this.notice.querySelector('span')!.textContent = text;
+    const b = this.notice.querySelector('button')!;
+    b.hidden = !undo;
+    b.onclick = () => {
+      this.notice.hidden = true;
+      undo?.();
+    };
+    this.notice.hidden = false;
+    // Never taken away from under the focus (a keyboard user on „Zpět“) – but gone soon after it leaves.
+    const hide = () => {
+      if (this.notice.contains(document.activeElement)) this.noticeTimer = window.setTimeout(hide, 2000);
+      else this.notice.hidden = true;
+    };
+    this.noticeTimer = window.setTimeout(hide, undo ? 8000 : 4000);
   }
 
   private openMenu(index: number, x: number, y: number) {
@@ -326,7 +353,10 @@ export class Board {
         input.setAttribute('aria-label', 'Název dějové linky');
         const del = btn('legend-del', '', `Smazat linku ${p.name || 'bez názvu'}`);
         del.dataset.plot = p.id;
-        del.title = 'Smazat dějovou linku';
+        // The last line stays (a project always has one, as on the Beat Board).
+        del.disabled = plot.length <= 1;
+        del.title = del.disabled ? 'Poslední linku smazat nejde' : 'Smazat dějovou linku';
+        del.setAttribute('aria-haspopup', 'menu');
         const trash = icon('trash');
         // Explicit size: the icon is not inside a .btn, so no global rule sizes it for us.
         trash.setAttribute('width', '16');

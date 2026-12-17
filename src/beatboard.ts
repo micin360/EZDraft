@@ -12,7 +12,8 @@
  * scene in the script", image, discussion), structure templates and undo. Pointer Events throughout,
  * so mouse, pen and touch work the same.
  */
-import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, PageSize, SCENE_LIST_MAX, StoryAct, StoryLane } from './types';
+import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, StoryAct, StoryLane } from './types';
+import { plural } from './workspacestatus';
 import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
 import { SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type SheetSnap } from './canvas';
 import { getSetting, onSetting, setSetting } from './settings';
@@ -48,6 +49,7 @@ import {
   removeAct,
   removeLane,
   resizeAct,
+  sceneLineMismatch,
   scriptTimeline,
   setCardTypes,
   sortBeats,
@@ -63,6 +65,11 @@ export interface BeatBoardEvents {
   toggleSplit(): void;
   /** Inserts a scene for the beat into the script; returns the new scene's id. */
   createScene(beat: Beat): string | null;
+  /**
+   * Gives a scene a line (its key, D-132) – a step of the script's history; returns how to undo it (null =
+   * not done). The Beat Board says it with „Zpět“ (its ↶ is its own history).
+   */
+  sceneLine?(sceneId: string, key: string): (() => void) | null;
 }
 
 export interface BeatBoardContext {
@@ -474,11 +481,25 @@ export class BeatBoard {
   }
 
   /** Short message at the bottom of the Beat Board (no dialog). */
-  private showNotice(text: string) {
+  private showNotice(text: string, undo?: () => void) {
     clearTimeout(this.noticeTimer);
     this.notice.textContent = text;
+    if (undo) {
+      // A step of another history (the script's): undone from here, the ↶ of the Beat Board doesn't reach it.
+      const b = btn('btn small-btn bb-notice-undo', 'Zpět');
+      b.addEventListener('click', () => {
+        this.notice.hidden = true;
+        undo();
+      });
+      this.notice.append(' ', b);
+    }
     this.notice.hidden = false;
-    this.noticeTimer = window.setTimeout(() => (this.notice.hidden = true), 4000);
+    // Never taken away from under the focus – but gone soon after it leaves (G4: never shown for good).
+    const hide = () => {
+      if (this.notice.contains(document.activeElement)) this.noticeTimer = window.setTimeout(hide, 2000);
+      else this.notice.hidden = true;
+    };
+    this.noticeTimer = window.setTimeout(hide, undo ? 8000 : 4000);
   }
 
   // ------------------------------------------------------------------ data helpers
@@ -638,6 +659,38 @@ export class BeatBoard {
     this.phLive.textContent =
       (n === 1 ? `Linka: ${lane.name || 'Linka'}` : `${n} ${n <= 4 ? 'kartičky' : 'kartiček'} v lince ${lane.name || 'Linka'}`) +
       (unfiltered ? ' – filtr linky zrušen, zobrazeny všechny linky.' : '');
+  }
+
+  /**
+   * The card's line differs from its main scene's (D-132): said, never forced – and put right by one click
+   * either way, each one undo step (the card: the Beat Board's; the scene: the script's, with „Zpět“ here).
+   */
+  private lineFixRow(b: Beat): HTMLElement | null {
+    const line = sceneLineMismatch(this.data, b, this.ctx.scenes);
+    const scene = line && this.ctx.scenes.find((s) => s.id === b.sceneId);
+    if (!line || !scene) return null;
+    const own = this.lane(b.laneId);
+    const row = h('div', 'bb-row bb-linefix');
+    row.setAttribute('role', 'note');
+    row.append(h('p', 'small', `Scéna ${scene.label} je v lince „${line.name || 'Linka'}“, kartička v lince „${own?.name || 'Linka'}“.`));
+    if (!this.readOnly) {
+      const acts = h('div', 'bb-actions');
+      const toCard = btn('btn small-btn', `Dát kartičku do linky „${line.name || 'Linka'}“`);
+      toCard.addEventListener('click', () => this.setLane([b.id], line.id));
+      acts.append(toCard);
+      if (own && this.ev.sceneLine) {
+        const toScene = btn('btn small-btn', `Dát scéně linku „${own.name || 'Linka'}“`);
+        toScene.addEventListener('click', () => {
+          const undo = this.ev.sceneLine?.(scene.id, sceneKey(own));
+          if (!undo) return;
+          this.renderInspector();
+          this.showNotice(`Scéna ${scene.label} je teď v lince „${own.name || 'Linka'}“.`, undo);
+        });
+        acts.append(toScene);
+      }
+      row.append(acts);
+    }
+    return row;
   }
 
   /** „Linka ▸“ of a card menu: the lanes, ✓ at the one all the cards are in (#195). */
@@ -2293,6 +2346,8 @@ export class BeatBoard {
     }
     if (sceneBtns.childElementCount) sceneRow.append(sceneBtns);
     parts.push(sceneRow);
+    const fix = this.lineFixRow(b);
+    if (fix) parts.push(fix);
     parts.push(this.moreScenesRow(beatId));
     parts.push(this.charactersRow(b));
     parts.push(this.linksSection(beatId));
@@ -3055,17 +3110,81 @@ export class BeatBoard {
     this.changed();
   }
 
-  /** Where the cards of a deleted lane go (a menu); null = the lane is empty (deleted without asking). */
+  /** The scenes of the script in a line (its id or an alias, D-132). */
+  private sceneCount(id: string): number {
+    const lines = lineMap(this.data.lanes);
+    return this.ctx.scenes.filter((s) => s.color && lines.get(s.color)?.id === id).length;
+  }
+
+  /**
+   * Where the cards and scenes of a deleted line go (a menu, D-132); null = nothing is in the line (deleted
+   * without asking). Moving takes both along (the scenes through the line's aliases); deleting deletes the
+   * cards, the scenes keep their text and show no line. One undo step either way.
+   */
   private laneDeleteItems(id: string): MenuItem[] | null {
     const count = this.data.beats.filter((b) => b.laneId === id).length;
-    if (!count) return null;
+    const scenes = this.sceneCount(id);
+    if (!count && !scenes) return null;
+    const what = [count ? plural(count, 'beat', 'beaty', 'beatů') : '', scenes ? plural(scenes, 'scénu', 'scény', 'scén') : ''].filter(Boolean).join(' a ');
     return [
       ...this.data.lanes
         .filter((x) => x.id !== id)
-        .map((o): MenuItem => ({ label: `Přesunout beaty do „${o.name || 'Linka'}“ a smazat`, action: () => this.dropLane(id, o.id) })),
+        .map((o): MenuItem => ({ label: `Přesunout ${what} do „${o.name || 'Linka'}“ a smazat`, action: () => this.dropLane(id, o.id) })),
       { separator: true, label: '' },
-      { label: `Smazat linku i s ${count} beaty`, danger: true, action: () => this.dropLane(id, null) },
+      {
+        label: count ? `Smazat linku i s ${plural(count, 'beatem', 'beaty', 'beaty')}` : 'Smazat linku',
+        hint: scenes ? 'scény zůstanou bez linky' : undefined,
+        danger: true,
+        action: () => this.dropLane(id, null),
+      },
     ];
+  }
+
+  // ------------------------------------------------------------------ the lines from other views (D-132)
+
+  /**
+   * A change of the story lines from another view (the Nástěnka's legend): one undo step of the Beat Board
+   * (`tag`: repeated within 500 ms = one step, typing a name). False = nothing changed / read-only.
+   */
+  lineEdit(fn: (b: BeatBoardData) => boolean, tag = '', join = false): boolean {
+    if (this.readOnly) return false;
+    // `join`: part of the step still open (typing a name on and on – the caller checked undoMark()).
+    if (!join) this.record(tag);
+    if (!fn(this.data)) return false;
+    this.changed();
+    return true;
+  }
+
+  /** The step ↶ undoes now (identity; undefined = none): what another view's „Zpět“ may undo (G4). */
+  undoMark(): object | undefined {
+    return this.history.top;
+  }
+
+  /**
+   * „Zpět“ of a step made from another view: undone only while it still is the last step – false = another
+   * step came since (nothing undone, never a different change).
+   */
+  undoStep(mark: object | undefined): boolean {
+    if (this.readOnly || !mark || this.history.top !== mark) return false;
+    this.undo();
+    return true;
+  }
+
+  /** A card into a line from another view (the panel of scenes, D-132): the one way, one undo step. */
+  putInLine(beatId: string, laneId: string) {
+    this.setLane([beatId], laneId);
+  }
+
+  /** Where a deleted line's cards and scenes go (null = nothing in it) – the same menu as the Beat Board's. */
+  lineDeleteMenu(id: string): MenuItem[] | null {
+    return this.readOnly || this.data.lanes.length <= 1 ? null : this.laneDeleteItems(id);
+  }
+
+  /** Deletes a line (nothing in it, or after `lineDeleteMenu`); false = refused (the last line, read-only). */
+  deleteLine(id: string, moveTo: string | null = null): boolean {
+    const before = this.data.lanes.length;
+    this.dropLane(id, moveTo);
+    return this.data.lanes.length < before;
   }
 
   /** The menu of a lane's name on the timeline (right click, the menu key; #195). */

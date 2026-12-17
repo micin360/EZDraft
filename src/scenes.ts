@@ -1,4 +1,4 @@
-import { Block, PlotLine, SceneLock } from './types';
+import { Block, lineMap, PlotLine, sceneKey, SceneLock, StoryLane } from './types';
 import { stripInvisible } from './shorttext';
 
 /**
@@ -152,8 +152,18 @@ export function scenePlotLine(s: Pick<SceneInfo, 'color'>, lines: readonly PlotL
   return s.color ? lines.find((l) => l.id === s.color) : undefined;
 }
 
-export function getScenes(blocks: Block[], lock?: SceneLock): SceneInfo[] {
+/**
+ * The scenes of the script. With the project's lines (D-132), a scene's `color` is its line's key as the
+ * views know it (`sceneKey` – the old plot line list's id), also when the heading holds another alias of
+ * the line (a line merged into it); a line that is gone stays as it is (shown as no line).
+ */
+export function getScenes(blocks: Block[], lock?: SceneLock, lanes?: readonly StoryLane[]): SceneInfo[] {
   const labels = sceneLabels(blocks, lock);
+  const lines = lanes ? lineMap(lanes) : null;
+  const lineKeyOf = (c: string | undefined) => {
+    const l = c && lines ? lines.get(c) : undefined;
+    return l ? sceneKey(l) : c;
+  };
   const scenes: SceneInfo[] = [];
   let cur: SceneInfo | null = null;
   for (let i = 0; i < blocks.length; i++) {
@@ -176,7 +186,7 @@ export function getScenes(blocks: Block[], lock?: SceneLock): SceneInfo[] {
         time: h.time,
         characters: [],
         synopsis: stripInvisible(b.synopsis ?? ''),
-        color: b.color,
+        color: lineKeyOf(b.color),
         preview: '',
       };
       scenes.push(cur);

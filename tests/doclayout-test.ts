@@ -152,7 +152,8 @@ for (const [name, src] of [['inline', (() => { const o = new OldEngine(); o.seed
     const e = new SyncEngine(mode);
     Y.applyUpdate(e.doc, Y.encodeStateAsUpdate(src));
     const p = e.read(newProject());
-    eq(`T4 ${name} document, ${mode}: first push writes nothing`, bytesOf(e.doc, () => e.pushData(p)), 0);
+    // D-132: a document of an older app isn't joined without an edit (it stays writable for the older app).
+    eq(`T4 ${name} document, ${mode}: first push writes nothing, the next neither`, [bytesOf(e.doc, () => e.pushData(p)), bytesOf(e.doc, () => e.pushData(e.read(p)))], [0, 0]);
   }
 }
 

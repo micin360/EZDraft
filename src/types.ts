@@ -37,6 +37,11 @@ export interface PlotLine {
   id: string;
   name: string;
   color: string;
+  /**
+   * 1 = an entry of the derived mirror this app writes (D-132). Once the project is one list, only entries
+   * without it (written by an older app, which drops the mark) can bring a line – a stale mirror never does.
+   */
+  m?: 1;
 }
 
 export type PageSize = 'letter' | 'a4';
@@ -105,6 +110,12 @@ export interface StoryLane {
   id: string;
   name: string;
   color: string;
+  /**
+   * Further ids of the same line (#196, D-132): the script's plot line it was joined with (`'a'` …) and
+   * lines merged into it. A scene's line (its heading's `color`) is the id or any alias of a line; the
+   * first alias is what a scene of this line gets written (old ids are never rewritten). Absent = none.
+   */
+  aka?: string[];
 }
 
 export interface Beat {
@@ -541,14 +552,17 @@ export function emptyMeta(): TitleMeta {
 }
 
 export function newProject(blocks?: Block[]): Project {
+  // One list of lines from the start (D-132): the same join as an older project gets.
+  const beatBoard = emptyBoard();
+  beatBoard.lanes = unifyLines(DEFAULT_PLOTLINES, beatBoard.lanes, [], false);
   return {
     format: 'aidraft',
     version: 1,
     meta: emptyMeta(),
-    plotLines: DEFAULT_PLOTLINES.map((p) => ({ ...p })),
+    plotLines: plotMirror(beatBoard.lanes),
     pageSize: 'a4',
     blocks: blocks && blocks.length ? blocks : [{ id: uid(), type: 'scene', text: '' }],
-    beatBoard: emptyBoard(),
+    beatBoard,
     noteTags: DEFAULT_NOTE_TAGS.map((t) => ({ ...t })),
     notes: [],
     revisions: emptyRevisions(),
@@ -815,9 +829,11 @@ export function normalizeBoard(raw: unknown): BeatBoardData {
       color: str(a.color) || ACT_COLORS[i % ACT_COLORS.length],
       length: Math.max(1, num(a.length, 25)),
     }));
-  const lanes: StoryLane[] = (Array.isArray(b.lanes) ? (b.lanes as Partial<StoryLane>[]) : [])
-    .filter((l) => l && typeof l === 'object')
-    .map((l, i) => ({ id: str(l.id) || autoId('lane', i), name: txt(l.name), color: str(l.color) || LANE_COLORS[i % LANE_COLORS.length] }));
+  const lanes: StoryLane[] = cleanAka(
+    (Array.isArray(b.lanes) ? (b.lanes as Partial<StoryLane>[]) : [])
+      .filter((l) => l && typeof l === 'object')
+      .map((l, i) => ({ id: str(l.id) || autoId('lane', i), name: txt(l.name), color: str(l.color) || LANE_COLORS[i % LANE_COLORS.length], aka: l.aka })),
+  );
   const def = emptyBoard();
   if (!acts.length) acts.push(...def.acts);
   if (!lanes.length) lanes.push(...def.lanes);
@@ -845,6 +861,127 @@ export function normalizeBoard(raw: unknown): BeatBoardData {
   const cv = normalizeCanvasView(v.canvas);
   if (cv) view.canvas = cv;
   return { acts, lanes, beats, canvas: normalizeCanvas(b.canvas, beats), view };
+}
+
+// ------------------------------------------------------------------ one list of story lines (#196, D-132)
+
+/** The level from which a project's story lines are one list (`rev.rw` / the shared `f/rw`, D-132). */
+export const LINES_LEVEL = 5;
+/** At most this many aliases a line keeps, each at most this long. */
+export const AKA_MAX = 64;
+const AKA_LEN = 200;
+
+/**
+ * A line's aliases, validated (also from collaborators): strings 1…200 long, safe as keys, never the id
+ * of a line and never an alias an earlier line already has (so every id / alias names one line only –
+ * the line's own id wins); at most 16. The line's own id only as the first alias – it keeps the line's
+ * scene key when lines merged into it bring theirs. None = no `aka` at all (a board without aliases stays).
+ */
+function cleanAka(lanes: (Omit<StoryLane, 'aka'> & { aka?: unknown })[]): StoryLane[] {
+  const ids = new Set(lanes.map((l) => l.id));
+  const taken = new Set<string>();
+  return lanes.map(({ aka, ...lane }) => {
+    const out: string[] = [];
+    if (Array.isArray(aka))
+      for (const a of aka as unknown[]) {
+        if (out.length >= AKA_MAX) break;
+        if (typeof a !== 'string' || !a || a.length > AKA_LEN || !safeKey(a) || taken.has(a)) continue;
+        if (ids.has(a) && !(a === lane.id && !out.length)) continue;
+        taken.add(a);
+        out.push(a);
+      }
+    return out.length ? { ...lane, aka: out } : lane;
+  });
+}
+
+/** A line's name for pairing the two old lists: NFC, trimmed, one space, lower case; '' = never paired. */
+export const lineKey = (name: string): string => name.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase();
+
+/** What a scene of this line gets written as its line (`Block.color`): the first alias, else the id. */
+export const sceneKey = (l: StoryLane): string => l.aka?.[0] ?? l.id;
+
+/** Every id / alias -> its line (ids first, so after validation each names one line). */
+export function lineMap(lanes: readonly StoryLane[]): Map<string, StoryLane> {
+  const m = new Map<string, StoryLane>();
+  for (const l of lanes) if (!m.has(l.id)) m.set(l.id, l);
+  for (const l of lanes) for (const a of l.aka ?? []) if (!m.has(a)) m.set(a, l);
+  return m;
+}
+
+/** The line a scene's `color` (or a beat's `laneId`) names, by id or alias; undefined = none. */
+export const laneOf = (lanes: readonly StoryLane[], key: string | undefined): StoryLane | undefined =>
+  key ? lineMap(lanes).get(key) : undefined;
+
+/**
+ * The old list of plot lines, derived (D-132): written for older apps, which show it read-only. Never
+ * read as the truth once the project is one list – the lines are `beatBoard.lanes`.
+ */
+export const plotMirror = (lanes: readonly StoryLane[]): PlotLine[] => lanes.map((l) => ({ id: sceneKey(l), name: l.name, color: l.color, m: 1 }));
+
+/**
+ * Joins the script's plot lines into the Beat Board's lines (#196, D-132) – the same on every device and
+ * a no-op on its own result. A plot line that already is a line (its id is a line's id or alias) is left;
+ * another one is paired with the first free line of the same name (by `lineKey`, 1 : 1 in order, empty
+ * names never) and becomes its alias – the line keeps its name and colour; an unpaired one becomes a new
+ * line with its own id (order: the board's lines, then these). Nothing is deleted, no id is rewritten.
+ * Once joined (`migrated`), the plot lines are only a mirror: an entry no line has is taken over only when a
+ * scene uses it and an older app wrote it (no mark `m`), so a stale mirror never brings a deleted line back.
+ * Pairing is linear (a map by name), also for a huge list from a collaborator.
+ */
+export function unifyLines(plotLines: readonly PlotLine[], lanes: readonly StoryLane[], blocks: readonly Block[], migrated: boolean): StoryLane[] {
+  const owner = lineMap(lanes);
+  const used = migrated ? new Set(blocks.filter((b) => b.type === 'scene' && b.color).map((b) => b.color!)) : null;
+  const seen = new Set<string>();
+  const pending: PlotLine[] = [];
+  for (const pl of plotLines) {
+    if (seen.has(pl.id)) continue;
+    seen.add(pl.id);
+    if (owner.has(pl.id)) continue;
+    if (used && (pl.m === 1 || !used.has(pl.id))) continue;
+    if (!safeKey(pl.id) || pl.id.length > AKA_LEN) continue;
+    pending.push(pl);
+  }
+  const out: StoryLane[] = lanes.map((l) => (l.aka ? { ...l, aka: [...l.aka] } : { ...l }));
+  if (!pending.length) return out;
+  const plotIds = new Set(plotLines.map((x) => x.id));
+  /** Free lines by name, in order; each taken once (the queue's head moves on). */
+  const free = new Map<string, StoryLane[]>();
+  for (const l of out) {
+    if (l.aka?.length || plotIds.has(l.id)) continue;
+    const k = lineKey(l.name);
+    if (!k) continue;
+    const q = free.get(k);
+    if (q) q.push(l);
+    else free.set(k, [l]);
+  }
+  const added: StoryLane[] = [];
+  for (const pl of pending) {
+    const k = lineKey(pl.name);
+    const lane = k ? free.get(k)?.shift() : undefined;
+    if (lane) {
+      lane.aka = [pl.id];
+    } else added.push({ id: pl.id, name: pl.name, color: pl.color || LANE_COLORS[(out.length + added.length) % LANE_COLORS.length] });
+  }
+  return [...out, ...added];
+}
+
+/**
+ * The two lists as an older app had them, by the board they were joined into (D-132) – kept in memory only,
+ * so prints this device stored before the update (`synced:` / `wrote:`, F6b) can still be compared: the
+ * update itself is never a reason for a conflict copy. Only while the lines are as joined (`after`).
+ */
+const linesBefore = new WeakMap<BeatBoardData, { plotLines: PlotLine[]; lanes: StoryLane[]; after: string }>();
+
+/** The lists before the join of a board read from an older app's data; undefined = none or changed since. */
+export function linesBeforeJoin(b: BeatBoardData): { plotLines: PlotLine[]; lanes: StoryLane[] } | undefined {
+  const r = linesBefore.get(b);
+  return r && r.after === JSON.stringify(b.lanes) ? r : undefined;
+}
+
+/** The board's lines were joined from an older app's two lists just now (D-132): something changed. */
+export function linesJoined(b: BeatBoardData): boolean {
+  const r = linesBeforeJoin(b);
+  return !!r && JSON.stringify(r.lanes) !== JSON.stringify(b.lanes);
 }
 
 /** Keys that must never become own properties of a plain object (prototype pollution). */
@@ -1127,8 +1264,12 @@ export function normalizeRev(r: NonNullable<Project['rev']>): NonNullable<Projec
   return out;
 }
 
-/** Validates and fills in a project loaded from JSON. */
-export function normalizeProject(raw: unknown): Project {
+/**
+ * Validates and fills in a project loaded from JSON. The story lines are joined into one list (D-132) –
+ * as a project of an older app (its plot lines are lines) unless `linesMigrated` (a shared document's
+ * `f/rw`) or the stamp's write level says the project already is one list. The stamp is never changed.
+ */
+export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean } = {}): Project {
   const p = raw as Partial<Project> | null;
   if (!p || typeof p !== 'object' || !Array.isArray(p.blocks)) {
     throw new Error('Soubor není platný projekt AIDraft.');
@@ -1147,25 +1288,32 @@ export function normalizeProject(raw: unknown): Project {
   });
   const plotLines = (Array.isArray(p.plotLines) ? (p.plotLines as unknown[]) : [])
     .filter(isObj)
-    .map((x) => ({ id: str(x.id), name: txt(x.name), color: str(x.color) }))
+    .map((x): PlotLine => ({ id: str(x.id), name: txt(x.name), color: str(x.color), ...(x.m === 1 ? { m: 1 as const } : {}) }))
     .filter((x) => x.id);
   const noteTags = (Array.isArray(p.noteTags) ? (p.noteTags as unknown[]) : [])
     .filter(isObj)
     .map((t, i) => ({ id: str(t.id) || autoId('tag', i), name: txt(t.name), color: str(t.color) || '#9a9ca8' }));
+  const beatBoard = normalizeBoard(p.beatBoard);
+  const rev = p.rev && typeof p.rev === 'object' ? normalizeRev(p.rev) : undefined;
+  const migrated = opts.linesMigrated ?? (rev?.rw ?? 1) >= LINES_LEVEL;
+  const lines = plotLines.length ? plotLines : DEFAULT_PLOTLINES.map((x) => ({ ...x }));
+  const lanesBefore = beatBoard.lanes;
+  beatBoard.lanes = unifyLines(lines, lanesBefore, blocks, migrated);
+  if (!migrated) linesBefore.set(beatBoard, { plotLines: lines, lanes: lanesBefore, after: JSON.stringify(beatBoard.lanes) });
   return {
     format: 'aidraft',
     version: 1,
     meta: normalizeMeta(p.meta),
-    plotLines: plotLines.length ? plotLines : DEFAULT_PLOTLINES.map((x) => ({ ...x })),
+    plotLines: plotMirror(beatBoard.lanes),
     pageSize: p.pageSize === 'letter' ? 'letter' : 'a4',
     blocks: blocks.length ? blocks : [{ id: autoId('block', 0), type: 'scene', text: '' }],
-    beatBoard: normalizeBoard(p.beatBoard),
+    beatBoard,
     noteTags: noteTags.length ? noteTags : DEFAULT_NOTE_TAGS.map((t) => ({ ...t })),
     notes: normalizeNotes(p.notes),
     revisions: normalizeRevisions(p.revisions),
     sceneLock: normalizeLock(p.sceneLock),
     ...(p.share && typeof p.share === 'object' && p.share.pid ? { share: { pid: str(p.share.pid), owner: str(p.share.owner) } } : {}),
-    ...(p.rev && typeof p.rev === 'object' ? { rev: normalizeRev(p.rev) } : {}),
+    ...(rev ? { rev } : {}),
     bible: normalizeBible(p.bible),
     schedule: normalizeSchedule(p.schedule),
     budget: normalizeBudget(p.budget),

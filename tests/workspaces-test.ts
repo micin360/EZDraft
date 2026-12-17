@@ -353,7 +353,9 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   // the panel of scenes' menu write the scene's line as one step of the script's history.
   eq('main.ts: unhandled Ctrl+Z / Y run the toolbar’s undo / redo', /undoKey\(e, keyContext\(document[^\n]*layoutOf\(state\.view, state\.split\)\);\n\s*if \(step\) \{\n\s*e\.preventDefault\(\);\n\s*actions\[step\]\(\);/.test(main), true);
   eq('main.ts: the scene’s plot line (chips, panel menu) is an undo step', (main.match(/editor\.setMeta\(id, \{ color \}, 'step'\)/g) ?? []).length, 2);
-  eq('main.ts: a deleted plot line is forgotten by the script’s history', /editor\.forgetColor\(id\);/.test(main), true);
+  // D-132 (D1): a deleted line's scenes keep their line's key (shown without a line) – nothing in the
+  // script is rewritten, so the Beat Board's one undo step brings the line back to them too.
+  eq('main.ts: deleting a line never rewrites the scenes’ line', [/setMeta\(b\.id, \{ color: '' \}\)/.test(main), /forgetColor/.test(main), /beatBoard\.deleteLine\(lane\.id\)/.test(main)], [false, false, true]);
 
   eq('main.ts takes View from the registry', /import \{[^}]*\btype View\b[^}]*\} from '\.\/workspaces'/.test(main) && !/^type View =/m.test(main), true);
   const show = main.slice(main.indexOf('function showView('), main.indexOf('function setSplit('));

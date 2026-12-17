@@ -22,6 +22,10 @@ export interface Notice {
 /** Stays until closed: conflicts to look at, a file to download, a backup to decide about, or an app to update. */
 export const sticky = (n: Notice) => n.conflicts > 0 || !!n.download || !!n.backup || !!n.stay || !!n.update;
 
+/** An older app's project whose story lines were joined into one list (D-132), until it is saved. */
+export const LINES_JOINED_MSG =
+  'Dějové linky scénáře a Beat Boardu jsou teď jeden seznam (linky se stejným názvem se spojily, barvu mají z Beat Boardu). Starší verze EZDraftu projekt po uložení otevřou jen ke čtení – aktualizujte EZDraft i na ostatních zařízeních.';
+
 /** Where the app's versions are published ("Jak aktualizovat", #127). */
 export const UPDATE_URL = 'https://github.com/micin360/EZDraft/releases';
 
