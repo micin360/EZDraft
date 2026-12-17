@@ -6,9 +6,9 @@ import './offline-setup';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 import { FakeDrive } from './fakes/drive';
 const { setCurrentAccount, db } = await import('../src/local/db');
-const { scaleDriveTimeouts, listDriveProjects, createVersionFile, DriveTimeout } = await import('../src/cloud/drive');
-const { addVersion, driveCopy, readVersion, setDriveCopy } = await import('../src/local/versions');
-const { deliverVersion, VERSIONS_LIMIT_BYTES, reserveOf, versionId, versionFileName } = await import('../src/cloud/driveversions');
+const { scaleDriveTimeouts, listDriveProjects, createVersionFile, DriveTimeout, readVersionFile, versionFileMeta, DriveVersionTooLarge, DriveVersionNotText } = await import('../src/cloud/drive');
+const { addVersion, driveCopy, driveCopiesOf, listVersions, nameVersion, readVersion, retryDriveCopy, retryNamedCopies, setDriveCopy } = await import('../src/local/versions');
+const { deliverVersion, VERSIONS_LIMIT_BYTES, reserveOf, versionId, versionFileName, drivePrunePlan, nameMark, DRIVE_PRUNE_MAX, cleanDriveVersion, driveListing, forgetListing, readDriveVersion, trashDriveVersion } = await import('../src/cloud/driveversions');
 const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
 const { connectivity } = await import('../src/local/connectivity');
 
@@ -56,6 +56,29 @@ async function keep(text: string, o: { kind?: 'named' | 'auto'; name?: string; o
   return item as unknown as { kind: 'drive-version'; key: string; payload: string; uid: string; timestamp: number; attempts: number };
 }
 const on = { enabled: () => true };
+type Item = { kind: 'drive-version'; key: string; payload: string; uid: string; timestamp: number; attempts: number };
+/** The outbox as the app gives it to versions.ts: the guard written in one transaction, the item caught. */
+const catcher = () => {
+  const items: Item[] = [];
+  return {
+    items,
+    to: (proj = 'drive:P1') => ({
+      enqueue: async (key: string, write: () => Promise<boolean>) => {
+        let ok = false;
+        await db.transaction('rw', db.docs, async () => (ok = await write()));
+        if (ok) items.push({ kind: 'drive-version', key, payload: proj, uid: 'u1', timestamp: Date.now(), attempts: 0 });
+        return ok;
+      },
+    }),
+  };
+};
+/** Renames a version as the dialog does; the item it queued (or null). */
+async function rename(key: string, name: string): Promise<Item | null> {
+  const seen = (await listVersions('u1', 'drive:P1')).find((v) => v.key === key)!.updatedAt;
+  const c = catcher();
+  await nameVersion(key, seen, name, 'u1', Date.now(), c.to());
+  return c.items[0] ?? null;
+}
 const outcome = (p: Promise<unknown>) => p.then((v) => v, (e: unknown) => (e instanceof NotReady ? 'notReady' : e instanceof Error ? `error:${e.constructor.name}` : 'error'));
 
 async function main() {
@@ -369,6 +392,488 @@ async function main() {
     eq('… with room for it: sent', await deliverVersion(rv2, on), 'sent');
     drive.limit = null;
     drive.otherUsage = 0;
+  }
+
+  // ---- reading a version file from Drive (part 2): never past the cap, SHA-256 of the raw bytes, UTF-8 only
+  {
+    fresh();
+    await db.docs.clear();
+    const it = await keep('stáhnout');
+    await deliverVersion(it, on);
+    const f = drive.marked({ aidraftVer: 'v' })[0];
+    drive.chunk = 1000;
+    const got = await readVersionFile(f.id, 10 * 1024 * 1024);
+    eq('read back: the same text, its SHA-256 the mark\'s and Drive\'s', [got.text === f.content, got.sha256 === f.appProperties.sha, got.sha256 === (await versionFileMeta(f.id))?.sha256Checksum], [true, true, true]);
+    const size = new TextEncoder().encode(f.content!).length;
+    eq('past the cap: refused (DriveVersionTooLarge)', await readVersionFile(f.id, size - 1).then(() => 'read', (e: unknown) => (e instanceof DriveVersionTooLarge ? 'too large' : String(e))), 'too large');
+    eq('… exactly the cap: read', (await readVersionFile(f.id, size)).text === f.content, true);
+    drive.intercept = (m, u) => (u.searchParams.get('alt') === 'media' ? new Response(new Uint8Array([0x7b, 0xff, 0xfe, 0x7d])) : undefined);
+    eq('not UTF-8: refused', await readVersionFile(f.id, 1000).then(() => 'read', (e: unknown) => (e instanceof DriveVersionNotText ? 'not text' : String(e))), 'not text');
+    drive.intercept = null;
+    eq('an ID that is not Drive\'s: never asked', [await versionFileMeta('../x?alt=media'), await readVersionFile('a/b', 10).then(() => 'read', (e: unknown) => (e instanceof DriveVersionNotText ? 'refused' : String(e)))], [undefined, 'refused']);
+    eq('metadata read again: owner, trash, type, created, checksum', await versionFileMeta(f.id).then((m) => m && [m.ownedByMe, m.trashed, m.mimeType, typeof m.createdTime, /^[0-9a-f]{64}$/.test(m.sha256Checksum ?? '')]), [true, false, 'application/json', 'string', true]);
+    eq('a file gone: undefined', await versionFileMeta('nonexistent'), undefined);
+    drive.chunk = 64 * 1024;
+  }
+
+  // ---- part 2: names on Drive (2A, 8A) – a new file's marks, a rename through the outbox, files moved or gone
+  {
+    fresh();
+    await db.docs.clear();
+    const long = 'Ž'.repeat(100); // 200 bytes
+    const it = await keep('jména', { name: long });
+    await deliverVersion(it, on);
+    const f = drive.marked({ aidraftVer: 'v' })[0];
+    const bytes = (s: string) => new TextEncoder().encode(s).length;
+    eq('a named file: its name and pages/scenes/words marked, the name clipped to fit 124 bytes', [f.appProperties.nm === 'Ž'.repeat(60), f.appProperties.st, bytes('nm') + bytes(f.appProperties.nm) <= 124], [true, '1/1/1', true]);
+    eq('nameMark keeps whole characters', [nameMark('ab'), nameMark('😀'.repeat(40)).length, bytes(nameMark('😀'.repeat(40)))], ['ab', 60, 120]);
+    // Renamed on the device: the item goes through the outbox, the file gets the name
+    const r1 = await rename(it.key, 'Druhý draft');
+    eq('renamed: queued, the copy still sent', [r1?.key, (await driveCopy(it.key))?.state], [it.key, 'sent']);
+    const v0 = f.version;
+    eq('delivered: its file renamed (name, mark, description), its content untouched', [await deliverVersion(r1!, on), /– Druhý draft\.aidraft\.json$/.test(f.name), f.appProperties.nm, f.appProperties.kind, /Druhý draft/.test(f.description ?? ''), f.version > v0, f.parents.length], ['renamed', true, 'Druhý draft', 'named', true, true, 1]);
+    eq('… the copy knows the name its file has', (await driveCopy(it.key))?.sentName, 'Druhý draft');
+    const n = drive.log.length;
+    eq('… the same item again (another of the same rename): nothing asked of Drive', [await deliverVersion(r1!, on), drive.log.length - n], ['gone', 0]);
+    // Offline: the rename waits in the outbox (an error = tried again), then goes
+    const r2 = await rename(it.key, 'Třetí');
+    drive.intercept = () => {
+      throw new TypeError('Failed to fetch');
+    };
+    eq('offline: an error (tried again), the name waits', [await outcome(deliverVersion(r2!, on)), f.appProperties.nm], ['error:TypeError', 'Druhý draft']);
+    drive.intercept = null;
+    eq('… online: renamed', [await deliverVersion(r2!, on), f.appProperties.nm], ['renamed', 'Třetí']);
+    // An automatic version sent, then named: kind and name on Drive
+    const au = await keep('auto', { kind: 'auto', name: '', at: Date.now() - 3 * 24 * 3600_000 });
+    await deliverVersion(au, on);
+    const fa = drive.marked({ aidraftVer: 'v', vid: versionId(au.key) })[0];
+    eq('an automatic file: kind auto, no name mark', [fa.appProperties.kind, 'nm' in fa.appProperties], ['auto', false]);
+    eq('… named later: the same file named (never a second one)', [await deliverVersion((await rename(au.key, 'Ponechaná'))!, on), fa.appProperties.kind, fa.appProperties.nm, drive.marked({ aidraftVer: 'v', vid: versionId(au.key) }).length], ['renamed', 'named', 'Ponechaná', 1]);
+    // Moved out of the versions folder by the user: read only – never renamed
+    fa.parents = ['root'];
+    const nm = fa.name;
+    eq('a file moved out of the versions folder: not renamed (read only)', [await deliverVersion((await rename(au.key, 'Jinde'))!, on), fa.name, fa.appProperties.nm], ['sent', nm, 'Ponechaná']);
+    // In the Drive trash (pruned elsewhere) with this very content: taken back and renamed (decision 1)
+    f.trashed = true;
+    eq('its file in the Drive trash, the same content: back from the trash, renamed, no second file', [await deliverVersion((await rename(it.key, 'Čtvrtá'))!, on), f.trashed, f.appProperties.nm, drive.marked({ aidraftVer: 'v', vid: versionId(it.key) }, true).length, (await driveCopy(it.key))?.fileId === f.id], ['restored', false, 'Čtvrtá', 1, true]);
+    // In the trash with other content (changed there): never taken back – sent anew as a new file
+    f.trashed = true;
+    f.content = f.content!.replace('jména', 'jinak');
+    const r5 = await deliverVersion((await rename(it.key, 'Pátá'))!, on);
+    const fresh5 = drive.marked({ aidraftVer: 'v', vid: versionId(it.key) });
+    eq('in the trash with other content: left there, the version sent anew (a new file with its name)', [r5, f.trashed, fresh5.length, fresh5[0]?.id !== f.id, fresh5[0]?.appProperties.nm, (await driveCopy(it.key))?.fileId === fresh5[0]?.id], ['sent', true, 1, true, 'Pátá', true]);
+    // Deleted on Drive for good: sent anew
+    const it2b = await keep('smazaná');
+    await deliverVersion(it2b, on);
+    drive.files.delete((await driveCopy(it2b.key))!.fileId!);
+    eq('deleted on Drive: sent anew', [await deliverVersion((await rename(it2b.key, 'Znovu'))!, on), drive.marked({ aidraftVer: 'v', vid: versionId(it2b.key) }).length], ['sent', 1]);
+    // Someone else's file under the kept file ID: never touched
+    const it3 = await keep('cizí');
+    await deliverVersion(it3, on);
+    const f3 = drive.marked({ aidraftVer: 'v', vid: versionId(it3.key) })[0];
+    f3.appProperties.vid = 'jiná-verze';
+    eq('a file that is not this version\'s any more: never renamed (the version sent anew)', [await deliverVersion((await rename(it3.key, 'X'))!, on), f3.appProperties.nm, (await driveCopy(it3.key))?.fileId !== f3.id], ['sent', 'Verze', true]);
+    // Turned off: a rename stays on the device
+    const it4 = await keep('vypnuto');
+    await deliverVersion(it4, on);
+    eq('Drive versions off: a rename is not sent', [await deliverVersion((await rename(it4.key, 'Y'))!, { enabled: () => false }), drive.marked({ aidraftVer: 'v', vid: versionId(it4.key) })[0].appProperties.nm], ['gone', 'Verze']);
+    // Found from an earlier attempt and named meanwhile: the found file gets the name
+    const it5 = await keep('nalezená', { name: 'Stará' });
+    await deliverVersion(it5, on);
+    await setDriveCopy(it5.key, { state: 'pending', fileId: undefined });
+    const seen = (await listVersions('u1', 'drive:P1')).find((v) => v.key === it5.key)!.updatedAt;
+    await nameVersion(it5.key, seen, 'Nová', 'u1');
+    eq('found again (an earlier attempt\'s file) after a rename: that file named', [await deliverVersion(it5, on), drive.marked({ aidraftVer: 'v', vid: versionId(it5.key) }).map((x) => x.appProperties.nm)], ['found', ['Nová']]);
+  }
+
+  // ---- part 2: why a copy stays on the device; asking again; once a run for named ones (7A)
+  {
+    fresh();
+    await db.docs.clear();
+    const why = async (it: Item) => (await driveCopy(it.key))?.why;
+    const off = await keep('off');
+    await deliverVersion(off, { enabled: () => false });
+    drive.files.get('P1')!.ownedByMe = false;
+    const host = await keep('host');
+    await deliverVersion(host, on);
+    drive.files.get('P1')!.ownedByMe = true;
+    const mi = await keep('mi');
+    for (const k of await db.docs.where('key').startsWith('vimg:').primaryKeys()) await db.docs.delete(k);
+    await deliverVersion(mi, on);
+    eq('why: turned off, not the own project, an image missing', [await why(off), await why(host), await why(mi)], ['off', 'not-own', 'missing-image']);
+    drive.limit = 1;
+    const fu = await keep('full', { extra: { bible: {} } });
+    eq('why: a full Drive', [await deliverVersion(fu, on), await why(fu)], ['full', 'full']);
+    drive.limit = null;
+    // Asked again by the user: queued (pending, why gone); one queued or sent: not again
+    const c = catcher();
+    eq('retry: queued, pending, why gone', [await retryDriveCopy(fu.key, 'u1', c.to()), (await driveCopy(fu.key))?.state, (await driveCopy(fu.key))?.why, c.items.length], [true, 'pending', undefined, 1]);
+    eq('… sent then', await deliverVersion(c.items[0], on), 'sent');
+    eq('a sent one: never asked again', await retryDriveCopy(fu.key, 'u1', c.to()), false);
+    eq('another account\'s: never', await retryDriveCopy(off.key, 'u2', c.to()), false);
+    // Once a run: named ones kept for a full Drive or the limit go again; others (turned off, auto) not
+    await setDriveCopy(host.key, { state: 'limit', why: 'limit' });
+    const au = await keep('auto', { kind: 'auto', name: '' });
+    await setDriveCopy(au.key, { state: 'full', why: 'full' });
+    const c2 = catcher();
+    eq('once a run: the named ones kept for full/limit queued again', [await retryNamedCopies('u1', () => c2.to()), c2.items.map((i) => i.key)], [1, [host.key]]);
+    eq('… nobody signed in: none', await retryNamedCopies(null, () => c2.to()), 0);
+    eq('the dialog\'s copies: this account\'s of this project', [...(await driveCopiesOf('u1', 'drive:P1')).keys()].length, 5);
+  }
+
+  // ---- part 2: pruning on Drive (1A) – 3 newest, one a day for 30 days, one a week for 6 months; room for the new one
+  {
+    const D = 24 * 3600_000;
+    const T = Date.UTC(2026, 5, 15, 12);
+    const plan = (ages: number[], used = 0, need = 0) => drivePrunePlan(ages.map((a, i) => ({ id: `f${i}`, at: T - a, size: 1 })), used, need, T);
+    eq('plan: the 3 newest stay (even of one day)', plan([1, 2, 3].map((h) => h * 3600_000)), []);
+    eq('plan: a 4th of the same day goes', plan([1, 2, 3, 4].map((h) => h * 3600_000)), ['f3']);
+    eq('plan: then one a day (the newest of it)', plan([1e3, 2e3, 3e3, 2 * D, 2 * D + 3600_000, 3 * D]), ['f4']);
+    eq('plan: after 30 days one a week, after 6 months none', plan([1e3, 2e3, 3e3, 40 * D, 40 * D + 3600_000, 200 * D]), ['f5', 'f4']);
+    const five = [{ id: 'a', at: T - 1, size: 10 }, { id: 'b', at: T - 2, size: 10 }, { id: 'c', at: T - 3, size: 10 }, { id: 'd', at: T - 5 * D, size: 50 }, { id: 'e', at: T - 9 * D, size: 50 }];
+    eq('plan: over the limit the oldest kept go (never the 3 newest)', drivePrunePlan(five, 130, 30, T, true, 120), ['e']);
+    eq('plan: … until it fits', drivePrunePlan(five, 170, 30, T, true, 120), ['e', 'd']);
+    eq('plan: never the newest 3 when nothing else is there', drivePrunePlan([{ id: 'a', at: T - 1, size: 100 }, { id: 'b', at: T - 2, size: 100 }, { id: 'c', at: T - 3, size: 100 }], 300, 30, T, true, 120), []);
+    eq('plan: room only when it then fits (else nothing trashed for it)', drivePrunePlan(five, 250, 30, T, true, 120), []);
+    eq('plan: no room on the Drive: nothing trashed for room', drivePrunePlan(five, 130, 30, T, false, 120), []);
+    eq('plan: room needing more files than a run may trash: nothing for room', drivePrunePlan(five, 170, 30, T, true, 120, 1), []);
+    eq('plan: exactly at the limit fits (nothing for room)', drivePrunePlan(five, 90, 30, T, true, 120), []);
+    // Boundaries: days in UTC, 30 days, weeks Monday–Sunday (UTC), 6 months
+    const B = Date.UTC(2026, 5, 10); // a midnight 5 days before T
+    const at = (list: number[]) => drivePrunePlan(list.map((t, i) => ({ id: `x${i}`, at: t, size: 1 })), 0, 0, T);
+    eq('plan: 23:59:59.999 and the next 00:00 UTC are two days (both kept)', at([T - 1e3, T - 2e3, T - 3e3, B - 1, B]), []);
+    eq('plan: 30 days less 1 ms is daily, the day after in the weekly part', at([T - 1e3, T - 2e3, T - 3e3, T - (30 * D - 1), T - (31 * D), T - (32 * D)]), ['x5']);
+    eq('plan: a Sunday and the next Monday (36 and 35 days) are two weeks (both kept)', at([T - 1e3, T - 2e3, T - 3e3, T - 35 * D, T - 36 * D]), []);
+    eq('plan: 6 months less an hour kept, an hour past it goes', at([T - 1e3, T - 2e3, T - 3e3, T - (183 * D - 3600_000), T - (183 * D + 3600_000)]), ['x4']);
+
+    fresh();
+    await db.docs.clear();
+    const folder = drive.add({ id: 'VF', name: 'Film', mimeType: 'application/vnd.google-apps.folder', parents: ['aidraft'], appProperties: { aidraftVer: 'folder', of: 'P1' } });
+    let n = 0;
+    const auto = (age: number, more: Partial<{ kind: string; parents: string[]; ownedByMe: boolean; vid: string; reportedSize: string }> = {}) =>
+      drive.add({
+        id: `A${n}`,
+        name: `a${n}`,
+        parents: more.parents ?? [folder.id],
+        appProperties: { aidraftVer: 'v', of: 'P1', vid: more.vid ?? `t${n++}-x`, kind: more.kind ?? 'auto', at: String(T - age) },
+        content: '{}',
+        ownedByMe: more.ownedByMe ?? true,
+        ...(more.reportedSize ? { reportedSize: more.reportedSize } : {}),
+      }).id;
+    const h1 = auto(3600_000);
+    const h2 = auto(2 * 3600_000);
+    const h3 = auto(3 * 3600_000);
+    const h4 = auto(4 * 3600_000); // a 4th of the day: goes
+    const d2 = auto(2 * D);
+    const d2b = auto(2 * D + 3600_000); // goes
+    const w = auto(40 * D);
+    const wb = auto(40 * D + 3600_000); // goes
+    const old = auto(200 * D); // goes
+    const named = auto(300 * D, { kind: 'named' }); // never
+    const outside = auto(250 * D, { parents: ['root'] }); // moved out: never
+    const theirs = auto(260 * D, { ownedByMe: false }); // not the account's: never
+    // Named on this device (its Drive file still says auto, the rename not sent yet): never
+    const kept = await keep('named here', { name: 'Ponechaná' });
+    const protectedId = auto(210 * D, { vid: versionId(kept.key) });
+    const it = await keep('nová', { kind: 'auto', name: '', at: T });
+    eq('delivered with pruning: sent', await deliverVersion(it, { ...on, now: () => T }), 'sent');
+    const trashed = (id: string) => drive.files.get(id)!.trashed;
+    eq('pruned into the trash: the 4th of the day, the older of a day, of a week, past 6 months', [h4, d2b, wb, old].map(trashed), [true, true, true, true]);
+    eq('kept: the newest, one a day, one a week', [h1, h2, h3, d2, w].map(trashed), [false, false, false, false, false]);
+    eq('never: a named file, one moved out, another owner\'s, one named on this device', [named, outside, theirs, protectedId].map(trashed), [false, false, false, false]);
+    eq('nothing deleted (trash only)', drive.log.some((l) => l.startsWith('DELETE')), false);
+
+    // At most DRIVE_PRUNE_MAX a delivery
+    fresh();
+    await db.docs.clear();
+    drive.add({ id: 'VF', name: 'Film', mimeType: 'application/vnd.google-apps.folder', parents: ['aidraft'], appProperties: { aidraftVer: 'folder', of: 'P1' } });
+    const many = Array.from({ length: 15 }, (_, i) => auto((200 + i) * D));
+    await deliverVersion(await keep('n', { kind: 'auto', name: '', at: T }), { ...on, now: () => T });
+    eq(`at most ${DRIVE_PRUNE_MAX} a delivery (the oldest first)`, [many.filter(trashed).length, trashed(many[14]), trashed(many[0])], [DRIVE_PRUNE_MAX, true, false]);
+
+    // Changed since listed (another window): left; named in the moment it was trashed: back from the trash
+    fresh();
+    await db.docs.clear();
+    drive.add({ id: 'VF', name: 'Film', mimeType: 'application/vnd.google-apps.folder', parents: ['aidraft'], appProperties: { aidraftVer: 'folder', of: 'P1' } });
+    auto(1e3); // the newest ones always stay
+    auto(2e3);
+    auto(3e3);
+    const ch = auto(300 * D);
+    const race = auto(301 * D);
+    let listed = false;
+    drive.intercept = (m, u, body) => {
+      if (m === 'GET' && u.pathname === '/drive/v3/files') listed = true;
+      if (listed && m === 'GET' && u.pathname === `/drive/v3/files/${ch}` && !u.searchParams.get('alt')) drive.files.get(ch)!.version++;
+      if (m === 'PATCH' && u.pathname === `/drive/v3/files/${race}` && /"trashed":true/.test(body)) drive.files.get(race)!.appProperties.kind = 'named';
+      return undefined;
+    };
+    await deliverVersion(await keep('r', { kind: 'auto', name: '', at: T }), { ...on, now: () => T });
+    drive.intercept = null;
+    eq('changed since listed: left; named in the moment: back from the trash', [trashed(ch), trashed(race), drive.files.get(race)!.appProperties.kind], [false, false, 'named']);
+
+    // Room for the new one: the oldest kept automatic one goes; only named ones there: the limit
+    fresh();
+    await db.docs.clear();
+    drive.add({ id: 'VF', name: 'Film', mimeType: 'application/vnd.google-apps.folder', parents: ['aidraft'], appProperties: { aidraftVer: 'folder', of: 'P1' } });
+    const r1 = auto(1e3);
+    const r2 = auto(2e3);
+    const r3 = auto(3e3);
+    const bigOld = auto(5 * D, { reportedSize: String(VERSIONS_LIMIT_BYTES - 100) });
+    const it2 = await keep('místo', { name: 'Pojmenovaná' });
+    eq('over the limit: the oldest automatic one (not the 3 newest) to the trash, the version sent', [await deliverVersion(it2, { ...on, now: () => T }), trashed(bigOld), [r1, r2, r3].map(trashed)], ['sent', true, [false, false, false]]);
+    drive.add({ id: 'bigNamed', name: 'n', parents: ['VF'], appProperties: { aidraftVer: 'v', of: 'P1', vid: 'zz-z', kind: 'named', at: String(T) }, content: '{}', reportedSize: String(VERSIONS_LIMIT_BYTES) });
+    const it3 = await keep('limit');
+    eq('only named ones fill it: kept on the device (limit, why limit), nothing named trashed', [await deliverVersion(it3, { ...on, now: () => T }), (await driveCopy(it3.key))?.why, trashed('bigNamed')], ['limit', 'limit', false]);
+
+    // Room that would not help (named ones fill it, one kept automatic one too small): nothing trashed for it
+    fresh();
+    await db.docs.clear();
+    drive.add({ id: 'VF', name: 'Film', mimeType: 'application/vnd.google-apps.folder', parents: ['aidraft'], appProperties: { aidraftVer: 'folder', of: 'P1' } });
+    [1e3, 2e3, 3e3].forEach((a) => auto(a));
+    const small = auto(5 * D, { reportedSize: '10' });
+    drive.add({ id: 'named195', name: 'n', parents: ['VF'], appProperties: { aidraftVer: 'v', of: 'P1', vid: 'zz-z', kind: 'named', at: String(T) }, content: '{}', reportedSize: String(VERSIONS_LIMIT_BYTES - 50) });
+    const it4 = await keep('nevejde');
+    eq('the trash would not make room: kept on the device (limit), the automatic one stays', [await deliverVersion(it4, { ...on, now: () => T }), trashed(small)], ['limit', false]);
+    // A full Drive: the trash frees no quota – nothing trashed for room
+    drive.files.delete('named195');
+    const bigAuto = auto(6 * D, { reportedSize: String(VERSIONS_LIMIT_BYTES - 100) });
+    drive.limit = 15 * 1024 ** 3;
+    drive.otherUsage = drive.limit - reserveOf(drive.limit);
+    const it5 = await keep('plný');
+    // (over the project's limit too: that is said first)
+    eq('a full Drive: kept on the device, nothing trashed for room', [await deliverVersion(it5, { ...on, now: () => T }), trashed(bigAuto)], ['limit', false]);
+    drive.limit = null;
+    drive.otherUsage = 0;
+    // Exactly at the limit: sent
+    drive.files.delete(bigAuto);
+    const it6 = await keep('přesně');
+    const need6 = new TextEncoder().encode(JSON.stringify(JSON.parse((await readVersion(it6.key, 'u1'))!.content))).length;
+    const usedNow = drive.marked({ aidraftVer: 'v' }).reduce((n, f) => n + Number(drive.view(f).size), 0);
+    drive.files.get(small)!.reportedSize = String(Number(drive.files.get(small)!.reportedSize) + VERSIONS_LIMIT_BYTES - usedNow - need6);
+    eq('the project\'s versions exactly at 200 MB with it: sent', [await deliverVersion(it6, { ...on, now: () => T }), trashed(small)], ['sent', false]);
+
+    // The device's storage failing while checking "named here": never pruned
+    fresh();
+    await db.docs.clear();
+    drive.add({ id: 'VF', name: 'Film', mimeType: 'application/vnd.google-apps.folder', parents: ['aidraft'], appProperties: { aidraftVer: 'folder', of: 'P1' } });
+    [1e3, 2e3, 3e3].forEach((a) => auto(a));
+    const unsure = auto(300 * D);
+    const docs = db.docs as unknown as { get: (k: unknown) => Promise<unknown> };
+    const get = docs.get.bind(db.docs);
+    docs.get = async (k: unknown) => {
+      if (typeof k === 'string' && k.startsWith('vinf:ver:u1:t')) throw new Error('UnknownError');
+      return get(k);
+    };
+    await deliverVersion(await keep('chyba', { kind: 'auto', name: '', at: T }), { ...on, now: () => T });
+    docs.get = get;
+    eq('the device not readable: never pruned (may be named here)', trashed(unsure), false);
+    // A damaged description here (may be a named one): never pruned
+    await db.docs.put({ key: `vinf:ver:u1:${drive.files.get(unsure)!.appProperties.vid}`, info: { nonsense: true }, updatedAt: 1 });
+    await deliverVersion(await keep('chyba2', { kind: 'auto', name: '', at: T + D }), { ...on, now: () => T + D });
+    eq('a damaged description here: never pruned', trashed(unsure), false);
+
+    // The device's clock a year ahead: pruning goes by Drive's clock (nothing more goes)
+    fresh();
+    await db.docs.clear();
+    drive.add({ id: 'VF', name: 'Film', mimeType: 'application/vnd.google-apps.folder', parents: ['aidraft'], appProperties: { aidraftVer: 'folder', of: 'P1' } });
+    const R = Date.now();
+    const real = (age: number) => {
+      const id = auto(0);
+      drive.files.get(id)!.appProperties.at = String(R - age);
+      return id;
+    };
+    const recent = [real(1e3), real(2e3), real(3e3), real(2 * D), real(40 * D)];
+    const ahead = auto(0);
+    drive.files.get(ahead)!.appProperties.at = String(R + 400 * D); // kept by a device whose clock ran ahead
+    await deliverVersion(await keep('hodiny', { kind: 'auto', name: '', at: R }), { ...on, now: () => R + 365 * D });
+    eq('a clock a year ahead: nothing pruned that the right clock keeps', recent.map(trashed), [false, false, false, false, false]);
+    eq('a time ahead of Drive\'s clock: never pruned, never one of the newest', trashed(ahead), false);
+
+    // Named in another window, or shared, between listing and trashing: never trashed
+    fresh();
+    await db.docs.clear();
+    drive.add({ id: 'VF', name: 'Film', mimeType: 'application/vnd.google-apps.folder', parents: ['aidraft'], appProperties: { aidraftVer: 'folder', of: 'P1' } });
+    [1e3, 2e3, 3e3].forEach((a) => auto(a));
+    const namedThen = auto(300 * D);
+    const sharedThen = auto(301 * D);
+    const vinfNamed = { proj: 'drive:P1', title: 'Film', name: 'Jinde', kind: 'named', reason: 'manual', at: 1, size: 1, fp: '', owner: 'u1', imgs: [], pages: 1, scenes: 1, words: 1 };
+    // The older one is checked first: in that moment it is shared and the other one named here
+    let namedNow = false;
+    drive.intercept = (m, u) => {
+      if (m === 'GET' && u.pathname === `/drive/v3/files/${sharedThen}`) {
+        drive.files.get(sharedThen)!.shared = true;
+        namedNow = true;
+      }
+      return undefined;
+    };
+    const vidNamed = drive.files.get(namedThen)!.appProperties.vid;
+    const docs2 = db.docs as unknown as { get: (k: unknown) => Promise<unknown> };
+    const get2 = docs2.get.bind(db.docs);
+    docs2.get = async (k: unknown) => (k === `vinf:ver:u1:${vidNamed}` && namedNow ? { key: k, info: vinfNamed, updatedAt: 1 } : get2(k));
+    await deliverVersion(await keep('mezitím', { kind: 'auto', name: '', at: T }), { ...on, now: () => T });
+    docs2.get = get2;
+    drive.intercept = null;
+    eq('named here or shared right before trashing: never trashed', [trashed(namedThen), trashed(sharedThen)], [false, false]);
+
+    // The account changes while pruning: stopped, nothing trashed under the other account
+    fresh();
+    await db.docs.clear();
+    drive.add({ id: 'VF', name: 'Film', mimeType: 'application/vnd.google-apps.folder', parents: ['aidraft'], appProperties: { aidraftVer: 'folder', of: 'P1' } });
+    [1e3, 2e3, 3e3].forEach((a) => auto(a));
+    const sw = auto(300 * D);
+    drive.intercept = (m, u) => {
+      if (m === 'GET' && u.pathname === `/drive/v3/files/${sw}`) setCurrentAccount('u2');
+      return undefined;
+    };
+    eq('the account changed while pruning: NotReady, nothing trashed', [await outcome(deliverVersion(await keep('účet', { kind: 'auto', name: '', at: T }), { ...on, now: () => T })), trashed(sw)], ['notReady', false]);
+    drive.intercept = null;
+    setCurrentAccount('u1');
+  }
+
+  // ---- part 2: the dialog's view of Drive – checked items, the listing kept a minute, reading checked, the trash
+  {
+    fresh();
+    await db.docs.clear();
+    forgetListing();
+    const a = await keep('seznam', { name: 'Na Disku' });
+    await deliverVersion(a, on);
+    const f = drive.marked({ aidraftVer: 'v' })[0];
+    const folder = f.parents[0];
+    const T = Date.now();
+    const base = { id: 'X1', name: 'x', size: '10', parents: [folder], appProperties: { aidraftVer: 'v', of: 'P1', vid: 'ab-cd', kind: 'auto', at: String(T - 1000) } };
+    const clean = (more: Record<string, unknown> = {}, ap: Record<string, string | undefined> = {}) =>
+      cleanDriveVersion({ ...base, ...more, appProperties: { ...base.appProperties, ...ap } as Record<string, string> } as never, 'P1', [folder], T);
+    eq('a checked item', clean({}, { nm: 'Jméno\u202E', st: '1/2/3' }), { fileId: 'X1', vid: 'ab-cd', name: 'Jméno', kind: 'auto', at: T - 1000, size: 10, stats: { pages: 1, scenes: 2, words: 3 }, inFolder: true });
+    eq('refused: another project\'s, not a version, a bad ID, a bad vid, a time ahead, no time', [clean({}, { of: 'P2' }), clean({}, { aidraftVer: 'folder' }), clean({ id: 'a/b' }), clean({}, { vid: '../x' }), clean({}, { at: String(T + 3 * 24 * 3600_000) }), clean({}, { at: 'x' })], [null, null, null, null, null, null]);
+    eq('an unknown kind is named; bad stats none; a bad size 0; elsewhere = not in the folder', [clean({}, { kind: 'x' })?.kind, clean({}, { st: '1/2' })?.stats, clean({ size: '-5' })?.size, clean({ parents: ['root'] })?.inFolder], ['named', null, 0, false]);
+    const l1 = await driveListing('P1');
+    eq('the listing: the project\'s version, the bytes used', [l1.files.map((x) => [x.fileId, x.name, x.inFolder]), l1.used], [[[f.id, 'Na Disku', true]], Number(drive.view(f).size)]);
+    const n = drive.log.length;
+    await driveListing('P1');
+    eq('… kept a minute (nothing asked again)', drive.log.length - n, 0);
+    await deliverVersion(await keep('další'), on);
+    eq('… a version sent: listed again', (await driveListing('P1')).files.length, 2);
+    // Another account signs in while the listing loads: its answer is never this one's
+    forgetListing();
+    drive.intercept = (m, u) => {
+      if (u.pathname === '/drive/v3/files') setCurrentAccount('u2');
+      return undefined;
+    };
+    eq('the account changed while listing: refused', await outcome(driveListing('P1')), 'notReady');
+    drive.intercept = null;
+    setCurrentAccount('u1');
+    // Reading: checked against the mark and Drive's checksum
+    const item = (await driveListing('P1', true)).files.find((x) => x.fileId === f.id)!;
+    const r = await readDriveVersion(item, 'P1');
+    eq('read from Drive: verified', typeof r === 'object' && [r.verified, r.text === f.content], [true, true]);
+    f.content = f.content!.replace('seznam', 'změněno');
+    const r2 = await readDriveVersion(item, 'P1');
+    eq('changed on Drive: not verified (only „as it is“)', typeof r2 === 'object' && r2.verified, false);
+    f.reportedSize = String(VERSIONS_LIMIT_BYTES + 1);
+    let media = 0;
+    drive.intercept = (m, u) => {
+      if (u.searchParams.get('alt') === 'media') media++;
+      return undefined;
+    };
+    eq('over 200 MB: never downloaded', [await readDriveVersion(item, 'P1'), media], ['Verze na Google Disku je větší než 200 MB – nestahuje se.', 0]);
+    drive.intercept = null;
+    f.reportedSize = undefined;
+    f.appProperties.vid = 'jina-verze';
+    eq('no longer this version: refused', await readDriveVersion(item, 'P1'), 'Soubor na Google Disku už není touto verzí – nic se nestalo.');
+    f.appProperties.vid = item.vid;
+    // The trash: only the account's own file in the versions folder
+    f.parents = ['root'];
+    eq('moved out of the folder: never trashed', [await trashDriveVersion(item, 'P1'), f.trashed], ['Soubor je mimo složku verzí – na Disku ho aplikace nemění.', false]);
+    f.parents = [folder];
+    f.ownedByMe = false;
+    eq('not the account\'s: never trashed', [typeof (await trashDriveVersion(item, 'P1')), f.trashed], ['string', false]);
+    f.ownedByMe = true;
+    eq('trashed (never deleted)', [await trashDriveVersion(item, 'P1'), f.trashed, drive.files.has(f.id)], [null, true, true]);
+    eq('… gone from the listing', (await driveListing('P1')).files.some((x) => x.fileId === f.id), false);
+    eq('in the trash: reading refused', await readDriveVersion(item, 'P1'), 'Verze na Google Disku už není (je v koši nebo smazaná).');
+  }
+
+  // ---- after G4: shared items never used (8B), Drive's own checksum required (5A), names caught up (2A),
+  // a copy gone from Drive sent anew (4A), a rename while the version is being sent, rows of part 1
+  {
+    fresh();
+    await db.docs.clear();
+    forgetListing();
+    const a = await keep('sdílení');
+    await deliverVersion(a, on);
+    const root = drive.folders({ aidraftVer: 'root' })[0];
+    const folder = drive.folders({ aidraftVer: 'folder' })[0];
+    // The versions folder shared (with someone, or handed over): a new one of the account's own
+    folder.shared = true;
+    const b = await keep('nová složka');
+    // Its kept ID is the shared folder's: refused once (a new ID kept), then a new folder
+    eq('the kept folder ID is a shared folder\'s: refused once', String(await outcome(deliverVersion(b, on))).startsWith('error'), true);
+    await deliverVersion(b, on);
+    const fb = drive.marked({ aidraftVer: 'v', vid: versionId(b.key) })[0];
+    eq('a shared versions folder: never used, the version in a new folder', [fb.parents[0] !== folder.id, drive.folders({ aidraftVer: 'folder' }).filter((x) => !x.shared).length], [true, 1]);
+    folder.shared = false;
+    root.shared = true;
+    drive.files.delete(drive.folders({ aidraftVer: 'folder' }).find((x) => x.id !== folder.id)?.id ?? '');
+    for (const x of drive.folders({ aidraftVer: 'folder' })) x.shared = true;
+    const c = await keep('nový kořen');
+    await outcome(deliverVersion(c, on));
+    await outcome(deliverVersion(c, on));
+    await deliverVersion(c, on);
+    const fc = drive.marked({ aidraftVer: 'v', vid: versionId(c.key) })[0];
+    eq('a shared root and folder: never used', [!!drive.files.get(fc.parents[0])!.shared, !!drive.files.get(drive.files.get(fc.parents[0])!.parents[0])!.shared], [false, false]);
+    // A shared version file: never found as the version's, never listed, renamed, trashed or read
+    const fa = drive.marked({ aidraftVer: 'v', vid: versionId(a.key) })[0];
+    fa.shared = true;
+    forgetListing();
+    eq('a shared version file: not listed', (await driveListing('P1')).files.some((x) => x.fileId === fa.id), false);
+    const itemA = { fileId: fa.id, vid: versionId(a.key), name: '', kind: 'named' as const, at: 1, size: 1, stats: null, inFolder: true };
+    eq('… never read or trashed', [await readDriveVersion(itemA, 'P1'), await trashDriveVersion(itemA, 'P1'), fa.trashed], ['Soubor na Google Disku je sdílený s někým dalším – aplikace ho jako verzi nepoužije.', 'Soubor na Google Disku je sdílený s někým dalším – aplikace ho jako verzi nepoužije.', false]);
+    eq('… never renamed (the version sent anew, its own file)', [await deliverVersion((await rename(a.key, 'Sdílená'))!, on), fa.appProperties.nm, drive.marked({ aidraftVer: 'v', vid: versionId(a.key) }).some((x) => x.id !== fa.id && !x.shared)], ['sent', 'Verze', true]);
+
+    // No checksum from Drive: never verified (only "as it is")
+    const d = await keep('bez otisku');
+    await deliverVersion(d, on);
+    const fd = drive.marked({ aidraftVer: 'v', vid: versionId(d.key) })[0];
+    fd.noChecksum = true;
+    const rd = await readDriveVersion({ fileId: fd.id, vid: versionId(d.key), name: '', kind: 'named', at: 1, size: 1, stats: null, inFolder: true }, 'P1');
+    eq('no SHA-256 from Drive: not verified', typeof rd === 'object' && rd.verified, false);
+
+    // Names caught up once a run: a copy sent before names went to Drive (part 1's row), still auto there
+    fresh();
+    await db.docs.clear();
+    const old = await keep('část 1', { kind: 'auto', name: '' });
+    await deliverVersion(old, on);
+    const fo = drive.marked({ aidraftVer: 'v' })[0];
+    const seen = (await listVersions('u1', 'drive:P1'))[0].updatedAt;
+    await nameVersion(old.key, seen, 'Pojmenovaná dřív', 'u1'); // named then without names going to Drive
+    await db.docs.put({ key: `vdrv:${old.key}`, info: { state: 'sent', proj: 'drive:P1', owner: 'u1', kind: 'auto', at: 1, day: '', fp: '', fileId: fo.id }, updatedAt: 1 });
+    const cu = catcher();
+    eq('once a run: a named version whose file is still auto there queued', [await retryNamedCopies('u1', () => cu.to()), cu.items.map((i) => i.key)], [1, [old.key]]);
+    eq('… delivered: its file named on Drive', [await deliverVersion(cu.items[0], on), fo.appProperties.kind, fo.appProperties.nm], ['renamed', 'named', 'Pojmenovaná dřív']);
+    const cu2 = catcher();
+    eq('… the next run: nothing (caught up)', await retryNamedCopies('u1', () => cu2.to()), 0);
+
+    // A copy gone from Drive (the dialog's listing says so): sent anew on asking
+    fo.trashed = true;
+    const cg = catcher();
+    eq('sent, still there: not asked again', await retryDriveCopy(old.key, 'u1', cg.to()), false);
+    eq('sent, gone from Drive: queued anew (pending, no old file or ID)', [await retryDriveCopy(old.key, 'u1', cg.to(), Date.now(), true), await driveCopy(old.key).then((x) => x && [x.state, x.fileId, x.id])], [true, ['pending', undefined, undefined]]);
+    eq('… delivered: a new file', [await deliverVersion(cg.items[0], on), drive.marked({ aidraftVer: 'v' }).length], ['sent', 1]);
+
+    // Renamed while it is being sent: the delivery sends the old name, the next item the new one
+    fresh();
+    await db.docs.clear();
+    const rv = await keep('souběh', { name: 'Před' });
+    let next: Item | null = null;
+    drive.intercept = (m, u) => {
+      if (m === 'POST' && u.pathname.startsWith('/upload/') && !next) void rename(rv.key, 'Po').then((i) => (next = i));
+      return undefined;
+    };
+    eq('renamed while being sent: sent with the name it read', await deliverVersion(rv, on), 'sent');
+    drive.intercept = null;
+    await new Promise((r) => setTimeout(r, 50));
+    const fr = drive.marked({ aidraftVer: 'v' })[0];
+    eq('… the rename\'s own item then renames the file', [next !== null, await deliverVersion(next!, on), fr.appProperties.nm], [true, 'renamed', 'Po']);
   }
 
   // ---- large content: the resumable upload

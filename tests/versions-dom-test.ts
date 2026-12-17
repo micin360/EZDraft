@@ -14,7 +14,7 @@ Object.assign(globalThis, { indexedDB: globalThis.indexedDB ?? fake.indexedDB, I
 // happy-dom has no showModal on dialogs in every version: a plain open flag is enough here.
 const proto = (globalThis as unknown as { HTMLDialogElement: { prototype: HTMLDialogElement } }).HTMLDialogElement.prototype;
 if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
-const { VersionsDialog, summaryText, versionLabel } = await import('../src/versionsview');
+const { VersionsDialog, summaryText, versionLabel, WHY } = await import('../src/versionsview');
 const { addVersion, deleteVersion, listVersions, nameVersion, readVersion } = await import('../src/local/versions');
 const { db } = await import('../src/local/db');
 
@@ -46,13 +46,42 @@ let prompts: (string | null)[] = [];
 let gate: Promise<void> | null = null;
 let confirms: boolean[] = [];
 let confirmText = '';
-/** Versions said to have a copy on Google Drive. */
-const onDriveKeys = new Set<string>();
+// The Drive part (#184): the project shown, its copies, its listing on Drive (or why not), reads of it.
+type Item = import('../src/cloud/driveversions').DriveVersionItem;
+type Listing = import('../src/cloud/driveversions').DriveListing;
+type Copy = import('../src/local/versions').DriveCopy;
+let projNow = PROJ;
+let copies = new Map<string, Copy>();
+let listing: Listing | string = { files: [], used: 0 };
+let listGate: Promise<void> | null = null;
+let driveRead: { text: string; verified: boolean } | string = 'nic';
+let online = true;
+const trashed: string[] = [];
+const retried: string[] = [];
+const removed: (string | undefined)[] = [];
 const jumped: string[] = [];
 const restored: { title: string; content: string }[] = [];
 const dlg = new VersionsDialog({
-  proj: () => PROJ,
+  proj: () => projNow,
   list: (proj) => listVersions(null, proj),
+  title: () => 'Film',
+  driveApplies: (proj) => proj.startsWith('drive:'),
+  copies: async () => copies,
+  driveList: async () => {
+    const l = listing;
+    if (listGate) await listGate;
+    return l;
+  },
+  readDrive: async () => driveRead,
+  trashDrive: async (f) => {
+    trashed.push(f.fileId);
+    return null;
+  },
+  retry: async (v, gone) => {
+    retried.push(gone ? `gone:${v.key}` : v.key);
+    return true;
+  },
+  online: () => online,
   blocks: () => current as never,
   saveNamed: (name) => addVersion({ proj: PROJ, title: 'Film', name, kind: 'named', reason: 'manual', content: json(current), stats, owner: null }),
   importFile: async () => '',
@@ -65,8 +94,10 @@ const dlg = new VersionsDialog({
     return null;
   },
   rename: (v, name) => nameVersion(v.key, v.updatedAt, name, null),
-  remove: (v) => deleteVersion(v.key, v.updatedAt, null),
-  onDrive: async (v) => onDriveKeys.has(v.key),
+  remove: (v, drive) => {
+    removed.push(drive?.fileId);
+    return deleteVersion(v.key, v.updatedAt, null);
+  },
   goTo: (id) => jumped.push(id),
   prompt: async () => prompts.shift() ?? null,
   confirm: async (m) => {
@@ -186,17 +217,153 @@ await settle(30);
 eq('not confirmed: kept', $$('.ver-item').length, 2);
 eq('the confirmation names the version', confirmText.includes('Jinde'), true);
 eq('… no Drive copy: nothing said about Drive', confirmText.includes('Google Disku'), false);
-onDriveKeys.add((await listVersions(null, PROJ)).find((v) => v.name.includes('Jinde'))?.key ?? '');
-$$('.ver-item').find((b) => b.textContent?.includes('Jinde'))!.click();
-confirms = [false];
-btn('Smazat…')!.click();
-await settle(30);
-eq('a version sent to Drive: the confirmation says its copy there stays', confirmText.includes('Její kopie na Google Disku (složka „AIDraft – verze projektů“) zůstane.'), true);
 $$('.ver-item').find((b) => b.textContent?.includes('Jinde'))!.click();
 confirms = [true];
 btn('Smazat…')!.click();
 await settle(30);
-eq('confirmed: deleted', [$$('.ver-item').length, status()], [1, 'Verze je smazaná.']);
+eq('confirmed: deleted', [$$('.ver-item').length, status(), removed], [1, 'Verze je smazaná v tomto zařízení.', [undefined]]);
+eq('a project not on the account\'s Drive: no places said, no room shown', [$$('.ver-src').length, ($('.ver-quota') as HTMLElement).hidden], [0, true]);
+
+// ---- a project on the account's Drive (#184 part 2): one list with where each version is
+{
+  const DP = 'drive:P1';
+  projNow = DP;
+  await db.docs.clear();
+  const T = Date.now();
+  const add = async (name: string, at: number, kind: 'named' | 'auto' = 'named') => {
+    const r = await addVersion({ proj: DP, title: 'Film', name, kind, reason: 'manual', content: json(kind === 'auto' ? current : older), stats, owner: null }, at);
+    return r.kind === 'added' ? r.key : '';
+  };
+  const kBoth = await add('Na obou', T - 5000);
+  const kWait = await add('Čeká', T - 4000);
+  const kFull = await add('Plný Disk', T - 3000);
+  const kAuto = await add('', T - 2000, 'auto');
+  const kGone = await add('Smazaná na Disku', T - 1000);
+  const copy = (state: Copy['state'], more: Partial<Copy> = {}): Copy => ({ state, proj: DP, owner: 'u1', kind: 'named', at: T, day: '', fp: '', ...more });
+  copies = new Map([
+    [kBoth, copy('sent', { fileId: 'F1' })],
+    [kWait, copy('pending')],
+    [kFull, copy('full', { why: 'full' })],
+    [kAuto, copy('local', { kind: 'auto', why: 'not-own' })],
+    [kGone, copy('sent', { fileId: 'GONE' })],
+  ]);
+  const vid = (k: string) => k.slice(k.lastIndexOf(':') + 1);
+  const file = (fileId: string, v: string, name: string, at: number, inFolder = true): Item => ({ fileId, vid: v, name, kind: 'named', at, size: 2048, stats: { pages: 3, scenes: 4, words: 500 }, inFolder });
+  listing = { files: [file('F1', vid(kBoth), 'Na obou', T - 5000), file('F2', 'aa-bb', 'Jen tam', T - 500), file('F3', 'cc-dd', 'Přesunutá', T - 100, false)], used: 30 * 1024 * 1024 };
+  // The listing loads after the device's versions are shown
+  let openList!: () => void;
+  listGate = new Promise<void>((r) => (openList = r));
+  await dlg.open();
+  await settle(10);
+  eq('while Drive loads: the device\'s versions shown, the loading said', [$$('.ver-item').length, $('.ver-load')?.textContent], [5, 'Načítám verze z Google Disku…']);
+  openList();
+  listGate = null;
+  await settle(30);
+  const label = (name: string) => $$('.ver-item').find((b) => b.querySelector('.ver-name')?.textContent === name)?.querySelector('.ver-src')?.textContent;
+  eq('places: both, waiting, only here! (named, full), only here (auto), only on Drive', [label('Na obou'), label('Čeká'), label('Plný Disk'), label('Automatická verze'), label('Jen tam'), label('Přesunutá')], ['Zařízení i Disk', 'Čeká na odeslání', 'Jen v zařízení!', 'Jen v zařízení', 'Jen na Disku', 'Jen na Disku']);
+  eq('… a named one sent but gone from Drive: only here!', label('Smazaná na Disku'), 'Jen v zařízení!');
+  eq('one list, newest first (Drive-only ones among them)', $$('.ver-name').map((n) => n.textContent), ['Přesunutá', 'Jen tam', 'Smazaná na Disku', 'Automatická verze', 'Plný Disk', 'Čeká', 'Na obou']);
+  eq('the room on Drive', [$('.ver-line')?.textContent, ($('.ver-quota') as HTMLElement).hidden, !!$('.ver-quota .ver-warn'), ($('.ver-bar span') as HTMLElement).style.width], ['Verze na Disku: 30,0 MB z 200 MB', false, false, '15%']);
+  // Why it stays here, and asking again
+  $$('.ver-item').find((b) => b.textContent?.includes('Plný Disk'))!.click();
+  await settle();
+  eq('why it stays on the device', $('.ver-source')?.textContent?.includes(WHY.full), true);
+  btn('Zkusit znovu odeslat')!.click();
+  await settle(30);
+  eq('asked again', [retried, status()], [[kFull], 'Verze se znovu odešle na Google Disk.']);
+  $$('.ver-item').find((b) => b.textContent?.includes('Automatická verze'))!.click();
+  await settle();
+  eq('not the account\'s project: why, never asked again', [$('.ver-source')?.textContent?.includes(WHY['not-own']), !!btn('Zkusit znovu odeslat')], [true, false]);
+  $$('.ver-item').find((b) => b.textContent?.includes('Smazaná na Disku'))!.click();
+  await settle();
+  eq('sent but gone from Drive: said', $('.ver-source')?.textContent?.includes(WHY['drive-gone']), true);
+  btn('Zkusit znovu odeslat')!.click();
+  await settle(30);
+  eq('… sent anew on asking', retried[1], `gone:${kGone}`);
+  // A version only on Drive: read from there, checked
+  $$('.ver-item').find((b) => b.textContent?.includes('Jen tam'))!.click();
+  await settle();
+  eq('only on Drive: its actions (trash, never deleted)', $$('.ver-actions button').map((b) => b.textContent), ['Porovnat s aktuálním', 'Obnovit jako nový projekt', 'Stáhnout', 'Přesunout do koše…']);
+  driveRead = { text: json(older), verified: false };
+  btn('Porovnat s aktuálním')!.click();
+  await settle(30);
+  eq('not what was sent: never compared, only „as it is“ offered with a warning', [$$('.ver-scene').length, !!$('.ver-asis'), !!btn('Stáhnout tak, jak je')], [0, true, true]);
+  btn('Obnovit jako nový projekt')!.click();
+  await settle(30);
+  eq('… nor restored', restored.length, 1);
+  driveRead = { text: json(older), verified: true };
+  btn('Porovnat s aktuálním')!.click();
+  await settle(30);
+  eq('checked: compared', status(), 'Od této verze: změněno 1, smazáno 1 · scén se změnou: 2.');
+  online = false;
+  btn('Porovnat s aktuálním')!.click();
+  await settle(30);
+  eq('offline: said', status(), 'Verze je jen na Google Disku – připojte se k internetu.');
+  online = true;
+  driveRead = 'Verze na Google Disku už není (je v koši nebo smazaná).';
+  btn('Porovnat s aktuálním')!.click();
+  await settle(30);
+  eq('gone meanwhile: said', status(), 'Verze na Google Disku už není (je v koši nebo smazaná).');
+  driveRead = { text: json(older), verified: true };
+  btn('Obnovit jako nový projekt')!.click();
+  await settle(30);
+  eq('restored from Drive: as a new project with the project\'s name (never saved on the device)', [restored.length, restored[1]?.title, restored[1]?.content === json(older), dlg.el.open], [2, 'Film', true, false]);
+  await dlg.open();
+  await settle(30);
+  $$('.ver-item').find((b) => b.textContent?.includes('Jen tam'))!.click();
+  confirms = [true];
+  btn('Přesunout do koše…')!.click();
+  await settle(30);
+  eq('to the Drive trash: confirmed, done, said', [trashed, status()], [['F2'], 'Verze je v koši na Google Disku.']);
+  $$('.ver-item').find((b) => b.textContent?.includes('Přesunutá'))!.click();
+  await settle();
+  eq('moved out of the versions folder: read only (no trash)', [$('.ver-source')?.textContent?.includes('jen ke čtení'), !!btn('Přesunout do koše…')], [true, false]);
+  // Deleting a version with a copy on Drive: where (on the device only preselected; the copy only online)
+  $$('.ver-item').find((b) => b.textContent?.includes('Na obou'))!.click();
+  btn('Smazat…')!.click();
+  await settle(10);
+  const radios = () => $$('.ver-choose input[type="radio"]') as HTMLInputElement[];
+  eq('the choice: on the device only (chosen), the copy too', [radios().map((r) => [r.value, r.checked, r.disabled]), !!$('.ver-choose')], [[['device', true, false], ['both', false, false]], true]);
+  btn('Zrušit')!.click();
+  await settle(30);
+  eq('cancelled: nothing deleted, the choice gone', [removed.length, !!$('.ver-choose')], [1, false]);
+  online = false;
+  btn('Smazat…')!.click();
+  await settle(10);
+  eq('offline: the copy on Drive cannot be chosen', radios().map((r) => r.disabled), [false, true]);
+  btn('Zrušit')!.click();
+  await settle(30);
+  online = true;
+  btn('Smazat…')!.click();
+  await settle(10);
+  radios()[1].checked = true;
+  btn('Smazat')!.click();
+  await settle(50);
+  eq('the copy too: its Drive file given to the host, deleted, said', [removed[1], status()], ['F1', 'Verze je smazaná v zařízení a její kopie je v koši na Google Disku.']);
+  // Not read now: the device's versions only, said; nearly full: warned
+  listing = 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.';
+  await dlg.open();
+  await settle(30);
+  eq('Drive not readable: said, the device\'s versions listed', [$('.ver-load')?.textContent?.startsWith('Verze na Google Disku teď nejde načíst'), $$('.ver-item').length], [true, 4]);
+  listing = { files: [], used: 190 * 1024 * 1024 };
+  dlg.refresh();
+  await settle(30);
+  eq('nearly full: warned', [!!$('.ver-quota .ver-warn'), $('.ver-bar')?.classList.contains('warn')], [true, true]);
+  // An answer of an earlier load (another account signed in meanwhile) is never shown
+  let slow!: () => void;
+  listing = { files: [file('OLD', 'ee-ff', 'Cizí účet', T)], used: 0 };
+  listGate = new Promise<void>((r) => (slow = r));
+  dlg.refresh();
+  await settle(5);
+  listGate = null;
+  listing = { files: [], used: 0 };
+  dlg.refresh();
+  await settle(30);
+  slow();
+  await settle(30);
+  eq('a late answer of an earlier load: dropped', $$('.ver-name').map((n) => n.textContent).includes('Cizí účet'), false);
+  projNow = PROJ;
+}
 
 
 eq('label of an unnamed named version', versionLabel({ name: '', kind: 'named' }), 'Verze bez názvu');

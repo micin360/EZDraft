@@ -22,7 +22,8 @@ import { openSettings } from './settingsview';
 import { currentAccount, onAccountChange } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
-import { addVersion, deleteVersion, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, type AddResult, type VersionReason } from './local/versions';
+import { addVersion, deleteVersion, driveCopiesOf, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, retryDriveCopy, retryNamedCopies, versionMeta, type AddResult, type VersionReason } from './local/versions';
+import { connectivity } from './local/connectivity';
 import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
@@ -61,7 +62,7 @@ import { ignoredKey, moveIgnored } from './scriptcheck';
 import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
-import { versionDelivery } from './cloud/driveversions';
+import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
@@ -1817,16 +1818,26 @@ function snapshotOf(p: Project): Snapshot {
   return { content: JSON.stringify(p), stats: { pages, scenes: getScenes(p.blocks).length, words: p.blocks.reduce((n, b) => n + countWords(b.text), 0) } };
 }
 
+/**
+ * The outbox for versions of a project on its owner's Drive (#184, D-125): only under the signed-in
+ * account, with Drive versions on (a guest's project is `shared:`, never here).
+ */
+function versionsToDrive(proj: string, owner = currentAccount()) {
+  return owner && proj.startsWith('drive:') && getSetting('driveVersions') === 'on'
+    ? { enqueue: (key: string, write: () => Promise<boolean>) => syncQueue.enqueue('drive-version', key, proj, false, owner, write) }
+    : undefined;
+}
+
+/** The Drive file of a project key (`drive:<id>`). */
+const driveFileOf = (proj: string) => proj.slice('drive:'.length);
+
 async function keepVersion(kind: 'named' | 'auto', reason: VersionReason, name: string, snap?: Snapshot): Promise<AddResult> {
   const proj = versionProj();
   const owner = versionOwner(proj);
   if (owner === undefined) return { kind: 'account' };
   const s = snap ?? snapshotOf(currentProject());
   // A version of a project on the owner's own Drive goes there too (#184, D-125; a guest's never: proj is shared:).
-  const toDrive =
-    owner && proj.startsWith('drive:') && !cloud.isGuest && getSetting('driveVersions') === 'on'
-      ? { enqueue: (key: string, write: () => Promise<boolean>) => syncQueue.enqueue('drive-version', key, proj, false, owner, write) }
-      : undefined;
+  const toDrive = owner && !cloud.isGuest ? versionsToDrive(proj, owner) : undefined;
   const r = await addVersion({ proj, title: projectName(), name, kind, reason, content: s.content, stats: s.stats, owner }, Date.now(), toDrive);
   if (r.kind === 'full' && !versionClock.fullSaid) {
     versionClock.fullSaid = true;
@@ -1858,8 +1869,12 @@ function keepMergeVersion(project: () => Project) {
 }
 
 // Once per run, when the app is idle: automatic versions of all projects pruned – also of projects
-// not opened any more (#176). Named versions never.
-window.setTimeout(() => void pruneAll(), 60_000);
+// not opened any more (#176). Named versions never. Named versions kept on the device for a full Drive
+// or the limit are sent again, once a run (#184, 7A).
+window.setTimeout(() => {
+  void pruneAll();
+  void retryNamedCopies(currentAccount(), (proj) => versionsToDrive(proj));
+}, 60_000);
 onAccountChange(() => {
   versionsDialog.refresh();
   scriptCheck.refresh(true); // the hidden findings belong to the account (D-123)
@@ -1930,17 +1945,43 @@ const versionsDialog = new VersionsDialog({
     // Not switched (the user kept the open project): '' – the dialog stays.
     return why ?? (state.project === before ? '' : null);
   },
-  rename: (v, name) => {
-    const owner = currentAccount();
-    // Named now: to Drive like every named version of the owner's Drive project (#184, D-125).
-    const toDrive =
-      owner && v.proj.startsWith('drive:') && getSetting('driveVersions') === 'on'
-        ? { enqueue: (key: string, write: () => Promise<boolean>) => syncQueue.enqueue('drive-version', key, v.proj, false, owner, write) }
-        : undefined;
-    return nameVersion(v.key, v.updatedAt, name, owner, Date.now(), toDrive);
+  // Named now: to Drive like every named version of the owner's Drive project; one there gets the name (#184, 2A).
+  rename: (v, name) => nameVersion(v.key, v.updatedAt, name, currentAccount(), Date.now(), versionsToDrive(v.proj)),
+  remove: async (v, drive) => {
+    // The copy on Drive first (to its trash): failing, nothing is deleted on the device (3A). Only the
+    // version's own file, and only of the row the user saw (renamed meanwhile: nothing trashed).
+    if (drive) {
+      const now = await versionMeta(v.key, currentAccount()).catch(() => null);
+      if (!now) return 'gone';
+      if (now.updatedAt !== v.updatedAt) return 'changed';
+      if (drive.vid !== v.key.slice(v.key.lastIndexOf(':') + 1)) return 'Soubor na Google Disku není kopií této verze – nic se nesmazalo.';
+      const why = await trashDriveVersion(drive, driveFileOf(v.proj)).catch((e: unknown) => `Kopii na Google Disku se nepodařilo přesunout do koše: ${errMsg(e)} Nic se nesmazalo.`);
+      if (why) return why;
+    }
+    const r = await deleteVersion(v.key, v.updatedAt, currentAccount());
+    // Not deleted here after its copy went to the trash: the copy back (never one without the other).
+    if (drive && r !== 'done') {
+      const back = await untrashDriveVersion(drive, driveFileOf(v.proj)).catch(() => false);
+      if (!back) return 'Verze v zařízení se nesmazala, ale její kopie zůstala v koši na Google Disku (obnovíte ji tam do 30 dní).';
+    }
+    // A copy still waiting to go: never sent now.
+    if (r === 'done' && (await driveCopy(v.key)) === null) await syncQueue.discard('drive-version', v.key);
+    return r;
   },
-  remove: (v) => deleteVersion(v.key, v.updatedAt, currentAccount()),
-  onDrive: async (v) => (await driveCopy(v.key))?.state === 'sent',
+  title: () => projectName(),
+  driveApplies: (proj) => proj.startsWith('drive:') && !cloud.isGuest && typeof versionOwner(proj) === 'string',
+  copies: (proj) => driveCopiesOf(currentAccount(), proj),
+  driveList: (proj) =>
+    driveListing(driveFileOf(proj)).catch((e: unknown) =>
+      connectivity.online ? `Verze na Google Disku se teď nepodařilo načíst (${errMsg(e)}).` : 'Verze na Google Disku teď nejde načíst – zařízení není připojené k internetu.',
+    ),
+  readDrive: (f) => readDriveVersion(f, driveFileOf(versionProj())),
+  trashDrive: (f) => trashDriveVersion(f, driveFileOf(versionProj())),
+  retry: (v, gone) => {
+    const to = versionsToDrive(v.proj);
+    return to ? retryDriveCopy(v.key, currentAccount(), to, Date.now(), gone) : Promise.resolve(false);
+  },
+  online: () => connectivity.online,
   goTo: (id) => {
     showView('editor');
     if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);

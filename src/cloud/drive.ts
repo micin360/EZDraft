@@ -9,6 +9,7 @@
  * Every request has a deadline (D-082): a stuck call never holds a project's lock or the outbox.
  */
 import { driveToken } from './auth';
+import { sha256 as sha256Hex } from './sha256';
 import { isTauri } from '../fileio';
 import { currentAccount, onAccountChange } from '../local/db';
 
@@ -583,8 +584,8 @@ export async function trashDriveProject(fileId: string, folderId: string | null)
 // by name, and only the account's own ('me' in owners). Never marked `aidraft` (no version is ever
 // listed as a project).
 
-const VER_TAG = 'aidraftVer';
-const VFIELDS = 'id,name,size,appProperties,version,parents,description';
+export const VER_TAG = 'aidraftVer';
+const VFIELDS = 'id,name,size,appProperties,version,parents,description,createdTime,shared';
 export const VERSIONS_FOLDER_NAME = 'AIDraft – verze projektů';
 
 /** A version file (or folder) on Drive as listed. */
@@ -597,6 +598,10 @@ export interface DriveVersionFile {
   version?: string;
   parents?: string[];
   description?: string;
+  /** When Drive made it (Drive's clock). */
+  createdTime?: string;
+  /** Shared with anyone: never used for versions (a folder or file another account can edit or handed over). */
+  shared?: boolean;
 }
 
 /** Whether the signed-in account owns the project file: 'gone' = deleted, trashed or not reachable (404). */
@@ -623,7 +628,8 @@ async function findMarked(marks: Record<string, string>, folder: boolean, maxPag
       {},
       json<{ files?: DriveVersionFile[]; nextPageToken?: string }>,
     );
-    if (Array.isArray(r.files)) out.push(...r.files);
+    // Shared items are never the account's versions tree (someone else may edit them, or handed them over).
+    if (Array.isArray(r.files)) out.push(...r.files.filter((f) => f.shared !== true));
     if (!r.nextPageToken) break;
     page = r.nextPageToken;
   }
@@ -647,12 +653,12 @@ async function markedFolder(name: string, parent: string | null, marks: Record<s
     () => createFolder(name, parent, marks, id),
     async () => {
       const f = await gfetch(
-        `${API}/files/${encodeURIComponent(id)}?fields=id,mimeType,parents,appProperties,trashed,ownedByMe`,
+        `${API}/files/${encodeURIComponent(id)}?fields=id,mimeType,parents,appProperties,trashed,ownedByMe,shared`,
         {},
-        json<{ id: string; mimeType?: string; parents?: string[]; appProperties?: Record<string, string>; trashed?: boolean; ownedByMe?: boolean }>,
+        json<{ id: string; mimeType?: string; parents?: string[]; appProperties?: Record<string, string>; trashed?: boolean; ownedByMe?: boolean; shared?: boolean }>,
       );
       const same = Object.entries(marks).every(([k, v]) => f.appProperties?.[k] === v);
-      if (f.trashed || f.ownedByMe !== true || f.mimeType !== FOLDER_MIME || !same || (parent !== null && !f.parents?.includes(parent))) {
+      if (f.trashed || f.shared === true || f.ownedByMe !== true || f.mimeType !== FOLDER_MIME || !same || (parent !== null && !f.parents?.includes(parent))) {
         await ids.drop(slot);
         throw new DriveError('Google Disk: identifikátor složky verzí je obsazený jiným souborem.', 409);
       }
@@ -683,7 +689,7 @@ export async function versionsFolderId(projFileId: string, title: string, ids: V
 export async function versionFileById(id: string, vid: string): Promise<DriveVersionFile | undefined> {
   try {
     const f = await gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VFIELDS},trashed,ownedByMe`, {}, json<DriveVersionFile & { trashed?: boolean; ownedByMe?: boolean }>);
-    return !f.trashed && f.ownedByMe === true && f.appProperties?.[VER_TAG] === 'v' && f.appProperties.vid === vid ? f : undefined;
+    return !f.trashed && f.shared !== true && f.ownedByMe === true && f.appProperties?.[VER_TAG] === 'v' && f.appProperties.vid === vid ? f : undefined;
   } catch (e) {
     if (e instanceof DriveError && e.status === 404) return undefined; // not made (yet)
     throw e;
@@ -726,7 +732,7 @@ export async function createVersionFile(
   id: string,
   name: string,
   description: string,
-  marks: { of: string; vid: string; sha: string; kind: string; at: string },
+  marks: { of: string; vid: string; sha: string; kind: string; at: string; nm?: string; st?: string },
   content: string,
 ): Promise<DriveVersionFile> {
   const same = sameAccount();
@@ -743,9 +749,133 @@ export async function createVersionFile(
     () => (n > RESUMABLE_FROM ? upload() : simple()),
     async () => {
       const f = await gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VFIELDS},trashed,ownedByMe`, {}, json<DriveVersionFile & { trashed?: boolean; ownedByMe?: boolean }>);
-      if (f.trashed || f.ownedByMe !== true || f.appProperties?.[VER_TAG] !== 'v' || f.appProperties.vid !== marks.vid || !f.parents?.includes(folderId))
+      if (f.trashed || f.shared === true || f.ownedByMe !== true || f.appProperties?.[VER_TAG] !== 'v' || f.appProperties.vid !== marks.vid || !f.parents?.includes(folderId))
         throw new DriveError('Google Disk: identifikátor verze je obsazený jiným souborem.', 409);
       return f;
     },
   );
+}
+
+/** A version file's metadata as Drive gives it now (unchecked – drive data is never trusted as it is). */
+export interface DriveVersionMeta extends DriveVersionFile {
+  mimeType?: string;
+  ownedByMe?: boolean;
+  trashed?: boolean;
+  createdTime?: string;
+  sha256Checksum?: string;
+}
+
+const VMETA = `${VFIELDS},mimeType,ownedByMe,trashed,createdTime,sha256Checksum`;
+
+/** A version file's metadata read again (before anything is done with it); undefined = gone (404). */
+export async function versionFileMeta(id: string): Promise<DriveVersionMeta | undefined> {
+  if (!isDriveId(id)) return undefined;
+  try {
+    return await gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VMETA}`, {}, json<DriveVersionMeta>);
+  } catch (e) {
+    if (e instanceof DriveError && e.status === 404) return undefined;
+    throw e;
+  }
+}
+
+/** A downloaded version file larger than it may be (its content never read past the cap). */
+export class DriveVersionTooLarge extends DriveError {
+  constructor() {
+    super('Verze na Google Disku je větší, než může být.', 0, 'aidraftTooLarge');
+  }
+}
+
+/** A downloaded version file that is not text (invalid UTF-8). */
+export class DriveVersionNotText extends DriveError {
+  constructor() {
+    super('Verze na Google Disku není čitelný soubor projektu.', 0, 'aidraftNotText');
+  }
+}
+
+/**
+ * A version file's content, read piece by piece and never past `max` bytes (the raw bytes counted,
+ * the download cancelled above). Its SHA-256 is of the raw bytes; invalid UTF-8 is refused. `expected`
+ * (Drive's size): the buffer made once at that size – the download held once in memory, not twice.
+ */
+export async function readVersionFile(id: string, max: number, expected?: number): Promise<{ text: string; sha256: string }> {
+  if (!isDriveId(id)) throw new DriveVersionNotText();
+  const bytes = await gfetch(
+    `${API}/files/${encodeURIComponent(id)}?alt=media`,
+    {},
+    async (r, tick) => {
+      const said = Number(r.headers.get('content-length'));
+      if (Number.isFinite(said) && said > max) {
+        await r.body?.cancel().catch(() => undefined);
+        throw new DriveVersionTooLarge();
+      }
+      if (!r.body) {
+        const all = new Uint8Array(await r.arrayBuffer());
+        if (all.length > max) throw new DriveVersionTooLarge();
+        return all;
+      }
+      let buf = new Uint8Array(Math.min(max, Math.max(64 * 1024, expected ?? 0)));
+      let n = 0;
+      const reader = r.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (n + value.length > max) {
+          await reader.cancel().catch(() => undefined);
+          throw new DriveVersionTooLarge();
+        }
+        // Larger than said: grown (doubled, never past the cap).
+        if (n + value.length > buf.length) {
+          const bigger = new Uint8Array(Math.min(max, Math.max(n + value.length, buf.length * 2)));
+          bigger.set(buf.subarray(0, n));
+          buf = bigger;
+        }
+        buf.set(value, n);
+        n += value.length;
+        tick();
+      }
+      return n === buf.length ? buf : buf.subarray(0, n);
+    },
+    READ_MS,
+    { idleMs: READ_IDLE_MS },
+  );
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new DriveVersionNotText();
+  }
+  return { text, sha256: await sha256Bytes(bytes) };
+}
+
+async function sha256Bytes(b: Uint8Array): Promise<string> {
+  if (typeof crypto === 'undefined' || !crypto.subtle) return sha256Hex(b);
+  const buf = await crypto.subtle.digest('SHA-256', b as Uint8Array<ArrayBuffer>);
+  return Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+/** A Drive ID as Drive makes them (anything else is never put into a request). */
+export const isDriveId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(id);
+
+/** The versions folders of a project (the account's own, marked; normally one). */
+export async function versionFolderIds(projFileId: string): Promise<string[]> {
+  return (await findMarked({ [VER_TAG]: 'folder', of: projFileId }, true)).map((f) => f.id);
+}
+
+/** What may change on a version file: its name, description, marks (null = removed) and the trash. Never its content or place. */
+export interface VersionFileChange {
+  name?: string;
+  description?: string;
+  appProperties?: Record<string, string | null>;
+  trashed?: boolean;
+}
+
+/** Changes a version file's metadata; Drive's answer (the metadata after the change). */
+export async function patchVersionFile(id: string, change: VersionFileChange): Promise<DriveVersionMeta> {
+  if (!isDriveId(id)) throw new DriveError('Google Disk: neplatný identifikátor verze.', 400, 'aidraftBadId');
+  const body: VersionFileChange = {};
+  if (change.name !== undefined) body.name = change.name;
+  if (change.description !== undefined) body.description = change.description;
+  if (change.appProperties) body.appProperties = change.appProperties;
+  if (change.trashed !== undefined) body.trashed = change.trashed;
+  return gfetch(`${API}/files/${encodeURIComponent(id)}?fields=${VMETA}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, json<DriveVersionMeta>);
 }
