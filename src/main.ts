@@ -2048,6 +2048,7 @@ async function cmdExportTeam() {
 // ------------------------------------------------------------------ views & dialogs
 
 function showView(v: View) {
+  const from = state.view;
   state.view = v;
   const layout = layoutOf(v, state.split);
   const split = layout === 'beats+script';
@@ -2071,6 +2072,8 @@ function showView(v: View) {
     refresh();
     board.render(state.scenes, state.project.plotLines);
   }
+  // Coming to the Beat Board: its playhead goes to the scene of the editor's caret (#162).
+  if (v === 'beats' && from !== 'beats') beatBoard.followScene(state.scenes[sceneAt(state.caretIndex)]?.id);
   beatBoard.setVisible(v === 'beats');
   beatBoard.setSplit(state.split);
   cloud.setView(v);

@@ -35,6 +35,12 @@
   min-width: 120px;
   min-height: var(--ctl-h);
 }
+.bb-toolbar .bb-layer {
+  width: auto;
+  flex: 0 1 200px;
+  min-width: 140px;
+  min-height: var(--ctl-h);
+}
 .bb-body {
   flex: 1;
   min-height: 0;
@@ -730,4 +736,157 @@
 }
 .ab-foot > .bb-pace {
   margin-left: auto;
+}
+
+/* Playhead (#162): a handle in the ruler (the slider) and a line over the whole timeline. */
+.tl-ruler .tl-track {
+  cursor: col-resize;
+  touch-action: none; /* dragging the playhead with a finger or a pen */
+}
+.tl-ph {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1; /* under the sticky head when scrolled past it */
+  width: 16px;
+  margin-left: -2px;
+  cursor: ew-resize;
+}
+/* A flag right of the line: never cut off by the sticky head at 0; clip-path keeps its shape in
+   forced colours (a border triangle would turn into a box). */
+.tl-ph::before {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 2px;
+  width: 12px;
+  height: 14px;
+  background: var(--accent);
+  clip-path: polygon(0 0, 100% 0, 100% 60%, 0 100%);
+}
+.tl-ph:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+@media (pointer: coarse) {
+  .tl-ruler {
+    min-height: var(--touch); /* D-089: the ruler is where the playhead is dragged */
+  }
+  .tl-ph {
+    width: var(--touch);
+    margin-left: -8px;
+  }
+  .tl-ph::before {
+    left: 7px;
+  }
+}
+.tl-ph-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 2; /* over every card (the selected one too); the sticky heads come later and cover it */
+  width: 0;
+  border-left: 2px solid var(--accent);
+  box-shadow: 0 0 0 1px var(--bb-bg);
+  pointer-events: none;
+}
+.tl-beat.at-ph {
+  outline: 2px dashed var(--accent);
+  outline-offset: 1px;
+}
+/* The selected card has its own ring: no second one. */
+.tl-beat.selected.at-ph {
+  outline: none;
+}
+.tl-phbar {
+  min-height: 34px;
+}
+.tl-ph-read {
+  position: sticky;
+  left: 150px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  /* One line within the visible timeline (--tl-w = its width, set by the playhead). */
+  width: calc(var(--tl-w, 100vw) - 160px);
+  max-width: max-content;
+  box-sizing: border-box;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+.tl-ph-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.tl-ph-read .btn {
+  flex: none;
+}
+@media (pointer: coarse) {
+  .tl-ph-read .btn {
+    min-height: var(--touch); /* D-089 */
+  }
+  .tl-phbar {
+    min-height: calc(var(--touch) + 6px);
+  }
+}
+
+/* Layer (heat map) under the acts (#162): strength = height and depth of one colour. */
+.tl-heat {
+  min-height: 30px;
+}
+.tl-heat-what {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 130px;
+}
+.tl-heat-legend {
+  display: block;
+  font-size: 10px;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.tl-heat-cell {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  display: flex;
+  align-items: flex-end;
+  box-sizing: border-box;
+  background: var(--bb-row);
+  border-bottom: 1px solid var(--bb-line);
+}
+.tl-heat-bar {
+  flex: 1;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+
+@media (forced-colors: active) {
+  .tl-ph::before,
+  .tl-heat-bar {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+  .tl-ph-line {
+    border-left-color: Highlight;
+  }
+  .tl-beat.at-ph {
+    outline-color: Highlight;
+  }
+  .tl-heat-cell {
+    border-bottom-color: CanvasText;
+  }
 }
