@@ -1528,6 +1528,9 @@ export class BeatBoard {
       if (!b) return;
       // No scrolling here: the drag below measures the scroll offset from `sl` (it would move the card).
       if (this.sel?.kind !== 'beat' || this.sel.id !== b.id) this.select({ kind: 'beat', id: b.id }, false);
+      // The press keeps the browser's focus where it was (preventDefault below): the board takes it, so
+      // its keys (arrows, Delete) work on the card just picked with the mouse.
+      this.host.focus({ preventScroll: true });
       if (this.readOnly) return;
       e.preventDefault();
       if (this.byStory) {
@@ -1716,7 +1719,11 @@ export class BeatBoard {
     const dim = this.dimNote(b);
     if (dim) card.title = dim;
     this.markDim(card, dim);
-    card.addEventListener('click', () => this.select({ kind: 'beat', id: b.id }));
+    card.addEventListener('click', () => {
+      this.select({ kind: 'beat', id: b.id });
+      // The drag's press keeps the focus where it was: the board takes it for its keys (as on the timeline).
+      this.host.focus({ preventScroll: true });
+    });
     card.addEventListener('dblclick', () => this.focusInspector());
     return card;
   }
