@@ -270,7 +270,8 @@ const board = new Board($('#board-view'), {
     showContextMenu(
       r.left,
       r.bottom + 4,
-      items.map((it) => (it.action ? { ...it, action: () => done((it.action!(), !laneOf(state.project.beatBoard.lanes, lane.id))) } : it)),
+      // Gone = no line has its id any more (moved, it is an alias of the target – laneOf would find that).
+      items.map((it) => (it.action ? { ...it, action: () => done((it.action!(), !state.project.beatBoard.lanes.some((l) => l.id === lane.id))) } : it)),
       { opener: anchor },
     );
   },
