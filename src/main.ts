@@ -65,6 +65,7 @@ import { versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
 import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
+import { setRevealer, type RevealTarget } from './navigate';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -2417,6 +2418,40 @@ const switchWorkspace = workspaceSwitcher({
   show: showView,
   restoreCaret: () => editor.restoreCaret(),
 });
+
+/**
+ * "Ukázat v …" from any window (#193, navigate.ts): switches the workspace (the Bible may ask first,
+ * D-088) and brings the scene, card or entry into view. A target that no longer exists is said so.
+ */
+async function revealIn(t: RevealTarget, place: View) {
+  const gone =
+    t.kind === 'scene' ? !state.scenes.some((s) => s.id === t.id)
+    : t.kind === 'beat' ? !state.project.beatBoard.beats.some((b) => b.id === t.id)
+    : !state.project.bible.entities.some((e) => e.id === t.id);
+  if (gone) {
+    void notify(t.kind === 'scene' ? 'Tato scéna už ve scénáři není.' : t.kind === 'beat' ? 'Tato kartička už na Beat Boardu není.' : 'Tato položka už v Bibli není.');
+    return;
+  }
+  if (!(await mayLeave(state.view, place, bibleView))) return;
+  if (place === 'editor') {
+    if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
+    focusSceneEnd(t.id);
+  } else if (place === 'board') {
+    if (state.view !== 'board') showView('board');
+    requestAnimationFrame(() => board.revealScene(t.id));
+  } else if (place === 'schedule') {
+    if (state.view !== 'schedule') showView('schedule');
+    requestAnimationFrame(() => stripboard.revealScene(t.id));
+  } else if (place === 'beats') {
+    if (state.view !== 'beats') showView('beats');
+    if (t.kind === 'scene') beatBoard.showScene(t.id);
+    else beatBoard.revealBeat(t.id);
+  } else if (place === 'bible') {
+    if (state.view !== 'bible') showView('bible');
+    void bibleView.focus(t.id);
+  }
+}
+setRevealer((t, place) => void revealIn(t, place));
 
 /** The scene panel as remembered for the workspace on this device (D-088). */
 function applyScenePanel(layout: Layout) {

@@ -19,6 +19,7 @@ import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
+import { revealItems, revealMenu } from './navigate';
 import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
 import { pickImages } from './images';
@@ -1055,6 +1056,13 @@ export class BeatBoard {
       s.addEventListener('click', () => {
         this.setPlayhead(span.start, true);
         this.ev.openScene(span.scene.id);
+      });
+      s.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        showContextMenu(e.clientX, e.clientY, [
+          { label: 'Otevřít ve scénáři', action: () => this.ev.openScene(span.scene.id) },
+          ...revealMenu({ kind: 'scene', id: span.scene.id }, ['beats', 'editor']),
+        ], { label: `Scéna ${span.scene.label}` });
       });
       st.append(s);
     }
@@ -2191,7 +2199,14 @@ export class BeatBoard {
     if (b.sceneId && this.ctx.scenes.some((s) => s.id === b.sceneId)) {
       const open = btn('btn small-btn', 'Otevřít scénu');
       open.addEventListener('click', () => this.ev.openScene(b.sceneId!));
-      sceneBtns.append(open);
+      // The same scene in the other windows (Nástěnka, Natáčení – #193).
+      const sceneId = b.sceneId;
+      const show = menuButton(btn('btn small-btn', 'Ukázat v ▾', 'Ukázat scénu v jiném okně'));
+      show.addEventListener('click', () => {
+        const r = show.getBoundingClientRect();
+        showContextMenu(r.left, r.bottom + 4, revealItems({ kind: 'scene', id: sceneId }, ['beats', 'editor']), { opener: show, label: 'Ukázat v' });
+      });
+      sceneBtns.append(open, show);
     } else if (!ro) {
       const create = btn('btn small-btn', 'Vytvořit scénu ve scénáři', 'Vloží do scénáře novou scénu se synopsí z beatu – na místo podle pořadí beatů');
       create.addEventListener('click', () => {
@@ -2517,6 +2532,20 @@ export class BeatBoard {
   /** Selects a card from outside the Beat Board (the panel of scenes, D-112). */
   revealBeat(id: string) {
     this.jumpToBeat(id);
+  }
+
+  /**
+   * Shows a scene asked for from another window (#193): the playhead goes to it even when it was
+   * there before, and its first card (in story order) is selected – none when the scene has no card
+   * (the inspector never shows an unrelated card).
+   */
+  showScene(sceneId: string) {
+    const card = sortBeats(this.data, this.data.beats).find((b) => scenesOfBeat(this.data, b).includes(sceneId));
+    if (card) this.jumpToBeat(card.id);
+    else if (this.sel) this.select(null);
+    // After the selection: a selected card moves the playhead to its own start.
+    this.followed = '';
+    this.followScene(sceneId);
   }
 
   /** Selects a card (its view stays; the canvas brings it into view). */

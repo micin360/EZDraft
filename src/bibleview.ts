@@ -15,6 +15,8 @@ import { iso, stripInvisible } from './shorttext';
 const AVATAR_ICON =
   '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="8" r="4.2" fill="currentColor"/><path d="M3.5 21c.6-4.6 4.1-7.4 8.5-7.4s7.9 2.8 8.5 7.4z" fill="currentColor"/></svg>';
 import { ask, notify } from './fileio';
+import { showContextMenu } from './contextmenu';
+import { revealMenu } from './navigate';
 
 export interface BibleViewHost {
   project(): Project;
@@ -580,6 +582,11 @@ export class BibleView {
       const row = h('div', 'bible-scene');
       const open = btn('bible-scene-open', `${scene.label}. ${scene.heading}`);
       open.addEventListener('click', () => this.host.openScene(scene.id));
+      open.title = 'Otevřít ve scénáři (pravé tlačítko = ukázat v jiném okně)';
+      open.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        showContextMenu(ev.clientX, ev.clientY, [{ label: 'Otevřít ve scénáři', action: () => this.host.openScene(scene.id) }, ...revealMenu({ kind: 'scene', id: scene.id }, ['editor'])], { label: `Scéna ${scene.label}` });
+      });
       row.append(open, h('span', 'muted small', linked ? (detected ? 'přiřazeno · ve scénáři' : 'přiřazeno') : 've scénáři'));
       if (!linked && !ro) {
         const l = btn('btn small-btn', 'Propojit');

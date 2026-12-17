@@ -25,6 +25,7 @@ import { enableMultiSort } from './multisort';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { ask } from './fileio';
 import { stripInvisible } from './shorttext';
+import { revealMenu, showFound } from './navigate';
 
 export interface StripboardHost {
   project(): Project;
@@ -108,6 +109,15 @@ export class Stripboard {
   setVisible(v: boolean) {
     this.visible = v;
     if (v) this.render();
+  }
+
+  /** Brings a scene's strip into view and highlights it (from another window, #193). */
+  revealScene(sceneId: string) {
+    const strip = Array.from(this.root.querySelectorAll<HTMLElement>('.strip')).find((x) => x.dataset.scene === sceneId);
+    if (!strip) return;
+    // A strip hidden by the search: the search is cleared so the shown strip is really there.
+    if (strip.hidden) this.clearSearch();
+    showFound(strip);
   }
 
   /** Script / data changed elsewhere. */
@@ -219,6 +229,14 @@ export class Stripboard {
     this.root.classList.toggle('read-only', ro);
     this.bankEl.scrollTop = bankScroll;
     this.daysEl.scrollTop = daysScroll;
+    this.filterBank();
+  }
+
+  private clearSearch() {
+    this.query = '';
+    // The search sits in the bank (in the view), not in the context bar.
+    const input = this.root.querySelector<HTMLInputElement>('.sched-search') ?? this.bar?.querySelector<HTMLInputElement>('.sched-search');
+    if (input) input.value = '';
     this.filterBank();
   }
 
@@ -369,6 +387,7 @@ export class Stripboard {
     const eighths = item?.pageCountEighths ?? f.eighths;
     const el = h('div', `strip tone-${stripTone(s.heading)}`);
     el.dataset.id = item ? item.id : s.id;
+    el.dataset.scene = s.id;
     el.dataset.search = [s.label, s.heading, f.location, ...f.cast, s.synopsis].join(' ').toLocaleLowerCase('cs');
     el.title = [s.heading, s.synopsis || s.preview].filter(Boolean).join('\n') + '\n\nDvojklik = otevřít ve scénáři, pravé tlačítko = další akce';
     const { ie, dn } = stripCodes(s.heading);
@@ -393,7 +412,7 @@ export class Stripboard {
   private stripMenu(x: number, y: number, s: SceneInfo, item: StripItem | null, pages: HTMLElement, f: SceneFacts) {
     const ro = this.host.readOnly();
     const sched = this.schedule;
-    const items: MenuItem[] = [{ label: 'Otevřít ve scénáři', action: () => this.host.openScene(s.id) }];
+    const items: MenuItem[] = [{ label: 'Otevřít ve scénáři', action: () => this.host.openScene(s.id) }, ...revealMenu({ kind: 'scene', id: s.id }, ['schedule', 'editor'])];
     if (!ro) {
       const dayItems: MenuItem[] = sched.days.map((d, i) => ({
         label: `Den ${i + 1}${d.date ? ` – ${formatDate(d.date)}` : ''}${d.title ? ` (${d.title})` : ''}`,
