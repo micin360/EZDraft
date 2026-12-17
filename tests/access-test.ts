@@ -22,7 +22,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
   },
 };
 
-const { AccessGate, FileForbidden, isForbidden, OUTSIDE_SCOPE, shownPath } = await import('../src/local/access');
+const { AccessGate, FileForbidden, isForbidden, OUTSIDE_SCOPE, shownPath, wideFolder, wideWarning, pickFolderChecked } = await import('../src/local/access');
 const { ACCESS_KEPT, ACCESS_KEPT_NO_GATE, OpenAttempts, ProjectOpener, detachedMessage } = await import('../src/opening');
 
 // ---------------------------------------------------------------- the refusal
@@ -257,6 +257,97 @@ eq('S1 shownPath: direction, invisible and control characters removed', shownPat
   const { io, log } = fakeIO(new Set<string>(), { explain: [false], pick: [] });
   await new AccessGate(io).folder('D:/S/\u2066x\u2069', { auto: false, why: 'x' });
   eq('S1 … the folder dialog too', log[0], 'explain:D:/S/x');
+}
+
+// ---------------------------------------------------------------- a wide folder (#123, D-126)
+{
+  const win = { home: 'C:\\Users\\Jana', appData: ['C:\\Users\\Jana\\AppData\\Roaming\\cz.aidraft.app', 'C:\\Users\\Jana\\AppData\\Local\\cz.aidraft.app'] };
+  const mac = { home: '/Users/jana', appData: ['/Users/jana/Library/Application Support/cz.aidraft.app'] };
+  const w = (p: string, r: typeof win = win) => wideFolder(p, r);
+  eq('wide: roots of disks (local, mapped, macOS volume, /, \\\\?\\ prefix)', [w('C:\\'), w('c:'), w('Z:\\'), w('D:/'), w('/', mac), w('/Volumes/USB', mac), w('/Volumes/USB/', mac), w('\\\\?\\D:\\')], ['root', 'root', 'root', 'root', 'root', 'root', 'root', 'root']);
+  eq('wide: the home folder and above it (any case, trailing separator)', [w('C:\\Users\\Jana'), w('c:\\users\\jana\\'), w('C:\\Users'), w('/Users/jana', mac), w('/Users', mac)], ['home', 'home', 'abovehome', 'home', 'abovehome']);
+  eq('wide: folders holding app data', [w('C:\\Users\\Jana\\AppData'), w('C:\\Users\\Jana\\AppData\\Roaming'), w('C:\\Users\\Jana\\AppData\\Local'), w('C:\\Users\\Jana\\AppData\\Local\\cz.aidraft.app'), w('/Users/jana/Library', mac)], ['appdata', 'appdata', 'appdata', 'appdata', 'appdata']);
+  eq('wide: never a project folder, a network share, a sibling with a common prefix', [
+    w('D:\\Scénáře'), w('C:\\Users\\Jana\\Dokumenty\\Film'), w('\\\\server\\share'), w('\\\\?\\UNC\\server\\share'), w('\\\\server\\share\\Film'),
+    w('C:\\Users\\Janak'), w('C:\\Users\\Jana\\AppData\\Local\\Jiná'), w('/Volumes/USB/Film', mac), w('/Users/jana/Projekty', mac),
+  ], [null, null, null, null, null, null, null, null, null]);
+  eq('wide: unknown home / app data – only roots', [wideFolder('C:\\Users', { home: null, appData: [] }), wideFolder('C:\\', { home: null, appData: [] })], [null, 'root']);
+  eq('wide: the warning (approved text, the path cleaned)', wideWarning('C:\\Users\\Jana\u202e', 'home'),
+    'Vybraná složka „Jana“ je vaše domovská složka. Přístup k ní by aplikaci do zavření zpřístupnil všechny soubory v ní, včetně nastavení a dat jiných programů. Vyberte raději jen složku, ve které je projekt.\n\nC:\\Users\\Jana');
+  eq('wide: each kind named', [wideWarning('C:\\', 'root').split('.')[0], wideWarning('C:\\Users', 'abovehome').split('.')[0], wideWarning('C:\\Users\\Jana\\AppData', 'appdata').split('.')[0]], [
+    'Vybraná složka „C:“ je celý disk', 'Vybraná složka „Users“ je složka, ve které je vaše domovská složka', 'Vybraná složka „AppData“ je složka s daty aplikací',
+  ]);
+
+  type Picked = { path: string; real: string | null; granted?: boolean } | null;
+  function fakePick(picks: Picked[], answers: ('narrower' | 'allow' | 'cancel')[], refs = win) {
+    const log: string[] = [];
+    let refsAsked = 0;
+    return {
+      log,
+      refsAsked: () => refsAsked,
+      io: {
+        pick: async (o: { defaultPath?: string; title: string }) => {
+          log.push(`pick:${o.defaultPath ?? '-'}`);
+          return picks.shift() ?? null;
+        },
+        grant: async (p: string) => void log.push(`grant:${p}`),
+        refs: async () => {
+          refsAsked++;
+          return refs;
+        },
+        warn: async (text: string) => {
+          log.push(`warn:${text.split('\n').pop()}`);
+          return answers.shift() ?? 'cancel';
+        },
+      },
+    };
+  }
+  const t = { defaultPath: 'D:\\Scénáře', title: 'x' };
+  {
+    const f = fakePick([{ path: 'D:\\Scénáře\\Film', real: 'D:\\Scénáře\\Film' }], []);
+    eq('pick: a narrow folder granted without a warning', [await pickFolderChecked(f.io, t), f.log], ['D:\\Scénáře\\Film', ['pick:D:\\Scénáře', 'grant:D:\\Scénáře\\Film']]);
+  }
+  {
+    const f = fakePick([null], []);
+    eq('pick: cancelled – nothing granted', [await pickFolderChecked(f.io, t), f.log], [null, ['pick:D:\\Scénáře']]);
+  }
+  {
+    const f = fakePick([{ path: 'D:\\', real: 'D:\\' }, { path: 'D:\\Film', real: 'D:\\Film' }], ['narrower']);
+    eq('pick: a root → narrower → the dialog again inside it; only the narrow one granted', [await pickFolderChecked(f.io, t), f.log, f.refsAsked()], [
+      'D:\\Film', ['pick:D:\\Scénáře', 'warn:D:\\', 'pick:D:\\', 'grant:D:\\Film'], 1,
+    ]);
+  }
+  {
+    const f = fakePick([{ path: 'C:\\Users\\Jana', real: 'C:\\Users\\Jana' }], ['allow']);
+    eq('pick: the home folder → allow anyway → granted', [await pickFolderChecked(f.io, t), f.log], ['C:\\Users\\Jana', ['pick:D:\\Scénáře', 'warn:C:\\Users\\Jana', 'grant:C:\\Users\\Jana']]);
+  }
+  {
+    const f = fakePick([{ path: 'C:\\Users', real: 'C:\\Users' }], ['cancel']);
+    eq('pick: the warning closed – nothing granted', [await pickFolderChecked(f.io, t), f.log], [null, ['pick:D:\\Scénáře', 'warn:C:\\Users']]);
+  }
+  {
+    const f = fakePick([{ path: 'C:\\Users\\Jana', real: 'C:\\Users\\Jana' }, null], ['narrower']);
+    eq('pick: narrower, then cancelled – nothing granted', [await pickFolderChecked(f.io, t), f.log], [null, ['pick:D:\\Scénáře', 'warn:C:\\Users\\Jana', 'pick:C:\\Users\\Jana']]);
+  }
+  {
+    const f = fakePick([{ path: 'D:\\Odkaz', real: 'C:\\Users\\Jana\\AppData' }], ['cancel']);
+    eq('pick: a link to a wide folder is wide (its real path)', [await pickFolderChecked(f.io, t), f.log], [null, ['pick:D:\\Scénáře', 'warn:D:\\Odkaz']]);
+  }
+  {
+    const f = fakePick([{ path: '/private/var/mobile/x', real: null, granted: true }], []);
+    eq('pick: iPadOS / Android – the platform granted it, nothing checked', [await pickFolderChecked(f.io, t), f.log, f.refsAsked()], ['/private/var/mobile/x', ['pick:D:\\Scénáře'], 0]);
+  }
+  {
+    // The gate's folder dialog goes through the check too (main.ts wires pick → pickFolderChecked).
+    const f = fakePick([{ path: 'D:\\', real: 'D:\\' }], ['cancel']);
+    const allowed = new Set<string>();
+    const gate = new AccessGate({
+      can: async (p: string) => allowed.has(p),
+      explain: async () => true,
+      pick: async (o: { defaultPath: string; directory: boolean }) => pickFolderChecked(f.io, { defaultPath: o.defaultPath, title: 'x' }),
+    });
+    eq('pick: the gate – a wide folder declined is not access', [await gate.folder('D:\\Film', { auto: false, why: 'x' }), f.log], [false, ['pick:D:\\Film', 'warn:D:\\']]);
+  }
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

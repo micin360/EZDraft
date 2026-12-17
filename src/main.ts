@@ -20,7 +20,7 @@ import { toFountain } from './fountain';
 import { authorTag } from './identity';
 import { openSettings } from './settingsview';
 import { currentAccount, onAccountChange } from './local/db';
-import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden } from './local/access';
+import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
 import { addVersion, deleteVersion, driveCopy, listVersions, moveVersions, nameVersion, pruneAll, readVersion, type AddResult, type VersionReason } from './local/versions';
 import { VersionsDialog } from './versionsview';
@@ -778,8 +778,10 @@ const access: AccessGate | null =
         },
         explain: (text, pickLabel) => ask(text, { ok: pickLabel, cancel: 'Zrušit' }),
         pick: async ({ defaultPath, directory }) => {
+          // A folder: granted only after the check for a disk's root or the home folder (#123).
+          if (directory) return pickFolderChecked(tauriFolderIO, { defaultPath, title: 'Potvrďte přístup ke složce' });
           const { open } = await import('@tauri-apps/plugin-dialog');
-          const r = await open({ defaultPath, directory, recursive: directory, multiple: false, title: directory ? 'Potvrďte přístup ke složce' : 'Potvrďte přístup k souboru' });
+          const r = await open({ defaultPath, directory: false, multiple: false, title: 'Potvrďte přístup k souboru' });
           return typeof r === 'string' ? r : null;
         },
       })

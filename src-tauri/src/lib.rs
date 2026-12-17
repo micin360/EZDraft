@@ -10,7 +10,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
-        .invoke_handler(tauri::generate_handler![local_write, local_rename]);
+        .manage(PickedFolder::default())
+        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder]);
 
     // Loopback server for the Google OAuth redirect (desktop only; iPadOS needs a custom URL scheme).
     #[cfg(desktop)]
@@ -154,6 +155,67 @@ async fn local_rename<R: tauri::Runtime>(app: tauri::AppHandle<R>, dir: String, 
     .map_err(|e| e.to_string())
 }
 
+// ------------------------------------------------------------------ picking a folder (#123)
+
+/// The folder the user last picked in `pick_folder`, not granted yet. Only this one path can be granted:
+/// no command that opens any folder the page asks for.
+#[derive(Default)]
+struct PickedFolder(std::sync::Mutex<Option<std::path::PathBuf>>);
+
+/// The folder dialog without the plugin's grant (its `open` adds the picked folder to the scope at once,
+/// before the app could warn about a disk's root or the home folder). `null` = cancelled; `unsupported`
+/// on iPadOS / Android; else the path and its real path (links and junctions followed – a link to `C:\` is as wide as `C:\`).
+#[tauri::command]
+async fn pick_folder<R: tauri::Runtime>(window: tauri::Window<R>, picked: tauri::State<'_, PickedFolder>, default_path: Option<String>, title: String) -> Result<Option<serde_json::Value>, String> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        *picked.0.lock().map_err(|e| e.to_string())? = None;
+        let mut dialog = window.dialog().file().set_parent(&window).set_title(title);
+        if let Some(p) = default_path {
+            dialog = dialog.set_directory(p);
+        }
+        let Some(path) = tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_folder()).await.map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let path = path.into_path().map_err(|e| e.to_string())?;
+        let real = std::fs::canonicalize(&path).ok().map(|r| plain_path(&r));
+        *picked.0.lock().map_err(|e| e.to_string())? = Some(path.clone());
+        Ok(Some(serde_json::json!({ "path": path, "real": real })))
+    }
+    #[cfg(mobile)]
+    {
+        // The platform's own dialog grants its folders (security-scoped): the plugin's `open` is used there.
+        let _ = (window, picked, default_path, title);
+        Ok(Some(serde_json::json!({ "unsupported": true })))
+    }
+}
+
+/// Grants the folder just picked in `pick_folder` (recursively, for this run – as the plugin's dialog
+/// does). Any other path is refused.
+#[tauri::command]
+fn grant_folder<R: tauri::Runtime>(app: tauri::AppHandle<R>, picked: tauri::State<'_, PickedFolder>, path: String) -> Result<(), String> {
+    use tauri_plugin_fs::FsExt;
+    let mut held = picked.0.lock().map_err(|e| e.to_string())?;
+    if held.as_deref() != Some(std::path::Path::new(&path)) {
+        return Err("tuto složku uživatel v dialogu nevybral".into());
+    }
+    let p = held.take().unwrap_or_default();
+    app.fs_scope().allow_directory(&p, true).map_err(|e| e.to_string())
+}
+
+/// A canonical Windows path without the `\\?\` prefix (`\\?\UNC\server\share` → `\\server\share`).
+fn plain_path(p: &std::path::Path) -> String {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        s.into_owned()
+    }
+}
+
 #[cfg(test)]
 mod scope_tests {
     /// The command's folders are the fs plugin's (capabilities/default.json) – never wider, never drifting apart.
@@ -180,6 +242,14 @@ mod scope_tests {
         for p in super::PROJECT_SCOPE {
             assert!(!p.starts_with("$HOME") && !p.starts_with("$APPDATA"), "{p}");
         }
+    }
+
+    #[test]
+    fn plain_paths() {
+        use std::path::Path;
+        assert_eq!(super::plain_path(Path::new(r"\\?\C:\")), r"C:\");
+        assert_eq!(super::plain_path(Path::new(r"\\?\UNC\srv\share\a")), r"\\srv\share\a");
+        assert_eq!(super::plain_path(Path::new("/Users/a")), "/Users/a");
     }
 
     #[test]

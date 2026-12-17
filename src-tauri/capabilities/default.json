@@ -19,6 +19,8 @@
     "fs:allow-stat",
     "allow-local-write",
     "allow-local-rename",
+    "allow-pick-folder",
+    "allow-grant-folder",
     {
       "identifier": "fs:scope",
       "allow": [
