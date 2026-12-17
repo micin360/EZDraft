@@ -900,12 +900,14 @@
   opacity: var(--dim-opacity);
   filter: grayscale(0.85);
 }
+.tl-beat.dim.at-ph {
+  opacity: 0.65;
+}
+/* After the playhead rule: a selected card is almost always under the playhead (#162). */
 .tl-beat.dim.selected,
 .ab-card.dim.selected {
   opacity: 0.8;
-}
-.tl-beat.dim.at-ph {
-  opacity: 0.65;
+  filter: none;
 }
 .bb-hl-group {
   display: flex;

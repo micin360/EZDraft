@@ -348,5 +348,26 @@ const edges = (e: SyncEngine) => [...e.doc.getMap<string>('bedge').keys()].sort(
   eq('chain: an unknown card', chainOf(b, 'nope').before.length, 0);
 }
 
+{
+  // #166 (G4): open setups only of the card and the cards after it; equal starts by lane order, not id
+  const b = emptyBoard();
+  const W = newBeat(b, 'lane1', 0, { title: 'W' }).id;
+  const Z = newBeat(b, 'lane1', 10, { title: 'Z' }).id;
+  addLink(b, W, Z, 'cause');
+  addLink(b, W, undefined, 'setup'); // W's open setup: W is before Z
+  eq('chain: an open setup of a cause is not the card\'s', [chainOf(b, Z).open.length, chainOf(b, W).open.length], [0, 1]);
+  const lanes = emptyBoard().lanes;
+  const g = emptyBoard();
+  const T = newBeat(g, lanes[0].id, 20, { title: 'T' }).id;
+  // ids against the lane order: the card in the first lane gets the larger id
+  const x1 = newBeat(g, lanes[1].id, 5, { title: 'X1' });
+  const x0 = newBeat(g, lanes[0].id, 5, { title: 'X0' });
+  x1.id = 'a-second-lane';
+  x0.id = 'z-first-lane';
+  addLink(g, x1.id, T, 'cause');
+  addLink(g, x0.id, T, 'cause');
+  eq('chain: equal starts in the story order of lanes (not ids)', chainOf(g, T).before.map((s) => s.id), ['z-first-lane', 'a-second-lane']);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

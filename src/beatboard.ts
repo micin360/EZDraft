@@ -28,7 +28,7 @@ import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
 import { cardsAt, clampTime, keyTime, playheadText, spanAt, timeOfScene } from './playhead';
 import { characterLayer, characters, densityLayer, paceLayer, summary, type HeatCell, type LayerKind } from './heatmap';
 import { actPaces, beatPace, offCardsOfAct, pagesOf, paceIndex, paceOff, paceText, runsOver, scriptTimes, signedMin, type BeatPace, type PaceIndex, type ScriptTimes } from './pacing';
-import { addMoreScene, beatsWithCharacter, cardsForScenes, charactersOfBeat, coverage, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
+import { addMoreScene, cardsForScenes, charactersOfBeat, coverage, dimReason, highlightSet, type Highlight, type HighlightSet, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
 import { addLink, chainOf, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
 import {
   actIndexAt,
@@ -75,14 +75,6 @@ const MAX_ZOOM = 80;
 const SNAP = 0.5;
 const UNDO_LIMIT = 100;
 const BEAT_COLORS = ['#f5c451', '#f0a35e', '#e5484d', '#e66fb3', '#b18cf0', '#3e8ef7', '#2ec4b6', '#46a758', '#9a9ca8', '#2b2d33'];
-
-/** What is highlighted (#165 / #166). */
-type Highlight = { kind: 'character'; name: string } | { kind: 'chain'; id: string } | null;
-/** The cards and links that stay undimmed. */
-interface HighlightSet {
-  ids: Set<string>;
-  links: Set<string>;
-}
 
 type Selection = { kind: 'beat' | 'act' | 'lane'; id: string } | null;
 
@@ -162,11 +154,22 @@ export class BeatBoard {
    * One highlight at a time (#165 / #166): a character or the chain of a card; the other cards are
    * dimmed in all three views. Only in this session (like the lane filter), never saved.
    */
-  private hl: Highlight = null;
+  private hl: Highlight | null = null;
   /** Cards and links of the highlight (undefined = not computed since the last render). */
   private hlCache: HighlightSet | null | undefined;
   /** The character select and the chip of the highlight in the toolbar (kept across toolbar renders). */
-  private hlBox = h('div', 'group bb-hl-group');
+  private hlBox = (() => {
+    const box = h('div', 'group bb-hl-group');
+    // The bar lies outside the Beat Board's host (a slot of the context bar): Esc here ends the
+    // highlight too (an open list of the select closes itself first).
+    box.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || !this.hl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.setHighlight(null);
+    });
+    return box;
+  })();
   private drag: Drag | null = null;
   /** Lane heights during a drag (lanes only grow while dragging). */
   private dragLaneH = new Map<string, number>();
@@ -640,6 +643,8 @@ export class BeatBoard {
 
   private renderToolbar() {
     const t = this.toolbar;
+    // The highlight's box is kept: a focused select / × in it keeps the focus across this render.
+    const kept = this.hlBox.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     t.replaceChildren();
     const seg = h('div', 'group bb-seg');
     seg.setAttribute('role', 'group');
@@ -690,6 +695,7 @@ export class BeatBoard {
       t.append(f);
     }
     t.append(this.hlBox);
+    kept?.focus();
     t.append(this.looseBtn);
     this.renderLoose();
     const cov = menuButton(btn('btn bb-coverage', 'Pokrytí ▾', 'Kartičky bez scény, scény bez kartičky, vytvoření chybějících scén a kartiček'));
@@ -2159,25 +2165,23 @@ export class BeatBoard {
   private computeHighlight(): HighlightSet | null {
     const x = this.hl;
     if (!x) return null;
-    if (x.kind === 'chain') {
-      // The card is gone (also deleted by a colleague): nothing to highlight any more.
-      if (!this.beat(x.id)) {
-        this.hl = null;
-        return null;
-      }
-      const c = chainOf(this.data, x.id);
-      return { ids: new Set([x.id, ...c.before.map((y) => y.id), ...c.after.map((y) => y.id)]), links: c.links };
+    const set = highlightSet(this.data, this.ctx.scenes, x);
+    // The chain's card is gone (also deleted by a colleague): the highlight ends – and is told.
+    if (!set) {
+      this.hl = null;
+      this.phLive.textContent = 'Zvýraznění zrušeno – kartička řetězu byla smazána.';
     }
-    const ids = beatsWithCharacter(this.data, this.ctx.scenes, x.name);
-    const links = shownLinks(this.data).filter((l) => ids.has(l.from) && (l.to === undefined || ids.has(l.to)));
-    return { ids, links: new Set(links.map((l) => l.id)) };
+    return set;
   }
 
-  private setHighlight(x: Highlight) {
+  private setHighlight(x: Highlight | null) {
+    // The button pressed is rebuilt by the renders below: the focus goes back to its successor.
+    const key = (document.activeElement as HTMLElement | null)?.dataset?.hlKey;
     this.hl = x;
     this.hlCache = undefined;
     this.renderMain();
     this.renderInspector();
+    if (key) (this.inspector.querySelector<HTMLElement>(`[data-hl-key="${CSS.escape(key)}"]`) ?? this.hlBox.querySelector<HTMLElement>('select'))?.focus();
     this.phLive.textContent = this.hl ? this.highlightText() : 'Zvýraznění zrušeno.';
   }
 
@@ -2194,13 +2198,15 @@ export class BeatBoard {
 
   /** Why a card is dimmed (the tooltip, and what a screen reader hears), or '' when it is not. */
   private dimNote(b: Beat): string {
-    const set = this.highlight();
-    if (!set || set.ids.has(b.id)) return '';
-    if (this.hl?.kind === 'character') {
-      const known = scenesOfBeat(this.data, b).some((id) => this.ctx.scenes.some((s) => s.id === id));
-      return known ? `Mimo zvýraznění: ${this.hl.name} v jejích scénách nemluví.` : 'Mimo zvýraznění: kartička nemá scénu ve scénáři, její postavy nejsou známé.';
-    }
-    return 'Mimo zvýraznění: kartička není v řetězu.';
+    const why = dimReason(this.data, this.ctx.scenes, this.hl, this.highlight(), b);
+    const name = this.hl?.kind === 'character' ? this.hl.name : '';
+    return why === 'not-speaking'
+      ? `Mimo zvýraznění: ${name} v jejích scénách nemluví.`
+      : why === 'no-scene'
+        ? 'Mimo zvýraznění: kartička nemá scénu ve scénáři, její postavy nejsou známé.'
+        : why === 'not-in-chain'
+          ? 'Mimo zvýraznění: kartička není v řetězu.'
+          : '';
   }
 
   private markDim(el: HTMLElement, note: string) {
@@ -2241,7 +2247,7 @@ export class BeatBoard {
       parts.push(chip);
     }
     box.replaceChildren(...parts);
-    if (focused) box.querySelector<HTMLElement>(`[data-hl="${focused}"]`)?.focus() ?? sel.focus();
+    if (focused) (box.querySelector<HTMLElement>(`[data-hl="${focused}"]`) ?? sel).focus();
   }
 
   /** „Postavy“ of a card: who speaks in its scenes; a name highlights that character (#165). */
@@ -2259,6 +2265,7 @@ export class BeatBoard {
       const on = this.hl?.kind === 'character' && this.hl.name === n;
       const c = btn('btn small-btn bb-char', n, on ? 'Zrušit zvýraznění postavy' : `Zvýraznit kartičky s postavou ${n}`);
       c.setAttribute('aria-pressed', String(on));
+      c.dataset.hlKey = `char:${n}`;
       c.addEventListener('click', () => this.setHighlight(on ? null : { kind: 'character', name: n }));
       list.append(c);
     }
@@ -2297,6 +2304,7 @@ export class BeatBoard {
     const on = this.hl?.kind === 'chain' && this.hl.id === beatId;
     const tog = btn('btn small-btn bb-chain-hl', on ? 'Zrušit zvýraznění' : 'Zvýraznit řetěz', on ? 'Zrušit zvýraznění řetězu (Esc)' : 'Zvýraznit tuto kartičku, její příčiny a následky; ostatní se ztlumí (Esc ruší)');
     tog.setAttribute('aria-pressed', String(on));
+    tog.dataset.hlKey = 'chain';
     tog.addEventListener('click', () => this.setHighlight(on ? null : { kind: 'chain', id: beatId }));
     sec.append(tog);
     return sec;

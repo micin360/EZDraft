@@ -752,8 +752,10 @@ export class CanvasView {
       const scene = sceneLabelOf(d, b, sceneLabel) || undefined; // „Sc. 3, 5“ (D-112)
       // The handle to draw a link from: on the one selected card, when links may be changed (D-111).
       const handle = sel.size === 1 && sel.has(id) && !this.frozen();
-      const dim = !!hl && !hl.ids.has(id);
-      const sig = JSON.stringify([dim, b.title, b.text.slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id), handle]);
+      // The reason is in the signature: switching the highlight updates the tooltip too.
+      const note = hl && !hl.ids.has(id) ? this.host.dimNote(id) : '';
+      const dim = !!note;
+      const sig = JSON.stringify([note, b.title, b.text.slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id), handle]);
       let node = this.cards.get(id);
       if (!node) {
         const el = h('article', 'cv-card');
@@ -779,7 +781,7 @@ export class CanvasView {
       el.classList.toggle('dim', dim);
       if (dim) {
         el.setAttribute('aria-description', 'mimo zvýraznění');
-        el.title = this.host.dimNote(id);
+        el.title = note;
       } else {
         el.removeAttribute('aria-description');
         el.removeAttribute('title');
@@ -845,7 +847,14 @@ export class CanvasView {
     arrow.append(svg('path', { d: 'M0 0L10 5L0 10z', class: 'cv-mk' }));
     const diamond = svg('marker', { id: 'cv-mk-diamond', viewBox: '0 0 12 12', refX: '11', refY: '6', markerWidth: '12', markerHeight: '12', orient: 'auto', markerUnits: 'userSpaceOnUse' });
     diamond.append(svg('path', { d: 'M0 6L6 1L12 6L6 11z', class: 'cv-mk' }));
-    defs.append(arrow, diamond);
+    // Markers lie in <defs> (not in a link's group): the highlighted links have their own (#166).
+    const arrowHl = arrow.cloneNode(true) as SVGElement;
+    arrowHl.setAttribute('id', 'cv-mk-arrow-hl');
+    arrowHl.firstElementChild!.setAttribute('class', 'cv-mk hl');
+    const diamondHl = diamond.cloneNode(true) as SVGElement;
+    diamondHl.setAttribute('id', 'cv-mk-diamond-hl');
+    diamondHl.firstElementChild!.setAttribute('class', 'cv-mk hl');
+    defs.append(arrow, diamond, arrowHl, diamondHl);
     const out: SVGElement[] = [defs];
     const byId = new Map(d.beats.map((b) => [b.id, b]));
     const shown = (id: string) => {
@@ -866,7 +875,7 @@ export class CanvasView {
       const dAttr = `M${ln.x1} ${ln.y1}L${ln.x2} ${ln.y2}`;
       g.append(svg('path', { d: dAttr, class: 'cv-link-hit' }));
       const line = svg('path', { d: dAttr, class: 'cv-link-line' });
-      if (k.to !== undefined) line.setAttribute('marker-end', `url(#${k.kind === 'setup' ? 'cv-mk-diamond' : 'cv-mk-arrow'})`);
+      if (k.to !== undefined) line.setAttribute('marker-end', `url(#${k.kind === 'setup' ? 'cv-mk-diamond' : 'cv-mk-arrow'}${hl?.links.has(k.id) ? '-hl' : ''})`);
       g.append(line);
       const mx = (ln.x1 + ln.x2) / 2;
       const my = (ln.y1 + ln.y2) / 2;

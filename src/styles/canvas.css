@@ -610,6 +610,7 @@
 }
 .cv-card.dim.selected {
   opacity: 0.8;
+  filter: none;
 }
 .cv-link.dim {
   opacity: 0.3;
@@ -618,7 +619,7 @@
   stroke: var(--accent);
   stroke-width: 3.5;
 }
-.cv-link.hl .cv-mk {
+.cv-mk.hl {
   fill: var(--accent);
 }
 @media (forced-colors: active) {
@@ -629,7 +630,7 @@
   .cv-link.hl .cv-link-line {
     stroke: Highlight;
   }
-  .cv-link.hl .cv-mk {
+  .cv-mk.hl {
     fill: Highlight;
   }
 }
