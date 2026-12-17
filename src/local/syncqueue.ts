@@ -406,7 +406,10 @@ export class SyncQueue {
       this.backoffs.delete(t);
       this.retryAt.delete(t);
       if (busy) this.schedule(this.busyMs());
-      else if (notReady && this.status.pending) this.schedule(5_000);
+      // Not handed over (another account's items, nobody signed in, the project opening): tried again later –
+      // an account change, the connection, a new item or flushSoon wakes it sooner; never at once (#168: no
+      // busy loop when nothing of this account is pending).
+      else if (notReady) this.schedule(5_000);
       // Delivered: what was queued for it meanwhile goes now.
       else this.schedule(0);
     }
