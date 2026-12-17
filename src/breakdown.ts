@@ -4,7 +4,7 @@
  * and quick add (existing entity, or a new one created in the Bible on the fly).
  */
 import { BibleEntity, BibleKind, BIBLE_KINDS, Project } from './types';
-import type { SceneInfo } from './scenes';
+import { scenePlotLine, type SceneInfo } from './scenes';
 import { BIBLE_LABELS, detectInScene, findByName, isLinked, link, linkAllDetected, newEntity, titleCase, unlink } from './bible';
 import { avatar } from './bibleview';
 import { notify } from './fileio';
@@ -83,6 +83,14 @@ export class SceneBreakdown {
     }
     const title = h('div', 'bd-title');
     title.append(h('span', 'bd-num', scene.label), h('strong', '', scene.heading));
+    // The scene's plot line (#195; chosen on the Nástěnka / in the panel of scenes) – shown, never edited here.
+    const line = scenePlotLine(scene, this.host.project().plotLines);
+    if (line) {
+      const tag = h('span', 'bd-line', line.name || 'Dějová linka');
+      tag.style.setProperty('--c', line.color);
+      tag.title = 'Dějová linka scény';
+      title.append(tag);
+    }
     const body = h('div', 'bd-body');
     for (const kind of BIBLE_KINDS) body.append(this.section(scene, kind));
 
