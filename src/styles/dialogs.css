@@ -170,6 +170,7 @@ dialog.stats-dialog {
 .stats-table td.num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .stats-table td:not(.num),
 .stats-table th:not(.num) {
