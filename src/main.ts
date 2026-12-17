@@ -2441,6 +2441,11 @@ function showView(v: View) {
     refresh();
     board.render(state.scenes, state.project.plotLines);
   }
+  // Coming to the Nástěnka / Natáčení: the scene of the editor's caret is shown there too (#193).
+  const caretScene = state.scenes[sceneAt(state.caretIndex)]?.id;
+  // Every time (also a project just opened): `follow` scrolls only to another scene than last time.
+  if (v === 'board') board.follow(caretScene);
+  if (v === 'schedule') stripboard.follow(caretScene);
   // Coming to the Beat Board: its playhead goes to the scene of the editor's caret (#162).
   if (v === 'beats' && from !== 'beats') beatBoard.followScene(state.scenes[sceneAt(state.caretIndex)]?.id);
   beatBoard.setVisible(v === 'beats');

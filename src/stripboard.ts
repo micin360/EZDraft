@@ -74,6 +74,8 @@ export class Stripboard {
   private bankEl!: HTMLElement;
   private daysEl!: HTMLElement;
   private facts = new Map<string, SceneFacts>();
+  /** The scene of the script's caret (see `follow`). */
+  private current: string | null = null;
 
   constructor(
     private root: HTMLElement,
@@ -238,6 +240,31 @@ export class Stripboard {
     this.bankEl.scrollTop = bankScroll;
     this.daysEl.scrollTop = daysScroll;
     this.filterBank();
+    this.markCurrent();
+  }
+
+  /**
+   * The scene of the script's caret (#193): its strip is marked, and brought into view when it is
+   * another scene than last time (a place found by hand stays).
+   */
+  follow(sceneId: string | undefined) {
+    const changed = (sceneId ?? null) !== this.current;
+    this.current = sceneId ?? null;
+    const strip = this.markCurrent();
+    if (changed && strip && !strip.hidden) strip.scrollIntoView({ block: 'nearest' });
+  }
+
+  private markCurrent(): HTMLElement | null {
+    let found: HTMLElement | null = null;
+    for (const el of Array.from(this.root.querySelectorAll<HTMLElement>('.strip'))) {
+      const on = !!this.current && el.dataset.scene === this.current;
+      el.classList.toggle('strip-current', on);
+      if (on) {
+        el.setAttribute('aria-current', 'true');
+        found ??= el;
+      } else el.removeAttribute('aria-current');
+    }
+    return found;
   }
 
   private clearSearch() {
