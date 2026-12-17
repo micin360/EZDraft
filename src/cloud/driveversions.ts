@@ -307,6 +307,9 @@ export async function deliverVersion(item: QueueItem, opts: VersionDeliveryOptio
     if (why === 'full') return keep('full');
     // Refused for good at any step (no permission, a limit on items, refused as invalid): kept on the device.
     if (why === 'denied' || why === 'invalid' || why === 'limit') return keep('denied');
+    // Larger than the app moves (#192): the version's own size reason. Not reached today (no step here
+    // throws DriveTooLarge – versions have their own cap); kept so a future one never reads as "denied".
+    if (why === 'large') return keep('size');
     // An upload Drive never lets start here (no session given, a large version): not tried for ever.
     if (e instanceof DriveUploadNotStarted && item.attempts >= 2) return keep('upload');
     throw e;

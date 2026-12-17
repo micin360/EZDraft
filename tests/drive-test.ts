@@ -14,7 +14,9 @@ const {
   DRIVE_FULL_MSG,
   DriveAccountChanged,
   driveLasting,
+  DRIVE_READ_MAX,
   DriveError,
+  DriveTooLarge,
   DriveGone,
   isDriveFull,
   DriveTimeout,
@@ -771,6 +773,112 @@ async function outcome<T>(p: Promise<T>): Promise<{ kind: string; ms: number; st
     eq('create by hand: earlier file deleted for good – a new project, no error', [r.kind, shape(b0)], ['ok', ['folder Smazaný', 'folder Smazaný (2)', 'file Smazaný (2).aidraft.json {"v":2}']]);
   }
   handler = h0;
+}
+
+{
+  // #192 (D-131): a project is never downloaded or uploaded past 200 MB – checked from the size first,
+  // and while the body arrives; refused for good ('large'), never tried in a loop; nothing written.
+  const MB = 1024 * 1024;
+  const meta = (size?: number) => ({ id: 'x', name: 'P.aidraft.json', modifiedTime: '', version: '4', parents: ['f'], ...(size === undefined ? {} : { size: String(size) }) });
+  const media = (u: string) => new URL(u).searchParams.get('alt') === 'media';
+  // Metadata says above the cap: the content is never requested.
+  calls.length = 0;
+  handler = async (u) => (media(u) ? new Response('{"never":1}') : json(meta(DRIVE_READ_MAX + 1)));
+  const big = await outcome(readDriveProject('x'));
+  eq('#192 open: size above 200 MB in metadata -> DriveTooLarge, lasting "large", content never requested', [
+    big.err instanceof DriveTooLarge, driveLasting(big.err), calls.filter((c) => media(c.url)).length, calls.length, (big.err as DriveError).message.includes('drive.google.com'),
+  ], [true, 'large', 0, 1, true]);
+  // Exactly the cap is read.
+  handler = async (u) => (media(u) ? new Response('{"ok":1}') : json(meta(DRIVE_READ_MAX)));
+  const at = await readDriveProject('x');
+  eq('#192 open: exactly 200 MB is read', at.content, '{"ok":1}');
+  // Metadata with no size (or one that lies): a body said larger is refused before it is read.
+  let cancelled = false;
+  const endless = () =>
+    new ReadableStream<Uint8Array>({
+      pull(c) {
+        c.enqueue(new Uint8Array(64 * 1024).fill(0x20));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+  let pulls = 0;
+  const counted = () =>
+    new ReadableStream<Uint8Array>({
+      pull(c) {
+        pulls++;
+        c.enqueue(new Uint8Array(64 * 1024).fill(0x20));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+  calls.length = 0;
+  handler = async (u) => (media(u) ? new Response(counted(), { headers: { 'content-length': String(DRIVE_READ_MAX + 1) } }) : json(meta()));
+  const said = await outcome(readDriveProject('x'));
+  eq('#192 open: no size in metadata, content-length above 200 MB -> refused before reading (at most the first piece buffered), body cancelled', [said.err instanceof DriveTooLarge, cancelled, pulls <= 1], [true, true, true]);
+  eq('#192 open: the metadata asks for the size', (new URL(calls[0].url).searchParams.get('fields') ?? '').split(',').includes('size'), true);
+  // content-length exactly the cap: read
+  handler = async () => new Response('{"a":1}', { headers: { 'content-length': '7' } });
+  eq('#192 read: content-length exactly the cap -> read', await readDriveContent('x', 7), '{"a":1}');
+  // A body that keeps growing past the cap (no content-length): cancelled as soon as it passes it.
+  cancelled = false;
+  handler = async () => new Response(endless());
+  const grew = await outcome(readDriveContent('x', MB));
+  eq('#192 read: a body growing past the cap -> DriveTooLarge, cancelled, lasting "large"', [grew.err instanceof DriveTooLarge, cancelled, driveLasting(grew.err)], [true, true, 'large']);
+  // The version is read with the size (one request): above the cap -> refused before any download
+  calls.length = 0;
+  handler = async () => json({ version: '5', size: String(DRIVE_READ_MAX + 1) });
+  const vb = await outcome(driveFileVersion('x'));
+  handler = async () => json({ version: '6', size: String(DRIVE_READ_MAX) });
+  const vk = await driveFileVersion('x');
+  handler = async () => json({ version: '7' });
+  eq('#192 version: asked with the size; above 200 MB -> DriveTooLarge; at the cap or no size -> the version', [
+    new URL(calls[0].url).searchParams.get('fields'), vb.err instanceof DriveTooLarge, vk, await driveFileVersion('x'),
+  ], ['version,size', true, '6', '7']);
+  // A content-length that is no number: the bytes are counted anyway.
+  for (const bad of ['abc', '1, 2', '']) {
+    cancelled = false;
+    handler = async () => new Response(endless(), { headers: { 'content-length': bad } });
+    const r = await outcome(readDriveContent('x', MB));
+    eq(`#192 read: content-length "${bad}" -> still cut at the cap`, [r.err instanceof DriveTooLarge, cancelled], [true, true]);
+  }
+  // An answer with no body (never for content): not read unchecked – a passing error, tried again.
+  handler = async () => {
+    const r = new Response(null, { status: 200 });
+    Object.defineProperty(r, 'text', { value: async () => 'x'.repeat(2 * MB) });
+    return r;
+  };
+  const nb = await outcome(readDriveContent('x', MB));
+  eq('#192 read: no body -> a passing DriveError, nothing read', [nb.kind, nb.err instanceof DriveTooLarge, driveLasting(nb.err)], ['error', false, null]);
+  // Under the cap, in pieces: whole, Czech text split inside a character still decoded right.
+  const txt = JSON.stringify({ t: 'žluťoučký kůň' });
+  const bytes = new TextEncoder().encode(txt);
+  handler = async () => new Response(new ReadableStream<Uint8Array>({ start(c) { for (let i = 0; i < bytes.length; i += 3) c.enqueue(bytes.slice(i, i + 3)); c.close(); } }));
+  eq('#192 read: under the cap in pieces -> the whole text, characters split across pieces intact', await readDriveContent('x', bytes.length), txt);
+  handler = async () => new Response(new ReadableStream<Uint8Array>({ start(c) { c.enqueue(bytes); c.close(); } }));
+  eq('#192 read: one byte over a small cap -> refused', (await outcome(readDriveContent('x', bytes.length - 1))).err instanceof DriveTooLarge, true);
+  eq('#192 read: the default cap is 200 MB', DRIVE_READ_MAX, 200 * MB);
+  // Trashed is still "gone", before the size is looked at.
+  handler = async (u) => (media(u) ? new Response('{}') : json({ ...meta(DRIVE_READ_MAX + 1), trashed: true }));
+  eq('#192 open: trashed and too large -> gone (as before)', (await outcome(readDriveProject('x'))).kind, 'gone');
+
+  // Upload above the cap: nothing is sent at all (update and create), refused for good.
+  const over = 'x'.repeat(DRIVE_READ_MAX + 1);
+  calls.length = 0;
+  handler = async () => json({ id: 'x', name: 'x', modifiedTime: '', version: '1' });
+  const up = await outcome(updateDriveProject('x', over));
+  const made = await outcome(createDriveProject('Velký', over));
+  eq('#192 upload: above 200 MB -> DriveTooLarge (update and create), lasting "large", no request made', [
+    up.err instanceof DriveTooLarge, made.err instanceof DriveTooLarge, driveLasting(up.err), calls.length, (up.err as DriveError).message.includes('Uložit jako'),
+  ], [true, true, 'large', 0, true]);
+  // Measured in bytes: fewer characters than the cap but more bytes -> refused.
+  const czech = 'ž'.repeat(DRIVE_READ_MAX / 2 + 1);
+  eq('#192 upload: measured in UTF-8 bytes (update and create)', [
+    czech.length < DRIVE_READ_MAX, (await outcome(updateDriveProject('x', czech))).err instanceof DriveTooLarge, (await outcome(createDriveProject('Český', czech))).err instanceof DriveTooLarge, calls.length,
+  ], [true, true, true, 0]);
+  handler = async (u, init) => (init.method === 'PATCH' ? json({ id: 'x', name: 'x', modifiedTime: '', version: '2' }) : json({}, 400));
 }
 
 localStorage.removeItem('aidraft.google.tokens');

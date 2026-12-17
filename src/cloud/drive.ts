@@ -50,33 +50,82 @@ export interface DriveFile {
   version?: string;
 }
 
-/** Current version of a file on Drive (to detect changes made by another device). */
+/**
+ * Current version of a file on Drive (to detect changes made by another device); with it its size (the same request, #192): a file above the cap is refused here,
+ * before a delivery downloads it – a download's own checks hold even without it.
+ */
 export async function driveFileVersion(id: string): Promise<string> {
-  const r = await gfetch(`${API}/files/${id}?fields=version`, {}, json<{ version?: string }>);
+  const r = await gfetch(`${API}/files/${id}?fields=version,size`, {}, json<{ version?: string; size?: string }>);
+  if (Number(r.size) > DRIVE_READ_MAX) throw new DriveTooLarge();
   return String(r.version ?? '');
 }
 
-export async function readDriveContent(id: string): Promise<string> {
-  return gfetch(`${API}/files/${id}?alt=media`, {}, text, READ_MS, { idleMs: READ_IDLE_MS });
+/**
+ * A project is never downloaded or uploaded past this many bytes (#192, D-131): a file too large (or
+ * planted) is never read whole into memory – the same cap as versions on Drive (#184, 4B).
+ */
+export let DRIVE_READ_MAX = 200 * 1024 * 1024;
+/** From this size a Drive project's owner is told it nears the cap (#192, D-131: about 80 %). */
+export let DRIVE_NEAR_MAX = 160 * 1024 * 1024;
+/** Tests only: smaller caps (a test can't hold several 200 MB projects in memory). */
+export function setDriveCapsForTests(read: number, near: number): void {
+  DRIVE_READ_MAX = read;
+  DRIVE_NEAR_MAX = near;
+}
+/** UTF-8 bytes of a string (as TextEncoder makes them), counted without encoding it (no copy of a large project). */
+export function utf8Bytes(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      n += 4;
+      i++;
+    } else n += 3;
+  }
+  return n;
+}
+
+export async function readDriveContent(id: string, max = DRIVE_READ_MAX): Promise<string> {
+  return gfetch(`${API}/files/${id}?alt=media`, {}, boundedText(max), READ_MS, { idleMs: READ_IDLE_MS });
 }
 
 /** Reads an answer's body; `tick` = some data arrived (an idle deadline starts again). */
 type Read<T> = (r: Response, tick: () => void) => Promise<T>;
 const json = <T>(r: Response) => r.json() as Promise<T>;
-/** The body as text, piece by piece (each piece is progress for an idle deadline). */
-const text: Read<string> = async (r, tick) => {
-  if (!r.body) return r.text();
-  const reader = r.body.getReader();
-  const dec = new TextDecoder();
-  let out = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    out += dec.decode(value, { stream: true });
-    tick();
-  }
-  return out + dec.decode();
-};
+/**
+ * The body as text, piece by piece (each piece is progress for an idle deadline), never past `max`
+ * bytes: a size said above it is refused before reading, a body growing past it is cancelled (nothing
+ * larger is ever held). Every content read from Drive goes through it (#192) – there is no unbounded one.
+ */
+const boundedText =
+  (max: number): Read<string> =>
+  async (r, tick) => {
+    const said = Number(r.headers.get('content-length'));
+    if (Number.isFinite(said) && said > max) {
+      await r.body?.cancel().catch(() => undefined);
+      throw new DriveTooLarge();
+    }
+    // An answer with content always has a body; none = never read whole unchecked (passing: tried again).
+    if (!r.body) throw new DriveError('Google Disk neposlal obsah souboru.', 0);
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let out = '';
+    let n = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      n += value.length;
+      if (n > max) {
+        await reader.cancel().catch(() => undefined);
+        throw new DriveTooLarge();
+      }
+      out += dec.decode(value, { stream: true });
+      tick();
+    }
+    return out + dec.decode();
+  };
 /** Answers whose body is not needed: the body is released (the Tauri HTTP plugin keeps it until read or cancelled). */
 const nothing = async (r: Response) => void (await r.body?.cancel().catch(() => undefined));
 
@@ -176,6 +225,8 @@ export class DriveError extends Error {
 
 /** Drive's reason when the account's storage is full (#185). */
 export const DRIVE_FULL_REASON = 'storageQuotaExceeded';
+/** The app's own reason: a file larger than it reads (#192). */
+export const DRIVE_TOO_LARGE_REASON = 'aidraftTooLarge';
 export const DRIVE_FULL_MSG =
   'Google Disk je plný – na účtu Google už není volné místo. Uvolněte místo na Disku (smažte nepotřebné soubory a vysypte koš) nebo projekt uložte jinam přes Soubor → Uložit jako.';
 /** The write failed because the account's Drive storage is full – not a passing failure. */
@@ -201,10 +252,13 @@ export const DRIVE_KEEP_IDS_REASONS = new Set([...DRIVE_RATE_REASONS, DRIVE_FULL
  * change the file), a limit on items, or the request refused as invalid (400). Null = may go through later (rate limits, server
  * errors, timeouts, no answer) – tried again soon.
  */
-export type DriveLasting = 'full' | 'gone' | 'denied' | 'limit' | 'invalid';
+export type DriveLasting = 'full' | 'gone' | 'denied' | 'limit' | 'invalid' | 'large';
 export function driveLasting(e: unknown): DriveLasting | null {
   if (e instanceof DriveGone) return 'gone';
   if (!(e instanceof DriveError) || e instanceof DriveTimeout || e instanceof DriveAccountChanged) return null;
+  // Larger than the app moves (#192): the same next time – never downloaded again and again. Its own
+  // class, not the reason: a reason from a server never passes for it.
+  if (e instanceof DriveTooLarge) return 'large';
   if (e.reason === DRIVE_FULL_REASON) return 'full';
   if (e.status === 404) return 'gone';
   if (e.status !== 400 && e.status !== 403) return null; // 401 (sign-in), 409, 429, 5xx, 0: passing
@@ -222,6 +276,22 @@ export function driveLasting(e: unknown): DriveLasting | null {
  * Drive didn't answer in time; the request was cancelled (it may still have been carried out). Not a
  * "no connection" error: the message never matches isNetworkError (the outbox is not paused).
  */
+/**
+ * A project larger than the app moves to or from Drive (#192, D-131): a download is checked from its
+ * size first and while it runs; an upload before anything is sent. Lasting: never tried in a loop.
+ */
+export class DriveTooLarge extends DriveError {
+  constructor(upload = false) {
+    super(
+      upload
+        ? 'Projekt je větší než 200 MB – na Google Disk se neukládá, aby se dal vždy znovu otevřít. Nic se neodeslalo, projekt zůstává v tomto zařízení. Uložte ho jako soubor (Soubor → Uložit jako), nebo ho zmenšete, třeba menšími obrázky.'
+        : 'Projekt na Google Disku je větší než 200 MB – aplikace ho nestahuje, aby nezaplnila paměť zařízení. Nic se nezměnilo. Soubor si můžete stáhnout přímo z drive.google.com.',
+      0,
+      DRIVE_TOO_LARGE_REASON,
+    );
+  }
+}
+
 /** Drive gave no upload session for a large file (an environment that hides its answer's Location). */
 export class DriveUploadNotStarted extends DriveError {
   constructor() {
@@ -412,6 +482,8 @@ export async function createDriveProject(
   tag?: string,
   reuse: CreateReuse = {},
 ): Promise<{ file: DriveFile; folderId: string; name: string }> {
+  // Above the cap nothing is created (#192): never a project the app could not open again.
+  if (utf8Bytes(content) > DRIVE_READ_MAX) throw new DriveTooLarge(true);
   const same = sameAccount();
   // Only when a takeover can happen (no SHA-256 here = nothing is taken over, "<name> (2)" instead).
   const sum = reuse.onPending || reuse.ids ? await sha256(content).catch(() => '') : '';
@@ -534,7 +606,9 @@ async function createOnce(name: string, content: string, tag: string | undefined
 
 /** Overwrites the content (name stays). */
 export async function updateDriveProject(id: string, content: string): Promise<DriveFile> {
-  const n = encode(content).length;
+  const n = utf8Bytes(content);
+  // Above the cap nothing is sent (#192): the file on Drive stays as it was, readable by every device.
+  if (n > DRIVE_READ_MAX) throw new DriveTooLarge(true);
   const simple = () =>
     gfetch(
       `${UPLOAD}/files/${id}?uploadType=media&fields=${FIELDS}`,
@@ -546,17 +620,17 @@ export async function updateDriveProject(id: string, content: string): Promise<D
 }
 
 export async function readDriveProject(id: string): Promise<{ file: DriveFile; content: string; folderId: string | null }> {
-  let file: DriveFile & { trashed?: boolean };
+  let file: DriveFile & { trashed?: boolean; size?: string };
   let content: string;
   try {
-    [file, content] = await Promise.all([
-      gfetch(`${API}/files/${id}?fields=${FIELDS},trashed`, {}, json<DriveFile & { trashed?: boolean }>),
-      gfetch(`${API}/files/${id}?alt=media`, {}, text, READ_MS, { idleMs: READ_IDLE_MS }),
-    ]);
+    // Its size first (#192): a file above the cap is never downloaded.
+    file = await gfetch(`${API}/files/${id}?fields=${FIELDS},trashed,size`, {}, json<DriveFile & { trashed?: boolean; size?: string }>);
+    if (file.trashed) throw new DriveGone();
+    if (Number(file.size) > DRIVE_READ_MAX) throw new DriveTooLarge();
+    content = await gfetch(`${API}/files/${id}?alt=media`, {}, boundedText(DRIVE_READ_MAX), READ_MS, { idleMs: READ_IDLE_MS });
   } catch (e) {
     throw e instanceof DriveError && e.status === 404 ? new DriveGone() : e;
   }
-  if (file.trashed) throw new DriveGone();
   const root = await rootFolderId().catch(() => null);
   const parent = file.parents?.[0] ?? null;
   return { file, content, folderId: parent && parent !== root ? parent : null };
@@ -781,7 +855,7 @@ export async function versionFileMeta(id: string): Promise<DriveVersionMeta | un
 /** A downloaded version file larger than it may be (its content never read past the cap). */
 export class DriveVersionTooLarge extends DriveError {
   constructor() {
-    super('Verze na Google Disku je větší, než může být.', 0, 'aidraftTooLarge');
+    super('Verze na Google Disku je větší, než může být.', 0, DRIVE_TOO_LARGE_REASON);
   }
 }
 

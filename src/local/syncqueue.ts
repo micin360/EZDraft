@@ -259,6 +259,25 @@ export class SyncQueue {
     this.schedule(0);
   }
 
+  /**
+   * A target refused for `code` is tried again now (#192: a project made small enough again is sent
+   * at once, not after the half hour). False = not refused for it.
+   */
+  retryRefusedAs(kind: QueueKind, key: string, code: string): boolean {
+    const t = `${kind}\u0000${key}`;
+    if (this.refusedBy.get(t)?.code !== code) return false;
+    this.retryAt.delete(t);
+    this.wakes++;
+    this.dirty = true;
+    this.schedule(0);
+    return true;
+  }
+
+  /** The code a target is refused for, if any. */
+  refusedAs(kind: QueueKind, key: string): string | undefined {
+    return this.refusedBy.get(`${kind}\u0000${key}`)?.code;
+  }
+
   /** When retryRefused last started a try (0 = never). */
   private refusedRetried = 0;
 
