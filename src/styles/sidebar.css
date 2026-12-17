@@ -45,13 +45,13 @@
 }
 .sb-filters input,
 .sb-filters select {
-  min-height: 30px;
+  min-height: var(--ctl-h);
   min-width: 0;
-  padding: 0 8px;
-  border: 1px solid var(--ui-border);
+  padding: 0 10px;
+  border: 1px solid var(--border-ctl);
   border-radius: var(--r-2);
   background: var(--bg-input);
-  color: inherit;
+  color: var(--text-1);
   font: inherit;
   font-size: var(--fs-sm);
 }

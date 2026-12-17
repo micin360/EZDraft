@@ -12,7 +12,8 @@
 .thread-item {
   padding: 8px 10px;
   border-radius: var(--r-3);
-  background: var(--ui-bg);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
 }
 .thread-meta {
   display: flex;
@@ -49,13 +50,14 @@
   box-sizing: border-box;
   width: 100%;
   padding: 8px 10px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--r-3);
-  background: var(--ui-bg);
-  color: inherit;
+  border: 1px solid var(--border-ctl);
+  border-radius: var(--r-2);
+  background: var(--bg-input);
+  color: var(--text-1);
   font: inherit;
   font-size: var(--fs-sm);
   resize: vertical;
+  min-height: var(--ctl-h);
 }
 .thread-send {
   justify-self: end;

@@ -5,9 +5,9 @@
   min-width: 200px;
   max-width: 420px;
   padding: 4px;
-  background: var(--ui-panel);
-  color: var(--ui-text);
-  border: 1px solid var(--ui-border);
+  background: var(--bg-elevated);
+  color: var(--text-1);
+  border: 1px solid var(--border);
   border-radius: var(--r-3);
   box-shadow: var(--sh-2);
   font-family: 'Courier Prime', 'Courier New', monospace;
@@ -16,18 +16,18 @@
   -webkit-user-select: none;
 }
 .ac-item {
-  min-height: 36px;
+  min-height: var(--ctl-h);
   display: flex;
   align-items: center;
   padding: 0 10px;
-  border-radius: var(--r-2);
+  border-radius: var(--r-1);
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .ac-item.active {
-  background: var(--accent);
-  color: var(--accent-ink);
+  background: var(--accent-weak);
+  color: var(--accent-text);
 }
 

@@ -334,6 +334,14 @@ textarea:not(.invalid):not(:focus-visible),
 select:not(.invalid):not(:focus-visible) {
   border-color: var(--border-ctl);
 }
+/* A focused field: accent boundary + the focus ring tight around it – the same in every view (#194). */
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not(.invalid):focus-visible,
+textarea:not(.invalid):focus-visible,
+select:not(.invalid):focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 0;
+}
 .el-btn {
   padding: 0 8px;
 }

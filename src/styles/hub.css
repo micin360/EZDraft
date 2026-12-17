@@ -86,9 +86,10 @@ body.hub-open #app {
   flex-direction: column;
   gap: 8px;
   padding: 16px;
-  border-radius: var(--r-4);
-  background: var(--ui-panel);
-  border: 1px solid var(--ui-border);
+  border-radius: var(--r-3);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--sh-1);
 }
 .hub-kicker {
   font-size: var(--fs-mini);
@@ -112,10 +113,10 @@ body.hub-open #app {
 .hub-input {
   min-height: var(--ctl-h);
   padding: 0 12px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--r-3);
-  background: var(--ui-bg);
-  color: inherit;
+  border: 1px solid var(--border-ctl);
+  border-radius: var(--r-2);
+  background: var(--bg-input);
+  color: var(--text-1);
   font: inherit;
   box-sizing: border-box;
   width: 100%;
@@ -132,8 +133,8 @@ body.hub-open #app {
   padding: 10px;
   min-height: 72px;
   border-radius: var(--r-3);
-  border: 1px solid var(--ui-border);
-  background: var(--ui-bg);
+  border: 1px solid var(--border);
+  background: var(--bg-app);
   color: inherit;
   font: inherit;
   text-align: left;
@@ -409,15 +410,16 @@ body.hub-open #app {
   flex-wrap: wrap;
 }
 .hub-seg-btn {
-  min-height: 36px;
+  min-height: var(--ctl-h);
   padding: 0 10px;
-  border-radius: var(--r-3);
-  border: 1px solid var(--ui-border);
-  background: var(--ui-bg);
-  color: inherit;
+  border-radius: var(--r-2);
+  border: 1px solid var(--border-ctl);
+  background: var(--bg-panel);
+  color: var(--text-1);
   font: inherit;
   font-size: var(--fs-sm);
   cursor: pointer;
+  font-weight: 500;
 }
 @media (pointer: coarse) {
   .hub-seg-btn {
@@ -425,8 +427,14 @@ body.hub-open #app {
   }
 }
 .hub-seg-btn[aria-pressed='true'] {
-  border-color: var(--accent);
+  border-color: var(--accent-text);
   background: var(--accent-weak);
+  color: var(--accent-text);
+}
+@media (hover: hover) {
+  .hub-seg-btn:not(:disabled):not([aria-pressed='true']):hover {
+    background: var(--bg-hover);
+  }
 }
 .hub-seg-btn:disabled {
   opacity: 0.45;

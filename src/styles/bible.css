@@ -19,17 +19,17 @@
 }
 .bible-tab {
   min-height: var(--ctl-h);
-  padding: 0 14px;
+  padding: 0 var(--sp-3);
   border: 0;
-  border-bottom: 3px solid transparent;
+  border-bottom: 2px solid transparent;
   background: none;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 .bible-tab[aria-selected='true'] {
-  color: var(--ui-text);
+  color: var(--text-1);
   border-bottom-color: var(--kind);
 }
 .bible-tools {
@@ -41,10 +41,10 @@
 .bible-input {
   min-height: var(--ctl-h);
   padding: 6px 10px;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--r-3);
-  background: var(--ui-panel);
-  color: inherit;
+  border: 1px solid var(--border-ctl);
+  border-radius: var(--r-2);
+  background: var(--bg-input);
+  color: var(--text-1);
   font: inherit;
   box-sizing: border-box;
   min-width: 0;

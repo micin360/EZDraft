@@ -85,10 +85,11 @@
   line-height: 1.5;
 }
 .sched-day {
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: var(--r-3);
-  background: var(--ui-panel);
+  background: var(--bg-panel);
   overflow: hidden;
+  box-shadow: var(--sh-1);
 }
 .sched-day-head {
   display: flex;
@@ -103,7 +104,7 @@
 }
 .sched-date {
   width: 150px;
-  min-height: 34px;
+  min-height: var(--ctl-h);
   padding: 4px 8px;
 }
 .sched-weekday {
@@ -158,7 +159,7 @@
 }
 .sched-call {
   width: 110px;
-  min-height: 34px;
+  min-height: var(--ctl-h);
   padding: 4px 8px;
 }
 .sched-print-days {

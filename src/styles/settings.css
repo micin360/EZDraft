@@ -49,11 +49,7 @@
   margin-bottom: 6px;
 }
 .settings-dialog .set-field input {
-  min-height: 44px;
-}
-.settings-dialog :is(input, select, textarea):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  min-height: var(--ctl-h);
 }
 .settings-dialog .set-radios {
   border: 0;
