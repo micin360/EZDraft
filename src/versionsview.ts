@@ -388,7 +388,7 @@ export class VersionsDialog {
     const src = this.source(r);
     if (src) {
       const p = h('p', `ver-source ver-source-${src}`);
-      p.append(h('b', '', `${SOURCE_LABEL[src]}. `), this.why(r) || (src === 'wait' ? 'Odešle se na Google Disk, až to půjde.' : src === 'both' ? 'Kopie je uložená na Google Disku.' : ''));
+      p.append(h('b', '', `${SOURCE_LABEL[src]}${SOURCE_LABEL[src].endsWith('!') ? '' : '.'} `), this.why(r) || (src === 'wait' ? 'Odešle se na Google Disk, až to půjde.' : src === 'both' ? 'Kopie je uložená na Google Disku.' : ''));
       const c = r.copy;
       if (c && (c.state === 'local' || c.state === 'limit' || c.state === 'full') && c.why !== 'off' && c.why !== 'not-own' && c.why !== 'size') {
         const again = button('Zkusit znovu odeslat');

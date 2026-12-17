@@ -200,6 +200,10 @@ button.ver-scene-head {
   dialog .ver-scope {
     margin-left: 0;
   }
+  /* A narrow screen: the list keeps its room (the trash note is in the delete dialog too). */
+  .ver-trash {
+    display: none;
+  }
 }
 .ver-sr {
   position: absolute;
