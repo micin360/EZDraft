@@ -1,5 +1,6 @@
 import './styles.css';
 import { applyIcons, setIcon } from './icons';
+import { shortcutLetter } from './keys';
 import { initTheme } from './theme';
 import { getSetting, setSetting, type SettingKey } from './settings';
 import { attachPinch } from './contentzoom';
@@ -2986,13 +2987,15 @@ window.addEventListener('keydown', (e) => {
     Backslash: () => toggleScenePanel(),
     Comma: () => openSettings(),
   };
-  if (e.shiftKey && e.code === 'KeyM') {
+  // Letters by the letter the layout types (D-134), the rest (\ ,) by the physical key.
+  const letter = shortcutLetter(e);
+  if (e.shiftKey && letter === 'm') {
     // Ctrl/⌘+Shift+M – flag the selected text with a ScriptNote.
     e.preventDefault();
     if (scriptOnScreen(layoutOf(state.view, state.split))) scriptNotes.addFromSelection();
     return;
   }
-  const fn = map[e.code];
+  const fn = map[letter ? `Key${letter.toUpperCase()}` : e.code];
   if (fn) {
     e.preventDefault();
     fn();

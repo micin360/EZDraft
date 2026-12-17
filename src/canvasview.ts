@@ -10,6 +10,7 @@
  * only the ones in (or near) the view are in the DOM; a card is rebuilt only when what it shows
  * changed. One SVG layer under the cards draws the causal links of stage 2 (D-111).
  */
+import { shortcutLetter } from './keys';
 import { BeatBoardData, CARD_TYPE_LABELS, CARD_TYPES, CardType, CanvasView as ViewState } from './types';
 import { actIndexAt, actRanges, cardTypeOf, fmtMin } from './story';
 import {
@@ -512,7 +513,7 @@ export class CanvasView {
       e.preventDefault();
       return true;
     }
-    if (mod && e.key.toLowerCase() === 'a') {
+    if (mod && shortcutLetter(e) === 'a') {
       return this.done(e, () => this.host.select(this.host.data().beats.filter((b) => this.host.laneVisible(b.laneId)).map((b) => b.id), 'replace'));
     }
     if (e.key === 'Tab' && !mod && !e.altKey) {

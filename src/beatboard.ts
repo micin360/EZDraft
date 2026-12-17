@@ -12,6 +12,7 @@
  * scene in the script", image, discussion), structure templates and undo. Pointer Events throughout,
  * so mouse, pen and touch work the same.
  */
+import { shortcutLetter } from './keys';
 import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, StoryAct, StoryLane } from './types';
 import { plural } from './workspacestatus';
 import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
@@ -2141,14 +2142,14 @@ export class BeatBoard {
     const t = e.target as HTMLElement;
     if (t.closest('input, textarea, select, [contenteditable="true"]')) return;
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === 'z') {
+    if (mod && shortcutLetter(e) === 'z') {
       e.preventDefault();
       e.stopPropagation();
       if (e.shiftKey) this.redo();
       else this.undo();
       return;
     }
-    if (mod && e.key.toLowerCase() === 'y') {
+    if (mod && shortcutLetter(e) === 'y') {
       e.preventDefault();
       e.stopPropagation();
       this.redo();
