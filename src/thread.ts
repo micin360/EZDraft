@@ -1,6 +1,7 @@
 /** Discussion thread (used on beats and ScriptNotes). Comments are signed with the writer's name. */
 import { Comment, uid } from './types';
 import { formatDate, getAuthor, nowIso, setAuthor } from './identity';
+import { stripInvisible } from './shorttext';
 
 export interface ThreadOptions {
   comments: Comment[];
@@ -54,7 +55,7 @@ export function renderThread(host: HTMLElement, opts: ThreadOptions) {
   form.append(ta, send);
 
   const submit = () => {
-    const text = ta.value.trim();
+    const text = stripInvisible(ta.value).trim(); // D-120: line breaks kept
     if (!text) return ta.focus();
     if (nameInput) {
       if (!nameInput.value.trim()) return nameInput.focus();

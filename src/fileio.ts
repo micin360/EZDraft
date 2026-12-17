@@ -3,8 +3,7 @@
  * and iPadOS. When the frontend runs in a plain browser (`npm run dev` without Tauri),
  * it falls back to <input type=file> and downloads so the UI stays testable.
  */
-import { INVISIBLE_CHARS } from './local/access';
-import { dialogText } from './shorttext';
+import { dialogText, stripHidden } from './shorttext';
 
 export const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -89,7 +88,7 @@ const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i;
 
 /** A download's file name made safe: no direction / invisible characters, no reserved names, no path. */
 export function safeFileName(name: string): string {
-  let s = name.replace(INVISIBLE_CHARS, '').replace(/[\\/:*?"<>|]/g, '-').trim();
+  let s = stripHidden(name).replace(/[\\/:*?"<>|]/g, '-').trim();
   if (RESERVED.test(s)) s = '_' + s;
   return s.replace(/^[.\s]+/, '') || 'soubor';
 }

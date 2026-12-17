@@ -2145,7 +2145,7 @@ export class BeatBoard {
     const parts: HTMLElement[] = [close, h('h3', '', CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)])];
     parts.push(this.typeRow([beatId]));
     parts.push(this.field('Název', this.textInput(b.title, (v) => live((x) => (x.title = stripInvisible(v))), false, 'bb-title-input')));
-    parts.push(this.field('Popis', this.textInput(b.text, (v) => live((x) => (x.text = v)), true)));
+    parts.push(this.field('Popis', this.textInput(b.text, (v) => live((x) => (x.text = stripInvisible(v))), true)));
 
     const lane = h('select', 'bb-field');
     for (const l of this.data.lanes) lane.append(new Option(l.name || 'Linka', l.id, false, l.id === b.laneId));

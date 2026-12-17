@@ -1917,7 +1917,7 @@ export class ProjectStore {
         // The same for a local file another window is writing or that keeps changing (#52).
         if (e instanceof DeviceStorageError || e instanceof IoBusy || e instanceof FileBusy) this.changed(Math.min(STORAGE_RETRY_MS * 2 ** this.storageRetries++, STORAGE_RETRY_MAX_MS));
         // A damaged file: never retried by itself – the user is asked once (outside any lock).
-        if (e instanceof FileDamaged) void this.offerDamaged(e);
+        if (e instanceof FileDamaged) this.damagedOffer = this.offerDamaged(e).catch(() => undefined);
         return false;
       } finally {
         this.saving = null;
@@ -2251,6 +2251,11 @@ export class ProjectStore {
 
   /** Damaged contents already offered for replacing (asked once each, #27). */
   private damagedAsked = new Set<string>();
+  /**
+   * The offer for the last damaged file, while it is being decided (it may read the device's last good
+   * version first): settles once the host was told or it was not asked. Lets a caller wait for it.
+   */
+  damagedOffer: Promise<void> = Promise.resolve();
   /** Conflict copies `replaceDamaged` made of another instance's version (file + content hash -> records). */
   private wholeKept = new Map<string, MergeConflict[]>();
 

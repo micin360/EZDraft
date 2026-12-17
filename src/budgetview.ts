@@ -10,7 +10,7 @@ import { budgetCsv, budgetLines, BudgetLine, BudgetSummary, formatMoney, formatN
 import { PageDoc, PageTable, printPages } from './printpages';
 import { ask, notify, saveTextFile } from './fileio';
 import { withoutMarkers } from './conflicts';
-import { iso } from './shorttext';
+import { iso, stripInvisible } from './shorttext';
 
 export interface BudgetViewHost {
   project(): Project;
@@ -341,7 +341,7 @@ export class BudgetView {
     desc.disabled = ro;
     desc.setAttribute('aria-label', 'Popis položky');
     desc.addEventListener('input', () => {
-      it.description = desc.value;
+      it.description = stripInvisible(desc.value); // D-120
       this.host.change();
     });
     item.append(desc);

@@ -3,6 +3,10 @@ import { webCsp } from './webcsp';
 
 // TAURI_DEV_HOST is set by `tauri ios dev` / `tauri android dev` so the device can reach the dev server.
 const host = process.env.TAURI_DEV_HOST;
+// EZDRAFT_DEV_PORT: another port for the dev server (several worktrees side by side, the /browser skill –
+// `node scripts/devport.mjs` picks a free one). Unset: 1420, the port Tauri's devUrl expects.
+const devPort = Number(process.env.EZDRAFT_DEV_PORT);
+const port = Number.isInteger(devPort) && devPort >= 1024 && devPort <= 65535 ? devPort : 1420;
 
 /** The web build's CSP as a meta tag (webcsp.ts); not in the Tauri build (its header CSP) nor in `vite dev` (HMR). */
 function cspPlugin(): Plugin {
@@ -31,7 +35,7 @@ export default defineConfig({
   plugins: [cspPlugin()],
   clearScreen: false,
   server: {
-    port: 1420,
+    port,
     strictPort: true,
     host: host || false,
     hmr: host ? { protocol: 'ws', host, port: 1421 } : undefined,

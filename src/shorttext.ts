@@ -155,6 +155,12 @@ export function clipGraphemes(s: string, max: number): string {
   return cut && ri % 2 ? out.slice(0, -2) : out;
 }
 
+/**
+ * A path or a file name as shown or saved: control characters removed (not turned into spaces) and the
+ * invisible ones of stripInvisible – a name can't pretend another extension or folder.
+ */
+export const stripHidden = (s: string): string => stripInvisible(s.replace(CONTROLS, ''));
+
 /** Characters of a text as the user sees them. */
 export const graphemeCount = (s: string): number => (s.length ? graphemes(s).length : 0);
 

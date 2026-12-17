@@ -5,6 +5,8 @@
  * only in this process (never stored). No DOM here: the dialogs are the host's.
  */
 
+import { stripHidden } from '../shorttext';
+
 /** Rust's `OUTSIDE_SCOPE` (src-tauri/src/localfile.rs – a Rust test keeps them equal). */
 export const OUTSIDE_SCOPE = 'mimo povolené složky';
 
@@ -13,15 +15,13 @@ export const FORBIDDEN_MSG = 'k souboru projektu chybí potvrzený přístup –
 /** The same where access can't be confirmed (iPadOS, Android: no gate). */
 export const FORBIDDEN_NO_GATE_MSG = 'aplikace nemá k souboru projektu přístup – uložte projekt přes Uložit jako…';
 
-/** Control, invisible and direction characters (file names to download, paths in dialogs – src/fileio.ts too). */
-export const INVISIBLE_CHARS = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b-\u200f\u202a-\u202e\u2028\u2029\u2060-\u2064\u2066-\u2069\u3164\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e007f}]/gu;
-
 /**
  * A path as shown in a dialog's text: without control, invisible and direction characters, which could
- * make it read as something else (the path itself is used unchanged).
+ * make it read as something else (the path itself is used unchanged). The same set as every text of the
+ * app (src/shorttext.ts, D-120).
  */
 export function shownPath(p: string): string {
-  return p.replace(INVISIBLE_CHARS, '');
+  return stripHidden(p);
 }
 
 /** Access to a local project file is missing (outside the permitted folders, not confirmed in this run). */
