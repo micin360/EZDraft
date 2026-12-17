@@ -12,8 +12,13 @@ export interface SidebarEvents {
   remove(index: number): void;
   /** Inserts a new scene before scene `index` (the scene index from SceneInfo). */
   insert(index: number): void;
-  /** Beat Board cards linked to a scene, in story order (D-112). */
-  beatsOf?(sceneId: string): { id: string; title: string }[];
+  /**
+   * Beat Board cards linked to a scene, in story order (D-112); `line` = the card's line when it differs
+   * from the scene's (D-132: shown, never forced).
+   */
+  beatsOf?(sceneId: string): { id: string; title: string; line?: string }[];
+  /** Putting right a card whose line differs from the scene's (D-132): menu items, the history ↶ reaches. */
+  lineFix?(sceneId: string): MenuItem[];
   /** Opens a card on the Beat Board. */
   openBeat?(beatId: string): void;
   /** Sets the scene's plot line (undefined = none) – the same as its chips on the Nástěnka (#195). */
@@ -132,6 +137,7 @@ export class Sidebar {
         ],
       });
     }
+    items.push(...(this.ev.lineFix?.(s.id) ?? []));
     items.push({ separator: true, label: '' }, { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.index) });
     showContextMenu(x, y, items);
   }
@@ -238,9 +244,16 @@ export class Sidebar {
         row.className = 'scene-beats';
         for (const x of beats) {
           const title = x.title.trim() || 'Kartička bez názvu';
-          const btn = button('scene-beat', title, `Otevřít kartičku „${title}“ na Beat Boardu`);
+          const off = x.line ? `, kartička je v jiné lince („${x.line}“) než scéna` : '';
+          const btn = button('scene-beat', title, `Otevřít kartičku „${title}“ na Beat Boardu${off}`);
           btn.dataset.beat = x.id;
-          btn.title = title;
+          btn.title = x.line ? `${title}\nKartička je v lince „${x.line}“, scéna v jiné (srovnat: pravé tlačítko na scéně)` : title;
+          if (x.line) {
+            btn.classList.add('off-line');
+            const mark = span('scene-beat-off', '≠');
+            mark.setAttribute('aria-hidden', 'true');
+            btn.prepend(mark);
+          }
           row.append(btn);
         }
         li.append(row);

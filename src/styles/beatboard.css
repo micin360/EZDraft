@@ -1118,3 +1118,11 @@
     outline-color: CanvasText;
   }
 }
+
+/* The card's line differs from its scene's (D-132), in the Beat Board's inspector. */
+.bb-linefix p {
+  margin: 0 0 6px;
+}
+.bb-notice-undo {
+  margin-left: 8px;
+}

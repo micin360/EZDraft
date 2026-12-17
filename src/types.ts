@@ -965,6 +965,12 @@ export function linesBeforeJoin(b: BeatBoardData): { plotLines: PlotLine[]; lane
   return r && r.after === JSON.stringify(b.lanes) ? r : undefined;
 }
 
+/** The board's lines were joined from an older app's two lists just now (D-132): something changed. */
+export function linesJoined(b: BeatBoardData): boolean {
+  const r = linesBeforeJoin(b);
+  return !!r && JSON.stringify(r.lanes) !== JSON.stringify(b.lanes);
+}
+
 /** Keys that must never become own properties of a plain object (prototype pollution). */
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 /** Own property only – a beat id like "constructor" must not find Object.prototype's. */

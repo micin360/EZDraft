@@ -4,8 +4,8 @@ import { initTheme } from './theme';
 import { getSetting, setSetting, type SettingKey } from './settings';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, newProject, normalizeProject, PageSize, plotMirror, Project, sceneKey, TitleMeta, uid } from './types';
-import { addLane, applySharedBoard, sceneInsertIndex } from './story';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, PageSize, plotMirror, Project, sceneKey, TitleMeta, uid } from './types';
+import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
@@ -28,7 +28,7 @@ import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, downloadNow, downloadText, FileKind, isTauri, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
-import { NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
+import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
@@ -156,20 +156,52 @@ const sidebar = new Sidebar($('#sidebar'), {
   move: (from, to) => moveScenes(from, to),
   remove: (index) => void removeScene(index),
   insert: (index) => insertSceneAt(index),
-  beatsOf: (sid) => beatsOfScene(state.project.beatBoard, sid).map((b) => ({ id: b.id, title: b.title })),
+  beatsOf: (sid) => {
+    const board = state.project.beatBoard;
+    return beatsOfScene(board, sid).map((b) => {
+      // A card in another line than this scene (its main one, D-132): shown, never forced.
+      const off = sceneLineMismatch(board, b, state.scenes) ? board.lanes.find((l) => l.id === b.laneId) : undefined;
+      return { id: b.id, title: b.title, ...(off ? { line: off.name || 'Linka' } : {}) };
+    });
+  },
+  // Putting a card and its scene in one line (D-132), in the history the ↶ of this layout reaches: the
+  // Beat Board – the card goes to the scene's line; elsewhere – the scene gets the card's line.
+  lineFix: (sid) => {
+    const board = state.project.beatBoard;
+    const layout = layoutOf(state.view, state.split);
+    const byCard = historyOwner(layout) === 'beatBoard';
+    const items: MenuItem[] = [];
+    for (const b of board.beats) {
+      if (b.sceneId !== sid) continue;
+      const line = sceneLineMismatch(board, b, state.scenes);
+      const own = board.lanes.find((l) => l.id === b.laneId);
+      if (!line || !own) continue;
+      const title = b.title.trim() || 'Kartička bez názvu';
+      items.push(
+        byCard
+          ? { label: `Dát kartičku „${title}“ do linky „${line.name || 'Linka'}“`, action: () => beatBoard.putInLine(b.id, line.id) }
+          : { label: `Dát scéně linku „${own.name || 'Linka'}“ (kartička „${title}“)`, action: () => setSceneLine(sid, sceneKey(own)) },
+      );
+    }
+    return items.length ? [{ separator: true, label: '' }, ...items] : [];
+  },
   openBeat: (id) => {
     showView('beats');
     beatBoard.revealBeat(id);
   },
   // The scene's plot line from the panel of scenes (#195): the same write as the Nástěnka's chips.
-  plotLine: (id, color) => {
-    if (refused()) return;
-    editor.setMeta(id, { color }, 'step');
-    setDirty(true);
-    refresh();
-    if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
-  },
+  plotLine: (id, color) => setSceneLine(id, color),
 });
+
+/** A scene's line (its key; undefined = none): one step of the script's history (#195, D-132). */
+function setSceneLine(id: string, color: string | undefined): boolean {
+  if (refused()) return false;
+  editor.setMeta(id, { color }, 'step');
+  setDirty(true);
+  refresh();
+  if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+  return true;
+}
 
 const board = new Board($('#board-view'), {
   remove: (index) => void removeScene(index),
@@ -290,6 +322,14 @@ const beatBoard = new BeatBoard($('#beat-view'), {
     editor.replaceBlocks([...blocks.slice(0, at), heading, { id: uid(), type: 'action', text: '' }, ...blocks.slice(at)]);
     refresh();
     return id;
+  },
+  // „Dát scéně linku kartičky“ (D-132): a step of the script's history – „Zpět“ on the Beat Board undoes it.
+  sceneLine: (sceneId, key) => {
+    if (!setSceneLine(sceneId, key)) return null;
+    return () => {
+      editor.undo();
+      refresh();
+    };
   },
 }, $('#ctx-beats'));
 
@@ -1773,6 +1813,9 @@ function loadProject(p: Project) {
     if (olderPending.loaded(loc)) showOlder(loc!);
     // The start page's mark of a newer app's project (#144): set when it opens read-only, gone otherwise.
     if (state.project === p) noteOpened(loc, store.newer, writeLevelOf(p));
+    // One list of story lines (D-132): an older app's project whose lines were joined now – said until it is
+    // saved (then it is one list); not the sample, not a newer app's version (read-only, nothing joined).
+    if (state.project === p && !writer.showingSample && !store.newer && linesJoined(p.beatBoard)) showNotice(LINES_JOINED_MSG, 0, 0, undefined, undefined, true);
   }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
