@@ -89,6 +89,8 @@ const TEXT_ARROWS_V = '\u2191\uFE0E \u2193\uFE0E';
 const MIN_ZOOM = 2;
 const MAX_ZOOM = 80;
 const SNAP = 0.5;
+/** How much of a card's text its name for screen readers says (#195). */
+const CARD_TEXT_SAID = 120;
 const UNDO_LIMIT = 100;
 const BEAT_COLORS = ['#f5c451', '#f0a35e', '#e5484d', '#e66fb3', '#b18cf0', '#3e8ef7', '#2ec4b6', '#46a758', '#9a9ca8', '#2b2d33'];
 
@@ -223,6 +225,8 @@ export class BeatBoard {
   private tabAt = -Infinity;
   /** When a key was last pressed on the board: a refocused card is scrolled into view only then (G4). */
   private keyAt = -Infinity;
+  /** The card of the timeline / acts the keyboard was last on: the view's tab stop when none is selected (#195). */
+  private roving = '';
   private history = new BoardHistory(UNDO_LIMIT);
   private notice: HTMLElement;
   /** „Volné konce (N)“ in the toolbar (D-111); kept across toolbar renders, updated by renderLoose. */
@@ -365,7 +369,14 @@ export class BeatBoard {
     host.addEventListener('focusin', (e) => {
       const card = (e.target as HTMLElement).closest?.<HTMLElement>('.tl-beat, .ab-card');
       const id = card?.dataset.beat ?? card?.dataset.id;
-      if (!card || card !== e.target || !id || this.busy() || this.refocusing) return;
+      if (!card || card !== e.target || !id) return;
+      this.roving = id;
+      // The focused card is the view's only tab stop (also after a redraw gave the focus to a neighbour, G4).
+      if (card.tabIndex !== 0) {
+        this.cardView()?.querySelectorAll<HTMLElement>('.tl-beat, .ab-card').forEach((c) => (c.tabIndex = -1));
+        card.tabIndex = 0;
+      }
+      if (this.busy() || this.refocusing) return;
       if (performance.now() - this.tabAt > 500) return;
       if (this.sel?.kind === 'beat' && this.selectedBeats().has(id)) return;
       this.select({ kind: 'beat', id });
@@ -912,20 +923,55 @@ export class BeatBoard {
   }
 
   /**
-   * A card of the timeline / acts for the keyboard and screen readers (#195): a tab stop (Tab goes by the
-   * lanes and the time, as on the canvas), named with what the card shows; focusing it selects it.
+   * A card of the timeline / acts for the keyboard and screen readers (#195): an option of its lane's / act's
+   * list (a listbox puts screen readers into their focus mode, so the arrows reach the board), named with
+   * what the card shows – in the story's order its place there instead of the script's time. One card of
+   * the view is the tab stop (applyRoving); the arrows go between the cards.
    */
-  private cardA11y(el: HTMLElement, b: Beat) {
-    el.tabIndex = 0;
-    el.setAttribute('role', 'button');
+  private cardA11y(el: HTMLElement, b: Beat, place?: number) {
+    el.tabIndex = -1;
+    el.setAttribute('role', 'option');
     const lane = this.lane(b.laneId);
     const scene = sceneLabelOf(this.data, b, this.sceneLabels());
-    const selected = this.sel?.kind === 'beat' && this.selectedBeats().has(b.id);
+    const selected = this.sel?.kind === 'beat' && (this.sel.id === b.id || this.selectedBeats().has(b.id));
+    const when = place ? `${place}. v ději` : `${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min`;
+    const text = b.text.replace(/\s+/g, ' ').trim();
     el.setAttribute(
       'aria-label',
-      `${CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}, ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${scene ? `, ${scene}` : ''}${b.comments.length ? `, ${plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')}` : ''}`,
+      `${CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}, ${when}${scene ? `, ${scene}` : ''}${b.comments.length ? `, ${plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')}` : ''}${text ? `. ${text.length > CARD_TEXT_SAID ? `${text.slice(0, CARD_TEXT_SAID - 1).trimEnd()}…` : text}` : ''}`,
     );
-    el.setAttribute('aria-pressed', String(selected));
+    el.setAttribute('aria-selected', String(selected));
+    // The description (G4): what the card's marks say (pace, a jump in the story, dimmed) and its keys –
+    // never the tooltip, which would say the text a second time.
+    const marks = [...el.querySelectorAll<HTMLElement>('.bb-pace, .tl-jump, .ab-jump, .tl-chrono-label, .ab-chrono-label')].map((m) => m.getAttribute('aria-label') ?? m.textContent ?? '');
+    if (el.classList.contains('pace-notch')) marks.push(this.paceMark(b)?.title ?? '');
+    if (el.classList.contains('dim')) marks.unshift('mimo zvýraznění'); // the reason is in the tooltip (#165)
+    marks.push(this.readOnly ? 'Šipky: další kartička' : 'Šipky: další kartička, Alt+šipky: posun');
+    el.setAttribute('aria-description', marks.map((m) => m.trim().replace(/\.$/, '')).filter(Boolean).join('. '));
+  }
+
+  /** A lane's track / an act's list as the list of its cards for screen readers (#195). */
+  private cardList(el: HTMLElement, name: string, orientation: 'horizontal' | 'vertical') {
+    el.setAttribute('role', 'listbox');
+    el.setAttribute('aria-label', name);
+    el.setAttribute('aria-orientation', orientation);
+  }
+
+  /**
+   * One tab stop per view (roving tabindex, #195): the selected card when shown, else the card the keyboard
+   * was last on, else the first one. The other cards are reached by the arrows.
+   */
+  private applyRoving() {
+    const cards = [...this.cardView()?.querySelectorAll<HTMLElement>('.tl-beat, .ab-card') ?? []];
+    if (!cards.length) return;
+    const idOf = (c: HTMLElement) => c.dataset.beat ?? c.dataset.id;
+    const stop = (this.sel?.kind === 'beat' && cards.find((c) => idOf(c) === this.sel!.id)) || cards.find((c) => idOf(c) === this.roving) || cards[0];
+    stop.tabIndex = 0;
+  }
+
+  /** The view of the cards that is shown (timeline / acts; null = the canvas). */
+  private cardView(): HTMLElement | null {
+    return this.mode === 'timeline' ? this.timelineHost : this.mode === 'acts' ? this.actsHost : null;
   }
 
   /** „Zrušit pořadí děje“ only while there is a chronology (it may come and go with any change). */
@@ -1114,7 +1160,11 @@ export class BeatBoard {
   }
 
   private renderTimeline() {
-    if (this.byStory) return this.renderChronoTimeline();
+    if (this.byStory) {
+      this.renderChronoTimeline();
+      this.applyRoving();
+      return;
+    }
     this.timelineHost.classList.remove('is-chrono');
     this.paceCache = null; // also while dragging (no renderMain then)
     const z = this.zoom();
@@ -1197,6 +1247,7 @@ export class BeatBoard {
     const actLines = (track: HTMLElement) => {
       for (const r of ranges.slice(1)) {
         const l = h('span', 'tl-actline');
+        l.setAttribute('aria-hidden', 'true'); // inside a lane's listbox only its cards count
         l.style.left = `${r.start * z}px`;
         track.append(l);
       }
@@ -1214,6 +1265,7 @@ export class BeatBoard {
       const row = this.row('tl-lane', head);
       row.dataset.lane = lane.id;
       const track = row.querySelector<HTMLElement>('.tl-track')!;
+      this.cardList(track, `Linka ${lane.name || 'Linka'}`, 'horizontal');
       actLines(track);
       // Overlapping beats are stacked in sub-rows (the lane grows), so none hides another.
       const ends: number[] = [];
@@ -1296,6 +1348,7 @@ export class BeatBoard {
     }
     this.updatePlayhead();
     if (phFocused) sc.querySelector<HTMLElement>('.tl-ph')?.focus({ preventScroll: true });
+    this.applyRoving();
   }
 
   // ------------------------------------------------------------------ the story's chronology (#167)
@@ -1339,6 +1392,7 @@ export class BeatBoard {
       const row = this.row('tl-lane', head);
       row.dataset.lane = lane.id;
       const track = row.querySelector<HTMLElement>('.tl-track')!;
+      this.cardList(track, `Linka ${lane.name || 'Linka'}`, 'horizontal');
       for (const b of order) if (b.laneId === lane.id) track.append(this.chronoEl(b, place.get(b.id)!, told.get(b.id) ?? 0, jumps.get(b.id)));
       track.style.minHeight = `${16 + BEAT_H}px`;
       canvas.append(row);
@@ -1347,7 +1401,7 @@ export class BeatBoard {
     if (!this.data.beats.length) sc.append(h('div', 'tl-hint', ro ? 'Beat Board je prázdný.' : 'Beat Board je prázdný. Kartičky přidáte tlačítkem + Beat.'));
     // The help stays above the places (never scrolled away or cut by the window's width).
     const help = h('div', 'tl-chrono-help muted small');
-    if (!ro) help.append(h('p', '', `${hasChrono(this.data) ? '' : 'Zatím ve stejném pořadí jako scénář. '}Přetažením do strany nebo šipkami ${TEXT_ARROWS} určíte, kdy se to v příběhu stane; místo ve scénáři zůstává.`));
+    if (!ro) help.append(h('p', '', `${hasChrono(this.data) ? '' : 'Zatím ve stejném pořadí jako scénář. '}Přetažením do strany nebo klávesami Alt+${TEXT_ARROWS} určíte, kdy se to v příběhu stane; místo ve scénáři zůstává.`));
     else if (!hasChrono(this.data)) help.append(h('p', '', 'Zatím ve stejném pořadí jako scénář.'));
     help.append(h('p', '', `${JUMP_TEXT.back.mark} ${JUMP_TEXT.back.text} · ${JUMP_TEXT.forward.mark} ${JUMP_TEXT.forward.text} – vůči vyprávění scénáře`));
     this.timelineHost.classList.add('is-chrono');
@@ -1380,6 +1434,7 @@ export class BeatBoard {
       else el.querySelector('.tl-beat-title')!.after((meta = h('span', 'tl-beat-meta')));
       meta.prepend(h('span', 'tl-chrono-label', label));
     }
+    this.cardA11y(el, b, i + 1);
     el.title = `V ději ${i + 1}. · ve scénáři ${told}.${jump ? ` · ${JUMP_TEXT[jump].text}` : ''}${label ? ` · ${label}` : ''}\n${el.title}`;
     return el;
   }
@@ -1401,11 +1456,13 @@ export class BeatBoard {
     head.append(
       h('strong', '', 'Děj – v pořadí, v jakém se stane'),
       h('span', 'muted small', `${n} ${n === 1 ? 'beat' : n >= 2 && n <= 4 ? 'beaty' : 'beatů'}${hasChrono(this.data) ? '' : ' · zatím ve stejném pořadí jako scénář'}`),
-      h('span', 'muted small', `${JUMP_TEXT.back.mark} ${JUMP_TEXT.back.text} · ${JUMP_TEXT.forward.mark} ${JUMP_TEXT.forward.text}${ro ? '' : ` · pořadí změníte přetažením nebo šipkami ${TEXT_ARROWS_V}`}`),
+      h('span', 'muted small', `${JUMP_TEXT.back.mark} ${JUMP_TEXT.back.text} · ${JUMP_TEXT.forward.mark} ${JUMP_TEXT.forward.text}${ro ? '' : ` · pořadí změníte přetažením nebo klávesami Alt+${TEXT_ARROWS_V}`}`),
     );
     const list = h('div', 'ab-list');
+    this.cardList(list, 'Děj – v pořadí, v jakém se stane', 'vertical');
     list.dataset.chrono = '1';
     list.dataset.empty = 'Žádné beaty.';
+    const place = new Map(order.map((x, i) => [x.id, i + 1]));
     for (const b of shown) {
       const card = this.cardEl(b);
       const title = card.querySelector('.ab-title')!;
@@ -1414,7 +1471,7 @@ export class BeatBoard {
         title.prepend(this.jumpMark(j, 'ab-jump'));
         card.classList.add('jump');
       }
-      title.prepend(h('span', 'ab-chrono-no', `${order.indexOf(b) + 1}.`));
+      title.prepend(h('span', 'ab-chrono-no', `${place.get(b.id)}.`));
       const foot = card.querySelector('.ab-foot')!;
       const r = ranges[actIndexAt(this.data, b.start)];
       if (r) {
@@ -1425,6 +1482,7 @@ export class BeatBoard {
       }
       const label = chronoLabel(this.data, b.id);
       if (label) card.querySelector('.ab-title')!.after(h('p', 'ab-chrono-label', label));
+      this.cardA11y(card, b, place.get(b.id));
       list.append(card);
     }
     col.append(head, list);
@@ -1901,7 +1959,11 @@ export class BeatBoard {
   // ------------------------------------------------------------------ acts view
 
   private renderActs() {
-    if (this.byStory) return this.renderChronoActs();
+    if (this.byStory) {
+      this.renderChronoActs();
+      this.applyRoving();
+      return;
+    }
     this.paceCache = null; // also while dragging (no renderMain then)
     const ro = this.readOnly;
     const keep = [...this.actsHost.querySelectorAll<HTMLElement>('.ab-list')].map((l) => l.scrollTop);
@@ -1919,6 +1981,7 @@ export class BeatBoard {
       if (ap) head.append(this.actPaceEl(ap.real, ap.over, 'ab-act-real'));
       head.addEventListener('click', () => this.select({ kind: 'act', id: g.act.id }));
       const list = h('div', 'ab-list');
+      this.cardList(list, g.act.name || `Akt ${g.index + 1}`, 'vertical');
       list.dataset.act = String(g.index);
       list.dataset.empty = ro ? 'Žádné beaty.' : 'Přetáhněte sem beat nebo přidejte nový.';
       for (const b of g.beats) list.append(this.cardEl(b));
@@ -1944,6 +2007,7 @@ export class BeatBoard {
     this.actsHost.replaceChildren(cols);
     cols.scrollLeft = keepX;
     this.actsHost.querySelectorAll<HTMLElement>('.ab-list').forEach((l, i) => (l.scrollTop = keep[i] ?? 0));
+    this.applyRoving();
   }
 
   private cardEl(b: Beat): HTMLElement {
@@ -2104,22 +2168,97 @@ export class BeatBoard {
       this.setHighlight(null);
       return;
     }
+    // The cards of the timeline / acts (#195): the arrows go between them (one tab stop per view), Alt + the
+    // arrows move the card. The keys act on the focused card, else on the selected one (picked by the mouse,
+    // the board itself has the focus – never on a lane's head or another control).
+    const arrow = /^Arrow(Left|Right|Up|Down)$/.test(e.key);
+    const onCard = t.matches('.tl-beat, .ab-card');
+    const cur = onCard ? (t.dataset.beat ?? t.dataset.id ?? null) : t === this.host && this.sel?.kind === 'beat' ? this.sel.id : null;
+    // Alt+← → is the browser's Back / Forward (Windows, the web): never on a card, even when nothing moves.
+    if (arrow && e.altKey && !mod && cur) e.preventDefault();
+    if (cur && !mod && !e.altKey && (arrow || e.key === 'Home' || e.key === 'End')) {
+      e.preventDefault(); // the lists never scroll by the arrows: the focus goes and they follow it
+      const next = this.neighbour(cur, e.key, e.ctrlKey || e.metaKey);
+      if (next) this.goToCard(next);
+      return;
+    }
+    if ((e.key === 'Home' || e.key === 'End') && (e.ctrlKey || e.metaKey) && cur && !e.altKey) {
+      e.preventDefault();
+      const next = this.neighbour(cur, e.key, true);
+      if (next) this.goToCard(next);
+      return;
+    }
     if (this.sel?.kind !== 'beat' || this.readOnly) return;
     const b = this.beat(this.sel.id);
     // A card hidden by the lane filter is never moved by keys unseen (#195).
     if (!b || !this.laneVisible(b)) return;
-    // The chronology (#167): ← → on the timeline, ↑ ↓ in the list of the acts move the card in the story's
-    // world; the other arrows change nothing there (its time in the script is not shown).
-    const horizontal = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
-    if (this.byStory && (horizontal || (this.mode === 'acts' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')))) {
+    // Delete: on the card / the board – never on a lane's head or another control (G4).
+    if ((e.key === 'Delete' || e.key === 'Backspace') && cur && this.selectedBeats().has(cur)) {
       e.preventDefault();
-      if (horizontal && this.mode !== 'timeline') return;
-      const dir = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
+      this.deleteSelectedBeat();
+      return;
+    }
+    if (!arrow || !e.altKey || mod) return;
+    // A focused card other than the selected one (cannot happen by the keys – they select): nothing moves.
+    if (cur !== b.id) return;
+    this.moveByKey(b, e.key, e.shiftKey);
+  }
+
+  /**
+   * The card the arrows / Home / End go to from `id` (#195): on the timeline ← → in its lane, ↑ ↓ the nearest
+   * card of the next lane with cards; in the acts ↑ ↓ in its act, ← → the same place of the next act with
+   * cards. Home / End = the first / last of the lane / act, with Ctrl of the whole view. Null = none.
+   */
+  private neighbour(id: string, key: string, whole: boolean): string | null {
+    const view = this.cardView();
+    if (!view) return null;
+    const idOf = (c: HTMLElement) => c.dataset.beat ?? c.dataset.id ?? '';
+    // The lists of the view in their order, each with its cards in theirs (as shown), empty ones left out.
+    const lists = [...view.querySelectorAll<HTMLElement>(this.mode === 'timeline' ? '.tl-lane .tl-track' : '.ab-list')]
+      .map((l) => [...l.querySelectorAll<HTMLElement>(this.mode === 'timeline' ? '.tl-beat' : '.ab-card')])
+      .filter((l) => l.length);
+    const li = lists.findIndex((l) => l.some((c) => idOf(c) === id));
+    if (li < 0) return lists[0] ? idOf(lists[0][0]) : null;
+    const list = lists[li];
+    const i = list.findIndex((c) => idOf(c) === id);
+    if (key === 'Home') return idOf(whole ? lists[0][0] : list[0]);
+    const last = <T,>(l: T[]): T => l[l.length - 1];
+    if (key === 'End') return idOf(last(whole ? last(lists) : list));
+    const along = this.mode === 'timeline' ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
+    if (along.includes(key)) return idOf(list[i + (key === along[0] ? -1 : 1)] ?? list[i]);
+    const other = lists[li + (key === 'ArrowUp' || key === 'ArrowLeft' ? -1 : 1)];
+    if (!other) return null;
+    if (this.mode !== 'timeline') return idOf(other[Math.min(i, other.length - 1)]);
+    // The timeline: the card of the other lane nearest in time (in the story: in its place); the earlier on a tie.
+    const x = (c: HTMLElement) => parseFloat(c.style.left) || 0;
+    const at = x(list[i]);
+    // Half a pixel counts as a tie (the places are scaled by the zoom, never exact).
+    return idOf(other.reduce((best, c) => (Math.abs(x(c) - at) < Math.abs(x(best) - at) - 0.5 ? c : best)));
+  }
+
+  /** The keyboard goes to a card (#195): selected the same way as by the mouse (the playhead, the inspector). */
+  private goToCard(id: string) {
+    this.keyAt = performance.now();
+    this.roving = id;
+    if (!(this.sel?.kind === 'beat' && this.sel.id === id && this.multi.size <= 1)) this.select({ kind: 'beat', id });
+    this.focusCard(id);
+  }
+
+  /**
+   * Alt + an arrow moves the selected card (#195). The timeline: Alt+← → in time (Shift: 5 min), in the
+   * story's order its place there; Alt+↑ ↓ to the lane above / below. The acts: Alt+↑ ↓ a place up / down in
+   * its act (in the story's order: in the story), Alt+← → to the same place of the act before / after.
+   * The new place is said to screen readers.
+   */
+  private moveByKey(b: Beat, key: string, shift: boolean) {
+    const back = key === 'ArrowLeft' || key === 'ArrowUp';
+    const horizontal = key === 'ArrowLeft' || key === 'ArrowRight';
+    if (this.byStory && (this.mode === 'timeline' ? horizontal : !horizontal)) {
       // In the acts a lane filter may hide cards: a step goes past the next SHOWN card (never a move unseen).
       const shown = chronoOrder(this.data)
         .filter((x) => this.laneVisible(x))
         .map((x) => x.id);
-      const i = shown.indexOf(b.id) + dir;
+      const i = shown.indexOf(b.id) + (back ? -1 : 1);
       if (i < 0 || i >= shown.length) return;
       if (this.chronoEdit(() => dropInChrono(this.data, b.id, shown, i), 'chrono-step')) {
         this.phLive.textContent = this.chronoPlace(b.id);
@@ -2127,21 +2266,37 @@ export class BeatBoard {
       }
       return;
     }
-    if (e.key === 'Delete' || e.key === 'Backspace') {
-      e.preventDefault();
-      this.deleteSelectedBeat();
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      e.preventDefault();
-      this.record('arrow');
-      const d = (e.shiftKey ? 5 : SNAP) * (e.key === 'ArrowLeft' ? -1 : 1);
-      b.start = clamp(b.start + d, 0, Math.max(0, totalLength(this.data) - 0.5));
-      this.changed();
-    } else if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && this.mode === 'timeline') {
-      e.preventDefault();
-      const i = this.data.lanes.findIndex((l) => l.id === b.laneId) + (e.key === 'ArrowUp' ? -1 : 1);
+    if (this.mode === 'timeline') {
+      if (horizontal) {
+        this.record('arrow');
+        const d = (shift ? 5 : SNAP) * (back ? -1 : 1);
+        const was = b.start;
+        b.start = clamp(b.start + d, 0, Math.max(0, totalLength(this.data) - 0.5));
+        if (b.start === was) return;
+        this.changed();
+        this.phLive.textContent = `${b.title || 'Bez názvu'}: ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min`;
+        return;
+      }
+      const i = this.data.lanes.findIndex((l) => l.id === b.laneId) + (back ? -1 : 1);
       if (i < 0 || i >= this.data.lanes.length) return;
-      this.setLane([b.id], this.data.lanes[i].id);
+      this.setLane([b.id], this.data.lanes[i].id); // says „Linka: …“ itself
+      return;
     }
+    if (this.mode !== 'acts' || this.byStory) return;
+    const groups = beatsByAct(this.data, (x) => this.laneVisible(x));
+    const ai = groups.findIndex((g) => g.beats.some((x) => x.id === b.id));
+    if (ai < 0) return;
+    const i = groups[ai].beats.findIndex((x) => x.id === b.id);
+    const to = horizontal ? ai + (back ? -1 : 1) : ai;
+    if (!groups[to]) return;
+    const others = groups[to].beats.filter((x) => x.id !== b.id);
+    const index = horizontal ? Math.min(i, others.length) : i + (back ? -1 : 1);
+    if (index < 0 || index > others.length) return;
+    this.record('arrow'); // a held key is one undo step, as on the timeline
+    dropIntoAct(this.data, b.id, to, index, groups[to].beats);
+    this.changed();
+    const now = beatsByAct(this.data, (x) => this.laneVisible(x)).find((g) => g.beats.some((x) => x.id === b.id));
+    if (now) this.phLive.textContent = `${b.title || 'Bez názvu'}: ${now.act.name || `Akt ${now.index + 1}`}, ${now.beats.findIndex((x) => x.id === b.id) + 1}. z ${now.beats.length}`;
   }
 
   // ------------------------------------------------------------------ inspector
