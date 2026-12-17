@@ -219,6 +219,10 @@ export class BeatBoard {
   private lastPress: { what: string; t: number; x: number; y: number } | null = null;
   /** A card's focus is being given back after a redraw (focusin must not select it). */
   private refocusing = false;
+  /** When Tab was last pressed in the page: only a card reached by Tab is selected by its focus (G4). */
+  private tabAt = -Infinity;
+  /** When a key was last pressed on the board: a refocused card is scrolled into view only then (G4). */
+  private keyAt = -Infinity;
   private history = new BoardHistory(UNDO_LIMIT);
   private notice: HTMLElement;
   /** „Volné konce (N)“ in the toolbar (D-111); kept across toolbar renders, updated by renderLoose. */
@@ -341,12 +345,22 @@ export class BeatBoard {
     });
     // On the board itself: the menu key goes to the focused board (cards aren't focusable), D-128.
     host.addEventListener('contextmenu', (e) => this.onViewMenu(e));
-    host.addEventListener('keydown', (e) => this.onKey(e));
-    // A card reached by Tab (#195): selected – the keys below (arrows, Delete, Enter) then act on it.
+    host.addEventListener('keydown', (e) => {
+      this.keyAt = performance.now();
+      this.onKey(e);
+    });
+    // Tab anywhere in the page (from the toolbar, the inspector …): the next focusin came by the keyboard.
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab') this.tabAt = performance.now();
+    }, true);
+    // A card reached by Tab (#195): selected – the keys below (arrows, Delete, Enter) then act on it. Only by
+    // Tab (G4): never when the window gets its focus back (Alt+Tab) or a click / tap focuses it (the click
+    // selects on its own – a redraw here would lose a double tap).
     host.addEventListener('focusin', (e) => {
       const card = (e.target as HTMLElement).closest?.<HTMLElement>('.tl-beat, .ab-card');
       const id = card?.dataset.beat ?? card?.dataset.id;
       if (!card || card !== e.target || !id || this.busy() || this.refocusing) return;
+      if (performance.now() - this.tabAt > 500) return;
       if (this.sel?.kind === 'beat' && this.selectedBeats().has(id)) return;
       this.select({ kind: 'beat', id });
     });
@@ -825,13 +839,16 @@ export class BeatBoard {
     // A card / lane head focused by the keyboard keeps the focus across the redraw (its element is replaced).
     const focused = this.focusedCard();
     const focusedHead = this.focusedLaneHead();
+    // The cards in their order before the redraw: a focused card that is gone (deleted, undone, filtered
+    // out) gives the focus to its neighbour – never to the page (G4).
+    const order = focused ? this.shownCardIds() : [];
     this.timelineHost.hidden = this.mode !== 'timeline';
     this.actsHost.hidden = this.mode !== 'acts';
     this.canvas.el.hidden = this.mode !== 'canvas';
     if (this.mode === 'timeline') this.renderTimeline();
     else if (this.mode === 'acts') this.renderActs();
     else this.canvas.render();
-    if (focused) this.focusCard(focused);
+    if (focused) this.refocusAfter(focused, order);
     else if (focusedHead) this.focusLaneHead(focusedHead);
     this.renderLoose();
     this.renderClear();
@@ -843,6 +860,20 @@ export class BeatBoard {
     const card = a?.closest?.<HTMLElement>('.tl-beat, .ab-card');
     if (!card || card !== a || !(this.timelineHost.contains(card) || this.actsHost.contains(card))) return null;
     return card.dataset.beat ?? card.dataset.id ?? null;
+  }
+
+  /** The ids of the cards the timeline / acts show, in their order. */
+  private shownCardIds(): string[] {
+    const view = this.mode === 'timeline' ? this.timelineHost : this.mode === 'acts' ? this.actsHost : null;
+    return [...(view?.querySelectorAll<HTMLElement>('.tl-beat, .ab-card') ?? [])].map((c) => c.dataset.beat ?? c.dataset.id ?? '');
+  }
+
+  /** The focus back on the card, else on the next shown one, else the previous one, else on the board. */
+  private refocusAfter(id: string, order: string[]) {
+    if (this.focusCard(id)) return;
+    const i = order.indexOf(id);
+    for (const other of [...order.slice(i + 1), ...order.slice(0, Math.max(0, i)).reverse()]) if (this.focusCard(other)) return;
+    this.host.focus({ preventScroll: true });
   }
 
   /** The lane whose head (timeline / acts) has the focus. */
@@ -869,7 +900,8 @@ export class BeatBoard {
     } finally {
       this.refocusing = false;
     }
-    el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    // Into view only after a key (a move by the arrows) – never on a collaborator's redraw (G4).
+    if (performance.now() - this.keyAt < 1000) el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     return true;
   }
 
@@ -885,7 +917,7 @@ export class BeatBoard {
     const selected = this.sel?.kind === 'beat' && this.selectedBeats().has(b.id);
     el.setAttribute(
       'aria-label',
-      `${CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}, ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${scene ? `, ${scene}` : ''}${b.comments.length ? `, ${b.comments.length} komentářů` : ''}`,
+      `${CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}, ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${scene ? `, ${scene}` : ''}${b.comments.length ? `, ${plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')}` : ''}`,
     );
     el.setAttribute('aria-pressed', String(selected));
   }

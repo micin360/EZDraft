@@ -39,10 +39,21 @@ const el = (id: string) => host.querySelector<HTMLElement>(`.tl-beat[data-beat="
 const focusedId = () => (document.activeElement as HTMLElement)?.dataset.beat ?? (document.activeElement as HTMLElement)?.dataset.id ?? null;
 const key = (k: string) => document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
 const sel = () => board['sel'];
+/** Tab onto a card: only a card reached by Tab is selected by its focus. */
+const tab = (id: string) => {
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+  el(id).focus();
+};
 
 eq('timeline card: a tab stop named for screen readers', [el(A.id).tabIndex, el(A.id).getAttribute('role'), el(A.id).getAttribute('aria-label')], [0, 'button', 'Scéna: Setkání, linka A-linka, 2–6 min']);
 eq('not selected yet', el(A.id).getAttribute('aria-pressed'), 'false');
+// Focus not by Tab (the window back by Alt+Tab, a click / tap – the click selects on its own): no selection.
+await new Promise((r) => setTimeout(r, 600));
 el(A.id).focus();
+await settle();
+eq('a focus not by Tab selects nothing (G4)', sel(), null);
+el(A.id).blur();
+tab(A.id);
 await settle();
 eq('focus selects the card, the focus stays on it after the redraw', [sel(), focusedId()], [{ kind: 'beat', id: A.id }, A.id]);
 eq('the redrawn card says it is selected', el(A.id).getAttribute('aria-pressed'), 'true');
@@ -62,8 +73,13 @@ eq('Enter: the card selected, the inspector’s title focused', [sel(), (documen
 // A lane head focused while a card is selected: the redraw (a move) keeps its focus.
 key('Escape');
 await settle();
-el(A.id).focus();
+tab(A.id);
 await settle();
+// Ctrl+Enter is not Enter: no inspector.
+document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+await new Promise((r) => setTimeout(r, 5));
+eq('Ctrl+Enter on a card: the inspector isn\'t opened', (document.activeElement as HTMLElement).classList.contains('bb-title-input'), false);
+el(A.id).focus();
 const head = () => host.querySelector<HTMLElement>('.tl-lane-head[data-lane-head="lane1"]')!;
 head().focus();
 key('ArrowRight');
@@ -74,12 +90,23 @@ eq('a lane head keeps the focus across a redraw', (document.activeElement as HTM
 board['setMode']('acts');
 await settle();
 eq('acts card: a tab stop with a name', [el(B.id).tabIndex, el(B.id).getAttribute('aria-label')], [0, 'Scéna: Zrada, linka B-linka, 10–15 min']);
-el(B.id).focus();
+tab(B.id);
 await settle();
 eq('acts: focus selects, kept after the redraw', [sel(), focusedId()], [{ kind: 'beat', id: B.id }, B.id]);
 key('Delete');
 await settle();
 eq('acts: Delete on the focused card deletes it (no text → no question)', board['data'].beats.some((b: { id: string }) => b.id === B.id), false);
+eq('… the focus goes to the neighbouring card, never to the page (G4)', [focusedId(), document.activeElement === document.body], [A.id, false]);
+// The last card gone (undo of its creation …): the focus stays on the board.
+data.beats = data.beats.filter((b) => b.id !== A.id);
+key('Escape');
+board['renderMain']();
+eq('no card left: the focus on the board, not the page', [document.activeElement === host, document.activeElement === document.body], [true, false]);
+// The name says the comments in Czech plural.
+const C = newBeat(data, 'lane1', 20, { title: 'Návrat' });
+C.comments = [{ id: 'c1', author: 'A', text: 'x', created: '' }, { id: 'c2', author: 'B', text: 'y', created: '' }] as never;
+board['renderMain']();
+eq('comments counted in Czech (2 komentáře)', el(C.id).getAttribute('aria-label')?.endsWith('2 komentáře'), true);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
