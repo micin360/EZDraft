@@ -98,10 +98,13 @@ eq('„Linka ▸“: every lane, ✓ at the lane of both cards', menu.submenu!.m
 menu.submenu![1].action!();
 await settle();
 eq('„Linka ▸“: both cards in B-linka', [laneOf(A.id), laneOf(B.id)], ['lane2', 'lane2']);
-const mixed = board['laneMenu']([A.id, C.id, B.id]) as MenuItem;
-eq('„Linka ▸“: no ✓ for cards in different lanes… (all in B now)', mixed.submenu!.map((x) => x.label), ['A-linka', '✓ B-linka', 'Postavy']);
 board['undo']();
 await settle();
+const mixed = board['laneMenu']([A.id, C.id]) as MenuItem;
+eq('„Linka ▸“: no ✓ for cards in different lanes', mixed.submenu!.map((x) => x.label), ['A-linka', 'B-linka', 'Postavy']);
+board['readOnly'] = true;
+eq('„Linka ▸“: off when read-only', (board['laneMenu']([A.id]) as MenuItem).disabled, true);
+board['readOnly'] = false;
 
 // ---- A filter left on from the acts: on the timeline Delete acts on the shown cards only, never on
 // none (before #195 the timeline drew every lane, but the selection dropped the hidden ones).
@@ -143,11 +146,100 @@ const head = host.querySelector<HTMLButtonElement>('[data-lane-head="lane3"]')!;
 head.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
 await settle();
 eq('Enter on a lane name: the lane in the inspector', board['sel'], { kind: 'lane', id: 'lane3' });
+await new Promise((r) => setTimeout(r, 5));
+eq('Enter on a lane name: the focus in the inspector’s name', document.activeElement?.classList.contains('bb-title-input'), true);
+
+// ---- A filter that hides the selection deselects it (keys and „+ Beat“ never act on hidden cards).
+board['select']({ kind: 'beat', id: A.id });
+board['setLaneFilter']('lane2');
+await settle();
+eq('filter hiding the selected card: deselected, told', [board['sel'], live()], [null, 'Zobrazena jen linka B-linka.']);
+eq('filter: „+ Beat“ goes to the shown lane', board['laneForNew'](), 'lane2');
+board['sel'] = { kind: 'beat', id: A.id }; // set directly (as a collaborator's change might leave it)
+const startA = d().beats.find((b) => b.id === A.id)!.start;
+key('ArrowRight');
+key('ArrowDown');
+await settle();
+eq('a hidden card selected: ← → ↑ ↓ change nothing', [d().beats.find((b) => b.id === A.id)!.start, laneOf(A.id)], [startA, 'lane1']);
+board['select']({ kind: 'lane', id: 'lane1' });
+board['setLaneFilter']('lane2');
+eq('filter hiding the selected lane: deselected', board['sel'], null);
+// „+ Linka“ with a filter on: the new lane is shown.
+board['addLaneUI']();
+await settle();
+const added = d().lanes[3].id;
+eq('„+ Linka“ under a filter: the filter is off, the new lane selected', [board['laneFilter'], board['sel']], ['', { kind: 'lane', id: added }]);
+eq('the filter’s options follow the lanes', [...filter()!.options].map((o) => o.value), ['', 'lane1', 'lane2', 'lane3', added]);
+board['undo']();
+await settle();
+eq('undo of „+ Linka“: the option is gone too', [...filter()!.options].map((o) => o.value), ['', 'lane1', 'lane2', 'lane3']);
+
+// ---- A filter for a lane that is gone (a collaborator deleted it) shows everything.
+board['setLaneFilter']('lane3');
+d().lanes = d().lanes.filter((l) => l.id !== 'lane3');
+board['renderMain']();
+await settle();
+eq('filtered lane deleted by a collaborator: every lane shown', [board['laneFilter'], rows(), filter()!.value], ['', ['lane1', 'lane2'], '']);
+// Deleting a lane into a target that is gone meanwhile: nothing happens (no cards in a missing lane).
+board['dropLane']('lane2', 'lane3');
+eq('delete into a lane that is gone: refused', [d().lanes.map((l) => l.id), laneOf(C.id)], [['lane1', 'lane2'], 'lane2']);
+// Another project: the filter never carries over (lane ids repeat across projects).
+board['setLaneFilter']('lane2');
+const other = emptyBoard();
+newBeat(other, 'lane1', 0, { title: 'O' });
+board.load(other);
+await settle();
+eq('another project: the filter is off', [board['laneFilter'], rows()], ['', ['lane1', 'lane2', 'lane3']]);
+
+// ---- Menus by the pointer and by the menu key (the event reaches the focused board).
+const menuItems = () => [...document.querySelectorAll('.ctx-menu .ctx-item')].map((x) => x.textContent);
+const { closeContextMenu } = await import('../src/contextmenu');
+const headEl = host.querySelector<HTMLElement>('[data-lane-head="lane2"]')!;
+headEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 30, clientY: 200 }));
+await settle();
+eq('right click on a lane name: the lane’s menu', menuItems().slice(0, 3), ['Upravit linkuEnter', 'Nová kartička v lince', 'Zobrazit jen tuto linku']);
+closeContextMenu();
+const O = d().beats[0];
+board['select']({ kind: 'beat', id: O.id });
+await settle();
+const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 600, clientY: 400 });
+host.dispatchEvent(ev);
+await settle();
+eq('the menu key on the board with a card selected: the card’s menu', [ev.defaultPrevented, menuItems().slice(0, 2)], [true, ['Upravit v inspektoru', 'Linka▸']]);
+closeContextMenu();
+
+// ---- A double click / tap on an empty row adds a card there (the first press redraws the row).
+const track = () => host.querySelector<HTMLElement>('.tl-lane[data-lane="lane2"] .tl-track')!;
+const press = (el: HTMLElement, t: number) => el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 400, clientY: 10, timeStamp: t } as PointerEventInit));
+const n0 = d().beats.length;
+press(track(), 1000);
+await settle();
+press(track(), 1200);
+await settle();
+eq('double press on an empty row: a card in that lane', [d().beats.length, d().beats.at(-1)?.laneId], [n0 + 1, 'lane2']);
+board['undo']();
+await settle();
+press(track(), 5000);
+await new Promise((r) => setTimeout(r, 600)); // the event's time is the real one in the test DOM
+press(track(), 9000);
+await settle();
+eq('two presses far apart in time: no card', d().beats.length, n0);
+// In the acts: a double click on a card opens the inspector (its first click redraws the card).
+board['setMode']('acts');
+await settle();
+const card = () => host.querySelector<HTMLElement>(`.ab-card[data-id="${O.id}"]`)!;
+card().dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 50, clientY: 50 }));
+await settle();
+card().dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 50, clientY: 50 }));
+await new Promise((r) => setTimeout(r, 5));
+eq('acts: a double click on a card focuses the inspector', document.activeElement?.classList.contains('bb-title-input'), true);
+board['setMode']('timeline');
+await settle();
 
 // ---- Read-only: nothing changes the lane.
 board['readOnly'] = true;
-board['setLane']([A.id], 'lane3');
-eq('read-only: the lane stays', laneOf(A.id), 'lane1');
+board['setLane']([O.id], 'lane2');
+eq('read-only: the lane stays', laneOf(O.id), 'lane1');
 board['readOnly'] = false;
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
