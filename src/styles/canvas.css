@@ -82,7 +82,7 @@
   padding: 8px 10px 8px 14px;
   overflow: hidden;
   background: var(--bb-card);
-  color: var(--ui-text);
+  color: var(--text-1);
   border: 1px solid var(--bb-edge);
   border-radius: var(--r-3);
   box-shadow: var(--bb-shadow);
@@ -152,13 +152,13 @@
 .cv-card-title.untitled {
   font-style: italic;
   font-weight: 400;
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .cv-card-text {
   margin: 0;
   font-size: var(--fs-mini);
   line-height: 1.3;
-  color: var(--ui-muted);
+  color: var(--text-2);
   display: -webkit-box;
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
@@ -175,7 +175,7 @@
 }
 .cv-badge {
   font-size: var(--fs-micro);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .cv-card-img {
   width: 28px;
@@ -211,8 +211,8 @@
   position: absolute;
   z-index: 3;
   overflow: hidden;
-  background: var(--ui-panel);
-  background: color-mix(in srgb, var(--ui-panel) 92%, transparent);
+  background: var(--bg-panel);
+  background: color-mix(in srgb, var(--bg-panel) 92%, transparent);
   pointer-events: none;
 }
 .cv-ruler-top {
@@ -220,7 +220,7 @@
   right: 0;
   top: 0;
   height: var(--cv-ruler-h);
-  border-bottom: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--border);
 }
 .cv-ruler-top .cv-rlabel {
   margin-left: calc(-1 * var(--cv-ruler-w));
@@ -233,7 +233,7 @@
   top: var(--cv-ruler-h);
   bottom: 0;
   width: var(--cv-ruler-w);
-  border-right: 1px solid var(--ui-border);
+  border-right: 1px solid var(--border);
 }
 .cv-ruler-left .cv-rlabel {
   margin-top: calc(-1 * var(--cv-ruler-h));
@@ -305,9 +305,9 @@
   box-sizing: border-box;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: var(--r-3);
-  background: var(--ui-panel);
+  background: var(--bg-panel);
   box-shadow: var(--sh-2);
 }
 .cv-hud .btn {
@@ -330,8 +330,8 @@
   max-width: min(460px, 80%);
   padding: 10px 14px;
   border-radius: var(--r-3);
-  background: var(--ui-panel);
-  border: 1px solid var(--ui-border);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
   box-shadow: var(--sh-2);
   font-size: var(--fs-sm);
   text-align: center;
@@ -353,8 +353,8 @@
   gap: 8px 12px;
   padding: 8px 12px;
   border-radius: var(--r-3);
-  background: var(--ui-panel);
-  border: 1px solid var(--ui-border);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
   border-left: 4px solid var(--warning);
   box-shadow: var(--sh-2);
   font-size: var(--fs-sm);
@@ -466,7 +466,7 @@
 }
 .bb-label-text {
   font-size: var(--fs-mini);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .bb-field {
   min-height: var(--ctl-h);
@@ -488,13 +488,13 @@
   width: 30px;
   height: 30px;
   border-radius: 50%;
-  border: 2px solid var(--ui-border);
+  border: 2px solid var(--border);
   cursor: pointer;
   padding: 0;
 }
 .bb-swatch[aria-pressed='true'] {
   box-shadow:
-    0 0 0 2px var(--ui-panel),
+    0 0 0 2px var(--bg-panel),
     0 0 0 4px var(--accent);
 }
 .bb-seg {
@@ -555,7 +555,7 @@
 .cv-link-warn {
   font: 600 var(--fs-mini)/1 var(--font-ui);
   text-anchor: middle;
-  fill: var(--ui-text);
+  fill: var(--text-1);
   paint-order: stroke;
   stroke: var(--bb-bg);
   stroke-width: 4px;

@@ -15,9 +15,9 @@
   gap: 6px;
   padding: 0 8px;
   min-height: var(--ctl-h);
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: var(--r-3);
-  background: var(--ui-panel);
+  background: var(--bg-panel);
 }
 .legend-item input {
   width: 9em;
@@ -35,10 +35,10 @@
   padding: 0;
   display: grid;
   place-items: center;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: var(--r-3);
-  background: var(--ui-panel);
-  color: var(--ui-muted);
+  background: var(--bg-panel);
+  color: var(--text-2);
   font: inherit;
   cursor: pointer;
 }
@@ -57,7 +57,7 @@
   border: 0;
   border-radius: var(--r-2);
   background: none;
-  color: var(--ui-muted);
+  color: var(--text-2);
   cursor: pointer;
   transition: color var(--dur-fast) var(--ease);
 }
@@ -73,7 +73,7 @@
 @media (hover: hover) {
   .legend-add:hover {
     background: var(--bg-hover);
-    color: var(--ui-text);
+    color: var(--text-1);
   }
 }
 .swatch {
@@ -101,11 +101,11 @@
   width: 278px;
   padding: 12px;
   box-sizing: border-box;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: var(--r-3);
-  background: var(--ui-panel);
+  background: var(--bg-panel);
   box-shadow: var(--sh-2);
-  color: var(--ui-text);
+  color: var(--text-1);
 }
 .color-pop-grid {
   display: grid;
@@ -122,7 +122,7 @@
 }
 .color-pop-swatch[aria-pressed='true'] {
   box-shadow:
-    0 0 0 2px var(--ui-panel),
+    0 0 0 2px var(--bg-panel),
     0 0 0 4px var(--accent);
 }
 .color-pop-swatch:focus-visible {
@@ -134,16 +134,16 @@
   gap: 6px;
   margin-bottom: 10px;
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--border);
 }
 .color-pop-mode {
   flex: 1;
   min-height: var(--ctl-h);
   padding: 0 8px;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: var(--r-2);
-  background: var(--ui-bg);
-  color: var(--ui-muted);
+  background: var(--bg-app);
+  color: var(--text-2);
   font: inherit;
   font-size: var(--fs-mini);
   cursor: pointer;
@@ -151,7 +151,7 @@
 .color-pop-mode[aria-pressed='true'] {
   background: var(--bg-active);
   border-color: var(--accent);
-  color: var(--ui-text);
+  color: var(--text-1);
 }
 .color-pop-wheelwrap {
   display: flex;
@@ -166,7 +166,7 @@
   border-radius: 50%;
   cursor: crosshair;
   touch-action: none;
-  box-shadow: inset 0 0 0 1px var(--ui-border);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 .color-pop-wheel:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -177,10 +177,10 @@
   width: 16px;
   height: 16px;
   margin: -8px 0 0 -8px;
-  border: 2px solid var(--ui-panel);
+  border: 2px solid var(--bg-panel);
   border-radius: 50%;
   box-shadow:
-    0 0 0 1px var(--ui-border),
+    0 0 0 1px var(--border),
     var(--sh-1);
   pointer-events: none;
 }
@@ -194,7 +194,7 @@
   width: 24px;
   height: 24px;
   flex: none;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: 50%;
 }
 .color-pop-hex {
@@ -205,13 +205,13 @@
   border: 1px solid transparent;
   border-radius: var(--r-1);
   background: none;
-  color: var(--ui-text);
+  color: var(--text-1);
   font: inherit;
   font-size: var(--fs-mini);
   font-variant-numeric: tabular-nums;
 }
 .color-pop-hex:hover {
-  border-color: var(--ui-border);
+  border-color: var(--border);
 }
 .color-pop-hex:focus-visible {
   outline: 2px solid var(--focus-ring);
@@ -222,7 +222,7 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-mini);
 }
 .color-pop-light input[type='range'] {
@@ -251,7 +251,7 @@
   margin-bottom: 14px;
 }
 .board-empty {
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .card {
   /* Width comes from board.ts (updateLayout) so every row has the same card width and a lone
@@ -269,8 +269,8 @@
   padding: 10px;
   /* Inner radius 8px (the control radius) + 2px border, so the corners match the fields inside. */
   border-radius: calc(var(--r-3) + 2px);
-  background: var(--ui-panel);
-  border: 2px solid var(--c, var(--ui-border));
+  background: var(--bg-panel);
+  border: 2px solid var(--c, var(--border));
   box-shadow: var(--sh-1);
 }
 /* "+" slot between cards: a narrow full-height strip that widens on hover / keyboard focus
@@ -313,10 +313,10 @@
   justify-content: center;
   /* The button is only 5px wide when idle; clip the "+" so it cannot spill over the cards. */
   overflow: hidden;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: calc(var(--r-3) + 2px);
   background: var(--bg-elevated);
-  color: var(--ui-text);
+  color: var(--text-1);
   font: inherit;
   font-size: var(--fs-head);
   line-height: 1;
@@ -343,7 +343,7 @@ body.is-sorting .card-ins {
 }
 .card-head .num {
   font-weight: 700;
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .card-title {
   flex: 1;
@@ -365,16 +365,16 @@ body.is-sorting .card-ins {
   resize: vertical;
   min-height: 84px;
   padding: 8px;
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: var(--r-3);
-  background: var(--ui-bg);
+  background: var(--bg-app);
   color: inherit;
   font: inherit;
   line-height: 1.4;
 }
 .card-chars {
   font-size: var(--fs-mini);
-  color: var(--ui-muted);
+  color: var(--text-2);
   min-height: 1em;
 }
 .card-foot {
@@ -400,7 +400,7 @@ body.is-sorting .card-ins {
 }
 .chip[aria-pressed='true'] {
   opacity: 1;
-  border-color: var(--ui-text);
+  border-color: var(--text-1);
 }
 .reorder-h {
   display: flex;

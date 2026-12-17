@@ -8,7 +8,7 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--ui-bg);
+  background: var(--bg-app);
 }
 .budget-top {
   display: flex;
@@ -16,8 +16,8 @@
   align-items: center;
   gap: 8px 12px;
   padding: 10px 14px;
-  border-bottom: 1px solid var(--ui-border);
-  background: var(--ui-panel);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
 }
 .budget-top .spacer {
   flex: 1;
@@ -27,7 +27,7 @@
   align-items: center;
   gap: 6px;
   font-size: var(--fs-sm);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .budget-cur select {
   min-height: var(--ctl-h);
@@ -64,7 +64,7 @@
 }
 .budget-kpi-k {
   font-size: var(--fs-mini);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .budget-kpi-v {
   font-size: var(--fs-xl);
@@ -101,7 +101,7 @@
   cursor: pointer;
 }
 .budget-bar-row:hover {
-  background: var(--ui-bg);
+  background: var(--bg-app);
 }
 .budget-bar-label {
   font-size: var(--fs-sm);
@@ -110,7 +110,7 @@
   height: 18px;
   display: flex;
   align-items: center;
-  border-left: 1px solid var(--ui-border); /* baseline */
+  border-left: 1px solid var(--border); /* baseline */
 }
 .budget-bar {
   height: 18px;
@@ -124,7 +124,7 @@
 }
 .budget-bar-value {
   font-size: var(--fs-mini);
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   min-width: 120px;
@@ -175,16 +175,16 @@
   table-layout: fixed;
 }
 .budget-table th {
-  padding: 4px 6px;
+  padding: var(--sp-1) var(--sp-2);
   font-size: var(--fs-mini);
   font-weight: 600;
-  color: var(--ui-muted);
+  color: var(--text-2);
   text-align: left;
-  border-bottom: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--border);
 }
 .budget-table td {
-  padding: 4px 6px;
-  border-bottom: 1px solid var(--ui-border);
+  padding: var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--border);
   vertical-align: middle;
 }
 .budget-table .c-item {
@@ -227,7 +227,7 @@
   gap: 4px;
   margin-top: 2px;
   font-size: var(--fs-micro);
-  color: var(--ui-muted);
+  color: var(--text-2);
   white-space: nowrap;
 }
 .budget-auto .c-item {
@@ -249,7 +249,7 @@
   padding: 0;
   border: 0;
   background: none;
-  color: var(--ui-text);
+  color: var(--text-1);
   font: inherit;
   font-weight: 600;
   text-decoration: underline dotted;

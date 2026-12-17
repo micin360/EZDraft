@@ -52,8 +52,8 @@
   max-width: min(520px, 90%);
   padding: 8px 14px;
   border-radius: var(--r-3);
-  background: var(--ui-text);
-  color: var(--ui-panel);
+  background: var(--text-1);
+  color: var(--bg-panel);
   font-size: var(--fs-sm);
   box-shadow: var(--sh-2);
 }

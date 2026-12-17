@@ -16,7 +16,7 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--ui-bg);
+  background: var(--bg-app);
 }
 .sched-top {
   display: flex;
@@ -24,8 +24,8 @@
   align-items: center;
   gap: 8px 12px;
   padding: 10px 14px;
-  border-bottom: 1px solid var(--ui-border);
-  background: var(--ui-panel);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
 }
 .sched-title {
   font-size: var(--fs-head);
@@ -56,8 +56,8 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  border-right: 1px solid var(--ui-border);
-  background: var(--ui-panel);
+  border-right: 1px solid var(--border);
+  background: var(--bg-panel);
 }
 .sched-bank-head {
   display: grid;
@@ -80,7 +80,7 @@
   margin-top: 14px;
 }
 .sched-empty {
-  color: var(--ui-muted);
+  color: var(--text-2);
   max-width: 520px;
   line-height: 1.5;
 }
@@ -127,22 +127,22 @@
   gap: 4px 14px;
   padding: 0 12px 6px;
   font-size: var(--fs-sm);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .sched-stat b {
-  color: var(--ui-text);
+  color: var(--text-1);
 }
 .sched-day-details {
   display: grid;
   gap: 2px;
   padding: 0 12px 8px;
   font-size: var(--fs-mini);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .sched-day-list {
   padding: 6px 10px 6px;
   min-height: 46px;
-  border-top: 1px solid var(--ui-border);
+  border-top: 1px solid var(--border);
 }
 .strip-list {
   position: relative; /* drag & drop measures strips relative to their list */
@@ -151,10 +151,10 @@
   content: attr(data-empty);
   display: block;
   padding: 10px 4px;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-sm);
   text-align: center;
-  border: 1px dashed var(--ui-border);
+  border: 1px dashed var(--border);
   border-radius: var(--r-2);
 }
 .sched-call {
@@ -335,9 +335,9 @@
   display: flex;
   justify-content: space-between;
   background: transparent;
-  color: var(--ui-muted);
+  color: var(--text-2);
   border-style: dashed;
-  border-color: var(--ui-border);
+  border-color: var(--border);
 }
 .ms-placeholder {
   box-sizing: border-box;
@@ -352,7 +352,7 @@
   }
   .sched-bank {
     border-right: 0;
-    border-bottom: 1px solid var(--ui-border);
+    border-bottom: 1px solid var(--border);
   }
   .sched-legend {
     display: none;

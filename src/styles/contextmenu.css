@@ -51,12 +51,12 @@
   }
 }
 .ctx-hint {
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-mini);
 }
 .ctx-sep {
   height: 1px;
   margin: 4px 6px;
-  background: var(--ui-border);
+  background: var(--border);
 }
 

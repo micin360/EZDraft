@@ -6,7 +6,7 @@
 }
 .thread-empty {
   margin: 0;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-mini);
 }
 .thread-item {
@@ -20,16 +20,16 @@
   gap: 8px;
   align-items: baseline;
   font-size: var(--fs-micro);
-  color: var(--ui-muted);
+  color: var(--text-2);
 }
 .thread-meta strong {
-  color: var(--ui-text);
+  color: var(--text-1);
 }
 .thread-del {
   margin-left: auto;
   border: 0;
   background: none;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-lg);
   cursor: pointer;
   min-width: 28px;

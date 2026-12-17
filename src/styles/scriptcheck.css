@@ -8,8 +8,8 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--ui-panel);
-  border-left: 1px solid var(--ui-border);
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
 }
 #check-panel[hidden] {
   display: none;
@@ -29,7 +29,7 @@
   align-items: center;
   gap: var(--sp-2);
   padding: 0 var(--sp-3) var(--sp-2);
-  border-bottom: 1px solid var(--ui-border);
+  border-bottom: 1px solid var(--border);
 }
 .ck-summary {
   flex: 1;
@@ -50,7 +50,7 @@
   font-size: var(--fs-sm);
   font-weight: 600;
   padding-left: var(--sp-2);
-  border-left: 3px solid var(--ui-border);
+  border-left: 3px solid var(--border);
 }
 .ck-error h3 {
   border-left-color: var(--danger);

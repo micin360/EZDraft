@@ -5,8 +5,8 @@
   z-index: 50;
   overflow: auto;
   overflow-x: hidden;
-  background: var(--ui-bg);
-  color: var(--ui-text);
+  background: var(--bg-app);
+  color: var(--text-1);
   -webkit-overflow-scrolling: touch;
 }
 body.hub-open #app {
@@ -227,7 +227,7 @@ body.hub-open #app {
   border: 0;
   border-radius: var(--r-3);
   background: none;
-  color: var(--ui-muted);
+  color: var(--text-2);
   font-size: var(--fs-title);
   cursor: pointer;
 }
@@ -323,15 +323,15 @@ body.hub-open #app {
   max-width: 100%;
   max-height: 240px;
   object-fit: contain;
-  border: 1px solid var(--ui-border);
-  background: var(--ui-panel);
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
 }
 .hub-dthumb-missing {
   margin: 0;
 }
 .hub-backup .btn:not(.primary) {
-  background: var(--ui-panel);
-  color: var(--ui-text);
+  background: var(--bg-panel);
+  color: var(--text-1);
 }
 .hub-backup .btn:disabled {
   opacity: 0.45;
@@ -342,8 +342,8 @@ body.hub-open #app {
 .hub-backup .btn[aria-disabled='true'],
 .hub-backup .btn[aria-disabled='true']:not(.primary):hover,
 .hub-backup .btn[aria-disabled='true']:not(.primary):active {
-  background: var(--ui-panel);
-  color: var(--ui-muted);
+  background: var(--bg-panel);
+  color: var(--text-2);
   box-shadow: none;
   cursor: default;
 }
