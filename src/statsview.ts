@@ -96,7 +96,7 @@ export class StatsDialog {
   private link(text: string, go: Go): HTMLButtonElement {
     const b = h('button', 'stats-link', text);
     b.type = 'button';
-    b.title = go.label;
+    b.title = `${go.label} (šipky ↑ ↓, Home, End = jiný řádek)`;
     b.addEventListener('click', () => {
       this.dlg.close();
       reveal(go.target, go.place);
@@ -284,6 +284,7 @@ export class StatsDialog {
       }
       body.append(tr);
     }
+    rovingLinks(body);
     table.append(thead, body);
     const wrap = h('div', 'table-wrap');
     wrap.append(table);
@@ -304,4 +305,27 @@ export class StatsDialog {
       this.csvBtn.disabled = false;
     }
   }
+}
+
+/**
+ * The links of a table are one stop of Tab (#193): only one of them is tabbable, ↑ / ↓ move to the
+ * link in the same column of the previous / next row, Home / End to the first / last row – Export
+ * and Zavřít stay a few Tab presses away even with hundreds of rows.
+ */
+export function rovingLinks(body: HTMLElement): void {
+  const links = Array.from(body.querySelectorAll<HTMLButtonElement>('.stats-link'));
+  links.forEach((b, i) => (b.tabIndex = i === 0 ? 0 : -1));
+  body.addEventListener('keydown', (e) => {
+    const from = (e.target as HTMLElement).closest<HTMLButtonElement>('.stats-link');
+    if (!from || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    const col = from.closest('td')?.cellIndex ?? 0;
+    const column = links.filter((b) => b.closest('td')?.cellIndex === col);
+    const i = column.indexOf(from);
+    const to = e.key === 'ArrowDown' ? column[i + 1] : e.key === 'ArrowUp' ? column[i - 1] : e.key === 'Home' ? column[0] : e.key === 'End' ? column[column.length - 1] : undefined;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    e.preventDefault();
+    if (!to) return;
+    for (const b of links) b.tabIndex = b === to ? 0 : -1;
+    to.focus();
+  });
 }
