@@ -98,11 +98,11 @@
   align-content: start;
 }
 .cf-item {
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-left: 4px solid var(--conflict);
-  border-radius: var(--r-2);
+  border-radius: var(--r-3);
   padding: 8px 10px;
-  background: var(--ui-bg);
+  background: var(--bg-app);
 }
 .cf-item.resolved {
   /* No opacity: it would lower the contrast of the texts and buttons inside (#115). */

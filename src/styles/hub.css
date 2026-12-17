@@ -86,9 +86,10 @@ body.hub-open #app {
   flex-direction: column;
   gap: 8px;
   padding: 16px;
-  border-radius: var(--r-4);
-  background: var(--ui-panel);
-  border: 1px solid var(--ui-border);
+  border-radius: var(--r-3);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--sh-1);
 }
 .hub-kicker {
   font-size: var(--fs-mini);
@@ -132,8 +133,8 @@ body.hub-open #app {
   padding: 10px;
   min-height: 72px;
   border-radius: var(--r-3);
-  border: 1px solid var(--ui-border);
-  background: var(--ui-bg);
+  border: 1px solid var(--border);
+  background: var(--bg-app);
   color: inherit;
   font: inherit;
   text-align: left;

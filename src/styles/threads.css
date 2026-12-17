@@ -12,7 +12,8 @@
 .thread-item {
   padding: 8px 10px;
   border-radius: var(--r-3);
-  background: var(--ui-bg);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
 }
 .thread-meta {
   display: flex;

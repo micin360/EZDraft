@@ -344,9 +344,10 @@
   flex-direction: column;
   min-height: 0;
   border-radius: var(--r-3);
-  background: var(--ui-panel);
-  border: 1px solid var(--ui-border);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
   border-top: 4px solid var(--c);
+  box-shadow: var(--sh-1);
 }
 .ab-col-head {
   display: grid;
@@ -388,8 +389,8 @@
   gap: 4px;
   padding: 10px 10px 8px 12px;
   border-radius: var(--r-3);
-  background: var(--ui-bg);
-  border: 1px solid var(--ui-border);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
   border-left: 5px solid var(--c);
   cursor: grab;
   user-select: none;
@@ -513,8 +514,9 @@
 }
 .bb-inspector h3 {
   margin: 4px 30px 12px 0;
-  font-size: var(--fs-lg);
+  font-size: var(--fs-head);
   overflow-wrap: anywhere;
+  font-weight: 600;
 }
 .bb-inspector h4 {
   margin: 18px 0 8px;

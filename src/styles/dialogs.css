@@ -76,7 +76,8 @@ dialog textarea::placeholder {
   display: grid;
   padding: 10px;
   border-radius: var(--r-3);
-  background: var(--bg-hover);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
 }
 .stat strong {
   font-size: var(--fs-xl);

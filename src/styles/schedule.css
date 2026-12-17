@@ -85,10 +85,11 @@
   line-height: 1.5;
 }
 .sched-day {
-  border: 1px solid var(--ui-border);
+  border: 1px solid var(--border);
   border-radius: var(--r-3);
-  background: var(--ui-panel);
+  background: var(--bg-panel);
   overflow: hidden;
+  box-shadow: var(--sh-1);
 }
 .sched-day-head {
   display: flex;

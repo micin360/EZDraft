@@ -444,10 +444,10 @@
   width: 32px;
   height: 32px;
   border: 0;
-  border-radius: var(--r-3);
+  border-radius: var(--r-2);
   background: none;
-  color: var(--ui-muted);
-  font-size: var(--fs-xl);
+  color: var(--text-2);
+  font-size: var(--fs-title);
   cursor: pointer;
 }
 .bb-row {

@@ -121,7 +121,8 @@
   gap: 10px;
   padding: 8px 10px;
   border-radius: var(--r-3);
-  background: var(--ui-bg);
+  background: var(--bg-app);
+  border: 1px solid var(--border);
 }
 .cloud-item-text {
   flex: 1;
