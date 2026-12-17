@@ -231,8 +231,8 @@ export class BibleView {
       return;
     }
     if (!sameField(d, o, 'name')) e.name = name;
-    if (!sameField(d, o, 'category')) e.category = d.category.trim();
-    if (!sameField(d, o, 'description')) e.description = d.description;
+    if (!sameField(d, o, 'category')) e.category = stripInvisible(d.category).trim();
+    if (!sameField(d, o, 'description')) e.description = stripInvisible(d.description);
     if (!sameField(d, o, 'aliases'))
       e.aliases = [...new Set(d.aliases.split(',').map((x) => stripInvisible(x).trim()).filter(Boolean))];
     if (!sameField(d, o, 'images')) e.images = [...d.images];

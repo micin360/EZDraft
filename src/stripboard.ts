@@ -24,6 +24,7 @@ import {
 import { enableMultiSort } from './multisort';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
 import { ask } from './fileio';
+import { stripInvisible } from './shorttext';
 
 export interface StripboardHost {
   project(): Project;
@@ -253,7 +254,7 @@ export class Stripboard {
     title.placeholder = 'Poznámka ke dni (hlavní lokace, štáb…)';
     title.disabled = ro;
     title.addEventListener('change', () => {
-      d.title = title.value.trim();
+      d.title = stripInvisible(title.value).trim(); // D-120
       this.changed(false);
     });
     const call = h('input', 'bible-input sched-call');
@@ -271,7 +272,7 @@ export class Stripboard {
     notes.placeholder = 'Poznámky / počasí (pro call sheet)';
     notes.disabled = ro;
     notes.addEventListener('change', () => {
-      d.notes = notes.value.trim();
+      d.notes = stripInvisible(notes.value).trim();
       this.changed(false);
     });
     head.append(date, h('span', 'muted small', 'Sraz'), call, wd, title, notes);
@@ -475,7 +476,7 @@ export class Stripboard {
     label.disabled = ro;
     label.setAttribute('aria-label', `Text oddělovače ${BANNER_LABELS[kind]}`);
     label.addEventListener('change', () => {
-      it.label = label.value.trim();
+      it.label = stripInvisible(label.value).trim();
       this.changed(false);
     });
     el.append(label);

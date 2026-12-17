@@ -3473,12 +3473,12 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     const cut = good.slice(0, good.length >> 1);
     writeFile(path, cut); // the file cut short (a crash while another program / in-place write)
     const ok = await A.store.save();
-    await wait(0);
+    await A.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     eq('#27: not saved, said in plain words (no JSON parser error), the file untouched', [ok, /poškozený/.test(A.store.error ?? ''), /JSON|Unexpected/.test(A.store.error ?? ''), files.get(path) === cut, A.store.pending], [false, true, false, true, true]);
     eq('#27: the user asked once, replacing offered (a good version was read here)', [askedA.length, askedA[0]?.offer], [1, true]);
     type(A, 'Ještě jedna věta.');
     await A.store.save();
-    await wait(0);
+    await A.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     eq('#27: not asked again for the same damaged content, never retried by itself', [askedA.length, (A.store as unknown as { timer: number }).timer], [1, 0]);
     const r = await A.store.replaceDamaged(askedA[0].d);
     const copies = copiesIn(`${ROOT}/Poskozeny`);
@@ -3492,7 +3492,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     type(A, 'Před poškozením.');
     writeFile(path, good2.slice(0, good2.length >> 1));
     await A.store.save();
-    await wait(0);
+    await A.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     const g = gateWrite((p, t) => p === path && t.includes('Před poškozením.'));
     const pR = A.store.replaceDamaged(askedA.at(-1)!.d);
     const gated = (await within(g.atWrite)) !== TIMEOUT;
@@ -3516,7 +3516,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     type(A, 'Psáno po pádu.');
     writeFile(path, good.slice(0, good.length >> 1));
     await A.store.save();
-    await wait(0);
+    await A.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     // Another app instance on this device recorded a newer version: a block gone, a copy record added
     const newer = JSON.parse(good) as Project;
     newer.blocks = newer.blocks.filter((b) => b.id !== 'b2');
@@ -3544,7 +3544,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     freezeMtime = false;
     type(A, 'X.');
     eq('#27: an emptied file with the same time -> reported as damaged', [await A.store.save(), /poškozený/.test(A.store.error ?? ''), files.get(path)], [false, true, '']);
-    await wait(0);
+    await A.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     eq('#27: asked, replacing offered', asked, [true]);
   }
   {
@@ -3568,7 +3568,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     B.store.set({ kind: 'local', dir: `${ROOT}/Pad`, file: 'Pad.aidraft.json' }, 'Pad');
     B.store.changed();
     eq('#27: saving the backup -> damaged, not written', [await B.store.save(), files.get(path) === cut], [false, true]);
-    await wait(0);
+    await B.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     eq('#27: replacing offered after a crash (the device knows a good version)', [askedB.length, askedB[0]?.o], [1, true]);
     // no base of this window: the device's other version can't be merged – never dropped (D-065)
     hostB.saveConflictCopy = undefined;
@@ -3578,7 +3578,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     (hostB as unknown as { saveConflictCopy: (p: Project) => Promise<{ name: string; content: string }> }).saveConflictCopy = async (p) => (keptB.push(JSON.stringify(p)), { name: 'Pad (konflikt)', content: JSON.stringify(p) });
     type(B, 'Po pádu.');
     await B.store.save();
-    await wait(0);
+    await B.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     // G4 C6: the copy next to the file refused for missing access – the other version kept once, a retry reuses it.
     forceOutcome = { kind: 'copyfailed', why: 'mimo povolené složky', scope: true };
     const first = await B.store.replaceDamaged(askedB[askedB.length - 1].d);
@@ -3604,7 +3604,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     B.store.set({ kind: 'local', dir: `${ROOT}/Pad7`, file: 'Pad7.aidraft.json' }, 'Pad7');
     B.store.changed();
     await B.store.save();
-    await wait(0);
+    await B.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     const kept: string[] = [];
     hostB.host.saveConflictCopy = async (p) => (kept.push(JSON.stringify(p)), { name: `Pad7 (konflikt ${kept.length})`, content: JSON.stringify(p) });
     forceOutcome = { kind: 'copyfailed', why: 'mimo povolené složky', scope: true };
@@ -3635,7 +3635,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     B.store.set({ kind: 'local', dir: `${ROOT}/Pad5`, file: 'Pad5.aidraft.json' }, 'Pad5');
     B.store.changed();
     await B.store.save();
-    await wait(0);
+    await B.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     let nCopies = 0;
     hostB.host.saveConflictCopy = async (p, why) => ({ name: why ? 'Pad5 (obrázek)' : `Pad5 (konflikt ${++nCopies})`, content: JSON.stringify(p) });
     let reported = false;
@@ -3670,7 +3670,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     B.store.set({ kind: 'local', dir: `${ROOT}/Pad6`, file: 'Pad6.aidraft.json' }, 'Pad6');
     B.store.changed();
     await B.store.save();
-    await wait(0);
+    await B.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     let nCopies = 0;
     hostB.host.saveConflictCopy = async (p, why) => {
       if (why) {
@@ -3706,7 +3706,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     A.shown = projectNamed('Cizi', 'Text.');
     A.store.changed();
     await A.store.save();
-    await wait(0);
+    await A.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     eq('#27: no good version known -> not offered (Save as only)', asked, [false]);
     writeFile(`${ROOT}/Cizi/Cizi.aidraft.json`, '{"theme":"dark"}');
     type(A, 'Další.');
@@ -3724,7 +3724,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     writeFile(path, good.slice(0, 30));
     type(A, 'Moje.');
     await A.store.save();
-    await wait(0);
+    await A.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     {
       const fixed = projectNamed('Opraveny', 'Základ.');
       fixed.blocks.push({ id: 'oprava', type: 'action', text: 'Oprava jinde.' });
@@ -3737,7 +3737,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     writeFile(path, cut);
     type(A, 'Znovu.');
     await A.store.save();
-    await wait(0);
+    await A.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     failCopy = true;
     const r2 = await A.store.replaceDamaged(asked[1]);
     eq('#27: the copy fails -> nothing written, Save as offered (copyfailed)', [asked.length, r2.kind, files.get(path) === cut, copiesIn(`${ROOT}/Opraveny`).length], [2, 'copyfailed', true, 0]);
@@ -3755,7 +3755,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     writeFile(path, files.get(path)!.slice(0, 50)); // then cut short
     type(A, 'Od A.');
     await A.store.save();
-    await wait(0);
+    await A.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     const r = await A.store.replaceDamaged(askedA[0]);
     eq('#27: replaced with both versions merged', [r.kind, n(files.get(path), 'Od A.'), n(files.get(path), 'Od B.')], ['replaced', 1, 1]);
   }
@@ -3771,12 +3771,12 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     writeFile(path, good.slice(0, 33));
     type(A, 'Moje.');
     await A.store.save();
-    await wait(0);
+    await A.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     forceOutcome = { kind: 'busy' };
     const busy = await A.store.replaceDamaged(asked[0]).then((r) => r.kind, (e: Error) => e.message);
     type(A, 'Další.');
     await A.store.save();
-    await wait(0);
+    await A.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     eq('#27: busy while replacing -> said, offered again with the next save', [/mění jinde/.test(busy), asked.length], [true, 2]);
     Object.defineProperty(A.store, 'lockState', { get: () => 'elsewhere', configurable: true });
     const r = await A.store.replaceDamaged(asked[1]);
@@ -3847,7 +3847,7 @@ const FOUNTAIN = 'Title: Import\n\nINT. SKLEP - NOC\n\nNěkdo zhasne světlo.\n'
     writeFile(path, good.slice(0, 20));
     type(A, 'Na iPadu.');
     eq('#27 iPadOS: damaged -> not written', [await A.store.save(), files.get(path) === good.slice(0, 20)], [false, true]);
-    await wait(0);
+    await A.store.damagedOffer; // decided deterministically (it may read IndexedDB first)
     const r = asked[0] ? await A.store.replaceDamaged(asked[0]) : null;
     writeFile(path, '{"theme":"dark"}');
     type(A, 'Dál.');

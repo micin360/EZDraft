@@ -2153,7 +2153,7 @@ $<HTMLFormElement>('#form-title').addEventListener('submit', (e) => {
   const form = e.target as HTMLFormElement;
   const data = new FormData(form);
   const meta = { ...state.project.meta };
-  for (const key of Object.keys(meta) as (keyof TitleMeta)[]) meta[key] = String(data.get(key) ?? '');
+  for (const key of Object.keys(meta) as (keyof TitleMeta)[]) meta[key] = stripInvisible(String(data.get(key) ?? '')); // D-120
   state.project.meta = meta;
   state.project.pageSize = (data.get('pageSize') === 'letter' ? 'letter' : 'a4') as PageSize;
   document.body.dataset.pageSize = state.project.pageSize;

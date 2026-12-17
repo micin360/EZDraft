@@ -1,7 +1,9 @@
 // Short texts of the user (#172, D-120): bidirectional controls and zero-width characters removed from
 // labels and names (a joiner kept where it joins an emoji or letters of a script that needs it), labels
 // counted in characters as the user sees them (grapheme clusters), with a cap on their size.
-import { clipGraphemes, cleanShortText, dialogText, graphemeCount, graphemes, iso, stripInvisible, UNITS_PER_CHAR } from '../src/shorttext';
+import { clipGraphemes, cleanShortText, dialogText, graphemeCount, graphemes, iso, stripHidden, stripInvisible, UNITS_PER_CHAR } from '../src/shorttext';
+import { shownPath } from '../src/local/access';
+import { safeFileName } from '../src/fileio';
 import { nameTag } from '../src/identity';
 import { characterName, getScenes } from '../src/scenes';
 import { readPresence } from '../src/cloud/transport';
@@ -151,6 +153,13 @@ const RAINBOW = '🏳️\u200D🌈';
   eq('flags of tags: only the shape of UTS #51 (no hidden ASCII text)', [cleanLabel('🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}') === '🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}', cleanLabel('🏴\u{E0048}\u{E0049}\u{E0020}\u{E007F}x'), cleanLabel('🏴\u{E0067}\u{E007F}x')], [true, '🏴x', '🏴x']);
   eq('iso: a name with line breaks stays on one line (an isolate ends with its paragraph)', iso('א\nב'), '\u2068א ב\u2069');
   eq('dialogText: a pair across a paragraph break is no pair', dialogText('A \u2068x\ny\u2069 B'), 'A x\ny B');
+}
+
+// ------------------------------------------------------------------ follow-ups of #172
+{
+  eq('multi-line text: line breaks and tabs kept, invisible characters removed', stripInvisible('Řádek\u200B 1\n\tŘádek\u202E 2\r\nKonec\u2028'), 'Řádek 1\n\tŘádek 2\r\nKonec\u2028');
+  eq('stripHidden: control characters removed (not spaces), invisible ones too, emoji kept', stripHidden('a\u0007b\u202Ec\u3164d\u0085👨\u200D👩\u200D👧'), 'abcd👨\u200D👩\u200D👧');
+  eq('paths and file names use the same set as the texts (U+2800, U+3164, tags)', [shownPath('D:/\u2800x/\u3164y\u{E0041}.json'), safeFileName('a\u2800\u3164b\u202E.txt')], ['D:/x/y.json', 'ab.txt']);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

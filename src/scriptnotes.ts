@@ -467,7 +467,7 @@ export class ScriptNotes {
       if (submitter?.value !== 'save') return;
       if (!authorRow.hidden && author.value.trim()) setAuthor(author.value);
       if (note) {
-        note.text = text.value.trim();
+        note.text = stripInvisible(text.value).trim(); // D-120
         note.tag = tag;
         this.active = note.id;
       } else if (anchor) {
@@ -475,7 +475,7 @@ export class ScriptNotes {
           id: uid(),
           ...anchor,
           tag,
-          text: text.value.trim(),
+          text: stripInvisible(text.value).trim(),
           author: getAuthor(),
           created: nowIso(),
           draft: p.meta.draftDate.trim() || 'Koncept',
