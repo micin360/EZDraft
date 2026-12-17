@@ -8,7 +8,7 @@ import { FakeDrive } from './fakes/drive';
 const { setCurrentAccount, db } = await import('../src/local/db');
 const { scaleDriveTimeouts, listDriveProjects, createVersionFile, DriveTimeout, readVersionFile, versionFileMeta, DriveVersionTooLarge, DriveVersionNotText } = await import('../src/cloud/drive');
 const { addVersion, driveCopy, driveCopiesOf, listVersions, nameVersion, readVersion, retryDriveCopy, retryNamedCopies, setDriveCopy } = await import('../src/local/versions');
-const { deliverVersion, VERSIONS_LIMIT_BYTES, reserveOf, versionId, versionFileName, drivePrunePlan, nameMark, DRIVE_PRUNE_MAX } = await import('../src/cloud/driveversions');
+const { deliverVersion, VERSIONS_LIMIT_BYTES, reserveOf, versionId, versionFileName, drivePrunePlan, nameMark, DRIVE_PRUNE_MAX, cleanDriveVersion, driveListing, forgetListing, readDriveVersion, trashDriveVersion } = await import('../src/cloud/driveversions');
 const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
 const { connectivity } = await import('../src/local/connectivity');
 
@@ -599,6 +599,69 @@ async function main() {
     drive.add({ id: 'bigNamed', name: 'n', parents: ['VF'], appProperties: { aidraftVer: 'v', of: 'P1', vid: 'zz-z', kind: 'named', at: String(T) }, content: '{}', reportedSize: String(VERSIONS_LIMIT_BYTES) });
     const it3 = await keep('limit');
     eq('only named ones fill it: kept on the device (limit, why limit), nothing named trashed', [await deliverVersion(it3, { ...on, now: () => T }), (await driveCopy(it3.key))?.why, trashed('bigNamed')], ['limit', 'limit', false]);
+  }
+
+  // ---- part 2: the dialog's view of Drive – checked items, the listing kept a minute, reading checked, the trash
+  {
+    fresh();
+    await db.docs.clear();
+    forgetListing();
+    const a = await keep('seznam', { name: 'Na Disku' });
+    await deliverVersion(a, on);
+    const f = drive.marked({ aidraftVer: 'v' })[0];
+    const folder = f.parents[0];
+    const T = Date.now();
+    const base = { id: 'X1', name: 'x', size: '10', parents: [folder], appProperties: { aidraftVer: 'v', of: 'P1', vid: 'ab-cd', kind: 'auto', at: String(T - 1000) } };
+    const clean = (more: Record<string, unknown> = {}, ap: Record<string, string | undefined> = {}) =>
+      cleanDriveVersion({ ...base, ...more, appProperties: { ...base.appProperties, ...ap } as Record<string, string> } as never, 'P1', [folder], T);
+    eq('a checked item', clean({}, { nm: 'Jméno\u202E', st: '1/2/3' }), { fileId: 'X1', vid: 'ab-cd', name: 'Jméno', kind: 'auto', at: T - 1000, size: 10, stats: { pages: 1, scenes: 2, words: 3 }, inFolder: true });
+    eq('refused: another project\'s, not a version, a bad ID, a bad vid, a time ahead, no time', [clean({}, { of: 'P2' }), clean({}, { aidraftVer: 'folder' }), clean({ id: 'a/b' }), clean({}, { vid: '../x' }), clean({}, { at: String(T + 3 * 24 * 3600_000) }), clean({}, { at: 'x' })], [null, null, null, null, null, null]);
+    eq('an unknown kind is named; bad stats none; a bad size 0; elsewhere = not in the folder', [clean({}, { kind: 'x' })?.kind, clean({}, { st: '1/2' })?.stats, clean({ size: '-5' })?.size, clean({ parents: ['root'] })?.inFolder], ['named', null, 0, false]);
+    const l1 = await driveListing('P1');
+    eq('the listing: the project\'s version, the bytes used', [l1.files.map((x) => [x.fileId, x.name, x.inFolder]), l1.used], [[[f.id, 'Na Disku', true]], Number(drive.view(f).size)]);
+    const n = drive.log.length;
+    await driveListing('P1');
+    eq('… kept a minute (nothing asked again)', drive.log.length - n, 0);
+    await deliverVersion(await keep('další'), on);
+    eq('… a version sent: listed again', (await driveListing('P1')).files.length, 2);
+    // Another account signs in while the listing loads: its answer is never this one's
+    forgetListing();
+    drive.intercept = (m, u) => {
+      if (u.pathname === '/drive/v3/files') setCurrentAccount('u2');
+      return undefined;
+    };
+    eq('the account changed while listing: refused', await outcome(driveListing('P1')), 'notReady');
+    drive.intercept = null;
+    setCurrentAccount('u1');
+    // Reading: checked against the mark and Drive's checksum
+    const item = (await driveListing('P1', true)).files.find((x) => x.fileId === f.id)!;
+    const r = await readDriveVersion(item, 'P1');
+    eq('read from Drive: verified', typeof r === 'object' && [r.verified, r.text === f.content], [true, true]);
+    f.content = f.content!.replace('seznam', 'změněno');
+    const r2 = await readDriveVersion(item, 'P1');
+    eq('changed on Drive: not verified (only „as it is“)', typeof r2 === 'object' && r2.verified, false);
+    f.reportedSize = String(VERSIONS_LIMIT_BYTES + 1);
+    let media = 0;
+    drive.intercept = (m, u) => {
+      if (u.searchParams.get('alt') === 'media') media++;
+      return undefined;
+    };
+    eq('over 200 MB: never downloaded', [await readDriveVersion(item, 'P1'), media], ['Verze na Google Disku je větší než 200 MB – nestahuje se.', 0]);
+    drive.intercept = null;
+    f.reportedSize = undefined;
+    f.appProperties.vid = 'jina-verze';
+    eq('no longer this version: refused', await readDriveVersion(item, 'P1'), 'Soubor na Google Disku už není touto verzí – nic se nestalo.');
+    f.appProperties.vid = item.vid;
+    // The trash: only the account's own file in the versions folder
+    f.parents = ['root'];
+    eq('moved out of the folder: never trashed', [await trashDriveVersion(item, 'P1'), f.trashed], ['Soubor je mimo složku verzí – na Disku ho aplikace nemění.', false]);
+    f.parents = [folder];
+    f.ownedByMe = false;
+    eq('not the account\'s: never trashed', [typeof (await trashDriveVersion(item, 'P1')), f.trashed], ['string', false]);
+    f.ownedByMe = true;
+    eq('trashed (never deleted)', [await trashDriveVersion(item, 'P1'), f.trashed, drive.files.has(f.id)], [null, true, true]);
+    eq('… gone from the listing', (await driveListing('P1')).files.some((x) => x.fileId === f.id), false);
+    eq('in the trash: reading refused', await readDriveVersion(item, 'P1'), 'Verze na Google Disku už není (je v koši nebo smazaná).');
   }
 
   // ---- large content: the resumable upload

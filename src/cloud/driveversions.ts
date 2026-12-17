@@ -16,7 +16,9 @@
 import {
   createVersionFile,
   DriveError,
+  isDriveId,
   patchVersionFile,
+  readVersionFile,
   versionFileMeta,
   versionFolderIds,
   VER_TAG,
@@ -38,7 +40,7 @@ import { sha256Text } from './sha256';
 import { currentAccount, db, type QueueItem } from '../local/db';
 import { lockApiFrom } from '../local/projectlock';
 import { NotReady } from '../local/syncqueue';
-import { dropDriveCopy, driveCopy, keepDriveId, readVersionForDrive, setDriveCopy, versionMeta, VER, type DriveCopy, type DriveCopyState, type DriveWhy, type VersionMeta } from '../local/versions';
+import { dropDriveCopy, driveCopy, keepDriveId, readVersionForDrive, setDriveCopy, versionMeta, VER, type DriveCopy, type DriveCopyState, type DriveWhy, type VersionKind, type VersionMeta } from '../local/versions';
 import { cleanShortText } from '../shorttext';
 
 /** Bytes of a project's versions on Drive (files not in the trash). */
@@ -278,6 +280,7 @@ export async function deliverVersion(item: QueueItem, opts: VersionDeliveryOptio
         content,
       );
       await sent(f);
+      forgetListing(fileId);
       return 'sent';
     } catch (e) {
       // The generated ID taken by something else: a new one next time.
@@ -318,6 +321,7 @@ async function renameSent(key: string, copy: DriveCopy, uid: string, fileId: str
     }
     // Moved out of the versions folder by the user: left as it is (read only, 9A).
     await setDriveCopy(key, { sentName: m.name, sentKind: m.kind });
+    if (r === 'renamed') forgetListing(fileId);
     return r === 'renamed' ? 'renamed' : 'sent';
   } catch (e) {
     if (e instanceof NotReady) throw e;
@@ -425,4 +429,117 @@ function folderIds(uid: string, projFileId: string): VersionFolderIds {
       await db.docs.delete(rowKey(slot));
     },
   };
+}
+
+// ------------------------------------------------------------------ the dialog's view of Drive (part 2)
+
+/** A version file on Drive as the dialog shows it: every field checked (Drive's data is never trusted as it is). */
+export interface DriveVersionItem {
+  fileId: string;
+  vid: string;
+  /** The version's name ('' = an automatic one). */
+  name: string;
+  kind: VersionKind;
+  at: number;
+  size: number;
+  stats: { pages: number; scenes: number; words: number } | null;
+  /** In the project's versions folder; false = moved elsewhere by the user: read only (9A). */
+  inFolder: boolean;
+}
+
+export interface DriveListing {
+  files: DriveVersionItem[];
+  /** Bytes the project's versions take on Drive (of VERSIONS_LIMIT_BYTES). */
+  used: number;
+}
+
+/** A listed file as the dialog may show it, or null (not a version of this project, or damaged marks). */
+export function cleanDriveVersion(f: DriveVersionFile, projFileId: string, folders: readonly string[], now = Date.now()): DriveVersionItem | null {
+  const ap = f.appProperties;
+  if (!ap || !isDriveId(f.id) || ap[VER_TAG] !== 'v' || ap.of !== projFileId || !isVersionId(ap.vid)) return null;
+  const at = Number(ap.at);
+  if (!Number.isFinite(at) || at <= 0 || at > now + DAY) return null;
+  const size = Number(f.size);
+  const st = /^(\d{1,7})\/(\d{1,7})\/(\d{1,9})$/.exec(ap.st ?? '');
+  return {
+    fileId: f.id,
+    vid: ap.vid,
+    name: typeof ap.nm === 'string' ? cleanShortText(ap.nm, 200) : '',
+    // An unknown kind counts as named (never pruned, like on the device).
+    kind: ap.kind === 'auto' ? 'auto' : 'named',
+    at,
+    size: Number.isFinite(size) && size >= 0 ? Math.floor(size) : 0,
+    stats: st ? { pages: Number(st[1]), scenes: Number(st[2]), words: Number(st[3]) } : null,
+    inFolder: !!f.parents?.some((p) => folders.includes(p)),
+  };
+}
+
+const LISTING_MS = 60_000;
+const listings = new Map<string, { at: number; value: Promise<DriveListing> }>();
+
+/** The project's versions on the account's Drive (kept a minute per account and project). */
+export function driveListing(projFileId: string, fresh = false): Promise<DriveListing> {
+  const uid = currentAccount();
+  if (!uid) return Promise.reject(new NotReady('Pro verze na Google Disku se přihlaste.'));
+  const k = `${uid}:${projFileId}`;
+  const kept = listings.get(k);
+  if (!fresh && kept && Date.now() - kept.at < LISTING_MS) return kept.value;
+  const value = (async () => {
+    const [files, folders] = await Promise.all([listVersionFiles(projFileId), versionFolderIds(projFileId)]);
+    // Another account signed in meanwhile: its answer is never shown as this one's.
+    if (currentAccount() !== uid) throw new NotReady('Přihlášený účet se změnil.');
+    const items = files.map((f) => cleanDriveVersion(f, projFileId, folders)).filter((x): x is DriveVersionItem => !!x);
+    return { files: items.sort((a, b) => b.at - a.at), used: files.reduce((n, f) => n + (Number(f.size) || 0), 0) };
+  })();
+  listings.set(k, { at: Date.now(), value });
+  value.catch(() => listings.delete(k));
+  return value;
+}
+
+/** What is kept of the project's listing is old (a file sent, renamed or trashed). */
+export function forgetListing(projFileId?: string) {
+  for (const k of [...listings.keys()]) if (projFileId === undefined || k.endsWith(`:${projFileId}`)) listings.delete(k);
+}
+
+/** A version file checked again right before it is used: the account's own, this version's, not trashed. */
+async function checkedFile(item: DriveVersionItem, projFileId: string): Promise<DriveVersionMeta | string> {
+  const f = await versionFileMeta(item.fileId);
+  const ap = f?.appProperties;
+  if (!f || f.trashed) return 'Verze na Google Disku už není (je v koši nebo smazaná).';
+  if (f.ownedByMe !== true || ap?.[VER_TAG] !== 'v' || ap.of !== projFileId || ap.vid !== item.vid) return 'Soubor na Google Disku už není touto verzí – nic se nestalo.';
+  return f;
+}
+
+/** A version read from Drive: its text and whether it is what was sent (the SHA-256 of its bytes matches). */
+export interface DriveVersionRead {
+  text: string;
+  verified: boolean;
+}
+
+/**
+ * Downloads a version file (never past VERSIONS_LIMIT_BYTES, 4B). `verified`: its SHA-256 matches its
+ * mark and Drive's checksum – anything else is only offered "as it is" (5A). Never saved on the device.
+ */
+export async function readDriveVersion(item: DriveVersionItem, projFileId: string): Promise<DriveVersionRead | string> {
+  const f = await checkedFile(item, projFileId);
+  if (typeof f === 'string') return f;
+  if (Number(f.size) > VERSIONS_LIMIT_BYTES) return 'Verze na Google Disku je větší než 200 MB – nestahuje se.';
+  const r = await readVersionFile(item.fileId, VERSIONS_LIMIT_BYTES);
+  const mark = f.appProperties?.sha;
+  const verified = typeof mark === 'string' && mark === r.sha256 && (!f.sha256Checksum || f.sha256Checksum === r.sha256);
+  return { text: r.text, verified };
+}
+
+/**
+ * Moves a version file to the Drive trash (never deleted; restorable there for 30 days). Only the
+ * account's own file of this version in the project's versions folder. Null = done, else why not.
+ */
+export async function trashDriveVersion(item: DriveVersionItem, projFileId: string): Promise<string | null> {
+  const f = await checkedFile(item, projFileId);
+  if (typeof f === 'string') return f;
+  const folders = await versionFolderIds(projFileId);
+  if (!f.parents?.some((p) => folders.includes(p))) return 'Soubor je mimo složku verzí – na Disku ho aplikace nemění.';
+  const after = await patchVersionFile(item.fileId, { trashed: true });
+  forgetListing(projFileId);
+  return after.trashed === true ? null : 'Google Disk soubor do koše nepřesunul.';
 }
