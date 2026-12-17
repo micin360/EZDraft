@@ -2,7 +2,7 @@
 // the Bible, „Ignorovat“ / „Vrátit“ on this device only, focus kept, re-check after a change, Esc closes.
 // The app's modules are imported after the DOM is installed (never reordered before it).
 import { settle } from './dom-setup';
-const { ScriptCheckPanel, RECHECK_MS } = await import('../src/scriptcheckview');
+const { ScriptCheckPanel, RECHECK_MS, GROUP_MAX } = await import('../src/scriptcheckview');
 const { IGNORED_KEY } = await import('../src/scriptcheck');
 const { newProject } = await import('../src/types');
 const { newEntity } = await import('../src/bible');
@@ -70,7 +70,7 @@ toggleAt(0).focus();
 toggleAt(0).click();
 eq('ignored: gone from the list', [items().length, summary()], [2, 'Nálezů: 2 · skrytých: 1']);
 eq('saved for this project only', Object.keys(JSON.parse(mem.get(IGNORED_KEY)!)), ['file:a']);
-eq('focus stays in the list', (document.activeElement as HTMLElement | null)?.closest('.ck-item') !== null, true);
+eq('focus moves to the neighbour finding', [(document.activeElement as HTMLElement | null)?.dataset.role, (document.activeElement as HTMLElement | null)?.closest('.ck-item')?.querySelector('.ck-text')?.textContent?.startsWith('Záhlaví')], ['go', true]);
 const show = panel.querySelector<HTMLInputElement>('[data-role="show-hidden"]')!;
 show.checked = true;
 show.dispatchEvent(new Event('change'));
@@ -78,6 +78,23 @@ eq('show hidden: back, marked, with „Vrátit“', [items().length, panel.query
 eq('focus kept on the checkbox', (document.activeElement as HTMLElement | null)?.dataset.role, 'show-hidden');
 (panel.querySelector('.ck-off [data-role="toggle"]') as HTMLButtonElement).click();
 eq('returned', [panel.querySelectorAll('.ck-off').length, summary()], [0, 'Nálezů: 3']);
+// Ignoring a finding in the middle: the focus goes to the one after it, not to the first.
+const setShow = (on: boolean) => {
+  const cb = panel.querySelector<HTMLInputElement>('[data-role="show-hidden"]');
+  if (!cb) return;
+  cb.checked = on;
+  cb.dispatchEvent(new Event('change'));
+};
+setShow(false);
+toggleAt(1).focus();
+toggleAt(1).click();
+const fx = (document.activeElement as HTMLElement | null)?.closest('.ck-item')?.querySelector('.ck-text')?.textContent ?? String(document.activeElement?.tagName);
+eq('focus on the next finding (not the first)', fx.slice(0, 20), 'Postava \u2068<b>Karel</b'.slice(0, 20));
+setShow(true);
+(panel.querySelector('.ck-off [data-role="toggle"]') as HTMLButtonElement).click(); // back
+setShow(false);
+eq('back to 3 shown', summary(), 'Nálezů: 3');
+
 toggleAt(0).click();
 
 // Another project: its own hidden findings.
@@ -106,12 +123,25 @@ eq('Esc: closed, caret back', [ck.isOpen, panel.hidden, log.slice(-2)], [false, 
 p.blocks.push({ id: 'x', type: 'character', text: 'NOVÝ' });
 await wait(RECHECK_MS + 50);
 eq('closed: not drawn again', panel.textContent?.includes('NOVÝ'), false);
+ck.refresh(true);
+eq('closed: not drawn even at once', panel.textContent?.includes('NOVÝ'), false);
+
+// Many findings: at most GROUP_MAX drawn per group, the rest counted.
+p.bible.entities = [];
+p.blocks = Array.from({ length: GROUP_MAX + 7 }, (_, i) => ({ id: `m${i}`, type: 'character' as const, text: `POSTAVA ${i}` }));
+ck.open(true);
+eq('group capped with a note', [panel.querySelectorAll('.ck-item').length, panel.querySelector('.ck-group p.muted')?.textContent], [GROUP_MAX, '… a dalších 7. Po opravě nebo skrytí se ukážou.']);
+ck.open(false);
 
 // Empty
 p.blocks = [];
 p.bible.entities = [];
 ck.open(true);
-eq('nothing to report', [summary(), panel.querySelector('.sn-empty')?.textContent?.startsWith('Ve scénáři není nic')], ['Bez nálezů', true]);
+eq('empty script: said so', [summary(), panel.querySelector('.sn-empty')?.textContent?.startsWith('Scénář je prázdný.')], ['Bez nálezů', true]);
+p.blocks = [{ id: 'ok1', type: 'scene', text: 'INT. DŮM - DEN' }, { id: 'ok2', type: 'action', text: 'Ticho.' }];
+ck.refresh(true);
+eq('clean script: nothing to fix (not „empty“)', panel.querySelector('.sn-empty')?.textContent, 'Kontrola nenašla nic k opravě – formát i zápisy jmen a míst jsou v pořádku.');
+p.blocks = [];
 // Storage blocked: still works.
 host.storage = () => null as never;
 proj = 'file:c';

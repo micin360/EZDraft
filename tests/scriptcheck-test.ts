@@ -1,5 +1,5 @@
 // Script check (#180, D-123): each check, what it must not report, Bible exceptions, ids, hidden findings.
-import { checkScript, editDistance, fold, IGNORED_KEY, IGNORED_PER_PROJECT, IGNORED_PROJECTS, loadIgnored, NAME_CAP, saveIgnored, similarNames, similarPlaces, type CheckKind } from '../src/scriptcheck';
+import { checkScript, editDistance, fold, SIM_LEN_MAX, SIMILAR_MAX, IGNORED_KEY, IGNORED_PER_PROJECT, IGNORED_PROJECTS, loadIgnored, NAME_CAP, saveIgnored, similarNames, similarPlaces, type CheckKind } from '../src/scriptcheck';
 import { newEntity } from '../src/bible';
 import { newProject, type Block, type ElementType } from '../src/types';
 
@@ -33,7 +33,7 @@ const only = (k: CheckKind, p: ReturnType<typeof proj>) => checkScript(p).findin
     ['scene', 'GAMEPLAY. ARÉNA'],
     ['action', 'Souboj.'],
   ]);
-  eq('clean script: nothing', checkScript(clean), { findings: [], similarSkipped: false });
+  eq('clean script: nothing', checkScript(clean), { findings: [], similarSkipped: false, similarMore: 0 });
 }
 
 // ---- format
@@ -119,6 +119,62 @@ const only = (k: CheckKind, p: ReturnType<typeof proj>) => checkScript(p).findin
   eq('pair id: the same names, any order or count', id1, id2);
 }
 
+// ---- G4: endings are other people / places, limits keep the panel quick
+{
+  const no: [string, string][] = [['POLICISTA', 'POLICISTKA'], ['PRODAVAČ', 'PRODAVAČKA'], ['ZÁCHRANÁŘ', 'ZÁCHRANÁŘKA'], ['POLICISTA', 'POLICISTA 2'], ['KAREL', 'KAREN']];
+  eq('names: an ending is another person (G4)', no.map(([a, b]) => similarNames(a, b)), no.map(() => false));
+  eq('names: a typo inside a long name still found', [similarNames('POLICISTKA', 'POLCIISTKA'), similarNames('ALEXANDER', 'ALEXNADR')], [true, true]);
+  const pn: [string, string][] = [['ŠKOLA', 'ŠKOLKA'], ['SKLAD', 'SKLEP'], ['PEKÁRNA', 'PEKAŘSTVÍ']];
+  eq('places: another word with the same beginning (G4)', pn.map(([a, b]) => similarPlaces(a, b)), pn.map(() => false));
+  eq('places: case endings', [similarPlaces('KAVÁRNA', 'KAVÁRNĚ'), similarPlaces('BYT PETRA', 'BYT PETRY'), similarPlaces('KUCHYNĚ', 'KUCHYNÍ')], [true, true, true]);
+  eq('banded distance = full distance on short words', [editDistance('KITTEN', 'SITTING', 3), editDistance('ABCDEF', 'ABDCEF', 1), editDistance('A', 'B', 0)], [3, 1, 1]);
+
+  // 1000 spellings of one name that differ only in diacritics: capped, quick.
+  const letters = 'ACDEINORSTU';
+  const marks: Record<string, string> = { A: 'Á', C: 'Č', D: 'Ď', E: 'É', I: 'Í', N: 'Ň', O: 'Ó', R: 'Ř', S: 'Š', T: 'Ť', U: 'Ú' };
+  const rows: [ElementType, string][] = [];
+  for (let m = 0; m < 1000; m++) {
+    const name = [...letters.slice(0, 10)].map((c, i) => ((m >> i) & 1 ? marks[c] : c)).join('');
+    rows.push(['character', name], ['dialogue', 'x']);
+  }
+  let t = Date.now();
+  const r = checkScript(proj(rows));
+  const ms = Date.now() - t;
+  eq('similar pairs capped, the rest counted', [r.findings.filter((f) => f.kind === 'similar-character').length, r.similarMore], [SIMILAR_MAX, (1000 * 999) / 2 - SIMILAR_MAX]);
+  eq(`1000 spellings checked quickly (${ms} ms)`, ms < 3000, true);
+  // Two very long names: not compared.
+  t = Date.now();
+  const long = checkScript(proj([['character', 'X' + 'A'.repeat(20000)], ['dialogue', 'x'], ['character', 'Y' + 'A'.repeat(20000)], ['dialogue', 'y']]));
+  eq(`long names: skipped (${Date.now() - t} ms)`, [long.findings.length, Date.now() - t < 1000], [0, true]);
+  const typo = (len: number) => checkScript(proj([['character', 'MARTIN' + 'A'.repeat(len - 6)], ['dialogue', 'x'], ['character', 'MRATIN' + 'A'.repeat(len - 6)], ['dialogue', 'y']])).findings.filter((f) => f.kind === 'similar-character').length;
+  eq('a typo: found at 60 characters, not at 61', [typo(SIM_LEN_MAX), typo(SIM_LEN_MAX + 1)], [1, 0]);
+  t = Date.now();
+  editDistance('X' + 'A'.repeat(200000), 'Y' + 'A'.repeat(200000), 2);
+  eq('distance of 200 000 characters in the band: quick', Date.now() - t < 2000, true);
+}
+
+// ---- G4 qa: edges of the limits, the Bible, other spellings of one name, a line after an empty one
+{
+  eq('8 characters: distance 2 allowed, 7: not', [similarNames('KRISTÝNA', 'KRYSTINA'), similarNames('KRISTÝN', 'KRYSTIN')], [true, false]);
+  eq('places shorter than 5 characters: never', [similarPlaces('LESY', 'LESA'), similarPlaces('LESNÍ', 'LESNÁ')], [false, true]);
+  eq('another word after a space', similarPlaces('POKOJ', 'POKOJ A'), false);
+  const exactly = (n: number, kind: 'character' | 'location') => {
+    const rows: [ElementType, string][] = [];
+    for (let i = 0; i < n; i++) rows.push(kind === 'character' ? ['character', `P${i.toString(36).toUpperCase()}Q`] : ['scene', `INT. M${i.toString(36).toUpperCase()}Q - DEN`], kind === 'character' ? ['dialogue', 'x'] : ['action', 'x']);
+    return checkScript(proj(rows)).similarSkipped;
+  };
+  eq('exactly NAME_CAP names / places: checked; one more: skipped', [exactly(NAME_CAP, 'character'), exactly(NAME_CAP + 1, 'character'), exactly(NAME_CAP, 'location'), exactly(NAME_CAP + 1, 'location')], [false, true, false, true]);
+  const p = proj([['character', 'MARTIN'], ['dialogue', 'a'], ['character', 'MARTNI'], ['dialogue', 'b']]);
+  p.bible.entities.push(newEntity('character', 'Martin'));
+  eq('only one spelling in the Bible: still reported', only('similar-character', p).length, 1);
+  p.bible.entities = [newEntity('location', 'Martin', { aliases: ['MARTNI'] })];
+  eq('a location in the Bible does not cover two characters', only('similar-character', p).length, 1);
+  const nfd = proj([['character', 'PETŘ'.normalize('NFD')], ['dialogue', 'a'], ['character', 'PETŘ'], ['dialogue', 'b']]);
+  eq('one name typed with a combining caron: one name, nothing similar', checkScript(nfd).findings, []);
+  eq('a line after an empty line without a cue: reported', only('dialogue-no-cue', proj([['scene', 'INT. A - DEN'], ['action', 'x'], ['dialogue', ''], ['dialogue', 'Text.']])).length, 1);
+  eq('dual dialogue (^) and ZWSP in a cue: one name with lines', kinds([['scene', 'INT. A - DEN'], ['character', 'JANA'], ['dialogue', 'a'], ['character', 'JA\u200BNA ^'], ['dialogue', 'b']]), []);
+}
+
 // ---- too many names: similarity skipped
 {
   const rows: [ElementType, string][] = [];
@@ -179,8 +235,8 @@ const only = (k: CheckKind, p: ReturnType<typeof proj>) => checkScript(p).findin
   eq('projects: the least recently changed dropped', [keys.length, keys.includes('p1'), keys.includes('q0'), keys.includes(`q${IGNORED_PROJECTS + 2}`)], [IGNORED_PROJECTS, false, false, true]);
   mem.set(IGNORED_KEY, '{not json');
   eq('broken storage: nothing hidden', [...loadIgnored(st, 'p1')], []);
-  mem.set(IGNORED_KEY, JSON.stringify({ __proto__: { ids: ['evil'] }, p1: { t: 'x', ids: ['ok', 5, 'z'.repeat(300)] }, p2: 'bad' }));
-  eq('odd values filtered', [[...loadIgnored(st, 'p1')], [...loadIgnored(st, 'p2')], [...loadIgnored(st, 'toString')]], [['ok'], [], []]);
+  mem.set(IGNORED_KEY, '{"__proto__":{"t":1,"ids":["evil"]},"p1":{"t":"x","ids":["ok",5,"' + 'z'.repeat(300) + '"]},"p2":"bad"}');
+  eq('odd values filtered, "__proto__" only an own key', [[...loadIgnored(st, 'p1')], [...loadIgnored(st, 'p2')], [...loadIgnored(st, 'toString')], [...loadIgnored(st, '__proto__')], ({} as { ids?: unknown }).ids], [['ok'], [], [], ['evil'], undefined]);
   const full = { getItem: () => null, setItem: () => { throw new Error('QuotaExceededError'); } };
   eq('storage full: false, no throw', saveIgnored(full, 'p1', ['a']), false);
 }

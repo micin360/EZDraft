@@ -54,6 +54,7 @@ eq('overview tiles', [...panel.querySelectorAll('.stat span')].map((x) => x.text
 eq('panel labelled by its tab', panel.getAttribute('aria-labelledby'), 'stats-tab-overview');
 
 tabs()[1].click();
+eq('a clicked tab keeps the focus (redrawn)', (document.activeElement as HTMLElement | null)?.textContent, 'Postavy');
 eq('characters: by cues', col(0), ['ADAM', '<IMG SRC=X ONERROR=ALERT >']);
 eq('names only as text', panel.querySelector('img'), null);
 eq('aria-sort on the sorted column', [...panel.querySelectorAll('th')].map((t) => t.getAttribute('aria-sort')), ['none', 'descending', 'none', 'none', 'none', 'none', 'none']);
@@ -95,6 +96,15 @@ eq('the file is the statistics CSV', saved[0][1].startsWith('\uFEFF"Statistiky s
 release();
 await settle();
 eq('enabled again', csvBtn.disabled, false);
+
+// Many scenes: sorting by the number stays quick (no search per comparison).
+blocks = [];
+for (let i = 0; i < 20000; i++) blocks.push({ id: `q${i}`, type: 'scene', text: `INT. M${i % 50} - DEN` });
+sd.open();
+sd.select('scenes');
+let t0 = Date.now();
+sortBtn(0).click();
+eq(`20 000 scenes sorted by number quickly (${Date.now() - t0} ms)`, [col(0).slice(0, 2), Date.now() - t0 < 3000], [['20000', '19999'], true]);
 
 // The row cap and empty tables.
 blocks = [];

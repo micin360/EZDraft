@@ -109,7 +109,7 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
     else if (b.type === 'action') actionWords += w;
     switch (b.type) {
       case 'character': {
-        const name = characterName(b.text);
+        const name = characterName(b.text).normalize('NFC');
         if (!name) {
           speaker = null;
           break;
@@ -192,6 +192,9 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
   };
 }
 
+/** Locations in the overview: without the row of headings with no location. */
+export const placeCount = (s: ScriptStats) => s.locations.filter((l) => l.name !== NO_LOCATION).length;
+
 /** 0.456 → "46 %" */
 export const percent = (x: number) => `${Math.round(x * 100)} %`;
 
@@ -213,7 +216,7 @@ export function statsCsv(s: ScriptStats, title: string): string {
   rows.push(['Podíl dialogu (%)', Math.round(s.dialogueShare * 100)]);
   rows.push(['Postav', s.characters.length]);
   rows.push(['Replik', s.cues]);
-  rows.push(['Míst', s.locations.length]);
+  rows.push(['Míst', placeCount(s)]);
   for (const k of SETTINGS) rows.push([`Scén ${k}`, s.settings[k]]);
   rows.push([]);
   rows.push(['Postavy']);

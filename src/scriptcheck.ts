@@ -54,6 +54,8 @@ export interface CheckResult {
   findings: Finding[];
   /** Too many distinct names / locations: the similarity checks were skipped. */
   similarSkipped: boolean;
+  /** Similar pairs over SIMILAR_MAX per kind, not listed. */
+  similarMore: number;
 }
 
 /** Distinct names (or locations) above which the similarity checks are skipped (pairs grow quadratically). */
@@ -71,28 +73,41 @@ export function fold(s: string): string {
 
 /**
  * Edit distance with swapped neighbours as one typo (insert, delete, substitute, transpose – optimal string
- * alignment), or `max + 1` as soon as it is surely above `max`.
+ * alignment), or `max + 1` as soon as it is surely above `max`. Only the band |i − j| ≤ max is computed
+ * (O(n · max), long texts never freeze the panel – G4 security).
  */
 export function editDistance(a: string, b: string, max: number): number {
   const x = Array.from(a);
   const y = Array.from(b);
-  if (Math.abs(x.length - y.length) > max) return max + 1;
-  let prev2: number[] = [];
-  let prev = Array.from({ length: y.length + 1 }, (_, j) => j);
-  for (let i = 1; i <= x.length; i++) {
-    const cur = [i];
-    let best = i;
-    for (let j = 1; j <= y.length; j++) {
-      let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1));
-      if (i > 1 && j > 1 && x[i - 1] === y[j - 2] && x[i - 2] === y[j - 1]) v = Math.min(v, prev2[j - 2] + 1);
-      cur.push(v);
-      if (v < best) best = v;
+  const n = x.length;
+  const m = y.length;
+  const BIG = max + 1;
+  if (Math.abs(n - m) > max) return BIG;
+  // Row i keeps only columns j = i − max … i + max, at index k = j − i + max.
+  const W = 2 * max + 1;
+  const at = (row: number[], k: number) => (k >= 0 && k < W ? row[k] : BIG);
+  let prev2 = new Array<number>(W).fill(BIG);
+  let prev = new Array<number>(W).fill(BIG);
+  for (let j = 0; j <= Math.min(max, m); j++) prev[j + max] = j;
+  for (let i = 1; i <= n; i++) {
+    const cur = new Array<number>(W).fill(BIG);
+    let best = BIG;
+    for (let j = Math.max(0, i - max); j <= Math.min(m, i + max); j++) {
+      const k = j - i + max;
+      let v: number;
+      if (j === 0) v = i;
+      else {
+        v = Math.min(at(prev, k + 1) + 1, at(cur, k - 1) + 1, at(prev, k) + (x[i - 1] === y[j - 1] ? 0 : 1));
+        if (i > 1 && j > 1 && x[i - 1] === y[j - 2] && x[i - 2] === y[j - 1]) v = Math.min(v, at(prev2, k) + 1);
+      }
+      cur[k] = Math.min(v, BIG);
+      if (cur[k] < best) best = cur[k];
     }
-    if (best > max) return max + 1;
+    if (best > max) return BIG;
     prev2 = prev;
     prev = cur;
   }
-  return prev[y.length];
+  return at(prev, m - n + max);
 }
 
 const commonPrefix = (a: string[], b: string[]) => {
@@ -101,36 +116,31 @@ const commonPrefix = (a: string[], b: string[]) => {
   return i;
 };
 
-/**
- * Two character names that look like one name written twice: the same without diacritics (PETR × PETŘ),
- * or a typo of 1 character (2 for names of 8+ characters). Not: names differing only in digits
- * (POLICISTA 1 × 2) or only at the end (PETR × PETRA, STRÁŽNÝ × STRÁŽNÁ – usually two people).
- */
-export function similarNames(a: string, b: string): boolean {
-  if (a === b) return false;
-  const fa = fold(a);
-  const fb = fold(b);
+/** Longer names / locations are not compared (no real name is that long; keeps the check fast). */
+export const SIM_LEN_MAX = 60;
+/** Similar pairs reported per kind; the rest is summed up in a note. */
+export const SIMILAR_MAX = 200;
+
+/** Both already folded (fold()). */
+function namesLike(fa: string, fb: string): boolean {
   if (fa === fb) return true;
   if (fa.replace(/\d+/g, '#') === fb.replace(/\d+/g, '#')) return false;
   const x = Array.from(fa);
   const y = Array.from(fb);
   const n = Math.min(x.length, y.length);
   if (n < 4) return false;
-  // Differs only in the last character (or one is the other + a letter) – not two swapped last letters.
-  const swapped = x.length === y.length && x.length >= 2 && x[x.length - 1] === y[y.length - 2] && x[x.length - 2] === y[y.length - 1];
-  if (!swapped && commonPrefix(x, y) >= Math.max(x.length, y.length) - 1) return false;
-  return editDistance(fa, fb, n >= 8 ? 2 : 1) <= (n >= 8 ? 2 : 1);
+  // Differs only in the shorter name's last character and what follows: an ending, usually another person
+  // (PETR × PETRA, STRÁŽNÝ × STRÁŽNÁ, POLICISTA × POLICISTKA, PRODAVAČ × PRODAVAČKA, POLICISTA × POLICISTA 2).
+  if (commonPrefix(x, y) >= n - 1) return false;
+  const max = n >= 8 ? 2 : 1;
+  return editDistance(fa, fb, max) <= max;
 }
 
-/**
- * Two locations that look like one place written twice: the same without diacritics, or the same stem
- * with a different ending of up to 2 characters (KUCHYŇ × KUCHYNĚ). Not: a different word after a space
- * (DŮM A × DŮM B) or only digits (POKOJ 1 × POKOJ 2).
- */
-export function similarPlaces(a: string, b: string): boolean {
-  if (a === b) return false;
-  const fa = fold(a);
-  const fb = fold(b);
+/** Endings of one Czech word in other cases (KUCHYŇ × KUCHYNĚ × KUCHYNI, KAVÁRNA × KAVÁRNĚ). */
+const ENDING = /^[AEIOUYM]{0,2}$/;
+
+/** Both already folded (fold()). */
+function placesLike(fa: string, fb: string): boolean {
   if (fa === fb) return true;
   if (fa.replace(/\d+/g, '#') === fb.replace(/\d+/g, '#')) return false;
   const x = Array.from(fa);
@@ -138,8 +148,28 @@ export function similarPlaces(a: string, b: string): boolean {
   if (Math.min(x.length, y.length) < 5) return false;
   const p = commonPrefix(x, y);
   if (p < Math.max(x.length, y.length) - 2) return false;
-  // The stem must not end at a word boundary: the differing part is an ending, not another word.
-  return /\p{L}/u.test(x[p - 1] ?? '') && !/\s/.test(x[p] ?? '') && !/\s/.test(y[p] ?? '');
+  // The stem must not end at a word boundary, and what differs is a case ending (not ŠKOLA × ŠKOLKA,
+  // SKLAD × SKLEP, DŮM A × DŮM B).
+  if (!/\p{L}/u.test(x[p - 1] ?? '')) return false;
+  return ENDING.test(x.slice(p).join('')) && ENDING.test(y.slice(p).join(''));
+}
+
+/**
+ * Two character names that look like one name written twice: the same without diacritics (PETR × PETŘ),
+ * or a typo of 1 character (2 for names of 8+ characters; swapped neighbours = 1). Not: names differing
+ * only in digits or only in an ending (see namesLike).
+ */
+export function similarNames(a: string, b: string): boolean {
+  return a !== b && namesLike(fold(a), fold(b));
+}
+
+/**
+ * Two locations that look like one place written twice: the same without diacritics, or the same stem
+ * with another case ending of up to 2 vowels / M (KUCHYŇ × KUCHYNĚ). Not: another word after a space,
+ * only digits, another word with the same beginning (ŠKOLA × ŠKOLKA, SKLAD × SKLEP).
+ */
+export function similarPlaces(a: string, b: string): boolean {
+  return a !== b && placesLike(fold(a), fold(b));
 }
 
 interface Seen {
@@ -149,38 +179,53 @@ interface Seen {
   where: string;
 }
 
-/** Names that one Bible entity (name + aliases) covers are never reported as similar. */
-function sameEntity(p: Project, kind: 'character' | 'location', a: string, b: string): boolean {
-  const ka = characterName(a);
-  const kb = characterName(b);
-  return p.bible.entities.some((e) => {
-    if (e.kind !== kind) return false;
-    const keys = entityKeys(e);
-    return keys.has(ka) && keys.has(kb);
-  });
-}
-
-function pairs(p: Project, kind: 'character' | 'location', seen: Map<string, Seen>, out: Finding[]) {
-  const list = [...seen.values()];
-  const like = kind === 'character' ? similarNames : similarPlaces;
+/**
+ * Similar pairs of one kind. Names one Bible entity covers (name + aliases) are never reported; at most
+ * SIMILAR_MAX pairs (returns how many more there were).
+ */
+function pairs(p: Project, kind: 'character' | 'location', seen: Map<string, Seen>, out: Finding[]): number {
+  const list = [...seen.values()].filter((s) => Array.from(s.name).length <= SIM_LEN_MAX);
+  const folded = list.map((s) => fold(s.name));
+  const like = kind === 'character' ? namesLike : placesLike;
+  // Bible: name key → entities covering it.
+  const owners = new Map<string, Set<string>>();
+  for (const e of p.bible.entities) {
+    if (e.kind !== kind) continue;
+    for (const k of entityKeys(e)) {
+      let set = owners.get(k);
+      if (!set) owners.set(k, (set = new Set()));
+      set.add(e.id);
+    }
+  }
+  const keys = list.map((s) => owners.get(characterName(s.name)));
+  const k: CheckKind = kind === 'character' ? 'similar-character' : 'similar-location';
+  const what = kind === 'character' ? 'Postava' : 'Místo';
+  let more = 0;
+  let shown = 0;
   for (let i = 0; i < list.length; i++) {
     for (let j = i + 1; j < list.length; j++) {
+      if (!like(folded[i], folded[j])) continue;
+      const [ki, kj] = [keys[i], keys[j]];
+      if (ki && kj && [...ki].some((id) => kj.has(id))) continue;
+      if (shown >= SIMILAR_MAX) {
+        more++;
+        continue;
+      }
+      shown++;
       const [a, b] = [list[i], list[j]];
-      if (!like(a.name, b.name) || sameEntity(p, kind, a.name, b.name)) continue;
       // Jump to the rarer spelling – more likely the typo.
-      const [more, less] = a.count >= b.count ? [a, b] : [b, a];
-      const k: CheckKind = kind === 'character' ? 'similar-character' : 'similar-location';
-      const what = kind === 'character' ? 'Postava' : 'Místo';
+      const [often, rare] = a.count >= b.count ? [a, b] : [b, a];
       out.push({
         id: `${k}:${h36([a.name, b.name].sort().join('\n'))}`,
         kind: k,
         severity: severityOf(k),
-        blockId: less.first,
-        where: less.where,
-        text: `${what} ${iso(less.name)} (${less.count}×) a ${iso(more.name)} (${more.count}×) – překlep, nebo ${kind === 'character' ? 'dvě postavy' : 'dvě místa'}?`,
+        blockId: rare.first,
+        where: rare.where,
+        text: `${what} ${iso(rare.name)} (${rare.count}×) a ${iso(often.name)} (${often.count}×) – překlep, nebo ${kind === 'character' ? 'dvě postavy' : 'dvě místa'}?`,
       });
     }
   }
+  return more;
 }
 
 function note(seen: Map<string, Seen>, name: string, blockId: string, where: string) {
@@ -202,6 +247,8 @@ export function checkScript(p: Project): CheckResult {
   let where = '';
   let sceneHead: Block | null = null;
   let sceneHasContent = false;
+  /** Inside a dialogue (after a named cue, or after a reported line without one). */
+  let inDialogue = false;
 
   const closeScene = () => {
     if (sceneHead && !sceneHasContent) add('empty-scene', sceneHead, where, 'Scéna nemá žádný obsah.');
@@ -209,14 +256,14 @@ export function checkScript(p: Project): CheckResult {
 
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
-    const prev = blocks[i - 1];
     if (b.type === 'scene') {
       closeScene();
+      inDialogue = false;
       const label = labels.get(b.id) ?? '';
       where = `Scéna ${label}`;
       sceneHead = b;
       sceneHasContent = false;
-      const text = stripInvisible(b.text).trim();
+      const text = stripInvisible(b.text).trim().normalize('NFC');
       if (p.sceneLock.locked) {
         const other = byLabel.get(label);
         if (other) {
@@ -242,24 +289,29 @@ export function checkScript(p: Project): CheckResult {
     }
     if (!blank(b)) sceneHasContent = true;
     if (b.type === 'character') {
-      const name = characterName(b.text);
+      // NFC: "PETŘ" typed with a combining caron is the same name (never two lines that look the same).
+      const name = characterName(b.text).normalize('NFC');
+      inDialogue = !!name;
       if (!name) continue; // an empty cue being typed
       note(names, name, b.id, where);
       let j = i + 1;
       while (j < blocks.length && blocks[j].type === 'parenthetical') j++;
       if (!(j < blocks.length && blocks[j].type === 'dialogue')) add('cue-no-dialogue', b, where, `Postava ${iso(name)} nemá repliku.`);
-    } else if ((b.type === 'dialogue' || b.type === 'parenthetical') && !blank(b)) {
-      // In a dialogue: after a named cue, or after another part of the dialogue (reported once, at its start).
-      const inDialogue = prev && ((prev.type === 'character' && !!characterName(prev.text)) || prev.type === 'parenthetical' || prev.type === 'dialogue');
-      if (!inDialogue) add('dialogue-no-cue', b, where, b.type === 'dialogue' ? 'Replika nemá jméno postavy.' : 'Poznámka v závorce je mimo dialog.');
-    }
+    } else if (b.type === 'dialogue' || b.type === 'parenthetical') {
+      // In a dialogue: after a named cue and its parts (also empty ones). Without one: reported once, at its start.
+      if (!inDialogue && !blank(b)) {
+        add('dialogue-no-cue', b, where, b.type === 'dialogue' ? 'Replika nemá jméno postavy.' : 'Poznámka v závorce je mimo dialog.');
+        inDialogue = true;
+      }
+    } else inDialogue = false;
   }
   closeScene();
 
   const similarSkipped = names.size > NAME_CAP || places.size > NAME_CAP;
+  let similarMore = 0;
   if (!similarSkipped) {
-    pairs(p, 'character', names, out);
-    pairs(p, 'location', places, out);
+    similarMore += pairs(p, 'character', names, out);
+    similarMore += pairs(p, 'location', places, out);
   }
 
   // Bible characters without a single line – unless assigned to a scene on purpose (a silent role).
@@ -282,7 +334,7 @@ export function checkScript(p: Project): CheckResult {
   const order = new Map(CHECKS.map((c, i) => [c.kind, i]));
   const pos = new Map(blocks.map((b, i) => [b.id, i]));
   out.sort((a, b) => order.get(a.kind)! - order.get(b.kind)! || (pos.get(a.blockId ?? '') ?? 1e9) - (pos.get(b.blockId ?? '') ?? 1e9));
-  return { findings: out, similarSkipped };
+  return { findings: out, similarSkipped, similarMore };
 }
 
 // ------------------------------------------------------------------ hidden findings (this device only)

@@ -4,7 +4,7 @@
  */
 import { formatRuntime } from './paginate';
 import { formatEighths } from './schedule';
-import { percent, statsCsv, type ScriptStats } from './scriptstats';
+import { percent, placeCount, statsCsv, type ScriptStats } from './scriptstats';
 import { stripInvisible } from './shorttext';
 
 export interface StatsHost {
@@ -104,7 +104,7 @@ export class StatsDialog {
         b.setAttribute('aria-selected', String(t.id === this.tab));
         b.setAttribute('aria-controls', 'stats-panel');
         b.tabIndex = t.id === this.tab ? 0 : -1;
-        b.addEventListener('click', () => this.select(t.id));
+        b.addEventListener('click', () => this.select(t.id, true)); // the redrawn tab keeps the focus
         return b;
       }),
     );
@@ -153,11 +153,12 @@ export class StatsDialog {
           { col: 2, desc: true },
           'Ve scénáři zatím nejsou žádné scény.',
         );
-      case 'scenes':
+      case 'scenes': {
+        const order = new Map(s.sceneRows.map((r, i) => [r, i]));
         return this.table(
           s.sceneRows,
           [
-            { label: 'Číslo', key: (r) => s.sceneRows.indexOf(r), text: (r) => r.label },
+            { label: 'Číslo', key: (r) => order.get(r) ?? 0, text: (r) => r.label },
             { label: 'Záhlaví', key: (r) => r.heading, text: (r) => r.heading },
             { label: 'Délka', key: (r) => r.eighths, text: (r) => len(r.eighths), num: true, bar: true },
             { label: 'Slov', key: (r) => r.words, text: (r) => nf(r.words), num: true },
@@ -167,6 +168,7 @@ export class StatsDialog {
           { col: 2, desc: true },
           'Ve scénáři zatím nejsou žádné scény.',
         );
+      }
     }
   }
 
@@ -181,7 +183,7 @@ export class StatsDialog {
       ['Slov v dialogu', nf(s.dialogueWords)],
       ['Slov v akci', nf(s.actionWords)],
       ['Podíl dialogu', percent(s.dialogueShare)],
-      ['Míst', nf(s.locations.length)],
+      ['Míst', nf(placeCount(s))],
       ['Scén INT', nf(s.settings.INT)],
       ['Scén EXT', nf(s.settings.EXT)],
       ['Scén INT/EXT', nf(s.settings['INT/EXT'])],
@@ -233,7 +235,8 @@ export class StatsDialog {
     });
     const thead = h('thead');
     thead.append(head);
-    const max = Math.max(1, ...rows.map((r) => Number(cols.find((x) => x.bar)?.key(r) ?? 0)));
+    const barCol = cols.find((x) => x.bar);
+    const max = rows.reduce((m, r) => Math.max(m, Number(barCol?.key(r) ?? 0)), 1);
     const body = h('tbody');
     for (const r of shown) {
       const tr = h('tr');

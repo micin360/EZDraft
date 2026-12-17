@@ -1,6 +1,6 @@
 // Script statistics (#181, D-124) and the shared CSV (formula injection, numbers, quoting).
 import { csvCell, toCsv } from '../src/csv';
-import { NO_LOCATION, NO_TIME, scriptStats, settingOf, statsCsv } from '../src/scriptstats';
+import { NO_LOCATION, NO_TIME, placeCount, scriptStats, settingOf, statsCsv } from '../src/scriptstats';
 import { getScenes } from '../src/scenes';
 import { paginate } from '../src/paginate';
 import { sceneEighths } from '../src/schedule';
@@ -15,8 +15,10 @@ const eq = (name: string, a: unknown, b: unknown) => {
 
 // ---- CSV
 {
-  eq('formula starts get an apostrophe', ['=1+1', '+420 111', '-x', '@A1', '\tTAB', '\rCR'].map(csvCell), ["'=1+1", "'+420 111", "'-x", "'@A1", "'\tTAB", "\"'\rCR\""]);
-  eq('ordinary text untouched', ['PETR', 'a=b', ' =x', ''].map(csvCell), ['PETR', 'a=b', ' =x', '']);
+  eq('formula starts get an apostrophe', ['=1+1', '+420 111', '-x', '@A1', '\tTAB', '\rCR', '\n=1', '\uFF1D1', '\uFF20x', ' =x', '\u00A0+1'].map(csvCell), ["'=1+1", "'+420 111", "'-x", "'@A1", "\"'\tTAB\"", "\"'\rCR\"", "\"'\n=1\"", "'\uFF1D1", "'\uFF20x", "' =x", "'\u00A0+1"]);
+  // Opened with "," or a tab as the separator the cell splits: quoted, and = / @ after it neutralised.
+  eq('another separator: = and @ after a comma / tab / semicolon', ['X,=CMD|x', 'a,\t@b', 'x; =1', 'Kč 1 500,- celkem', 'a,+b'].map(csvCell), ['"X,\'=CMD|x"', '"a,\t\'@b"', '"x; \'=1"', '"Kč 1 500,- celkem"', '"a,+b"']);
+  eq('ordinary text untouched', ['PETR', 'a=b', 'x = y', ''].map(csvCell), ['PETR', 'a=b', 'x = y', '']);
   eq('numbers: decimal comma, negative stays a number, no NaN', [csvCell(1.375), csvCell(-5), csvCell(0), csvCell(NaN), csvCell(Infinity)], ['1,375', '-5', '0', '', '']);
   eq('quoting', [csvCell('a;b'), csvCell('a"b'), csvCell('a\nb'), csvCell('=a;b')], ['"a;b"', '"a""b"', '"a\nb"', '"\'=a;b"']);
   eq('quote inside a quoted cell doubled', csvCell('x;"y"'), '"x;""y"""');
@@ -80,6 +82,22 @@ eq('scene rows in order: label, words, dialogue share, characters', s.sceneRows.
   ['6', 0, 0, []],
 ]);
 eq('empty heading location', scriptStats(bl([['scene', 'INT.']]), getScenes(bl([['scene', 'INT.']])), 'a4', pag).locations[0]?.name, NO_LOCATION);
+{
+  const nb = bl([['scene', 'INT. KUCHYŇ - DEN'], ['scene', 'INT.'], ['scene', 'INT. KUCHYŇ - NOC']]);
+  const ns = scriptStats(nb, getScenes(nb), 'a4', paginate(nb, 'a4'));
+  eq('places counted without „(bez místa)“ (overview and CSV)', [ns.locations.length, placeCount(ns), statsCsv(ns, 'x').split('\r\n').find((l) => l.startsWith('Míst;'))], [2, 1, 'Míst;1']);
+}
+{
+  // Lines without a named cue count for nobody; a cue's length = its lines / lines of a page.
+  const nb = bl([['scene', 'INT. A - DEN'], ['character', 'PETR'], ['dialogue', 'Jedna dvě.'], ['action', 'Akce.'], ['dialogue', 'Cizí slova tři.'], ['character', ''], ['dialogue', 'Bez jména.'], ['character', 'PETŘ'.normalize('NFD')], ['dialogue', 'Tři.']]);
+  const ns = scriptStats(nb, getScenes(nb), 'a4', paginate(nb, 'a4'));
+  eq('lines after an action or an empty cue count for nobody; NFD = the same name', ns.characters.map((c) => [c.name, c.cues, c.words]), [['PETR', 1, 2], ['PETŘ', 1, 1]]);
+  eq('a cue of 2 lines is 2/58 of a page → 1/8 at least', ns.characters[0].eighths, 1);
+  const lb = bl([['scene', 'INT. A - DEN'], ['character', 'PETR'], ['dialogue', 'x'], ['scene', 'INT. B - DEN'], ['scene', 'INT. C - DEN'], ['character', 'PETR'], ['dialogue', 'y']]);
+  const lock = { locked: true, numbers: { [lb[0].id]: '12', [lb[3].id]: '14', [lb[4].id]: '15' } };
+  const ls = scriptStats(lb, getScenes(lb, lock), 'a4', paginate(lb, 'a4'));
+  eq('first / last scene by the locked numbers', [ls.characters[0].first, ls.characters[0].last], ['12', '15']);
+}
 eq('empty script', (() => {
   const e = scriptStats([], [], 'letter', paginate([], 'letter'));
   return [e.scenes, e.words, e.dialogueShare, e.characters.length, e.locations.length];
@@ -96,7 +114,7 @@ eq('empty script', (() => {
   eq('csv: sections', ['Přehled', 'Postavy', 'Místa', 'Denní doba', 'Scény'].map((h) => lines.includes(h)), [true, true, true, true, true]);
   const full = statsCsv(s, 'Film').split('\r\n');
   eq('csv: lengths as numbers (never "3/8" – read as a date)', full.some((l) => /\d\/8/.test(l)), false);
-  eq('csv: scene row', full.find((l) => l.startsWith('1;INT. KUCHYŇ')), `1;INT. KUCHYŇ - DEN;${String(s.sceneRows[0].eighths / 8).replace('.', ',')};${s.sceneRows[0].eighths};8;63;PETR, JANA`);
+  eq('csv: scene row', full.find((l) => l.startsWith('1;INT. KUCHYŇ')), `1;INT. KUCHYŇ - DEN;${String(s.sceneRows[0].eighths / 8).replace('.', ',')};${s.sceneRows[0].eighths};8;63;"PETR, JANA"`);
   eq('csv: overview numbers', [full.find((l) => l.startsWith('Scén;')), full.find((l) => l.startsWith('Scén INT/EXT;'))], ['Scén;6', 'Scén INT/EXT;1']);
 }
 

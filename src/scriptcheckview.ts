@@ -19,6 +19,8 @@ export interface ScriptCheckHost {
 
 /** Delay of the re-check after an edit. */
 export const RECHECK_MS = 500;
+/** Findings drawn per group (the panel stays quick with a huge number of them). */
+export const GROUP_MAX = 100;
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
   const e = document.createElement(tag);
@@ -142,7 +144,21 @@ export class ScriptCheckPanel {
 
     const body = h('div', 'ck-body');
     if (res.similarSkipped) body.append(h('p', 'muted small', 'Scénář má příliš mnoho různých jmen nebo míst – podobné zápisy se nekontrolují.'));
-    if (!shown.length) body.append(h('p', 'sn-empty', res.findings.length ? 'Všechny nálezy jsou skryté.' : 'Ve scénáři není nic ke kontrole. Kontrola hledá chyby formátu a nejednotné zápisy jmen a míst.'));
+    if (res.similarMore) body.append(h('p', 'muted small', `Dalších podobných zápisů: ${res.similarMore} – nejdřív opravte nebo skryjte ty v seznamu.`));
+    if (!shown.length) {
+      const empty = !this.host.project().blocks.some((b) => b.text.trim());
+      body.append(
+        h(
+          'p',
+          'sn-empty',
+          res.findings.length
+            ? 'Všechny nálezy jsou skryté.'
+            : empty
+              ? 'Scénář je prázdný. Kontrola hledá chyby formátu a nejednotné zápisy jmen a míst.'
+              : 'Kontrola nenašla nic k opravě – formát i zápisy jmen a míst jsou v pořádku.',
+        ),
+      );
+    }
     const ids: string[] = [];
     for (const c of CHECKS) {
       const list = shown.filter((f) => f.kind === c.kind);
@@ -153,7 +169,7 @@ export class ScriptCheckPanel {
       sec.append(title);
       if (c.hint) sec.append(h('p', 'muted small', c.hint));
       const ul = h('ul', 'ck-list');
-      for (const f of list) {
+      for (const f of list.slice(0, GROUP_MAX)) {
         ids.push(f.id);
         const off = this.ignored.has(f.id);
         const li = h('li', off ? 'ck-item ck-off' : 'ck-item');
@@ -174,6 +190,7 @@ export class ScriptCheckPanel {
         ul.append(li);
       }
       sec.append(ul);
+      if (list.length > GROUP_MAX) sec.append(h('p', 'muted small', `… a dalších ${list.length - GROUP_MAX}. Po opravě nebo skrytí se ukážou.`));
       body.append(sec);
     }
     p.replaceChildren(head, bar, body);
