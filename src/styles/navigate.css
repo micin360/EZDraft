@@ -1,0 +1,19 @@
+/* "Ukázat v …" (#193, navigate.ts): the card, strip or row just brought into view is briefly outlined. */
+.reveal-flash {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reveal-flash {
+    animation: reveal-flash 1.6s ease-out forwards;
+  }
+}
+@keyframes reveal-flash {
+  0%,
+  60% {
+    outline-color: var(--accent);
+  }
+  100% {
+    outline-color: transparent;
+  }
+}

@@ -2,6 +2,7 @@ import { SceneInfo } from './scenes';
 import { PlotLine } from './types';
 import { enableSortable, isSorting } from './sortable';
 import { showContextMenu } from './contextmenu';
+import { flash, revealMenu } from './navigate';
 import { icon } from './icons';
 import { openColorPop } from './colorpop';
 
@@ -158,6 +159,8 @@ export class Board {
     if (!s) return;
     showContextMenu(x, y, [
       { label: 'Otevřít v editoru', action: () => this.ev.open(s.id) },
+      ...revealMenu({ kind: 'scene', id: s.id }, ['board', 'editor']),
+      { separator: true, label: '' },
       { label: 'Smazat scénu', danger: true, action: () => this.ev.remove(s.index) },
     ]);
   }
@@ -214,6 +217,15 @@ export class Board {
     if (!input) return;
     input.focus();
     input.select();
+  }
+
+  /** Brings a scene's card into view and highlights it (from another window, #193). */
+  revealScene(id: string) {
+    const s = this.scenes.find((x) => x.id === id);
+    const card = s && this.grid.querySelector<HTMLElement>(`.card[data-index="${s.index}"]`);
+    if (!card) return;
+    card.scrollIntoView({ block: 'center' });
+    flash(card);
   }
 
   render(scenes: SceneInfo[], plot: PlotLine[]) {
