@@ -74,6 +74,9 @@ const HEAD_W = 150;
 const BEAT_H = 42;
 /** Width of one place in the story's chronology (#167): the cards are laid one per place. */
 const SLOT = 136;
+/** Arrows as text, never as colour emoji (U+FE0E). */
+const TEXT_ARROWS = '\u2190\uFE0E \u2192\uFE0E';
+const TEXT_ARROWS_V = '\u2191\uFE0E \u2193\uFE0E';
 const MIN_ZOOM = 2;
 const MAX_ZOOM = 80;
 const SNAP = 0.5;
@@ -87,7 +90,7 @@ type Drag =
   | { kind: 'move'; id: string; sx: number; sy: number; sl: number; start: number; lane: string; moved: boolean }
   | { kind: 'resize-r' | 'resize-l'; id: string; sx: number; sl: number; start: number; length: number; moved: boolean }
   | { kind: 'act'; index: number; sx: number; sl: number; length: number; moved: boolean }
-  | { kind: 'chrono'; id: string; sx: number; sl: number; from: number; moved: boolean };
+  | { kind: 'chrono'; id: string; sx: number; sl: number; from: number; moved: boolean; wrote?: boolean };
 
 function inkFor(hex: string): string {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
@@ -303,15 +306,7 @@ export class BeatBoard {
       scrollers: () => [...this.actsHost.querySelectorAll<HTMLElement>('.ab-cols, .ab-list')],
       accepts: () => !this.readOnly,
       onDrop: (item, _from, to, index) => {
-        if (to.dataset.chrono) {
-          // The chronology (#167): the card goes to its place in the story's world, its time stays.
-          const id = item.dataset.id!;
-          const shown = chronoOrder(this.data)
-            .filter((b) => this.laneVisible(b))
-            .map((b) => b.id);
-          if (!this.chronoEdit(() => dropInChrono(this.data, id, shown, index))) this.renderMain();
-          return;
-        }
+        if (to.dataset.chrono) return this.dropChrono(item.dataset.id!, index);
         const ai = Number(to.dataset.act);
         const group = beatsByAct(this.data, (b) => this.laneVisible(b))[ai];
         this.record();
@@ -481,6 +476,16 @@ export class BeatBoard {
     if (!fn().length) return false;
     this.changed();
     return true;
+  }
+
+  /** A card dropped at `index` of the acts' chronological list (the shown cards, without it). */
+  private dropChrono(id: string, index: number) {
+    // The card goes to its place in the story's world, its time stays; cards hidden by the lane filter
+    // are passed over (the list shows the others).
+    const shown = chronoOrder(this.data)
+      .filter((b) => this.laneVisible(b))
+      .map((b) => b.id);
+    if (!this.chronoEdit(() => dropInChrono(this.data, id, shown, index))) this.renderMain();
   }
 
   /** „V ději: 3. z 12“ of a card (screen readers hear it after a move). */
@@ -729,7 +734,7 @@ export class BeatBoard {
     if (this.mode === 'timeline' || this.mode === 'acts') {
       const og = h('div', 'group bb-seg bb-order');
       og.setAttribute('role', 'group');
-      og.setAttribute('aria-label', 'Řadit kartičky');
+      og.setAttribute('aria-label', 'Řadit');
       og.append(h('span', 'bb-order-label', 'Řadit:'));
       for (const [o, label, tip] of [
         ['script', 'podle scénáře', 'Kartičky v pořadí, jak je vypráví scénář'],
@@ -873,6 +878,7 @@ export class BeatBoard {
 
   private renderTimeline() {
     if (this.byStory) return this.renderChronoTimeline();
+    this.timelineHost.classList.remove('is-chrono');
     this.paceCache = null; // also while dragging (no renderMain then)
     const z = this.zoom();
     const total = totalLength(this.data);
@@ -1080,19 +1086,7 @@ export class BeatBoard {
       tick.style.left = `${i * SLOT}px`;
       rt.append(tick);
     }
-    const info = this.row('tl-chrono-info', h('span', 'tl-head-label', ''));
-    info
-      .querySelector<HTMLElement>('.tl-track')!
-      .append(
-        h(
-          'span',
-          'muted small',
-          (hasChrono(this.data) ? '' : 'Zatím ve stejném pořadí jako scénář. ') +
-            (ro ? '' : 'Přetažením kartičky do strany (nebo šipkami ← →) určíte, kdy se v příběhu stane; její místo ve scénáři zůstává. ') +
-            `${JUMP_TEXT.back.mark} ${JUMP_TEXT.back.text} · ${JUMP_TEXT.forward.mark} ${JUMP_TEXT.forward.text} – vůči vyprávění scénáře.`,
-        ),
-      );
-    top.append(ruler, info);
+    top.append(ruler);
     canvas.append(top);
 
     for (const lane of this.data.lanes) {
@@ -1111,7 +1105,13 @@ export class BeatBoard {
     }
     sc.append(canvas);
     if (!this.data.beats.length) sc.append(h('div', 'tl-hint', ro ? 'Beat Board je prázdný.' : 'Beat Board je prázdný. Kartičky přidáte tlačítkem + Beat.'));
-    this.timelineHost.replaceChildren(sc);
+    // The help stays above the places (never scrolled away or cut by the window's width).
+    const help = h('div', 'tl-chrono-help muted small');
+    if (!ro) help.append(h('p', '', `${hasChrono(this.data) ? '' : 'Zatím ve stejném pořadí jako scénář. '}Přetažením do strany nebo šipkami ${TEXT_ARROWS} určíte, kdy se to v příběhu stane; místo ve scénáři zůstává.`));
+    else if (!hasChrono(this.data)) help.append(h('p', '', 'Zatím ve stejném pořadí jako scénář.'));
+    help.append(h('p', '', `${JUMP_TEXT.back.mark} ${JUMP_TEXT.back.text} · ${JUMP_TEXT.forward.mark} ${JUMP_TEXT.forward.text} – vůči vyprávění scénáře`));
+    this.timelineHost.classList.add('is-chrono');
+    this.timelineHost.replaceChildren(help, sc);
     this.scroll = sc;
     if (keep) {
       sc.scrollLeft = keep.l;
@@ -1161,7 +1161,7 @@ export class BeatBoard {
     head.append(
       h('strong', '', 'Děj – v pořadí, v jakém se stane'),
       h('span', 'muted small', `${n} ${n === 1 ? 'beat' : n >= 2 && n <= 4 ? 'beaty' : 'beatů'}${hasChrono(this.data) ? '' : ' · zatím ve stejném pořadí jako scénář'}`),
-      h('span', 'muted small', `${JUMP_TEXT.back.mark} ${JUMP_TEXT.back.text} · ${JUMP_TEXT.forward.mark} ${JUMP_TEXT.forward.text}${ro ? '' : ' · pořadí změníte přetažením nebo šipkami ↑ ↓'}`),
+      h('span', 'muted small', `${JUMP_TEXT.back.mark} ${JUMP_TEXT.back.text} · ${JUMP_TEXT.forward.mark} ${JUMP_TEXT.forward.text}${ro ? '' : ` · pořadí změníte přetažením nebo šipkami ${TEXT_ARROWS_V}`}`),
     );
     const list = h('div', 'ab-list');
     list.dataset.chrono = '1';
@@ -1197,12 +1197,15 @@ export class BeatBoard {
   private async clearChronoAsk() {
     if (this.readOnly || this.asking) return;
     if (this.canvasLock) return this.lockedAttempt();
+    const data = this.data;
     this.asking = true;
     try {
       if (!(await ask('Vrátit pořadí děje všech kartiček podle scénáře?\n\nŠtítky v ději se smažou. Vrátit to můžete pomocí Ctrl+Z.', { ok: 'Zrušit pořadí děje', cancel: 'Ponechat' }))) return;
     } finally {
       this.asking = false;
     }
+    // Another project opened while asking: its chronology is not the one the user meant.
+    if (this.data !== data) return;
     if (this.chronoEdit(() => clearChrono(this.data))) this.showNotice('Pořadí děje je zase podle scénáře.');
   }
 
@@ -1567,7 +1570,15 @@ export class BeatBoard {
       this.drag = null;
       this.dragLaneH.clear();
       document.body.classList.remove('is-sorting');
-      if (d?.moved) this.changed();
+      if (d?.kind === 'chrono' && d.moved && (this.canvasLock || this.readOnly)) {
+        // Locked during the drag: what it wrote (its own undo step) is taken back, nothing goes out (D-119).
+        if (d.wrote) {
+          this.history.commit(boardEntries(this.data));
+          this.history.undo(this.data);
+        }
+        this.lockedAttempt();
+        this.render();
+      } else if (d?.moved) this.changed();
       if (this.pendingExternal) this.refreshExternal();
     };
     window.addEventListener('pointermove', move);
@@ -1594,11 +1605,13 @@ export class BeatBoard {
       document.body.classList.add('is-sorting');
     }
     if (d.kind === 'chrono') {
+      // The lock may come during the drag (the marks of other windows are read late): no more moves then.
+      if (this.canvasLock || this.readOnly) return;
       // One place per SLOT the pointer went; the card's time in the script stays.
       const order = chronoOrder(this.data);
       const cur = order.findIndex((x) => x.id === d.id);
       const to = clamp(d.from + Math.round((e.clientX - d.sx + ((this.scroll?.scrollLeft ?? 0) - d.sl)) / SLOT), 0, order.length - 1);
-      if (cur >= 0 && to !== cur) moveInChrono(this.data, d.id, to);
+      if (cur >= 0 && to !== cur && moveInChrono(this.data, d.id, to).length) d.wrote = true;
       this.renderTimeline();
       return;
     }
@@ -1837,7 +1850,13 @@ export class BeatBoard {
       e.preventDefault();
       if (horizontal && this.mode !== 'timeline') return;
       const dir = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
-      if (this.chronoEdit(() => stepInChrono(this.data, b.id, dir), 'chrono-step')) {
+      // In the acts a lane filter may hide cards: a step goes past the next SHOWN card (never a move unseen).
+      const shown = chronoOrder(this.data)
+        .filter((x) => this.mode === 'timeline' || this.laneVisible(x))
+        .map((x) => x.id);
+      const i = shown.indexOf(b.id) + dir;
+      if (i < 0 || i >= shown.length) return;
+      if (this.chronoEdit(() => dropInChrono(this.data, b.id, shown, i), 'chrono-step')) {
         this.phLive.textContent = this.chronoPlace(b.id);
         if (this.mode === 'timeline') this.revealPlayhead();
       }
@@ -2311,7 +2330,6 @@ export class BeatBoard {
     return row;
   }
 
-  /** „Tempo“ of a card (#160): the plan against the script, in words. */
   /** „Pořadí v ději“ (#167): the card's place in the story's world, ↑ ↓ and an optional label. */
   private chronoSection(beatId: string): HTMLElement {
     const sec = h('div', 'bb-chrono-sec');
@@ -2333,10 +2351,10 @@ export class BeatBoard {
           (b && !b.disabled ? b : this.inspector.querySelector<HTMLButtonElement>('.bb-chrono-up:not(:disabled), .bb-chrono-down:not(:disabled)'))?.focus();
         }
       };
-      const up = btn('btn small-btn bb-chrono-up', '↑ Dřív', 'Stane se v příběhu o jedno místo dřív');
+      const up = btn('btn small-btn bb-chrono-up', '\u2191\uFE0E Dřív', 'Stane se v příběhu o jedno místo dřív');
       up.disabled = i <= 0;
       up.addEventListener('click', () => step(-1, 'bb-chrono-up'));
-      const down = btn('btn small-btn bb-chrono-down', '↓ Později', 'Stane se v příběhu o jedno místo později');
+      const down = btn('btn small-btn bb-chrono-down', '\u2193\uFE0E Později', 'Stane se v příběhu o jedno místo později');
       down.disabled = i < 0 || i >= order.length - 1;
       down.addEventListener('click', () => step(1, 'bb-chrono-down'));
       acts.append(up, down);
@@ -2365,6 +2383,7 @@ export class BeatBoard {
     return sec;
   }
 
+  /** „Tempo“ of a card (#160): the plan against the script, in words. */
   private paceSection(b: Beat): HTMLElement {
     const sec = h('div', 'bb-pace-sec');
     sec.append(h('h4', 'bb-label-text bb-pace-h', 'Tempo'));

@@ -305,6 +305,21 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bchr').keys()].sort();
   };
   eq('merge: no side knows it -> it stays unknown', merge3(old(base), old(base), old(base)).project.beatBoard.canvas.chrono, undefined);
   eq('merge: one side unknown -> the known side kept', titles(merge3(old(base), old(base), r).project.beatBoard), ['D', 'A', 'B', 'C']);
+  // G4 C2: one side's first ordering (every card keyed) and the other side's label of the same card.
+  const pb = project();
+  const l3 = clone(pb);
+  const r3 = clone(pb);
+  const [, X] = chronoOrder(l3.beatBoard).map((x) => x.id);
+  moveInChrono(l3.beatBoard, X, 3);
+  setChronoLabel(r3.beatBoard, X, 'Noc předtím');
+  const m3 = merge3(pb, l3, r3);
+  eq('merge: the first ordering and a label of the same card -> both kept, no record', [chronoLabel(m3.project.beatBoard, X), chronoOrder(m3.project.beatBoard).map((x) => x.id).indexOf(X), (m3.project.mergeConflicts ?? []).length], ['Noc předtím', 3, 0]);
+  const l4 = clone(m3.project);
+  const r4 = clone(m3.project);
+  setChronoLabel(l4.beatBoard, X, 'Moje');
+  setChronoLabel(r4.beatBoard, X, 'Jejich');
+  const m4 = merge3(m3.project, l4, r4);
+  eq('merge: the same label changed on both sides -> local, silently', [chronoLabel(m4.project.beatBoard, X), (m4.project.mergeConflicts ?? []).length], ['Moje', 0]);
   const ld = old(base);
   deleteBeats(ld.beatBoard, [A]);
   eq('merge: local unknown and the card deleted -> its entry gone', A in (merge3(base, ld, r).project.beatBoard.canvas.chrono ?? {}), false);
@@ -337,6 +352,90 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bchr').keys()].sort();
   eq('drop: at the same place writes nothing', dropInChrono(b, C, [D, A, C], 2), []);
   eq('drop: nothing shown -> to the end', [dropInChrono(b, D, [], 0).length > 0, ids()], [true, [A, C, B, D]]);
   eq('drop: an unknown card -> nothing', dropInChrono(b, 'ghost', [A], 0), []);
+}
+
+// ---------------------------------------------------------------- G4: keys never longer than the format allows
+{
+  const { b, A, B, C, D } = board();
+  const allValid = () => Object.values(b.canvas.chrono!).every((e) => isKey(e.o));
+  // 1000 moves to the end and to the start, in turns of different cards.
+  const ids = [A, B, C, D];
+  for (let i = 0; i < 1000; i++) moveInChrono(b, ids[i % 4], i % 2 ? 0 : 3);
+  eq('1000 moves to the ends: every key valid', allValid(), true);
+  for (let i = 0; i < 1000; i++) stepInChrono(b, B, i % 2 ? -1 : 1);
+  eq('1000 steps back and forth in one gap: every key valid', allValid(), true);
+  // A key at the format's limit from another app: a move to the end numbers the chronology anew.
+  const before = chronoOrder(b).map((x) => x.id);
+  b.canvas.chrono![before[3]] = { o: 'z'.repeat(64), l: 'Konec' };
+  const w = moveInChrono(b, before[0], 3);
+  eq('a key at the limit: the move renumbers every card, order and label kept', [allValid(), w.length, chronoOrder(b).map((x) => x.id), chronoLabel(b, before[3])], [true, 4, [before[1], before[2], before[3], before[0]], 'Konec']);
+  const n = normalizeProject(JSON.parse(JSON.stringify({ ...newProject(), beatBoard: b })));
+  eq('after the round trip through validation: the same order', chronoOrder(n.beatBoard).map((x) => x.id), chronoOrder(b).map((x) => x.id));
+}
+{
+  // Many cards added one by one at the end of the script, the chronology touched after each.
+  const b = emptyBoard();
+  for (let i = 0; i < 400; i++) {
+    const x = newBeat(b, 'lane1', i, { title: String(i) });
+    stepInChrono(b, x.id, -1);
+  }
+  eq('400 cards added and moved: every key valid', Object.values(b.canvas.chrono!).every((e) => isKey(e.o)), true);
+}
+
+// ---------------------------------------------------------------- G4: unsafe and duplicate ids, equal keys
+{
+  const { b, A, B } = board();
+  const bad = newBeat(b, 'lane1', 3, { title: 'bad' });
+  bad.id = 'constructor';
+  const dup = newBeat(b, 'lane1', 7, { title: 'dup' });
+  dup.id = A;
+  let threw = false;
+  try {
+    const n = chronoOrder(b).length;
+    for (let i = 0; i < n; i++) for (const id of [A, B, 'constructor']) moveInChrono(b, id, i);
+  } catch {
+    threw = true;
+  }
+  eq('an unsafe id and a duplicate id: moves to every place never throw', threw, false);
+  eq('no entry for the unsafe id, the prototype untouched', [Object.prototype.hasOwnProperty.call(b.canvas.chrono, 'constructor'), Object.getPrototypeOf(b.canvas.chrono) === Object.prototype], [false, true]);
+  eq('setChronoLabel on the unsafe id: nothing', setChronoLabel(b, 'constructor', 'x'), []);
+}
+{
+  // P and Q at one place (equal keys, two people), R after; U new, after P in the script.
+  const b = emptyBoard();
+  const P = newBeat(b, 'lane1', 1, { title: 'P' });
+  const U = newBeat(b, 'lane1', 2, { title: 'U' });
+  const Q = newBeat(b, 'lane1', 3, { title: 'Q' });
+  const R = newBeat(b, 'lane1', 4, { title: 'R' });
+  const X = newBeat(b, 'lane1', 5, { title: 'X' });
+  b.canvas.chrono = { [P.id]: { o: 'V' }, [Q.id]: { o: 'V' }, [R.id]: { o: 'W' }, [X.id]: { o: 'k' } };
+  eq('equal keys: the order shown', titles(b), ['P', 'U', 'Q', 'R', 'X']);
+  stepInChrono(b, X.id, -1);
+  eq('equal keys: keys for the new card keep the order shown (U stays after P)', titles(b), ['P', 'U', 'Q', 'X', 'R']);
+  eq('equal keys: no longer equal, all valid', new Set(Object.values(b.canvas.chrono).map((e) => e.o)).size, 5);
+  void U;
+}
+
+// ---------------------------------------------------------------- G4 QA: edges, the main line
+{
+  const { b, A, D } = board();
+  eq('an arrow at the start / end before any chronology: nothing written, none made', [stepInChrono(b, A, -1), stepInChrono(b, D, 1), moveInChrono(b, A, 0), hasChrono(b)], [[], [], [], false]);
+}
+{
+  // Present, flashback, present: told A, F, C – happening F, A, C. The flashback is F, not A.
+  const b = emptyBoard();
+  const A = newBeat(b, 'lane1', 1, { title: 'A' }).id;
+  const F = newBeat(b, 'lane1', 2, { title: 'F' }).id;
+  const C = newBeat(b, 'lane1', 3, { title: 'C' }).id;
+  moveInChrono(b, F, 0);
+  eq('present, flashback, present: only the flashback marked', [...chronoJumps(b)], [[F, 'back']]);
+  // Told A, F, C, D – happening A, C, D, F: F is a flash-forward (the main line A C D is the longest).
+  const D = newBeat(b, 'lane1', 4, { title: 'D' }).id;
+  moveInChrono(b, F, 3);
+  eq('a card told before it happens: flash-forward', [chronoOrder(b).map((x) => x.title), [...chronoJumps(b)]], [['A', 'C', 'D', 'F'], [[F, 'forward']]]);
+  void D;
+  void A;
+  void C;
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

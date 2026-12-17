@@ -1022,25 +1022,32 @@
 /* ------------------------------------------------------------------ the story's chronology (#167, D-119) */
 .bb-order {
   align-items: center;
+  /* Its own group – never read as a fourth view tab. */
+  padding-left: 10px;
+  border-left: 1px solid var(--ui-border);
 }
 .bb-order-label {
   padding: 0 4px 0 2px;
   font-size: 12px;
   color: var(--ui-muted);
 }
-.tl-chrono-info {
-  min-height: 28px;
-}
-.tl-chrono-info .tl-track {
+.tl.is-chrono {
   display: flex;
-  align-items: center;
-  padding: 0 8px;
+  flex-direction: column;
 }
-.tl-chrono-info .tl-track > span {
-  /* The help stays in the view's width while the places scroll. */
-  position: sticky;
-  left: 158px; /* HEAD_W in beatboard.ts + 8 */
-  white-space: normal;
+.tl.is-chrono .tl-scroll {
+  position: relative;
+  inset: auto;
+  flex: 1;
+  min-height: 0;
+}
+.tl-chrono-help {
+  flex: none;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--bb-line);
+}
+.tl-chrono-help p {
+  margin: 0;
 }
 /* A card told out of its place: a dashed edge (the shape), the ↶ / ↷ mark (with words for readers). */
 .tl-beat.jump,
@@ -1090,6 +1097,18 @@
 }
 .bb-chrono-sec .bb-chrono-pos {
   margin: 2px 0 6px;
+}
+.bb-chrono-sec .bb-actions {
+  margin-bottom: 8px;
+}
+.bb-jump {
+  white-space: nowrap;
+}
+@media (pointer: coarse) {
+  .bb-chrono-sec .small-btn {
+    min-height: var(--touch);
+    min-width: var(--touch);
+  }
 }
 @media (forced-colors: active) {
   .tl-beat.jump,

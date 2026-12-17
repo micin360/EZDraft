@@ -13,7 +13,7 @@
  * This module imports nothing of story.ts / links.ts (they import it).
  */
 import type { Beat, BeatBoardData, ChronoEntry } from './types';
-import { cleanChronoLabel, hasOwn, KEY_DIGITS, safeKey } from './types';
+import { cleanChronoLabel, hasOwn, isKey, KEY_DIGITS, safeKey } from './types';
 
 export { CHRONO_LABEL_MAX, cleanChrono, cleanChronoLabel, isKey, KEY_DIGITS, KEY_MAX } from './types';
 const BASE = KEY_DIGITS.length;
@@ -107,55 +107,81 @@ export const chronoLabel = (b: BeatBoardData, id: string): string => entryOf(b, 
  * order shown stays. Returns the ids written (for undo / sync), [] when nothing changes.
  */
 export function moveInChrono(b: BeatBoardData, id: string, index: number): string[] {
+  if (!safeKey(id)) return [];
   const order = chronoOrder(b);
   const from = order.findIndex((x) => x.id === id);
-  if (from < 0 || !safeKey(id)) return [];
-  const to = Math.max(0, Math.min(order.length - 1, Math.round(index)));
-  const written = fillKeys(b, order);
-  if (from === to) return written;
+  if (from < 0) return [];
+  const card = order[from];
   const rest = order.filter((x) => x.id !== id);
-  const before = to > 0 ? entryOf(b, rest[to - 1].id)!.o : null;
+  const to = Math.max(0, Math.min(rest.length, Math.round(index)));
+  // The same place (an arrow at either end): nothing written – no chronology made by it (D-119).
+  if (from === to && rest.length === order.length - 1) return [];
+  const written = fillKeys(b, order);
+  // The neighbours' keys (a card that can have none – an unsafe id – is passed over).
+  let before: string | null = null;
+  for (let k = to - 1; k >= 0 && before === null; k--) before = entryOf(b, rest[k].id)?.o ?? null;
   // Equal keys (two people put cards at one place) can't take a key between them: the moved card goes
   // right after the group – before the first card with a greater key.
   let after: string | null = null;
   for (let k = to; k < rest.length; k++) {
-    const o = entryOf(b, rest[k].id)!.o;
-    if (before === null || o > before) {
+    const o = entryOf(b, rest[k].id)?.o;
+    if (o !== undefined && (before === null || o > before)) {
       after = o;
       break;
     }
   }
   const key = keyBetween(before, after);
+  // A key too long for the format (D-119: other apps would drop it): the whole chronology is numbered anew.
+  if (!isKey(key)) return union(written, rebalance(b, [...rest.slice(0, to), card, ...rest.slice(to)]));
   setEntry(b, id, { ...entryOf(b, id), o: key });
-  return written.includes(id) ? written : [...written, id];
+  return union(written, [id]);
 }
 
-/** Gives the cards without a key one that keeps the order shown; returns their ids. */
+const union = (a: string[], b: string[]) => [...new Set([...a, ...b])];
+
+/** Cards that can carry a key: a safe id, each id once. */
+function keyable(order: Beat[]): Beat[] {
+  const seen = new Set<string>();
+  return order.filter((x) => safeKey(x.id) && !seen.has(x.id) && !!seen.add(x.id));
+}
+
+/**
+ * Gives the cards without a key one that keeps the order shown; returns their ids. When no key fits
+ * (equal keys around them, or one too long), the whole chronology is numbered anew in the order shown.
+ */
 function fillKeys(b: BeatBoardData, order: Beat[]): string[] {
-  const written: string[] = [];
+  const cards = keyable(order);
+  const plan: [string, string][] = [];
   let i = 0;
-  while (i < order.length) {
-    if (entryOf(b, order[i].id)) {
+  while (i < cards.length) {
+    if (entryOf(b, cards[i].id)) {
       i++;
       continue;
     }
     let j = i;
-    while (j < order.length && !entryOf(b, order[j].id)) j++;
-    const lo = i > 0 ? entryOf(b, order[i - 1].id)!.o : null;
-    let hi = j < order.length ? entryOf(b, order[j].id)!.o : null;
-    // A run before a card whose key is not above the previous one (equal keys): keys above `lo`.
-    if (lo !== null && hi !== null && lo >= hi) hi = null;
+    while (j < cards.length && !entryOf(b, cards[j].id)) j++;
+    const lo = i > 0 ? entryOf(b, cards[i - 1].id)!.o : null;
+    const hi = j < cards.length ? entryOf(b, cards[j].id)!.o : null;
+    if (lo !== null && hi !== null && lo >= hi) return rebalance(b, cards);
     const keys = keysBetween(lo, hi, j - i);
-    for (let k = i; k < j; k++) {
-      setEntry(b, order[k].id, { o: keys[k - i] });
-      written.push(order[k].id);
-    }
+    if (!keys.every(isKey)) return rebalance(b, cards);
+    for (let k = i; k < j; k++) plan.push([cards[k].id, keys[k - i]]);
     i = j;
   }
-  return written;
+  for (const [id, o] of plan) setEntry(b, id, { o });
+  return plan.map(([id]) => id);
+}
+
+/** Every card a new, short key in the given order (labels kept); returns the ids written. */
+function rebalance(b: BeatBoardData, order: Beat[]): string[] {
+  const cards = keyable(order);
+  const keys = keysBetween(null, null, cards.length);
+  cards.forEach((x, k) => setEntry(b, x.id, { ...entryOf(b, x.id), o: keys[k] }));
+  return cards.map((x) => x.id);
 }
 
 function setEntry(b: BeatBoardData, id: string, e: ChronoEntry) {
+  if (!safeKey(id)) return;
   const c = (b.canvas.chrono ??= {});
   c[id] = e.l ? { o: e.o, l: e.l } : { o: e.o };
 }
@@ -202,22 +228,34 @@ export function chronoJumps(b: BeatBoardData): Map<string, ChronoJump> {
   const ranks = chronoRanks(b);
   const story = storyOrder(b);
   const seq = story.map((x) => ranks.get(x.id)!);
-  // Longest increasing subsequence (patience sorting), its members kept.
+  // The main line: a longest run of cards told in the order they happen – of several such runs the one
+  // with the cards told first (present, flashback, present: the flashback is marked, not the present).
+  // The length of the longest run starting at each card (patience sorting from the end), then greedily.
+  const n = seq.length;
+  const startLen: number[] = new Array(n).fill(0);
   const tails: number[] = [];
-  const prev: number[] = new Array(seq.length).fill(-1);
-  for (let i = 0; i < seq.length; i++) {
+  for (let i = n - 1; i >= 0; i--) {
+    const v = -seq[i];
     let lo = 0;
     let hi = tails.length;
     while (lo < hi) {
       const m = (lo + hi) >> 1;
-      if (seq[tails[m]] < seq[i]) lo = m + 1;
+      if (tails[m] < v) lo = m + 1;
       else hi = m;
     }
-    if (lo > 0) prev[i] = tails[lo - 1];
-    tails[lo] = i;
+    tails[lo] = v;
+    startLen[i] = lo + 1;
   }
   const main = new Set<number>();
-  for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = prev[i]) main.add(i);
+  let need = tails.length;
+  let last = 0;
+  for (let i = 0; i < n && need > 0; i++) {
+    if (startLen[i] === need && seq[i] > last) {
+      main.add(i);
+      last = seq[i];
+      need--;
+    }
+  }
   let lastMain = 0; // chronological rank of the main-line card told last (0 = none yet)
   for (let i = 0; i < seq.length; i++) {
     if (main.has(i)) {

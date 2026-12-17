@@ -1474,8 +1474,10 @@ for (const missing of ['type', 'pos', 'links', 'scenes', 'chrono'] as const) {
   await putDoc({ key: canvasMarkKey(pid, 'btype') });
   await putDoc({ key: canvasMarkKey(pid, 'bedge') });
   await putDoc({ key: canvasMarkKey(pid, 'bscn') });
+  await putDoc({ key: canvasMarkKey(pid, 'bchr') });
+  eq('K8: the marks are there before', await markRows(pid), [true, true, true, true, true]);
   await CollabSession.forget(pid, 'u1');
-  eq('K8: forget(pid) removes the marks (also of the links)', await markRows(pid), [false, false, false, false, false]);
+  eq('K8: forget(pid) removes the marks (also of the links, scenes and chronology)', await markRows(pid), [false, false, false, false, false]);
 }
 
 // K9. IndexedDB fails for the marks: the same run is still protected (memory)
