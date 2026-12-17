@@ -69,6 +69,11 @@ const raw = {
     days: [make(DAY, { id: 'd1', date: '2026-12-17', callTime: '7:00', items: [make(STRIP, { id: 'i1', isBanner: true, bannerKind: 'note' }, 'strip'), { id: 'i2', sceneId: 's1' }] }, 'day')],
   },
   budget: { currency: 'CZK', items: [make(BUDGET, { id: 'bi1', category: 'cast', unit: 'day', quantity: 1, rate: 100 }, 'budget')] },
+  mergeConflicts: [
+    { id: 'mcbeattext1', state: 'open', kind: 'text', place: { col: 'beats', item: 'b1', field: 'text' }, kept: 'Jedna\u200B.', other: '\u202EDruhá.', by: '\u202EJana' },
+    { id: 'mcblocktext1', state: 'open', kind: 'text', place: { col: 'blocks', item: 'a1', field: 'text' }, kept: 'Text\u202E.', other: 'Jiný\u200B.' },
+    { id: 'mcresolved1', state: 'resolved', kind: 'value', place: { col: 'f', item: 'meta', field: 'title' }, kept: '"a"', other: '"b"', res: { by: '\u2066Petr\u2069', how: 'kept' } },
+  ],
 };
 
 const p = normalizeProject(JSON.parse(JSON.stringify(raw)));
@@ -102,6 +107,13 @@ eq('… all 29 text fields checked', n, 29);
 eq('Bible aliases and scene numbers cleaned', [p.bible.entities[0]?.aliases, p.sceneLock.numbers.s1], [['JANA'], '12A']);
 // The script's own text stays as written (the editor, the notes' anchors and revision marks count on it).
 eq('the script and a note quote are NOT changed', [p.blocks.map((b) => b.text), p.notes[0]?.quote], [['INT. BYT\u200B - DEN', 'Text\u202E scénáře.'], 'Text\u202E']);
+// Conflict records (D-037): versions of a text outside the script cleaned as that text is (they still
+// match the field and its marker; "use the other version" writes nothing invisible), authors cleaned;
+// the script's own text stays as it is.
+const mc = new Map((p.mergeConflicts ?? []).map((c) => [c.id, c]));
+eq('conflict outside the script: versions and author cleaned', [mc.get('mcbeattext1')?.kept, mc.get('mcbeattext1')?.other, mc.get('mcbeattext1')?.by], ['Jedna.', 'Druhá.', 'Jana']);
+eq('conflict in the script: versions as they are', [mc.get('mcblocktext1')?.kept, mc.get('mcblocktext1')?.other], ['Text\u202E.', 'Jiný\u200B.']);
+eq('a resolved conflict: who resolved it cleaned', mc.get('mcresolved1')?.res?.by, 'Petr');
 // Nothing invisible anywhere outside the script.
 const leaks: string[] = [];
 const walk = (v: unknown, path: string) => {
@@ -110,8 +122,9 @@ const walk = (v: unknown, path: string) => {
   } else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${path}[${i}]`));
   else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, `${path}.${k}`);
 };
-const { blocks: _b, notes, ...rest } = p;
+const { blocks: _b, notes, mergeConflicts, ...rest } = p;
 walk(rest, 'project');
+walk((mergeConflicts ?? []).filter((c) => c.place?.col !== 'blocks'), 'project.mergeConflicts');
 walk(notes.map(({ quote: _q, ...n }) => n), 'project.notes');
 eq('no invisible character left anywhere outside the script', leaks, []);
 // Validation again: the same (idempotent – a second device never sees a change to write).

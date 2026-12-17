@@ -227,7 +227,7 @@ export function refreshFor(before: { uid?: string; refresh?: string }, now: { ui
 
 function toUser(u: import('firebase/auth').User): CloudUser {
   // The account's name is shown in the app: without invisible characters (D-120).
-  return { uid: u.uid, name: stripInvisible(u.displayName || u.email || '').trim() || 'Uživatel', email: u.email ?? '', photo: u.photoURL };
+  return { uid: u.uid, name: stripInvisible(u.displayName ?? '').trim() || u.email || 'Uživatel', email: u.email ?? '', photo: u.photoURL };
 }
 
 export async function watchUser(cb: (u: CloudUser | null) => void): Promise<() => void> {

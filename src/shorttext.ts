@@ -13,8 +13,11 @@
  * variation selector after a Mongolian letter.
  */
 
-/** Default-ignorable characters and the interlinear annotation marks (U+FFF9–FFFB, hide text too). */
-const IGNORABLE = /[\p{Default_Ignorable_Code_Point}\uFFF9-\uFFFB]/u;
+/**
+ * Default-ignorable characters, the interlinear annotation marks (U+FFF9–FFFB) and the blank braille
+ * pattern (U+2800, the classic "invisible name") – they hide text or look empty.
+ */
+const IGNORABLE = /[\p{Default_Ignorable_Code_Point}\uFFF9-\uFFFB\u2800]/u;
 /** Line breaks and other control characters: a short text is one line. */
 const CONTROLS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 const PICTO = /\p{Extended_Pictographic}/u;
@@ -33,8 +36,8 @@ const KEYCAP = /[0-9#*]/;
 const SYMBOL = /\p{S}/u;
 const TAG_FLAG = 0x1f3f4;
 const isTag = (cp: number) => cp >= 0xe0020 && cp <= 0xe007e;
-/** The longest tag sequence kept (a subdivision flag: "gbsct" + the cancel tag). */
-const TAGS_MAX = 8;
+/** The tags of a flag (UTS #51): a region (2 small letters) and a subdivision (1–4 small letters or digits). */
+const FLAG_TAGS = /^[\u{E0061}-\u{E007A}]{2}[\u{E0061}-\u{E007A}\u{E0030}-\u{E0039}]{1,4}$/u;
 
 const joins = (c: string | undefined) => !!c && LETTER.test(c) && JOINING.test(c);
 
@@ -76,11 +79,11 @@ export function stripInvisible(s: string): string {
       const next = cps[i + 1];
       keep = !!next && PICTO.test(next);
     }
-    // A flag of tags: 🏴 + 1–TAGS_MAX tags + the cancel tag, whole or not at all.
+    // A flag of tags: 🏴 + region and subdivision tags + the cancel tag, whole or not at all.
     if (!keep && isTag(cp) && prev !== undefined && prev.codePointAt(0) === TAG_FLAG) {
       let j = i;
       while (j < cps.length && isTag(cps[j].codePointAt(0)!)) j++;
-      const whole = j - i <= TAGS_MAX && j < cps.length && cps[j].codePointAt(0) === 0xe007f;
+      const whole = j < cps.length && cps[j].codePointAt(0) === 0xe007f && FLAG_TAGS.test(cps.slice(i, j).join(''));
       if (whole) out += cps.slice(i, j + 1).join('');
       // Not a flag: the whole run of tags goes (with its cancel tag), never a part of it.
       else if (j >= cps.length || cps[j].codePointAt(0) !== 0xe007f) j--;
@@ -175,7 +178,7 @@ const PDI = '\u2069';
  * A name inside a composed text (a dialog, a tooltip): without invisible characters and isolated
  * (FSI … PDI), so a right-to-left name never reorders the words or numbers around it (D-120).
  */
-export const iso = (name: string): string => FSI + stripInvisible(name) + PDI;
+export const iso = (name: string): string => FSI + stripInvisible(name).replace(/[\r\n\u0085\u001c-\u001e\u2028\u2029]+/g, ' ') + PDI;
 
 /**
  * The text of a dialog: invisible characters removed (stripInvisible), except the isolates of `iso`
@@ -184,10 +187,12 @@ export const iso = (name: string): string => FSI + stripInvisible(name) + PDI;
 export function dialogText(s: string): string {
   const parts = s.split(/([\u2068\u2069])/);
   const keep = new Array<boolean>(parts.length).fill(false);
-  const open: number[] = [];
+  let open: number[] = [];
   parts.forEach((p, i) => {
     if (p === FSI) open.push(i);
     else if (p === PDI && open.length) keep[open.pop()!] = keep[i] = true;
+    // An isolate ends with its paragraph: one still open at a paragraph break is not a pair.
+    else if (/[\r\n\u0085\u001c-\u001e\u2029]/.test(p)) open = [];
   });
   return parts.map((p, i) => (p === FSI || p === PDI ? (keep[i] ? p : '') : stripInvisible(p))).join('');
 }

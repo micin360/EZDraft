@@ -4,6 +4,7 @@
 import { clipGraphemes, cleanShortText, dialogText, graphemeCount, graphemes, iso, stripInvisible, UNITS_PER_CHAR } from '../src/shorttext';
 import { nameTag } from '../src/identity';
 import { characterName, getScenes } from '../src/scenes';
+import { readPresence } from '../src/cloud/transport';
 import { CHRONO_LABEL_MAX, cleanChronoLabel, cleanLink, LINK_LABEL_MAX, normalizeProject, newProject } from '../src/types';
 import { addLink, cleanLabel, setLinkLabel } from '../src/links';
 import { setChronoLabel, chronoLabel } from '../src/chrono';
@@ -141,6 +142,15 @@ const RAINBOW = '🏳️\u200D🌈';
     { id: 'a1', type: 'action', text: 'Dveře\u200B.' },
   ]);
   eq('getScenes: heading, location, characters and preview shown without invisible characters', [sc[0].heading, sc[0].location, sc[0].characters, sc[0].preview], ['INT. BYT - DEN', 'BYT', ['PETR'], 'Dveře.']);
+}
+
+// ------------------------------------------------------------------ G4 round 2
+{
+  eq('a collaborator\'s name (presence): cleaned, 80 characters, never half an emoji', [readPresence('x', { uid: 'u', name: '\u202E\u3164Jana\u200B' })?.name, readPresence('x', { uid: 'u', name: '😀'.repeat(81) })?.name === '😀'.repeat(80)], ['Jana', true]);
+  eq('the blank braille pattern (an "invisible name") removed', [cleanLabel('\u2800\u2800'), stripInvisible('a\u2800b')], ['', 'ab']);
+  eq('flags of tags: only the shape of UTS #51 (no hidden ASCII text)', [cleanLabel('🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}') === '🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}', cleanLabel('🏴\u{E0048}\u{E0049}\u{E0020}\u{E007F}x'), cleanLabel('🏴\u{E0067}\u{E007F}x')], [true, '🏴x', '🏴x']);
+  eq('iso: a name with line breaks stays on one line (an isolate ends with its paragraph)', iso('א\nב'), '\u2068א ב\u2069');
+  eq('dialogText: a pair across a paragraph break is no pair', dialogText('A \u2068x\ny\u2069 B'), 'A x\ny B');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

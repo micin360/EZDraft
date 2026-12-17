@@ -1062,12 +1062,16 @@ export function normalizeConflicts(raw: unknown): MergeConflict[] | undefined {
       if (col !== undefined && item !== undefined && field !== undefined) c.place = { col, item, field };
     }
     const limit = c.kind === 'image' ? CONFLICT_LIMITS.image : c.kind === 'text' ? CONFLICT_LIMITS.text : CONFLICT_LIMITS.value;
+    // Versions of a text outside the script are cleaned as that text is (D-120): the record still
+    // matches the field and its marker, and "use the other version" writes no invisible characters.
+    // The script's own text (blocks), images and copies stay as they are.
+    const clean = !!c.place && c.place.col !== 'blocks' && c.kind !== 'image' && c.kind !== 'copy' ? stripInvisible : (s: string) => s;
     if (typeof x.kept === 'string') {
-      if (x.kept.length <= limit) c.kept = x.kept;
+      if (x.kept.length <= limit) c.kept = clean(x.kept);
       else c.cut = true;
     }
     if (typeof x.other === 'string') {
-      if (x.other.length <= limit) c.other = x.other;
+      if (x.other.length <= limit) c.other = clean(x.other);
       else c.cut = true;
     }
     if (x.cut === true) c.cut = true;
@@ -1079,7 +1083,7 @@ export function normalizeConflicts(raw: unknown): MergeConflict[] | undefined {
     }
     if (typeof x.at === 'string' && ISO_RE.test(x.at)) c.at = x.at;
     const by = short(x.by);
-    if (by) c.by = by;
+    if (by && stripInvisible(by)) c.by = stripInvisible(by);
     if ((state === 'resolved' || state === 'gone') && isObj(x.res)) {
       const r = cleanRes(x.res);
       if (Object.keys(r).length) c.res = r;
@@ -1096,7 +1100,7 @@ export function normalizeConflicts(raw: unknown): MergeConflict[] | undefined {
 function cleanRes(r: Record<string, unknown>): NonNullable<MergeConflict['res']> {
   const out: NonNullable<MergeConflict['res']> = {};
   if (typeof r.at === 'string' && ISO_RE.test(r.at)) out.at = r.at;
-  if (typeof r.by === 'string' && r.by.length <= CONFLICT_LIMITS.short) out.by = r.by;
+  if (typeof r.by === 'string' && r.by.length <= CONFLICT_LIMITS.short && stripInvisible(r.by)) out.by = stripInvisible(r.by);
   if (r.how === 'kept' || r.how === 'other' || r.how === 'edited') out.how = r.how;
   if (typeof r.chosen === 'string' && /^[a-z0-9]{1,32}$/.test(r.chosen)) out.chosen = r.chosen;
   return out;

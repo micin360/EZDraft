@@ -1051,7 +1051,7 @@ export class ProjectsHub {
     if (!card.isConnected || body.querySelector('.hub-dthumb, .hub-dthumb-missing')) return;
     if (showableImage(value)) {
       const img = h('img', 'hub-dthumb');
-      img.alt = `${what} – ${d.title || 'Bez názvu'}`;
+      img.alt = stripInvisible(`${what} – ${d.title || 'Bez názvu'}`);
       img.decoding = 'async';
       img.src = value;
       body.append(img);

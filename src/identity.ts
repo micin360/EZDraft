@@ -4,7 +4,8 @@ import { stripInvisible } from './shorttext';
 
 /** Stored as before (`aidraft.author`, a trimmed string) – through the device preferences (D-067). */
 export function getAuthor(): string {
-  return getSetting('author');
+  // A name stored before D-120 may still hold invisible characters.
+  return stripInvisible(getSetting('author'));
 }
 
 /** A name as it goes on records (conflicts, K5): no invisible characters (D-120), trimmed, at most 100 characters; none -> undefined. */

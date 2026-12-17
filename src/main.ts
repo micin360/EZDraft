@@ -1273,7 +1273,8 @@ function keepUnsaved(p: Project, title: string, replace: boolean) {
 }
 
 function projectName(): string {
-  return cloud.isGuest ? (cloud.info?.title ?? store.name) : store.name;
+  // A file name, a Drive name or a shared title: shown without invisible characters (D-120).
+  return stripInvisible(cloud.isGuest ? (cloud.info?.title ?? store.name) : store.name);
 }
 
 /** Window title + status bar (name, where it is saved, save state). */
