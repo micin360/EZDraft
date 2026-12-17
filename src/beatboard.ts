@@ -20,6 +20,7 @@ import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
+import { LONG_PRESS_MS } from './gesture';
 import { relatedMenu, revealItems, revealMenu, showFound } from './navigate';
 import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
@@ -225,6 +226,10 @@ export class BeatBoard {
   private tabAt = -Infinity;
   /** When a key was last pressed on the board: a refocused card is scrolled into view only then (G4). */
   private keyAt = -Infinity;
+  /** A long press waiting to open a menu (#195): its pointer and how to stop it. */
+  private press: { id: number; stop: () => void } | null = null;
+  /** When a long press last opened a menu: the system's contextmenu of the same press is not a second one. */
+  private menuAt = -Infinity;
   /** The card of the timeline / acts the keyboard was last on: the view's tab stop when none is selected (#195). */
   private roving = '';
   private history = new BoardHistory(UNDO_LIMIT);
@@ -338,6 +343,8 @@ export class BeatBoard {
     } else host.replaceChildren(this.toolbar, body, this.notice, this.phLive);
     host.tabIndex = -1;
 
+    // A long press (finger, pen) opens the menu of a card / lane head (#195) – before the press redraws it.
+    host.addEventListener('pointerdown', (e) => this.startPressMenu(e), true);
     this.timelineHost.addEventListener('pointerdown', (e) => this.onTimelineDown(e));
     // A lane's name by the keyboard (Enter / Space): the pointer selects it on pointerdown (#195).
     this.timelineHost.addEventListener('click', (e) => {
@@ -389,6 +396,13 @@ export class BeatBoard {
       ignore: 'button, input, textarea',
       scrollers: () => [...this.actsHost.querySelectorAll<HTMLElement>('.ab-cols, .ab-list')],
       accepts: () => !this.readOnly,
+      // A finger held on a card picks it up (the drag): lifted without moving, its menu (#195).
+      onHold: (item, x, y) => {
+        const id = item.dataset.id;
+        if (!id || !this.beat(id)) return;
+        this.menuAt = performance.now();
+        this.cardContextMenu(id, x, y, this.host);
+      },
       onDrop: (item, _from, to, index) => {
         if (to.dataset.chrono) return this.dropChrono(item.dataset.id!, index);
         const ai = Number(to.dataset.act);
@@ -3328,8 +3342,71 @@ export class BeatBoard {
   }
 
   /** Right click / the menu key on the timeline or in the acts: a card's or a lane's menu (#195). */
+  /**
+   * A long press with a finger or a pen (#195): the menu of the card (timeline, acts) or the lane's head
+   * (timeline) – WebKit on the iPad sends no contextmenu. As on the canvas (D-060 (5)): 400 ms without moving,
+   * the menu opens while still held; the press's drag ends then. In the acts a finger picks the card up
+   * (multisort): there the menu comes when it is lifted without moving (onHold) – only a pen is timed here.
+   */
+  private startPressMenu(e: PointerEvent) {
+    this.press?.stop();
+    if (e.pointerType === 'mouse' || e.button !== 0 || this.mode === 'canvas') return;
+    if (this.mode === 'acts' && e.pointerType === 'touch') return;
+    const t = e.target as HTMLElement;
+    const card = t.closest<HTMLElement>('.tl-beat, .ab-card');
+    const head = this.mode === 'timeline' ? t.closest<HTMLElement>('[data-lane-head]') : null;
+    const id = card?.dataset.beat ?? card?.dataset.id ?? head?.dataset.laneHead;
+    if (!id || !(this.timelineHost.contains(t) || this.actsHost.contains(t))) return;
+    const pid = e.pointerId;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    const move = (ev: PointerEvent) => ev.pointerId === pid && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8 && stop();
+    const end = (ev: PointerEvent) => ev.pointerId === pid && stop();
+    const timer = window.setTimeout(() => {
+      stop();
+      // The press became a drag meanwhile (the timeline's drag measures 4 px): no menu.
+      if (this.drag?.moved || this.actsDnd.isDragging()) return;
+      this.drag = null; // the held press moves nothing after the menu
+      this.menuAt = performance.now();
+      // The press's click after the lift must not select / redraw under the menu.
+      const lifted = (ev: PointerEvent) => {
+        if (ev.pointerId !== pid) return;
+        window.removeEventListener('pointerup', lifted, true);
+        window.removeEventListener('pointercancel', lifted, true);
+        const swallow = (c: Event) => {
+          c.stopPropagation();
+          c.preventDefault();
+        };
+        window.addEventListener('click', swallow, true);
+        window.setTimeout(() => window.removeEventListener('click', swallow, true), 0);
+      };
+      window.addEventListener('pointerup', lifted, true);
+      window.addEventListener('pointercancel', lifted, true);
+      if (card) this.cardContextMenu(id, x0, y0, this.host);
+      else this.laneContextMenu(id, x0, y0);
+    }, LONG_PRESS_MS);
+    const stop = () => {
+      clearTimeout(timer);
+      window.removeEventListener('pointermove', move, true);
+      window.removeEventListener('pointerup', end, true);
+      window.removeEventListener('pointercancel', end, true);
+      if (this.press?.id === pid) this.press = null;
+    };
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('pointerup', end, true);
+    window.addEventListener('pointercancel', end, true);
+    this.press = { id: pid, stop };
+  }
+
   private onViewMenu(e: MouseEvent) {
     const t = e.target as HTMLElement;
+    // The system's menu of a long press that opened ours already (Android, a pen): not a second one; one
+    // coming first (a pen's barrel button) is the menu – the press waits for nothing more.
+    if (performance.now() - this.menuAt < 1000) {
+      e.preventDefault();
+      return;
+    }
+    this.press?.stop();
     // The canvas has its own menu (D-102); the bar and the inspector keep the system one.
     if (e.defaultPrevented || this.mode === 'canvas') return;
     const view = this.mode === 'timeline' ? this.timelineHost : this.actsHost;

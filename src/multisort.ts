@@ -25,6 +25,11 @@ export interface MultiSortOptions {
   accepts?(item: HTMLElement, list: HTMLElement): boolean;
   /** `index` = final position in `to`, counted without the dragged item. */
   onDrop(item: HTMLElement, from: HTMLElement, to: HTMLElement, index: number): void;
+  /**
+   * A touch long press lifted without moving (the item picked up, never dragged): put back and handed here
+   * instead (e.g. the item's menu – WebKit on the iPad sends no contextmenu). None = put back, as before.
+   */
+  onHold?(item: HTMLElement, x: number, y: number): void;
 }
 
 const THRESHOLD = 5;
@@ -54,6 +59,8 @@ export function enableMultiSort(root: HTMLElement, opts: MultiSortOptions): { is
     let lastY = y0;
     let session: Session | null = null;
     let timer = 0;
+    /** The finger moved since the item was picked up (a drag, not a hold). */
+    let dragged = false;
 
     const begin = () => {
       dragging = true;
@@ -73,6 +80,7 @@ export function enableMultiSort(root: HTMLElement, opts: MultiSortOptions): { is
       lastY = ev.clientY;
       if (session) {
         ev.preventDefault();
+        if (Math.hypot(lastX - x0, lastY - y0) > 10) dragged = true;
         session.move(lastX, lastY);
         return;
       }
@@ -84,7 +92,11 @@ export function enableMultiSort(root: HTMLElement, opts: MultiSortOptions): { is
     const onUp = (ev: PointerEvent) => {
       if (ev.pointerId !== pid) return;
       cleanup();
-      if (session) {
+      if (session && touch && !dragged && opts.onHold) {
+        session.finish(false);
+        suppressNextClick();
+        opts.onHold(item, x0, y0);
+      } else if (session) {
         session.finish(true);
         suppressNextClick();
       }
