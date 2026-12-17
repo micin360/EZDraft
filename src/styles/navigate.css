@@ -17,3 +17,19 @@
     outline-color: transparent;
   }
 }
+
+/* A value of the Statistiky table leading to its scene / Bible entry (#193): reads as text, acts as a link. */
+.stats-link {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.stats-link:hover {
+  color: var(--accent);
+}
