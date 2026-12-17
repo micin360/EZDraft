@@ -265,6 +265,45 @@ export class Board {
 
   render(scenes: SceneInfo[], plot: PlotLine[]) {
     if (isSorting(this.grid)) return; // re-rendered after the drop
+    const keep = this.focusKey();
+    this.renderAll(scenes, plot);
+    this.restoreFocus(keep);
+  }
+
+  /**
+   * What has the focus on the board, by what survives a redraw (#195): the scene (its id, not its
+   * place – ◀ ▶ move it), the control and the plot line. A key user stays on the chip / arrow / bin.
+   */
+  private focusKey(): { scene?: string; sel: string; caret?: [number, number] } | null {
+    const a = document.activeElement as HTMLElement | null;
+    if (!a || a === document.body || !this.host.contains(a)) return null;
+    const plot = a.dataset.plot ? `[data-plot="${CSS.escape(a.dataset.plot)}"]` : '';
+    const cls = [...a.classList].find((c) => ['chip', 'left', 'right', 'card-title', 'synopsis', 'drag-handle', 'swatch', 'legend-del', 'legend-add', 'card-add'].includes(c));
+    if (!cls && !(a instanceof HTMLInputElement)) return null;
+    const sel = cls ? `.${cls}${plot}` : `input${plot}`;
+    const card = a.closest<HTMLElement>('.card');
+    const scene = card ? this.scenes[Number(card.dataset.index)]?.id : undefined;
+    const before = a.dataset.before;
+    const caret: [number, number] | undefined = a instanceof HTMLTextAreaElement || a instanceof HTMLInputElement ? [a.selectionStart ?? 0, a.selectionEnd ?? 0] : undefined;
+    return { scene, sel: before !== undefined ? `${sel}[data-before="${before}"]` : sel, caret };
+  }
+
+  private restoreFocus(k: { scene?: string; sel: string; caret?: [number, number] } | null) {
+    if (!k) return;
+    let scope: ParentNode = this.host;
+    if (k.scene) {
+      const i = this.scenes.find((s) => s.id === k.scene)?.index;
+      const card = i === undefined ? null : this.grid.querySelector<HTMLElement>(`.card[data-index="${i}"]`);
+      if (!card) return;
+      scope = card;
+    }
+    const el = scope.querySelector<HTMLElement>(k.sel);
+    if (!el || el === document.activeElement) return;
+    el.focus({ preventScroll: true });
+    if (k.caret && (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement)) el.setSelectionRange(k.caret[0], k.caret[1]);
+  }
+
+  private renderAll(scenes: SceneInfo[], plot: PlotLine[]) {
     this.shownSig = boardSig(scenes, plot);
     this.scenes = scenes;
     this.plot = plot;
