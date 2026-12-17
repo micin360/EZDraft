@@ -602,3 +602,22 @@
 .cv.is-picking .cv-card {
   cursor: crosshair;
 }
+
+/* Highlight (#165 / #166): the rest is dimmed – lighter and without colour, still clickable. */
+.cv-card.dim {
+  opacity: 0.35;
+  filter: grayscale(0.85);
+}
+.cv-card.dim.selected {
+  opacity: 0.7;
+}
+.cv-link.dim {
+  opacity: 0.25;
+}
+.cv-link.hl .cv-link-line {
+  stroke: var(--accent);
+  stroke-width: 3.5;
+}
+.cv-link.hl .cv-mk {
+  fill: var(--accent);
+}
