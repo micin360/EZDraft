@@ -182,6 +182,9 @@ export class BeatBoard {
   /** A delete confirmation is open. */
   private asking = false;
   private laneFilter = '';
+  /** The filter's select in the bar and what its options show (rebuilt when lanes change, #195). */
+  private laneFilterEl: HTMLSelectElement | null = null;
+  private laneFilterSig = '';
   /**
    * One highlight at a time (#165 / #166): a character or the chain of a card; the other cards are
    * dimmed in all three views. Only in this session (like the lane filter), never saved.
@@ -205,6 +208,8 @@ export class BeatBoard {
   private drag: Drag | null = null;
   /** Lane heights during a drag (lanes only grow while dragging). */
   private dragLaneH = new Map<string, number>();
+  /** The last press for a double click / tap the browser can't see (the view redraws between, #195). */
+  private lastPress: { what: string; t: number; x: number; y: number } | null = null;
   private history = new BoardHistory(UNDO_LIMIT);
   private notice: HTMLElement;
   /** „Volné konce (N)“ in the toolbar (D-111); kept across toolbar renders, updated by renderLoose. */
@@ -267,17 +272,15 @@ export class BeatBoard {
       },
       deleteBeats: (ids) => void this.deleteBeatsAsk(ids),
       setTypes: (ids, t) => this.setTypes(ids, t),
+      laneMenu: (ids) => this.laneMenu(ids),
       laneForNew: () => this.laneForNew(),
-      laneVisible: (laneId) => !this.laneFilter || laneId === this.laneFilter,
+      laneVisible: (laneId) => this.laneShown(laneId),
       highlight: () => this.highlight(),
       dimNote: (id) => {
         const x = this.beat(id);
         return x ? this.dimNote(x) : '';
       },
-      showAllLanes: () => {
-        this.laneFilter = '';
-        this.render();
-      },
+      showAllLanes: () => this.setLaneFilter(''),
       selectLane: (laneId) => this.select({ kind: 'lane', id: laneId }),
       focusInspector: () => this.focusInspector(),
       showTemplates: (anchor, fallback) => this.showTemplateMenu(anchor, fallback),
@@ -319,7 +322,16 @@ export class BeatBoard {
     host.tabIndex = -1;
 
     this.timelineHost.addEventListener('pointerdown', (e) => this.onTimelineDown(e));
-    this.timelineHost.addEventListener('dblclick', (e) => this.onTimelineDblClick(e));
+    // A lane's name by the keyboard (Enter / Space): the pointer selects it on pointerdown (#195).
+    this.timelineHost.addEventListener('click', (e) => {
+      const head = (e.target as HTMLElement).closest<HTMLElement>('[data-lane-head]');
+      if (head && e.detail === 0) {
+        this.select({ kind: 'lane', id: head.dataset.laneHead! });
+        this.focusInspector();
+      }
+    });
+    // On the board itself: the menu key goes to the focused board (cards aren't focusable), D-128.
+    host.addEventListener('contextmenu', (e) => this.onViewMenu(e));
     host.addEventListener('keydown', (e) => this.onKey(e));
 
     this.actsDnd = enableMultiSort(this.actsHost, {
@@ -348,6 +360,8 @@ export class BeatBoard {
     this.data = data;
     this.sel = null;
     this.multi.clear();
+    // The lane ids repeat across projects (lane1 …): the filter of the previous one never carries over.
+    this.laneFilter = '';
     this.playhead = 0;
     this.followed = '';
     this.layerChar = '';
@@ -591,7 +605,52 @@ export class BeatBoard {
     return b.color || this.lane(b.laneId)?.color || LANE_COLORS[0];
   }
   private laneVisible(b: Beat) {
-    return !this.laneFilter || b.laneId === this.laneFilter;
+    return this.laneShown(b.laneId);
+  }
+  /** The lane filter (#195): one lane shown in every view, or all of them. */
+  private laneShown(laneId: string) {
+    return !this.laneFilter || laneId === this.laneFilter;
+  }
+  /** Cards under a time the user can see (the lane filter hides the others). */
+  private shownAt(t: number): Beat[] {
+    return cardsAt(this.data, t).filter((b) => this.laneVisible(b));
+  }
+
+  /**
+   * The one way cards change their lane (inspector, several cards, menus, ↑ ↓; #195): one undo step;
+   * a lane hidden by the filter turns the filter off (the cards never vanish from view). Screen
+   * readers hear where the cards went.
+   */
+  private setLane(ids: string[], laneId: string) {
+    const lane = this.lane(laneId);
+    if (this.readOnly || !lane) return;
+    const moving = ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b && b.laneId !== laneId);
+    if (!moving.length) return;
+    this.record();
+    for (const b of moving) b.laneId = laneId;
+    const unfiltered = !!this.laneFilter && this.laneFilter !== laneId;
+    if (unfiltered) {
+      this.laneFilter = '';
+      this.renderToolbar();
+    }
+    this.changed();
+    const n = moving.length;
+    this.phLive.textContent =
+      (n === 1 ? `Linka: ${lane.name || 'Linka'}` : `${n} ${n <= 4 ? 'kartičky' : 'kartiček'} v lince ${lane.name || 'Linka'}`) +
+      (unfiltered ? ' – filtr linky zrušen, zobrazeny všechny linky.' : '');
+  }
+
+  /** „Linka ▸“ of a card menu: the lanes, ✓ at the one all the cards are in (#195). */
+  private laneMenu(ids: string[]): MenuItem {
+    const cards = ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b);
+    return {
+      label: 'Linka',
+      disabled: this.readOnly || !cards.length,
+      submenu: this.data.lanes.map((l) => ({
+        label: `${cards.every((b) => b.laneId === l.id) ? '✓ ' : ''}${l.name || 'Linka'}`,
+        action: () => this.setLane(ids, l.id),
+      })),
+    };
   }
   private get mode(): BeatBoardMode {
     return this.data.view.mode;
@@ -697,6 +756,7 @@ export class BeatBoard {
   }
 
   private renderMain() {
+    this.syncLaneFilter();
     this.hlCache = undefined;
     this.renderHighlight();
     this.timelineHost.hidden = this.mode !== 'timeline';
@@ -776,13 +836,7 @@ export class BeatBoard {
     const addBeat = btn('btn primary', '+ Beat', 'Přidat beat');
     addBeat.addEventListener('click', () => this.addBeatQuick());
     const addLaneBtn = btn('btn', '+ Linka', 'Přidat dějovou linku (postava, B-linka, gameplay …)');
-    addLaneBtn.addEventListener('click', () => {
-      this.record();
-      const l = addLane(this.data);
-      this.sel = { kind: 'lane', id: l.id };
-      this.changed();
-      this.focusInspector();
-    });
+    addLaneBtn.addEventListener('click', () => this.addLaneUI());
     const addActBtn = btn('btn', '+ Akt', 'Přidat akt na konec');
     addActBtn.addEventListener('click', () => {
       this.record();
@@ -796,14 +850,14 @@ export class BeatBoard {
     add.append(addBeat, addLaneBtn, addActBtn, tpl);
     t.append(add);
 
-    if (this.mode === 'acts' || this.mode === 'canvas') {
+    {
+      // In every view (#195): a filter left on from the acts or the canvas never hides cards unseen.
       const f = h('select', 'bb-field bb-lane-filter');
       f.setAttribute('aria-label', 'Zobrazit linku');
-      f.append(new Option('Všechny linky', ''), ...this.data.lanes.map((l) => new Option(l.name || 'Linka', l.id, false, l.id === this.laneFilter)));
-      f.addEventListener('change', () => {
-        this.laneFilter = f.value;
-        this.renderMain();
-      });
+      this.laneFilterEl = f;
+      this.laneFilterSig = '';
+      this.syncLaneFilter();
+      f.addEventListener('change', () => this.setLaneFilter(f.value));
       t.append(f);
     }
     t.append(this.hlBox);
@@ -989,8 +1043,9 @@ export class BeatBoard {
       }
     };
 
-    // Lanes
+    // Lanes (a lane hidden by the filter is left out, #195)
     for (const lane of this.data.lanes) {
+      if (!this.laneShown(lane.id)) continue;
       const head = h('button', 'tl-lane-head' + (this.sel?.kind === 'lane' && this.sel.id === lane.id ? ' selected' : ''));
       head.type = 'button';
       head.dataset.laneHead = lane.id;
@@ -1022,13 +1077,7 @@ export class BeatBoard {
     }
     if (!ro) {
       const addRow = this.row('tl-addlane', btn('btn small-btn', '+ Linka', 'Přidat linku'));
-      addRow.querySelector('button')!.addEventListener('click', () => {
-        this.record();
-        const l = addLane(this.data);
-        this.sel = { kind: 'lane', id: l.id };
-        this.changed();
-        this.focusInspector();
-      });
+      addRow.querySelector('button')!.addEventListener('click', () => this.addLaneUI());
       canvas.append(addRow);
     }
 
@@ -1121,6 +1170,7 @@ export class BeatBoard {
     canvas.append(top);
 
     for (const lane of this.data.lanes) {
+      if (!this.laneShown(lane.id)) continue;
       const head = h('button', 'tl-lane-head' + (this.sel?.kind === 'lane' && this.sel.id === lane.id ? ' selected' : ''));
       head.type = 'button';
       head.dataset.laneHead = lane.id;
@@ -1263,7 +1313,7 @@ export class BeatBoard {
 
   private announcePlayhead() {
     const t = this.playhead;
-    this.phLive.textContent = `Playhead: ${playheadText(this.data, t, spanAt(this.spansCache, t), cardsAt(this.data, t))}`;
+    this.phLive.textContent = `Playhead: ${playheadText(this.data, t, spanAt(this.spansCache, t), this.shownAt(t))}`;
   }
 
   /** Line, handle, readout and the cards under the playhead – without rendering the timeline again. */
@@ -1273,7 +1323,7 @@ export class BeatBoard {
     const z = this.zoom();
     const t = this.playhead;
     const span = spanAt(this.spansCache, t);
-    const under = cardsAt(this.data, t);
+    const under = this.shownAt(t);
     const cell = this.heatCache?.cells.find((c, i, all) => t >= c.start && (t < c.end || i === all.length - 1));
     const text = playheadText(this.data, t, span, under) + (cell && this.heatCache ? ` · ${this.heatCache.what}: ${cell.text}` : '');
     sc.style.setProperty('--tl-w', `${sc.clientWidth}px`);
@@ -1325,7 +1375,7 @@ export class BeatBoard {
   }
 
   private pickAtPlayhead() {
-    const first = cardsAt(this.data, this.playhead)[0];
+    const first = this.shownAt(this.playhead)[0];
     if (first) this.select({ kind: 'beat', id: first.id });
   }
 
@@ -1546,7 +1596,12 @@ export class BeatBoard {
     const act = t.closest<HTMLElement>('.tl-act');
     const beatEl = t.closest<HTMLElement>('.tl-beat');
     if (!edge && !act && !beatEl) {
-      if (t.closest('.tl-track') && !t.closest('.tl-scene')) this.select(null);
+      if (t.closest('.tl-track') && !t.closest('.tl-scene')) {
+        // A double click / tap is counted here: the first press redraws the timeline, so the browser
+        // never fires `dblclick` on the row (#195).
+        if (this.isDoublePress(e, 'track')) return this.onTimelineDblClick(e);
+        this.select(null);
+      }
       return;
     }
     const sl = this.scroll?.scrollLeft ?? 0;
@@ -1763,12 +1818,14 @@ export class BeatBoard {
     const dim = this.dimNote(b);
     if (dim) card.title = dim;
     this.markDim(card, dim);
-    card.addEventListener('click', () => {
+    card.addEventListener('click', (e) => {
+      // A double click opens the inspector: counted here, the first click redraws the card (#195).
+      const double = this.isDoublePress(e, `card:${b.id}`);
       this.select({ kind: 'beat', id: b.id });
       // The drag's press keeps the focus where it was: the board takes it for its keys (as on the timeline).
-      this.host.focus({ preventScroll: true });
+      if (double) this.focusInspector();
+      else this.host.focus({ preventScroll: true });
     });
-    card.addEventListener('dblclick', () => this.focusInspector());
     return card;
   }
 
@@ -1791,6 +1848,13 @@ export class BeatBoard {
     this.sel = { kind: 'beat', id: b.id };
     this.changed();
     this.focusInspector();
+  }
+
+  /** A new card in a lane (its menu, #195): where „+ Beat“ would put it, in that lane. */
+  private addBeatIn(laneId: string) {
+    if (!this.lane(laneId)) return;
+    this.sel = { kind: 'lane', id: laneId };
+    this.addBeatQuick();
   }
 
   /** The structure templates menu below `anchor` („Struktura ▾“, the empty canvas – D-099). */
@@ -1873,7 +1937,8 @@ export class BeatBoard {
     }
     if (this.sel?.kind !== 'beat' || this.readOnly) return;
     const b = this.beat(this.sel.id);
-    if (!b) return;
+    // A card hidden by the lane filter is never moved by keys unseen (#195).
+    if (!b || !this.laneVisible(b)) return;
     // The chronology (#167): ← → on the timeline, ↑ ↓ in the list of the acts move the card in the story's
     // world; the other arrows change nothing there (its time in the script is not shown).
     const horizontal = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
@@ -1883,7 +1948,7 @@ export class BeatBoard {
       const dir = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? -1 : 1;
       // In the acts a lane filter may hide cards: a step goes past the next SHOWN card (never a move unseen).
       const shown = chronoOrder(this.data)
-        .filter((x) => this.mode === 'timeline' || this.laneVisible(x))
+        .filter((x) => this.laneVisible(x))
         .map((x) => x.id);
       const i = shown.indexOf(b.id) + dir;
       if (i < 0 || i >= shown.length) return;
@@ -1906,9 +1971,7 @@ export class BeatBoard {
       e.preventDefault();
       const i = this.data.lanes.findIndex((l) => l.id === b.laneId) + (e.key === 'ArrowUp' ? -1 : 1);
       if (i < 0 || i >= this.data.lanes.length) return;
-      this.record();
-      b.laneId = this.data.lanes[i].id;
-      this.changed();
+      this.setLane([b.id], this.data.lanes[i].id);
     }
   }
 
@@ -2069,6 +2132,14 @@ export class BeatBoard {
     const n = ids.length;
     const parts: HTMLElement[] = [close, h('h3', '', `Vybráno ${n} ${n <= 4 ? 'kartičky' : 'kartiček'}`)];
     parts.push(this.typeRow(ids));
+    // The lane of all of them at once (#195); mixed lanes = an empty first choice.
+    const lanes = new Set(ids.map((id) => this.beat(id)?.laneId));
+    const lane = h('select', 'bb-field');
+    if (lanes.size !== 1) lane.append(new Option('různé linky', '', true, true));
+    for (const l of this.data.lanes) lane.append(new Option(l.name || 'Linka', l.id, false, lanes.size === 1 && lanes.has(l.id)));
+    lane.disabled = this.readOnly;
+    lane.addEventListener('change', () => lane.value && this.setLane(ids, lane.value));
+    parts.push(this.field('Linka', lane));
     parts.push(h('p', 'muted small', 'Text a další vlastnosti upravíte po výběru jedné kartičky. Shift / Ctrl + klik přidává nebo odebírá kartičky z výběru.'));
     if (!this.readOnly) {
       const actions = h('div', 'bb-actions bb-ins-foot');
@@ -2158,11 +2229,7 @@ export class BeatBoard {
     const lane = h('select', 'bb-field');
     for (const l of this.data.lanes) lane.append(new Option(l.name || 'Linka', l.id, false, l.id === b.laneId));
     lane.disabled = ro;
-    lane.addEventListener('change', () => {
-      this.record();
-      live((x) => (x.laneId = lane.value));
-      this.changed();
-    });
+    lane.addEventListener('change', () => this.setLane([beatId], lane.value));
     parts.push(this.field('Linka', lane));
 
     const time = h('div', 'bb-time');
@@ -2604,7 +2671,7 @@ export class BeatBoard {
     if (!x || !set) return '';
     const name = x.kind === 'character' ? x.name : this.beat(x.id)?.title || 'Bez názvu';
     // Counted from the cards the user sees: the lane filter hides some in Akty and Plátno (not on the timeline).
-    const seen = (b: Beat) => this.mode === 'timeline' || this.laneVisible(b);
+    const seen = (b: Beat) => this.laneVisible(b);
     const shown = this.data.beats.filter(seen);
     const lit = shown.filter((b) => set.ids.has(b.id)).length;
     const hidden = this.data.beats.filter((b) => !seen(b) && set.ids.has(b.id)).length;
@@ -2915,13 +2982,194 @@ export class BeatBoard {
     this.insBody.replaceChildren(...parts);
   }
 
+  /** Right click / the menu key on the timeline or in the acts: a card's or a lane's menu (#195). */
+  private onViewMenu(e: MouseEvent) {
+    const t = e.target as HTMLElement;
+    // The canvas has its own menu (D-102); the bar and the inspector keep the system one.
+    if (e.defaultPrevented || this.mode === 'canvas') return;
+    const view = this.mode === 'timeline' ? this.timelineHost : this.actsHost;
+    if (t !== this.host && !view.contains(t)) return;
+    if (t.closest('input, textarea, select')) return;
+    const head = t.closest<HTMLElement>('[data-lane-head]');
+    const card = t.closest<HTMLElement>('.tl-beat, .ab-card');
+    const id = card?.dataset.beat ?? card?.dataset.id;
+    // The menu key / Shift+F10 go to the focused board itself (cards aren't focusable): the menu opens
+    // at the element then (the browser's coordinates for a key are not the card's).
+    const byKey = t === this.host;
+    const at = (el: HTMLElement) => {
+      if (!byKey) return { x: e.clientX, y: e.clientY };
+      const r = el.getBoundingClientRect();
+      return { x: r.left + 8, y: r.bottom - 4 };
+    };
+    if (head) {
+      e.preventDefault();
+      const p = at(head);
+      this.laneContextMenu(head.dataset.laneHead!, p.x, p.y);
+    } else if (card && id) {
+      e.preventDefault();
+      const p = at(card);
+      this.cardContextMenu(id, p.x, p.y, this.host);
+    } else if (byKey && this.sel?.kind === 'beat') {
+      // The menu key with a card selected (the board has the focus): that card's menu.
+      const el = view.querySelector<HTMLElement>(`[data-beat="${CSS.escape(this.sel.id)}"], .ab-card[data-id="${CSS.escape(this.sel.id)}"]`);
+      if (!el) return;
+      e.preventDefault();
+      const p = at(el);
+      this.cardContextMenu(this.sel.id, p.x, p.y, this.host);
+    }
+  }
+
+  /**
+   * The second press on the same thing within the system's double-click time (≈ 500 ms) and 8 px: a
+   * double click / tap. Counted by the board, since its views redraw after the first press.
+   */
+  private isDoublePress(e: MouseEvent, what: string): boolean {
+    const now = e.timeStamp || performance.now();
+    const last = this.lastPress;
+    const double = !!last && last.what === what && now - last.t < 500 && Math.hypot(e.clientX - last.x, e.clientY - last.y) <= 8;
+    this.lastPress = double ? null : { what, t: now, x: e.clientX, y: e.clientY };
+    return double;
+  }
+
+  /** A lane one place up (-1) or down (1) – the inspector and the lane's menu (#195). */
+  private moveLane(id: string, dir: -1 | 1) {
+    const j = this.data.lanes.findIndex((x) => x.id === id);
+    if (this.readOnly || j < 0 || j + dir < 0 || j + dir >= this.data.lanes.length) return;
+    this.record();
+    this.data.lanes.splice(j + dir, 0, ...this.data.lanes.splice(j, 1));
+    this.changed();
+    this.phLive.textContent = `Linka ${this.lane(id)?.name || 'Linka'}: ${j + dir + 1}. z ${this.data.lanes.length}`;
+  }
+
+  /** Deletes a lane; its cards go to `moveTo`, or with it (null). */
+  private dropLane(id: string, moveTo: string | null) {
+    // The target may be gone meanwhile (a collaborator): its cards never go to a lane that isn't there.
+    if (this.readOnly || this.data.lanes.length <= 1 || !this.lane(id) || (moveTo && (moveTo === id || !this.lane(moveTo)))) return;
+    this.record();
+    removeLane(this.data, id, moveTo);
+    // A filter for this lane goes with it (syncLaneFilter, on the redraw).
+    this.sel = null;
+    this.changed();
+  }
+
+  /** Where the cards of a deleted lane go (a menu); null = the lane is empty (deleted without asking). */
+  private laneDeleteItems(id: string): MenuItem[] | null {
+    const count = this.data.beats.filter((b) => b.laneId === id).length;
+    if (!count) return null;
+    return [
+      ...this.data.lanes
+        .filter((x) => x.id !== id)
+        .map((o): MenuItem => ({ label: `Přesunout beaty do „${o.name || 'Linka'}“ a smazat`, action: () => this.dropLane(id, o.id) })),
+      { separator: true, label: '' },
+      { label: `Smazat linku i s ${count} beaty`, danger: true, action: () => this.dropLane(id, null) },
+    ];
+  }
+
+  /** The menu of a lane's name on the timeline (right click, the menu key; #195). */
+  private laneContextMenu(id: string, x: number, y: number) {
+    const l = this.lane(id);
+    if (!l) return;
+    const ro = this.readOnly;
+    const i = this.data.lanes.indexOf(l);
+    const del = this.laneDeleteItems(id);
+    const items: MenuItem[] = [
+      {
+        label: 'Upravit linku',
+        hint: 'Enter',
+        action: () => {
+          this.select({ kind: 'lane', id });
+          this.focusInspector();
+        },
+      },
+      { label: 'Nová kartička v lince', disabled: ro, action: () => this.addBeatIn(id) },
+      this.laneFilter === id
+        ? { label: 'Zobrazit všechny linky', action: () => this.setLaneFilter('') }
+        : { label: 'Zobrazit jen tuto linku', action: () => this.setLaneFilter(id) },
+      { separator: true, label: '' },
+      { label: 'Posunout výš', disabled: ro || i === 0, action: () => this.moveLane(id, -1) },
+      { label: 'Posunout níž', disabled: ro || i === this.data.lanes.length - 1, action: () => this.moveLane(id, 1) },
+      { separator: true, label: '' },
+      del
+        ? { label: 'Smazat linku', danger: true, disabled: ro || this.data.lanes.length <= 1, submenu: del }
+        : { label: 'Smazat linku', danger: true, disabled: ro || this.data.lanes.length <= 1, action: () => this.dropLane(id, null) },
+    ];
+    // The lane's name is redrawn by most of the items: the board keeps the focus then (never the page).
+    showContextMenu(x, y, items, { label: `Linka ${l.name || 'Linka'}`, fallbackFocus: this.host });
+  }
+
+  /** The menu of a card on the timeline and in the acts (right click, the menu key; #195). */
+  private cardContextMenu(id: string, x: number, y: number, fallback: HTMLElement) {
+    const b = this.beat(id);
+    if (!b) return;
+    const sel = this.selectedBeats();
+    if (!sel.has(id)) this.select({ kind: 'beat', id }, false);
+    const ids = sel.has(id) ? [...sel] : [id];
+    const items: MenuItem[] = [];
+    if (ids.length === 1) items.push({ label: 'Upravit v inspektoru', action: () => this.focusInspector() });
+    items.push(this.laneMenu(ids));
+    if (ids.length === 1 && b.sceneId && this.ctx.scenes.some((s) => s.id === b.sceneId)) {
+      items.push({ label: 'Otevřít scénu v editoru', action: () => this.ev.openScene(b.sceneId!) });
+    }
+    items.push({ separator: true, label: '' });
+    items.push({
+      label: ids.length > 1 ? `Smazat ${ids.length} kartiček` : 'Smazat kartičku',
+      hint: 'Delete',
+      danger: true,
+      disabled: this.readOnly,
+      action: () => void this.deleteBeatsAsk(ids),
+    });
+    showContextMenu(x, y, items, { label: b.title || 'Kartička', fallbackFocus: fallback });
+  }
+
+  /**
+   * Turns the lane filter to one lane ('' = all; the bar's select, the lane's menu, the canvas). A selected
+   * card or lane it hides is deselected – keys, „+ Beat“ and the inspector never act on what isn't shown.
+   */
+  private setLaneFilter(id: string) {
+    if (id && !this.lane(id)) id = '';
+    this.laneFilter = id;
+    if (id) {
+      const hidden = (b: string) => this.beat(b)?.laneId !== id;
+      for (const b of [...this.multi]) if (hidden(b)) this.multi.delete(b);
+      if ((this.sel?.kind === 'beat' && hidden(this.sel.id)) || (this.sel?.kind === 'lane' && this.sel.id !== id)) {
+        const rest = [...this.multi].pop();
+        this.sel = rest ? { kind: 'beat', id: rest } : null;
+      }
+    }
+    this.render();
+    this.phLive.textContent = id ? `Zobrazena jen linka ${this.lane(id)?.name || 'Linka'}.` : 'Zobrazeny všechny linky.';
+  }
+
+  /** The filter's options follow the lanes (added, renamed, deleted – also by a collaborator or Zpět). */
+  private syncLaneFilter() {
+    // A filter for a lane that is gone shows everything (never an empty board without a reason).
+    if (this.laneFilter && !this.lane(this.laneFilter)) this.laneFilter = '';
+    const f = this.laneFilterEl;
+    if (!f) return;
+    const sig = JSON.stringify([this.laneFilter, this.data.lanes.map((l) => [l.id, l.name])]);
+    if (sig === this.laneFilterSig) return;
+    this.laneFilterSig = sig;
+    f.replaceChildren(new Option('Všechny linky', ''), ...this.data.lanes.map((l) => new Option(l.name || 'Linka', l.id, false, l.id === this.laneFilter)));
+    f.value = this.laneFilter;
+  }
+
+  /** „+ Linka“ (the bar, the timeline's last row): the new lane is shown – a filter is turned off. */
+  private addLaneUI() {
+    if (this.readOnly) return;
+    this.record();
+    const l = addLane(this.data);
+    if (this.laneFilter) this.laneFilter = '';
+    this.sel = { kind: 'lane', id: l.id };
+    this.changed();
+    this.focusInspector();
+  }
+
   private laneInspector(l: StoryLane, close: HTMLElement) {
     const ro = this.readOnly;
     const i = this.data.lanes.indexOf(l);
     const count = this.data.beats.filter((b) => b.laneId === l.id).length;
     // Written to the CURRENT lane with this id (collaborators' changes may replace the objects).
     const live = () => this.lane(l.id);
-    const at = () => this.data.lanes.findIndex((x) => x.id === l.id);
     const parts: HTMLElement[] = [close, h('h3', '', 'Dějová linka')];
     parts.push(
       this.field(
@@ -2951,42 +3199,20 @@ export class BeatBoard {
       const actions = h('div', 'bb-actions bb-ins-foot');
       const up = btn('btn small-btn', '▲ Výš');
       up.disabled = i === 0;
-      up.addEventListener('click', () => {
-        const j = at();
-        if (j <= 0) return;
-        this.record();
-        this.data.lanes.splice(j - 1, 0, ...this.data.lanes.splice(j, 1));
-        this.changed();
-      });
+      up.addEventListener('click', () => this.moveLane(l.id, -1));
       const down = btn('btn small-btn', '▼ Níž');
       down.disabled = i === this.data.lanes.length - 1;
-      down.addEventListener('click', () => {
-        const j = at();
-        if (j < 0 || j >= this.data.lanes.length - 1) return;
-        this.record();
-        this.data.lanes.splice(j + 1, 0, ...this.data.lanes.splice(j, 1));
-        this.changed();
-      });
+      down.addEventListener('click', () => this.moveLane(l.id, 1));
       actions.append(up, down);
       if (this.data.lanes.length > 1) {
         const del = btn('btn small-btn danger', 'Smazat linku');
         // With beats it asks where they go (a menu); an empty lane is deleted at once.
         if (count) menuButton(del);
         del.addEventListener('click', () => {
-          const others = this.data.lanes.filter((x) => x.id !== l.id);
-          const drop = (moveTo: string | null) => {
-            this.record();
-            removeLane(this.data, l.id, moveTo);
-            this.sel = null;
-            this.changed();
-          };
-          if (!count) return drop(null);
+          const items = this.laneDeleteItems(l.id);
+          if (!items) return this.dropLane(l.id, null);
           const r = del.getBoundingClientRect();
-          showContextMenu(r.left, r.bottom + 4, [
-            ...others.map((o): MenuItem => ({ label: `Přesunout beaty do „${o.name || 'Linka'}“ a smazat`, action: () => drop(o.id) })),
-            { separator: true, label: '' },
-            { label: `Smazat linku i s ${count} beaty`, danger: true, action: () => drop(null) },
-          ], { opener: del });
+          showContextMenu(r.left, r.bottom + 4, items, { opener: del });
         });
         actions.append(del);
       }
