@@ -1909,7 +1909,8 @@ export class BeatBoard {
         this.lockedAttempt();
         this.render();
       } else if (d?.moved) {
-        if (d.kind === 'move' && d.bands) followLanes(this.data, d.bands, new Map([[d.id, d.lane]]));
+        // The lock may come during the drag too (D-090): the canvas is not written then.
+        if (d.kind === 'move' && d.bands && !this.canvasLock && !this.readOnly) followLanes(this.data, d.bands, new Map([[d.id, d.lane]]));
         this.changed();
       }
       if (this.pendingExternal) this.refreshExternal();
@@ -3517,7 +3518,12 @@ export class BeatBoard {
     // The target may be gone meanwhile (a collaborator): its cards never go to a lane that isn't there.
     if (this.readOnly || this.data.lanes.length <= 1 || !this.lane(id) || (moveTo && (moveTo === id || !this.lane(moveTo)))) return;
     this.record();
+    // Its cards placed by hand on the canvas go with them into the target's band, as with a new line
+    // (D-102 (a)); never while the canvas is locked (D-090).
+    const before = moveTo && !this.canvasLock ? autoLayout(this.data).lanes : null;
+    const from = new Map(this.data.beats.filter((b) => b.laneId === id).map((b) => [b.id, id]));
     removeLane(this.data, id, moveTo);
+    if (before) followLanes(this.data, before, from);
     // A filter for this lane goes with it (syncLaneFilter, on the redraw).
     this.sel = null;
     this.changed();
