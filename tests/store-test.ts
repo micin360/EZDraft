@@ -6522,5 +6522,58 @@ eq('no network request was made', network, 0);
   }
 }
 
+// ==================================================================== G4 #229 – follow-ups
+{
+  // Without Web Locks: the project being opened (the user asked about leaving the open one) is never delivered meanwhile
+  const content = JSON.stringify(projectNamed('Nezamčený', 'Na Disku.'));
+  const uploadsN: string[] = [];
+  const ioN = {
+    version: async () => '1',
+    read: async () => content,
+    upload: async (_id: string, c: string) => (uploadsN.push(c), { version: '2' }),
+    open: async () => ({ file: { name: 'Nezamceny.aidraft.json', modifiedTime: new Date().toISOString(), version: '1' }, content, folderId: null }),
+  };
+  let shownN = newProject();
+  const qn = new ProjectStore({ project: () => shownN, changed() {}, setRev() {}, applyMerged(_s, m) { shownN = m; } }, ioN);
+  await putDoc({ key: 'base:drive:uT:dNL', content, version: '1' });
+  await syncQueue.enqueue('drive-save', 'dNL', JSON.stringify(projectNamed('Nezamčený', 'Na Disku. Neodesláno.')), true);
+  let during: unknown = 'not run';
+  const declined = await qn
+    .openDrive('dNL', 'Nezamceny', undefined, (c) => (shownN = JSON.parse(c) as Project), undefined, async () => {
+      during = await qn.deliverQueued(await syncQueue.pendingFor('drive-save', 'dNL')).then(() => 'delivered', (e: Error) => e.message);
+      return false;
+    })
+    .then(() => 'opened', (e) => (e as Error).constructor.name);
+  eq('G4 #229 no locks: not delivered while asked (busy), nothing uploaded, declined', [during, uploadsN.length, declined], ['Projekt se právě otevírá.', 0, 'Declined']);
+  const after = await qn.deliverQueued(await syncQueue.pendingFor('drive-save', 'dNL')).then(() => 'delivered', (e: Error) => e.message);
+  eq('G4 #229 no locks: delivered once no longer being opened', [after, uploadsN.length], ['delivered', 1]);
+  await syncQueue.discard('drive-save', 'dNL');
+  new ProjectStore({ project: () => open, changed() {}, setRev() {}, applyMerged(_s, m) { open = m; } }); // the default handler back
+
+  // Otevřít nedávné says why itself: the opener tells nothing, still throws (never twice, G4 #229)
+  await openA();
+  const nr = opened.length;
+  const quiet = await withFaults({}, () => opener.openPath('/Stažené/neni-tu.aidraft.json', false));
+  writeFile('/Stažené/poskozeny2.aidraft.json', '{"blocks": [');
+  const quiet2 = await withFaults({}, () => opener.openPath('/Stažené/poskozeny2.aidraft.json', false));
+  eq('G4 #229 openPath without reporting: missing and damaged – thrown, nothing told, A kept', [quiet instanceof Error, quiet2 !== null, opened.length - nr, where()], [true, true, 0, 'Alfa.aidraft.json']);
+  // Save as: `before` (leaving a colleague's session) runs only once the folder is chosen, before the copy is made
+  await openA();
+  const realPick = store.pickFolder.bind(store);
+  const log: string[] = [];
+  store.pickFolder = async () => (log.push('pick'), null);
+  const cancelled = await store.saveAsLocal(undefined, async () => void log.push('before'));
+  eq('G4 #229 Save as cancelled in the folder dialog: `before` never run', [cancelled, log], [false, ['pick']]);
+  store.pickFolder = async () => (log.push('pick'), ROOT);
+  open = { ...open, share: { pid: 'kolegaPid', owner: 'kolega' } } as Project;
+  const ok = await store.saveAsLocal(undefined, async () => {
+    log.push('before');
+    delete open.share;
+  });
+  store.pickFolder = realPick;
+  const copy = [...files.entries()].find(([k]) => k.includes('Alfa (') || (k !== pathOf('Alfa') && k.endsWith('/Alfa.aidraft.json') && k.startsWith(ROOT)));
+  eq('G4 #229 Save as: `before` after the folder, the copy without the sharing', [ok, log, !!copy, copy ? copy[1].includes('kolegaPid') : null], [true, ['pick', 'pick', 'before'], true, false]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

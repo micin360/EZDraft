@@ -22,7 +22,7 @@ const { db, putDoc } = await import('../src/local/db');
 const { NotReady, SyncQueue } = await import('../src/local/syncqueue');
 const { lockName, ProjectLocks } = await import('../src/local/projectlock');
 const { ProjectStore } = await import('../src/store');
-const { DriveGone } = await import('../src/cloud/drive');
+const { DriveGone, DriveTooLarge } = await import('../src/cloud/drive');
 const { BackupWriter, detachedMessage, OpenAttempts, ProjectOpener } = await import('../src/opening');
 const { LEGACY_KEY, TOLD_KEY, WindowBackups, slotKey, WINDOW_HINT } = await import('../src/local/backup');
 type DriveIO = import('../src/store').DriveIO;
@@ -38,7 +38,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ------------------------------------------------------------------ fake Drive
-type DFile = { content: string; version: number; uploads: string[]; gone?: boolean };
+type DFile = { content: string; version: number; uploads: string[]; gone?: boolean; tooLarge?: boolean };
 const drive = new Map<string, DFile>();
 let driveOffline = false;
 /** Opening a Drive file waits for it (test-only: a request that hangs). */
@@ -61,6 +61,7 @@ const io: DriveIO = {
     if (driveOffline) throw new Error('offline');
     const f = drive.get(id)!;
     if (f.gone) throw new DriveGone();
+    if (f.tooLarge) throw new DriveTooLarge();
     return { file: { name: `${id}.aidraft.json`, modifiedTime: new Date().toISOString(), version: String(f.version) }, content: f.content, folderId: null };
   },
 };
@@ -1429,6 +1430,54 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await A.opener.openDrive({ id: 'dQ2', name: 'dQ2.aidraft.json' });
   eq('#229 read-only, opened: asked after the download, R2 shown read-only, R1 free', [seen, A.store.locKey, A.store.lockState !== 'own', texts(A.w.shown), hub.holder(lockName.edit('drive:dQ1'))], [before + 1, 'drive:dQ2', true, ['Q2 obsah'], undefined]);
   A.w.beforeSwitchHook = null;
+  await db.sync_queue.clear();
+}
+
+// ==================================================================== G4 #229 – messages about the project to open only once the user decided
+{
+  const { onOlderVersionSaved } = await import('../src/store');
+  const told: string[] = [];
+  const off = onOlderVersionSaved((loc) => void told.push(loc));
+  const alerts: string[] = [];
+  const g = globalThis as unknown as { alert?: (m: string) => void };
+  const realAlert = g.alert;
+  g.alert = (m: string) => void alerts.push(m);
+  const stamped = (text: string, version: number, lv?: number) => {
+    const p = proj('Starší', text);
+    p.rev = { updatedAt: version, version, ...(lv ? { lv } : {}) } as Project['rev'];
+    return JSON.stringify(p);
+  };
+  const A = win('N229');
+  onDrive('dN1', proj('N1', 'N1 obsah'));
+  onDrive('dN2', stamped('N2 známé', 1, 2));
+  onDrive('dN3', proj('N3', 'N3 obsah'));
+  // Known on this device first (base, device copy)
+  await A.opener.openDrive({ id: 'dN2', name: 'dN2.aidraft.json' });
+  await A.opener.openDrive({ id: 'dN3', name: 'dN3.aidraft.json' });
+  await A.opener.openDrive({ id: 'dN1', name: 'dN1.aidraft.json' });
+  // #127: an older app saved N2 meanwhile; N3 grew above 200 MB on Drive
+  drive.get('dN2')!.content = stamped('N2 ze starší verze', 2);
+  drive.get('dN2')!.version++;
+  drive.get('dN3')!.tooLarge = true;
+  let atAsk: { told: number; alerts: number } | null = null;
+  A.w.beforeSwitchHook = async () => {
+    await wait(5);
+    atAsk = { told: told.length, alerts: alerts.filter((m) => m.includes('200 MB')).length };
+  };
+  A.w.switchOk = false;
+  await A.opener.openDrive({ id: 'dN2', name: 'dN2.aidraft.json' });
+  await wait(5);
+  eq('G4 #229 #127 not told while asked; told once cancelled (the base may be replaced already)', [atAsk, told], [{ told: 0, alerts: 0 }, ['drive:dN2']]);
+  await A.opener.openDrive({ id: 'dN3', name: 'dN3.aidraft.json' });
+  await wait(5);
+  eq('G4 #229 too large: nothing said while asked nor once cancelled (the copy never opened)', [atAsk, alerts.filter((m) => m.includes('200 MB')).length, A.store.locKey], [{ told: 1, alerts: 0 }, 0, 'drive:dN1']);
+  A.w.switchOk = true;
+  await A.opener.openDrive({ id: 'dN3', name: 'dN3.aidraft.json' });
+  await wait(5);
+  eq('G4 #229 too large: said once the copy is opened (after leaving)', [atAsk!.alerts, alerts.filter((m) => m.includes('200 MB')).length, A.store.locKey], [0, 1, 'drive:dN3']);
+  A.w.beforeSwitchHook = null;
+  g.alert = realAlert;
+  off();
   await db.sync_queue.clear();
 }
 

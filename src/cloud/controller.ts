@@ -725,6 +725,17 @@ export class CloudController {
     }
   }
 
+  /**
+   * Leaves the session before another project is opened (#229): a colleague's project stays the one to
+   * join again (`reconnect`) until another project is loaded (`noteLoaded` forgets it) – an opening that
+   * fails or is cancelled after leaving never leaves a guest bound to nothing with the sharing kept.
+   */
+  async leaveForSwitch() {
+    const pid = this.isGuest ? (this.info?.pid ?? null) : null;
+    await this.leave();
+    if (pid) this.pendingShared = pid;
+  }
+
   async leave() {
     this.openSeq++; // any opening still waiting is stale now (D-033)
     const s = this.session;

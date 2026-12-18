@@ -3306,5 +3306,21 @@ for (const role of ['owner', 'editor'] as const) {
   await s.stop();
 }
 
+// G4 #229: leaving a colleague's project before another one is opened – joined again (reconnect) until another
+// project is loaded; an owner's or a local room's session leaves nothing to join (its own sharing reconnects).
+{
+  await open('editor', project());
+  priv.info = { pid: 'PGUEST229', title: 'Kolegův', role: 'editor', link: 'edit', local: false, ownerName: 'Kolega' };
+  ctrl.pendingShared = null;
+  await ctrl.leaveForSwitch();
+  eq('G4 #229 guest left for another project: its project is the one to join again', [ctrl.pendingShared, ctrl.active], ['PGUEST229', false]);
+  ctrl.noteLoaded(project());
+  eq('G4 #229 … forgotten once another project is loaded', ctrl.pendingShared, null);
+  await open('editor', project());
+  priv.info = { pid: 'POWN229', title: 'Můj', role: 'owner', link: 'edit', local: false, ownerName: '' };
+  await ctrl.leaveForSwitch();
+  eq('G4 #229 owner left: nothing pending (own sharing reconnects from the project)', ctrl.pendingShared, null);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

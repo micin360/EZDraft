@@ -1363,7 +1363,8 @@ const hub = new ProjectsHub({
   openFile: () => cmdOpen(),
   openLocal: async (p) => {
     const { join } = await import('@tauri-apps/api/path');
-    await openFromPath(await join(p.dir, p.file));
+    // Reported by the opener already; the Hub doesn't wait for it (never an unhandled rejection, G4 #229).
+    await openFromPath(await join(p.dir, p.file)).catch(() => undefined);
   },
   openDrive: (f) => openFromDrive(f),
   openShared: async (pid) => {
@@ -1374,7 +1375,8 @@ const hub = new ProjectsHub({
   trashDrive: (f) => trashDrive(f),
   openRecent: async (r) => {
     try {
-      await openFromPath(r.path);
+      // Told here only (why: gone, no access…) – never twice (G4 #229).
+      await opener.openPath(r.path, false);
     } catch (e) {
       // Only a file that is gone leaves the list – never one that only lacks access, nor because another
       // file picked in the access dialog failed to open (#115, G4 Z2).
@@ -1938,7 +1940,8 @@ async function beforeSwitch(): Promise<boolean> {
   }
   // Saved (also after leaving the live session, #33); the last changes could not be saved (e.g. device
   // storage full): asked, as when closing the app.
-  return saveAndLeave({ store, leave: () => cloud.leave(), reconnect: () => void cloud.reconnect(), ask });
+  // A colleague's project left (G4 #229): joined again when the opening fails or is cancelled after leaving.
+  return saveAndLeave({ store, leave: () => cloud.leaveForSwitch(), reconnect: () => void cloud.reconnect(), ask });
 }
 
 /** After a project was loaded from somewhere. */
@@ -2257,17 +2260,23 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     return void notify(cloud.user ? 'Povolte přístup ke Google Disku (účet vpravo nahoře).' : 'Pro ukládání na Google Disk se přihlaste účtem Google (vpravo nahoře).');
   }
   try {
-    if (cloud.isGuest) {
-      // Own copy of a colleague's shared project: leave the session, continue with the copy.
-      await cloud.leave();
-      delete state.project.share;
-    } else if (store.pending) await store.saveCurrent(); // the current content into the original file (#118)
+    // Own copy of a colleague's shared project: the session left and its sharing dropped only once the
+    // folder is chosen (cancelling keeps the colleague's project live, G4 #229) – before the copy is made
+    // (it never carries the sharing, security N6).
+    const guest = cloud.isGuest;
+    const leaveGuest = guest
+      ? async () => {
+          await cloud.leave();
+          delete state.project.share;
+        }
+      : undefined;
+    if (!guest && store.pending) await store.saveCurrent(); // the current content into the original file (#118)
     // A newer app's version (#128): the copy has only what this version can read – said before it is made.
     if (store.newer === 'opened' && !(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
     // Another project opened while saving as: it is never bound to this copy (F8).
     const still = attempts.stillFn();
     const fromKey = versionProj();
-    const ok = target === 'drive' ? await store.saveAsDrive(still) : await store.saveAsLocal(still);
+    const ok = target === 'drive' ? await store.saveAsDrive(still, leaveGuest) : await store.saveAsLocal(still, leaveGuest);
     if (ok && still()) {
       setDirty(false);
       scheduleAutosave();
