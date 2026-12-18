@@ -100,18 +100,20 @@ eq('… and back', beat(P.id).laneId, 'lane1');
   const { autoLayout } = await import('../src/canvas');
   const bands = autoLayout(board['data']).lanes;
   const b1 = bands.find((l: { id: string }) => l.id === 'lane1')!;
+  // After undo the data object is a fresh one, so the section is looked up anew each time.
+  const pos = (): Record<string, { x: number; y: number }> => (board['data'].canvas.pos ??= {});
   board['record']();
-  board['data'].canvas.pos[P.id] = { x: 70, y: b1.at + 30 }; // placed by hand (its own step)
+  pos()[P.id] = { x: 70, y: b1.at + 30 }; // placed by hand (its own step)
   board['changed']();
   await settle();
   el(P.id).focus();
   await go('ArrowDown', { altKey: true });
   const b2 = autoLayout(board['data']).lanes.find((l: { id: string }) => l.id === 'lane2')!;
-  eq('Alt+↓: a card placed by hand on the canvas moves into the new line’s band (x kept)', board['data'].canvas.pos[P.id], { x: 70, y: b2.at + 30 });
+  eq('Alt+↓: a card placed by hand on the canvas moves into the new line’s band (x kept)', pos()[P.id], { x: 70, y: b2.at + 30 });
   board['undo']();
   await settle();
-  eq('… one undo step takes back the line and the place', [beat(P.id).laneId, board['data'].canvas.pos[P.id]], ['lane1', { x: 70, y: b1.at + 30 }]);
-  delete board['data'].canvas.pos[P.id];
+  eq('… one undo step takes back the line and the place', [beat(P.id).laneId, pos()[P.id]], ['lane1', { x: 70, y: b1.at + 30 }]);
+  delete pos()[P.id];
   el(P.id).focus();
 }
 eq('Alt+← back in time', [await go('ArrowLeft', { altKey: true }), beat(P.id).start], [true, 7]);
