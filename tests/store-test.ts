@@ -6457,5 +6457,70 @@ eq('no network request was made', network, 0);
   h.saveConflictCopy = undefined;
 }
 
+// ==================================================================== #229 – a live session never left for a file that won't open
+{
+  const oh = opener as unknown as { h: { beforeSwitch: () => Promise<boolean> } };
+  const bs0 = oh.h.beforeSwitch;
+  let switches = 0;
+  let readsAtSwitch = -1;
+  oh.h.beforeSwitch = async () => (switches++, (readsAtSwitch = textReads), true);
+  try {
+    // A missing file (e.g. a recent file moved away): reported, A never left, still bound to A
+    await openA();
+    switches = 0;
+    const n0 = opened.length;
+    const gone = await openFromPath('/Stažené/neni-tu.aidraft.json');
+    eq('#229 missing file: reported and rethrown, A never left (no switch), still bound to A', [gone instanceof Error, switches, where(), opened.length - n0], [true, 0, 'Alfa.aidraft.json', 1]);
+    // A damaged project file: the same
+    writeFile('/Stažené/poskozeny.aidraft.json', '{"blocks": [');
+    switches = 0;
+    const n1 = opened.length;
+    const bad = await openFromPath('/Stažené/poskozeny.aidraft.json');
+    eq('#229 damaged project file: A never left, still bound to A, shown unchanged, told once', [bad !== null, switches, where(), open.meta.title, opened.length - n1], [true, 0, 'Alfa.aidraft.json', 'Alfa', 1]);
+    // A damaged Final Draft file to import: the same
+    writeFile('/Stažené/zly.fdx', '<!DOCTYPE x><FinalDraft/>');
+    const n2 = opened.length;
+    const badFdx = await openFromPath('/Stažené/zly.fdx');
+    eq('#229 damaged .fdx: A never left, still bound to A, told once', [badFdx !== null, switches, where(), opened.length - n2], [true, 0, 'Alfa.aidraft.json', 1]);
+    await userEdits('Po nepovedeném otevření.');
+    eq('#229 … the next edit goes into A', files.get(pathOf('Alfa'))!.includes('Po nepovedeném otevření.'), true);
+    // A good file: read (checked) first, left, then read again (what leaving saved is what is opened)
+    writeFile(pathOf('Beta'), JSON.stringify(projectNamed('Beta', 'Projekt Beta.')));
+    switches = 0;
+    textReads = 0;
+    const ok = await openFromPath(pathOf('Beta'));
+    eq('#229 good file: checked before leaving (read once before the switch), then opened', [ok, switches, readsAtSwitch, where(), open.meta.title], [null, 1, 1, 'Beta.aidraft.json', 'Beta']);
+    // The file open now opened again: what leaving saved into it is what is shown (read after the switch)
+    await openA();
+    oh.h.beforeSwitch = async () => {
+      switches++;
+      await userEdits('Uloženo při odchodu.');
+      return true;
+    };
+    switches = 0;
+    await openFromPath(pathOf('Alfa'));
+    eq('#229 the open file again: the content saved on leaving is opened', [switches, open.blocks.some((b) => b.text === 'Uloženo při odchodu.')], [1, true]);
+    // The open file damaged on the disk meanwhile: left first all the same (leaving decides about it, #27) – never refused unread
+    await openA();
+    oh.h.beforeSwitch = async () => (switches++, true);
+    switches = 0;
+    writeFile(pathOf('Alfa'), '{"blocks": [');
+    await openFromPath(pathOf('Alfa'));
+    eq('#229 the open file damaged on disk: left first (not checked by reading it first)', switches, 1);
+    // Soubor → Otevřít in the browser: cancelled or unreadable – never left
+    oh.h.beforeSwitch = async () => (switches++, true);
+    switches = 0;
+    await openA();
+    switches = 0;
+    const n3 = opened.length;
+    await opener.openChosen(async () => null);
+    const n4 = opened.length;
+    const bc = await opener.openChosen(async () => ({ path: null, name: 'zly.json', content: '{nope' })).then(() => null, (e) => e);
+    eq('#229 browser: cancelled (nothing said) and unreadable (told once) – no switch, A bound and shown', [switches, n4 - n3, opened.length - n4, bc !== null, where(), open.meta.title], [0, 0, 1, true, 'Alfa.aidraft.json', 'Alfa']);
+  } finally {
+    oh.h.beforeSwitch = bs0;
+  }
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
