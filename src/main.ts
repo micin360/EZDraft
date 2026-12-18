@@ -1350,8 +1350,10 @@ const hub = new ProjectsHub({
   },
   openSettings: () => openSettings(),
   continueCurrent: () => {
-    // The project open now is the choice: an opening still running ends without loading (F8).
+    // The project open now is the choice: an opening still running ends without loading (F8) – its live
+    // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
+    if (!store.readOnly) void cloud.reconnect();
     hub.hide();
     showView(state.view);
     if (state.view === 'editor') editor.focusStart();
@@ -1393,9 +1395,10 @@ const hub = new ProjectsHub({
   downloadBackup: (id) => downloadBackup(id),
   discardBackup: (id, at) => backups.discard(id, at),
   openRescued: async (pid) => {
-    if (!(await beforeSwitch())) return null;
+    // Read before the open project (and its live session) is left (#229): nothing changes when it can't be.
     const r = await cloud.rescuedProject(pid);
     if (!r) return 'Zachráněnou verzi se nepodařilo načíst.';
+    if (!(await beforeSwitch())) return null;
     keepUnsaved(r.project, r.title, false);
     return null;
   },
@@ -1743,6 +1746,10 @@ const opener: ProjectOpener = new ProjectOpener({
   load: (p) => loadProject(p),
   afterOpen: () => afterOpen(),
   beforeSwitch: () => beforeSwitch(),
+  // An opening that left the live session and then failed or was overtaken (#229): joined again.
+  rejoin: () => {
+    if (!store.readOnly) void cloud.reconnect();
+  },
   setDirty: (d) => setDirty(d),
   setPendingShared: (pid) => {
     cloud.pendingShared = pid;

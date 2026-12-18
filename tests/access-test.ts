@@ -121,7 +121,7 @@ function fakeIO(allowed: Set<string>, script: Script, grantOnPick = true) {
 }
 
 // ---------------------------------------------------------------- opening without access
-function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 'cancel' }, gate = true) {
+function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 'cancel' }, gate = true, peekFails = false) {
   const log: string[] = [];
   let loc: unknown = { kind: 'memory' };
   const store = {
@@ -130,9 +130,17 @@ function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 
     get locKey() {
       return 'x';
     },
+    get loc() {
+      return loc;
+    },
     set: (l: unknown) => {
       loc = l;
       log.push(`bound:${(l as { kind: string }).kind}`);
+    },
+    peekLocal: async (p: string) => {
+      log.push(`peek:${p}`);
+      if (peekFails) throw 'forbidden path: ' + p;
+      return JSON.stringify(newProject());
     },
     openLocal: async (p: string) => {
       log.push(`read:${p}`);
@@ -172,7 +180,10 @@ function opener(a: { kind: 'same' } | { kind: 'other'; path: string } | { kind: 
 {
   const { o, log } = opener({ kind: 'other', path: 'E:/Q.aidraft.json' });
   await o.openPath('D:/S/P/P.aidraft.json').catch(() => undefined);
-  eq('openPath, another file picked: that one is opened (never the original)', log.slice(0, 3), ['ask:D:/S/P/P.aidraft.json', 'beforeSwitch', 'read:E:/Q.aidraft.json']);
+  const r = opener({ kind: 'same' }, true, true);
+  const err = await r.o.openPath('D:/S/P/P.aidraft.json').then(() => null, (e) => e);
+  eq('#229 openPath, no access found when reading it: never left, told once, rethrown', [r.log, err !== null], [['ask:D:/S/P/P.aidraft.json', 'peek:D:/S/P/P.aidraft.json', 'notify:Soubor se nepodařilo otevřít.'], true]);
+  eq('openPath, another file picked: that one is opened (never the original)', log.slice(0, 4), ['ask:D:/S/P/P.aidraft.json', 'peek:E:/Q.aidraft.json', 'beforeSwitch', 'read:E:/Q.aidraft.json']);
 }
 
 const backup = (pending: boolean) => {
