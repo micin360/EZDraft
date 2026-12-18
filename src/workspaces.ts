@@ -6,6 +6,8 @@
  * Keep to ES2021 here (the app build target): no `.at()`, no `Object.hasOwn`.
  */
 
+import { shortcutLetter } from './keys';
+
 export type WorkspaceId = 'editor' | 'board' | 'beats' | 'bible' | 'schedule' | 'budget' | 'export';
 export type View = WorkspaceId;
 
@@ -169,6 +171,8 @@ export function barVisible(bar: Bar, l: Layout): boolean {
 /** KeyboardEvent satisfies this; tests pass plain objects. */
 export interface KeyLike {
   readonly code: string;
+  /** The typed key (letters of shortcuts go by it, `shortcutLetter`); tests may leave it out. */
+  readonly key?: string;
   readonly altKey: boolean;
   readonly ctrlKey: boolean;
   readonly metaKey: boolean;
@@ -225,8 +229,9 @@ export function undoKey(e: KeyLike, ctx: KeyContext, l: Layout): 'undo' | 'redo'
   if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing) return null;
   if (e.getModifierState && e.getModifierState('AltGraph')) return null;
   if (ctx.inField || ctx.hubOpen || ctx.modalOpen) return null;
-  if (e.code === 'KeyZ') return e.shiftKey ? 'redo' : 'undo';
-  if (e.code === 'KeyY' && !e.shiftKey) return 'redo';
+  const letter = shortcutLetter(e); // the key labelled Z, also on a Czech QWERTZ keyboard (D-134)
+  if (letter === 'z') return e.shiftKey ? 'redo' : 'undo';
+  if (letter === 'y' && !e.shiftKey) return 'redo';
   return null;
 }
 

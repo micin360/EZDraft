@@ -7,6 +7,7 @@
  * behaviour is identical in WebView2 (Windows), WKWebView (macOS) and on iPadOS with either a
  * hardware or a software keyboard.
  */
+import { shortcutLetter } from './keys';
 import { Block, ElementType, ELEMENT_ORDER, emptyMeta, uid } from './types';
 import { SuggestPopup, suggestions } from './autocomplete';
 import { parseFountain, toFountain } from './fountain';
@@ -810,13 +811,15 @@ export class ScriptEditor {
       this.setTypeAtCaret(ELEMENT_ORDER[Number(digit[1]) - 1]);
       return;
     }
-    if (mod && e.code === 'KeyZ') {
+    // Z / Y by the letter the layout types (#195: Czech QWERTZ swaps them), D-134.
+    const letter = shortcutLetter(e);
+    if (mod && letter === 'z') {
       e.preventDefault();
       if (e.shiftKey) this.redo();
       else this.undo();
       return;
     }
-    if (mod && e.code === 'KeyY') {
+    if (mod && letter === 'y') {
       e.preventDefault();
       this.redo();
       return;
