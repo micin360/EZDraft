@@ -1481,6 +1481,32 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   await db.sync_queue.clear();
 }
 
+// G4 #234: Uložit jako of a colleague's project – left only while that session is still open and Save as still the latest
+{
+  const { guestSaveAsStep } = await import('../src/opening');
+  const mk = (pid: string | null) => {
+    const log: string[] = [];
+    let cur = pid;
+    let fresh = true;
+    const step = guestSaveAsStep({ guestPid: () => cur, still: () => fresh, leave: async () => void log.push('leave'), dropShare: () => void log.push('drop') });
+    return { step, log, set: (p: string | null) => (cur = p), stale: () => (fresh = false) };
+  };
+  eq('G4 #234 not a guest: no step', mk(null).step, undefined);
+  const a = mk('P1');
+  await a.step!();
+  eq('G4 #234 guest: left, then the sharing dropped', a.log, ['leave', 'drop']);
+  const b = mk('P1');
+  b.set('P2');
+  const eb = await b.step!().then(() => null, (e) => (e as Error).constructor.name);
+  const c = mk('P1');
+  c.set(null);
+  const ec = await c.step!().then(() => null, (e) => (e as Error).constructor.name);
+  const d = mk('P1');
+  d.stale();
+  const ed = await d.step!().then(() => null, (e) => (e as Error).constructor.name);
+  eq('G4 #234 another session / none / another project opened meanwhile: nothing left or dropped (quiet)', [eb, ec, ed, b.log, c.log, d.log], ['StaleOpen', 'StaleOpen', 'StaleOpen', [], [], []]);
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

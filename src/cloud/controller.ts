@@ -372,6 +372,9 @@ export class CloudController {
    */
   private setUser(u: CloudUser | null) {
     const changed = (u?.uid ?? null) !== (this.user?.uid ?? null);
+    // A colleague's project to join again belongs to the account that left it (G4 #234) – never joined
+    // under another one. (Known before sign-in, after a restart, it is kept: nobody was signed in before.)
+    if (changed && this.user) this.pendingShared = null;
     this.user = u;
     setCurrentAccount(u?.uid ?? null);
     if (changed) syncQueue.accountChanged();

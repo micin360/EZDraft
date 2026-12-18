@@ -3320,6 +3320,19 @@ for (const role of ['owner', 'editor'] as const) {
   priv.info = { pid: 'POWN229', title: 'Můj', role: 'owner', link: 'edit', local: false, ownerName: '' };
   await ctrl.leaveForSwitch();
   eq('G4 #229 owner left: nothing pending (own sharing reconnects from the project)', ctrl.pendingShared, null);
+  // G4 #234: another account signed in – a colleague's project left by the previous one is never joined under it;
+  // known before anyone signed in (after a restart) – kept for the first sign-in.
+  const cu = ctrl as unknown as { user: unknown; setUser(u: unknown): void };
+  const u0 = cu.user;
+  ctrl.pendingShared = 'PGUEST234';
+  cu.setUser({ uid: 'jinyUcet234', name: 'Jiný', email: '', photo: null });
+  eq('G4 #234 account changed: the project to join again forgotten', ctrl.pendingShared, null);
+  cu.setUser(null);
+  ctrl.pendingShared = 'PRESTART234';
+  cu.setUser({ uid: 'prvni234', name: 'První', email: '', photo: null });
+  eq('G4 #234 first sign-in (nobody before): kept', ctrl.pendingShared, 'PRESTART234');
+  ctrl.pendingShared = null;
+  cu.setUser(u0);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

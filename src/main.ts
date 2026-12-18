@@ -65,7 +65,7 @@ import { syncQueue } from './local/syncqueue';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
 import { describe as describeBackup, KV, SessionKV, WindowBackups } from './local/backup';
-import { BackupWriter, detachedMessage, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
+import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { promptText } from './promptdialog';
@@ -2263,18 +2263,17 @@ async function cmdSaveAs(target: 'local' | 'drive') {
     // Own copy of a colleague's shared project: the session left and its sharing dropped only once the
     // folder is chosen (cancelling keeps the colleague's project live, G4 #229) – before the copy is made
     // (it never carries the sharing, security N6).
-    const guest = cloud.isGuest;
-    const leaveGuest = guest
-      ? async () => {
-          await cloud.leave();
-          delete state.project.share;
-        }
-      : undefined;
-    if (!guest && store.pending) await store.saveCurrent(); // the current content into the original file (#118)
-    // A newer app's version (#128): the copy has only what this version can read – said before it is made.
-    if (store.newer === 'opened' && !(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
     // Another project opened while saving as: it is never bound to this copy (F8).
     const still = attempts.stillFn();
+    const leaveGuest = guestSaveAsStep({
+      guestPid: () => (cloud.isGuest ? (cloud.info?.pid ?? null) : null),
+      still,
+      leave: () => cloud.leave(),
+      dropShare: () => void delete state.project.share,
+    });
+    if (!leaveGuest && store.pending) await store.saveCurrent(); // the current content into the original file (#118)
+    // A newer app's version (#128): the copy has only what this version can read – said before it is made.
+    if (store.newer === 'opened' && !(await ask(newerCopyAsk(store.saveAsName), { ok: 'Uložit kopii', cancel: 'Zrušit' }))) return;
     const fromKey = versionProj();
     const ok = target === 'drive' ? await store.saveAsDrive(still, leaveGuest) : await store.saveAsLocal(still, leaveGuest);
     if (ok && still()) {
