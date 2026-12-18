@@ -1,5 +1,6 @@
 // Beat Board canvas – pure logic: automatic layout, viewport maths, lasso, snapping, commands.
 import {
+  followLanes,
   canvasTabIndex,
   storyPositions,
   edgeBottom,
@@ -45,7 +46,7 @@ import {
 } from '../src/canvas';
 import { Gestures, LONG_PRESS_MS, type GestureEnv, type Intent, type PointerKind, type PointerSample } from '../src/gesture';
 import { newBeat } from '../src/story';
-import { emptyBoard, BeatBoardData } from '../src/types';
+import { emptyBoard, BeatBoardData, hasOwn } from '../src/types';
 import { stableStringify } from '../src/cloud/engine';
 
 let fails = 0;
@@ -401,6 +402,30 @@ eq('empty state: no cards / all hidden by the lane filter / some shown', [emptyS
     const moved = on(g.pointerMove(s(1, 'touch', 30, 80, 260), env), 'touch');
     eq('a drag from a name: a pan, no lane', [moved.includes('select-lane'), moved.includes('tip'), on(g.pointerUp(s(1, 'touch', 60, 80, 260), env), 'touch').includes('select-lane')], [false, false, false]);
   }
+}
+
+// ------------------------------------------------------------------ followLanes (#195, D-102 (a))
+{
+  const b = emptyBoard();
+  const x = newBeat(b, 'lane1', 2, { title: 'X' });
+  const y = newBeat(b, 'lane1', 30, { title: 'Y' });
+  const z = newBeat(b, 'lane2', 3, { title: 'Z' });
+  const before = autoLayout(b).lanes;
+  const l1 = before.find((l) => l.id === 'lane1')!;
+  b.canvas.pos[x.id] = { x: 40, y: l1.at + 20 }; // by hand, inside its line's band
+  b.canvas.pos[y.id] = { x: 900, y: -500 }; // by hand, freely (above every band)
+  x.laneId = 'lane3';
+  y.laneId = 'lane3';
+  const n = followLanes(b, before, new Map([[x.id, 'lane1'], [y.id, 'lane1'], [z.id, 'lane2']]));
+  const l3 = autoLayout(b).lanes.find((l) => l.id === 'lane3')!;
+  eq('followLanes: a card placed inside its old band goes to the new one, same distance from its top, x kept', [n, b.canvas.pos[x.id]], [1, { x: 40, y: l3.at + 20 }]);
+  eq('… one placed freely stays, an automatic one (no stored place) gets none, an unchanged line is left', [b.canvas.pos[y.id], hasOwn(b.canvas.pos, z.id)], [{ x: 900, y: -500 }, false]);
+  const none = emptyBoard();
+  const w = newBeat(none, 'lane1', 2, { title: 'W' });
+  (none.canvas as { pos?: unknown }).pos = undefined; // the section unknown (an older app's file, D-056)
+  const bands = autoLayout(none).lanes;
+  w.laneId = 'lane2';
+  eq('followLanes: an unknown section of positions stays unknown', [followLanes(none, bands, new Map([[w.id, 'lane1']])), none.canvas.pos], [0, undefined]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

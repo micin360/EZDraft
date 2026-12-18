@@ -64,6 +64,17 @@ await settle();
 eq('Tab onto the timeline selects its card', sel()?.id, P.id);
 eq('→ goes to the next card of the lane and selects it, the playhead follows (as the mouse)', [await go('ArrowRight'), focusedId(), sel()?.id, board['playhead']], [true, Q.id, Q.id, 10]);
 eq('… the card didn’t move, it is the only tab stop now', [beat(Q.id).start, stops()], [10, [Q.id]]);
+// No redraw on a step (G4): the same list and the same cards keep the focus; only the marks change.
+const listQ = el(Q.id).parentElement!;
+const cardQ = el(Q.id);
+const cardR = el(R.id);
+await go('ArrowRight');
+eq('→ keeps the view: the same list and card elements, the focus on the next one', [el(R.id) === cardR, el(Q.id) === cardQ, el(R.id).parentElement === listQ, focusedId()], [true, true, true, R.id]);
+eq('… the marks moved: R selected (class, aria-selected, the tab stop), Q not', [cardR.classList.contains('selected'), cardR.getAttribute('aria-selected'), cardQ.classList.contains('selected'), cardQ.getAttribute('aria-selected'), stops()], [true, 'true', false, 'false', [R.id]]);
+eq('… the inspector shows R, the playhead at its start, nothing said (the focus says it)', [host.querySelector<HTMLInputElement>('input.bb-title-input')?.value, board['playhead'], live()], ['Krize', 30, '']);
+await go('ArrowLeft');
+eq('… and back', [focusedId(), cardQ.getAttribute('aria-selected'), cardR.getAttribute('aria-selected')], [Q.id, 'true', 'false']);
+eq('the tooltip names the keys too (for the mouse; screen readers hear the description)', el(Q.id).title.endsWith('Šipky: další kartička · Alt+šipky: posun · Enter: upravit'), true);
 eq('↓ the nearest card in time of the lane below', [await go('ArrowDown'), focusedId()], [true, S.id]);
 await go('ArrowDown');
 eq('↓ past a lane without cards: nothing (no lane with cards below)', focusedId(), S.id);
@@ -84,6 +95,25 @@ eq('Alt+↑ in the top lane: nothing moves, but the key is never the browser’s
 eq('Alt+↓ to the lane below, said', [await go('ArrowDown', { altKey: true }), beat(P.id).laneId, focusedId(), live().startsWith('Linka')], [true, 'lane2', P.id, true]);
 await go('ArrowUp', { altKey: true });
 eq('… and back', beat(P.id).laneId, 'lane1');
+// The canvas: a card placed there by hand goes with its new line into its band (D-102 (a)).
+{
+  const { autoLayout } = await import('../src/canvas');
+  const bands = autoLayout(board['data']).lanes;
+  const b1 = bands.find((l: { id: string }) => l.id === 'lane1')!;
+  board['record']();
+  board['data'].canvas.pos[P.id] = { x: 70, y: b1.at + 30 }; // placed by hand (its own step)
+  board['changed']();
+  await settle();
+  el(P.id).focus();
+  await go('ArrowDown', { altKey: true });
+  const b2 = autoLayout(board['data']).lanes.find((l: { id: string }) => l.id === 'lane2')!;
+  eq('Alt+↓: a card placed by hand on the canvas moves into the new line’s band (x kept)', board['data'].canvas.pos[P.id], { x: 70, y: b2.at + 30 });
+  board['undo']();
+  await settle();
+  eq('… one undo step takes back the line and the place', [beat(P.id).laneId, board['data'].canvas.pos[P.id]], ['lane1', { x: 70, y: b1.at + 30 }]);
+  delete board['data'].canvas.pos[P.id];
+  el(P.id).focus();
+}
 eq('Alt+← back in time', [await go('ArrowLeft', { altKey: true }), beat(P.id).start], [true, 7]);
 await go('ArrowLeft', { altKey: true, shiftKey: true });
 await go('ArrowLeft', { altKey: true, shiftKey: true });

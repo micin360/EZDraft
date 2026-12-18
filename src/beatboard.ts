@@ -16,7 +16,7 @@ import { shortcutLetter } from './keys';
 import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, StoryAct, StoryLane } from './types';
 import { plural } from './workspacestatus';
 import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
-import { SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type SheetSnap } from './canvas';
+import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
 import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
@@ -100,7 +100,7 @@ type Selection = { kind: 'beat' | 'act' | 'lane'; id: string } | null;
 
 /** `sl` = horizontal scroll at the start of the drag (the timeline auto-scrolls near its edges). */
 type Drag =
-  | { kind: 'move'; id: string; sx: number; sy: number; sl: number; start: number; lane: string; moved: boolean }
+  | { kind: 'move'; id: string; sx: number; sy: number; sl: number; start: number; lane: string; moved: boolean; bands?: Band[] }
   | { kind: 'resize-r' | 'resize-l'; id: string; sx: number; sl: number; start: number; length: number; moved: boolean }
   | { kind: 'act'; index: number; sx: number; sl: number; length: number; moved: boolean }
   | { kind: 'chrono'; id: string; sx: number; sl: number; from: number; moved: boolean; wrote?: boolean };
@@ -704,7 +704,12 @@ export class BeatBoard {
     const moving = ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b && b.laneId !== laneId);
     if (!moving.length) return;
     this.record();
+    const before = this.canvasLock ? null : autoLayout(this.data).lanes;
+    const from = new Map(moving.map((b) => [b.id, b.laneId]));
     for (const b of moving) b.laneId = laneId;
+    // A card placed by hand on the canvas goes with its line into the new band (D-102 (a)); never while the
+    // canvas is locked (D-090) – only the line changes then.
+    if (before) followLanes(this.data, before, from);
     const unfiltered = !!this.laneFilter && this.laneFilter !== laneId;
     if (unfiltered) {
       this.laneFilter = '';
@@ -963,6 +968,11 @@ export class BeatBoard {
     if (el.classList.contains('dim')) marks.unshift('mimo zvýraznění'); // the reason is in the tooltip (#165)
     marks.push(this.readOnly ? 'Šipky: další kartička' : 'Šipky: další kartička, Alt+šipky: posun');
     el.setAttribute('aria-description', marks.map((m) => m.trim().replace(/\.$/, '')).filter(Boolean).join('. '));
+  }
+
+  /** The keys of a card, for its tooltip (#195; screen readers hear them in its description). */
+  private keysHint(): string {
+    return this.readOnly ? 'Šipky: další kartička' : 'Šipky: další kartička · Alt+šipky: posun · Enter: upravit';
   }
 
   /** A lane's track / an act's list as the list of its cards for screen readers (#195). */
@@ -1351,7 +1361,7 @@ export class BeatBoard {
           'tl-hint',
           ro
             ? 'Beat Board je prázdný.'
-            : 'Dvojklikem do řádku linky přidáte beat. Beaty přetahujte v čase i mezi linkami, délku měňte tažením za okraj. Struktura ▾ nabízí šablony (tři akty, Save the Cat, Hrdinova cesta, videohra).',
+            : 'Dvojklikem do řádku linky přidáte beat. Beaty přetahujte v čase i mezi linkami, délku měňte tažením za okraj. Struktura ▾ nabízí šablony (tři akty, Save the Cat, Hrdinova cesta, videohra). Z klávesnice: Tab na kartičky, šipky mezi nimi, Alt+šipky posun, Enter úprava.',
         ),
       );
     }
@@ -1795,7 +1805,7 @@ export class BeatBoard {
       el.classList.add('has-pace');
     } else if (pace) el.classList.add('pace-notch');
     const dim = this.dimNote(b);
-    el.title = `${b.title || 'Beat'} · ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${pace ? `\n${pace.title}` : ''}${dim ? `\n${dim}` : ''}${b.text ? `\n${b.text}` : ''}`;
+    el.title = `${b.title || 'Beat'} · ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${pace ? `\n${pace.title}` : ''}${dim ? `\n${dim}` : ''}${b.text ? `\n${b.text}` : ''}\n${this.keysHint()}`;
     this.markDim(el, dim);
     if (!this.readOnly) el.append(h('span', 'tl-h tl-h-l'), h('span', 'tl-h tl-h-r'));
     this.cardA11y(el, b);
@@ -1860,7 +1870,8 @@ export class BeatBoard {
         this.drag = { kind: 'chrono', id: b.id, sx: e.clientX, sl, from, moved: false };
       } else if (t.classList.contains('tl-h-r')) this.drag = { kind: 'resize-r', id: b.id, sx: e.clientX, sl, start: b.start, length: b.length, moved: false };
       else if (t.classList.contains('tl-h-l')) this.drag = { kind: 'resize-l', id: b.id, sx: e.clientX, sl, start: b.start, length: b.length, moved: false };
-      else this.drag = { kind: 'move', id: b.id, sx: e.clientX, sy: e.clientY, sl, start: b.start, lane: b.laneId, moved: false };
+      // The line bands of the canvas before the drag: a card placed there by hand follows a new line (D-102 (a)).
+      else this.drag = { kind: 'move', id: b.id, sx: e.clientX, sy: e.clientY, sl, start: b.start, lane: b.laneId, moved: false, bands: this.canvasLock ? undefined : autoLayout(this.data).lanes };
     }
     let last: PointerEvent | null = null;
     const move = (ev: PointerEvent) => {
@@ -1897,7 +1908,10 @@ export class BeatBoard {
         }
         this.lockedAttempt();
         this.render();
-      } else if (d?.moved) this.changed();
+      } else if (d?.moved) {
+        if (d.kind === 'move' && d.bands) followLanes(this.data, d.bands, new Map([[d.id, d.lane]]));
+        this.changed();
+      }
       if (this.pendingExternal) this.refreshExternal();
     };
     window.addEventListener('pointermove', move);
@@ -2055,7 +2069,7 @@ export class BeatBoard {
     if (pace) foot.append(pace);
     card.append(foot);
     const dim = this.dimNote(b);
-    if (dim) card.title = dim;
+    card.title = `${dim ? `${dim}\n` : ''}${this.keysHint()}`;
     this.markDim(card, dim);
     this.cardA11y(card, b);
     card.addEventListener('click', (e) => {
@@ -2251,12 +2265,37 @@ export class BeatBoard {
     return idOf(other.reduce((best, c) => (Math.abs(x(c) - at) < Math.abs(x(best) - at) - 0.5 ? c : best)));
   }
 
-  /** The keyboard goes to a card (#195): selected the same way as by the mouse (the playhead, the inspector). */
+  /**
+   * The keyboard goes to a card (#195): selected as by the mouse (the playhead, the inspector, the canvas's
+   * selection) – but the view is not drawn again (G4): only the marks of the selection and the tab stop
+   * change, so the focus moves within the same list and screen readers say just the card.
+   */
   private goToCard(id: string) {
     this.keyAt = performance.now();
     this.roving = id;
-    if (!(this.sel?.kind === 'beat' && this.sel.id === id && this.multi.size <= 1)) this.select({ kind: 'beat', id });
+    if (!(this.sel?.kind === 'beat' && this.sel.id === id && this.multi.size <= 1)) this.selectInPlace(id);
     this.focusCard(id);
+  }
+
+  /** `select` of a card shown in the timeline / acts without drawing the view again (see goToCard). */
+  private selectInPlace(id: string) {
+    const view = this.cardView();
+    const el = view?.querySelector<HTMLElement>(`.tl-beat[data-beat="${CSS.escape(id)}"], .ab-card[data-id="${CSS.escape(id)}"]`);
+    const card = this.beat(id);
+    // A lane / an act selected (their heads are marked), or the card not shown: the full way.
+    if (!view || !el || !card || (this.sel && this.sel.kind !== 'beat')) return this.select({ kind: 'beat', id });
+    const moved = !cardsAt(this.data, this.playhead).some((x) => x.id === id);
+    if (moved) this.setPlayhead(card.start, false);
+    this.sel = { kind: 'beat', id };
+    this.multi = new Set([id]);
+    this.renderInspector();
+    for (const c of view.querySelectorAll<HTMLElement>('.tl-beat, .ab-card')) {
+      const on = c === el;
+      if (c.classList.contains('selected') !== on) c.classList.toggle('selected', on);
+      if (c.getAttribute('aria-selected') !== String(on)) c.setAttribute('aria-selected', String(on));
+      c.tabIndex = on ? 0 : -1;
+    }
+    if (moved) this.revealPlayhead();
   }
 
   /**
