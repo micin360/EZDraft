@@ -1835,6 +1835,7 @@ function loadProject(p: Project) {
   dropNotices();
   // … but an older app's save of this one, told before it was shown, is said now (#127) – once its
   // location is set (a backup or a colleague's project is bound right after it is loaded).
+  const stray = strayLineScenes(p);
   setTimeout(() => {
     const loc = store.locKey;
     if (olderPending.loaded(loc)) showOlder(loc!);
@@ -1844,9 +1845,8 @@ function loadProject(p: Project) {
     // saved (then it is one list); not the sample, not a newer app's version (read-only, nothing joined).
     if (state.project === p && !writer.showingSample && !store.newer && linesJoined(p.beatBoard)) showNotice(LINES_JOINED_MSG, 0, 0, undefined, undefined, true);
     // Scenes whose line an older app dropped when it saved (its „Uložit kopii“ of a one-list project, #195):
-    // told, never fixed – the user gives them a line.
-    const stray = state.project === p && !writer.showingSample && !store.newer ? strayLineScenes(p) : 0;
-    if (stray) showNotice(strayLineText(stray), 0, 0, undefined, undefined, true);
+    // told, never fixed – the user gives them a line. Counted from the version loaded (before any save).
+    if (stray && state.project === p && !writer.showingSample && !store.newer) showNotice(strayLineText(stray), 0, 0, undefined, undefined, true);
   }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
