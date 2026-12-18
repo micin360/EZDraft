@@ -43,6 +43,8 @@ const drive = new Map<string, DFile>();
 let driveOffline = false;
 /** Opening a Drive file waits for it (test-only: a request that hangs). */
 let openGate: Promise<void> | null = null;
+/** How many Drive projects were downloaded (#229: before or after the open project is left). */
+let driveOpens = 0;
 const io: DriveIO = {
   version: async (id) => String(drive.get(id)!.version),
   read: async (id) => drive.get(id)!.content,
@@ -54,6 +56,7 @@ const io: DriveIO = {
     return { version: String(f.version) };
   },
   open: async (id) => {
+    driveOpens++;
     if (openGate) await openGate;
     if (driveOffline) throw new Error('offline');
     const f = drive.get(id)!;
@@ -111,6 +114,10 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     afterOpens: 0,
     switchOk: true as boolean,
     beforeSwitchHook: null as null | (() => Promise<void> | void),
+    /** #229: the live session joined again (the opener's `rejoin`). */
+    rejoins: 0,
+    /** #229: the next load fails before anything is shown (test-only). */
+    loadFails: false,
   };
   const lockApi = gapLocks(hub.client(id));
   const queue = new SyncQueue();
@@ -155,6 +162,10 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
     },
   });
   const load = (p: Project) => {
+    if (w.loadFails) {
+      w.loadFails = false;
+      throw new Error('vykreslení selhalo');
+    }
     writer.projectLoaded();
     w.shown = p;
     w.dirty = false;
@@ -175,6 +186,7 @@ function win(id: string, session = new FakeStorage(), opts: { noLocks?: boolean;
       if (w.beforeSwitchHook) await w.beforeSwitchHook();
       return w.switchOk;
     },
+    rejoin: () => void w.rejoins++,
     setDirty: (d) => {
       w.dirty = d && store.loc.kind === 'memory';
     },
@@ -1272,6 +1284,152 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   const before = F.w.shown;
   await F.opener.openChosen(async () => ({ path: null, name: 'zly.fdx', content: '<!DOCTYPE x><FinalDraft/>' })).catch(() => undefined); // reported, then rethrown (as for every file)
   eq('FDX: a refused file opens nothing, told why', [F.w.shown === before, F.w.notes.some((n) => n.includes('DTD'))], [true, true]);
+}
+
+// ==================================================================== #229 – the open project is left only for a project that opens
+{
+  const A = win('L229');
+  await A.backups.start();
+  onDrive('dL1', proj('L1', 'L1 obsah'));
+  onDrive('dL2', proj('L2', 'L2 obsah'));
+  onDrive('dLbad', '{"blocks": [');
+  await A.opener.openDrive({ id: 'dL1', name: 'dL1.aidraft.json' });
+  let switches = 0;
+  let seen: { opens: number; loc: string | null; shown: string[] } | null = null;
+  A.w.beforeSwitchHook = () => {
+    switches++;
+    seen = { opens: driveOpens, loc: A.store.locKey, shown: texts(A.w.shown) };
+  };
+  const state = () => [A.store.locKey, texts(A.w.shown), A.store.lockState, hub.holder(lockName.edit('drive:dL1')), hub.holder(lockName.edit('drive:dL2'))];
+  const kept = ['drive:dL1', ['L1 obsah'], 'own', 'L229', undefined];
+
+  // The download fails: reported, never left
+  driveOffline = true;
+  let n0 = A.w.notes.length;
+  await A.opener.openDrive({ id: 'dL2', name: 'dL2.aidraft.json' });
+  driveOffline = false;
+  eq('#229 Drive download fails: never left, L1 bound, shown and locked, L2 free, reported', [switches, ...state(), A.w.notes.length - n0], [0, ...kept, 1]);
+  // A damaged Drive file: the same
+  n0 = A.w.notes.length;
+  await A.opener.openDrive({ id: 'dLbad', name: 'dLbad.aidraft.json' });
+  eq('#229 damaged Drive file: never left, L1 kept, its lock free, reported', [switches, ...state(), hub.holder(lockName.edit('drive:dLbad')), A.w.notes.length - n0], [0, ...kept, undefined, 1]);
+  // Leaving cancelled (e.g. the Bible's unsaved edit): downloaded, then nothing changes, nothing said
+  A.w.switchOk = false;
+  n0 = A.w.notes.length;
+  await A.opener.openDrive({ id: 'dL2', name: 'dL2.aidraft.json' });
+  A.w.switchOk = true;
+  eq('#229 leaving cancelled: asked once, L1 kept, L2’s lock given up, nothing said', [switches, ...state(), A.w.notes.length - n0], [1, ...kept, 0]);
+  A.type('L1 po zrušení');
+  await A.store.save();
+  eq('#229 … L1 still saves into its own project (queued for L1, nothing for L2)', [(await queued('dL1')).some((i) => String(i.payload).includes('L1 po zrušení')), (await queued('dL2')).length], [true, 0]);
+  // Opened: downloaded before leaving, left while L1 is still bound and shown, then L2 shown
+  switches = 0;
+  const before = driveOpens;
+  await A.opener.openDrive({ id: 'dL2', name: 'dL2.aidraft.json' });
+  eq('#229 opened: left after the download, while L1 still bound and shown', [switches, seen], [1, { opens: before + 1, loc: 'drive:dL1', shown: ['L1 obsah', 'L1 po zrušení'] }]);
+  eq('#229 … L2 bound, shown and locked; L1’s lock given up', [A.store.locKey, texts(A.w.shown), hub.holder(lockName.edit('drive:dL2')), hub.holder(lockName.edit('drive:dL1'))], ['drive:dL2', ['L2 obsah'], 'L229', undefined]);
+  // The project open now opened again: left first (what leaving saves is what is downloaded)
+  switches = 0;
+  A.type('L2 při odchodu');
+  A.w.beforeSwitchHook = async () => {
+    switches++;
+    seen = { opens: driveOpens, loc: A.store.locKey, shown: texts(A.w.shown) };
+    await A.store.save();
+  };
+  const b2 = driveOpens;
+  await A.opener.openDrive({ id: 'dL2', name: 'dL2.aidraft.json' });
+  eq('#229 the open project again: left before the download, the saved content shown', [switches, seen!.opens, texts(A.w.shown)], [1, b2, ['L2 obsah', 'L2 při odchodu']]);
+  // Another opening while the user is asked about leaving: this one ends quietly, never bound, its lock free
+  onDrive('dL3', proj('L3', 'L3 obsah'));
+  A.w.beforeSwitchHook = () => A.attempts.supersede();
+  n0 = A.w.notes.length;
+  await A.opener.openDrive({ id: 'dL3', name: 'dL3.aidraft.json' });
+  eq('#229 overtaken while asked: L2 kept, L3 never bound, its lock free, nothing said', [A.store.locKey, texts(A.w.shown), hub.holder(lockName.edit('drive:dL3')), A.w.notes.length - n0], ['drive:dL2', ['L2 obsah', 'L2 při odchodu'], undefined, 0]);
+  // Overtaken by „Pokračovat“ (main.ts joins again there) or a newer opening (it decides): not here.
+  eq('#229 … overtaken: not joined again by this opening', A.w.rejoins, 0);
+  A.w.beforeSwitchHook = null;
+  await db.sync_queue.clear();
+}
+{
+  // #229: typing while the other project is downloaded – never lost, whatever happens to the opening
+  const A = win('M229');
+  await A.backups.start();
+  onDrive('dM1', proj('M1', 'M1 obsah'));
+  onDrive('dM2', proj('M2', 'M2 obsah'));
+  await A.opener.openDrive({ id: 'dM1', name: 'dM1.aidraft.json' });
+  let switches = 0;
+  A.w.beforeSwitchHook = () => void switches++;
+  const held = async (during: () => void, run: () => Promise<void>) => {
+    let open!: () => void;
+    openGate = new Promise<void>((r) => (open = r));
+    const p = run();
+    await wait(10);
+    during();
+    openGate = null;
+    open();
+    await p;
+  };
+  const kept = async (label: string, text: string) => {
+    await A.store.save();
+    eq(`#229 ${label}: M1 bound, shown, locked; the text typed meanwhile saved into M1`, [A.store.locKey, texts(A.w.shown).includes(text), A.store.lockState, (await queued('dM1')).some((i) => String(i.payload).includes(text)), (await queued('dM2')).length], ['drive:dM1', true, 'own', true, 0]);
+  };
+  // (a) the download fails
+  await held(() => {
+    A.type('psáno při selhání');
+    driveOffline = true;
+  }, () => A.opener.openDrive({ id: 'dM2', name: 'dM2.aidraft.json' }));
+  driveOffline = false;
+  eq('#229 typed, download failed: never left, reported, not joined again (never left)', [switches, A.w.notes.length, A.w.rejoins], [0, 1, 0]);
+  await kept('typed, download failed', 'psáno při selhání');
+  // (b) leaving cancelled
+  A.w.switchOk = false;
+  await held(() => A.type('psáno při zrušení'), () => A.opener.openDrive({ id: 'dM2', name: 'dM2.aidraft.json' }));
+  A.w.switchOk = true;
+  eq('#229 typed, leaving cancelled: asked once', switches, 1);
+  await kept('typed, leaving cancelled', 'psáno při zrušení');
+  // (c) „Pokračovat“ (another opening) while downloading: never asked, nothing said, M2's lock free
+  switches = 0;
+  const n0 = A.w.notes.length;
+  await held(() => A.attempts.supersede(), () => A.opener.openDrive({ id: 'dM2', name: 'dM2.aidraft.json' }));
+  eq('#229 overtaken while downloading: never asked, nothing said, M1 kept, M2 free', [switches, A.w.notes.length - n0, A.store.locKey, hub.holder(lockName.edit('drive:dM2'))], [0, 0, 'drive:dM1', undefined]);
+  // Another account signed in while downloading (D-080): never asked – nothing left for a project of another account
+  const { setCurrentAccount } = await import('../src/local/db');
+  await held(() => setCurrentAccount('uB'), () => A.opener.openDrive({ id: 'dM2', name: 'dM2.aidraft.json' }));
+  setCurrentAccount('uT');
+  eq('#229 account changed while downloading: never asked, M1 kept, M2 free', [switches, A.store.locKey, hub.holder(lockName.edit('drive:dM2'))], [0, 'drive:dM1', undefined]);
+  // (d) left, then loading fails: back on M1 as it was after leaving (renewed), its lock again, joined again
+  switches = 0;
+  A.w.beforeSwitchHook = async () => {
+    switches++;
+    await A.store.save();
+  };
+  A.w.loadFails = true;
+  await held(() => A.type('psáno před odchodem'), () => A.opener.openDrive({ id: 'dM2', name: 'dM2.aidraft.json' }));
+  await wait(100); // its lock taken again
+  eq('#229 left, load failed: M1 bound (not detached), locked, shown, joined again, reported', [switches, A.store.locKey, A.store.lockState, texts(A.w.shown).includes('psáno před odchodem'), A.w.rejoins, hub.holder(lockName.edit('drive:dM2'))], [1, 'drive:dM1', 'own', true, 1, undefined]);
+  await kept('left, load failed', 'psáno před odchodem');
+  A.w.beforeSwitchHook = null;
+  await db.sync_queue.clear();
+}
+{
+  // #229: opened read-only (another window edits it, D-071) – asked only after the download, too
+  const B = win('R229b');
+  onDrive('dQ1', proj('Q1', 'Q1 obsah'));
+  onDrive('dQ2', proj('Q2', 'Q2 obsah'));
+  await B.opener.openDrive({ id: 'dQ2', name: 'dQ2.aidraft.json' });
+  const A = win('R229a');
+  await A.opener.openDrive({ id: 'dQ1', name: 'dQ1.aidraft.json' });
+  let seen = -1;
+  A.w.beforeSwitchHook = () => void (seen = driveOpens);
+  A.w.switchOk = false;
+  await A.opener.openDrive({ id: 'dQ2', name: 'dQ2.aidraft.json' });
+  eq('#229 read-only, leaving cancelled: R1 kept and locked, R2 still B’s', [A.store.locKey, A.store.lockState, hub.holder(lockName.edit('drive:dQ2'))], ['drive:dQ1', 'own', 'R229b']);
+  A.w.switchOk = true;
+  const before = driveOpens;
+  await A.opener.openDrive({ id: 'dQ2', name: 'dQ2.aidraft.json' });
+  eq('#229 read-only, opened: asked after the download, R2 shown read-only, R1 free', [seen, A.store.locKey, A.store.lockState !== 'own', texts(A.w.shown), hub.holder(lockName.edit('drive:dQ1'))], [before + 1, 'drive:dQ2', true, ['Q2 obsah'], undefined]);
+  A.w.beforeSwitchHook = null;
+  await db.sync_queue.clear();
 }
 
 eq('no network request was made', network, 0);

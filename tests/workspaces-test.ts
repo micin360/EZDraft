@@ -98,6 +98,11 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   );
   eq('shortcutLetter: the typed letter, else the physical key, else none', [shortcutLetter({ key: 'Z', code: 'KeyY' }), shortcutLetter({ key: 'ф', code: 'KeyA' }), shortcutLetter({ key: 'ě', code: 'Digit2' }), shortcutLetter({ code: 'KeyS' })], ['z', 'a', '', 's']);
   eq(
+    'shortcutLetter: a symbol, a Latin letter with a mark (AltGr), a dead key – no letter, never the physical key (G4)',
+    [shortcutLetter({ key: 'ż', code: 'KeyZ' }), shortcutLetter({ key: '#', code: 'KeyX' }), shortcutLetter({ key: 'Dead', code: 'KeyA' }), shortcutLetter({ key: 'Ω', code: 'KeyZ' })],
+    ['', '', '', 'z'],
+  );
+  eq(
     'undo keys: only where there is a history (else the WebView keeps the key)',
     LAYOUTS.map((l) => undoKey(k('KeyZ'), {}, l)),
     ['undo', 'undo', 'undo', 'undo', null, null, null, null],

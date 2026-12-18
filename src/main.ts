@@ -1351,8 +1351,10 @@ const hub = new ProjectsHub({
   },
   openSettings: () => openSettings(),
   continueCurrent: () => {
-    // The project open now is the choice: an opening still running ends without loading (F8).
+    // The project open now is the choice: an opening still running ends without loading (F8) – its live
+    // session joined again if that opening left it already (#229; nothing happens while still joined).
     attempts.supersede();
+    if (!store.readOnly) void cloud.reconnect();
     hub.hide();
     showView(state.view);
     if (state.view === 'editor') editor.focusStart();
@@ -1394,9 +1396,10 @@ const hub = new ProjectsHub({
   downloadBackup: (id) => downloadBackup(id),
   discardBackup: (id, at) => backups.discard(id, at),
   openRescued: async (pid) => {
-    if (!(await beforeSwitch())) return null;
+    // Read before the open project (and its live session) is left (#229): nothing changes when it can't be.
     const r = await cloud.rescuedProject(pid);
     if (!r) return 'Zachráněnou verzi se nepodařilo načíst.';
+    if (!(await beforeSwitch())) return null;
     keepUnsaved(r.project, r.title, false);
     return null;
   },
@@ -1744,6 +1747,10 @@ const opener: ProjectOpener = new ProjectOpener({
   load: (p) => loadProject(p),
   afterOpen: () => afterOpen(),
   beforeSwitch: () => beforeSwitch(),
+  // An opening that left the live session and then failed or was overtaken (#229): joined again.
+  rejoin: () => {
+    if (!store.readOnly) void cloud.reconnect();
+  },
   setDirty: (d) => setDirty(d),
   setPendingShared: (pid) => {
     cloud.pendingShared = pid;
@@ -1836,6 +1843,7 @@ function loadProject(p: Project) {
   dropNotices();
   // … but an older app's save of this one, told before it was shown, is said now (#127) – once its
   // location is set (a backup or a colleague's project is bound right after it is loaded).
+  const stray = strayLineScenes(p);
   setTimeout(() => {
     const loc = store.locKey;
     if (olderPending.loaded(loc)) showOlder(loc!);
@@ -1845,9 +1853,8 @@ function loadProject(p: Project) {
     // saved (then it is one list); not the sample, not a newer app's version (read-only, nothing joined).
     if (state.project === p && !writer.showingSample && !store.newer && linesJoined(p.beatBoard)) showNotice(LINES_JOINED_MSG, 0, 0, undefined, undefined, true);
     // Scenes whose line an older app dropped when it saved (its „Uložit kopii“ of a one-list project, #195):
-    // told, never fixed – the user gives them a line.
-    const stray = state.project === p && !writer.showingSample && !store.newer ? strayLineScenes(p) : 0;
-    if (stray) showNotice(strayLineText(stray), 0, 0, undefined, undefined, true);
+    // told, never fixed – the user gives them a line. Counted from the version loaded (before any save).
+    if (stray && state.project === p && !writer.showingSample && !store.newer) showNotice(strayLineText(stray), 0, 0, undefined, undefined, true);
   }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
@@ -2995,7 +3002,8 @@ window.addEventListener('keydown', (e) => {
     if (scriptOnScreen(layoutOf(state.view, state.split))) scriptNotes.addFromSelection();
     return;
   }
-  const fn = map[letter ? `Key${letter.toUpperCase()}` : e.code];
+  // A letter key that types no letter (a symbol, AltGr) is nothing; punctuation (\ ,) by its place.
+  const fn = letter ? map[`Key${letter.toUpperCase()}`] : e.code.startsWith('Key') ? undefined : map[e.code];
   if (fn) {
     e.preventDefault();
     fn();

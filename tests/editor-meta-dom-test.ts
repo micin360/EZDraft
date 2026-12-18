@@ -88,5 +88,21 @@ eq('forgetting a line no scene had changes nothing', color('s2'), undefined);
   eq('a block gone in an exact change keeps no meta to come back with', all()[1], ['s2', 'EXT. NÁBŘEŽÍ - NOC', '', '']);
 }
 
+// ------------------------------------------------------------------ Ctrl+Z / Y by the layout's letter (D-134)
+{
+  ed.setMeta('s1', { color: 'e' }, 'step');
+  const press = (key: string, code: string, o: KeyboardEventInit = {}) => root.dispatchEvent(new KeyboardEvent('keydown', { key, code, ctrlKey: true, bubbles: true, cancelable: true, ...o }));
+  press('z', 'KeyY'); // Czech QWERTZ: the key labelled Z sits where QWERTY has Y
+  const afterZ = color('s1');
+  press('y', 'KeyZ'); // … and the one labelled Y where QWERTY has Z
+  eq('Czech QWERTZ: the key labelled Z undoes, the one labelled Y redoes (D-134)', [afterZ !== 'e', color('s1')], [true, 'e']);
+  press('я', 'KeyZ'); // Russian: no Latin letter – the physical key
+  eq('Russian layout: Ctrl + the key at Z undoes', color('s1') !== 'e', true);
+  press('н', 'KeyY');
+  eq('… and the key at Y redoes', color('s1'), 'e');
+  press('ż', 'KeyZ', { altKey: true }); // Polish AltGr (Ctrl+Alt): a letter typed, never a shortcut
+  eq('AltGr + Z (ż): nothing undone', color('s1'), 'e');
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
