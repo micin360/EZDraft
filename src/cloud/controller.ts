@@ -372,6 +372,9 @@ export class CloudController {
    */
   private setUser(u: CloudUser | null) {
     const changed = (u?.uid ?? null) !== (this.user?.uid ?? null);
+    // A colleague's project to join again belongs to the account that left it (G4 #234) – never joined
+    // under another one. (Known before sign-in, after a restart, it is kept: nobody was signed in before.)
+    if (changed && this.user) this.pendingShared = null;
     this.user = u;
     setCurrentAccount(u?.uid ?? null);
     if (changed) syncQueue.accountChanged();
@@ -723,6 +726,17 @@ export class CloudController {
       const s = this.session;
       this.host.setReadOnly(!!s && (s.role === 'viewer' || this.remoteApplyFailed || this.docTooNew));
     }
+  }
+
+  /**
+   * Leaves the session before another project is opened (#229): a colleague's project stays the one to
+   * join again (`reconnect`) until another project is loaded (`noteLoaded` forgets it) – an opening that
+   * fails or is cancelled after leaving never leaves a guest bound to nothing with the sharing kept.
+   */
+  async leaveForSwitch() {
+    const pid = this.isGuest ? (this.info?.pid ?? null) : null;
+    await this.leave();
+    if (pid) this.pendingShared = pid;
   }
 
   async leave() {
