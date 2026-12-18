@@ -37,8 +37,10 @@ const LONG_PRESS_MS = 300;
 const ANIM_MS = 170;
 const EASE = 'cubic-bezier(.2,.7,.3,1)';
 
-export function enableMultiSort(root: HTMLElement, opts: MultiSortOptions): { isDragging(): boolean } {
+export function enableMultiSort(root: HTMLElement, opts: MultiSortOptions): { isDragging(): boolean; cancel(): void } {
   let dragging = false;
+  /** Ends the press in progress (waiting or dragging) without a drop – e.g. its long press opened a menu. */
+  let cancelPress: (() => void) | null = null;
 
   // A touch drag must not scroll the page under the finger.
   document.addEventListener('touchmove', (e) => dragging && e.cancelable && e.preventDefault(), { passive: false });
@@ -73,6 +75,7 @@ export function enableMultiSort(root: HTMLElement, opts: MultiSortOptions): { is
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onCancel);
       window.removeEventListener('keydown', onKey, true);
+      cancelPress = null;
     };
     const onMove = (ev: PointerEvent) => {
       if (ev.pointerId !== pid) return;
@@ -113,6 +116,10 @@ export function enableMultiSort(root: HTMLElement, opts: MultiSortOptions): { is
       cleanup();
       session.finish(false);
     };
+    cancelPress = () => {
+      cleanup();
+      session?.finish(false);
+    };
     if (touch) timer = window.setTimeout(begin, LONG_PRESS_MS);
     window.addEventListener('pointermove', onMove, { passive: false });
     window.addEventListener('pointerup', onUp);
@@ -120,7 +127,7 @@ export function enableMultiSort(root: HTMLElement, opts: MultiSortOptions): { is
     window.addEventListener('keydown', onKey, true);
   });
 
-  return { isDragging: () => dragging };
+  return { isDragging: () => dragging, cancel: () => cancelPress?.() };
 }
 
 function suppressNextClick() {
