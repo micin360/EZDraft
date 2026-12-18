@@ -1,5 +1,6 @@
 // Beat Board canvas – pure logic: automatic layout, viewport maths, lasso, snapping, commands.
 import {
+  followLanes,
   canvasTabIndex,
   storyPositions,
   edgeBottom,
@@ -45,7 +46,7 @@ import {
 } from '../src/canvas';
 import { Gestures, LONG_PRESS_MS, type GestureEnv, type Intent, type PointerKind, type PointerSample } from '../src/gesture';
 import { newBeat } from '../src/story';
-import { emptyBoard, BeatBoardData } from '../src/types';
+import { emptyBoard, BeatBoardData, hasOwn } from '../src/types';
 import { stableStringify } from '../src/cloud/engine';
 
 let fails = 0;
@@ -401,6 +402,68 @@ eq('empty state: no cards / all hidden by the lane filter / some shown', [emptyS
     const moved = on(g.pointerMove(s(1, 'touch', 30, 80, 260), env), 'touch');
     eq('a drag from a name: a pan, no lane', [moved.includes('select-lane'), moved.includes('tip'), on(g.pointerUp(s(1, 'touch', 60, 80, 260), env), 'touch').includes('select-lane')], [false, false, false]);
   }
+}
+
+// ------------------------------------------------------------------ followLanes (#195, D-102 (a))
+{
+  const b = emptyBoard();
+  const x = newBeat(b, 'lane1', 2, { title: 'X' });
+  const y = newBeat(b, 'lane1', 30, { title: 'Y' });
+  const z = newBeat(b, 'lane2', 3, { title: 'Z' });
+  const before = autoLayout(b).lanes;
+  const l1 = before.find((l) => l.id === 'lane1')!;
+  const pos = (b.canvas.pos ??= {});
+  pos[x.id] = { x: 40, y: l1.at + 20 }; // by hand, inside its line's band
+  pos[y.id] = { x: 900, y: -500 }; // by hand, freely (above every band)
+  x.laneId = 'lane3';
+  y.laneId = 'lane3';
+  const n = followLanes(b, before, new Map([[x.id, 'lane1'], [y.id, 'lane1'], [z.id, 'lane2']]));
+  const l3 = autoLayout(b).lanes.find((l) => l.id === 'lane3')!;
+  eq('followLanes: a card placed inside its old band goes to the new one, same distance from its top, x kept', [n, pos[x.id]], [1, { x: 40, y: l3.at + 20 }]);
+  eq('… one placed freely stays, an automatic one (no stored place) gets none, an unchanged line is left', [pos[y.id], hasOwn(pos, z.id)], [{ x: 900, y: -500 }, false]);
+  const none = emptyBoard();
+  const w = newBeat(none, 'lane1', 2, { title: 'W' });
+  (none.canvas as { pos?: unknown }).pos = undefined; // the section unknown (an older app's file, D-056)
+  const bands = autoLayout(none).lanes;
+  w.laneId = 'lane2';
+  eq('followLanes: an unknown section of positions stays unknown', [followLanes(none, bands, new Map([[w.id, 'lane1']])), none.canvas.pos], [0, undefined]);
+}
+{
+  // Not the first band, heights that change: lane1 and lane2 have two rows each (4 cards in act 1), lane3 one.
+  const b = emptyBoard();
+  for (let i = 0; i < 4; i++) newBeat(b, 'lane1', 1 + i, { title: `L${i}` });
+  const a = newBeat(b, 'lane2', 1, { title: 'A' });
+  for (let i = 0; i < 3; i++) newBeat(b, 'lane2', 2 + i, { title: `M${i}` });
+  const before = autoLayout(b).lanes;
+  const [l1, l2, l3] = before;
+  eq('setup: two rows in lane1 and lane2, one in lane3', [l1.size, l2.at, l2.size, l3.at, l3.size], [304, 304, 304, 608, 168]);
+  const pos = (b.canvas.pos ??= {});
+  pos[a.id] = { x: 50, y: l2.at + 200 }; // low in the tall band
+  a.laneId = 'lane3';
+  const after = autoLayout(b).lanes;
+  eq('setup: lane2 shrinks to one row, lane3 moves up', [after[1].size, after[2].at], [168, 472]);
+  followLanes(b, before, new Map([[a.id, 'lane2']]));
+  eq('followLanes: the old band’s top is subtracted, the new band is the one after the change, kept inside it (clamped)', pos[a.id], { x: 50, y: 472 + 168 - CARD_H });
+}
+{
+  // In its band = its middle: a card snapped just above lane2's edge (top in lane1) is in lane2; one whose top is
+  // in lane1 but most of it below is not in lane1.
+  const b = emptyBoard();
+  const u = newBeat(b, 'lane2', 1, { title: 'U' });
+  const v = newBeat(b, 'lane1', 1, { title: 'V' });
+  const f = newBeat(b, 'lane2', 2, { title: 'F' });
+  const before = autoLayout(b).lanes;
+  const [, l2] = before;
+  const pos = (b.canvas.pos ??= {});
+  pos[u.id] = { x: 10, y: l2.at - 40 }; // its middle in lane2
+  pos[v.id] = { x: 20, y: l2.at - 40 }; // the same place: its middle is not in lane1
+  pos[f.id] = { x: 30, y: 10 }; // freely, inside lane1's band (another line's)
+  u.laneId = 'lane3';
+  v.laneId = 'lane3';
+  f.laneId = 'lane3';
+  const n = followLanes(b, before, new Map([[u.id, 'lane2'], [v.id, 'lane1'], [f.id, 'lane2']]));
+  const l3 = autoLayout(b).lanes[2];
+  eq('followLanes: the middle decides – in its band it follows (at the band’s top), out of it it stays; free inside another line’s band stays', [n, pos[u.id], pos[v.id], pos[f.id]], [1, { x: 10, y: l3.at }, { x: 20, y: l2.at - 40 }, { x: 30, y: 10 }]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -64,6 +64,26 @@ await settle();
 eq('Tab onto the timeline selects its card', sel()?.id, P.id);
 eq('→ goes to the next card of the lane and selects it, the playhead follows (as the mouse)', [await go('ArrowRight'), focusedId(), sel()?.id, board['playhead']], [true, Q.id, Q.id, 10]);
 eq('… the card didn’t move, it is the only tab stop now', [beat(Q.id).start, stops()], [10, [Q.id]]);
+// No redraw on a step (G4): the same list and the same cards keep the focus; only the marks change.
+const listQ = el(Q.id).parentElement!;
+const cardQ = el(Q.id);
+const cardR = el(R.id);
+await go('ArrowRight');
+eq('→ keeps the view: the same list and card elements, the focus on the next one', [el(R.id) === cardR, el(Q.id) === cardQ, el(R.id).parentElement === listQ, focusedId()], [true, true, true, R.id]);
+eq('… the marks moved: R selected (class, aria-selected, the tab stop), Q not', [cardR.classList.contains('selected'), cardR.getAttribute('aria-selected'), cardQ.classList.contains('selected'), cardQ.getAttribute('aria-selected'), stops()], [true, 'true', false, 'false', [R.id]]);
+eq('… the inspector shows R, the playhead at its start, nothing said (the focus says it)', [host.querySelector<HTMLInputElement>('input.bb-title-input')?.value, board['playhead'], live()], ['Krize', 30, '']);
+await go('ArrowLeft');
+eq('… and back', [focusedId(), cardQ.getAttribute('aria-selected'), cardR.getAttribute('aria-selected')], [Q.id, 'true', 'false']);
+// A line selected (its head marked): a step redraws as the mouse does, the head is no longer marked.
+board['select']({ kind: 'lane', id: 'lane1' });
+await settle();
+const head = () => host.querySelector<HTMLElement>('.tl:not([hidden]) [data-lane-head="lane1"]')!;
+eq('a line selected: its head is marked', head().classList.contains('selected'), true);
+el(Q.id).focus();
+await go('ArrowRight');
+eq('… → from a card: the card selected, the line’s head no longer', [focusedId(), sel()?.id, head().classList.contains('selected'), stops()], [R.id, R.id, false, [R.id]]);
+await go('ArrowLeft');
+eq('the tooltip names the keys too (for the mouse; screen readers hear the description)', el(Q.id).title.endsWith('Šipky: další kartička · Alt+šipky: posun · Enter: upravit'), true);
 eq('↓ the nearest card in time of the lane below', [await go('ArrowDown'), focusedId()], [true, S.id]);
 await go('ArrowDown');
 eq('↓ past a lane without cards: nothing (no lane with cards below)', focusedId(), S.id);
@@ -84,6 +104,92 @@ eq('Alt+↑ in the top lane: nothing moves, but the key is never the browser’s
 eq('Alt+↓ to the lane below, said', [await go('ArrowDown', { altKey: true }), beat(P.id).laneId, focusedId(), live().startsWith('Linka')], [true, 'lane2', P.id, true]);
 await go('ArrowUp', { altKey: true });
 eq('… and back', beat(P.id).laneId, 'lane1');
+// The canvas: a card placed there by hand goes with its new line into its band (D-102 (a)).
+{
+  const { autoLayout } = await import('../src/canvas');
+  const bands = autoLayout(board['data']).lanes;
+  const b1 = bands.find((l: { id: string }) => l.id === 'lane1')!;
+  // After undo the data object is a fresh one, so the section is looked up anew each time.
+  const pos = (): Record<string, { x: number; y: number }> => (board['data'].canvas.pos ??= {});
+  board['record']();
+  pos()[P.id] = { x: 70, y: b1.at + 30 }; // placed by hand (its own step)
+  board['changed']();
+  await settle();
+  el(P.id).focus();
+  await go('ArrowDown', { altKey: true });
+  const b2 = autoLayout(board['data']).lanes.find((l: { id: string }) => l.id === 'lane2')!;
+  eq('Alt+↓: a card placed by hand on the canvas moves into the new line’s band (x kept)', pos()[P.id], { x: 70, y: b2.at + 30 });
+  board['undo']();
+  await settle();
+  eq('… one undo step takes back the line and the place', [beat(P.id).laneId, pos()[P.id]], ['lane1', { x: 70, y: b1.at + 30 }]);
+  board['redo']();
+  await settle();
+  eq('… and one redo brings both again', [beat(P.id).laneId, pos()[P.id]], ['lane2', { x: 70, y: b2.at + 30 }]);
+  board['undo']();
+  await settle();
+  // The canvas locked (D-090): only the line changes.
+  board.setCanvasLock({ text: 'Plátno čeká na sdílený stav.' });
+  await settle();
+  el(P.id).focus();
+  await go('ArrowDown', { altKey: true });
+  eq('Alt+↓ with the canvas locked: the line changes, the place on the canvas stays', [beat(P.id).laneId, pos()[P.id]], ['lane2', { x: 70, y: b1.at + 30 }]);
+  board['undo']();
+  board.setCanvasLock(null);
+  await settle();
+  // A drag on the timeline into another line: the same (the line under the pointer = its row).
+  const lane2Row = () => host.querySelector<HTMLElement>('.tl:not([hidden]) .tl-lane[data-lane="lane2"]')!;
+  const efp = document.elementFromPoint;
+  document.elementFromPoint = () => lane2Row();
+  const pe = (type: string, x: number, y: number, target: EventTarget) => target.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button: 0, bubbles: true, cancelable: true, pointerId: 1 }));
+  const drag = async (lockMidway = false) => {
+    pe('pointerdown', 500, 10, el(P.id).querySelector('.tl-beat-title') ?? el(P.id));
+    if (lockMidway) board.setCanvasLock({ text: 'Plátno čeká na sdílený stav.' });
+    pe('pointermove', 500, 60, window);
+    pe('pointerup', 500, 60, window);
+    await settle();
+  };
+  await drag();
+  eq('drag into another line: the card placed by hand goes into its band, one undo step', [beat(P.id).laneId, pos()[P.id]], ['lane2', { x: 70, y: b2.at + 30 }]);
+  board['undo']();
+  await settle();
+  eq('… undone: line and place', [beat(P.id).laneId, pos()[P.id]], ['lane1', { x: 70, y: b1.at + 30 }]);
+  await drag(true);
+  eq('the canvas locked during the drag: the line changes, the place stays (D-090)', [beat(P.id).laneId, pos()[P.id]], ['lane2', { x: 70, y: b1.at + 30 }]);
+  board['undo']();
+  board.setCanvasLock(null);
+  document.elementFromPoint = efp;
+  await settle();
+  // A deleted line whose cards go to another: a card placed by hand in its band goes into the target's.
+  board['record']();
+  beat(S.id).laneId = 'lane1';
+  beat(T.id).laneId = 'lane1';
+  beat(P.id).laneId = 'lane2';
+  const before = autoLayout(board['data']).lanes.find((l: { id: string }) => l.id === 'lane2')!;
+  pos()[P.id] = { x: 70, y: before.at + 30 }; // in the same (setup) step
+  board['changed']();
+  await settle();
+  board['dropLane']('lane2', 'lane1');
+  await settle();
+  const t1 = autoLayout(board['data']).lanes.find((l: { id: string }) => l.id === 'lane1')!;
+  eq('a line deleted, its cards moved: the card placed by hand goes into the target’s band', [before.at > 0, beat(P.id).laneId, pos()[P.id]], [true, 'lane1', { x: 70, y: t1.at + 30 }]);
+  board['undo']();
+  await settle();
+  eq('… one undo step brings the line, the card and its place back', [board['data'].lanes.some((l: { id: string }) => l.id === 'lane2'), beat(P.id).laneId, pos()[P.id]], [true, 'lane2', { x: 70, y: before.at + 30 }]);
+  board.setCanvasLock({ text: 'Plátno čeká na sdílený stav.' });
+  board['dropLane']('lane2', 'lane1');
+  await settle();
+  eq('… with the canvas locked (D-090): the cards move, their places stay', [beat(P.id).laneId, pos()[P.id]], ['lane1', { x: 70, y: before.at + 30 }]);
+  board['undo']();
+  board.setCanvasLock(null);
+  await settle();
+  board['undo']();
+  await settle();
+  delete pos()[P.id];
+  eq('… the lines as before', [beat(P.id).laneId, beat(S.id).laneId, beat(T.id).laneId], ['lane1', 'lane2', 'lane2']);
+  board['select']({ kind: 'beat', id: P.id }); // deleting the line dropped the selection
+  await settle();
+  el(P.id).focus();
+}
 eq('Alt+← back in time', [await go('ArrowLeft', { altKey: true }), beat(P.id).start], [true, 7]);
 await go('ArrowLeft', { altKey: true, shiftKey: true });
 await go('ArrowLeft', { altKey: true, shiftKey: true });
@@ -150,6 +256,7 @@ el(Q.id).focus();
 eq('read-only: → goes to the next card', [await go('ArrowRight'), focusedId()], [true, R.id]);
 eq('read-only: Alt+← moves nothing, the browser’s Back prevented', [await go('ArrowLeft', { altKey: true }), beat(R.id).start], [true, 30]);
 eq('read-only: the description says only the arrows', el(R.id).getAttribute('aria-description'), 'Šipky: další kartička');
+eq('read-only: the tooltip names only the arrows', [el(R.id).title.endsWith('\nŠipky: další kartička'), el(R.id).title.includes('Alt+')], [true, false]);
 board.setReadOnly(false);
 await settle();
 // A lane filter on the timeline: the arrows go only to the shown cards.
@@ -171,8 +278,14 @@ const order = (act: number) => [...host.querySelectorAll<HTMLElement>(`.ab-list[
 eq('acts: the lists are listboxes named for their act; one tab stop (the selected card)', [host.querySelector('.ab-list')!.getAttribute('role'), host.querySelector('.ab-list')!.getAttribute('aria-label'), stops()], ['listbox', 'Akt 1', [Q.id]]);
 eq('acts: the order of act 1', order(0), [P.id, S.id, Q.id]);
 el(Q.id).focus();
-await go('ArrowUp');
-eq('acts: ↑ the card above in the act, selected', [focusedId(), sel()?.id], [S.id, S.id]);
+{
+  const cardQ = el(Q.id);
+  const cardS = el(S.id);
+  const list = cardQ.parentElement;
+  await go('ArrowUp');
+  eq('acts: ↑ the card above in the act, selected – without a redraw (the same elements, the marks moved)', [focusedId(), sel()?.id, el(S.id) === cardS, el(Q.id) === cardQ, cardS.parentElement === list, cardS.getAttribute('aria-selected'), cardQ.getAttribute('aria-selected'), stops()], [S.id, S.id, true, true, true, 'true', 'false', [S.id]]);
+  eq('acts: the tooltip names the keys too', cardS.title.endsWith('Šipky: další kartička · Alt+šipky: posun · Enter: upravit'), true);
+}
 await go('ArrowDown');
 eq('acts: ↓ the card below', focusedId(), Q.id);
 await go('ArrowRight');

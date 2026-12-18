@@ -282,6 +282,34 @@ export function moveCards(b: BeatBoardData, l: Layout, ids: Iterable<string>, dx
   return n;
 }
 
+/**
+ * Cards whose line changed (#195, D-102 (a)): one placed by hand inside its old line's band (its middle) moves into
+ * the new line's band – the same distance from the band's top (kept inside it), x unchanged; one placed
+ * elsewhere (freely) stays. `before` = the line bands before the change, `moved` = card id → its old line.
+ * Only stored positions change (a missing section stays missing, D-056). Returns how many moved.
+ */
+export function followLanes(b: BeatBoardData, before: readonly Band[], moved: ReadonlyMap<string, string>): number {
+  if (!b.canvas.pos) return 0;
+  const after = autoLayout(b).lanes;
+  let n = 0;
+  for (const [id, from] of moved) {
+    const beat = b.beats.find((x) => x.id === id);
+    const p = stored(b, id);
+    const old = before.find((l) => l.id === from);
+    const now = beat && after.find((l) => l.id === beat.laneId);
+    if (!beat || !p || !old || !now || beat.laneId === from) continue;
+    // In its line's band = the card's middle is (a card snapped just above the band's edge is in the next).
+    const mid = p.y + CARD_H / 2;
+    if (mid < old.at || mid >= old.at + old.size) continue; // placed freely, not in its line's band
+    const y = now.at + Math.max(0, Math.min(p.y - old.at, now.size - CARD_H));
+    const np = cleanPos({ x: p.x, y });
+    if (!np || np.y === p.y) continue;
+    b.canvas.pos[id] = np;
+    n++;
+  }
+  return n;
+}
+
 /** "Uspořádat": stores the automatic position of the given cards (all when empty). */
 export function arrange(b: BeatBoardData, ids?: Iterable<string>): void {
   const { autoPos } = autoLayout(b);
