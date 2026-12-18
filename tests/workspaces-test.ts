@@ -31,6 +31,7 @@ import {
   type ToolElement,
   type ToolId,
 } from '../src/workspaces';
+import { shortcutLetter } from '../src/keys';
 import { declMap, readProjectFile, readStyle, rules } from './css-util';
 
 let fails = 0;
@@ -83,6 +84,23 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     'undo keys: not in a field, under the hub, a dialog or a menu, with AltGr or while composing',
     [undoKey(k('KeyZ'), { inField: true }, 'board'), undoKey(k('KeyZ'), { hubOpen: true }, 'board'), undoKey(k('KeyZ'), { modalOpen: true }, 'board'), undoKey(k('KeyZ', { getModifierState: (x) => x === 'AltGraph' }), {}, 'board'), undoKey(k('KeyZ', { isComposing: true }), {}, 'board')],
     [null, null, null, null, null],
+  );
+  // D-134: by the letter the layout types – Czech QWERTZ has Z where QWERTY has Y (code KeyY, key 'z').
+  eq(
+    'undo keys on Czech QWERTZ: the key labelled Z (KeyY) undoes, the one labelled Y (KeyZ) redoes',
+    [undoKey(k('KeyY', { key: 'z' }), {}, 'board'), undoKey(k('KeyZ', { key: 'y' }), {}, 'board'), undoKey(k('KeyY', { key: 'Z', shiftKey: true }), {}, 'board')],
+    ['undo', 'redo', 'redo'],
+  );
+  eq(
+    'undo keys on a layout without Latin letters (Russian „я“ on KeyZ): by the physical key',
+    [undoKey(k('KeyZ', { key: 'я' }), {}, 'board'), undoKey(k('KeyY', { key: 'н' }), {}, 'board')],
+    ['undo', 'redo'],
+  );
+  eq('shortcutLetter: the typed letter, else the physical key, else none', [shortcutLetter({ key: 'Z', code: 'KeyY' }), shortcutLetter({ key: 'ф', code: 'KeyA' }), shortcutLetter({ key: 'ě', code: 'Digit2' }), shortcutLetter({ code: 'KeyS' })], ['z', 'a', '', 's']);
+  eq(
+    'shortcutLetter: a symbol, a Latin letter with a mark (AltGr), a dead key – no letter, never the physical key (G4)',
+    [shortcutLetter({ key: 'ż', code: 'KeyZ' }), shortcutLetter({ key: '#', code: 'KeyX' }), shortcutLetter({ key: 'Dead', code: 'KeyA' }), shortcutLetter({ key: 'Ω', code: 'KeyZ' })],
+    ['', '', '', 'z'],
   );
   eq(
     'undo keys: only where there is a history (else the WebView keeps the key)',

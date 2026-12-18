@@ -4,6 +4,7 @@
  * and suggestions for characters / locations found in the script but missing in the Bible.
  */
 import { BibleEntity, BibleKind, BIBLE_KINDS, Project } from './types';
+import { shortcutLetter } from './keys';
 import type { SceneInfo } from './scenes';
 import { BIBLE_CATEGORIES, BIBLE_LABELS, link, linkAllDetected, newEntity, removeEntity, scenesOf, titleCase, unknownInScript } from './bible';
 import { pickImages } from './images';
@@ -145,7 +146,7 @@ export class BibleView {
     // Enter in a one-line field or Ctrl/Cmd+S saves the open entity (instead of the global "save project").
     this.detailEl.addEventListener('keydown', (ev) => {
       const t = ev.target as HTMLElement;
-      const isSaveKey = (ev.key === 's' || ev.key === 'S') && (ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey;
+      const isSaveKey = shortcutLetter(ev) === 's' && (ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey; // D-134
       const isEnter = ev.key === 'Enter' && t instanceof HTMLInputElement && !ev.isComposing && !ev.shiftKey;
       if (!isSaveKey && !isEnter) return;
       if (!this.isDirty()) return;

@@ -180,6 +180,9 @@
   min-height: 60px;
 }
 .tl-lane-head {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -232,6 +235,9 @@
   box-shadow: var(--sh-1);
   cursor: grab;
   user-select: none;
+  -webkit-user-select: none;
+  /* a long press is the card's menu (#195), never the iPad's callout or text selection */
+  -webkit-touch-callout: none;
   touch-action: none;
 }
 .bb.read-only .tl-beat {
@@ -394,6 +400,8 @@
   border-left: 5px solid var(--c);
   cursor: grab;
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   touch-action: pan-y;
 }
 .bb.read-only .ab-card {

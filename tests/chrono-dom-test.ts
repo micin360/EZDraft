@@ -64,6 +64,19 @@ eq('děj: nothing written by just looking', [d().canvas.chrono, changes], [{}, 0
 board['setMode']('canvas');
 await settle();
 eq('canvas: no switch (its layout is its own)', orderBtns().length, 0);
+// D-134 on the canvas: Ctrl+A by the layout's letter (Russian „ф“ = the key at A); AltGr never.
+{
+  const cv = host.querySelector<HTMLElement>('.cv')!;
+  cv.focus();
+  board['selectBeats']([], 'replace');
+  cv.dispatchEvent(new KeyboardEvent('keydown', { key: 'ą', code: 'KeyA', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+  await settle();
+  const afterAltGr = board['selectedBeats']().size;
+  cv.dispatchEvent(new KeyboardEvent('keydown', { key: 'ф', code: 'KeyA', ctrlKey: true, bubbles: true, cancelable: true }));
+  await settle();
+  eq('canvas: AltGr + A (ą) selects nothing; Ctrl + „ф“ (Russian, the key at A) selects every card', [afterAltGr, board['selectedBeats']().size], [0, 3]);
+  board['select'](null);
+}
 board['setMode']('timeline');
 await settle();
 eq('back on the timeline: still „podle děje“', pressed(), ['false', 'true']);
@@ -97,6 +110,17 @@ eq('Ctrl+Z: the chronology as before (none)', [order(), d().canvas.chrono], [['A
 key(host, 'y', { ctrlKey: true });
 await settle();
 eq('Ctrl+Y: again', order(), ['B', 'A', 'N']);
+// D-134: by the layout's letter – Czech QWERTZ (Z at KeyY), Russian (the physical key); AltGr never.
+key(host, 'ż', { ctrlKey: true, altKey: true, code: 'KeyZ' });
+key(host, 'Ω', { ctrlKey: true, altKey: true, code: 'KeyZ' }); // Option + Z on a Mac types Ω (a Greek letter)
+await settle();
+eq('AltGr + Z (ż), Option + Z (Ω): nothing undone', order(), ['B', 'A', 'N']);
+key(host, 'z', { ctrlKey: true, code: 'KeyY' });
+await settle();
+eq('Czech QWERTZ: Ctrl + the key labelled Z (KeyY) undoes', order(), ['A', 'B', 'N']);
+key(host, 'н', { ctrlKey: true, code: 'KeyY' });
+await settle();
+eq('Russian: Ctrl + the key at Y redoes', order(), ['B', 'A', 'N']);
 
 // ---------------------------------------------------------------- the inspector
 const ins = () => host.querySelector<HTMLElement>('.bb-chrono-sec')!;

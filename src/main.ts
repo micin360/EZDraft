@@ -1,5 +1,6 @@
 import './styles.css';
 import { applyIcons, setIcon } from './icons';
+import { shortcutLetter } from './keys';
 import { initTheme } from './theme';
 import { getSetting, setSetting, type SettingKey } from './settings';
 import { attachPinch } from './contentzoom';
@@ -28,7 +29,7 @@ import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
-import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, UPDATE_URL, type Notice } from './notices';
+import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
@@ -1844,6 +1845,7 @@ function loadProject(p: Project) {
   dropNotices();
   // … but an older app's save of this one, told before it was shown, is said now (#127) – once its
   // location is set (a backup or a colleague's project is bound right after it is loaded).
+  const stray = strayLineScenes(p);
   setTimeout(() => {
     const loc = store.locKey;
     if (olderPending.loaded(loc)) showOlder(loc!);
@@ -1852,6 +1854,9 @@ function loadProject(p: Project) {
     // One list of story lines (D-132): an older app's project whose lines were joined now – said until it is
     // saved (then it is one list); not the sample, not a newer app's version (read-only, nothing joined).
     if (state.project === p && !writer.showingSample && !store.newer && linesJoined(p.beatBoard)) showNotice(LINES_JOINED_MSG, 0, 0, undefined, undefined, true);
+    // Scenes whose line an older app dropped when it saved (its „Uložit kopii“ of a one-list project, #195):
+    // told, never fixed – the user gives them a line. Counted from the version loaded (before any save).
+    if (stray && state.project === p && !writer.showingSample && !store.newer) showNotice(strayLineText(stray), 0, 0, undefined, undefined, true);
   }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
@@ -2997,13 +3002,16 @@ window.addEventListener('keydown', (e) => {
     Backslash: () => toggleScenePanel(),
     Comma: () => openSettings(),
   };
-  if (e.shiftKey && e.code === 'KeyM') {
+  // Letters by the letter the layout types (D-134), the rest (\ ,) by the physical key.
+  const letter = shortcutLetter(e);
+  if (e.shiftKey && letter === 'm') {
     // Ctrl/⌘+Shift+M – flag the selected text with a ScriptNote.
     e.preventDefault();
     if (scriptOnScreen(layoutOf(state.view, state.split))) scriptNotes.addFromSelection();
     return;
   }
-  const fn = map[e.code];
+  // A letter key that types no letter (a symbol, AltGr) is nothing; punctuation (\ ,) by its place.
+  const fn = letter ? map[`Key${letter.toUpperCase()}`] : e.code.startsWith('Key') ? undefined : map[e.code];
   if (fn) {
     e.preventDefault();
     fn();

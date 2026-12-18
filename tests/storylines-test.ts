@@ -7,6 +7,7 @@ import { removeLane } from '../src/story';
 import { getScenes } from '../src/scenes';
 import { templateProject } from '../src/templates';
 import { APP_LEVEL, nextRev } from '../src/caps';
+import { strayLineScenes, strayLineText } from '../src/notices';
 import { projectEntries, stableStringify, SyncEngine } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { hash53, resolveConflict } from '../src/conflicts';
@@ -134,6 +135,32 @@ const oldProject = (patch: Record<string, unknown> = {}) => clone(v4.normalizePr
   eq('… and still shows every scene\'s line (the mirror)', old.blocks.filter((b) => b.color).map((b) => old.plotLines.find((x) => x.id === b.color)?.name), ['A-linka', 'B-linka', 'Motiv']);
   eq('… with the one list\'s colours', old.plotLines.find((x) => x.id === 'a')?.color, '#3e8ef7');
   eq('opening alone writes no level (the stamp unchanged)', [normalizeProject(oldProject()).rev ?? null, normalizeProject({ ...oldProject(), rev: { updatedAt: 1, version: 2 } }).rev], [null, { updatedAt: 1, version: 2 }]);
+}
+
+// ------------------------------------------------------------------ 5b. „Uložit kopii“ in the app before it (#195)
+{
+  // A line moved into another one when deleted (D-132): the target gets the deleted line's key as a further
+  // alias. The app before it drops `aka` when it saves a copy and its mirror names only the first alias: the
+  // moved line's scene shows without a line in the copy – told, never fixed.
+  const p = normalizeProject(oldProject({ blocks: [scene('s1', 'a'), scene('s2', 'b'), scene('s3', 'e'), { id: 'x', type: 'action', text: 'Akce', color: 'zz' } as Block, scene('s5')] }));
+  removeLane(p.beatBoard, laneOf(p.beatBoard.lanes, 'e')!.id, 'lane1'); // Motiv moved into A-linka
+  // Saved as the app saves (main.ts: the mirror derived from the lines).
+  const saved = JSON.stringify({ ...p, plotLines: plotMirror(p.beatBoard.lanes), rev: nextRev(p, 9) });
+  eq('this app\'s file: nothing to tell (its lines are its own)', strayLineScenes(normalizeProject(JSON.parse(saved))), 0);
+  const old = v4.normalizeProject(JSON.parse(saved));
+  const copy = JSON.stringify({ ...old, rev: caps4.nextRev(old, 10) });
+  const back = normalizeProject(JSON.parse(copy));
+  eq('the copy the app before it saved: level 4, no write level, the moved line\'s scene without a line', [JSON.parse(copy).rev.lv, JSON.parse(copy).rev.rw ?? null, back.blocks.filter((b) => b.type === 'scene' && b.color && !laneOf(back.beatBoard.lanes, b.color)).map((b) => b.id)], [4, null, ['s3']]);
+  eq('… counted for the message (not an action block, not a scene without a line)', strayLineScenes(back), 1);
+  eq('… the other scenes keep their lines (by name, D-132)', ['s1', 's2'].map((id) => laneOf(back.beatBoard.lanes, back.blocks.find((b) => b.id === id)!.color)?.name), ['A-linka', 'B-linka']);
+  eq('a merge with this app\'s work (level 4, write level 5): nothing to tell', strayLineScenes({ ...back, rev: { updatedAt: 1, version: 3, lv: 4, rw: 5 } }), 0);
+  eq('no stamp (new, imported, a shared project read as a guest): nothing to tell', strayLineScenes({ ...back, rev: undefined }), 0);
+  // A line deleted without a target in this app: its scenes keep its key on purpose – never told.
+  const q = normalizeProject(oldProject());
+  removeLane(q.beatBoard, laneOf(q.beatBoard.lanes, 'e')!.id, null);
+  eq('this app\'s file with a line deleted without a target: nothing to tell', strayLineScenes(normalizeProject(JSON.parse(JSON.stringify({ ...q, plotLines: plotMirror(q.beatBoard.lanes), rev: nextRev(q, 9) })))), 0);
+  eq('an older app\'s project with every line known: nothing to tell', strayLineScenes(normalizeProject({ ...oldProject(), rev: { updatedAt: 1, version: 2, lv: 4 } })), 0);
+  eq('the message in Czech: one scene / 2–4 / 5+', [strayLineText(1).slice(0, 13), /Scéna se teď ukazuje bez linky; linku jí/.test(strayLineText(1)), strayLineText(4).slice(0, 15), strayLineText(5).slice(0, 12), /Scény se teď ukazují bez linky; linku jim/.test(strayLineText(5))], ['1 scéna má dě', true, '4 scény mají dě', '5 scén má dě', true]);
 }
 
 // ------------------------------------------------------------------ 6. the shared document
