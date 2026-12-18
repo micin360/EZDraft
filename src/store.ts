@@ -1023,7 +1023,25 @@ export class DeviceUnreadable extends Error {
 
 /** A Drive project read to be opened (not bound yet). */
 /** `newer`: Drive has a newer app's version while this device's own unsent work is shown (#128) – read-only. */
-type DriveRead = { fileId: string; content: string; folderId: string | null; name: string; savedAt: number | null; write: boolean; uid: string; head?: unknown; /** Own work over a newer app's version (#128): that version's write level. */ newer?: number };
+type DriveRead = {
+  fileId: string;
+  content: string;
+  folderId: string | null;
+  name: string;
+  savedAt: number | null;
+  write: boolean;
+  uid: string;
+  head?: unknown;
+  /** Own work over a newer app's version (#128): that version's write level. */
+  newer?: number;
+  /** An older app saved it since this device knew it (#127): told by openDrive once the user decided (G4 #229). */
+  older?: OlderSave | null;
+  /** Too large on Drive (#192, D-131): this device's copy is what opens – said only once it is opened. */
+  tooLarge?: boolean;
+};
+
+const TOO_LARGE_COPY_MSG =
+  'Projekt na Google Disku je větší než 200 MB, proto se otevřela jeho kopie z tohoto zařízení (může být starší než verze na Disku). Dokud je projekt na Disku tak velký, nic se do něj neodešle – změny zůstávají v zařízení. Uložte ho jako soubor (Soubor → Uložit jako).';
 
 /**
  * An older app saved a project here since this device last knew it (#127, D-098): `loc` = `drive:<id>`
@@ -2894,6 +2912,8 @@ export class ProjectStore {
     if (!queuedFor(last, a)) throw new NotReady('Uložení jiného účtu – odešle se, až se přihlásí.');
     const L = this.locks;
     if (!L) {
+      // Being opened in this window: delivered once bound and shown (as with locks, #36, G4 #229).
+      if (this.openingKeys.has(`drive:${fileId}`)) throw new NotReady('Projekt se právě otevírá.');
       // One line of saves per file (G4 C1): the newest the account may deliver; the older ones with it.
       const queued = await driveQueued(fileId, a);
       const newest = queued[queued.length - 1];
@@ -3493,15 +3513,35 @@ export class ProjectStore {
     // `ready`: asked once the content is read, before anything is bound (#229: the open project and its
     // live session are left only then); false = declined, as `accept`.
     const bind = async (r: DriveRead) => {
-      // Overtaken, or another account signed in while it was read: never asked (nothing left for it).
-      if (ready && ((still && !still()) || currentAccount() !== r.uid)) throw new StaleOpen();
-      if (ready && !(await ready(r.content))) throw new Declined();
-      return this.bindDrive(r, still, load, accept);
+      let ok = true;
+      try {
+        // Overtaken, or another account signed in while it was read: never asked (nothing left for it).
+        if (ready && ((still && !still()) || currentAccount() !== r.uid)) throw new StaleOpen();
+        if (ready) {
+          // Being opened while the user is asked about leaving the open project (#229): delivery waits –
+          // also without Web Locks (G4), where it may otherwise run while the project is read.
+          this.openingKeys.set(key, (this.openingKeys.get(key) ?? 0) + 1);
+          try {
+            ok = await ready(r.content);
+          } finally {
+            const n = (this.openingKeys.get(key) ?? 1) - 1;
+            if (n > 0) this.openingKeys.set(key, n);
+            else this.openingKeys.delete(key);
+          }
+        }
+      } finally {
+        // After the user decided (G4 #229) – whatever it was: the base may be replaced already (#127, D-098).
+        tellOlder(`drive:${fileId}`, r.older ?? null);
+      }
+      if (!ok) throw new Declined();
+      const content = this.bindDrive(r, still, load, accept);
+      if (r.tooLarge) void notify(TOO_LARGE_COPY_MSG);
+      return content;
     };
+    const key = `drive:${fileId}`;
     const L = this.locks;
     if (!L) return bind(await this.readDrive(fileId, nameHint, true));
     // D-071: edited by another window -> opened read-only (nothing written on the device).
-    const key = `drive:${fileId}`;
     this.openingKeys.set(key, (this.openingKeys.get(key) ?? 0) + 1);
     try {
       const had = L.holds(key);
@@ -3582,7 +3622,9 @@ export class ProjectStore {
       const r = await (this.driveIO.open ?? readDriveProject)(fileId);
       // The base known before (#127): read before it may be replaced below.
       const prevBase = await getDoc(driveBaseKey(uid, fileId)).catch(() => undefined);
-      tellOlder(`drive:${fileId}`, olderSince(prevBase?.content, r.content));
+      // Told by openDrive once the user decided about leaving the open project (G4 #229) – the base may be
+      // replaced below, so it is told then even when the opening is cancelled (D-098: once per saved version).
+      const older = olderSince(prevBase?.content, r.content);
       // Not a project (damaged, emptied – #78): never the device copy or the base; remembered, so a
       // delivery doesn't download it again.
       const damaged = !tryParse(r.content);
@@ -3636,7 +3678,7 @@ export class ProjectStore {
         // would show the older copy and its next save could go over what Drive has). Not stored: as before.
         if (write && !newer && (await putDocs({ key: driveBaseKey(uid, fileId), content: r.content, version: r.file.version ?? '' }, { key: driveCacheKey(uid, fileId), content }))) head = content;
       }
-      return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write, uid, head, ...(ownOverNewer ? { newer: writeLevelOf(stampOf(r.content)) } : {}) };
+      return { fileId, content, folderId: r.folderId, name: projectNameFromFile(r.file.name), savedAt: Date.parse(r.file.modifiedTime) || Date.now(), write, uid, head, older, ...(ownOverNewer ? { newer: writeLevelOf(stampOf(r.content)) } : {}) };
     } catch (e) {
       // Damaged on Drive (#78): not opened from the device copy as if offline.
       if (e instanceof DeviceUnreadable || e instanceof DriveDamaged) throw e;
@@ -3647,13 +3689,8 @@ export class ProjectStore {
       const now = before.unsent ? await newestOnDevice(fileId, a, write) : before;
       const content = now.content ?? before.content;
       if (!content) throw e;
-      // Too large on Drive (#192, D-131): this device's copy opens – said at once, not only after an edit.
-      if (e instanceof DriveTooLarge) {
-        void notify(
-          'Projekt na Google Disku je větší než 200 MB, proto se otevřela jeho kopie z tohoto zařízení (může být starší než verze na Disku). Dokud je projekt na Disku tak velký, nic se do něj neodešle – změny zůstávají v zařízení. Uložte ho jako soubor (Soubor → Uložit jako).',
-        );
-      }
-      return { fileId, content, folderId: null, name: nameHint || projectNameFromFile(this.name), savedAt: null, write, uid, head: now.content ? now.head : before.head };
+      // Too large on Drive (#192, D-131): this device's copy opens – said at once (once it is opened), not only after an edit.
+      return { fileId, content, folderId: null, name: nameHint || projectNameFromFile(this.name), savedAt: null, write, uid, head: now.content ? now.head : before.head, tooLarge: e instanceof DriveTooLarge };
     }
   }
 
@@ -3677,9 +3714,14 @@ export class ProjectStore {
     return this.newer === 'opened' ? `${cutName(this.name, 100).trim()} (kopie)` : this.name;
   }
 
-  /** Uložit jako → lokální disk: asks for a parent folder, creates the project folder there. */
-  async saveAsLocal(still?: () => boolean): Promise<boolean> {
+  /**
+   * Uložit jako → lokální disk: asks for a parent folder, creates the project folder there. `before`: runs
+   * once the folder is chosen, before the content is taken (e.g. leaving a colleague's live session, G4 #229);
+   * cancelled = never run.
+   */
+  async saveAsLocal(still?: () => boolean, before?: () => Promise<void>): Promise<boolean> {
     if (!isTauri()) {
+      await before?.();
       const { downloadText } = await import('./fileio');
       const p = { ...this.host.project() };
       const name = this.saveAsName;
@@ -3698,12 +3740,14 @@ export class ProjectStore {
     }
     const parent = await this.pickFolder('Kam uložit složku projektu');
     if (!parent) return false;
+    await before?.();
     await this.createLocal(this.saveAsName, parent, still);
     return true;
   }
 
-  /** Uložit jako → Google Disk. */
-  async saveAsDrive(still?: () => boolean): Promise<boolean> {
+  /** Uložit jako → Google Disk (`before` as for saveAsLocal). */
+  async saveAsDrive(still?: () => boolean, before?: () => Promise<void>): Promise<boolean> {
+    await before?.();
     await this.createDrive(this.saveAsName, still);
     return true;
   }

@@ -353,6 +353,22 @@ export function detachedMessage(why: Detached, title: string, canConfirm = true)
   return `Soubor projektu „${name}“ na Google Disku není platný projekt (je poškozený nebo ho změnil jiný program). Otevřel jsem poslední zálohu jako neuložený projekt – do souboru se nic nezapíše. Uložte ji přes Soubor → Uložit jako.`;
 }
 
+/**
+ * Uložit jako of a colleague's shared project (G4 #229, #234): the step run once the folder is chosen – leaves
+ * the session and drops the sharing before the copy is made. Only while that very session is still open and
+ * the Save as still the latest action (`still`); otherwise nothing is left or changed (StaleOpen: quiet).
+ * Undefined when not a guest now.
+ */
+export function guestSaveAsStep(h: { guestPid(): string | null; still(): boolean; leave(): Promise<void>; dropShare(): void }): (() => Promise<void>) | undefined {
+  const pid = h.guestPid();
+  if (!pid) return undefined;
+  return async () => {
+    if (!h.still() || h.guestPid() !== pid) throw new StaleOpen();
+    await h.leave();
+    h.dropShare();
+  };
+}
+
 /** What leaving the open project (before another one is opened) needs. */
 export interface LeaveHost {
   store: Pick<ProjectStore, 'pending' | 'error' | 'readOnly' | 'saveCurrent'>;
@@ -772,8 +788,12 @@ export class ProjectOpener {
     }
   }
 
-  /** A project file (or a Fountain screenplay) on the device. Throws what failed (reported already). */
-  async openPath(path: string) {
+  /**
+   * A project file (or a Fountain screenplay) on the device. Throws what failed (reported already, unless
+   * `report` is false: then the caller says it its own way – Otevřít nedávné: whether the file is gone, lacks
+   * access…, G4 #229).
+   */
+  async openPath(path: string, report = true) {
     const { store } = this.h;
     // Outside the permitted folders (#115): access confirmed before the open project is left. Another
     // file picked instead: that one is opened (and remembered) – the original stays in the recent list.
@@ -795,7 +815,7 @@ export class ProjectOpener {
       if (!same) this.prepareContent({ path, name, content: await store.peekLocal(path) });
     } catch (e) {
       if (e instanceof LargeFileDeclined) return;
-      this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
+      if (report) this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
       throw e;
     }
     if (!(await this.h.beforeSwitch())) return;
@@ -817,7 +837,7 @@ export class ProjectOpener {
       this.rejoinIf(o);
       // The user chose not to open a file above 200 MB (#219): nothing to say – nothing changed.
       if (e instanceof LargeFileDeclined) return;
-      this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
+      if (report) this.h.notify(`Soubor se nepodařilo otevřít.\n${this.h.errMsg(e)}`);
       throw e;
     }
   }
