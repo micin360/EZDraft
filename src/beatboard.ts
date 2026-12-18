@@ -21,7 +21,7 @@ import { getSetting, onSetting, setSetting } from './settings';
 import type { SceneInfo } from './scenes';
 import { renderThread } from './thread';
 import { MenuItem, menuButton, showContextMenu } from './contextmenu';
-import { LONG_PRESS_MS } from './gesture';
+import { LONG_PRESS_MS, MENU_ECHO_MS } from './gesture';
 import { relatedMenu, revealItems, revealMenu, showFound } from './navigate';
 import { buttonName } from './btnname';
 import { enableMultiSort } from './multisort';
@@ -256,7 +256,7 @@ export class BeatBoard {
   private canvasLock: CanvasLockInfo | null = null;
   private pendingExternal = false;
   private scroll: HTMLElement | null = null;
-  private actsDnd: { isDragging(): boolean };
+  private actsDnd: { isDragging(): boolean; cancel(): void };
   /** „Řadit: podle scénáře | podle děje“ (#167) of the timeline and the acts – a view of this window, never saved. */
   private order: 'script' | 'story' = 'script';
 
@@ -3360,13 +3360,18 @@ export class BeatBoard {
     const pid = e.pointerId;
     const x0 = e.clientX;
     const y0 = e.clientY;
+    const mode = this.mode;
     const move = (ev: PointerEvent) => ev.pointerId === pid && Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8 && stop();
     const end = (ev: PointerEvent) => ev.pointerId === pid && stop();
     const timer = window.setTimeout(() => {
       stop();
       // The press became a drag meanwhile (the timeline's drag measures 4 px): no menu.
       if (this.drag?.moved || this.actsDnd.isDragging()) return;
-      this.drag = null; // the held press moves nothing after the menu
+      // Another view meanwhile (a second finger on the bar): the press is not this one's any more.
+      if (this.mode !== mode || !this.visible) return;
+      // The held press moves nothing after the menu: the timeline's drag and a pen's in the acts end (G4).
+      this.drag = null;
+      this.actsDnd.cancel();
       this.menuAt = performance.now();
       // The press's click after the lift must not select / redraw under the menu.
       const lifted = (ev: PointerEvent) => {
@@ -3401,18 +3406,20 @@ export class BeatBoard {
   /** Right click / the menu key on the timeline or in the acts: a card's or a lane's menu (#195). */
   private onViewMenu(e: MouseEvent) {
     const t = e.target as HTMLElement;
-    // The system's menu of a long press that opened ours already (Android, a pen): not a second one; one
-    // coming first (a pen's barrel button) is the menu – the press waits for nothing more.
-    if (performance.now() - this.menuAt < 1000) {
-      e.preventDefault();
-      return;
-    }
-    this.press?.stop();
+
     // The canvas has its own menu (D-102); the bar and the inspector keep the system one.
     if (e.defaultPrevented || this.mode === 'canvas') return;
     const view = this.mode === 'timeline' ? this.timelineHost : this.actsHost;
     if (t !== this.host && !view.contains(t)) return;
     if (t.closest('input, textarea, select')) return;
+    // The system's menu of a long press that opened ours already (Android): not a second one. While a finger
+    // / pen is still held (or a card is picked up in the acts) its long press decides, as on the canvas –
+    // only a pen's barrel button (button 2) is the menu at once, and the press then waits for nothing more.
+    if (performance.now() - this.menuAt < MENU_ECHO_MS || (this.press && e.button !== 2) || this.actsDnd.isDragging()) {
+      e.preventDefault();
+      return;
+    }
+    this.press?.stop();
     const head = t.closest<HTMLElement>('[data-lane-head]');
     const card = t.closest<HTMLElement>('.tl-beat, .ab-card');
     const id = card?.dataset.beat ?? card?.dataset.id;
