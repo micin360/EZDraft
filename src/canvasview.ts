@@ -513,7 +513,7 @@ export class CanvasView {
       e.preventDefault();
       return true;
     }
-    if (mod && shortcutLetter(e) === 'a') {
+    if (mod && !e.altKey && shortcutLetter(e) === 'a') {
       return this.done(e, () => this.host.select(this.host.data().beats.filter((b) => this.host.laneVisible(b.laneId)).map((b) => b.id), 'replace'));
     }
     if (e.key === 'Tab' && !mod && !e.altKey) {

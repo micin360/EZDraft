@@ -2995,7 +2995,8 @@ window.addEventListener('keydown', (e) => {
     if (scriptOnScreen(layoutOf(state.view, state.split))) scriptNotes.addFromSelection();
     return;
   }
-  const fn = map[letter ? `Key${letter.toUpperCase()}` : e.code];
+  // A letter key that types no letter (a symbol, AltGr) is nothing; punctuation (\ ,) by its place.
+  const fn = letter ? map[`Key${letter.toUpperCase()}`] : e.code.startsWith('Key') ? undefined : map[e.code];
   if (fn) {
     e.preventDefault();
     fn();

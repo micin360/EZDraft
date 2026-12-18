@@ -2142,14 +2142,15 @@ export class BeatBoard {
     const t = e.target as HTMLElement;
     if (t.closest('input, textarea, select, [contenteditable="true"]')) return;
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && shortcutLetter(e) === 'z') {
+    // Never with Alt / AltGr / Option (it types letters there, D-134).
+    if (mod && !e.altKey && shortcutLetter(e) === 'z') {
       e.preventDefault();
       e.stopPropagation();
       if (e.shiftKey) this.redo();
       else this.undo();
       return;
     }
-    if (mod && shortcutLetter(e) === 'y') {
+    if (mod && !e.altKey && shortcutLetter(e) === 'y') {
       e.preventDefault();
       e.stopPropagation();
       this.redo();
