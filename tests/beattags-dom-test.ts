@@ -133,6 +133,68 @@ board['setMode']('acts');
 await settle();
 eq('acts: the card shows its tags', [card(A.id).querySelector('.bb-tag-role')?.textContent, card(A.id).querySelector('.bb-tag-ents')?.textContent], ['Střed', 'Byt']);
 
+// The canvas (G4): its marks and name, H / Shift+H on two selected cards (one Zpět for both), its card menu.
+board['setMode']('canvas');
+await settle();
+board['selectBeats']([A.id, B.id], 'replace');
+await settle();
+const cv = board['canvas'] as { el: HTMLElement; menu(x: number, y: number, hit: string | null): void };
+const keyCanvas = (k: string, o: KeyboardEventInit = {}) => cv.el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...o }));
+keyCanvas('h');
+await settle();
+eq('canvas: H on two cards gives both the next value of the first', [tags(A.id)?.v, tags(B.id)?.v], ['+', '+']);
+keyCanvas('H', { shiftKey: true });
+keyCanvas('H', { shiftKey: true });
+await settle();
+eq('canvas: Shift+H twice goes back past none to ±', [tags(A.id)?.v, tags(B.id)?.v], ['+-', '+-']);
+board.undo();
+await settle();
+eq('canvas: one Zpět per key press (back to none after the first Shift+H), for both cards; the role and places stay', [tags(A.id), tags(B.id)], [{ e: ['byt'], r: 'midpoint' }, undefined]);
+const cvCard = host.querySelector<HTMLElement>(`.cv-card[data-id="${A.id}"]`);
+if (cvCard) eq('canvas: the card shows its tags and says them', [cvCard.querySelector('.bb-tag-role')?.textContent, cvCard.getAttribute('aria-label')?.includes('role Střed')], ['Střed', true]);
+cv.menu(10, 10, A.id);
+await settle();
+const cvItems = [...document.querySelectorAll<HTMLElement>('.ctx-menu .ctx-item')].map((x) => x.children[0]?.textContent ?? '');
+eq('canvas: the card menu has the tags too', ['Další linky', 'Hodnota příběhu', 'Strukturní role', 'Postavy a místa'].every((l) => cvItems.includes(l)), true);
+document.querySelector<HTMLElement>('.ctx-menu')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+await settle();
+board['setMode']('timeline');
+await settle();
+
+// Steps: H, H, Zpět = the value after the first H (each key press its own step).
+board['select']({ kind: 'beat', id: B.id });
+await settle();
+card(B.id).focus();
+keyOn(card(B.id), 'h');
+await settle();
+keyOn(card(B.id), 'h');
+await settle();
+board.undo();
+await settle();
+eq('H, H, Zpět: the value after the first H', tags(B.id)?.v, '+');
+// H elsewhere (a lane's head, the inspector) changes nothing.
+const head = host.querySelector<HTMLElement>('[data-lane-head]');
+const beforeH = JSON.stringify(d().canvas.tags);
+if (head) keyOn(head, 'h');
+const field = host.querySelector<HTMLElement>('.bb-title-input');
+if (field) keyOn(field, 'h');
+await settle();
+eq('H on a lane\'s head or in the inspector: nothing', JSON.stringify(d().canvas.tags), beforeH);
+
+// Zpět after deleting a tagged card brings its tags back.
+const C = newBeat(d(), 'lane1', 30, { title: 'Smazat' });
+board['select']({ kind: 'beat', id: C.id });
+await settle();
+pick(menu('Strukturní role', [C.id]), 'Rozbuška').action!();
+await settle();
+board['deleteBeatsAsk']?.([C.id]);
+await settle();
+await new Promise((r) => setTimeout(r, 20));
+const gone = !d().beats.some((x) => x.id === C.id);
+board.undo();
+await settle();
+eq('a tagged card deleted and brought back by Zpět has its tags', [gone, tags(C.id)], [true, { r: 'inciting' }]);
+
 // The locked canvas: no tag is written (the shared section may hold more – D-090).
 const before = JSON.stringify(d().canvas.tags);
 board.setCanvasLock({ text: 'Plátno čeká na sdílený stav.' });
@@ -153,6 +215,10 @@ eq('read-only: no remove / add buttons, the value buttons and role off', [ins()!
 keyOn(card(A.id), 'h');
 await settle();
 eq('read-only: H writes nothing', JSON.stringify(d().canvas.tags), before);
+pick(menu('Hodnota příběhu'), 'Kladná +').action!();
+pick(menu('Strukturní role'), 'Vyvrcholení').action!();
+pick(menu('Další linky'), 'Postavy').action!();
+eq('read-only: the menu\'s commands write nothing either', JSON.stringify(d().canvas.tags), before);
 board.setReadOnly(false);
 
 // A Bible without characters and places: the inspector says where to add them, the menu is off.

@@ -113,6 +113,8 @@ export interface BoardHost {
   tagSig(id: string): string;
   /** H / Shift+H: the next / previous story value of the cards (#256). */
   cycleValue(ids: string[], dir: 1 | -1): void;
+  /** The cards' tags in their menu (#256) – the same submenus in every view. */
+  tagMenus(ids: string[]): MenuItem[];
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -1489,7 +1491,7 @@ export class CanvasView {
       }
       items.push({ separator: true, label: '' });
       // The lane is a card's text-like property: not locked with the positions (like the inspector).
-      items.push(this.host.laneMenu(ids));
+      items.push(this.host.laneMenu(ids), ...this.host.tagMenus(ids));
       if (ids.length === 1) items.push({ label: 'Upravit v inspektoru', hint: 'Enter', action: () => this.host.focusInspector() });
       if (ids.length === 1) {
         // Causal links (D-111); in the inspector also by the keyboard.

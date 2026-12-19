@@ -250,8 +250,9 @@ const items = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('btag').
   setEntity(r3.beatBoard, 'c1', 'anna', false);
   setExtraLine(r3.beatBoard, 'c2', 'lane3', true);
   r3.rev = { ...r3.rev!, version: 10, updatedAt: 10 };
-  const m3 = merge3(clone(m), l3, r3).project.beatBoard.canvas.tags!;
-  eq('merge: characters added on both sides united, a removal on one side kept', [[...m3.c1.e!].sort(), m3.c2.l], [['byt', 'petr'], ['lane3']]);
+  const mm3 = merge3(clone(m), l3, r3);
+  const m3 = mm3.project.beatBoard.canvas.tags!;
+  eq('merge: characters added on both sides united, a removal on one side kept, nothing reported', [[...m3.c1.e!].sort(), m3.c2.l, mm3.report.found.filter((c) => c.place?.col === 'btag').length], [['byt', 'petr'], ['lane3'], 0]);
   // The other side saved without the section (an older app): nothing of ours is lost.
   const older = clone(m);
   delete (older.beatBoard.canvas as { tags?: unknown }).tags;

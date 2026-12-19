@@ -331,6 +331,7 @@ export class BeatBoard {
         return x ? this.tagSig(x) : '';
       },
       cycleValue: (ids, dir) => this.cycleValue(ids, dir),
+      tagMenus: (ids) => this.tagMenus(ids),
       focusLink: (linkId) => {
         const l = shownLinks(this.data).find((x) => x.id === linkId);
         if (!l) return;
@@ -3435,7 +3436,7 @@ export class BeatBoard {
       bt.dataset.tagKey = `v:${v}`;
       if (v) bt.dataset.v = v;
       bt.disabled = ro;
-      if (locked) bt.title = lockNote;
+      if (locked) bt.title = `${bt.title}\n${lockNote}`;
       bt.addEventListener('click', () => {
         if (!on) this.setValues([beatId], v);
       });
