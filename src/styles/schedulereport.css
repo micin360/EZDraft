@@ -260,3 +260,70 @@
   color: #111;
 }
 
+
+/* ------------------------------------------------------------------ Beat Board outline (print / PDF, #252)
+   Global like .sr-*: the pages are laid out and measured off-screen before printing. */
+.ol-block + .ol-block,
+.ol-block + .ol-beat,
+.ol-beat + .ol-block,
+.ol-beat + .ol-beat,
+.ol-cont + .ol-block,
+.ol-cont + .ol-beat,
+.sr-empty + .ol-block {
+  margin-top: 2.5mm;
+}
+.ol-act {
+  margin: 3mm 0 2mm;
+  padding-bottom: 1mm;
+  border-bottom: 0.75pt solid #111;
+  font-size: 11pt;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.ol-block:first-child .ol-act {
+  margin-top: 0;
+}
+.ol-seq {
+  margin: 0 0 2mm;
+  font-size: 10pt;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1.2mm 2mm;
+  border-left: 2.5pt solid #111;
+  background: #f1f1f3;
+}
+
+.ol-in {
+  margin-left: 5mm;
+}
+.ol-row {
+  display: flex;
+  gap: 4mm;
+  align-items: baseline;
+  justify-content: space-between;
+}
+.ol-title {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.ol-page {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+.ol-meta {
+  color: #555;
+  font-size: 8pt;
+}
+.ol-syn {
+  margin-top: 0.8mm;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ol-cont .ol-syn {
+  margin-top: 0;
+}
+.ol-none {
+  color: #555;
+  font-style: italic;
+}

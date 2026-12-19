@@ -12,12 +12,14 @@
  * Levels: 2 = narrow conflict markers, `rev.lv` / `rev.rw` (D-098, D-099); 3 = the canvas' causal links
  * and further scenes of a card (D-111, D-112); 4 = the story's chronology (D-119); 5 = one list of story
  * lines (D-132) – the first write level: an older app would edit the old list of plot lines, which is only
- * a mirror now, so every project this app saves (or a shared one it writes) is read-only for older apps.
+ * a mirror now, so every project this app saves (or a shared one it writes) is read-only for older apps;
+ * 6 = sequences of acts (D-142) – a project with at least one is written at level 6 (older apps would drop
+ * them when saving, so they open it read-only).
  */
-import { LINES_LEVEL, normalizeRev, type Project } from './types';
+import { hasSequences, LINES_LEVEL, normalizeRev, SEQ_LEVEL, type Project } from './types';
 
 /** The level of this app. */
-export const APP_LEVEL = 5;
+export const APP_LEVEL = 6;
 /** Narrow conflict markers (#112): written only when both sides are at least this level. */
 export const LV_NARROW_MARKERS = 2;
 
@@ -43,6 +45,14 @@ export function withWriteLevel(rev: Project['rev'], rw: number): Project['rev'] 
   return { ...(rev ?? { updatedAt: 0, version: 0 }), rw };
 }
 
+/**
+ * The stamp of a copy written without a new save stamp (web download of „Uložit jako“, a conflict copy, a
+ * version): raised to the level its content needs (D-142 – a sequence makes it read-only for older apps).
+ */
+export function copyRev(p: Project): Project['rev'] {
+  return withWriteLevel(p.rev, contentLevel(p));
+}
+
 /** Written by a newer app this one must not write over (#128): opened read-only, never merged or saved into. */
 export const tooNew = (p: Stamped): boolean => writeLevelOf(p) > APP_LEVEL;
 
@@ -63,7 +73,17 @@ export class NewerVersion extends Error {
  */
 export function nextRev(p: Stamped, now = Date.now()): NonNullable<Project['rev']> {
   const rw = writeLevelOf(p);
-  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL, rw: rw > LINES_LEVEL && rw <= APP_LEVEL ? rw : LINES_LEVEL };
+  const kept = rw > LINES_LEVEL && rw <= APP_LEVEL ? rw : LINES_LEVEL;
+  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL, rw: Math.max(kept, contentLevel(p)) };
+}
+
+/**
+ * The write level the project's content needs (D-142): SEQ_LEVEL with a sequence, else 0 (nothing beyond
+ * the stamp). Only ever raises a level – removing the last sequence keeps what was written.
+ */
+export function contentLevel(p: Stamped | Partial<Project>): number {
+  const b = (p as Partial<Project> | null | undefined)?.beatBoard;
+  return b?.canvas && hasSequences(b) ? SEQ_LEVEL : 0;
 }
 
 /** The save stamp of a project's JSON (as `normalizeProject` reads it), without reading the rest; none = null. */
@@ -94,7 +114,7 @@ export function savedSince(base: Stamped, other: Stamped): boolean {
 }
 
 /** The canvas parts an older app drops when it saves (it doesn't know them) – in the order they are named. */
-export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono'] as const;
+export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq'] as const;
 export type CanvasPart = (typeof CANVAS_PARTS)[number];
 
 /**

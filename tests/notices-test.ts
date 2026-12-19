@@ -119,5 +119,8 @@ eq('stays: conflicts or a file to download; else not', [sticky(plain('a')), stic
   eq('#128: Save as names the copy, warns of what may be missing, the original untouched', [ask.includes('„Film (kopie)“'), /mohou chybět/.test(ask), /Původní projekt zůstane beze změny/.test(ask)], [true, true, true]);
 }
 
+// #253 (D-142): sequences named when an older app may have dropped them.
+eq('#253: sequences named (plural „mohou“)', olderNoticeText('local:x', ['seq']), 'Soubor projektu mezitím uložil EZDraft ve starší verzi (na tomto nebo jiném zařízení), která nezná sekvence aktů – v projektu teď mohou chybět. Aktualizujte EZDraft. Text scénáře se neztratí.');
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

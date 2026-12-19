@@ -13,7 +13,7 @@
  * so mouse, pen and touch work the same.
  */
 import { shortcutLetter } from './keys';
-import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, StoryAct, StoryLane } from './types';
+import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane } from './types';
 import { plural } from './workspacestatus';
 import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
@@ -29,6 +29,7 @@ import { pickImages } from './images';
 import { ask, notify } from './fileio';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
+import { addSequence, freeGap, groupBySequence, removeSequence, renameSequence, seqName, seqOfBeat, seqRanges, setSeqSpan, type SeqRange } from './sequences';
 import { cardsAt, clampTime, keyTime, playheadText, spanAt, timeOfScene } from './playhead';
 import { characterLayer, characters, densityLayer, paceLayer, summary, type HeatCell, type LayerKind } from './heatmap';
 import { actPaces, beatPace, offCardsOfAct, pagesOf, paceIndex, paceOff, paceText, runsOver, scriptTimes, signedMin, type BeatPace, type PaceIndex, type ScriptTimes } from './pacing';
@@ -64,6 +65,8 @@ export interface BeatBoardEvents {
   change(): void;
   openScene(sceneId: string): void;
   exportTeam(): void;
+  /** Opens the outline export (PDF / text, #252). */
+  exportOutline?(): void;
   toggleSplit(): void;
   /** Inserts a scene for the beat into the script; returns the new scene's id. */
   createScene(beat: Beat): string | null;
@@ -96,7 +99,7 @@ const CARD_TEXT_SAID = 120;
 const UNDO_LIMIT = 100;
 const BEAT_COLORS = ['#f5c451', '#f0a35e', '#e5484d', '#e66fb3', '#b18cf0', '#3e8ef7', '#2ec4b6', '#46a758', '#9a9ca8', '#2b2d33'];
 
-type Selection = { kind: 'beat' | 'act' | 'lane'; id: string } | null;
+type Selection = { kind: 'beat' | 'act' | 'lane' | 'seq'; id: string } | null;
 
 /** `sl` = horizontal scroll at the start of the drag (the timeline auto-scrolls near its edges). */
 type Drag =
@@ -217,6 +220,8 @@ export class BeatBoard {
     return box;
   })();
   private drag: Drag | null = null;
+  /** A sequence is being dragged on the timeline (#253): the board is busy. */
+  private seqDragging = false;
   /** Lane heights during a drag (lanes only grow while dragging). */
   private dragLaneH = new Map<string, number>();
   /** The last press for a double click / tap the browser can't see (the view redraws between, #195). */
@@ -673,10 +678,16 @@ export class BeatBoard {
   private lane(id: string) {
     return this.data.lanes.find((l) => l.id === id);
   }
-  private selected(): Beat | StoryAct | StoryLane | undefined {
+  private selected(): Beat | StoryAct | StoryLane | SeqEntry | undefined {
     const s = this.sel;
     if (!s) return undefined;
+    if (s.kind === 'seq') return this.seqRange(s.id)?.entry;
     return s.kind === 'beat' ? this.beat(s.id) : s.kind === 'act' ? this.data.acts.find((a) => a.id === s.id) : this.lane(s.id);
+  }
+
+  /** A sequence of an act that exists (D-142); undefined = gone (a colleague, Zpět) or its act is gone. */
+  private seqRange(id: string): SeqRange | undefined {
+    return seqRanges(this.data).find((r) => r.id === id);
   }
   private colorOf(b: Beat) {
     return b.color || this.lane(b.laneId)?.color || LANE_COLORS[0];
@@ -786,7 +797,7 @@ export class BeatBoard {
 
   /** A drag / gesture is running in any view (re-renders wait). */
   private busy(): boolean {
-    return !!this.drag || this.actsDnd.isDragging() || this.canvas.isBusy();
+    return !!this.drag || this.seqDragging || this.actsDnd.isDragging() || this.canvas.isBusy();
   }
 
   /**
@@ -954,7 +965,8 @@ export class BeatBoard {
     const lane = this.lane(b.laneId);
     const scene = sceneLabelOf(this.data, b, this.sceneLabels());
     const selected = this.sel?.kind === 'beat' && (this.sel.id === b.id || this.selectedBeats().has(b.id));
-    const when = place ? `${place}. v ději` : `${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min`;
+    const sq = place ? null : seqOfBeat(this.data, b);
+    const when = (place ? `${place}. v ději` : `${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min`) + (sq ? `, sekvence ${seqName(this.data.canvas.seq?.[sq])}` : '');
     const text = b.text.replace(/\s+/g, ' ').trim();
     el.setAttribute(
       'aria-label',
@@ -1125,6 +1137,11 @@ export class BeatBoard {
     const exp = btn('btn', 'Export pro tým', 'Uložit podklady s komentáři pro tým (.md)');
     exp.addEventListener('click', () => this.ev.exportTeam());
     team.append(split, exp);
+    if (this.ev.exportOutline) {
+      const outline = btn('btn', 'Osnova', 'Exportovat osnovu – akty, sekvence, beaty, synopse a strany scénáře do PDF nebo textu (Ctrl+P = PDF)');
+      outline.addEventListener('click', () => this.ev.exportOutline?.());
+      team.append(outline);
+    }
     t.append(team);
   }
 
@@ -1260,7 +1277,7 @@ export class BeatBoard {
       }
       at.append(a);
     }
-    top.append(ruler, actsRow);
+    top.append(ruler, actsRow, this.seqRow(z));
     const heat = this.heatRow(step);
     if (heat) top.append(heat);
     top.append(this.playheadBar());
@@ -2014,7 +2031,18 @@ export class BeatBoard {
       this.cardList(list, g.act.name || `Akt ${g.index + 1}`, 'vertical');
       list.dataset.act = String(g.index);
       list.dataset.empty = ro ? 'Žádné beaty.' : 'Přetáhněte sem beat nebo přidejte nový.';
-      for (const b of g.beats) list.append(this.cardEl(b));
+      // Sequences (D-142): a heading before their cards (not an item of the list – its cards say it too).
+      for (const sg of groupBySequence(this.data, g.index, g.beats)) {
+        if (sg.id !== null) {
+          const sh = h('div', 'ab-seq' + (this.sel?.kind === 'seq' && this.sel.id === sg.id ? ' selected' : ''), sg.name ?? '');
+          sh.setAttribute('aria-hidden', 'true');
+          sh.title = 'Sekvence – kliknutím upravíte';
+          const sid = sg.id;
+          sh.addEventListener('click', () => this.select({ kind: 'seq', id: sid }));
+          list.append(sh);
+        }
+        for (const b of sg.beats) list.append(this.cardEl(b));
+      }
       col.append(head, list);
       if (!ro) {
         const add = btn('btn small-btn ab-add', '+ Beat', `Přidat beat do: ${g.act.name}`);
@@ -2482,6 +2510,7 @@ export class BeatBoard {
     if (this.sel.kind === 'beat' && this.selectedBeats().size > 1) this.multiInspector(close);
     else if (this.sel.kind === 'beat') this.beatInspector(item as Beat, close);
     else if (this.sel.kind === 'act') this.actInspector(item as StoryAct, close);
+    else if (this.sel.kind === 'seq') this.seqInspector(this.sel.id, close);
     else this.laneInspector(item as StoryLane, close);
   }
 
@@ -3289,6 +3318,273 @@ export class BeatBoard {
     return sec;
   }
 
+  // ------------------------------------------------------------------ sequences of acts (#253, D-142)
+
+  /** Whether sequences can be edited now (not read-only, the canvas not locked – they are part of it). */
+  private seqEditable(): boolean {
+    if (this.readOnly) return false;
+    if (this.canvasLock) {
+      this.lockedAttempt();
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Adds a sequence in act `actId` (default: the act under the playhead) at `rel` minutes from its start
+   * (default: the playhead if it lies in that act, else the first free place), up to 10 minutes – clipped to
+   * the free gap. Selects it and opens its name for typing. One step of Zpět.
+   */
+  private addSeqAt(actId?: string, rel?: number) {
+    if (!this.seqEditable()) return;
+    const ranges = actRanges(this.data);
+    const r = actId ? ranges.find((x) => x.act.id === actId) : ranges[actIndexAt(this.data, this.playhead)];
+    if (!r) return;
+    if (Object.keys(this.data.canvas.seq ?? {}).length >= SEQ_MAX) return this.showNotice(`Projekt už má ${SEQ_MAX} sekvencí – víc jich nejde přidat.`);
+    let t = rel ?? (this.playhead >= r.start && this.playhead < r.end ? this.playhead - r.start : 0);
+    t = snap(t);
+    // Inside another sequence (or less than the minimum left there): the first free gap of the act from its
+    // start that is long enough – found by the gaps between the sequences, not by steps.
+    const roomAt = (x: number) => {
+      const g = freeGap(this.data, r.act.id, x);
+      return !!g && g[1] - x >= SEQ_MIN_LENGTH;
+    };
+    if (!roomAt(t)) {
+      const ends = [0, ...Object.values(this.data.canvas.seq ?? {}).filter((q) => q.a === r.act.id).map((q) => q.s + q.l)];
+      t = ends.filter((x) => x < r.act.length && roomAt(x)).sort((a, b) => a - b)[0] ?? -1;
+    }
+    this.record();
+    const id = t >= 0 ? addSequence(this.data, r.act.id, t, 10) : null;
+    if (!id) return this.showNotice(`V aktu „${r.act.name || 'Akt'}“ už pro další sekvenci není místo.`);
+    this.sel = { kind: 'seq', id };
+    this.changed();
+    this.focusInspector();
+    this.say(`Sekvence přidána do aktu ${r.act.name || 'Akt'}.`);
+  }
+
+  /** Moves / resizes a sequence (clipped to its free gap) – one step of Zpět; `tag` joins repeated keys. */
+  private setSeq(id: string, start: number, length: number, tag = '') {
+    if (!this.seqEditable()) return;
+    this.record(tag);
+    if (setSeqSpan(this.data, id, start, length)) this.changed();
+  }
+
+  private deleteSeq(id: string) {
+    if (!this.seqEditable()) return;
+    const name = seqName(this.data.canvas.seq?.[id]);
+    this.record();
+    if (!removeSequence(this.data, id)) return;
+    if (this.sel?.kind === 'seq' && this.sel.id === id) this.sel = null;
+    this.changed();
+    this.say(`Sekvence ${name} smazána, kartičky zůstaly. Zpět: Ctrl+Z.`);
+  }
+
+  /** A sentence for screen readers (the board's live region). */
+  private say(text: string) {
+    const live = this.host.querySelector<HTMLElement>('.bb-sr[aria-live]');
+    if (live) live.textContent = text;
+  }
+
+  /** The menu of a sequence: its commands with their keys (the list of commands, #252 rules). */
+  private seqMenu(id: string, x: number, y: number, opener?: HTMLElement) {
+    const r = this.seqRange(id);
+    if (!r) return;
+    const q = r.entry;
+    const off = this.readOnly || !!this.canvasLock;
+    const items: MenuItem[] = [
+      { label: 'Upravit sekvenci…', hint: 'Enter', action: () => { this.select({ kind: 'seq', id }); this.focusInspector(); } },
+      { label: 'Posunout dřív o 0,5 min', hint: 'Alt+←', disabled: off, action: () => this.setSeq(id, q.s - 0.5, q.l) },
+      { label: 'Posunout později o 0,5 min', hint: 'Alt+→', disabled: off, action: () => this.setSeq(id, q.s + 0.5, q.l) },
+      { label: 'Zkrátit o 0,5 min', hint: 'Alt+Shift+←', disabled: off, action: () => this.setSeq(id, q.s, q.l - 0.5) },
+      { label: 'Prodloužit o 0,5 min', hint: 'Alt+Shift+→', disabled: off, action: () => this.setSeq(id, q.s, q.l + 0.5) },
+      { label: 'Smazat sekvenci (kartičky zůstanou)', hint: 'Delete', disabled: off, action: () => this.deleteSeq(id) },
+    ];
+    showContextMenu(x, y, items, { label: `Sekvence ${seqName(q)}`, ...(opener ? { opener } : {}) });
+  }
+
+  private seqKey(e: KeyboardEvent, id: string, el: HTMLElement) {
+    const q = this.seqRange(id)?.entry;
+    if (!q) return;
+    const handled = () => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    if (e.key === 'Enter') {
+      handled();
+      this.select({ kind: 'seq', id });
+      this.focusInspector();
+    } else if ((e.key === 'Delete' || e.key === 'Backspace') && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      handled();
+      this.deleteSeq(id);
+    } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      handled();
+      const d = e.key === 'ArrowLeft' ? -0.5 : 0.5;
+      if (e.shiftKey) this.setSeq(id, q.s, q.l + d, `seq-len:${id}`);
+      else this.setSeq(id, q.s + d, q.l, `seq-move:${id}`);
+      this.timelineHost.querySelector<HTMLElement>(`.tl-seq[data-seq="${CSS.escape(id)}"]`)?.focus();
+    }
+    // The menu key / Shift+F10 come as the system's contextmenu event (as for cards, #195) – not here, or the
+    // menu would open twice.
+  }
+
+  /** The sequences row of the timeline: one block per sequence of its act, „+“ to add one at the playhead. */
+  private seqRow(z: number): HTMLElement {
+    const head = h('div', 'tl-seq-head');
+    head.append(h('span', 'tl-head-label', 'Sekvence'));
+    if (!this.readOnly) {
+      const add = btn('tl-seq-add', '+', 'Přidat sekvenci do aktu v místě playheadu');
+      add.setAttribute('aria-label', '+ Sekvence');
+      add.addEventListener('click', () => this.addSeqAt());
+      head.append(add);
+    }
+    const row = this.row('tl-seqs', head);
+    const track = row.querySelector<HTMLElement>('.tl-track')!;
+    for (const r of seqRanges(this.data)) {
+      if (r.outside) continue;
+      const el = h('div', 'tl-seq' + (r.overlap ? ' overlap' : '') + (this.sel?.kind === 'seq' && this.sel.id === r.id ? ' selected' : ''));
+      el.dataset.seq = r.id;
+      el.style.left = `${r.start * z}px`;
+      el.style.width = `${Math.max(4, (r.end - r.start) * z)}px`;
+      el.style.setProperty('--c', this.data.acts[r.actIndex]?.color ?? ACT_COLORS[0]);
+      el.tabIndex = 0;
+      el.setAttribute('role', 'button');
+      const name = seqName(r.entry);
+      el.append(h('span', 'tl-seq-name', (r.overlap ? '⚠ ' : '') + name));
+      el.setAttribute('aria-label', `Sekvence ${name}, ${fmtMin(r.start)}–${fmtMin(r.end)} min${r.overlap ? ', překrývá jinou sekvenci' : ''}`);
+      const keys = this.readOnly ? 'Enter: podrobnosti' : 'Enter: upravit · Alt+←/→: posun · Alt+Shift+←/→: délka · Delete: smazat · tažením posun, za pravý okraj délka';
+      el.title = `${name} · ${fmtMin(r.start)}–${fmtMin(r.end)} min${r.overlap ? '\n⚠ Překrývá se s jinou sekvencí (vzniklo souběžnou úpravou) – upravte začátek nebo délku.' : ''}\n${keys}`;
+      el.setAttribute('aria-keyshortcuts', 'Enter Delete Alt+ArrowLeft Alt+ArrowRight Alt+Shift+ArrowLeft Alt+Shift+ArrowRight');
+      const id = r.id;
+      el.addEventListener('click', () => this.select({ kind: 'seq', id }));
+      el.addEventListener('keydown', (e) => this.seqKey(e, id, el));
+      el.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (this.seqDragging) return;
+        // By the keyboard (the menu key / Shift+F10: no right button) the menu opens at the block.
+        if (e.button !== 2) {
+          const b = el.getBoundingClientRect();
+          this.seqMenu(id, b.left + 8, b.bottom - 4, el);
+        } else this.seqMenu(id, e.clientX, e.clientY, el);
+      });
+      if (!this.readOnly) {
+        const edge = h('span', 'tl-seq-edge');
+        el.append(edge);
+        this.seqDrag(el, id, z);
+      }
+      track.append(el);
+    }
+    return row;
+  }
+
+  /**
+   * Dragging a sequence (its body moves it, its right edge sets its length): previewed, applied once on
+   * release. Not while the canvas is locked; the board is busy meanwhile (no redraw by a colleague's change).
+   */
+  private seqDrag(el: HTMLElement, id: string, z: number) {
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation(); // never the timeline's own drags
+      const q = this.seqRange(id)?.entry;
+      if (!q || this.seqDragging || !this.seqEditable()) return;
+      const resize = (e.target as HTMLElement).classList.contains('tl-seq-edge');
+      const x0 = e.clientX;
+      const left0 = parseFloat(el.style.left);
+      const width0 = parseFloat(el.style.width);
+      let moved = false;
+      let d = 0;
+      this.seqDragging = true;
+      el.setPointerCapture?.(e.pointerId);
+      const move = (ev: PointerEvent) => {
+        d = snap((ev.clientX - x0) / z);
+        if (!moved && Math.abs(ev.clientX - x0) < 4) return;
+        moved = true;
+        if (resize) el.style.width = `${Math.max(4, width0 + d * z)}px`;
+        else el.style.left = `${left0 + d * z}px`;
+      };
+      const end = (apply: boolean) => {
+        if (!this.seqDragging) return;
+        this.seqDragging = false;
+        el.removeEventListener('pointermove', move);
+        el.removeEventListener('pointerup', up);
+        el.removeEventListener('pointercancel', cancel);
+        el.removeEventListener('lostpointercapture', cancel);
+        if (apply && moved && d) {
+          if (resize) this.setSeq(id, q.s, q.l + d);
+          else this.setSeq(id, q.s + d, q.l);
+        }
+        // Always drawn anew: clipped to the free gap, or the preview put back when nothing was applied.
+        if (this.pendingExternal) this.refreshExternal(); // colleagues' changes waited for the release
+        else if (moved) this.renderMain();
+      };
+      const up = () => end(true);
+      const cancel = () => end(false);
+      el.addEventListener('pointermove', move);
+      el.addEventListener('pointerup', up);
+      el.addEventListener('pointercancel', cancel);
+      el.addEventListener('lostpointercapture', cancel);
+    });
+  }
+
+  /** The sequences of an act in its inspector, with „+ Sekvence“. */
+  private actSeqSection(actId: string): HTMLElement {
+    const sec = h('div', 'bb-seq-sec');
+    sec.append(h('h4', 'bb-label-text', 'Sekvence'));
+    const mine = seqRanges(this.data).filter((r) => r.entry.a === actId);
+    if (!mine.length) sec.append(h('p', 'muted small', 'Akt zatím nemá sekvence – pojmenované úseky aktu (např. „Útěk z města“).'));
+    else {
+      const list = h('ul', 'bb-seq-list');
+      for (const r of mine) {
+        const li = h('li');
+        const note = r.outside ? ' (mimo délku aktu)' : r.overlap ? ' (⚠ překryv)' : '';
+        const go = btn('btn small-btn', `${seqName(r.entry)}${note}`, `${fmtMin(r.entry.s)}–${fmtMin(r.entry.s + r.entry.l)} min od začátku aktu`);
+        go.addEventListener('click', () => this.select({ kind: 'seq', id: r.id }));
+        li.append(go);
+        list.append(li);
+      }
+      sec.append(list);
+    }
+    if (!this.readOnly) {
+      const add = btn('btn small-btn', '+ Sekvence', 'Přidat sekvenci do tohoto aktu (v místě playheadu, je-li v aktu)');
+      add.disabled = !!this.canvasLock;
+      add.addEventListener('click', () => this.addSeqAt(actId));
+      sec.append(add);
+    }
+    return sec;
+  }
+
+  private seqInspector(id: string, close: HTMLElement) {
+    const r = this.seqRange(id);
+    if (!r) return this.insBody.replaceChildren(close);
+    const q = r.entry;
+    const act = this.data.acts[r.actIndex];
+    const off = this.readOnly || !!this.canvasLock;
+    const parts: HTMLElement[] = [close, h('h3', '', 'Sekvence')];
+    const name = this.textInput(q.n ?? '', (v) => void renameSequence(this.data, id, v), false, 'bb-title-input');
+    name.maxLength = SEQ_NAME_MAX * 4; // cut to the limit by the validation as the user sees it
+    name.placeholder = 'Bez názvu';
+    name.disabled = off;
+    parts.push(this.field('Název', name));
+    parts.push(h('p', 'muted small', `Akt: ${act?.name || 'Akt'}`));
+    const start = this.numInput(q.s, 0, (v) => void setSeqSpan(this.data, id, v, q.l));
+    const len = this.numInput(q.l, 0.5, (v) => void setSeqSpan(this.data, id, q.s, v));
+    start.disabled = len.disabled = off;
+    parts.push(this.field('Začátek v aktu (min)', start), this.field('Délka (min)', len));
+    const n = this.data.beats.filter((b) => seqOfBeat(this.data, b) === id).length;
+    parts.push(h('p', 'muted small', `${fmtMin(r.start)}–${fmtMin(r.end)} min · ${n} ${n === 1 ? 'beat' : n >= 2 && n <= 4 ? 'beaty' : 'beatů'}. Kartička patří do sekvence podle času; v osnově jsou pod jejím názvem.`));
+    if (r.overlap) parts.push(h('p', 'small bb-pace-note', '⚠ Překrývá se s jinou sekvencí téhož aktu (vzniklo souběžnou úpravou). Kartičky v překryvu patří dřívější sekvenci – upravte začátek nebo délku.'));
+    if (r.outside) parts.push(h('p', 'small bb-pace-note', 'Sekvence leží za koncem zkráceného aktu – po jeho prodloužení se zase ukáže.'));
+    if (!this.readOnly) {
+      const actions = h('div', 'bb-actions bb-ins-foot');
+      const del = btn('btn small-btn danger', 'Smazat sekvenci', 'Kartičky zůstanou (Delete na sekvenci na časové ose)');
+      del.disabled = !!this.canvasLock;
+      del.addEventListener('click', () => this.deleteSeq(id));
+      actions.append(del);
+      parts.push(actions);
+    }
+    this.insBody.replaceChildren(...parts);
+  }
+
   private actInspector(a: StoryAct, close: HTMLElement) {
     const ro = this.readOnly;
     const i = this.data.acts.indexOf(a);
@@ -3345,6 +3641,7 @@ export class BeatBoard {
         parts.push(sec);
       }
     }
+    parts.push(this.actSeqSection(actId));
     const colorRow = h('div', 'bb-row');
     colorRow.append(
       h('span', 'bb-label-text', 'Barva'),

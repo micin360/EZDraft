@@ -18,7 +18,7 @@ import * as Y from 'yjs';
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
-import { APP_LEVEL, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
+import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
@@ -55,6 +55,8 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   strips: { label: 'short', day: 'silent', o: 'silent' },
   budget: { note: 'long', description: 'short', o: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
+  // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
+  bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
   lanes: { name: 'short', o: 'silent' },
   meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value' },
   plotLines: { name: 'short' },
@@ -453,7 +455,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const merged = a.read(local);
   // A canvas part neither side knows (both saved by a version without the canvas) stays unknown: the
   // merge never turns it into a known but possibly incomplete one (D-090 (5), #31).
-  for (const part of ['pos', 'type', 'links', 'scenes', 'chrono'] as const) {
+  for (const part of ['pos', 'type', 'links', 'scenes', 'chrono', 'seq'] as const) {
     if (!local.beatBoard.canvas?.[part] && !remote.beatBoard.canvas?.[part]) delete merged.beatBoard.canvas[part];
   }
   a.doc.destroy();
@@ -562,7 +564,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   report.lostBlocks = new Set(lostRecs.map((c) => c.place!.item)).size;
   report.splitBlocks = new Set(lostRecs.map((c) => c.place!.item).filter((id) => splitHere.has(id))).size;
   // At least one list of lines (D-132): the merge is written by this app – older apps open it read-only.
-  const rw = Math.max(writeLevelOf(local), writeLevelOf(remote), LINES_LEVEL);
+  // A merged project with a sequence is written at its level (D-142).
+  const rw = Math.max(writeLevelOf(local), writeLevelOf(remote), LINES_LEVEL, contentLevel(merged));
   merged.rev = {
     updatedAt: Date.now(),
     version: Math.max(local.rev?.version ?? 0, remote.rev?.version ?? 0) + 1,

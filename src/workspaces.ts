@@ -71,10 +71,13 @@ export function panesFor(l: Layout): { pane: string; visible: boolean }[] {
   return WORKSPACES.map((w) => ({ pane: w.pane, visible: w.id === l || (l === 'beats+script' && (w.id === 'beats' || w.id === 'editor')) }));
 }
 
-/** What Ctrl+P prints (D-087): the Natáčení and the Rozpočet their own PDF, everywhere else the script. */
-export type PrintTarget = 'script' | 'schedule' | 'budget';
+/**
+ * What Ctrl+P prints (D-087): the Natáčení and the Rozpočet their own PDF, the Beat Board its outline
+ * (D-141; with the script beside it the script), everywhere else the script.
+ */
+export type PrintTarget = 'script' | 'schedule' | 'budget' | 'outline';
 export function printTarget(l: Layout): PrintTarget {
-  return l === 'schedule' ? 'schedule' : l === 'budget' ? 'budget' : 'script';
+  return l === 'schedule' ? 'schedule' : l === 'budget' ? 'budget' : l === 'beats' ? 'outline' : 'script';
 }
 
 /** Whether the scene panel (bottom timeline) belongs to the layout (D-081: Editor, Board, Beat Board). */

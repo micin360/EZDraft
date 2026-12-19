@@ -74,8 +74,8 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     'scenePanelEditor', 'scenePanelBoard', 'scenePanelBeats', 'scenePanelBeats', null, null, null, null,
   ]);
   eq('every pane is named once', new Set(panesFor('editor').map((p) => p.pane)).size, WORKSPACES.length);
-  eq('Ctrl+P: the schedule and the budget print their own PDF, the rest the script', LAYOUTS.map(printTarget), [
-    'script', 'script', 'script', 'script', 'script', 'schedule', 'budget', 'script',
+  eq('Ctrl+P: the schedule, the budget and the Beat Board (D-141) their own PDF, the rest the script', LAYOUTS.map(printTarget), [
+    'script', 'script', 'outline', 'script', 'script', 'schedule', 'budget', 'script',
   ]);
   const k = (code: string, m: Partial<KeyLike> = {}): KeyLike => ({ code, altKey: false, ctrlKey: true, metaKey: false, shiftKey: false, ...m });
   // Ctrl+Z / Y no view took (#195): the toolbar's ↶ / ↷; never in a field, the hub, a dialog / menu, with Alt / AltGr.

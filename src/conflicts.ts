@@ -317,6 +317,11 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
     for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
   } else if (col === 'scenenums') return { obj: p.sceneLock.numbers as unknown as Record<string, unknown>, key: item };
   else if (col === 'btype') return p.beatBoard.canvas?.type ? { obj: p.beatBoard.canvas.type as Record<string, unknown>, key: item } : null;
+  else if (col === 'bseq') {
+    // A sequence's name (D-142): a missing name is an empty one (the field is left out when empty).
+    const q = p.beatBoard.canvas?.seq && Object.prototype.hasOwnProperty.call(p.beatBoard.canvas.seq, item) ? p.beatBoard.canvas.seq[item] : undefined;
+    return q && place.field === 'n' ? { obj: q as unknown as Record<string, unknown>, key: 'n' } : null;
+  }
   else if (col === 'f') {
     if (item === 'meta') root = p.meta as unknown as Record<string, unknown>;
     else if (item === 'lock') return { obj: p.sceneLock as unknown as Record<string, unknown>, key: 'locked' };
@@ -397,6 +402,8 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return 'Číslo scény';
     case 'btype':
       return 'Typ kartičky';
+    case 'bseq':
+      return `Sekvence „${p.beatBoard.canvas.seq?.[pl.item]?.n || 'Bez názvu'}“ · název`;
     case 'f':
       if (pl.item === 'meta') return `Titulní strana · ${sub}`;
       if (pl.item === 'lock') return 'Zámek scén';

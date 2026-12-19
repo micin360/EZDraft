@@ -1,0 +1,1324 @@
+// FROZEN copy of src/types.ts at 698acd7 (APP_LEVEL 5, before #253 / D-142) = the "old client" in tests.
+// Never update this file: it stands for an app already installed on users' devices.
+import { cleanShortText, stripInvisible } from '../../src/shorttext';
+
+export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition';
+
+/** Order used for Ctrl/Cmd + 1…6. */
+export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition'];
+
+export const ELEMENT_LABELS: Record<ElementType, string> = {
+  scene: 'Scéna',
+  action: 'Akce',
+  character: 'Postava',
+  parenthetical: 'Poznámka',
+  dialogue: 'Dialog',
+  transition: 'Přechod',
+};
+
+export interface Block {
+  id: string;
+  type: ElementType;
+  text: string;
+  /** Scene synopsis (only meaningful on scene headings, never printed). */
+  synopsis?: string;
+  /** Plot line id (only meaningful on scene headings). */
+  color?: string;
+}
+
+export interface TitleMeta {
+  title: string;
+  credit: string;
+  author: string;
+  source: string;
+  draftDate: string;
+  contact: string;
+}
+
+export interface PlotLine {
+  id: string;
+  name: string;
+  color: string;
+  /**
+   * 1 = an entry of the derived mirror this app writes (D-132). Once the project is one list, only entries
+   * without it (written by an older app, which drops the mark) can bring a line – a stale mirror never does.
+   */
+  m?: 1;
+}
+
+export type PageSize = 'letter' | 'a4';
+
+// ------------------------------------------------------------------ team discussion
+
+export interface Comment {
+  id: string;
+  author: string;
+  text: string;
+  /** ISO timestamp */
+  created: string;
+}
+
+// ------------------------------------------------------------------ beat board
+
+export type BeatKind = 'plot' | 'location' | 'character' | 'note' | 'act' | 'image';
+export const BEAT_KINDS: BeatKind[] = ['plot', 'location', 'character', 'note', 'act', 'image'];
+export const BEAT_KIND_LABELS: Record<BeatKind, string> = {
+  plot: 'Dějový bod',
+  location: 'Lokace',
+  character: 'Oblouk postavy',
+  note: 'Poznámka',
+  act: 'Akt',
+  image: 'Obrázek',
+};
+export const BEAT_KIND_COLORS: Record<BeatKind, string> = {
+  plot: '#f5c451',
+  location: '#2ec4b6',
+  character: '#b18cf0',
+  note: '#9a9ca8',
+  act: '#3e8ef7',
+  image: '#2b2d33',
+};
+export const BEAT_COLORS = [
+  '#f5c451',
+  '#f0a35e',
+  '#e5484d',
+  '#e66fb3',
+  '#b18cf0',
+  '#8e4ec6',
+  '#3e8ef7',
+  '#2ec4b6',
+  '#46a758',
+  '#9a9ca8',
+  '#2b2d33',
+  '#f4f4f6',
+];
+/**
+ * Beat Board = story structure on a timeline (in minutes of runtime):
+ *  - acts are consecutive sections of the timeline (Act 1 = 0–25 min …),
+ *  - lanes are story lines (A-plot, B-plot, a character's arc, gameplay …),
+ *  - a beat sits in a lane at `start` with a `length`.
+ * The timeline view (lanes × time) and the acts view (one column per act, beats in time order)
+ * are two views of the same data.
+ */
+export interface StoryAct {
+  id: string;
+  name: string;
+  color: string;
+  /** Length in minutes; acts follow each other without gaps. */
+  length: number;
+}
+
+export interface StoryLane {
+  id: string;
+  name: string;
+  color: string;
+  /**
+   * Further ids of the same line (#196, D-132): the script's plot line it was joined with (`'a'` …) and
+   * lines merged into it. A scene's line (its heading's `color`) is the id or any alias of a line; the
+   * first alias is what a scene of this line gets written (old ids are never rewritten). Absent = none.
+   */
+  aka?: string[];
+}
+
+export interface Beat {
+  id: string;
+  title: string;
+  text: string;
+  /** Own colour; empty = the lane's colour. */
+  color: string;
+  laneId: string;
+  /** Position on the timeline (minutes from the start). */
+  start: number;
+  /** Duration in minutes. */
+  length: number;
+  /** data: URL of an embedded (downscaled) image */
+  image?: string;
+  /** Linked scene (scene heading block id) */
+  sceneId?: string;
+  comments: Comment[];
+}
+
+export type BeatBoardMode = 'timeline' | 'acts' | 'canvas';
+
+/**
+ * Card type of a beat (Scéna / Poznámka / Dějový zlom), shown in every view as an icon and a shape;
+ * colour stays with lanes. Stored outside the beat (`BeatCanvas.type`) and never in a `kind` field –
+ * `kind` marks beats of the old freeform canvas (see migrateLegacyBoard).
+ */
+export type CardType = 'scene' | 'note' | 'turn';
+export const CARD_TYPES: CardType[] = ['scene', 'note', 'turn'];
+export const CARD_TYPE_LABELS: Record<CardType, string> = { scene: 'Scéna', note: 'Poznámka', turn: 'Dějový zlom' };
+/** Type of every card without a stored type (all beats made before the canvas). Never stored. */
+export const DEFAULT_CARD_TYPE: CardType = 'scene';
+/** Canvas coordinates are whole numbers within ±CANVAS_LIMIT (world pixels). */
+export const CANVAS_LIMIT = 1_000_000;
+
+export interface CanvasPos {
+  x: number;
+  y: number;
+}
+
+/**
+ * Canvas data of the Beat Board (synchronised, saved with the project). Kept apart from the beats,
+ * so moving a card, editing its text and changing its type never overwrite each other.
+ * A section that is `undefined` is UNKNOWN (the file was last saved by an app version without the
+ * canvas): nothing in it is deleted on its behalf. `{}` means known and empty.
+ */
+export interface BeatCanvas {
+  /** Beat id -> position. A beat without one is laid out automatically when shown (never written). */
+  pos?: Record<string, CanvasPos>;
+  /** Beat id -> card type; only values other than DEFAULT_CARD_TYPE. Unknown well-formed values are kept. */
+  type?: Record<string, string>;
+  /** Link id -> causal link between cards (stage 2, D-111; see links.ts). */
+  links?: Record<string, CanvasLink>;
+  /**
+   * Beat id -> further scenes of the card besides `Beat.sceneId` (stage 3, D-112; see beatscenes.ts).
+   * Apart from the beat, so an app version that doesn't know them never drops them with a beat edit.
+   */
+  scenes?: Record<string, string[]>;
+  /**
+   * Beat id -> the card's place in the story's chronology (#167, D-119; see chrono.ts). Apart from the
+   * beat for the same reason as `scenes`.
+   */
+  chrono?: Record<string, ChronoEntry>;
+}
+
+/** A card in the chronology (D-119): `o` fractional order key, `l` optional label („Den 3 · ráno“). */
+export interface ChronoEntry {
+  o: string;
+  l?: string;
+}
+
+/**
+ * Causal link (D-111): `f` cause / setup, `t` effect / payoff (missing = an open setup), `k` kind
+ * (missing = cause -> effect, 'setup' = setup -> payoff; unknown well-formed kinds are kept),
+ * `l` label (at most LINK_LABEL_MAX characters).
+ */
+export interface CanvasLink {
+  f: string;
+  t?: string;
+  k?: string;
+  l?: string;
+}
+
+/** Pan / zoom of the canvas: screen = world * zoom + (x, y). */
+export interface CanvasView {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface BeatBoardData {
+  acts: StoryAct[];
+  lanes: StoryLane[];
+  beats: Beat[];
+  canvas: BeatCanvas;
+  /** Local view settings (not synchronised). */
+  view: { mode: BeatBoardMode; zoom: number; canvas?: CanvasView };
+}
+
+export const LANE_COLORS = ['#3e8ef7', '#e5484d', '#b18cf0', '#2ec4b6', '#f5a524', '#46a758', '#e66fb3', '#9a9ca8'];
+export const ACT_COLORS = ['#3e63dd', '#8e4ec6', '#d6409f', '#e5734d', '#12a594', '#46a758'];
+
+/**
+ * Default structure: 3 acts (25 / 50 / 25 min) and three lanes. The ids are fixed on purpose –
+ * two devices that create / convert the same project independently end up with identical data.
+ */
+export function emptyBoard(kind: 'film' | 'game' = 'film'): BeatBoardData {
+  const lanes =
+    kind === 'game'
+      ? [
+          { id: 'lane1', name: 'Příběh', color: LANE_COLORS[0] },
+          { id: 'lane2', name: 'Gameplay', color: LANE_COLORS[3] },
+          { id: 'lane3', name: 'Postavy', color: LANE_COLORS[2] },
+        ]
+      : [
+          { id: 'lane1', name: 'A-linka', color: LANE_COLORS[0] },
+          { id: 'lane2', name: 'B-linka', color: LANE_COLORS[1] },
+          { id: 'lane3', name: 'Postavy', color: LANE_COLORS[2] },
+        ];
+  return {
+    acts: [
+      { id: 'act1', name: 'Akt 1', color: ACT_COLORS[0], length: 25 },
+      { id: 'act2', name: 'Akt 2', color: ACT_COLORS[1], length: 50 },
+      { id: 'act3', name: 'Akt 3', color: ACT_COLORS[2], length: 25 },
+    ],
+    lanes,
+    beats: [],
+    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {} },
+    view: { mode: 'timeline', zoom: 0 },
+  };
+}
+
+// ------------------------------------------------------------------ ScriptNotes
+
+export interface NoteTag {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface ScriptNote {
+  id: string;
+  /** Element the note is anchored to (ids survive edits, saves and new drafts). */
+  blockId: string;
+  start: number;
+  end: number;
+  /** Flagged text at the time the note was made. */
+  quote: string;
+  tag: string;
+  text: string;
+  author: string;
+  created: string;
+  /** Draft / revision label the note was made in. */
+  draft: string;
+  resolved: boolean;
+  replies: Comment[];
+}
+
+export const DEFAULT_NOTE_TAGS: NoteTag[] = [
+  { id: 'tdialog', name: 'Dialog', color: '#3e8ef7' },
+  { id: 'tstructure', name: 'Struktura', color: '#f5a524' },
+  { id: 'tcharacter', name: 'Postava', color: '#b18cf0' },
+  { id: 'tgameplay', name: 'Gameplay', color: '#46a758' },
+  { id: 'tquestion', name: 'Otázka', color: '#e66fb3' },
+  { id: 'tfix', name: 'Opravit', color: '#e5484d' },
+];
+
+// ------------------------------------------------------------------ revisions (colored pages)
+
+/** Industry order of revision colours: White → Blue → Yellow → Green → Pink → Gold → Salmon. */
+export const REVISION_COLORS: { name: string; paper: string; mark: string }[] = [
+  { name: 'Bílá', paper: '#ffffff', mark: '#8b8d98' },
+  { name: 'Modrá', paper: '#dbe9ff', mark: '#3e8ef7' },
+  { name: 'Žlutá', paper: '#fff6c2', mark: '#d4a20a' },
+  { name: 'Zelená', paper: '#dcf5dc', mark: '#30a46c' },
+  { name: 'Růžová', paper: '#ffe0ef', mark: '#d6409f' },
+  { name: 'Zlatá', paper: '#f9e3a6', mark: '#b8860b' },
+  { name: 'Lososová', paper: '#ffd9c7', mark: '#e5734d' },
+];
+
+export interface Revision {
+  id: string;
+  /** Index into REVISION_COLORS (wraps around for "double" colours). */
+  colorIndex: number;
+  /** e.g. "Modrá" or "Modrá 2" */
+  name: string;
+  /** ISO date when the revision was started */
+  date: string;
+  locked: boolean;
+}
+
+/** Revised text in one element: [start, end, revisionId] ranges, plus a whole-line mark for deletions. */
+export interface BlockRevision {
+  m: [number, number, string][];
+  l?: string;
+}
+
+export interface RevisionState {
+  /** Revisions Mode on: new / edited text is attributed to the current revision. */
+  active: boolean;
+  current: string | null;
+  list: Revision[];
+  marks: Record<string, BlockRevision>;
+}
+
+export function emptyRevisions(): RevisionState {
+  return { active: false, current: null, list: [], marks: {} };
+}
+
+export function revisionColor(r: Revision | undefined) {
+  return REVISION_COLORS[(r?.colorIndex ?? 0) % REVISION_COLORS.length];
+}
+
+// ------------------------------------------------------------------ script lock (scene numbers)
+
+export interface SceneLock {
+  locked: boolean;
+  /** scene heading block id -> frozen scene number ("12", "12A", "A1") */
+  numbers: Record<string, string>;
+}
+
+// ------------------------------------------------------------------ Project Bible
+
+export type BibleKind = 'character' | 'location' | 'prop';
+export const BIBLE_KINDS: BibleKind[] = ['character', 'location', 'prop'];
+
+export interface BibleEntity {
+  id: string;
+  kind: BibleKind;
+  name: string;
+  description: string;
+  category: string;
+  /** Other spellings used in the script (e.g. "PETŘÍK" for Petr) – used for auto-detection. */
+  aliases: string[];
+  /** Downscaled images as data: URLs; the first one is the avatar / main picture. */
+  images: string[];
+  /** Daily rate for the budget (characters = actor's fee, locations = rental); multiplied by shooting days. */
+  dayRate?: number;
+  updatedAt: number;
+}
+
+export type Character = BibleEntity & { kind: 'character' };
+export type Location = BibleEntity & { kind: 'location' };
+export type Prop = BibleEntity & { kind: 'prop' };
+
+/** Assignment of a Bible entity to a scene (scene = id of its heading element). */
+export interface SceneEntityLink {
+  id: string;
+  sceneId: string;
+  entityId: string;
+  note: string;
+}
+
+export interface ProjectBible {
+  entities: BibleEntity[];
+  links: SceneEntityLink[];
+}
+
+export const emptyBible = (): ProjectBible => ({ entities: [], links: [] });
+
+// ------------------------------------------------------------------ Shooting Schedule (stripboard)
+
+/** System banners between strips. "Konec dne" is drawn automatically at the end of every day. */
+export type BannerKind = 'lunch' | 'move' | 'end' | 'note';
+export const BANNER_KINDS: BannerKind[] = ['lunch', 'move', 'end', 'note'];
+
+/** One strip of the stripboard: a scene, or a banner (lunch, company move, note). */
+export interface StripItem {
+  id: string;
+  /** Scene = id of its heading element (scene strips only). */
+  sceneId?: string;
+  isBanner?: boolean;
+  bannerKind?: BannerKind;
+  /** Banner text (e.g. "Oběd 12:30", "Přesun do lesa"). */
+  label?: string;
+  /** Manual scene length in 1/8 pages; empty = calculated from the script. */
+  pageCountEighths?: number;
+  /**
+   * Position within the day for synchronisation: a moved strip gets a value between its new
+   * neighbours, so a move never rewrites other strips (concurrent moves don't overwrite each other).
+   */
+  rank?: number;
+}
+
+export interface ShootingDay {
+  id: string;
+  /** ISO date "2026-11-20" (may be empty). */
+  date: string;
+  /** Short note for the day (main location, unit …). */
+  title: string;
+  /** Crew call time "07:00" (may be empty). */
+  callTime: string;
+  /** Notes for the call sheet: weather, parking, safety … */
+  notes: string;
+  items: StripItem[];
+}
+
+export interface ShootingSchedule {
+  days: ShootingDay[];
+}
+
+export const emptySchedule = (): ShootingSchedule => ({ days: [] });
+
+// ------------------------------------------------------------------ Production Budget
+
+export type BudgetCategoryId = 'atl' | 'cast' | 'crew' | 'locations' | 'equipment' | 'post';
+
+export interface BudgetCategory {
+  id: BudgetCategoryId;
+  name: string;
+  hint: string;
+}
+
+export const BUDGET_CATEGORIES: BudgetCategory[] = [
+  { id: 'atl', name: 'Above-the-line', hint: 'Práva, scénář, režie, produkce, hlavní tvůrci' },
+  { id: 'cast', name: 'Herci (Cast)', hint: 'Honoráře herců, komparz, dabing' },
+  { id: 'crew', name: 'Štáb (Crew)', hint: 'Kamera, zvuk, světla, maska, kostýmy …' },
+  { id: 'locations', name: 'Lokace', hint: 'Pronájmy, povolení, doprava, catering' },
+  { id: 'equipment', name: 'Technika', hint: 'Kamery, světla, grip, rekvizity, vozidla' },
+  { id: 'post', name: 'Postprodukce', hint: 'Střih, barvy, zvuk, VFX, hudba' },
+];
+
+export type BudgetUnit = 'flat' | 'day' | 'week' | 'hour' | 'piece';
+export const BUDGET_UNITS: Record<BudgetUnit, string> = { flat: 'paušál', day: 'den', week: 'týden', hour: 'hodina', piece: 'kus' };
+
+export type Currency = 'CZK' | 'EUR' | 'USD';
+export const CURRENCIES: Currency[] = ['CZK', 'EUR', 'USD'];
+
+export interface BudgetItem {
+  id: string;
+  category: BudgetCategoryId;
+  description: string;
+  unit: BudgetUnit;
+  quantity: number;
+  rate: number;
+  /** Quantity = number of shooting days in the schedule (recomputed when days change). */
+  perShootDay?: boolean;
+  note: string;
+}
+
+export interface ProjectBudget {
+  currency: Currency;
+  items: BudgetItem[];
+}
+
+export const emptyBudget = (): ProjectBudget => ({ currency: 'CZK', items: [] });
+
+// ------------------------------------------------------------------ project
+
+export interface Project {
+  format: 'aidraft';
+  version: 1;
+  meta: TitleMeta;
+  plotLines: PlotLine[];
+  pageSize: PageSize;
+  blocks: Block[];
+  beatBoard: BeatBoardData;
+  noteTags: NoteTag[];
+  notes: ScriptNote[];
+  revisions: RevisionState;
+  sceneLock: SceneLock;
+  /** The project is shared live: id of its temporary copy in Firestore + the owner's uid. */
+  share?: { pid: string; owner: string };
+  /**
+   * Revision stamp: last change (Unix ms) and incremental version, bumped on every save; `lv` = the
+   * level of the app that wrote it (D-098, `src/caps.ts`; missing = an app before levels).
+   */
+  rev?: { updatedAt: number; version: number; lv?: number; rw?: number };
+  /** Characters, locations and props with their scene assignments. */
+  bible: ProjectBible;
+  /** Shooting days with their strips (scenes not in any day are in the "bank"). */
+  schedule: ShootingSchedule;
+  /** Production budget (items; characters / locations with a day rate are added automatically). */
+  budget: ProjectBudget;
+  /**
+   * Places where a merge kept both versions (D-036, D-037): open → resolved → gone, never back.
+   * Absent = none (older files have no such section). Synchronised as `conflicts` / `cres` / `cgone`.
+   */
+  mergeConflicts?: MergeConflict[];
+}
+
+/** State of a merge conflict – only ever moves forward (open → resolved → gone). */
+export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
+export type ConflictState = (typeof CONFLICT_STATES)[number];
+/** 'text' (marked in a longer text) | 'value' (short name / non-text value) | 'image' | 'copy' (a conflict copy of the project); unknown kinds of newer versions are kept. */
+export type ConflictKind = 'text' | 'value' | 'image' | 'copy' | (string & {});
+/** Where in the project: collection, item id, field (e.g. blocks / <id> / text, bible / <id> / name, f / meta / title). */
+export interface ConflictPlace {
+  col: string;
+  item: string;
+  field: string;
+}
+/** A place where a merge kept both versions (see D-037). Content is shared; `gone` keeps only id + state. */
+export interface MergeConflict {
+  /** From the content, never a time ('mc' + hash): the same conflict found on two devices is one record. */
+  id: string;
+  state: ConflictState;
+  kind?: ConflictKind;
+  place?: ConflictPlace;
+  /** The version kept in the project (a text: the sentence; a value: its JSON). */
+  kept?: string;
+  /** The other version. */
+  other?: string;
+  /** The other version did not fit the limit – it can't be applied from the list. */
+  cut?: true;
+  /** The other version is only on the device that found the conflict (image over the limit). */
+  onDevice?: true;
+  /** Kind 'copy': the name of the conflict copy and where it was made ('file': a local file's copy, on the device that made it). */
+  copy?: { file: string; src: 'drive' | 'shared' | 'file' };
+  /** When / who found it (ISO time, author name) – not part of the id. */
+  at?: string;
+  by?: string;
+  /** State 'resolved': how, when, by whom; `chosen` = hash of the value chosen (a conflict found again with another value is new). */
+  res?: { at?: string; by?: string; how?: 'kept' | 'other' | 'edited'; chosen?: string };
+}
+
+let seq = 0;
+export function uid(): string {
+  seq = (seq + 1) % 1_000_000;
+  return Date.now().toString(36) + seq.toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+export const DEFAULT_PLOTLINES: PlotLine[] = [
+  { id: 'a', name: 'A-linka', color: '#e5484d' },
+  { id: 'b', name: 'B-linka', color: '#3e63dd' },
+  { id: 'c', name: 'C-linka', color: '#30a46c' },
+  { id: 'd', name: 'D-linka', color: '#f5a524' },
+  { id: 'e', name: 'Motiv', color: '#8e4ec6' },
+  { id: 'f', name: 'Flashback', color: '#12a594' },
+];
+
+export function emptyMeta(): TitleMeta {
+  return { title: '', credit: 'Scénář', author: '', source: '', draftDate: '', contact: '' };
+}
+
+export function newProject(blocks?: Block[]): Project {
+  // One list of lines from the start (D-132): the same join as an older project gets.
+  const beatBoard = emptyBoard();
+  beatBoard.lanes = unifyLines(DEFAULT_PLOTLINES, beatBoard.lanes, [], false);
+  return {
+    format: 'aidraft',
+    version: 1,
+    meta: emptyMeta(),
+    plotLines: plotMirror(beatBoard.lanes),
+    pageSize: 'a4',
+    blocks: blocks && blocks.length ? blocks : [{ id: uid(), type: 'scene', text: '' }],
+    beatBoard,
+    noteTags: DEFAULT_NOTE_TAGS.map((t) => ({ ...t })),
+    notes: [],
+    revisions: emptyRevisions(),
+    sceneLock: { locked: false, numbers: {} },
+    bible: emptyBible(),
+    schedule: emptySchedule(),
+    budget: emptyBudget(),
+  };
+}
+
+function normalizeBudget(raw: unknown): ProjectBudget {
+  const b = (raw && typeof raw === 'object' ? raw : {}) as Partial<ProjectBudget>;
+  const cats = BUDGET_CATEGORIES.map((c) => c.id);
+  const items: BudgetItem[] = Array.isArray(b.items)
+    ? (b.items as Partial<BudgetItem>[])
+        .filter((x) => x && typeof x === 'object')
+        .map((x, i) => {
+          const it: BudgetItem = {
+            id: str(x.id) || autoId('budget', i),
+            category: cats.includes(x.category as BudgetCategoryId) ? (x.category as BudgetCategoryId) : 'atl',
+            description: txt(x.description),
+            unit: (x.unit as BudgetUnit) in BUDGET_UNITS ? (x.unit as BudgetUnit) : 'flat',
+            quantity: Math.max(0, num(x.quantity, 1)),
+            rate: Math.max(0, num(x.rate, 0)),
+            note: txt(x.note),
+          };
+          if (x.perShootDay) it.perShootDay = true;
+          return it;
+        })
+    : [];
+  return { currency: CURRENCIES.includes(b.currency as Currency) ? (b.currency as Currency) : 'CZK', items };
+}
+
+function normalizeSchedule(raw: unknown): ShootingSchedule {
+  const s = (raw && typeof raw === 'object' ? raw : {}) as Partial<ShootingSchedule>;
+  const seen = new Set<string>();
+  const days: ShootingDay[] = Array.isArray(s.days)
+    ? (s.days as Partial<ShootingDay>[])
+        .filter((d) => d && typeof d === 'object')
+        .map((d, di) => ({
+          id: str(d.id) || autoId('day', di),
+          date: /^\d{4}-\d{2}-\d{2}$/.test(str(d.date)) ? str(d.date) : '',
+          title: txt(d.title),
+          callTime: /^\d{1,2}:\d{2}$/.test(str(d.callTime)) ? str(d.callTime) : '',
+          notes: txt(d.notes),
+          items: (Array.isArray(d.items) ? (d.items as Partial<StripItem>[]) : [])
+            .filter((it) => it && typeof it === 'object' && (it.isBanner ? true : !!it.sceneId))
+            .map((it, si): StripItem => {
+              const item: StripItem = { id: str(it.id) || autoId(`strip-${di}`, si) };
+              if (it.isBanner) {
+                item.isBanner = true;
+                item.bannerKind = BANNER_KINDS.includes(it.bannerKind as BannerKind) ? (it.bannerKind as BannerKind) : 'note';
+                item.label = txt(it.label);
+              } else item.sceneId = str(it.sceneId);
+              const e = num(it.pageCountEighths, NaN);
+              if (e > 0) item.pageCountEighths = Math.round(e);
+              const r = num(it.rank, NaN);
+              if (Number.isFinite(r)) item.rank = r;
+              return item;
+            })
+            // a scene is scheduled only once
+            .filter((it) => {
+              if (!it.sceneId) return true;
+              if (seen.has(it.sceneId)) return false;
+              seen.add(it.sceneId);
+              return true;
+            }),
+        }))
+    : [];
+  return { days };
+}
+
+function normalizeBible(raw: unknown): ProjectBible {
+  const b = (raw && typeof raw === 'object' ? raw : {}) as Partial<ProjectBible>;
+  const entities: BibleEntity[] = Array.isArray(b.entities)
+    ? (b.entities as Partial<BibleEntity>[])
+        .filter((e) => e && BIBLE_KINDS.includes(e.kind as BibleKind))
+        .map((e, i) => ({
+          id: str(e.id) || autoId('entity', i),
+          kind: e.kind as BibleKind,
+          name: txt(e.name),
+          description: txt(e.description),
+          category: txt(e.category),
+          aliases: Array.isArray(e.aliases) ? e.aliases.map((a) => txt(a)).filter(Boolean) : [],
+          images: Array.isArray(e.images) ? e.images.map((i) => str(i)).filter((i) => i.startsWith('data:image/')) : [],
+          ...(num(e.dayRate, 0) > 0 ? { dayRate: num(e.dayRate, 0) } : {}),
+          updatedAt: num(e.updatedAt, 0),
+        }))
+    : [];
+  const ids = new Set(entities.map((e) => e.id));
+  const links: SceneEntityLink[] = Array.isArray(b.links)
+    ? (b.links as Partial<SceneEntityLink>[])
+        .filter((l) => l && ids.has(str(l.entityId)) && l.sceneId)
+        .map((l, i) => ({ id: str(l.id) || autoId('link', i), sceneId: str(l.sceneId), entityId: str(l.entityId), note: txt(l.note) }))
+    : [];
+  return { entities, links };
+}
+
+function normalizeRevisions(raw: unknown): RevisionState {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<RevisionState>;
+  const list: Revision[] = Array.isArray(r.list)
+    ? (r.list as Partial<Revision>[])
+        .filter((x) => x && x.id)
+        .map((x) => ({
+          id: str(x.id),
+          colorIndex: Math.max(0, Math.floor(num(x.colorIndex, 0))),
+          name: txt(x.name),
+          date: str(x.date),
+          locked: !!x.locked,
+        }))
+    : [];
+  const ids = new Set(list.map((x) => x.id));
+  const marks: Record<string, BlockRevision> = {};
+  if (r.marks && typeof r.marks === 'object') {
+    for (const [blockId, v] of Object.entries(r.marks as Record<string, Partial<BlockRevision>>)) {
+      const m = Array.isArray(v?.m)
+        ? v.m.filter((t) => Array.isArray(t) && ids.has(str(t[2])) && num(t[1], 0) > num(t[0], 0)).map((t) => [num(t[0], 0), num(t[1], 0), str(t[2])] as [number, number, string])
+        : [];
+      const l = v?.l && ids.has(str(v.l)) ? str(v.l) : undefined;
+      if (m.length || l) marks[blockId] = l ? { m, l } : { m };
+    }
+  }
+  const current = r.current && ids.has(str(r.current)) ? str(r.current) : null;
+  return { active: !!r.active && !!current, current, list, marks };
+}
+
+function normalizeLock(raw: unknown): SceneLock {
+  const l = (raw && typeof raw === 'object' ? raw : {}) as Partial<SceneLock>;
+  const numbers: Record<string, string> = {};
+  if (l.numbers && typeof l.numbers === 'object') for (const [k, v] of Object.entries(l.numbers)) numbers[k] = txt(v);
+  return { locked: !!l.locked, numbers };
+}
+
+/** Text value: strings as they are, numbers / booleans as text, anything else (objects, arrays …) -> `d`. */
+const str = (v: unknown, d = ''): string =>
+  typeof v === 'string' ? v : typeof v === 'number' || typeof v === 'boolean' ? String(v) : d;
+/**
+ * Text the user wrote that is shown outside the script (names, descriptions, notes, comments): as str,
+ * without invisible characters (D-120 – bidi controls, zero-width characters). Never for ids, keys,
+ * colours or the script's own text (blocks, a note's quote).
+ */
+const txt = (v: unknown, d = ''): string => stripInvisible(str(v, d));
+const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * Replacement id for an item that came without one. Deterministic (the same data gives the same
+ * id on every device and every load, so collaborators never diverge); "~" never appears in ids the
+ * app creates itself (uid() is base36), so it cannot collide with an existing id.
+ */
+function autoId(kind: string, index: number): string {
+  return `${kind}~${index}`;
+}
+
+function normalizeComments(raw: unknown, parent: string): Comment[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(isObj)
+    .map((c, i) => ({ id: str(c.id) || autoId(`${parent}-c`, i), author: txt(c.author), text: txt(c.text), created: str(c.created) }));
+}
+
+const META_KEYS: (keyof TitleMeta)[] = ['title', 'credit', 'author', 'source', 'draftDate', 'contact'];
+
+/**
+ * Title page metadata: known fields must be text (numbers are turned into text, anything else
+ * keeps the default). Unknown text fields are kept – a newer version of the app may have added them.
+ */
+function normalizeMeta(raw: unknown): TitleMeta {
+  const out: TitleMeta & Record<string, string> = { ...emptyMeta() };
+  if (!isObj(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+    if ((META_KEYS as string[]).includes(k)) {
+      if (typeof v === 'string' || typeof v === 'number') out[k] = txt(v);
+    } else if (typeof v === 'string') out[k] = txt(v);
+  }
+  return out;
+}
+
+/** A beat of the old freeform canvas (before the timeline): converted on load. */
+interface LegacyBeat {
+  id?: string;
+  kind?: BeatKind;
+  title?: string;
+  text?: string;
+  color?: string;
+  x?: number;
+  y?: number;
+  image?: string;
+  sceneId?: string;
+  comments?: unknown;
+}
+
+/** Only an embedded image, as in the Bible: a URL would be fetched from another server when shown. */
+const isEmbeddedImage = (v: unknown) => str(v).startsWith('data:image/');
+
+const LEGACY_LANES: Partial<Record<BeatKind, string>> = { plot: 'Děj', character: 'Postavy', location: 'Lokace', note: 'Poznámky', image: 'Poznámky' };
+
+/** Freeform canvas -> timeline: act banners become acts (left to right), other beats keep their left-to-right order in lanes by kind. */
+function migrateLegacyBoard(old: LegacyBeat[]): BeatBoardData {
+  const board = emptyBoard();
+  const actBeats = old.filter((x) => x.kind === 'act').sort((a, b) => num(a.x, 0) - num(b.x, 0));
+  if (actBeats.length) {
+    const n = actBeats.length;
+    board.acts = actBeats.map((a, i) => ({
+      id: str(a.id) || `act${i + 1}`,
+      name: txt(a.title) || `Akt ${i + 1}`,
+      color: ACT_COLORS[i % ACT_COLORS.length],
+      length: n === 3 ? [25, 50, 25][i] : Math.round((100 / n) * 10) / 10,
+    }));
+  }
+  const total = board.acts.reduce((s, a) => s + a.length, 0);
+  const rest = old.filter((x) => x.kind !== 'act');
+  const lanes: StoryLane[] = [];
+  const laneFor = (kind: BeatKind | undefined) => {
+    const name = LEGACY_LANES[kind ?? 'note'] ?? 'Poznámky';
+    let l = lanes.find((x) => x.name === name);
+    if (!l) lanes.push((l = { id: `lane-${kind === 'image' ? 'note' : (kind ?? 'note')}`, name, color: LANE_COLORS[lanes.length % LANE_COLORS.length] }));
+    return l;
+  };
+  const xs = rest.map((x) => num(x.x, 0));
+  const minX = Math.min(...xs, 0);
+  const span = Math.max(1, Math.max(...xs, 0) - minX);
+  board.beats = rest
+    .sort((a, b) => num(a.x, 0) - num(b.x, 0) || num(a.y, 0) - num(b.y, 0))
+    .map((x) => {
+      const kind = BEAT_KINDS.includes(x.kind as BeatKind) ? (x.kind as BeatKind) : 'note';
+      const id = str(x.id) || `beat-${num(x.x, 0)}-${num(x.y, 0)}`;
+      const beat: Beat = {
+        id,
+        title: txt(x.title) || (kind === 'image' ? 'Obrázek' : ''),
+        text: txt(x.text),
+        color: x.color && x.color !== BEAT_KIND_COLORS[kind] ? str(x.color) : '',
+        laneId: laneFor(kind).id,
+        start: Math.round(((num(x.x, 0) - minX) / span) * total * 0.92 * 2) / 2,
+        length: 4,
+        comments: normalizeComments(x.comments, id),
+      };
+      if (isEmbeddedImage(x.image)) beat.image = str(x.image);
+      if (x.sceneId) beat.sceneId = str(x.sceneId);
+      return beat;
+    });
+  if (lanes.length) board.lanes = lanes;
+  return board;
+}
+
+/** Validates the Beat Board (also used for data coming from collaborators). */
+export function normalizeBoard(raw: unknown): BeatBoardData {
+  const b = (raw && typeof raw === 'object' ? raw : {}) as Partial<BeatBoardData>;
+  const rawBeats = Array.isArray(b.beats) ? (b.beats as unknown[]) : [];
+  // Old freeform canvas file (beats with x / y, no acts / lanes).
+  if (!Array.isArray(b.acts) && !Array.isArray(b.lanes)) {
+    const legacy = rawBeats.filter((x): x is LegacyBeat => !!x && typeof x === 'object' && 'kind' in (x as object));
+    const board = legacy.length ? migrateLegacyBoard(legacy) : emptyBoard();
+    // The old canvas' x / y are not taken over (D-050); canvas data is unknown unless present.
+    board.canvas = normalizeCanvas(b.canvas, board.beats);
+    return board;
+  }
+  const acts: StoryAct[] = (Array.isArray(b.acts) ? (b.acts as Partial<StoryAct>[]) : [])
+    .filter((a) => a && typeof a === 'object')
+    .map((a, i) => ({
+      id: str(a.id) || autoId('act', i),
+      name: txt(a.name),
+      color: str(a.color) || ACT_COLORS[i % ACT_COLORS.length],
+      length: Math.max(1, num(a.length, 25)),
+    }));
+  const lanes: StoryLane[] = cleanAka(
+    (Array.isArray(b.lanes) ? (b.lanes as Partial<StoryLane>[]) : [])
+      .filter((l) => l && typeof l === 'object')
+      .map((l, i) => ({ id: str(l.id) || autoId('lane', i), name: txt(l.name), color: str(l.color) || LANE_COLORS[i % LANE_COLORS.length], aka: l.aka })),
+  );
+  const def = emptyBoard();
+  if (!acts.length) acts.push(...def.acts);
+  if (!lanes.length) lanes.push(...def.lanes);
+  const laneIds = new Set(lanes.map((l) => l.id));
+  const beats: Beat[] = (rawBeats as Partial<Beat>[])
+    .filter((x) => x && typeof x === 'object')
+    .map((x, i) => {
+      const id = str(x.id) || autoId('beat', i);
+      const beat: Beat = {
+        id,
+        title: txt(x.title),
+        text: txt(x.text),
+        color: str(x.color),
+        laneId: laneIds.has(str(x.laneId)) ? str(x.laneId) : lanes[0].id,
+        start: Math.max(0, num(x.start, 0)),
+        length: Math.max(0.5, num(x.length, 4)),
+        comments: normalizeComments(x.comments, id),
+      };
+      if (isEmbeddedImage(x.image)) beat.image = str(x.image);
+      if (x.sceneId) beat.sceneId = str(x.sceneId);
+      return beat;
+    });
+  const v = (isObj(b.view) ? b.view : {}) as Partial<BeatBoardData['view']>;
+  const view: BeatBoardData['view'] = { mode: v.mode === 'acts' || v.mode === 'canvas' ? v.mode : 'timeline', zoom: Math.max(0, num(v.zoom, 0)) };
+  const cv = normalizeCanvasView(v.canvas);
+  if (cv) view.canvas = cv;
+  return { acts, lanes, beats, canvas: normalizeCanvas(b.canvas, beats), view };
+}
+
+// ------------------------------------------------------------------ one list of story lines (#196, D-132)
+
+/** The level from which a project's story lines are one list (`rev.rw` / the shared `f/rw`, D-132). */
+export const LINES_LEVEL = 5;
+/** At most this many aliases a line keeps, each at most this long. */
+export const AKA_MAX = 64;
+const AKA_LEN = 200;
+
+/**
+ * A line's aliases, validated (also from collaborators): strings 1…200 long, safe as keys, never the id
+ * of a line and never an alias an earlier line already has (so every id / alias names one line only –
+ * the line's own id wins); at most 16. The line's own id only as the first alias – it keeps the line's
+ * scene key when lines merged into it bring theirs. None = no `aka` at all (a board without aliases stays).
+ */
+function cleanAka(lanes: (Omit<StoryLane, 'aka'> & { aka?: unknown })[]): StoryLane[] {
+  const ids = new Set(lanes.map((l) => l.id));
+  const taken = new Set<string>();
+  return lanes.map(({ aka, ...lane }) => {
+    const out: string[] = [];
+    if (Array.isArray(aka))
+      for (const a of aka as unknown[]) {
+        if (out.length >= AKA_MAX) break;
+        if (typeof a !== 'string' || !a || a.length > AKA_LEN || !safeKey(a) || taken.has(a)) continue;
+        if (ids.has(a) && !(a === lane.id && !out.length)) continue;
+        taken.add(a);
+        out.push(a);
+      }
+    return out.length ? { ...lane, aka: out } : lane;
+  });
+}
+
+/** A line's name for pairing the two old lists: NFC, trimmed, one space, lower case; '' = never paired. */
+export const lineKey = (name: string): string => name.normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase();
+
+/** What a scene of this line gets written as its line (`Block.color`): the first alias, else the id. */
+export const sceneKey = (l: StoryLane): string => l.aka?.[0] ?? l.id;
+
+/** Every id / alias -> its line (ids first, so after validation each names one line). */
+export function lineMap(lanes: readonly StoryLane[]): Map<string, StoryLane> {
+  const m = new Map<string, StoryLane>();
+  for (const l of lanes) if (!m.has(l.id)) m.set(l.id, l);
+  for (const l of lanes) for (const a of l.aka ?? []) if (!m.has(a)) m.set(a, l);
+  return m;
+}
+
+/** The line a scene's `color` (or a beat's `laneId`) names, by id or alias; undefined = none. */
+export const laneOf = (lanes: readonly StoryLane[], key: string | undefined): StoryLane | undefined =>
+  key ? lineMap(lanes).get(key) : undefined;
+
+/**
+ * The old list of plot lines, derived (D-132): written for older apps, which show it read-only. Never
+ * read as the truth once the project is one list – the lines are `beatBoard.lanes`.
+ */
+export const plotMirror = (lanes: readonly StoryLane[]): PlotLine[] => lanes.map((l) => ({ id: sceneKey(l), name: l.name, color: l.color, m: 1 }));
+
+/**
+ * Joins the script's plot lines into the Beat Board's lines (#196, D-132) – the same on every device and
+ * a no-op on its own result. A plot line that already is a line (its id is a line's id or alias) is left;
+ * another one is paired with the first free line of the same name (by `lineKey`, 1 : 1 in order, empty
+ * names never) and becomes its alias – the line keeps its name and colour; an unpaired one becomes a new
+ * line with its own id (order: the board's lines, then these). Nothing is deleted, no id is rewritten.
+ * Once joined (`migrated`), the plot lines are only a mirror: an entry no line has is taken over only when a
+ * scene uses it and an older app wrote it (no mark `m`), so a stale mirror never brings a deleted line back.
+ * Pairing is linear (a map by name), also for a huge list from a collaborator.
+ */
+export function unifyLines(plotLines: readonly PlotLine[], lanes: readonly StoryLane[], blocks: readonly Block[], migrated: boolean): StoryLane[] {
+  const owner = lineMap(lanes);
+  const used = migrated ? new Set(blocks.filter((b) => b.type === 'scene' && b.color).map((b) => b.color!)) : null;
+  const seen = new Set<string>();
+  const pending: PlotLine[] = [];
+  for (const pl of plotLines) {
+    if (seen.has(pl.id)) continue;
+    seen.add(pl.id);
+    if (owner.has(pl.id)) continue;
+    if (used && (pl.m === 1 || !used.has(pl.id))) continue;
+    if (!safeKey(pl.id) || pl.id.length > AKA_LEN) continue;
+    pending.push(pl);
+  }
+  const out: StoryLane[] = lanes.map((l) => (l.aka ? { ...l, aka: [...l.aka] } : { ...l }));
+  if (!pending.length) return out;
+  const plotIds = new Set(plotLines.map((x) => x.id));
+  /** Free lines by name, in order; each taken once (the queue's head moves on). */
+  const free = new Map<string, StoryLane[]>();
+  for (const l of out) {
+    if (l.aka?.length || plotIds.has(l.id)) continue;
+    const k = lineKey(l.name);
+    if (!k) continue;
+    const q = free.get(k);
+    if (q) q.push(l);
+    else free.set(k, [l]);
+  }
+  const added: StoryLane[] = [];
+  for (const pl of pending) {
+    const k = lineKey(pl.name);
+    const lane = k ? free.get(k)?.shift() : undefined;
+    if (lane) {
+      lane.aka = [pl.id];
+    } else added.push({ id: pl.id, name: pl.name, color: pl.color || LANE_COLORS[(out.length + added.length) % LANE_COLORS.length] });
+  }
+  return [...out, ...added];
+}
+
+/**
+ * The two lists as an older app had them, by the board they were joined into (D-132) – kept in memory only,
+ * so prints this device stored before the update (`synced:` / `wrote:`, F6b) can still be compared: the
+ * update itself is never a reason for a conflict copy. Only while the lines are as joined (`after`).
+ */
+const linesBefore = new WeakMap<BeatBoardData, { plotLines: PlotLine[]; lanes: StoryLane[]; after: string }>();
+
+/** The lists before the join of a board read from an older app's data; undefined = none or changed since. */
+export function linesBeforeJoin(b: BeatBoardData): { plotLines: PlotLine[]; lanes: StoryLane[] } | undefined {
+  const r = linesBefore.get(b);
+  return r && r.after === JSON.stringify(b.lanes) ? r : undefined;
+}
+
+/** The board's lines were joined from an older app's two lists just now (D-132): something changed. */
+export function linesJoined(b: BeatBoardData): boolean {
+  const r = linesBeforeJoin(b);
+  return !!r && JSON.stringify(r.lanes) !== JSON.stringify(b.lanes);
+}
+
+/** Keys that must never become own properties of a plain object (prototype pollution). */
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+/** Own property only – a beat id like "constructor" must not find Object.prototype's. */
+export const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k);
+/** Whether a beat id can be used as a key of the canvas records. */
+export const safeKey = (k: string): boolean => !UNSAFE_KEYS.has(k);
+const CARD_TYPE_RE = /^[a-z][a-z0-9-]{0,23}$/;
+
+/** A valid canvas position (whole numbers within ±CANVAS_LIMIT) or null. */
+export function cleanPos(v: unknown): CanvasPos | null {
+  if (!isObj(v)) return null;
+  const { x, y } = v;
+  if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const c = (n: number) => Math.round(Math.max(-CANVAS_LIMIT, Math.min(CANVAS_LIMIT, n))) + 0; // + 0: no -0
+  return { x: c(x), y: c(y) };
+}
+
+/**
+ * Validates canvas data (also from collaborators). A missing / non-object section stays undefined
+ * (unknown); entries of beats that don't exist, broken positions and invalid types are left out of
+ * the local copy only – the shared document is never rewritten by validation (D-021).
+ */
+function normalizeCanvas(raw: unknown, beats: Beat[]): BeatCanvas {
+  const c = isObj(raw) ? raw : {};
+  const ids = new Set(beats.map((x) => x.id));
+  const out: BeatCanvas = {};
+  if (isObj(c.pos)) {
+    const pos: Record<string, CanvasPos> = {};
+    for (const k of Object.keys(c.pos)) {
+      if (!safeKey(k) || !ids.has(k)) continue;
+      const p = cleanPos(c.pos[k]);
+      if (p) pos[k] = p;
+    }
+    out.pos = pos;
+  }
+  if (isObj(c.type)) {
+    const type: Record<string, string> = {};
+    for (const k of Object.keys(c.type)) {
+      const t = c.type[k];
+      if (!safeKey(k) || !ids.has(k) || typeof t !== 'string' || !CARD_TYPE_RE.test(t) || t === DEFAULT_CARD_TYPE) continue;
+      type[k] = t;
+    }
+    out.type = type;
+  }
+  if (isObj(c.links)) {
+    const links: Record<string, CanvasLink> = {};
+    for (const k of Object.keys(c.links)) {
+      const l = cleanLink(c.links[k], ids);
+      if (safeKey(k) && k.length <= 64 && l) links[k] = l;
+    }
+    out.links = links;
+  }
+  if (isObj(c.scenes)) {
+    const scenes: Record<string, string[]> = {};
+    for (const k of Object.keys(c.scenes)) {
+      const v = cleanSceneList(c.scenes[k]);
+      if (safeKey(k) && ids.has(k) && v.length) scenes[k] = v;
+    }
+    out.scenes = scenes;
+  }
+  if (isObj(c.chrono)) {
+    const chrono: Record<string, ChronoEntry> = {};
+    for (const k of Object.keys(c.chrono)) {
+      const v = cleanChrono(c.chrono[k]);
+      if (safeKey(k) && ids.has(k) && v) chrono[k] = v;
+    }
+    out.chrono = chrono;
+  }
+  return out;
+}
+
+/** Further scenes of a card (D-112): distinct ids of scene headings (strings up to 64 characters), at most 50. */
+export function cleanSceneList(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  const out = new Set<string>();
+  for (const x of v) {
+    if (typeof x === 'string' && x && x.length <= 64) out.add(x);
+    if (out.size >= SCENE_LIST_MAX) break; // a huge list from a collaborator is not walked through
+  }
+  return [...out];
+}
+
+// ------------------------------------------------------------------ chronology (#167, D-119; see chrono.ts)
+
+/** Digits of the order keys, in their sort order (ASCII order = string comparison). */
+export const KEY_DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+/** At most this long (a key from a collaborator is validated against it, see cleanChrono). */
+export const KEY_MAX = 64;
+/** Longest label of a card in the chronology (characters as the user sees them, D-120). */
+export const CHRONO_LABEL_MAX = 40;
+/** Longest label of a link (characters as the user sees them, D-120). */
+export const LINK_LABEL_MAX = 60;
+
+const KEY_RE = new RegExp(`^[${KEY_DIGITS}]{1,${KEY_MAX}}$`);
+/** A valid order key: only key digits, at most KEY_MAX, not ending with the lowest digit. */
+export const isKey = (v: unknown): v is string => typeof v === 'string' && KEY_RE.test(v) && !v.endsWith(KEY_DIGITS[0]);
+
+/** One line, at most CHRONO_LABEL_MAX characters as the user sees them, no invisible characters (D-120). */
+export function cleanChronoLabel(s: string): string {
+  return cleanShortText(s, CHRONO_LABEL_MAX);
+}
+
+/** A stored entry, validated (null = broken: left out of the local copy only, D-021). */
+export function cleanChrono(v: unknown): ChronoEntry | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const { o, l } = v as { o?: unknown; l?: unknown };
+  if (!isKey(o)) return null;
+  const out: ChronoEntry = { o };
+  if (typeof l === 'string') {
+    const c = cleanChronoLabel(l);
+    if (c) out.l = c;
+  }
+  return out;
+}
+
+/** At most this many further scenes per card (D-112). */
+export const SCENE_LIST_MAX = 50;
+
+/**
+ * A valid causal link or null: both cards exist (an open setup has no `t`), no link to itself, a
+ * well-formed kind ('cause' is the default and not stored), a label of at most LINK_LABEL_MAX characters.
+ */
+export function cleanLink(v: unknown, ids: ReadonlySet<string>): CanvasLink | null {
+  if (!isObj(v)) return null;
+  const { f, t, k, l } = v;
+  if (typeof f !== 'string' || !safeKey(f) || !ids.has(f)) return null;
+  if (k !== undefined && (typeof k !== 'string' || !CARD_TYPE_RE.test(k))) return null;
+  const out: CanvasLink = { f };
+  if (t === undefined) {
+    // Only a setup (or a kind of a newer app version) may wait for its other end.
+    if (k === undefined || k === 'cause') return null;
+  } else {
+    if (typeof t !== 'string' || !safeKey(t) || !ids.has(t) || t === f) return null;
+    out.t = t;
+  }
+  if (k !== undefined && k !== 'cause') out.k = k;
+  // As cleanLabel (links.ts): one line, LINK_LABEL_MAX characters, no invisible characters (D-120).
+  const label = typeof l === 'string' ? cleanShortText(l, LINK_LABEL_MAX) : '';
+  if (label) out.l = label;
+  return out;
+}
+
+function normalizeCanvasView(raw: unknown): CanvasView | null {
+  if (!isObj(raw)) return null;
+  const { x, y, zoom } = raw;
+  if (typeof x !== 'number' || typeof y !== 'number' || typeof zoom !== 'number' || ![x, y, zoom].every(Number.isFinite)) return null;
+  return { x, y, zoom: Math.max(0.1, Math.min(4, zoom)) };
+}
+
+function normalizeNotes(raw: unknown): ScriptNote[] {
+  if (!Array.isArray(raw)) return [];
+  return (raw as Partial<ScriptNote>[])
+    .filter((n) => isObj(n) && str(n.blockId))
+    .map((n, i) => {
+      const id = str(n.id) || autoId('note', i);
+      return {
+        id,
+        blockId: str(n.blockId),
+        start: Math.max(0, num(n.start, 0)),
+        end: Math.max(0, num(n.end, 0)),
+        quote: str(n.quote),
+        tag: str(n.tag),
+        text: txt(n.text),
+        author: txt(n.author),
+        created: str(n.created),
+        draft: txt(n.draft),
+        resolved: !!n.resolved,
+        replies: normalizeComments(n.replies, id),
+      };
+    });
+}
+
+/** Limits of a conflict record's versions (D-037: an image up to 256 kB; a value 16 kB; a text excerpt). */
+export const CONFLICT_LIMITS = { value: 16_384, image: 262_144, text: 2_000, short: 300 } as const;
+const CONFLICT_ID_RE = /^[a-z0-9][a-z0-9_-]{3,63}$/;
+const CONFLICT_KIND_RE = /^[a-z][a-z0-9-]{0,23}$/;
+const STATE_RANK: Record<ConflictState, number> = { open: 0, resolved: 1, gone: 2 };
+const ISO_RE = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/;
+
+/** Higher of two conflict states (they only move forward). */
+export function laterState(a: ConflictState, b: ConflictState): ConflictState {
+  return STATE_RANK[a] >= STATE_RANK[b] ? a : b;
+}
+
+/**
+ * Validates the merge conflict list. Never throws (a broken record from a collaborator must not stop
+ * syncing): a record that is not usable is left out, an unknown state counts as open, a version over
+ * the limit is left out and marked `cut`. The same id twice: the later state, the first content.
+ * Sorted by id. Empty / absent -> undefined (the section is left out).
+ */
+export function normalizeConflicts(raw: unknown): MergeConflict[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out = new Map<string, MergeConflict>();
+  const short = (v: unknown) => (typeof v === 'string' && v.length <= CONFLICT_LIMITS.short ? v : undefined);
+  for (const x of raw as unknown[]) {
+    if (!isObj(x) || typeof x.id !== 'string' || !CONFLICT_ID_RE.test(x.id) || UNSAFE_KEYS.has(x.id)) continue;
+    const state: ConflictState = CONFLICT_STATES.includes(x.state as ConflictState) ? (x.state as ConflictState) : 'open';
+    const prev = out.get(x.id);
+    if (prev) {
+      prev.state = laterState(prev.state, state);
+      if ((prev.state === 'resolved' || prev.state === 'gone') && !prev.res?.chosen && isObj(x.res)) {
+        const r = cleanRes(x.res);
+        if (Object.keys(r).length) prev.res = r;
+      }
+      continue;
+    }
+    const c: MergeConflict = { id: x.id, state };
+    if (typeof x.kind === 'string' && CONFLICT_KIND_RE.test(x.kind)) c.kind = x.kind;
+    if (isObj(x.place)) {
+      const col = short(x.place.col);
+      const item = short(x.place.item);
+      const field = short(x.place.field);
+      if (col !== undefined && item !== undefined && field !== undefined) c.place = { col, item, field };
+    }
+    const limit = c.kind === 'image' ? CONFLICT_LIMITS.image : c.kind === 'text' ? CONFLICT_LIMITS.text : CONFLICT_LIMITS.value;
+    // Versions of a text outside the script are cleaned as that text is (D-120): the record still
+    // matches the field and its marker, and "use the other version" writes no invisible characters.
+    // The script's own text (blocks), images and copies stay as they are.
+    const clean = !!c.place && c.place.col !== 'blocks' && c.kind !== 'image' && c.kind !== 'copy' ? stripInvisible : (s: string) => s;
+    if (typeof x.kept === 'string') {
+      if (x.kept.length <= limit) c.kept = clean(x.kept);
+      else c.cut = true;
+    }
+    if (typeof x.other === 'string') {
+      if (x.other.length <= limit) c.other = clean(x.other);
+      else c.cut = true;
+    }
+    if (x.cut === true) c.cut = true;
+    if (x.onDevice === true) c.onDevice = true;
+    if (isObj(x.copy)) {
+      const file = short(x.copy.file);
+      // A local file's copy is known by its id too (#29): an older version may have rewritten its source to 'drive'.
+      if (file !== undefined) c.copy = { file, src: x.copy.src === 'shared' || x.copy.src === 'file' ? x.copy.src : c.id.endsWith('-file') ? 'file' : 'drive' };
+    }
+    if (typeof x.at === 'string' && ISO_RE.test(x.at)) c.at = x.at;
+    const by = short(x.by);
+    if (by && stripInvisible(by)) c.by = stripInvisible(by);
+    if ((state === 'resolved' || state === 'gone') && isObj(x.res)) {
+      const r = cleanRes(x.res);
+      if (Object.keys(r).length) c.res = r;
+    }
+    out.set(c.id, c);
+  }
+  // A deleted record's trace: id + state + the chosen version (D-065) – the same conflict found again
+  // with that version stays decided.
+  const list = [...out.values()].map((c): MergeConflict => (c.state === 'gone' ? { id: c.id, state: c.state, ...(c.res?.chosen ? { res: { chosen: c.res.chosen } } : {}) } : c));
+  if (!list.length) return undefined;
+  return list.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+function cleanRes(r: Record<string, unknown>): NonNullable<MergeConflict['res']> {
+  const out: NonNullable<MergeConflict['res']> = {};
+  if (typeof r.at === 'string' && ISO_RE.test(r.at)) out.at = r.at;
+  if (typeof r.by === 'string' && r.by.length <= CONFLICT_LIMITS.short && stripInvisible(r.by)) out.by = stripInvisible(r.by);
+  if (r.how === 'kept' || r.how === 'other' || r.how === 'edited') out.how = r.how;
+  if (typeof r.chosen === 'string' && /^[a-z0-9]{1,32}$/.test(r.chosen)) out.chosen = r.chosen;
+  return out;
+}
+
+/** A write level (`rev.rw`, D-099) that can't be read: as if a newer app set it – the project stays read-only. */
+export const RW_UNREADABLE = 1001;
+
+/**
+ * The save stamp; a writer's level (D-098) only as a whole number 2…1000, never added. The lowest level
+ * that may write the project (`rw`, D-099): 2…1000 kept, 1 = anyone (dropped), anything else there
+ * (damaged) = RW_UNREADABLE – never taken for "anyone may write".
+ */
+export function normalizeRev(r: NonNullable<Project['rev']>): NonNullable<Project['rev']> {
+  const out: NonNullable<Project['rev']> = { updatedAt: num(r.updatedAt, 0), version: Math.max(0, Math.floor(num(r.version, 0))) };
+  const lv = r.lv;
+  if (typeof lv === 'number' && Number.isInteger(lv) && lv >= 2 && lv <= 1000) out.lv = lv;
+  const rw: unknown = r.rw;
+  if (rw !== undefined) {
+    const ok = typeof rw === 'number' && Number.isInteger(rw) && rw >= 1 && rw <= 1000;
+    if (!ok) out.rw = RW_UNREADABLE;
+    else if (rw >= 2) out.rw = rw;
+  }
+  return out;
+}
+
+/**
+ * Validates and fills in a project loaded from JSON. The story lines are joined into one list (D-132) –
+ * as a project of an older app (its plot lines are lines) unless `linesMigrated` (a shared document's
+ * `f/rw`) or the stamp's write level says the project already is one list. The stamp is never changed.
+ */
+export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean } = {}): Project {
+  const p = raw as Partial<Project> | null;
+  if (!p || typeof p !== 'object' || !Array.isArray(p.blocks)) {
+    throw new Error('Soubor není platný projekt AIDraft.');
+  }
+  const blocks: Block[] = [];
+  (p.blocks as unknown[]).forEach((b, i) => {
+    if (!isObj(b) || !ELEMENT_ORDER.includes(b.type as ElementType)) return;
+    const block: Block = {
+      id: str(b.id) || autoId('block', i),
+      type: b.type as ElementType,
+      text: str(b.text),
+    };
+    if (str(b.synopsis)) block.synopsis = str(b.synopsis);
+    if (str(b.color)) block.color = str(b.color);
+    blocks.push(block);
+  });
+  const plotLines = (Array.isArray(p.plotLines) ? (p.plotLines as unknown[]) : [])
+    .filter(isObj)
+    .map((x): PlotLine => ({ id: str(x.id), name: txt(x.name), color: str(x.color), ...(x.m === 1 ? { m: 1 as const } : {}) }))
+    .filter((x) => x.id);
+  const noteTags = (Array.isArray(p.noteTags) ? (p.noteTags as unknown[]) : [])
+    .filter(isObj)
+    .map((t, i) => ({ id: str(t.id) || autoId('tag', i), name: txt(t.name), color: str(t.color) || '#9a9ca8' }));
+  const beatBoard = normalizeBoard(p.beatBoard);
+  const rev = p.rev && typeof p.rev === 'object' ? normalizeRev(p.rev) : undefined;
+  const migrated = opts.linesMigrated ?? (rev?.rw ?? 1) >= LINES_LEVEL;
+  const lines = plotLines.length ? plotLines : DEFAULT_PLOTLINES.map((x) => ({ ...x }));
+  const lanesBefore = beatBoard.lanes;
+  beatBoard.lanes = unifyLines(lines, lanesBefore, blocks, migrated);
+  if (!migrated) linesBefore.set(beatBoard, { plotLines: lines, lanes: lanesBefore, after: JSON.stringify(beatBoard.lanes) });
+  return {
+    format: 'aidraft',
+    version: 1,
+    meta: normalizeMeta(p.meta),
+    plotLines: plotMirror(beatBoard.lanes),
+    pageSize: p.pageSize === 'letter' ? 'letter' : 'a4',
+    blocks: blocks.length ? blocks : [{ id: autoId('block', 0), type: 'scene', text: '' }],
+    beatBoard,
+    noteTags: noteTags.length ? noteTags : DEFAULT_NOTE_TAGS.map((t) => ({ ...t })),
+    notes: normalizeNotes(p.notes),
+    revisions: normalizeRevisions(p.revisions),
+    sceneLock: normalizeLock(p.sceneLock),
+    ...(p.share && typeof p.share === 'object' && p.share.pid ? { share: { pid: str(p.share.pid), owner: str(p.share.owner) } } : {}),
+    ...(rev ? { rev } : {}),
+    bible: normalizeBible(p.bible),
+    schedule: normalizeSchedule(p.schedule),
+    budget: normalizeBudget(p.budget),
+    ...((c) => (c ? { mergeConflicts: c } : {}))(normalizeConflicts(p.mergeConflicts)),
+  };
+}

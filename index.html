@@ -115,6 +115,11 @@
                   <button class="btn" data-action="exportFdx" aria-label="Export do Final Draftu (.fdx)">Final Draft (.fdx)</button>
                   <button class="btn" data-action="exportFountain" aria-label="Export do formátu Fountain (.fountain)">Fountain (.fountain)</button>
                 </div>
+                <p class="muted">Osnova Beat Boardu: akty, sekvence, názvy beatů, synopse a strana scénáře, na které beat začíná.</p>
+                <div class="export-row">
+                  <button class="btn" data-action="outlinePdf" aria-label="Osnova Beat Boardu do PDF" title="Osnova Beat Boardu do PDF (na Beat Boardu Ctrl+P)">Osnova (PDF)</button>
+                  <button class="btn" data-action="outlineText" aria-label="Osnova Beat Boardu jako text (.txt)">Osnova (.txt)</button>
+                </div>
               </div>
             </div>
           </div>
@@ -205,6 +210,27 @@
         <div class="dlg-actions">
           <button type="button" class="btn" value="cancel" data-dialog-cancel>Zrušit</button>
           <button class="btn primary" value="print">Tisk / PDF</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-outline">
+      <form id="form-outline" method="dialog">
+        <h2>Export osnovy</h2>
+        <p class="muted">Akty, sekvence, názvy beatů, synopse a strana scénáře, na které beat začíná.</p>
+        <fieldset>
+          <legend>Formát</legend>
+          <label class="check"><input type="radio" name="format" value="pdf" /> PDF (systémový tisk → Uložit jako PDF)</label>
+          <label class="check"><input type="radio" name="format" value="txt" /> Prostý text (.txt)</label>
+        </fieldset>
+        <fieldset>
+          <legend>Obsah</legend>
+          <label class="check"><input type="checkbox" name="lanes" /> Uvádět dějovou linku beatu</label>
+          <label class="check"><input type="checkbox" name="notes" /> Zahrnout kartičky typu Poznámka</label>
+        </fieldset>
+        <div class="dlg-actions">
+          <button type="button" class="btn" value="cancel" data-dialog-cancel>Zrušit</button>
+          <button class="btn primary" value="export">Exportovat</button>
         </div>
       </form>
     </dialog>

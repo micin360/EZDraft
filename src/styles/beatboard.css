@@ -1144,3 +1144,85 @@
 .bb-notice-undo {
   margin-left: 8px;
 }
+
+/* ------------------------------------------------------------------ sequences of acts (#253, D-142) */
+.tl-seqs {
+  min-height: 30px;
+}
+.tl-seq-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+.tl-seq-add {
+  min-width: 24px;
+  min-height: 24px;
+  border: 1px solid var(--bb-line);
+  border-radius: var(--r-1);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.tl-seq {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  overflow: hidden;
+  border-radius: var(--r-1);
+  background: var(--bg-panel);
+  border: 1px dashed var(--c);
+  cursor: grab;
+  touch-action: none;
+}
+.tl-seq.selected,
+.tl-seq:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+  outline: none;
+}
+.tl-seq.overlap {
+  border-color: var(--warning);
+  border-style: solid;
+}
+.tl-seq-name {
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tl-seq-edge {
+  position: absolute;
+  right: -2px;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  cursor: ew-resize;
+}
+.ab-seq {
+  margin: 8px 0 4px;
+  padding: 2px 6px;
+  border-left: 3px solid var(--c);
+  font-size: var(--fs-mini);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.ab-seq.selected {
+  background: var(--accent-weak);
+}
+.bb-seq-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 4px 0;
+  padding: 0;
+  list-style: none;
+}

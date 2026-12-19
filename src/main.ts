@@ -31,7 +31,7 @@ import { parseFountain } from './fountain';
 import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
-import { APP_LEVEL, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
+import { APP_LEVEL, copyRev, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
@@ -44,6 +44,8 @@ import { BudgetView } from './budgetview';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
 import { teamReport } from './report';
+import { buildOutline, outlineDocs, outlineText, readOutlinePrefs, type OutlinePrefs } from './outline';
+import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, Revisions } from './revisions';
 import { lockScenes } from './scenes';
@@ -346,6 +348,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
     focusSceneEnd(id);
   },
   exportTeam: () => void cmdExportTeam(),
+  exportOutline: () => cmdOutline(),
   toggleSplit: () => setSplit(!state.split),
   // "Vytvořit scénu" from a beat: a new scene heading (synopsis = the beat) at the matching place in the script.
   createScene: (beat) => {
@@ -1978,6 +1981,8 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
   try {
     const copy = JSON.parse(JSON.stringify(p)) as Project;
     delete copy.share;
+    // A sequence: the copy too is read-only for older apps (D-142).
+    copy.rev = copyRev(copy);
     if (isTauri()) {
       const { join } = await import('@tauri-apps/api/path');
       const { writeTextFile } = await import('@tauri-apps/plugin-fs');
@@ -2078,7 +2083,9 @@ type Snapshot = { content: string; stats: { pages: number; scenes: number; words
 /** The project as it is now (taken at once – the open project changes right after a merge). */
 function snapshotOf(p: Project): Snapshot {
   const pages = paginate(p.blocks, p.pageSize).pageCount;
-  return { content: JSON.stringify(p), stats: { pages, scenes: getScenes(p.blocks).length, words: p.blocks.reduce((n, b) => n + countWords(b.text), 0) } };
+  // A sequence: the version too is read-only for older apps (D-142).
+  const rev = copyRev(p);
+  return { content: JSON.stringify(rev === p.rev ? p : { ...p, rev }), stats: { pages, scenes: getScenes(p.blocks).length, words: p.blocks.reduce((n, b) => n + countWords(b.text), 0) } };
 }
 
 /**
@@ -2468,6 +2475,8 @@ function fileMenu(): MenuItem[] {
         { label: 'PDF scénáře / tisk…', hint: printTarget(layoutOf(state.view, state.split)) === 'script' ? 'Ctrl+P' : undefined, action: () => cmdPrint() },
         { label: 'PDF natáčecího plánu…', hint: state.view === 'schedule' ? 'Ctrl+P' : undefined, action: () => exportSchedulePdf() },
         { label: 'PDF rozpočtu…', hint: state.view === 'budget' ? 'Ctrl+P' : undefined, action: () => void budgetView.exportPdf() },
+        { label: 'PDF osnovy Beat Boardu…', hint: printTarget(layoutOf(state.view, state.split)) === 'outline' ? 'Ctrl+P' : undefined, action: () => cmdOutline('pdf') },
+        { label: 'Osnova Beat Boardu (.txt)…', action: () => cmdOutline('txt') },
         { label: 'Fountain (.fountain)…', action: () => void cmdExportFountain() },
         { label: 'Final Draft (.fdx)…', action: () => void cmdExportFdx() },
         { label: 'Podklady pro tým (.md)…', action: () => void cmdExportTeam() },
@@ -2517,6 +2526,7 @@ function cmdPrintHere() {
   if (t !== 'script' && document.activeElement instanceof HTMLElement) document.activeElement.blur();
   if (t === 'schedule') exportSchedulePdf();
   else if (t === 'budget') void budgetView.exportPdf();
+  else if (t === 'outline') cmdOutline('pdf');
   else cmdPrint();
 }
 
@@ -2560,6 +2570,72 @@ $<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
     });
   }, 50);
 });
+
+// ------------------------------------------------------------------ outline export (#252, D-141)
+
+const OUTLINE_KEY = 'aidraft.outline';
+/** The outline dialog's choices, remembered on this device (survive a restart). */
+function loadOutlinePrefs(): OutlinePrefs {
+  try {
+    return readOutlinePrefs(localStorage.getItem(OUTLINE_KEY));
+  } catch {
+    return readOutlinePrefs(null);
+  }
+}
+
+/** Opens the outline export (Beat Board „Osnova“, Ctrl+P there, File → Export); `format` preselects one. */
+function cmdOutline(format?: 'pdf' | 'txt') {
+  const dlg = $<HTMLDialogElement>('#dlg-outline');
+  if (dlg.open) return;
+  const o = loadOutlinePrefs();
+  const form = $<HTMLFormElement>('#form-outline');
+  const el = (n: string) => form.elements.namedItem(n);
+  (el('format') as RadioNodeList).value = format ?? o.format;
+  (el('lanes') as HTMLInputElement).checked = o.lanes;
+  (el('notes') as HTMLInputElement).checked = o.notes;
+  dlg.showModal();
+}
+
+$<HTMLFormElement>('#form-outline').addEventListener('submit', (e) => {
+  const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
+  if (submitter?.value !== 'export') return;
+  const form = e.target as HTMLFormElement;
+  const el = (n: string) => form.elements.namedItem(n);
+  const prefs: OutlinePrefs = {
+    format: (el('format') as RadioNodeList).value === 'txt' ? 'txt' : 'pdf',
+    lanes: (el('lanes') as HTMLInputElement).checked,
+    notes: (el('notes') as HTMLInputElement).checked,
+  };
+  try {
+    localStorage.setItem(OUTLINE_KEY, JSON.stringify(prefs));
+  } catch {
+    /* ignore */
+  }
+  void exportOutline(prefs);
+});
+
+async function exportOutline(prefs: OutlinePrefs) {
+  try {
+    refresh();
+    const out = withoutMarkers(currentProject()); // exported without conflict markers (D-063)
+    const outline = buildOutline(out, getScenes(out.blocks, out.sceneLock, out.beatBoard.lanes), prefs);
+    if (prefs.format === 'txt') {
+      const base = suggestName('json').replace(/\.json$/, '');
+      await saveTextFile(`${base} – osnova.txt`, outlineText(outline), { name: 'Text (.txt)', extensions: ['txt'] });
+      return;
+    }
+    // Let the dialog close before the system print dialog takes over.
+    await new Promise((r) => setTimeout(r, 50));
+    await printPages(outlineDocs(outline), {
+      paper: out.pageSize === 'letter' ? 'letter' : 'a4',
+      orientation: 'portrait',
+      footer: `${outline.title} · Osnova`,
+      created: new Date(),
+    });
+  } catch (err) {
+    void notify(`Export se nezdařil.\n${errMsg(err)}`);
+  }
+}
 
 /** Opens a scene in the editor with the caret at the end of its last block (not just the heading). */
 function openSceneEnd(id: string) {
@@ -2989,6 +3065,8 @@ const actions: Record<string, () => void> = {
   exportFountain: () => void cmdExportFountain(),
   exportFdx: () => void cmdExportFdx(),
   print: cmdPrint,
+  outlinePdf: () => cmdOutline('pdf'),
+  outlineText: () => cmdOutline('txt'),
   title: openTitleDialog,
   stats: openStatsDialog,
   viewEditor: () => switchWorkspace('editor'),
