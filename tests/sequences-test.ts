@@ -91,6 +91,9 @@ const board = (): BeatBoardData => emptyBoard();
   const u = board();
   delete u.canvas.seq;
   eq('unknown section: removing an act keeps it unknown', (removeAct(u, 0), 'seq' in u.canvas), false);
+  const w = board();
+  delete w.canvas.seq;
+  eq('unknown section: a refused add (act gone, beyond the act) keeps it unknown', [addSequence(w, 'gone', 0, 5), addSequence(w, w.acts[0].id, 999, 5), 'seq' in w.canvas], [null, null, false]);
   eq('unknown section (a file of an older app): the first sequence makes it known', [typeof addSequence(u, u.acts[0].id, 0, 5), Object.keys(u.canvas.seq ?? {}).length], ['string', 1]);
 }
 
@@ -112,6 +115,17 @@ const board = (): BeatBoardData => emptyBoard();
   eq('shorter than the minimum -> the minimum', [setSeqSpan(b, c, 0, 0.1), b.canvas.seq![c].l], [true, 0.5]);
   eq('rename: cleaned, empty = no name; no change -> false', [renameSequence(b, a, '  Honička '), b.canvas.seq![a].n, renameSequence(b, a, 'Honička'), renameSequence(b, a, ''), 'n' in b.canvas.seq![a]], [true, 'Honička', false, true, false]);
   eq('unknown ids: nothing', [setSeqSpan(b, 'x', 0, 1), renameSequence(b, 'x', 'a'), removeSequence(b, 'x'), removeSequence(b, '__proto__')], [false, false, false, false]);
+  // A sequence past the end of a shortened act (act 25 min, the sequence 20–30): a step towards the end
+  // never moves it back nor cuts it; a step back moves / shrinks it (#253 G4).
+  const k = board();
+  k.canvas.seq = { k1: { a: 'act1', s: 20, l: 10 } };
+  eq('clipped: move later -> nothing (not back to 15)', [setSeqSpan(k, 'k1', 20.5, 10), k.canvas.seq.k1], [false, { a: 'act1', s: 20, l: 10 }]);
+  eq('clipped: lengthen -> nothing (not cut to 5)', [setSeqSpan(k, 'k1', 20, 10.5), k.canvas.seq.k1], [false, { a: 'act1', s: 20, l: 10 }]);
+  eq('clipped: move earlier keeps the length', [setSeqSpan(k, 'k1', 19.5, 10), k.canvas.seq.k1], [true, { a: 'act1', s: 19.5, l: 10 }]);
+  eq('clipped: shorten by a step', [setSeqSpan(k, 'k1', 19.5, 9.5), k.canvas.seq.k1.l], [true, 9.5]);
+  eq('clipped: a start typed past the act stops before its end', [setSeqSpan(k, 'k1', 40, 9.5), k.canvas.seq.k1.s], [false, 19.5]);
+  eq('inside the act: a move stops where the end meets the act\'s end', [setSeqSpan(k, 'k1', 0, 5), setSeqSpan(k, 'k1', 30, 5), k.canvas.seq.k1], [true, true, { a: 'act1', s: 20, l: 5 }]);
+  eq('inside the act: lengthen stops at the act\'s end', [setSeqSpan(k, 'k1', 20, 99), k.canvas.seq.k1.l], [false, 5]);
   // An overlap made by two people at once: kept, marked; the earlier one gets the card.
   const o = board();
   o.canvas.seq = { x1: { a: 'act1', s: 0, l: 10 }, x2: { a: 'act1', s: 5, l: 10 } };

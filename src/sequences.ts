@@ -134,7 +134,7 @@ export function freeGap(b: BeatBoardData, actId: string, t: number, except?: str
 export function addSequence(b: BeatBoardData, actId: string, start: number, length: number, name = ''): string | null {
   // A file of an older app has no section: the first sequence makes it known (as links, chronology). A shared
   // project with an unknown section is protected by the canvas lock (the board never edits then, D-090).
-  const seq = (b.canvas.seq ??= {});
+  const seq = b.canvas.seq ?? {};
   if (Object.keys(seq).length >= SEQ_MAX) return null;
   const s = round(Math.max(0, start));
   const gap = freeGap(b, actId, s);
@@ -144,37 +144,43 @@ export function addSequence(b: BeatBoardData, actId: string, start: number, leng
   const id = 'q' + uid();
   const n = cleanSeqName(name);
   seq[id] = n ? { a: actId, s, l, n } : { a: actId, s, l };
+  b.canvas.seq = seq; // made known only by a sequence really added
   return id;
 }
 
 /**
  * Moves / resizes a sequence within its act: start and end clipped to the free gap it is in now (its
  * non-overlapping neighbours and the act's ends), at least the minimum length. The same length = a move
- * (the length is kept, the start stops at a neighbour). False when nothing changed.
+ * (the length is kept, the start stops at a neighbour). A sequence reaching past the end of a shortened act
+ * keeps its stored length: it is never moved back or cut by a step towards the end (#253 G4) – it only
+ * moves / shrinks the other way. False when nothing changed.
  */
 export function setSeqSpan(b: BeatBoardData, id: string, start: number, length: number): boolean {
   const q = b.canvas.seq && safeKey(id) && hasOwn(b.canvas.seq, id) ? b.canvas.seq[id] : undefined;
   const act = q && b.acts.find((a) => a.id === q.a);
   if (!q || !act) return false;
+  const A = act.length;
   let lo = 0;
-  let hi = act.length;
+  let hiN = Infinity; // the next neighbour's start
   for (const [oid, o] of Object.entries(b.canvas.seq!)) {
     if (oid === id || o.a !== q.a) continue;
     const e = o.s + o.l;
     if (e <= q.s) lo = Math.max(lo, e);
-    else if (o.s >= q.s + q.l) hi = Math.min(hi, o.s);
+    else if (o.s >= q.s + q.l) hiN = Math.min(hiN, o.s);
     // an overlapping one (made by two people at once) is left aside: marked, fixed by hand
   }
-  if (hi - lo < SEQ_MIN_LENGTH) return false;
+  if (Math.min(hiN, A) - lo < SEQ_MIN_LENGTH) return false;
+  const clamp = (v: number, a: number, z: number) => Math.max(a, Math.min(v, z));
   let s: number;
   let l: number;
   if (length === q.l) {
-    // A move keeps the length (as far as the gap allows): the start stops at the neighbour.
-    l = round(Math.min(q.l, hi - lo));
-    s = round(Math.min(Math.max(lo, start), hi - l));
+    // A move keeps the length (as far as the gap allows): the start stops at the neighbour or where the
+    // end meets the act's end – or stays, when it already lies past it.
+    l = round(Math.min(q.l, hiN - lo));
+    s = round(clamp(start, lo, Math.min(hiN - l, Math.max(q.s, A - l), A - SEQ_MIN_LENGTH)));
   } else {
-    s = round(Math.min(Math.max(lo, start), hi - SEQ_MIN_LENGTH));
-    l = round(Math.max(SEQ_MIN_LENGTH, Math.min(length, hi - s)));
+    s = round(clamp(start, lo, Math.min(hiN, A) - SEQ_MIN_LENGTH));
+    l = round(clamp(length, SEQ_MIN_LENGTH, Math.min(hiN - s, Math.max(q.l, A - s))));
   }
   if (s === q.s && l === q.l) return false;
   q.s = s;

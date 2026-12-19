@@ -13,7 +13,7 @@
  * so mouse, pen and touch work the same.
  */
 import { shortcutLetter } from './keys';
-import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane } from './types';
+import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane } from './types';
 import { plural } from './workspacestatus';
 import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
@@ -220,6 +220,8 @@ export class BeatBoard {
     return box;
   })();
   private drag: Drag | null = null;
+  /** A sequence is being dragged on the timeline (#253): the board is busy. */
+  private seqDragging = false;
   /** Lane heights during a drag (lanes only grow while dragging). */
   private dragLaneH = new Map<string, number>();
   /** The last press for a double click / tap the browser can't see (the view redraws between, #195). */
@@ -795,7 +797,7 @@ export class BeatBoard {
 
   /** A drag / gesture is running in any view (re-renders wait). */
   private busy(): boolean {
-    return !!this.drag || this.actsDnd.isDragging() || this.canvas.isBusy();
+    return !!this.drag || this.seqDragging || this.actsDnd.isDragging() || this.canvas.isBusy();
   }
 
   /**
@@ -3341,11 +3343,15 @@ export class BeatBoard {
     if (Object.keys(this.data.canvas.seq ?? {}).length >= SEQ_MAX) return this.showNotice(`Projekt už má ${SEQ_MAX} sekvencí – víc jich nejde přidat.`);
     let t = rel ?? (this.playhead >= r.start && this.playhead < r.end ? this.playhead - r.start : 0);
     t = snap(t);
-    // Inside another sequence (or no room there): the first free place of the act from the start.
-    if (!freeGap(this.data, r.act.id, t)) {
-      let free = -1;
-      for (let x = 0; x < r.act.length; x += 0.5) if (freeGap(this.data, r.act.id, x)) { free = x; break; }
-      t = free;
+    // Inside another sequence (or less than the minimum left there): the first free gap of the act from its
+    // start that is long enough – found by the gaps between the sequences, not by steps.
+    const roomAt = (x: number) => {
+      const g = freeGap(this.data, r.act.id, x);
+      return !!g && g[1] - x >= SEQ_MIN_LENGTH;
+    };
+    if (!roomAt(t)) {
+      const ends = [0, ...Object.values(this.data.canvas.seq ?? {}).filter((q) => q.a === r.act.id).map((q) => q.s + q.l)];
+      t = ends.filter((x) => x < r.act.length && roomAt(x)).sort((a, b) => a - b)[0] ?? -1;
     }
     this.record();
     const id = t >= 0 ? addSequence(this.data, r.act.id, t, 10) : null;
@@ -3416,11 +3422,9 @@ export class BeatBoard {
       if (e.shiftKey) this.setSeq(id, q.s, q.l + d, `seq-len:${id}`);
       else this.setSeq(id, q.s + d, q.l, `seq-move:${id}`);
       this.timelineHost.querySelector<HTMLElement>(`.tl-seq[data-seq="${CSS.escape(id)}"]`)?.focus();
-    } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-      handled();
-      const b = el.getBoundingClientRect();
-      this.seqMenu(id, b.left, b.bottom + 4, el);
     }
+    // The menu key / Shift+F10 come as the system's contextmenu event (as for cards, #195) – not here, or the
+    // menu would open twice.
   }
 
   /** The sequences row of the timeline: one block per sequence of its act, „+“ to add one at the playhead. */
@@ -3456,7 +3460,12 @@ export class BeatBoard {
       el.addEventListener('contextmenu', (e) => {
         e.preventDefault();
         e.stopPropagation();
-        this.seqMenu(id, e.clientX, e.clientY, el);
+        if (this.seqDragging) return;
+        // By the keyboard (the menu key / Shift+F10: no right button) the menu opens at the block.
+        if (e.button !== 2) {
+          const b = el.getBoundingClientRect();
+          this.seqMenu(id, b.left + 8, b.bottom - 4, el);
+        } else this.seqMenu(id, e.clientX, e.clientY, el);
       });
       if (!this.readOnly) {
         const edge = h('span', 'tl-seq-edge');
@@ -3468,19 +3477,23 @@ export class BeatBoard {
     return row;
   }
 
-  /** Dragging a sequence (its body moves it, its right edge sets its length): previewed, applied once on release. */
+  /**
+   * Dragging a sequence (its body moves it, its right edge sets its length): previewed, applied once on
+   * release. Not while the canvas is locked; the board is busy meanwhile (no redraw by a colleague's change).
+   */
   private seqDrag(el: HTMLElement, id: string, z: number) {
     el.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.stopPropagation(); // never the timeline's own drags
       const q = this.seqRange(id)?.entry;
-      if (!q) return;
+      if (!q || this.seqDragging || !this.seqEditable()) return;
       const resize = (e.target as HTMLElement).classList.contains('tl-seq-edge');
       const x0 = e.clientX;
       const left0 = parseFloat(el.style.left);
       const width0 = parseFloat(el.style.width);
       let moved = false;
       let d = 0;
+      this.seqDragging = true;
       el.setPointerCapture?.(e.pointerId);
       const move = (ev: PointerEvent) => {
         d = snap((ev.clientX - x0) / z);
@@ -3489,24 +3502,27 @@ export class BeatBoard {
         if (resize) el.style.width = `${Math.max(4, width0 + d * z)}px`;
         else el.style.left = `${left0 + d * z}px`;
       };
-      const up = () => {
+      const end = (apply: boolean) => {
+        if (!this.seqDragging) return;
+        this.seqDragging = false;
         el.removeEventListener('pointermove', move);
         el.removeEventListener('pointerup', up);
         el.removeEventListener('pointercancel', cancel);
-        if (!moved || !d) return;
-        if (resize) this.setSeq(id, q.s, q.l + d);
-        else this.setSeq(id, q.s + d, q.l);
-        if (!this.canvasLock) this.renderMain(); // clipped to the free gap: drawn where it really is
+        el.removeEventListener('lostpointercapture', cancel);
+        if (apply && moved && d) {
+          if (resize) this.setSeq(id, q.s, q.l + d);
+          else this.setSeq(id, q.s + d, q.l);
+        }
+        // Always drawn anew: clipped to the free gap, or the preview put back when nothing was applied.
+        if (this.pendingExternal) this.refreshExternal(); // colleagues' changes waited for the release
+        else if (moved) this.renderMain();
       };
-      const cancel = () => {
-        el.removeEventListener('pointermove', move);
-        el.removeEventListener('pointerup', up);
-        el.removeEventListener('pointercancel', cancel);
-        this.renderMain();
-      };
+      const up = () => end(true);
+      const cancel = () => end(false);
       el.addEventListener('pointermove', move);
       el.addEventListener('pointerup', up);
       el.addEventListener('pointercancel', cancel);
+      el.addEventListener('lostpointercapture', cancel);
     });
   }
 

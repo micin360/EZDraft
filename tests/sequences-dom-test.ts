@@ -71,9 +71,16 @@ board.redo();
 await settle();
 eq('Znovu: moved again', data.canvas.seq![id].s, 1);
 
-// The menu key: the list of commands with their keys.
+// The menu key / Shift+F10: the keydown itself opens nothing (the system's contextmenu event does – no
+// second menu), the event without a right button opens one menu at the block.
+const menus = () => document.querySelectorAll('[role=menu]').length;
+key(seqEls()[0], 'F10', { shiftKey: true });
 key(seqEls()[0], 'ContextMenu');
 await settle();
+eq('menu key keydown: no menu of its own', menus(), 0);
+seqEls()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0 }));
+await settle();
+eq('the contextmenu event by a key: exactly one menu', menus(), 1);
 const items = [...document.querySelectorAll('[role=menuitem]')].map((x) => x.textContent?.replace(/\s+/g, ' ').trim() ?? '');
 eq('menu: the commands with their keys', ['Upravit sekvenci…Enter', 'Posunout dřív o 0,5 minAlt+←', 'Posunout později o 0,5 minAlt+→', 'Zkrátit o 0,5 minAlt+Shift+←', 'Prodloužit o 0,5 minAlt+Shift+→', 'Smazat sekvenci (kartičky zůstanou)Delete'].every((t) => items.includes(t)), true);
 document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -125,6 +132,93 @@ eq('read-only: no „+“, no edge, Delete does nothing', [!!host.querySelector(
 board.setReadOnly(false);
 await settle();
 eq('every edit told the app (saved like any other)', changes > 0, true);
+
+// Keys on a sequence never reach the board (Alt+→ would move the playhead).
+const ph = board['playhead'];
+key(seqEls()[0], 'ArrowRight', { altKey: true });
+await settle();
+eq('Alt+→ on a sequence: the playhead stays', board['playhead'], ph);
+board.undo();
+await settle();
+
+// Dragging: the body moves it, the right edge sets its length – one step of Zpět each; busy meanwhile.
+const z = () => parseFloat(seqEls()[0].style.width) / (data.canvas.seq![id].l);
+const ptr = (el: Element, type: string, x: number) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, pointerId: 1 }));
+const start0 = data.canvas.seq![id].s;
+let el = seqEls()[0];
+let zz = z();
+ptr(el, 'pointerdown', 100);
+eq('drag: the board is busy (no redraw by a colleague)', board['busy'](), true);
+ptr(el, 'pointermove', 100 + 2 * zz);
+ptr(el, 'pointerup', 100 + 2 * zz);
+await settle();
+eq('drag of the body: moved by 2 min, busy no more', [data.canvas.seq![id].s, data.canvas.seq![id].l, board['busy']()], [start0 + 2, 10, false]);
+board.undo();
+await settle();
+eq('Zpět: the drag back in one step', data.canvas.seq![id].s, start0);
+el = seqEls()[0];
+zz = z();
+ptr(el.querySelector('.tl-seq-edge')!, 'pointerdown', 100);
+ptr(el, 'pointermove', 100 + 3 * zz);
+ptr(el, 'pointerup', 100 + 3 * zz);
+await settle();
+eq('drag of the right edge: 3 min longer', [data.canvas.seq![id].s, data.canvas.seq![id].l], [start0, 13]);
+board.undo();
+await settle();
+// Lost capture (another app took the pointer): nothing applied, the preview put back, not busy.
+el = seqEls()[0];
+zz = z();
+const left = el.style.left;
+ptr(el, 'pointerdown', 100);
+ptr(el, 'pointermove', 100 + 4 * zz);
+el.dispatchEvent(new PointerEvent('lostpointercapture', { bubbles: true, pointerId: 1 }));
+await settle();
+eq('lost capture: nothing applied, drawn where it is, not busy', [data.canvas.seq![id].s, seqEls()[0].style.left, board['busy']()], [start0, left, false]);
+
+// A locked canvas: a drag does nothing (not even a preview), the menu's edits and the inspector are off.
+board.setCanvasLock({ text: 'Zamčeno', why: 'connect' } as never);
+await settle();
+el = seqEls()[0];
+ptr(el, 'pointerdown', 100);
+eq('locked: a drag does not start', board['busy'](), false);
+ptr(el, 'pointermove', 100 + 4 * zz);
+ptr(el, 'pointerup', 100 + 4 * zz);
+await settle();
+eq('locked: the drag changed nothing', [data.canvas.seq![id].s, seqEls()[0].style.left], [start0, left]);
+seqEls()[0].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 5, clientY: 5 }));
+await settle();
+const off = [...document.querySelectorAll<HTMLElement>('[role=menuitem]')].map((x) => [x.textContent?.slice(0, 8), x.getAttribute('aria-disabled') === 'true' || (x as HTMLButtonElement).disabled]);
+eq('locked: only „Upravit…“ in the menu is on', off.filter((x) => !x[1]).map((x) => x[0]), ['Upravit ']);
+document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+board['select']({ kind: 'seq', id });
+await settle();
+eq('locked: the inspector fields are off', [nameIn().disabled, ...fields().map((f) => f.disabled)], [true, true, true]);
+board.setCanvasLock(null);
+await settle();
+
+// „+“ inside a sequence: the first free gap of the act from its start (here the 1 min before it), clipped.
+board['playhead'] = start0 + 3;
+host.querySelector<HTMLElement>('.tl-seq-add')!.click();
+await settle();
+const added = Object.entries(data.canvas.seq!).find(([k]) => k !== id)?.[1];
+eq('„+“ in a sequence: the first free gap (before it), clipped to it', [added?.s, added?.l], [0, start0]);
+board.undo();
+await settle();
+eq('Zpět: the added sequence gone', Object.keys(data.canvas.seq!), [id]);
+// Renaming is one step of Zpět too.
+board['select']({ kind: 'seq', id });
+await settle();
+nameIn().focus();
+nameIn().value = 'Jiný název';
+nameIn().dispatchEvent(new Event('input', { bubbles: true }));
+nameIn().blur();
+await settle();
+board.undo();
+await settle();
+eq('Zpět: the name back', data.canvas.seq![id].n, 'Útěk');
+board.redo();
+await settle();
+eq('Znovu: the new name again', data.canvas.seq![id].n, 'Jiný název');
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
