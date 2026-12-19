@@ -249,7 +249,11 @@ eq('script page: ink on paper >= 7:1', contrast(resolve(light, '--ink'), resolve
   // The strip legend sits in the context bar, outside .sched: it needs the strip colours too (#194).
   const strips = rules(readStyle('schedule.css')).find((r) => /--strip-int-day/.test(r.body));
   eq('the strip legend gets the strip colours in the context bar', strips?.path[0].split(/,\s*/).includes('.sched-legend'), true);
-  eq('… all eight of them', [...declMap(strips?.body ?? '').keys()].filter((k) => k.startsWith('--strip-')).length, 8);
+  // All of them: every strip colour schedule.css uses is defined there (more may come – D-138), at least these eight.
+  const stripDefs = [...declMap(strips?.body ?? '').keys()].filter((k) => k.startsWith('--strip-'));
+  const stripUsed = [...new Set([...readStyle('schedule.css').matchAll(/var\((--strip-[\w-]+)/g)].map((m) => m[1]))];
+  const stripKnown = ['int-day', 'ext-day', 'int-night', 'ext-night', 'twilight', 'game', 'cine', 'other'].map((k) => `--strip-${k}`);
+  eq('… all of them', [stripKnown.filter((k) => !stripDefs.includes(k)), stripUsed.filter((k) => !stripDefs.includes(k))], [[], []]);
   // One chip and one badge (#194, D-127): read from the cascade as it ends up – a later rule with the
   // same selector must not take the height, shape or frame back (as .cf-chip once did).
   const all = styleFiles().flatMap((f) => rules(readStyle(f)).filter((r) => r.path.length === 1).map((r) => ({ f, r })));
