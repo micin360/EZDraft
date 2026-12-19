@@ -93,7 +93,7 @@ Platí pro každou relaci – cloudovou i lokální, na jakémkoli zařízení. 
 3. Novou práci začni od aktuálního `origin/main` ve větvi `claude/…` (rozpracovanou větev z jiného zařízení převezmi z GitHubu).
 4. Načti issue (`gh api repos/micin360/EZDraft/issues/N` + komentáře) a jen rozhodnutí a soubory, na které odkazuje; `docs/status.md` krátce.
 
-**Konec** (skill `/finish`): testy a build, G4 (`/g4`), u UI `/browser`; commit a push větve; PR s „Closes #N“ pro hlavní i každé vyřešené navazující issue (na pokyn uživatele) → zelené CI → slučuje uživatel; shrnutí do komentáře každého vyřešeného issue; otevřené zbytky jako nová issues (po souhlasu se seznamem); **archivace relace po pokynu uživatele**. Po sloučení na každém zařízení před další prací `git pull origin main`.
+**Konec** (skill `/finish`): lokálně testy a build (`npm test`, `npm run build`, u Rust kódu `npm run test:rust`; na GitHubu žádné CI – D-136), G4 (`/g4`), u UI `/browser`; commit a push větve; PR s „Closes #N“ pro hlavní i každé vyřešené navazující issue (na pokyn uživatele) → slučuje uživatel (PR bez konfliktů s `main`); shrnutí do komentáře každého vyřešeného issue; otevřené zbytky jako nová issues (po souhlasu se seznamem); **archivace relace po pokynu uživatele**. Po sloučení na každém zařízení před další prací `git pull origin main`.
 
 GitHub jen přes `gh api` (REST); `gh issue` / `gh pr` tu nefungují.
 
