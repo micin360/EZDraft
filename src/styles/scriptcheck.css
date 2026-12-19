@@ -131,3 +131,16 @@
     box-shadow: var(--sh-panel-r);
   }
 }
+/* Next / previous finding (#241) and the one-click fix. */
+.ck-nav {
+  display: flex;
+  gap: var(--sp-1);
+}
+.ck-fix {
+  flex: none;
+  align-self: center;
+}
+.ck-current .ck-go {
+  background: var(--bg-hover);
+  box-shadow: inset 3px 0 0 var(--accent);
+}

@@ -3,7 +3,7 @@
 // The app's modules are imported after the DOM is installed (never reordered before it).
 import { settle } from './dom-setup';
 const { ScriptCheckPanel, RECHECK_MS, GROUP_MAX } = await import('../src/scriptcheckview');
-const { IGNORED_KEY } = await import('../src/scriptcheck');
+const { IGNORED_KEY, applyFix } = await import('../src/scriptcheck');
 const { newProject } = await import('../src/types');
 const { newEntity } = await import('../src/bible');
 
@@ -44,6 +44,22 @@ const host = {
   },
   restoreCaret: () => log.push('caret'),
   storage: () => ({ getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) }),
+  caret: 0,
+  caretIndex: () => host.caret,
+  ro: false,
+  readOnly: () => host.ro,
+  // As main.ts: the fix applied to the script (one step), the caret where the fix says.
+  fix: (f: import('../src/scriptcheck').Finding): { at: number } | { error: string } => {
+    if (host.ro) return { error: 'Projekt je jen pro čtení.' };
+    const r = applyFix(p, f);
+    if (!r) return { error: 'Nález už neplatí – seznam je obnovený.' };
+    const before = p.blocks;
+    p.blocks = r.blocks;
+    log.push(`fix ${f.kind}${r.focus ? ' focus' : ''}`);
+    if (r.focus) (document.activeElement as HTMLElement | null)?.blur();
+    const at = r.blocks.findIndex((b) => b.id === f.blockId);
+    return { at: at >= 0 ? at : before.findIndex((b) => b.id === f.blockId) };
+  },
 };
 const ck = new ScriptCheckPanel(panel, host);
 const groups = () => [...panel.querySelectorAll('.ck-group h3')].map((h) => h.textContent);
@@ -147,6 +163,134 @@ host.storage = () => null as never;
 proj = 'file:c';
 ck.refresh(true);
 eq('no storage: still drawn', summary(), 'Bez nálezů');
+
+// ---- #241: one-click fixes and next / previous finding
+host.storage = () => null as never;
+proj = 'file:fix';
+p.bible.entities = [];
+p.blocks = [
+  { id: 'f1', type: 'scene', text: 'INT. A - DEN' },
+  { id: 'f2', type: 'action', text: '  Odsazeno.' },
+  { id: 'f3', type: 'action', text: '' },
+  { id: 'f4', type: 'character', text: 'PETR' },
+  { id: 'f5', type: 'scene', text: 'INT. B' },
+  { id: 'f6', type: 'action', text: 'x' },
+];
+ck.open(true);
+const fixBtn = (txt: string) => [...panel.querySelectorAll<HTMLElement>('.ck-item')].find((li) => li.querySelector('.ck-text')?.textContent?.startsWith(txt))?.querySelector<HTMLButtonElement>('[data-role="fix"]');
+eq('fix buttons only for the format checks', [...panel.querySelectorAll('.ck-group')].map((g) => [g.querySelector('h3')?.firstChild?.textContent, !!g.querySelector('[data-role="fix"]')]), [
+  ['Postava bez repliky', true],
+  ['Prázdné řádky navíc', true],
+  ['Úvodní mezery', true],
+  ['Záhlaví bez denní doby', false],
+]);
+eq('fix button: label and tooltip with undo', [fixBtn('Akce začíná')?.textContent, fixBtn('Akce začíná')?.title], ['Odstranit mezery', 'Odstranit mezery na začátku řádků – vrátit jde Ctrl+Z']);
+fixBtn('Akce začíná')!.focus();
+fixBtn('Akce začíná')!.click();
+eq('fixed: text changed, finding gone', [p.blocks[1].text, log.pop(), panel.textContent?.includes('Akce začíná')], ['Odsazeno.', 'fix leading-space', false]);
+eq('fixed: focus stays in the panel (neighbour)', panel.contains(document.activeElement), true);
+fixBtn('Prázdný řádek')!.click();
+eq('blank line deleted', p.blocks.map((b) => b.id), ['f1', 'f2', 'f4', 'f5', 'f6']);
+fixBtn('Postava')!.click();
+eq('cue fixed: a reply, caret to the script (panel lets the focus go)', [p.blocks[3].type, log.pop(), panel.contains(document.activeElement)], ['dialogue', 'fix cue-no-dialogue focus', false]);
+eq('only the tip left (no fix)', [panel.querySelectorAll('[data-role="fix"]').length, summary()], [0, 'Nálezů: 1']);
+
+// Stale finding / read-only.
+p.blocks = [{ id: 'g1', type: 'scene', text: 'INT. A - DEN' }, { id: 'g2', type: 'action', text: ' x' }];
+ck.refresh(true);
+const stale = fixBtn('Akce začíná')!;
+p.blocks[1] = { ...p.blocks[1], text: 'x' }; // fixed by typing meanwhile
+stale.click();
+eq('stale: said in the summary, list renewed', [summary(), panel.querySelectorAll('[data-role="fix"]').length], ['Bez nálezů · Nález už neplatí – seznam je obnovený.', 0]);
+p.blocks[1] = { ...p.blocks[1], text: ' x' };
+host.ro = true;
+ck.refresh(true);
+eq('read-only: fix disabled, said why', [fixBtn('Akce začíná')?.disabled, fixBtn('Akce začíná')?.title], [true, 'Projekt je jen pro čtení']);
+host.ro = false;
+
+// Next / previous: buttons with their shortcuts, from the caret, round the end, marked in the list.
+p.blocks = [
+  { id: 'n1', type: 'scene', text: 'INT. A - DEN' },
+  { id: 'n2', type: 'action', text: ' a' },
+  { id: 'n3', type: 'action', text: 'b' },
+  { id: 'n4', type: 'action', text: '' },
+  { id: 'n5', type: 'character', text: 'EVA' },
+];
+ck.refresh(true);
+const nav = (r: string) => panel.querySelector<HTMLButtonElement>(`[data-role="${r}"]`)!;
+eq('nav buttons: tooltips and aria-keyshortcuts', [nav('next').title, nav('next').getAttribute('aria-keyshortcuts'), nav('prev').title, nav('prev').getAttribute('aria-keyshortcuts')], ['Další problém (F8)', 'F8', 'Předchozí problém (Shift+F8)', 'Shift+F8']);
+host.caret = 2;
+log.length = 0;
+nav('next').click();
+const cur = () => panel.querySelector('.ck-current .ck-text')?.textContent;
+eq('next from the caret', [log.pop(), summary()?.startsWith('Problém 2 z 3'), cur()?.startsWith('Prázdný')], ['go n4', true, true]);
+eq('current marked for screen readers', panel.querySelector('.ck-current [data-role="go"]')?.getAttribute('aria-current'), 'true');
+host.caret = 3;
+ck.step(1);
+eq('next again (from the last one)', log.pop(), 'go n5');
+host.caret = 4;
+ck.step(1);
+eq('round the end', log.pop(), 'go n2');
+host.caret = 1;
+ck.step(-1);
+eq('previous round the start', log.pop(), 'go n5');
+ck.refresh(true);
+eq('mark kept after a re-check', cur()?.startsWith('Postava'), true);
+ck.open(false);
+host.caret = 0;
+ck.step(1);
+eq('F8 with the panel closed opens it', [ck.isOpen, log.pop()], [true, 'go n2']);
+p.blocks = [{ id: 'k1', type: 'scene', text: 'INT. A - DEN' }, { id: 'k2', type: 'action', text: 'x' }];
+ck.refresh(true);
+eq('nothing to go to: buttons disabled', [nav('next').disabled, nav('prev').disabled], [true, true]);
+ck.step(1);
+eq('nothing to go to: said so', summary(), 'Ve scénáři není žádný problém, na který by šlo přejít.');
+
+// G4: after a fix from the panel F8 goes on from there – two empty lines in a row, the second not skipped.
+p.blocks = [
+  { id: 'q1', type: 'scene', text: 'INT. A - DEN' },
+  { id: 'q2', type: 'action', text: 'a' },
+  { id: 'q3', type: 'action', text: '' },
+  { id: 'q4', type: 'action', text: '' },
+  { id: 'q5', type: 'action', text: 'b' },
+  { id: 'q7', type: 'action', text: ' c' }, // a finding further on: F8 must not jump over q4 to it
+];
+host.caret = 0;
+ck.refresh(true);
+ck.step(1);
+eq('first empty line', log.pop(), 'go q3');
+host.caret = 2;
+panel.querySelector<HTMLButtonElement>('.ck-current [data-role="fix"]')!.click();
+eq('deleted', [log.pop(), p.blocks.map((b) => b.id).join()], ['fix blank-line', 'q1,q2,q4,q5,q7']);
+ck.step(1);
+eq('F8 after the fix: the next empty line, not skipped', log.pop(), 'go q4');
+// A double click fixes one finding only.
+host.caret = 2;
+ck.refresh(true);
+p.blocks.splice(2, 0, { id: 'q6', type: 'action', text: '' });
+ck.refresh(true);
+const dbl = panel.querySelector<HTMLButtonElement>('[data-role="fix"]')!;
+dbl.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+eq('second click of a double click: ignored', p.blocks.length, 6);
+dbl.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+eq('a single click fixes', p.blocks.length, 5);
+
+// Hidden findings: no fix button, F8 skips them.
+host.storage = () => ({ getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) });
+proj = 'file:hid';
+p.blocks = [{ id: 'r1', type: 'scene', text: 'INT. A - DEN' }, { id: 'r2', type: 'action', text: ' a' }, { id: 'r3', type: 'action', text: ' b' }];
+ck.showHidden = false;
+ck.refresh(true);
+panel.querySelector<HTMLButtonElement>('.ck-item [data-role="toggle"]')!.click();
+ck.showHidden = true;
+ck.refresh(true);
+eq('hidden finding shown: no fix button', [panel.querySelectorAll('.ck-off').length, panel.querySelectorAll('.ck-off [data-role="fix"]').length, panel.querySelectorAll('[data-role="fix"]').length], [1, 0, 1]);
+ck.showHidden = false;
+host.caret = 0;
+log.length = 0;
+ck.step(1);
+ck.step(1);
+eq('F8 skips a hidden finding', log, ['go r3', 'go r3']);
 
 await settle();
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');

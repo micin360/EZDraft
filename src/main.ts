@@ -58,8 +58,8 @@ import { DriveFile, DriveGone, rootFolderId, trashDriveProject } from './cloud/d
 import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
-import { ScriptCheckPanel } from './scriptcheckview';
-import { ignoredKey, moveIgnored } from './scriptcheck';
+import { NEXT_KEY, PREV_KEY, ScriptCheckPanel } from './scriptcheckview';
+import { applyFix, ignoredKey, moveIgnored } from './scriptcheck';
 import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
@@ -522,7 +522,36 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
       return null;
     }
   },
+  caretIndex: () => state.caretIndex,
+  // A one-click fix (#241): the script as one undoable step (Zpět / Znovu), saved like any edit.
+  fix: (f) => {
+    if (refused()) return { error: store.readOnly ? store.readOnlyWhy : 'Projekt je jen pro čtení.' };
+    // Checked on the script as it is now (typing since the last re-check may have fixed it already).
+    const before = editor.getBlocks();
+    const r = applyFix({ ...state.project, blocks: before }, f);
+    if (!r) return { error: 'Nález už neplatí – seznam je obnovený.' };
+    if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
+    editor.replaceBlocks(r.blocks, undefined, true);
+    refresh();
+    if (r.focus) editor.focusBlockEnd(r.focus);
+    // F8 goes on from the fixed place (a deleted element: the one now in its place).
+    const at = r.blocks.findIndex((b) => b.id === f.blockId);
+    return { at: at >= 0 ? at : before.findIndex((b) => b.id === f.blockId) };
+  },
+  readOnly: isReadOnly,
 });
+
+/**
+ * F8 / the File menu from a window without the script: through the workspace switch, so the Bible asks
+ * about an entry being edited first (D-088, G4); staying there = nothing happens.
+ */
+async function checkFromAnywhere(run: () => void) {
+  if (!scriptOnScreen(layoutOf(state.view, state.split))) {
+    await switchWorkspace('editor');
+    if (!scriptOnScreen(layoutOf(state.view, state.split))) return;
+  }
+  run();
+}
 
 /** Hidden findings (of every account on this device, like versions) follow the project to its new place (D-123). */
 function moveCheckIgnored(from: string, to: string) {
@@ -2364,6 +2393,9 @@ function fileMenu(): MenuItem[] {
     { label: 'Přejmenovat projekt…', hint: 'F2', disabled: guest, action: () => void cmdRename() },
     { label: 'Verze projektu…', action: () => void versionsDialog.open() },
     { label: 'Konflikty sloučení', action: () => conflictPanel.open(true) },
+    { label: 'Kontrola scénáře', action: () => void checkFromAnywhere(() => scriptCheck.open(true)) },
+    { label: 'Další problém ve scénáři', hint: NEXT_KEY, action: () => void checkFromAnywhere(() => scriptCheck.step(1)) },
+    { label: 'Předchozí problém ve scénáři', hint: PREV_KEY, action: () => void checkFromAnywhere(() => scriptCheck.step(-1)) },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
     ...cloud.shareMenuItems(),
@@ -2973,6 +3005,16 @@ window.addEventListener('keydown', (e) => {
   if (zoomStep !== null) {
     e.preventDefault();
     stepZoom(zoomStep);
+    return;
+  }
+  // F8 / Shift+F8 – the next / previous finding of the Kontrola scénáře (#241); not under the hub, a dialog or a menu.
+  if (e.key === 'F8' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.defaultPrevented) {
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen) {
+      e.preventDefault();
+      const dir = e.shiftKey ? -1 : 1;
+      void checkFromAnywhere(() => scriptCheck.step(dir));
+    }
     return;
   }
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {
