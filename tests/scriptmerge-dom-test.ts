@@ -1,4 +1,4 @@
-// „Sloučit“ of a repeated heading with the second scene's links (#245, D-138) in the real ScriptEditor:
+// „Sloučit“ of a repeated heading with the second scene's links (#245, D-139) in the real ScriptEditor:
 // the text and the links are one step of Zpět / Znovu (StepSide), later steps carry no side, and what
 // is saved after each step (normalizeProject) is what is shown. The sample script with links of every kind.
 import { settle } from './dom-setup';

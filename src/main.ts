@@ -143,7 +143,7 @@ const editor = new ScriptEditor($('#script'), {
     scheduleRefresh();
   },
   caret: (type, index) => {
-    // Another element: an empty one just left is an extra line now (#244) – checked again.
+    // Another element: an empty one just left is an extra line now (#245) – checked again.
     if (index !== state.caretIndex) scriptCheck.refresh();
     state.caretIndex = index;
     updateTypeIndicator(type);
@@ -528,7 +528,7 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
   caretIndex: () => state.caretIndex,
   caretBlockId: () => ($('#script').contains(document.activeElement) ? (editor.blockIdAt(state.caretIndex) ?? null) : null),
   // A one-click fix (#241): the script as one undoable step (Zpět / Znovu), saved like any edit. A merged
-  // scene with links asks first: moved to the first scene or dropped – in the same step (#244, D-138).
+  // scene with links asks first: moved to the first scene or dropped – in the same step (#245, D-139).
   fix: async (f) => {
     const ro = () => ({ error: store.readOnly ? store.readOnlyWhy : 'Projekt je jen pro čtení.' });
     const stale = { error: 'Nález už neplatí – seznam je obnovený.' };
@@ -545,10 +545,11 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
       // dropped unseen (G4).
       for (let tries = 0; linkTotal(c) && tries < 3; tries++) {
         const heading = before.find((b) => b.id === from)?.text.trim() ?? '';
+        const kept = c.notes ? '\n\nScriptNotes u záhlaví se nemažou ani při Zahodit – zůstanou jako poznámky smazaného řádku.' : '';
         const frozen = cloud.canvasLock() && moreScenesOf(state.project, from) ? '\n\nPlátno Beat Boardu je zamčené: kartičky, které mají scénu mezi dalšími scénami, ji ponechají jako smazanou scénu.' : '';
         const pick = await chooseAction(
           'Sloučit scény',
-          `Druhé záhlaví ${iso(heading)} má vazby: ${linkSummary(c)}.\n\nPřevést je na první scénu (bez duplicit), nebo zahodit? Obojí jde vrátit přes Zpět (Ctrl+Z).${frozen}`,
+          `Druhé záhlaví ${iso(heading)} má vazby: ${linkSummary(c)}.\n\nPřevést je na první scénu (bez duplicit), nebo zahodit? Obojí jde vrátit přes Zpět (Ctrl+Z).${kept}${frozen}`,
           [
             { value: 'move', label: 'Převést na první scénu' },
             { value: 'drop', label: 'Zahodit' },
@@ -3158,8 +3159,9 @@ $('#script').addEventListener('contextmenu', (e) => {
 });
 
 $('#editor-view').addEventListener('scroll', () => editor.hidePopup(), { passive: true });
-// The script left: an empty element the caret was in is reported now (#244).
+// The script left (or entered again): an empty element the caret was in is reported now, or not (#245).
 $('#script').addEventListener('focusout', () => scriptCheck.refresh());
+$('#script').addEventListener('focusin', () => scriptCheck.refresh());
 let layoutTimer = 0;
 window.addEventListener('resize', () => {
   editor.hidePopup();

@@ -1,6 +1,6 @@
 /**
  * What points to a scene (its heading's id) from the other parts of the project, and moving it to another
- * scene or dropping it (#244, D-138: „Sloučit“ of a repeated heading). Pure: works on the project given,
+ * scene or dropping it (#245, D-139: „Sloučit“ of a repeated heading). Pure: works on the project given,
  * returns a log that `revertRelink` undoes exactly – only where the data is still as the change left it
  * (a colleague's or a later own edit is never overwritten).
  *
@@ -61,7 +61,8 @@ export interface RelinkLog {
   bibleNotes: { id: string; before: string; after: string }[];
   stripsMoved: string[];
   stripsRemoved: { dayId: string; index: number; item: StripItem }[];
-  beatsMoved: string[];
+  /** Cards whose main scene was `from`: their main scene after (undefined = none). */
+  beats: { id: string; after?: string }[];
   /** Further scenes of a card: the list before and after (undefined = none). */
   more: { beatId: string; before?: string[]; after?: string[] }[];
   notesMoved: string[];
@@ -78,7 +79,7 @@ const same = (a?: string[], b?: string[]) => JSON.stringify(a ?? null) === JSON.
  * line (shown so in the panel – a comment of the user is never deleted on its behalf).
  */
 export function relinkScene(p: Project, from: string, to: string, mode: RelinkMode, opts: { canvas?: boolean } = {}): RelinkLog {
-  const log: RelinkLog = { from, to, mode, bibleMoved: [], bibleRemoved: [], bibleNotes: [], stripsMoved: [], stripsRemoved: [], beatsMoved: [], more: [], notesMoved: [] };
+  const log: RelinkLog = { from, to, mode, bibleMoved: [], bibleRemoved: [], bibleNotes: [], stripsMoved: [], stripsRemoved: [], beats: [], more: [], notesMoved: [] };
   if (from === to) return log;
 
   // Bible: an entity assigned to both scenes stays once (its note kept, the other one's added).
@@ -120,11 +121,16 @@ export function relinkScene(p: Project, from: string, to: string, mode: RelinkMo
   }
 
   // Beat Board: the card's main scene, then its further scenes (never twice, never the main one again).
+  // Dropped: the first further scene becomes the main one (D-112, as `setMainScene` – the card itself only,
+  // so also while the canvas is locked).
+  const changedMain = new Set<string>();
   for (const b of p.beatBoard.beats) {
     if (b.sceneId !== from) continue;
-    if (mode === 'move') b.sceneId = to;
+    const next = mode === 'move' ? to : (p.beatBoard.canvas?.scenes?.[b.id] ?? []).find((x) => x !== from);
+    if (next) b.sceneId = next;
     else delete b.sceneId;
-    log.beatsMoved.push(b.id);
+    log.beats.push({ id: b.id, ...(next ? { after: next } : {}) });
+    changedMain.add(b.id);
   }
   // `canvas: false` – the canvas is locked (D-090 (4)): its further scenes are frozen, never written (the
   // shared value may be newer); they stay on the deleted scene, as after deleting a scene.
@@ -132,8 +138,9 @@ export function relinkScene(p: Project, from: string, to: string, mode: RelinkMo
   if (more) {
     for (const beatId of Object.keys(more)) {
       const before = more[beatId];
-      if (!before.includes(from)) continue;
       const main = p.beatBoard.beats.find((b) => b.id === beatId)?.sceneId;
+      // A further scene that became the main one leaves the list too (never both).
+      if (!before.includes(from) && !(changedMain.has(beatId) && main && before.includes(main))) continue;
       const list = [...new Set(before.flatMap((x) => (x !== from ? [x] : mode === 'move' ? [to] : [])))].filter((x) => x !== main);
       if (list.length) more[beatId] = list;
       else delete more[beatId];
@@ -191,10 +198,9 @@ export function revertRelink(p: Project, log: RelinkLog, opts: { canvas?: boolea
     d.items.splice(Math.min(r.index, d.items.length), 0, clone(r.item));
   }
 
-  for (const id of log.beatsMoved) {
-    const b = p.beatBoard.beats.find((x) => x.id === id);
-    if (!b) continue;
-    if (log.mode === 'move' ? b.sceneId === to : b.sceneId === undefined) b.sceneId = from;
+  for (const m of log.beats) {
+    const b = p.beatBoard.beats.find((x) => x.id === m.id);
+    if (b && b.sceneId === m.after) b.sceneId = from;
   }
   // The canvas locked meanwhile: its further scenes stay frozen (D-090 (4)).
   const more = opts.canvas === false ? undefined : p.beatBoard.canvas?.scenes;

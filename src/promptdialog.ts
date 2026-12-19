@@ -41,7 +41,7 @@ export function promptText(title: string, label: string, value: string, ok: stri
 }
 
 /**
- * A question with more answers than OK / Cancel (#244: „Převést na první scénu“ / „Zahodit“ / „Zrušit“) –
+ * A question with more answers than OK / Cancel (#245: „Převést na první scénu“ / „Zahodit“ / „Zrušit“) –
  * the native dialogs have two buttons only. Resolves to the chosen value; „Zrušit“, Esc or a tap on the
  * backdrop = null. The first choice is the default (focused).
  */

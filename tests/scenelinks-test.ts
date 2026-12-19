@@ -1,4 +1,4 @@
-// „Sloučit“ of a repeated heading with the second scene's links (#245, D-138): moved to the first scene
+// „Sloučit“ of a repeated heading with the second scene's links (#245, D-139): moved to the first scene
 // without duplicates, or dropped; undone exactly (only what is still as the merge left it); the result
 // survives a save and a load (normalizeProject). On the real sample script with links of every kind.
 import { fixFinding, checkScript } from '../src/scriptcheck';
@@ -8,8 +8,11 @@ import { newEntity } from '../src/bible';
 import { newProject, normalizeProject, type Beat, type Block, type Project } from '../src/types';
 
 let fails = 0;
+/** JSON with object keys sorted: the same data, whatever order a key was put back in. */
+const canon = (x: unknown): string =>
+  JSON.stringify(x, (_k, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v));
 const eq = (name: string, a: unknown, b: unknown) => {
-  const ok = JSON.stringify(a) === JSON.stringify(b);
+  const ok = canon(a) === canon(b);
   if (!ok) fails++;
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
@@ -111,7 +114,7 @@ function fixture() {
 
 // ---- undo changes only what is still as the merge left it
 {
-  const { p, first, petr } = fixture();
+  const { p, first, petr, other: fixtureOther } = fixture();
   const log = relinkScene(p, 'dup', first, 'move');
   // Edits after the merge (own or a colleague's):
   p.bible.links.find((l) => l.id === 'L3')!.sceneId = 'elsewhere'; // reassigned
@@ -122,11 +125,12 @@ function fixture() {
   p.notes[0].blockId = 'elsewhere';
   p.schedule.days[0].items[0].sceneId = 'elsewhere';
   revertRelink(p, log);
-  eq('later edits kept: links', p.bible.links.map((l) => [l.id, l.sceneId === first ? 'first' : l.sceneId, l.note]), [
+  const name = (id: string) => (id === first ? 'first' : id === fixtureOther ? 'other' : id);
+  eq('later edits kept: links', [...p.bible.links].sort((a, b) => a.id.localeCompare(b.id)).map((l) => [l.id, name(l.sceneId), l.note]), [
     ['L1', 'first', 'přepsáno'],
     ['L2', 'dup', 'nervózní'],
     ['L3', 'elsewhere', ''],
-    ['L4', p.bible.links[3].sceneId, ''],
+    ['L4', 'other', ''],
   ]);
   eq('later edits kept: cards, further scenes, note, strip', [p.beatBoard.beats.find((b) => b.id === 'B1')?.sceneId, p.beatBoard.canvas?.scenes?.B3, p.notes[0].blockId, p.schedule.days[0].items[0].sceneId], ['elsewhere', [first, 'x'], 'elsewhere', 'elsewhere']);
   eq('a removed link of a deleted entity does not come back', (() => {
@@ -141,10 +145,11 @@ function fixture() {
 
 // ---- edges
 {
-  const p = newProject([{ id: 'a', type: 'scene', text: 'INT. A' }]);
-  eq('the same scene: nothing', linkTotal(sceneLinkCounts(p, 'a')), 0);
-  const log = relinkScene(p, 'a', 'a', 'move');
-  eq('from = to: no change logged', [log.bibleMoved, log.stripsMoved, log.beatsMoved], [[], [], []]);
+  const same = fixture();
+  const before = clone(same.p);
+  relinkScene(same.p, 'dup', 'dup', 'move');
+  relinkScene(same.p, 'dup', 'dup', 'drop');
+  eq('from = to: nothing changes, nothing lost', same.p, before);
   // Canvas section unknown (an older app saved it): never created.
   const q = fixture();
   delete q.p.beatBoard.canvas.scenes;
@@ -161,6 +166,82 @@ function fixture() {
   eq('the first heading without a number takes the second one’s', lk2.p.sceneLock.numbers[lk2.first], '2');
   revertRelink(lk2.p, l3);
   eq('undo: the number taken back', lk2.p.sceneLock.numbers[lk2.first], undefined);
+}
+
+// ---- G4 qa: cards stay consistent (D-112), strips on other days, a chain of three headings
+{
+  // Move: a card whose main scene was the second and whose further scene is the first – never both.
+  const { p, first, other } = fixture();
+  p.beatBoard.beats.push(beat('B4', 'dup'), beat('B5', 'dup'));
+  p.beatBoard.canvas.scenes = { ...p.beatBoard.canvas.scenes, B4: [first, other], B5: ['dup', other] };
+  const before = clone(p);
+  const log = relinkScene(p, 'dup', first, 'move');
+  eq('move: the first scene main, not also further', [p.beatBoard.beats.find((b) => b.id === 'B4')?.sceneId, p.beatBoard.canvas.scenes?.B4], [first, [other]]);
+  revertRelink(p, log);
+  eq('move: undo exactly', p, before);
+  // Drop: the first further scene becomes the main one (as unlinking a main scene, D-112).
+  const log2 = relinkScene(p, 'dup', first, 'drop');
+  eq('drop: a further scene promoted to main, gone from the further ones', [p.beatBoard.beats.find((b) => b.id === 'B5')?.sceneId, p.beatBoard.canvas.scenes?.B5], [other, undefined]);
+  eq('drop: a card without further scenes has no main scene', p.beatBoard.beats.find((b) => b.id === 'B1')?.sceneId, undefined);
+  revertRelink(p, log2);
+  eq('drop: undo exactly', p, before);
+  // Drop on a locked canvas: promoted (the card only), the further scenes frozen.
+  const log3 = relinkScene(p, 'dup', first, 'drop', { canvas: false });
+  eq('drop, locked canvas: promoted, list untouched', [p.beatBoard.beats.find((b) => b.id === 'B5')?.sceneId, p.beatBoard.canvas.scenes?.B5], [other, ['dup', other]]);
+  revertRelink(p, log3, { canvas: false });
+  eq('drop, locked canvas: undo exactly', p, before);
+}
+{
+  // A strip on the second day after a banner: back at its place.
+  const { p, first } = fixture();
+  p.schedule.days[0].items = p.schedule.days[0].items.filter((it) => it.sceneId !== 'dup');
+  p.schedule.days.push({ id: 'D2', date: '', title: '', callTime: '', notes: '', items: [{ id: 'BN', isBanner: true, bannerKind: 'lunch', label: 'Oběd' }, { id: 'S7', sceneId: 'dup' }] });
+  p.schedule.days.push({ id: 'D3', date: '', title: '', callTime: '', notes: '', items: [{ id: 'S8', sceneId: first }] });
+  const before = clone(p);
+  const log = relinkScene(p, 'dup', first, 'move');
+  eq('strip of the second day removed (the first scene planned on the third)', p.schedule.days[1].items.map((it) => it.id), ['BN']);
+  revertRelink(p, log);
+  eq('undo: after the banner again', p, before);
+  // The second scene planned again before Zpět: its removed strip does not come back (planned once).
+  relinkScene(p, 'dup', first, 'move');
+  p.schedule.days[0].items.push({ id: 'S99', sceneId: 'dup' });
+  revertRelink(p, log);
+  eq('planned again meanwhile: the old strip stays away', p.schedule.days.flatMap((d) => d.items.filter((it) => it.sceneId === 'dup').map((it) => it.id)), ['S99']);
+  // The day deleted before Zpět: nothing restored there, nothing thrown.
+  const q = fixture();
+  q.p.schedule.days[0].items = [];
+  q.p.schedule.days.push({ id: 'D2', date: '', title: '', callTime: '', notes: '', items: [{ id: 'S7', sceneId: 'dup' }] }, { id: 'D3', date: '', title: '', callTime: '', notes: '', items: [{ id: 'S8', sceneId: q.first }] });
+  const l = relinkScene(q.p, 'dup', q.first, 'move');
+  q.p.schedule.days = q.p.schedule.days.filter((d) => d.id !== 'D2');
+  revertRelink(q.p, l);
+  eq('day deleted meanwhile: its strip not restored elsewhere', q.p.schedule.days.map((d) => d.items.map((it) => it.id)), [[], ['S8']]);
+}
+{
+  // Three equal headings in a row: two merges, undone in reverse order.
+  const blocks: Block[] = [
+    { id: 'h1', type: 'scene', text: 'INT. A - DEN' },
+    { id: 'h2', type: 'scene', text: 'INT. A - DEN' },
+    { id: 'h3', type: 'scene', text: 'INT. A - DEN' },
+    { id: 'x', type: 'action', text: 'Děj.' },
+  ];
+  const p = newProject(blocks);
+  const e = newEntity('character', 'Eva');
+  p.bible.entities.push(e);
+  p.bible.links.push({ id: 'k2', sceneId: 'h2', entityId: e.id, note: 'a' }, { id: 'k3', sceneId: 'h3', entityId: e.id, note: 'b' });
+  const start = clone(p);
+  const f1 = checkScript(p).findings.find((f) => f.kind === 'dup-heading')!;
+  const r1 = fixFinding(p.blocks, f1)!;
+  const l1 = relinkScene(p, r1.merged!.from, r1.merged!.to, 'move');
+  p.blocks = r1.blocks;
+  const f2 = checkScript(p).findings.find((f) => f.kind === 'dup-heading')!;
+  const r2 = fixFinding(p.blocks, f2)!;
+  const l2 = relinkScene(p, r2.merged!.from, r2.merged!.to, 'move');
+  p.blocks = r2.blocks;
+  eq('chain: one heading, one link with both notes', [p.blocks.map((b) => b.id), p.bible.links.map((l) => [l.sceneId, l.note])], [['h1', 'x'], [['h1', 'a\nb']]]);
+  revertRelink(p, l2);
+  revertRelink(p, l1);
+  p.blocks = start.blocks;
+  eq('chain: both undone in reverse order – exactly as before', p, start);
 }
 
 // ---- G4 data-sync: the locked canvas (D-090 (4)) – further scenes of a card are never written

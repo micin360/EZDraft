@@ -275,7 +275,7 @@ const snippet = (t: string) => {
 
 /**
  * `caretBlockId`: the element with the caret (the script focused) – an empty one is being written, not
- * an extra line yet: reported once the caret leaves it (#244).
+ * an extra line yet: reported once the caret leaves it (#245).
  */
 export function checkScript(p: Project, opts: { caretBlockId?: string | null } = {}): CheckResult {
   const blocks = p.blocks;

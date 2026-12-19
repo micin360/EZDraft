@@ -64,7 +64,7 @@ interface Point {
   offset: number;
 }
 /**
- * Data outside the script changed in the same step (#244: the links of a merged scene): undone and redone
+ * Data outside the script changed in the same step (#245: the links of a merged scene): undone and redone
  * with the script's text, in one step of Zpět / Znovu.
  */
 export interface StepSide {
@@ -140,7 +140,7 @@ export class ScriptEditor {
    * Replaces the whole document (e.g. after reordering scenes) as one undoable step. `exactMeta`: every
    * block's synopsis / colour become exactly the given ones – emptied ones too – inside the same step
    * (#193: the conflict panel; Zpět gives them back with the text). `side`: other data changed in the same
-   * step (#244) – Zpět / Znovu undo / redo it with the text.
+   * step (#245) – Zpět / Znovu undo / redo it with the text.
    */
   replaceBlocks(blocks: Block[], focusId?: string, exactMeta = false, side?: StepSide) {
     this.record();
