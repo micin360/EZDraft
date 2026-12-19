@@ -83,6 +83,10 @@ ed.redo();
 ed.redo();
 eq('Znovu twice: merge, then the inserted scene', [state().toFirst, state().heads, redos], [3, start.heads, 2]);
 
+// A colleague's change (applyExternal) clears the history: the merge's side never runs after it.
+ed.applyExternal(ed.getBlocks());
+ed.undo();
+eq('after a remote change: Zpět does not touch the links', [undos, state().toFirst], [2, 3]);
 // Loading another project clears the history: an old side never runs on it.
 ed.load(newProject([{ id: 'z', type: 'scene', text: 'INT. Z' }]).blocks);
 ed.undo();

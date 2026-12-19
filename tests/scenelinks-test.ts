@@ -147,9 +147,9 @@ function fixture() {
   eq('from = to: no change logged', [log.bibleMoved, log.stripsMoved, log.beatsMoved], [[], [], []]);
   // Canvas section unknown (an older app saved it): never created.
   const q = fixture();
-  delete q.p.beatBoard.canvas;
+  delete q.p.beatBoard.canvas.scenes;
   relinkScene(q.p, 'dup', q.first, 'move');
-  eq('unknown canvas section stays unknown', q.p.beatBoard.canvas, undefined);
+  eq('unknown section of further scenes stays unknown', q.p.beatBoard.canvas.scenes, undefined);
   // Locked numbers: the first heading has its own; the second's is not taken.
   const lk = fixture();
   lk.p.sceneLock = { locked: true, numbers: { [lk.first]: '1', dup: '1A' } };
@@ -161,6 +161,19 @@ function fixture() {
   eq('the first heading without a number takes the second one’s', lk2.p.sceneLock.numbers[lk2.first], '2');
   revertRelink(lk2.p, l3);
   eq('undo: the number taken back', lk2.p.sceneLock.numbers[lk2.first], undefined);
+}
+
+// ---- G4 data-sync: the locked canvas (D-090 (4)) – further scenes of a card are never written
+{
+  const { p, first } = fixture();
+  const more = clone(p.beatBoard.canvas?.scenes);
+  const log = relinkScene(p, 'dup', first, 'move', { canvas: false });
+  eq('locked canvas: further scenes untouched, everything else moved', [p.beatBoard.canvas?.scenes, log.more, p.bible.links.some((l) => l.sceneId === 'dup'), p.beatBoard.beats.find((b) => b.id === 'B1')?.sceneId], [more, [], false, first]);
+  const q = fixture();
+  const log2 = relinkScene(q.p, 'dup', q.first, 'move');
+  const after = clone(q.p.beatBoard.canvas?.scenes);
+  revertRelink(q.p, log2, { canvas: false });
+  eq('locked meanwhile: undo leaves the further scenes frozen, the rest back', [q.p.beatBoard.canvas?.scenes, q.p.bible.links.filter((l) => l.sceneId === 'dup').length], [after, 2]);
 }
 
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');

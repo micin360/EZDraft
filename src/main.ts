@@ -60,7 +60,7 @@ import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { NEXT_KEY, PREV_KEY, ScriptCheckPanel } from './scriptcheckview';
 import { applyFix, ignoredKey, moveIgnored } from './scriptcheck';
-import { linkSummary, linkTotal, relinkScene, revertRelink, sceneLinkCounts, type RelinkLog, type RelinkMode } from './scenelinks';
+import { linkSummary, linkTotal, moreScenesOf, relinkScene, revertRelink, sceneLinkCounts, type RelinkLog, type RelinkMode } from './scenelinks';
 import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
@@ -540,12 +540,15 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
     let mode: RelinkMode | null = null;
     if (r.merged) {
       const { from } = r.merged;
-      const c = sceneLinkCounts(state.project, from);
-      if (linkTotal(c)) {
+      let c = sceneLinkCounts(state.project, from);
+      // Asked again when the links changed while the question was open (a colleague) – never moved or
+      // dropped unseen (G4).
+      for (let tries = 0; linkTotal(c) && tries < 3; tries++) {
         const heading = before.find((b) => b.id === from)?.text.trim() ?? '';
+        const frozen = cloud.canvasLock() && moreScenesOf(state.project, from) ? '\n\nPlátno Beat Boardu je zamčené: kartičky, které mají scénu mezi dalšími scénami, ji ponechají jako smazanou scénu.' : '';
         const pick = await chooseAction(
           'Sloučit scény',
-          `Druhé záhlaví ${iso(heading)} má vazby: ${linkSummary(c)}.\n\nPřevést je na první scénu (bez duplicit), nebo zahodit? Obojí jde vrátit přes Zpět (Ctrl+Z).`,
+          `Druhé záhlaví ${iso(heading)} má vazby: ${linkSummary(c)}.\n\nPřevést je na první scénu (bez duplicit), nebo zahodit? Obojí jde vrátit přes Zpět (Ctrl+Z).${frozen}`,
           [
             { value: 'move', label: 'Převést na první scénu' },
             { value: 'drop', label: 'Zahodit' },
@@ -558,7 +561,12 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
         before = editor.getBlocks();
         r = applyFix({ ...state.project, blocks: before }, f);
         if (!r || r.merged?.from !== from) return stale;
+        const now = sceneLinkCounts(state.project, from);
+        if (JSON.stringify(now) === JSON.stringify(c)) break;
+        c = now;
+        mode = null;
       }
+      if (linkTotal(c) && !mode) return { cancelled: true };
     }
     if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
     let side: StepSide | undefined;
@@ -572,10 +580,12 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
         beatBoard.refreshExternal();
       };
       let log!: RelinkLog;
-      relink((p) => (log = relinkScene(p, from, to, how)));
+      // The locked canvas's further scenes are frozen (D-090 (4)) – checked at each step (it may unlock).
+      const opts = () => ({ canvas: !cloud.canvasLock() });
+      relink((p) => (log = relinkScene(p, from, to, how, opts())));
       side = {
-        undo: () => relink((p) => revertRelink(p, log)),
-        redo: () => relink((p) => (log = relinkScene(p, from, to, how))),
+        undo: () => relink((p) => revertRelink(p, log, opts())),
+        redo: () => relink((p) => (log = relinkScene(p, from, to, how, opts()))),
       };
     }
     editor.replaceBlocks(r.blocks, undefined, true, side);

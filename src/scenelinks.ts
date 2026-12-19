@@ -19,6 +19,12 @@ export interface SceneLinkCounts {
 
 export const linkTotal = (c: SceneLinkCounts) => c.bible + c.schedule + c.beats + c.notes;
 
+/** Cards that have the scene among their further scenes (frozen while the canvas is locked). */
+export function moreScenesOf(p: Project, id: string): number {
+  const more = p.beatBoard.canvas?.scenes ?? {};
+  return Object.values(more).filter((l) => l.includes(id)).length;
+}
+
 /** How many links of each kind point to the scene. */
 export function sceneLinkCounts(p: Project, id: string): SceneLinkCounts {
   const more = p.beatBoard.canvas?.scenes ?? {};
@@ -71,7 +77,7 @@ const same = (a?: string[], b?: string[]) => JSON.stringify(a ?? null) === JSON.
  * Changes `p` in place. ScriptNotes are moved, never dropped: with `drop` they stay as notes of a deleted
  * line (shown so in the panel – a comment of the user is never deleted on its behalf).
  */
-export function relinkScene(p: Project, from: string, to: string, mode: RelinkMode): RelinkLog {
+export function relinkScene(p: Project, from: string, to: string, mode: RelinkMode, opts: { canvas?: boolean } = {}): RelinkLog {
   const log: RelinkLog = { from, to, mode, bibleMoved: [], bibleRemoved: [], bibleNotes: [], stripsMoved: [], stripsRemoved: [], beatsMoved: [], more: [], notesMoved: [] };
   if (from === to) return log;
 
@@ -120,7 +126,9 @@ export function relinkScene(p: Project, from: string, to: string, mode: RelinkMo
     else delete b.sceneId;
     log.beatsMoved.push(b.id);
   }
-  const more = p.beatBoard.canvas?.scenes;
+  // `canvas: false` – the canvas is locked (D-090 (4)): its further scenes are frozen, never written (the
+  // shared value may be newer); they stay on the deleted scene, as after deleting a scene.
+  const more = opts.canvas === false ? undefined : p.beatBoard.canvas?.scenes;
   if (more) {
     for (const beatId of Object.keys(more)) {
       const before = more[beatId];
@@ -155,7 +163,7 @@ export function relinkScene(p: Project, from: string, to: string, mode: RelinkMo
  * Undoes a relink: each change only where the data is still as the relink left it; what was removed comes
  * back unless it is there again. Changes `p` in place.
  */
-export function revertRelink(p: Project, log: RelinkLog): void {
+export function revertRelink(p: Project, log: RelinkLog, opts: { canvas?: boolean } = {}): void {
   const { from, to } = log;
   const links = p.bible.links;
   for (const id of log.bibleMoved) {
@@ -188,7 +196,8 @@ export function revertRelink(p: Project, log: RelinkLog): void {
     if (!b) continue;
     if (log.mode === 'move' ? b.sceneId === to : b.sceneId === undefined) b.sceneId = from;
   }
-  const more = p.beatBoard.canvas?.scenes;
+  // The canvas locked meanwhile: its further scenes stay frozen (D-090 (4)).
+  const more = opts.canvas === false ? undefined : p.beatBoard.canvas?.scenes;
   if (more) {
     for (const m of log.more) {
       if (!same(more[m.beatId], m.after)) continue;
