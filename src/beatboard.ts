@@ -64,6 +64,8 @@ export interface BeatBoardEvents {
   change(): void;
   openScene(sceneId: string): void;
   exportTeam(): void;
+  /** Opens the outline export (PDF / text, #252). */
+  exportOutline?(): void;
   toggleSplit(): void;
   /** Inserts a scene for the beat into the script; returns the new scene's id. */
   createScene(beat: Beat): string | null;
@@ -1125,6 +1127,11 @@ export class BeatBoard {
     const exp = btn('btn', 'Export pro tým', 'Uložit podklady s komentáři pro tým (.md)');
     exp.addEventListener('click', () => this.ev.exportTeam());
     team.append(split, exp);
+    if (this.ev.exportOutline) {
+      const outline = btn('btn', 'Osnova', 'Exportovat osnovu – akty, beaty, synopse a strany scénáře do PDF nebo textu (Ctrl+P)');
+      outline.addEventListener('click', () => this.ev.exportOutline?.());
+      team.append(outline);
+    }
     t.append(team);
   }
 
