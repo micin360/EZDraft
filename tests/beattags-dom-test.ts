@@ -138,7 +138,7 @@ board['setMode']('canvas');
 await settle();
 board['selectBeats']([A.id, B.id], 'replace');
 await settle();
-const cv = board['canvas'] as { el: HTMLElement; menu(x: number, y: number, hit: string | null): void };
+const cv = board['canvas'] as unknown as { el: HTMLElement; menu(x: number, y: number, hit: string | null): void };
 const keyCanvas = (k: string, o: KeyboardEventInit = {}) => cv.el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...o }));
 keyCanvas('h');
 await settle();
