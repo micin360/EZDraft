@@ -1,5 +1,5 @@
 // Script check (#180, D-123): each check, what it must not report, Bible exceptions, ids, hidden findings.
-import { checkScript, editDistance, fold, ignoredKey, moveIgnored, SIM_LEN_MAX, SIMILAR_MAX, IGNORED_KEY, IGNORED_PER_PROJECT, IGNORED_PROJECTS, loadIgnored, NAME_CAP, saveIgnored, similarNames, similarPlaces, type CheckKind } from '../src/scriptcheck';
+import { checkScript, fixFinding, scriptOrder, stepFinding, type Finding, editDistance, fold, ignoredKey, moveIgnored, SIM_LEN_MAX, SIMILAR_MAX, IGNORED_KEY, IGNORED_PER_PROJECT, IGNORED_PROJECTS, loadIgnored, NAME_CAP, saveIgnored, similarNames, similarPlaces, type CheckKind } from '../src/scriptcheck';
 import { newEntity } from '../src/bible';
 import { newProject, type Block, type ElementType } from '../src/types';
 
@@ -75,11 +75,121 @@ const only = (k: CheckKind, p: ReturnType<typeof proj>) => checkScript(p).findin
   ]);
   eq('heading without a time of day', pick('heading-time').map((x) => x[1]), ['Scéna 4']);
   eq('jump target = the block', f.find((x) => x.kind === 'cue-no-dialogue')?.blockId, p.blocks[2].id);
-  eq('order: by group, then by place', f.map((x) => x.kind), ['cue-no-dialogue', 'cue-no-dialogue', 'dialogue-no-cue', 'dialogue-no-cue', 'empty-scene', 'heading-prefix', 'heading-prefix', 'heading-time']);
+  eq('order: by group, then by place', f.map((x) => x.kind), ['cue-no-dialogue', 'cue-no-dialogue', 'dialogue-no-cue', 'dialogue-no-cue', 'blank-line', 'empty-scene', 'heading-prefix', 'heading-prefix', 'heading-time']);
   eq('cue at the very end', kinds([['scene', 'INT. A - DEN'], ['character', 'PETR']]), ['cue-no-dialogue']);
   eq('empty last scene', kinds([['scene', 'INT. A - DEN'], ['action', 'x'], ['scene', 'INT. B - DEN']]), ['empty-scene']);
   eq('GAMEPLAY / CINEMATIC without a time: fine', kinds([['scene', 'CINEMATIC. ÚVOD'], ['action', 'x']]), []);
-  eq('empty dialogue block being typed: nothing', kinds([['scene', 'INT. A - DEN'], ['action', 'x'], ['dialogue', ' ']]), []);
+  // #241: an empty element is an extra line (also one being typed) – but no reply without a cue.
+  eq('empty dialogue block being typed: only an extra line', kinds([['scene', 'INT. A - DEN'], ['action', 'x'], ['dialogue', ' ']]), ['blank-line']);
+}
+
+// ---- #241: format checks and their one-click fixes
+{
+  const find = (p: ReturnType<typeof proj>, k: CheckKind) => only(k, p);
+  /** Applies the fix of the first finding of a kind; the script after it (types and texts). */
+  const fixed = (p: ReturnType<typeof proj>, k: CheckKind) => {
+    const f = find(p, k)[0];
+    const r = f ? fixFinding(p.blocks, f) : null;
+    return r ? r.blocks.map((b) => [b.type, b.text]) : null;
+  };
+
+  // Extra empty lines: every empty element (not a whole empty scene), empty Shift+Enter lines inside one.
+  const blanks = proj([
+    ['scene', 'INT. A - DEN'],
+    ['action', 'x'],
+    ['action', ''],
+    ['action', '\u200b '],
+    ['character', 'PETR'],
+    ['dialogue', ''],
+    ['action', 'Řádek\n\n  \nDruhý'],
+    ['scene', 'INT. B - DEN'],
+    ['action', ''],
+  ]);
+  const bf = find(blanks, 'blank-line');
+  eq('blank lines: empty elements and empty lines inside one', bf.map((f) => f.blockId), [blanks.blocks[2].id, blanks.blocks[3].id, blanks.blocks[6].id]);
+  eq('blank lines: an empty reply right after a cue is the one being written', bf.some((f) => f.blockId === blanks.blocks[5].id), false);
+  eq('blank lines: an empty scene is its own finding', [bf.some((f) => f.blockId === blanks.blocks[8].id), find(blanks, 'empty-scene').length], [false, 1]);
+  eq('blank lines: texts', bf.map((f) => f.text), ['Prázdný řádek (Akce).', 'Prázdný řádek (Akce).', 'Akce obsahuje prázdné řádky (2): \u2068Řádek\u2069']);
+  eq('fix: the empty element goes', fixFinding(blanks.blocks, bf[0])!.blocks.map((b) => b.id), blanks.blocks.filter((_, i) => i !== 2).map((b) => b.id));
+  eq('fix: empty lines inside go', fixFinding(blanks.blocks, bf[2])!.blocks[6], { ...blanks.blocks[6], text: 'Řádek\nDruhý' });
+  eq('fix: nothing else changes (same objects)', fixFinding(blanks.blocks, bf[2])!.blocks.filter((b, i) => b !== blanks.blocks[i]).length, 1);
+  eq('empty script: no extra lines', kinds([['action', '']]), []);
+  eq('empty script with an empty heading only: no extra lines', kinds([['scene', 'INT. A - DEN'], ['action', ''], ['action', '']]), ['empty-scene']);
+  eq('empty lines before the first scene of a script', kinds([['action', ''], ['scene', 'INT. A - DEN'], ['action', 'x']]), ['blank-line']);
+  eq('fix never empties the script', fixFinding([{ id: 'z', type: 'action', text: '' }], { id: 'x', kind: 'blank-line', severity: 'warn', blockId: 'z', where: '', text: '' }), null);
+
+  // Leading spaces: on any line of a non-empty element; the fix keeps the rest of the text.
+  const lead = proj([
+    ['scene', ' INT. A - DEN'],
+    ['action', '  Petr vaří.'],
+    ['action', 'Bez mezery.\n\tDruhý řádek'],
+    ['character', 'PETR'],
+    ['dialogue', 'Ahoj  světe. '],
+  ]);
+  const lf = find(lead, 'leading-space');
+  eq('leading spaces: heading, action, a later line; not inside the text', lf.map((f) => f.blockId), [lead.blocks[0].id, lead.blocks[1].id, lead.blocks[2].id]);
+  eq('leading spaces: text', lf[1].text, 'Akce začíná mezerou: \u2068Petr vaří.\u2069');
+  eq('leading spaces: heading still checked as a heading', find(lead, 'heading-prefix').length, 0);
+  eq('fix: spaces at the start of each line go', [fixFinding(lead.blocks, lf[1])!.blocks[1].text, fixFinding(lead.blocks, lf[2])!.blocks[2].text], ['Petr vaří.', 'Bez mezery.\nDruhý řádek']);
+
+  // A cue without a reply: an empty reply after the cue (and its parentheticals), the caret goes there.
+  const cue = proj([['scene', 'INT. A - DEN'], ['character', 'PETR'], ['parenthetical', '(tiše)'], ['action', 'Odejde.']]);
+  const cf = find(cue, 'cue-no-dialogue')[0];
+  const cr = fixFinding(cue.blocks, cf)!;
+  eq('fix cue: an empty reply after the parenthetical', cr.blocks.map((b) => [b.type, b.text]), [['scene', 'INT. A - DEN'], ['character', 'PETR'], ['parenthetical', '(tiše)'], ['dialogue', ''], ['action', 'Odejde.']]);
+  eq('fix cue: caret into the new reply', cr.focus, cr.blocks[3].id);
+  eq('fix cue: fixed – no finding, not even an extra line', checkScript(newProject(cr.blocks)).findings, []);
+
+  // A parenthetical outside a dialogue: its own group; the fix makes it an action without the brackets.
+  const par = proj([['scene', 'INT. A - DEN'], ['action', 'Petr vaří.'], ['parenthetical', '(smutně)'], ['character', 'JANA'], ['parenthetical', '(tiše)'], ['dialogue', 'Ahoj.']]);
+  eq('parenthetical outside: own group, not the one in the dialogue', find(par, 'paren-no-dialogue').map((f) => [f.blockId, f.text]), [[par.blocks[2].id, 'Poznámka v závorce \u2068(smutně)\u2069 je mimo dialog.']]);
+  eq('parenthetical outside: no longer a reply without a cue', find(par, 'dialogue-no-cue').length, 0);
+  eq('fix parenthetical: action, brackets gone', fixed(par, 'paren-no-dialogue')![2], ['action', 'smutně']);
+  eq('parenthetical then a reply, both without a cue: both reported', kinds([['scene', 'INT. A - DEN'], ['parenthetical', '(x)'], ['dialogue', 'y']]), ['paren-no-dialogue', 'dialogue-no-cue']);
+
+  // A heading repeated at once (nothing, or only empty elements, between): merged into the first scene.
+  const dup = newProject([
+    { id: 'h1', type: 'scene', text: 'INT. KUCHYŇ - DEN', synopsis: 'Ráno' },
+    { id: 'e1', type: 'action', text: '' },
+    { id: 'h2', type: 'scene', text: 'int.  kuchyň - den ', synopsis: 'Snídaně', color: 'L1' },
+    { id: 'a2', type: 'action', text: 'Petr vaří.' },
+    { id: 'h3', type: 'scene', text: 'INT. KUCHYŇ - DEN' },
+    { id: 'a3', type: 'action', text: 'Znovu.' },
+  ]);
+  const df = find(dup, 'dup-heading');
+  eq('duplicate heading: only right after the same one (case, spaces aside)', df.map((f) => [f.blockId, f.where]), [['h2', 'Scéna 2']]);
+  const dr = fixFinding(dup.blocks, df[0])!;
+  eq('fix duplicate: second heading and the empty lines between gone, content joins the first', dr.blocks.map((b) => b.id), ['h1', 'a2', 'h3', 'a3']);
+  eq('fix duplicate: synopses joined, the plot line kept', [dr.blocks[0].synopsis, dr.blocks[0].color, dr.blocks[0].text], ['Ráno\nSnídaně', 'L1', 'INT. KUCHYŇ - DEN']);
+  eq('fixed duplicate: no finding left', find(newProject(dr.blocks), 'dup-heading').length, 0);
+  eq('the same place later in the script: fine', kinds([['scene', 'INT. A - DEN'], ['action', 'x'], ['scene', 'INT. B - DEN'], ['action', 'y'], ['scene', 'INT. A - DEN'], ['action', 'z']]), []);
+  eq('two empty headings: not duplicates', only('dup-heading', proj([['scene', ''], ['scene', '']])).length, 0);
+
+  // Stale findings (the script changed meanwhile): nothing to fix.
+  eq('stale: element gone', fixFinding([{ id: 'q', type: 'action', text: 'x' }], lf[1]), null);
+  eq('stale: already fixed', fixFinding(fixFinding(lead.blocks, lf[1])!.blocks, lf[1]), null);
+  eq('stale: cue got a reply', fixFinding(cr.blocks, cf), null);
+  eq('stale: duplicate already merged', fixFinding(dr.blocks, { ...df[0], blockId: 'h3' }), null);
+  eq('no fix for other kinds', fixFinding(dup.blocks, { id: 'x', kind: 'heading-time', severity: 'tip', blockId: 'h1', where: '', text: '' }), null);
+}
+
+// ---- #241: next / previous finding
+{
+  const list = [{ id: 'a', pos: 2 }, { id: 'b', pos: 2 }, { id: 'c', pos: 5 }];
+  eq('next from the caret', stepFinding(list, 3, null, 1), 'c');
+  eq('next round the end', stepFinding(list, 5, null, 1), 'a');
+  eq('previous from the caret (the nearest one before it)', stepFinding(list, 3, null, -1), 'b');
+  eq('previous round the start', stepFinding(list, 0, null, -1), 'c');
+  eq('from the last one while the caret is on it (two on one element)', [stepFinding(list, 2, 'a', 1), stepFinding(list, 2, 'b', -1), stepFinding(list, 5, 'c', 1)], ['b', 'a', 'a']);
+  eq('caret moved away from the last one: from the caret', stepFinding(list, 4, 'a', 1), 'c');
+  eq('nothing to go to', stepFinding([], 0, null, 1), null);
+  const fs: Finding[] = [
+    { id: 'x', kind: 'leading-space', severity: 'warn', blockId: 'b2', where: '', text: '' },
+    { id: 'y', kind: 'dup-heading', severity: 'warn', blockId: 'b2', where: '', text: '' },
+    { id: 'z', kind: 'bible-unused', severity: 'tip', entityId: 'e', where: '', text: '' },
+    { id: 'w', kind: 'blank-line', severity: 'warn', blockId: 'b1', where: '', text: '' },
+  ];
+  eq('script order: by place, then group; Bible findings left out', scriptOrder([{ id: 'b1', type: 'action', text: '' }, { id: 'b2', type: 'scene', text: '' }], fs), [{ id: 'w', pos: 0 }, { id: 'y', pos: 1 }, { id: 'x', pos: 1 }]);
 }
 
 // ---- similar names and places

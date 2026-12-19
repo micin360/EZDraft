@@ -1,9 +1,11 @@
 /**
  * Script check panel (#180, D-123): findings of checkScript grouped by kind, a click jumps to the place,
  * "Ignorovat" hides a finding on this device only. Re-checked 0.5 s after a change, only while open.
+ * #241: the format findings have a one-click fix (applied by the host as one undoable step), F8 / Shift+F8
+ * (and the bar's buttons) go to the next / previous finding in the script.
  */
 import type { Project } from './types';
-import { CHECKS, checkScript, loadIgnored, saveIgnored, type Finding } from './scriptcheck';
+import { CHECKS, checkScript, fixable, loadIgnored, saveIgnored, scriptOrder, stepFinding, type Finding } from './scriptcheck';
 
 export interface ScriptCheckHost {
   project(): Project;
@@ -15,7 +17,16 @@ export interface ScriptCheckHost {
   /** Back to the script after Esc. */
   restoreCaret(): void;
   storage(): Pick<Storage, 'getItem' | 'setItem'> | null;
+  /** Index of the script element with the caret (where F8 starts from). */
+  caretIndex(): number;
+  /** Applies a finding's fix as one undoable step; null = done, else why not (stale, read-only). */
+  fix(f: Finding): string | null;
+  readOnly(): boolean;
 }
+
+/** Shortcuts of the next / previous finding (tooltips, the File menu). */
+export const NEXT_KEY = 'F8';
+export const PREV_KEY = 'Shift+F8';
 
 /** Delay of the re-check after an edit. */
 export const RECHECK_MS = 500;
@@ -44,6 +55,12 @@ export class ScriptCheckPanel {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private ignored = new Set<string>();
   private ignoredFor = '';
+  /** The finding gone to last with F8 / Shift+F8 (marked in the list). */
+  private current: string | null = null;
+  /** Said once in the summary after an action (a fix that could not be done). */
+  private flash = '';
+  /** Findings listed now (hidden ones only when shown). */
+  private shown: Finding[] = [];
 
   constructor(
     private panel: HTMLElement,
@@ -80,6 +97,49 @@ export class ScriptCheckPanel {
         this.timer = null;
         if (this.isOpen) this.render();
       }, RECHECK_MS);
+  }
+
+  /**
+   * Goes to the next (1) / previous (-1) finding with a place in the script, from the caret (or from the
+   * finding gone to last), round the end. Opens the panel when closed.
+   */
+  step(dir: 1 | -1) {
+    if (!this.isOpen) this.open(true);
+    else this.render();
+    const blocks = this.host.project().blocks;
+    const list = scriptOrder(blocks, this.shown);
+    const id = stepFinding(list, this.host.caretIndex(), this.current, dir);
+    const f = id ? this.shown.find((x) => x.id === id) : undefined;
+    const sum = this.panel.querySelector('.ck-summary');
+    if (!f?.blockId) {
+      if (sum) sum.textContent = 'Ve scénáři není žádný problém, na který by šlo přejít.';
+      return;
+    }
+    this.current = f.id;
+    this.markCurrent(true);
+    if (sum) sum.textContent = `Problém ${list.findIndex((x) => x.id === f.id) + 1} z ${list.length}: ${f.text}`;
+    this.host.goToBlock(f.blockId);
+  }
+
+  private markCurrent(scroll = false) {
+    for (const li of Array.from(this.panel.querySelectorAll<HTMLElement>('.ck-current'))) {
+      li.classList.remove('ck-current');
+      li.querySelector('[data-role="go"]')?.removeAttribute('aria-current');
+    }
+    if (!this.current) return;
+    const li = this.panel.querySelector<HTMLElement>(`[data-fid="${CSS.escape(this.current)}"]`);
+    if (!li) return;
+    li.classList.add('ck-current');
+    li.querySelector('[data-role="go"]')?.setAttribute('aria-current', 'true');
+    if (scroll) li.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  private applyFix(f: Finding) {
+    const why = this.host.fix(f);
+    if (why) this.flash = why;
+    // The focus stays in the panel (on the neighbour) – unless the fix put the caret into the script.
+    const inPanel = this.panel.contains(document.activeElement);
+    this.render(inPanel ? f.id : undefined);
   }
 
   private loadIgnored() {
@@ -126,7 +186,25 @@ export class ScriptCheckPanel {
     const visible = res.findings.length - hidden;
     sum.textContent = visible ? `Nálezů: ${visible}` : 'Bez nálezů';
     if (hidden) sum.textContent += ` · skrytých: ${hidden}`;
+    if (this.flash) sum.textContent += ` · ${this.flash}`;
+    this.flash = '';
     bar.append(sum);
+    // Next / previous finding in the script (F8 / Shift+F8, #241).
+    const inScript = shown.some((f) => f.blockId);
+    const nav = h('div', 'ck-nav');
+    const prev = btn('btn icon', '‹', `Předchozí problém (${PREV_KEY})`);
+    prev.title = `Předchozí problém (${PREV_KEY})`;
+    prev.setAttribute('aria-keyshortcuts', PREV_KEY);
+    prev.dataset.role = 'prev';
+    const next = btn('btn icon', '›', `Další problém (${NEXT_KEY})`);
+    next.title = `Další problém (${NEXT_KEY})`;
+    next.setAttribute('aria-keyshortcuts', NEXT_KEY);
+    next.dataset.role = 'next';
+    prev.disabled = next.disabled = !inScript;
+    prev.addEventListener('click', () => this.step(-1));
+    next.addEventListener('click', () => this.step(1));
+    nav.append(prev, next);
+    bar.append(nav);
     if (hidden || this.showHidden) {
       const lab = h('label', 'check small');
       const cb = h('input');
@@ -183,10 +261,20 @@ export class ScriptCheckPanel {
           if (f.entityId) this.host.openInBible(f.entityId);
           else if (f.blockId) this.host.goToBlock(f.blockId);
         });
+        li.append(go);
+        if (c.fix && fixable(f) && !off) {
+          const fx = btn('btn ck-fix', c.fix, `${c.fixHint ?? c.fix} (vrátit jde Ctrl+Z)`);
+          fx.dataset.role = 'fix';
+          const ro = this.host.readOnly();
+          fx.disabled = ro;
+          fx.title = ro ? 'Projekt je jen pro čtení' : `${c.fixHint ?? c.fix} – vrátit jde Ctrl+Z`;
+          fx.addEventListener('click', () => this.applyFix(f));
+          li.append(fx);
+        }
         const tog = btn('btn ck-ignore', off ? 'Vrátit' : 'Ignorovat', off ? 'Vrátit skrytý nález' : 'Skrýt nález v tomto zařízení');
         tog.dataset.role = 'toggle';
         tog.addEventListener('click', () => this.setIgnored(f.id, !off));
-        li.append(go, tog);
+        li.append(tog);
         ul.append(li);
       }
       sec.append(ul);
@@ -194,6 +282,8 @@ export class ScriptCheckPanel {
       body.append(sec);
     }
     p.replaceChildren(head, bar, body);
+    this.shown = shown;
+    this.markCurrent();
 
     // Focus stays where it was: the same finding, else its neighbour, else the panel's close button.
     if (keep || active) {

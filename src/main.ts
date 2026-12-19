@@ -58,8 +58,8 @@ import { DriveFile, DriveGone, rootFolderId, trashDriveProject } from './cloud/d
 import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
-import { ScriptCheckPanel } from './scriptcheckview';
-import { ignoredKey, moveIgnored } from './scriptcheck';
+import { NEXT_KEY, PREV_KEY, ScriptCheckPanel } from './scriptcheckview';
+import { fixFinding, ignoredKey, moveIgnored } from './scriptcheck';
 import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
@@ -522,6 +522,19 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
       return null;
     }
   },
+  caretIndex: () => state.caretIndex,
+  // A one-click fix (#241): the script as one undoable step (Zpět / Znovu), saved like any edit.
+  fix: (f) => {
+    if (refused()) return store.readOnly ? store.readOnlyWhy : 'Projekt je jen pro čtení.';
+    const r = fixFinding(editor.getBlocks(), f);
+    if (!r) return 'Nález už neplatí – seznam je obnovený.';
+    if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
+    editor.replaceBlocks(r.blocks, undefined, true);
+    refresh();
+    if (r.focus) editor.focusBlockEnd(r.focus);
+    return null;
+  },
+  readOnly: isReadOnly,
 });
 
 /** Hidden findings (of every account on this device, like versions) follow the project to its new place (D-123). */
@@ -2364,6 +2377,9 @@ function fileMenu(): MenuItem[] {
     { label: 'Přejmenovat projekt…', hint: 'F2', disabled: guest, action: () => void cmdRename() },
     { label: 'Verze projektu…', action: () => void versionsDialog.open() },
     { label: 'Konflikty sloučení', action: () => conflictPanel.open(true) },
+    { label: 'Kontrola scénáře', action: () => scriptCheck.open(true) },
+    { label: 'Další problém ve scénáři', hint: NEXT_KEY, action: () => scriptCheck.step(1) },
+    { label: 'Předchozí problém ve scénáři', hint: PREV_KEY, action: () => scriptCheck.step(-1) },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
     ...cloud.shareMenuItems(),
@@ -2973,6 +2989,15 @@ window.addEventListener('keydown', (e) => {
   if (zoomStep !== null) {
     e.preventDefault();
     stepZoom(zoomStep);
+    return;
+  }
+  // F8 / Shift+F8 – the next / previous finding of the Kontrola scénáře (#241); not under the hub, a dialog or a menu.
+  if (e.key === 'F8' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.defaultPrevented) {
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen) {
+      e.preventDefault();
+      scriptCheck.step(e.shiftKey ? -1 : 1);
+    }
     return;
   }
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {

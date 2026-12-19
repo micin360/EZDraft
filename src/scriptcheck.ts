@@ -1,9 +1,10 @@
 /**
  * Script check (#180, D-123) – pure logic: format mistakes and inconsistencies in the script, each with
- * the place to jump to. Nothing in the project is changed; findings hidden by the user are kept only on
+ * the place to jump to. The format findings have a one-click fix (#241), applied by the caller as one
+ * undoable step; nothing else in the project is changed. Findings hidden by the user are kept only on
  * this device (`aidraft.check.ignored`), keyed by an id that changes when the checked text changes.
  */
-import type { Block, Project } from './types';
+import { ELEMENT_LABELS, uid, type Block, type Project } from './types';
 import { characterName, parseHeading, SCENE_RE, sceneLabels } from './scenes';
 import { entityKeys } from './bible';
 import { iso, stripInvisible } from './shorttext';
@@ -11,8 +12,12 @@ import { hash53 } from './conflicts';
 
 export type CheckKind =
   | 'dup-number'
+  | 'dup-heading'
   | 'cue-no-dialogue'
+  | 'paren-no-dialogue'
   | 'dialogue-no-cue'
+  | 'blank-line'
+  | 'leading-space'
   | 'empty-scene'
   | 'heading-prefix'
   | 'similar-character'
@@ -22,11 +27,18 @@ export type CheckKind =
 
 export type Severity = 'error' | 'warn' | 'tip';
 
-/** Groups in the panel, in this order. */
-export const CHECKS: { kind: CheckKind; title: string; severity: Severity; hint?: string }[] = [
+/**
+ * Groups in the panel, in this order. `fix` = the label of the one-click fix (#241), only the format
+ * checks have one.
+ */
+export const CHECKS: { kind: CheckKind; title: string; severity: Severity; hint?: string; fix?: string; fixHint?: string }[] = [
   { kind: 'dup-number', title: 'Opakované číslo scény', severity: 'error' },
-  { kind: 'cue-no-dialogue', title: 'Postava bez repliky', severity: 'warn' },
+  { kind: 'dup-heading', title: 'Duplicitní záhlaví scén', severity: 'warn', fix: 'Sloučit', fixHint: 'Smazat druhé záhlaví – obsah připojit k předchozí scéně' },
+  { kind: 'cue-no-dialogue', title: 'Postava bez repliky', severity: 'warn', fix: 'Přidat repliku', fixHint: 'Vložit za jméno prázdnou repliku' },
+  { kind: 'paren-no-dialogue', title: 'Poznámka v závorce mimo dialog', severity: 'warn', fix: 'Na akci', fixHint: 'Změnit poznámku na akci' },
   { kind: 'dialogue-no-cue', title: 'Replika bez postavy', severity: 'warn' },
+  { kind: 'blank-line', title: 'Prázdné řádky navíc', severity: 'warn', hint: 'Mezery mezi prvky dělá editor sám.', fix: 'Smazat', fixHint: 'Smazat prázdný řádek' },
+  { kind: 'leading-space', title: 'Úvodní mezery', severity: 'warn', fix: 'Odstranit mezery', fixHint: 'Odstranit mezery na začátku řádků' },
   { kind: 'empty-scene', title: 'Prázdná scéna', severity: 'warn' },
   { kind: 'heading-prefix', title: 'Záhlaví bez INT./EXT.', severity: 'warn' },
   { kind: 'similar-character', title: 'Podobná jména postav', severity: 'warn', hint: 'Jde-li o jednu postavu, opravte jméno, nebo přidejte druhý zápis jako přezdívku postavy v Bibli.' },
@@ -234,11 +246,35 @@ function note(seen: Map<string, Seen>, name: string, blockId: string, where: str
   else seen.set(name, { name, count: 1, first: blockId, where });
 }
 
+/** White space (not a line break) at the start of a line. */
+const LEAD = /^[^\S\n]+/;
+const blankLine = (l: string) => !stripInvisible(l).trim();
+/** A heading compared with another: case, spacing and invisible characters aside. */
+const headingKey = (t: string) => stripInvisible(t).trim().replace(/\s+/g, ' ').normalize('NFC').toLocaleUpperCase('cs');
+
+/** Lines of a non-empty element that start with white space before their text. */
+export function hasLeadingSpace(text: string): boolean {
+  return text.split('\n').some((l) => LEAD.test(l) && !blankLine(l));
+}
+
+/** Empty lines (Shift+Enter) inside a non-empty element. */
+export function innerBlankLines(text: string): number {
+  const ls = text.split('\n');
+  return ls.length > 1 ? ls.filter(blankLine).length : 0;
+}
+
+const snippet = (t: string) => {
+  const l = t.split('\n').find((x) => !blankLine(x))?.trim() ?? '';
+  const a = Array.from(l);
+  return a.length > 40 ? a.slice(0, 40).join('') + '…' : l;
+};
+
 export function checkScript(p: Project): CheckResult {
   const blocks = p.blocks;
   const out: Finding[] = [];
-  const add = (kind: CheckKind, b: Block, where: string, text: string) =>
-    out.push({ id: `${kind}:${b.id}:${h36(b.type + '\n' + b.text)}`, kind, severity: severityOf(kind), blockId: b.id, where, text });
+  const mk = (kind: CheckKind, b: Block, where: string, text: string): Finding =>
+    ({ id: `${kind}:${b.id}:${h36(b.type + '\n' + b.text)}`, kind, severity: severityOf(kind), blockId: b.id, where, text });
+  const add = (kind: CheckKind, b: Block, where: string, text: string) => out.push(mk(kind, b, where, text));
 
   const labels = sceneLabels(blocks, p.sceneLock);
   const names = new Map<string, Seen>();
@@ -249,9 +285,27 @@ export function checkScript(p: Project): CheckResult {
   let sceneHasContent = false;
   /** Inside a dialogue (after a named cue, or after a reported line without one). */
   let inDialogue = false;
+  /** Right after a named cue and its parentheticals: an empty reply there is the one being written. */
+  let afterCue = false;
+  /** Empty elements of the scene: extra lines – unless the whole scene is empty (its own finding). */
+  let blanks: Finding[] = [];
+  /** The previous heading and whether only empty elements followed it (a heading repeated at once). */
+  let prevKey = '';
+  let onlyBlankSince = false;
+  /** An empty script has no extra lines (a new project's first empty element). */
+  const anyText = blocks.some((b) => !blank(b));
+
+  const textChecks = (b: Block) => {
+    const label = ELEMENT_LABELS[b.type];
+    const n = innerBlankLines(b.text);
+    if (n) add('blank-line', b, where, `${label} obsahuje ${n === 1 ? 'prázdný řádek' : `prázdné řádky (${n})`}: ${iso(snippet(b.text))}`);
+    if (hasLeadingSpace(b.text)) add('leading-space', b, where, `${label} začíná mezerou: ${iso(snippet(b.text))}`);
+  };
 
   const closeScene = () => {
     if (sceneHead && !sceneHasContent) add('empty-scene', sceneHead, where, 'Scéna nemá žádný obsah.');
+    else if (anyText) out.push(...blanks);
+    blanks = [];
   };
 
   for (let i = 0; i < blocks.length; i++) {
@@ -259,6 +313,7 @@ export function checkScript(p: Project): CheckResult {
     if (b.type === 'scene') {
       closeScene();
       inDialogue = false;
+      afterCue = false;
       const label = labels.get(b.id) ?? '';
       where = `Scéna ${label}`;
       sceneHead = b;
@@ -277,33 +332,53 @@ export function checkScript(p: Project): CheckResult {
           });
         } else byLabel.set(label, b);
       }
+      const key = headingKey(b.text);
+      if (key && prevKey === key && onlyBlankSince) add('dup-heading', b, where, `Záhlaví ${iso(text)} se opakuje hned po předchozí scéně.`);
+      prevKey = key;
+      onlyBlankSince = true;
       if (!text) {
         add('heading-prefix', b, where, 'Záhlaví scény je prázdné.');
         continue;
       }
+      textChecks(b);
       if (!SCENE_RE.test(text)) add('heading-prefix', b, where, `Záhlaví ${iso(text)} nezačíná INT., EXT. ani jinou předponou.`);
       const h = parseHeading(text);
       if (!h.time && !GAME_RE.test(text)) add('heading-time', b, where, `Záhlaví ${iso(text)} nemá denní dobu (např. „– DEN“).`);
       if (h.location) note(places, h.location, b.id, where);
       continue;
     }
-    if (!blank(b)) sceneHasContent = true;
+    if (blank(b)) {
+      if (!(b.type === 'dialogue' && afterCue)) blanks.push(mk('blank-line', b, where, `Prázdný řádek (${ELEMENT_LABELS[b.type]}).`));
+    } else {
+      sceneHasContent = true;
+      onlyBlankSince = false;
+      textChecks(b);
+    }
     if (b.type === 'character') {
       // NFC: "PETŘ" typed with a combining caron is the same name (never two lines that look the same).
       const name = characterName(b.text).normalize('NFC');
       inDialogue = !!name;
+      afterCue = !!name;
       if (!name) continue; // an empty cue being typed
       note(names, name, b.id, where);
       let j = i + 1;
       while (j < blocks.length && blocks[j].type === 'parenthetical') j++;
       if (!(j < blocks.length && blocks[j].type === 'dialogue')) add('cue-no-dialogue', b, where, `Postava ${iso(name)} nemá repliku.`);
     } else if (b.type === 'dialogue' || b.type === 'parenthetical') {
-      // In a dialogue: after a named cue and its parts (also empty ones). Without one: reported once, at its start.
+      // In a dialogue: after a named cue and its parts (also empty ones). A reply without one: reported once,
+      // at its start; a parenthetical outside a dialogue each (#241: its own fix).
       if (!inDialogue && !blank(b)) {
-        add('dialogue-no-cue', b, where, b.type === 'dialogue' ? 'Replika nemá jméno postavy.' : 'Poznámka v závorce je mimo dialog.');
-        inDialogue = true;
+        if (b.type === 'parenthetical') add('paren-no-dialogue', b, where, `Poznámka v závorce ${iso(snippet(b.text))} je mimo dialog.`);
+        else {
+          add('dialogue-no-cue', b, where, 'Replika nemá jméno postavy.');
+          inDialogue = true;
+        }
       }
-    } else inDialogue = false;
+      if (b.type === 'dialogue') afterCue = false;
+    } else {
+      inDialogue = false;
+      afterCue = false;
+    }
   }
   closeScene();
 
@@ -335,6 +410,99 @@ export function checkScript(p: Project): CheckResult {
   const pos = new Map(blocks.map((b, i) => [b.id, i]));
   out.sort((a, b) => order.get(a.kind)! - order.get(b.kind)! || (pos.get(a.blockId ?? '') ?? 1e9) - (pos.get(b.blockId ?? '') ?? 1e9));
   return { findings: out, similarSkipped, similarMore };
+}
+
+// ------------------------------------------------------------------ one-click fixes (#241)
+
+export interface FixResult {
+  blocks: Block[];
+  /** Element to put the caret in (a new reply), else none. */
+  focus?: string;
+}
+
+/** Whether a finding has a one-click fix. */
+export const fixable = (f: Finding) => !!f.blockId && !!CHECKS.find((c) => c.kind === f.kind)?.fix;
+
+/**
+ * The script with one finding fixed (a new array, the other elements untouched), or null when there is
+ * nothing to fix any more (the script changed meanwhile – the finding is stale). Never leaves an empty
+ * script. Applied as one undoable step by the caller.
+ */
+export function fixFinding(blocks: Block[], f: Finding): FixResult | null {
+  const i = blocks.findIndex((b) => b.id === f.blockId);
+  if (i < 0) return null;
+  const b = blocks[i];
+  const put = (nb: Block) => blocks.map((x, k) => (k === i ? nb : x));
+  switch (f.kind) {
+    case 'blank-line': {
+      if (blank(b)) {
+        if (b.type === 'scene' || blocks.length < 2) return null;
+        return { blocks: blocks.filter((_, k) => k !== i) };
+      }
+      if (!innerBlankLines(b.text)) return null;
+      return { blocks: put({ ...b, text: b.text.split('\n').filter((l) => !blankLine(l)).join('\n') }) };
+    }
+    case 'leading-space': {
+      if (blank(b) || !hasLeadingSpace(b.text)) return null;
+      return { blocks: put({ ...b, text: b.text.replace(/^[^\S\n]+/gm, '') }) };
+    }
+    case 'cue-no-dialogue': {
+      if (b.type !== 'character') return null;
+      let j = i + 1;
+      while (j < blocks.length && blocks[j].type === 'parenthetical') j++;
+      if (j < blocks.length && blocks[j].type === 'dialogue') return null;
+      const reply: Block = { id: uid(), type: 'dialogue', text: '' };
+      return { blocks: [...blocks.slice(0, j), reply, ...blocks.slice(j)], focus: reply.id };
+    }
+    case 'paren-no-dialogue': {
+      if (b.type !== 'parenthetical') return null;
+      // As the editor changes the type (Ctrl+2): the brackets around the whole text go.
+      const m = /^\s*\(([\s\S]*)\)\s*$/.exec(b.text);
+      return { blocks: put({ ...b, type: 'action', text: m ? m[1] : b.text }) };
+    }
+    case 'dup-heading': {
+      if (b.type !== 'scene') return null;
+      let h = i - 1;
+      while (h >= 0 && blocks[h].type !== 'scene' && blank(blocks[h])) h--;
+      const first = blocks[h];
+      if (!first || first.type !== 'scene' || !headingKey(b.text) || headingKey(first.text) !== headingKey(b.text)) return null;
+      // The second heading and the empty elements between go; its content joins the first scene. Its
+      // synopsis is kept (added to the first's), its plot line only where the first has none.
+      const synopsis = [first.synopsis, b.synopsis].filter(Boolean).join('\n');
+      const merged: Block = { ...first, ...(synopsis ? { synopsis } : {}), ...(first.color || b.color ? { color: first.color || b.color } : {}) };
+      return { blocks: [...blocks.slice(0, h), merged, ...blocks.slice(i + 1)] };
+    }
+    default:
+      return null;
+  }
+}
+
+// ------------------------------------------------------------------ next / previous finding (#241)
+
+/**
+ * The finding to go to with F8 (`dir` 1) / Shift+F8 (-1): `list` in script order (only findings with a
+ * place in the script), `pos` = index of a finding's element, `caret` = index of the caret's element,
+ * `last` = the finding gone to last. From the last one while the caret is still on it, else from the caret;
+ * round the end. Null = nothing to go to.
+ */
+export function stepFinding(list: { id: string; pos: number }[], caret: number, last: string | null, dir: 1 | -1): string | null {
+  if (!list.length) return null;
+  const at = last ? list.findIndex((x) => x.id === last) : -1;
+  if (at >= 0 && list[at].pos === caret) return list[(at + dir + list.length) % list.length].id;
+  if (dir > 0) return (list.find((x) => x.pos > caret) ?? list[0]).id;
+  for (let k = list.length - 1; k >= 0; k--) if (list[k].pos < caret) return list[k].id;
+  return list[list.length - 1].id;
+}
+
+/** Findings with a place in the script, in its order (a group's order on one element). */
+export function scriptOrder(blocks: Block[], findings: Finding[]): { id: string; pos: number }[] {
+  const pos = new Map(blocks.map((b, i) => [b.id, i]));
+  const order = new Map(CHECKS.map((c, i) => [c.kind, i]));
+  return findings
+    .filter((f) => f.blockId && pos.has(f.blockId))
+    .map((f) => ({ id: f.id, pos: pos.get(f.blockId!)!, k: order.get(f.kind)! }))
+    .sort((a, b) => a.pos - b.pos || a.k - b.k)
+    .map(({ id, pos }) => ({ id, pos }));
 }
 
 // ------------------------------------------------------------------ hidden findings (this device only)
