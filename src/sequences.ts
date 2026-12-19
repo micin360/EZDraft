@@ -132,8 +132,10 @@ export function freeGap(b: BeatBoardData, actId: string, t: number, except?: str
  * there is no room (inside another sequence, less than the minimum length left).
  */
 export function addSequence(b: BeatBoardData, actId: string, start: number, length: number, name = ''): string | null {
-  const seq = b.canvas.seq;
-  if (!seq || Object.keys(seq).length >= SEQ_MAX) return null;
+  // A file of an older app has no section: the first sequence makes it known (as links, chronology). A shared
+  // project with an unknown section is protected by the canvas lock (the board never edits then, D-090).
+  const seq = (b.canvas.seq ??= {});
+  if (Object.keys(seq).length >= SEQ_MAX) return null;
   const s = round(Math.max(0, start));
   const gap = freeGap(b, actId, s);
   if (!gap) return null;

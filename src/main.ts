@@ -31,7 +31,7 @@ import { parseFountain } from './fountain';
 import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
-import { APP_LEVEL, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
+import { APP_LEVEL, copyRev, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
 import { printProject } from './print';
 import { sampleBlocks } from './sample';
@@ -1981,6 +1981,8 @@ async function saveConflictCopyFile(p: Project, why = 'Vaše verze se lišila od
   try {
     const copy = JSON.parse(JSON.stringify(p)) as Project;
     delete copy.share;
+    // A sequence: the copy too is read-only for older apps (D-142).
+    copy.rev = copyRev(copy);
     if (isTauri()) {
       const { join } = await import('@tauri-apps/api/path');
       const { writeTextFile } = await import('@tauri-apps/plugin-fs');
@@ -2081,7 +2083,9 @@ type Snapshot = { content: string; stats: { pages: number; scenes: number; words
 /** The project as it is now (taken at once – the open project changes right after a merge). */
 function snapshotOf(p: Project): Snapshot {
   const pages = paginate(p.blocks, p.pageSize).pageCount;
-  return { content: JSON.stringify(p), stats: { pages, scenes: getScenes(p.blocks).length, words: p.blocks.reduce((n, b) => n + countWords(b.text), 0) } };
+  // A sequence: the version too is read-only for older apps (D-142).
+  const rev = copyRev(p);
+  return { content: JSON.stringify(rev === p.rev ? p : { ...p, rev }), stats: { pages, scenes: getScenes(p.blocks).length, words: p.blocks.reduce((n, b) => n + countWords(b.text), 0) } };
 }
 
 /**

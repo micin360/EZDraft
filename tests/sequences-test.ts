@@ -11,7 +11,8 @@ import * as v5 from './fixtures/types-v5';
 import * as caps5 from './fixtures/caps-v5';
 import { merge3 } from '../src/local/merge';
 import { placeLabel } from '../src/conflicts';
-import { contentLevel, nextRev } from '../src/caps';
+import { contentLevel, copyRev, nextRev } from '../src/caps';
+import { readProjectFile } from './css-util';
 import { buildOutline, outlineText } from '../src/outline';
 import { getScenes } from '../src/scenes';
 import { BeatBoardData, cleanSeq, emptyBoard, newProject, normalizeProject, Project, SEQ_MAX, SEQ_NAME_MAX } from '../src/types';
@@ -89,7 +90,8 @@ const board = (): BeatBoardData => emptyBoard();
   eq('a structure template (new acts) removes the old acts\' sequences', t.canvas.seq, {});
   const u = board();
   delete u.canvas.seq;
-  eq('unknown section: nothing added, nothing removed', [addSequence(u, 'act1', 0, 5), (removeAct(u, 0), 'seq' in u.canvas)], [null, false]);
+  eq('unknown section: removing an act keeps it unknown', (removeAct(u, 0), 'seq' in u.canvas), false);
+  eq('unknown section (a file of an older app): the first sequence makes it known', [typeof addSequence(u, u.acts[0].id, 0, 5), Object.keys(u.canvas.seq ?? {}).length], ['string', 1]);
 }
 
 // ---- own edits never overlap
@@ -251,7 +253,7 @@ const ids = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('bseq').en
   const remote = clone(base);
   const ql = addSequence(local.beatBoard, 'act1', 0, 5, 'Místní')!;
   const qr = addSequence(remote.beatBoard, 'act2', 0, 5, 'Vzdálená')!;
-  remote.rev = { updatedAt: 2, version: 2, lv: 6, rw: 6 };
+  remote.rev = { updatedAt: 2, version: 2, lv: 6, rw: 5 }; // the merge itself must raise the level
   const m = merge3(base, local, remote).project;
   eq('merge: sequences added on both sides both kept; written at level 6', [Object.keys(m.beatBoard.canvas.seq!).sort(), m.rev?.rw], [[ql, qr].sort(), 6]);
   // The same sequence renamed on both sides: reported like an act's name, the local name kept.
@@ -279,6 +281,29 @@ const ids = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('bseq').en
   eq('a saved project with a sequence: rw 6, read-only for the app before', [JSON.parse(saved).rev.rw, caps5.tooNewJson(saved), contentLevel(m)], [6, true, 6]);
   const plain = JSON.stringify({ ...base, rev: nextRev(base) });
   eq('without sequences: rw 5, the app before may write it', [JSON.parse(plain).rev.rw, caps5.tooNewJson(plain)], [5, false]);
+}
+
+// ---- nothing lost after a restart: the saved file (JSON) and read again = the same sequences
+{
+  const p = project();
+  const q = addSequence(p.beatBoard, 'act2', 2.5, 7, 'Útěk')!;
+  const file = JSON.stringify({ ...p, rev: nextRev(p) });
+  const back = normalizeProject(JSON.parse(file));
+  eq('saved and opened again: the sequence is there, the same', back.beatBoard.canvas.seq, { [q]: { a: 'act2', s: 2.5, l: 7, n: 'Útěk' } });
+  eq('… and the project stays at write level 6', back.rev?.rw, 6);
+}
+
+// ---- G4: a project the app before saved (no section) gets sequences; copies written without a new stamp
+{
+  const old = normalizeProject(JSON.parse(JSON.stringify({ ...v5.newProject([{ id: 's1', type: 'scene', text: 'INT. A - DEN' }]), rev: { updatedAt: 1, version: 1, lv: 5, rw: 5 } })));
+  eq('a file of the app before: no section (unknown)', 'seq' in old.beatBoard.canvas, false);
+  const q = addSequence(old.beatBoard, 'act1', 0, 4, 'Nová')!;
+  const saved = JSON.stringify({ ...old, rev: nextRev(old) });
+  eq('… a sequence added, saved: in the file, rw 6, read-only for the app before', [JSON.parse(saved).beatBoard.canvas.seq[q].n, JSON.parse(saved).rev.rw, caps5.tooNewJson(saved)], ['Nová', 6, true]);
+  const copy = JSON.stringify({ ...old, rev: copyRev(old) });
+  eq('a copy (download, conflict copy, version): rw 6 with a sequence, unchanged without', [caps5.tooNewJson(copy), copyRev(project()) === project().rev], [true, true]);
+  const src = (f: string) => readProjectFile(`src/${f}`);
+  eq('the copies use it: web „Uložit jako“, conflict copy, versions', [/p\.rev = copyRev\(p\)/.test(src('store.ts')), /copy\.rev = copyRev\(copy\)/.test(src('main.ts')), /const rev = copyRev\(p\)/.test(src('main.ts'))], [true, true, true]);
 }
 
 // ---- the outline takes the sequences

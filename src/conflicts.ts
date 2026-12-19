@@ -403,7 +403,7 @@ export function placeLabel(p: Project, c: MergeConflict): string {
     case 'btype':
       return 'Typ kartičky';
     case 'bseq':
-      return `Sekvence „${p.beatBoard.canvas.seq?.[pl.item]?.n ?? ''}“ · název`;
+      return `Sekvence „${p.beatBoard.canvas.seq?.[pl.item]?.n || 'Bez názvu'}“ · název`;
     case 'f':
       if (pl.item === 'meta') return `Titulní strana · ${sub}`;
       if (pl.item === 'lock') return 'Zámek scén';

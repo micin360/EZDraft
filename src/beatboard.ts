@@ -3338,8 +3338,7 @@ export class BeatBoard {
     const ranges = actRanges(this.data);
     const r = actId ? ranges.find((x) => x.act.id === actId) : ranges[actIndexAt(this.data, this.playhead)];
     if (!r) return;
-    if (!this.data.canvas.seq) return this.showNotice('Sekvence teď nejde přidat – Beat Board čeká na sdílený stav projektu.');
-    if (Object.keys(this.data.canvas.seq).length >= SEQ_MAX) return this.showNotice(`Projekt už má ${SEQ_MAX} sekvencí – víc jich nejde přidat.`);
+    if (Object.keys(this.data.canvas.seq ?? {}).length >= SEQ_MAX) return this.showNotice(`Projekt už má ${SEQ_MAX} sekvencí – víc jich nejde přidat.`);
     let t = rel ?? (this.playhead >= r.start && this.playhead < r.end ? this.playhead - r.start : 0);
     t = snap(t);
     // Inside another sequence (or no room there): the first free place of the act from the start.

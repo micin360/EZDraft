@@ -45,6 +45,14 @@ export function withWriteLevel(rev: Project['rev'], rw: number): Project['rev'] 
   return { ...(rev ?? { updatedAt: 0, version: 0 }), rw };
 }
 
+/**
+ * The stamp of a copy written without a new save stamp (web download of „Uložit jako“, a conflict copy, a
+ * version): raised to the level its content needs (D-142 – a sequence makes it read-only for older apps).
+ */
+export function copyRev(p: Project): Project['rev'] {
+  return withWriteLevel(p.rev, contentLevel(p));
+}
+
 /** Written by a newer app this one must not write over (#128): opened read-only, never merged or saved into. */
 export const tooNew = (p: Stamped): boolean => writeLevelOf(p) > APP_LEVEL;
 
