@@ -296,7 +296,8 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
       head: document.getElementById('hub-unsent-h')?.textContent,
       leads: [...(sec?.querySelectorAll('.hub-recovery-lead') ?? [])].map((p) => /200 MB/.test(p.textContent!) ? 'large' : /poškozen|nepoškozen/.test(p.textContent!) ? 'damaged' : '?'),
       reasons: [...(sec?.querySelectorAll('.hub-backup-body > .muted.small:not(.hub-path)') ?? [])].map((x) => x.textContent),
-      buttons: texts(sec, '.hub-backup-actions button'),
+      // The card's actions are a shared list (D-138): these, in this order, per card.
+      buttons: texts(sec, '.hub-backup-actions button').filter((t) => ['Otevřít jako neuložený', 'Stáhnout', 'Zahodit'].includes(t ?? '')),
     };
   };
   eq('#218 Hub: only too large -> its heading, its explanation, no reason per card, open/download/discard', await show([un('a', 'large')]), {

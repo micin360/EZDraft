@@ -106,8 +106,11 @@ const goodHosting = { headers: [goodRule] };
 const withCsp = (value: string) => ({ headers: [{ ...goodRule, headers: [{ key: 'Content-Security-Policy', value }, ...goodRule.headers.slice(1)] }] });
 eq('hosting guard: complete headers pass', hostingProblems(goodHosting), []);
 eq('hosting guard: letter case and a CSP with more directives pass', hostingProblems({ headers: [{ source: '**', headers: [{ key: 'content-security-policy', value: "default-src 'self'; FRAME-ANCESTORS 'NONE'; object-src 'none'" }, { key: 'X-Content-Type-Options', value: 'NoSniff' }, { key: 'Referrer-Policy', value: 'no-referrer, strict-origin-when-cross-origin' }] }] }), []);
-eq('hosting guard: a hosting without headers fails', hostingProblems({ public: 'dist' }).length, 3);
-eq('hosting guard: headers only for some paths fail', hostingProblems({ headers: [{ ...goodRule, source: '/index.html' }] }).length, 3);
+// Every required header is named (the list may grow – D-138), at least these three.
+const missingAll = (site: number) => Object.keys(headerOk).map((k) => `${site}: ** ${k}`);
+eq('hosting guard: the three headers are required', ['content-security-policy', 'x-content-type-options', 'referrer-policy'].filter((k) => !(k in headerOk)), []);
+eq('hosting guard: a hosting without headers fails', hostingProblems({ public: 'dist' }), missingAll(0));
+eq('hosting guard: headers only for some paths fail', hostingProblems({ headers: [{ ...goodRule, source: '/index.html' }] }), missingAll(0));
 eq('hosting guard: frame-ancestors allowing others fails', hostingProblems(withCsp('frame-ancestors *')), ['0: rule 0 content-security-policy']);
 eq("hosting guard: 'none' with a source fails (ignored by browsers)", hostingProblems(withCsp("frame-ancestors 'none' https://x")), ['0: rule 0 content-security-policy']);
 eq('hosting guard: a repeated directive – the first one counts', hostingProblems(withCsp("frame-ancestors *; frame-ancestors 'none'")), ['0: rule 0 content-security-policy']);
@@ -115,7 +118,7 @@ eq('hosting guard: a later rule overriding ** fails', hostingProblems({ headers:
 eq('hosting guard: a regex rule is checked too', hostingProblems({ headers: [goodRule, { regex: '^/a', headers: [{ key: 'Referrer-Policy', value: 'unsafe-url' }] }] }), ['0: rule 1 referrer-policy']);
 eq('hosting guard: an unsafe referrer fallback fails', hostingProblems({ headers: [{ ...goodRule, headers: [...goodRule.headers.slice(0, 2), { key: 'Referrer-Policy', value: 'no-referrer, unsafe-url' }] }] }), ['0: rule 0 referrer-policy']);
 eq('hosting guard: /** is every path too', hostingProblems({ headers: [{ ...goodRule, source: '/**' }] }), []);
-eq('hosting guard: every site of a multi-site hosting', hostingProblems([goodHosting, {}]).length, 3);
+eq('hosting guard: every site of a multi-site hosting', hostingProblems([goodHosting, {}]), missingAll(1));
 const fb = JSON.parse(read('firebase.json')) as { hosting?: unknown };
 eq('web hosting (firebase.json): none yet, or sends the security headers', fb.hosting === undefined ? [] : hostingProblems(fb.hosting), []);
 const HOST_FILES = ['netlify.toml', 'vercel.json', 'now.json', 'staticwebapp.config.json', join('public', 'staticwebapp.config.json'), '_headers', join('public', '_headers'), 'app.yaml', 'wrangler.toml', 'wrangler.json', 'wrangler.jsonc', 'customHttp.yml', 'amplify.yml', 'render.yaml', '.htaccess', join('public', '.htaccess')];

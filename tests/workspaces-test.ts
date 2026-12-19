@@ -46,10 +46,14 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
 // ---- registry
 {
   // The ids are the `view` sent with presence: other clients read them, never rename.
-  eq('workspace ids and order are fixed', WORKSPACES.map((w) => w.id), ['editor', 'board', 'beats', 'bible', 'schedule', 'budget', 'export']);
-  eq('labels', WORKSPACES.map((w) => w.label), ['Editor', 'Nástěnka', 'Beat Board', 'Bible', 'Natáčení', 'Rozpočet', 'Export']);
-  eq('Alt+key = position', WORKSPACES.map((w) => w.key), [1, 2, 3, 4, 5, 6, 7]);
-  eq('actions are unique', new Set(WORKSPACES.map((w) => w.action)).size, 7);
+  // A shared registry: a new workspace may be added at the end, so no fixed length (D-138) – the known
+  // ones keep their place (their Alt+key) and their labels.
+  const known = ['editor', 'board', 'beats', 'bible', 'schedule', 'budget', 'export'];
+  eq('workspace ids: the known ones keep their order', WORKSPACES.slice(0, known.length).map((w) => w.id), known);
+  eq('workspace ids are unique', new Set(WORKSPACES.map((w) => w.id)).size, WORKSPACES.length);
+  eq('labels', WORKSPACES.slice(0, known.length).map((w) => w.label), ['Editor', 'Nástěnka', 'Beat Board', 'Bible', 'Natáčení', 'Rozpočet', 'Export']);
+  eq('Alt+key = position', WORKSPACES.map((w) => w.key), WORKSPACES.map((_, i) => i + 1));
+  eq('actions are unique', new Set(WORKSPACES.map((w) => w.action)).size, WORKSPACES.length);
   eq('isWorkspaceId', [isWorkspaceId('bible'), isWorkspaceId('beats+script'), isWorkspaceId(undefined), isWorkspaceId('toString')], [true, false, false, false]);
   eq('label of an untrusted value', [workspaceLabel('schedule'), workspaceLabel('nope'), workspaceLabel(42)], ['Natáčení', null, null]);
   eq('tool ids are unique', new Set(TOOLS.map((t) => t.id)).size, TOOLS.length);
@@ -204,7 +208,9 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     return s.visible ? (s.enabled ? 'V' : 'Z') : '-';
   };
   //                                  editor board beats b+s bible sched budget export
-  const table: Record<ToolId, string> = {
+  // The rows reviewed so far; TOOLS is a shared registry (D-138): a tool without a row is checked below
+  // for what holds for every tool, a row once written is checked exactly.
+  const table: Partial<Record<ToolId, string>> = {
     hub: '                            V V V V V V V V',
     file: '                           V V V V V V V V',
     workspaces: '                     V V V V V V V V',
@@ -228,9 +234,11 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     stWorkspace: '                    - - V - V V V -',
     hint: '                           V - - V - - - -',
   };
-  eq('the table covers every tool', Object.keys(table).sort(), TOOLS.map((t) => t.id).sort());
+  eq('every row of the table is a registry tool', Object.keys(table).filter((id) => !TOOLS.some((t) => t.id === id)), []);
   for (const t of TOOLS) {
-    eq(`tool "${t.id}" per layout`, LAYOUTS.map((l) => code(t.id, l)).join(' '), table[t.id].trim());
+    const row = table[t.id];
+    if (row) eq(`tool "${t.id}" per layout`, LAYOUTS.map((l) => code(t.id, l)).join(' '), row.trim());
+    else eq(`tool "${t.id}" (no row yet): shown in some layout`, LAYOUTS.some((l) => toolState(t.id, l).visible), true);
   }
   eq('global bar always visible', LAYOUTS.every((l) => barVisible('global', l)), true);
   eq('context bar where it has a tool (the views draw theirs into it – D-088)', LAYOUTS.filter((l) => barVisible('context', l)), ['editor', 'beats', 'beats+script', 'bible', 'schedule', 'budget']);
@@ -250,8 +258,8 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   });
   eq(
     'Alt+Digit1–7 → the workspaces in order',
-    [1, 2, 3, 4, 5, 6, 7].map((n) => workspaceForKey(key(`Digit${n}`))),
-    ['editor', 'board', 'beats', 'bible', 'schedule', 'budget', 'export'],
+    WORKSPACES.map((w) => workspaceForKey(key(`Digit${w.key}`))),
+    WORKSPACES.map((w) => w.id),
   );
   // Czech layout: the digit row gives "+ěščřž" – the physical key decides.
   eq('by the physical key, not the character', workspaceForKey({ ...key('Digit2'), key: 'ě' } as KeyLike), 'board');
@@ -261,7 +269,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('with Shift / ⌘', [workspaceForKey(key('Digit1', { shiftKey: true })), workspaceForKey(key('Digit1', { metaKey: true }))], [null, null]);
   eq('Ctrl+digit without Alt stays the element type', workspaceForKey(key('Digit1', { altKey: false, ctrlKey: true })), null);
   eq('a digit without Alt', workspaceForKey(key('Digit1', { altKey: false })), null);
-  eq('outside 1–7', ['Digit0', 'Digit8', 'Digit9', 'AltLeft', 'KeyE'].map((c) => workspaceForKey(key(c))), [null, null, null, null, null]);
+  eq('outside the workspaces', ['Digit0', `Digit${WORKSPACES.length + 1}`, 'Digit9', 'AltLeft', 'KeyE'].map((c) => workspaceForKey(key(c))), [null, null, null, null, null]);
   eq('a held key does not repeat the switch', workspaceForKey(key('Digit2', { repeat: true })), null);
   eq('IME composition', workspaceForKey(key('Digit2', { isComposing: true })), null);
   eq('no getModifierState (plain object) still works', workspaceForKey({ code: 'Digit4', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }), 'bible');
@@ -370,7 +378,9 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   // #195: Ctrl+Z / Y no view took = ↶ / ↷; the Nástěnka's plot line chips and
   // the panel of scenes' menu write the scene's line as one step of the script's history.
   eq('main.ts: unhandled Ctrl+Z / Y run the toolbar’s undo / redo', /undoKey\(e, keyContext\(document[^\n]*layoutOf\(state\.view, state\.split\)\);\n\s*if \(step\) \{\n\s*e\.preventDefault\(\);\n\s*actions\[step\]\(\);/.test(main), true);
-  eq('main.ts: the scene’s plot line (chips, panel menu) is an undo step', (main.match(/editor\.setMeta\(id, \{ color \}, 'step'\)/g) ?? []).length, 2);
+  // Every place that writes a scene's line (main.ts may get more of them) – at least the chips and the panel menu.
+  const lineWrites = main.match(/editor\.setMeta\(id, \{ color \}[^)]*\)/g) ?? [];
+  eq('main.ts: the scene’s plot line (chips, panel menu) is an undo step', [lineWrites.length >= 2, lineWrites.filter((w) => !/, 'step'\)$/.test(w))], [true, []]);
   // D-132 (D1): a deleted line's scenes keep their line's key (shown without a line) – nothing in the
   // script is rewritten, so the Beat Board's one undo step brings the line back to them too.
   eq('main.ts: deleting a line never rewrites the scenes’ line', [/setMeta\(b\.id, \{ color: '' \}\)/.test(main), /forgetColor/.test(main), /beatBoard\.deleteLine\(lane\.id\)/.test(main)], [false, false, true]);
@@ -389,7 +399,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('Ctrl+P runs the workspace print outside the hub and dialogs', /if \(!c\.hubOpen && !c\.modalOpen\) cmdPrintHere\(\);/.test(main), true);
   eq('a narrow window keeps the scene panel closed', /toggle\('sidebar-hidden', scenePanelNarrow \|\| getSetting\(key\) === 'closed'\)/.test(main), true);
   eq('zoom keys ask the registry first', /zoomKeyStep\(e, layoutOf\(state\.view, state\.split\)\)/.test(main) && !/Equal: \(\) => stepZoom/.test(main), true);
-  eq('↶ ↷ follow the registry', (main.match(/historyOwner\(layoutOf\(state\.view, state\.split\)\)/g) ?? []).length, 2);
+  eq('↶ ↷ follow the registry', ['undo', 'redo'].map((a) => new RegExp(`\\n  ${a}: \\(\\) => \\{\\s*const owner = historyOwner\\(layoutOf\\(state\\.view, state\\.split\\)\\);`).test(main)), [true, true]);
   eq('the old hand-written switcher state is gone', /\$\('#btn-view-\w+'\)\.setAttribute\('aria-pressed'/.test(main), false);
 
   // Name and save state moved from the status bar to the global bar (same ids, D-081).
