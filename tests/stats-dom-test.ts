@@ -57,7 +57,9 @@ tabs()[1].click();
 eq('a clicked tab keeps the focus (redrawn)', (document.activeElement as HTMLElement | null)?.textContent, 'Postavy');
 eq('characters: by cues', col(0), ['ADAM', '<IMG SRC=X ONERROR=ALERT >']);
 eq('names only as text', panel.querySelector('img'), null);
-eq('aria-sort on the sorted column', [...panel.querySelectorAll('th')].map((t) => t.getAttribute('aria-sort')), ['none', 'descending', 'none', 'none', 'none', 'none', 'none']);
+// Columns may be added (D-138): the sorted one (the second) descending, every other one „none“.
+const sorts = [...panel.querySelectorAll('th')].map((t) => t.getAttribute('aria-sort'));
+eq('aria-sort on the sorted column', [sorts.length > 2, sorts[1], sorts.filter((x, i) => i !== 1 && x !== 'none')], [true, 'descending', []]);
 sortBtn(2).click();
 eq('another column: numbers from the largest', [col(0), col(2)], [['<IMG SRC=X ONERROR=ALERT >', 'ADAM'], ['3', '2']]);
 eq('focus stays on the header button', document.activeElement === sortBtn(2), true);

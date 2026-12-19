@@ -141,7 +141,10 @@ await settle(20);
 $$('.ver-item')[0].click();
 await settle();
 eq('selected is pressed', $$('.ver-item')[0].getAttribute('aria-pressed'), 'true');
-eq('detail actions', $$('.ver-actions button').map((b) => b.textContent), ['Porovnat s aktuálním', 'Obnovit jako nový projekt', 'Stáhnout', 'Ponechat…', 'Smazat…']);
+// The actions are a shared list (D-138): these ones, in this order, nothing else checked by count.
+const actionsIn = (want: string[]) => $$('.ver-actions button').map((b) => b.textContent ?? '').filter((t) => want.includes(t));
+const localActions = ['Porovnat s aktuálním', 'Obnovit jako nový projekt', 'Stáhnout', 'Ponechat…', 'Smazat…'];
+eq('detail actions', [actionsIn(localActions), actionsIn(['Přesunout do koše…'])], [localActions, []]);
 btn('Porovnat s aktuálním')!.click();
 await settle(30);
 eq('summary in the status', status(), 'Od této verze: změněno 1, smazáno 1 · scén se změnou: 2.');
@@ -289,7 +292,8 @@ eq('a project not on the account\'s Drive: no places said, no room shown', [$$('
   // A version only on Drive: read from there, checked
   $$('.ver-item').find((b) => b.textContent?.includes('Jen tam'))!.click();
   await settle();
-  eq('only on Drive: its actions (trash, never deleted)', $$('.ver-actions button').map((b) => b.textContent), ['Porovnat s aktuálním', 'Obnovit jako nový projekt', 'Stáhnout', 'Přesunout do koše…']);
+  const driveActions = ['Porovnat s aktuálním', 'Obnovit jako nový projekt', 'Stáhnout', 'Přesunout do koše…'];
+  eq('only on Drive: its actions (trash, never deleted)', [actionsIn(driveActions), actionsIn(['Ponechat…', 'Smazat…'])], [driveActions, []]);
   driveRead = { text: json(older), verified: false };
   btn('Porovnat s aktuálním')!.click();
   await settle(30);

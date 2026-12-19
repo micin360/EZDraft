@@ -59,7 +59,10 @@ const sub = () => {
 };
 
 open('s1');
-eq('scene menu: „Dějová linka ▸“ after „Ukázat v ▸“, before delete', items(), ['Přejít na scénu', 'Ukázat v▸', 'Dějová linka▸', 'Smazat scénu']);
+// The menu is shared (other features add entries – D-138): these entries, in this order, delete last.
+const menuWant = ['Přejít na scénu', 'Ukázat v▸', 'Dějová linka▸', 'Smazat scénu'];
+const menuNow = items();
+eq('scene menu: „Dějová linka ▸“ after „Ukázat v ▸“, before delete', [menuNow.filter((x) => menuWant.includes(x)), menuNow[menuNow.length - 1]], [menuWant, 'Smazat scénu']);
 let s = sub();
 eq('the lines, ✓ at the scene’s, then „Bez linky“', s.map((x) => x.textContent), ['✓ A-linka', 'B-linka', 'C-linka', 'D-linka', 'Motiv', 'Flashback', 'Bez linky']);
 s[1].click();
