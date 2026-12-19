@@ -180,6 +180,23 @@ const only = (k: CheckKind, p: ReturnType<typeof proj>) => checkScript(p).findin
   const b2 = find(bl2, 'blank-line')[0];
   bl2.blocks[0] = { ...bl2.blocks[0], type: 'action', text: '' }; // the whole script emptied meanwhile
   eq('applyFix: empty line no longer reported – stale', applyFix(newProject([{ id: 'only', type: 'action', text: '' }, bl2.blocks[2]]), b2), null);
+  // G4 (mutations): what the fixes keep, edges of the checks.
+  const both = newProject([
+    { id: 'c1', type: 'scene', text: 'INT. A - DEN', color: 'L1' },
+    { id: 'c2', type: 'scene', text: 'INT. A - DEN', color: 'L2' },
+    { id: 'c3', type: 'action', text: 'x' },
+  ]);
+  eq('merge: the first scene keeps its own plot line', fixFinding(both.blocks, find(both, 'dup-heading')[0])!.blocks[0].color, 'L1');
+  const meta = newProject([{ id: 'm1', type: 'scene', text: '  INT. A - DEN', synopsis: 'Ráno', color: 'L1' }, { id: 'm2', type: 'action', text: 'x' }]);
+  eq('leading spaces of a heading: synopsis and plot line kept', fixFinding(meta.blocks, find(meta, 'leading-space')[0])!.blocks[0], { id: 'm1', type: 'scene', text: 'INT. A - DEN', synopsis: 'Ráno', color: 'L1' });
+  eq('an empty reply after a written one: an extra line', kinds([['scene', 'INT. A - DEN'], ['character', 'PETR'], ['dialogue', 'Ahoj.'], ['dialogue', '']]), ['blank-line']);
+  eq('a line of spaces only is no leading space', kinds([['scene', 'INT. A - DEN'], ['action', 'a\n   \nb']]), ['blank-line']);
+  eq('an empty heading is never deleted as an extra line', fixFinding([{ id: 'e1', type: 'scene', text: '' }, { id: 'e2', type: 'action', text: 'x' }], { id: 'x', kind: 'blank-line', severity: 'warn', blockId: 'e1', where: '', text: '' }), null);
+  const sp = proj([['scene', 'INT. A - DEN'], ['action', 'x'], ['parenthetical', '( tiše )']]);
+  const spr = fixFinding(sp.blocks, find(sp, 'paren-no-dialogue')[0])!;
+  eq('to action: the spaces inside the brackets go too – no new finding', [spr.blocks[2].text, checkScript(newProject(spr.blocks)).findings.length], ['tiše', 0]);
+  const ep = proj([['scene', 'INT. A - DEN'], ['action', 'x'], ['parenthetical', '( )']]);
+  eq('empty brackets are an empty line (as in the editor), deleted by the fix', [kinds(ep), fixFinding(ep.blocks, find(ep, 'blank-line')[0])!.blocks.length], [['blank-line'], 2]);
   eq('applyFix: no fix for other kinds', applyFix(dup, { id: 'x', kind: 'heading-time', severity: 'tip', blockId: 'h1', where: '', text: '' }), null);
   eq('no fix for other kinds', fixFinding(dup.blocks, { id: 'x', kind: 'heading-time', severity: 'tip', blockId: 'h1', where: '', text: '' }), null);
 }

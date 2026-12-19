@@ -19,8 +19,11 @@ export interface ScriptCheckHost {
   storage(): Pick<Storage, 'getItem' | 'setItem'> | null;
   /** Index of the script element with the caret (where F8 starts from). */
   caretIndex(): number;
-  /** Applies a finding's fix as one undoable step; null = done, else why not (stale, read-only). */
-  fix(f: Finding): string | null;
+  /**
+   * Applies a finding's fix as one undoable step: `at` = index of the fixed element (of the one after a
+   * deleted one), else why not (stale, read-only).
+   */
+  fix(f: Finding): { at: number } | { error: string };
   readOnly(): boolean;
 }
 
@@ -61,6 +64,8 @@ export class ScriptCheckPanel {
   private flash = '';
   /** Findings listed now (hidden ones only when shown). */
   private shown: Finding[] = [];
+  /** After a fix from the panel: F8 goes on from there (just before the fixed place) while the caret stays. */
+  private anchor: { pos: number; caret: number } | null = null;
 
   constructor(
     private panel: HTMLElement,
@@ -108,7 +113,10 @@ export class ScriptCheckPanel {
     else this.render();
     const blocks = this.host.project().blocks;
     const list = scriptOrder(blocks, this.shown);
-    const id = stepFinding(list, this.host.caretIndex(), this.current, dir);
+    const caret = this.host.caretIndex();
+    const from = this.anchor && this.anchor.caret === caret ? this.anchor.pos : caret;
+    this.anchor = null;
+    const id = stepFinding(list, from, this.current, dir);
     const f = id ? this.shown.find((x) => x.id === id) : undefined;
     const sum = this.panel.querySelector('.ck-summary');
     if (!f?.blockId) {
@@ -135,8 +143,10 @@ export class ScriptCheckPanel {
   }
 
   private applyFix(f: Finding) {
-    const why = this.host.fix(f);
-    if (why) this.flash = why;
+    const r = this.host.fix(f);
+    if ('error' in r) this.flash = r.error;
+    // Between the element before and the fixed one: F8 finds what is left there, Shift+F8 what is before.
+    else this.anchor = { pos: r.at - 0.5, caret: this.host.caretIndex() };
     // The focus stays in the panel (on the neighbour) – unless the fix put the caret into the script.
     const inPanel = this.panel.contains(document.activeElement);
     this.render(inPanel ? f.id : undefined);
@@ -268,7 +278,10 @@ export class ScriptCheckPanel {
           const ro = this.host.readOnly();
           fx.disabled = ro;
           fx.title = ro ? 'Projekt je jen pro čtení' : `${c.fixHint ?? c.fix} – vrátit jde Ctrl+Z`;
-          fx.addEventListener('click', () => this.applyFix(f));
+          fx.addEventListener('click', (e) => {
+            if (e.detail > 1) return; // a double click fixes one finding, not its neighbour moved under the pointer
+            this.applyFix(f);
+          });
           li.append(fx);
         }
         const tog = btn('btn ck-ignore', off ? 'Vrátit' : 'Ignorovat', off ? 'Vrátit skrytý nález' : 'Skrýt nález v tomto zařízení');

@@ -75,7 +75,11 @@ export const NAME_CAP = 1000;
 
 const severityOf = (k: CheckKind) => CHECKS.find((c) => c.kind === k)!.severity;
 const h36 = (s: string) => hash53(s.normalize('NFC')).toString(36);
-const blank = (b: Block) => !stripInvisible(b.text).trim();
+/** Empty – also a parenthetical of only its brackets, as the editor takes it (`()`). */
+const blank = (b: Block) => {
+  const t = stripInvisible(b.text).trim();
+  return !t || (b.type === 'parenthetical' && /^\(\s*\)$/.test(t));
+};
 const GAME_RE = /^(?:GAMEPLAY|CINEMATIC)\b/i;
 
 /** Without diacritics, upper case (PETŘ → PETR, KUCHYNĚ → KUCHYNE). */
@@ -458,7 +462,7 @@ export function fixFinding(blocks: Block[], f: Finding): FixResult | null {
       if (b.type !== 'parenthetical') return null;
       // As the editor changes the type (Ctrl+2): the brackets around the whole text go.
       const m = /^\s*\(([\s\S]*)\)\s*$/.exec(b.text);
-      return { blocks: put({ ...b, type: 'action', text: m ? m[1] : b.text }) };
+      return { blocks: put({ ...b, type: 'action', text: m ? m[1].trim() : b.text }) };
     }
     case 'dup-heading': {
       if (b.type !== 'scene') return null;

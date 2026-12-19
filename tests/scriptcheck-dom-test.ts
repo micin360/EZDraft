@@ -49,14 +49,16 @@ const host = {
   ro: false,
   readOnly: () => host.ro,
   // As main.ts: the fix applied to the script (one step), the caret where the fix says.
-  fix: (f: import('../src/scriptcheck').Finding): string | null => {
-    if (host.ro) return 'Projekt je jen pro čtení.';
+  fix: (f: import('../src/scriptcheck').Finding): { at: number } | { error: string } => {
+    if (host.ro) return { error: 'Projekt je jen pro čtení.' };
     const r = applyFix(p, f);
-    if (!r) return 'Nález už neplatí – seznam je obnovený.';
+    if (!r) return { error: 'Nález už neplatí – seznam je obnovený.' };
+    const before = p.blocks;
     p.blocks = r.blocks;
     log.push(`fix ${f.kind}${r.focus ? ' focus' : ''}`);
     if (r.focus) (document.activeElement as HTMLElement | null)?.blur();
-    return null;
+    const at = r.blocks.findIndex((b) => b.id === f.blockId);
+    return { at: at >= 0 ? at : before.findIndex((b) => b.id === f.blockId) };
   },
 };
 const ck = new ScriptCheckPanel(panel, host);
@@ -243,6 +245,52 @@ ck.refresh(true);
 eq('nothing to go to: buttons disabled', [nav('next').disabled, nav('prev').disabled], [true, true]);
 ck.step(1);
 eq('nothing to go to: said so', summary(), 'Ve scénáři není žádný problém, na který by šlo přejít.');
+
+// G4: after a fix from the panel F8 goes on from there – two empty lines in a row, the second not skipped.
+p.blocks = [
+  { id: 'q1', type: 'scene', text: 'INT. A - DEN' },
+  { id: 'q2', type: 'action', text: 'a' },
+  { id: 'q3', type: 'action', text: '' },
+  { id: 'q4', type: 'action', text: '' },
+  { id: 'q5', type: 'action', text: 'b' },
+  { id: 'q7', type: 'action', text: ' c' }, // a finding further on: F8 must not jump over q4 to it
+];
+host.caret = 0;
+ck.refresh(true);
+ck.step(1);
+eq('first empty line', log.pop(), 'go q3');
+host.caret = 2;
+panel.querySelector<HTMLButtonElement>('.ck-current [data-role="fix"]')!.click();
+eq('deleted', [log.pop(), p.blocks.map((b) => b.id).join()], ['fix blank-line', 'q1,q2,q4,q5,q7']);
+ck.step(1);
+eq('F8 after the fix: the next empty line, not skipped', log.pop(), 'go q4');
+// A double click fixes one finding only.
+host.caret = 2;
+ck.refresh(true);
+p.blocks.splice(2, 0, { id: 'q6', type: 'action', text: '' });
+ck.refresh(true);
+const dbl = panel.querySelector<HTMLButtonElement>('[data-role="fix"]')!;
+dbl.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+eq('second click of a double click: ignored', p.blocks.length, 6);
+dbl.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+eq('a single click fixes', p.blocks.length, 5);
+
+// Hidden findings: no fix button, F8 skips them.
+host.storage = () => ({ getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) });
+proj = 'file:hid';
+p.blocks = [{ id: 'r1', type: 'scene', text: 'INT. A - DEN' }, { id: 'r2', type: 'action', text: ' a' }, { id: 'r3', type: 'action', text: ' b' }];
+ck.showHidden = false;
+ck.refresh(true);
+panel.querySelector<HTMLButtonElement>('.ck-item [data-role="toggle"]')!.click();
+ck.showHidden = true;
+ck.refresh(true);
+eq('hidden finding shown: no fix button', [panel.querySelectorAll('.ck-off').length, panel.querySelectorAll('.ck-off [data-role="fix"]').length, panel.querySelectorAll('[data-role="fix"]').length], [1, 0, 1]);
+ck.showHidden = false;
+host.caret = 0;
+log.length = 0;
+ck.step(1);
+ck.step(1);
+eq('F8 skips a hidden finding', log, ['go r3', 'go r3']);
 
 await settle();
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
