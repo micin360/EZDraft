@@ -17,7 +17,7 @@
 import * as Y from 'yjs';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, StripItem } from '../types';
 import { textDiff } from '../revisions';
-import { withWriteLevel, writeLevelOf } from '../caps';
+import { contentLevel, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
   IMG_MAP,
@@ -47,7 +47,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', ...CONFLICT_COLLECTIONS] as const;
+const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -135,6 +135,11 @@ export function projectEntries(p: Project): Map<string, string> {
   // Chronology of the story (D-119): a card's order key and label, apart from the beat; only for cards that exist.
   const chrono = p.beatBoard.canvas?.chrono;
   if (chrono) for (const [id, c] of Object.entries(chrono)) if (ids.has(id)) e.set(`bchr/${id}`, s(c.l ? { o: c.o, l: c.l } : { o: c.o }));
+  // Sequences of acts (D-142): one item each, apart from the acts; only for acts that exist – deleting an
+  // act deletes its sequences too.
+  const actIds = new Set(p.beatBoard.acts.map((a) => a.id));
+  const seq = p.beatBoard.canvas?.seq;
+  if (seq) for (const [id, q] of Object.entries(seq)) if (actIds.has(q.a)) e.set(`bseq/${id}`, s(q.n ? { a: q.a, s: q.s, l: q.l, n: q.n } : { a: q.a, s: q.s, l: q.l }));
   for (const n of p.notes) e.set(`notes/${n.id}`, s(n));
   for (const [id, m] of Object.entries(marks)) e.set(`revmarks/${id}`, s(m));
   for (const [id, n] of Object.entries(p.sceneLock.numbers)) e.set(`scenenums/${id}`, s(n));
@@ -439,6 +444,7 @@ export class SyncEngine {
             links: Object.fromEntries(items<{ id: string }>('bedge').map(({ id, ...v }) => [id, v])),
             scenes: Object.fromEntries(items<{ id: string; s?: unknown }>('bscn').map((x) => [x.id, x.s])),
             chrono: Object.fromEntries(items<{ id: string }>('bchr').map(({ id, ...v }) => [id, v])),
+            seq: Object.fromEntries(items<{ id: string }>('bseq').map(({ id, ...v }) => [id, v])),
           },
           view: base.beatBoard.view,
         },
@@ -519,7 +525,7 @@ export class SyncEngine {
    * this app writes is one list): only from 2 up, never lowered or deleted.
    */
   private raiseWriteLevel(p: Project) {
-    const rw = Math.max(writeLevelOf(p), LINES_LEVEL);
+    const rw = Math.max(writeLevelOf(p), LINES_LEVEL, contentLevel(p));
     if (rw >= 2 && rw < RW_UNREADABLE && rw > this.writeLevel()) this.map('f').set('rw', JSON.stringify(rw));
   }
 
@@ -647,6 +653,7 @@ export class SyncEngine {
     if (!canvas?.links) keep.add('bedge');
     if (!canvas?.scenes) keep.add('bscn');
     if (!canvas?.chrono) keep.add('bchr');
+    if (!canvas?.seq) keep.add('bseq');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected
@@ -666,6 +673,22 @@ export class SyncEngine {
           if (goneBeats.has(l.f as string) || goneBeats.has(l.t as string)) goneLinks.add(k.slice(6));
         } catch {
           /* unreadable: kept */
+        }
+      }
+    }
+    /** Sequences (as seen by this window) of an act this push deletes – they go with it, also from an unknown section. */
+    const goneSeq = new Set<string>();
+    if (keep.has('bseq')) {
+      const goneActs = new Set<string>();
+      for (const k of this.shadowKV.keys()) if (k.startsWith('acts/') && !cur.has(k)) goneActs.add(k.slice(5));
+      if (goneActs.size) {
+        for (const [k, v] of this.shadowKV) {
+          if (!k.startsWith('bseq/')) continue;
+          try {
+            if (goneActs.has((JSON.parse(v) as { a?: unknown }).a as string)) goneSeq.add(k.slice(5));
+          } catch {
+            /* unreadable: kept */
+          }
         }
       }
     }
@@ -704,7 +727,7 @@ export class SyncEngine {
       for (const k of [...this.shadowKV.keys()]) {
         if (cur.has(k)) continue;
         const [col, key] = splitKey(k);
-        if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr') && goneBeats.has(key)) && !(col === 'bedge' && goneLinks.has(key))) continue;
+        if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr') && goneBeats.has(key)) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
         this.map(col).delete(key);
         this.shadowKV.delete(k);
         // A split item goes with its references (its images: phase 2's cleanup below).
@@ -953,8 +976,8 @@ export class SyncEngine {
   }
 }
 
-/** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes, chronology). */
-export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr';
+/** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes, chronology, sequences). */
+export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'bseq';
 
 /**
  * Applies the local change shadow -> local onto the shared text. If a collaborator edited the

@@ -179,6 +179,23 @@ export interface BeatCanvas {
    * beat for the same reason as `scenes`.
    */
   chrono?: Record<string, ChronoEntry>;
+  /**
+   * Sequence id -> a named section of an act (#253, D-142; see sequences.ts). Apart from the acts, so an
+   * app version that doesn't know them never drops them with an act edit.
+   */
+  seq?: Record<string, SeqEntry>;
+}
+
+/**
+ * A sequence (D-142): a named section of act `a`, `s` minutes from the act's start, `l` minutes long,
+ * `n` its name (at most SEQ_NAME_MAX characters; missing = no name). Anchored to the act, so resizing,
+ * adding or moving acts never rewrites it.
+ */
+export interface SeqEntry {
+  a: string;
+  s: number;
+  l: number;
+  n?: string;
 }
 
 /** A card in the chronology (D-119): `o` fractional order key, `l` optional label („Den 3 · ráno“). */
@@ -243,7 +260,7 @@ export function emptyBoard(kind: 'film' | 'game' = 'film'): BeatBoardData {
     ],
     lanes,
     beats: [],
-    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {} },
+    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {} },
     view: { mode: 'timeline', zoom: 0 },
   };
 }
@@ -818,7 +835,7 @@ export function normalizeBoard(raw: unknown): BeatBoardData {
     const legacy = rawBeats.filter((x): x is LegacyBeat => !!x && typeof x === 'object' && 'kind' in (x as object));
     const board = legacy.length ? migrateLegacyBoard(legacy) : emptyBoard();
     // The old canvas' x / y are not taken over (D-050); canvas data is unknown unless present.
-    board.canvas = normalizeCanvas(b.canvas, board.beats);
+    board.canvas = normalizeCanvas(b.canvas, board.beats, board.acts);
     return board;
   }
   const acts: StoryAct[] = (Array.isArray(b.acts) ? (b.acts as Partial<StoryAct>[]) : [])
@@ -860,7 +877,7 @@ export function normalizeBoard(raw: unknown): BeatBoardData {
   const view: BeatBoardData['view'] = { mode: v.mode === 'acts' || v.mode === 'canvas' ? v.mode : 'timeline', zoom: Math.max(0, num(v.zoom, 0)) };
   const cv = normalizeCanvasView(v.canvas);
   if (cv) view.canvas = cv;
-  return { acts, lanes, beats, canvas: normalizeCanvas(b.canvas, beats), view };
+  return { acts, lanes, beats, canvas: normalizeCanvas(b.canvas, beats, acts), view };
 }
 
 // ------------------------------------------------------------------ one list of story lines (#196, D-132)
@@ -1006,7 +1023,7 @@ export function cleanPos(v: unknown): CanvasPos | null {
  * (unknown); entries of beats that don't exist, broken positions and invalid types are left out of
  * the local copy only – the shared document is never rewritten by validation (D-021).
  */
-function normalizeCanvas(raw: unknown, beats: Beat[]): BeatCanvas {
+function normalizeCanvas(raw: unknown, beats: Beat[], acts: StoryAct[]): BeatCanvas {
   const c = isObj(raw) ? raw : {};
   const ids = new Set(beats.map((x) => x.id));
   const out: BeatCanvas = {};
@@ -1052,8 +1069,57 @@ function normalizeCanvas(raw: unknown, beats: Beat[]): BeatCanvas {
     }
     out.chrono = chrono;
   }
+  if (isObj(c.seq)) {
+    // At most SEQ_MAX, chosen by sorted id: every client keeps the same ones (never by arrival order).
+    const actIds = new Set(acts.map((a) => a.id));
+    const seq: Record<string, SeqEntry> = {};
+    let n = 0;
+    for (const k of Object.keys(c.seq).sort()) {
+      if (n >= SEQ_MAX) break;
+      const v = cleanSeq(c.seq[k], actIds);
+      if (!safeKey(k) || k.length > KEY_MAX || !v) continue;
+      seq[k] = v;
+      n++;
+    }
+    out.seq = seq;
+  }
   return out;
 }
+
+// ------------------------------------------------------------------ sequences (#253, D-142; see sequences.ts)
+
+/** At most this many sequences a project keeps, each name at most this long (D-142). */
+export const SEQ_MAX = 200;
+export const SEQ_NAME_MAX = 80;
+/** Minutes: a sequence is at least this long; start and length at most SEQ_SPAN_MAX. */
+export const SEQ_MIN_LENGTH = 0.5;
+const SEQ_SPAN_MAX = 100_000;
+/** The write level of a project with at least one sequence: older apps open it read-only (D-142). */
+export const SEQ_LEVEL = 6;
+
+/** A sequence name: one line, at most SEQ_NAME_MAX characters, no invisible characters (D-120). */
+export function cleanSeqName(s: string): string {
+  return cleanShortText(s, SEQ_NAME_MAX);
+}
+
+/**
+ * A valid sequence or null (also from collaborators): an act that exists, finite start ≥ 0 and length ≥
+ * SEQ_MIN_LENGTH (rounded to 0.01 min), a name cleaned like other short labels (empty = none). Idempotent.
+ */
+export function cleanSeq(v: unknown, actIds: ReadonlySet<string>): SeqEntry | null {
+  if (!isObj(v)) return null;
+  const { a, s, l, n } = v;
+  if (typeof a !== 'string' || !actIds.has(a)) return null;
+  if (typeof s !== 'number' || typeof l !== 'number' || !Number.isFinite(s) || !Number.isFinite(l)) return null;
+  const r = (x: number) => Math.round(x * 100) / 100 + 0;
+  const start = r(Math.min(SEQ_SPAN_MAX, Math.max(0, s)));
+  const length = r(Math.min(SEQ_SPAN_MAX, Math.max(SEQ_MIN_LENGTH, l)));
+  const name = typeof n === 'string' ? cleanSeqName(n) : '';
+  return name ? { a, s: start, l: length, n: name } : { a, s: start, l: length };
+}
+
+/** Whether a project has a sequence (then its write level is SEQ_LEVEL, D-142). */
+export const hasSequences = (b: BeatBoardData): boolean => !!b.canvas.seq && Object.keys(b.canvas.seq).length > 0;
 
 /** Further scenes of a card (D-112): distinct ids of scene headings (strings up to 64 characters), at most 50. */
 export function cleanSceneList(v: unknown): string[] {

@@ -60,7 +60,7 @@ eq('a beat with several scenes starts at the earliest one in the script', [get('
 eq('a beat without a scene (or with a deleted one) has no page', [get('b-none').page, get('b-gone').page, get('b-gone').scene], [null, null, '']);
 eq('synopsis: the card text first', get('b-late').synopsis, 'Vlastní text\nna dvou řádcích');
 eq('synopsis: an empty card takes its scene synopsis', get('b-first').synopsis, 'Setkání v kavárně');
-eq('synopsis: empty without text and synopsis', get('b-multi').synopsis, '');
+eq('synopsis: an empty card takes the first of its scenes (in script order) that has one', get('b-multi').synopsis, 'Návrat domů');
 eq('the title is trimmed, the lane named', [get('b-act3').title, get('b-act3').lane], ['Konec', lane.name]);
 
 const withNotes = buildOutline(p, scenes, { notes: true, lanes: false });
@@ -77,6 +77,7 @@ const lines = txt.split('\n');
 eq('text: title line and underline', lines.slice(0, 2), ['Ruiny – osnova', '='.repeat('Ruiny – osnova'.length)]);
 eq('text: act headings in order', lines.filter((l) => /^AKT /.test(l)).map((l) => l.replace(/ \(.*$/, '')), board.acts.map((a) => a.name.toUpperCase()));
 eq('text: beat line with its page', lines.includes(`  • B-FIRST (str. 1 · sc. 1 · ${lane.name})`), true);
+eq('text: a card with several scenes (s2 has no synopsis, s3 has)', txt.includes(`  • B-MULTI (str. ${pageOf('s2')} · sc. 2 · ${lane.name})\n    Návrat domů\n`), true);
 eq('text: multi-line synopsis indented under the beat', txt.includes(`  • B-LATE (str. ${pageOf('s3')} · sc. 3 · ${lane.name})\n    Vlastní text\n    na dvou řádcích\n`), true);
 eq('text: beats come in story order', txt.indexOf('B-FIRST') < txt.indexOf('B-NONE') && txt.indexOf('B-NONE') < txt.indexOf('B-MULTI') && txt.indexOf('B-MULTI') < txt.indexOf('B-LATE'), true);
 eq('text: ends with one newline', txt.endsWith('\n') && !txt.endsWith('\n\n'), true);
@@ -106,6 +107,35 @@ const parts = synopsisChunks(long, 60);
 eq('chunks: a long paragraph is cut at spaces, nothing lost', [parts.every((x) => x.length <= 60), parts.join(' ')], [true, long]);
 eq('chunks: a word longer than the limit is cut hard', synopsisChunks('a'.repeat(25), 10), ['a'.repeat(10), 'a'.repeat(10), 'a'.repeat(5)]);
 eq('chunks: empty text = none', synopsisChunks('   '), []);
+
+// ---- G4: CRLF, Letter, empty acts, a card of spaces, locked scene numbers, one-line titles, line-rich synopses
+{
+  const q = newProject([B('h1', 'scene', 'INT. DŮM - DEN', 'Řádek A\r\nŘádek B'), ...filler('z'), ...filler('z2'), ...filler('z3'), ...filler('z4'), B('h2', 'scene', 'EXT. ULICE - NOC')]);
+  q.meta.title = 'Dvou\nřádkový';
+  q.pageSize = 'letter';
+  q.sceneLock = { locked: true, numbers: { h1: '12A', h2: '13' } };
+  const qb = q.beatBoard;
+  qb.beats.push({ id: 'w', title: 'Mezery', text: '  \r\n  ', color: '', laneId: qb.lanes[0].id, start: 1, length: 2, comments: [], sceneId: 'h1' });
+  qb.beats.push({ id: 'c', title: 'Raz\r\ndva', text: 'Jedna\r\nDvě', color: '', laneId: qb.lanes[0].id, start: 2, length: 2, comments: [], sceneId: 'h2' });
+  const qo = buildOutline(q, getScenes(q.blocks, q.sceneLock, qb.lanes));
+  const qbeats = qo.acts.flatMap((a) => a.sequences.flatMap((x) => x.beats));
+  const letter = paginate(q.blocks, 'letter');
+  const a4 = paginate(q.blocks, 'a4');
+  eq('Letter: pages counted on the project\'s paper', [qo.pageCount, qbeats[1].page], [letter.pageCount, letter.blockPage[q.blocks.findIndex((b) => b.id === 'h2')]]);
+  eq('the fixture differs between A4 and Letter (the check means something)', letter.blockPage[q.blocks.findIndex((b) => b.id === 'h2')] !== a4.blockPage[q.blocks.findIndex((b) => b.id === 'h2')], true);
+  eq('a card of spaces takes the scene synopsis; CRLF becomes LF', qbeats[0].synopsis, 'Řádek A\nŘádek B');
+  eq('CRLF in the card text and title', [qbeats[1].synopsis, qbeats[1].title], ['Jedna\nDvě', 'Raz dva']);
+  eq('locked scene numbers („12A“)', qbeats.map((b) => b.scene), ['12A', '13']);
+  eq('a multi-line project title becomes one line', [qo.title, outlineText(qo).split('\n')[1].length], ['Dvou řádkový', 'Dvou řádkový – osnova'.length]);
+  eq('text: an act without beats says so', outlineText(qo).includes('  (bez beatů)\n'), true);
+  // A beat linked to the empty heading of an empty script: still its page, never „bez scény“.
+  const e2 = newProject();
+  e2.beatBoard.beats.push({ id: 'x', title: 'X', text: '', color: '', laneId: e2.beatBoard.lanes[0].id, start: 1, length: 1, comments: [], sceneId: e2.blocks[0].id });
+  const eb = buildOutline(e2, getScenes(e2.blocks)).acts[0].sequences[0].beats[0];
+  eq('empty script, linked heading: page 1 and its scene, not „bez scény“', [eb.page, beatFacts({ ...eb, lane: '' })], [1, 'str. 1 · sc. 1']);
+}
+eq('chunks: at most 15 lines a piece (a list of short lines)', synopsisChunks(Array.from({ length: 40 }, (_, i) => `b${i}`).join('\n')).map((x) => x.split('\n').length), [15, 15, 10]);
+eq('chunks: never inside an emoji', synopsisChunks('😀'.repeat(10), 5).every((x) => !/[\ud800-\udbff]$/.test(x) && !/^[\udc00-\udfff]/.test(x)), true);
 
 // ---- the dialog's remembered choices (survive a restart)
 eq('prefs: nothing stored = defaults', readOutlinePrefs(null), { format: 'pdf', lanes: true, notes: false });

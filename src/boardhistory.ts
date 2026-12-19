@@ -10,7 +10,7 @@
  *
  * Pure logic (no DOM), testable in Node.
  */
-import type { Beat, BeatBoardData, CanvasLink, ChronoEntry, Comment, StoryAct, StoryLane } from './types';
+import type { Beat, BeatBoardData, CanvasLink, ChronoEntry, Comment, SeqEntry, StoryAct, StoryLane } from './types';
 import { hasOwn, safeKey } from './types';
 import { stableStringify } from './cloud/engine';
 
@@ -43,6 +43,10 @@ export function boardEntries(b: BeatBoardData): Entries {
   if (scenes) for (const id of Object.keys(scenes)) if (ids.has(id)) e.set(`scn:${id}`, JSON.stringify(scenes[id]));
   const chrono = b.canvas.chrono;
   if (chrono) for (const id of Object.keys(chrono)) if (ids.has(id)) e.set(`chr:${id}`, stableStringify(chrono[id]));
+  // Sequences (D-142): only of acts that exist (as the shared document has them).
+  const actIds = new Set(b.acts.map((a) => a.id));
+  const seq = b.canvas.seq;
+  if (seq) for (const id of Object.keys(seq)) if (actIds.has(seq[id].a)) e.set(`seq:${id}`, stableStringify(seq[id]));
   return e;
 }
 
@@ -124,11 +128,23 @@ export function applyEntries(b: BeatBoardData, set: Change): void {
       if (b.canvas.chrono && hasOwn(b.canvas.chrono, id)) delete b.canvas.chrono[id];
     } else if (ids.has(id)) (b.canvas.chrono ??= {})[id] = JSON.parse(v) as ChronoEntry;
   }
+  const actIds = new Set(b.acts.map((a) => a.id));
+  for (const [id, v] of get('seq')) {
+    if (!safeKey(id)) continue;
+    if (v === undefined) {
+      // A removal never makes an unknown section known (it would then delete the shared sequences).
+      if (b.canvas.seq && hasOwn(b.canvas.seq, id)) delete b.canvas.seq[id];
+      continue;
+    }
+    const q = JSON.parse(v) as SeqEntry;
+    // Not into an act that is gone meanwhile (a colleague deleted it).
+    if (actIds.has(q.a)) (b.canvas.seq ??= {})[id] = q;
+  }
 }
 
-/** History entries of the canvas (positions, types, links, further scenes, chronology): frozen while it is locked (D-090 (4)). */
+/** History entries of the canvas (positions, types, links, further scenes, chronology, sequences): frozen while it is locked (D-090 (4)). */
 export function canvasKey(k: string): boolean {
-  return /^(pos|type|link|scn|chr):/.test(k);
+  return /^(pos|type|link|scn|chr|seq):/.test(k);
 }
 
 export interface UndoResult {
@@ -288,10 +304,25 @@ export class BoardHistory {
       const sat = [`img:${id}`, `pos:${id}`, `type:${id}`, `scn:${id}`, `chr:${id}`];
       if (cur.get(`com:${id}`) !== comFrom || sat.some((s) => cur.get(s) !== from.get(s))) blocked.add(id);
     }
+    // Likewise an act is removed only when none of its sequences changed since the step (a colleague's
+    // sequence added to it meanwhile would go with it – D-057, D-142).
+    const seqAct = (v: string | undefined) => {
+      try {
+        return v === undefined ? '' : String((JSON.parse(v) as { a?: unknown }).a ?? '');
+      } catch {
+        return '';
+      }
+    };
+    for (const [k, v] of to) {
+      if (!k.startsWith('act:') || v !== undefined || !cur.has(k)) continue;
+      const id = k.slice(4);
+      const keys = new Set([...cur.keys(), ...from.keys()].filter((x) => x.startsWith('seq:')));
+      for (const sk of keys) if ((seqAct(cur.get(sk)) === id || seqAct(from.get(sk)) === id) && cur.get(sk) !== from.get(sk)) blocked.add(`act:${id}`);
+    }
     const owner = (k: string) => (/^(beat|img|pos|type|scn|chr):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
     for (const [k, v] of to) {
       if (k.startsWith('com:')) continue;
-      if (blocked.has(owner(k))) skipped++;
+      if (blocked.has(owner(k)) || blocked.has(k)) skipped++;
       else if (cur.get(k) === from.get(k)) set.set(k, v);
       else skipped++;
     }

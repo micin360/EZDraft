@@ -112,6 +112,14 @@ export function removeAct(b: BeatBoardData, actIndex: number): void {
     else if (beat.start >= r.start) beat.start = r.start;
   }
   b.acts.splice(actIndex, 1);
+  dropSequencesOf(b, [r.act.id]);
+}
+
+/** Sequences of removed acts go with them, in the same step (D-142); an unknown section stays unknown. */
+function dropSequencesOf(b: BeatBoardData, actIds: Iterable<string>): void {
+  const gone = new Set(actIds);
+  const seq = b.canvas.seq;
+  if (seq) for (const id of Object.keys(seq)) if (gone.has(seq[id].a)) delete seq[id];
 }
 
 export function addLane(b: BeatBoardData, name = ''): StoryLane {
@@ -311,6 +319,7 @@ export const STRUCTURE_TEMPLATES: StructureTemplate[] = [
 
 /** Replaces the acts with the template's and adds its beats into a "Struktura" lane (other beats stay). */
 export function applyTemplate(b: BeatBoardData, tpl: StructureTemplate): StoryLane {
+  dropSequencesOf(b, b.acts.map((a) => a.id));
   b.acts = tpl.acts.map(([name, length], i) => ({ id: 'a' + uid(), name, color: ACT_COLORS[i % ACT_COLORS.length], length }));
   const total = totalLength(b);
   let lane = b.lanes.find((l) => l.name === 'Struktura');

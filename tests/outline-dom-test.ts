@@ -51,6 +51,16 @@ eq('an act without beats says so', text(blocks[blocks.length - 1]), 'Akt 3 · 75
 const empty = outlineDocs({ ...o, beatCount: 0, acts: [] })[0].blocks as HTMLElement[];
 eq('an empty board says so', text(empty[0]), 'Beat Board je prázdný.');
 
+// G4: a synopsis of many short lines and a very long title never exceed a page (pieces of at most 15 lines).
+{
+  const list = Array.from({ length: 40 }, (_, i) => `bod ${i}`).join('\n');
+  const long = { ...o, acts: [{ name: 'Akt 1', start: 0, end: 25, sequences: [{ name: null, beats: [{ ...beat('x'.repeat(700), 1), synopsis: list }] }] }] };
+  const bl = outlineDocs(long)[0].blocks as HTMLElement[];
+  const syn = bl.flatMap((b) => [...b.querySelectorAll('.ol-syn')].map(text));
+  eq('long title: cut in the heading, the rest continues below (nothing lost)', [text(bl[0].querySelector('.ol-title')).length <= 300, syn[0].startsWith('…'), (text(bl[0].querySelector('.ol-title')) + syn[0].slice(1).replace(/ /g, '')).replace(/ /g, '').length], [true, true, 700]);
+  eq('many lines: pieces of at most 15 lines, all lines there', [syn.slice(1).every((x) => x.split('\n').length <= 15), syn.slice(1).join('\n')], [true, list]);
+}
+
 // The Beat Board's button (only when the app wires the export) with the shortcut in its tooltip.
 let opened = 0;
 const mk = (withOutline: boolean) => {

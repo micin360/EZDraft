@@ -3,14 +3,15 @@
  * synopses and the script page on which each beat begins – as plain text or as a paginated PDF
  * (printpages.ts, the system print dialog → "Uložit jako PDF").
  *
- * Sequences (named sections of an act) are not in the data model yet: until they are, every act has one
- * section without a heading and its beats sit directly under the act. Nothing in the project is ever
+ * Sequences (named sections of an act, D-142, sequences.ts) give headings inside their act, with their
+ * cards under them; cards outside any sequence sit directly under the act. Nothing in the project is ever
  * changed here.
  */
 import type { Beat, Block, Project } from './types';
 import { laneOf } from './types';
 import { beatsByAct, cardTypeOf, fmtMin } from './story';
 import { scenesOfBeat } from './beatscenes';
+import { groupBySequence, seqRanges } from './sequences';
 import { paginate } from './paginate';
 import type { SceneInfo } from './scenes';
 import type { PageDoc } from './printpages';
@@ -81,15 +82,22 @@ export interface Outline {
 
 /** Characters of a synopsis piece in the PDF (a piece is never split across pages). */
 const CHUNK_MAX = 1200;
+/** Lines of a synopsis piece in the PDF (a list of short lines must fit on a page too). */
+const CHUNK_LINES = 15;
+/** Characters of a beat title in the PDF heading; the rest continues as the first piece below it. */
+const TITLE_MAX = 300;
 
 const clean = (s: string) => s.replace(/\r\n?/g, '\n').trim();
+/** A title on one line (a Fountain title page may have several). */
+const oneLine = (s: string) => clean(s).replace(/\s*\n\s*/g, ' ');
 
 /** The outline of a project (pure). `scenes` must come from the same `blocks`. */
 export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: OutlineOptions = DEFAULT_OUTLINE): Outline {
   const board = p.beatBoard;
   const blocks: Block[] = p.blocks;
   const hasText = blocks.some((b) => b.text.trim());
-  const pag = hasText ? paginate(blocks, p.pageSize) : null;
+  // Always paginated (an empty heading still starts on page 1); the page count says 0 for an empty script.
+  const pag = paginate(blocks, p.pageSize);
   const sceneById = new Map(scenes.map((s) => [s.id, s]));
 
   const item = (beat: Beat): OutlineBeat => {
@@ -100,28 +108,37 @@ export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: Out
       if (s && (!first || s.start < first.start)) first = s;
     }
     const own = clean(beat.text);
-    const synopsis = own || clean((first && blocks[first.start]?.synopsis) || '');
+    // An empty card: the synopsis of its first scene in the script that has one.
+    let fromScene = '';
+    if (!own)
+      for (const s of [...scenesOfBeat(board, beat)].map((id) => sceneById.get(id)).filter((x): x is SceneInfo => !!x).sort((a, b) => a.start - b.start)) {
+        fromScene = clean(blocks[s.start]?.synopsis ?? '');
+        if (fromScene) break;
+      }
+    const synopsis = own || fromScene;
     return {
       id: beat.id,
-      title: clean(beat.title).replace(/\s*\n\s*/g, ' '),
+      title: oneLine(beat.title),
       synopsis,
-      page: first && pag ? (pag.blockPage[first.start] ?? null) : null,
+      page: first ? (pag.blockPage[first.start] ?? null) : null,
       scene: first?.label ?? '',
       lane: opts.lanes ? (laneOf(board.lanes, beat.laneId)?.name ?? '') : '',
     };
   };
 
   let beatCount = 0;
-  const acts: OutlineAct[] = beatsByAct(board, (b) => opts.notes || cardTypeOf(board, b.id) !== 'note').map(({ act, start, end, beats }) => {
+  const ranges = seqRanges(board);
+  const acts: OutlineAct[] = beatsByAct(board, (b) => opts.notes || cardTypeOf(board, b.id) !== 'note').map(({ act, index, start, end, beats }) => {
     beatCount += beats.length;
-    return { name: clean(act.name) || 'Akt', start, end, sequences: beats.length ? [{ name: null, beats: beats.map(item) }] : [] };
+    const sequences = groupBySequence(board, index, beats, ranges).map((g) => ({ name: g.name, beats: g.beats.map(item) }));
+    return { name: clean(act.name) || 'Akt', start, end, sequences };
   });
-  return { title: clean(p.meta.title) || 'Bez názvu', acts, beatCount, pageCount: pag?.pageCount ?? 0 };
+  return { title: oneLine(p.meta.title) || 'Bez názvu', acts, beatCount, pageCount: hasText ? pag.pageCount : 0 };
 }
 
 /** „str. 3 · sc. 2 · A-linka“ (only the parts there are). */
 export function beatFacts(b: OutlineBeat): string {
-  return [b.page !== null ? `str. ${b.page}` : 'bez scény', b.scene ? `sc. ${b.scene}` : '', b.lane].filter(Boolean).join(' · ');
+  return [b.scene ? `str. ${b.page ?? '?'}` : 'bez scény', b.scene ? `sc. ${b.scene}` : '', b.lane].filter(Boolean).join(' · ');
 }
 
 const actSpan = (a: OutlineAct) => `${fmtMin(a.start)}–${fmtMin(a.end)} min`;
@@ -159,18 +176,27 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
   return e;
 }
 
-/** Splits a synopsis into pieces that each fit on a page: paragraphs, long ones at a space. */
-export function synopsisChunks(text: string, max = CHUNK_MAX): string[] {
+/**
+ * Splits a synopsis into pieces that each fit on a page (a piece is never split across pages): paragraphs,
+ * then at most `maxLines` lines and `max` characters a piece – cut at a space, never inside a character.
+ */
+export function synopsisChunks(text: string, max = CHUNK_MAX, maxLines = CHUNK_LINES): string[] {
   const out: string[] = [];
   for (const para of text.split(/\n\s*\n/)) {
-    let rest = para.trim();
-    while (rest.length > max) {
-      const cut = rest.lastIndexOf(' ', max);
-      const at = cut > max / 2 ? cut : max;
-      out.push(rest.slice(0, at).trim());
-      rest = rest.slice(at).trim();
+    const lines = para.trim().split('\n');
+    for (let i = 0; i < lines.length; i += maxLines) {
+      let rest = lines.slice(i, i + maxLines).join('\n').trim();
+      while (rest.length > max) {
+        const cut = rest.lastIndexOf(' ', max);
+        let at = cut > max / 2 ? cut : max;
+        // Never between the two halves of a character outside the BMP (an emoji).
+        const c = rest.charCodeAt(at - 1);
+        if (c >= 0xd800 && c <= 0xdbff) at--;
+        out.push(rest.slice(0, at).trim());
+        rest = rest.slice(at).trim();
+      }
+      if (rest) out.push(rest);
     }
-    if (rest) out.push(rest);
   }
   return out;
 }
@@ -179,11 +205,13 @@ export function synopsisChunks(text: string, max = CHUNK_MAX): string[] {
 function beatEls(b: OutlineBeat, cls: string): HTMLElement[] {
   const el = h('div', cls);
   const row = h('div', 'ol-row');
-  row.append(h('span', 'ol-title', b.title || 'Bez názvu'), h('span', 'ol-page', b.page !== null ? `str. ${b.page}` : '—'));
+  // A very long title: its rest goes on as the first piece below (never cut off by the page).
+  const [title, ...titleRest] = synopsisChunks(b.title, TITLE_MAX, 1);
+  row.append(h('span', 'ol-title', title || 'Bez názvu'), h('span', 'ol-page', b.scene && b.page !== null ? `str. ${b.page}` : '—'));
   el.append(row);
   const meta = [b.scene ? `scéna ${b.scene}` : 'bez scény', b.lane].filter(Boolean).join(' · ');
   el.append(h('div', 'ol-meta', meta));
-  const [syn, ...more] = synopsisChunks(b.synopsis);
+  const [syn, ...more] = [...(titleRest.length ? [`…${titleRest.join(' ')}`] : []), ...synopsisChunks(b.synopsis)];
   if (syn) el.append(h('div', 'ol-syn', syn));
   return [el, ...more.map((t) => {
     const m = h('div', `${cls} ol-cont`);

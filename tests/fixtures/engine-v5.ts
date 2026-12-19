@@ -1,0 +1,984 @@
+// FROZEN copy of src/cloud/engine.ts at 698acd7 (APP_LEVEL 5, before #253 / D-142) = the "old client" in tests.
+// Never update this file: it stands for an app already installed on users' devices.
+/**
+ * Real-time sync engine on top of Yjs (CRDT).
+ *
+ * Document layout:
+ *  - `blocks`: Y.Array of Y.Map { id, type, text: Y.Text, synopsis, color } – the script itself;
+ *    text is merged character by character, so two people can type in the same line.
+ *  - `f`: shared settings (meta, plot lines, page size, note tags, revision list, scene lock flag)
+ *  - `beats`, `acts`, `lanes`, `notes`, `revmarks`, `scenenums`, …: one JSON value per item (last writer wins per item)
+ *
+ *  - images of Bible items and beats may be stored apart from their item (`bimg`, `beatimg`, `img` –
+ *    doclayout.ts, D-084); `read` joins them back, so the project never sees that layout
+ *
+ * The editor DOM stays the source of truth locally. A "shadow" copy remembers what was last
+ * synchronised, so a local push only sends what the writer actually changed and never reverts
+ * a collaborator's edit that has not been shown yet.
+ */
+import * as Y from 'yjs';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, StripItem } from './types-v5';
+import { textDiff } from '../../src/revisions';
+import { withWriteLevel, writeLevelOf } from './caps-v5';
+import {
+  DEFAULT_IMAGE_MODE,
+  IMG_MAP,
+  imageAddress,
+  imagesByAddress,
+  isAddress,
+  isImageData,
+  REF_COLLECTIONS,
+  refCollection,
+  refList,
+  rotateAddresses,
+  validImage,
+  type ImageMode,
+  GONE_MAP,
+  IMG_GRACE_MS,
+  LAYOUT_MAP,
+  MAX_JOIN_BYTES,
+  reinsert,
+} from '../../src/cloud/doclayout';
+
+export const LOCAL_ORIGIN = { local: true };
+export const REMOTE_ORIGIN = { remote: true };
+
+/**
+ * Merge conflicts (D-037): the record (`conflicts/<id>`) and its state as marks that are only ever
+ * added – `cres/<id>` resolved, `cgone/<id>` deleted. Concurrent writes can't move a state back, and
+ * a missing record never deletes anything (they are never in a push's deletions).
+ */
+export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
+const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', ...CONFLICT_COLLECTIONS] as const;
+
+function blockToMap(b: Block): Y.Map<unknown> {
+  const m = new Y.Map<unknown>();
+  m.set('id', b.id);
+  m.set('type', b.type);
+  m.set('text', new Y.Text(b.text));
+  if (b.synopsis) m.set('synopsis', b.synopsis);
+  if (b.color) m.set('color', b.color);
+  return m;
+}
+
+/** Id of an element of the script array; '' for anything that isn't a proper element (written by a faulty client). */
+function blockId(m: unknown): string {
+  if (!(m instanceof Y.Map)) return '';
+  const id = m.get('id');
+  return typeof id === 'string' ? id : '';
+}
+
+function mapToBlock(m: Y.Map<unknown>): Block {
+  const t = m.get('type') as ElementType;
+  const text = m.get('text');
+  const b: Block = {
+    id: blockId(m),
+    type: ELEMENT_ORDER.includes(t) ? t : 'action',
+    text: text instanceof Y.Text ? text.toString() : typeof text === 'string' ? text : '',
+  };
+  const syn = m.get('synopsis');
+  const col = m.get('color');
+  if (typeof syn === 'string' && syn) b.synopsis = syn;
+  if (typeof col === 'string' && col) b.color = col;
+  return b;
+}
+
+/**
+ * JSON with sorted object keys: the same data always gives the same string on every client,
+ * otherwise peers would keep "correcting" each other with identical content.
+ */
+export function stableStringify(v: unknown): string {
+  return JSON.stringify(v, (_k, val: unknown) =>
+    val && typeof val === 'object' && !Array.isArray(val)
+      ? Object.fromEntries(
+          Object.keys(val as Record<string, unknown>)
+            .sort()
+            .filter((k) => (val as Record<string, unknown>)[k] !== undefined)
+            .map((k) => [k, (val as Record<string, unknown>)[k]]),
+        )
+      : val,
+  );
+}
+
+/** Flattens the non-script project data into "collection/key" -> JSON entries. */
+export function projectEntries(p: Project): Map<string, string> {
+  const e = new Map<string, string>();
+  const s = stableStringify;
+  const { marks, ...revRest } = p.revisions;
+  e.set('f/meta', s(p.meta));
+  // The old list of plot lines: derived from the lines (D-132), for older apps (read-only for them).
+  e.set('f/plotLines', s(plotMirror(p.beatBoard.lanes)));
+  e.set('f/pageSize', s(p.pageSize));
+  e.set('f/noteTags', s(p.noteTags));
+  e.set('f/rev', s(revRest));
+  e.set('f/lock', s(p.sceneLock.locked));
+  // Beat Board: every beat, act and lane is its own item (beats are positioned by start / lane).
+  for (const b of p.beatBoard.beats) e.set(`beats/${b.id}`, s(b));
+  p.beatBoard.acts.forEach((a, i) => e.set(`acts/${a.id}`, s({ ...a, o: i })));
+  // A line's aliases (D-132) apart from the line: an older app rewriting the line (it drops fields it
+  // doesn't know) never takes them away. Only for lines that exist – deleting a line deletes them too.
+  p.beatBoard.lanes.forEach(({ aka, ...l }, i) => {
+    e.set(`lanes/${l.id}`, s({ ...l, o: i }));
+    if (aka?.length) e.set(`laka/${l.id}`, s({ a: aka }));
+  });
+  // Canvas: position and card type of a beat are separate items (moving a card, editing its text and
+  // changing its type never overwrite each other). Only for beats that exist, so deleting a beat
+  // deletes them too, in the same transaction. The default type is never stored.
+  const ids = new Set(p.beatBoard.beats.map((b) => b.id));
+  const { pos, type } = p.beatBoard.canvas ?? {};
+  if (pos) for (const [id, v] of Object.entries(pos)) if (ids.has(id)) e.set(`bpos/${id}`, s({ x: v.x, y: v.y }));
+  if (type) for (const [id, t] of Object.entries(type)) if (ids.has(id) && t !== DEFAULT_CARD_TYPE) e.set(`btype/${id}`, s({ t }));
+  // Causal links (D-111): only links whose cards exist – deleting a card deletes its links.
+  const links = p.beatBoard.canvas?.links;
+  if (links) for (const [id, l] of Object.entries(links)) if (ids.has(l.f) && (l.t === undefined || ids.has(l.t))) e.set(`bedge/${id}`, s(l));
+  // Further scenes of a card (D-112): apart from the beat; only for cards that exist.
+  const more = p.beatBoard.canvas?.scenes;
+  if (more) for (const [id, list] of Object.entries(more)) if (ids.has(id) && list.length) e.set(`bscn/${id}`, s({ s: list }));
+  // Chronology of the story (D-119): a card's order key and label, apart from the beat; only for cards that exist.
+  const chrono = p.beatBoard.canvas?.chrono;
+  if (chrono) for (const [id, c] of Object.entries(chrono)) if (ids.has(id)) e.set(`bchr/${id}`, s(c.l ? { o: c.o, l: c.l } : { o: c.o }));
+  for (const n of p.notes) e.set(`notes/${n.id}`, s(n));
+  for (const [id, m] of Object.entries(marks)) e.set(`revmarks/${id}`, s(m));
+  for (const [id, n] of Object.entries(p.sceneLock.numbers)) e.set(`scenenums/${id}`, s(n));
+  p.bible.entities.forEach((x, i) => e.set(`bible/${x.id}`, s({ ...x, o: i })));
+  for (const l of p.bible.links) e.set(`blinks/${l.id}`, s(l));
+  e.set('f/budgetCur', s(p.budget.currency));
+  p.budget.items.forEach((x, i) => e.set(`budget/${x.id}`, s({ ...x, o: i })));
+  // Schedule: days and strips are separate items (strip = its day + position), so two people
+  // moving different strips at the same time never overwrite each other.
+  p.schedule.days.forEach((d, i) => {
+    e.set(`sdays/${d.id}`, s({ id: d.id, date: d.date, title: d.title, callTime: d.callTime, notes: d.notes, o: i }));
+    d.items.forEach((it, j) => {
+      const { rank, ...rest } = it;
+      e.set(`strips/${it.id}`, s({ ...rest, day: d.id, o: rank ?? j + 1 }));
+    });
+  });
+  for (const c of p.mergeConflicts ?? []) {
+    if (c.state === 'gone') {
+      e.set(`cgone/${c.id}`, s({}));
+      // The chosen version of a deleted record (D-065) – in its resolved mark (marks only added).
+      if (c.res?.chosen) e.set(`cres/${c.id}`, s({ chosen: c.res.chosen }));
+      continue;
+    }
+    const { id: _id, state, res, ...content } = c;
+    e.set(`conflicts/${c.id}`, s(content));
+    if (state === 'resolved') e.set(`cres/${c.id}`, s(res ?? {}));
+  }
+  return e;
+}
+
+type DayEntry = { id: string; date: string; title: string; callTime?: string; notes?: string; o?: number };
+
+function readSchedule(days: DayEntry[], strips: (StripItem & { day: string; o?: number })[]): ShootingSchedule {
+  const byOrder = (a: { o?: number; id: string }, b: { o?: number; id: string }) => (a.o ?? 0) - (b.o ?? 0) || (a.id < b.id ? -1 : 1);
+  const seen = new Set<string>();
+  return {
+    days: days.sort(byOrder).map((d) => ({
+      id: d.id,
+      date: d.date ?? '',
+      title: d.title ?? '',
+      callTime: d.callTime ?? '',
+      notes: d.notes ?? '',
+      items: strips
+        .filter((x) => x.day === d.id)
+        .sort(byOrder)
+        .map(({ day: _d, o, ...it }) => ({ ...it, rank: o }) as StripItem)
+        // the same scene moved into two days by two people at once: keep it once
+        .filter((it) => !it.sceneId || (!seen.has(it.sceneId) && !!seen.add(it.sceneId))),
+    })),
+  };
+}
+
+/**
+ * Reading the shared document failed for a reason other than a broken entry (those are skipped).
+ * Thrown instead of being swallowed; the engine keeps its previous synchronised state, so the next
+ * read / push works from consistent data.
+ */
+export class SyncReadError extends Error {
+  constructor(cause: unknown) {
+    super(`Synchronizovaná data se nepodařilo načíst: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = 'SyncReadError';
+    (this as { cause?: unknown }).cause = cause;
+  }
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+function splitKey(k: string): [string, string] {
+  const i = k.indexOf('/');
+  return [k.slice(0, i), k.slice(i + 1)];
+}
+
+/** What a read learned about the split images (committed with the read). */
+interface ImageState {
+  /** Item key ('bible/<id>', 'beats/<id>') -> its references as the document has them. */
+  refs: Map<string, string[]>;
+  /** References that could not be resolved (no valid image, not in the local project), with their position. */
+  unresolved: Map<string, { pos: number; h: string }[]>;
+  /** Images the document lacks (or has damaged), taken from the local project – written back by the next push. */
+  repairs: Map<string, string>;
+  /** Seen unused at this read (phase 2 removes them when still unused at its write). */
+  orphanImgs: Set<string>;
+  orphanRefs: Set<string>;
+}
+const noImages = (): ImageState => ({ refs: new Map(), unresolved: new Map(), repairs: new Map(), orphanImgs: new Set(), orphanRefs: new Set() });
+
+/**
+ * The lowest app level that may write a shared document (#140: `f/rw`, a JSON integer 1…1000; missing = 1,
+ * anything else = RW_UNREADABLE – a newer app's).
+ */
+/** An element's type, synopsis and colour as one value (#140). */
+const metaOf = (b: Block) => `${b.type}\u0000${b.synopsis ?? ''}\u0000${b.color ?? ''}`;
+
+export function docWriteLevel(doc: Y.Doc): number {
+  const f = doc.getMap<unknown>('f');
+  if (!f.has('rw')) return 1;
+  const v = f.get('rw');
+  // Not the JSON text this app writes (a faulty client): as damaged – read() sees it the same (G4).
+  if (typeof v !== 'string') return RW_UNREADABLE;
+  try {
+    return levelValue(JSON.parse(v));
+  } catch {
+    return RW_UNREADABLE; // damaged
+  }
+}
+
+/** A parsed `f/rw` as a write level (see docWriteLevel). */
+const levelValue = (n: unknown): number => (typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 1000 ? n : RW_UNREADABLE);
+
+export class SyncEngine {
+  readonly doc = new Y.Doc();
+  private img: ImageState = noImages();
+  /** Validated images by address; an image is checked again only when its stored string changed. */
+  private checked = new Map<string, string>();
+  /** Addresses this engine already wrote back once (repairs are not repeated). */
+  private repaired = new Set<string>();
+  /** Time for the image cleanup's grace period (tests set it). */
+  clock: () => number = () => Date.now();
+
+  /** `mode`: how images are written (doclayout.ts) – merges always inline. */
+  constructor(readonly mode: ImageMode = DEFAULT_IMAGE_MODE) {}
+  private shadowText = new Map<string, string>();
+  /** Type, synopsis and colour of each element as last read or pushed (#140: `differsFromRead`). */
+  private shadowMeta = new Map<string, string>();
+  /**
+   * Nothing is written here any more (#140: a newer app writes the document): reading doesn't remove
+   * duplicated elements either – that would be a write of this session.
+   */
+  noWrites = false;
+  private shadowOrder = '';
+  private shadowIds = new Set<string>();
+  private shadowKV = new Map<string, string>();
+  /** Parsed entries by key; an entry is parsed again only when its JSON text changed. */
+  private parsed = new Map<string, { raw: string; value: unknown }>();
+  /**
+   * D-132: a document below one list of lines – the entries only the join (as read here) differs in from
+   * it. They are written (with `f/rw` 5) only along with the first real edit of this session.
+   */
+  private joinOnly = new Map<string, string>();
+  /** Whether the user's script edits were written in this session (pushBlocks). */
+  private edited = false;
+
+  get blocks(): Y.Array<Y.Map<unknown>> {
+    return this.doc.getArray<Y.Map<unknown>>('blocks');
+  }
+
+  private map(name: string): Y.Map<string> {
+    return this.doc.getMap<string>(name);
+  }
+
+  /** Fills an empty document from a local project (creating a cloud project / hosting a session). */
+  seed(p: Project) {
+    this.doc.transact(() => {
+      this.raiseWriteLevel(p); // #140: the level of the project shared
+      this.blocks.push(p.blocks.map(blockToMap));
+      for (const [k, v] of projectEntries(p)) {
+        const [col, key] = splitKey(k);
+        if ((col === 'bible' || col === 'beats') && this.writeSplit(col, key, v)) continue;
+        this.map(col).set(key, v);
+      }
+    }, LOCAL_ORIGIN);
+    this.read(p);
+  }
+
+  isEmpty(): boolean {
+    return this.blocks.length === 0;
+  }
+
+  /**
+   * Parses the JSON of every entry. Unchanged entries come from the cache (big entries such as
+   * Bible images are not parsed again on every remote update); changed ones are parsed again and
+   * removed keys leave the cache. An entry whose JSON is broken is left out (`undefined`).
+   */
+  private parseEntries(kv: Map<string, string>): Map<string, unknown> {
+    const out = new Map<string, unknown>();
+    for (const [k, raw] of kv) {
+      const hit = this.parsed.get(k);
+      if (hit && hit.raw === raw) {
+        out.set(k, hit.value);
+        continue;
+      }
+      try {
+        const value: unknown = JSON.parse(raw);
+        this.parsed.set(k, { raw, value });
+        out.set(k, value);
+      } catch {
+        // A single broken entry (e.g. written by a faulty or malicious client) is skipped.
+        this.parsed.delete(k);
+      }
+    }
+    for (const k of [...this.parsed.keys()]) if (!kv.has(k)) this.parsed.delete(k);
+    return out;
+  }
+
+  /**
+   * Builds the project from the shared document, validates it like a project file
+   * (`normalizeProject`) and marks it as synchronised.
+   *
+   * Collaborators' data is never trusted: broken JSON entries are skipped, the id of every item is
+   * the key it is stored under, and everything goes through the same validation as a file from disk.
+   * Validation only affects the local copy – it never rewrites or deletes entries in the shared
+   * document (see `shadowKV` below). Unexpected errors throw `SyncReadError` and leave the previous
+   * synchronised state untouched.
+   */
+  read(base: Project, commit = true): Project {
+    // A peek (commit false) changes nothing: no dedupe, the synchronised state stays as it was.
+    if (commit && !this.noWrites) this.dedupe();
+    // Elements without an id are left out (an id made up here would differ on every device).
+    // Duplicates left in the document (read-only, nothing removed there, #140): only the first is shown.
+    const seenIds = new Set<string>();
+    const blocks = this.blocks
+      .toArray()
+      .filter((m) => {
+        const id = blockId(m);
+        if (!id || seenIds.has(id)) return false;
+        seenIds.add(id);
+        return true;
+      })
+      .map(mapToBlock);
+
+    const kv = new Map<string, string>();
+    const f = this.map('f');
+    for (const [k, v] of f.entries()) if (typeof v === 'string') kv.set(`f/${k}`, v);
+    for (const col of [...COLLECTIONS, ...REF_COLLECTIONS]) for (const [k, v] of this.map(col).entries()) if (typeof v === 'string') kv.set(`${col}/${k}`, v);
+
+    let result: Project;
+    let hasActsOrLanes: boolean;
+    let values: Map<string, unknown>;
+    let images: ImageState;
+    let entries = new Map<string, string>();
+    let level = 1;
+    try {
+      values = this.parseEntries(kv);
+      images = this.joinImages(kv, values, base);
+      const get = (k: string, d: unknown): unknown => (values.has(k) ? values.get(k) : d);
+      /** Items of a collection; the id is always the key the item is stored under. */
+      const items = <T>(col: string): T[] => {
+        const out: T[] = [];
+        for (const [k, v] of values) if (k.startsWith(col + '/') && isObj(v)) out.push({ ...v, id: k.slice(col.length + 1) } as T);
+        return out;
+      };
+      const ord = (x: { o?: unknown }) => (typeof x.o === 'number' && Number.isFinite(x.o) ? x.o : 0);
+      const ordered = <T extends { id: string; o?: unknown }>(col: string) =>
+        items<T>(col)
+          .sort((a, b) => ord(a) - ord(b) || (a.id < b.id ? -1 : 1))
+          .map(({ o: _o, ...x }) => x);
+      const acts = ordered<Project['beatBoard']['acts'][number] & { o?: unknown }>('acts');
+      const aliases = new Map(items<{ id: string; a?: unknown }>('laka').map((x) => [x.id, x.a]));
+      const lanes = ordered<Project['beatBoard']['lanes'][number] & { o?: unknown }>('lanes').map((l) =>
+        aliases.has(l.id) ? { ...l, aka: aliases.get(l.id) as string[] } : l,
+      );
+      hasActsOrLanes = acts.length > 0 || lanes.length > 0;
+      const beats = items<Project['beatBoard']['beats'][number]>('beats').sort(
+        (a, b) => (typeof a.start === 'number' ? a.start : 0) - (typeof b.start === 'number' ? b.start : 0) || (a.id < b.id ? -1 : 1),
+      );
+      const marks: Record<string, unknown> = {};
+      const numbers: Record<string, unknown> = {};
+      for (const [k, v] of values) {
+        if (k.startsWith('revmarks/')) marks[k.slice(9)] = v;
+        else if (k.startsWith('scenenums/')) numbers[k.slice(10)] = v;
+      }
+      const rev = get('f/rev', null);
+      const days = items<DayEntry>('sdays');
+      // Conflicts: a record, plus marks of its later states (the latest mark wins).
+      const cids = new Set<string>();
+      // A record counts when it can be read; a state mark by being there at all.
+      for (const k of values.keys()) if (k.startsWith('conflicts/')) cids.add(k.slice(10));
+      for (const k of kv.keys()) for (const col of ['cres', 'cgone']) if (k.startsWith(col + '/')) cids.add(k.slice(col.length + 1));
+      const mergeConflicts = [...cids].map((id) => {
+        const rec = values.get(`conflicts/${id}`);
+        const res = values.get(`cres/${id}`);
+        // A mark counts by being there (even if its value can't be read).
+        const state = kv.has(`cgone/${id}`) ? 'gone' : kv.has(`cres/${id}`) ? 'resolved' : 'open';
+        return { ...(isObj(rec) ? rec : {}), id, state, ...(state !== 'open' && isObj(res) ? { res } : {}) };
+      });
+      const strips = items<StripItem & { day: string; o?: number }>('strips').filter((s) => typeof s.day === 'string');
+
+      // Raw project in the same shape as a project file -> the same validation as a file from disk.
+      // The document's write level (#140), from the entries already parsed (missing = 1, unreadable = newer).
+      level = !f.has('rw') ? 1 : values.has('f/rw') ? levelValue(values.get('f/rw')) : RW_UNREADABLE;
+      // One list of lines (D-132): joined the same way on every client – how only by the document's level.
+      const linesMigrated = level >= LINES_LEVEL;
+      result = normalizeProject({
+        format: 'aidraft',
+        version: 1,
+        blocks: blocks.length ? blocks : base.blocks,
+        meta: get('f/meta', base.meta),
+        // Never the local project's (G4): the join must come out the same on every client – none = the defaults.
+        plotLines: get('f/plotLines', []),
+        pageSize: get('f/pageSize', base.pageSize),
+        noteTags: get('f/noteTags', base.noteTags),
+        notes: items('notes'),
+        // Old documents (freeform canvas, no acts / lanes) are converted the same way on every client.
+        beatBoard: {
+          acts: acts.length ? acts : undefined,
+          lanes: lanes.length ? lanes : undefined,
+          beats,
+          // Always known here (objects, possibly empty): the document is the shared truth.
+          canvas: {
+            pos: Object.fromEntries(items<{ id: string }>('bpos').map(({ id, ...v }) => [id, v])),
+            type: Object.fromEntries(items<{ id: string; t?: unknown }>('btype').map((x) => [x.id, x.t])),
+            links: Object.fromEntries(items<{ id: string }>('bedge').map(({ id, ...v }) => [id, v])),
+            scenes: Object.fromEntries(items<{ id: string; s?: unknown }>('bscn').map((x) => [x.id, x.s])),
+            chrono: Object.fromEntries(items<{ id: string }>('bchr').map(({ id, ...v }) => [id, v])),
+          },
+          view: base.beatBoard.view,
+        },
+        revisions: { ...(isObj(rev) ? rev : {}), marks },
+        sceneLock: { locked: get('f/lock', false) === true, numbers },
+        bible: {
+          entities: ordered('bible'),
+          links: items('blinks'),
+        },
+        budget: { currency: get('f/budgetCur', base.budget.currency), items: ordered('budget') },
+        schedule: readSchedule(
+          days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
+          strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
+        ),
+        mergeConflicts,
+        // Local, never synchronised: where the project lives and its revision stamp – raised to the
+        // document's write level (#140), so a file saved from it keeps it.
+        share: base.share,
+        rev: withWriteLevel(base.rev, level),
+      }, { linesMigrated });
+      // Inside the try: a project too large to serialise is a read error, never an uncaught one (G4 Z1).
+      if (commit) entries = projectEntries(result);
+    } catch (e) {
+      throw new SyncReadError(e);
+    }
+
+    if (!commit) return result;
+    // Commit the synchronised state only after everything above succeeded.
+    this.img = images;
+    rotateAddresses();
+    this.shadowText = new Map(blocks.map((b) => [b.id, b.text]));
+    this.shadowMeta = new Map(blocks.map((b) => [b.id, metaOf(b)]));
+    this.shadowIds = new Set(blocks.map((b) => b.id));
+    this.shadowOrder = blocks.map((b) => b.id).join('\n');
+    // Shadow = the VALIDATED value of every entry the document has. pushData writes only what the
+    // local user changed compared to it, so validation never rewrites a collaborator's entry and an
+    // entry that was left out (broken / invalid) is neither rewritten nor deleted. Entries missing
+    // in the document are not in the shadow and get written, as before.
+    const shadow = new Map<string, string>();
+    for (const [k, v] of entries) if (kv.has(k)) shadow.set(k, v);
+    // Exception: an old document (freeform Beat Board, no acts / lanes yet) is upgraded on purpose,
+    // identically on every client: its old beats keep their old value in the shadow, so the converted
+    // beats are written, and act banners (now acts, no longer beats) are removed. Only entries that
+    // really are old-format beats – a broken entry is still neither rewritten nor deleted.
+    if (!hasActsOrLanes) {
+      for (const [k, v] of values) if (k.startsWith('beats/') && isObj(v) && 'kind' in v) shadow.set(k, kv.get(k)!);
+    }
+    this.shadowKV = shadow;
+    this.joinOnly = new Map(level < LINES_LEVEL ? [...entries].filter(([k, v]) => shadow.get(k) !== v) : []);
+    return result;
+  }
+
+  /** The shared content now, without any effect (the next push still sees the last read state). */
+  peek(base: Project): Project {
+    return this.read(base, false);
+  }
+
+  /**
+   * The lowest app level that may write this shared project (#140, `f/rw`, as `rev.rw` of a file): 1 when
+   * missing, RW_UNREADABLE when damaged (as if newer – never taken for "anyone may write").
+   */
+  writeLevel(): number {
+    return docWriteLevel(this.doc);
+  }
+
+  /** Whether `p` has something the last read shared state doesn't (#140: edits not sent yet). */
+  differsFromRead(p: Project): boolean {
+    if (p.blocks.map((b) => b.id).join('\n') !== this.shadowOrder) return true;
+    if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text || this.shadowMeta.get(b.id) !== metaOf(b))) return true;
+    const cur = projectEntries(p);
+    for (const [k, v] of cur) if (this.shadowKV.get(k) !== v) return true;
+    for (const k of this.shadowKV.keys()) if (!cur.has(k)) return true;
+    return false;
+  }
+
+  /**
+   * Raises `f/rw` to the project's write level (#140), at least that of one list of lines (D-132 – what
+   * this app writes is one list): only from 2 up, never lowered or deleted.
+   */
+  private raiseWriteLevel(p: Project) {
+    const rw = Math.max(writeLevelOf(p), LINES_LEVEL);
+    if (rw >= 2 && rw < RW_UNREADABLE && rw > this.writeLevel()) this.map('f').set('rw', JSON.stringify(rw));
+  }
+
+  /**
+   * Two documents seeded independently with the same content (e.g. two windows hosting the same
+   * room) merge into duplicated elements. Keep the first occurrence of every element id.
+   */
+  private dedupe() {
+    const arr = this.blocks;
+    const seen = new Set<string>();
+    const dup: number[] = [];
+    arr.toArray().forEach((m, i) => {
+      const id = blockId(m);
+      if (!id) return; // not a proper element: left alone (read() ignores it)
+      if (seen.has(id)) dup.push(i);
+      else seen.add(id);
+    });
+    if (!dup.length) return;
+    this.doc.transact(() => {
+      for (const i of dup.reverse()) arr.delete(i, 1);
+    }, LOCAL_ORIGIN);
+  }
+
+  /** Whether `cur` changes something beyond the join of lines not written yet (D-132). */
+  private userChanged(cur: Map<string, string>): boolean {
+    for (const [k, v] of cur) if (this.shadowKV.get(k) !== v && this.joinOnly.get(k) !== v) return true;
+    for (const k of this.shadowKV.keys()) if (!cur.has(k)) return true;
+    return false;
+  }
+
+  /** Pushes local script edits (call synchronously on every editor change). */
+  pushBlocks(dom: Block[]) {
+    const arr = this.blocks;
+    this.doc.transact((tr) => {
+      const order = dom.map((b) => b.id).join('\n');
+      if (order !== this.shadowOrder) this.pushStructure(dom);
+      const byId = new Map<string, Y.Map<unknown>>();
+      for (const m of arr.toArray()) {
+        const id = blockId(m);
+        if (id) byId.set(id, m as Y.Map<unknown>);
+      }
+      for (const b of dom) {
+        const m = byId.get(b.id);
+        if (!m) continue;
+        // Only what the user changed since the last sync (#249): a collaborator's type / synopsis / colour
+        // not shown here yet is never written back (as the text, `applyLocalEdit`).
+        const was = this.shadowMeta.get(b.id)?.split('\u0000');
+        const mine = (i: number, v: string, cur: unknown) => (was ? was[i] !== v : true) && (cur ?? '') !== v;
+        if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
+        if (mine(1, b.synopsis ?? '', m.get('synopsis'))) b.synopsis ? m.set('synopsis', b.synopsis) : m.delete('synopsis');
+        if (mine(2, b.color ?? '', m.get('color'))) b.color ? m.set('color', b.color) : m.delete('color');
+        this.shadowMeta.set(b.id, metaOf(b));
+        const shadow = this.shadowText.get(b.id);
+        if (shadow === undefined || shadow === b.text) continue;
+        this.edited = true;
+        const yt = m.get('text');
+        if (yt instanceof Y.Text) {
+          applyLocalEdit(yt, shadow, b.text);
+          this.shadowText.set(b.id, yt.toString());
+        } else {
+          // The element's text was not a shared text (faulty client): the local edit replaces it.
+          m.set('text', new Y.Text(b.text));
+          this.shadowText.set(b.id, b.text);
+        }
+      }
+      if (tr.changed.size) this.edited = true; // structure, type, synopsis or colour (D-132)
+    }, LOCAL_ORIGIN);
+  }
+
+  private pushStructure(dom: Block[]) {
+    const arr = this.blocks;
+    const domIds = new Set(dom.map((b) => b.id));
+    // 1. elements deleted locally (known before, gone now)
+    for (let i = arr.length - 1; i >= 0; i--) {
+      const id = blockId(arr.get(i));
+      if (id && !domIds.has(id) && this.shadowIds.has(id)) arr.delete(i, 1);
+    }
+    // 2. new local elements are inserted after their predecessor; moved ones are re-inserted
+    const indexOf = (id: string) => {
+      for (let i = 0; i < arr.length; i++) if (blockId(arr.get(i)) === id) return i;
+      return -1;
+    };
+    let prev = -1;
+    for (const b of dom) {
+      let idx = indexOf(b.id);
+      // Sent before and gone from the document: a collaborator deleted it (not shown here yet) – never
+      // brought back (#249). An element this user brings back (Zpět) was deleted by them: not in the shadow.
+      if (idx === -1 && this.shadowIds.has(b.id)) continue;
+      if (idx === -1) {
+        arr.insert(prev + 1, [blockToMap(b)]);
+        idx = prev + 1;
+        this.shadowText.set(b.id, b.text);
+      } else if (idx <= prev) {
+        const cur = mapToBlock(arr.get(idx));
+        arr.delete(idx, 1);
+        prev--;
+        // As the document has it (a collaborator's type not shown here yet stays, #249); a change of one's own
+        // is written by pushBlocks after this.
+        arr.insert(prev + 1, [blockToMap(cur)]);
+        idx = prev + 1;
+      }
+      prev = idx;
+    }
+    this.shadowIds = new Set(dom.map((b) => b.id));
+    this.shadowOrder = dom.map((b) => b.id).join('\n');
+  }
+
+  /**
+   * Pushes local changes of everything except the script text (board, notes, revisions …).
+   * `keepCanvas`: canvas collections whose local section is known but may be incomplete – the owner's
+   * file was loaded without the canvas (saved by an older app version) and cards were moved / typed
+   * before the shared document was shown (D-060 (1)). Like an unknown section: written, nothing deleted.
+   */
+  pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
+    const cur = projectEntries(p);
+    // D-132: merely having a document of an older app open (remote updates, leaving) never joins its
+    // lines – that would make it read-only for the older app. The join goes with the first real edit.
+    if (this.writeLevel() < LINES_LEVEL && !this.edited && !this.userChanged(cur)) return;
+    // A canvas section that is unknown (project last saved by an app version without the canvas,
+    // e.g. in a merge or a file replayed by the owner) deletes nothing: its absence is not a deletion.
+    const canvas = p.beatBoard.canvas;
+    const keep = new Set<string>(keepCanvas);
+    if (!canvas?.pos) keep.add('bpos');
+    if (!canvas?.type) keep.add('btype');
+    if (!canvas?.links) keep.add('bedge');
+    if (!canvas?.scenes) keep.add('bscn');
+    if (!canvas?.chrono) keep.add('bchr');
+    // Conflict records are never deleted because one is missing (an older file, an offline device).
+    for (const col of CONFLICT_COLLECTIONS) keep.add(col);
+    // A beat this push deletes takes its canvas records along – also from an unknown / protected
+    // section: a missing beat is a deletion, not an unknown (#31). Only records this window has seen
+    // (the shadow); a colleague's concurrent write stays.
+    const goneBeats = new Set<string>();
+    if (keep.has('bpos') || keep.has('btype') || keep.has('bedge') || keep.has('bscn') || keep.has('bchr')) {
+      for (const k of this.shadowKV.keys()) if (k.startsWith('beats/') && !cur.has(k)) goneBeats.add(k.slice(6));
+    }
+    /** Links (as seen by this window) of a deleted beat – they go with it, also from a protected section. */
+    const goneLinks = new Set<string>();
+    if (keep.has('bedge') && goneBeats.size) {
+      for (const [k, v] of this.shadowKV) {
+        if (!k.startsWith('bedge/')) continue;
+        try {
+          const l = JSON.parse(v) as { f?: unknown; t?: unknown };
+          if (goneBeats.has(l.f as string) || goneBeats.has(l.t as string)) goneLinks.add(k.slice(6));
+        } catch {
+          /* unreadable: kept */
+        }
+      }
+    }
+    /** Addresses an item stopped referencing in this push (candidates of phase 2's cleanup). */
+    const dropped = new Set<string>();
+    this.doc.transact((tr) => {
+      // In the local transaction: sent like any other edit (#140).
+      this.raiseWriteLevel(p);
+      for (const [k, v] of cur) {
+        if (this.shadowKV.get(k) === v) continue;
+        const [col, key] = splitKey(k);
+        // A record already deleted in the document (an older list sent again) isn't written back.
+        if (col === 'conflicts' && this.map('cgone').has(key)) continue;
+        // … nor its resolved mark replaced; written only as a trace's (the chosen version – no name / time).
+        if (col === 'cres' && this.map('cgone').has(key)) {
+          if (this.map('cres').has(key)) continue;
+          let chosen: unknown;
+          try {
+            chosen = (JSON.parse(v) as { chosen?: unknown }).chosen;
+          } catch {
+            /* unreadable */
+          }
+          if (typeof chosen !== 'string') continue;
+          const trace = JSON.stringify({ chosen });
+          this.map(col).set(key, trace);
+          this.shadowKV.set(k, trace);
+          continue;
+        }
+        if ((col === 'bible' || col === 'beats') && this.writeSplit(col, key, v, dropped)) {
+          this.shadowKV.set(k, v);
+          continue;
+        }
+        this.map(col).set(key, v);
+        this.shadowKV.set(k, v);
+      }
+      for (const k of [...this.shadowKV.keys()]) {
+        if (cur.has(k)) continue;
+        const [col, key] = splitKey(k);
+        if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr') && goneBeats.has(key)) && !(col === 'bedge' && goneLinks.has(key))) continue;
+        this.map(col).delete(key);
+        this.shadowKV.delete(k);
+        // A split item goes with its references (its images: phase 2's cleanup below).
+        if (col === 'bible' || col === 'beats') {
+          this.map(refCollection(col)).delete(key);
+          for (const h of this.img.refs.get(k) ?? []) dropped.add(h);
+          this.img.refs.delete(k);
+          this.img.unresolved.delete(k);
+        }
+      }
+      this.repairImages(p);
+      if (this.converting) this.cleanImages(p, dropped);
+      // A deleted conflict's record is dropped on purpose (its `cgone` mark stays and wins).
+      for (const c of p.mergeConflicts ?? []) {
+        if (c.state !== 'gone' || !this.map('conflicts').has(c.id)) continue;
+        this.map('conflicts').delete(c.id);
+        this.shadowKV.delete(`conflicts/${c.id}`);
+      }
+      // The owner's first real write says its version reads the split layout (never a write of its own:
+      // opening a project writes nothing). Conversion starts with the next push.
+      if (this.owner && !this.converting && tr.changed.size) this.doc.getMap<unknown>(LAYOUT_MAP).set('img', 1);
+    }, LOCAL_ORIGIN);
+  }
+
+  // ------------------------------------------------------------------ images (D-084)
+
+  /** Phase 2 converts items only once the owner's version reads the split layout (D-084). */
+  private get converting(): boolean {
+    return this.mode === 'split' && this.doc.getMap<unknown>(LAYOUT_MAP).get('img') === 1;
+  }
+
+  /** The owner's session (a version that reads the split layout): its first write lets phase 2 convert. */
+  ownerReady() {
+    if (this.mode === 'split') this.owner = true;
+  }
+  private owner = false;
+
+  /** Images the last read took from the local project: the next push writes them back. */
+  hasRepairs(): boolean {
+    return this.img.repairs.size > 0;
+  }
+
+  /** The valid image stored under `h` (its content gives `h`), or undefined. */
+  private image(h: string): string | undefined {
+    const raw = this.doc.getMap<unknown>(IMG_MAP).get(h);
+    if (typeof raw !== 'string') return undefined;
+    if (this.checked.get(h) === raw) return raw;
+    if (!validImage(h, raw)) return undefined;
+    this.checked.set(h, raw);
+    return raw;
+  }
+
+  /**
+   * Joins split images back into their items (in `values`, never in the parse cache): Bible images in
+   * the order of `bimg`, then images still inside the item that no reference has (added by an earlier
+   * version); a beat's image inside its item wins (an earlier version set it last), else `beatimg`. A
+   * reference without a valid image takes the image from the local project (a repair) or stays
+   * unresolved – never shown, never deleted.
+   */
+  private joinImages(kv: Map<string, string>, values: Map<string, unknown>, base: Project): ImageState {
+    const st = noImages();
+    let local: Map<string, string> | null = null;
+    const resolve = (h: string): string | undefined => {
+      const d = this.image(h);
+      if (d) return d;
+      if (!isAddress(h)) return undefined;
+      local ??= imagesByAddress(base);
+      const own = local.get(h);
+      // Once per address and session: a collaborator deleting an image over and over never makes every
+      // editor upload it again each time (G4 Z5) – it is still shown from the local copy.
+      if (own && !this.repaired.has(h)) st.repairs.set(h, own);
+      return own;
+    };
+    const used = new Set<string>();
+    /** Addresses joined once already: a first occurrence costs nothing (its bytes are in the document). */
+    const once = new Set<string>();
+    let joined = 0;
+    /** How often each address appears in the local project's own version of an item (its fallback). */
+    const baseOf = (col: 'bible' | 'beats', id: string): Map<string, number> => {
+      const list =
+        col === 'bible'
+          ? (base.bible.entities.find((e) => e.id === id)?.images ?? [])
+          : [base.beatBoard.beats.find((b) => b.id === id)?.image].filter((x): x is string => typeof x === 'string');
+      const m = new Map<string, number>();
+      for (const x of list) if (isImageData(x)) m.set(imageAddress(x), (m.get(imageAddress(x)) ?? 0) + 1);
+      return m;
+    };
+    for (const col of ['bible', 'beats'] as const) {
+      const refCol = refCollection(col);
+      for (const [k] of this.map(refCol).entries()) if (!kv.has(`${col}/${k}`)) st.orphanRefs.add(k);
+      for (const [k, v] of values) {
+        if (!k.startsWith(col + '/') || !isObj(v)) continue;
+        const id = k.slice(col.length + 1);
+        if (!kv.has(`${refCol}/${id}`)) continue; // inline item
+        const refs = refList(refCol, values.get(`${refCol}/${id}`));
+        st.refs.set(k, refs);
+        for (const h of refs) used.add(h);
+        const unresolved: { pos: number; h: string }[] = [];
+        const found: string[] = [];
+        let fallback: Map<string, number> | null = null;
+        refs.forEach((h, pos) => {
+          const d = resolve(h);
+          if (!d) return void unresolved.push({ pos, h });
+          // Repeated references count against a budget: a few bytes of them never multiply one image
+          // into hundreds of megabytes (G4 Z1). Beyond it an image the local project has in this very
+          // item is still shown (as often as it is there) – nothing the user had ever disappears (G4b C2);
+          // others stay unresolved (not shown, never removed).
+          if (!once.has(h)) once.add(h);
+          else if (joined + d.length <= MAX_JOIN_BYTES) joined += d.length;
+          else {
+            fallback ??= baseOf(col, id);
+            const n = fallback.get(h) ?? 0;
+            if (!n) return void unresolved.push({ pos, h });
+            fallback.set(h, n - 1);
+          }
+          found.push(d);
+        });
+        if (unresolved.length) st.unresolved.set(k, unresolved);
+        if (col === 'bible') {
+          // Images inside the item that no RESOLVED reference shows stay (an earlier version added them,
+          // or the reference's image is missing – this copy is then the only one; G4b C7).
+          const known = new Set(found.map(imageAddress));
+          const inner = Array.isArray(v.images) ? v.images.filter((x) => !isImageData(x) || !known.has(imageAddress(x))) : [];
+          values.set(k, { ...v, images: [...found, ...inner] });
+        } else if (!isImageData(v.image) && found.length) {
+          values.set(k, { ...v, image: found[0] });
+        }
+      }
+    }
+    const imgs = this.doc.getMap<unknown>(IMG_MAP);
+    for (const h of imgs.keys()) if (isAddress(h) && !used.has(h)) st.orphanImgs.add(h);
+    for (const h of [...this.checked.keys()]) if (!imgs.has(h)) this.checked.delete(h);
+    return st;
+  }
+
+  /**
+   * Writes a Bible item / beat split when the document has it split (both phases) or – phase 2 – when
+   * it has a data: URL image. Always the item AND its references (a concurrent delete of the item then
+   * loses against this edit, images included); an image only for an address new to the item, in the
+   * same transaction (a concurrent cleanup can't orphan it). False = written inline by the caller.
+   */
+  private writeSplit(col: 'bible' | 'beats', key: string, v: string, dropped?: Set<string>): boolean {
+    if (this.mode === 'inline') return false;
+    const refCol = refCollection(col);
+    const split = this.map(refCol).has(key);
+    if (!split && !this.converting) return false;
+    let item: Record<string, unknown>;
+    try {
+      const x: unknown = JSON.parse(v);
+      if (!isObj(x)) return false;
+      item = { ...x };
+    } catch {
+      return false;
+    }
+    const k = `${col}/${key}`;
+    const pairs: [string, string][] = [];
+    if (col === 'bible') {
+      const list = Array.isArray(item.images) ? item.images : [];
+      for (const s of list) if (isImageData(s)) pairs.push([imageAddress(s), s]);
+      const rest = list.filter((s) => !isImageData(s));
+      if (!split && !pairs.length) return false;
+      if (rest.length) item.images = rest;
+      else delete item.images;
+    } else {
+      if (isImageData(item.image)) {
+        pairs.push([imageAddress(item.image), item.image]);
+        delete item.image;
+      } else if (!split) return false;
+    }
+    let refs = pairs.map(([h]) => h);
+    // References the user never saw (no image here) go back to where they were: never removed unseen.
+    // A beat has one image: an unseen one stays only while no image is set locally.
+    const unseen = this.img.unresolved.get(k) ?? [];
+    if (unseen.length && !(col === 'beats' && refs.length)) refs = reinsert(refs, unseen);
+    const before = this.img.refs.get(k) ?? [];
+    const known = new Set(before);
+    const imgs = this.doc.getMap<string>(IMG_MAP);
+    for (const [h, s] of pairs) if (!known.has(h) || !this.image(h)) imgs.set(h, s);
+    this.map(col).set(key, stableStringify(item));
+    this.map(refCol).set(key, col === 'bible' ? JSON.stringify(refs) : JSON.stringify(refs[0] ?? null));
+    const kept = new Set(refs);
+    for (const h of before) if (!kept.has(h)) dropped?.add(h);
+    this.img.refs.set(k, refs);
+    return true;
+  }
+
+  /** Images the document lacks that the local project still has (taken by the last read) are written back. */
+  private repairImages(p: Project) {
+    if (!this.img.repairs.size) return;
+    const local = imagesByAddress(p);
+    const imgs = this.doc.getMap<string>(IMG_MAP);
+    for (const [h, s] of this.img.repairs) {
+      this.repaired.add(h);
+      if (local.has(h) && !this.image(h)) imgs.set(h, s);
+    }
+    this.img.repairs.clear();
+  }
+
+  /**
+   * Phase 2: unused images are removed in two steps (D-084). An image no existing item references (in
+   * the document now, after this push's writes and with collaborators' changes applied) that this device
+   * saw dropped or unused – and that the local project does not have – is first only marked
+   * `imggone/<h>` = now; a later push removes it when it is still unused and the mark is `IMG_GRACE_MS`
+   * old. Used again meanwhile (a concurrent edit kept its item, someone added it again) – the mark goes.
+   * References whose item is gone are removed at once. Never an address of another schema.
+   */
+  private cleanImages(p: Project, dropped: Set<string>) {
+    const gone = this.doc.getMap<unknown>(GONE_MAP);
+    const candidates = new Set([...dropped, ...this.img.orphanImgs, ...gone.keys()]);
+    const orphanRefs = this.img.orphanRefs;
+    this.img.orphanImgs = new Set();
+    this.img.orphanRefs = new Set();
+    for (const col of ['bible', 'beats'] as const) {
+      const refs = this.map(refCollection(col));
+      for (const key of orphanRefs) if (refs.has(key) && !this.map(col).has(key)) refs.delete(key);
+    }
+    if (!candidates.size) return;
+    const used = new Set<string>();
+    for (const col of ['bible', 'beats'] as const) {
+      const refCol = refCollection(col);
+      for (const [key, raw] of this.map(refCol).entries()) {
+        if (!this.map(col).has(key)) continue;
+        try {
+          for (const h of refList(refCol, JSON.parse(raw))) used.add(h);
+        } catch {
+          /* unreadable references: nothing counted – but nothing they might name is deleted either */
+          return;
+        }
+      }
+    }
+    const local = imagesByAddress(p);
+    const imgs = this.doc.getMap<unknown>(IMG_MAP);
+    const now = this.clock();
+    for (const h of candidates) {
+      const mark = gone.get(h);
+      if (!isAddress(h) || !imgs.has(h) || used.has(h) || local.has(h)) {
+        if (mark !== undefined) gone.delete(h);
+        continue;
+      }
+      if (typeof mark !== 'number' || !Number.isFinite(mark)) gone.set(h, now);
+      else if (now - mark >= IMG_GRACE_MS) {
+        imgs.delete(h);
+        gone.delete(h);
+      }
+    }
+  }
+}
+
+/** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes, chronology). */
+export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr';
+
+/**
+ * Applies the local change shadow -> local onto the shared text. If a collaborator edited the
+ * same line meanwhile (shared text != shadow), positions are shifted past their edit.
+ */
+export function applyLocalEdit(yt: Y.Text, shadow: string, local: string) {
+  const L = textDiff(shadow, local);
+  const shared = yt.toString();
+  let p = L.p;
+  let end = L.oldEnd;
+  if (shared !== shadow) {
+    // R = what collaborators changed since our last sync (in shadow coordinates).
+    const R = textDiff(shadow, shared);
+    const delta = shared.length - shadow.length;
+    // Text after R's change moves by delta; a start inside / at R's change goes after it,
+    // an end exactly at R's start stays before it (so we never delete their insertion).
+    const mapStart = (x: number) => (x < R.p ? x : x >= R.oldEnd ? x + delta : R.newEnd);
+    const mapEnd = (x: number) => (x <= R.p ? x : x >= R.oldEnd ? x + delta : R.newEnd);
+    p = mapStart(p);
+    end = Math.max(p, mapEnd(end));
+  }
+  if (end > p) yt.delete(p, end - p);
+  const ins = local.slice(L.p, L.newEnd);
+  if (ins) yt.insert(p, ins);
+}
