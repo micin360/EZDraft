@@ -1,0 +1,142 @@
+// FROZEN copy of src/caps.ts at e192957 (APP_LEVEL 6, before #256 / D-143) = the "old client" in tests.
+// Never update this file: it stands for an app already installed on users' devices.
+/**
+ * The level of the app that wrote a version of a project (D-098): `rev.lv` in the save stamp. Older
+ * apps drop it when they read or save a project (they build `rev` from its known fields only), so a
+ * version without it was last written by an older app. Missing = 1.
+ *
+ * Bump `APP_LEVEL` when older apps would misread something this one writes, or drop it when they save
+ * (#149, D-114: a new section of the project – a newer device then tells that an older app saved the
+ * project, and which of the parts it knew are missing now); behaviour that older apps would misread is
+ * written only when both versions of a merge come from a level that has it. A write level (`rev.rw`)
+ * only for a change whose loss would damage the script or its structure (D-099).
+ *
+ * Levels: 2 = narrow conflict markers, `rev.lv` / `rev.rw` (D-098, D-099); 3 = the canvas' causal links
+ * and further scenes of a card (D-111, D-112); 4 = the story's chronology (D-119); 5 = one list of story
+ * lines (D-132) – the first write level: an older app would edit the old list of plot lines, which is only
+ * a mirror now, so every project this app saves (or a shared one it writes) is read-only for older apps;
+ * 6 = sequences of acts (D-142) – a project with at least one is written at level 6 (older apps would drop
+ * them when saving, so they open it read-only).
+ */
+import { hasSequences, LINES_LEVEL, normalizeRev, SEQ_LEVEL, type Project } from './types-v6';
+
+/** The level of this app. */
+export const APP_LEVEL = 6;
+/** Narrow conflict markers (#112): written only when both sides are at least this level. */
+export const LV_NARROW_MARKERS = 2;
+
+type Stamped = Pick<Project, 'rev'> | null | undefined;
+
+/** The level of the app that wrote this version (1 = an app before levels). */
+export const levelOf = (p: Stamped): number => p?.rev?.lv ?? 1;
+
+/**
+ * The lowest app level that may write this version (D-099, `rev.rw`; missing = 1, anyone). Set only by a
+ * change older apps can't keep (their saving would drop or spoil it) – a newer behaviour they merely
+ * read differently raises `lv` alone (D-098). Damaged = unreadable, as if newer (normalizeRev).
+ */
+export const writeLevelOf = (p: Stamped): number => p?.rev?.rw ?? 1;
+
+/**
+ * A shared document's write level (`f/rw`, #140) taken into a project's stamp: only raised, and only up to
+ * this app's level (a higher one makes the session read-only – such a project is never saved here). So the
+ * owner's file and a guest's copy keep the level when saved, and an older app opens them read-only (D-099).
+ */
+export function withWriteLevel(rev: Project['rev'], rw: number): Project['rev'] {
+  if (rw < 2 || rw > APP_LEVEL || rw <= ((rev?.rw ?? 1) as number)) return rev;
+  return { ...(rev ?? { updatedAt: 0, version: 0 }), rw };
+}
+
+/**
+ * The stamp of a copy written without a new save stamp (web download of „Uložit jako“, a conflict copy, a
+ * version): raised to the level its content needs (D-142 – a sequence makes it read-only for older apps).
+ */
+export function copyRev(p: Project): Project['rev'] {
+  return withWriteLevel(p.rev, contentLevel(p));
+}
+
+/** Written by a newer app this one must not write over (#128): opened read-only, never merged or saved into. */
+export const tooNew = (p: Stamped): boolean => writeLevelOf(p) > APP_LEVEL;
+
+/** The same for a project's JSON (as read from a file, Drive or the device), without reading the rest. */
+export const tooNewJson = (json: string | undefined): boolean => !!json && tooNew(stampOf(json));
+
+/** Something would be merged or written over a version of a newer app (#128): refused, nothing written. */
+export class NewerVersion extends Error {
+  constructor() {
+    super('Projekt uložila novější verze EZDraftu – tato verze do něj nezapisuje. Aktualizujte EZDraft.');
+  }
+}
+
+/**
+ * The save stamp: the next version, now, written by this app's level. The write level is at least that of
+ * one list of lines (D-132) – a saved project is one list, older apps open it read-only; a higher one up to
+ * this app's level is kept (D-099).
+ */
+export function nextRev(p: Stamped, now = Date.now()): NonNullable<Project['rev']> {
+  const rw = writeLevelOf(p);
+  const kept = rw > LINES_LEVEL && rw <= APP_LEVEL ? rw : LINES_LEVEL;
+  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL, rw: Math.max(kept, contentLevel(p)) };
+}
+
+/**
+ * The write level the project's content needs (D-142): SEQ_LEVEL with a sequence, else 0 (nothing beyond
+ * the stamp). Only ever raises a level – removing the last sequence keeps what was written.
+ */
+export function contentLevel(p: Stamped | Partial<Project>): number {
+  const b = (p as Partial<Project> | null | undefined)?.beatBoard;
+  return b?.canvas && hasSequences(b) ? SEQ_LEVEL : 0;
+}
+
+/** The save stamp of a project's JSON (as `normalizeProject` reads it), without reading the rest; none = null. */
+export function stampOf(json: string): Pick<Project, 'rev'> | null {
+  try {
+    const r = (JSON.parse(json) as { rev?: unknown } | null)?.rev;
+    return r && typeof r === 'object' ? { rev: normalizeRev(r as NonNullable<Project['rev']>) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether an older app saved the project here since this device last knew it (#127): the version this
+ * device knew (`base`) was written at level 2 or more, the one there now (`other`) at a lower level and
+ * is newer. Not for a project an older app made (its base has no level), a file from elsewhere (no
+ * base) or an older version brought back (not newer).
+ */
+export function olderSaved(base: Stamped, other: Stamped): boolean {
+  const b = levelOf(base);
+  return b >= 2 && levelOf(other) < b && savedSince(base, other);
+}
+
+/** `other` is a later save than `base` (a higher revision or a later time); either without a stamp = no. */
+export function savedSince(base: Stamped, other: Stamped): boolean {
+  if (!base?.rev || !other?.rev) return false;
+  return other.rev.version > base.rev.version || other.rev.updatedAt > base.rev.updatedAt;
+}
+
+/** The canvas parts an older app drops when it saves (it doesn't know them) – in the order they are named. */
+export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq'] as const;
+export type CanvasPart = (typeof CANVAS_PARTS)[number];
+
+/**
+ * The canvas parts `base` (a project's JSON this device knew) has with something in them that `other` (the
+ * version an older app saved since) doesn't have at all (#149): what that app may have left out. Only a
+ * part missing altogether counts – an empty one is known (the user emptied it). Unreadable = none.
+ */
+export function droppedParts(base: string, other: string): CanvasPart[] {
+  const canvas = (json: string): Record<string, unknown> | null => {
+    try {
+      const c = (JSON.parse(json) as { beatBoard?: { canvas?: unknown } } | null)?.beatBoard?.canvas;
+      return c && typeof c === 'object' && !Array.isArray(c) ? (c as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  };
+  const b = canvas(base);
+  const full = (v: unknown) => !!v && typeof v === 'object' && Object.keys(v).length > 0;
+  const had = b ? CANVAS_PARTS.filter((k) => full(b[k])) : [];
+  if (!had.length) return []; // nothing to lose: the other version isn't read
+  const o = canvas(other) ?? {};
+  return had.filter((k) => !Object.prototype.hasOwnProperty.call(o, k));
+}

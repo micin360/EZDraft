@@ -13,7 +13,7 @@
  * so mouse, pen and touch work the same.
  */
 import { shortcutLetter } from './keys';
-import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane } from './types';
+import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane, STORY_ROLES, STORY_VALUES, type StoryValue } from './types';
 import { plural } from './workspacestatus';
 import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
 import { autoLayout, followLanes, SHEET_SNAPS, sheetAfterDrag, sheetAfterKey, sheetOnOpen, type Band, type SheetSnap } from './canvas';
@@ -29,6 +29,7 @@ import { pickImages } from './images';
 import { ask, notify } from './fileio';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
+import { cardEntities, extraLines, hasLine, nextValue, roleLabel, setEntity, setExtraLine, setRole, setValue, tagsOf, tagsText, valueLabel, valueName, valueSign } from './beattags';
 import { addSequence, freeGap, groupBySequence, removeSequence, renameSequence, seqName, seqOfBeat, seqRanges, setSeqSpan, type SeqRange } from './sequences';
 import { cardsAt, clampTime, keyTime, playheadText, spanAt, timeOfScene } from './playhead';
 import { characterLayer, characters, densityLayer, paceLayer, summary, type HeatCell, type LayerKind } from './heatmap';
@@ -75,6 +76,8 @@ export interface BeatBoardEvents {
    * not done). The Beat Board says it with „Zpět“ (its ↶ is its own history).
    */
   sceneLine?(sceneId: string, key: string): (() => void) | null;
+  /** The Project Bible's entries (characters and places tag cards, #256); none = no Bible. */
+  entities?(): readonly BibleEntity[];
 }
 
 export interface BeatBoardContext {
@@ -315,6 +318,19 @@ export class BeatBoard {
       gestureEnded: () => {
         if (this.pendingExternal) this.refreshExternal();
       },
+      tagMarks: (id) => {
+        const x = this.beat(id);
+        return x ? this.tagMarks(x) : null;
+      },
+      tagsText: (id) => {
+        const x = this.beat(id);
+        return x ? tagsText(this.data, x, this.entities()) : '';
+      },
+      tagSig: (id) => {
+        const x = this.beat(id);
+        return x ? this.tagSig(x) : '';
+      },
+      cycleValue: (ids, dir) => this.cycleValue(ids, dir),
       focusLink: (linkId) => {
         const l = shownLinks(this.data).find((x) => x.id === linkId);
         if (!l) return;
@@ -968,9 +984,10 @@ export class BeatBoard {
     const sq = place ? null : seqOfBeat(this.data, b);
     const when = (place ? `${place}. v ději` : `${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min`) + (sq ? `, sekvence ${seqName(this.data.canvas.seq?.[sq])}` : '');
     const text = b.text.replace(/\s+/g, ' ').trim();
+    const tags = tagsText(this.data, b, this.entities());
     el.setAttribute(
       'aria-label',
-      `${CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}, ${when}${scene ? `, ${scene}` : ''}${b.comments.length ? `, ${plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')}` : ''}${text ? `. ${text.length > CARD_TEXT_SAID ? `${text.slice(0, CARD_TEXT_SAID - 1).trimEnd()}…` : text}` : ''}`,
+      `${CARD_TYPE_LABELS[cardTypeOf(this.data, b.id)]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}${tags ? `, ${tags}` : ''}, ${when}${scene ? `, ${scene}` : ''}${b.comments.length ? `, ${plural(b.comments.length, 'komentář', 'komentáře', 'komentářů')}` : ''}${text ? `. ${text.length > CARD_TEXT_SAID ? `${text.slice(0, CARD_TEXT_SAID - 1).trimEnd()}…` : text}` : ''}`,
     );
     el.setAttribute('aria-selected', String(selected));
     // The description (G4): what the card's marks say (pace, a jump in the story, dimmed) and its keys –
@@ -978,13 +995,13 @@ export class BeatBoard {
     const marks = [...el.querySelectorAll<HTMLElement>('.bb-pace, .tl-jump, .ab-jump, .tl-chrono-label, .ab-chrono-label')].map((m) => m.getAttribute('aria-label') ?? m.textContent ?? '');
     if (el.classList.contains('pace-notch')) marks.push(this.paceMark(b)?.title ?? '');
     if (el.classList.contains('dim')) marks.unshift('mimo zvýraznění'); // the reason is in the tooltip (#165)
-    marks.push(this.readOnly ? 'Šipky: další kartička' : 'Šipky: další kartička, Alt+šipky: posun');
+    marks.push(this.readOnly ? 'Šipky: další kartička' : 'Šipky: další kartička, Alt+šipky: posun, H: hodnota příběhu');
     el.setAttribute('aria-description', marks.map((m) => m.trim().replace(/\.$/, '')).filter(Boolean).join('. '));
   }
 
   /** The keys of a card, for its tooltip (#195; screen readers hear them in its description). */
   private keysHint(): string {
-    return this.readOnly ? 'Šipky: další kartička' : 'Šipky: další kartička · Alt+šipky: posun · Enter: upravit';
+    return this.readOnly ? 'Šipky: další kartička' : 'Šipky: další kartička · Alt+šipky: posun · Enter: upravit · H / Shift+H: hodnota příběhu';
   }
 
   /** A lane's track / an act's list as the list of its cards for screen readers (#195). */
@@ -1378,7 +1395,7 @@ export class BeatBoard {
           'tl-hint',
           ro
             ? 'Beat Board je prázdný.'
-            : 'Dvojklikem do řádku linky přidáte beat. Beaty přetahujte v čase i mezi linkami, délku měňte tažením za okraj. Struktura ▾ nabízí šablony (tři akty, Save the Cat, Hrdinova cesta, videohra). Z klávesnice: Tab na kartičky, šipky mezi nimi, Alt+šipky posun, Enter úprava.',
+            : 'Dvojklikem do řádku linky přidáte beat. Beaty přetahujte v čase i mezi linkami, délku měňte tažením za okraj. Struktura ▾ nabízí šablony (tři akty, Save the Cat, Hrdinova cesta, videohra). Z klávesnice: Tab na kartičky, šipky mezi nimi, Alt+šipky posun, Enter úprava, H / Shift+H hodnota příběhu.',
         ),
       );
     }
@@ -1813,7 +1830,13 @@ export class BeatBoard {
     if (scLabel) meta.push(scLabel);
     if (b.comments.length) meta.push(`💬 ${b.comments.length}`);
     if (b.image) meta.push('🖼');
-    if (meta.length) el.append(h('span', 'tl-beat-meta', meta.join('  ')));
+    // The tags share the meta's line (the card is one title and one line high).
+    const tags = this.tagMarks(b);
+    if (meta.length || tags) {
+      const m = h('span', 'tl-beat-meta', meta.join('  '));
+      if (tags) m.append(tags);
+      el.append(m);
+    }
     const pace = this.paceMark(b);
     // A narrow beat has no room for the mark: a notch in its corner instead (a shape; the words are in
     // the tooltip and the inspector).
@@ -1822,7 +1845,8 @@ export class BeatBoard {
       el.classList.add('has-pace');
     } else if (pace) el.classList.add('pace-notch');
     const dim = this.dimNote(b);
-    el.title = `${b.title || 'Beat'} · ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${pace ? `\n${pace.title}` : ''}${dim ? `\n${dim}` : ''}${b.text ? `\n${b.text}` : ''}\n${this.keysHint()}`;
+    const said = tagsText(this.data, b, this.entities());
+    el.title = `${b.title || 'Beat'} · ${fmtMin(b.start)}–${fmtMin(b.start + b.length)} min${said ? `\n${said}` : ''}${pace ? `\n${pace.title}` : ''}${dim ? `\n${dim}` : ''}${b.text ? `\n${b.text}` : ''}\n${this.keysHint()}`;
     this.markDim(el, dim);
     if (!this.readOnly) el.append(h('span', 'tl-h tl-h-l'), h('span', 'tl-h tl-h-r'));
     this.cardA11y(el, b);
@@ -2087,6 +2111,8 @@ export class BeatBoard {
     title.prepend(typeIcon(type));
     card.append(title);
     if (b.text) card.append(h('p', 'ab-text', b.text));
+    const tags = this.tagMarks(b);
+    if (tags) card.append(tags);
     const foot = h('div', 'ab-foot');
     const chip = h('span', 'ab-lane', lane?.name || 'Linka');
     chip.style.setProperty('--c', lane?.color ?? c);
@@ -2255,6 +2281,12 @@ export class BeatBoard {
     if ((e.key === 'Delete' || e.key === 'Backspace') && cur && this.selectedBeats().has(cur)) {
       e.preventDefault();
       this.deleteSelectedBeat();
+      return;
+    }
+    // H / Shift+H: the story value of the selected cards (#256) – on the card / the board, never elsewhere.
+    if (!mod && !e.altKey && shortcutLetter(e) === 'h' && cur && this.selectedBeats().has(cur)) {
+      e.preventDefault();
+      this.cycleValue([...this.selectedBeats()], e.shiftKey ? -1 : 1);
       return;
     }
     if (!arrow || !e.altKey || mod) return;
@@ -2640,6 +2672,7 @@ export class BeatBoard {
     lane.disabled = ro;
     lane.addEventListener('change', () => this.setLane([beatId], lane.value));
     parts.push(this.field('Linka', lane));
+    parts.push(this.tagsSection(beatId));
 
     const time = h('div', 'bb-time');
     time.append(
@@ -3187,6 +3220,269 @@ export class BeatBoard {
     }
     row.append(list);
     return row;
+  }
+
+  // ------------------------------------------------------------------ tags of cards (#256, D-143)
+
+  /** The Project Bible's entries – read when drawn (a card's characters and places, #256). */
+  private entities(): readonly BibleEntity[] {
+    return this.ev.entities?.() ?? [];
+  }
+
+  /**
+   * A card's tags on the card in every view (#256): role, story value (a sign, never just colour), dots of
+   * further lines and the names of characters and places. Hidden from screen readers – the card's name says
+   * them (cardA11y). Null = no tags.
+   */
+  tagMarks(b: Beat): HTMLElement | null {
+    const t = tagsOf(this.data, b.id);
+    if (!t) return null;
+    const box = h('span', 'bb-tags');
+    box.setAttribute('aria-hidden', 'true');
+    const role = roleLabel(t.r);
+    if (role) box.append(h('span', 'bb-tag-role', role));
+    if (t.v) {
+      const v = h('span', 'bb-tag-val', valueSign(t.v));
+      v.dataset.v = t.v;
+      v.title = `Hodnota příběhu: ${valueName(t.v).toLowerCase()}`;
+      box.append(v);
+    }
+    for (const l of extraLines(this.data, b)) {
+      const dot = h('span', 'bb-tag-line');
+      dot.style.setProperty('--c', l.color);
+      dot.title = `Další linka: ${l.name || 'Linka'}`;
+      box.append(dot);
+    }
+    const ents = cardEntities(this.data, b, this.entities());
+    if (ents.length) {
+      const chars = ents.filter((x) => x.kind === 'character').map((x) => x.name || 'Bez jména');
+      const places = ents.filter((x) => x.kind === 'location').map((x) => x.name || 'Bez názvu');
+      box.append(h('span', 'bb-tag-ents', [chars.join(', '), places.join(', ')].filter(Boolean).join(' · ')));
+    }
+    return box.childElementCount ? box : null;
+  }
+
+  /** The tags' signature of a card (the canvas redraws a card when it changes). */
+  tagSig(b: Beat): string {
+    return tagsText(this.data, b, this.entities()) + JSON.stringify(extraLines(this.data, b).map((l) => l.color));
+  }
+
+  /**
+   * Every change of a card's tags goes through here (D-143): one step of the Beat Board's history; never while
+   * the canvas is locked (the shared section may hold more – D-090). `focus` = the inspector's control to
+   * give the focus back to after the redraw (its `data-tag-key`), `say` = what screen readers hear.
+   */
+  private tagEdit(fn: (d: BeatBoardData) => boolean, say = '', focus = ''): boolean {
+    if (this.readOnly) return false;
+    if (this.canvasLock) {
+      this.lockedAttempt();
+      return false;
+    }
+    this.record();
+    if (!fn(this.data)) return false;
+    const back = focus && this.inspector.contains(document.activeElement);
+    this.changed();
+    if (back) (this.insBody.querySelector<HTMLElement>(`[data-tag-key="${CSS.escape(focus)}"]`) ?? this.insBody.querySelector<HTMLElement>('[data-tag-key]'))?.focus();
+    if (say) this.phLive.textContent = say;
+    return true;
+  }
+
+  /** H / Shift+H (and the card menu): the next / previous story value of the cards – one step (#256). */
+  private cycleValue(ids: string[], dir: 1 | -1) {
+    const first = ids.map((id) => this.beat(id)).find((b): b is Beat => !!b);
+    if (!first) return;
+    this.setValues(ids, nextValue(tagsOf(this.data, first.id)?.v, dir));
+  }
+
+  private setValues(ids: string[], v: StoryValue | '') {
+    this.tagEdit((d) => ids.map((id) => setValue(d, id, v)).some(Boolean), `Hodnota příběhu: ${valueName(v).toLowerCase()}${v ? ` (${valueSign(v)})` : ''}.`, `v:${v}`);
+  }
+
+  /** The cards' tags in a card menu (#256): further lines, story value, role, characters and places. */
+  private tagMenus(ids: string[]): MenuItem[] {
+    const cards = ids.map((id) => this.beat(id)).filter((b): b is Beat => !!b);
+    const off = this.readOnly || !cards.length;
+    const all = (f: (b: Beat) => boolean) => cards.length > 0 && cards.every(f);
+    const lines: MenuItem = {
+      label: 'Další linky',
+      disabled: off,
+      submenu: this.data.lanes.map((l) => {
+        const on = all((b) => hasLine(this.data, b, l.id) && (laneOf(this.data.lanes, b.laneId)?.id ?? b.laneId) !== l.id);
+        const main = all((b) => (laneOf(this.data.lanes, b.laneId)?.id ?? b.laneId) === l.id);
+        return {
+          label: `${on ? '✓ ' : ''}${l.name || 'Linka'}`,
+          disabled: main,
+          hint: main ? 'hlavní' : undefined,
+          action: () => this.tagEdit((d) => ids.map((id) => setExtraLine(d, id, l.id, !on)).some(Boolean), `${on ? 'Odebrána' : 'Přidána'} linka ${l.name || 'Linka'}.`),
+        };
+      }),
+    };
+    const cur = (v: StoryValue | '') => all((b) => (tagsOf(this.data, b.id)?.v ?? '') === v);
+    const value: MenuItem = {
+      label: 'Hodnota příběhu',
+      disabled: off,
+      submenu: [
+        ...(['', ...STORY_VALUES] as (StoryValue | '')[]).map((v) => ({ label: `${cur(v) ? '✓ ' : ''}${valueName(v)}${v ? ` ${valueSign(v)}` : ''}`, action: () => this.setValues(ids, v) })),
+        { separator: true, label: '' },
+        { label: 'Další hodnota', hint: 'H', action: () => this.cycleValue(ids, 1) },
+        { label: 'Předchozí hodnota', hint: 'Shift+H', action: () => this.cycleValue(ids, -1) },
+      ],
+    };
+    const roleOn = (r: string) => all((b) => (tagsOf(this.data, b.id)?.r ?? '') === r);
+    const role: MenuItem = {
+      label: 'Strukturní role',
+      disabled: off,
+      submenu: [{ id: '', label: 'Žádná' }, ...STORY_ROLES].map((r) => ({
+        label: `${roleOn(r.id) ? '✓ ' : ''}${r.label}`,
+        action: () => this.tagEdit((d) => ids.map((id) => setRole(d, id, r.id)).some(Boolean), `Strukturní role: ${r.label.toLowerCase()}.`),
+      })),
+    };
+    const ents = this.entities().filter((x) => x.kind === 'character' || x.kind === 'location');
+    const entItem = (x: BibleEntity): MenuItem => {
+      const on = all((b) => !!tagsOf(this.data, b.id)?.e?.includes(x.id));
+      return {
+        label: `${on ? '✓ ' : ''}${x.name || 'Bez názvu'}`,
+        action: () => this.tagEdit((d) => ids.map((id) => setEntity(d, id, x.id, !on)).some(Boolean), `${on ? 'Odebráno' : 'Přidáno'}: ${x.name || 'Bez názvu'}.`),
+      };
+    };
+    const chars = ents.filter((x) => x.kind === 'character');
+    const places = ents.filter((x) => x.kind === 'location');
+    const people: MenuItem = {
+      label: 'Postavy a místa',
+      disabled: off || !ents.length,
+      hint: ents.length ? undefined : 'Bible je prázdná',
+      submenu: ents.length
+        ? [
+            ...(chars.length ? [{ label: 'Postavy', disabled: true }, ...chars.map(entItem)] : []),
+            ...(chars.length && places.length ? [{ separator: true, label: '' }] : []),
+            ...(places.length ? [{ label: 'Místa', disabled: true }, ...places.map(entItem)] : []),
+          ]
+        : undefined,
+    };
+    return [lines, value, role, people];
+  }
+
+  /** The tags of a card in the inspector (#256): further lines, story value, structural role, characters and places. */
+  private tagsSection(beatId: string): HTMLElement {
+    const sec = h('section', 'bb-tags-sec');
+    sec.setAttribute('aria-label', 'Štítky kartičky');
+    const b = this.beat(beatId);
+    if (!b) return sec;
+    const ro = this.readOnly;
+    const locked = !!this.canvasLock;
+    const lockNote = 'Plátno je zatím zamčené – podrobnosti v pruhu nahoře.';
+    const t = tagsOf(this.data, beatId) ?? {};
+    const chipOf = (label: string, color: string | null, remove: (() => void) | null, removeName: string, key: string) => {
+      const chip = h('span', 'bb-tag-chip');
+      if (color) {
+        chip.style.setProperty('--c', color);
+        chip.append(h('span', 'bb-tag-dot'));
+      }
+      chip.append(h('span', 'bb-tag-name', label));
+      if (remove && !ro) {
+        const x = btn('bb-tag-x', '×', removeName);
+        x.setAttribute('aria-label', removeName);
+        x.dataset.tagKey = key;
+        if (locked) x.title = lockNote;
+        x.addEventListener('click', remove);
+        chip.append(x);
+      }
+      return chip;
+    };
+    const addBtn = (label: string, title: string, key: string, items: () => MenuItem[], empty: boolean) => {
+      const a = menuButton(btn('btn small-btn', label, title));
+      a.dataset.tagKey = key;
+      a.disabled = empty;
+      if (locked) a.title = lockNote;
+      a.addEventListener('click', () => {
+        if (locked) return this.lockedAttempt();
+        const r = a.getBoundingClientRect();
+        showContextMenu(r.left, r.bottom + 4, items(), { opener: a });
+      });
+      return a;
+    };
+
+    // Further lines
+    const linesRow = h('div', 'bb-row bb-tag-row');
+    linesRow.append(h('span', 'bb-label-text', 'Další linky'));
+    const lineChips = h('div', 'bb-chips');
+    for (const l of extraLines(this.data, b)) {
+      const name = l.name || 'Linka';
+      lineChips.append(chipOf(name, l.color, () => this.tagEdit((d) => setExtraLine(d, beatId, l.id, false), `Odebrána linka ${name}.`, 'add-line'), `Odebrat linku ${name}`, `l:${l.id}`));
+    }
+    const free = this.data.lanes.filter((l) => !hasLine(this.data, b, l.id));
+    if (!ro)
+      lineChips.append(
+        addBtn('+ Linka ▾', 'Kartička patří i do další dějové linky', 'add-line', () =>
+          free.map((l) => ({ label: l.name || 'Linka', action: () => this.tagEdit((d) => setExtraLine(d, beatId, l.id, true), `Přidána linka ${l.name || 'Linka'}.`, `l:${l.id}`) })), !free.length),
+      );
+    else if (!lineChips.childElementCount) lineChips.append(h('span', 'muted small', 'žádné'));
+    linesRow.append(lineChips);
+
+    // Story value: four states, the sign and the word (never just colour).
+    const valRow = h('div', 'bb-row bb-tag-row');
+    const valLabel = h('span', 'bb-label-text', 'Hodnota příběhu');
+    valLabel.id = `bb-val-${beatId}`;
+    const group = h('div', 'bb-seg bb-tag-values');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-labelledby', valLabel.id);
+    for (const v of ['', ...STORY_VALUES] as (StoryValue | '')[]) {
+      const on = (t.v ?? '') === v;
+      const name = valueName(v);
+      const bt = btn('btn small-btn bb-tag-v', v ? valueSign(v) : 'Žádná', `${name} hodnota příběhu (H / Shift+H přepíná)`);
+      bt.setAttribute('aria-label', v ? `${name} ${valueSign(v)}` : 'Žádná');
+      bt.setAttribute('aria-pressed', String(on));
+      bt.dataset.tagKey = `v:${v}`;
+      if (v) bt.dataset.v = v;
+      bt.disabled = ro;
+      if (locked) bt.title = lockNote;
+      bt.addEventListener('click', () => {
+        if (!on) this.setValues([beatId], v);
+      });
+      group.append(bt);
+    }
+    valRow.append(valLabel, group);
+
+    // Structural role
+    const role = h('select', 'bb-field');
+    role.dataset.tagKey = 'role';
+    role.append(new Option('— žádná —', '', false, !t.r));
+    for (const r of STORY_ROLES) role.append(new Option(r.label, r.id, false, r.id === t.r));
+    if (t.r && !STORY_ROLES.some((r) => r.id === t.r)) role.append(new Option(roleLabel(t.r), t.r, false, true));
+    role.disabled = ro;
+    if (locked) role.title = lockNote;
+    role.addEventListener('change', () => {
+      if (!this.tagEdit((d) => setRole(d, beatId, role.value), `Strukturní role: ${roleLabel(role.value).toLowerCase() || 'žádná'}.`, 'role')) role.value = tagsOf(this.data, beatId)?.r ?? '';
+    });
+
+    // Characters and places of the Bible
+    const entRow = h('div', 'bb-row bb-tag-row');
+    entRow.append(h('span', 'bb-label-text', 'Postavy a místa'));
+    const entChips = h('div', 'bb-chips');
+    const has = new Set(t.e ?? []);
+    for (const x of cardEntities(this.data, b, this.entities())) {
+      const name = x.name || 'Bez názvu';
+      const kind = x.kind === 'character' ? 'postava' : 'místo';
+      const chip = chipOf(name, null, () => this.tagEdit((d) => setEntity(d, beatId, x.id, false), `Odebráno: ${name}.`, x.kind === 'character' ? 'add-char' : 'add-place'), `Odebrat ${kind === 'postava' ? 'postavu' : 'místo'} ${name}`, `e:${x.id}`);
+      chip.classList.add(x.kind === 'character' ? 'is-char' : 'is-place');
+      chip.prepend(h('span', 'bb-tag-kind', x.kind === 'character' ? 'Postava' : 'Místo'));
+      entChips.append(chip);
+    }
+    const ents = this.entities();
+    const pick = (kind: 'character' | 'location') => ents.filter((x) => x.kind === kind && !has.has(x.id));
+    if (!ro) {
+      const menu = (kind: 'character' | 'location') => () =>
+        pick(kind).map((x) => ({ label: x.name || 'Bez názvu', action: () => this.tagEdit((d) => setEntity(d, beatId, x.id, true), `Přidáno: ${x.name || 'Bez názvu'}.`, `e:${x.id}`) }));
+      entChips.append(
+        addBtn('+ Postava ▾', 'Označit kartičku postavou z Bible', 'add-char', menu('character'), !pick('character').length),
+        addBtn('+ Místo ▾', 'Označit kartičku místem z Bible', 'add-place', menu('location'), !pick('location').length),
+      );
+    } else if (!entChips.childElementCount) entChips.append(h('span', 'muted small', 'žádné'));
+    entRow.append(entChips);
+    if (!ents.some((x) => x.kind === 'character' || x.kind === 'location')) entRow.append(h('p', 'muted small', 'V Bibli zatím nejsou postavy ani místa – přidáte je v okně Bible.'));
+
+    sec.append(h('h4', '', 'Štítky'), linesRow, valRow, this.field('Strukturní role', role), entRow);
+    return sec;
   }
 
   /** „Řetěz“ of a card: its causes and effects along the links, nearest first (#166). */
@@ -3946,7 +4242,7 @@ export class BeatBoard {
     const ids = sel.has(id) ? [...sel] : [id];
     const items: MenuItem[] = [];
     if (ids.length === 1) items.push({ label: 'Upravit v inspektoru', action: () => this.focusInspector() });
-    items.push(this.laneMenu(ids));
+    items.push(this.laneMenu(ids), ...this.tagMenus(ids));
     if (ids.length === 1 && b.sceneId && this.ctx.scenes.some((s) => s.id === b.sceneId)) {
       items.push({ label: 'Otevřít scénu v editoru', action: () => this.ev.openScene(b.sceneId!) });
     }

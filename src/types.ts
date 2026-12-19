@@ -184,6 +184,23 @@ export interface BeatCanvas {
    * app version that doesn't know them never drops them with an act edit.
    */
   seq?: Record<string, SeqEntry>;
+  /**
+   * Beat id -> the card's tags (#256, D-143; see beattags.ts): further story lines, characters and places
+   * of the Bible, story value and structural role. Apart from the beat for the same reason as `scenes`.
+   */
+  tags?: Record<string, BeatTags>;
+}
+
+/**
+ * Tags of a card (D-143): `l` further story lines (lane ids; the main one stays `Beat.laneId`), `e` Bible
+ * characters and places (entity ids), `v` the story value's charge ('+', '-', '+-' mixed), `r` the structural role (a
+ * key of STORY_ROLES; unknown well-formed keys are kept). Every field is optional; an empty record is not stored.
+ */
+export interface BeatTags {
+  l?: string[];
+  e?: string[];
+  v?: StoryValue;
+  r?: string;
 }
 
 /**
@@ -260,7 +277,7 @@ export function emptyBoard(kind: 'film' | 'game' = 'film'): BeatBoardData {
     ],
     lanes,
     beats: [],
-    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {} },
+    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {} },
     view: { mode: 'timeline', zoom: 0 },
   };
 }
@@ -1083,8 +1100,72 @@ function normalizeCanvas(raw: unknown, beats: Beat[], acts: StoryAct[]): BeatCan
     }
     out.seq = seq;
   }
+  if (isObj(c.tags)) {
+    const tags: Record<string, BeatTags> = {};
+    for (const k of Object.keys(c.tags)) {
+      const v = cleanTags(c.tags[k]);
+      if (safeKey(k) && ids.has(k) && v) tags[k] = v;
+    }
+    out.tags = tags;
+  }
   return out;
 }
+
+// ------------------------------------------------------------------ tags of cards (#256, D-143; see beattags.ts)
+
+/** The story value's charge of a card (D-143): positive, negative, mixed. */
+export type StoryValue = '+' | '-' | '+-';
+export const STORY_VALUES: readonly StoryValue[] = ['+', '-', '+-'];
+
+/** Structural roles of a card (D-143), in story order: key -> label. */
+export const STORY_ROLES: readonly { id: string; label: string }[] = [
+  { id: 'setup', label: 'Expozice' },
+  { id: 'inciting', label: 'Rozbuška' },
+  { id: 'turn1', label: 'Zlom 1. aktu' },
+  { id: 'midpoint', label: 'Střed' },
+  { id: 'crisis', label: 'Nejhorší chvíle' },
+  { id: 'turn2', label: 'Zlom 2. aktu' },
+  { id: 'climax', label: 'Vyvrcholení' },
+  { id: 'resolution', label: 'Rozuzlení' },
+];
+/** A role key (also one a newer app may write): kept when well-formed. */
+const ROLE_RE = /^[a-z][a-z0-9-]{0,31}$/;
+/** At most this many further lines and Bible entities a card keeps (D-143). */
+export const TAG_LINES_MAX = 30;
+export const TAG_ENTITIES_MAX = 100;
+/** The write level of a project with at least one tagged card: older apps open it read-only (D-143). */
+export const TAGS_LEVEL = 7;
+
+/** Distinct ids (strings of 1–64 characters, not unsafe keys), at most `max`; a huge list isn't walked through. */
+function cleanIdList(v: unknown, max: number): string[] {
+  if (!Array.isArray(v)) return [];
+  const out = new Set<string>();
+  for (const x of v) {
+    if (typeof x === 'string' && x && x.length <= 64 && safeKey(x)) out.add(x);
+    if (out.size >= max) break;
+  }
+  return [...out];
+}
+
+/**
+ * A card's valid tags or null when none is left (also from collaborators): lists of distinct ids, a value
+ * of STORY_VALUES, a well-formed role key. Ids of lines or entities that don't exist are kept (shown as
+ * nothing – a colleague may have deleted the line, an undo brings it back). Idempotent.
+ */
+export function cleanTags(v: unknown): BeatTags | null {
+  if (!isObj(v)) return null;
+  const out: BeatTags = {};
+  const l = cleanIdList(v.l, TAG_LINES_MAX);
+  if (l.length) out.l = l;
+  const e = cleanIdList(v.e, TAG_ENTITIES_MAX);
+  if (e.length) out.e = e;
+  if (STORY_VALUES.includes(v.v as StoryValue)) out.v = v.v as StoryValue;
+  if (typeof v.r === 'string' && ROLE_RE.test(v.r)) out.r = v.r;
+  return Object.keys(out).length ? out : null;
+}
+
+/** Whether a project has a tagged card (then its write level is TAGS_LEVEL, D-143). */
+export const hasTags = (b: BeatBoardData): boolean => !!b.canvas.tags && Object.keys(b.canvas.tags).length > 0;
 
 // ------------------------------------------------------------------ sequences (#253, D-142; see sequences.ts)
 

@@ -66,9 +66,10 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
 const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge', 'bscn']); // bedge: causal links (D-111), a concurrent edit of one link is merged silently
 /**
  * Collections merged field by field, every field silently (local wins only where both sides changed it):
- * the chronology (D-119) – one side's first ordering must not drop the other side's label.
+ * the chronology (D-119) – one side's first ordering must not drop the other side's label; the tags of a
+ * card (D-143) – one side's value must not drop the other side's characters.
  */
-const SILENT_FIELD_COLS = new Set(['bchr']);
+const SILENT_FIELD_COLS = new Set(['bchr', 'btag']);
 /** Whole collections whose items are one value (scene numbers, card types) – never merged in parts. */
 const VALUE_COLS = new Set(['scenenums', 'btype']);
 
@@ -455,7 +456,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const merged = a.read(local);
   // A canvas part neither side knows (both saved by a version without the canvas) stays unknown: the
   // merge never turns it into a known but possibly incomplete one (D-090 (5), #31).
-  for (const part of ['pos', 'type', 'links', 'scenes', 'chrono', 'seq'] as const) {
+  for (const part of ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags'] as const) {
     if (!local.beatBoard.canvas?.[part] && !remote.beatBoard.canvas?.[part]) delete merged.beatBoard.canvas[part];
   }
   a.doc.destroy();
@@ -564,7 +565,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   report.lostBlocks = new Set(lostRecs.map((c) => c.place!.item)).size;
   report.splitBlocks = new Set(lostRecs.map((c) => c.place!.item).filter((id) => splitHere.has(id))).size;
   // At least one list of lines (D-132): the merge is written by this app – older apps open it read-only.
-  // A merged project with a sequence is written at its level (D-142).
+  // A merged project with a sequence (D-142) or a tagged card (D-143) is written at its level.
   const rw = Math.max(writeLevelOf(local), writeLevelOf(remote), LINES_LEVEL, contentLevel(merged));
   merged.rev = {
     updatedAt: Date.now(),

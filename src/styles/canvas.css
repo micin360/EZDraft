@@ -643,3 +643,13 @@
     fill: Highlight;
   }
 }
+
+/* Tags of a card (#256): one line, the rest in the card's name for screen readers. */
+.cv-card > .bb-tags {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.cv[data-lod='1'] .cv-card > .bb-tags,
+.cv[data-lod='2'] .cv-card > .bb-tags {
+  display: none;
+}
