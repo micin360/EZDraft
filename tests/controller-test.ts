@@ -175,6 +175,8 @@ let loadSharedCalls = 0;
 /** host.keepUnsaved calls (#60): replace = changed in place, text = the project kept open. */
 const keptUnsaved: { replace: boolean; text: string }[] = [];
 let applyRemoteCalls = 0;
+/** The `live` flag of the last host.applyRemote (#248: whether the script's Zpět / Znovu stay). */
+let lastLive: boolean | undefined;
 let failAfterLoad = false;
 let conflictOk = true;
 /** Why the conflict copy was not kept (main.ts returns it; null = a plain false). */
@@ -238,8 +240,9 @@ const host = {
     local = pp;
     editorBlocks = pp.blocks;
   },
-  applyRemote: (pp: Project) => {
+  applyRemote: (pp: Project, live?: boolean) => {
     applyRemoteCalls++;
+    lastLive = live;
     if (failApply) throw new Error('vykreslení selhalo');
     // main.ts applyRemoteProject: the OPEN project changes in place (state.project), its conflict list
     // a union with the open project's.
@@ -381,6 +384,20 @@ const project = () => {
   eq('controller: failed showing never reports "synchronised"', [/synchronizováno/.test(statusEl().textContent), statusEl().textContent.includes(REMOTE_APPLY_FAILED)], [false, true]);
   eq('controller: the showing error is thrown on (not swallowed)', uncaught.some((e) => e instanceof Error && e.message === 'vykreslení selhalo'), true);
   failApply = false;
+  await ctrl.leave();
+}
+
+// 6b (#248, D-140). A colleague's change in a session that shows the open project: live (the script's
+// history stays); while the session is still being opened (nothing sent yet): not live (cleared).
+{
+  const o = await open('editor', project());
+  lastLive = undefined;
+  await o.colleagueEdits((cp) => (cp.blocks[1].text = 'Petr sedí u okna.'));
+  eq('#248 a colleague\'s change in the open session: live', [lastLive, editorBlocks[1].text], [true, 'Petr sedí u okna.']);
+  const o2 = await open('editor', project(), false);
+  lastLive = undefined;
+  await o2.colleagueEdits((cp) => (cp.blocks[1].text = 'Petr stojí.'));
+  eq('#248 … while the session is still being opened: not live', [lastLive, editorBlocks[1].text], [false, 'Petr stojí.']);
   await ctrl.leave();
 }
 

@@ -83,14 +83,32 @@ ed.redo();
 ed.redo();
 eq('Znovu twice: merge, then the inserted scene', [state().toFirst, state().heads, redos], [3, start.heads, 2]);
 
-// A colleague's change (applyExternal) clears the history: the merge's side never runs after it.
+// A colleague's live change (#248, D-140): the history stays. Zpět takes back the inserted scene, then the
+// merge with its links – their text elsewhere stays in the script.
+const other = ed.getBlocks().find((b) => b.type === 'action' && b.id !== first.id)!;
+ed.applyExternal(ed.getBlocks().map((b) => (b.id === other.id ? { ...b, text: `${b.text} Kolega.` } : b)), true);
+ed.undo();
+eq('after a colleague\'s change: Zpět undoes the inserted scene', [state().heads, undos], [merged.heads, 2]);
+ed.undo();
+eq('… then the merge with its links', [state().dup, state().links, state().toFirst, undos], [true, 3, 0, 3]);
+eq('… their text stays', ed.getBlocks().find((b) => b.id === other.id)?.text, `${other.text} Kolega.`);
+ed.redo();
+eq('Znovu after their change: the merge and its links again', [state().dup, state().toFirst, redos], [false, 3, 3]);
+// They changed the merged heading where the merge changed it: the step can't be undone – skipped whole,
+// its links stay where they are (the side never runs without its text).
+ed.applyExternal(ed.getBlocks().map((b) => (b.id === first.id ? { ...b, synopsis: 'Jejich' } : b)), true);
+ed.undo();
+eq('their synopsis where the merge joined it: the step skipped, the links stay', [state().dup, state().toFirst, undos, ed.getBlocks().find((b) => b.id === first.id)?.synopsis], [false, 3, 3, 'Jejich']);
+// Another history of the document shown (opening a shared project): cleared, no side runs after it.
+ed.redo();
 ed.applyExternal(ed.getBlocks());
 ed.undo();
-eq('after a remote change: Zpět does not touch the links', [undos, state().toFirst], [2, 3]);
+ed.redo();
+eq('another history shown: Zpět / Znovu do nothing', [undos, redos], [3, 3]);
 // Loading another project clears the history: an old side never runs on it.
 ed.load(newProject([{ id: 'z', type: 'scene', text: 'INT. Z' }]).blocks);
 ed.undo();
-eq('another project: no old side', undos, 2);
+eq('another project: no old side', undos, 3);
 
 // The question: three answers, the first focused; „Zrušit“ and Esc = null.
 const { chooseAction } = await import('../src/promptdialog');

@@ -12,6 +12,7 @@ import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
 import { ScriptEditor, type StepSide } from './editor';
+import { UNDO_SKIPPED_MSG } from './undorebase';
 import { formatRuntime, paginate, Pagination } from './paginate';
 import { countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
@@ -136,6 +137,8 @@ const versionClock = {
 // ------------------------------------------------------------------ components
 
 const editor = new ScriptEditor($('#script'), {
+  // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
+  skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
   change: () => {
     state.localEdit = true;
     cloud.localEdit();
@@ -1016,7 +1019,8 @@ const store: ProjectStore = new ProjectStore({
     keepMergeVersion(() => cur);
     const res = sameContent(cur, snapshot) ? null : merge3(snapshot, cur, merged, { by: authorTag() });
     const result = res ? res.project : merged;
-    applyRemoteProject(result);
+    // The script's Zpět / Znovu stay (#248): `cur` is what was shown, the merge only adds the other side.
+    applyRemoteProject(result, true);
     state.project.rev = result.rev;
     // The store keeps what this merge holds on the device only and counts its conflicts.
     return res?.report;
@@ -1274,9 +1278,9 @@ const cloud = new CloudController({
   paperWrap: $('#paper-wrap'),
   project: () => state.project,
   loadShared: (p, title) => opener.loadShared(p, title),
-  applyRemote: (p) => {
+  applyRemote: (p, live) => {
     keepMergeVersion(currentProject);
-    applyRemoteProject(p);
+    applyRemoteProject(p, live);
   },
   setReadOnly: (ro) => {
     cloudReadOnly = ro;
@@ -1646,10 +1650,10 @@ function updateTitle() {
   st.hidden = !st.textContent;
 }
 
-/** Collaborators' changes merged into the open document. */
-function applyRemoteProject(p: Project) {
+/** Collaborators' changes merged into the open document; `keepHistory`: the script's Zpět / Znovu stay (#248). */
+function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
-  editor.applyExternal(p.blocks);
+  editor.applyExternal(p.blocks, keepHistory);
   pr.meta = p.meta;
   pr.plotLines = p.plotLines;
   pr.pageSize = p.pageSize;

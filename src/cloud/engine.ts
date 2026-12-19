@@ -564,9 +564,13 @@ export class SyncEngine {
       for (const b of dom) {
         const m = byId.get(b.id);
         if (!m) continue;
-        if (m.get('type') !== b.type) m.set('type', b.type);
-        if ((m.get('synopsis') ?? '') !== (b.synopsis ?? '')) b.synopsis ? m.set('synopsis', b.synopsis) : m.delete('synopsis');
-        if ((m.get('color') ?? '') !== (b.color ?? '')) b.color ? m.set('color', b.color) : m.delete('color');
+        // Only what the user changed since the last sync (#249): a collaborator's type / synopsis / colour
+        // not shown here yet is never written back (as the text, `applyLocalEdit`).
+        const was = this.shadowMeta.get(b.id)?.split('\u0000');
+        const mine = (i: number, v: string, cur: unknown) => (was ? was[i] !== v : true) && (cur ?? '') !== v;
+        if (mine(0, b.type, m.get('type'))) m.set('type', b.type);
+        if (mine(1, b.synopsis ?? '', m.get('synopsis'))) b.synopsis ? m.set('synopsis', b.synopsis) : m.delete('synopsis');
+        if (mine(2, b.color ?? '', m.get('color'))) b.color ? m.set('color', b.color) : m.delete('color');
         this.shadowMeta.set(b.id, metaOf(b));
         const shadow = this.shadowText.get(b.id);
         if (shadow === undefined || shadow === b.text) continue;
@@ -601,6 +605,9 @@ export class SyncEngine {
     let prev = -1;
     for (const b of dom) {
       let idx = indexOf(b.id);
+      // Sent before and gone from the document: a collaborator deleted it (not shown here yet) – never
+      // brought back (#249). An element this user brings back (Zpět) was deleted by them: not in the shadow.
+      if (idx === -1 && this.shadowIds.has(b.id)) continue;
       if (idx === -1) {
         arr.insert(prev + 1, [blockToMap(b)]);
         idx = prev + 1;
@@ -609,7 +616,9 @@ export class SyncEngine {
         const cur = mapToBlock(arr.get(idx));
         arr.delete(idx, 1);
         prev--;
-        arr.insert(prev + 1, [blockToMap({ ...cur, type: b.type })]);
+        // As the document has it (a collaborator's type not shown here yet stays, #249); a change of one's own
+        // is written by pushBlocks after this.
+        arr.insert(prev + 1, [blockToMap(cur)]);
         idx = prev + 1;
       }
       prev = idx;

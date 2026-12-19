@@ -47,8 +47,11 @@ export interface CloudHost {
   project(): Project;
   /** A colleague's shared project was opened (it has no location of its own yet). */
   loadShared(p: Project, title: string): void;
-  /** Merge collaborators' changes into the open document. */
-  applyRemote(p: Project): void;
+  /**
+   * Merge collaborators' changes into the open document. `live`: a change of the session shown (the
+   * script's Zpět / Znovu stay, #248); otherwise another history of the document is shown (cleared).
+   */
+  applyRemote(p: Project, live?: boolean): void;
   setReadOnly(ro: boolean): void;
   /** Account / session changed – window title, status bar, Hub. */
   stateChanged(): void;
@@ -562,7 +565,7 @@ export class CloudController {
    * Shows collaborators' changes in the open document. When that fails, the session switches to the
    * safe read-only mode (see `remoteApplyFailed`) and the error is thrown on – never ignored.
    */
-  private applyRemote(p: Project) {
+  private applyRemote(p: Project, live = false) {
     // Owner of this live copy, and the shown content really changes -> the file must follow it.
     const before = this.host.project();
     // (Never what a newer app wrote, #140: this app would save it incompletely.)
@@ -570,7 +573,7 @@ export class CloudController {
     const raised = withWriteLevel(before.rev, writeLevelOf(p)) !== before.rev;
     const save = this.info?.role === 'owner' && !this.info.local && !!this.info.pid && before.share?.pid === this.info.pid && !this.docTooNew && (raised || !sameShared(before, p));
     try {
-      this.host.applyRemote(p);
+      this.host.applyRemote(p, live);
     } catch (e) {
       this.unsavedRemote = false;
       this.remoteApplyFailed = true;
@@ -643,7 +646,9 @@ export class CloudController {
           this.setStatus('error', REMOTE_READ_FAILED, r.error.message);
           return;
         }
-        this.applyRemote(r.project);
+        // Live (#248): what was shown was just sent, so the script's history stays – unless nothing could be
+        // sent yet (the session is still being opened: another history of the document).
+        this.applyRemote(r.project, this.canSend);
         // Images the shared document lacked were taken from this project: written back (D-084).
         if (s.needsPush()) this.changed();
         this.cursors.render();
