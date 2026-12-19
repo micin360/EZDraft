@@ -616,7 +616,9 @@ export class SyncEngine {
         const cur = mapToBlock(arr.get(idx));
         arr.delete(idx, 1);
         prev--;
-        arr.insert(prev + 1, [blockToMap({ ...cur, type: b.type })]);
+        // As the document has it (a collaborator's type not shown here yet stays, #249); a change of one's own
+        // is written by pushBlocks after this.
+        arr.insert(prev + 1, [blockToMap(cur)]);
         idx = prev + 1;
       }
       prev = idx;

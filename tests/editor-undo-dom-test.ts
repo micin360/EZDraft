@@ -116,6 +116,43 @@ const edit = (ed: InstanceType<typeof ScriptEditor>, fn: (bs: Block[]) => Block[
   eq('D7 forgotten lines never come back by Zpět / Znovu', ed.getBlocks()[0].color, undefined);
 }
 
+// G4 additions: one line forgotten of two (the step's `after` cleaned too), two changes of theirs in a row,
+// Znovu skipped, their change that leaves the script as it is never splits typing.
+{
+  let skips = 0;
+  const ed = editor(() => skips++);
+  ed.load([B('s1', 'INT. A', 'scene'), B('x', 'X')]);
+  await settle();
+  edit(ed, (bs) => bs.map((b) => (b.id === 's1' ? { ...b, color: 'L1' } : b)));
+  edit(ed, (bs) => bs.map((b) => (b.id === 's1' ? { ...b, color: 'L2' } : b)));
+  theirs(ed, (bs) => bs.map((b) => (b.id === 'x' ? { ...b, text: 'X!' } : b)));
+  ed.setMeta('s1', { color: '' });
+  ed.forgetColor('L2');
+  ed.undo();
+  eq('T2 one of two lines deleted: Zpět goes back to the other one (not skipped)', [ed.getBlocks()[0].color, skips], ['L1', 0]);
+
+  // T3: two changes of theirs one after another before Zpět – both stay, mine is undone.
+  edit(ed, (bs) => bs.map((b) => (b.id === 'x' ? { ...b, text: 'Moje X!' } : b)));
+  theirs(ed, (bs) => [...bs, B('t1', 'Jejich 1')]);
+  theirs(ed, (bs) => bs.map((b) => (b.id === 's1' ? { ...b, text: 'INT. B' } : b)));
+  ed.undo();
+  eq('T3 two changes of theirs in a row: both stay, mine undone', texts(ed.getBlocks()), ['s1:INT. B', 'x:X!', 't1:Jejich 1']);
+
+  // T6: Znovu meets their change at the same place: skipped (said), their text stays, the step used up.
+  theirs(ed, (bs) => bs.map((b) => (b.id === 'x' ? { ...b, text: 'Jejich X!' } : b)));
+  ed.redo();
+  eq('T6 Znovu skipped: their text stays, said', [ed.getBlocks()[1].text, skips], ['Jejich X!', 1]);
+  ed.redo();
+  eq('T6 … the step is used up', [ed.getBlocks()[1].text, skips], ['Jejich X!', 1]);
+
+  // N1: their change outside the script (the same script comes) never splits a typing burst.
+  ed.setMeta('s1', { synopsis: 'A' }, 'typing');
+  ed.applyExternal(ed.getBlocks(), true);
+  ed.setMeta('s1', { synopsis: 'AB' }, 'typing');
+  ed.undo();
+  eq('N1 typing across their change elsewhere: one step', ed.getBlocks()[0].synopsis, undefined);
+}
+
 // D4: the caret goes back into its element by id, even with elements of theirs added above it.
 {
   const ed = editor();
@@ -132,6 +169,19 @@ const edit = (ed: InstanceType<typeof ScriptEditor>, fn: (bs: Block[]) => Block[
     break;
   }
   eq('D4 the caret back in its own element', [at, ed.getBlocks().find((x) => x.id === 'b')?.text], ['b', 'Druhý řádek.']);
+  // A step made without a caret in the script (from the Nástěnka …): its last caret, also by id.
+  ed.focusBlockEnd('b');
+  document.dispatchEvent(new Event('selectionchange'));
+  window.getSelection()?.removeAllRanges();
+  edit(ed, (bs) => bs.map((x) => (x.id === 'c' ? { ...x, text: 'Třetí, změněný.' } : x)));
+  theirs(ed, (bs) => [B('t4', '4'), B('t5', '5'), ...bs]);
+  ed.undo();
+  at = undefined;
+  for (let n: Node | null = window.getSelection()?.focusNode ?? null; n; n = n.parentNode) if (n instanceof HTMLElement && n.dataset.id) {
+    at = n.dataset.id;
+    break;
+  }
+  eq('D4 a step without a caret in the script: back in the last caret\'s element', [at, ed.getBlocks().find((x) => x.id === 'c')?.text], ['b', 'Třetí.']);
 }
 
 // ---------------------------------------------------------------- two clients (SyncEngine, as controller.ts)
@@ -236,6 +286,22 @@ const converged = (a: Client, b: Client) => {
   A.ed.undo();
   syncAll(A, Bc);
   eq('C6 A\'s new element with B\'s text: stays', [A.ed.getBlocks().find((b) => b.id === 'n1')?.text, converged(A, Bc)], ['Konec scény. Tma.', true]);
+
+  // G4 C1: A splits a line (Enter), B deletes the new line, A's Zpět: skipped – the deleted sentence never back.
+  edit(A.ed, (bs) => bs.flatMap((b) => (b.id === 'a1' ? [{ ...b, text: 'Petr sedí' }, B('sp', ' u okna. Čeká.')] : [b])));
+  syncAll(A, Bc);
+  edit(Bc.ed, (bs) => bs.filter((b) => b.id !== 'sp'));
+  syncAll(A, Bc);
+  A.ed.undo();
+  syncAll(A, Bc);
+  eq('C1 split undone after they deleted the new line: skipped, their deletion stays', [A.ed.getBlocks().find((b) => b.id === 'a1')?.text, A.ed.getBlocks().some((b) => b.id === 'sp'), converged(A, Bc)], ['Petr sedí', false, true]);
+
+  // T4: A deletes an element (sent), then Zpět with nothing read in between – back in both documents.
+  edit(A.ed, (bs) => bs.filter((b) => b.id !== 's1'));
+  syncAll(A, Bc);
+  A.ed.undo();
+  syncAll(A, Bc);
+  eq('T4 my deletion undone: the element back in both', [Bc.ed.getBlocks()[0].id, docTexts(Bc)[0], converged(A, Bc)], ['s1', A.ed.getBlocks().map((b) => `${b.id}:${b.text}`)[0], true]);
 
   // #249: B changes a type, a synopsis and a colour; A shows a stale state when it pushes – never sent back.
   edit(Bc.ed, (bs) => bs.map((b) => (b.id === 'd1' ? { ...b, type: 'action', synopsis: 'Nová', color: 'L' } : b)));

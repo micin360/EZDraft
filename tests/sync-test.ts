@@ -477,5 +477,23 @@ eq('late joiner', texts(C.read(newProject())), texts(A.read(pa)));
   net();
   eq('#249 a change of one\'s own still goes out', [b.read(pb).blocks[1].color, b.read(pb).blocks[1].synopsis], ['e', 'Nová']);
 }
+// #249 (G4): a move pushed on a state that doesn't show a collaborator's type yet keeps their type.
+{
+  const p0 = newProject([{ id: 'x', type: 'action', text: 'X' }, { id: 'y', type: 'dialogue', text: 'Y' }, { id: 'z', type: 'action', text: 'Z' }]);
+  const a = new SyncEngine();
+  const b = new SyncEngine();
+  const net = link(a, b);
+  a.seed(p0);
+  net();
+  const pa = a.read(p0);
+  const pb = b.read(newProject());
+  b.pushBlocks(pb.blocks.map((x) => (x.id === 'y' ? { ...x, type: 'action' as const } : x)));
+  net();
+  const [x, y, z] = pa.blocks;
+  a.pushBlocks([x, z, y]); // y moved after z, with its old type
+  net();
+  const show = (e: SyncEngine, p: Project) => e.read(p).blocks.map((q) => `${q.id}:${q.type}`);
+  eq('#249 a move keeps their type, the order is mine', [show(a, pa), show(b, pb)], [['x:action', 'z:action', 'y:action'], ['x:action', 'z:action', 'y:action']]);
+}
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

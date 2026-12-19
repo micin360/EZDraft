@@ -136,6 +136,10 @@ export function rebaseStep(base: readonly Block[], mine: readonly Block[], their
       // Not in base, in both others (never by the editor): only when they agree.
       if (!sameBlock(m, t)) return null;
       out.set(id, copy(t));
+    } else if (b) {
+      // Added by the step, deleted by a collaborator: its text may have come from another element (a split,
+      // a paste) and would come back there – unless it was empty.
+      if (b.text || b.synopsis || b.color) return null;
     } else if (m) {
       out.set(id, copy(m)); // deleted by the step: back
     } else if (t) {

@@ -74,6 +74,8 @@ eq('U1 the step changed nothing -> theirs', show(rebaseStep(base, base, [B('s1',
   const after = [B('a1', 'Petr sedí'), B('a2', ' u okna.')];
   const mine = [B('a1', 'Petr sedí u okna.')];
   eq('U9 split, they wrote into the first part elsewhere: joined with their text', show(rebaseStep(after, mine, [B('a1', 'Petr tiše sedí'), B('a2', ' u okna.')])), ['a1:a:Petr tiše sedí u okna.']);
+  eq('U9 split, they deleted the new part: skipped (their deletion never undone)', rebaseStep(after, mine, [B('a1', 'Petr sedí')]), null);
+  eq('U9 an empty element of the step deleted by them: applied', show(rebaseStep([B('a1', 'Petr'), B('e', '')], [B('a1', 'Petr')], [B('a1', 'Petr!')])), ['a1:a:Petr!']);
   eq('U9 split, they wrote into the new part: skipped (never twice)', rebaseStep(after, mine, [B('a1', 'Petr sedí'), B('a2', ' u okna. Čeká.')]), null);
   // Backspace joined a1 + a2; Zpět splits again – their text in the part that stays in a1 is kept.
   eq('U9 join, they wrote before the join: split with their text', show(rebaseStep(mine, after, [B('a1', 'Pan Petr sedí u okna.')])), ['a1:a:Pan Petr sedí', 'a2:a: u okna.']);
@@ -89,6 +91,10 @@ eq('U1 the step changed nothing -> theirs', show(rebaseStep(base, base, [B('s1',
   eq('U11 my removed colour comes back, theirs untouched', show(rebaseStep([B('x', 'T')], [B('x', 'T', 'action', { color: 'a' })], [B('x', 'T', 'action', { synopsis: 'N' })])), ['x:a:T|s=N|c=a']);
 }
 {
+  // T5: a field they put back to what the step goes back to: applied; an element in mine and theirs only.
+  eq('T5 their value = the step\'s target: applied', show(rebaseStep([B('x', 'T', 'action', { color: 'b' })], [B('x', 'T', 'action', { color: 'a' })], [B('x', 'T2', 'action', { color: 'a' })])), ['x:a:T2|c=a']);
+  eq('T5 not in base, the same in mine and theirs: kept', show(rebaseStep([B('a', '1')], [B('a', '1'), B('m', 'M')], [B('a', '1x'), B('m', 'M')])), ['a:a:1x', 'm:a:M']);
+  eq('T5 not in base, different in mine and theirs: skipped', rebaseStep([B('a', '1')], [B('a', '1'), B('m', 'M')], [B('a', '1x'), B('m', 'N')]), null);
   // U12: order.
   const b = [B('a', '1'), B('b', '2'), B('c', '3')];
   eq('U12 I reordered, they added: my order + their element after its predecessor', show(rebaseStep(b, [B('c', '3'), B('a', '1'), B('b', '2')], [B('a', '1'), B('n', 'N'), B('b', '2'), B('c', '3')])), ['c:a:3', 'a:a:1', 'n:a:N', 'b:a:2']);
@@ -150,6 +156,19 @@ eq('U1 the step changed nothing -> theirs', show(rebaseStep(base, base, [B('s1',
       } else if (op === 4 && pool.length > 1) {
         const b = pool[rnd(pool.length)];
         out.splice(out.indexOf(b), 1);
+      } else if (op === 5 && who === 'me' && pool.length && rnd(2)) {
+        // Enter (split) or Backspace at the start of the next element (join).
+        const b = pool[rnd(pool.length)];
+        const i = out.indexOf(b);
+        if (rnd(2) && b.text.length > 1) {
+          const p = 1 + rnd(b.text.length - 1);
+          out.splice(i + 1, 0, B(`split${myCh}-${k}`, b.text.slice(p)));
+          b.text = b.text.slice(0, p);
+          ch();
+        } else if (i + 1 < out.length && (!only || only.has(out[i + 1].id))) {
+          b.text += out[i + 1].text;
+          out.splice(i + 1, 1);
+        }
       } else if (pool.length) {
         const b = pool[rnd(pool.length)];
         b.type = (['action', 'character', 'dialogue'] as const)[rnd(3)];
@@ -159,7 +178,9 @@ eq('U1 the step changed nothing -> theirs', show(rebaseStep(base, base, [B('s1',
   };
   for (let it = 0; it < 1500; it++) {
     const start: Block[] = [];
-    for (let i = 0; i < 2 + rnd(5); i++) start.push(B(`b${i}`, `řádek ${i} text`));
+    // Every character of the start unique (U+A000…): where each one is can be told.
+    let sc = 0xa000;
+    for (let i = 0; i < 2 + rnd(5); i++) start.push(B(`b${i}`, Array.from({ length: 4 + rnd(8) }, () => String.fromCharCode(sc++)).join('')));
     // The step: before = mine, after = base. Disjoint variant: the step and theirs touch different elements.
     const disjoint = rnd(2) === 0;
     const mineIds = new Set(start.filter((_, i) => i % 2 === 0).map((b) => b.id));
@@ -182,6 +203,9 @@ eq('U1 the step changed nothing -> theirs', show(rebaseStep(base, base, [B('s1',
     const gone = after.filter((b) => !theirs.some((x) => x.id === b.id)).map((b) => b.id);
     if (r.some((b) => gone.includes(b.id) && !before.some((x) => x.id === b.id && x.text === b.text))) bad++; // I3 (unless mine)
     if (new Set(r.map((b) => b.id)).size !== r.length) bad++; // I4
+    // I8: a character they deleted (in base, not in theirs) never comes back.
+    const theirAll = theirs.map((b) => b.text).join('');
+    if ([...after.map((b) => b.text).join('')].some((c) => !theirAll.includes(c) && all.includes(c))) bad++;
     // I5: the step's own characters (U+F000…) never stay after Zpět where the step put them.
     const afterMine = after.map((b) => b.text).join('').match(/[\uF000-\uFFFF]/g) ?? [];
     if (afterMine.some((c) => all.includes(c))) bad++;

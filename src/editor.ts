@@ -12,7 +12,7 @@ import { Block, ElementType, ELEMENT_ORDER, emptyMeta, uid } from './types';
 import { SuggestPopup, suggestions } from './autocomplete';
 import { parseFountain, toFountain } from './fountain';
 import type { Pagination } from './paginate';
-import { rebaseStep } from './undorebase';
+import { rebaseStep, sameBlocks } from './undorebase';
 
 /** Element predicted by Enter at the end of a non-empty element. */
 export const ENTER_NEXT: Record<ElementType, ElementType> = {
@@ -333,9 +333,15 @@ export class ScriptEditor {
    * the history is cleared. The synopsis / colour become exactly the given ones (#249).
    */
   applyExternal(blocks: Block[], keepHistory = false) {
-    // The step on top ends here: the script right after it is what is shown now.
-    const top = this.undoStack[this.undoStack.length - 1];
-    if (keepHistory && top && !top.after) top.after = this.getBlocks();
+    if (keepHistory) {
+      const shown = this.getBlocks();
+      // The script itself unchanged (they changed the Bible, the Beat Board …): nothing to do – typing goes on
+      // as the same step.
+      if (sameBlocks(shown, blocks)) return;
+      // The step on top ends here: the script right after it is what is shown now.
+      const top = this.undoStack[this.undoStack.length - 1];
+      if (top && !top.after) top.after = shown;
+    }
     const caret = this.getCaret();
     const caretId = caret?.el.dataset.id ?? null;
     let caretOffset = caret?.offset ?? 0;
