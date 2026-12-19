@@ -23,9 +23,17 @@ export interface ScriptCheckHost {
    * Applies a finding's fix as one undoable step: `at` = index of the fixed element (of the one after a
    * deleted one), else why not (stale, read-only).
    */
-  fix(f: Finding): { at: number } | { error: string };
+  fix(f: Finding): FixOutcome | Promise<FixOutcome>;
   readOnly(): boolean;
+  /** The element with the caret while the script is focused (an empty one is not reported yet), else null. */
+  caretBlockId(): string | null;
 }
+
+/**
+ * A fix done (`at` = index of the fixed element, of the one after a deleted one), not done (why: stale,
+ * read-only) or cancelled by the user (the question about a merged scene's links, #245).
+ */
+export type FixOutcome = { at: number } | { error: string } | { cancelled: true };
 
 /** Shortcuts of the next / previous finding (tooltips, the File menu). */
 export const NEXT_KEY = 'F8';
@@ -126,6 +134,7 @@ export class ScriptCheckPanel {
     this.current = f.id;
     this.markCurrent(true);
     if (sum) sum.textContent = `Problém ${list.findIndex((x) => x.id === f.id) + 1} z ${list.length}: ${f.text}`;
+    this.goneTo = f.blockId;
     this.host.goToBlock(f.blockId);
   }
 
@@ -142,14 +151,31 @@ export class ScriptCheckPanel {
     if (scroll) li.scrollIntoView?.({ block: 'nearest' });
   }
 
+  private fixing = false;
+  /** The element gone to last from the list (F8, a click on a finding). */
+  private goneTo: string | null = null;
+
+  /** A fix from its button: at once, or after the host's question (a merged scene's links, #245). */
   private applyFix(f: Finding) {
-    const r = this.host.fix(f);
+    if (this.fixing) return; // a question about a fix is open
+    const wasInPanel = this.panel.contains(document.activeElement);
+    const out = this.host.fix(f);
+    if (!(out instanceof Promise)) return this.fixDone(f, out, wasInPanel);
+    this.fixing = true;
+    void out
+      .then((r) => this.fixDone(f, r, wasInPanel), () => this.fixDone(f, { error: 'Opravu se nepodařilo provést.' }, wasInPanel))
+      .finally(() => (this.fixing = false));
+  }
+
+  private fixDone(f: Finding, r: FixOutcome, wasInPanel: boolean) {
+    if (!this.isOpen) return;
     if ('error' in r) this.flash = r.error;
     // Between the element before and the fixed one: F8 finds what is left there, Shift+F8 what is before.
-    else this.anchor = { pos: r.at - 0.5, caret: this.host.caretIndex() };
-    // The focus stays in the panel (on the neighbour) – unless the fix put the caret into the script.
-    const inPanel = this.panel.contains(document.activeElement);
-    this.render(inPanel ? f.id : undefined);
+    else if ('at' in r) this.anchor = { pos: r.at - 0.5, caret: this.host.caretIndex() };
+    // The focus stays in the panel (on the neighbour, or on the same finding after „Zrušit“) – unless the
+    // fix put the caret into the script.
+    const inScript = this.host.caretBlockId() !== null;
+    this.render(wasInPanel && !inScript ? f.id : undefined);
   }
 
   private loadIgnored() {
@@ -185,7 +211,10 @@ export class ScriptCheckPanel {
     });
     head.append(close);
 
-    const res = checkScript(this.host.project());
+    // An empty element with the caret is being written – unless it was gone to from the list (F8, a click):
+    // then it is the finding to fix (D-139).
+    const caret = this.host.caretBlockId();
+    const res = checkScript(this.host.project(), { caretBlockId: caret !== this.goneTo ? caret : null });
     // Hidden ids that no longer match a finding are kept: the finding may come back (undo).
     const shown = res.findings.filter((f) => this.showHidden || !this.ignored.has(f.id));
     const hidden = res.findings.filter((f) => this.ignored.has(f.id)).length;
@@ -269,7 +298,10 @@ export class ScriptCheckPanel {
         go.title = f.entityId ? 'Otevřít v Bibli' : 'Přejít na místo ve scénáři';
         go.addEventListener('click', () => {
           if (f.entityId) this.host.openInBible(f.entityId);
-          else if (f.blockId) this.host.goToBlock(f.blockId);
+          else if (f.blockId) {
+            this.goneTo = f.blockId;
+            this.host.goToBlock(f.blockId);
+          }
         });
         li.append(go);
         if (c.fix && fixable(f) && !off) {
@@ -294,7 +326,10 @@ export class ScriptCheckPanel {
       if (list.length > GROUP_MAX) sec.append(h('p', 'muted small', `… a dalších ${list.length - GROUP_MAX}. Po opravě nebo skrytí se ukážou.`));
       body.append(sec);
     }
+    // The list keeps its scroll position (re-checked while the caret moves, #245).
+    const scrolled = p.querySelector<HTMLElement>('.ck-body')?.scrollTop ?? 0;
     p.replaceChildren(head, bar, body);
+    body.scrollTop = scrolled;
     this.shown = shown;
     this.markCurrent();
 

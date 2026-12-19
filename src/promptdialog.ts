@@ -39,3 +39,53 @@ export function promptText(title: string, label: string, value: string, ok: stri
     input.select();
   });
 }
+
+/**
+ * A question with more answers than OK / Cancel (#245: „Převést na první scénu“ / „Zahodit“ / „Zrušit“) –
+ * the native dialogs have two buttons only. Resolves to the chosen value; „Zrušit“, Esc or a tap on the
+ * backdrop = null. The first choice is the default (focused).
+ */
+export function chooseAction(title: string, message: string, choices: { value: string; label: string }[]): Promise<string | null> {
+  return new Promise((resolve) => {
+    const d = document.createElement('dialog');
+    d.className = 'prompt-dialog choose-dialog';
+    const form = document.createElement('form');
+    form.method = 'dialog';
+    const h2 = document.createElement('h2');
+    h2.textContent = title;
+    const p = document.createElement('p');
+    p.className = 'choose-text';
+    p.textContent = message;
+    const actions = document.createElement('div');
+    actions.className = 'dlg-actions';
+    const cancel = document.createElement('button');
+    cancel.className = 'btn';
+    cancel.value = '';
+    cancel.textContent = 'Zrušit';
+    const btns = choices.map((c, i) => {
+      const b = document.createElement('button');
+      b.className = i === 0 ? 'btn primary' : 'btn';
+      b.value = c.value;
+      b.textContent = c.label;
+      return b;
+    });
+    actions.append(cancel, ...[...btns].reverse());
+    form.append(h2, p, actions);
+    d.append(form);
+    document.body.append(d);
+    let result: string | null = null;
+    form.addEventListener('submit', (e) => {
+      const by = (e as SubmitEvent).submitter as HTMLButtonElement | null;
+      result = by && by !== cancel && choices.some((c) => c.value === by.value) ? by.value : null;
+    });
+    d.addEventListener('click', (e) => {
+      if (e.target === d) d.close(); // tap on the backdrop
+    });
+    d.addEventListener('close', () => {
+      d.remove();
+      resolve(result);
+    });
+    d.showModal();
+    btns[0]?.focus();
+  });
+}

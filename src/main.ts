@@ -11,7 +11,7 @@ import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, devic
 import { ConflictMarks } from './conflictmarks';
 import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
-import { ScriptEditor } from './editor';
+import { ScriptEditor, type StepSide } from './editor';
 import { formatRuntime, paginate, Pagination } from './paginate';
 import { countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
@@ -60,6 +60,7 @@ import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { NEXT_KEY, PREV_KEY, ScriptCheckPanel } from './scriptcheckview';
 import { applyFix, ignoredKey, moveIgnored } from './scriptcheck';
+import { linkSummary, linkTotal, moreScenesOf, relinkScene, revertRelink, sceneLinkCounts, type RelinkLog, type RelinkMode } from './scenelinks';
 import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
@@ -69,7 +70,7 @@ import { describe as describeBackup, KV, SessionKV, WindowBackups } from './loca
 import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts, ProjectOpener, saveAndLeave } from './opening';
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
-import { promptText } from './promptdialog';
+import { chooseAction, promptText } from './promptdialog';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -142,6 +143,8 @@ const editor = new ScriptEditor($('#script'), {
     scheduleRefresh();
   },
   caret: (type, index) => {
+    // Another element: an empty one just left is an extra line now (#245) – checked again.
+    if (index !== state.caretIndex) scriptCheck.refresh();
     state.caretIndex = index;
     updateTypeIndicator(type);
     sidebar.setActive(sceneAt(index));
@@ -523,15 +526,70 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
     }
   },
   caretIndex: () => state.caretIndex,
-  // A one-click fix (#241): the script as one undoable step (Zpět / Znovu), saved like any edit.
-  fix: (f) => {
-    if (refused()) return { error: store.readOnly ? store.readOnlyWhy : 'Projekt je jen pro čtení.' };
+  caretBlockId: () => ($('#script').contains(document.activeElement) ? (editor.blockIdAt(state.caretIndex) ?? null) : null),
+  // A one-click fix (#241): the script as one undoable step (Zpět / Znovu), saved like any edit. A merged
+  // scene with links asks first: moved to the first scene or dropped – in the same step (#245, D-139).
+  fix: async (f) => {
+    const ro = () => ({ error: store.readOnly ? store.readOnlyWhy : 'Projekt je jen pro čtení.' });
+    const stale = { error: 'Nález už neplatí – seznam je obnovený.' };
+    if (refused()) return ro();
     // Checked on the script as it is now (typing since the last re-check may have fixed it already).
-    const before = editor.getBlocks();
-    const r = applyFix({ ...state.project, blocks: before }, f);
-    if (!r) return { error: 'Nález už neplatí – seznam je obnovený.' };
+    let before = editor.getBlocks();
+    let r = applyFix({ ...state.project, blocks: before }, f);
+    if (!r) return stale;
+    let mode: RelinkMode | null = null;
+    if (r.merged) {
+      const { from } = r.merged;
+      let c = sceneLinkCounts(state.project, from);
+      // Asked again when the links changed while the question was open (a colleague) – never moved or
+      // dropped unseen (G4).
+      for (let tries = 0; linkTotal(c) && tries < 3; tries++) {
+        const heading = before.find((b) => b.id === from)?.text.trim() ?? '';
+        const kept = c.notes ? '\n\nScriptNotes u záhlaví se nemažou ani při Zahodit – zůstanou jako poznámky smazaného řádku.' : '';
+        const frozen = cloud.canvasLock() && moreScenesOf(state.project, from) ? '\n\nPlátno Beat Boardu je zamčené: kartičky, které mají scénu mezi dalšími scénami, ji ponechají jako smazanou scénu.' : '';
+        const pick = await chooseAction(
+          'Sloučit scény',
+          `Druhé záhlaví ${iso(heading)} má vazby: ${linkSummary(c)}.\n\nPřevést je na první scénu (bez duplicit), nebo zahodit? Obojí jde vrátit přes Zpět (Ctrl+Z).${kept}${frozen}`,
+          [
+            { value: 'move', label: 'Převést na první scénu' },
+            { value: 'drop', label: 'Zahodit' },
+          ],
+        );
+        if (pick !== 'move' && pick !== 'drop') return { cancelled: true };
+        mode = pick;
+        // Meanwhile (a colleague, another window): checked again on the script as it is now.
+        if (refused()) return ro();
+        before = editor.getBlocks();
+        r = applyFix({ ...state.project, blocks: before }, f);
+        if (!r || r.merged?.from !== from) return stale;
+        const now = sceneLinkCounts(state.project, from);
+        if (JSON.stringify(now) === JSON.stringify(c)) break;
+        c = now;
+        mode = null;
+      }
+      if (linkTotal(c) && !mode) return { cancelled: true };
+    }
     if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
-    editor.replaceBlocks(r.blocks, undefined, true);
+    let side: StepSide | undefined;
+    if (r.merged && mode) {
+      const { from, to } = r.merged;
+      const how = mode;
+      // The Beat Board's own history takes it as an outside change (the script's Zpět undoes it).
+      const relink = (fn: (p: Project) => void) => {
+        beatBoard.beforeExternal();
+        fn(state.project);
+        beatBoard.refreshExternal();
+      };
+      let log!: RelinkLog;
+      // The locked canvas's further scenes are frozen (D-090 (4)) – checked at each step (it may unlock).
+      const opts = () => ({ canvas: !cloud.canvasLock() });
+      relink((p) => (log = relinkScene(p, from, to, how, opts())));
+      side = {
+        undo: () => relink((p) => revertRelink(p, log, opts())),
+        redo: () => relink((p) => (log = relinkScene(p, from, to, how, opts()))),
+      };
+    }
+    editor.replaceBlocks(r.blocks, undefined, true, side);
     refresh();
     if (r.focus) editor.focusBlockEnd(r.focus);
     // F8 goes on from the fixed place (a deleted element: the one now in its place).
@@ -3101,6 +3159,9 @@ $('#script').addEventListener('contextmenu', (e) => {
 });
 
 $('#editor-view').addEventListener('scroll', () => editor.hidePopup(), { passive: true });
+// The script left (or entered again): an empty element the caret was in is reported now, or not (#245).
+$('#script').addEventListener('focusout', () => scriptCheck.refresh());
+$('#script').addEventListener('focusin', () => scriptCheck.refresh());
 let layoutTimer = 0;
 window.addEventListener('resize', () => {
   editor.hidePopup();

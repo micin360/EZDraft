@@ -33,7 +33,7 @@ export type Severity = 'error' | 'warn' | 'tip';
  */
 export const CHECKS: { kind: CheckKind; title: string; severity: Severity; hint?: string; fix?: string; fixHint?: string }[] = [
   { kind: 'dup-number', title: 'Opakované číslo scény', severity: 'error' },
-  { kind: 'dup-heading', title: 'Duplicitní záhlaví scén', severity: 'warn', fix: 'Sloučit', fixHint: 'Smazat druhé záhlaví – obsah připojit k předchozí scéně (jako smazání scény)' },
+  { kind: 'dup-heading', title: 'Duplicitní záhlaví scén', severity: 'warn', fix: 'Sloučit', fixHint: 'Smazat druhé záhlaví – obsah i vazby připojit k předchozí scéně' },
   { kind: 'cue-no-dialogue', title: 'Postava bez repliky', severity: 'warn', fix: 'Přidat repliku', fixHint: 'Vložit za jméno prázdnou repliku' },
   { kind: 'paren-no-dialogue', title: 'Poznámka v závorce mimo dialog', severity: 'warn', fix: 'Na akci', fixHint: 'Změnit poznámku na akci' },
   { kind: 'dialogue-no-cue', title: 'Replika bez postavy', severity: 'warn' },
@@ -273,7 +273,11 @@ const snippet = (t: string) => {
   return a.length > 40 ? a.slice(0, 40).join('') + '…' : l;
 };
 
-export function checkScript(p: Project): CheckResult {
+/**
+ * `caretBlockId`: the element with the caret (the script focused) – an empty one is being written, not
+ * an extra line yet: reported once the caret leaves it (#245).
+ */
+export function checkScript(p: Project, opts: { caretBlockId?: string | null } = {}): CheckResult {
   const blocks = p.blocks;
   const out: Finding[] = [];
   const mk = (kind: CheckKind, b: Block, where: string, text: string): Finding =>
@@ -352,7 +356,7 @@ export function checkScript(p: Project): CheckResult {
       continue;
     }
     if (blank(b)) {
-      if (!(b.type === 'dialogue' && afterCue)) blanks.push(mk('blank-line', b, where, `Prázdný řádek (${ELEMENT_LABELS[b.type]}).`));
+      if (!(b.type === 'dialogue' && afterCue) && b.id !== opts.caretBlockId) blanks.push(mk('blank-line', b, where, `Prázdný řádek (${ELEMENT_LABELS[b.type]}).`));
     } else {
       sceneHasContent = true;
       onlyBlankSince = false;
@@ -422,6 +426,8 @@ export interface FixResult {
   blocks: Block[];
   /** Element to put the caret in (a new reply), else none. */
   focus?: string;
+  /** A repeated heading merged: the scene gone (`from`, its heading's id) and the one it joined (`to`). */
+  merged?: { from: string; to: string };
 }
 
 /** Whether a finding has a one-click fix. */
@@ -474,7 +480,7 @@ export function fixFinding(blocks: Block[], f: Finding): FixResult | null {
       // synopsis is kept (added to the first's), its plot line only where the first has none.
       const synopsis = [first.synopsis, b.synopsis].filter(Boolean).join('\n');
       const merged: Block = { ...first, ...(synopsis ? { synopsis } : {}), ...(first.color || b.color ? { color: first.color || b.color } : {}) };
-      return { blocks: [...blocks.slice(0, h), merged, ...blocks.slice(i + 1)] };
+      return { blocks: [...blocks.slice(0, h), merged, ...blocks.slice(i + 1)], merged: { from: b.id, to: first.id } };
     }
     default:
       return null;

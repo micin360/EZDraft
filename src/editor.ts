@@ -63,9 +63,19 @@ interface Point {
   el: HTMLElement;
   offset: number;
 }
+/**
+ * Data outside the script changed in the same step (#245: the links of a merged scene): undone and redone
+ * with the script's text, in one step of Zpět / Znovu.
+ */
+export interface StepSide {
+  undo(): void;
+  redo(): void;
+}
+
 interface Snapshot {
   blocks: Block[];
   caret: Caret | null;
+  side?: StepSide;
 }
 
 export interface EditorEvents {
@@ -129,10 +139,12 @@ export class ScriptEditor {
   /**
    * Replaces the whole document (e.g. after reordering scenes) as one undoable step. `exactMeta`: every
    * block's synopsis / colour become exactly the given ones – emptied ones too – inside the same step
-   * (#193: the conflict panel; Zpět gives them back with the text).
+   * (#193: the conflict panel; Zpět gives them back with the text). `side`: other data changed in the same
+   * step (#245) – Zpět / Znovu undo / redo it with the text.
    */
-  replaceBlocks(blocks: Block[], focusId?: string, exactMeta = false) {
+  replaceBlocks(blocks: Block[], focusId?: string, exactMeta = false, side?: StepSide) {
     this.record();
+    if (side) this.undoStack[this.undoStack.length - 1].side = side;
     if (exactMeta) {
       // Exactly: a block no longer there keeps no meta either (Zpět restores it from the step).
       const ids = new Set(blocks.map((b) => b.id));
@@ -238,7 +250,9 @@ export class ScriptEditor {
     this.endBurst();
     const s = this.undoStack.pop();
     if (!s) return;
-    this.redoStack.push(this.capture());
+    this.redoStack.push({ ...this.capture(), side: s.side });
+    // The other data first: the change event after the text sees both as they were.
+    s.side?.undo();
     this.restore(s);
   }
 
@@ -247,7 +261,8 @@ export class ScriptEditor {
     this.endBurst();
     const s = this.redoStack.pop();
     if (!s) return;
-    this.undoStack.push(this.capture());
+    this.undoStack.push({ ...this.capture(), side: s.side });
+    s.side?.redo();
     this.restore(s);
   }
 
@@ -324,6 +339,11 @@ export class ScriptEditor {
   }
 
   // ------------------------------------------------------------------ anchors (ScriptNotes)
+
+  /** Id of the element at an index (the caret's), without reading the whole script. */
+  blockIdAt(index: number): string | undefined {
+    return this.els()[index]?.dataset.id;
+  }
 
   blockEl(id: string): HTMLElement | null {
     return this.root.querySelector<HTMLElement>(`.el[data-id="${CSS.escape(id)}"]`);

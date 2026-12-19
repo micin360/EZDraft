@@ -46,6 +46,9 @@ const host = {
   storage: () => ({ getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) }),
   caret: 0,
   caretIndex: () => host.caret,
+  /** The element with the caret while the script is focused (null = focus elsewhere). */
+  caretId: null as string | null,
+  caretBlockId: () => host.caretId,
   ro: false,
   readOnly: () => host.ro,
   // As main.ts: the fix applied to the script (one step), the caret where the fix says.
@@ -56,7 +59,10 @@ const host = {
     const before = p.blocks;
     p.blocks = r.blocks;
     log.push(`fix ${f.kind}${r.focus ? ' focus' : ''}`);
-    if (r.focus) (document.activeElement as HTMLElement | null)?.blur();
+    if (r.focus) {
+      (document.activeElement as HTMLElement | null)?.blur();
+      host.caretId = r.focus; // the caret in the new reply, the script focused
+    }
     const at = r.blocks.findIndex((b) => b.id === f.blockId);
     return { at: at >= 0 ? at : before.findIndex((b) => b.id === f.blockId) };
   },
@@ -193,6 +199,7 @@ fixBtn('Prázdný řádek')!.click();
 eq('blank line deleted', p.blocks.map((b) => b.id), ['f1', 'f2', 'f4', 'f5', 'f6']);
 fixBtn('Postava')!.click();
 eq('cue fixed: a reply, caret to the script (panel lets the focus go)', [p.blocks[3].type, log.pop(), panel.contains(document.activeElement)], ['dialogue', 'fix cue-no-dialogue focus', false]);
+host.caretId = null;
 eq('only the tip left (no fix)', [panel.querySelectorAll('[data-role="fix"]').length, summary()], [0, 'Nálezů: 1']);
 
 // Stale finding / read-only.
@@ -291,6 +298,57 @@ log.length = 0;
 ck.step(1);
 ck.step(1);
 eq('F8 skips a hidden finding', log, ['go r3', 'go r3']);
+
+// #245: an empty element with the caret is not listed until the caret leaves it.
+p.blocks = [{ id: 't1', type: 'scene', text: 'INT. A - DEN' }, { id: 't2', type: 'action', text: 'x' }, { id: 't3', type: 'action', text: '' }];
+host.caretId = 't3';
+ck.refresh(true);
+eq('caret in the empty element: not listed', summary(), 'Bez nálezů');
+host.caretId = 't2';
+ck.refresh(true);
+eq('caret left it: listed', [...panel.querySelectorAll('.ck-item')].map((li) => (li as HTMLElement).dataset.fid?.split(':')[1]), ['t3']);
+host.caretId = null;
+
+// #245: a fix answered later (the host asks first): a second click meanwhile does nothing; „Zrušit“ keeps
+// the finding and the focus on it; a failed fix is said; a panel closed meanwhile is not drawn.
+const syncFix = host.fix;
+let answer: (v: { at: number } | { error: string } | { cancelled: true }) => void = () => {};
+let calls = 0;
+host.fix = ((): Promise<{ at: number } | { error: string } | { cancelled: true }> => {
+  calls++;
+  return new Promise((res) => (answer = res));
+}) as unknown as typeof host.fix;
+p.blocks = [{ id: 'u1', type: 'scene', text: 'INT. A - DEN' }, { id: 'u2', type: 'action', text: ' a' }];
+ck.refresh(true);
+const fixU = () => panel.querySelector<HTMLButtonElement>('[data-role="fix"]')!;
+fixU().focus();
+fixU().click();
+fixU().click();
+eq('pending: a second click does nothing', calls, 1);
+answer({ cancelled: true });
+await settle();
+eq('cancelled: finding kept, focus on its fix button', [summary(), (document.activeElement as HTMLElement | null)?.dataset.role], ['Nálezů: 1', 'fix']);
+host.fix = ((): Promise<never> => Promise.reject(new Error('x'))) as unknown as typeof host.fix;
+fixU().click();
+await settle();
+eq('a failed fix: said', summary(), 'Nálezů: 1 · Opravu se nepodařilo provést.');
+host.fix = ((): Promise<{ at: number }> => new Promise((res) => (answer = res as typeof answer))) as unknown as typeof host.fix;
+fixU().click();
+ck.open(false);
+const before245 = panel.innerHTML;
+answer({ at: 1 });
+await settle();
+eq('closed meanwhile: not drawn again', panel.innerHTML, before245);
+host.fix = syncFix;
+// The empty element gone to from the list (F8) stays listed with the caret in it – to be fixed.
+p.blocks = [{ id: 'v1', type: 'scene', text: 'INT. A - DEN' }, { id: 'v2', type: 'action', text: 'x' }, { id: 'v3', type: 'action', text: '' }];
+host.caret = 0;
+ck.open(true);
+ck.step(1);
+host.caretId = 'v3'; // goToBlock put the caret there
+ck.refresh(true);
+eq('gone to by F8: still listed with the caret in it', panel.querySelector('.ck-current')?.getAttribute('data-fid')?.split(':')[1], 'v3');
+host.caretId = null;
 
 await settle();
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
