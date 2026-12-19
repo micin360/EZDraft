@@ -65,6 +65,10 @@ const board = (): BeatBoardData => emptyBoard();
   const groups = groupBySequence(b, 1, b.beats.filter((x) => x.start >= 25 && x.start < 75));
   eq('groups: runs outside, the sequences with their cards, in story order', groups.map((g) => [g.name, g.beats.map((x) => x.id)]), [[null, [c1.id]], ['Útěk', [c2.id, c3.id]], [null, [c4.id]], ['Bez názvu', [c5.id]]]);
   const q3 = addSequence(b, 'act2', 16, 2, 'Prázdná')!; // 41–43: between c4 (40) and q2
+  const tail = board();
+  tail.canvas.seq = { t1: { a: 'act1', s: 20, l: 5, n: 'Konec' } };
+  newBeat(tail, 'lane1', 2);
+  eq('groups: an empty sequence after the last card (or in an act without cards) is listed', [groupBySequence(tail, 0, tail.beats).map((g) => g.name), groupBySequence(tail, 0, []).map((g) => g.name)], [[null, 'Konec'], ['Konec']]);
   eq('groups: an empty sequence is listed too (its place in time)', groupBySequence(b, 1, b.beats.filter((x) => x.start >= 25 && x.start < 75)).map((g) => g.name), [null, 'Útěk', null, 'Prázdná', 'Bez názvu']);
   eq('groups: the act\'s first card lies after its sequence', groupBySequence(b, 0, [c6]).map((g) => [g.id, g.beats.length]), [[null, 1]]);
   removeSequence(b, q3);
@@ -126,6 +130,9 @@ const board = (): BeatBoardData => emptyBoard();
   eq('clipped: a start typed past the act stops before its end', [setSeqSpan(k, 'k1', 40, 9.5), k.canvas.seq.k1.s], [false, 19.5]);
   eq('inside the act: a move stops where the end meets the act\'s end', [setSeqSpan(k, 'k1', 0, 5), setSeqSpan(k, 'k1', 30, 5), k.canvas.seq.k1], [true, true, { a: 'act1', s: 20, l: 5 }]);
   eq('inside the act: lengthen stops at the act\'s end', [setSeqSpan(k, 'k1', 20, 99), k.canvas.seq.k1.l], [false, 5]);
+  const full = board();
+  for (let i = 0; i < SEQ_MAX; i++) full.canvas.seq!['f' + i] = { a: 'act3', s: 0, l: 0.5 };
+  eq('add at the limit (200): refused', [addSequence(full, 'act1', 0, 5), Object.keys(full.canvas.seq!).length === SEQ_MAX], [null, true]);
   // An overlap made by two people at once: kept, marked; the earlier one gets the card.
   const o = board();
   o.canvas.seq = { x1: { a: 'act1', s: 0, l: 10 }, x2: { a: 'act1', s: 5, l: 10 } };

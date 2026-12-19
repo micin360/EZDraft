@@ -141,6 +141,30 @@ eq('Alt+→ on a sequence: the playhead stays', board['playhead'], ph);
 board.undo();
 await settle();
 
+// Delete on a focused sequence while a card is selected: only the sequence goes (the key stops there).
+board['select']({ kind: 'beat', id: inSeq.id });
+await settle();
+key(seqEls()[0], 'Delete');
+await settle();
+eq('Delete on a sequence with a card selected: the card stays', [seqs().length, data.beats.some((b) => b.id === inSeq.id)], [0, true]);
+board.undo();
+await settle();
+
+// A step of a sequence is a canvas entry: a locked canvas refuses its Zpět (D-090), unlocked it goes.
+key(seqEls()[0], 'ArrowRight', { altKey: true });
+await settle();
+const moved = data.canvas.seq![id].s;
+board.setCanvasLock({ text: 'Zamčeno', why: 'connect' } as never);
+await settle();
+board.undo();
+await settle();
+eq('locked: Zpět of a sequence step refused', data.canvas.seq![id].s, moved);
+board.setCanvasLock(null);
+await settle();
+board.undo();
+await settle();
+eq('unlocked: Zpět goes', data.canvas.seq![id].s, moved - 0.5);
+
 // Dragging: the body moves it, the right edge sets its length – one step of Zpět each; busy meanwhile.
 const z = () => parseFloat(seqEls()[0].style.width) / (data.canvas.seq![id].l);
 const ptr = (el: Element, type: string, x: number) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, pointerId: 1 }));
