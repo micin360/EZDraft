@@ -12,6 +12,7 @@ import { Block, ElementType, ELEMENT_ORDER, emptyMeta, uid } from './types';
 import { SuggestPopup, suggestions } from './autocomplete';
 import { parseFountain, toFountain } from './fountain';
 import type { Pagination } from './paginate';
+import { rebaseStep } from './undorebase';
 
 /** Element predicted by Enter at the end of a non-empty element. */
 export const ENTER_NEXT: Record<ElementType, ElementType> = {
@@ -58,6 +59,8 @@ const UNDO_LIMIT = 300;
 interface Caret {
   index: number;
   offset: number;
+  /** The element's id: the caret goes back into it even when collaborators added elements above (#248). */
+  id?: string;
 }
 interface Point {
   el: HTMLElement;
@@ -72,8 +75,14 @@ export interface StepSide {
   redo(): void;
 }
 
+/**
+ * A step of Zpět / Znovu: the script it goes back to (`blocks`) and the script right after the step
+ * (`after`; null = still the script now – nothing else happened since). Undo / redo puts back only the
+ * difference between the two onto the script as it is then (#248, D-140, `undorebase.ts`).
+ */
 interface Snapshot {
   blocks: Block[];
+  after: Block[] | null;
   caret: Caret | null;
   side?: StepSide;
 }
@@ -81,6 +90,8 @@ interface Snapshot {
 export interface EditorEvents {
   change(): void;
   caret(type: ElementType, index: number): void;
+  /** Zpět / Znovu skipped a step: a collaborator changed the same place meanwhile (#248). */
+  skipped?(): void;
 }
 
 const textOf = (el: Element): string => el.textContent ?? '';
@@ -177,7 +188,7 @@ export class ScriptEditor {
 
   /** A plot line is gone (deleted): no undo / redo step gives it back to a scene (#195). */
   forgetColor(lineId: string) {
-    for (const s of [...this.undoStack, ...this.redoStack]) for (const b of s.blocks) if (b.color === lineId) delete b.color;
+    for (const s of [...this.undoStack, ...this.redoStack]) for (const list of [s.blocks, s.after ?? []]) for (const b of list) if (b.color === lineId) delete b.color;
   }
 
   setTypeAtCaret(type: ElementType) {
@@ -250,10 +261,12 @@ export class ScriptEditor {
     this.endBurst();
     const s = this.undoStack.pop();
     if (!s) return;
-    this.redoStack.push({ ...this.capture(), side: s.side });
+    const r = this.rebase(s);
+    if (!r) return;
+    this.redoStack.push({ ...r.now, side: s.side });
     // The other data first: the change event after the text sees both as they were.
     s.side?.undo();
-    this.restore(s);
+    this.restore({ blocks: r.blocks, after: null, caret: s.caret });
   }
 
   redo() {
@@ -261,9 +274,31 @@ export class ScriptEditor {
     this.endBurst();
     const s = this.redoStack.pop();
     if (!s) return;
-    this.undoStack.push({ ...this.capture(), side: s.side });
+    const r = this.rebase(s);
+    if (!r) return;
+    this.undoStack.push({ ...r.now, side: s.side });
     s.side?.redo();
-    this.restore(s);
+    this.restore({ blocks: r.blocks, after: null, caret: s.caret });
+  }
+
+  /**
+   * A step of the history put onto the script as it is now (collaborators' changes since stay, #248):
+   * the script to show and the step back (the script now, `after` = what is shown next). null = it can't
+   * be applied (a collaborator changed the same place): the step is used up, nothing changes, it is said.
+   */
+  private rebase(s: Snapshot): { blocks: Block[]; now: Snapshot } | null {
+    const cur = this.getBlocks();
+    let blocks: Block[] | null = null;
+    try {
+      blocks = rebaseStep(s.after ?? cur, s.blocks, cur);
+    } catch {
+      blocks = null; // never a half-done step
+    }
+    if (!blocks) {
+      this.ev.skipped?.();
+      return null;
+    }
+    return { blocks, now: { blocks: cur, after: blocks, caret: this.caretPos() } };
   }
 
   hidePopup() {
@@ -292,9 +327,15 @@ export class ScriptEditor {
   /**
    * Applies a document changed elsewhere (a collaborator) without resetting the local caret:
    * only elements whose type/text differ are touched, and the caret is shifted when text was
-   * inserted or removed before it. Clears the local undo history (it would revert the remote edit).
+   * inserted or removed before it. `keepHistory` (collaborators' live changes, a merge, #248): Zpět / Znovu
+   * stay – their steps are put onto the script as it is then (`rebase`), never undoing the others' change;
+   * false (another history of the document is shown – opening a shared project, its own version back):
+   * the history is cleared. The synopsis / colour become exactly the given ones (#249).
    */
-  applyExternal(blocks: Block[]) {
+  applyExternal(blocks: Block[], keepHistory = false) {
+    // The step on top ends here: the script right after it is what is shown now.
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (keepHistory && top && !top.after) top.after = this.getBlocks();
     const caret = this.getCaret();
     const caretId = caret?.el.dataset.id ?? null;
     let caretOffset = caret?.offset ?? 0;
@@ -318,7 +359,9 @@ export class ScriptEditor {
       } else {
         el = this.makeEl(b.type, b.text, b.id);
       }
-      if (b.synopsis || b.color) this.meta.set(b.id, { synopsis: b.synopsis, color: b.color });
+      // Exactly (#249): a synopsis / colour a collaborator removed is gone here too (never sent back).
+      if (b.synopsis || b.color) this.meta.set(b.id, { ...(b.synopsis ? { synopsis: b.synopsis } : {}), ...(b.color ? { color: b.color } : {}) });
+      else this.meta.delete(b.id);
       frag.push(el);
     }
     // Remove deleted elements, then re-order / insert with minimal DOM moves.
@@ -333,8 +376,11 @@ export class ScriptEditor {
       const el = this.blockEl(caretId);
       if (el) this.setCaret(el, Math.min(caretOffset, textOf(el).length));
     }
-    this.undoStack = [];
-    this.redoStack = [];
+    if (!keepHistory) {
+      this.undoStack = [];
+      this.redoStack = [];
+    }
+    // Typing goes on as a new step: theirs and mine are never one step.
     this.endBurst();
   }
 
@@ -558,14 +604,17 @@ export class ScriptEditor {
   private caretPos(): Caret | null {
     const c = this.getCaret();
     if (!c) return this.lastCaret;
-    return { index: this.els().indexOf(c.el), offset: c.offset };
+    return { index: this.els().indexOf(c.el), offset: c.offset, id: c.el.dataset.id };
   }
 
   private capture(): Snapshot {
-    return { blocks: this.getBlocks(), caret: this.caretPos() };
+    return { blocks: this.getBlocks(), after: null, caret: this.caretPos() };
   }
 
   private pushUndo(s: Snapshot) {
+    // The step before ends where this one starts (unless it ended already – a collaborator's change).
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (top && !top.after) top.after = s.blocks;
     this.undoStack.push(s);
     if (this.undoStack.length > UNDO_LIMIT) this.undoStack.shift();
     this.redoStack = [];
@@ -605,7 +654,7 @@ export class ScriptEditor {
     this.render(s.blocks);
     const els = this.els();
     if (s.caret && els.length) {
-      const el = els[Math.max(0, Math.min(s.caret.index, els.length - 1))];
+      const el = (s.caret.id ? this.blockEl(s.caret.id) : null) ?? els[Math.max(0, Math.min(s.caret.index, els.length - 1))];
       this.focusEl(el, Math.min(s.caret.offset, textOf(el).length));
     }
     this.popup.hide();
@@ -999,7 +1048,7 @@ export class ScriptEditor {
     const index = this.els().indexOf(c.el);
     if (this.lastCaret && this.lastCaret.index !== index) this.endBurst();
     if (this.popup.open && (this.popup.target !== c.el || c.offset !== textOf(c.el).length)) this.popup.hide();
-    this.lastCaret = { index, offset: c.offset };
+    this.lastCaret = { index, offset: c.offset, id: c.el.dataset.id };
     this.ev.caret(this.typeOf(c.el), index);
   }
 

@@ -450,5 +450,32 @@ eq('late joiner', texts(C.read(newProject())), texts(A.read(pa)));
   a.pushData(mine); // what was shown before the peek
   eq('F6b peek: the new note seen, and not deleted by the next push', [peeked.notes.length, a.read(newProject()).notes.length], [1, 1]);
 }
+// #249: a collaborator's type / synopsis / colour (set or removed) and their deleted element are never sent
+// back by a push of a state that doesn't show them yet (the remote handler pushes before it reads).
+{
+  const p0 = newProject([{ id: 'x', type: 'action', text: 'X', synopsis: 'S', color: 'c' } as Block, { id: 'y', type: 'action', text: 'Y' }, { id: 'z', type: 'action', text: 'Z' }]);
+  const a = new SyncEngine();
+  const b = new SyncEngine();
+  const net = link(a, b);
+  a.seed(p0);
+  net();
+  const pa = a.read(p0);
+  const pb = b.read(newProject());
+  const stale = pa.blocks.map((x) => ({ ...x }));
+  b.pushBlocks([{ id: 'x', type: 'character', text: 'X' }, { id: 'y', type: 'action', text: 'Y', synopsis: 'Nová', color: 'd' }, ...pb.blocks.slice(2).filter((x) => x.id !== 'z')]);
+  net();
+  // A shows the old state still; its push (+ an element of its own) must not undo B's changes.
+  a.pushBlocks([...stale, { id: 'n', type: 'action', text: 'N' }]);
+  net();
+  const ra = a.read(pa).blocks;
+  const rb = b.read(pb).blocks;
+  eq('#249 B\'s type and removed synopsis / colour stay (both)', [ra[0], rb[0]], [{ id: 'x', type: 'character', text: 'X' }, { id: 'x', type: 'character', text: 'X' }]);
+  eq('#249 B\'s new synopsis / colour stay', [ra[1].synopsis, ra[1].color, rb[1].synopsis, rb[1].color], ['Nová', 'd', 'Nová', 'd']);
+  eq('#249 the element B deleted never comes back, A\'s new one arrives', [texts({ blocks: ra } as Project), texts({ blocks: rb } as Project)], [['x:X', 'y:Y', 'n:N'], ['x:X', 'y:Y', 'n:N']]);
+  // A's own change of a field is still sent (and only that one).
+  a.pushBlocks(ra.map((x) => (x.id === 'y' ? { ...x, color: 'e' } : x)));
+  net();
+  eq('#249 a change of one\'s own still goes out', [b.read(pb).blocks[1].color, b.read(pb).blocks[1].synopsis], ['e', 'Nová']);
+}
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
