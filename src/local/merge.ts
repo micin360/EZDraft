@@ -67,7 +67,8 @@ const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge', 'bscn']); // bedge: ca
 /**
  * Collections merged field by field, every field silently (local wins only where both sides changed it):
  * the chronology (D-119) – one side's first ordering must not drop the other side's label; the tags of a
- * card (D-143) – one side's value must not drop the other side's characters.
+ * card (D-143) – one side's value must not drop the other side's characters; its lists (further lines,
+ * characters and places) are united like sets (additions of both sides kept).
  */
 const SILENT_FIELD_COLS = new Set(['bchr', 'btag']);
 /** Whole collections whose items are one value (scene numbers, card types) – never merged in parts. */
@@ -100,7 +101,8 @@ export interface Candidate {
 function fieldKind(ctx: JsonCtx | undefined, key: string, v: unknown): FieldKind {
   if (!ctx) return typeof v === 'string' ? 'short' : 'value';
   if (SILENT_COLS.has(ctx.col)) return 'silent';
-  if (SILENT_FIELD_COLS.has(ctx.col)) return ctx.path ? 'silent' : 'value';
+  // A card's lists of further lines and Bible entries (D-143) are sets: both sides' additions kept.
+  if (SILENT_FIELD_COLS.has(ctx.col)) return ctx.path ? (ctx.col === 'btag' && isPrimList(v) ? 'value' : 'silent') : 'value';
   if (VALUE_COLS.has(ctx.col)) return 'value';
   const k = FIELDS[ctx.scope]?.[key];
   if (k) return k;

@@ -13,6 +13,7 @@
  * it while the shared section may hold more – D-090).
  */
 import type { Beat, BeatBoardData, BeatTags, BibleEntity, StoryLane, StoryValue } from './types';
+import { stableStringify } from './cloud/engine';
 import { cleanTags, hasOwn, laneOf, safeKey, STORY_ROLES, STORY_VALUES, TAG_ENTITIES_MAX, TAG_LINES_MAX } from './types';
 
 /** The card's tags (none = undefined). */
@@ -31,7 +32,8 @@ export function editTags(b: BeatBoardData, id: string, fn: (t: BeatTags) => void
   const t: BeatTags = before ? { ...before, l: before.l && [...before.l], e: before.e && [...before.e] } : {};
   fn(t);
   const next = cleanTags(t);
-  if (JSON.stringify(next) === JSON.stringify(before ?? null)) return false;
+  // By content, not key order (a record put back by Zpět may have its keys in another order).
+  if (stableStringify(next) === stableStringify(before ?? null)) return false;
   const all = (b.canvas.tags ??= {});
   if (next) all[id] = next;
   else delete all[id];

@@ -100,6 +100,9 @@ const BIBLE = [ent('anna', 'character', 'Anna'), ent('petr', 'character', 'Petr'
   setValue(b, c.id, '+-');
   setExtraLine(b, c.id, 'lane2', true);
   eq('tagsText: what the card says', tagsText(b, c, BIBLE), 'role Vyvrcholení; hodnota ± (smíšená); další linky B-linka; postavy Petr');
+  // The same tags in another key order (a record put back by Zpět): no change, no step.
+  b.canvas.tags![c.id] = { v: '+-', l: ['lane2'], r: 'climax', e: ['petr', 'gone', 'noz'] };
+  eq('the same tags in another key order: no change', setRole(b, c.id, 'climax'), false);
   eq('a card that does not exist: nothing written', [editTags(b, 'nope', (t) => (t.v = '+')), tagsOf(b, 'nope')], [false, undefined]);
   // Deleting the card takes its tags along (also with the canvas' other parts).
   deleteBeats(b, [c.id]);
@@ -239,6 +242,16 @@ const items = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('btag').
   r2.rev = { ...r2.rev!, version: 9, updatedAt: 9 };
   const mr = merge3(clone(m), l2, r2);
   eq('merge: the same field on both sides -> the local one, nothing reported', [mr.project.beatBoard.canvas.tags!.c1.v, mr.report.found.filter((c) => c.place?.col === 'btag').length], ['-', 0]);
+  // Lists are sets (G4): characters added on both sides both kept; a removal holds where the other side kept the item.
+  const l3 = clone(m);
+  const r3 = clone(m);
+  setEntity(l3.beatBoard, 'c1', 'petr', true);
+  setEntity(r3.beatBoard, 'c1', 'byt', true);
+  setEntity(r3.beatBoard, 'c1', 'anna', false);
+  setExtraLine(r3.beatBoard, 'c2', 'lane3', true);
+  r3.rev = { ...r3.rev!, version: 10, updatedAt: 10 };
+  const m3 = merge3(clone(m), l3, r3).project.beatBoard.canvas.tags!;
+  eq('merge: characters added on both sides united, a removal on one side kept', [[...m3.c1.e!].sort(), m3.c2.l], [['byt', 'petr'], ['lane3']]);
   // The other side saved without the section (an older app): nothing of ours is lost.
   const older = clone(m);
   delete (older.beatBoard.canvas as { tags?: unknown }).tags;
