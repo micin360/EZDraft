@@ -144,3 +144,11 @@
   background: var(--bg-hover);
   box-shadow: inset 3px 0 0 var(--accent);
 }
+/* „Sloučit“ with links of the second scene (#244): the question keeps its line breaks, buttons wrap. */
+.choose-dialog .choose-text {
+  white-space: pre-line;
+  margin: 0 0 var(--sp-3);
+}
+.choose-dialog .dlg-actions {
+  flex-wrap: wrap;
+}

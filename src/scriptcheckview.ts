@@ -23,9 +23,17 @@ export interface ScriptCheckHost {
    * Applies a finding's fix as one undoable step: `at` = index of the fixed element (of the one after a
    * deleted one), else why not (stale, read-only).
    */
-  fix(f: Finding): { at: number } | { error: string };
+  fix(f: Finding): FixOutcome | Promise<FixOutcome>;
   readOnly(): boolean;
+  /** The element with the caret while the script is focused (an empty one is not reported yet), else null. */
+  caretBlockId(): string | null;
 }
+
+/**
+ * A fix done (`at` = index of the fixed element, of the one after a deleted one), not done (why: stale,
+ * read-only) or cancelled by the user (the question about a merged scene's links, #244).
+ */
+export type FixOutcome = { at: number } | { error: string } | { cancelled: true };
 
 /** Shortcuts of the next / previous finding (tooltips, the File menu). */
 export const NEXT_KEY = 'F8';
@@ -142,14 +150,29 @@ export class ScriptCheckPanel {
     if (scroll) li.scrollIntoView?.({ block: 'nearest' });
   }
 
+  private fixing = false;
+
+  /** A fix from its button: at once, or after the host's question (a merged scene's links, #244). */
   private applyFix(f: Finding) {
-    const r = this.host.fix(f);
+    if (this.fixing) return; // a question about a fix is open
+    const wasInPanel = this.panel.contains(document.activeElement);
+    const out = this.host.fix(f);
+    if (!(out instanceof Promise)) return this.fixDone(f, out, wasInPanel);
+    this.fixing = true;
+    void out
+      .then((r) => this.fixDone(f, r, wasInPanel), () => this.fixDone(f, { error: 'Opravu se nepodařilo provést.' }, wasInPanel))
+      .finally(() => (this.fixing = false));
+  }
+
+  private fixDone(f: Finding, r: FixOutcome, wasInPanel: boolean) {
+    if (!this.isOpen) return;
     if ('error' in r) this.flash = r.error;
     // Between the element before and the fixed one: F8 finds what is left there, Shift+F8 what is before.
-    else this.anchor = { pos: r.at - 0.5, caret: this.host.caretIndex() };
-    // The focus stays in the panel (on the neighbour) – unless the fix put the caret into the script.
-    const inPanel = this.panel.contains(document.activeElement);
-    this.render(inPanel ? f.id : undefined);
+    else if ('at' in r) this.anchor = { pos: r.at - 0.5, caret: this.host.caretIndex() };
+    // The focus stays in the panel (on the neighbour, or on the same finding after „Zrušit“) – unless the
+    // fix put the caret into the script.
+    const inScript = this.host.caretBlockId() !== null;
+    this.render(wasInPanel && !inScript ? f.id : undefined);
   }
 
   private loadIgnored() {
@@ -185,7 +208,7 @@ export class ScriptCheckPanel {
     });
     head.append(close);
 
-    const res = checkScript(this.host.project());
+    const res = checkScript(this.host.project(), { caretBlockId: this.host.caretBlockId() });
     // Hidden ids that no longer match a finding are kept: the finding may come back (undo).
     const shown = res.findings.filter((f) => this.showHidden || !this.ignored.has(f.id));
     const hidden = res.findings.filter((f) => this.ignored.has(f.id)).length;

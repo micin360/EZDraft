@@ -114,6 +114,12 @@ const only = (k: CheckKind, p: ReturnType<typeof proj>) => checkScript(p).findin
   eq('fix: empty lines inside go', fixFinding(blanks.blocks, bf[2])!.blocks[6], { ...blanks.blocks[6], text: 'Řádek\nDruhý' });
   eq('fix: nothing else changes (same objects)', fixFinding(blanks.blocks, bf[2])!.blocks.filter((b, i) => b !== blanks.blocks[i]).length, 1);
   eq('empty script: no extra lines', kinds([['action', '']]), []);
+  // #245: the empty element with the caret is being written – reported once the caret leaves it.
+  const typing = proj([['scene', 'INT. A - DEN'], ['action', 'x'], ['action', ''], ['action', ''], ['action', 'a\n\nb']]);
+  const at = (id: string | null) => checkScript(typing, { caretBlockId: id }).findings.filter((f) => f.kind === 'blank-line').map((f) => f.blockId);
+  eq('caret in an empty element: not reported, the other one is', at(typing.blocks[2].id), [typing.blocks[3].id, typing.blocks[4].id]);
+  eq('caret left (or the script not focused): reported', at(null), [typing.blocks[2].id, typing.blocks[3].id, typing.blocks[4].id]);
+  eq('caret in a non-empty element: its empty lines still reported', at(typing.blocks[4].id), [typing.blocks[2].id, typing.blocks[3].id, typing.blocks[4].id]);
   eq('empty script with an empty heading only: no extra lines', kinds([['scene', 'INT. A - DEN'], ['action', ''], ['action', '']]), ['empty-scene']);
   eq('empty lines before the first scene of a script', kinds([['action', ''], ['scene', 'INT. A - DEN'], ['action', 'x']]), ['blank-line']);
   eq('fix never empties the script', fixFinding([{ id: 'z', type: 'action', text: '' }], { id: 'x', kind: 'blank-line', severity: 'warn', blockId: 'z', where: '', text: '' }), null);
