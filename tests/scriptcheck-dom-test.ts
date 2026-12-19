@@ -3,7 +3,7 @@
 // The app's modules are imported after the DOM is installed (never reordered before it).
 import { settle } from './dom-setup';
 const { ScriptCheckPanel, RECHECK_MS, GROUP_MAX } = await import('../src/scriptcheckview');
-const { IGNORED_KEY, fixFinding } = await import('../src/scriptcheck');
+const { IGNORED_KEY, applyFix } = await import('../src/scriptcheck');
 const { newProject } = await import('../src/types');
 const { newEntity } = await import('../src/bible');
 
@@ -51,7 +51,7 @@ const host = {
   // As main.ts: the fix applied to the script (one step), the caret where the fix says.
   fix: (f: import('../src/scriptcheck').Finding): string | null => {
     if (host.ro) return 'Projekt je jen pro čtení.';
-    const r = fixFinding(p.blocks, f);
+    const r = applyFix(p, f);
     if (!r) return 'Nález už neplatí – seznam je obnovený.';
     p.blocks = r.blocks;
     log.push(`fix ${f.kind}${r.focus ? ' focus' : ''}`);

@@ -33,7 +33,7 @@ export type Severity = 'error' | 'warn' | 'tip';
  */
 export const CHECKS: { kind: CheckKind; title: string; severity: Severity; hint?: string; fix?: string; fixHint?: string }[] = [
   { kind: 'dup-number', title: 'Opakované číslo scény', severity: 'error' },
-  { kind: 'dup-heading', title: 'Duplicitní záhlaví scén', severity: 'warn', fix: 'Sloučit', fixHint: 'Smazat druhé záhlaví – obsah připojit k předchozí scéně' },
+  { kind: 'dup-heading', title: 'Duplicitní záhlaví scén', severity: 'warn', fix: 'Sloučit', fixHint: 'Smazat druhé záhlaví – obsah připojit k předchozí scéně (jako smazání scény)' },
   { kind: 'cue-no-dialogue', title: 'Postava bez repliky', severity: 'warn', fix: 'Přidat repliku', fixHint: 'Vložit za jméno prázdnou repliku' },
   { kind: 'paren-no-dialogue', title: 'Poznámka v závorce mimo dialog', severity: 'warn', fix: 'Na akci', fixHint: 'Změnit poznámku na akci' },
   { kind: 'dialogue-no-cue', title: 'Replika bez postavy', severity: 'warn' },
@@ -475,6 +475,16 @@ export function fixFinding(blocks: Block[], f: Finding): FixResult | null {
     default:
       return null;
   }
+}
+
+/**
+ * Fixes a finding of the project as it is now: only while the same finding is still reported (the same id
+ * – the element's text unchanged – and its context too: a parenthetical that got a cue before it meanwhile
+ * is in a dialogue, G4). Null = stale, nothing changes.
+ */
+export function applyFix(p: Project, f: Finding): FixResult | null {
+  if (!fixable(f) || !checkScript(p).findings.some((x) => x.id === f.id)) return null;
+  return fixFinding(p.blocks, f);
 }
 
 // ------------------------------------------------------------------ next / previous finding (#241)

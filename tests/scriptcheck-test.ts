@@ -1,5 +1,5 @@
 // Script check (#180, D-123): each check, what it must not report, Bible exceptions, ids, hidden findings.
-import { checkScript, fixFinding, scriptOrder, stepFinding, type Finding, editDistance, fold, ignoredKey, moveIgnored, SIM_LEN_MAX, SIMILAR_MAX, IGNORED_KEY, IGNORED_PER_PROJECT, IGNORED_PROJECTS, loadIgnored, NAME_CAP, saveIgnored, similarNames, similarPlaces, type CheckKind } from '../src/scriptcheck';
+import { applyFix, checkScript, fixFinding, scriptOrder, stepFinding, type Finding, editDistance, fold, ignoredKey, moveIgnored, SIM_LEN_MAX, SIMILAR_MAX, IGNORED_KEY, IGNORED_PER_PROJECT, IGNORED_PROJECTS, loadIgnored, NAME_CAP, saveIgnored, similarNames, similarPlaces, type CheckKind } from '../src/scriptcheck';
 import { newEntity } from '../src/bible';
 import { newProject, type Block, type ElementType } from '../src/types';
 
@@ -170,6 +170,17 @@ const only = (k: CheckKind, p: ReturnType<typeof proj>) => checkScript(p).findin
   eq('stale: already fixed', fixFinding(fixFinding(lead.blocks, lf[1])!.blocks, lf[1]), null);
   eq('stale: cue got a reply', fixFinding(cr.blocks, cf), null);
   eq('stale: duplicate already merged', fixFinding(dr.blocks, { ...df[0], blockId: 'h3' }), null);
+  // applyFix: only while the same finding is still reported (G4: its context may have changed).
+  const par2 = proj([['scene', 'INT. A - DEN'], ['action', 'x'], ['parenthetical', '(smutně)'], ['dialogue', 'Ahoj.']]);
+  const pf = find(par2, 'paren-no-dialogue')[0];
+  eq('applyFix: a valid finding is fixed', applyFix(par2, pf)?.blocks[2].type, 'action');
+  par2.blocks[1] = { ...par2.blocks[1], type: 'character', text: 'PETR' }; // a cue typed before it meanwhile
+  eq('applyFix: parenthetical now in a dialogue – stale, nothing changes', applyFix(par2, pf), null);
+  const bl2 = proj([['scene', 'INT. A - DEN'], ['action', 'x'], ['action', '']]);
+  const b2 = find(bl2, 'blank-line')[0];
+  bl2.blocks[0] = { ...bl2.blocks[0], type: 'action', text: '' }; // the whole script emptied meanwhile
+  eq('applyFix: empty line no longer reported – stale', applyFix(newProject([{ id: 'only', type: 'action', text: '' }, bl2.blocks[2]]), b2), null);
+  eq('applyFix: no fix for other kinds', applyFix(dup, { id: 'x', kind: 'heading-time', severity: 'tip', blockId: 'h1', where: '', text: '' }), null);
   eq('no fix for other kinds', fixFinding(dup.blocks, { id: 'x', kind: 'heading-time', severity: 'tip', blockId: 'h1', where: '', text: '' }), null);
 }
 

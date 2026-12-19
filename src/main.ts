@@ -59,7 +59,7 @@ import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
 import { NEXT_KEY, PREV_KEY, ScriptCheckPanel } from './scriptcheckview';
-import { fixFinding, ignoredKey, moveIgnored } from './scriptcheck';
+import { applyFix, ignoredKey, moveIgnored } from './scriptcheck';
 import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
@@ -526,12 +526,18 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
   // A one-click fix (#241): the script as one undoable step (Zpět / Znovu), saved like any edit.
   fix: (f) => {
     if (refused()) return store.readOnly ? store.readOnlyWhy : 'Projekt je jen pro čtení.';
-    const r = fixFinding(editor.getBlocks(), f);
+    // Checked on the script as it is now (typing since the last re-check may have fixed it already).
+    const r = applyFix({ ...state.project, blocks: editor.getBlocks() }, f);
     if (!r) return 'Nález už neplatí – seznam je obnovený.';
     if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
     editor.replaceBlocks(r.blocks, undefined, true);
     refresh();
     if (r.focus) editor.focusBlockEnd(r.focus);
+    else {
+      // The focus stays in the panel; F8 goes on from the fixed place (or the element after a deleted one).
+      const at = r.blocks.findIndex((b) => b.id === f.blockId);
+      state.caretIndex = at >= 0 ? at : Math.min(state.caretIndex, r.blocks.length - 1);
+    }
     return null;
   },
   readOnly: isReadOnly,
