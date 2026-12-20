@@ -37,6 +37,7 @@
             <button class="btn ws" id="btn-view-schedule" data-tool="workspaces" data-workspace="schedule" data-action="viewSchedule" data-icon="clapper" aria-pressed="false" aria-keyshortcuts="Alt+5" title="Natáčecí plán a stripboard (Alt+5)"><span class="ws-label">Natáčení</span></button>
             <button class="btn ws" id="btn-view-budget" data-tool="workspaces" data-workspace="budget" data-action="viewBudget" data-icon="coins" aria-pressed="false" aria-keyshortcuts="Alt+6" title="Rozpočet produkce (Alt+6)"><span class="ws-label">Rozpočet</span></button>
             <button class="btn ws" id="btn-view-export" data-tool="workspaces" data-workspace="export" data-action="viewExport" data-icon="export" aria-pressed="false" aria-keyshortcuts="Alt+7" title="Export (Alt+7)"><span class="ws-label">Export</span></button>
+            <button class="btn ws" id="btn-view-shots" data-tool="workspaces" data-workspace="shots" data-action="viewShots" data-icon="camera" aria-pressed="false" aria-keyshortcuts="Alt+8" title="Záběry – shot list a storyboard (Alt+8)"><span class="ws-label">Záběry</span></button>
           </nav>
           <div class="group bar-end">
             <button class="btn icon-only" data-tool="history" data-action="undo" data-keep-focus data-icon="undo" aria-label="Zpět (Ctrl+Z)"></button>
@@ -51,6 +52,7 @@
           <div id="ctx-bible" class="ctx-slot" data-tool="bibleTools" role="group" aria-label="Nástroje Bible" hidden></div>
           <div id="ctx-schedule" class="ctx-slot" data-tool="scheduleTools" role="group" aria-label="Nástroje natáčecího plánu" hidden></div>
           <div id="ctx-budget" class="ctx-slot" data-tool="budgetTools" role="group" aria-label="Nástroje rozpočtu" hidden></div>
+          <div id="ctx-shots" class="ctx-slot" data-tool="shotTools" role="group" aria-label="Nástroje záběrů" hidden></div>
           <button class="btn" id="btn-notes" data-tool="notes" data-action="notes" data-keep-focus aria-pressed="false" data-icon="note" aria-label="ScriptNotes (Ctrl+Shift+M přidá poznámku)">
             ScriptNotes <span class="badge" id="notes-count" hidden>0</span>
           </button>
@@ -104,6 +106,7 @@
           <div id="bible-view" hidden></div>
           <div id="schedule-view" hidden></div>
           <div id="budget-view" hidden></div>
+          <div id="shots-view" hidden></div>
           <div id="export-view" class="scroll" hidden>
             <div class="export-wrap">
               <div class="export-card">
@@ -154,7 +157,7 @@
         <span class="st" data-tool="stWords"><span class="st-k">Slov</span> <b id="st-words">0</b></span>
         <span class="st" data-tool="stScript"><span class="st-k">Stopáž</span> <b id="st-time">0 min</b></span>
         <span class="st" data-tool="stWorkspace" id="st-workspace" hidden></span>
-        <span class="hint" data-tool="hint">Tab = typ · Enter = další · Ctrl/⌘+1–6 = element · Alt+1–7 = pracoviště</span>
+        <span class="hint" data-tool="hint">Tab = typ · Enter = další · Ctrl/⌘+1–6 = element · Alt+1–8 = pracoviště</span>
       </footer>
     </div>
 

@@ -5,7 +5,7 @@ import { initTheme } from './theme';
 import { getSetting, setSetting, type SettingKey } from './settings';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, PageSize, plotMirror, Project, sceneKey, TitleMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, PageSize, plotMirror, Project, sceneKey, shotsPartial, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -20,7 +20,7 @@ import { Sidebar } from './sidebar';
 import { Board } from './board';
 import { toFountain } from './fountain';
 import { authorTag } from './identity';
-import { openSettings } from './settingsview';
+import { openSettings, registerProjectSettings } from './settingsview';
 import { currentAccount, onAccountChange } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
@@ -41,6 +41,8 @@ import type { CanvasLockInfo } from './canvasview';
 import { Stripboard } from './stripboard';
 import { openScheduleExport } from './schedulereport';
 import { BudgetView } from './budgetview';
+import { ShotView, SHOT_KEYS } from './shotview';
+import { orphanMode, removeSceneShots, shotEntries, applyShotStep, diffShots } from './shots';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
 import { teamReport } from './report';
@@ -144,6 +146,7 @@ const editor = new ScriptEditor($('#script'), {
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
   change: () => {
     state.localEdit = true;
+    scenesEdited();
     cloud.localEdit();
     setDirty(true);
     scheduleRefresh();
@@ -483,7 +486,72 @@ const budgetView = new BudgetView($('#budget-view'), {
   openSchedule: () => showView('schedule'),
 }, $('#ctx-budget'));
 
+// Shot list and storyboard (#271, D-144): its own history of Zpět / Znovu.
+const shotView = new ShotView($('#shots-view'), {
+  project: () => state.project,
+  scenes: () => state.scenes,
+  change: () => {
+    setDirty(true);
+    scheduleAutosave();
+    updateWorkspaceStatus();
+    breakdown.refresh(true);
+  },
+  readOnly: isReadOnly,
+  skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
+  openScene: (id) => {
+    showView('editor');
+    if (editor.getBlocks().some((b) => b.id === id)) editor.focusBlock(id);
+  },
+  say: (t) => showNotice(t, 0),
+}, $('#ctx-shots'));
+
+registerProjectSettings({
+  orphanMode: () => orphanMode(state.project),
+  setOrphanMode: (m) => shotView.setOrphanMode(m),
+  readOnly: isReadOnly,
+});
+
+/** Shows the shots of a scene in the Záběry workspace (from the Rozpis scény). */
+function openShots(sceneId: string) {
+  shotView.focusScene(sceneId);
+  showView('shots');
+}
+
+/**
+ * Scenes the script had at the last local edit (#271): a scene deleted by an edit takes its shots along in
+ * the same step of Zpět when the project says so (D-144); otherwise they stay „bez scény“.
+ */
+let knownScenes: Set<string> | null = null;
+function scenesEdited() {
+  const now = editor.sceneIds();
+  const before = knownScenes;
+  knownScenes = now;
+  // Zpět / Znovu bring their own side (the step's shots); a load or a collaborator's change isn't an edit.
+  if (!before || editor.replaying || orphanMode(state.project) !== 'delete' || !state.project.shots?.length) return;
+  const gone = new Set([...before].filter((id) => !now.has(id)));
+  if (!gone.size) return;
+  const p = state.project;
+  const was = shotEntries(p);
+  if (!removeSceneShots(p, gone)) return;
+  const step = diffShots(was, shotEntries(p));
+  if (!step) return;
+  const ok = editor.addSide({
+    undo: () => {
+      if (!applyShotStep(state.project, step, 'undo')) showNotice(UNDO_SKIPPED_MSG, 0);
+      shotView.refresh();
+    },
+    redo: () => {
+      applyShotStep(state.project, step, 'redo');
+      shotView.refresh();
+    },
+  });
+  // No step of the script to join (never expected): the shots are deleted all the same, as the option says.
+  if (!ok) shotView.history.clear();
+  shotView.refresh();
+}
+
 const breakdown = new SceneBreakdown($('#breakdown-panel'), {
+  openShots: (id) => openShots(id),
   project: () => state.project,
   scenes: () => state.scenes,
   currentScene: () => sceneAt(state.caretIndex),
@@ -831,6 +899,10 @@ function goToConflict(c: MergeConflict) {
     if (pl.col === 'bible') void bibleView.focus(pl.item);
   } else if (pl.col === 'beats' || pl.col === 'acts' || pl.col === 'lanes' || pl.col === 'btype') showView('beats');
   else if (pl.col === 'budget') showView('budget');
+  else if (pl.col === 'shots') {
+    showView('shots');
+    shotView.focusShot(pl.item);
+  } else if (pl.col === 'f' && pl.item === 'shotOpts') openSettings();
   else if (pl.col === 'sdays' || pl.col === 'strips') showView('schedule');
   else if (pl.col === 'f' && pl.item === 'meta') openTitleDialog();
   else showView('editor');
@@ -1138,6 +1210,7 @@ function applyReadOnly() {
     drawnReadOnly = ro;
     bibleView.refresh();
     budgetView.refresh();
+    shotView.refresh();
     breakdown.refresh(true);
     stripboard.refresh();
   }
@@ -1661,6 +1734,8 @@ function updateTitle() {
 function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
   editor.applyExternal(p.blocks, keepHistory);
+  // A scene a collaborator deleted is not this device's edit: its shots are never deleted here (D-144).
+  knownScenes = editor.sceneIds();
   pr.meta = p.meta;
   pr.plotLines = p.plotLines;
   pr.pageSize = p.pageSize;
@@ -1677,6 +1752,10 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   pr.bible = p.bible;
   pr.schedule = p.schedule;
   pr.budget = p.budget;
+  // The shot list (D-144): the shared one – the local list is no longer partial (its pushes may delete).
+  pr.shots = p.shots;
+  pr.shotOpts = p.shotOpts;
+  shotsPartial.delete(pr);
   // Conflict list: a union – records not yet in the shared document stay (D-037).
   applySharedConflicts(pr, p);
   document.body.dataset.pageSize = pr.pageSize;
@@ -1761,6 +1840,7 @@ function refresh() {
   breakdown.refresh();
   stripboard.refresh();
   budgetView.refresh();
+  shotView.refresh();
   // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193).
   if (state.view === 'board') board.update(state.scenes, state.project.plotLines);
   updateWorkspaceStatus();
@@ -1962,7 +2042,9 @@ function loadProject(p: Project) {
   state.project = p;
   document.body.dataset.pageSize = p.pageSize;
   editor.load(p.blocks);
+  knownScenes = editor.sceneIds();
   beatBoard.load(p.beatBoard);
+  shotView.load();
   state.localEdit = false;
   setDirty(false);
   refresh();
@@ -2469,6 +2551,21 @@ function fileMenu(): MenuItem[] {
     { label: 'Kontrola scénáře', action: () => void checkFromAnywhere(() => scriptCheck.open(true)) },
     { label: 'Další problém ve scénáři', hint: NEXT_KEY, action: () => void checkFromAnywhere(() => scriptCheck.step(1)) },
     { label: 'Předchozí problém ve scénáři', hint: PREV_KEY, action: () => void checkFromAnywhere(() => scriptCheck.step(-1)) },
+    {
+      // The Záběry workspace's commands with their keys (#271): enabled there.
+      label: 'Záběry',
+      submenu: ((here) => [
+        { label: 'Otevřít pracoviště Záběry', hint: 'Alt+8', action: () => switchWorkspace('shots') },
+        { label: '', separator: true },
+        { label: 'Nový záběr', hint: SHOT_KEYS.add, disabled: !here || isReadOnly(), action: () => shotView.run('add') },
+        { label: 'Posunout záběr výš', hint: SHOT_KEYS.up, disabled: !here || isReadOnly(), action: () => shotView.run('up') },
+        { label: 'Posunout záběr níž', hint: SHOT_KEYS.down, disabled: !here || isReadOnly(), action: () => shotView.run('down') },
+        { label: 'Smazat záběr', hint: SHOT_KEYS.del, disabled: !here || isReadOnly(), action: () => shotView.run('del') },
+        { label: 'Předchozí scéna', hint: SHOT_KEYS.prevScene, disabled: !here, action: () => shotView.run('prevScene') },
+        { label: 'Další scéna', hint: SHOT_KEYS.nextScene, disabled: !here, action: () => shotView.run('nextScene') },
+        { label: 'Tabulka / Storyboard', hint: SHOT_KEYS.mode, disabled: !here, action: () => shotView.run('mode') },
+      ])(state.view === 'shots'),
+    },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
     ...cloud.shareMenuItems(),
@@ -2479,6 +2576,9 @@ function fileMenu(): MenuItem[] {
         { label: 'PDF scénáře / tisk…', hint: printHere() === 'script' ? 'Ctrl+P' : undefined, action: () => cmdPrint() },
         { label: 'PDF natáčecího plánu…', hint: state.view === 'schedule' ? 'Ctrl+P' : undefined, action: () => exportSchedulePdf() },
         { label: 'PDF rozpočtu…', hint: state.view === 'budget' ? 'Ctrl+P' : undefined, action: () => void budgetView.exportPdf() },
+        { label: 'PDF tabulky záběrů…', hint: state.view === 'shots' && shotView.mode === 'table' ? 'Ctrl+P' : undefined, action: () => void shotView.exportPdf('table') },
+        { label: 'Storyboard PDF…', hint: state.view === 'shots' && shotView.mode === 'board' ? 'Ctrl+P' : undefined, action: () => void shotView.exportPdf('board') },
+        { label: 'Tabulka záběrů (.csv)…', action: () => void shotView.exportCsv() },
         { label: 'PDF osnovy Beat Boardu…', hint: printHere() === 'outline' ? 'Ctrl+P' : undefined, action: () => cmdOutline('pdf') },
         { label: 'Osnova Beat Boardu (.txt)…', action: () => cmdOutline('txt') },
         { label: 'PDF treatmentu a bible příběhu…', hint: printHere() === 'treatment' ? 'Ctrl+P' : undefined, action: () => cmdTreatment('pdf') },
@@ -2537,6 +2637,7 @@ function cmdPrintHere() {
   if (t !== 'script' && document.activeElement instanceof HTMLElement) document.activeElement.blur();
   if (t === 'schedule') exportSchedulePdf();
   else if (t === 'budget') void budgetView.exportPdf();
+  else if (t === 'shots') void shotView.exportPdf();
   else if (t === 'outline') cmdOutline('pdf');
   else if (t === 'treatment') cmdTreatment('pdf');
   else cmdPrint();
@@ -2826,6 +2927,7 @@ function showView(v: View) {
   bibleView.setVisible(v === 'bible');
   stripboard.setVisible(v === 'schedule');
   budgetView.setVisible(v === 'budget');
+  shotView.setVisible(v === 'shots');
   if (v !== 'editor' && !split && breakdown.isOpen) breakdown.open(false);
   if (v !== 'editor' && !split && scriptCheck.isOpen) scriptCheck.open(false);
   editor.hidePopup();
@@ -2864,7 +2966,7 @@ function applyWorkspaceTools(layout: Layout) {
   }
 }
 
-/** A workspace chosen by the user (switcher, Alt+1–7, Ctrl+E): the Bible may ask first (D-088). */
+/** A workspace chosen by the user (switcher, Alt+1–8, Ctrl+E): the Bible may ask first (D-088). */
 const switchWorkspace = workspaceSwitcher({
   current: () => state.view,
   bible: bibleView,
@@ -3173,6 +3275,7 @@ const actions: Record<string, () => void> = {
   viewBible: () => switchWorkspace('bible'),
   viewSchedule: () => switchWorkspace('schedule'),
   viewBudget: () => switchWorkspace('budget'),
+  viewShots: () => switchWorkspace('shots'),
   viewExport: () => switchWorkspace('export'),
   breakdown: () => breakdown.toggle(),
   check: () => scriptCheck.toggle(),
@@ -3192,11 +3295,13 @@ const actions: Record<string, () => void> = {
   undo: () => {
     const owner = historyOwner(layoutOf(state.view, state.split));
     if (owner === 'beatBoard') beatBoard.undo();
+    else if (owner === 'shots') shotView.undo();
     else if (owner === 'editor') editor.undo();
   },
   redo: () => {
     const owner = historyOwner(layoutOf(state.view, state.split));
     if (owner === 'beatBoard') beatBoard.redo();
+    else if (owner === 'shots') shotView.redo();
     else if (owner === 'editor') editor.redo();
   },
 };
@@ -3229,7 +3334,7 @@ window.addEventListener('keydown', (e) => {
       return;
     }
   }
-  // Alt+1–7 – workspaces (issue #83, D-081, D-087); never in fields, under the hub, a dialog or a menu.
+  // Alt+1–8 – workspaces (issue #83, D-081, D-087); never in fields, under the hub, a dialog or a menu.
   if (e.altKey && !e.defaultPrevented) {
     const ws = workspaceForKey(e, keyContext(document, e.target instanceof Element ? e.target : null));
     if (ws) {

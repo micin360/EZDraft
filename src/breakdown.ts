@@ -20,6 +20,8 @@ export interface BreakdownHost {
   openInBible(entityId: string): void;
   showPanel(open: boolean): void;
   readOnly(): boolean;
+  /** The scene's shots in the Záběry workspace (#271). */
+  openShots?(sceneId: string): void;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -63,7 +65,7 @@ export class SceneBreakdown {
     const scene = this.host.scenes()[this.host.currentScene()];
     const b = this.host.project().bible;
     const key = scene
-      ? JSON.stringify([scene.id, scene.heading, scene.characters, scene.color, this.host.project().plotLines.find((l) => l.id === scene.color) ?? null, b.links.filter((l) => l.sceneId === scene.id).map((l) => l.entityId), b.entities.map((e) => [e.id, e.name, e.aliases, e.images[0]?.length ?? 0]), sceneDays(this.host.project(), scene.id).map((d) => [d.id, d.n, d.date])])
+      ? JSON.stringify([scene.id, scene.heading, scene.characters, scene.color, this.host.project().plotLines.find((l) => l.id === scene.color) ?? null, b.links.filter((l) => l.sceneId === scene.id).map((l) => l.entityId), b.entities.map((e) => [e.id, e.name, e.aliases, e.images[0]?.length ?? 0]), sceneDays(this.host.project(), scene.id).map((d) => [d.id, d.n, d.date]), sceneShotCount(this.host.project(), scene.id)])
       : 'none';
     if (!force && key === this.lastKey) return;
     this.lastKey = key;
@@ -96,6 +98,7 @@ export class SceneBreakdown {
     const body = h('div', 'bd-body');
     const days = sceneDays(this.host.project(), scene.id);
     if (days.length) body.append(this.daysRow(scene.label, days));
+    if (this.host.openShots) body.append(this.shotsRow(scene.id, scene.label));
     for (const kind of BIBLE_KINDS) body.append(this.section(scene, kind));
 
     if (!this.host.readOnly()) {
@@ -110,6 +113,19 @@ export class SceneBreakdown {
       body.append(all);
     }
     p.replaceChildren(head, title, body);
+  }
+
+  /** How many shots the scene has – leads to them in the Záběry workspace (#271). */
+  private shotsRow(sceneId: string, label: string): HTMLElement {
+    const n = sceneShotCount(this.host.project(), sceneId);
+    const row = h('p', 'bd-days');
+    row.append(`Záběry: ${n === 0 ? 'žádné' : n} `);
+    const b = btn('stats-link', n ? 'ukázat' : 'přidat');
+    b.title = `Záběry scény ${label} v pracovišti Záběry (Alt+8)`;
+    b.setAttribute('aria-label', `${n ? 'Ukázat' : 'Přidat'} záběry scény ${label} v pracovišti Záběry`);
+    b.addEventListener('click', () => this.host.openShots?.(sceneId));
+    row.append(b);
+    return row;
   }
 
   /** The shooting days the scene is planned on – each leads to the day in Natáčení (D-129). */
@@ -251,4 +267,9 @@ function longDate(iso: string): string {
 function shortDate(iso: string): string {
   const d = new Date(iso + 'T12:00:00');
   return isNaN(+d) ? iso : d.toLocaleDateString('cs-CZ', { day: 'numeric', month: 'numeric' });
+}
+
+/** Shots of a scene (#271). */
+export function sceneShotCount(p: Project, sceneId: string): number {
+  return (p.shots ?? []).filter((s) => s.sceneId === sceneId).length;
 }

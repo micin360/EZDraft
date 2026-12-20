@@ -1,5 +1,5 @@
 /**
- * The „Nastavení“ dialog (D-067): preferences of this device – the author's name and what happens to
+ * The „Nastavení“ dialog (D-067): preferences of this device (and the project's shot option – #271, D-144) – the author's name and what happens to
  * „Vybrat“ when the canvas is left – applied at once. And the bar asking about „Vybrat“ on leaving the
  * canvas (non-modal, no time limit).
  */
@@ -7,6 +7,22 @@ import { getSetting, setSetting, type SelectLeave, type SheetStart, type ThemePr
 import { getAuthor, setAuthor } from './identity';
 
 let dlg: HTMLDialogElement | null = null;
+
+/** Options of the open project (#271, D-144) – not of this device: they travel with the project. */
+export interface ProjectSettings {
+  orphanMode(): 'keep' | 'delete';
+  setOrphanMode(mode: 'keep' | 'delete'): void;
+  readOnly(): boolean;
+}
+let projectSettings: ProjectSettings | null = null;
+export function registerProjectSettings(p: ProjectSettings) {
+  projectSettings = p;
+}
+
+const ORPHANS: ['keep' | 'delete', string, string][] = [
+  ['keep', 'Zachovat', 'Záběry zůstanou v pracovišti Záběry ve skupině „Záběry bez scény“ – můžete je přiřadit jiné scéně, nebo smazat.'],
+  ['delete', 'Smazat se scénou', 'Záběry se smažou spolu se scénou; Zpět (Ctrl+Z) ve scénáři vrátí scénu i její záběry.'],
+];
 
 const SHEETS: [SheetStart, string, string][] = [
   ['remember', 'Pamatovat poslední výšku', 'Panel se otevře ve výšce, kterou jste naposledy nastavili táhlem.'],
@@ -80,10 +96,21 @@ function build(): HTMLDialogElement {
             ).join('')}
           </fieldset>
         </section>
+        <section class="set-sec" aria-labelledby="set-h-shots">
+          <h3 id="set-h-shots">Záběry – tento projekt</h3>
+          <fieldset class="set-radios">
+            <legend>Když ve scénáři smažete scénu, její záběry</legend>
+            ${ORPHANS.map(
+              ([v, title, hint]) =>
+                `<label class="set-radio"><input type="radio" name="shotOrphans" value="${v}"><span><b>${title}</b><small>${hint}</small></span></label>`,
+            ).join('')}
+          </fieldset>
+          <p class="muted small">Platí pro celý projekt a pro všechny, kdo na něm pracují (uloží se s projektem).</p>
+        </section>
         <p class="set-error" role="alert" hidden>Nastavení se v tomto zařízení nepodařilo uložit (úložiště prohlížeče je plné nebo nedostupné) – platí do zavření aplikace.</p>
       </div>
       <footer class="set-foot">
-        <span class="muted small">Platí jen na tomto zařízení.</span>
+        <span class="muted small">Platí jen na tomto zařízení – kromě části Záběry, která patří k projektu.</span>
         <button class="btn primary" value="close">Hotovo</button>
       </footer>
     </form>`;
@@ -116,6 +143,11 @@ function build(): HTMLDialogElement {
   autoVersions.addEventListener('change', () => stored(setSetting('autoVersions', autoVersions.checked ? 'on' : 'off')));
   const driveVersions = d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!;
   driveVersions.addEventListener('change', () => stored(setSetting('driveVersions', driveVersions.checked ? 'on' : 'off')));
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="shotOrphans"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) projectSettings?.setOrphanMode(r.value === 'delete' ? 'delete' : 'keep');
+    });
+  }
   // A click on the backdrop closes it (like the other dialogs).
   d.addEventListener('click', (e) => e.target === d && d.close());
   document.body.append(d);
@@ -137,6 +169,12 @@ export function openSettings(focus?: 'selectLeave') {
   d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!.checked = getSetting('driveVersions') === 'on';
   const sheet = getSetting('inspectorSheet');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="sheet"]')) r.checked = r.value === sheet;
+  const orphans = projectSettings?.orphanMode() ?? 'keep';
+  const ro = !projectSettings || projectSettings.readOnly();
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="shotOrphans"]')) {
+    r.checked = r.value === orphans;
+    r.disabled = ro;
+  }
   d.showModal();
   if (focus === 'selectLeave') d.querySelector<HTMLInputElement>('input[name="selectLeave"]:checked')?.focus();
   else d.querySelector<HTMLInputElement>('input[name="author"]')?.focus();

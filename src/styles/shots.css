@@ -1,0 +1,358 @@
+/* ------------------------------------------------------------------ Záběry – shot list and storyboard (#271) */
+#shots-view {
+  height: 100%;
+  min-height: 0;
+}
+.shots {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-app);
+}
+.shots-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.shots-mode {
+  display: inline-flex;
+}
+.shots-mode .btn[aria-pressed='true'] {
+  background: var(--accent-weak);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+.shots-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(200px, 280px) 1fr;
+}
+.shots-scenes {
+  overflow: auto;
+  padding: 8px;
+  border-right: 1px solid var(--border);
+  background: var(--bg-panel);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.shots-scene {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: var(--ctl-h);
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-2);
+  background: none;
+  color: var(--text-1);
+  text-align: left;
+  cursor: pointer;
+}
+.shots-scene:hover {
+  background: var(--bg-hover);
+}
+.shots-scene[aria-current='true'] {
+  background: var(--accent-weak);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.shots-scene-num {
+  flex: none;
+  min-width: 2.2em;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.shots-scene-head {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.shots-main {
+  overflow: auto;
+  padding: 14px 16px 40px;
+  min-width: 0;
+}
+.shots-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.shots-head .spacer {
+  flex: 1;
+}
+.shots-title {
+  margin: 0;
+  font-size: var(--fs-lg, 1.1rem);
+}
+.shots-table-wrap {
+  overflow-x: auto;
+}
+.shots-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+}
+.shots-table th {
+  text-align: left;
+  font-size: var(--fs-sm, 0.85rem);
+  color: var(--text-2);
+  font-weight: 600;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.shots-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.shots-table .c-num {
+  width: 3.5em;
+  font-variant-numeric: tabular-nums;
+}
+.shots-table .c-name {
+  min-width: 140px;
+}
+.shots-table .c-desc {
+  min-width: 220px;
+  width: 35%;
+}
+.shots-table input,
+.shots-table select,
+.shots-table textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+.shot-desc {
+  resize: vertical;
+  font: inherit;
+}
+.shot-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.shot-assign {
+  max-width: 220px;
+}
+.shot-thumb,
+.shot-frame {
+  position: relative;
+}
+.shot-thumb {
+  width: 96px;
+}
+.shot-thumb img {
+  display: block;
+  width: 96px;
+  height: 54px;
+  object-fit: cover;
+  border-radius: var(--r-1);
+}
+.shot-img-btn {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.shot-img-x {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  cursor: pointer;
+}
+.shot-img-add {
+  width: 100%;
+  min-height: 54px;
+  border: 1px dashed var(--border-ctl);
+  border-radius: var(--r-2);
+  background: var(--bg-app);
+  color: var(--text-2);
+  cursor: pointer;
+}
+/* Storyboard */
+.shots-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+.shot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  background: var(--bg-panel);
+  box-shadow: var(--sh-1);
+}
+.shot-frame {
+  aspect-ratio: 16 / 9;
+  border-radius: var(--r-2);
+  overflow: hidden;
+  background: var(--bg-app);
+}
+.shot-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.shot-frame .shot-img-btn {
+  width: 100%;
+  height: 100%;
+}
+.shot-frame .shot-img-add {
+  height: 100%;
+}
+.shot-frame.empty {
+  border: 1px dashed var(--border);
+}
+.shot-card-top {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.shot-card-top .shot-name {
+  flex: 1;
+  min-width: 0;
+}
+.shot-card-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.shot-card-facts .shot-move {
+  grid-column: 1 / -1;
+}
+.shot-card select,
+.shot-card input,
+.shot-card textarea {
+  min-width: 0;
+  box-sizing: border-box;
+}
+@media (max-width: 720px) {
+  .shots-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+  .shots-scenes {
+    flex-direction: row;
+    overflow-x: auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .shots-scene {
+    width: auto;
+    flex: none;
+    max-width: 240px;
+  }
+}
+
+/* Print (PDF): the table's columns and the storyboard's 2 × 3 frames a page. Global, as the report pages
+   are measured off-screen before printing. */
+.sr-table .c-snum {
+  width: 9%;
+  font-weight: 700;
+}
+.sr-table .c-sthumb {
+  width: 22%;
+}
+.sr-table .c-sdesc {
+  width: 39%;
+}
+.sr-table .c-ssize {
+  width: 8%;
+}
+.sr-table .c-sangle,
+.sr-table .c-smove {
+  width: 11%;
+}
+.sr-table .sb-thumb img {
+  display: block;
+  width: 100%;
+  max-height: 28mm;
+  object-fit: contain;
+}
+.sb-desc {
+  white-space: pre-wrap;
+}
+.sb-page {
+  height: 214mm;
+  display: flex;
+  flex-direction: column;
+  gap: 2mm;
+}
+.sb-scenes {
+  flex: none;
+  font-weight: 700;
+  font-size: 9pt;
+}
+.sb-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: repeat(3, 1fr);
+  gap: 4mm;
+  min-height: 0;
+}
+.sb-frame {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.sb-img {
+  flex: none;
+  aspect-ratio: 16 / 9;
+  border: 0.75pt solid #111;
+  background: #fff;
+  overflow: hidden;
+}
+.sb-img img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.sb-cap {
+  padding-top: 1mm;
+  min-height: 0;
+  overflow: hidden;
+}
+.sb-head {
+  display: flex;
+  gap: 2mm;
+  align-items: baseline;
+}
+.sb-num {
+  font-size: 10pt;
+}
+.sb-facts {
+  color: #444;
+  font-size: 8pt;
+}
+.sb-cap .sb-desc {
+  font-size: 8pt;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}

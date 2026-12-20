@@ -54,6 +54,8 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   sdays: { notes: 'long', title: 'short', callTime: 'value', date: 'value', o: 'silent' },
   strips: { label: 'short', day: 'silent', o: 'silent' },
   budget: { note: 'long', description: 'short', o: 'silent' },
+  // Shots (D-144): the description merges as a longer text, the image is an image conflict.
+  shots: { description: 'long', name: 'short', move: 'short', image: 'image', sceneId: 'value', size: 'value', angle: 'value', o: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -461,6 +463,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   for (const part of ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags'] as const) {
     if (!local.beatBoard.canvas?.[part] && !remote.beatBoard.canvas?.[part]) delete merged.beatBoard.canvas[part];
   }
+  // A shot list neither side knows (both saved by an app before shots) stays unknown (D-144).
+  if (!local.shots && !remote.shots) delete merged.shots;
   a.doc.destroy();
   b.doc.destroy();
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);

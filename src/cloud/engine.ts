@@ -15,7 +15,7 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
 import { contentLevel, withWriteLevel, writeLevelOf } from '../caps';
 import {
@@ -26,6 +26,9 @@ import {
   isAddress,
   isImageData,
   REF_COLLECTIONS,
+  IMAGE_COLLECTIONS,
+  isImageCollection,
+  type ImageCollection,
   refCollection,
   refList,
   rotateAddresses,
@@ -47,7 +50,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', ...CONFLICT_COLLECTIONS] as const;
+const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -150,6 +153,9 @@ export function projectEntries(p: Project): Map<string, string> {
   for (const l of p.bible.links) e.set(`blinks/${l.id}`, s(l));
   e.set('f/budgetCur', s(p.budget.currency));
   p.budget.items.forEach((x, i) => e.set(`budget/${x.id}`, s({ ...x, o: i })));
+  // Shot list (#271, D-144): one item per shot, its position in `o`; an unknown list writes nothing.
+  p.shots?.forEach((x, i) => e.set(`shots/${x.id}`, s({ ...x, o: i })));
+  if (p.shotOpts) e.set('f/shotOpts', s(p.shotOpts));
   // Schedule: days and strips are separate items (strip = its day + position), so two people
   // moving different strips at the same time never overwrite each other.
   p.schedule.days.forEach((d, i) => {
@@ -300,7 +306,7 @@ export class SyncEngine {
       this.blocks.push(p.blocks.map(blockToMap));
       for (const [k, v] of projectEntries(p)) {
         const [col, key] = splitKey(k);
-        if ((col === 'bible' || col === 'beats') && this.writeSplit(col, key, v)) continue;
+        if (isImageCollection(col) && this.writeSplit(col, key, v)) continue;
         this.map(col).set(key, v);
       }
     }, LOCAL_ORIGIN);
@@ -459,6 +465,9 @@ export class SyncEngine {
           links: items('blinks'),
         },
         budget: { currency: get('f/budgetCur', base.budget.currency), items: ordered('budget') },
+        // Always known here (the document is the shared truth – D-144).
+        shots: ordered('shots'),
+        shotOpts: get('f/shotOpts', undefined),
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
@@ -659,6 +668,8 @@ export class SyncEngine {
     if (!canvas?.chrono) keep.add('bchr');
     if (!canvas?.seq) keep.add('bseq');
     if (!canvas?.tags) keep.add('btag');
+    // An unknown shot list (a file of an app before shots, D-144) deletes nothing either.
+    if (!p.shots || shotsPartial.has(p)) keep.add('shots');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected
@@ -722,7 +733,7 @@ export class SyncEngine {
           this.shadowKV.set(k, trace);
           continue;
         }
-        if ((col === 'bible' || col === 'beats') && this.writeSplit(col, key, v, dropped)) {
+        if (isImageCollection(col) && this.writeSplit(col, key, v, dropped)) {
           this.shadowKV.set(k, v);
           continue;
         }
@@ -736,7 +747,7 @@ export class SyncEngine {
         this.map(col).delete(key);
         this.shadowKV.delete(k);
         // A split item goes with its references (its images: phase 2's cleanup below).
-        if (col === 'bible' || col === 'beats') {
+        if (isImageCollection(col)) {
           this.map(refCollection(col)).delete(key);
           for (const h of this.img.refs.get(k) ?? []) dropped.add(h);
           this.img.refs.delete(k);
@@ -811,16 +822,16 @@ export class SyncEngine {
     const once = new Set<string>();
     let joined = 0;
     /** How often each address appears in the local project's own version of an item (its fallback). */
-    const baseOf = (col: 'bible' | 'beats', id: string): Map<string, number> => {
+    const baseOf = (col: ImageCollection, id: string): Map<string, number> => {
       const list =
         col === 'bible'
           ? (base.bible.entities.find((e) => e.id === id)?.images ?? [])
-          : [base.beatBoard.beats.find((b) => b.id === id)?.image].filter((x): x is string => typeof x === 'string');
+          : [(col === 'beats' ? base.beatBoard.beats : (base.shots ?? [])).find((b) => b.id === id)?.image].filter((x): x is string => typeof x === 'string');
       const m = new Map<string, number>();
       for (const x of list) if (isImageData(x)) m.set(imageAddress(x), (m.get(imageAddress(x)) ?? 0) + 1);
       return m;
     };
-    for (const col of ['bible', 'beats'] as const) {
+    for (const col of IMAGE_COLLECTIONS) {
       const refCol = refCollection(col);
       for (const [k] of this.map(refCol).entries()) if (!kv.has(`${col}/${k}`)) st.orphanRefs.add(k);
       for (const [k, v] of values) {
@@ -874,7 +885,7 @@ export class SyncEngine {
    * loses against this edit, images included); an image only for an address new to the item, in the
    * same transaction (a concurrent cleanup can't orphan it). False = written inline by the caller.
    */
-  private writeSplit(col: 'bible' | 'beats', key: string, v: string, dropped?: Set<string>): boolean {
+  private writeSplit(col: ImageCollection, key: string, v: string, dropped?: Set<string>): boolean {
     if (this.mode === 'inline') return false;
     const refCol = refCollection(col);
     const split = this.map(refCol).has(key);
@@ -904,9 +915,9 @@ export class SyncEngine {
     }
     let refs = pairs.map(([h]) => h);
     // References the user never saw (no image here) go back to where they were: never removed unseen.
-    // A beat has one image: an unseen one stays only while no image is set locally.
+    // A beat (a shot) has one image: an unseen one stays only while no image is set locally.
     const unseen = this.img.unresolved.get(k) ?? [];
-    if (unseen.length && !(col === 'beats' && refs.length)) refs = reinsert(refs, unseen);
+    if (unseen.length && !(col !== 'bible' && refs.length)) refs = reinsert(refs, unseen);
     const before = this.img.refs.get(k) ?? [];
     const known = new Set(before);
     const imgs = this.doc.getMap<string>(IMG_MAP);
@@ -945,13 +956,13 @@ export class SyncEngine {
     const orphanRefs = this.img.orphanRefs;
     this.img.orphanImgs = new Set();
     this.img.orphanRefs = new Set();
-    for (const col of ['bible', 'beats'] as const) {
+    for (const col of IMAGE_COLLECTIONS) {
       const refs = this.map(refCollection(col));
       for (const key of orphanRefs) if (refs.has(key) && !this.map(col).has(key)) refs.delete(key);
     }
     if (!candidates.size) return;
     const used = new Set<string>();
-    for (const col of ['bible', 'beats'] as const) {
+    for (const col of IMAGE_COLLECTIONS) {
       const refCol = refCollection(col);
       for (const [key, raw] of this.map(refCol).entries()) {
         if (!this.map(col).has(key)) continue;
