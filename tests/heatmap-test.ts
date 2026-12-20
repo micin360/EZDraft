@@ -1,5 +1,6 @@
 // Layer (heat map) of the Beat Board timeline (#162) – pure logic.
-import { characterLayer, characters, densityLayer, paceLayer, summary, windows } from '../src/heatmap';
+import { characterLayer, characters, densityLayer, paceLayer, signed, summary, valueArc, valueCells, valueSummary, windows } from '../src/heatmap';
+import { setValue } from '../src/beattags';
 import { newBeat, setCardTypes, type SceneSpan } from '../src/story';
 import { addLink } from '../src/links';
 import { emptyBoard } from '../src/types';
@@ -80,6 +81,32 @@ const span = (scene: SceneInfo, start: number, length: number): SceneSpan => ({ 
   const many = emptyBoard();
   for (const t of [0, 20, 40, 60, 80]) newBeat(many, 'lane1', t, { length: 5 });
   eq('summary: at most three empty stretches', summary(densityLayer(many, 10), 'H'), 'H: nejvíc 0–10 min (1 kartička); prázdné úseky: 10–20 min, 30–40 min, 50–60 min a další (2).');
+}
+
+// #258: the story value arc – the cards with a value in the timeline's order, the running sum (+1, −1, ± 0).
+{
+  const b = emptyBoard();
+  const a = newBeat(b, 'lane1', 30, { title: 'A', length: 5 });
+  const c = newBeat(b, 'lane2', 10, { title: 'C', length: 5 });
+  const d = newBeat(b, 'lane1', 30, { title: 'D', length: 5 }); // the same start as A: after it (board order)
+  const e = newBeat(b, 'lane1', 60, { title: '', length: 5 });
+  newBeat(b, 'lane1', 50, { title: 'bez hodnoty', length: 5 });
+  setValue(b, a.id, '-');
+  setValue(b, c.id, '+');
+  setValue(b, d.id, '-');
+  setValue(b, e.id, '+-');
+  const arc = valueArc(b);
+  eq('arc: by start, then the board order; sum +1 / −1 / ± 0; no title said', arc.map((p) => [p.title, p.t, p.v, p.sum]), [['C', 10, '+', 1], ['A', 30, '-', 0], ['D', 30, '-', -1], ['Bez názvu', 60, '+-', -1]]);
+  eq('arc: a board without values is empty', valueArc(emptyBoard()), []);
+  eq('signed: a real minus sign', [signed(2), signed(-3), signed(0)], ['+2', '\u22123', '0']);
+  eq('summary: counts, the end, the highest and lowest point', valueSummary(arc), 'Hodnota příběhu: kladná 1, záporná 2, smíšená 1; průběh končí na \u22121; nejvýš +1 v 10 min („C“), nejníž \u22121 v 30 min („D“).');
+  eq('summary: nothing yet, where to add it', valueSummary([]), 'Hodnota příběhu: žádná kartička zatím nemá hodnotu (dáte ji v inspektoru kartičky nebo klávesou H).');
+  const cells = valueCells(b, 25, arc);
+  eq('cells: the cards in each window and the sum at its end', cells.map((x) => x.text), ['C +; průběh +1', 'A \u2212, D \u2212; průběh \u22121', 'Bez názvu \u00b1; průběh \u22121', 'průběh \u22121']);
+  eq('cells: windows of the timeline', cells.map((x) => [x.start, x.end]), [[0, 25], [25, 50], [50, 75], [75, 100]]);
+  const far = newBeat(b, 'lane1', 140, { title: 'Za koncem', length: 5 });
+  setValue(b, far.id, '+');
+  eq('cells: a card beyond the timeline counts in the last window', valueCells(b, 25, valueArc(b))[3].text, 'Za koncem +; průběh 0');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -3,13 +3,14 @@
  * into windows; each window gets a value from data the project already has, and a strength 0–1 (the
  * value against the strongest window). Nothing is saved.
  */
-import type { BeatBoardData } from './types';
+import type { BeatBoardData, StoryValue } from './types';
+import { tagsOf, valueName, valueSign } from './beattags';
 import type { SceneInfo } from './scenes';
 import { cardTypeOf, fmtMin, totalLength, type SceneSpan } from './story';
 import { shownLinks } from './links';
 import { beatPace, paceIndex, type ScriptTimes } from './pacing';
 
-export type LayerKind = 'none' | 'density' | 'character' | 'pace';
+export type LayerKind = 'none' | 'density' | 'character' | 'pace' | 'value';
 
 export interface HeatCell {
   start: number;
@@ -140,4 +141,59 @@ export function summary(cells: readonly HeatCell[], what: string): string {
   const most = `nejvíc ${fmtMin(max.start)}–${fmtMin(max.end)} min (${max.text})`;
   const gaps = empty.length ? `; prázdné úseky: ${empty.slice(0, 3).join(', ')}${empty.length > 3 ? ` a další (${empty.length - 3})` : ''}` : '; žádný prázdný úsek';
   return `${what}: ${most}${gaps}.`;
+}
+
+// ------------------------------------------------------------------ story value arc (#258, D-143)
+
+/** A card with a story value on the arc: its start, its value and the running sum after it. */
+export interface ValuePoint {
+  id: string;
+  t: number;
+  v: StoryValue;
+  /** + counts +1, − counts −1, ± counts 0 (a change both ways). */
+  sum: number;
+  title: string;
+}
+
+const STEP: Record<StoryValue, number> = { '+': 1, '-': -1, '+-': 0 };
+/** „+2“, „−1“, „0“ – the running sum as read (a real minus sign). */
+export const signed = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `\u2212${-n}` : '0');
+
+/** The cards with a value in the order of the timeline (start, then the board's order) and the running sum. */
+export function valueArc(b: BeatBoardData): ValuePoint[] {
+  // A stable sort: cards with the same start keep the board's order.
+  const rows = b.beats
+    .map((x) => ({ x, v: tagsOf(b, x.id)?.v }))
+    .filter((r): r is { x: (typeof b.beats)[number]; v: StoryValue } => !!r.v)
+    .sort((p, q) => p.x.start - q.x.start);
+  let sum = 0;
+  return rows.map(({ x, v }) => {
+    sum += STEP[v];
+    return { id: x.id, t: x.start, v, sum, title: x.title || 'Bez názvu' };
+  });
+}
+
+/** The arc as windows for the playhead readout: the cards with a value in the window and the sum at its end. */
+export function valueCells(b: BeatBoardData, size: number, arc: readonly ValuePoint[]): HeatCell[] {
+  const ws = windows(b, size);
+  return ws.map((w, i) => {
+    const last = i === ws.length - 1;
+    const inWin = arc.filter((p) => p.t >= w.start - 1e-9 && (p.t < w.end - 1e-9 || last));
+    const upTo = arc.filter((p) => p.t < w.end - 1e-9 || last);
+    const before = upTo[upTo.length - 1];
+    const cards = inWin.map((p) => `${p.title} ${valueSign(p.v)}`).join(', ');
+    return { ...w, value: 0, strength: 0, text: `${cards ? `${cards}; ` : ''}průběh ${signed(before?.sum ?? 0)}` };
+  });
+}
+
+/** One sentence for screen readers: how many of each value, where the arc ends, its highest and lowest point. */
+export function valueSummary(arc: readonly ValuePoint[]): string {
+  const what = 'Hodnota příběhu';
+  if (!arc.length) return `${what}: žádná kartička zatím nemá hodnotu (dáte ji v inspektoru kartičky nebo klávesou H).`;
+  const n = (v: StoryValue) => arc.filter((p) => p.v === v).length;
+  const counts = (['+', '-', '+-'] as StoryValue[]).map((v) => `${valueName(v).toLowerCase()} ${n(v)}`).join(', ');
+  const hi = arc.reduce((a, p) => (p.sum > a.sum ? p : a), arc[0]);
+  const lo = arc.reduce((a, p) => (p.sum < a.sum ? p : a), arc[0]);
+  const at = (p: ValuePoint) => `${signed(p.sum)} v ${fmtMin(p.t)} min („${p.title}“)`;
+  return `${what}: ${counts}; průběh končí na ${signed(arc[arc.length - 1].sum)}; nejvýš ${at(hi)}, nejníž ${at(lo)}.`;
 }
