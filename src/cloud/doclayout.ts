@@ -8,6 +8,7 @@
  *    by its content address:
  *      `bimg/<id>`    JSON array of addresses (the order of the images; duplicates allowed)
  *      `beatimg/<id>` JSON address, or null (the beat has no image)
+ *      `shotimg/<id>` JSON address, or null (the shot has no image – #271, D-144; like a beat)
  *      `img/<h>`      the data: URL itself (raw, not JSON)
  *    An address is `1.` + the first 128 bits of the SHA-256 of the data: URL (hex). It is checked on
  *    every read: an image whose content does not give its address is never used.
@@ -34,9 +35,14 @@ export const GONE_MAP = 'imggone';
 export const IMG_GRACE_MS = 24 * 3600_000;
 
 /** Collections of references (JSON) and the map of the images (raw data: URLs). */
-export const REF_COLLECTIONS = ['bimg', 'beatimg'] as const;
+export const REF_COLLECTIONS = ['bimg', 'beatimg', 'shotimg'] as const;
+export type RefCollection = (typeof REF_COLLECTIONS)[number];
 export const IMG_MAP = 'img';
-export const refCollection = (col: 'bible' | 'beats') => (col === 'bible' ? 'bimg' : 'beatimg');
+/** Collections whose items may have split images: Bible items (a list), beats and shots (one image each). */
+export const IMAGE_COLLECTIONS = ['bible', 'beats', 'shots'] as const;
+export type ImageCollection = (typeof IMAGE_COLLECTIONS)[number];
+export const isImageCollection = (col: string): col is ImageCollection => (IMAGE_COLLECTIONS as readonly string[]).includes(col);
+export const refCollection = (col: ImageCollection): RefCollection => (col === 'bible' ? 'bimg' : col === 'beats' ? 'beatimg' : 'shotimg');
 
 const ADDRESS = /^1\.[0-9a-f]{32}$/;
 /** An address of the schema this version knows (others – a later version's – are kept, never deleted). */
@@ -71,17 +77,18 @@ export const rotateAddresses = () => cache.rotate();
 /** `raw` stored under `h` is a valid image: a data: URL whose content gives exactly that address. */
 export const validImage = (h: string, raw: unknown): raw is string => isAddress(h) && isImageData(raw) && imageAddress(raw) === h;
 
-/** Every data: URL image of a project (Bible and beats) by address – the local copy to repair from. */
-export function imagesByAddress(p: { bible: { entities: { images?: unknown }[] }; beatBoard: { beats: { image?: unknown }[] } }): Map<string, string> {
+/** Every data: URL image of a project (Bible, beats and shots) by address – the local copy to repair from. */
+export function imagesByAddress(p: { bible: { entities: { images?: unknown }[] }; beatBoard: { beats: { image?: unknown }[] }; shots?: { image?: unknown }[] }): Map<string, string> {
   const out = new Map<string, string>();
   for (const e of p.bible.entities) if (Array.isArray(e.images)) for (const s of e.images) if (isImageData(s)) out.set(imageAddress(s), s);
   for (const b of p.beatBoard.beats) if (isImageData(b.image)) out.set(imageAddress(b.image), b.image);
+  for (const x of p.shots ?? []) if (isImageData(x.image)) out.set(imageAddress(x.image), x.image);
   return out;
 }
 
-/** References as read from a `bimg` / `beatimg` value: the strings (other values are junk, skipped). */
-export function refList(col: 'bimg' | 'beatimg', v: unknown): string[] {
-  if (col === 'beatimg') return typeof v === 'string' ? [v] : [];
+/** References as read from a `bimg` / `beatimg` / `shotimg` value: the strings (other values are junk, skipped). */
+export function refList(col: RefCollection, v: unknown): string[] {
+  if (col !== 'bimg') return typeof v === 'string' ? [v] : [];
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
 }
 

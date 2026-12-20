@@ -251,6 +251,7 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
   for (const e of out.bible.entities as unknown as { description?: string }[]) if (has(e.description)) e.description = strip(e.description!);
   for (const l of out.bible.links as unknown as { note?: string }[]) if (has(l.note)) l.note = strip(l.note!);
   for (const i of out.budget.items as unknown as { note?: string }[]) if (has(i.note)) i.note = strip(i.note!);
+  for (const x of out.shots ?? []) if (has(x.description)) x.description = strip(x.description);
   for (const d of out.schedule.days as unknown as { notes?: string }[]) if (has(d.notes)) d.notes = strip(d.notes!);
   return out;
 }
@@ -287,6 +288,10 @@ const FIELD_NAMES: Record<string, string> = {
   image: 'obrázek',
   rate: 'sazba',
   quantity: 'množství',
+  size: 'velikost',
+  angle: 'úhel',
+  move: 'pohyb',
+  sceneId: 'scéna',
 };
 
 type Seg = { key: string; id?: string };
@@ -312,6 +317,7 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
   else if (col === 'bible') root = byId(p.bible.entities, item);
   else if (col === 'blinks') root = byId(p.bible.links, item);
   else if (col === 'budget') root = byId(p.budget.items, item);
+  else if (col === 'shots') root = byId(p.shots, item);
   else if (col === 'sdays') root = byId(days, item);
   else if (col === 'strips') {
     for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
@@ -394,6 +400,8 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return 'Bible · vazba · poznámka';
     case 'budget':
       return `Rozpočet · ${name(p.budget.items as never)} · ${sub}`;
+    case 'shots':
+      return `Záběr${name(p.shots as never) ? ` „${name(p.shots as never)}“` : ''} · ${sub}`;
     case 'sdays':
       return `Natáčecí den „${name(p.schedule.days as never)}“ · ${sub}`;
     case 'strips':
@@ -409,6 +417,7 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       if (pl.item === 'lock') return 'Zámek scén';
       if (pl.item === 'rev') return 'Revize · nastavení';
       if (pl.item === 'budgetCur') return 'Rozpočet · měna';
+      if (pl.item === 'shotOpts') return 'Záběry · nastavení projektu';
       if (pl.item === 'pageSize') return 'Formát stránky';
       if (pl.item === 'plotLines') return `Dějová linka · ${sub}`;
       if (pl.item === 'noteTags') return `Štítek poznámek · ${sub}`;

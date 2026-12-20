@@ -530,7 +530,113 @@ export interface Project {
    * Absent = none (older files have no such section). Synchronised as `conflicts` / `cres` / `cgone`.
    */
   mergeConflicts?: MergeConflict[];
+  /**
+   * Shot list of the scenes (#271, D-144). Absent = unknown (a file of an app before shots): its absence
+   * never deletes anything (sync, merge). Synchronised as `shots` (+ `shotimg` for split images).
+   */
+  shots?: Shot[];
+  /** Project options of the shot list (#271): absent = defaults (shots of a deleted scene are kept). */
+  shotOpts?: ShotOpts;
 }
+
+// ------------------------------------------------------------------ shot list (#271, D-144; see shots.ts)
+
+/** One shot of a scene. `size` / `angle`: a key of SHOT_SIZES / SHOT_ANGLES, '' = none (a newer app's key is kept). */
+export interface Shot {
+  id: string;
+  /** The scene = id of its heading element (a scene that is gone: the shot is „bez scény“). */
+  sceneId: string;
+  /** Free name next to the automatic number („Příjezd auta“). */
+  name: string;
+  size: string;
+  angle: string;
+  /** Camera movement – free text with suggestions. */
+  move: string;
+  description: string;
+  /** Downscaled image (data: URL) for the storyboard. */
+  image?: string;
+}
+
+/** `orphans: 'delete'` = deleting a scene deletes its shots in the same step (default: kept „bez scény“). */
+export interface ShotOpts {
+  orphans?: 'delete';
+}
+
+export const SHOT_SIZES: readonly { id: string; label: string; hint: string }[] = [
+  { id: 'ecu', label: 'ECU', hint: 'Detail (extreme close-up)' },
+  { id: 'cu', label: 'CU', hint: 'Velký celek tváře (close-up)' },
+  { id: 'mcu', label: 'MCU', hint: 'Přiblížený polodetail (medium close-up)' },
+  { id: 'ms', label: 'MS', hint: 'Polocelek (medium shot)' },
+  { id: 'ws', label: 'WS', hint: 'Celek (wide shot)' },
+  { id: 'ews', label: 'EWS', hint: 'Velký celek (extreme wide shot)' },
+];
+export const SHOT_ANGLES: readonly { id: string; label: string }[] = [
+  { id: 'eye', label: 'Úroveň očí (eye level)' },
+  { id: 'shoulder', label: 'Úroveň ramen (shoulder level)' },
+  { id: 'hip', label: 'Úroveň boků (hip level)' },
+  { id: 'knee', label: 'Úroveň kolen (knee level)' },
+  { id: 'ground', label: 'Úroveň země (ground level)' },
+  { id: 'high', label: 'Horní pohled (high angle)' },
+  { id: 'low', label: 'Spodní pohled (low angle)' },
+  { id: 'drone', label: 'Dron (aerial)' },
+];
+/** At most this many shots a project keeps; names and movements at most this long (D-144). */
+export const SHOTS_MAX = 5000;
+export const SHOT_NAME_MAX = 200;
+export const SHOT_MOVE_MAX = 200;
+export const SHOT_DESC_MAX = 10_000;
+/** The write level of a project with at least one shot: older apps open it read-only (D-144). */
+export const SHOTS_LEVEL = 8;
+/** A size / angle key (also one a newer app may write): kept when well-formed. */
+const SHOT_KEY_RE = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** A valid shot or null (also from collaborators). Idempotent. */
+export function cleanShot(v: unknown): Shot | null {
+  if (!isObj(v)) return null;
+  const id = str(v.id);
+  if (!id || id.length > 64 || !safeKey(id)) return null;
+  const key = (x: unknown) => (typeof x === 'string' && SHOT_KEY_RE.test(x) ? x : '');
+  const out: Shot = {
+    id,
+    sceneId: str(v.sceneId).slice(0, 64),
+    name: cleanShortText(txt(v.name), SHOT_NAME_MAX),
+    size: key(v.size),
+    angle: key(v.angle),
+    move: cleanShortText(txt(v.move), SHOT_MOVE_MAX),
+    description: txt(v.description).slice(0, SHOT_DESC_MAX),
+  };
+  if (isEmbeddedImage(v.image)) out.image = str(v.image);
+  return out;
+}
+
+/** The shot list of a file: unknown (undefined) when the file has none – never „empty“ (D-144). */
+export function cleanShots(raw: unknown): Shot[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const out: Shot[] = [];
+  for (const x of raw) {
+    const s = cleanShot(x);
+    if (!s || seen.has(s.id)) continue;
+    seen.add(s.id);
+    out.push(s);
+    if (out.length >= SHOTS_MAX) break;
+  }
+  return out;
+}
+
+export function cleanShotOpts(raw: unknown): ShotOpts | undefined {
+  return isObj(raw) && raw.orphans === 'delete' ? { orphans: 'delete' } : undefined;
+}
+
+/**
+ * Projects whose shot list was unknown (an older app's file) and got its first shot before the shared
+ * document's list was applied (D-144, as D-060 for the canvas): their pushes write, never delete, shots.
+ * Cleared once the shared list is applied (main.ts applyRemoteProject).
+ */
+export const shotsPartial = new WeakSet<object>();
+
+/** Whether a project has a shot or a shot option (then its write level is SHOTS_LEVEL, D-144). */
+export const hasShots = (p: Partial<Pick<Project, 'shots' | 'shotOpts'>>): boolean => !!p.shots?.length || !!p.shotOpts;
 
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
@@ -605,6 +711,7 @@ export function newProject(blocks?: Block[]): Project {
     bible: emptyBible(),
     schedule: emptySchedule(),
     budget: emptyBudget(),
+    shots: [],
   };
 }
 
@@ -1466,5 +1573,7 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     schedule: normalizeSchedule(p.schedule),
     budget: normalizeBudget(p.budget),
     ...((c) => (c ? { mergeConflicts: c } : {}))(normalizeConflicts(p.mergeConflicts)),
+    ...((x) => (x ? { shots: x } : {}))(cleanShots(p.shots)),
+    ...((x) => (x ? { shotOpts: x } : {}))(cleanShotOpts(p.shotOpts)),
   };
 }

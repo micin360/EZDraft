@@ -266,7 +266,7 @@ export class ScriptEditor {
     this.redoStack.push({ ...r.now, side: s.side });
     // The other data first: the change event after the text sees both as they were.
     s.side?.undo();
-    this.restore({ blocks: r.blocks, after: null, caret: s.caret });
+    this.replay(() => this.restore({ blocks: r.blocks, after: null, caret: s.caret }));
   }
 
   redo() {
@@ -278,7 +278,48 @@ export class ScriptEditor {
     if (!r) return;
     this.undoStack.push({ ...r.now, side: s.side });
     s.side?.redo();
-    this.restore({ blocks: r.blocks, after: null, caret: s.caret });
+    this.replay(() => this.restore({ blocks: r.blocks, after: null, caret: s.caret }));
+  }
+
+  /** The change event comes from Zpět / Znovu (true while it runs): its other data are its step's side. */
+  replaying = false;
+  private replay(f: () => void) {
+    this.replaying = true;
+    try {
+      f();
+    } finally {
+      this.replaying = false;
+    }
+  }
+
+  /**
+   * Other data changed together with the last edit (#271: the shots of a deleted scene): undone and redone
+   * with it, in the same step of Zpět / Znovu. False = no step to add it to (nothing recorded).
+   */
+  addSide(side: StepSide): boolean {
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (!top) return false;
+    const prev = top.side;
+    top.side = prev
+      ? {
+          undo: () => {
+            side.undo();
+            prev.undo();
+          },
+          redo: () => {
+            prev.redo();
+            side.redo();
+          },
+        }
+      : side;
+    return true;
+  }
+
+  /** Ids of all the elements shown now (cheap: no blocks are built). */
+  blockIds(): Set<string> {
+    const out = new Set<string>();
+    for (const el of this.els()) if (el.dataset.id) out.add(el.dataset.id);
+    return out;
   }
 
   /**

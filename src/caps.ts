@@ -15,12 +15,13 @@
  * a mirror now, so every project this app saves (or a shared one it writes) is read-only for older apps;
  * 6 = sequences of acts (D-142) – a project with at least one is written at level 6 (older apps would drop
  * them when saving, so they open it read-only); 7 = tags of cards (D-143) – further lines, characters and
- * places, story value and role; a project with a tagged card is written at level 7 (as sequences).
+ * places, story value and role; a project with a tagged card is written at level 7 (as sequences);
+ * 8 = the shot list (D-144) – a project with a shot (or a shot option) is written at level 8.
  */
-import { hasSequences, hasTags, LINES_LEVEL, normalizeRev, SEQ_LEVEL, TAGS_LEVEL, type Project } from './types';
+import { hasSequences, hasShots, hasTags, LINES_LEVEL, normalizeRev, SEQ_LEVEL, SHOTS_LEVEL, TAGS_LEVEL, type Project } from './types';
 
 /** The level of this app. */
-export const APP_LEVEL = 7;
+export const APP_LEVEL = 8;
 /** Narrow conflict markers (#112): written only when both sides are at least this level. */
 export const LV_NARROW_MARKERS = 2;
 
@@ -79,11 +80,12 @@ export function nextRev(p: Stamped, now = Date.now()): NonNullable<Project['rev'
 }
 
 /**
- * The write level the project's content needs: TAGS_LEVEL with a tagged card (D-143), SEQ_LEVEL with a
+ * The write level the project's content needs: SHOTS_LEVEL with a shot (D-144), TAGS_LEVEL with a tagged card (D-143), SEQ_LEVEL with a
  * sequence (D-142), else 0 (nothing beyond the stamp). Only ever raises a level – removing the last
  * sequence or tag keeps what was written.
  */
 export function contentLevel(p: Stamped | Partial<Project>): number {
+  if (p && hasShots(p as Partial<Project>)) return SHOTS_LEVEL;
   const b = (p as Partial<Project> | null | undefined)?.beatBoard;
   if (!b?.canvas) return 0;
   return hasTags(b) ? TAGS_LEVEL : hasSequences(b) ? SEQ_LEVEL : 0;
@@ -117,7 +119,7 @@ export function savedSince(base: Stamped, other: Stamped): boolean {
 }
 
 /** The canvas parts an older app drops when it saves (it doesn't know them) – in the order they are named. */
-export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags'] as const;
+export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags', 'shots'] as const;
 export type CanvasPart = (typeof CANVAS_PARTS)[number];
 
 /**
@@ -126,10 +128,14 @@ export type CanvasPart = (typeof CANVAS_PARTS)[number];
  * part missing altogether counts – an empty one is known (the user emptied it). Unreadable = none.
  */
 export function droppedParts(base: string, other: string): CanvasPart[] {
+  // The shot list (D-144) is a part of the project, not of the canvas: read beside the canvas' parts.
   const canvas = (json: string): Record<string, unknown> | null => {
     try {
-      const c = (JSON.parse(json) as { beatBoard?: { canvas?: unknown } } | null)?.beatBoard?.canvas;
-      return c && typeof c === 'object' && !Array.isArray(c) ? (c as Record<string, unknown>) : null;
+      const p = JSON.parse(json) as { beatBoard?: { canvas?: unknown }; shots?: unknown } | null;
+      const c = p?.beatBoard?.canvas;
+      const out: Record<string, unknown> = c && typeof c === 'object' && !Array.isArray(c) ? { ...(c as Record<string, unknown>) } : {};
+      if (p && typeof p === 'object' && Object.prototype.hasOwnProperty.call(p, 'shots')) out.shots = Array.isArray(p.shots) && p.shots.length ? { n: p.shots.length } : {};
+      return Object.keys(out).length || (c && typeof c === 'object') ? out : null;
     } catch {
       return null;
     }
