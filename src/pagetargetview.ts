@@ -140,8 +140,9 @@ export class PageTargetView {
   /** The typed target: set (a valid number), cleared (empty), or said why not. */
   private commit() {
     const raw = this.input.value.trim();
-    if (!raw) return this.setTarget(null);
-    const n = Number(raw);
+    // Text the number field can't read ("-", "1e") gives an empty value: said, never a cleared target (G4).
+    if (!raw && !this.input.validity?.badInput) return this.setTarget(null);
+    const n = raw ? Number(raw) : NaN;
     if (!Number.isInteger(n) || n < 1 || n > TARGET_MAX) {
       this.err.textContent = `Zadejte celé číslo od 1 do ${TARGET_MAX}.`;
       this.err.hidden = false;
@@ -172,7 +173,8 @@ export class PageTargetView {
     const r = fitLayout(p.blocks, p.pageSize, target);
     const s = geometryStep(p, r.geometry);
     if (s) this.host.step(s);
-    this.host.say(fitMessage(r, target));
+    // Fitted already (nothing changed): no step, so no „Zpět“ to promise.
+    this.host.say(s || !r.reached || !hasFitted(p) ? fitMessage(r, target) : `Rozvržení už odpovídá cíli ${target} ${pagesWord(target)}: ${describeGeometry(r.geometry)}.`);
     this.refresh();
   }
 

@@ -153,6 +153,12 @@ function script(n: number): Block[] {
   btn('settings').click();
   eq('„Nastavení…“ opens the settings', settings, 1);
   applyLayoutStep(q, keepStandardStep(q, false)!, 'redo');
+  // Text the number field can't read ("-"): the value is empty but the target is never cleared (G4).
+  input.value = '';
+  Object.defineProperty(input, 'validity', { value: { badInput: true }, configurable: true });
+  btn('set').click();
+  eq('unreadable text: said, the target kept, no step', [steps.length, q.pageLayout?.target, d.querySelector<HTMLElement>('.pt-err')!.hidden], [3, std - 1, false]);
+  Object.defineProperty(input, 'validity', { value: { badInput: false }, configurable: true });
   btn('clear').click();
   eq('„Zrušit cíl“: a step, the field empty', [steps.length, q.pageLayout?.target, input.value], [4, undefined, '']);
   locked = 'Projekt je jen pro čtení.';

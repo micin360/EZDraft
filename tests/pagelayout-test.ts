@@ -21,7 +21,9 @@ import {
 } from '../src/pagelayout';
 import { statusTargetLabel, statusTargetText } from '../src/pagetargetview';
 import { linesPerPage, paginate, runtimeMinutes } from '../src/paginate';
-import { sceneEighths } from '../src/schedule';
+import { daySummary, sceneEighths, sceneFacts } from '../src/schedule';
+import { buildOutline } from '../src/outline';
+import { sidesLayout } from '../src/sides';
 import { getScenes } from '../src/scenes';
 import { scriptStats } from '../src/scriptstats';
 import { SyncEngine, projectEntries } from '../src/cloud/engine';
@@ -132,6 +134,30 @@ const within = (g: PageGeometry) =>
   const st = scriptStats(p.blocks, scenes, 'letter', { pageCount: fitPag.pageCount, minutes: stdPag.minutes }, g);
   const st0 = scriptStats(p.blocks, scenes, 'letter', stdPag);
   eq('statistics: the fitted pages, the standard runtime, the fitted eighths', [st.pages, st.minutes, st.sceneRows.reduce((n, r) => n + r.eighths, 0) < st0.sceneRows.reduce((n, r) => n + r.eighths, 0)], [fitPag.pageCount, stdPag.minutes, true]);
+}
+
+// ---- the schedule, outline and sides use the fitted pages; the schedule's screen time stays standard (G4)
+{
+  const p = project();
+  p.pageLayout = { ...fitLayout(p.blocks, 'letter', paginate(p.blocks, 'letter').pageCount - 2).geometry };
+  p.pageSize = 'letter';
+  const g = pageGeometry(p)!;
+  const scenes = getScenes(p.blocks);
+  const fitted = scenes.map((s) => sceneFacts(s, p.blocks, p.pageSize, p.bible, undefined, g));
+  const plain = scenes.map((s) => sceneFacts(s, p.blocks, p.pageSize, p.bible));
+  const sum = (xs: { eighths: number }[]) => xs.reduce((n, f) => n + f.eighths, 0);
+  eq('schedule facts: eighths of the fitted pages, the standard ones kept for the screen time', [sum(fitted) < sum(plain), fitted.map((f) => f.std), plain.map((f) => f.std)], [true, plain.map((f) => f.eighths), plain.map(() => undefined)]);
+  eq('a manual length is both', sceneFacts(scenes[0], p.blocks, p.pageSize, p.bible, 12, g), { eighths: 12, location: fitted[0].location, cast: fitted[0].cast });
+  const day = { id: 'd', items: scenes.map((s, i) => ({ id: `i${i}`, sceneId: s.id })) } as unknown as Parameters<typeof daySummary>[0];
+  const byId = new Map(scenes.map((s, i) => [s.id, fitted[i]]));
+  const byIdStd = new Map(scenes.map((s, i) => [s.id, plain[i]]));
+  const dFit = daySummary(day, (it) => byId.get(it.sceneId!) ?? null);
+  const dStd = daySummary(day, (it) => byIdStd.get(it.sceneId!) ?? null);
+  eq('a day: fewer eighths, the same screen time', [dFit.eighths < dStd.eighths, dFit.time, dFit.stdEighths], [true, dStd.time, dStd.eighths]);
+  const out = buildOutline(p, scenes);
+  eq('the outline: pages of the fitted layout', out.pageCount, paginate(p.blocks, 'letter', g).pageCount);
+  const sides = sidesLayout(p.blocks, paginate(p.blocks, 'letter', g), new Set([scenes[scenes.length - 1].id])).pages;
+  eq('sides: the pages of the fitted layout', Math.max(...sides), paginate(p.blocks, 'letter', g).pageCount);
 }
 
 // ---- steps (Zpět / Znovu)

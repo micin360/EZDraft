@@ -194,7 +194,13 @@ export function addBanner(day: ShootingDay, kind: BannerKind, label = '', index 
 // ------------------------------------------------------------------ summaries
 
 export interface SceneFacts {
+  /** Length in eighths of the project's pages (a fitted layout's – D-148). */
   eighths: number;
+  /**
+   * Length in eighths of standard pages – the screen time (D-148: never of fitted pages); missing = `eighths`.
+   * A manual length (`pageCountEighths`) is both.
+   */
+  std?: number;
   /** Display names. */
   location: string;
   cast: string[];
@@ -219,12 +225,15 @@ export function sceneFacts(scene: SceneInfo, blocks: Block[], size: PageSize, bi
     if (e?.kind === 'character') add(e.name);
     if (e?.kind === 'location' && !location) location = e.name;
   }
-  return { eighths: override ?? sceneEighths(blocks, scene, size, g), location, cast };
+  const eighths = override ?? sceneEighths(blocks, scene, size, g);
+  return { eighths, ...(g && override === undefined ? { std: sceneEighths(blocks, scene, size) } : {}), location, cast };
 }
 
 export interface DaySummary {
   scenes: number;
   eighths: number;
+  /** Eighths of standard pages (the screen time, D-148). */
+  stdEighths: number;
   /** Screen time estimate, e.g. "3:45 min". */
   time: string;
   locations: string[];
@@ -233,6 +242,7 @@ export interface DaySummary {
 
 export function daySummary(day: ShootingDay, facts: (it: StripItem) => SceneFacts | null): DaySummary {
   let eighths = 0;
+  let std = 0;
   let scenes = 0;
   const locations: string[] = [];
   const cast: string[] = [];
@@ -242,8 +252,9 @@ export function daySummary(day: ShootingDay, facts: (it: StripItem) => SceneFact
     if (!f) continue;
     scenes++;
     eighths += f.eighths;
+    std += f.std ?? f.eighths;
     if (f.location && !locations.includes(f.location)) locations.push(f.location);
     for (const c of f.cast) if (!cast.includes(c)) cast.push(c);
   }
-  return { scenes, eighths, time: formatScreenTime(eighths), locations, cast };
+  return { scenes, eighths, stdEighths: std, time: formatScreenTime(std), locations, cast };
 }

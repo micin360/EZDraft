@@ -377,7 +377,7 @@ export class Stripboard {
       const s = it.sceneId ? byId.get(it.sceneId) : undefined;
       if (!s) return null;
       const f = this.facts.get(s.id)!;
-      return it.pageCountEighths ? { ...f, eighths: it.pageCountEighths } : f;
+      return it.pageCountEighths ? { ...f, eighths: it.pageCountEighths, std: undefined } : f;
     });
     const stats = h('div', 'sched-day-stats');
     const stat = (k: string, v: string, title?: string) => {
