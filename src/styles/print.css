@@ -119,6 +119,36 @@
     font-size: 10pt;
     color: #333;
   }
+  /* Sides (#274, D-146): whose sides at the top, the other scenes on a page grey, struck through and
+     crossed by one diagonal line per run of blocks */
+  .sides-head {
+    position: absolute;
+    top: 0.5in;
+    left: 1.5in;
+    font-size: 10pt;
+    font-weight: 700;
+    color: #111;
+  }
+  .sides-head ~ .prev-head {
+    top: 0.72in;
+  }
+  .sides-cut {
+    position: relative;
+  }
+  .print-body > .sides-cut:first-child > .el:first-child {
+    margin-top: 0;
+  }
+  .sides-cut .el {
+    color: #8a8a8a;
+    text-decoration: line-through;
+  }
+  .sides-cut::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(to top right, transparent calc(50% - 0.75pt), #666 calc(50% - 0.75pt), #666 calc(50% + 0.75pt), transparent calc(50% + 0.75pt));
+    pointer-events: none;
+  }
   /* ScriptNotes summary for the director / script editor */
   .print-notes {
     break-before: page;

@@ -54,6 +54,7 @@ import { applyEdit, Revisions } from './revisions';
 import { lockScenes } from './scenes';
 import { workspaceStatus } from './workspacestatus';
 import { DEFAULT_PRINT, PrintOptions } from './print';
+import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
 import { revisionColor } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
@@ -2582,6 +2583,7 @@ function fileMenu(): MenuItem[] {
       label: 'Exportovat',
       submenu: [
         { label: 'PDF scénáře / tisk…', hint: printHere() === 'script' ? 'Ctrl+P' : undefined, action: () => cmdPrint() },
+        { label: 'Sides pro herce (PDF)…', action: () => cmdSides() },
         { label: 'PDF natáčecího plánu…', hint: state.view === 'schedule' ? 'Ctrl+P' : undefined, action: () => exportSchedulePdf() },
         { label: 'PDF rozpočtu…', hint: state.view === 'budget' ? 'Ctrl+P' : undefined, action: () => void budgetView.exportPdf() },
         { label: 'PDF tabulky záběrů…', hint: state.view === 'shots' && shotView.mode === 'table' ? 'Ctrl+P' : undefined, action: () => void shotView.exportPdf('table') },
@@ -2688,6 +2690,127 @@ $<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
       labels: new Map(state.scenes.map((s) => [s.id, s.label])),
       scenes: state.scenes,
       blockOrder: editor.blockOrder(),
+    });
+  }, 50);
+});
+
+// ------------------------------------------------------------------ sides (#274, D-146)
+
+const SIDES_KEY = 'aidraft.sides';
+/** The sides choice is remembered per project on this device (by its location; an unsaved one shares one). */
+const sidesProject = () => store.locKey ?? 'memory';
+const sidesState: { pick: SidesPick; chars: SidesCharacter[]; scenes: SceneInfo[] } = { pick: { characters: [], added: [], removed: [] }, chars: [], scenes: [] };
+
+function readSidesRaw(): string | null {
+  try {
+    return localStorage.getItem(SIDES_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Opens the sides dialog (File → Export, the Export workspace): characters and scenes to choose. */
+function cmdSides() {
+  const dlg = $<HTMLDialogElement>('#dlg-sides');
+  if (dlg.open) return;
+  refresh();
+  const o = readSidesPrefs(readSidesRaw(), sidesProject());
+  sidesState.scenes = state.scenes;
+  sidesState.chars = sidesCharacters(state.scenes, state.project.bible);
+  // Choices of characters no longer in the script are dropped (scene ids are ignored when missing).
+  sidesState.pick = { characters: o.characters.filter((k) => sidesState.chars.some((c) => c.key === k)), added: o.added, removed: o.removed };
+  const form = $<HTMLFormElement>('#form-sides');
+  (form.elements.namedItem('sceneNumbers') as HTMLInputElement).checked = o.sceneNumbers;
+  (form.elements.namedItem('revisions') as HTMLInputElement).checked = o.revisions;
+  renderSides();
+  dlg.showModal();
+}
+
+function sidesCheck(label: string, checked: boolean, data: Record<string, string>, hint?: string): HTMLLabelElement {
+  const l = document.createElement('label');
+  l.className = 'check';
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = checked;
+  for (const [k, v] of Object.entries(data)) box.dataset[k] = v;
+  l.append(box, ` ${label}`);
+  if (hint) {
+    const h = document.createElement('span');
+    h.className = 'muted';
+    h.textContent = ` ${hint}`;
+    l.append(h);
+  }
+  return l;
+}
+
+/** Both lists and the summary from the current choice. */
+function renderSides() {
+  const { pick, chars, scenes } = sidesState;
+  const chosen = pickedScenes(pick, chars, scenes);
+  const charList = $('#sides-chars');
+  const sceneList = $('#sides-scenes');
+  const keepScroll = [charList.scrollTop, sceneList.scrollTop];
+  charList.replaceChildren(
+    ...(chars.length
+      ? chars.map((c) => sidesCheck(c.name, pick.characters.includes(c.key), { char: c.key }, `(${c.sceneIds.length})`))
+      : [Object.assign(document.createElement('p'), { className: 'muted', textContent: 'Ve scénáři nejsou žádné postavy.' })]),
+  );
+  sceneList.replaceChildren(
+    ...(scenes.length
+      ? scenes.map((s) => sidesCheck(`${s.label}. ${s.heading}`, chosen.includes(s.id), { scene: s.id }))
+      : [Object.assign(document.createElement('p'), { className: 'muted', textContent: 'Scénář nemá žádné scény.' })]),
+  );
+  [charList.scrollTop, sceneList.scrollTop] = keepScroll;
+  const go = $<HTMLFormElement>('#form-sides').querySelector<HTMLButtonElement>('button[value="print"]')!;
+  const summary = $('#sides-summary');
+  if (!chosen.length) {
+    summary.textContent = 'Vyberte postavu nebo scénu.';
+    go.disabled = true;
+    return;
+  }
+  // Paged like the PDF: without conflict markers (D-063).
+  const p = withoutMarkers(currentProject());
+  const pages = sidesLayout(p.blocks, paginate(p.blocks, p.pageSize), new Set(chosen)).pages;
+  summary.textContent = `Scén: ${chosen.length} · stran: ${pages.length} (str. ${pageRanges(pages)})`;
+  go.disabled = false;
+}
+
+$<HTMLFormElement>('#form-sides').addEventListener('change', (e) => {
+  const box = e.target as HTMLInputElement;
+  if (box.dataset.char) sidesState.pick = toggleCharacter(sidesState.pick, sidesState.chars, box.dataset.char, box.checked);
+  else if (box.dataset.scene) sidesState.pick = toggleScene(sidesState.pick, sidesState.chars, box.dataset.scene, box.checked);
+  else return;
+  renderSides();
+  // The re-rendered box keeps the keyboard focus.
+  const sel = box.dataset.char ? `[data-char="${CSS.escape(box.dataset.char)}"]` : `[data-scene="${CSS.escape(box.dataset.scene!)}"]`;
+  $('#dlg-sides').querySelector<HTMLInputElement>(sel)?.focus();
+});
+
+$<HTMLFormElement>('#form-sides').addEventListener('submit', (e) => {
+  const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
+  if (submitter && submitter.value !== 'print') return;
+  const form = e.target as HTMLFormElement;
+  const { pick, chars, scenes } = sidesState;
+  const chosen = pickedScenes(pick, chars, scenes);
+  if (!chosen.length) {
+    e.preventDefault();
+    return;
+  }
+  const sceneNumbers = (form.elements.namedItem('sceneNumbers') as HTMLInputElement).checked;
+  const revisions = (form.elements.namedItem('revisions') as HTMLInputElement).checked;
+  try {
+    localStorage.setItem(SIDES_KEY, writeSidesPrefs(readSidesRaw(), sidesProject(), { ...pick, sceneNumbers, revisions }));
+  } catch {
+    /* ignore */
+  }
+  const opts: PrintOptions = { titlePage: false, sceneNumbers, onlyRevised: false, revisions: revisions ? 'stripe' : 'off', notes: 'hide' };
+  // Let the dialog close before the system print dialog takes over.
+  setTimeout(() => {
+    printProject(withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null)), opts, {
+      labels: new Map(scenes.map((s) => [s.id, s.label])),
+      scenes,
+      blockOrder: editor.blockOrder(),
+      sides: { sceneIds: new Set(chosen), label: sidesLabel(pick, chars, scenes) },
     });
   }, 50);
 });
@@ -3271,6 +3394,7 @@ const actions: Record<string, () => void> = {
   exportFountain: () => void cmdExportFountain(),
   exportFdx: () => void cmdExportFdx(),
   print: cmdPrint,
+  sides: cmdSides,
   outlinePdf: () => cmdOutline('pdf'),
   outlineText: () => cmdOutline('txt'),
   treatmentPdf: () => cmdTreatment('pdf'),
