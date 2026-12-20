@@ -315,6 +315,12 @@
   color: #555;
   font-size: 8pt;
 }
+.ol-tags {
+  margin-top: 0.4mm;
+  font-size: 8pt;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
 .ol-syn {
   margin-top: 0.8mm;
   white-space: pre-wrap;
