@@ -547,6 +547,12 @@ export interface Project {
    * Synchronised as `f/pageLayout`.
    */
   pageLayout?: PageLayout;
+  /**
+   * Research notes, sources and citations in the script (#284, D-149). Absent = unknown (a file of an app
+   * before research): its absence never deletes anything (sync, merge). Synchronised as `rnote`, `rref`,
+   * `rcite` and `f/rstyle`.
+   */
+  research?: ProjectResearch;
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -804,6 +810,239 @@ export function cleanScriptColors(raw: unknown): ScriptColors | undefined {
  */
 export const colorsPartial = new WeakSet<object>();
 
+// ------------------------------------------------------------------ research and citations (#284, D-149; see research.ts)
+
+/** A link of a research note: a Bible entity, a scene (id of its heading) or another note. */
+export interface ResearchLink {
+  k: 'ent' | 'scene' | 'note';
+  id: string;
+}
+/** A research note; with `ref` (+ `quote`, `page`) it is a quotation from a source. */
+export interface ResearchNote {
+  id: string;
+  title: string;
+  text: string;
+  links: ResearchLink[];
+  ref?: string;
+  quote?: string;
+  page?: string;
+  created: string;
+  updated: string;
+}
+/** A person's name as CSL-JSON has it: family + given, or one literal name (an institution). */
+export interface RefName {
+  family?: string;
+  given?: string;
+  literal?: string;
+}
+/** A source (a subset of CSL-JSON). `type`: a key of REF_TYPES ('' never; a newer app's key is kept). */
+export interface Reference {
+  id: string;
+  /** Citation key of the imported file (BibTeX), for finding duplicates. */
+  key?: string;
+  type: string;
+  title: string;
+  authors: RefName[];
+  editors?: RefName[];
+  year?: string;
+  container?: string;
+  publisher?: string;
+  place?: string;
+  edition?: string;
+  volume?: string;
+  issue?: string;
+  pages?: string;
+  doi?: string;
+  url?: string;
+  isbn?: string;
+  accessed?: string;
+  lang?: string;
+}
+/**
+ * A citation in the script: anchored like a ScriptNote (element id + offsets + the cited text, found again
+ * by the text) – the script's text never changes (D-149).
+ */
+export interface Citation {
+  id: string;
+  blockId: string;
+  start: number;
+  end: number;
+  /** The script's text at the anchor (kept exactly as the script has it). */
+  quote: string;
+  ref: string;
+  /** Where in the source: „s. 12“, „kap. 3“. */
+  locator?: string;
+}
+export type CiteStyle = 'iso690' | 'apa' | 'chicago' | 'mla';
+export const CITE_STYLES: readonly { id: CiteStyle; label: string }[] = [
+  { id: 'iso690', label: 'ČSN ISO 690' },
+  { id: 'apa', label: 'APA 7' },
+  { id: 'chicago', label: 'Chicago (autor–rok)' },
+  { id: 'mla', label: 'MLA 9' },
+];
+export interface ProjectResearch {
+  notes: ResearchNote[];
+  refs: Reference[];
+  cites: Citation[];
+  /** The project's citation style (absent = ČSN ISO 690). */
+  style?: CiteStyle;
+}
+export const REF_TYPES: readonly { id: string; label: string }[] = [
+  { id: 'book', label: 'Kniha' },
+  { id: 'chapter', label: 'Kapitola v knize' },
+  { id: 'article-journal', label: 'Článek v časopise' },
+  { id: 'article-newspaper', label: 'Článek v novinách' },
+  { id: 'webpage', label: 'Webová stránka' },
+  { id: 'thesis', label: 'Závěrečná práce' },
+  { id: 'report', label: 'Zpráva' },
+  { id: 'film', label: 'Film / video' },
+  { id: 'interview', label: 'Rozhovor' },
+  { id: 'other', label: 'Jiný' },
+];
+/** Limits (D-149): a longer list is cut when read; texts are cut to these lengths. */
+export const RESEARCH_NOTES_MAX = 5000;
+export const RESEARCH_REFS_MAX = 5000;
+export const RESEARCH_CITES_MAX = 10_000;
+export const RNOTE_TITLE_MAX = 200;
+export const RNOTE_TEXT_MAX = 50_000;
+export const RNOTE_QUOTE_MAX = 10_000;
+export const RNOTE_LINKS_MAX = 200;
+export const REF_FIELD_MAX = 500;
+export const REF_TITLE_MAX = 1000;
+export const REF_NAMES_MAX = 100;
+export const LOCATOR_MAX = 40;
+/** The write level of a project with research: older apps open it read-only (D-149, as D-144). */
+export const RESEARCH_LEVEL = 11;
+
+const RKEY_RE = /^[a-z][a-z0-9-]{0,31}$/;
+const okId = (v: unknown): string => {
+  const id = str(v);
+  return id && id.length <= 64 && safeKey(id) ? id : '';
+};
+const shortOpt = (v: unknown, max: number): string | undefined => {
+  const t = cleanShortText(txt(v), max);
+  return t ? t : undefined;
+};
+
+function cleanName(v: unknown): RefName | null {
+  if (!isObj(v)) return null;
+  const out: RefName = {};
+  const f = shortOpt(v.family, 200);
+  const g = shortOpt(v.given, 200);
+  const l = shortOpt(v.literal, 300);
+  if (f) out.family = f;
+  if (g) out.given = g;
+  if (l) out.literal = l;
+  return out.family || out.literal || out.given ? out : null;
+}
+const cleanNames = (v: unknown): RefName[] => (Array.isArray(v) ? v.map(cleanName).filter((x): x is RefName => !!x).slice(0, REF_NAMES_MAX) : []);
+
+export function cleanResearchNote(v: unknown): ResearchNote | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  if (!id) return null;
+  const links: ResearchLink[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(v.links)) {
+    for (const l of v.links) {
+      if (!isObj(l) || (l.k !== 'ent' && l.k !== 'scene' && l.k !== 'note')) continue;
+      const lid = str(l.id);
+      if (!lid || lid.length > 64 || seen.has(`${l.k}:${lid}`)) continue;
+      seen.add(`${l.k}:${lid}`);
+      links.push({ k: l.k, id: lid });
+      if (links.length >= RNOTE_LINKS_MAX) break;
+    }
+  }
+  const out: ResearchNote = {
+    id,
+    title: cleanShortText(txt(v.title), RNOTE_TITLE_MAX),
+    text: txt(v.text).slice(0, RNOTE_TEXT_MAX),
+    links,
+    created: str(v.created).slice(0, 40),
+    updated: str(v.updated).slice(0, 40),
+  };
+  const ref = okId(v.ref);
+  if (ref) out.ref = ref;
+  const quote = txt(v.quote).slice(0, RNOTE_QUOTE_MAX);
+  if (quote) out.quote = quote;
+  const page = shortOpt(v.page, LOCATOR_MAX);
+  if (page) out.page = page;
+  return out;
+}
+
+const REF_SHORT_FIELDS = ['year', 'container', 'publisher', 'place', 'edition', 'volume', 'issue', 'pages', 'doi', 'url', 'isbn', 'accessed', 'lang'] as const;
+
+export function cleanReference(v: unknown): Reference | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  if (!id) return null;
+  const type = typeof v.type === 'string' && RKEY_RE.test(v.type) ? v.type : 'other';
+  const out: Reference = { id, type, title: cleanShortText(txt(v.title), REF_TITLE_MAX), authors: cleanNames(v.authors) };
+  const key = shortOpt(v.key, 200);
+  if (key) out.key = key;
+  const eds = cleanNames(v.editors);
+  if (eds.length) out.editors = eds;
+  for (const f of REF_SHORT_FIELDS) {
+    const t = shortOpt(v[f], f === 'container' ? REF_TITLE_MAX : REF_FIELD_MAX);
+    if (t) out[f] = t;
+  }
+  return out;
+}
+
+export function cleanCitation(v: unknown): Citation | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  const ref = okId(v.ref);
+  const blockId = str(v.blockId);
+  if (!id || !ref || !blockId || blockId.length > 64) return null;
+  const start = Math.max(0, Math.floor(num(v.start, 0)));
+  const end = Math.max(start, Math.floor(num(v.end, start)));
+  const out: Citation = { id, blockId, start, end, quote: str(v.quote).slice(0, RNOTE_QUOTE_MAX), ref };
+  const loc = shortOpt(v.locator, LOCATOR_MAX);
+  if (loc) out.locator = loc;
+  return out;
+}
+
+function cleanList<T extends { id: string }>(raw: unknown, clean: (v: unknown) => T | null, max: number): T[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const x of raw) {
+    const c = clean(x);
+    if (!c || seen.has(c.id)) continue;
+    seen.add(c.id);
+    out.push(c);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+export const isCiteStyle = (v: unknown): v is CiteStyle => CITE_STYLES.some((s) => s.id === v);
+
+/** The research of a file: unknown (undefined) when the file has none – never „empty“ (D-149). Idempotent. */
+export function cleanResearch(raw: unknown): ProjectResearch | undefined {
+  if (!isObj(raw)) return undefined;
+  const out: ProjectResearch = {
+    notes: cleanList(raw.notes, cleanResearchNote, RESEARCH_NOTES_MAX),
+    refs: cleanList(raw.refs, cleanReference, RESEARCH_REFS_MAX),
+    cites: cleanList(raw.cites, cleanCitation, RESEARCH_CITES_MAX),
+  };
+  if (isCiteStyle(raw.style) && raw.style !== 'iso690') out.style = raw.style;
+  return out;
+}
+
+/**
+ * Projects whose research was unknown (an older app's file) and got its first item before the shared
+ * document's research was applied (as shotsPartial): their pushes write, never delete, research.
+ */
+export const researchPartial = new WeakSet<object>();
+
+/** Whether a project has research (then its write level is RESEARCH_LEVEL, D-149). */
+export const hasResearch = (p: Partial<Pick<Project, 'research'>>): boolean => {
+  const r = p.research;
+  return !!r && (r.notes.length > 0 || r.refs.length > 0 || r.cites.length > 0 || !!r.style);
+};
+
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
 export type ConflictState = (typeof CONFLICT_STATES)[number];
@@ -879,6 +1118,7 @@ export function newProject(blocks?: Block[]): Project {
     budget: emptyBudget(),
     shots: [],
     scriptColors: { rules: [], chars: {} },
+    research: { notes: [], refs: [], cites: [] },
   };
 }
 
@@ -1744,5 +1984,6 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { shotOpts: x } : {}))(cleanShotOpts(p.shotOpts)),
     ...((x) => (x ? { scriptColors: x } : {}))(cleanScriptColors(p.scriptColors)),
     ...((x) => (x ? { pageLayout: x } : {}))(cleanPageLayout(p.pageLayout)),
+    ...((x) => (x ? { research: x } : {}))(cleanResearch(p.research)),
   };
 }

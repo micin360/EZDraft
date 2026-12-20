@@ -274,7 +274,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('with Shift / ⌘', [workspaceForKey(key('Digit1', { shiftKey: true })), workspaceForKey(key('Digit1', { metaKey: true }))], [null, null]);
   eq('Ctrl+digit without Alt stays the element type', workspaceForKey(key('Digit1', { altKey: false, ctrlKey: true })), null);
   eq('a digit without Alt', workspaceForKey(key('Digit1', { altKey: false })), null);
-  eq('outside the workspaces', ['Digit0', `Digit${WORKSPACES.length + 1}`, 'Digit9', 'AltLeft', 'KeyE'].map((c) => workspaceForKey(key(c))), [null, null, null, null, null]);
+  eq('outside the workspaces', ['Digit0', `Digit${WORKSPACES.length + 1}`, 'Numpad9', 'AltLeft', 'KeyE'].map((c) => workspaceForKey(key(c))), [null, null, null, null, null]);
   eq('a held key does not repeat the switch', workspaceForKey(key('Digit2', { repeat: true })), null);
   eq('IME composition', workspaceForKey(key('Digit2', { isComposing: true })), null);
   eq('no getModifierState (plain object) still works', workspaceForKey({ code: 'Digit4', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }), 'bible');

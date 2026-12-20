@@ -1,11 +1,12 @@
 /**
  * The workspace part of the status bar (issue #85, D-088): a short summary for the workspaces whose
- * numbers are not the script's – Beat Board, Bible, Natáčení, Rozpočet, Záběry. The Editor, the Nástěnka and
+ * numbers are not the script's – Beat Board, Bible, Natáčení, Rozpočet, Záběry, Rešerše. The Editor, the Nástěnka and
  * the Export show the script's own counters (pages, scenes, runtime). Pure: tested in Node.
  */
 import { budgetLines, formatMoney, shootingDayCount, summarize } from './budget';
 import { bankScenes } from './schedule';
 import { orphanShots, shotsOf } from './shots';
+import { researchOf } from './research';
 import type { SceneInfo } from './scenes';
 import type { Project } from './types';
 import type { Layout } from './workspaces';
@@ -43,6 +44,10 @@ export function workspaceStatus(l: Layout, p: Project, scenes: SceneInfo[]): str
       const parts = [plural(shots.length, 'záběr', 'záběry', 'záběrů'), `${withShots} z ${plural(scenes.length, 'scény', 'scén', 'scén')} se záběry`];
       if (orphans) parts.push(`${orphans} bez scény`);
       return parts.join(' · ');
+    }
+    case 'research': {
+      const r = researchOf(p);
+      return [plural(r.notes.length, 'poznámka', 'poznámky', 'poznámek'), plural(r.refs.length, 'zdroj', 'zdroje', 'zdrojů'), plural(r.cites.length, 'citace ve scénáři', 'citace ve scénáři', 'citací ve scénáři')].join(' · ');
     }
     default:
       return '';

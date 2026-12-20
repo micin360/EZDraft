@@ -3278,7 +3278,7 @@ function applyWorkspaceTools(layout: Layout) {
   }
 }
 
-/** A workspace chosen by the user (switcher, Alt+1–8, Ctrl+E): the Bible may ask first (D-088). */
+/** A workspace chosen by the user (switcher, Alt+1–9, Ctrl+E): the Bible may ask first (D-088). */
 const switchWorkspace = workspaceSwitcher({
   current: () => state.view,
   bible: bibleView,
@@ -3652,7 +3652,7 @@ window.addEventListener('keydown', (e) => {
       return;
     }
   }
-  // Alt+1–8 – workspaces (issue #83, D-081, D-087); never in fields, under the hub, a dialog or a menu.
+  // Alt+1–9 – workspaces (issue #83, D-081, D-087); never in fields, under the hub, a dialog or a menu.
   if (e.altKey && !e.defaultPrevented) {
     const ws = workspaceForKey(e, keyContext(document, e.target instanceof Element ? e.target : null));
     if (ws) {

@@ -56,6 +56,14 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   budget: { note: 'long', description: 'short', o: 'silent' },
   // Shots (D-144): the description merges as a longer text, the image is an image conflict.
   shots: { description: 'long', name: 'short', move: 'short', image: 'image', sceneId: 'value', size: 'value', angle: 'value', o: 'silent' },
+  // Research (D-149): a note's text and quotation merge as a longer text; its links are a set (silent);
+  // a source's fields are short texts; a citation's anchor is silent (as a ScriptNote's).
+  rnote: { text: 'long', quote: 'long', title: 'short', page: 'short', ref: 'value', created: 'silent', updated: 'silent', o: 'silent' },
+  links: { k: 'silent', id: 'silent' },
+  rref: { o: 'silent', type: 'value' },
+  authors: { family: 'short', given: 'short', literal: 'short' },
+  editors: { family: 'short', given: 'short', literal: 'short' },
+  rcite: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', ref: 'value', locator: 'short', o: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -469,6 +477,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.shots && !remote.shots) delete merged.shots;
   // Colours of the script neither side knows (both saved by an app before colours) stay unknown (D-147).
   if (!local.scriptColors && !remote.scriptColors) delete merged.scriptColors;
+  // Research neither side knows (both saved by an app before research) stays unknown (D-149).
+  if (!local.research && !remote.research) delete merged.research;
   a.doc.destroy();
   b.doc.destroy();
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);

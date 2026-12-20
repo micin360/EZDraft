@@ -1,0 +1,176 @@
+// Import of sources (#284, D-149): CSL-JSON, BibTeX, RIS and Zotero's Markdown notes as Zotero exports them,
+// quotations from highlights, LaTeX accents, broken entries, duplicates, limits, one step of Zpět, and the
+// CSL-JSON export back.
+import { applyImport, detectFormat, findDuplicate, htmlToText, importSummaryText, latexToText, bibtexNames, pageOf, parseImport, parseNoteText, toCslJson } from '../src/refimport';
+import { applyResearchStep, diffResearch, researchEntries, researchOf } from '../src/research';
+import { newProject, normalizeProject, RESEARCH_REFS_MAX, type Project } from '../src/types';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+// As Zotero 7 exports (Better CSL JSON / CSL JSON), with an annotation note.
+const CSL = JSON.stringify([
+  {
+    id: 'novak2020',
+    type: 'book',
+    title: 'Dějiny filmu',
+    author: [{ family: 'Novák', given: 'Jan' }, { family: 'Beethoven', given: 'Ludwig', 'non-dropping-particle': 'van' }],
+    issued: { 'date-parts': [[2020, 5]] },
+    publisher: 'Academia',
+    'publisher-place': 'Praha',
+    ISBN: '978-80-200-0000-0',
+    note: '<p><span class="highlight">“Film je čas.”</span> <span class="citation">(<span class="citation-item">Novák, 2020, p. 5</span>)</span> Důležité.</p>',
+  },
+  { id: 'dvorak2019', type: 'article-journal', title: 'Střih', author: [{ family: 'Dvořák', given: 'Eva' }], issued: { 'date-parts': [[2019]] }, 'container-title': 'Iluminace', volume: '31', issue: '2', page: '5-20', DOI: '10.1/x', accessed: { 'date-parts': [[2026, 1, 2]] } },
+  { id: 'nothing', type: 'book' },
+]);
+
+const BIB = `% Zotero export
+@string{acad = "Academia"}
+@book{novak2020,
+  title = {D{\\v e}jiny {filmu}},
+  author = {Nov{\\'a}k, Jan and Petr Svoboda and {\\v{C}esk{\\'a} televize}},
+  year = 2020,
+  publisher = acad # " Praha",
+  address = {Praha},
+  isbn = {978-80-200-0000-0},
+  annote = {“Film je čas.” (Novák, 2020, s. 12) Poznámka.
+
+Vlastní myšlenka.}
+}
+@article{dvorak2019, title={Střih -- a čas}, author={Dvořák, Eva}, journal={Iluminace}, volume={31}, number={2}, pages={5--20}, doi={10.1/x}}
+@comment{jabref-meta: x}
+@misc{web, title = {Archiv}, url = {https://nfa.cz/a_b}, urldate = {2026-12-20}}
+@book{broken title = {x}}
+@book{ok2, title = {Po chybě}}
+`;
+
+const RIS = `TY  - BOOK
+TI  - Dějiny filmu
+AU  - Novák, Jan
+AU  - Svoboda, Petr
+PY  - 2020
+CY  - Praha
+PB  - Academia
+SN  - 978-80-200-0000-0
+N1  - <p><span class="highlight">„Film je čas.“</span> (Novák, 2020, s. 12–13) Komentář &amp; víc.</p>
+<p>„Druhý citát.“ (Novák, 2020, p. 40)</p>
+ER  -
+
+TY  - JOUR
+TI  - Střih
+AU  - Dvořák, Eva
+T2  - Iluminace
+PY  - 2019///
+VL  - 31
+IS  - 2
+SP  - 5
+EP  - 20
+DO  - 10.1/x
+ER  -
+
+TY  - ELEC
+UR  - https://nfa.cz
+ER  -
+`;
+
+const MD = `# Anotace
+(20. 12. 2026 10:00:00)
+
+“Film je čas.” ([Novák, 2020, p. 5](zotero://select/library/items/ABC)) Moje poznámka.
+
+“Neznámý citát.” ([Jiný, 1990, p. 1](zotero://select/x))
+`;
+
+// ---- formats
+{
+  eq('detect by name / content', [detectFormat('a.json', ''), detectFormat('a.BIB', ''), detectFormat('a.ris', ''), detectFormat('a.md', 'x'), detectFormat('x', '@book{a,'), detectFormat('x', 'TY  - BOOK'), detectFormat('x', 'nic')], ['csl', 'bibtex', 'ris', 'md', 'bibtex', 'ris', null]);
+  eq('HTML of a note as text (never parsed as DOM)', htmlToText('<p>A &amp; B<br>C</p><script>alert(1)</script><p>&#x10D;&#269;</p>'), 'A & B\nC\nčč');
+  eq('LaTeX accents', [latexToText("Nov{\\'a}k"), latexToText('{\\v{C}}esk\\\'y'), latexToText('Stra\\ss e -- x'), latexToText('\\emph{Film}')], ['Novák', 'Český', 'Straße – x', 'Film']);
+  eq('BibTeX names', bibtexNames('Nov{\\\'a}k, Jan and Petr Svoboda and {Česká televize} and others'), [{ family: 'Novák', given: 'Jan' }, { family: 'Svoboda', given: 'Petr' }, { literal: 'Česká televize' }]);
+  eq('page of a citation', [pageOf('Novák, 2020, p. 5'), pageOf('Novák, 2020, s. 12-13'), pageOf('Novák 2020, 40'), pageOf('Novák')], ['5', '12–13', '40', undefined]);
+  eq('a note: quotations and the rest', parseNoteText('Annotations\n“A.” (X, 2020, p. 1) k\nVolný text.'), [{ quote: 'A.', cite: 'X, 2020, p. 1', page: '1', text: 'k' }, { quote: '', text: 'Volný text.' }]);
+}
+
+// ---- CSL-JSON
+{
+  const r = parseImport(CSL, 'csl');
+  eq('two sources, one broken entry reported', [r.refs.length, r.errors], [2, ['Záznam 3: chybí název i autor.']]);
+  eq('book fields', r.refs[0].ref, { type: 'book', title: 'Dějiny filmu', authors: [{ family: 'Novák', given: 'Jan' }, { family: 'van Beethoven', given: 'Ludwig' }], key: 'novak2020', year: '2020', publisher: 'Academia', place: 'Praha', isbn: '978-80-200-0000-0' });
+  eq('its highlighted quotation', r.refs[0].quotes, [{ quote: 'Film je čas.', cite: 'Novák, 2020, p. 5', page: '5', text: 'Důležité.' }]);
+  eq('article fields', [r.refs[1].ref.container, r.refs[1].ref.pages, r.refs[1].ref.accessed, r.refs[1].ref.doi], ['Iluminace', '5–20', '2026-01-02', '10.1/x']);
+  eq('not JSON', parseImport('{', 'csl').errors.length, 1);
+}
+
+// ---- BibTeX
+{
+  const r = parseImport(BIB, 'bibtex');
+  eq('sources read, a broken one reported, reading goes on', [r.refs.map((x) => x.ref.title), r.errors.length], [['Dějiny filmu', 'Střih – a čas', 'Archiv', 'Po chybě'], 1]);
+  eq('@string and # join', r.refs[0].ref.publisher, 'Academia Praha');
+  eq('authors with an institution', r.refs[0].ref.authors, [{ family: 'Novák', given: 'Jan' }, { family: 'Svoboda', given: 'Petr' }, { literal: 'Česká televize' }]);
+  eq('annote: a quotation and a note', r.refs[0].quotes, [{ quote: 'Film je čas.', cite: 'Novák, 2020, s. 12', page: '12', text: 'Poznámka.' }, { quote: '', text: 'Vlastní myšlenka.' }]);
+  eq('article and web', [r.refs[1].ref.type, r.refs[1].ref.pages, r.refs[1].ref.issue, r.refs[2].ref.type, r.refs[2].ref.url, r.refs[2].ref.accessed], ['article-journal', '5–20', '2', 'webpage', 'https://nfa.cz/a_b', '2026-12-20']);
+}
+
+// ---- RIS
+{
+  const r = parseImport(RIS, 'ris');
+  eq('two sources, one without title and author reported', [r.refs.length, r.errors.length], [2, 1]);
+  eq('book', [r.refs[0].ref.title, r.refs[0].ref.authors.length, r.refs[0].ref.year, r.refs[0].ref.place], ['Dějiny filmu', 2, '2020', 'Praha']);
+  eq('two quotations of a note over two lines', r.refs[0].quotes.map((q) => [q.quote, q.page, q.text ?? '']), [['Film je čas.', '12–13', 'Komentář & víc.'], ['Druhý citát.', '40', '']]);
+  eq('article: pages from SP / EP, year from „2019///“', [r.refs[1].ref.pages, r.refs[1].ref.year, r.refs[1].ref.container], ['5–20', '2019', 'Iluminace']);
+}
+
+// ---- Markdown notes
+{
+  const r = parseImport(MD, 'md');
+  eq('quotations of a Markdown note (heading and date left out)', r.quotes.map((q) => [q.quote, q.page, q.cite]), [['Film je čas.', '5', 'Novák, 2020, p. 5'], ['Neznámý citát.', '1', 'Jiný, 1990, p. 1']]);
+}
+
+// ---- into the project: duplicates, quotations once, one step of Zpět, after a restart
+{
+  const p: Project = newProject();
+  delete p.research;
+  const before = researchEntries(p);
+  const s1 = applyImport(p, parseImport(CSL, 'csl'), 'update', 'T');
+  eq('first import: added, quotations as notes', [s1.added, s1.updated, s1.quotes, researchOf(p).refs.length, researchOf(p).notes[0].quote, researchOf(p).notes[0].page, researchOf(p).notes[0].ref === researchOf(p).refs[0].id], [2, 0, 1, 2, 'Film je čas.', '5', true]);
+  eq('summary in words', importSummaryText(s1), 'Import: přidáno 2 zdroje, 1 citát nebo poznámka. Problém: Záznam 3: chybí název i autor.');
+  // The same sources from BibTeX / RIS: found by ISBN / DOI, updated, a quotation already there not twice.
+  const s2 = applyImport(p, parseImport(RIS, 'ris'), 'update', 'T');
+  eq('again from RIS: updated by ISBN and DOI, only the new quotation added', [s2.added, s2.updated, researchOf(p).refs.length, s2.quotes], [0, 2, 2, 1]);
+  const s3 = applyImport(p, parseImport(RIS, 'ris'), 'skip', 'T');
+  eq('skip duplicates: nothing added, quotations not twice', [s3.skipped, s3.quotes, researchOf(p).refs.length], [2, 0, 2]);
+  const s4 = applyImport(p, parseImport(RIS, 'ris'), 'add', 'T');
+  eq('add duplicates again', [s4.added, researchOf(p).refs.length], [2, 4]);
+  const md = applyImport(p, parseImport(MD, 'md'), 'update', 'T');
+  // (Novák 2020 is three sources now – ambiguous, so the Markdown quotations stay without a source.)
+  eq('Markdown: a quotation whose source is not one source is kept without a source', [md.quotes, researchOf(p).notes.filter((n) => n.quote === 'Neznámý citát.' && !n.ref).length], [2, 1]);
+  const step = diffResearch(before, researchEntries(p))!;
+  const back = normalizeProject(JSON.parse(JSON.stringify(p)));
+  eq('after a restart the same', back.research, p.research);
+  eq('all imports undone as a step', [applyResearchStep(p, step, 'undo'), researchOf(p).refs.length, researchOf(p).notes.length], [true, 0, 0]);
+  eq('duplicates by title + year + first author', !!findDuplicate([{ id: 'x', type: 'book', title: 'Dějiny  filmu', authors: [{ family: 'novák' }], year: '2020' }], { type: 'book', title: 'dejiny filmu', authors: [{ family: 'Novák' }], year: '2020' }), true);
+}
+
+// ---- limits
+{
+  const p = newProject();
+  p.research!.refs = Array.from({ length: RESEARCH_REFS_MAX }, (_, i) => ({ id: `r${i}`, type: 'book', title: `T${i}`, authors: [] }));
+  const s = applyImport(p, parseImport(CSL, 'csl'), 'add');
+  eq('a full research: nothing added, said', [s.added, researchOf(p).refs.length, s.errors.some((e) => e.includes('plná'))], [0, RESEARCH_REFS_MAX, true]);
+}
+
+// ---- CSL-JSON export back
+{
+  const p = newProject();
+  applyImport(p, parseImport(CSL, 'csl'));
+  const again = parseImport(toCslJson(researchOf(p).refs), 'csl');
+  eq('export → import gives the same sources', again.refs.map((x) => x.ref), researchOf(p).refs.map(({ id: _id, ...r }) => r));
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

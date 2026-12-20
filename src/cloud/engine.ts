@@ -15,7 +15,7 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
 import { contentLevel, withWriteLevel, writeLevelOf } from '../caps';
 import {
@@ -50,7 +50,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', ...CONFLICT_COLLECTIONS] as const;
+const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -162,6 +162,15 @@ export function projectEntries(p: Project): Map<string, string> {
   // rules never overwrite each other), a character's own colour one item each; unknown colours write nothing.
   p.scriptColors?.rules.forEach((r, i) => e.set(`hrule/${r.id}`, s({ ...r, o: i })));
   for (const [k, c] of Object.entries(p.scriptColors?.chars ?? {})) e.set(`ccol/${k}`, s({ c }));
+  // Research (#284, D-149): a note, a source, a citation one item each (notes' and sources' places in `o`);
+  // the style one setting; unknown research writes nothing.
+  const r = p.research;
+  if (r) {
+    r.notes.forEach((x, i) => e.set(`rnote/${x.id}`, s({ ...x, o: i })));
+    r.refs.forEach((x, i) => e.set(`rref/${x.id}`, s({ ...x, o: i })));
+    r.cites.forEach((x, i) => e.set(`rcite/${x.id}`, s({ ...x, o: i })));
+    if (r.style) e.set('f/rstyle', s(r.style));
+  }
   // Schedule: days and strips are separate items (strip = its day + position), so two people
   // moving different strips at the same time never overwrite each other.
   p.schedule.days.forEach((d, i) => {
@@ -480,6 +489,13 @@ export class SyncEngine {
           rules: ordered<{ id: string; o?: unknown }>('hrule'),
           chars: Object.fromEntries(items<{ id: string; c?: unknown }>('ccol').map((x) => [x.id, x.c])),
         },
+        // Always known here (the document is the shared truth – D-149).
+        research: {
+          notes: ordered('rnote'),
+          refs: ordered('rref'),
+          cites: ordered('rcite'),
+          style: get('f/rstyle', undefined),
+        },
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
@@ -687,6 +703,12 @@ export class SyncEngine {
       keep.add('hrule');
       keep.add('ccol');
     }
+    // Unknown research (an app before research, D-149) deletes nothing either – nor resets the style.
+    if (!p.research || researchPartial.has(p)) {
+      keep.add('rnote');
+      keep.add('rref');
+      keep.add('rcite');
+    }
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected
@@ -761,6 +783,7 @@ export class SyncEngine {
         if (cur.has(k)) continue;
         // The shots' project option goes with the list: an unknown / partial list never resets it (D-144).
         if (k === 'f/shotOpts' && keep.has('shots')) continue;
+        if (k === 'f/rstyle' && keep.has('rnote')) continue;
         const [col, key] = splitKey(k);
         if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
         this.map(col).delete(key);

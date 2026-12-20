@@ -20,12 +20,14 @@
  * 9 = colours of the script (D-147) – `lv` only: an older app may still edit the project, its saving drops
  * the colours (they don't damage the script) and a newer device names them as missing (D-114);
  * 10 = the target page count and fitted layout (D-148) – `lv` only, as the colours: an older app's saving
- * drops them (the pages are standard again) and a newer device names them as missing.
+ * drops them (the pages are standard again) and a newer device names them as missing;
+ * 11 = research notes, sources and citations (D-149) – a project with any is written at level 11 (older
+ * apps would drop them when saving, so they open it read-only – as shots).
  */
-import { hasSequences, hasShots, hasTags, LINES_LEVEL, normalizeRev, SEQ_LEVEL, SHOTS_LEVEL, TAGS_LEVEL, type Project } from './types';
+import { hasResearch, hasSequences, hasShots, hasTags, LINES_LEVEL, normalizeRev, RESEARCH_LEVEL, SEQ_LEVEL, SHOTS_LEVEL, TAGS_LEVEL, type Project } from './types';
 
 /** The level of this app. */
-export const APP_LEVEL = 10;
+export const APP_LEVEL = 11;
 /** The level that knows the target page count and fitted layout (D-148). */
 export const LAYOUT_LEVEL = 10;
 /** Narrow conflict markers (#112): written only when both sides are at least this level. */
@@ -86,11 +88,12 @@ export function nextRev(p: Stamped, now = Date.now()): NonNullable<Project['rev'
 }
 
 /**
- * The write level the project's content needs: SHOTS_LEVEL with a shot (D-144), TAGS_LEVEL with a tagged card (D-143), SEQ_LEVEL with a
+ * The write level the project's content needs: RESEARCH_LEVEL with research (D-149), SHOTS_LEVEL with a shot (D-144), TAGS_LEVEL with a tagged card (D-143), SEQ_LEVEL with a
  * sequence (D-142), else 0 (nothing beyond the stamp). Only ever raises a level – removing the last
  * sequence or tag keeps what was written.
  */
 export function contentLevel(p: Stamped | Partial<Project>): number {
+  if (p && hasResearch(p as Partial<Project>)) return RESEARCH_LEVEL;
   if (p && hasShots(p as Partial<Project>)) return SHOTS_LEVEL;
   const b = (p as Partial<Project> | null | undefined)?.beatBoard;
   if (!b?.canvas) return 0;
@@ -125,7 +128,7 @@ export function savedSince(base: Stamped, other: Stamped): boolean {
 }
 
 /** The canvas parts an older app drops when it saves (it doesn't know them) – in the order they are named. */
-export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags', 'shots', 'colors', 'layout'] as const;
+export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags', 'shots', 'colors', 'layout', 'research'] as const;
 export type CanvasPart = (typeof CANVAS_PARTS)[number];
 
 /**
@@ -137,7 +140,7 @@ export function droppedParts(base: string, other: string): CanvasPart[] {
   // The shot list (D-144) is a part of the project, not of the canvas: read beside the canvas' parts.
   const canvas = (json: string): Record<string, unknown> | null => {
     try {
-      const p = JSON.parse(json) as { beatBoard?: { canvas?: unknown }; shots?: unknown; scriptColors?: unknown; pageLayout?: unknown } | null;
+      const p = JSON.parse(json) as { beatBoard?: { canvas?: unknown }; shots?: unknown; scriptColors?: unknown; pageLayout?: unknown; research?: unknown } | null;
       const c = p?.beatBoard?.canvas;
       const out: Record<string, unknown> = c && typeof c === 'object' && !Array.isArray(c) ? { ...(c as Record<string, unknown>) } : {};
       if (p && typeof p === 'object' && Object.prototype.hasOwnProperty.call(p, 'shots')) out.shots = Array.isArray(p.shots) && p.shots.length ? { n: p.shots.length } : {};
@@ -149,6 +152,13 @@ export function droppedParts(base: string, other: string): CanvasPart[] {
       }
       // The target page count and fitted layout (D-148): absent = none (the standard), so only a layout counts.
       if (p && typeof p === 'object' && p.pageLayout && typeof p.pageLayout === 'object') out.layout = { ...(p.pageLayout as object) };
+      // Research (D-149): something in it = a note, a source or a citation.
+      if (p && typeof p === 'object' && Object.prototype.hasOwnProperty.call(p, 'research')) {
+        const r = p.research as { notes?: unknown; refs?: unknown; cites?: unknown } | null;
+        const len = (v: unknown) => (Array.isArray(v) ? v.length : 0);
+        const n = len(r?.notes) + len(r?.refs) + len(r?.cites);
+        out.research = n ? { n } : {};
+      }
       return Object.keys(out).length || (c && typeof c === 'object') ? out : null;
     } catch {
       return null;

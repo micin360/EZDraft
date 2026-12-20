@@ -1,5 +1,5 @@
 /**
- * Workspaces (issue #83, D-081, D-087): the eight views, the switcher, Alt+1–8 and which toolbar
+ * Workspaces (issue #83, D-081, D-087): the nine views, the switcher, Alt+1–9 and which toolbar
  * tools each layout shows or disables. Pure data + functions, no DOM access at import time (tested in Node).
  *
  * The workspace ids are also the `view` sent with presence (cloud.setView) – never rename them.
@@ -8,7 +8,7 @@
 
 import { shortcutLetter } from './keys';
 
-export type WorkspaceId = 'editor' | 'board' | 'beats' | 'bible' | 'schedule' | 'budget' | 'export' | 'shots';
+export type WorkspaceId = 'editor' | 'board' | 'beats' | 'bible' | 'schedule' | 'budget' | 'export' | 'shots' | 'research';
 export type View = WorkspaceId;
 
 export interface Workspace {
@@ -33,6 +33,8 @@ export const WORKSPACES: readonly Workspace[] = [
   { id: 'export', label: 'Export', action: 'viewExport', key: 7, pane: 'export-view' },
   // Shot list and storyboard (#271, D-144) – last, so Alt+1–7 keep their workspaces.
   { id: 'shots', label: 'Záběry', action: 'viewShots', key: 8, pane: 'shots-view' },
+  // Research notes, sources and citations (#284, D-149) – last, so Alt+1–9 keep their workspaces.
+  { id: 'research', label: 'Rešerše', action: 'viewResearch', key: 9, pane: 'research-view' },
 ];
 
 export function isWorkspaceId(v: unknown): v is WorkspaceId {
@@ -78,9 +80,9 @@ export function panesFor(l: Layout): { pane: string; visible: boolean }[] {
  * (D-141; with the script beside it the script) – in its Treatment view the treatment (#268) –, everywhere
  * else the script.
  */
-export type PrintTarget = 'script' | 'schedule' | 'budget' | 'outline' | 'treatment' | 'shots';
+export type PrintTarget = 'script' | 'schedule' | 'budget' | 'outline' | 'treatment' | 'shots' | 'research';
 export function printTarget(l: Layout, treatment = false): PrintTarget {
-  return l === 'shots' ? 'shots' : l === 'schedule' ? 'schedule' : l === 'budget' ? 'budget' : l === 'beats' ? (treatment ? 'treatment' : 'outline') : 'script';
+  return l === 'research' ? 'research' : l === 'shots' ? 'shots' : l === 'schedule' ? 'schedule' : l === 'budget' ? 'budget' : l === 'beats' ? (treatment ? 'treatment' : 'outline') : 'script';
 }
 
 /** Whether the scene panel (bottom timeline) belongs to the layout (D-081: Editor, Board, Beat Board). */
@@ -101,9 +103,10 @@ export function scenePanelSetting(l: Layout): 'scenePanelEditor' | 'scenePanelBo
  * Whose history ↶ ↷ use; null = nothing to undo here. The Nástěnka uses the editor's history:
  * deleting and moving scenes there goes through it (D-081).
  */
-export function historyOwner(l: Layout): 'editor' | 'beatBoard' | 'shots' | null {
+export function historyOwner(l: Layout): 'editor' | 'beatBoard' | 'shots' | 'research' | null {
   if (l === 'beats') return 'beatBoard';
   if (l === 'shots') return 'shots';
+  if (l === 'research') return 'research';
   if (l === 'editor' || l === 'board' || l === 'beats+script') return 'editor';
   return null;
 }
@@ -128,7 +131,7 @@ export const TOOLS = [
   { id: 'hub', bar: 'global', show: 'all' },
   { id: 'file', bar: 'global', show: 'all' },
   { id: 'workspaces', bar: 'global', show: 'all' },
-  { id: 'history', bar: 'global', show: 'all', enable: ['editor', 'board', 'beats', 'beats+script', 'shots'] },
+  { id: 'history', bar: 'global', show: 'all', enable: ['editor', 'board', 'beats', 'beats+script', 'shots', 'research'] },
   { id: 'sidebar', bar: 'status', show: ['editor', 'board', 'beats', 'beats+script'] },
   { id: 'elements', bar: 'context', show: SCRIPT },
   { id: 'zoom', bar: 'context', show: SCRIPT },
@@ -145,11 +148,12 @@ export const TOOLS = [
   { id: 'scheduleTools', bar: 'context', show: ['schedule'] },
   { id: 'budgetTools', bar: 'context', show: ['budget'] },
   { id: 'shotTools', bar: 'context', show: ['shots'] },
+  { id: 'researchTools', bar: 'context', show: ['research'] },
   // The status bar: the script's counters, or the workspace's own summary (D-088).
   { id: 'stElement', bar: 'status', show: SCRIPT },
   { id: 'stScript', bar: 'status', show: SCRIPT_COUNTS },
   { id: 'stWords', bar: 'status', show: SCRIPT },
-  { id: 'stWorkspace', bar: 'status', show: ['beats', 'bible', 'schedule', 'budget', 'shots'] },
+  { id: 'stWorkspace', bar: 'status', show: ['beats', 'bible', 'schedule', 'budget', 'shots', 'research'] },
   { id: 'hint', bar: 'status', show: SCRIPT },
 ] as const satisfies readonly ToolDef[];
 
@@ -202,12 +206,12 @@ export interface KeyContext {
 }
 
 /**
- * Alt+1–8 → workspace, by the physical key (`e.code`: a Czech layout gives "+ěščřž" in `e.key`).
+ * Alt+1–9 → workspace, by the physical key (`e.code`: a Czech layout gives "+ěščřž" in `e.key`).
  * Never with AltGr (Ctrl+Alt on Windows), Ctrl, ⌘, Shift, the numpad (Alt codes on Windows),
  * a held key or IME composition.
  */
 export function workspaceForKey(e: KeyLike, ctx: KeyContext = {}): WorkspaceId | null {
-  const m = /^Digit([1-8])$/.exec(e.code);
+  const m = /^Digit([1-9])$/.exec(e.code);
   if (!m || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return null;
   if (e.repeat || e.isComposing) return null;
   if (e.getModifierState && e.getModifierState('AltGraph')) return null;
@@ -314,7 +318,7 @@ export interface SwitchDeps {
 }
 
 /**
- * A workspace chosen by the user (switcher, Alt+1–8, Ctrl+E): the Bible may ask first, back in the
+ * A workspace chosen by the user (switcher, Alt+1–9, Ctrl+E): the Bible may ask first, back in the
  * Editor the caret returns. A second switch while the first one asks is ignored.
  */
 export function workspaceSwitcher(deps: SwitchDeps): (v: WorkspaceId) => Promise<void> {

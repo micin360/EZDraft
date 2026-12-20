@@ -252,6 +252,10 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
   for (const l of out.bible.links as unknown as { note?: string }[]) if (has(l.note)) l.note = strip(l.note!);
   for (const i of out.budget.items as unknown as { note?: string }[]) if (has(i.note)) i.note = strip(i.note!);
   for (const x of out.shots ?? []) if (has(x.description)) x.description = strip(x.description);
+  for (const x of out.research?.notes ?? []) {
+    if (has(x.text)) x.text = strip(x.text);
+    if (x.quote && has(x.quote)) x.quote = strip(x.quote);
+  }
   for (const d of out.schedule.days as unknown as { notes?: string }[]) if (has(d.notes)) d.notes = strip(d.notes!);
   return out;
 }
@@ -298,6 +302,27 @@ const FIELD_NAMES: Record<string, string> = {
   angle: 'úhel',
   move: 'pohyb',
   sceneId: 'scéna',
+  // Research (D-149)
+  quote: 'citát',
+  page: 'strana',
+  ref: 'zdroj',
+  locator: 'místo ve zdroji',
+  authors: 'autoři',
+  editors: 'editoři',
+  year: 'rok',
+  container: 'časopis / sborník',
+  publisher: 'nakladatel',
+  place: 'místo vydání',
+  edition: 'vydání',
+  volume: 'ročník',
+  issue: 'číslo',
+  pages: 'strany',
+  doi: 'DOI',
+  url: 'URL',
+  isbn: 'ISBN',
+  accessed: 'datum citování',
+  lang: 'jazyk',
+  key: 'citační klíč',
 };
 
 type Seg = { key: string; id?: string };
@@ -324,6 +349,9 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
   else if (col === 'blinks') root = byId(p.bible.links, item);
   else if (col === 'budget') root = byId(p.budget.items, item);
   else if (col === 'shots') root = byId(p.shots, item);
+  else if (col === 'rnote') root = byId(p.research?.notes, item);
+  else if (col === 'rref') root = byId(p.research?.refs, item);
+  else if (col === 'rcite') root = byId(p.research?.cites, item);
   else if (col === 'sdays') root = byId(days, item);
   else if (col === 'strips') {
     for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
@@ -340,6 +368,7 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
     else if (item === 'rev') root = p.revisions as unknown as Record<string, unknown>;
     else if (item === 'budgetCur') return { obj: p.budget as unknown as Record<string, unknown>, key: 'currency' };
     else if (item === 'pageSize') return { obj: p as unknown as Record<string, unknown>, key: 'pageSize' };
+    else if (item === 'rstyle') return p.research ? { obj: p.research as unknown as Record<string, unknown>, key: 'style' } : null;
     else if (item === 'pageLayout') root = p.pageLayout as unknown as Record<string, unknown> | undefined;
     else if (item === 'plotLines') {
       // A record of the old list of plot lines (D-132): that list is only a mirror now – the line it names
@@ -409,6 +438,12 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       return `Rozpočet · ${name(p.budget.items as never)} · ${sub}`;
     case 'shots':
       return `Záběr${name(p.shots as never) ? ` „${name(p.shots as never)}“` : ''} · ${sub}`;
+    case 'rnote':
+      return `Poznámka rešerše${name(p.research?.notes) ? ` „${name(p.research?.notes)}“` : ''} · ${sub}`;
+    case 'rref':
+      return `Zdroj${name(p.research?.refs) ? ` „${name(p.research?.refs)}“` : ''} · ${sub}`;
+    case 'rcite':
+      return `Citace ve scénáři · ${sub}`;
     case 'sdays':
       return `Natáčecí den „${name(p.schedule.days as never)}“ · ${sub}`;
     case 'strips':
@@ -426,6 +461,7 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       if (pl.item === 'budgetCur') return 'Rozpočet · měna';
       if (pl.item === 'shotOpts') return 'Záběry · nastavení projektu';
       if (pl.item === 'pageSize') return 'Formát stránky';
+      if (pl.item === 'rstyle') return 'Rešerše · citační styl';
       if (pl.item === 'pageLayout') return `Rozvržení stránek · ${sub}`;
       if (pl.item === 'plotLines') return `Dějová linka · ${sub}`;
       if (pl.item === 'noteTags') return `Štítek poznámek · ${sub}`;
