@@ -268,6 +268,12 @@ const BLOCK_NAMES: Record<string, string> = {
 };
 const FIELD_NAMES: Record<string, string> = {
   text: 'text',
+  // The page layout (D-148)
+  target: 'cílový počet stran',
+  top: 'horní okraj',
+  bottom: 'dolní okraj',
+  lpi: 'řádkování',
+  std: 'zachovat standard',
   title: 'název',
   name: 'jméno',
   description: 'popis',
@@ -334,6 +340,7 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
     else if (item === 'rev') root = p.revisions as unknown as Record<string, unknown>;
     else if (item === 'budgetCur') return { obj: p.budget as unknown as Record<string, unknown>, key: 'currency' };
     else if (item === 'pageSize') return { obj: p as unknown as Record<string, unknown>, key: 'pageSize' };
+    else if (item === 'pageLayout') root = p.pageLayout as unknown as Record<string, unknown> | undefined;
     else if (item === 'plotLines') {
       // A record of the old list of plot lines (D-132): that list is only a mirror now – the line it names
       // (by id or alias) is changed, never the mirror (rebuilt from the lines on the next validation).
@@ -419,6 +426,7 @@ export function placeLabel(p: Project, c: MergeConflict): string {
       if (pl.item === 'budgetCur') return 'Rozpočet · měna';
       if (pl.item === 'shotOpts') return 'Záběry · nastavení projektu';
       if (pl.item === 'pageSize') return 'Formát stránky';
+      if (pl.item === 'pageLayout') return `Rozvržení stránek · ${sub}`;
       if (pl.item === 'plotLines') return `Dějová linka · ${sub}`;
       if (pl.item === 'noteTags') return `Štítek poznámek · ${sub}`;
       return `Nastavení · ${sub}`;

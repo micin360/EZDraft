@@ -3,7 +3,7 @@
  * scenes, and the CSV of all of it. Lengths are eighths of a page, as in the shooting schedule
  * (`sceneEighths`, 1 page = 1 minute). Nothing is saved.
  */
-import type { Block, PageSize } from './types';
+import type { Block, PageGeometry, PageSize } from './types';
 import { characterName, countWords, parseHeading, type SceneInfo } from './scenes';
 import { blockLines, linesPerPage, SPACE_BEFORE, type Pagination } from './paginate';
 import { sceneEighths } from './schedule';
@@ -85,8 +85,9 @@ export function settingOf(prefix: string): Setting {
 
 const share = (a: number, b: number) => (b > 0 ? a / b : 0);
 
-export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize, pag: Pick<Pagination, 'pageCount' | 'minutes'>): ScriptStats {
-  const LPP = linesPerPage(size);
+/** `pag`: the pages (of a fitted layout, `g` – D-148) and the runtime (always of standard pages). */
+export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize, pag: Pick<Pagination, 'pageCount' | 'minutes'>, g?: PageGeometry): ScriptStats {
+  const LPP = linesPerPage(size, g);
   const chars = new Map<string, { row: CharacterRow; lines: number; scenes: Set<number> }>();
   const sceneOf: number[] = [];
   let si = -1;
@@ -147,7 +148,7 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
   const times = new Map<string, TimeRow>();
   const sceneRows: SceneRow[] = [];
   for (const s of scenes) {
-    const eighths = sceneEighths(blocks, s, size);
+    const eighths = sceneEighths(blocks, s, size, g);
     const h = parseHeading(stripInvisible(blocks[s.start].text));
     const setting = settingOf(h.prefix);
     settings[setting]++;

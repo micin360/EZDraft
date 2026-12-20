@@ -8,7 +8,7 @@
  *    header and the footer can say "Strana X z Y" reliably in every WebView.
  *  - `printSchedule`: renders into #print-root and opens the system print dialog ("Uložit jako PDF").
  */
-import { Project, ShootingDay, StripItem } from './types';
+import { pageGeometry, Project, ShootingDay, StripItem } from './types';
 import { parseHeading, SceneInfo } from './scenes';
 import { BANNER_LABELS, bankScenes, daySummary, formatEighths, formatScreenTime, SceneFacts, sceneFacts, stripCodes, stripTone, StripTone } from './schedule';
 
@@ -110,8 +110,8 @@ function factsFor(ctx: ReportContext) {
     const s = it.sceneId ? byId.get(it.sceneId) : undefined;
     if (!s) return null;
     let f = cache.get(s.id);
-    if (!f) cache.set(s.id, (f = sceneFacts(s, p.blocks, p.pageSize, p.bible)));
-    return it.pageCountEighths ? { ...f, eighths: it.pageCountEighths } : f;
+    if (!f) cache.set(s.id, (f = sceneFacts(s, p.blocks, p.pageSize, p.bible, undefined, pageGeometry(p))));
+    return it.pageCountEighths ? { ...f, eighths: it.pageCountEighths, std: undefined } : f;
   };
   return { byId, facts };
 }
@@ -128,7 +128,7 @@ function sceneRow(s: SceneInfo, f: SceneFacts): ReportRow {
     desc: shortText(s.synopsis || s.preview || '', 140),
     cast: f.cast.join(', '),
     pages: formatEighths(f.eighths),
-    dur: formatScreenTime(f.eighths),
+    dur: formatScreenTime(f.std ?? f.eighths),
     tone: stripTone(s.heading),
   };
 }
@@ -209,11 +209,13 @@ export function buildReport(ctx: ReportContext, opts: ScheduleReportOptions): Re
   const rows: ReportRow[] = [];
   let scenes = 0;
   let eighths = 0;
+  let std = 0;
   for (const d of chosen) {
     const n = sched.days.indexOf(d) + 1;
     const sum = daySummary(d, fx.facts);
     scenes += sum.scenes;
     eighths += sum.eighths;
+    std += sum.stdEighths;
     const sub = [d.callTime ? `sraz ${d.callTime}` : '', d.title].filter(Boolean).join(' · ');
     rows.push({ kind: 'daysep', text: `Den ${n}${d.date ? ` · ${formatLongDate(d.date)}` : ''}`, sub });
     rows.push(...dayRows(d, fx));
@@ -240,7 +242,7 @@ export function buildReport(ctx: ReportContext, opts: ScheduleReportOptions): Re
         ['Natáčecí dny', String(chosen.length)],
         ['Naplánováno', `${scenes} z ${ctx.scenes.length} scén`],
         ['Stránky', formatEighths(eighths)],
-        ['Stopáž', `≈ ${formatScreenTime(eighths)}`],
+        ['Stopáž', `≈ ${formatScreenTime(std)}`],
       ],
       notes: '',
       lines: [],

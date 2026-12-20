@@ -1,0 +1,197 @@
+// Target page count in the DOM (#281, D-148): a change of the layout is one step of the real ScriptEditor's
+// Zpět / Znovu (the script stays); the dialog records a step per change (target, fit, reset), refuses a bad
+// target, follows „Zachovat standard“ and a read-only project; the print puts the fitted margins and line
+// spacing on the script's pages only; the paper's CSS uses the variables; the app offers the commands
+// (File › Stránky, the status bar) and the project option in Nastavení.
+// The app's modules are imported after the DOM is installed (never reordered before it).
+import { settle } from './dom-setup';
+import { readProjectFile, readStyle } from './css-util';
+// happy-dom has no showModal on dialogs in every version: a plain open flag is enough here.
+const proto = (globalThis as unknown as { HTMLDialogElement: { prototype: HTMLDialogElement } }).HTMLDialogElement.prototype;
+if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { ScriptEditor } = await import('../src/editor');
+const { printProject, DEFAULT_PRINT } = await import('../src/print');
+const { getScenes } = await import('../src/scenes');
+const { newProject, pageGeometry } = await import('../src/types');
+const { applyLayoutStep, geometryStep, targetStep, keepStandardStep, setGeometryVars } = await import('../src/pagelayout');
+const { PageTargetView } = await import('../src/pagetargetview');
+const { paginate } = await import('../src/paginate');
+type Block = import('../src/types').Block;
+type LayoutStep = import('../src/pagelayout').LayoutStep;
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+function script(n: number): Block[] {
+  const out: Block[] = [];
+  for (let i = 0; i < n; i++) {
+    out.push({ id: `s${i}`, type: 'scene', text: `INT. MÍSTO ${i} - DEN` });
+    out.push({ id: `a${i}`, type: 'action', text: 'Slovo '.repeat(40 + (i % 7) * 9).trim() });
+    out.push({ id: `c${i}`, type: 'character', text: i % 2 ? 'PETR' : 'JANA' });
+    out.push({ id: `d${i}`, type: 'dialogue', text: 'Řekne něco. '.repeat(3 + (i % 5)).trim() });
+  }
+  return out;
+}
+
+// ---- the editor: a layout change is a step of Zpět / Znovu, the script stays
+{
+  const p = newProject(script(3));
+  const root = document.createElement('div');
+  root.contentEditable = 'true';
+  document.body.append(root);
+  const ed = new ScriptEditor(root, { change: () => {}, caret: () => {} });
+  ed.load(p.blocks);
+  await settle();
+  const text = () => ed.getBlocks().map((b) => b.text).join('|');
+  const before = text();
+  const step = (s: LayoutStep) => {
+    applyLayoutStep(p, s, 'redo');
+    ed.recordSide({ undo: () => applyLayoutStep(p, s, 'undo'), redo: () => applyLayoutStep(p, s, 'redo') });
+  };
+  step(targetStep(p, 2)!);
+  step(geometryStep(p, { top: 1, bottom: 0.75, lpi: 6.2 })!);
+  eq('two steps: target and fitted layout', p.pageLayout, { top: 1, bottom: 0.75, lpi: 6.2, target: 2 });
+  ed.undo();
+  await settle();
+  eq('Zpět: the fit undone, the target stays, the script the same', [p.pageLayout, text()], [{ top: 1, bottom: 1, lpi: 6, target: 2 }, before]);
+  ed.undo();
+  await settle();
+  eq('Zpět again: nothing left', p.pageLayout, undefined);
+  ed.redo();
+  ed.redo();
+  await settle();
+  eq('Znovu twice: all back', p.pageLayout, { top: 1, bottom: 0.75, lpi: 6.2, target: 2 });
+  // Typing after the layout step: Zpět undoes the typing first.
+  ed.replaceBlocks(ed.getBlocks().map((b) => (b.id === 'a0' ? { ...b, text: 'Jinak.' } : b)), undefined, true);
+  await settle();
+  ed.undo();
+  await settle();
+  eq('the typing undone first, the layout stays', [text(), p.pageLayout?.bottom], [before, 0.75]);
+  // The paper: the variables of the fitted layout, removed with the standard.
+  const wrap = document.createElement('div');
+  setGeometryVars(wrap, pageGeometry(p));
+  eq('paper variables of a fitted layout', [wrap.style.getPropertyValue('--line'), wrap.style.getPropertyValue('--mt'), wrap.style.getPropertyValue('--mb')], ['calc(1in / 6.2)', '1in', '0.75in']);
+  setGeometryVars(wrap, undefined);
+  eq('… and gone with the standard', wrap.style.getPropertyValue('--mb'), '');
+  root.remove();
+}
+
+// ---- print: the fitted pages, the variables on the script's pages only
+{
+  (window as unknown as { print: () => void }).print = () => {};
+  const root = document.createElement('div');
+  root.id = 'print-root';
+  document.body.append(root);
+  const q = newProject(script(40));
+  q.meta.title = 'TEST';
+  const scenes = getScenes(q.blocks);
+  const ctx = { labels: new Map(scenes.map((s) => [s.id, s.label])), scenes, blockOrder: new Map(q.blocks.map((b, i) => [b.id, i])) };
+  printProject(q, { ...DEFAULT_PRINT, titlePage: true, notes: 'hide' }, ctx);
+  const std = root.querySelectorAll('.print-page.screenplay:not(.title-page)').length;
+  eq('standard print: as many pages as the editor', std, paginate(q.blocks, q.pageSize).pageCount);
+  q.pageLayout = { top: 0.75, bottom: 0.5, lpi: 6.3, target: 1 };
+  printProject(q, { ...DEFAULT_PRINT, titlePage: true, notes: 'hide' }, ctx);
+  const pages = [...root.querySelectorAll<HTMLElement>('.print-page.screenplay:not(.title-page)')];
+  eq('fitted print: the pages of the fitted layout (fewer)', [pages.length, pages.length < std], [paginate(q.blocks, q.pageSize, pageGeometry(q)).pageCount, true]);
+  eq('the variables on every script page', pages.every((el) => el.style.getPropertyValue('--mb') === '0.5in' && el.style.getPropertyValue('--line') === 'calc(1in / 6.3)'), true);
+  eq('the title page stays standard', root.querySelector<HTMLElement>('.title-page')?.style.getPropertyValue('--mb') ?? 'none', '');
+  q.pageLayout.std = true;
+  printProject(q, { ...DEFAULT_PRINT, titlePage: false, notes: 'hide' }, ctx);
+  eq('„Zachovat standard“: printed standard', [root.querySelectorAll('.print-page.screenplay:not(.title-page)').length, root.querySelector<HTMLElement>('.print-page:not(.title-page)')!.style.getPropertyValue('--mb')], [std, '']);
+  root.remove();
+}
+
+// ---- the dialog
+{
+  const q = newProject(script(40));
+  const steps: LayoutStep[] = [];
+  let locked: string | null = null;
+  const said: string[] = [];
+  let settings = 0;
+  const view = new PageTargetView({
+    project: () => q,
+    pages: () => paginate(q.blocks, q.pageSize, pageGeometry(q)).pageCount,
+    locked: () => locked,
+    step: (s) => {
+      if (applyLayoutStep(q, s, 'redo') !== 'applied') return false;
+      steps.push(s);
+      return true;
+    },
+    say: (t) => void said.push(t),
+    openSettings: () => void settings++,
+    flush: () => {},
+  });
+  const d = view.dlg;
+  const input = d.querySelector<HTMLInputElement>('input[name="target"]')!;
+  const btn = (a: string) => d.querySelector<HTMLButtonElement>(`[data-act="${a}"]`)!;
+  view.open();
+  const std = paginate(q.blocks, q.pageSize).pageCount;
+  eq('open: the pages now, no target; fit and reset off', [d.querySelector('.pt-now')!.textContent, btn('fit').disabled, btn('reset').disabled, btn('clear').disabled], [`Aktuálně ${std} stran. Cíl není nastaven.`, true, true, true]);
+  input.value = '0';
+  btn('set').click();
+  eq('a bad target: refused and said, no step', [steps.length, d.querySelector<HTMLElement>('.pt-err')!.hidden, input.getAttribute('aria-invalid')], [0, false, 'true']);
+  input.value = String(std - 1);
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  eq('Enter sets the target: one step, the comparison shown, the error gone', [steps.length, q.pageLayout?.target, d.querySelector('.pt-now')!.textContent!.includes('o 1 strana víc'), d.querySelector<HTMLElement>('.pt-err')!.hidden, d.open], [1, std - 1, true, true, true]);
+  input.dispatchEvent(new Event('change'));
+  eq('the same target again (change event): no second step', steps.length, 1);
+  btn('fit').click();
+  eq('„Přizpůsobit automaticky“: one step, the target met, said', [steps.length, paginate(q.blocks, q.pageSize, pageGeometry(q)).pageCount, said.at(-1)!.startsWith('Rozvržení přizpůsobeno'), btn('reset').disabled], [2, std - 1, true, false]);
+  eq('the layout in words', d.querySelector('.pt-layout')!.textContent!.startsWith('Rozvržení: dolní okraj'), true);
+  btn('reset').click();
+  eq('„Obnovit standard“: one step, standard, the target stays', [steps.length, pageGeometry(q), q.pageLayout?.target], [3, undefined, std - 1]);
+  // „Zachovat standard“ (Nastavení): no fitting; the target and comparison still shown.
+  applyLayoutStep(q, keepStandardStep(q, true)!, 'redo');
+  view.refresh();
+  eq('kept standard: fit off with a reason, the comparison shown', [btn('fit').disabled, btn('fit').title.includes('Nastavení'), d.querySelector('.pt-now')!.textContent!.includes(`cíl ${std - 1}`), d.querySelector('.pt-layout')!.textContent!.includes('zachovává standard')], [true, true, true, true]);
+  view.fit();
+  eq('fit from the menu while kept standard: said, no step', [steps.length, said.at(-1)!.includes('Nastavení')], [3, true]);
+  btn('settings').click();
+  eq('„Nastavení…“ opens the settings', settings, 1);
+  applyLayoutStep(q, keepStandardStep(q, false)!, 'redo');
+  // Text the number field can't read ("-"): the value is empty but the target is never cleared (G4).
+  input.value = '';
+  Object.defineProperty(input, 'validity', { value: { badInput: true }, configurable: true });
+  btn('set').click();
+  eq('unreadable text: said, the target kept, no step', [steps.length, q.pageLayout?.target, d.querySelector<HTMLElement>('.pt-err')!.hidden], [3, std - 1, false]);
+  Object.defineProperty(input, 'validity', { value: { badInput: false }, configurable: true });
+  btn('clear').click();
+  eq('„Zrušit cíl“: a step, the field empty', [steps.length, q.pageLayout?.target, input.value], [4, undefined, '']);
+  locked = 'Projekt je jen pro čtení.';
+  view.refresh();
+  eq('read-only: everything off', [input.disabled, btn('set').disabled, btn('fit').disabled, btn('reset').disabled], [true, true, true, true]);
+  view.reset();
+  eq('reset from the menu while read-only: said, no step', [steps.length, said.at(-1)], [4, 'Projekt je jen pro čtení.']);
+  d.close();
+}
+
+// ---- the paper's CSS uses the variables
+{
+  const paper = readStyle('paper.css');
+  const print = readStyle('print.css');
+  const tokens = readStyle('tokens.css');
+  eq('tokens: the standard margins', [/--mt: 1in;/.test(tokens), /--mb: 1in;/.test(tokens)], [true, true]);
+  eq('editor page: margins from the variables, the page break too', [/padding: var\(--mt\) [^;]*calc\(var\(--mb\) \+ var\(--tail/.test(paper), /--brk: calc\(var\(--pad, 0px\) \+ var\(--mb\) \+ var\(--mt\) \+ var\(--gap\)\)/.test(paper)], [true, true]);
+  eq('no fixed 1in / 2in vertical margins left in the paper', /calc\([^)]*\b[12]in\b[^)]*\)/.test(paper.replace(/0\.5in/g, '')), false);
+  eq('printed page: margins from the variables', /padding: var\(--mt\) calc\(var\(--page-w\) - 7\.5in\) var\(--mb\) 1\.5in;/.test(print), true);
+}
+
+// ---- where the app offers it
+{
+  const main = readProjectFile('src/main.ts');
+  const html = readProjectFile('index.html');
+  const settings = readProjectFile('src/settingsview.ts');
+  eq('File › Stránky with the three commands', [/label: 'Stránky', submenu: pagesMenu\(\)/.test(main), /'Cílový počet stran…'/.test(main), /'Přizpůsobit rozvržení cíli'/.test(main), /'Obnovit standardní rozvržení'/.test(main)], [true, true, true, true]);
+  eq('the status bar: the pages are a button with the target', /<button type="button" id="st-pages-btn"[^>]*>[\s\S]*?id="st-pages"[\s\S]*?id="st-target"[\s\S]*?<\/button>/.test(html), true);
+  eq('a layout step is a step of the editor’s history; skipped steps said (D-140)', /function pageLayoutStep[\s\S]*?editor\.recordSide\([\s\S]*?\n}/.test(main) && /if \(r === 'skipped'\) showNotice\(UNDO_SKIPPED_MSG, 0\);/.test(main), true);
+  eq('paged with the project’s layout; the runtime standard', [/paginate\(blocks, state\.project\.pageSize, geo\)/.test(main), /state\.minutes = runtimeMinutes\(/.test(main), /formatRuntime\(state\.minutes\)/.test(main)], [true, true, true]);
+  eq('collaborators’ layout applied; a conflict opens the dialog', [/pr\.pageLayout = p\.pageLayout;/.test(main), /pl\.item === 'pageLayout'\) pageTarget\.open\(\)/.test(main)], [true, true]);
+  eq('Nastavení: the project option „Zachovat standard“', [/name="pageLayout"/.test(settings), /'Zachovat standard'/.test(settings)], [true, true]);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

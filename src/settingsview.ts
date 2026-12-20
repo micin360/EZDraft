@@ -12,6 +12,9 @@ let dlg: HTMLDialogElement | null = null;
 export interface ProjectSettings {
   orphanMode(): 'keep' | 'delete';
   setOrphanMode(mode: 'keep' | 'delete'): void;
+  /** The project keeps the standard page layout (#281, D-148). */
+  keepStandard(): boolean;
+  setKeepStandard(keep: boolean): void;
   readOnly(): boolean;
 }
 let projectSettings: ProjectSettings | null = null;
@@ -22,6 +25,11 @@ export function registerProjectSettings(p: ProjectSettings) {
 const ORPHANS: ['keep' | 'delete', string, string][] = [
   ['keep', 'Zachovat', 'Záběry zůstanou v pracovišti Záběry ve skupině „Záběry bez scény“ – můžete je přiřadit jiné scéně, nebo smazat.'],
   ['delete', 'Smazat se scénou', 'Záběry se smažou spolu se scénou; Zpět (Ctrl+Z) ve scénáři vrátí scénu i její záběry.'],
+];
+
+const LAYOUTS: ['fit' | 'std', string, string][] = [
+  ['fit', 'Smí přizpůsobit rozvržení', 'Tlačítko „Přizpůsobit automaticky“ (Soubor › Stránky) mírně upraví okraje a řádkování, aby scénář měl cílový počet stran.'],
+  ['std', 'Zachovat standard', 'Strany se vždy počítají podle standardu (okraje 1″, 6 řádků na palec); cíl a porovnání zůstanou vidět.'],
 ];
 
 const SHEETS: [SheetStart, string, string][] = [
@@ -107,10 +115,21 @@ function build(): HTMLDialogElement {
           </fieldset>
           <p class="muted small">Platí pro celý projekt a pro všechny, kdo na něm pracují (uloží se s projektem).</p>
         </section>
+        <section class="set-sec" aria-labelledby="set-h-pages">
+          <h3 id="set-h-pages">Stránky – tento projekt</h3>
+          <fieldset class="set-radios">
+            <legend>Rozvržení stránek a cílový počet stran</legend>
+            ${LAYOUTS.map(
+              ([v, title, hint]) =>
+                `<label class="set-radio"><input type="radio" name="pageLayout" value="${v}"><span><b>${title}</b><small>${hint}</small></span></label>`,
+            ).join('')}
+          </fieldset>
+          <p class="muted small">Platí pro celý projekt a všechny, kdo na něm pracují – čísla stran pak sedí v tisku i u kolegů. Změnu vrátí Zpět (Ctrl+Z) ve scénáři.</p>
+        </section>
         <p class="set-error" role="alert" hidden>Nastavení se v tomto zařízení nepodařilo uložit (úložiště prohlížeče je plné nebo nedostupné) – platí do zavření aplikace.</p>
       </div>
       <footer class="set-foot">
-        <span class="muted small">Platí jen na tomto zařízení – kromě části Záběry, která patří k projektu.</span>
+        <span class="muted small">Platí jen na tomto zařízení – kromě částí Záběry a Stránky, které patří k projektu.</span>
         <button class="btn primary" value="close">Hotovo</button>
       </footer>
     </form>`;
@@ -148,6 +167,11 @@ function build(): HTMLDialogElement {
       if (r.checked) projectSettings?.setOrphanMode(r.value === 'delete' ? 'delete' : 'keep');
     });
   }
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageLayout"]')) {
+    r.addEventListener('change', () => {
+      if (r.checked) projectSettings?.setKeepStandard(r.value === 'std');
+    });
+  }
   // A click on the backdrop closes it (like the other dialogs).
   d.addEventListener('click', (e) => e.target === d && d.close());
   document.body.append(d);
@@ -155,7 +179,7 @@ function build(): HTMLDialogElement {
 }
 
 /** Opens the settings (Soubor ▾ → Nastavení…, Ctrl+, , ⚙ in the Hub); always filled with what is stored now. */
-export function openSettings(focus?: 'selectLeave') {
+export function openSettings(focus?: 'selectLeave' | 'pages') {
   dlg ??= build();
   const d = dlg;
   if (d.open) return;
@@ -175,8 +199,14 @@ export function openSettings(focus?: 'selectLeave') {
     r.checked = r.value === orphans;
     r.disabled = ro;
   }
+  const std = projectSettings?.keepStandard() ? 'std' : 'fit';
+  for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageLayout"]')) {
+    r.checked = r.value === std;
+    r.disabled = ro;
+  }
   d.showModal();
-  if (focus === 'selectLeave') d.querySelector<HTMLInputElement>('input[name="selectLeave"]:checked')?.focus();
+  if (focus === 'pages') d.querySelector<HTMLInputElement>('input[name="pageLayout"]:checked')?.focus();
+  else if (focus === 'selectLeave') d.querySelector<HTMLInputElement>('input[name="selectLeave"]:checked')?.focus();
   else d.querySelector<HTMLInputElement>('input[name="author"]')?.focus();
 }
 

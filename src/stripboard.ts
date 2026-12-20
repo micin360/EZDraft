@@ -3,7 +3,7 @@
  * Strips are dragged between the bank and the days and within a day; banners (lunch, company move,
  * note) can be inserted; every day shows its summary (pages in 1/8, screen time, locations, cast).
  */
-import { BannerKind, Project, ShootingDay, StripItem } from './types';
+import { BannerKind, pageGeometry, Project, ShootingDay, StripItem } from './types';
 import { scenePlotLine, type SceneInfo } from './scenes';
 import {
   addBanner,
@@ -148,7 +148,7 @@ export class Stripboard {
 
   private factsOf(scene: SceneInfo, override?: number): SceneFacts {
     const p = this.host.project();
-    return sceneFacts(scene, p.blocks, p.pageSize, p.bible, override);
+    return sceneFacts(scene, p.blocks, p.pageSize, p.bible, override, pageGeometry(p));
   }
 
   private changed(rerender = true) {
@@ -377,7 +377,7 @@ export class Stripboard {
       const s = it.sceneId ? byId.get(it.sceneId) : undefined;
       if (!s) return null;
       const f = this.facts.get(s.id)!;
-      return it.pageCountEighths ? { ...f, eighths: it.pageCountEighths } : f;
+      return it.pageCountEighths ? { ...f, eighths: it.pageCountEighths, std: undefined } : f;
     });
     const stats = h('div', 'sched-day-stats');
     const stat = (k: string, v: string, title?: string) => {

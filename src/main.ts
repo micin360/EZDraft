@@ -5,9 +5,11 @@ import { initTheme } from './theme';
 import { getSetting, onSetting, setSetting, type SettingKey } from './settings';
 import { applyColorStep, colorMap, type ColorStep } from './scriptcolors';
 import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
+import { applyLayoutStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, type LayoutStep } from './pagelayout';
+import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, TitleMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -15,7 +17,7 @@ import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
 import { ScriptEditor, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
-import { formatRuntime, paginate, Pagination } from './paginate';
+import { formatRuntime, paginate, Pagination, runtimeMinutes } from './paginate';
 import { countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
@@ -104,6 +106,8 @@ const state = {
   view: 'editor' as View,
   scenes: [] as SceneInfo[],
   pagination: null as Pagination | null,
+  /** Estimated runtime in minutes – of standard pages, whatever the layout (D-148). */
+  minutes: 0,
   caretIndex: 0,
   /** Beat Board shown next to the script. */
   split: false,
@@ -596,8 +600,63 @@ function colorsMenu(): MenuItem[] {
 registerProjectSettings({
   orphanMode: () => orphanMode(state.project),
   setOrphanMode: (m) => shotView.setOrphanMode(m),
+  keepStandard: () => keepsStandard(state.project),
+  setKeepStandard: (keep) => {
+    const s = keepStandardStep(state.project, keep);
+    if (s) pageLayoutStep(s);
+  },
   readOnly: isReadOnly,
 });
+
+// ------------------------------------------------------------------ target page count (#281, D-148)
+
+function layoutLocked(): string | null {
+  return isReadOnly() ? 'Projekt je jen pro čtení – cílový počet stran a rozvržení nejde měnit.' : null;
+}
+
+/** The page layout changed: paged and drawn again, saved and sent (as any change of the project's data). */
+function layoutChanged() {
+  setDirty(true);
+  refresh();
+}
+
+/** A change of the target / layout: applied now and recorded as one step of Zpět / Znovu (the script stays). */
+function pageLayoutStep(s: LayoutStep): boolean {
+  if (layoutLocked()) return false;
+  refresh(); // typing not yet tracked goes into its own step first
+  if (applyLayoutStep(state.project, s, 'redo') !== 'applied') return false;
+  // Zpět / Znovu change only the fields the step names; changed meanwhile by a collaborator = skipped, said (D-140).
+  const run = (dir: 'undo' | 'redo') => {
+    const r = applyLayoutStep(state.project, s, dir);
+    if (r === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
+    if (r === 'applied') layoutChanged();
+  };
+  editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  layoutChanged();
+  return true;
+}
+
+const pageTarget = new PageTargetView({
+  project: () => state.project,
+  pages: () => state.pagination?.pageCount ?? 1,
+  locked: layoutLocked,
+  step: (s) => pageLayoutStep(s),
+  say: (t) => showNotice(t, 0),
+  openSettings: () => openSettings('pages'),
+  flush: () => refresh(),
+});
+$('#st-pages-btn').addEventListener('click', () => pageTarget.open());
+
+/** The commands of the pages (File › Stránky). */
+function pagesMenu(): MenuItem[] {
+  const p = state.project;
+  const target = p.pageLayout?.target;
+  return [
+    { label: 'Cílový počet stran…', action: () => pageTarget.open() },
+    { label: 'Přizpůsobit rozvržení cíli', disabled: target === undefined || keepsStandard(p) || isReadOnly(), action: () => pageTarget.fit() },
+    { label: 'Obnovit standardní rozvržení', disabled: !hasFitted(p) || isReadOnly(), action: () => pageTarget.reset() },
+  ];
+}
 
 /** Shows the shots of a scene in the Záběry workspace (from the Rozpis scény). */
 function openShots(sceneId: string) {
@@ -989,6 +1048,7 @@ function goToConflict(c: MergeConflict) {
     showView('shots');
     shotView.focusShot(pl.item);
   } else if (pl.col === 'f' && pl.item === 'shotOpts') openSettings();
+  else if (pl.col === 'f' && pl.item === 'pageLayout') pageTarget.open();
   else if (pl.col === 'sdays' || pl.col === 'strips') showView('schedule');
   else if (pl.col === 'f' && pl.item === 'meta') openTitleDialog();
   else showView('editor');
@@ -1032,6 +1092,8 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     pr.shots = p.shots;
     pr.shotOpts = p.shotOpts;
     pr.scriptColors = p.scriptColors;
+    pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
+    if (!pr.pageLayout) delete pr.pageLayout;
     beatBoard.refreshExternal();
     shotView.refresh();
     updateRevisionButton();
@@ -1856,6 +1918,8 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   // The colours of the script (D-147): the shared ones – the local ones are no longer partial.
   pr.scriptColors = p.scriptColors;
   colorsPartial.delete(pr);
+  // The target page count and layout (D-148): the shared ones (an older app's document has none = standard).
+  pr.pageLayout = p.pageLayout;
   colorsView.refresh();
   // Conflict list: a union – records not yet in the shared document stay (D-037).
   applySharedConflicts(pr, p);
@@ -1914,8 +1978,12 @@ function refresh() {
   if (state.localEdit) revisions.track(blocks, !state.noRevision);
   else revisions.accept(blocks);
   state.localEdit = false;
-  const pag = paginate(blocks, state.project.pageSize);
+  // The pages of the project's layout (a fitted one – D-148 – or the standard); the runtime always of standard pages.
+  const geo = pageGeometry(state.project);
+  const pag = paginate(blocks, state.project.pageSize, geo);
   state.pagination = pag;
+  state.minutes = runtimeMinutes(blocks, state.project.pageSize, pag, geo);
+  setGeometryVars($('#paper-wrap'), geo);
   editor.applyPagination(pag);
   // One list of lines (D-132): the old list of plot lines is derived (the views read it), and the scenes'
   // line keys follow the lines' aliases.
@@ -1931,9 +1999,18 @@ function refresh() {
 
   const words = blocks.reduce((n, b) => n + countWords(b.text), 0);
   $('#st-pages').textContent = String(pag.pageCount);
+  const target = state.project.pageLayout?.target;
+  const tEl = $('#st-target');
+  tEl.textContent = statusTargetText(pag.pageCount, target);
+  tEl.hidden = target === undefined;
+  tEl.classList.toggle('off', target !== undefined && target !== pag.pageCount);
+  const pBtn = $('#st-pages-btn');
+  pBtn.title = `${statusTargetLabel(pag.pageCount, target)} (Soubor › Stránky › Cílový počet stran…)`;
+  pBtn.setAttribute('aria-label', `Stran: ${statusTargetLabel(pag.pageCount, target)}`);
+  pageTarget.refresh();
   $('#st-words').textContent = words.toLocaleString('cs-CZ');
   $('#st-scenes').textContent = String(state.scenes.length);
-  $('#st-time').textContent = formatRuntime(pag.minutes);
+  $('#st-time').textContent = formatRuntime(state.minutes);
   scriptNotes.refresh();
   scriptCheck.refresh();
   beatBoard.setContext({ scenes: state.scenes, blocks, pageSize: state.project.pageSize });
@@ -2270,7 +2347,7 @@ type Snapshot = { content: string; stats: { pages: number; scenes: number; words
 
 /** The project as it is now (taken at once – the open project changes right after a merge). */
 function snapshotOf(p: Project): Snapshot {
-  const pages = paginate(p.blocks, p.pageSize).pageCount;
+  const pages = paginate(p.blocks, p.pageSize, pageGeometry(p)).pageCount;
   // A sequence: the version too is read-only for older apps (D-142).
   const rev = copyRev(p);
   return { content: JSON.stringify(rev === p.rev ? p : { ...p, rev }), stats: { pages, scenes: getScenes(p.blocks).length, words: p.blocks.reduce((n, b) => n + countWords(b.text), 0) } };
@@ -2694,6 +2771,7 @@ function fileMenu(): MenuItem[] {
       ],
     },
     { label: 'Titulní strana a dokument…', action: () => openTitleDialog() },
+    { label: 'Stránky', submenu: pagesMenu() },
   ];
 }
 
@@ -2870,7 +2948,7 @@ function renderSides() {
   }
   // Paged like the PDF: without conflict markers (D-063).
   const p = withoutMarkers(currentProject());
-  const pages = sidesLayout(p.blocks, paginate(p.blocks, p.pageSize), new Set(chosen)).pages;
+  const pages = sidesLayout(p.blocks, paginate(p.blocks, p.pageSize, pageGeometry(p)), new Set(chosen)).pages;
   summary.textContent = `Scén: ${chosen.length} · stran: ${pages.length} (str. ${pageRanges(pages)})`;
   go.disabled = false;
 }
@@ -3326,7 +3404,7 @@ const statsDialog = new StatsDialog($<HTMLDialogElement>('#dlg-stats'), {
   data: () => {
     refresh();
     const p = state.project;
-    return { stats: scriptStats(p.blocks, state.scenes, p.pageSize, state.pagination!), title: p.meta.title || projectName() };
+    return { stats: scriptStats(p.blocks, state.scenes, p.pageSize, { pageCount: state.pagination!.pageCount, minutes: state.minutes }, pageGeometry(p)), title: p.meta.title || projectName() };
   },
   save: async (name, text) => {
     try {

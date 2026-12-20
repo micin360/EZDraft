@@ -2,7 +2,7 @@
  * Shooting Schedule – pure logic (testable without a browser):
  * scene length in 1/8 pages, strip colours, the scene bank, moving strips, day summaries.
  */
-import { BannerKind, Block, PageSize, ProjectBible, ShootingDay, ShootingSchedule, StripItem, uid } from './types';
+import { BannerKind, Block, PageGeometry, PageSize, ProjectBible, ShootingDay, ShootingSchedule, StripItem, uid } from './types';
 import { blockLines, linesPerPage, SPACE_BEFORE } from './paginate';
 import { parseHeading, SceneInfo } from './scenes';
 import { findByName, titleCase } from './bible';
@@ -19,11 +19,14 @@ export const BANNER_LABELS: Record<BannerKind, string> = {
 
 // ------------------------------------------------------------------ eighths of a page
 
-/** Scene length in 1/8 pages (industry standard, minimum 1/8). */
-export function sceneEighths(blocks: Block[], scene: Pick<SceneInfo, 'start' | 'end'>, size: PageSize): number {
+/**
+ * Scene length in 1/8 pages (industry standard, minimum 1/8). `g`: the pages of a fitted layout (#281,
+ * D-148) – the schedule's eighths; none = standard pages (runtime, the Beat Board's minutes).
+ */
+export function sceneEighths(blocks: Block[], scene: Pick<SceneInfo, 'start' | 'end'>, size: PageSize, g?: PageGeometry): number {
   let lines = 0;
   for (let i = scene.start; i < scene.end; i++) lines += (i === scene.start ? 0 : SPACE_BEFORE[blocks[i].type]) + blockLines(blocks[i]);
-  return Math.max(1, Math.round((lines * 8) / linesPerPage(size)));
+  return Math.max(1, Math.round((lines * 8) / linesPerPage(size, g)));
 }
 
 /** 11 -> "1 3/8", 3 -> "3/8", 16 -> "2". */
@@ -191,7 +194,13 @@ export function addBanner(day: ShootingDay, kind: BannerKind, label = '', index 
 // ------------------------------------------------------------------ summaries
 
 export interface SceneFacts {
+  /** Length in eighths of the project's pages (a fitted layout's – D-148). */
   eighths: number;
+  /**
+   * Length in eighths of standard pages – the screen time (D-148: never of fitted pages); missing = `eighths`.
+   * A manual length (`pageCountEighths`) is both.
+   */
+  std?: number;
   /** Display names. */
   location: string;
   cast: string[];
@@ -203,7 +212,7 @@ function bibleName(bible: ProjectBible, kind: 'character' | 'location', name: st
 }
 
 /** Length, location and cast of a scene (script cues + characters assigned in the Scene Breakdown). */
-export function sceneFacts(scene: SceneInfo, blocks: Block[], size: PageSize, bible: ProjectBible, override?: number): SceneFacts {
+export function sceneFacts(scene: SceneInfo, blocks: Block[], size: PageSize, bible: ProjectBible, override?: number, g?: PageGeometry): SceneFacts {
   const cast: string[] = [];
   const add = (n: string) => {
     if (n && !cast.includes(n)) cast.push(n);
@@ -216,12 +225,15 @@ export function sceneFacts(scene: SceneInfo, blocks: Block[], size: PageSize, bi
     if (e?.kind === 'character') add(e.name);
     if (e?.kind === 'location' && !location) location = e.name;
   }
-  return { eighths: override ?? sceneEighths(blocks, scene, size), location, cast };
+  const eighths = override ?? sceneEighths(blocks, scene, size, g);
+  return { eighths, ...(g && override === undefined ? { std: sceneEighths(blocks, scene, size) } : {}), location, cast };
 }
 
 export interface DaySummary {
   scenes: number;
   eighths: number;
+  /** Eighths of standard pages (the screen time, D-148). */
+  stdEighths: number;
   /** Screen time estimate, e.g. "3:45 min". */
   time: string;
   locations: string[];
@@ -230,6 +242,7 @@ export interface DaySummary {
 
 export function daySummary(day: ShootingDay, facts: (it: StripItem) => SceneFacts | null): DaySummary {
   let eighths = 0;
+  let std = 0;
   let scenes = 0;
   const locations: string[] = [];
   const cast: string[] = [];
@@ -239,8 +252,9 @@ export function daySummary(day: ShootingDay, facts: (it: StripItem) => SceneFact
     if (!f) continue;
     scenes++;
     eighths += f.eighths;
+    std += f.std ?? f.eighths;
     if (f.location && !locations.includes(f.location)) locations.push(f.location);
     for (const c of f.cast) if (!cast.includes(c)) cast.push(c);
   }
-  return { scenes, eighths, time: formatScreenTime(eighths), locations, cast };
+  return { scenes, eighths, stdEighths: std, time: formatScreenTime(std), locations, cast };
 }

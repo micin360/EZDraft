@@ -9,13 +9,14 @@
  * Sides (#274): only the pages of chosen scenes, the other scenes on them crossed out.
  * Colours of the script (#278, D-147): headings and characters' dialogue tinted as in the editor.
  */
-import { Project, revisionColor, TitleMeta } from './types';
+import { pageGeometry, Project, revisionColor, TitleMeta } from './types';
 import { paginate } from './paginate';
 import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
 import { formatDate, formatDay } from './identity';
 import type { SceneInfo } from './scenes';
 import { sidesLayout } from './sides';
+import { setGeometryVars } from './pagelayout';
 import { tint } from './scriptcolors';
 
 export interface PrintOptions {
@@ -119,7 +120,8 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     const current = rs.current;
     if (!sides && opts.titlePage && !opts.onlyRevised && hasTitlePage(project.meta)) root.appendChild(titlePage(project.meta));
 
-    const pag = paginate(project.blocks, project.pageSize);
+    const geo = pageGeometry(project);
+    const pag = paginate(project.blocks, project.pageSize, geo);
     const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null }[] = [];
     const layout = sides ? sidesLayout(project.blocks, pag, sides.sceneIds) : null;
     project.blocks.forEach((b, i) => {
@@ -127,6 +129,8 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
       while (pages.length < p) {
         const n = pages.length + 1;
         const page = div('print-page screenplay');
+        // A fitted layout (D-148): its margins and line spacing on the script's pages (not the title page).
+        if (geo) setGeometryVars(page, geo);
         // Sides: every page says its number (an actor gets pages out of order) and whose sides they are.
         if (n > 1 || sides) page.appendChild(div('pnum', `${n}.`));
         if (sides) page.appendChild(div('sides-head', sides.label));

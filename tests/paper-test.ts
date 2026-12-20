@@ -51,7 +51,10 @@ const block = (rs: typeof paperRules, sel: string) => {
   const sp = block(paperRules, '.screenplay');
   eq('Courier first, 12pt, 6 lpi, ink, no ligatures', [sp.get('font-family')?.split(',')[0].trim(), sp.get('font-size'), sp.get('line-height'), sp.get('color'), sp.get('font-variant-ligatures')], ["'Courier Prime'", '12pt', 'var(--line)', 'var(--ink)', 'none']);
   const sc = block(paperRules, '.script');
-  eq('page margins (1" top, 1.5" left, 6" column)', sc.get('padding'), '1in calc(var(--page-w) - 7.5in) calc(1in + var(--tail, 0px)) 1.5in');
+  // Top / bottom margin: --mt / --mb, 1in in the tokens, changed only by a fitted layout (#281, D-148).
+  eq('page margins (1" top and bottom via --mt / --mb, 1.5" left, 6" column)', sc.get('padding'), 'var(--mt) calc(var(--page-w) - 7.5in) calc(var(--mb) + var(--tail, 0px)) 1.5in');
+  const root = block(tokenRules, ':root');
+  eq('the standard margins and line spacing in the tokens', [root.get('--mt'), root.get('--mb'), root.get('--line')], ['1in', '1in', 'calc(1in / 6)']);
   eq('page size and background', [sc.get('width'), sc.get('min-height'), sc.get('background')], ['var(--page-w)', 'var(--page-h)', 'var(--paper)']);
   const el = block(paperRules, '.el');
   eq('element default: no indent, 6in, one blank line before', [el.get('--indent'), el.get('--w'), el.get('margin')], ['0in', '6in', 'var(--line) 0 0 var(--indent)']);

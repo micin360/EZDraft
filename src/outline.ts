@@ -11,7 +11,7 @@
  * line under its facts when „Štítky“ is on (#259, on by default).
  */
 import type { Beat, BeatBoardData, BibleEntity, Block, Project } from './types';
-import { laneOf } from './types';
+import { laneOf, pageGeometry } from './types';
 import { beatsByAct, cardTypeOf, fmtMin } from './story';
 import { scenesOfBeat } from './beatscenes';
 import { cardEntities, extraLines, roleLabel, tagsOf, valueLabel } from './beattags';
@@ -134,7 +134,7 @@ export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: Out
   const blocks: Block[] = p.blocks;
   const hasText = blocks.some((b) => b.text.trim());
   // Always paginated (an empty heading still starts on page 1); the page count says 0 for an empty script.
-  const pag = paginate(blocks, p.pageSize);
+  const pag = paginate(blocks, p.pageSize, pageGeometry(p));
   const sceneById = new Map(scenes.map((s) => [s.id, s]));
 
   const item = (beat: Beat): OutlineBeat => {

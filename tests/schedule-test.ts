@@ -98,7 +98,7 @@ eq('codes', [stripCodes('INT. KAVÁRNA - DEN'), stripCodes('INT./EXT. AUTO - NOC
     return sc ? sceneFacts(sc, pr.blocks, pr.pageSize, pr.bible, it.pageCountEighths) : null;
   };
   const sum = daySummary(d, facts);
-  eq('summary', sum, { scenes: 2, eighths: 7, time: '0:53 min', locations: ['Kavárna', 'Les'], cast: ['Petr', 'Jana Malá'] });
+  eq('summary', sum, { scenes: 2, eighths: 7, stdEighths: 7, time: '0:53 min', locations: ['Kavárna', 'Les'], cast: ['Petr', 'Jana Malá'] });
   d.items[0].pageCountEighths = 9;
   eq('manual length counts', daySummary(d, facts).eighths, 15);
   // a scene deleted from the script is ignored

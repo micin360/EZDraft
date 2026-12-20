@@ -157,7 +157,7 @@
         <button id="conflict-status" class="conflict-status" type="button" hidden></button>
         <button class="btn icon-only" data-tool="sidebar" data-action="sidebar" data-keep-focus data-icon="sidebar" aria-label="Panel scén (Ctrl+\)"></button>
         <span class="st" data-tool="stElement"><span class="st-k">Element</span> <b id="st-type">Scéna</b></span>
-        <span class="st" data-tool="stScript"><span class="st-k">Stran</span> <b id="st-pages">1</b></span>
+        <button type="button" id="st-pages-btn" class="st st-pages" data-tool="stScript"><span class="st-k">Stran</span> <b id="st-pages">1</b> <span id="st-target" class="st-target" hidden></span></button>
         <span class="st" data-tool="stScript"><span class="st-k">Scén</span> <b id="st-scenes">0</b></span>
         <span class="st" data-tool="stWords"><span class="st-k">Slov</span> <b id="st-words">0</b></span>
         <span class="st" data-tool="stScript"><span class="st-k">Stopáž</span> <b id="st-time">0 min</b></span>
@@ -194,7 +194,7 @@
         <h2>Statistiky scénáře</h2>
         <div id="stats-tabs" class="stats-tabs" role="tablist" aria-label="Části statistik"></div>
         <div id="stats-panel" class="stats-panel" role="tabpanel"></div>
-        <p class="muted small">Stopáž je odhad podle pravidla 1 strana = 1 minuta. Délky jsou ve stranách a osminách stránky jako v natáčecím plánu.</p>
+        <p class="muted small">Stopáž je odhad podle pravidla 1 strana = 1 minuta (vždy podle standardních stran, i při přizpůsobeném rozvržení). Délky jsou ve stranách a osminách stránky jako v natáčecím plánu.</p>
         <div class="dlg-actions">
           <button type="button" class="btn" id="stats-csv">Export CSV / Excel</button>
           <button class="btn primary" value="close">Zavřít</button>
