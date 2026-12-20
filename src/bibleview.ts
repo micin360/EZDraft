@@ -3,6 +3,8 @@
  * quick editing (name, category, description, aliases, images), scenes the entity appears in,
  * and suggestions for characters / locations found in the script but missing in the Bible.
  */
+import { backlinks } from './research';
+import { noteName } from './researchview';
 import { BibleEntity, BibleKind, BIBLE_KINDS, Project } from './types';
 import { shortcutLetter } from './keys';
 import type { SceneInfo } from './scenes';
@@ -26,6 +28,8 @@ export interface BibleViewHost {
   change(): void;
   openScene(sceneId: string): void;
   readOnly(): boolean;
+  /** A research note linked to the entry (#284, D-149: „Poznámky rešerše“). */
+  openResearchNote?(noteId: string): void;
 }
 
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -604,6 +608,18 @@ export class BibleView {
       sl.append(row);
     }
     field(`Scény (${sc.length})`, sl);
+
+    // Research notes linked to the entry (#284, D-149).
+    const notes = backlinks(this.host.project(), 'ent', e.id);
+    const rl = h('div', 'bible-scenes');
+    if (!notes.length) rl.append(h('p', 'muted small', 'Žádná poznámka rešerše na ni neodkazuje. Propojíte ji v pracovišti Rešerše (Alt+9).'));
+    for (const n of notes) {
+      const open = btn('bible-scene-open', noteName(n));
+      open.title = 'Otevřít poznámku v Rešerši';
+      open.addEventListener('click', () => this.host.openResearchNote?.(n.id));
+      rl.append(open);
+    }
+    field(`Poznámky rešerše (${notes.length})`, rl);
 
     if (!ro) {
       const del = btn('btn danger', `Smazat ${BIBLE_LABELS[e.kind].one.toLowerCase()}`);

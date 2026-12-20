@@ -1,0 +1,300 @@
+/* ------------------------------------------------------------------ Rešerše – notes, sources, citations (#284, D-149) */
+#research-view {
+  height: 100%;
+  min-height: 0;
+}
+.research {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-app);
+}
+.rs-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.rs-style {
+  width: auto;
+  min-height: var(--ctl-h);
+}
+.rs-layout {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(220px, 320px) 1fr;
+}
+.rs-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 8px;
+  border-right: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+.rs-tabs {
+  display: flex;
+}
+.rs-tabs .btn {
+  flex: 1;
+}
+.rs-tabs .btn[aria-pressed='true'],
+.rs-tabs .btn[aria-pressed='true']:hover {
+  background: var(--accent-weak);
+  color: var(--accent-text);
+  border-color: var(--accent);
+}
+.rs-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rs-item {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 6px;
+  align-items: baseline;
+  width: 100%;
+  min-height: var(--ctl-h);
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-2);
+  background: none;
+  color: var(--text-1);
+  text-align: left;
+  cursor: pointer;
+}
+.rs-item:hover {
+  background: var(--bg-hover);
+}
+.rs-item[aria-current='true'] {
+  background: var(--accent-weak);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.rs-item-name {
+  grid-column: 2;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rs-item-sub {
+  grid-column: 2;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+  font-size: 0.85em;
+}
+.rs-q {
+  grid-column: 1;
+  color: var(--accent-text);
+}
+.rs-main {
+  overflow: auto;
+  padding: 14px 16px 40px;
+  min-width: 0;
+}
+.rs-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 920px;
+}
+.rs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.rs-label {
+  font-size: 0.85em;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.rs-title {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+.rs-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.rs-row > .rs-field {
+  flex: 1 1 160px;
+}
+.rs-row > .rs-field.wide {
+  flex: 3 1 280px;
+}
+.rs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px 12px;
+}
+.rs-grid .rs-field.wide {
+  grid-column: span 2;
+}
+.rs-source {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+}
+.rs-source legend {
+  padding: 0 4px;
+  font-weight: 600;
+}
+.rs-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.rs-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--bg-panel);
+}
+.rs-chip-go,
+.rs-chip-x {
+  min-height: 32px;
+  padding: 2px 10px;
+  border: 0;
+  background: none;
+  color: var(--text-1);
+  cursor: pointer;
+  border-radius: var(--r-pill);
+}
+.rs-chip-x {
+  padding: 2px 8px;
+  color: var(--text-2);
+}
+.rs-chip-go:hover,
+.rs-chip-x:hover {
+  background: var(--bg-hover);
+}
+.rs-link-add {
+  max-width: 360px;
+}
+.rs-backlinks,
+.rs-uses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rs-uses .rs-use {
+  max-width: 100%;
+  text-align: left;
+  white-space: normal;
+}
+.rs-preview-box {
+  padding: 10px 12px;
+  border-left: 3px solid var(--accent);
+  background: var(--bg-panel);
+}
+.rs-bib {
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+.rs-preview {
+  margin: 0;
+}
+.rs-acts {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.research.read-only .rs-detail textarea,
+.research.read-only .rs-detail input {
+  background: transparent;
+}
+@media (max-width: 720px) {
+  .rs-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(160px, 35%) 1fr;
+  }
+  .rs-side {
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .rs-grid .rs-field.wide {
+    grid-column: auto;
+  }
+}
+
+/* Citations in the script: the cited text underlined (no DOM change inside the editor), marks in the right margin. */
+::highlight(cite) {
+  text-decoration: underline dotted;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+}
+.cite-marks {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+}
+.cite-mark {
+  position: absolute;
+  width: 16px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-2);
+  background: var(--accent-weak);
+  color: var(--accent-text);
+  font-family: Georgia, serif;
+  font-size: var(--fs-md);
+  font-weight: 700;
+  line-height: 18px;
+  opacity: 0.85;
+  cursor: pointer;
+  z-index: 2;
+}
+.cite-mark:hover,
+.cite-mark:focus-visible {
+  opacity: 1;
+}
+.cite-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+.cite-dialog form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cite-list {
+  width: 100%;
+  min-height: 9em;
+}
+.cite-preview {
+  margin: 0;
+  font-weight: 600;
+}
+.print-sources-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+}
+.print-style {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.print-style select {
+  width: auto;
+}

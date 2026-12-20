@@ -507,3 +507,34 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* The PDF of the Rešerše (#284, D-149) – the same paginated report pages (printpages). */
+.rr-note {
+  margin: 0 0 10px;
+  break-inside: avoid;
+}
+.rr-title {
+  font-weight: 700;
+}
+.rr-quote {
+  margin: 4px 0 4px 12px;
+  padding-left: 8px;
+  border-left: 2px solid #999;
+  font-style: italic;
+}
+.rr-cite {
+  font-style: normal;
+}
+.rr-text {
+  white-space: pre-wrap;
+}
+.rr-links {
+  color: #555;
+  font-size: 0.9em;
+}
+.rr-bib {
+  margin: 0 0 6px;
+  padding-left: 1.5em;
+  text-indent: -1.5em;
+  overflow-wrap: anywhere;
+}

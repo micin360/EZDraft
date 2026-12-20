@@ -9,7 +9,7 @@ import { applyLayoutStep, hasFitted, keepsStandard, keepStandardStep, setGeometr
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, TitleMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -47,6 +47,9 @@ import { openScheduleExport } from './schedulereport';
 import { BudgetView } from './budgetview';
 import { ShotView, SHOT_KEYS } from './shotview';
 import { orphanMode, applyShotStep, deleteGoneScenesShots } from './shots';
+import { ResearchView, RESEARCH_KEYS } from './researchview';
+import { CiteMarks, CITE_KEY } from './citeview';
+import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
 import { teamReport } from './report';
@@ -450,6 +453,10 @@ const bibleView = new BibleView($('#bible-view'), {
   // Through the common reveal (#193): unsaved changes of the entry are asked about first (D-088).
   openScene: (id) => reveal({ kind: 'scene', id }, 'editor'),
   readOnly: isReadOnly,
+  openResearchNote: (id) => {
+    showView('research');
+    researchView.focusNote(id);
+  },
 }, $('#ctx-bible'));
 
 const stripboard = new Stripboard($('#schedule-view'), {
@@ -511,6 +518,77 @@ const shotView = new ShotView($('#shots-view'), {
   },
   say: (t) => showNotice(t, 0),
 }, $('#ctx-shots'));
+
+// Research notes, sources and citations (#284, D-149): the Rešerše workspace has its own history of
+// Zpět / Znovu; citations in the script are steps of the script's history (the script stays as it is).
+const researchView = new ResearchView($('#research-view'), {
+  project: () => state.project,
+  scenes: () => state.scenes,
+  change: () => researchChanged(),
+  readOnly: isReadOnly,
+  skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
+  say: (t) => showNotice(t, 0),
+  openScene: (id) => reveal({ kind: 'scene', id }, 'editor'),
+  openEntity: (id) => {
+    showView('bible');
+    void bibleView.focus(id);
+  },
+  openCite: (c) => {
+    showView('editor');
+    const at = anchorCite(editor.blockEl(c.blockId)?.textContent ?? '', c);
+    if (at) editor.selectRange(c.blockId, at.start, at.end);
+  },
+}, $('#ctx-research'));
+
+/** Research changed (a note, a source, a citation): drawn, saved and sent. */
+function researchChanged() {
+  setDirty(true);
+  scheduleAutosave();
+  updateWorkspaceStatus();
+  citeMarks.refresh();
+  researchView.refresh();
+  bibleView.refresh();
+}
+
+/**
+ * A change of the research made from the script (a citation, the style in the print dialog): one step of the
+ * script's Zpět / Znovu (the script stays); changed meanwhile by a collaborator = skipped, said (D-140).
+ */
+function citeStep(f: (p: Project) => boolean): boolean {
+  if (refused()) return false;
+  refresh(); // typing not yet tracked goes into its own step first
+  const before = researchEntries(state.project);
+  if (!f(state.project)) return false;
+  const step = diffResearch(before, researchEntries(state.project));
+  if (!step) return false;
+  const run = (dir: 'undo' | 'redo') => {
+    if (!applyResearchStep(state.project, step, dir)) showNotice(UNDO_SKIPPED_MSG, 0);
+    else researchChanged();
+  };
+  editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  researchChanged();
+  return true;
+}
+
+const citeMarks = new CiteMarks({
+  editor,
+  paperWrap: $('#paper-wrap'),
+  project: () => state.project,
+  readOnly: isReadOnly,
+  step: (f) => citeStep(f),
+  say: (t) => showNotice(t, 0),
+  openRef: (id) => {
+    showView('research');
+    researchView.focusRef(id);
+  },
+  openResearch: () => void switchWorkspace('research'),
+});
+
+/** The project's citation style chosen outside the Rešerše (print dialog): a step of the script's history. */
+function setStyleFromScript(style: CiteStyle) {
+  if (citeStyleOf(state.project) === style) return;
+  citeStep((p) => setCiteStyle(p, style));
+}
 
 // Colours of the script (#278, D-147): heading rules and characters' colours – steps of the editor's Zpět / Znovu.
 const colorsView = new ScriptColorsView({
@@ -1048,6 +1126,15 @@ function goToConflict(c: MergeConflict) {
     showView('shots');
     shotView.focusShot(pl.item);
   } else if (pl.col === 'f' && pl.item === 'shotOpts') openSettings();
+  else if (pl.col === 'rnote' || pl.col === 'rref' || (pl.col === 'f' && pl.item === 'rstyle')) {
+    showView('research');
+    if (pl.col === 'rnote') researchView.focusNote(pl.item);
+    else if (pl.col === 'rref') researchView.focusRef(pl.item);
+  } else if (pl.col === 'rcite') {
+    const c = state.project.research?.cites.find((x) => x.id === pl.item);
+    showView('editor');
+    if (c) editor.focusBlock(c.blockId);
+  }
   else if (pl.col === 'f' && pl.item === 'pageLayout') pageTarget.open();
   else if (pl.col === 'sdays' || pl.col === 'strips') showView('schedule');
   else if (pl.col === 'f' && pl.item === 'meta') openTitleDialog();
@@ -1092,10 +1179,15 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     pr.shots = p.shots;
     pr.shotOpts = p.shotOpts;
     pr.scriptColors = p.scriptColors;
+    // Research (a conflict of a note's text, a source – D-149): typing in progress ends its step first.
+    researchView.history.seal();
+    pr.research = p.research;
     pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
     if (!pr.pageLayout) delete pr.pageLayout;
     beatBoard.refreshExternal();
     shotView.refresh();
+    researchView.refresh();
+    citeMarks.refresh();
     updateRevisionButton();
     updateLockButton();
   }
@@ -1366,6 +1458,7 @@ function applyReadOnly() {
     bibleView.refresh();
     budgetView.refresh();
     shotView.refresh();
+    researchView.refresh();
     breakdown.refresh(true);
     stripboard.refresh();
   }
@@ -1918,6 +2011,11 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   // The colours of the script (D-147): the shared ones – the local ones are no longer partial.
   pr.scriptColors = p.scriptColors;
   colorsPartial.delete(pr);
+  // Research (D-149): the shared one – the local one is no longer partial; history as the shots'.
+  if (keepHistory) researchView.history.seal();
+  else researchView.history.clear();
+  pr.research = p.research;
+  researchPartial.delete(pr);
   // The target page count and layout (D-148): the shared ones (an older app's document has none = standard).
   pr.pageLayout = p.pageLayout;
   colorsView.refresh();
@@ -2020,6 +2118,8 @@ function refresh() {
   stripboard.refresh();
   budgetView.refresh();
   shotView.refresh();
+  researchView.refresh();
+  citeMarks.refresh();
   // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193).
   if (state.view === 'board') board.update(state.scenes, state.project.plotLines);
   updateWorkspaceStatus();
@@ -2224,6 +2324,7 @@ function loadProject(p: Project) {
   knownScenes = editor.blockIds();
   beatBoard.load(p.beatBoard);
   shotView.load();
+  researchView.load();
   state.localEdit = false;
   setDirty(false);
   refresh();
@@ -2745,6 +2846,22 @@ function fileMenu(): MenuItem[] {
         { label: 'Tabulka / Storyboard', hint: SHOT_KEYS.mode, disabled: !here, action: () => shotView.run('mode') },
       ])(state.view === 'shots'),
     },
+    {
+      // The Rešerše workspace's commands with their keys (#284, D-149); Vložit citaci where the script is.
+      label: 'Rešerše',
+      submenu: ((here, script) => [
+        { label: 'Otevřít pracoviště Rešerše', hint: 'Alt+9', action: () => switchWorkspace('research') },
+        { label: 'Vložit citaci k označenému textu…', hint: CITE_KEY, disabled: !script || isReadOnly(), action: () => citeMarks.insert() },
+        { label: '', separator: true },
+        { label: 'Nová poznámka', hint: RESEARCH_KEYS.addNote, disabled: !here || isReadOnly(), action: () => researchView.run('addNote') },
+        { label: 'Nový zdroj', hint: RESEARCH_KEYS.addRef, disabled: !here || isReadOnly(), action: () => researchView.run('addRef') },
+        { label: 'Importovat zdroje (Zotero: CSL-JSON, BibTeX, RIS)…', disabled: isReadOnly(), action: () => void switchWorkspace('research').then(() => researchView.importFile()) },
+        { label: 'Posunout poznámku výš', hint: RESEARCH_KEYS.up, disabled: !here || isReadOnly(), action: () => researchView.run('up') },
+        { label: 'Posunout poznámku níž', hint: RESEARCH_KEYS.down, disabled: !here || isReadOnly(), action: () => researchView.run('down') },
+        { label: 'Smazat vybranou poznámku / zdroj', hint: RESEARCH_KEYS.del, disabled: !here || isReadOnly(), action: () => researchView.run('del') },
+        { label: 'Hledat v rešerši', hint: RESEARCH_KEYS.find, disabled: !here, action: () => researchView.run('find') },
+      ])(state.view === 'research', scriptOnScreen(layoutOf(state.view, state.split))),
+    },
     // Colours of headings and characters (#278, D-147) with the key of „Zvýraznit postavy“.
     { label: 'Barvy scénáře', submenu: colorsMenu() },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
@@ -2761,6 +2878,9 @@ function fileMenu(): MenuItem[] {
         { label: 'PDF tabulky záběrů…', hint: state.view === 'shots' && shotView.mode === 'table' ? 'Ctrl+P' : undefined, action: () => void shotView.exportPdf('table') },
         { label: 'Storyboard PDF…', hint: state.view === 'shots' && shotView.mode === 'board' ? 'Ctrl+P' : undefined, action: () => void shotView.exportPdf('board') },
         { label: 'Tabulka záběrů (.csv)…', action: () => void shotView.exportCsv() },
+        { label: 'PDF rešerše…', hint: state.view === 'research' ? 'Ctrl+P' : undefined, action: () => void researchView.exportPdf() },
+        { label: 'Seznam zdrojů (.txt)…', action: () => void researchView.exportBibliography() },
+        { label: 'Zdroje jako CSL-JSON…', action: () => void researchView.exportCsl() },
         { label: 'PDF osnovy Beat Boardu…', hint: printHere() === 'outline' ? 'Ctrl+P' : undefined, action: () => cmdOutline('pdf') },
         { label: 'Osnova Beat Boardu (.txt)…', action: () => cmdOutline('txt') },
         { label: 'PDF treatmentu a bible příběhu…', hint: printHere() === 'treatment' ? 'Ctrl+P' : undefined, action: () => cmdTreatment('pdf') },
@@ -2821,6 +2941,7 @@ function cmdPrintHere() {
   if (t === 'schedule') exportSchedulePdf();
   else if (t === 'budget') void budgetView.exportPdf();
   else if (t === 'shots') void shotView.exportPdf();
+  else if (t === 'research') void researchView.exportPdf();
   else if (t === 'outline') cmdOutline('pdf');
   else if (t === 'treatment') cmdTreatment('pdf');
   else cmdPrint();
@@ -2835,6 +2956,17 @@ function cmdPrint() {
   (el('sceneNumbers') as HTMLInputElement).checked = o.sceneNumbers;
   (el('onlyRevised') as HTMLInputElement).checked = o.onlyRevised;
   (el('colors') as HTMLInputElement).checked = o.colors;
+  (el('sources') as HTMLInputElement).checked = o.sources;
+  // The citation style is the project's (D-149): changing it here is a step of the script's Zpět.
+  const style = el('citeStyle') as HTMLSelectElement;
+  if (!style.options.length) for (const x of CITE_STYLES) {
+    const o = document.createElement('option');
+    o.value = x.id;
+    o.textContent = x.label;
+    style.append(o);
+  }
+  style.value = citeStyleOf(state.project);
+  style.disabled = isReadOnly();
   (el('revisions') as RadioNodeList).value = o.revisions;
   (el('notes') as RadioNodeList).value = o.notes;
   $<HTMLDialogElement>('#dlg-print').showModal();
@@ -2852,7 +2984,10 @@ $<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
     revisions: ((el('revisions') as RadioNodeList).value || 'stripe') as PrintOptions['revisions'],
     notes: ((el('notes') as RadioNodeList).value || 'hide') as PrintOptions['notes'],
     colors: (el('colors') as HTMLInputElement).checked,
+    sources: (el('sources') as HTMLInputElement).checked,
   };
+  const style = (el('citeStyle') as HTMLSelectElement).value as CiteStyle;
+  if (opts.sources && CITE_STYLES.some((x) => x.id === style)) setStyleFromScript(style);
   try {
     localStorage.setItem(PRINT_KEY, JSON.stringify(opts));
   } catch {
@@ -2982,7 +3117,7 @@ $<HTMLFormElement>('#form-sides').addEventListener('submit', (e) => {
   } catch {
     /* ignore */
   }
-  const opts: PrintOptions = { titlePage: false, sceneNumbers, onlyRevised: false, revisions: revisions ? 'stripe' : 'off', notes: 'hide', colors };
+  const opts: PrintOptions = { titlePage: false, sceneNumbers, onlyRevised: false, revisions: revisions ? 'stripe' : 'off', notes: 'hide', colors, sources: false };
   // Let the dialog close before the system print dialog takes over.
   setTimeout(() => {
     const p = withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null));
@@ -3240,6 +3375,7 @@ function showView(v: View) {
   stripboard.setVisible(v === 'schedule');
   budgetView.setVisible(v === 'budget');
   shotView.setVisible(v === 'shots');
+  researchView.setVisible(v === 'research');
   if (v !== 'editor' && !split && breakdown.isOpen) breakdown.open(false);
   if (v !== 'editor' && !split && scriptCheck.isOpen) scriptCheck.open(false);
   editor.hidePopup();
@@ -3260,6 +3396,7 @@ function showView(v: View) {
   cloud.setView(v);
   requestAnimationFrame(() => {
     scriptNotes.layout();
+    citeMarks.refresh();
     cloud.layout();
   });
 }
@@ -3428,6 +3565,7 @@ function setZoom(z: number) {
   $('#zoom-label').textContent = `${Math.round(zoom * 100)} %`;
   requestAnimationFrame(() => {
     scriptNotes.layout();
+    citeMarks.refresh();
     cloud.layout();
   });
   try {
@@ -3589,6 +3727,8 @@ const actions: Record<string, () => void> = {
   viewSchedule: () => switchWorkspace('schedule'),
   viewBudget: () => switchWorkspace('budget'),
   viewShots: () => switchWorkspace('shots'),
+  viewResearch: () => switchWorkspace('research'),
+  cite: () => citeMarks.insert(),
   viewExport: () => switchWorkspace('export'),
   breakdown: () => breakdown.toggle(),
   check: () => scriptCheck.toggle(),
@@ -3614,12 +3754,14 @@ const actions: Record<string, () => void> = {
     const owner = historyOwner(layoutOf(state.view, state.split));
     if (owner === 'beatBoard') beatBoard.undo();
     else if (owner === 'shots') shotView.undo();
+    else if (owner === 'research') researchView.undo();
     else if (owner === 'editor') editor.undo();
   },
   redo: () => {
     const owner = historyOwner(layoutOf(state.view, state.split));
     if (owner === 'beatBoard') beatBoard.redo();
     else if (owner === 'shots') shotView.redo();
+    else if (owner === 'research') researchView.redo();
     else if (owner === 'editor') editor.redo();
   },
 };
@@ -3716,6 +3858,13 @@ window.addEventListener('keydown', (e) => {
     if (!c.hubOpen && (!c.modalOpen || own) && scriptOnScreen(layoutOf(state.view, state.split))) toggleCharHighlight();
     return;
   }
+  if (e.shiftKey && letter === 'k') {
+    // Ctrl/⌘+Shift+K – a citation for the selected script text (#284, D-149); not under a dialog, menu or the hub.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen && scriptOnScreen(layoutOf(state.view, state.split))) citeMarks.insert();
+    return;
+  }
   if (e.shiftKey && letter === 'm') {
     // Ctrl/⌘+Shift+M – flag the selected text with a ScriptNote.
     e.preventDefault();
@@ -3764,6 +3913,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     e.clientY,
     [
       { label: 'Přidat ScriptNote…', action: () => scriptNotes.addFromSelection(anchor) },
+      { label: 'Vložit citaci…', hint: CITE_KEY, disabled: isReadOnly(), action: () => citeMarks.insert() },
       { label: 'Kopírovat', action: () => document.execCommand('copy') },
     ],
     { restore: (reason) => (reason === 'escape' || !touch) && editor.restoreSelection(range) },
@@ -3780,6 +3930,7 @@ window.addEventListener('resize', () => {
   clearTimeout(layoutTimer);
   layoutTimer = window.setTimeout(() => {
     scriptNotes.layout();
+    citeMarks.refresh();
     cloud.layout();
   }, 120);
 });
