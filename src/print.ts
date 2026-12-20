@@ -7,6 +7,7 @@
  * pages, asterisks, revision header), only the pages changed in the current revision, and the
  * ScriptNotes summary for the director / script editor (or notes hidden entirely).
  * Sides (#274): only the pages of chosen scenes, the other scenes on them crossed out.
+ * Colours of the script (#278, D-147): headings and characters' dialogue tinted as in the editor.
  */
 import { Project, revisionColor, TitleMeta } from './types';
 import { paginate } from './paginate';
@@ -15,6 +16,7 @@ import { blockRevision } from './revisions';
 import { formatDate, formatDay } from './identity';
 import type { SceneInfo } from './scenes';
 import { sidesLayout } from './sides';
+import { tint } from './scriptcolors';
 
 export interface PrintOptions {
   titlePage: boolean;
@@ -22,9 +24,11 @@ export interface PrintOptions {
   revisions: 'stripe' | 'page' | 'off';
   onlyRevised: boolean;
   notes: 'hide' | 'appendix' | 'only';
+  /** Colours of headings and characters as the editor shows them (#278, D-147). */
+  colors: boolean;
 }
 
-export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide' };
+export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide', colors: false };
 
 export interface PrintContext {
   labels: Map<string, string>;
@@ -35,6 +39,8 @@ export interface PrintContext {
    * header `label`; the other scenes on them crossed out. No title page and no notes.
    */
   sides?: { sceneIds: ReadonlySet<string>; label: string };
+  /** Block colours to print (#278, D-147: scriptcolors.ts colorMap); absent = none. */
+  colors?: ReadonlyMap<string, string>;
 }
 
 function div(cls: string, text?: string): HTMLDivElement {
@@ -131,6 +137,13 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
       const page = pages[p - 1];
       const el = div('el', b.text);
       el.dataset.type = b.type;
+      // Colours (D-147): as in the editor – never on a crossed-out scene of sides.
+      const hl = !opts.colors || layout?.out.has(i) ? undefined : ctx.colors?.get(b.id);
+      if (hl) {
+        el.dataset.hl = hl;
+        el.style.setProperty('--hl', tint(hl, b.type === 'scene' ? 0.22 : 0.14));
+        el.style.setProperty('--hl-mark', hl);
+      }
       if (opts.sceneNumbers && b.type === 'scene') {
         const label = ctx.labels.get(b.id) ?? '';
         el.append(div('psn psn-l', label), div('psn psn-r', label));

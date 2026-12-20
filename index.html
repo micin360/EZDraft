@@ -71,6 +71,7 @@
           </button>
           <button class="btn" data-tool="stats" data-action="stats" data-icon="chart">Statistiky</button>
           <button class="btn" id="btn-check" data-tool="check" data-action="check" data-keep-focus aria-pressed="false" data-icon="check" aria-label="Kontrola scénáře – chyby formátu a nejednotné zápisy" title="Kontrola scénáře – chyby formátu a nejednotné zápisy (F8 / Shift+F8: další / předchozí problém)">Kontrola</button>
+          <button class="btn" id="btn-colors" data-tool="colors" data-action="colorsMenu" aria-haspopup="menu" aria-expanded="false" data-icon="palette" data-icon-end="chevron-down" aria-label="Barvy záhlaví scén a postav (Zvýraznit postavy: Ctrl+Shift+H)" title="Barvy záhlaví scén a postav (Zvýraznit postavy: Ctrl+Shift+H)">Barvy</button>
           <button class="btn" id="btn-breakdown" data-tool="breakdown" data-action="breakdown" data-keep-focus aria-pressed="false" data-icon="list" aria-label="Rozpis scény – postavy, lokace a rekvizity scény">
             Rozpis scény
           </button>
@@ -213,6 +214,7 @@
           <label class="check"><input type="radio" name="revisions" value="off" /> Nezobrazovat revize</label>
           <label class="check"><input type="checkbox" name="onlyRevised" /> Tisknout jen stránky změněné v aktuální revizi</label>
         </fieldset>
+        <label class="check"><input type="checkbox" name="colors" /> Barvy záhlaví scén a postav (jak je ukazuje editor)</label>
         <fieldset>
           <legend>ScriptNotes</legend>
           <label class="check"><input type="radio" name="notes" value="hide" /> Skrýt poznámky</label>
@@ -243,6 +245,7 @@
         <p class="sides-summary" id="sides-summary" aria-live="polite"></p>
         <label class="check"><input type="checkbox" name="sceneNumbers" /> Čísla scén na obou okrajích</label>
         <label class="check"><input type="checkbox" name="revisions" /> Barevný pruh a hvězdičky revizí</label>
+        <label class="check"><input type="checkbox" name="colors" /> Barvy záhlaví scén a postav (jak je ukazuje editor)</label>
         <div class="dlg-actions">
           <button type="button" class="btn" value="cancel" data-dialog-cancel title="Zrušit (Esc)">Zrušit</button>
           <button class="btn primary" value="print" title="Tisk / PDF (Enter)">Tisk / PDF</button>

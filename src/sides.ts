@@ -65,10 +65,12 @@ export interface SidesPick {
 export interface SidesPrefs extends SidesPick {
   sceneNumbers: boolean;
   revisions: boolean;
+  /** Colours of headings and characters as in the editor (#278, D-147). */
+  colors: boolean;
 }
 
 export const EMPTY_PICK: SidesPick = { characters: [], added: [], removed: [] };
-const DEFAULT_PREFS: SidesPrefs = { ...EMPTY_PICK, sceneNumbers: true, revisions: true };
+const DEFAULT_PREFS: SidesPrefs = { ...EMPTY_PICK, sceneNumbers: true, revisions: true, colors: false };
 /** Projects whose choice a device remembers (the oldest is forgotten). */
 export const SIDES_REMEMBERED = 30;
 
@@ -91,6 +93,7 @@ export function readSidesPrefs(raw: string | null, project: string): SidesPrefs 
     removed: strings(o.removed),
     sceneNumbers: typeof o.sceneNumbers === 'boolean' ? o.sceneNumbers : DEFAULT_PREFS.sceneNumbers,
     revisions: typeof o.revisions === 'boolean' ? o.revisions : DEFAULT_PREFS.revisions,
+    colors: typeof o.colors === 'boolean' ? o.colors : DEFAULT_PREFS.colors,
   };
 }
 

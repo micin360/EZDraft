@@ -23,13 +23,23 @@ const PALETTE = [
 
 let open: { el: HTMLElement; close(): void } | null = null;
 
-export function openColorPop(anchor: HTMLElement, current: string | undefined, onPick: (color: string) => void): void {
+/**
+ * Options (#278): `label` its name for assistive technology; `container` where it is put (inside a modal
+ * dialog – the rest of the page is inert then); `onClose` called once when it closes.
+ */
+export interface ColorPopOpts {
+  label?: string;
+  container?: HTMLElement;
+  onClose?: () => void;
+}
+
+export function openColorPop(anchor: HTMLElement, current: string | undefined, onPick: (color: string) => void, opts: ColorPopOpts = {}): void {
   open?.close();
 
   const el = document.createElement('div');
   el.className = 'color-pop';
   el.setAttribute('role', 'dialog');
-  el.setAttribute('aria-label', 'Barva dějové linky');
+  el.setAttribute('aria-label', opts.label ?? 'Barva dějové linky');
 
   const body = document.createElement('div');
   body.className = 'color-pop-body';
@@ -39,7 +49,7 @@ export function openColorPop(anchor: HTMLElement, current: string | undefined, o
   const wheelBtn = modeButton('Color wheel');
   modes.append(swatchesBtn, wheelBtn);
   el.append(modes, body);
-  document.body.append(el);
+  (opts.container ?? document.body).append(el);
 
   let active = current;
   const pick = (color: string) => {
@@ -85,6 +95,7 @@ export function openColorPop(anchor: HTMLElement, current: string | undefined, o
     window.removeEventListener('resize', onViewport);
     el.remove();
     if (anchor.isConnected) anchor.focus({ preventScroll: true });
+    opts.onClose?.();
   }
 
   open = { el, close };
