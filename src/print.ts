@@ -135,7 +135,8 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         const label = ctx.labels.get(b.id) ?? '';
         el.append(div('psn psn-l', label), div('psn psn-r', label));
       }
-      const revId = opts.revisions === 'off' ? null : blockRevision(rs.marks[b.id], order);
+      // Sides: a crossed-out scene's revision neither marks its lines nor colours the page.
+      const revId = opts.revisions === 'off' || layout?.out.has(i) ? null : blockRevision(rs.marks[b.id], order);
       if (revId) {
         const r = rs.list.find((x) => x.id === revId);
         const star = div('prev-star', '*');

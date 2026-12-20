@@ -26,13 +26,22 @@ export interface SidesCharacter {
 export function sidesCharacters(scenes: SceneInfo[], bible: ProjectBible): SidesCharacter[] {
   const out: SidesCharacter[] = [];
   const known = new Set<string>();
+  const order = new Map(scenes.map((s, i) => [s.id, i]));
   for (const e of bible.entities) {
     if (e.kind !== 'character') continue;
     const ids = scenesOf(e, bible, scenes).map((x) => x.scene.id);
-    for (const a of [e.name, ...e.aliases]) known.add(matchKey(a));
-    const key = matchKey(e.name);
-    if (!ids.length || !key || out.some((c) => c.key === key)) continue;
-    out.push({ key, name: e.name.trim(), sceneIds: ids });
+    const keys = [e.name, ...e.aliases].map(matchKey).filter(Boolean);
+    for (const k of keys) known.add(k);
+    // An entry without a name goes by its first alias.
+    const key = keys[0];
+    if (!ids.length || !key) continue;
+    // Two Bible entries with the same name (merged copies, typed twice): one character with both's scenes.
+    const same = out.find((c) => c.key === key);
+    if (same) {
+      same.sceneIds = [...new Set([...same.sceneIds, ...ids])].sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+      continue;
+    }
+    out.push({ key, name: e.name.trim() || e.aliases.find((a) => matchKey(a))!.trim(), sceneIds: ids });
   }
   for (const s of scenes)
     for (const n of s.characters) {
@@ -114,15 +123,20 @@ export function pickedScenes(pick: SidesPick, chars: SidesCharacter[], scenes: S
   return scenes.filter((s) => (of.has(s.id) || pick.added.includes(s.id)) && !pick.removed.includes(s.id)).map((s) => s.id);
 }
 
-/** Checks / unchecks a character; its scenes follow (a hand-made exception for them is dropped). */
+/**
+ * Checks / unchecks a character; its scenes follow. Checking drops the hand-made exceptions for its scenes
+ * (the writer asked for all of them); unchecking keeps a scene removed by hand that another chosen character
+ * still brings in.
+ */
 export function toggleCharacter(pick: SidesPick, chars: SidesCharacter[], key: string, on: boolean): SidesPick {
   const c = chars.find((x) => x.key === key);
   const own = new Set(c?.sceneIds ?? []);
   const characters = on ? [...pick.characters.filter((k) => k !== key), key] : pick.characters.filter((k) => k !== key);
+  const others = characterScenes({ characters, added: [], removed: [] }, chars);
   return {
     characters,
     added: pick.added.filter((id) => !own.has(id)),
-    removed: pick.removed.filter((id) => !own.has(id)),
+    removed: pick.removed.filter((id) => (on ? !own.has(id) : others.has(id))),
   };
 }
 
@@ -168,8 +182,9 @@ export function sidesLayout(blocks: Block[], pag: Pagination, sceneIds: Readonly
       continue;
     }
     const first = pag.blockPage[i];
-    // Last page of this block: the next block's page, one less when the next one opens a fresh page.
-    const last = i + 1 < blocks.length ? pag.blockPage[i + 1] - (pag.breaks.has(i + 1) ? 1 : 0) : pag.pageCount;
+    // Last page of this block: the next block's page, one less when the next one opens a fresh page;
+    // the script's last block: its own page (the PDF has no page after it).
+    const last = i + 1 < blocks.length ? pag.blockPage[i + 1] - (pag.breaks.has(i + 1) ? 1 : 0) : first;
     for (let p = first; p <= Math.max(first, last); p++) pages.add(p);
   }
   return { pages: [...pages].sort((a, b) => a - b), out };

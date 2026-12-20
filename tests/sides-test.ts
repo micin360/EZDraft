@@ -47,7 +47,21 @@ const J = chars.find((c) => c.name === 'JANA')!;
 eq('Petr: speaks in s1 and s4 (V.O. is the same character), silent in s2 by the Bible link', P.sceneIds, ['s1', 's2', 's4']);
 eq('Jana (cue only, not in the Bible): her scenes', J.sceneIds, ['s2', 's3']);
 eq('the remembered key is the comparison form of the name', [P.key, J.key], ['PETR', 'JANA']);
+const aliased = emptyBible();
+aliased.entities.push(newEntity('character', 'Petr Novák', { aliases: ['PETR'] }));
+eq('a Bible character with an alias different from its name: the cue is not a second character', sidesCharacters(scenes, aliased).map((c) => [c.name, c.sceneIds]), [['JANA', ['s2', 's3']], ['Petr Novák', ['s1', 's4']]]);
 eq('no Bible: cues only (Petr without the silent s2)', sidesCharacters(scenes, emptyBible()).find((c) => c.key === 'PETR')?.sceneIds, ['s1', 's4']);
+
+// Two Bible entries with the same name (G4): one character with the scenes of both.
+const dup = emptyBible();
+const j1 = newEntity('character', 'Jana');
+const j2 = newEntity('character', 'JANA');
+dup.entities.push(j1, j2);
+link(dup, 's4', j2.id);
+eq('duplicate Bible entries: merged, scenes of both in script order', sidesCharacters(scenes, dup).filter((c) => c.key === 'JANA').map((c) => c.sceneIds), [['s2', 's3', 's4']]);
+const nameless = emptyBible();
+nameless.entities.push(newEntity('character', '', { aliases: ['PETR'] }));
+eq('a Bible entry without a name goes by its alias (its cues are not lost)', sidesCharacters(scenes, nameless).find((c) => c.key === 'PETR')?.sceneIds, ['s1', 's4']);
 
 // The choice.
 let pick = toggleCharacter(EMPTY_PICK, chars, 'PETR', true);
@@ -62,6 +76,11 @@ eq('the second character: its scenes follow, its hand-made exceptions are droppe
 eq('header with two characters', sidesLabel(both, chars, scenes), 'SIDES – PETR, JANA');
 const off = toggleCharacter(both, chars, 'PETR', false);
 eq('a character unchecked: only the other one’s scenes stay', pickedScenes(off, chars, scenes), ['s2', 's3']);
+// Two characters sharing a scene (s2: Petr and Jana), removed by hand (G4).
+let shared = toggleScene(toggleCharacter(toggleCharacter(EMPTY_PICK, chars, 'PETR', true), chars, 'JANA', true), chars, 's2', false);
+shared = toggleCharacter(shared, chars, 'PETR', false);
+eq('unchecking one of two characters keeps a shared scene removed by hand', pickedScenes(shared, chars, scenes), ['s3']);
+eq('checking a character again brings all its scenes back', pickedScenes(toggleCharacter(shared, chars, 'PETR', true), chars, scenes), ['s1', 's2', 's3', 's4']);
 eq('scenes only by hand: header with scene numbers', sidesLabel(toggleScene(toggleScene(EMPTY_PICK, chars, 's3', true), chars, 's1', true), chars, scenes), 'SIDES – sc. 1, 3');
 eq('nothing chosen: no scenes', pickedScenes(EMPTY_PICK, chars, scenes), []);
 eq('a remembered scene no longer in the script is ignored', pickedScenes({ characters: [], added: ['gone', 's4'], removed: [] }, chars, scenes), ['s4']);
@@ -83,6 +102,20 @@ eq('scene 1 starts on page 1', layoutS1.pages[0], 1);
 eq('nothing chosen: no pages, everything crossed out', [sidesLayout(blocks, pag, new Set()).pages, sidesLayout(blocks, pag, new Set()).out.size], [[], blocks.length]);
 const last = sidesLayout(blocks, pag, new Set(['s4']));
 eq('the last scene: up to the last page', last.pages[last.pages.length - 1], pag.pageCount);
+// A scene ending exactly at the bottom of a page: the next scene's fresh page is not its page.
+const edge: Block[] = [B('e1', 'scene', 'INT. A - DEN'), ...filler('f', 200), B('e2', 'scene', 'INT. B - DEN'), B('e2a', 'action', 'Konec.')];
+const ep = paginate(edge, 'a4');
+const e2 = edge.findIndex((b) => b.id === 'e2');
+const fresh = [...ep.breaks.keys()].find((k) => k < e2 && edge[k].type === 'action')!;
+const cut = edge.slice(0, fresh).concat(B('n2', 'scene', 'INT. C - DEN'), B('n2a', 'action', 'Dál.'));
+const cp = paginate(cut, 'a4');
+eq('(setup) the next scene opens a fresh page', cp.breaks.has(fresh), true);
+eq('a scene ending at the bottom of a page: not the next page', sidesLayout(cut, cp, new Set(['e1'])).pages, Array.from({ length: cp.blockPage[fresh] - 1 }, (_, i) => i + 1));
+// The last block longer than a page: only the pages the PDF has (its own page).
+const tail: Block[] = [B('t1', 'scene', 'INT. A - DEN'), B('tl', 'action', Array.from({ length: 130 }, (_, i) => `Řádek ${i}`).join('\n'))];
+const tp = paginate(tail, 'a4');
+eq('the script’s last block over several pages: ends on its own page, as the PDF does', sidesLayout(tail, tp, new Set(['t1'])).pages, [1, tp.blockPage[1]]);
+eq('(setup) the long block runs past its own page', tp.pageCount > tp.blockPage[1], true);
 // A block longer than a page fills the pages after its own.
 const long: Block[] = [B('a', 'scene', 'INT. A - DEN'), B('al', 'action', Array.from({ length: 130 }, (_, i) => `Řádek ${i}`).join('\n')), B('b', 'scene', 'INT. B - DEN'), B('bt', 'action', 'Konec.')];
 const lp = paginate(long, 'a4');

@@ -61,6 +61,16 @@ eq('one crossed-out run before and one after the chosen scene', cuts.length, 2);
 eq('scene numbers still in the margins of the chosen scene', page.querySelector('.psn-l')?.textContent, '2');
 eq('the system print dialog opens', printed, 1);
 
+// A revision only in a crossed-out scene neither marks its lines nor colours the page (G4).
+const rp = JSON.parse(JSON.stringify(p)) as typeof p;
+rp.revisions.list = [{ id: 'r1', name: 'Modrá', color: 'blue', date: '2026-12-20' } as never];
+rp.revisions.current = 'r1';
+rp.revisions.marks = { s3: { m: [], l: 'r1' } as never };
+printProject(rp, DEFAULT_PRINT, { ...ctx, sides: { sceneIds: new Set(['s2']), label: 'SIDES – JANA' } });
+eq('revision of a crossed-out scene: no asterisk, page not revised', [root.querySelectorAll('.prev-star').length, root.querySelectorAll('.print-page.revised').length], [0, 0]);
+printProject(rp, DEFAULT_PRINT, { ...ctx, sides: { sceneIds: new Set(['s3']), label: 'SIDES – sc. 3' } });
+eq('revision of a chosen scene: marked as usual', [root.querySelectorAll('.prev-star').length > 0, root.querySelectorAll('.print-page.revised').length > 0], [true, true]);
+
 // The first page: its number is printed too (an actor gets pages out of order).
 printProject(p, DEFAULT_PRINT, { ...ctx, sides: { sceneIds: new Set(['s1']), label: 'SIDES – sc. 1' } });
 eq('page 1 has its number in sides', root.querySelector('.print-page .pnum')?.textContent, '1.');
@@ -69,6 +79,12 @@ eq('a crossed-out run that starts a page has no top margin (CSS rule exists)', /
 // The ordinary PDF stays as it was.
 printProject(p, { ...DEFAULT_PRINT, titlePage: true }, ctx);
 eq('without sides: title page, all pages, no header, nothing crossed out', [!!root.querySelector('.title-page'), root.querySelectorAll('.print-page:not(.title-page)').length, root.querySelector('.sides-head'), root.querySelector('.sides-cut')], [true, pag.pageCount, null, null]);
+
+eq('without sides: page 1 has no number, page 2 does', [...root.querySelectorAll('.print-page:not(.title-page)')].slice(0, 2).map((x) => x.querySelector('.pnum')?.textContent ?? null), [null, '2.']);
+printProject(p, { ...DEFAULT_PRINT, notes: 'only' }, ctx);
+eq('without sides: notes only = no script pages, the summary', [root.querySelectorAll('.print-page').length, !!root.querySelector('.print-notes')], [0, true]);
+printProject(rp, { ...DEFAULT_PRINT, onlyRevised: true }, ctx);
+eq('without sides: only revised pages', root.querySelectorAll('.print-page').length, 1);
 
 // Where the app offers it.
 const main = readProjectFile('src/main.ts');

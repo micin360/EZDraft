@@ -2768,7 +2768,8 @@ function renderSides() {
     go.disabled = true;
     return;
   }
-  const p = currentProject();
+  // Paged like the PDF: without conflict markers (D-063).
+  const p = withoutMarkers(currentProject());
   const pages = sidesLayout(p.blocks, paginate(p.blocks, p.pageSize), new Set(chosen)).pages;
   summary.textContent = `Scén: ${chosen.length} · stran: ${pages.length} (str. ${pageRanges(pages)})`;
   go.disabled = false;
