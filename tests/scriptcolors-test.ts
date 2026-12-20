@@ -10,8 +10,11 @@ import {
   emptyStep,
   CHAR_PALETTE,
   charColor,
+  charIndex,
   charKeys,
   charStep,
+  ENTITY_KEY,
+  GONE_ENTITY,
   colorMap,
   ensureColors,
   fold,
@@ -30,6 +33,7 @@ import { APP_LEVEL, contentLevel, droppedParts, nextRev } from '../src/caps';
 import { olderNoticeText } from '../src/notices';
 import { newEntity } from '../src/bible';
 import {
+  cleanCharKey,
   cleanColor,
   cleanHeadingRule,
   cleanScriptColors,
@@ -41,6 +45,7 @@ import {
   type Block,
   type HeadingRule,
   type Project,
+  uid,
 } from '../src/types';
 
 let fails = 0;
@@ -117,13 +122,14 @@ function project(): Project {
   const petr = newEntity('character', 'Petr', { aliases: ['Petřík'] });
   p.bible.entities.push(petr);
   const key = charKeys(p.bible);
-  eq('a cue key: without extensions; a Bible alias goes to the character', [key('JANA (V.O.)'), key('PETŘÍK'), key('Petr'), key('KAREL')], ['JANA', 'PETR', 'PETR', 'KAREL']);
+  const pk = ENTITY_KEY + petr.id;
+  eq('a cue key: without extensions; a Bible character’s name and alias go to its entity', [key('JANA (V.O.)'), key('PETŘÍK'), key('Petr'), key('KAREL')], ['JANA', pk, pk, 'KAREL']);
   eq('own colour first, else automatic', [charColor('PETR', { rules: [], chars: { PETR: '#123456' } }), charColor('JANA', undefined)], ['#123456', autoColor('JANA')]);
   const list = scriptCharacters(p.blocks, { rules: [], chars: { PETR: '#123456', GONE: '#654321' } }, p.bible);
   eq(
     'characters of the script: one per character (aliases joined), the Bible name, cues, own colour; one with an own colour that no longer speaks stays',
     list.map((c) => [c.key, c.name, c.cues, c.own]),
-    [['GONE', 'GONE', 0, true], ['JANA', 'JANA', 1, false], ['PETR', 'Petr', 2, true]],
+    [['GONE', 'GONE', 0, true], ['JANA', 'JANA', 1, false], [pk, 'Petr', 2, true]],
   );
 }
 
@@ -134,9 +140,10 @@ function project(): Project {
   const off = colorMap(p.blocks, p.scriptColors, { characters: false, bible: p.bible });
   eq('characters off: only the headings the rules colour', [...off], [['s2', '#3e63dd'], ['s3', '#3e63dd']]);
   const on = colorMap(p.blocks, p.scriptColors, { characters: true, bible: p.bible });
+  const auto = charIndex(p.blocks, p.bible).auto;
   eq(
     'characters on: a cue, its parentheticals and dialogue; the run ends at an action or a transition',
-    [...on].map(([id, c]) => [id, c === '#e5484d' ? 'JANA' : c === autoColor('PETR') ? 'PETR' : c === autoColor('PETŘÍK') ? 'PETŘÍK' : c]),
+    [...on].map(([id, c]) => [id, c === '#e5484d' ? 'JANA' : c === auto.get('PETR') ? 'PETR' : c === auto.get('PETŘÍK') ? 'PETŘÍK' : c]),
     [['c1', 'PETR'], ['d1', 'PETR'], ['s2', '#3e63dd'], ['c2', 'JANA'], ['p2', 'JANA'], ['d2', 'JANA'], ['c3', 'PETŘÍK'], ['d3', 'PETŘÍK'], ['s3', '#3e63dd']],
   );
   eq('unknown colours, characters off: nothing', colorMap(p.blocks, undefined, { characters: false }).size, 0);
@@ -144,6 +151,90 @@ function project(): Project {
   eq('an action ends the run: a dialogue after it is not the character’s', [...colorMap([B('c', 'character', 'PETR'), B('d', 'dialogue', 'A'), B('a', 'action', 'B'), B('d2', 'dialogue', 'C')], undefined, { characters: true }).keys()], ['c', 'd']);
   eq('a dialogue without a cue before it: no colour', colorMap([B('d', 'dialogue', 'x'), B('s', 'scene', 'INT. X'), B('d2', 'dialogue', 'y')], undefined, { characters: true }).size, 0);
   eq('tint', [tint('#ff8000', 0.2), tint('bad', 1)], ['rgba(255, 128, 0, 0.2)', 'rgba(154, 156, 168, 1)']);
+}
+
+// ---- automatic colours: distinct while the palette lasts, never moved by a new or renamed character
+{
+  // Ids as uid() makes them: the creation time first (a block typed later has a later id).
+  const at = (n: number) => (Date.UTC(2026, 0, 1) + n * 1000).toString(36) + '0abcd';
+  const cue = (n: number, name: string) => B(at(n), 'character', name);
+  const names = ['PETR', 'JANA', 'KAREL', 'EVA', 'MARIE', 'TOMÁŠ', 'LUCIE', 'ADAM', 'OTA', 'IVA', 'DAN', 'ZDENĚK'];
+  const script = names.map((n, i) => cue(i, n));
+  const a = charIndex(script, undefined).auto;
+  eq('as many characters as colours: every one its own colour', new Set(names.map((n) => a.get(n))).size, CHAR_PALETTE.length);
+  eq('every automatic colour is from the palette', names.every((n) => CHAR_PALETTE.includes(a.get(n) as never)), true);
+  // A new character written later – placed in the first scene – takes a free colour; nobody else moves.
+  const few = script.slice(0, 5);
+  const before = charIndex(few, undefined).auto;
+  const after = charIndex([cue(99, 'NOVÁK'), ...few], undefined).auto;
+  eq('a new character (written later, placed first): the others keep their colours', names.slice(0, 5).map((n) => after.get(n)), names.slice(0, 5).map((n) => before.get(n)));
+  eq('… and it gets a colour nobody has', names.slice(0, 5).some((n) => after.get(n) === after.get('NOVÁK')), false);
+  eq('the same on every device and every run', [...charIndex(script, undefined).auto], [...a]);
+  // Renamed in the script (the cue's text changed, the blocks are the same): the colour stays.
+  const renamed = script.map((b) => (b.text === 'JANA' ? { ...b, text: 'JANINA' } : b));
+  eq('renamed in the script: the same automatic colour', charIndex(renamed, undefined).auto.get('JANINA'), a.get('JANA'));
+  // More characters than colours: a second round of the palette, again distinct within it.
+  const more = [...script, cue(50, 'X1'), cue(51, 'X2')];
+  const m = charIndex(more, undefined).auto;
+  eq('past the palette: the colours go round again (the first twelve unchanged)', [names.map((n) => m.get(n)), m.get('X1') !== m.get('X2')], [names.map((n) => a.get(n)), true]);
+  // Blocks of other id forms (an older project): the order of the script.
+  const plain = names.slice(0, 4).map((n, i) => B(`c${i}`, 'character', n));
+  eq('ids without a time: the place in the script decides, still distinct', new Set(charIndex(plain, undefined).auto.values()).size, 4);
+  // A Bible character's automatic colour does not move when it is added to the Bible or renamed there.
+  const bible = newProject().bible;
+  const ent = newEntity('character', 'Jana', { aliases: ['JANA'] });
+  bible.entities.push(ent);
+  const withBible = charIndex(script, bible).auto.get(ENTITY_KEY + ent.id);
+  ent.name = 'Johana';
+  ent.aliases = ['JANA', 'JOHANA'];
+  eq('added to the Bible and renamed there: the same automatic colour', [withBible, charIndex(script, bible).auto.get(ENTITY_KEY + ent.id)], [a.get('JANA'), a.get('JANA')]);
+  eq('an entity key is a valid stored key, never a cue’s', [cleanCharKey(ENTITY_KEY + ent.id), charKeys(bible)(ENTITY_KEY + ent.id)], [ENTITY_KEY + ent.id, (ENTITY_KEY + ent.id).toUpperCase()]);
+  eq('ids are unique (uid)', uid() !== uid(), true);
+}
+
+// ---- a colour set by hand follows the character (renamed in the Bible, an alias added)
+{
+  const p = project();
+  ensureColors(p);
+  // A colour set while PETŘÍK was a character of its own; then the Bible joins him to Petr as an alias.
+  applyColorStep(p, charStep(p.scriptColors, 'PETŘÍK', '#123456')!, 'redo');
+  const petr = newEntity('character', 'Petr', { aliases: ['PETŘÍK'] });
+  p.bible.entities.push(petr);
+  const pk = ENTITY_KEY + petr.id;
+  let ix = charIndex(p.blocks, p.bible);
+  const colourOf = (id: string) => colorMap(p.blocks, p.scriptColors, { characters: true, bible: p.bible }).get(id);
+  eq('an alias added: the colour set under the alias is the character’s (all its cues)', [colourOf('c1'), colourOf('c3')], ['#123456', '#123456']);
+  eq('… one row in the dialog, with its own colour', scriptCharacters(p.blocks, p.scriptColors, p.bible).filter((c) => c.own).map((c) => [c.key, c.name, c.cues, c.color]), [[pk, 'Petr', 2, '#123456']]);
+  // Renamed in the Bible: the colour stays.
+  petr.name = 'Pavel';
+  petr.aliases = ['PETŘÍK', 'PETR'];
+  eq('renamed in the Bible: the colour stays', colourOf('c1'), '#123456');
+  // A new colour moves to the entity key; the one under the old name goes in the same step.
+  ix = charIndex(p.blocks, p.bible);
+  const set = charStep(p.scriptColors, pk, '#abcdef', ix)!;
+  eq('set: the entity key, the name’s colour dropped in the same step', set, { kind: 'char', key: pk, before: '', after: '#abcdef', drop: { PETŘÍK: '#123456' } });
+  eq('… applied', [applyColorStep(p, set, 'redo'), p.scriptColors!.chars], ['applied', { [pk]: '#abcdef' }]);
+  eq('… undone: as it was', [applyColorStep(p, set, 'undo'), p.scriptColors!.chars], ['applied', { PETŘÍK: '#123456' }]);
+  eq('… redone', [applyColorStep(p, set, 'redo'), p.scriptColors!.chars], ['applied', { [pk]: '#abcdef' }]);
+  applyColorStep(p, set, 'undo');
+  // Back to automatic: every colour the character reads from goes.
+  const reset = charStep(p.scriptColors, pk, '', ix)!;
+  eq('automatic again: the name’s colour goes too', [applyColorStep(p, reset, 'redo'), p.scriptColors!.chars, colourOf('c1')], ['applied', {}, ix.auto.get(pk)]);
+  eq('… undone', [applyColorStep(p, reset, 'undo'), p.scriptColors!.chars], ['applied', { PETŘÍK: '#123456' }]);
+  // A collaborator changed the old name's colour meanwhile (D-140): skipped, theirs kept.
+  applyColorStep(p, set, 'redo');
+  p.scriptColors!.chars.PETŘÍK = '#999999';
+  eq('a dropped colour written again by a collaborator: Zpět skipped', [applyColorStep(p, set, 'undo'), p.scriptColors!.chars.PETŘÍK], ['skipped', '#999999']);
+  eq('a step that only drops a name’s colour is not empty', emptyStep({ kind: 'char', key: pk, before: '', after: '', drop: { X: '#111111' } }), false);
+  // Removed from the Bible: its stored colour is listed (it can be reset), the cues are automatic again.
+  p.bible.entities = [];
+  const gone = scriptCharacters(p.blocks, p.scriptColors, p.bible).find((c) => c.key === pk);
+  eq('a removed Bible character’s colour: listed for resetting', [gone?.name, gone?.cues, gone?.own], [GONE_ENTITY, 0, true]);
+  // Shared document and file: the entity key travels like any other.
+  const e = new SyncEngine('inline');
+  e.seed(p);
+  eq('shared: the entity key survives the document', e.read(project()).scriptColors?.chars[pk], '#abcdef');
+  eq('file: the entity key survives a restart', normalizeProject(clone(p)).scriptColors?.chars[pk], '#abcdef');
 }
 
 // ---- steps (Zpět / Znovu)

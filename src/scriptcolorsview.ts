@@ -7,7 +7,7 @@
 import { openColorPop } from './colorpop';
 import { shortcutLetter } from './keys';
 import { HEADING_FIELDS, type Block, type HeadingField, type Project } from './types';
-import { charStep, emptyStep, HEADING_FIELD_LABELS, newRule, ruleColor, ruleMatches, rulesStep, scriptCharacters, type ColorStep } from './scriptcolors';
+import { charIndex, charStep, emptyStep, HEADING_FIELD_LABELS, newRule, ruleColor, ruleMatches, rulesStep, scriptCharacters, type ColorStep } from './scriptcolors';
 
 /** The shortcut of „Zvýraznit postavy“ (tooltips, the File menu, the key handler). */
 export const HIGHLIGHT_KEY = 'Ctrl+Shift+H';
@@ -188,6 +188,12 @@ export class ScriptColorsView {
     return JSON.stringify([scriptCharacters(this.host.blocks(), p.scriptColors, p.bible), this.host.locked()]);
   }
 
+  /** A character's colour set: a step from the project as it is now (its characters, their colours). */
+  private charStep(key: string, color: string): ColorStep | null {
+    const p = this.host.project();
+    return charStep(p.scriptColors, key, color, charIndex(this.host.blocks(), p.bible));
+  }
+
   private heads(): string[] {
     return this.host.blocks().filter((b) => b.type === 'scene').map((b) => b.text);
   }
@@ -300,7 +306,7 @@ export class ScriptColorsView {
       sw.style.background = c.color;
       sw.dataset.focus = `c:${c.key}`;
       sw.disabled = ro;
-      sw.addEventListener('click', () => this.pick(sw, c.color, (col) => charStep(this.host.project().scriptColors, c.key, col)));
+      sw.addEventListener('click', () => this.pick(sw, c.color, (col) => this.charStep(c.key, col)));
       const name = h('span', 'cc-name', c.name);
       const info = h('span', 'muted', `${cuesWord(c.cues)} · ${c.own ? 'vlastní barva' : 'automatická'}`);
       const reset = btn('btn', 'Automaticky', `Vrátit automatickou barvu postavy ${c.name}`);
@@ -308,7 +314,7 @@ export class ScriptColorsView {
       reset.disabled = ro || !c.own;
       reset.addEventListener('click', () => {
         if (this.ro()) return;
-        this.record(charStep(this.host.project().scriptColors, c.key, ''));
+        this.record(this.charStep(c.key, ''));
         this.renderChars();
         this.charsList.querySelector<HTMLElement>(`[data-focus="${CSS.escape(`c:${c.key}`)}"]`)?.focus();
       });

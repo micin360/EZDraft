@@ -13,6 +13,7 @@ const { newProject } = await import('../src/types');
 const { applyColorStep, colorMap, charStep, rulesStep, newRule } = await import('../src/scriptcolors');
 const { ScriptColorsView, HIGHLIGHT_KEY } = await import('../src/scriptcolorsview');
 const { getSetting, setSetting } = await import('../src/settings');
+const { newEntity } = await import('../src/bible');
 type Block = import('../src/types').Block;
 type ColorStep = import('../src/scriptcolors').ColorStep;
 
@@ -219,6 +220,20 @@ const p = newProject([B('s1', 'scene', 'INT. KAVÁRNA - DEN'), B('c1', 'characte
   view.charsDlg.querySelector<HTMLButtonElement>('[aria-label="Vrátit automatickou barvu postavy JANA"]')!.click();
   eq('„Automaticky“: a step, automatic again', [steps.length - k0, q.scriptColors!.chars, view.charsDlg.querySelector('.cc-row .muted')!.textContent], [1, {}, '1 replika · automatická']);
   eq('the key of „Zvýraznit postavy“ named in the dialog', view.charsDlg.textContent!.includes(HIGHLIGHT_KEY), true);
+  view.charsDlg.close();
+  // A Bible character: one row under its entity, a colour set under its name before follows it; „Automaticky“
+  // clears that one too (one step, undone as one).
+  const jana = newEntity('character', 'Jana', { aliases: ['JANA'] });
+  q.bible.entities.push(jana);
+  q.scriptColors!.chars.JANA = '#123456';
+  view.openChars();
+  const jk = 'ent:' + jana.id;
+  eq('a Bible character: its row by the entity, its Bible name, the colour set under its name', [...view.charsDlg.querySelectorAll<HTMLElement>('.cc-row')].map((r) => [r.dataset.char, r.querySelector('.cc-name')!.textContent, r.querySelector('.muted')!.textContent]), [[jk, 'Jana', '1 replika · vlastní barva']]);
+  const k1 = steps.length;
+  view.charsDlg.querySelector<HTMLButtonElement>('[aria-label="Vrátit automatickou barvu postavy Jana"]')!.click();
+  eq('„Automaticky“ of a Bible character: one step, the name’s colour gone', [steps.length - k1, q.scriptColors!.chars], [1, {}]);
+  applyColorStep(q, steps[steps.length - 1], 'undo');
+  eq('… undone as one', q.scriptColors!.chars, { JANA: '#123456' });
   view.charsDlg.close();
 }
 
