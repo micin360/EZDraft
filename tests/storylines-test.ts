@@ -131,7 +131,7 @@ const oldProject = (patch: Record<string, unknown> = {}) => clone(v4.normalizePr
   const p = normalizeProject(oldProject());
   const saved = JSON.stringify({ ...p, rev: nextRev(p, 9) });
   const old = v4.normalizeProject(JSON.parse(saved));
-  eq('a saved file: write level 5 (no sequences) – the app before it opens it read-only', [JSON.parse(saved).rev.rw, caps4.tooNewJson(saved), APP_LEVEL], [5, true, 6]);
+  eq('a saved file: write level 5 (no sequences, no tags) – the app before it opens it read-only', [JSON.parse(saved).rev.rw, caps4.tooNewJson(saved), APP_LEVEL], [5, true, 7]);
   eq('… and still shows every scene\'s line (the mirror)', old.blocks.filter((b) => b.color).map((b) => old.plotLines.find((x) => x.id === b.color)?.name), ['A-linka', 'B-linka', 'Motiv']);
   eq('… with the one list\'s colours', old.plotLines.find((x) => x.id === 'a')?.color, '#3e8ef7');
   eq('opening alone writes no level (the stamp unchanged)', [normalizeProject(oldProject()).rev ?? null, normalizeProject({ ...oldProject(), rev: { updatedAt: 1, version: 2 } }).rev], [null, { updatedAt: 1, version: 2 }]);

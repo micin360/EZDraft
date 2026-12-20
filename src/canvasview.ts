@@ -106,6 +106,15 @@ export interface BoardHost {
   gestureEnded(): void;
   /** Edits a link in the inspector (its label field focused, D-111). */
   focusLink(linkId: string): void;
+  /** A card's tags as drawn on it in every view (#256); null = none. */
+  tagMarks(id: string): HTMLElement | null;
+  /** What a card's tags say (its name for screen readers; also its redraw signature with `tagSig`). */
+  tagsText(id: string): string;
+  tagSig(id: string): string;
+  /** H / Shift+H: the next / previous story value of the cards (#256). */
+  cycleValue(ids: string[], dir: 1 | -1): void;
+  /** The cards' tags in their menu (#256) – the same submenus in every view. */
+  tagMenus(ids: string[]): MenuItem[];
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -507,6 +516,12 @@ export class CanvasView {
     if (!mod && !e.altKey && e.shiftKey && e.code === 'Digit0') return this.done(e, () => this.setZoom(1));
     if (!mod && !e.altKey && (e.code === 'NumpadAdd' || e.code === 'Equal' || (e.key === '+' && !e.code.startsWith('Digit')))) return this.done(e, () => this.zoomBy(1.25));
     if (!mod && !e.altKey && (e.code === 'NumpadSubtract' || e.code === 'Minus' || (e.key === '-' && !e.code.startsWith('Digit')))) return this.done(e, () => this.zoomBy(1 / 1.25));
+    // H / Shift+H: the story value of the selected cards (#256), as on the timeline and in the acts.
+    if (!mod && !e.altKey && shortcutLetter(e) === 'h' && sel.length) {
+      if (!ro) this.host.cycleValue(sel, e.shiftKey ? -1 : 1);
+      e.preventDefault();
+      return true;
+    }
     const digit = /^(?:Digit|Numpad)([123])$/.exec(e.code);
     if (digit && !mod && !e.altKey && !e.shiftKey) {
       if (!ro && sel.length) this.host.setTypes(sel, CARD_TYPES[Number(digit[1]) - 1]);
@@ -759,7 +774,8 @@ export class CanvasView {
       // The reason is in the signature: switching the highlight updates the tooltip too.
       const note = hl && !hl.ids.has(id) ? this.host.dimNote(id) : '';
       const dim = !!note;
-      const sig = JSON.stringify([note, b.title, b.text.slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id), handle]);
+      const tagSig = this.host.tagSig(id);
+      const sig = JSON.stringify([note, b.title, b.text.slice(0, 240), beatColor(d, b), t, lane?.name, scene, b.comments.length, b.image ? b.image.length : 0, sel.has(id), l.auto.has(id), handle, tagSig]);
       let node = this.cards.get(id);
       if (!node) {
         const el = h('article', 'cv-card');
@@ -792,12 +808,15 @@ export class CanvasView {
       }
       el.setAttribute('aria-selected', String(sel.has(id)));
       const act = d.acts[actIndexAt(d, b.start)];
-      el.setAttribute('aria-label', `${CARD_TYPE_LABELS[t]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}, ${act?.name || 'akt'}${b.comments.length ? `, ${b.comments.length} komentářů` : ''}`);
+      const tags = this.host.tagsText(id);
+      el.setAttribute('aria-label', `${CARD_TYPE_LABELS[t]}: ${b.title || 'Bez názvu'}, linka ${lane?.name || 'Linka'}${tags ? `, ${tags}` : ''}, ${act?.name || 'akt'}${b.comments.length ? `, ${b.comments.length} komentářů` : ''}`);
       el.style.setProperty('--c', beatColor(d, b));
       const head = h('div', 'cv-card-head');
       head.append(typeIcon(t), h('strong', 'cv-card-title' + (b.title ? '' : ' untitled'), b.title || 'Bez názvu'));
       const parts: HTMLElement[] = [head];
       if (b.text) parts.push(h('p', 'cv-card-text', b.text));
+      const marks = this.host.tagMarks(id);
+      if (marks) parts.push(marks);
       const foot = h('div', 'cv-card-foot');
       const chip = h('span', 'ab-lane', lane?.name || 'Linka');
       chip.style.setProperty('--c', lane?.color ?? beatColor(d, b));
@@ -1131,7 +1150,7 @@ export class CanvasView {
       group('Myš', ['Tažení prázdné plochy = výběr lasem', 'Kolečko = posun, Ctrl + kolečko = přiblížení', 'Mezerník + tažení nebo prostřední tlačítko = posun', 'Dvojklik do plochy = nová kartička', 'Pravé tlačítko = menu', 'Alt při přesunu vypne přichycení k mřížce']),
       group('Dotyk', ['Prst na kartičce = přesun, na ploše = posun', 'Dva prsty = posun a přiblížení', 'Dvojité klepnutí do plochy = nová kartička', 'Dlouhý stisk = výběr a menu', '„Vybrat“ = výběr lasem prstem (Esc vypne)']),
       group('Pero', ['Jako myš; dlouhý stisk otevře menu', 'Dlaň u pera se nepočítá']),
-      group('Klávesy', ['1 / 2 / 3 = typ kartičky', 'Shift+1 = zobrazit vše, Shift+0 = 100 %', 'Ctrl+= / Ctrl+− = přiblížit / oddálit', 'Šipky = posun vybraných (se Shiftem víc, s Alt bez přichycení)', 'Tab = další kartička, Enter = upravit, Delete = smazat', 'Esc = zrušit výběr']),
+      group('Klávesy', ['1 / 2 / 3 = typ kartičky', 'H / Shift+H = hodnota příběhu (+ − ±)', 'Shift+1 = zobrazit vše, Shift+0 = 100 %', 'Ctrl+= / Ctrl+− = přiblížit / oddálit', 'Šipky = posun vybraných (se Shiftem víc, s Alt bez přichycení)', 'Tab = další kartička, Enter = upravit, Delete = smazat', 'Esc = zrušit výběr']),
       group('Vazby', [
         'Tažení z úchytu vybrané kartičky na jinou kartičku = nová vazba',
         'Klepnutí na úchyt a pak na kartičku = vazba prstem',
@@ -1472,7 +1491,7 @@ export class CanvasView {
       }
       items.push({ separator: true, label: '' });
       // The lane is a card's text-like property: not locked with the positions (like the inspector).
-      items.push(this.host.laneMenu(ids));
+      items.push(this.host.laneMenu(ids), ...this.host.tagMenus(ids));
       if (ids.length === 1) items.push({ label: 'Upravit v inspektoru', hint: 'Enter', action: () => this.host.focusInspector() });
       if (ids.length === 1) {
         // Causal links (D-111); in the inspector also by the keyboard.

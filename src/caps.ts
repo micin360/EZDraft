@@ -14,12 +14,13 @@
  * lines (D-132) – the first write level: an older app would edit the old list of plot lines, which is only
  * a mirror now, so every project this app saves (or a shared one it writes) is read-only for older apps;
  * 6 = sequences of acts (D-142) – a project with at least one is written at level 6 (older apps would drop
- * them when saving, so they open it read-only).
+ * them when saving, so they open it read-only); 7 = tags of cards (D-143) – further lines, characters and
+ * places, story value and role; a project with a tagged card is written at level 7 (as sequences).
  */
-import { hasSequences, LINES_LEVEL, normalizeRev, SEQ_LEVEL, type Project } from './types';
+import { hasSequences, hasTags, LINES_LEVEL, normalizeRev, SEQ_LEVEL, TAGS_LEVEL, type Project } from './types';
 
 /** The level of this app. */
-export const APP_LEVEL = 6;
+export const APP_LEVEL = 7;
 /** Narrow conflict markers (#112): written only when both sides are at least this level. */
 export const LV_NARROW_MARKERS = 2;
 
@@ -78,12 +79,14 @@ export function nextRev(p: Stamped, now = Date.now()): NonNullable<Project['rev'
 }
 
 /**
- * The write level the project's content needs (D-142): SEQ_LEVEL with a sequence, else 0 (nothing beyond
- * the stamp). Only ever raises a level – removing the last sequence keeps what was written.
+ * The write level the project's content needs: TAGS_LEVEL with a tagged card (D-143), SEQ_LEVEL with a
+ * sequence (D-142), else 0 (nothing beyond the stamp). Only ever raises a level – removing the last
+ * sequence or tag keeps what was written.
  */
 export function contentLevel(p: Stamped | Partial<Project>): number {
   const b = (p as Partial<Project> | null | undefined)?.beatBoard;
-  return b?.canvas && hasSequences(b) ? SEQ_LEVEL : 0;
+  if (!b?.canvas) return 0;
+  return hasTags(b) ? TAGS_LEVEL : hasSequences(b) ? SEQ_LEVEL : 0;
 }
 
 /** The save stamp of a project's JSON (as `normalizeProject` reads it), without reading the rest; none = null. */
@@ -114,7 +117,7 @@ export function savedSince(base: Stamped, other: Stamped): boolean {
 }
 
 /** The canvas parts an older app drops when it saves (it doesn't know them) – in the order they are named. */
-export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq'] as const;
+export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags'] as const;
 export type CanvasPart = (typeof CANVAS_PARTS)[number];
 
 /**

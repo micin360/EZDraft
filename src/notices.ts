@@ -59,6 +59,7 @@ const PART_NAMES: Record<CanvasPart, string> = {
   scenes: 'další scény kartiček',
   chrono: 'chronologii příběhu',
   seq: 'sekvence aktů',
+  tags: 'linky, postavy a hodnoty kartiček',
 };
 
 /**

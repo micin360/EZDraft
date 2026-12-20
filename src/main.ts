@@ -335,6 +335,8 @@ function undoLines(mark: object | undefined) {
 }
 
 const beatBoard = new BeatBoard($('#beat-view'), {
+  // Characters and places tag cards (#256): read live, so a Bible edit shows when the board is drawn.
+  entities: () => state.project.bible.entities,
   change: () => {
     setDirty(true);
     scheduleAutosave();

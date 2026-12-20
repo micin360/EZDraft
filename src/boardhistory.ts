@@ -10,7 +10,7 @@
  *
  * Pure logic (no DOM), testable in Node.
  */
-import type { Beat, BeatBoardData, CanvasLink, ChronoEntry, Comment, SeqEntry, StoryAct, StoryLane } from './types';
+import type { Beat, BeatBoardData, BeatTags, CanvasLink, ChronoEntry, Comment, SeqEntry, StoryAct, StoryLane } from './types';
 import { hasOwn, safeKey } from './types';
 import { stableStringify } from './cloud/engine';
 
@@ -47,6 +47,8 @@ export function boardEntries(b: BeatBoardData): Entries {
   const actIds = new Set(b.acts.map((a) => a.id));
   const seq = b.canvas.seq;
   if (seq) for (const id of Object.keys(seq)) if (actIds.has(seq[id].a)) e.set(`seq:${id}`, stableStringify(seq[id]));
+  const tags = b.canvas.tags;
+  if (tags) for (const id of Object.keys(tags)) if (ids.has(id)) e.set(`tag:${id}`, stableStringify(tags[id]));
   return e;
 }
 
@@ -140,11 +142,18 @@ export function applyEntries(b: BeatBoardData, set: Change): void {
     // Not into an act that is gone meanwhile (a colleague deleted it).
     if (actIds.has(q.a)) (b.canvas.seq ??= {})[id] = q;
   }
+  for (const [id, v] of get('tag')) {
+    if (!safeKey(id)) continue;
+    if (v === undefined) {
+      // A removal never makes an unknown section known (it would then delete the shared tags).
+      if (b.canvas.tags && hasOwn(b.canvas.tags, id)) delete b.canvas.tags[id];
+    } else if (ids.has(id)) (b.canvas.tags ??= {})[id] = JSON.parse(v) as BeatTags;
+  }
 }
 
-/** History entries of the canvas (positions, types, links, further scenes, chronology, sequences): frozen while it is locked (D-090 (4)). */
+/** History entries of the canvas (positions, types, links, further scenes, chronology, sequences, tags): frozen while it is locked (D-090 (4)). */
 export function canvasKey(k: string): boolean {
-  return /^(pos|type|link|scn|chr|seq):/.test(k);
+  return /^(pos|type|link|scn|chr|seq|tag):/.test(k);
 }
 
 export interface UndoResult {
@@ -301,7 +310,7 @@ export class BoardHistory {
       if (!k.startsWith('beat:') || v !== undefined || !cur.has(k)) continue;
       const id = k.slice(5);
       const comFrom = from.get(`com:${id}`) ?? '[]';
-      const sat = [`img:${id}`, `pos:${id}`, `type:${id}`, `scn:${id}`, `chr:${id}`];
+      const sat = [`img:${id}`, `pos:${id}`, `type:${id}`, `scn:${id}`, `chr:${id}`, `tag:${id}`];
       if (cur.get(`com:${id}`) !== comFrom || sat.some((s) => cur.get(s) !== from.get(s))) blocked.add(id);
     }
     // Likewise an act is removed only when none of its sequences changed since the step (a colleague's
@@ -319,7 +328,7 @@ export class BoardHistory {
       const keys = new Set([...cur.keys(), ...from.keys()].filter((x) => x.startsWith('seq:')));
       for (const sk of keys) if ((seqAct(cur.get(sk)) === id || seqAct(from.get(sk)) === id) && cur.get(sk) !== from.get(sk)) blocked.add(`act:${id}`);
     }
-    const owner = (k: string) => (/^(beat|img|pos|type|scn|chr):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
+    const owner = (k: string) => (/^(beat|img|pos|type|scn|chr|tag):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
     for (const [k, v] of to) {
       if (k.startsWith('com:')) continue;
       if (blocked.has(owner(k)) || blocked.has(k)) skipped++;
