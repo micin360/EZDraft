@@ -170,6 +170,10 @@ function project(): Project {
   eq('a new character (written later, placed first): the others keep their colours', names.slice(0, 5).map((n) => after.get(n)), names.slice(0, 5).map((n) => before.get(n)));
   eq('… and it gets a colour nobody has', names.slice(0, 5).some((n) => after.get(n) === after.get('NOVÁK')), false);
   eq('the same on every device and every run', [...charIndex(script, undefined).auto], [...a]);
+  // The palette full: a character written later and placed first is the thirteenth – nobody moves; a new
+  // cue of an old character placed first changes nothing either (its earliest cue counts).
+  const full = charIndex([cue(98, 'JANA'), cue(99, 'NOVÁK'), ...script], undefined).auto;
+  eq('palette full, a new character placed first: all twelve keep their colours', names.map((n) => full.get(n)), names.map((n) => a.get(n)));
   // Renamed in the script (the cue's text changed, the blocks are the same): the colour stays.
   const renamed = script.map((b) => (b.text === 'JANA' ? { ...b, text: 'JANINA' } : b));
   eq('renamed in the script: the same automatic colour', charIndex(renamed, undefined).auto.get('JANINA'), a.get('JANA'));
@@ -225,7 +229,15 @@ function project(): Project {
   applyColorStep(p, set, 'redo');
   p.scriptColors!.chars.PETŘÍK = '#999999';
   eq('a dropped colour written again by a collaborator: Zpět skipped', [applyColorStep(p, set, 'undo'), p.scriptColors!.chars.PETŘÍK], ['skipped', '#999999']);
+  eq('picking the shown automatic colour: back to automatic', charStep(p.scriptColors, pk, ix.auto.get(pk)!, ix)?.after, '');
   eq('a step that only drops a name’s colour is not empty', emptyStep({ kind: 'char', key: pk, before: '', after: '', drop: { X: '#111111' } }), false);
+  // A Bible character who does not speak, with a colour under its name: listed as the character.
+  {
+    const q = project();
+    const eva = newEntity('character', 'Eva', { aliases: ['EVA'] });
+    q.bible.entities.push(eva);
+    eq('a silent Bible character’s colour under its name: its row', scriptCharacters(q.blocks, { rules: [], chars: { EVA: '#111111' } }, q.bible).filter((c) => c.own).map((c) => [c.key, c.name, c.cues]), [[ENTITY_KEY + eva.id, 'Eva', 0]]);
+  }
   // Removed from the Bible: its stored colour is listed (it can be reset), the cues are automatic again.
   p.bible.entities = [];
   const gone = scriptCharacters(p.blocks, p.scriptColors, p.bible).find((c) => c.key === pk);
