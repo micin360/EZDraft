@@ -1400,3 +1400,61 @@
     min-width: var(--touch);
   }
 }
+
+/* Treatment (#268): the board as prose, read only */
+.bb-treat {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.tr-doc {
+  max-width: 72ch;
+  margin: 0 auto;
+  padding: 24px 24px 64px;
+  font-size: var(--fs-md);
+  line-height: 1.6;
+  color: var(--text-1);
+}
+.tr-doc .tr-act {
+  margin: 28px 0 10px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-lg);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.tr-doc .tr-act:first-child {
+  margin-top: 0;
+}
+.tr-doc .tr-seq {
+  margin: 18px 0 8px;
+  font-size: var(--fs-md);
+  font-style: italic;
+  color: var(--text-2);
+}
+.tr-doc .tr-beat {
+  margin: 0 0 12px;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid transparent;
+  border-radius: var(--r-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.tr-doc .tr-beat:hover {
+  background: var(--accent-weak);
+}
+.tr-doc .tr-beat.sel {
+  background: var(--accent-weak);
+  outline: 1px solid var(--accent);
+}
+.tr-doc .tr-beat:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.tr-doc .tr-none,
+.tr-doc .tr-empty {
+  color: var(--text-2);
+  font-style: italic;
+}

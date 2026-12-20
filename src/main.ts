@@ -45,6 +45,7 @@ import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
 import { teamReport } from './report';
 import { buildOutline, outlineDocs, outlineText, readOutlinePrefs, type OutlinePrefs } from './outline';
+import { buildTreatment, hasContent, readTreatmentPrefs, treatmentDocs, treatmentText, type TreatmentPrefs } from './treatment';
 import { printPages } from './printpages';
 import { saveTextFile } from './fileio';
 import { applyEdit, Revisions } from './revisions';
@@ -351,6 +352,7 @@ const beatBoard = new BeatBoard($('#beat-view'), {
   },
   exportTeam: () => void cmdExportTeam(),
   exportOutline: () => cmdOutline(),
+  exportTreatment: () => cmdTreatment(),
   toggleSplit: () => setSplit(!state.split),
   // "Vytvořit scénu" from a beat: a new scene heading (synopsis = the beat) at the matching place in the script.
   createScene: (beat) => {
@@ -2474,11 +2476,13 @@ function fileMenu(): MenuItem[] {
     {
       label: 'Exportovat',
       submenu: [
-        { label: 'PDF scénáře / tisk…', hint: printTarget(layoutOf(state.view, state.split)) === 'script' ? 'Ctrl+P' : undefined, action: () => cmdPrint() },
+        { label: 'PDF scénáře / tisk…', hint: printHere() === 'script' ? 'Ctrl+P' : undefined, action: () => cmdPrint() },
         { label: 'PDF natáčecího plánu…', hint: state.view === 'schedule' ? 'Ctrl+P' : undefined, action: () => exportSchedulePdf() },
         { label: 'PDF rozpočtu…', hint: state.view === 'budget' ? 'Ctrl+P' : undefined, action: () => void budgetView.exportPdf() },
-        { label: 'PDF osnovy Beat Boardu…', hint: printTarget(layoutOf(state.view, state.split)) === 'outline' ? 'Ctrl+P' : undefined, action: () => cmdOutline('pdf') },
+        { label: 'PDF osnovy Beat Boardu…', hint: printHere() === 'outline' ? 'Ctrl+P' : undefined, action: () => cmdOutline('pdf') },
         { label: 'Osnova Beat Boardu (.txt)…', action: () => cmdOutline('txt') },
+        { label: 'PDF treatmentu a bible příběhu…', hint: printHere() === 'treatment' ? 'Ctrl+P' : undefined, action: () => cmdTreatment('pdf') },
+        { label: 'Treatment a bible příběhu (.txt)…', action: () => cmdTreatment('txt') },
         { label: 'Fountain (.fountain)…', action: () => void cmdExportFountain() },
         { label: 'Final Draft (.fdx)…', action: () => void cmdExportFdx() },
         { label: 'Podklady pro tým (.md)…', action: () => void cmdExportTeam() },
@@ -2521,14 +2525,20 @@ function loadPrintOptions(): PrintOptions {
   }
 }
 
+/** What Ctrl+P prints now (D-087): the Beat Board's Treatment view its treatment (#268). */
+function printHere() {
+  return printTarget(layoutOf(state.view, state.split), state.project.beatBoard.view.mode === 'treatment');
+}
+
 /** Ctrl+P: the PDF of what is on screen (D-087) – the schedule, the budget, otherwise the script. */
 function cmdPrintHere() {
-  const t = printTarget(layoutOf(state.view, state.split));
+  const t = printHere();
   // A field still being typed in commits its value first (change on blur).
   if (t !== 'script' && document.activeElement instanceof HTMLElement) document.activeElement.blur();
   if (t === 'schedule') exportSchedulePdf();
   else if (t === 'budget') void budgetView.exportPdf();
   else if (t === 'outline') cmdOutline('pdf');
+  else if (t === 'treatment') cmdTreatment('pdf');
   else cmdPrint();
 }
 
@@ -2634,6 +2644,88 @@ async function exportOutline(prefs: OutlinePrefs) {
       paper: out.pageSize === 'letter' ? 'letter' : 'a4',
       orientation: 'portrait',
       footer: `${outline.title} · Osnova`,
+      created: new Date(),
+    });
+  } catch (err) {
+    void notify(`Export se nezdařil.\n${errMsg(err)}`);
+  }
+}
+
+// ------------------------------------------------------------------ treatment and bible export (#268)
+
+const TREATMENT_KEY = 'aidraft.treatment';
+const TREATMENT_FIELDS = ['beats', 'characters', 'places', 'lines', 'colors'] as const;
+/** The treatment dialog's choices, remembered on this device (survive a restart). */
+function loadTreatmentPrefs(): TreatmentPrefs {
+  try {
+    return readTreatmentPrefs(localStorage.getItem(TREATMENT_KEY));
+  } catch {
+    return readTreatmentPrefs(null);
+  }
+}
+
+/** Opens the treatment export (Beat Board „Treatment“, Ctrl+P in its Treatment view, File → Export). */
+function cmdTreatment(format?: 'pdf' | 'txt') {
+  const dlg = $<HTMLDialogElement>('#dlg-treatment');
+  if (dlg.open) return;
+  const o = loadTreatmentPrefs();
+  const form = $<HTMLFormElement>('#form-treatment');
+  const el = (n: string) => form.elements.namedItem(n);
+  (el('format') as RadioNodeList).value = format ?? o.format;
+  for (const k of TREATMENT_FIELDS) (el(k) as HTMLInputElement).checked = o[k];
+  syncTreatmentForm();
+  dlg.showModal();
+}
+
+/** Colours only with the lines or the beats; nothing chosen = nothing to export. */
+function syncTreatmentForm() {
+  const form = $<HTMLFormElement>('#form-treatment');
+  const box = (n: string) => form.elements.namedItem(n) as HTMLInputElement;
+  const prefs = { beats: box('beats').checked, characters: box('characters').checked, places: box('places').checked, lines: box('lines').checked, colors: box('colors').checked };
+  box('colors').disabled = !prefs.beats && !prefs.lines;
+  const go = form.querySelector<HTMLButtonElement>('button[value="export"]')!;
+  go.disabled = !hasContent(prefs);
+  go.title = go.disabled ? 'Zaškrtněte, co má export obsahovat' : '';
+}
+$<HTMLFormElement>('#form-treatment').addEventListener('change', syncTreatmentForm);
+
+$<HTMLFormElement>('#form-treatment').addEventListener('submit', (e) => {
+  const submitter = (e as SubmitEvent).submitter as HTMLButtonElement | null;
+  if (submitter?.value !== 'export') return;
+  const form = e.target as HTMLFormElement;
+  const el = (n: string) => form.elements.namedItem(n);
+  const prefs: TreatmentPrefs = { ...readTreatmentPrefs(null), format: (el('format') as RadioNodeList).value === 'txt' ? 'txt' : 'pdf' };
+  for (const k of TREATMENT_FIELDS) prefs[k] = (el(k) as HTMLInputElement).checked;
+  try {
+    localStorage.setItem(TREATMENT_KEY, JSON.stringify(prefs));
+  } catch {
+    /* ignore */
+  }
+  if (hasContent(prefs)) void exportTreatment(prefs);
+});
+
+async function exportTreatment(prefs: TreatmentPrefs) {
+  try {
+    refresh();
+    const out = withoutMarkers(currentProject()); // exported without conflict markers (D-063)
+    const t = buildTreatment({
+      title: out.meta.title,
+      board: out.beatBoard,
+      blocks: out.blocks,
+      scenes: getScenes(out.blocks, out.sceneLock, out.beatBoard.lanes),
+      entities: out.bible.entities,
+    });
+    if (prefs.format === 'txt') {
+      const base = suggestName('json').replace(/\.json$/, '');
+      await saveTextFile(`${base} – treatment.txt`, treatmentText(t, prefs), { name: 'Text (.txt)', extensions: ['txt'] });
+      return;
+    }
+    // Let the dialog close before the system print dialog takes over.
+    await new Promise((r) => setTimeout(r, 50));
+    await printPages(treatmentDocs(t, prefs), {
+      paper: out.pageSize === 'letter' ? 'letter' : 'a4',
+      orientation: 'portrait',
+      footer: `${t.title} · ${prefs.beats ? 'Treatment' : 'Bible příběhu'}`,
       created: new Date(),
     });
   } catch (err) {
@@ -3071,6 +3163,8 @@ const actions: Record<string, () => void> = {
   print: cmdPrint,
   outlinePdf: () => cmdOutline('pdf'),
   outlineText: () => cmdOutline('txt'),
+  treatmentPdf: () => cmdTreatment('pdf'),
+  treatmentText: () => cmdTreatment('txt'),
   title: openTitleDialog,
   stats: openStatsDialog,
   viewEditor: () => switchWorkspace('editor'),
