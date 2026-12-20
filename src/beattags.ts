@@ -159,3 +159,40 @@ export function tagsText(b: BeatBoardData, beat: Beat, entities: readonly BibleE
   if (places.length) parts.push(`místa ${places.join(', ')}`);
   return parts.join('; ');
 }
+
+// ------------------------------------------------------------------ highlight by tags (#257)
+
+/** A highlight by the tags of cards: a Bible character / place, a story value, a line (main or further). */
+export type TagHighlight = { kind: 'entity'; id: string } | { kind: 'value'; v: StoryValue } | { kind: 'line'; id: string };
+
+/** The cards a tag highlight lights (a line: its main and further cards; a line or entity gone: none). */
+export function beatsWithTag(b: BeatBoardData, hl: TagHighlight): Set<string> {
+  const out = new Set<string>();
+  for (const beat of b.beats) {
+    const t = tagsOf(b, beat.id);
+    const lit = hl.kind === 'entity' ? !!t?.e?.includes(hl.id) : hl.kind === 'value' ? t?.v === hl.v : !!lineFor(b, hl.id) && hasLine(b, beat, hl.id);
+    if (lit) out.add(beat.id);
+  }
+  return out;
+}
+
+/**
+ * What the highlight select offers from the tags (#257): the Bible characters and places on at least one
+ * card (Bible order), the values used (+, −, ± order) and the lines with at least one card (main or further).
+ */
+export function tagHighlightChoices(b: BeatBoardData, entities: readonly BibleEntity[]): { characters: BibleEntity[]; places: BibleEntity[]; values: StoryValue[]; lines: StoryLane[] } {
+  const used = new Set<string>();
+  const values = new Set<StoryValue>();
+  for (const beat of b.beats) {
+    const t = tagsOf(b, beat.id);
+    for (const e of t?.e ?? []) used.add(e);
+    if (t?.v) values.add(t.v);
+  }
+  const ents = entities.filter((x) => used.has(x.id));
+  return {
+    characters: ents.filter((x) => x.kind === 'character'),
+    places: ents.filter((x) => x.kind === 'location'),
+    values: STORY_VALUES.filter((v) => values.has(v)),
+    lines: b.lanes.filter((l) => b.beats.some((beat) => hasLine(b, beat, l.id))),
+  };
+}

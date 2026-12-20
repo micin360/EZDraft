@@ -29,7 +29,7 @@ import { pickImages } from './images';
 import { ask, notify } from './fileio';
 import { attachPinch } from './contentzoom';
 import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
-import { cardEntities, extraLines, hasLine, nextValue, roleLabel, setEntity, setExtraLine, setRole, setValue, tagsOf, tagsText, valueLabel, valueName, valueSign } from './beattags';
+import { cardEntities, extraLines, hasLine, nextValue, tagHighlightChoices, roleLabel, setEntity, setExtraLine, setRole, setValue, tagsOf, tagsText, valueLabel, valueName, valueSign } from './beattags';
 import { addSequence, freeGap, groupBySequence, removeSequence, renameSequence, seqName, seqOfBeat, seqRanges, setSeqSpan, type SeqRange } from './sequences';
 import { cardsAt, clampTime, keyTime, playheadText, spanAt, timeOfScene } from './playhead';
 import { characterLayer, characters, densityLayer, paceLayer, summary, type HeatCell, type LayerKind } from './heatmap';
@@ -3133,16 +3133,38 @@ export class BeatBoard {
     const set = this.highlight();
     const x = this.hl;
     if (!x || !set) return '';
-    const name = x.kind === 'character' ? x.name : this.beat(x.id)?.title || 'Bez názvu';
+    const { what, short: name } = this.hlWhat(x);
     // Counted from the cards the user sees: the lane filter hides some in Akty and Plátno (not on the timeline).
     const seen = (b: Beat) => this.laneVisible(b);
     const shown = this.data.beats.filter(seen);
     const lit = shown.filter((b) => set.ids.has(b.id)).length;
     const hidden = this.data.beats.filter((b) => !seen(b) && set.ids.has(b.id)).length;
-    if (short) return `${x.kind === 'character' ? name : `řetěz ${name}`} (${lit}/${shown.length}${hidden ? ` +${hidden} skryté` : ''})`;
-    const what = x.kind === 'character' ? `postava ${name}` : `řetěz „${name}“`;
+    if (short) return `${name} (${lit}/${shown.length}${hidden ? ` +${hidden} skryté` : ''})`;
     const more = hidden ? ` (${hidden === 1 ? 'další 1 skrytá' : `další ${hidden} skryté`} filtrem linek)` : '';
     return `Zvýrazněno: ${what} (${lit} z ${shown.length} kartiček)${more}`;
+  }
+
+  /** A highlight in words: `what` for the chip and screen readers, `short` for a narrow toolbar. */
+  private hlWhat(x: Highlight): { what: string; short: string } {
+    switch (x.kind) {
+      case 'character':
+        return { what: `postava ${x.name}`, short: x.name };
+      case 'chain': {
+        const n = this.beat(x.id)?.title || 'Bez názvu';
+        return { what: `řetěz „${n}“`, short: `řetěz ${n}` };
+      }
+      case 'entity': {
+        const e = this.entities().find((y) => y.id === x.id);
+        const n = e?.name || 'Bez názvu';
+        return { what: `${e?.kind === 'location' ? 'místo' : 'postava'} ${n} (štítek)`, short: n };
+      }
+      case 'value':
+        return { what: `hodnota ${valueSign(x.v)} (${valueName(x.v).toLowerCase()})`, short: `hodnota ${valueSign(x.v)}` };
+      case 'line': {
+        const n = laneOf(this.data.lanes, x.id)?.name || 'Linka';
+        return { what: `linka ${n} (i další linky)`, short: `linka ${n}` };
+      }
+    }
   }
 
   /** Why a card is dimmed (the tooltip, and what a screen reader hears), or '' when it is not. */
@@ -3155,7 +3177,9 @@ export class BeatBoard {
         ? 'Mimo zvýraznění: kartička nemá scénu ve scénáři, její postavy nejsou známé.'
         : why === 'not-in-chain'
           ? 'Mimo zvýraznění: kartička není v řetězu.'
-          : '';
+          : why === 'no-tag' && this.hl && this.hl.kind !== 'character' && this.hl.kind !== 'chain'
+            ? `Mimo zvýraznění: kartička nemá ${this.hl.kind === 'line' ? 'tuto linku ani jako další' : 'tento štítek'} (${this.hlWhat(this.hl).what}).`
+            : '';
   }
 
   private markDim(el: HTMLElement, note: string) {
@@ -3174,14 +3198,49 @@ export class BeatBoard {
     if (cur && !chars.includes(cur)) chars.push(cur); // gone from the script meanwhile: still shown (0 cards)
     const sel = h('select', 'bb-field bb-char-filter');
     sel.dataset.hl = 'select';
-    sel.setAttribute('aria-label', 'Zvýraznit postavu – ostatní kartičky se ztlumí');
-    sel.title = chars.length ? 'Zvýraznit kartičky, v jejichž scénách postava mluví (ostatní se ztlumí)' : 'Ve scénáři zatím nemluví žádná postava';
-    sel.append(new Option(chars.length ? 'Zvýraznit postavu: žádnou' : 'Zvýraznit postavu: nikdo nemluví', '', false, !cur));
-    for (const c of chars) sel.append(new Option(`Zvýraznit postavu: ${c}`, c, false, c === cur));
-    sel.disabled = !chars.length;
+    // The tags of cards (#257): Bible characters and places, story values and lines – each its own group.
+    const tags = tagHighlightChoices(this.data, this.entities());
+    const tagOpts: { group: string; items: { key: string; label: string; hl: Highlight }[] }[] = [
+      { group: 'Postavy ze štítků', items: tags.characters.map((e) => ({ key: `e:${e.id}`, label: `Zvýraznit postavu (štítek): ${e.name || 'Bez názvu'}`, hl: { kind: 'entity', id: e.id } as Highlight })) },
+      { group: 'Místa ze štítků', items: tags.places.map((e) => ({ key: `e:${e.id}`, label: `Zvýraznit místo: ${e.name || 'Bez názvu'}`, hl: { kind: 'entity', id: e.id } as Highlight })) },
+      { group: 'Hodnota příběhu', items: tags.values.map((v) => ({ key: `v:${v}`, label: `Zvýraznit hodnotu: ${valueSign(v)} ${valueName(v).toLowerCase()}`, hl: { kind: 'value', v } as Highlight })) },
+      { group: 'Linky (i další)', items: tags.lines.map((l) => ({ key: `l:${l.id}`, label: `Zvýraznit linku: ${l.name || 'Linka'}`, hl: { kind: 'line', id: l.id } as Highlight })) },
+    ].filter((g) => g.items.length);
+    const curKey = !x ? '' : x.kind === 'entity' ? `e:${x.id}` : x.kind === 'value' ? `v:${x.v}` : x.kind === 'line' ? `l:${x.id}` : '';
+    const any = chars.length > 0 || tagOpts.length > 0;
+    sel.setAttribute('aria-label', 'Zvýraznit – ostatní kartičky se ztlumí');
+    sel.title = any ? 'Zvýraznit kartičky s postavou ze scén, štítkem, hodnotou nebo linkou (ostatní se ztlumí)' : 'Ve scénáři zatím nemluví žádná postava a kartičky nemají štítky';
+    sel.append(new Option(any ? 'Zvýraznit: nic' : 'Zvýraznit: není co', '', false, !cur && !curKey));
+    const byKey = new Map<string, Highlight>();
+    const charGroup = tagOpts.length ? h('optgroup') : null;
+    if (charGroup) charGroup.label = 'Postavy ve scénách';
+    for (const c of chars) {
+      const o = new Option(`Zvýraznit postavu: ${c}`, `c:${c}`, false, c === cur);
+      byKey.set(`c:${c}`, { kind: 'character', name: c });
+      (charGroup ?? sel).append(o);
+    }
+    if (charGroup?.childElementCount) sel.append(charGroup);
+    for (const g of tagOpts) {
+      const og = h('optgroup');
+      og.label = g.group;
+      for (const it of g.items) {
+        og.append(new Option(it.label, it.key, false, it.key === curKey));
+        byKey.set(it.key, it.hl);
+      }
+      sel.append(og);
+    }
+    // A highlighted tag no longer offered (its last card lost it): kept selected, 0 cards.
+    if (curKey && x && !byKey.has(curKey)) {
+      sel.append(new Option(`Zvýraznit: ${this.hlWhat(x).what}`, curKey, false, true));
+      byKey.set(curKey, x);
+    }
+    // Set once all options are in (an option preselected inside an optgroup is not picked up everywhere).
+    sel.value = curKey || (cur ? `c:${cur}` : '');
+    sel.disabled = !any && !curKey;
     sel.addEventListener('change', () => {
-      if (sel.value) this.setHighlight({ kind: 'character', name: sel.value });
-      else if (this.hl?.kind === 'character') this.setHighlight(null);
+      const to = byKey.get(sel.value);
+      if (to) this.setHighlight(to);
+      else if (this.hl && this.hl.kind !== 'chain') this.setHighlight(null);
     });
     const parts: HTMLElement[] = [sel];
     if (x && this.highlight()) {
