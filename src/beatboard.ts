@@ -32,7 +32,7 @@ import { BoardHistory, boardEntries, canvasKey } from './boardhistory';
 import { cardEntities, extraLines, hasLine, nextValue, tagHighlightChoices, roleLabel, setEntity, setExtraLine, setRole, setValue, tagsOf, tagsText, valueLabel, valueName, valueSign } from './beattags';
 import { addSequence, freeGap, groupBySequence, removeSequence, renameSequence, seqName, seqOfBeat, seqRanges, setSeqSpan, type SeqRange } from './sequences';
 import { cardsAt, clampTime, keyTime, playheadText, spanAt, timeOfScene } from './playhead';
-import { characterLayer, characters, densityLayer, paceLayer, summary, type HeatCell, type LayerKind } from './heatmap';
+import { characterLayer, characters, densityLayer, paceLayer, signed, summary, valueArc, valueCells, valueSummary, type HeatCell, type LayerKind } from './heatmap';
 import { actPaces, beatPace, offCardsOfAct, pagesOf, paceIndex, paceOff, paceText, runsOver, scriptTimes, signedMin, type BeatPace, type PaceIndex, type ScriptTimes } from './pacing';
 import { addMoreScene, cardsForScenes, charactersOfBeat, coverage, dimReason, highlightSet, type Highlight, type HighlightSet, moreScenes, removeMoreScene, sceneLabelOf, scenesOfBeat, setMainScene } from './beatscenes';
 import { addLink, chainOf, hasLinks, LINK_LABEL_MAX, linksOfBeat, looseEnds, removeLink, reverseLink, setLinkLabel, shownLinks, timeConflict, type LinkKind, type ShownLink } from './links';
@@ -1717,15 +1717,15 @@ export class BeatBoard {
     window.addEventListener('pointercancel', up);
   }
 
-  /** „Vrstva“ in the timeline toolbar: none / density / a character / pace (device preference, #162). */
+  /** „Vrstva“ in the timeline toolbar: none / density / a character / pace / story value (device preference, #162, #258). */
   private layerSelect(): HTMLSelectElement {
     const sel = h('select', 'bb-field bb-layer');
-    sel.setAttribute('aria-label', 'Vrstva na časové ose – hustota děje, přítomnost postavy nebo odchylka tempa');
-    sel.title = 'Barevná vrstva pod akty: kde je děj hustý, kde je postava, kde se scénář liší od plánu';
+    sel.setAttribute('aria-label', 'Vrstva na časové ose – hustota děje, přítomnost postavy, odchylka tempa nebo průběh hodnoty příběhu');
+    sel.title = 'Vrstva pod akty: kde je děj hustý, kde je postava, kde se scénář liší od plánu, jak se mění hodnota příběhu';
     const kind = getSetting('timelineLayer');
     const chars = characters(this.ctx.scenes);
     const cur = kind === 'character' ? this.layerCharacter(chars) : '';
-    sel.append(new Option('Vrstva: žádná', 'none', false, kind === 'none'), new Option('Vrstva: hustota děje', 'density', false, kind === 'density'), new Option('Vrstva: odchylka tempa', 'pace', false, kind === 'pace'));
+    sel.append(new Option('Vrstva: žádná', 'none', false, kind === 'none'), new Option('Vrstva: hustota děje', 'density', false, kind === 'density'), new Option('Vrstva: odchylka tempa', 'pace', false, kind === 'pace'), new Option('Vrstva: hodnota příběhu', 'value', false, kind === 'value'));
     if (chars.length) {
       const g = document.createElement('optgroup');
       g.label = 'Vrstva: přítomnost postavy';
@@ -1757,6 +1757,7 @@ export class BeatBoard {
     const kind = getSetting('timelineLayer');
     this.heatCache = null;
     if (kind === 'none') return null;
+    if (kind === 'value') return this.valueRow(step);
     let cells: HeatCell[];
     let what: string;
     if (kind === 'density') {
@@ -1798,6 +1799,57 @@ export class BeatBoard {
         cell.append(bar);
       }
       track.append(cell);
+    }
+    return row;
+  }
+
+  /**
+   * The story value layer (#258, D-143): a mark at the start of each card with a value (▲ +, ▼ −, ◆ ±) at
+   * the height of the running sum (+1, −1, ± 0), and the sum as a step line. Shape and sign, never colour alone.
+   */
+  private valueRow(step: number): HTMLElement {
+    const arc = valueArc(this.data);
+    const what = 'Hodnota příběhu';
+    this.heatCache = { what, cells: valueCells(this.data, step, arc) };
+    const legend = '▲ + ▼ − ◆ ±, čára = součet';
+    const head = h('span', 'tl-head-label', 'Vrstva');
+    head.append(h('span', 'tl-heat-what', what), h('span', 'tl-heat-legend', legend));
+    head.title = `${what}: značka na začátku každé kartičky s hodnotou (▲ kladná, ▼ záporná, ◆ smíšená), výška a čára = průběžný součet (+ přidá 1, − ubere 1, ± nic). Hodnotu dáte v inspektoru kartičky nebo klávesou H. Součet pod playheadem ukáže řádek Playhead.`;
+    const row = this.row('tl-heat tl-value', head);
+    const track = row.querySelector<HTMLElement>('.tl-track')!;
+    track.setAttribute('role', 'img');
+    track.setAttribute('aria-label', valueSummary(arc));
+    const z = this.zoom();
+    const H = 44;
+    const top = Math.max(1, ...arc.map((p) => p.sum));
+    const bottom = Math.min(-1, ...arc.map((p) => p.sum));
+    const y = (sum: number) => Math.round((6 + ((top - sum) / (top - bottom)) * (H - 12)) * 10) / 10;
+    const w = Math.max(1, totalLength(this.data) * z);
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'tl-value-svg');
+    svg.setAttribute('width', String(w));
+    svg.setAttribute('height', String(H));
+    svg.setAttribute('aria-hidden', 'true');
+    const zero = document.createElementNS(NS, 'line');
+    zero.setAttribute('class', 'tl-value-zero');
+    for (const [k, v] of [['x1', 0], ['x2', w], ['y1', y(0)], ['y2', y(0)]] as const) zero.setAttribute(k, String(v));
+    let d = `M0 ${y(0)}`;
+    for (const p of arc) d += ` H${Math.round(p.t * z * 10) / 10} V${y(p.sum)}`;
+    d += ` H${w}`;
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('class', 'tl-value-line');
+    path.setAttribute('d', d);
+    svg.append(zero, path);
+    track.append(svg);
+    for (const p of arc) {
+      const m = h('span', 'tl-value-mark', p.v === '+' ? '▲' : p.v === '-' ? '▼' : '◆');
+      m.dataset.v = p.v;
+      m.dataset.beat = p.id;
+      m.style.left = `${p.t * z}px`;
+      m.style.top = `${y(p.sum)}px`;
+      m.title = `${fmtMin(p.t)} min · ${p.title}: ${valueLabel(p.v)} · průběh ${signed(p.sum)}`;
+      track.append(m);
     }
     return row;
   }

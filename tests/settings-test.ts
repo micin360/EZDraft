@@ -104,6 +104,8 @@ const eq = (name: string, a: unknown, b: unknown) => {
   eq('timeline layer: none by default', getSetting('timelineLayer'), 'none');
   setSetting('timelineLayer', 'density');
   eq('timeline layer: stored', localStorage.getItem('aidraft.timeline.layer'), 'density');
+  setSetting('timelineLayer', 'value');
+  eq('timeline layer: the story value (#258) stored and read back', [localStorage.getItem('aidraft.timeline.layer'), getSetting('timelineLayer')], ['value', 'value']);
   localStorage.setItem('aidraft.timeline.layer', 'heat');
   storageChanged('aidraft.timeline.layer');
   eq('timeline layer: an invalid value -> none', getSetting('timelineLayer'), 'none');

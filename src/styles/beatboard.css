@@ -891,6 +891,42 @@
   background: var(--accent);
 }
 
+/* The story value layer (#258): marks by shape and sign at the height of the running sum, a step line. */
+.tl-value {
+  min-height: 50px;
+}
+.tl-value-svg {
+  position: absolute;
+  left: 0;
+  top: 3px;
+  overflow: visible;
+  pointer-events: none;
+}
+.tl-value-zero {
+  stroke: var(--bb-line);
+  stroke-dasharray: 3 3;
+}
+.tl-value-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.tl-value-mark {
+  position: absolute;
+  margin-top: 3px;
+  transform: translate(-50%, -50%);
+  font-size: var(--fs-micro);
+  line-height: 1;
+  color: var(--text-1);
+  cursor: default;
+}
+.tl-value-mark[data-v='+'] {
+  color: var(--success);
+}
+.tl-value-mark[data-v='-'] {
+  color: var(--danger);
+}
+
 @media (forced-colors: active) {
   .tl-ph::before,
   .tl-heat-bar {
@@ -909,6 +945,12 @@
   }
   .tl-heat-cell {
     border-bottom-color: CanvasText;
+  }
+  .tl-value-line {
+    stroke: Highlight;
+  }
+  .tl-value-mark {
+    color: CanvasText;
   }
 }
 

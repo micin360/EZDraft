@@ -12,6 +12,8 @@ export type SelectLeave = 'ask' | 'off' | 'keep';
 export type SheetStart = 'remember' | 'low' | 'mid';
 /** Colour theme of the app UI (issue #81); the script page stays white in every theme. */
 export type ThemePref = 'system' | 'light' | 'dark';
+/** The layer under the acts of the Beat Board timeline (#162; the story value #258). */
+export type LayerPref = 'none' | 'density' | 'character' | 'pace' | 'value';
 /** The scene panel per workspace (D-088): remembered on the device only. */
 export type PanelState = 'open' | 'closed';
 
@@ -51,7 +53,7 @@ const DEFS = {
    */
   timelineZoom: { key: 'aidraft.zoom.timeline', def: -1, parse: parseTimelineZoom, write: (v: number) => String(v) } as Def<number>,
   /** The layer under the acts of the Beat Board timeline (#162): a device preference. */
-  timelineLayer: { key: 'aidraft.timeline.layer', def: 'none', parse: oneOf<'none' | 'density' | 'character' | 'pace'>('none', 'density', 'character', 'pace'), write: (v: 'none' | 'density' | 'character' | 'pace') => v } as Def<'none' | 'density' | 'character' | 'pace'>,
+  timelineLayer: { key: 'aidraft.timeline.layer', def: 'none', parse: oneOf<LayerPref>('none', 'density', 'character', 'pace', 'value'), write: (v: LayerPref) => v } as Def<LayerPref>,
   /** Automatic versions of projects kept on this device (#176, D-121). */
   autoVersions: { key: 'aidraft.versions.auto', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
   /** Versions of Drive projects kept on the owner's Google Drive too (#184, D-125). */
