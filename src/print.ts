@@ -6,6 +6,7 @@
  * Options: title page, scene numbers in both margins, revision colours (stripe or full coloured
  * pages, asterisks, revision header), only the pages changed in the current revision, and the
  * ScriptNotes summary for the director / script editor (or notes hidden entirely).
+ * Sides (#274): only the pages of chosen scenes, the other scenes on them crossed out.
  */
 import { Project, revisionColor, TitleMeta } from './types';
 import { paginate } from './paginate';
@@ -13,6 +14,7 @@ import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
 import { formatDate, formatDay } from './identity';
 import type { SceneInfo } from './scenes';
+import { sidesLayout } from './sides';
 
 export interface PrintOptions {
   titlePage: boolean;
@@ -28,6 +30,11 @@ export interface PrintContext {
   labels: Map<string, string>;
   scenes: SceneInfo[];
   blockOrder: Map<string, number>;
+  /**
+   * Sides (#274, D-146): only the pages of these scenes, with their own page numbers and the page
+   * header `label`; the other scenes on them crossed out. No title page and no notes.
+   */
+  sides?: { sceneIds: ReadonlySet<string>; label: string };
 }
 
 function div(cls: string, text?: string): HTMLDivElement {
@@ -99,23 +106,27 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
   }
   style.textContent = `@page { size: ${project.pageSize === 'a4' ? 'A4' : 'letter'}; margin: 0; }`;
 
-  if (opts.notes !== 'only') {
+  const sides = ctx.sides;
+  if (sides || opts.notes !== 'only') {
     const rs = project.revisions;
     const order = new Map(rs.list.map((r, i) => [r.id, i]));
     const current = rs.current;
-    if (opts.titlePage && !opts.onlyRevised && hasTitlePage(project.meta)) root.appendChild(titlePage(project.meta));
+    if (!sides && opts.titlePage && !opts.onlyRevised && hasTitlePage(project.meta)) root.appendChild(titlePage(project.meta));
 
     const pag = paginate(project.blocks, project.pageSize);
-    const pages: { el: HTMLElement; body: HTMLElement; rev: string | null }[] = [];
+    const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null }[] = [];
+    const layout = sides ? sidesLayout(project.blocks, pag, sides.sceneIds) : null;
     project.blocks.forEach((b, i) => {
       const p = pag.blockPage[i];
       while (pages.length < p) {
         const n = pages.length + 1;
         const page = div('print-page screenplay');
-        if (n > 1) page.appendChild(div('pnum', `${n}.`));
+        // Sides: every page says its number (an actor gets pages out of order) and whose sides they are.
+        if (n > 1 || sides) page.appendChild(div('pnum', `${n}.`));
+        if (sides) page.appendChild(div('sides-head', sides.label));
         const body = div('print-body');
         page.appendChild(body);
-        pages.push({ el: page, body, rev: null });
+        pages.push({ el: page, body, rev: null, cut: null });
       }
       const page = pages[p - 1];
       const el = div('el', b.text);
@@ -132,11 +143,20 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         el.append(star);
         if ((order.get(revId) ?? -1) > (page.rev ? (order.get(page.rev) ?? -1) : -1)) page.rev = revId;
       }
-      page.body.appendChild(el);
+      if (layout?.out.has(i)) {
+        // A run of blocks of other scenes: one box, crossed out by a diagonal line (print.css).
+        if (!page.cut) page.body.appendChild((page.cut = div('sides-cut')));
+        page.cut.appendChild(el);
+      } else {
+        page.cut = null;
+        page.body.appendChild(el);
+      }
     });
 
-    for (const page of pages) {
-      if (opts.onlyRevised && (!page.rev || (current && page.rev !== current))) continue;
+    const printed = layout ? new Set(layout.pages) : null;
+    pages.forEach((page, i) => {
+      if (printed && !printed.has(i + 1)) return;
+      if (!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current))) return;
       if (page.rev) {
         const r = rs.list.find((x) => x.id === page.rev);
         const c = revisionColor(r);
@@ -146,10 +166,10 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         page.el.append(div('prev-head', `${r?.name ?? ''} revize · ${formatDay(r?.date ?? '')}`));
       }
       root.appendChild(page.el);
-    }
+    });
   }
 
-  if (opts.notes !== 'hide') root.appendChild(notesSummary(project, ctx));
+  if (!sides && opts.notes !== 'hide') root.appendChild(notesSummary(project, ctx));
 
   const go = () => window.print();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(go, go);

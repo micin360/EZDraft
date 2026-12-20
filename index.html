@@ -113,6 +113,10 @@
                 <h2>Export</h2>
                 <p class="muted">Exportujte scénář do PDF nebo vytiskněte včetně titulní strany, revizí a poznámek.</p>
                 <button class="btn primary" data-action="print" data-icon="printer" aria-label="Export do PDF / tisk (Ctrl+P)">PDF</button>
+                <p class="muted">Sides pro herce: jen strany s vybranými postavami nebo scénami, s původními čísly stran a přeškrtnutými ostatními scénami.</p>
+                <div class="export-row">
+                  <button class="btn" data-action="sides" aria-label="Sides pro herce do PDF" title="Sides pro herce do PDF – výběr postav nebo scén">Sides (PDF)</button>
+                </div>
                 <p class="muted">Pro jiné scenáristické programy: Final Draft (.fdx) s titulní stranou, synopsemi a zamčenými čísly scén, nebo Fountain (čistý text).</p>
                 <div class="export-row">
                   <button class="btn" data-action="exportFdx" aria-label="Export do Final Draftu (.fdx)">Final Draft (.fdx)</button>
@@ -218,6 +222,30 @@
         <div class="dlg-actions">
           <button type="button" class="btn" value="cancel" data-dialog-cancel>Zrušit</button>
           <button class="btn primary" value="print">Tisk / PDF</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-sides" class="sides-dialog">
+      <form id="form-sides" method="dialog">
+        <h2>Sides pro herce (PDF)</h2>
+        <p class="muted">Jen strany s vybranými scénami, s původními čísly stran; ostatní scény na nich budou přeškrtnuté. Postava vybere všechny scény, kde mluví nebo je s ní scéna propojená v Bibli; scény můžete přidat nebo ubrat i ručně.</p>
+        <div class="sides-cols">
+          <fieldset>
+            <legend>Postavy</legend>
+            <div class="sides-list" id="sides-chars"></div>
+          </fieldset>
+          <fieldset>
+            <legend>Scény</legend>
+            <div class="sides-list" id="sides-scenes"></div>
+          </fieldset>
+        </div>
+        <p class="sides-summary" id="sides-summary" aria-live="polite"></p>
+        <label class="check"><input type="checkbox" name="sceneNumbers" /> Čísla scén na obou okrajích</label>
+        <label class="check"><input type="checkbox" name="revisions" /> Barevný pruh a hvězdičky revizí</label>
+        <div class="dlg-actions">
+          <button type="button" class="btn" value="cancel" data-dialog-cancel title="Zrušit (Esc)">Zrušit</button>
+          <button class="btn primary" value="print" title="Tisk / PDF (Enter)">Tisk / PDF</button>
         </div>
       </form>
     </dialog>

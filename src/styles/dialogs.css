@@ -184,3 +184,35 @@ dialog.stats-dialog {
   }
 }
 
+
+/* Sides (#274, D-146): characters and scenes side by side, each list scrolling on its own */
+.sides-dialog {
+  width: min(760px, calc(100vw - 32px));
+}
+.sides-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: var(--sp-3);
+}
+.sides-cols fieldset {
+  min-width: 0;
+}
+.sides-list {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  max-height: min(40vh, 320px);
+  overflow: auto;
+}
+.sides-list .check {
+  overflow-wrap: anywhere;
+}
+.sides-summary {
+  margin: var(--sp-2) 0;
+  font-weight: 600;
+}
+@media (max-width: 640px) {
+  .sides-cols {
+    grid-template-columns: 1fr;
+  }
+}
