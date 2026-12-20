@@ -1,6 +1,8 @@
 // Outline export of the Beat Board (#252, D-141): acts, beats in story order, synopses (the card's text,
 // else its first scene's synopsis), the script page on which the beat begins, the text form. Pure logic.
-import { beatFacts, buildOutline, DEFAULT_OUTLINE, outlineText, readOutlinePrefs, synopsisChunks } from '../src/outline';
+import { beatFacts, buildOutline, DEFAULT_OUTLINE, outlineTags, outlineText, readOutlinePrefs, synopsisChunks } from '../src/outline';
+import { setEntity, setExtraLine, setRole, setValue } from '../src/beattags';
+import { removeLane } from '../src/story';
 import { getScenes } from '../src/scenes';
 import { paginate } from '../src/paginate';
 import { setCardTypes } from '../src/story';
@@ -63,10 +65,10 @@ eq('synopsis: an empty card takes its scene synopsis', get('b-first').synopsis, 
 eq('synopsis: an empty card takes the first of its scenes (in script order) that has one', get('b-multi').synopsis, 'Návrat domů');
 eq('the title is trimmed, the lane named', [get('b-act3').title, get('b-act3').lane], ['Konec', lane.name]);
 
-const withNotes = buildOutline(p, scenes, { notes: true, lanes: false });
+const withNotes = buildOutline(p, scenes, { notes: true, lanes: false, tags: true });
 eq('notes included on request, in story order', withNotes.acts[0].sequences[0].beats.map((b) => b.id), ['b-first', 'b-none', 'b-note']);
 eq('lanes left out on request', withNotes.acts[0].sequences[0].beats[0].lane, '');
-eq('defaults: lanes on, notes off', DEFAULT_OUTLINE, { notes: false, lanes: true });
+eq('defaults: lanes on, notes off, tags on (#259)', DEFAULT_OUTLINE, { notes: false, lanes: true, tags: true });
 
 eq('facts: page, scene, lane', beatFacts(get('b-first')), `str. 1 · sc. 1 · ${lane.name}`);
 eq('facts: no scene', beatFacts({ ...get('b-none'), lane: '' }), 'bez scény');
@@ -96,9 +98,45 @@ eq('empty script: 0 pages', eo.pageCount, 0);
 
 // The export never changes the project.
 const before = JSON.stringify(p);
-buildOutline(p, scenes, { notes: true, lanes: true });
+buildOutline(p, scenes, { notes: true, lanes: true, tags: true });
 outlineText(o);
 eq('building the outline leaves the project unchanged', JSON.stringify(p), before);
+
+// ---- #259: the tags of a card – one line under its facts, on by default, off on request
+{
+  const t = newProject([B('t1', 'scene', 'INT. BYT - DEN')]);
+  const tb = t.beatBoard;
+  const ent = (id: string, kind: 'character' | 'location', name: string) => ({ id, kind, name, description: '', category: '', aliases: [], images: [], updatedAt: 0 });
+  t.bible.entities.push(ent('petr', 'character', 'Petr'), ent('jana', 'character', ' Jana\nNová '), ent('byt', 'location', 'Byt'), ent('bez', 'location', ''));
+  const L = (i: number) => tb.lanes[i];
+  tb.beats.push({ id: 'all', title: 'Vše', text: 'Text', color: '', laneId: L(0).id, start: 1, length: 2, comments: [], sceneId: 't1' });
+  tb.beats.push({ id: 'val', title: 'Jen hodnota', text: '', color: '', laneId: L(0).id, start: 3, length: 2, comments: [] });
+  tb.beats.push({ id: 'none', title: 'Bez štítků', text: '', color: '', laneId: L(0).id, start: 5, length: 2, comments: [] });
+  setRole(tb, 'all', 'midpoint');
+  setValue(tb, 'all', '+-');
+  setExtraLine(tb, 'all', L(1).id, true);
+  setEntity(tb, 'all', 'petr', true);
+  setEntity(tb, 'all', 'jana', true);
+  setEntity(tb, 'all', 'byt', true);
+  setEntity(tb, 'all', 'bez', true);
+  setValue(tb, 'val', '-');
+  const ts = getScenes(t.blocks);
+  const beats = (oo: ReturnType<typeof buildOutline>) => Object.fromEntries(oo.acts.flatMap((a) => a.sequences.flatMap((s) => s.beats)).map((b) => [b.id, b.tags]));
+  const on = beats(buildOutline(t, ts));
+  eq('tags: role · value · further lines · characters · places (Bible order, names on one line)', on.all, `Střed · hodnota \u00b1 (smíšená) · další linky: ${L(1).name} · postavy: Petr, Jana Nová · místa: Byt, Bez názvu`);
+  eq('tags: only the parts there are; none = empty', [on.val, on.none], ['hodnota \u2212 (záporná)', '']);
+  eq('tags: off on request', Object.values(beats(buildOutline(t, ts, { notes: false, lanes: true, tags: false }))), ['', '', '']);
+  const tt = outlineText(buildOutline(t, ts));
+  eq('text: the tags line under the beat line, before the synopsis', tt.includes(`  • Vše (str. 1 · sc. 1 · ${L(0).name})\n    [Střed · hodnota \u00b1 (smíšená) · další linky: ${L(1).name} · postavy: Petr, Jana Nová · místa: Byt, Bez názvu]\n    Text\n`), true);
+  eq('text: no tags line for a card without tags', tt.includes('  • Bez štítků (bez scény · ' + L(0).name + ')\n\n'), true);
+  // A Bible entry deleted, a further line deleted with a move to the card's main line: neither shown.
+  t.bible.entities = t.bible.entities.filter((x) => x.id !== 'petr');
+  removeLane(tb, L(1).id, L(0).id);
+  eq('tags: a deleted Bible entry and a line merged into the main one are left out', outlineTags(tb, tb.beats[0], t.bible.entities), 'Střed · hodnota \u00b1 (smíšená) · postavy: Jana Nová · místa: Byt, Bez názvu');
+  const before2 = JSON.stringify(t);
+  buildOutline(t, ts);
+  eq('tags: building the outline leaves the project unchanged', JSON.stringify(t), before2);
+}
 
 // ---- synopsis pieces for the PDF (a piece never splits across pages)
 eq('chunks: paragraphs', synopsisChunks('Jedna.\n\nDvě.\n  \nTři.'), ['Jedna.', 'Dvě.', 'Tři.']);
@@ -138,11 +176,12 @@ eq('chunks: at most 15 lines a piece (a list of short lines)', synopsisChunks(Ar
 eq('chunks: never inside an emoji', synopsisChunks('😀'.repeat(10), 5).every((x) => !/[\ud800-\udbff]$/.test(x) && !/^[\udc00-\udfff]/.test(x)), true);
 
 // ---- the dialog's remembered choices (survive a restart)
-eq('prefs: nothing stored = defaults', readOutlinePrefs(null), { format: 'pdf', lanes: true, notes: false });
-eq('prefs: stored choices come back', readOutlinePrefs(JSON.stringify({ format: 'txt', lanes: false, notes: true })), { format: 'txt', lanes: false, notes: true });
-eq('prefs: malformed JSON = defaults', readOutlinePrefs('{oops'), { format: 'pdf', lanes: true, notes: false });
-eq('prefs: wrong types fall back per field', readOutlinePrefs(JSON.stringify({ format: 'docx', lanes: 'ano', notes: true })), { format: 'pdf', lanes: true, notes: true });
-eq('prefs: not an object = defaults', [readOutlinePrefs('null'), readOutlinePrefs('7')], [{ format: 'pdf', lanes: true, notes: false }, { format: 'pdf', lanes: true, notes: false }]);
+eq('prefs: nothing stored = defaults', readOutlinePrefs(null), { format: 'pdf', lanes: true, notes: false, tags: true });
+eq('prefs: stored choices come back', readOutlinePrefs(JSON.stringify({ format: 'txt', lanes: false, notes: true, tags: false })), { format: 'txt', lanes: false, notes: true, tags: false });
+eq('prefs: remembered before #259 (no tags) = tags on', readOutlinePrefs(JSON.stringify({ format: 'txt', lanes: false, notes: true })), { format: 'txt', lanes: false, notes: true, tags: true });
+eq('prefs: malformed JSON = defaults', readOutlinePrefs('{oops'), { format: 'pdf', lanes: true, notes: false, tags: true });
+eq('prefs: wrong types fall back per field', readOutlinePrefs(JSON.stringify({ format: 'docx', lanes: 'ano', notes: true, tags: 1 })), { format: 'pdf', lanes: true, notes: true, tags: true });
+eq('prefs: not an object = defaults', [readOutlinePrefs('null'), readOutlinePrefs('7')], [{ format: 'pdf', lanes: true, notes: false, tags: true }, { format: 'pdf', lanes: true, notes: false, tags: true }]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

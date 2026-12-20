@@ -2595,6 +2595,7 @@ function cmdOutline(format?: 'pdf' | 'txt') {
   (el('format') as RadioNodeList).value = format ?? o.format;
   (el('lanes') as HTMLInputElement).checked = o.lanes;
   (el('notes') as HTMLInputElement).checked = o.notes;
+  (el('tags') as HTMLInputElement).checked = o.tags;
   dlg.showModal();
 }
 
@@ -2607,6 +2608,7 @@ $<HTMLFormElement>('#form-outline').addEventListener('submit', (e) => {
     format: (el('format') as RadioNodeList).value === 'txt' ? 'txt' : 'pdf',
     lanes: (el('lanes') as HTMLInputElement).checked,
     notes: (el('notes') as HTMLInputElement).checked,
+    tags: (el('tags') as HTMLInputElement).checked,
   };
   try {
     localStorage.setItem(OUTLINE_KEY, JSON.stringify(prefs));

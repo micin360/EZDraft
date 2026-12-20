@@ -217,7 +217,7 @@
     <dialog id="dlg-outline">
       <form id="form-outline" method="dialog">
         <h2>Export osnovy</h2>
-        <p class="muted">Akty, sekvence, názvy beatů, synopse a strana scénáře, na které beat začíná.</p>
+        <p class="muted">Akty, sekvence, názvy beatů, synopse a strana scénáře, na které beat začíná; volitelně štítky kartiček.</p>
         <fieldset>
           <legend>Formát</legend>
           <label class="check"><input type="radio" name="format" value="pdf" /> PDF (systémový tisk → Uložit jako PDF)</label>
@@ -227,6 +227,7 @@
           <legend>Obsah</legend>
           <label class="check"><input type="checkbox" name="lanes" /> Uvádět dějovou linku beatu</label>
           <label class="check"><input type="checkbox" name="notes" /> Zahrnout kartičky typu Poznámka</label>
+          <label class="check"><input type="checkbox" name="tags" /> Štítky (role, hodnota, linky, postavy a místa)</label>
         </fieldset>
         <div class="dlg-actions">
           <button type="button" class="btn" value="cancel" data-dialog-cancel>Zrušit</button>

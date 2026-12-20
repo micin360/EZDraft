@@ -24,13 +24,13 @@ const eq = (name: string, a: unknown, b: unknown) => {
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
 
-const beat = (id: string, page: number | null, synopsis = '') => ({ id, title: id, synopsis, page, scene: page ? '1' : '', lane: 'A-linka' });
+const beat = (id: string, page: number | null, synopsis = '', tags = '') => ({ id, title: id, synopsis, page, scene: page ? '1' : '', lane: 'A-linka', tags });
 const o: Outline = {
   title: 'Ruiny',
   beatCount: 4,
   pageCount: 12,
   acts: [
-    { name: 'Akt 1', start: 0, end: 25, sequences: [{ name: null, beats: [beat('Úvod', 1, 'Krátce.'), beat('Bez scény', null)] }] },
+    { name: 'Akt 1', start: 0, end: 25, sequences: [{ name: null, beats: [beat('Úvod', 1, 'Krátce.', 'Střed · hodnota + (kladná)'), beat('Bez scény', null)] }] },
     { name: 'Akt 2', start: 25, end: 75, sequences: [{ name: 'Útěk', beats: [beat('Honička', 5, `${'slovo '.repeat(400)}\n\nDruhý odstavec.`)] }] },
     { name: 'Akt 3', start: 75, end: 100, sequences: [] },
   ],
@@ -42,6 +42,8 @@ eq('header: project, kind and facts', [text(doc.first.querySelector('.sr-project
 eq('continuation header names the outline', text(doc.cont()), 'RuinyOsnova – pokračování');
 eq('an act heading is kept with its first beat (one block)', [text(blocks[0].querySelector('.ol-act')), text(blocks[0].querySelector('.ol-beat .ol-title'))], ['Akt 1 · 0–25 min', 'Úvod']);
 eq('a beat: title, page, scene and lane, synopsis', [text(blocks[0].querySelector('.ol-page')), text(blocks[0].querySelector('.ol-meta')), text(blocks[0].querySelector('.ol-syn'))], ['str. 1', 'scéna 1 · A-linka', 'Krátce.']);
+eq('#259: the tags line under the facts, before the synopsis', [text(blocks[0].querySelector('.ol-tags')), blocks[0].querySelector('.ol-meta')!.nextElementSibling!.className], ['Střed · hodnota + (kladná)', 'ol-tags']);
+eq('#259: no tags line for a card without tags', blocks[1].querySelector('.ol-tags'), null);
 eq('a beat without a scene: no page', [text(blocks[1].querySelector('.ol-page')), text(blocks[1].querySelector('.ol-meta'))], ['—', 'bez scény · A-linka']);
 const act2 = blocks[2];
 eq('act + sequence heading + first beat stay together', [text(act2.querySelector('.ol-act')), text(act2.querySelector('.ol-seq')), text(act2.querySelector('.ol-in .ol-title'))], ['Akt 2 · 25–75 min', 'Útěk', 'Honička']);
@@ -90,7 +92,8 @@ eq('File → Export: PDF with Ctrl+P on the Beat Board, and text', [/label: 'PDF
 eq('Ctrl+P on the Beat Board opens the outline', /else if \(t === 'outline'\) cmdOutline\('pdf'\)/.test(main), true);
 eq('the Beat Board wires the button', /exportOutline: \(\) => cmdOutline\(\)/.test(main), true);
 eq('Export workspace: both buttons', [/data-action="outlinePdf"/.test(html), /data-action="outlineText"/.test(html), /outlinePdf: \(\) => cmdOutline\('pdf'\)/.test(main), /outlineText: \(\) => cmdOutline\('txt'\)/.test(main)], [true, true, true, true]);
-eq('the dialog: format and content choices, remembered on the device', [/id="dlg-outline"/.test(html), ...['format', 'lanes', 'notes'].map((n) => new RegExp(`id="form-outline"[\\s\\S]*name="${n}"[\\s\\S]*</form>`).test(html)), /localStorage\.setItem\(OUTLINE_KEY/.test(main)], [true, true, true, true, true]);
+eq('the dialog: format and content choices, remembered on the device', [/id="dlg-outline"/.test(html), ...['format', 'lanes', 'notes', 'tags'].map((n) => new RegExp(`id="form-outline"[\\s\\S]*name="${n}"[\\s\\S]*</form>`).test(html)), /localStorage\.setItem\(OUTLINE_KEY/.test(main)], [true, true, true, true, true, true]);
+eq('#259: the tags choice is read and remembered like the others', [/\(el\('tags'\) as HTMLInputElement\)\.checked = o\.tags/.test(main), /tags: \(el\('tags'\) as HTMLInputElement\)\.checked/.test(main), /name="tags" \/> Štítky \(role, hodnota, linky, postavy a místa\)/.test(html)], [true, true, true]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

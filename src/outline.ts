@@ -6,11 +6,15 @@
  * Sequences (named sections of an act, D-142, sequences.ts) give headings inside their act, with their
  * cards under them; cards outside any sequence sit directly under the act. Nothing in the project is ever
  * changed here.
+ *
+ * The tags of a card (#256, D-143) – role, story value, further lines, Bible characters and places – are a
+ * line under its facts when „Štítky“ is on (#259, on by default).
  */
-import type { Beat, Block, Project } from './types';
+import type { Beat, BeatBoardData, BibleEntity, Block, Project } from './types';
 import { laneOf } from './types';
 import { beatsByAct, cardTypeOf, fmtMin } from './story';
 import { scenesOfBeat } from './beatscenes';
+import { cardEntities, extraLines, roleLabel, tagsOf, valueLabel } from './beattags';
 import { groupBySequence, seqRanges } from './sequences';
 import { paginate } from './paginate';
 import type { SceneInfo } from './scenes';
@@ -21,16 +25,18 @@ export interface OutlineOptions {
   notes: boolean;
   /** Show the beat's story line. */
   lanes: boolean;
+  /** Show the card's tags (role, value, further lines, characters and places; #259). */
+  tags: boolean;
 }
 
-export const DEFAULT_OUTLINE: OutlineOptions = { notes: false, lanes: true };
+export const DEFAULT_OUTLINE: OutlineOptions = { notes: false, lanes: true, tags: true };
 
 /** The export dialog's choices, remembered on the device (localStorage). */
 export type OutlinePrefs = OutlineOptions & { format: 'pdf' | 'txt' };
 
 /** Reads the remembered choices; anything missing or malformed falls back to the defaults. */
 export function readOutlinePrefs(raw: string | null): OutlinePrefs {
-  const d: OutlinePrefs = { format: 'pdf', lanes: DEFAULT_OUTLINE.lanes, notes: DEFAULT_OUTLINE.notes };
+  const d: OutlinePrefs = { format: 'pdf', lanes: DEFAULT_OUTLINE.lanes, notes: DEFAULT_OUTLINE.notes, tags: DEFAULT_OUTLINE.tags };
   let v: unknown;
   try {
     v = JSON.parse(raw ?? '{}');
@@ -43,6 +49,8 @@ export function readOutlinePrefs(raw: string | null): OutlinePrefs {
     format: o.format === 'txt' ? 'txt' : 'pdf',
     lanes: typeof o.lanes === 'boolean' ? o.lanes : d.lanes,
     notes: typeof o.notes === 'boolean' ? o.notes : d.notes,
+    // Remembered before #259: missing = on (the default).
+    tags: typeof o.tags === 'boolean' ? o.tags : d.tags,
   };
 }
 
@@ -56,6 +64,8 @@ export interface OutlineBeat {
   /** Label of that scene („12“, „12A“); '' = no scene. */
   scene: string;
   lane: string;
+  /** „Střed · hodnota ± (smíšená) · další linky: B-linka · postavy: Petr · místa: Byt“; '' = none or off. */
+  tags: string;
 }
 
 export interface OutlineSequence {
@@ -91,6 +101,19 @@ const clean = (s: string) => s.replace(/\r\n?/g, '\n').trim();
 /** A title on one line (a Fountain title page may have several). */
 const oneLine = (s: string) => clean(s).replace(/\s*\n\s*/g, ' ');
 
+/** The tags of a card as one line for the outline (only the parts there are; names on one line). */
+export function outlineTags(b: BeatBoardData, beat: Beat, entities: readonly BibleEntity[]): string {
+  const t = tagsOf(b, beat.id);
+  if (!t) return '';
+  const name = (s: string, none: string) => oneLine(s) || none;
+  const ents = cardEntities(b, beat, entities);
+  const list = (kind: BibleEntity['kind']) => ents.filter((x) => x.kind === kind).map((x) => name(x.name, 'Bez názvu')).join(', ');
+  const lines = extraLines(b, beat).map((l) => name(l.name, 'Linka')).join(', ');
+  const chars = list('character');
+  const places = list('location');
+  return [roleLabel(t.r), valueLabel(t.v), lines && `další linky: ${lines}`, chars && `postavy: ${chars}`, places && `místa: ${places}`].filter(Boolean).join(' · ');
+}
+
 /** The outline of a project (pure). `scenes` must come from the same `blocks`. */
 export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: OutlineOptions = DEFAULT_OUTLINE): Outline {
   const board = p.beatBoard;
@@ -123,6 +146,7 @@ export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: Out
       page: first ? (pag.blockPage[first.start] ?? null) : null,
       scene: first?.label ?? '',
       lane: opts.lanes ? (laneOf(board.lanes, beat.laneId)?.name ?? '') : '',
+      tags: opts.tags ? outlineTags(board, beat, p.bible.entities) : '',
     };
   };
 
@@ -159,6 +183,7 @@ export function outlineText(o: Outline): string {
       const pad = s.name !== null ? '    ' : '  ';
       for (const b of s.beats) {
         out.push(`${pad}• ${b.title || 'Bez názvu'} (${beatFacts(b)})`);
+        if (b.tags) out.push(`${pad}  [${b.tags}]`);
         if (b.synopsis) out.push(indent(b.synopsis, `${pad}  `));
         out.push('');
       }
@@ -211,6 +236,7 @@ function beatEls(b: OutlineBeat, cls: string): HTMLElement[] {
   el.append(row);
   const meta = [b.scene ? `scéna ${b.scene}` : 'bez scény', b.lane].filter(Boolean).join(' · ');
   el.append(h('div', 'ol-meta', meta));
+  if (b.tags) el.append(h('div', 'ol-tags', b.tags));
   const [syn, ...more] = [...(titleRest.length ? [`…${titleRest.join(' ')}`] : []), ...synopsisChunks(b.synopsis)];
   if (syn) el.append(h('div', 'ol-syn', syn));
   return [el, ...more.map((t) => {
