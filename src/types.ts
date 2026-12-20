@@ -136,7 +136,8 @@ export interface Beat {
   comments: Comment[];
 }
 
-export type BeatBoardMode = 'timeline' | 'acts' | 'canvas';
+/** `treatment` (#268): the acts, sequences and synopses as prose (read only); older versions read it as the timeline. */
+export type BeatBoardMode = 'timeline' | 'acts' | 'canvas' | 'treatment';
 
 /**
  * Card type of a beat (Scéna / Poznámka / Dějový zlom), shown in every view as an icon and a shape;
@@ -891,7 +892,7 @@ export function normalizeBoard(raw: unknown): BeatBoardData {
       return beat;
     });
   const v = (isObj(b.view) ? b.view : {}) as Partial<BeatBoardData['view']>;
-  const view: BeatBoardData['view'] = { mode: v.mode === 'acts' || v.mode === 'canvas' ? v.mode : 'timeline', zoom: Math.max(0, num(v.zoom, 0)) };
+  const view: BeatBoardData['view'] = { mode: v.mode === 'acts' || v.mode === 'canvas' || v.mode === 'treatment' ? v.mode : 'timeline', zoom: Math.max(0, num(v.zoom, 0)) };
   const cv = normalizeCanvasView(v.canvas);
   if (cv) view.canvas = cv;
   return { acts, lanes, beats, canvas: normalizeCanvas(b.canvas, beats, acts), view };

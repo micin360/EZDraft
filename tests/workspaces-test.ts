@@ -74,8 +74,11 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
     'scenePanelEditor', 'scenePanelBoard', 'scenePanelBeats', 'scenePanelBeats', null, null, null, null,
   ]);
   eq('every pane is named once', new Set(panesFor('editor').map((p) => p.pane)).size, WORKSPACES.length);
-  eq('Ctrl+P: the schedule, the budget and the Beat Board (D-141) their own PDF, the rest the script', LAYOUTS.map(printTarget), [
+  eq('Ctrl+P: the schedule, the budget and the Beat Board (D-141) their own PDF, the rest the script', LAYOUTS.map((l) => printTarget(l)), [
     'script', 'script', 'outline', 'script', 'script', 'schedule', 'budget', 'script',
+  ]);
+  eq('#268: in the Beat Board\'s Treatment view Ctrl+P prints the treatment (only there)', LAYOUTS.map((l) => printTarget(l, true)), [
+    'script', 'script', 'treatment', 'script', 'script', 'schedule', 'budget', 'script',
   ]);
   const k = (code: string, m: Partial<KeyLike> = {}): KeyLike => ({ code, altKey: false, ctrlKey: true, metaKey: false, shiftKey: false, ...m });
   // Ctrl+Z / Y no view took (#195): the toolbar's ↶ / ↷; never in a field, the hub, a dialog / menu, with Alt / AltGr.
@@ -395,7 +398,7 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   eq('the panel button and Ctrl+\ toggle the remembered scene panel', /sidebar: \(\) => toggleScenePanel\(\)/.test(main) && /Backslash: \(\) => toggleScenePanel\(\)/.test(main) && !/classList\.toggle\('sidebar-hidden'\)\s*,/.test(main), true);
   eq('showView applies the remembered scene panel', /applyScenePanel\(layout\)/.test(show), true);
   eq('Ctrl+E switches like the switcher', /KeyE: \(\) => void switchWorkspace\(/.test(main), true);
-  eq('Ctrl+P prints what is on screen (D-087)', /KeyP: cmdPrint\b/.test(main) === false && /printTarget\(layoutOf\(state\.view, state\.split\)\)/.test(main), true);
+  eq('Ctrl+P prints what is on screen (D-087)', /KeyP: cmdPrint\b/.test(main) === false && /printTarget\(layoutOf\(state\.view, state\.split\), state\.project\.beatBoard\.view\.mode === 'treatment'\)/.test(main) && /const t = printHere\(\);/.test(main), true);
   eq('Ctrl+P runs the workspace print outside the hub and dialogs', /if \(!c\.hubOpen && !c\.modalOpen\) cmdPrintHere\(\);/.test(main), true);
   eq('a narrow window keeps the scene panel closed', /toggle\('sidebar-hidden', scenePanelNarrow \|\| getSetting\(key\) === 'closed'\)/.test(main), true);
   eq('zoom keys ask the registry first', /zoomKeyStep\(e, layoutOf\(state\.view, state\.split\)\)/.test(main) && !/Equal: \(\) => stepZoom/.test(main), true);

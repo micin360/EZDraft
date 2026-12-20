@@ -117,8 +117,13 @@
                 </div>
                 <p class="muted">Osnova Beat Boardu: akty, sekvence, názvy beatů, synopse a strana scénáře, na které beat začíná.</p>
                 <div class="export-row">
-                  <button class="btn" data-action="outlinePdf" aria-label="Osnova Beat Boardu do PDF" title="Osnova Beat Boardu do PDF (na Beat Boardu Ctrl+P)">Osnova (PDF)</button>
+                  <button class="btn" data-action="outlinePdf" aria-label="Osnova Beat Boardu do PDF" title="Osnova Beat Boardu do PDF (na Beat Boardu Ctrl+P; v pohledu Treatment tiskne Ctrl+P treatment)">Osnova (PDF)</button>
                   <button class="btn" data-action="outlineText" aria-label="Osnova Beat Boardu jako text (.txt)">Osnova (.txt)</button>
+                </div>
+                <p class="muted">Treatment a bible příběhu: beaty jako souvislá próza, postavy, místa a dějové linky s barvami.</p>
+                <div class="export-row">
+                  <button class="btn" data-action="treatmentPdf" aria-label="Treatment a bible příběhu do PDF" title="Treatment a bible příběhu do PDF (v pohledu Treatment na Beat Boardu Ctrl+P)">Treatment (PDF)</button>
+                  <button class="btn" data-action="treatmentText" aria-label="Treatment a bible příběhu jako text (.txt)">Treatment (.txt)</button>
                 </div>
               </div>
             </div>
@@ -228,6 +233,30 @@
           <label class="check"><input type="checkbox" name="lanes" /> Uvádět dějovou linku beatu</label>
           <label class="check"><input type="checkbox" name="notes" /> Zahrnout kartičky typu Poznámka</label>
           <label class="check"><input type="checkbox" name="tags" /> Štítky (role, hodnota, linky, postavy a místa)</label>
+        </fieldset>
+        <div class="dlg-actions">
+          <button type="button" class="btn" value="cancel" data-dialog-cancel>Zrušit</button>
+          <button class="btn primary" value="export">Exportovat</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="dlg-treatment">
+      <form id="form-treatment" method="dialog">
+        <h2>Export treatmentu a bible příběhu</h2>
+        <p class="muted">Akty, sekvence a beaty jako souvislá próza; k tomu postavy a místa z Bible a dějové linky. Kartičky typu Poznámka se nevypisují.</p>
+        <fieldset>
+          <legend>Formát</legend>
+          <label class="check"><input type="radio" name="format" value="pdf" /> PDF (systémový tisk → Uložit jako PDF)</label>
+          <label class="check"><input type="radio" name="format" value="txt" /> Prostý text (.txt)</label>
+        </fieldset>
+        <fieldset>
+          <legend>Obsah</legend>
+          <label class="check"><input type="checkbox" name="beats" /> Beaty (treatment – akty, sekvence, synopse)</label>
+          <label class="check"><input type="checkbox" name="characters" /> Postavy (jméno, kategorie, popis, beaty)</label>
+          <label class="check"><input type="checkbox" name="places" /> Místa (název, kategorie, popis, beaty)</label>
+          <label class="check"><input type="checkbox" name="lines" /> Dějové linky (s jejich beaty)</label>
+          <label class="check"><input type="checkbox" name="colors" /> Barvy dějových linek (PDF: pruh u beatu a vzorek u linky; text: kód barvy)</label>
         </fieldset>
         <div class="dlg-actions">
           <button type="button" class="btn" value="cancel" data-dialog-cancel>Zrušit</button>

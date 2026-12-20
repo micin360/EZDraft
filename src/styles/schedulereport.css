@@ -333,3 +333,85 @@
   color: #555;
   font-style: italic;
 }
+
+/* ------------------------------------------------------------------ Treatment and story bible (print / PDF, #268) */
+.tr-block + .tr-block,
+.tr-block + .tr-beat,
+.tr-block + .tr-ent,
+.tr-block + .tr-line,
+.tr-beat + .tr-block,
+.tr-ent + .tr-block,
+.tr-line + .tr-block,
+.tr-desc + .tr-block,
+.tr-none + .tr-block,
+.sr-empty + .tr-block {
+  margin-top: 4mm;
+}
+.tr-block .tr-act {
+  margin: 0 0 2.5mm;
+  padding-bottom: 1mm;
+  border-bottom: 0.75pt solid #111;
+  font-size: 11pt;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.tr-block .tr-seq {
+  margin: 0 0 2mm;
+  font-size: 10pt;
+  font-style: italic;
+}
+.tr-act + .tr-seq {
+  margin-top: 0;
+}
+.sr-body .tr-beat {
+  margin: 0 0 2.2mm;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sr-body .tr-strip {
+  padding-left: 2.5mm;
+  border-left: 2.5pt solid transparent;
+}
+.sr-body .tr-beat.tr-cont {
+  margin-top: -1.5mm;
+}
+.tr-ent,
+.tr-line {
+  margin-bottom: 2.5mm;
+}
+.tr-ent-name {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.tr-ent-cat {
+  font-weight: 400;
+  color: #555;
+}
+.tr-ent-beats {
+  font-size: 8pt;
+  font-style: italic;
+  color: #444;
+  overflow-wrap: anywhere;
+}
+.tr-desc {
+  margin-top: 0.6mm;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tr-desc.tr-cont {
+  margin: 0 0 2.5mm;
+}
+.tr-swatch {
+  display: inline-block;
+  width: 3mm;
+  height: 3mm;
+  margin-right: 1.5mm;
+  border: 0.5pt solid #111;
+  border-radius: 0.5mm;
+  vertical-align: -0.3mm;
+}
+.tr-none {
+  color: #555;
+  font-style: italic;
+}

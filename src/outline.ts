@@ -114,6 +114,20 @@ export function outlineTags(b: BeatBoardData, beat: Beat, entities: readonly Bib
   return [roleLabel(t.r), valueLabel(t.v), lines && `další linky: ${lines}`, chars && `postavy: ${chars}`, places && `místa: ${places}`].filter(Boolean).join(' · ');
 }
 
+/**
+ * The synopsis of a card: its text; an empty card the synopsis of its first scene (in script order) that has
+ * one (D-141). Also the treatment's prose (#268).
+ */
+export function beatSynopsis(board: BeatBoardData, beat: Beat, blocks: readonly Block[], sceneById: ReadonlyMap<string, SceneInfo>): string {
+  const own = clean(beat.text);
+  if (own) return own;
+  for (const s of [...scenesOfBeat(board, beat)].map((id) => sceneById.get(id)).filter((x): x is SceneInfo => !!x).sort((a, b) => a.start - b.start)) {
+    const fromScene = clean(blocks[s.start]?.synopsis ?? '');
+    if (fromScene) return fromScene;
+  }
+  return '';
+}
+
 /** The outline of a project (pure). `scenes` must come from the same `blocks`. */
 export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: OutlineOptions = DEFAULT_OUTLINE): Outline {
   const board = p.beatBoard;
@@ -130,15 +144,7 @@ export function buildOutline(p: Project, scenes: readonly SceneInfo[], opts: Out
       const s = sceneById.get(id);
       if (s && (!first || s.start < first.start)) first = s;
     }
-    const own = clean(beat.text);
-    // An empty card: the synopsis of its first scene in the script that has one.
-    let fromScene = '';
-    if (!own)
-      for (const s of [...scenesOfBeat(board, beat)].map((id) => sceneById.get(id)).filter((x): x is SceneInfo => !!x).sort((a, b) => a.start - b.start)) {
-        fromScene = clean(blocks[s.start]?.synopsis ?? '');
-        if (fromScene) break;
-      }
-    const synopsis = own || fromScene;
+    const synopsis = beatSynopsis(board, beat, blocks, sceneById);
     return {
       id: beat.id,
       title: oneLine(beat.title),

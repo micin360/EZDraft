@@ -73,11 +73,12 @@ export function panesFor(l: Layout): { pane: string; visible: boolean }[] {
 
 /**
  * What Ctrl+P prints (D-087): the Natáčení and the Rozpočet their own PDF, the Beat Board its outline
- * (D-141; with the script beside it the script), everywhere else the script.
+ * (D-141; with the script beside it the script) – in its Treatment view the treatment (#268) –, everywhere
+ * else the script.
  */
-export type PrintTarget = 'script' | 'schedule' | 'budget' | 'outline';
-export function printTarget(l: Layout): PrintTarget {
-  return l === 'schedule' ? 'schedule' : l === 'budget' ? 'budget' : l === 'beats' ? 'outline' : 'script';
+export type PrintTarget = 'script' | 'schedule' | 'budget' | 'outline' | 'treatment';
+export function printTarget(l: Layout, treatment = false): PrintTarget {
+  return l === 'schedule' ? 'schedule' : l === 'budget' ? 'budget' : l === 'beats' ? (treatment ? 'treatment' : 'outline') : 'script';
 }
 
 /** Whether the scene panel (bottom timeline) belongs to the layout (D-081: Editor, Board, Beat Board). */

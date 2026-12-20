@@ -88,7 +88,7 @@ eq('Beat Board without the event: no button', [...without.host.querySelectorAll(
 // Where the app offers it.
 const main = readProjectFile('src/main.ts');
 const html = readProjectFile('index.html');
-eq('File → Export: PDF with Ctrl+P on the Beat Board, and text', [/label: 'PDF osnovy Beat Boardu…', hint: printTarget\(layoutOf\(state\.view, state\.split\)\) === 'outline' \? 'Ctrl\+P'/.test(main), /label: 'Osnova Beat Boardu \(\.txt\)…', action: \(\) => cmdOutline\('txt'\)/.test(main)], [true, true]);
+eq('File → Export: PDF with Ctrl+P on the Beat Board, and text', [/label: 'PDF osnovy Beat Boardu…', hint: printHere\(\) === 'outline' \? 'Ctrl\+P'/.test(main), /label: 'Osnova Beat Boardu \(\.txt\)…', action: \(\) => cmdOutline\('txt'\)/.test(main)], [true, true]);
 eq('Ctrl+P on the Beat Board opens the outline', /else if \(t === 'outline'\) cmdOutline\('pdf'\)/.test(main), true);
 eq('the Beat Board wires the button', /exportOutline: \(\) => cmdOutline\(\)/.test(main), true);
 eq('Export workspace: both buttons', [/data-action="outlinePdf"/.test(html), /data-action="outlineText"/.test(html), /outlinePdf: \(\) => cmdOutline\('pdf'\)/.test(main), /outlineText: \(\) => cmdOutline\('txt'\)/.test(main)], [true, true, true, true]);
