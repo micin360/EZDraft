@@ -241,7 +241,8 @@ const LAYOUTS: Layout[] = ['editor', 'board', 'beats', 'beats+script', 'bible', 
   for (const t of TOOLS) {
     const row = table[t.id];
     if (row) eq(`tool "${t.id}" per layout`, LAYOUTS.map((l) => code(t.id, l)).join(' '), row.trim());
-    else eq(`tool "${t.id}" (no row yet): shown in some layout`, LAYOUTS.some((l) => toolState(t.id, l).visible), true);
+    // Every layout – also a workspace added after the table was written (D-138).
+    else eq(`tool "${t.id}" (no row yet): shown in some layout`, [...LAYOUTS, ...WORKSPACES.map((w) => w.id)].some((l) => toolState(t.id, l).visible), true);
   }
   eq('global bar always visible', LAYOUTS.every((l) => barVisible('global', l)), true);
   eq('context bar where it has a tool (the views draw theirs into it – D-088)', LAYOUTS.filter((l) => barVisible('context', l)), ['editor', 'beats', 'beats+script', 'bible', 'schedule', 'budget']);

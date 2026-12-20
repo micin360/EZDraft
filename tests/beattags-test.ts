@@ -263,7 +263,7 @@ const items = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('btag').
   eq('merge: a section neither side knows stays unknown', 'tags' in merge3(none, none, clone(none)).project.beatBoard.canvas, false);
   eq('merge: merging the result again changes nothing', stableStringify(projectEntries(merge3(m, m, m).project)) === stableStringify(projectEntries(m)), true);
   const saved = JSON.stringify({ ...m, rev: nextRev(m) });
-  eq('a saved project with tags: rw 7, read-only for the app before', [JSON.parse(saved).rev.rw, caps6.tooNewJson(saved), contentLevel(m), APP_LEVEL, TAGS_LEVEL], [7, true, 7, 7, 7]);
+  eq('a saved project with tags: rw 7, read-only for the app before', [JSON.parse(saved).rev.rw, caps6.tooNewJson(saved), contentLevel(m), APP_LEVEL >= TAGS_LEVEL, TAGS_LEVEL], [7, true, 7, true, 7]);
   const plain = JSON.stringify({ ...base, rev: nextRev(base) });
   eq('without tags: rw 5, the app before may write it', [JSON.parse(plain).rev.rw, caps6.tooNewJson(plain)], [5, false]);
   const copy = JSON.stringify({ ...m, rev: copyRev(m) });

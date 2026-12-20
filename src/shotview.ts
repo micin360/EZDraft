@@ -101,6 +101,14 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
   return b;
 }
 
+/** An <option> (built, not `new Option`: works in every DOM). */
+function opt(text: string, value = text): HTMLOptionElement {
+  const o = document.createElement('option');
+  o.textContent = text;
+  o.value = value;
+  return o;
+}
+
 const count = (n: number) => `${n} ${n === 1 ? 'záběr' : n >= 2 && n <= 4 ? 'záběry' : 'záběrů'}`;
 /** The scene key of the group of shots without a scene. */
 const ORPHANS = '\u0000orphans';
@@ -128,7 +136,8 @@ export class ShotView {
     });
     root.addEventListener('focusout', () =>
       setTimeout(() => {
-        if (!this.root.contains(document.activeElement)) {
+        const a = document.activeElement;
+        if (!a || !this.root.contains(a) || !a.matches('input, textarea, select')) {
           this.history.seal();
           if (this.pending) this.render();
         }
@@ -155,7 +164,9 @@ export class ShotView {
   /** Data changed elsewhere (the script, sync). Typing in a field is never interrupted. */
   refresh() {
     if (!this.visible) return;
-    if (this.root.contains(document.activeElement)) {
+    const a = document.activeElement;
+    // Only typing is never interrupted (a field); a focused button is drawn again with the rest.
+    if (a && this.root.contains(a) && a.matches('input, textarea, select')) {
       this.pending = true;
       this.paintNumbers();
       return;
@@ -342,6 +353,9 @@ export class ShotView {
     const nums = shotNumbers(shots, scenes);
     const cur = this.current();
     const scroll = this.root.querySelector('.shots-main')?.scrollTop ?? 0;
+    // The focus comes back to the same control after the view is drawn again (a scene, a shot's button).
+    const f = document.activeElement instanceof HTMLElement && (this.root.contains(document.activeElement) || this.bar?.contains(document.activeElement)) ? document.activeElement : null;
+    const back = f ? { scene: f.dataset.scene, shot: f.closest<HTMLElement>('[data-shot]')?.dataset.shot, cls: f.classList[0] ?? '', label: f.getAttribute('aria-label') } : null;
 
     // Bar
     const tools = h('div', 'shots-tools');
@@ -381,7 +395,7 @@ export class ShotView {
       if (key === cur) b.setAttribute('aria-current', 'true');
       if (g.scene) b.append(h('span', 'shots-scene-num', g.scene.label), h('span', 'shots-scene-head', g.scene.heading || 'Bez záhlaví'));
       else b.append(h('span', 'shots-scene-num', '—'), h('span', 'shots-scene-head', 'Záběry bez scény'));
-      if (g.shots.length) b.append(h('span', 'badge', String(g.shots.length)));
+      if (g.shots.length) b.append(h('span', 'shots-count', String(g.shots.length)));
       b.setAttribute('aria-label', `${g.scene ? `Scéna ${g.scene.label}: ${g.scene.heading || 'bez záhlaví'}` : 'Záběry bez scény'} – ${count(g.shots.length)}`);
       b.addEventListener('click', () => {
         this.selected = key;
@@ -425,6 +439,14 @@ export class ShotView {
     } else this.root.replaceChildren(tools, layout);
     this.root.classList.toggle('read-only', ro);
     main.scrollTop = scroll;
+    if (back && !(document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement))) {
+      const esc = (x: string) => CSS.escape(x);
+      const el =
+        (back.scene !== undefined ? this.root.querySelector<HTMLElement>(`.shots-scene[data-scene="${esc(back.scene)}"]`) : null) ??
+        (back.shot && back.label ? this.root.querySelector<HTMLElement>(`[data-shot="${esc(back.shot)}"] [aria-label="${esc(back.label)}"]`) : null) ??
+        (back.label ? (this.bar ?? this.root).querySelector<HTMLElement>(`[aria-label="${esc(back.label)}"]`) : null);
+      el?.focus();
+    }
   }
 
   /** Numbers only (while a field has the focus – the rows stay). */
@@ -439,7 +461,7 @@ export class ShotView {
   private datalist(): HTMLDataListElement {
     const dl = h('datalist');
     dl.id = this.datalistId;
-    for (const m of MOVE_SUGGESTIONS) dl.append(new Option(m));
+    for (const m of MOVE_SUGGESTIONS) dl.append(opt(m));
     return dl;
   }
 
@@ -457,13 +479,15 @@ export class ShotView {
     const select = (field: 'size' | 'angle', list: readonly { id: string; label: string; hint?: string }[], label: string) => {
       const sel = h('select', 'bible-input shot-sel');
       sel.dataset.field = field;
-      sel.append(new Option('—', ''));
+      sel.append(opt('—', ''));
       for (const x of list) {
-        const o = new Option(field === 'size' ? `${x.label} – ${x.hint}` : x.label, x.id);
+        // „WS – Celek“: the English term is in the tooltip of the option.
+        const o = opt(field === 'size' ? `${x.label} – ${(x.hint ?? '').replace(/\s*\(.*\)$/, '')}` : x.label, x.id);
+        if (x.hint) o.title = x.hint;
         sel.append(o);
       }
       // A key of a newer version: kept and shown, never changed by just looking.
-      if (s[field] && !list.some((x) => x.id === s[field])) sel.append(new Option(field === 'size' ? 'Jiná' : 'Jiný', s[field]));
+      if (s[field] && !list.some((x) => x.id === s[field])) sel.append(opt(field === 'size' ? 'Jiná' : 'Jiný', s[field]));
       sel.value = s[field];
       sel.disabled = ro;
       sel.setAttribute('aria-label', `${label} záběru ${num}`);
@@ -520,7 +544,7 @@ export class ShotView {
         box.append(change, x);
       }
     } else if (!ro) {
-      const addImg = btn('shot-img-add', big ? '+ Obrázek' : '+', `Přidat obrázek záběru ${num} (zmenší se na 900 px)`);
+      const addImg = btn('shot-img-add', '+ Obrázek', `Přidat obrázek záběru ${num} (zmenší se na 900 px)`);
       addImg.addEventListener('click', () => this.setImage(s.id));
       box.append(addImg);
     } else box.classList.add('empty');
@@ -540,8 +564,8 @@ export class ShotView {
     if (orphan) {
       const sel = h('select', 'bible-input shot-assign');
       sel.setAttribute('aria-label', `Přiřadit záběr ${num} scéně`);
-      sel.append(new Option('Přiřadit scéně…', ''));
-      for (const sc of this.host.scenes()) sel.append(new Option(`${sc.label} – ${sc.heading || 'bez záhlaví'}`, sc.id));
+      sel.append(opt('Přiřadit scéně…', ''));
+      for (const sc of this.host.scenes()) sel.append(opt(`${sc.label} – ${sc.heading || 'bez záhlaví'}`, sc.id));
       sel.addEventListener('change', () => {
         if (!sel.value) return;
         const to = sel.value;
