@@ -16,12 +16,14 @@
  * 6 = sequences of acts (D-142) – a project with at least one is written at level 6 (older apps would drop
  * them when saving, so they open it read-only); 7 = tags of cards (D-143) – further lines, characters and
  * places, story value and role; a project with a tagged card is written at level 7 (as sequences);
- * 8 = the shot list (D-144) – a project with a shot (or a shot option) is written at level 8.
+ * 8 = the shot list (D-144) – a project with a shot (or a shot option) is written at level 8;
+ * 9 = colours of the script (D-147) – `lv` only: an older app may still edit the project, its saving drops
+ * the colours (they don't damage the script) and a newer device names them as missing (D-114).
  */
 import { hasSequences, hasShots, hasTags, LINES_LEVEL, normalizeRev, SEQ_LEVEL, SHOTS_LEVEL, TAGS_LEVEL, type Project } from './types';
 
 /** The level of this app. */
-export const APP_LEVEL = 8;
+export const APP_LEVEL = 9;
 /** Narrow conflict markers (#112): written only when both sides are at least this level. */
 export const LV_NARROW_MARKERS = 2;
 
@@ -119,7 +121,7 @@ export function savedSince(base: Stamped, other: Stamped): boolean {
 }
 
 /** The canvas parts an older app drops when it saves (it doesn't know them) – in the order they are named. */
-export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags', 'shots'] as const;
+export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags', 'shots', 'colors'] as const;
 export type CanvasPart = (typeof CANVAS_PARTS)[number];
 
 /**
@@ -131,10 +133,16 @@ export function droppedParts(base: string, other: string): CanvasPart[] {
   // The shot list (D-144) is a part of the project, not of the canvas: read beside the canvas' parts.
   const canvas = (json: string): Record<string, unknown> | null => {
     try {
-      const p = JSON.parse(json) as { beatBoard?: { canvas?: unknown }; shots?: unknown } | null;
+      const p = JSON.parse(json) as { beatBoard?: { canvas?: unknown }; shots?: unknown; scriptColors?: unknown } | null;
       const c = p?.beatBoard?.canvas;
       const out: Record<string, unknown> = c && typeof c === 'object' && !Array.isArray(c) ? { ...(c as Record<string, unknown>) } : {};
       if (p && typeof p === 'object' && Object.prototype.hasOwnProperty.call(p, 'shots')) out.shots = Array.isArray(p.shots) && p.shots.length ? { n: p.shots.length } : {};
+      // The script's colours (D-147) too: something in them = a rule or a character's own colour.
+      if (p && typeof p === 'object' && Object.prototype.hasOwnProperty.call(p, 'scriptColors')) {
+        const sc = p.scriptColors as { rules?: unknown; chars?: unknown } | null;
+        const n = (Array.isArray(sc?.rules) ? sc.rules.length : 0) + (sc?.chars && typeof sc.chars === 'object' ? Object.keys(sc.chars).length : 0);
+        out.colors = n ? { n } : {};
+      }
       return Object.keys(out).length || (c && typeof c === 'object') ? out : null;
     } catch {
       return null;

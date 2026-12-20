@@ -537,6 +537,11 @@ export interface Project {
   shots?: Shot[];
   /** Project options of the shot list (#271): absent = defaults (shots of a deleted scene are kept). */
   shotOpts?: ShotOpts;
+  /**
+   * Colours of the script (#278, D-147): heading rules and characters' own colours. Absent = unknown (a
+   * file of an app before colours): its absence never deletes anything (sync, merge).
+   */
+  scriptColors?: ScriptColors;
 }
 
 // ------------------------------------------------------------------ shot list (#271, D-144; see shots.ts)
@@ -638,6 +643,101 @@ export const shotsPartial = new WeakSet<object>();
 /** Whether a project has a shot or a shot option (then its write level is SHOTS_LEVEL, D-144). */
 export const hasShots = (p: Partial<Pick<Project, 'shots' | 'shotOpts'>>): boolean => !!p.shots?.length || !!p.shotOpts;
 
+// ------------------------------------------------------------------ colours of the script (#278, D-147; see scriptcolors.ts)
+
+/** The part of a scene heading a rule looks at: anywhere, INT/EXT, the place, the time of day. */
+export type HeadingField = 'any' | 'prefix' | 'location' | 'time';
+export const HEADING_FIELDS: readonly HeadingField[] = ['any', 'prefix', 'location', 'time'];
+
+/** A rule colouring scene headings whose part contains `text` (case and diacritics ignored); the first match wins. */
+export interface HeadingRule {
+  id: string;
+  /** A part a newer app adds is kept as it is (well-formed) and matches nothing here. */
+  field: HeadingField | (string & {});
+  text: string;
+  color: string;
+}
+
+/**
+ * Colours of the script (#278, D-147): rules for scene headings and the colours characters were given by
+ * hand (by character key – `scriptcolors.ts` charKey; a character without one has an automatic colour).
+ * Absent on a project = unknown (a file of an app before colours): its absence never deletes anything.
+ * Synchronised as `hrule/<id>` (a rule, its place in `o`) and `ccol/<key>` (a character's colour).
+ */
+export interface ScriptColors {
+  rules: HeadingRule[];
+  chars: Record<string, string>;
+}
+
+/** At most this many rules / characters with a colour of their own; a rule's text at most this long. */
+export const HEADING_RULES_MAX = 200;
+export const CHAR_COLORS_MAX = 2000;
+export const HEADING_RULE_TEXT_MAX = 200;
+/** A character key (characterName of a cue) at most this long. */
+export const CHAR_KEY_MAX = 200;
+/** The level of the first app with the script's colours (D-147): `lv` only – older apps may still write the project. */
+export const COLORS_LEVEL = 9;
+
+const COLOR_RE = /^#[0-9a-f]{6}$/i;
+/** A colour as stored (#rrggbb, lower case) or '' when it isn't one. */
+export const cleanColor = (v: unknown): string => (typeof v === 'string' && COLOR_RE.test(v) ? v.toLowerCase() : '');
+
+/** A valid heading rule or null (also from collaborators). Idempotent. */
+export function cleanHeadingRule(v: unknown): HeadingRule | null {
+  if (!isObj(v)) return null;
+  const id = str(v.id);
+  const color = cleanColor(v.color);
+  if (!id || id.length > 64 || !safeKey(id) || !color) return null;
+  const field = typeof v.field === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(v.field) ? v.field : 'any';
+  return { id, field, text: cleanShortText(txt(v.text), HEADING_RULE_TEXT_MAX), color };
+}
+
+export function cleanHeadingRules(raw: unknown): HeadingRule[] {
+  const out: HeadingRule[] = [];
+  const seen = new Set<string>();
+  for (const x of Array.isArray(raw) ? raw : []) {
+    const r = cleanHeadingRule(x);
+    if (!r || seen.has(r.id)) continue;
+    seen.add(r.id);
+    out.push(r);
+    if (out.length >= HEADING_RULES_MAX) break;
+  }
+  return out;
+}
+
+/** A character key as stored (non-empty, at most CHAR_KEY_MAX, never an object's own name) or ''. */
+export const cleanCharKey = (k: unknown): string => {
+  const s = typeof k === 'string' ? k : '';
+  // A lone surrogate (half of a character, pasted) would change on the way to collaborators: never a key.
+  return s && s.length <= CHAR_KEY_MAX && safeKey(s) && s === s.trim() && s === s.normalize('NFC') && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s) ? s : '';
+};
+
+export function cleanCharColors(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!isObj(raw)) return out;
+  let n = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    const key = cleanCharKey(k);
+    const c = cleanColor(v);
+    if (!key || !c) continue;
+    out[key] = c;
+    if (++n >= CHAR_COLORS_MAX) break;
+  }
+  return out;
+}
+
+/** The script's colours of a file: unknown (undefined) when the file has none – never „empty“ (D-147). */
+export function cleanScriptColors(raw: unknown): ScriptColors | undefined {
+  if (!isObj(raw)) return undefined;
+  return { rules: cleanHeadingRules(raw.rules), chars: cleanCharColors(raw.chars) };
+}
+
+/**
+ * Projects whose colours were unknown (an older app's file) and got their first colour before the shared
+ * document's colours were applied (as shotsPartial): their pushes write, never delete, colours.
+ */
+export const colorsPartial = new WeakSet<object>();
+
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
 export type ConflictState = (typeof CONFLICT_STATES)[number];
@@ -712,6 +812,7 @@ export function newProject(blocks?: Block[]): Project {
     schedule: emptySchedule(),
     budget: emptyBudget(),
     shots: [],
+    scriptColors: { rules: [], chars: {} },
   };
 }
 
@@ -1575,5 +1676,6 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((c) => (c ? { mergeConflicts: c } : {}))(normalizeConflicts(p.mergeConflicts)),
     ...((x) => (x ? { shots: x } : {}))(cleanShots(p.shots)),
     ...((x) => (x ? { shotOpts: x } : {}))(cleanShotOpts(p.shotOpts)),
+    ...((x) => (x ? { scriptColors: x } : {}))(cleanScriptColors(p.scriptColors)),
   };
 }

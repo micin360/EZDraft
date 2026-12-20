@@ -65,7 +65,9 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   noteTags: { name: 'short' },
 };
 /** Whole collections that are positions / derived data – never reported (local). */
-const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge', 'bscn']); // bedge: causal links (D-111), a concurrent edit of one link is merged silently
+// bedge: causal links (D-111), a concurrent edit of one link is merged silently; hrule / ccol: a heading rule and a
+// character's colour (D-147) – cosmetic: rules of both sides united, one changed on both sides = the local one, no record
+const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge', 'bscn', 'hrule', 'ccol']);
 /**
  * Collections merged field by field, every field silently (local wins only where both sides changed it):
  * the chronology (D-119) – one side's first ordering must not drop the other side's label; the tags of a
@@ -465,6 +467,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   }
   // A shot list neither side knows (both saved by an app before shots) stays unknown (D-144).
   if (!local.shots && !remote.shots) delete merged.shots;
+  // Colours of the script neither side knows (both saved by an app before colours) stay unknown (D-147).
+  if (!local.scriptColors && !remote.scriptColors) delete merged.scriptColors;
   a.doc.destroy();
   b.doc.destroy();
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);

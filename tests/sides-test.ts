@@ -124,11 +124,11 @@ eq('a block longer than a page: its overflow pages belong to its scene', sidesLa
 eq('page ranges', [pageRanges([3, 4, 7, 9, 10, 11]), pageRanges([5]), pageRanges([])], ['3–4, 7, 9–11', '5', '']);
 
 // The remembered choice (per project, on this device).
-const prefs = { ...pick, sceneNumbers: false, revisions: true };
+const prefs = { ...pick, sceneNumbers: false, revisions: true, colors: true };
 let raw = writeSidesPrefs(null, 'local:a', prefs);
 eq('remembered per project', readSidesPrefs(raw, 'local:a'), prefs);
-eq('another project: defaults (scene numbers and revisions on, nothing chosen)', readSidesPrefs(raw, 'drive:b'), { characters: [], added: [], removed: [], sceneNumbers: true, revisions: true });
-eq('unreadable or foreign data: defaults', [readSidesPrefs('{', 'local:a').characters, readSidesPrefs('{"local:a":{"characters":[1,"X"],"sceneNumbers":"y"}}', 'local:a')], [[], { characters: ['X'], added: [], removed: [], sceneNumbers: true, revisions: true }]);
+eq('another project: defaults (scene numbers and revisions on, nothing chosen)', readSidesPrefs(raw, 'drive:b'), { characters: [], added: [], removed: [], sceneNumbers: true, revisions: true, colors: false });
+eq('unreadable or foreign data: defaults', [readSidesPrefs('{', 'local:a').characters, readSidesPrefs('{"local:a":{"characters":[1,"X"],"sceneNumbers":"y"}}', 'local:a')], [[], { characters: ['X'], added: [], removed: [], sceneNumbers: true, revisions: true, colors: false }]);
 for (let i = 0; i < SIDES_REMEMBERED + 5; i++) raw = writeSidesPrefs(raw, `p${i}`, prefs);
 const kept = Object.keys(JSON.parse(raw));
 eq('at most SIDES_REMEMBERED projects, the oldest forgotten first', [kept.length, kept.includes('local:a'), kept[kept.length - 1]], [SIDES_REMEMBERED, false, `p${SIDES_REMEMBERED + 4}`]);

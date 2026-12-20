@@ -1,0 +1,74 @@
+/* ------------------------------------------------------------------ colours of the script (#278, D-147) */
+.colors-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+.colors-body {
+  display: grid;
+  gap: var(--sp-3);
+  justify-items: start;
+}
+.hr-list,
+.cc-list {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  max-height: min(52dvh, 420px);
+  overflow: auto;
+}
+.hr-row,
+.cc-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--ctl-h);
+}
+.hr-row .swatch,
+.cc-row .swatch {
+  width: 20px;
+  height: 20px;
+  margin: 0 4px;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.hr-row .swatch:disabled,
+.cc-row .swatch:disabled {
+  cursor: default;
+}
+.hr-row select {
+  flex: none;
+  width: 11em;
+}
+.hr-row input[type='text'] {
+  flex: 1 1 8em;
+  min-width: 0;
+}
+.hr-count {
+  flex: none;
+  min-width: 5.5em;
+  font-size: var(--fs-mini);
+}
+.cc-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.cc-row .muted {
+  flex: none;
+  font-size: var(--fs-mini);
+}
+/* „Zvýraznit postavy“ is on (a device preference): the colours button says so. */
+#btn-colors.on {
+  border-color: var(--accent-text);
+  color: var(--accent-text);
+}
+/* Why the colours can't be changed now (read-only, the shared colours not shown yet). */
+.colors-lock {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--r-2);
+  background: var(--accent-weak);
+  color: var(--text-1);
+  font-size: var(--fs-mini);
+}

@@ -69,6 +69,19 @@
   text-align: right;
 }
 
+/* Colours of the script (#278, D-147): a tint behind a coloured heading / a character's dialogue, a solid
+   mark on a heading's left edge (also in print). Never changes the geometry (no padding / margin). */
+.el[data-hl] {
+  background-color: var(--hl, transparent);
+}
+/* A cue's tint ends where its dialogue ends (4.5in from the left margin), not at the cue's own width. */
+.el[data-type='character'][data-hl] {
+  background: linear-gradient(to right, var(--hl, transparent) 2.3in, transparent 2.3in);
+}
+.el[data-type='scene'][data-hl] {
+  box-shadow: inset 4px 0 0 var(--hl-mark, transparent);
+}
+
 /* Scene numbers in the left margin (screen only); data-num is set from sceneLabels(). */
 .script .el[data-type='scene']::after {
   content: attr(data-num);

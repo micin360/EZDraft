@@ -2,10 +2,12 @@ import './styles.css';
 import { applyIcons, setIcon } from './icons';
 import { shortcutLetter } from './keys';
 import { initTheme } from './theme';
-import { getSetting, setSetting, type SettingKey } from './settings';
+import { getSetting, onSetting, setSetting, type SettingKey } from './settings';
+import { applyColorStep, colorMap, type ColorStep } from './scriptcolors';
+import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, PageSize, plotMirror, Project, sceneKey, shotsPartial, TitleMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -506,6 +508,91 @@ const shotView = new ShotView($('#shots-view'), {
   say: (t) => showNotice(t, 0),
 }, $('#ctx-shots'));
 
+// Colours of the script (#278, D-147): heading rules and characters' colours – steps of the editor's Zpět / Znovu.
+const colorsView = new ScriptColorsView({
+  project: () => state.project,
+  blocks: () => editor.getBlocks(),
+  locked: colorsLocked,
+  step: (s) => colorStep(s),
+  restep: (s) => {
+    if (applyColorStep(state.project, s, 'redo', true) === 'applied') colorsChanged();
+  },
+  forget: (s) => {
+    const side = colorSides.get(s);
+    if (side) editor.dropSide(side);
+  },
+  undo: () => editor.undo(),
+  redo: () => editor.redo(),
+});
+
+/**
+ * Why the colours can't be changed now: read-only, or a shared project whose colours are unknown here (its
+ * file from an older app) until the shared ones are shown – a change then could overwrite collaborators'.
+ */
+function colorsLocked(): string | null {
+  if (isReadOnly()) return 'Projekt je jen pro čtení – barvy nejde měnit.';
+  if (state.project.share && !state.project.scriptColors) return 'Barvy sdíleného projektu půjde upravit, až se zobrazí jeho sdílený stav (připojení k internetu a přihlášení).';
+  return null;
+}
+
+/** The side of every recorded colour step (a step picked back to where it was leaves the history). */
+const colorSides = new WeakMap<ColorStep, StepSide>();
+
+/** The colour of every coloured block (headings by the rules, characters' dialogue when highlighted on this device). */
+function scriptColorMap(blocks: Block[]): Map<string, string> {
+  return colorMap(blocks, state.project.scriptColors, { characters: getSetting('charHighlight') === 'on', bible: state.project.bible });
+}
+
+/** The colours changed: drawn, saved and sent (as any change of the project's data). */
+function colorsChanged() {
+  editor.applyColors(scriptColorMap(editor.getBlocks()));
+  colorsView.refresh();
+  setDirty(true);
+  scheduleAutosave();
+}
+
+/** A change of the colours: applied now and recorded as one step of Zpět / Znovu (the script stays). */
+function colorStep(s: ColorStep): boolean {
+  if (colorsLocked() || applyColorStep(state.project, s, 'redo') !== 'applied') return false;
+  // Zpět / Znovu change only what the step names; changed meanwhile by a collaborator = skipped, said (D-140).
+  const run = (dir: 'undo' | 'redo') => {
+    const r = applyColorStep(state.project, s, dir);
+    if (r === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
+    if (r === 'applied') colorsChanged();
+  };
+  const side: StepSide = { undo: () => run('undo'), redo: () => run('redo') };
+  colorSides.set(s, side);
+  editor.recordSide(side);
+  colorsChanged();
+  return true;
+}
+
+/** „Zvýraznit postavy“ on / off (a preference of this device, D-147). */
+function toggleCharHighlight() {
+  const on = getSetting('charHighlight') !== 'on';
+  setSetting('charHighlight', on ? 'on' : 'off');
+  showNotice(on ? `Postavy jsou zvýrazněné – barvy upravíte v Barvy › Barvy postav… (${HIGHLIGHT_KEY} vypne).` : 'Zvýraznění postav je vypnuté.', 4000);
+}
+onSetting('charHighlight', () => {
+  editor.applyColors(scriptColorMap(editor.getBlocks()));
+  updateColorsButton();
+});
+
+function updateColorsButton() {
+  $('#btn-colors').classList.toggle('on', getSetting('charHighlight') === 'on');
+}
+updateColorsButton();
+
+/** The commands of the colours (the context bar's „Barvy ▾“, File › Barvy scénáře). */
+function colorsMenu(): MenuItem[] {
+  const on = getSetting('charHighlight') === 'on';
+  return [
+    { label: on ? 'Vypnout zvýraznění postav' : 'Zvýraznit postavy', hint: HIGHLIGHT_KEY, action: () => toggleCharHighlight() },
+    { label: 'Barvy záhlaví scén…', action: () => colorsView.openRules() },
+    { label: 'Barvy postav…', action: () => colorsView.openChars() },
+  ];
+}
+
 registerProjectSettings({
   orphanMode: () => orphanMode(state.project),
   setOrphanMode: (m) => shotView.setOrphanMode(m),
@@ -944,6 +1031,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     shotView.history.seal();
     pr.shots = p.shots;
     pr.shotOpts = p.shotOpts;
+    pr.scriptColors = p.scriptColors;
     beatBoard.refreshExternal();
     shotView.refresh();
     updateRevisionButton();
@@ -1765,6 +1853,10 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   pr.shots = p.shots;
   pr.shotOpts = p.shotOpts;
   shotsPartial.delete(pr);
+  // The colours of the script (D-147): the shared ones – the local ones are no longer partial.
+  pr.scriptColors = p.scriptColors;
+  colorsPartial.delete(pr);
+  colorsView.refresh();
   // Conflict list: a union – records not yet in the shared document stay (D-037).
   applySharedConflicts(pr, p);
   document.body.dataset.pageSize = pr.pageSize;
@@ -1831,6 +1923,7 @@ function refresh() {
   state.linesShown = linesSig();
   state.scenes = getScenes(blocks, state.project.sceneLock, state.project.beatBoard.lanes);
   editor.applySceneLabels(new Map(state.scenes.map((s) => [s.id, s.label])));
+  editor.applyColors(scriptColorMap(blocks));
   revisions.paint();
   conflictMarks.paint(state.project);
   conflictPanel.refresh();
@@ -2575,6 +2668,8 @@ function fileMenu(): MenuItem[] {
         { label: 'Tabulka / Storyboard', hint: SHOT_KEYS.mode, disabled: !here, action: () => shotView.run('mode') },
       ])(state.view === 'shots'),
     },
+    // Colours of headings and characters (#278, D-147) with the key of „Zvýraznit postavy“.
+    { label: 'Barvy scénáře', submenu: colorsMenu() },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
     ...cloud.shareMenuItems(),
@@ -2661,6 +2756,7 @@ function cmdPrint() {
   (el('titlePage') as HTMLInputElement).checked = o.titlePage;
   (el('sceneNumbers') as HTMLInputElement).checked = o.sceneNumbers;
   (el('onlyRevised') as HTMLInputElement).checked = o.onlyRevised;
+  (el('colors') as HTMLInputElement).checked = o.colors;
   (el('revisions') as RadioNodeList).value = o.revisions;
   (el('notes') as RadioNodeList).value = o.notes;
   $<HTMLDialogElement>('#dlg-print').showModal();
@@ -2677,6 +2773,7 @@ $<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
     onlyRevised: (el('onlyRevised') as HTMLInputElement).checked,
     revisions: ((el('revisions') as RadioNodeList).value || 'stripe') as PrintOptions['revisions'],
     notes: ((el('notes') as RadioNodeList).value || 'hide') as PrintOptions['notes'],
+    colors: (el('colors') as HTMLInputElement).checked,
   };
   try {
     localStorage.setItem(PRINT_KEY, JSON.stringify(opts));
@@ -2686,10 +2783,12 @@ $<HTMLFormElement>('#form-print').addEventListener('submit', (e) => {
   refresh();
   // Let the dialog close before the system print dialog takes over.
   setTimeout(() => {
-    printProject(withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null)), opts, {
+    const p = withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null));
+    printProject(p, opts, {
       labels: new Map(state.scenes.map((s) => [s.id, s.label])),
       scenes: state.scenes,
       blockOrder: editor.blockOrder(),
+      colors: opts.colors ? scriptColorMap(p.blocks) : undefined,
     });
   }, 50);
 });
@@ -2722,6 +2821,7 @@ function cmdSides() {
   const form = $<HTMLFormElement>('#form-sides');
   (form.elements.namedItem('sceneNumbers') as HTMLInputElement).checked = o.sceneNumbers;
   (form.elements.namedItem('revisions') as HTMLInputElement).checked = o.revisions;
+  (form.elements.namedItem('colors') as HTMLInputElement).checked = o.colors;
   renderSides();
   dlg.showModal();
 }
@@ -2798,18 +2898,21 @@ $<HTMLFormElement>('#form-sides').addEventListener('submit', (e) => {
   }
   const sceneNumbers = (form.elements.namedItem('sceneNumbers') as HTMLInputElement).checked;
   const revisions = (form.elements.namedItem('revisions') as HTMLInputElement).checked;
+  const colors = (form.elements.namedItem('colors') as HTMLInputElement).checked;
   try {
-    localStorage.setItem(SIDES_KEY, writeSidesPrefs(readSidesRaw(), sidesProject(), { ...pick, sceneNumbers, revisions }));
+    localStorage.setItem(SIDES_KEY, writeSidesPrefs(readSidesRaw(), sidesProject(), { ...pick, sceneNumbers, revisions, colors }));
   } catch {
     /* ignore */
   }
-  const opts: PrintOptions = { titlePage: false, sceneNumbers, onlyRevised: false, revisions: revisions ? 'stripe' : 'off', notes: 'hide' };
+  const opts: PrintOptions = { titlePage: false, sceneNumbers, onlyRevised: false, revisions: revisions ? 'stripe' : 'off', notes: 'hide', colors };
   // Let the dialog close before the system print dialog takes over.
   setTimeout(() => {
-    printProject(withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null)), opts, {
+    const p = withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null));
+    printProject(p, opts, {
       labels: new Map(scenes.map((s) => [s.id, s.label])),
       scenes,
       blockOrder: editor.blockOrder(),
+      colors: colors ? scriptColorMap(p.blocks) : undefined,
       sides: { sceneIds: new Set(chosen), label: sidesLabel(pick, chars, scenes) },
     });
   }, 50);
@@ -3411,6 +3514,11 @@ const actions: Record<string, () => void> = {
   viewExport: () => switchWorkspace('export'),
   breakdown: () => breakdown.toggle(),
   check: () => scriptCheck.toggle(),
+  colorsMenu: () => {
+    const b = $('#btn-colors');
+    const r = b.getBoundingClientRect();
+    showContextMenu(r.left, r.bottom + 4, colorsMenu(), { opener: b });
+  },
   notes: () => scriptNotes.toggle(),
   hub: () => hub.show(),
   revisions: () =>
@@ -3521,6 +3629,15 @@ window.addEventListener('keydown', (e) => {
   };
   // Letters by the letter the layout types (D-134), the rest (\ ,) by the physical key.
   const letter = shortcutLetter(e);
+  if (e.shiftKey && letter === 'h') {
+    // Ctrl/⌘+Shift+H – „Zvýraznit postavy“ (#278, D-147), where the script is on screen; not under another
+    // dialog, a menu or the hub (in the colours' own dialogs it is shown right away).
+    e.preventDefault();
+    const c = keyContext(document, null);
+    const own = colorsView.rulesDlg.open || colorsView.charsDlg.open;
+    if (!c.hubOpen && (!c.modalOpen || own) && scriptOnScreen(layoutOf(state.view, state.split))) toggleCharHighlight();
+    return;
+  }
   if (e.shiftKey && letter === 'm') {
     // Ctrl/⌘+Shift+M – flag the selected text with a ScriptNote.
     e.preventDefault();

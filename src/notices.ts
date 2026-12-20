@@ -61,6 +61,7 @@ const PART_NAMES: Record<CanvasPart, string> = {
   seq: 'sekvence aktů',
   tags: 'linky, postavy a hodnoty kartiček',
   shots: 'záběry scén',
+  colors: 'barvy záhlaví scén a postav',
 };
 
 /**

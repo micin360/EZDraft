@@ -13,6 +13,7 @@ import { SuggestPopup, suggestions } from './autocomplete';
 import { parseFountain, toFountain } from './fountain';
 import type { Pagination } from './paginate';
 import { rebaseStep, sameBlocks } from './undorebase';
+import { tint } from './scriptcolors';
 
 /** Element predicted by Enter at the end of a non-empty element. */
 export const ENTER_NEXT: Record<ElementType, ElementType> = {
@@ -358,6 +359,53 @@ export class ScriptEditor {
     }
   }
 
+  /**
+   * Colours of the script (#278, D-147): a block's colour by id (a heading by the rules, a character's
+   * dialogue); `--hl` the tint behind it, `--hl-mark` the solid colour of its edge mark (paper.css).
+   */
+  applyColors(colors: ReadonlyMap<string, string>) {
+    this.colors = colors;
+    for (const el of this.els()) this.paintEl(el);
+  }
+
+  /** The colours last applied: kept by elements drawn anew (Zpět / Znovu, a collaborator's change) until the next refresh. */
+  private colors: ReadonlyMap<string, string> = new Map();
+
+  private paintEl(el: HTMLElement) {
+    const c = this.colors.get(el.dataset.id ?? '');
+    const type = el.dataset.type ?? '';
+    if (!c) {
+      if (el.dataset.hl !== undefined) {
+        delete el.dataset.hl;
+        delete el.dataset.hlType;
+        el.style.removeProperty('--hl');
+        el.style.removeProperty('--hl-mark');
+      }
+      return;
+    }
+    // The tint depends on the type (a heading stronger): redrawn when either changed.
+    if (el.dataset.hl === c && el.dataset.hlType === type) return;
+    el.dataset.hl = c;
+    el.dataset.hlType = type;
+    el.style.setProperty('--hl', tint(c, type === 'scene' ? 0.22 : 0.14));
+    el.style.setProperty('--hl-mark', c);
+  }
+
+  /**
+   * A step of Zpět / Znovu that changes only data outside the script (#278: colours): the script stays as
+   * it is, the side is undone and redone. Ends a typing burst first (never joined with it).
+   */
+  recordSide(side: StepSide) {
+    this.record();
+    this.undoStack[this.undoStack.length - 1].side = side;
+  }
+
+  /** A side-only step that turned out to change nothing (a colour picked back): out of the history when it is the last one. */
+  dropSide(side: StepSide) {
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (top?.side === side && sameBlocks(top.blocks, this.getBlocks())) this.undoStack.pop();
+  }
+
   /** Viewers of a shared project can read and comment but not type. */
   setReadOnly(ro: boolean) {
     this.root.contentEditable = ro ? 'false' : 'true';
@@ -565,7 +613,11 @@ export class ScriptEditor {
 
   private render(blocks: Block[]) {
     const frag = document.createDocumentFragment();
-    for (const b of blocks) frag.appendChild(this.makeEl(b.type, b.text, b.id));
+    for (const b of blocks) {
+      const el = this.makeEl(b.type, b.text, b.id);
+      this.paintEl(el);
+      frag.appendChild(el);
+    }
     if (!blocks.length) frag.appendChild(this.makeEl('scene', ''));
     this.root.replaceChildren(frag);
   }
