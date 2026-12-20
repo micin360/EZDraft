@@ -105,9 +105,12 @@ export interface TreatmentInput {
   /** Must come from the same `blocks`. */
   scenes: readonly SceneInfo[];
   entities: readonly BibleEntity[];
-  /** Only the beats of this line (the board's lane filter); none = all. */
+  /** Only the beats whose main line this is (the board's lane filter); none = all. */
   laneId?: string;
 }
+
+/** Characters of a piece of a beat's title in the PDF (a piece is never split across pages). */
+const TITLE_MAX = 300;
 
 const clean = (s: string) => s.replace(/\r\n?/g, '\n').trim();
 const oneLine = (s: string) => clean(s).replace(/\s*\n\s*/g, ' ');
@@ -118,7 +121,8 @@ export function buildTreatment(inp: TreatmentInput): Treatment {
   const { board } = inp;
   const sceneById = new Map(inp.scenes.map((s) => [s.id, s]));
   const story = (b: Beat) => cardTypeOf(board, b.id) !== 'note';
-  const shown = (b: Beat) => story(b) && (!inp.laneId || hasLine(board, b, inp.laneId));
+  // The lane filter as in the board's other views (#195): the card's main line.
+  const shown = (b: Beat) => story(b) && (!inp.laneId || b.laneId === inp.laneId);
   const ranges = seqRanges(board);
   let beatCount = 0;
   const acts = beatsByAct(board, shown).map(({ act, index, beats }) => {
@@ -168,7 +172,7 @@ const underline = (s: string, c: string) => [s, c.repeat(s.length)];
 /** The treatment as plain text (lines end with \n). */
 export function treatmentText(t: Treatment, o: TreatmentOptions): string {
   const out: string[] = [];
-  out.push(...underline(`${t.title} – treatment`, '='), '');
+  out.push(...underline(`${t.title} – ${o.beats ? 'treatment' : 'bible příběhu'}`, '='), '');
   if (o.beats) {
     if (!t.beatCount) out.push('Beat Board je prázdný.', '');
     else
@@ -292,19 +296,24 @@ export function treatmentDocs(t: Treatment, o: TreatmentOptions): PageDoc[] {
         if (!s.beats.length) continue;
         if (s.name !== null) head(h('h4', 'tr-seq', s.name || 'Bez názvu'));
         for (const b of s.beats) {
-          const [one, ...more] = synopsisChunks(b.synopsis);
-          // A very long title goes on as the paragraph's text (never cut off by the page).
-          const [title, ...titleRest] = synopsisChunks(b.title, 300, 1);
-          const p = beatParagraph({ ...b, title: title ?? '' }, o.colors, [titleRest.join(' '), one].filter(Boolean).join(' '));
-          put(p);
-          for (const m of more) {
-            const c = h('p', 'tr-beat tr-cont', m);
-            if (o.colors && safeColor(b.color)) {
-              c.classList.add('tr-strip');
-              c.style.borderLeftColor = safeColor(b.color);
+          const strip = (el: HTMLElement) => {
+            const c = o.colors ? safeColor(b.color) : '';
+            if (c) {
+              el.classList.add('tr-strip');
+              el.style.borderLeftColor = c;
             }
+            return el;
+          };
+          const [one, ...more] = synopsisChunks(b.synopsis);
+          // A very long title: in bold pieces that each fit on a page (never cut off); the last ends the sentence.
+          const titles = synopsisChunks(b.title, TITLE_MAX, 1);
+          for (const piece of titles.slice(0, -1)) {
+            const c = strip(h('p', 'tr-beat tr-cont'));
+            c.append(h('strong', 'tr-lead', piece));
             put(c);
           }
+          put(beatParagraph({ ...b, title: titles[titles.length - 1] ?? '' }, o.colors, one ?? ''));
+          for (const m of more) put(strip(h('p', 'tr-beat tr-cont', m)));
         }
       }
     }
@@ -317,8 +326,17 @@ export function treatmentDocs(t: Treatment, o: TreatmentOptions): PageDoc[] {
       const name = h('div', 'tr-ent-name', e.name);
       if (e.category) name.append(h('span', 'tr-ent-cat', ` · ${e.category}`));
       el.append(name);
-      if (e.beats.length) el.append(h('div', 'tr-ent-beats', `Beaty: ${e.beats.join(', ')}`));
-      pieces(el, e.description, 'tr-desc');
+      // The list of beats in pieces too (a main character may have hundreds – never cut off by the page).
+      const [first, ...rest] = e.beats.length ? synopsisChunks(`Beaty: ${e.beats.join(', ')}`) : [];
+      if (first) el.append(h('div', 'tr-ent-beats', first));
+      const desc = synopsisChunks(e.description);
+      if (!rest.length) {
+        pieces(el, e.description, 'tr-desc');
+        continue;
+      }
+      put(el);
+      for (const r of rest) put(h('div', 'tr-ent-beats tr-cont', r));
+      for (const d of desc) put(h('div', 'tr-desc tr-cont', d));
     }
   };
   if (o.characters) entities('Postavy', t.characters, 'Bible nemá žádné postavy.');

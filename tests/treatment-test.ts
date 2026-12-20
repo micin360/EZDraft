@@ -71,9 +71,9 @@ const lineOf = (name: string) => t.lines.find((l) => l.name === name);
 eq('lines: every line with its colour; a beat on a further line is listed there too', [lineOf(A.name)?.beats, lineOf(Bl.name)?.beats, lineOf(Bl.name)?.color], [['Úvod', 'Otázka?', 'Bez názvu', 'Konec'], ['Otázka?', 'Útěk'], Bl.color]);
 eq('lines in the board\'s order', t.lines.map((l) => l.name), board.lanes.map((l) => l.name));
 
-// The view's lane filter: only the beats of the line (main or further).
+// The view's lane filter: as in the board's other views, the cards whose main line it is (G4).
 const f = buildTreatment({ ...input, laneId: Bl.id });
-eq('lane filter: the beats of the line only', f.acts.flatMap((a) => a.sequences.flatMap((s) => s.beats.map((b) => b.id))), ['b2', 'b3']);
+eq('lane filter: the beats whose main line it is', f.acts.flatMap((a) => a.sequences.flatMap((s) => s.beats.map((b) => b.id))), ['b3']);
 
 // The text.
 const txt = treatmentText(t, DEFAULT_TREATMENT);
@@ -85,6 +85,7 @@ eq('text: bible sections', [has('POSTAVY'), has('Petr (Hlavní)\n  Kapitán.\n  
 const noColor = treatmentText(t, { ...DEFAULT_TREATMENT, colors: false });
 eq('text: colours off = no colour codes', [noColor.includes(Bl.color), noColor.includes(`${Bl.name} – 2 beaty`)], [false, true]);
 const onlyBible = treatmentText(t, { ...DEFAULT_TREATMENT, beats: false, lines: false });
+eq('text: beats off = titled as a story bible', onlyBible.startsWith('Ruiny – bible příběhu\n'), true);
 eq('text: beats off = no prose; lines off = no lines section', [onlyBible.includes('Úvod.'), onlyBible.includes('DĚJOVÉ LINKY'), onlyBible.includes('POSTAVY'), onlyBible.includes('MÍSTA')], [false, false, true, true]);
 const onlyBeats = treatmentText(t, { ...DEFAULT_TREATMENT, characters: false, places: false, lines: false });
 eq('text: only the beats', [onlyBeats.includes('Úvod.'), onlyBeats.includes('POSTAVY'), onlyBeats.includes('MÍSTA')], [true, false, false]);

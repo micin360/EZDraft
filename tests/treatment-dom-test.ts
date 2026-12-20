@@ -16,6 +16,7 @@ import { readProjectFile, readStyle } from './css-util';
 const { treatmentDocs, DEFAULT_TREATMENT } = await import('../src/treatment');
 const { BeatBoard } = await import('../src/beatboard');
 const { emptyBoard } = await import('../src/types');
+const { tagsOf } = await import('../src/beattags');
 type Treatment = import('../src/treatment').Treatment;
 
 let fails = 0;
@@ -60,19 +61,28 @@ eq('lines: a colour swatch, the count and the beats', [blocks.some((b) => !!b.qu
   const b2 = d2.blocks as HTMLElement[];
   eq('colours off: no strips, no swatches', [b2.some((b) => !!b.querySelector('.tr-strip') || b.classList.contains('tr-strip')), b2.some((b) => !!b.querySelector('.tr-swatch'))], [false, false]);
   const [d3] = treatmentDocs(t, { ...DEFAULT_TREATMENT, beats: false });
+  // G4: nothing taller than a page – a long list of beats and a very long title go on in pieces.
+  const many = Array.from({ length: 400 }, (_, i) => `Beat číslo ${i}`);
+  const [d4] = treatmentDocs({ ...t, characters: [{ name: 'Petr', category: '', description: 'Popis.', beats: many }] }, { ...DEFAULT_TREATMENT, beats: false });
+  const b4 = d4.blocks as HTMLElement[];
+  const beatsText = b4.flatMap((b) => [...(b.classList.contains('tr-ent-beats') ? [b] : b.querySelectorAll('.tr-ent-beats'))].map(text));
+  eq('a long list of beats: pieces of at most 1200 characters, nothing lost, the description after it', [beatsText.length > 1, beatsText.every((x) => x.length <= 1200), beatsText.join(' ').replace(/\s+/g, ' ') === `Beaty: ${many.join(', ')}`, b4.map(text).join(' ').includes('Popis.')], [true, true, true, true]);
+  const longTitle = 'slovo '.repeat(200).trim();
+  const [d5] = treatmentDocs({ ...t, acts: [{ name: 'Akt 1', sequences: [{ name: null, beats: [tb('L', longTitle, 'Text.')] }] }] }, DEFAULT_TREATMENT);
+  const leads = (d5.blocks as HTMLElement[]).flatMap((b) => [...b.querySelectorAll('.tr-lead')].map(text));
+  eq('a very long title: bold pieces of at most 300 characters, one full stop at its end, nothing lost', [leads.length > 1, leads.every((x) => x.length <= 301), leads.slice(0, -1).some((x) => x.endsWith('.')), leads.join(' ').replace(/\s+/g, ' ')], [true, true, false, `${longTitle}.`]);
   eq('beats off: a story bible (no prose)', [text(d3.first.querySelector('.sr-kind')), (d3.blocks as HTMLElement[]).map(text).join(' ').includes('Úvod. Krátce.')], ['Bible příběhu', false]);
 }
 eq('print styles: the PDF classes exist and print colours exactly', [/\.tr-swatch \{/.test(readStyle('schedulereport.css')), /\.sr-body \.tr-strip \{/.test(readStyle('schedulereport.css')), /print-color-adjust: exact/.test(readStyle('schedulereport.css'))], [true, true, true]);
 
 // ---- The Beat Board's Treatment view
 let opened = 0;
-let modes = 0;
 const host = document.createElement('div');
 const bar = document.createElement('div');
 document.body.append(bar, host);
 const board = new BeatBoard(
   host,
-  { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null, exportOutline: () => {}, exportTreatment: () => void opened++, modeChanged: () => void modes++ },
+  { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null, exportOutline: () => {}, exportTreatment: () => void opened++ },
   bar,
 );
 const data = emptyBoard();
@@ -90,9 +100,13 @@ const view = () => host.querySelector<HTMLElement>('.bb-treat')!;
 eq('a „Treatment“ view next to the others; hidden until chosen', [!!buttons().find((b) => b.textContent === 'Treatment' && b.getAttribute('aria-pressed') === 'false'), view().hidden], [true, true]);
 const exportBtn = () => buttons().find((b) => b.classList.contains('bb-treat-export'));
 eq('the export button: no Ctrl+P outside the Treatment view (there it is the outline\'s)', [!!exportBtn(), /Ctrl\+P/.test(exportBtn()?.title ?? ''), /Ctrl\+P/.test(byText('Osnova')?.title ?? '')], [true, false, true]);
+// The story order chosen in the timeline (#167): the treatment still tells the script's order, without its tools.
+byText('podle děje')!.click();
+await settle();
+eq('the fixture: the story order is on in the timeline', !!host.querySelector('.bb-chrono-clear') || !!bar.querySelector('.bb-chrono-clear'), true);
 buttons().find((b) => b.textContent === 'Treatment' && b.hasAttribute('aria-pressed'))!.click();
 await settle();
-eq('choosing it: shown, remembered in the view settings, the app told', [view().hidden, data.view.mode, modes], [false, 'treatment', 1]);
+eq('choosing it: shown and remembered in the view settings', [view().hidden, data.view.mode], [false, 'treatment']);
 eq('the prose: act headings and the beats as paragraphs', [[...view().querySelectorAll('.tr-act')].map(text), [...view().querySelectorAll('.tr-beat')].map(text)], [data.acts.map((a) => a.name), ['Úvod. Petr přijde.', 'Útěk. Utíkají.']]);
 eq('in the Treatment view Ctrl+P is the treatment\'s (tooltips)', [/Ctrl\+P/.test(exportBtn()?.title ?? ''), /Ctrl\+P/.test(byText('Osnova')?.title ?? '')], [true, false]);
 exportBtn()!.click();
@@ -100,7 +114,26 @@ eq('the button opens the export', opened, 1);
 view().querySelector<HTMLElement>('.tr-beat[data-id="x2"]')!.click();
 await settle();
 eq('a click selects the card (marked in the prose)', [...view().querySelectorAll('.tr-beat.sel')].map((p) => (p as HTMLElement).dataset.id), ['x2']);
-eq('the paragraphs are reachable by the keyboard', [...view().querySelectorAll<HTMLElement>('.tr-beat')].every((p) => p.tabIndex === 0), true);
+eq('one tab stop: the selected paragraph (marked as current)', [[...view().querySelectorAll<HTMLElement>('.tr-beat')].map((p) => p.tabIndex), view().querySelector('.tr-beat.sel')?.getAttribute('aria-current')], [[-1, 0], 'true']);
+{
+  const key = (el: HTMLElement, k: string) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+  const p2 = view().querySelector<HTMLElement>('.tr-beat[data-id="x2"]')!;
+  p2.focus();
+  key(p2, 'ArrowUp');
+  eq('↑ moves the focus to the previous paragraph (and the tab stop with it)', [(document.activeElement as HTMLElement)?.dataset.id, [...view().querySelectorAll<HTMLElement>('.tr-beat')].map((p) => p.tabIndex)], ['x1', [0, -1]]);
+  key(document.activeElement as HTMLElement, 'End');
+  eq('End: the last paragraph', (document.activeElement as HTMLElement)?.dataset.id, 'x2');
+  key(document.activeElement as HTMLElement, 'Enter');
+  await settle();
+  eq('Enter opens the card in the inspector', [!!(document.activeElement as HTMLElement)?.closest('.bb-inspector'), view().contains(document.activeElement)], [true, false]);
+  // The board itself focused with a card selected: Delete and H never act on a card the prose does not show.
+  host.focus();
+  key(host, 'Delete');
+  key(host, 'h');
+  await settle();
+  eq('Delete / H on the board in the Treatment view: nothing happens to the card', [data.beats.length, tagsOf(data, 'x2')?.v ?? null], [2, null]);
+  eq('the story order\'s „Zrušit pořadí děje“ is not offered in the Treatment view', !!host.querySelector('.bb-chrono-clear') || !!bar.querySelector('.bb-chrono-clear'), false);
+}
 // The lane filter of the board applies to the prose.
 const filter = host.querySelector<HTMLSelectElement>('.bb-lane-filter') ?? bar.querySelector<HTMLSelectElement>('.bb-lane-filter');
 if (filter) {

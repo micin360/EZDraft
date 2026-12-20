@@ -71,8 +71,6 @@ export interface BeatBoardEvents {
   exportOutline?(): void;
   /** Opens the treatment and bible export (PDF / text, #268). */
   exportTreatment?(): void;
-  /** The view changed (Ctrl+P and the File menu say what it prints, #268). */
-  modeChanged?(): void;
   toggleSplit(): void;
   /** Inserts a scene for the beat into the script; returns the new scene's id. */
   createScene(beat: Beat): string | null;
@@ -290,7 +288,10 @@ export class BeatBoard {
     this.treatHost = h('div', 'bb-treat');
     this.treatHost.addEventListener('click', (e) => this.onTreatPick(e));
     this.treatHost.addEventListener('keydown', (e) => {
-      if ((e.key === 'Enter' || e.key === ' ') && !e.ctrlKey && !e.metaKey && !e.altKey && this.onTreatPick(e)) e.preventDefault();
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if ((e.key === 'Enter' || e.key === ' ') && this.onTreatPick(e)) e.preventDefault();
+      // ↑ ↓ Home End between the paragraphs (one tab stop for the prose, #195).
+      else if (/^(ArrowUp|ArrowDown|Home|End)$/.test(e.key) && this.treatStep(e)) e.preventDefault();
     });
     this.canvas = new CanvasView({
       data: () => this.data,
@@ -1069,7 +1070,6 @@ export class BeatBoard {
     this.data.view.mode = m;
     this.render();
     if (m === 'canvas') this.canvas.show(this.sel?.kind === 'beat' ? this.sel.id : null);
-    this.ev.modeChanged?.();
   }
 
   // ------------------------------------------------------------------ treatment view (#268)
@@ -1097,16 +1097,42 @@ export class BeatBoard {
         if (s.name !== null) doc.append(h('h3', 'tr-seq', s.name || 'Bez názvu'));
         for (const b of s.beats) {
           const p = beatParagraph(b, true);
-          p.tabIndex = 0;
-          p.title = this.readOnly ? 'Kliknutím vyberete kartičku' : 'Kliknutím vyberete kartičku, Enter: upravit v panelu vpravo';
-          if (b.id === sel) p.classList.add('sel');
+          p.tabIndex = -1;
+          p.title = this.readOnly ? 'Kliknutím vyberete kartičku · šipky ↑ ↓: další beat' : 'Kliknutím vyberete kartičku · Enter: upravit v panelu · šipky ↑ ↓: další beat';
+          if (b.id === sel) {
+            p.classList.add('sel');
+            p.setAttribute('aria-current', 'true');
+          }
           doc.append(p);
         }
       }
     }
     const focused = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>('.tr-beat')?.dataset.id;
     this.treatHost.replaceChildren(doc);
-    if (focused) this.treatHost.querySelector<HTMLElement>(`.tr-beat[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    // One tab stop: the selected beat's paragraph, else the one the keyboard was on, else the first.
+    const paras = [...doc.querySelectorAll<HTMLElement>('.tr-beat')];
+    const stop = paras.find((p) => p.dataset.id === sel) ?? paras.find((p) => p.dataset.id === focused) ?? paras[0];
+    if (stop) stop.tabIndex = 0;
+    const back = focused ? paras.find((p) => p.dataset.id === focused) : undefined;
+    back?.focus({ preventScroll: true });
+    // A card picked elsewhere (a scene, the coverage) is brought into view.
+    if (sel && sel !== this.treatShown) doc.querySelector<HTMLElement>('.tr-beat.sel')?.scrollIntoView?.({ block: 'nearest' });
+    this.treatShown = sel;
+  }
+  /** The selected card the treatment last showed (scrolled into view only when it changes). */
+  private treatShown = '';
+
+  /** ↑ ↓ Home End: the focus to the previous / next / first / last paragraph (never a selection). */
+  private treatStep(e: KeyboardEvent): boolean {
+    const paras = [...this.treatHost.querySelectorAll<HTMLElement>('.tr-beat')];
+    const i = paras.indexOf((e.target as HTMLElement).closest<HTMLElement>('.tr-beat')!);
+    if (i < 0) return false;
+    const j = e.key === 'Home' ? 0 : e.key === 'End' ? paras.length - 1 : i + (e.key === 'ArrowUp' ? -1 : 1);
+    const to = paras[Math.max(0, Math.min(paras.length - 1, j))];
+    for (const p of paras) p.tabIndex = p === to ? 0 : -1;
+    to.focus();
+    to.scrollIntoView?.({ block: 'nearest' });
+    return true;
   }
 
   /** A click / Enter on a beat's paragraph selects its card (Enter also opens it in the inspector). */
@@ -1230,7 +1256,7 @@ export class BeatBoard {
     if (this.ev.exportTreatment) {
       const tr = btn(
         'btn bb-treat-export',
-        'Treatment',
+        'Treatment a bible',
         `Exportovat treatment a bibli příběhu – beaty jako próza, postavy, místa, dějové linky a jejich barvy do PDF nebo textu${this.mode === 'treatment' ? ' (Ctrl+P = PDF)' : ''}`,
       );
       tr.addEventListener('click', () => this.ev.exportTreatment?.());
@@ -2387,7 +2413,8 @@ export class BeatBoard {
     // the board itself has the focus – never on a lane's head or another control).
     const arrow = /^Arrow(Left|Right|Up|Down)$/.test(e.key);
     const onCard = t.matches('.tl-beat, .ab-card');
-    const cur = onCard ? (t.dataset.beat ?? t.dataset.id ?? null) : t === this.host && this.sel?.kind === 'beat' ? this.sel.id : null;
+    // Only where cards are shown (never the treatment's prose – G4: nothing acts on a card unseen there).
+    const cur = onCard ? (t.dataset.beat ?? t.dataset.id ?? null) : t === this.host && this.sel?.kind === 'beat' && this.cardView() ? this.sel.id : null;
     // Alt+← → is the browser's Back / Forward (Windows, the web): never on a card, even when nothing moves.
     if (arrow && e.altKey && !mod && cur) e.preventDefault();
     if (cur && !mod && !e.altKey && (arrow || e.key === 'Home' || e.key === 'End')) {
@@ -4230,7 +4257,7 @@ export class BeatBoard {
     const t = e.target as HTMLElement;
 
     // The canvas has its own menu (D-102); the bar and the inspector keep the system one.
-    if (e.defaultPrevented || this.mode === 'canvas') return;
+    if (e.defaultPrevented || this.mode === 'canvas' || this.mode === 'treatment') return;
     const view = this.mode === 'timeline' ? this.timelineHost : this.actsHost;
     if (t !== this.host && !view.contains(t)) return;
     if (t.closest('input, textarea, select')) return;
