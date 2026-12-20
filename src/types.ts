@@ -605,7 +605,8 @@ export const isStandardGeometry = (g: PageGeometry): boolean =>
 
 /** The geometry the project's pages use: its fitted one unless it keeps the standard (none = standard). */
 export function pageGeometry(p: Pick<Project, 'pageLayout'>): PageGeometry | undefined {
-  const l = p.pageLayout;
+  // Read through the validation (G4): a value set past it (a conflict's „Použít druhou“) never breaks the pages.
+  const l = cleanPageLayout(p.pageLayout);
   return l && !l.std && !isStandardGeometry(l) ? { top: l.top, bottom: l.bottom, lpi: l.lpi } : undefined;
 }
 

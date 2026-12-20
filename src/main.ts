@@ -9,7 +9,7 @@ import { applyLayoutStep, hasFitted, keepsStandard, keepStandardStep, setGeometr
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, TitleMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -1092,7 +1092,8 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     pr.shots = p.shots;
     pr.shotOpts = p.shotOpts;
     pr.scriptColors = p.scriptColors;
-    pr.pageLayout = p.pageLayout;
+    pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
+    if (!pr.pageLayout) delete pr.pageLayout;
     beatBoard.refreshExternal();
     shotView.refresh();
     updateRevisionButton();

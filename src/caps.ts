@@ -26,6 +26,8 @@ import { hasSequences, hasShots, hasTags, LINES_LEVEL, normalizeRev, SEQ_LEVEL, 
 
 /** The level of this app. */
 export const APP_LEVEL = 10;
+/** The level that knows the target page count and fitted layout (D-148). */
+export const LAYOUT_LEVEL = 10;
 /** Narrow conflict markers (#112): written only when both sides are at least this level. */
 export const LV_NARROW_MARKERS = 2;
 
@@ -157,5 +159,8 @@ export function droppedParts(base: string, other: string): CanvasPart[] {
   const had = b ? CANVAS_PARTS.filter((k) => full(b[k])) : [];
   if (!had.length) return []; // nothing to lose: the other version isn't read
   const o = canvas(other) ?? {};
-  return had.filter((k) => !Object.prototype.hasOwnProperty.call(o, k));
+  // The layout (D-148) is left out by this app too when it is the standard without a target: missing only
+  // counts in a version written by an app before layouts (G4 – never a false „older app“ notice).
+  const knowsLayout = levelOf(stampOf(other)) >= LAYOUT_LEVEL;
+  return had.filter((k) => !Object.prototype.hasOwnProperty.call(o, k) && !(k === 'layout' && knowsLayout));
 }

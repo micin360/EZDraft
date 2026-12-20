@@ -27,6 +27,7 @@ import { scriptStats } from '../src/scriptstats';
 import { SyncEngine, projectEntries } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { APP_LEVEL, contentLevel, droppedParts, nextRev } from '../src/caps';
+import { placeLabel, resolveConflict } from '../src/conflicts';
 import { olderNoticeText } from '../src/notices';
 import {
   cleanPageLayout,
@@ -191,6 +192,12 @@ const within = (g: PageGeometry) =>
   const older = JSON.parse(base);
   delete older.pageLayout;
   eq('an older app’s save without the layout: named as missing', droppedParts(base, JSON.stringify(older)).includes('layout'), true);
+  const newer = JSON.parse(base);
+  delete newer.pageLayout; // this app leaves the section out when the target is cleared (standard layout)
+  newer.rev = { updatedAt: 2, version: 2, lv: APP_LEVEL };
+  eq('this app’s own save without the layout (target cleared): never named as missing (G4)', droppedParts(base, JSON.stringify(newer)).includes('layout'), false);
+  older.rev = { updatedAt: 2, version: 2, lv: 9 };
+  eq('… an app of level 9 without it: named', droppedParts(base, JSON.stringify(older)).includes('layout'), true);
   eq('no layout before: nothing to lose', droppedParts(JSON.stringify(project(3)), JSON.stringify(older)).includes('layout'), false);
   eq('the notice names it', olderNoticeText('local:x', ['layout']).includes('cílový počet stran'), true);
 }
@@ -231,6 +238,20 @@ const within = (g: PageGeometry) =>
   r2.pageLayout!.target = 100;
   const m2 = merge3(base, l2, r2);
   eq('the same field on both sides: a conflict record', [m2.report.found.length > 0, [80, 100].includes(m2.project.pageLayout!.target!)], [true, true]);
+  const l3 = clone(base);
+  const r3 = clone(base);
+  l3.pageLayout!.lpi = 6.2;
+  r3.pageLayout!.lpi = 5.8;
+  const m3 = merge3(base, l3, r3);
+  const c = (m3.project.mergeConflicts ?? []).find((x) => x.place?.item === 'pageLayout');
+  eq('the conflict names the field in Czech', !!c && placeLabel(m3.project, c).includes('řádkování'), true);
+  if (c) {
+    c.other = '0'; // a broken record (G4): „Použít druhou“ writes past the validation
+    resolveConflict(m3.project, c.id, 'other');
+    const pag = paginate(m3.project.blocks, m3.project.pageSize, pageGeometry(m3.project));
+    eq('a broken value applied: the pages still computed, the geometry within the limits', [pag.pageCount >= 1, pageGeometry(m3.project) === undefined || within(pageGeometry(m3.project)!)], [true, true]);
+  }
+  eq('lines per page never below one', linesPerPage('letter', { top: 1, bottom: 1, lpi: 0 }), 1);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

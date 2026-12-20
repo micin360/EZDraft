@@ -268,6 +268,12 @@ const BLOCK_NAMES: Record<string, string> = {
 };
 const FIELD_NAMES: Record<string, string> = {
   text: 'text',
+  // The page layout (D-148)
+  target: 'cílový počet stran',
+  top: 'horní okraj',
+  bottom: 'dolní okraj',
+  lpi: 'řádkování',
+  std: 'zachovat standard',
   title: 'název',
   name: 'jméno',
   description: 'popis',

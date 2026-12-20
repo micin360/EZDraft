@@ -36,7 +36,8 @@ export const PAGE_HEIGHT: Record<PageSize, number> = { letter: 11, a4: 11.69 };
 export function linesPerPage(size: PageSize, g?: PageGeometry): number {
   if (!g) return size === 'a4' ? 58 : 54;
   // The rounding guards against 0.1-style float errors (9 × 6 = 53.99999…).
-  return Math.floor(Math.round((PAGE_HEIGHT[size] - g.top - g.bottom) * g.lpi * 1e6) / 1e6);
+  // At least one line: a broken geometry never makes the pagination loop forever.
+  return Math.max(1, Math.floor(Math.round((PAGE_HEIGHT[size] - g.top - g.bottom) * g.lpi * 1e6) / 1e6) || 1);
 }
 
 function wrapPara(p: string, width: number): number {
