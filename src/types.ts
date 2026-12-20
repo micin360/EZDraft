@@ -542,6 +542,71 @@ export interface Project {
    * file of an app before colours): its absence never deletes anything (sync, merge).
    */
   scriptColors?: ScriptColors;
+  /**
+   * Target page count and the layout fitted to it (#281, D-148). Absent = no target, the standard layout.
+   * Synchronised as `f/pageLayout`.
+   */
+  pageLayout?: PageLayout;
+}
+
+// ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
+
+/** The vertical geometry of a script page: top / bottom margin (inches) and line spacing (lines per inch). */
+export interface PageGeometry {
+  top: number;
+  bottom: number;
+  lpi: number;
+}
+
+/** The industry standard: 1" margins, 6 lines per inch (Courier 12 pt). */
+export const STANDARD_GEOMETRY: Readonly<PageGeometry> = { top: 1, bottom: 1, lpi: 6 };
+
+/** The safe limits of a fitted layout (D-148: ± 5 % line spacing) and their steps. */
+export const LAYOUT_LIMITS = {
+  top: [0.75, 1.25],
+  bottom: [0.5, 1.25],
+  lpi: [5.7, 6.3],
+} as const satisfies Record<keyof PageGeometry, readonly [number, number]>;
+export const MARGIN_STEP = 1 / 16;
+export const LPI_STEP = 0.05;
+export const TARGET_MAX = 999;
+
+/**
+ * A project's target page count (`target`, none = no target) and the geometry fitted to it. `std`: the
+ * project keeps the standard layout (Nastavení) – the geometry is kept but not used.
+ */
+export interface PageLayout extends PageGeometry {
+  target?: number;
+  std?: true;
+}
+
+const snap = (v: unknown, [lo, hi]: readonly [number, number], step: number, dflt: number): number => {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return dflt;
+  const x = Math.min(hi, Math.max(lo, v));
+  return Math.round(Math.round(x / step) * step * 10000) / 10000;
+};
+
+/** A page layout as read from a file / the shared document: within the limits, on the steps; nothing beyond the defaults = none. */
+export function cleanPageLayout(raw: unknown): PageLayout | undefined {
+  if (!isObj(raw)) return undefined;
+  const out: PageLayout = {
+    top: snap(raw.top, LAYOUT_LIMITS.top, MARGIN_STEP, STANDARD_GEOMETRY.top),
+    bottom: snap(raw.bottom, LAYOUT_LIMITS.bottom, MARGIN_STEP, STANDARD_GEOMETRY.bottom),
+    lpi: snap(raw.lpi, LAYOUT_LIMITS.lpi, LPI_STEP, STANDARD_GEOMETRY.lpi),
+  };
+  const t = raw.target;
+  if (typeof t === 'number' && Number.isInteger(t) && t >= 1 && t <= TARGET_MAX) out.target = t;
+  if (raw.std === true) out.std = true;
+  return out.target === undefined && !out.std && isStandardGeometry(out) ? undefined : out;
+}
+
+export const isStandardGeometry = (g: PageGeometry): boolean =>
+  g.top === STANDARD_GEOMETRY.top && g.bottom === STANDARD_GEOMETRY.bottom && g.lpi === STANDARD_GEOMETRY.lpi;
+
+/** The geometry the project's pages use: its fitted one unless it keeps the standard (none = standard). */
+export function pageGeometry(p: Pick<Project, 'pageLayout'>): PageGeometry | undefined {
+  const l = p.pageLayout;
+  return l && !l.std && !isStandardGeometry(l) ? { top: l.top, bottom: l.bottom, lpi: l.lpi } : undefined;
 }
 
 // ------------------------------------------------------------------ shot list (#271, D-144; see shots.ts)
@@ -1677,5 +1742,6 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { shots: x } : {}))(cleanShots(p.shots)),
     ...((x) => (x ? { shotOpts: x } : {}))(cleanShotOpts(p.shotOpts)),
     ...((x) => (x ? { scriptColors: x } : {}))(cleanScriptColors(p.scriptColors)),
+    ...((x) => (x ? { pageLayout: x } : {}))(cleanPageLayout(p.pageLayout)),
   };
 }

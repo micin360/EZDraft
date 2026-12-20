@@ -20,7 +20,7 @@
   width: var(--page-w);
   min-height: var(--page-h);
   margin: 0 auto;
-  padding: 1in calc(var(--page-w) - 7.5in) calc(1in + var(--tail, 0px)) 1.5in;
+  padding: var(--mt) calc(var(--page-w) - 7.5in) calc(var(--mb) + var(--tail, 0px)) 1.5in;
   background: var(--paper);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
   outline: none;
@@ -115,7 +115,7 @@ body.scenes-locked .script .el[data-type='scene']::after {
 /* Page breaks: the element that starts a new page draws the rest of the previous page,
    the gap between sheets and the top margin with the page number. */
 .script .el[data-break] {
-  --brk: calc(var(--pad, 0px) + 2in + var(--gap));
+  --brk: calc(var(--pad, 0px) + var(--mb) + var(--mt) + var(--gap));
   margin-top: 0;
 }
 .script .el[data-break]::before {
@@ -125,7 +125,7 @@ body.scenes-locked .script .el[data-type='scene']::after {
   width: var(--page-w);
   height: var(--brk);
   margin-left: calc(-1.5in - var(--indent));
-  padding: calc(var(--pad, 0px) + 1.5in + var(--gap) - var(--line)) calc(var(--page-w) - 7.5in) 0 0;
+  padding: calc(var(--pad, 0px) + var(--mb) + 0.5in + var(--gap) - var(--line)) calc(var(--page-w) - 7.5in) 0 0;
   text-align: right;
   font-weight: 400;
   text-transform: none;
@@ -133,10 +133,10 @@ body.scenes-locked .script .el[data-type='scene']::after {
   background: linear-gradient(
     to bottom,
     var(--paper) 0,
-    var(--paper) calc(var(--pad, 0px) + 1in),
-    var(--desk) calc(var(--pad, 0px) + 1in),
-    var(--desk) calc(var(--pad, 0px) + 1in + var(--gap)),
-    var(--paper) calc(var(--pad, 0px) + 1in + var(--gap))
+    var(--paper) calc(var(--pad, 0px) + var(--mb)),
+    var(--desk) calc(var(--pad, 0px) + var(--mb)),
+    var(--desk) calc(var(--pad, 0px) + var(--mb) + var(--gap)),
+    var(--paper) calc(var(--pad, 0px) + var(--mb) + var(--gap))
   );
   user-select: none;
   -webkit-user-select: none;

@@ -574,3 +574,32 @@ body.sidebar-hidden #sidebar {
 :where(span, strong, em, b, i, small, a, label, mark, q, cite, time, abbr, output):not(:where(.screenplay, .screenplay *)) {
   unicode-bidi: isolate;
 }
+
+/* Pages in the status bar (#281, D-148): a button opening „Cílový počet stran“; the target beside them */
+.st-pages {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.25em;
+  padding: 0 var(--sp-1);
+  border: 0;
+  border-radius: var(--r-1);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.st-pages:not(:disabled):hover {
+  background: var(--bg-hover);
+}
+.st-pages:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.st-target {
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+.st-target.off {
+  color: var(--warning);
+  font-weight: 600;
+}

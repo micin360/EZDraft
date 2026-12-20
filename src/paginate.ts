@@ -1,4 +1,4 @@
-import { Block, ElementType, PageSize } from './types';
+import { Block, ElementType, PageGeometry, PageSize } from './types';
 
 /**
  * Page geometry (inches), Hollywood standard: Courier 12pt = 10 characters per inch,
@@ -26,9 +26,17 @@ export const SPACE_BEFORE: Record<ElementType, number> = {
 
 const CPI = 10;
 
-/** Usable lines per page: (page height − 1" top − 1" bottom) × 6. */
-export function linesPerPage(size: PageSize): number {
-  return size === 'a4' ? 58 : 54;
+/** Page height in inches. */
+export const PAGE_HEIGHT: Record<PageSize, number> = { letter: 11, a4: 11.69 };
+
+/**
+ * Usable lines per page: (page height − top − bottom margin) × lines per inch; the standard (1" margins,
+ * 6 lines per inch) without a geometry. A fitted layout (#281, D-148) passes its own.
+ */
+export function linesPerPage(size: PageSize, g?: PageGeometry): number {
+  if (!g) return size === 'a4' ? 58 : 54;
+  // The rounding guards against 0.1-style float errors (9 × 6 = 53.99999…).
+  return Math.floor(Math.round((PAGE_HEIGHT[size] - g.top - g.bottom) * g.lpi * 1e6) / 1e6);
 }
 
 function wrapPara(p: string, width: number): number {
@@ -76,9 +84,14 @@ export interface Pagination {
   minutes: number;
 }
 
-export function paginate(blocks: Block[], size: PageSize): Pagination {
-  const LPP = linesPerPage(size);
-  const h = blocks.map(blockLines);
+/** `g`: the page geometry of a fitted layout (#281, D-148); none = the standard. */
+export function paginate(blocks: Block[], size: PageSize, g?: PageGeometry): Pagination {
+  return paginateLines(blocks, linesPerPage(size, g));
+}
+
+/** Pagination with a given number of lines per page (the fitting tries several). */
+export function paginateLines(blocks: Block[], LPP: number, heights?: number[]): Pagination {
+  const h = heights ?? blocks.map(blockLines);
   const breaks = new Map<number, PageBreak>();
   const blockPage: number[] = [];
   let page = 1;
@@ -125,6 +138,14 @@ export function paginate(blocks: Block[], size: PageSize): Pagination {
     lastUsed: used,
     minutes: blocks.length ? pageCount - 1 + used / LPP : 0,
   };
+}
+
+/**
+ * The estimated runtime in minutes (1 page = 1 minute) – always of standard pages: a fitted layout
+ * changes the page count, not the film's length (D-148).
+ */
+export function runtimeMinutes(blocks: Block[], size: PageSize, pag?: Pagination, g?: PageGeometry): number {
+  return pag && !g ? pag.minutes : paginate(blocks, size).minutes;
 }
 
 export function formatRuntime(minutes: number): string {

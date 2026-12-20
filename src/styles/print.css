@@ -22,7 +22,7 @@
     box-sizing: border-box;
     width: var(--page-w);
     height: var(--page-h);
-    padding: 1in calc(var(--page-w) - 7.5in) 1in 1.5in;
+    padding: var(--mt) calc(var(--page-w) - 7.5in) var(--mb) 1.5in;
     overflow: hidden;
     break-after: page;
     page-break-after: always;
@@ -123,14 +123,15 @@
      crossed by one diagonal line per run of blocks */
   .sides-head {
     position: absolute;
-    top: 0.5in;
+    /* 0.5in with the standard top margin; higher with a smaller one (D-148), so the heads never touch the text */
+    top: calc(var(--mt) - 0.5in);
     left: 1.5in;
     font-size: 10pt;
     font-weight: 700;
     color: #111;
   }
   .sides-head ~ .prev-head {
-    top: 0.72in;
+    top: calc(var(--mt) - 0.28in);
   }
   .sides-cut {
     position: relative;

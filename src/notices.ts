@@ -62,6 +62,7 @@ const PART_NAMES: Record<CanvasPart, string> = {
   tags: 'linky, postavy a hodnoty kartiček',
   shots: 'záběry scén',
   colors: 'barvy záhlaví scén a postav',
+  layout: 'cílový počet stran a přizpůsobené rozvržení stránek',
 };
 
 /**

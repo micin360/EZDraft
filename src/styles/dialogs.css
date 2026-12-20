@@ -216,3 +216,28 @@ dialog.stats-dialog {
     grid-template-columns: 1fr;
   }
 }
+
+/* Target page count (#281, D-148) */
+.target-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+.pt-now {
+  margin: 0 0 var(--sp-3);
+  font-weight: 600;
+}
+.pt-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--sp-2);
+}
+.pt-field input {
+  width: 8ch;
+}
+.pt-err {
+  margin: var(--sp-2) 0 0;
+  color: var(--danger);
+}
+.pt-layout {
+  margin: var(--sp-3) 0 var(--sp-2);
+}

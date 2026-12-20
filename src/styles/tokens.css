@@ -4,7 +4,7 @@
    2. semantic    – what components use (--bg-*, --text-*, --border*, --accent*, status colours, shadows);
                     the ONLY layer the dark theme overrides;
    (the old alias layer is gone – every rule uses the semantic layer, #194).
-   Paper zone (--paper, --ink, --line, --page-*, --paper-*): never in a theme block – the script page is
+   Paper zone (--paper, --ink, --line, --mt, --mb, --page-*, --paper-*): never in a theme block – the script page is
    white with black text in both themes and in print (guarded by tests/paper-test.ts).
    Theme: no data-theme on <html> = follow the system; data-theme="light" / "dark" = the user's choice
    (src/theme.ts). The dark block is written twice (system + explicit) and must stay identical
@@ -12,6 +12,10 @@
 :root {
   /* paper zone – fixed */
   --line: calc(1in / 6); /* 12pt Courier = 6 lines per inch */
+  /* top / bottom margin of a script page; --line, --mt and --mb are changed only by a fitted layout
+     (#281, D-148: set on #paper-wrap / a printed page from pagelayout.ts) */
+  --mt: 1in;
+  --mb: 1in;
   --page-w: 8.5in;
   --page-h: 11in;
   --gap: 28px;
