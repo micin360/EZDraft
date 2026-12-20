@@ -652,7 +652,8 @@ export const HEADING_FIELDS: readonly HeadingField[] = ['any', 'prefix', 'locati
 /** A rule colouring scene headings whose part contains `text` (case and diacritics ignored); the first match wins. */
 export interface HeadingRule {
   id: string;
-  field: HeadingField;
+  /** A part a newer app adds is kept as it is (well-formed) and matches nothing here. */
+  field: HeadingField | (string & {});
   text: string;
   color: string;
 }
@@ -661,7 +662,7 @@ export interface HeadingRule {
  * Colours of the script (#278, D-147): rules for scene headings and the colours characters were given by
  * hand (by character key – `scriptcolors.ts` charKey; a character without one has an automatic colour).
  * Absent on a project = unknown (a file of an app before colours): its absence never deletes anything.
- * Synchronised as `f/hrules` (the list) and `ccol/<key>` (a character's colour).
+ * Synchronised as `hrule/<id>` (a rule, its place in `o`) and `ccol/<key>` (a character's colour).
  */
 export interface ScriptColors {
   rules: HeadingRule[];
@@ -687,7 +688,7 @@ export function cleanHeadingRule(v: unknown): HeadingRule | null {
   const id = str(v.id);
   const color = cleanColor(v.color);
   if (!id || id.length > 64 || !safeKey(id) || !color) return null;
-  const field = HEADING_FIELDS.includes(v.field as HeadingField) ? (v.field as HeadingField) : 'any';
+  const field = typeof v.field === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(v.field) ? v.field : 'any';
   return { id, field, text: cleanShortText(txt(v.text), HEADING_RULE_TEXT_MAX), color };
 }
 
@@ -707,7 +708,8 @@ export function cleanHeadingRules(raw: unknown): HeadingRule[] {
 /** A character key as stored (non-empty, at most CHAR_KEY_MAX, never an object's own name) or ''. */
 export const cleanCharKey = (k: unknown): string => {
   const s = typeof k === 'string' ? k : '';
-  return s && s.length <= CHAR_KEY_MAX && safeKey(s) && s === s.trim() ? s : '';
+  // A lone surrogate (half of a character, pasted) would change on the way to collaborators: never a key.
+  return s && s.length <= CHAR_KEY_MAX && safeKey(s) && s === s.trim() && s === s.normalize('NFC') && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s) ? s : '';
 };
 
 export function cleanCharColors(raw: unknown): Record<string, string> {

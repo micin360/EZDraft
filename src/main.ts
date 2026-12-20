@@ -512,14 +512,31 @@ const shotView = new ShotView($('#shots-view'), {
 const colorsView = new ScriptColorsView({
   project: () => state.project,
   blocks: () => editor.getBlocks(),
-  readOnly: isReadOnly,
+  locked: colorsLocked,
   step: (s) => colorStep(s),
   restep: (s) => {
-    if (applyColorStep(state.project, s, 'redo')) colorsChanged();
+    if (applyColorStep(state.project, s, 'redo', true) === 'applied') colorsChanged();
+  },
+  forget: (s) => {
+    const side = colorSides.get(s);
+    if (side) editor.dropSide(side);
   },
   undo: () => editor.undo(),
   redo: () => editor.redo(),
 });
+
+/**
+ * Why the colours can't be changed now: read-only, or a shared project whose colours are unknown here (its
+ * file from an older app) until the shared ones are shown – a change then could overwrite collaborators'.
+ */
+function colorsLocked(): string | null {
+  if (isReadOnly()) return 'Projekt je jen pro čtení – barvy nejde měnit.';
+  if (state.project.share && !state.project.scriptColors) return 'Barvy sdíleného projektu půjde upravit, až se zobrazí jeho sdílený stav (připojení k internetu a přihlášení).';
+  return null;
+}
+
+/** The side of every recorded colour step (a step picked back to where it was leaves the history). */
+const colorSides = new WeakMap<ColorStep, StepSide>();
 
 /** The colour of every coloured block (headings by the rules, characters' dialogue when highlighted on this device). */
 function scriptColorMap(blocks: Block[]): Map<string, string> {
@@ -535,17 +552,19 @@ function colorsChanged() {
 }
 
 /** A change of the colours: applied now and recorded as one step of Zpět / Znovu (the script stays). */
-function colorStep(s: ColorStep) {
-  if (isReadOnly() || !applyColorStep(state.project, s, 'redo')) return;
-  editor.recordSide({
-    undo: () => {
-      if (applyColorStep(state.project, s, 'undo')) colorsChanged();
-    },
-    redo: () => {
-      if (applyColorStep(state.project, s, 'redo')) colorsChanged();
-    },
-  });
+function colorStep(s: ColorStep): boolean {
+  if (colorsLocked() || applyColorStep(state.project, s, 'redo') !== 'applied') return false;
+  // Zpět / Znovu change only what the step names; changed meanwhile by a collaborator = skipped, said (D-140).
+  const run = (dir: 'undo' | 'redo') => {
+    const r = applyColorStep(state.project, s, dir);
+    if (r === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
+    if (r === 'applied') colorsChanged();
+  };
+  const side: StepSide = { undo: () => run('undo'), redo: () => run('redo') };
+  colorSides.set(s, side);
+  editor.recordSide(side);
   colorsChanged();
+  return true;
 }
 
 /** „Zvýraznit postavy“ on / off (a preference of this device, D-147). */
@@ -3611,9 +3630,12 @@ window.addEventListener('keydown', (e) => {
   // Letters by the letter the layout types (D-134), the rest (\ ,) by the physical key.
   const letter = shortcutLetter(e);
   if (e.shiftKey && letter === 'h') {
-    // Ctrl/⌘+Shift+H – „Zvýraznit postavy“ (#278, D-147), where the script is on screen.
+    // Ctrl/⌘+Shift+H – „Zvýraznit postavy“ (#278, D-147), where the script is on screen; not under another
+    // dialog, a menu or the hub (in the colours' own dialogs it is shown right away).
     e.preventDefault();
-    if (scriptOnScreen(layoutOf(state.view, state.split))) toggleCharHighlight();
+    const c = keyContext(document, null);
+    const own = colorsView.rulesDlg.open || colorsView.charsDlg.open;
+    if (!c.hubOpen && (!c.modalOpen || own) && scriptOnScreen(layoutOf(state.view, state.split))) toggleCharHighlight();
     return;
   }
   if (e.shiftKey && letter === 'm') {

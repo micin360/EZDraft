@@ -6,6 +6,8 @@ import * as Y from 'yjs';
 import {
   applyColorStep,
   autoColor,
+  charKey,
+  emptyStep,
   CHAR_PALETTE,
   charColor,
   charKeys,
@@ -72,7 +74,7 @@ function project(): Project {
 {
   eq('a colour: #rrggbb lower case, anything else none', [cleanColor('#AABBCC'), cleanColor('red'), cleanColor('#abc'), cleanColor(3)], ['#aabbcc', '', '', '']);
   eq('a rule: fields kept', cleanHeadingRule(R('r1', 'time', 'NOC', '#3E63DD')), R('r1', 'time', 'NOC', '#3e63dd'));
-  eq('a rule: an unknown part is „anywhere“, no colour or id = none', [cleanHeadingRule({ id: 'r', field: 'xyz', text: 'A', color: '#000000' })?.field, cleanHeadingRule({ id: 'r', text: 'A' }), cleanHeadingRule({ text: 'A', color: '#000000' })], ['any', null, null]);
+  eq('a rule: a broken part is „anywhere“, no colour or id = none', [cleanHeadingRule({ id: 'r', field: 'X Y!', text: 'A', color: '#000000' })?.field, cleanHeadingRule({ id: 'r', text: 'A' }), cleanHeadingRule({ text: 'A', color: '#000000' })], ['any', null, null]);
   eq('a rule: invisible characters and line breaks cleaned', cleanHeadingRule({ id: 'r', field: 'any', text: 'NO\u200BC\nX', color: '#000000' })?.text.includes('\u200B'), false);
   const raw = { rules: [R('a', 'any', 'X', '#111111'), R('a', 'any', 'dup', '#111111'), 'bad'], chars: { PETR: '#E5484D', JANA: 'nope', __proto__: '#000000', ' X': '#000000' } };
   eq('the section: duplicate / broken rules dropped, broken colours and keys dropped', cleanScriptColors(JSON.parse(JSON.stringify(raw))), { rules: [R('a', 'any', 'X', '#111111')], chars: { PETR: '#e5484d' } });
@@ -138,6 +140,8 @@ function project(): Project {
     [['c1', 'PETR'], ['d1', 'PETR'], ['s2', '#3e63dd'], ['c2', 'JANA'], ['p2', 'JANA'], ['d2', 'JANA'], ['c3', 'PETŘÍK'], ['d3', 'PETŘÍK'], ['s3', '#3e63dd']],
   );
   eq('unknown colours, characters off: nothing', colorMap(p.blocks, undefined, { characters: false }).size, 0);
+  eq('an empty rule first: never colours anything (the next rule decides)', [...colorMap(p.blocks, { rules: [R('e', 'any', '  ', '#000000'), R('n', 'time', 'NOC', '#3e63dd')], chars: {} }, { characters: false })], [['s2', '#3e63dd'], ['s3', '#3e63dd']]);
+  eq('an action ends the run: a dialogue after it is not the character’s', [...colorMap([B('c', 'character', 'PETR'), B('d', 'dialogue', 'A'), B('a', 'action', 'B'), B('d2', 'dialogue', 'C')], undefined, { characters: true }).keys()], ['c', 'd']);
   eq('a dialogue without a cue before it: no colour', colorMap([B('d', 'dialogue', 'x'), B('s', 'scene', 'INT. X'), B('d2', 'dialogue', 'y')], undefined, { characters: true }).size, 0);
   eq('tint', [tint('#ff8000', 0.2), tint('bad', 1)], ['rgba(255, 128, 0, 0.2)', 'rgba(154, 156, 168, 1)']);
 }
@@ -149,9 +153,9 @@ function project(): Project {
   const r1 = newRule('time', ' NOC ', '#3E63DD');
   eq('a new rule: text cleaned, colour stored lower case', [r1.text, r1.color, r1.id.startsWith('r')], ['NOC', '#3e63dd', true]);
   const add = rulesStep(c.rules, { add: r1 })!;
-  eq('adding a rule: a step', [add.kind, (add as Extract<ColorStep, { kind: 'rules' }>).after.length], ['rules', 1]);
-  eq('applied', [applyColorStep(p, add, 'redo'), p.scriptColors!.rules.length], [true, 1]);
-  eq('applied again: nothing to change', applyColorStep(p, add, 'redo'), false);
+  eq('adding a rule: a step naming only that rule, at the end', [add.kind, (add as Extract<ColorStep, { kind: 'rule' }>).before, (add as Extract<ColorStep, { kind: 'rule' }>).after?.i], ['rule', null, 0]);
+  eq('applied', [applyColorStep(p, add, 'redo'), p.scriptColors!.rules.length], ['applied', 1]);
+  eq('applied again: nothing to change', applyColorStep(p, add, 'redo'), 'noop');
   const r2 = newRule('location', 'LES', '#46a758');
   applyColorStep(p, rulesStep(p.scriptColors!.rules, { add: r2 })!, 'redo');
   const move = rulesStep(p.scriptColors!.rules, { move: r2.id, by: -1 })!;
@@ -172,6 +176,32 @@ function project(): Project {
   eq('undone step by step: the rules as they were', p.scriptColors!.rules.map((r) => [r.text, r.field]), [['NOC', 'time'], ['LES', 'location']]);
   const full = { rules: Array.from({ length: HEADING_RULES_MAX }, (_, i) => R(`r${i}`, 'any', 'X', '#111111')), chars: {} };
   eq('no rule past the limit', rulesStep(full.rules, { add: newRule('any', 'Y', '#111111') }), null);
+
+  eq('empty steps', [emptyStep(set), emptyStep({ kind: 'char', key: 'X', before: '#111111', after: '#111111' }), emptyStep({ ...(set as Extract<ColorStep, { kind: 'rule' }>), after: (set as Extract<ColorStep, { kind: 'rule' }>).before })], [false, true, true]);
+
+  // A collaborator's change meanwhile (D-140): a step changes only the rule it names, and never over theirs.
+  {
+    const q = project();
+    q.scriptColors = { rules: [R('a', 'time', 'NOC', '#111111')], chars: {} };
+    const mine = rulesStep(q.scriptColors.rules, { add: R('m', 'location', 'LES', '#222222') })!;
+    applyColorStep(q, mine, 'redo');
+    q.scriptColors.rules.push(R('their', 'any', 'BYT', '#333333'));
+    eq('Zpět of my rule keeps the rule a collaborator added', [applyColorStep(q, mine, 'undo'), q.scriptColors.rules.map((r) => r.id)], ['applied', ['a', 'their']]);
+    eq('Znovu puts mine back where it was', [applyColorStep(q, mine, 'redo'), q.scriptColors.rules.map((r) => r.id)], ['applied', ['a', 'm', 'their']]);
+    const recolor = rulesStep(q.scriptColors.rules, { set: 'a', patch: { color: '#444444' } })!;
+    applyColorStep(q, recolor, 'redo');
+    q.scriptColors.rules[0] = { ...q.scriptColors.rules[0], text: 'VEČER' };
+    eq('the same rule changed by a collaborator: Zpět skipped, theirs kept', [applyColorStep(q, recolor, 'undo'), q.scriptColors.rules[0]], ['skipped', R('a', 'time', 'VEČER', '#444444')]);
+    const gone = rulesStep(q.scriptColors.rules, { remove: 'their' })!;
+    applyColorStep(q, gone, 'redo');
+    q.scriptColors.rules.push(R('their', 'any', 'JINÝ', '#333333'));
+    eq('a removed rule a collaborator wrote again: Zpět skipped', applyColorStep(q, gone, 'undo'), 'skipped');
+    const ch = charStep(q.scriptColors, 'PETR', '#555555')!;
+    applyColorStep(q, ch, 'redo');
+    q.scriptColors.chars.PETR = '#666666';
+    eq('a character’s colour changed by a collaborator: Zpět skipped, theirs kept', [applyColorStep(q, ch, 'undo'), q.scriptColors.chars.PETR], ['skipped', '#666666']);
+    eq('force (a colour picked again in an open picker): set whatever is there', [applyColorStep(q, ch, 'redo', true), q.scriptColors.chars.PETR], ['applied', '#555555']);
+  }
 
   const own = charStep(p.scriptColors, 'PETR', '#123456')!;
   eq('a character’s colour: a step from automatic', own, { kind: 'char', key: 'PETR', before: '', after: '#123456' });
@@ -213,7 +243,7 @@ function project(): Project {
 {
   const p = project();
   p.scriptColors = { rules: [R('r1', 'time', 'NOC', '#3e63dd'), R('r2', 'location', 'LES', '#46a758')], chars: { PETR: '#123456', 'A/B': '#654321' } };
-  eq('entries: the rules one item, a character’s colour one item each', [...projectEntries(p).keys()].filter((k) => k === 'f/hrules' || k.startsWith('ccol/')), ['f/hrules', 'ccol/PETR', 'ccol/A/B']);
+  eq('entries: a rule one item each (its place in o), a character’s colour one item each', [...projectEntries(p).keys()].filter((k) => k.startsWith('hrule/') || k.startsWith('ccol/')), ['hrule/r1', 'hrule/r2', 'ccol/PETR', 'ccol/A/B']);
   const a = new SyncEngine('inline');
   a.seed(p);
   const b = new SyncEngine('inline');
@@ -238,17 +268,47 @@ function project(): Project {
   // Partial colours (made before the shared ones were shown): add, never delete.
   const part = clone(old);
   ensureColors(part).chars.JANA = '#111111';
+  part.scriptColors!.rules.push(R('new', 'any', 'BYT', '#222222'));
   a.pushData(part);
-  eq('partial colours add, never delete', [a.read(p).scriptColors!.rules.length, Object.keys(a.read(p).scriptColors!.chars).sort()], [1, ['A/B', 'JANA', 'PETR']]);
+  eq('partial colours add (a rule too), never delete', [a.read(p).scriptColors!.rules.map((x) => x.id).sort(), Object.keys(a.read(p).scriptColors!.chars).sort()], [['new', 'r1'], ['A/B', 'JANA', 'PETR']]);
+  // Two collaborators add a rule each at the same time: both kept (a rule is one item).
+  {
+    const x = new SyncEngine('inline');
+    const y = new SyncEngine('inline');
+    Y.applyUpdate(x.doc, Y.encodeStateAsUpdate(a.doc));
+    Y.applyUpdate(y.doc, Y.encodeStateAsUpdate(a.doc));
+    const px = x.read(project());
+    const py = y.read(project());
+    px.scriptColors!.rules.push(R('fromX', 'any', 'X', '#111111'));
+    py.scriptColors!.rules.push(R('fromY', 'any', 'Y', '#222222'));
+    x.pushData(px);
+    y.pushData(py);
+    Y.applyUpdate(x.doc, Y.encodeStateAsUpdate(y.doc));
+    eq('two collaborators’ new rules: both kept', x.read(project()).scriptColors!.rules.map((r) => r.id).sort(), ['fromX', 'fromY', 'new', 'r1']);
+  }
   // Known colours: removing the last rule and a colour really removes them.
   const known = a.read(p);
   known.scriptColors = { rules: [], chars: { PETR: '#000000' } };
   a.pushData(known);
-  eq('the last rule and a colour removed', [a.doc.getMap('f').has('hrules'), a.read(p).scriptColors], [false, { rules: [], chars: { PETR: '#000000' } }]);
+  eq('the last rule and a colour removed', [a.doc.getMap('hrule').size, a.read(p).scriptColors], [0, { rules: [], chars: { PETR: '#000000' } }]);
   eq('a document without colours reads as known and empty', new SyncEngine('inline').read(project()).scriptColors, { rules: [], chars: {} });
   // A broken item from a collaborator is dropped by the validation.
   a.doc.getMap<string>('ccol').set('BAD', JSON.stringify({ c: 'red' }));
   eq('a broken colour from a collaborator is dropped', 'BAD' in a.read(p).scriptColors!.chars, false);
+}
+
+// ---- character keys in the shared document
+{
+  const keys = ['A.B', 'KAVÁRNA U ŘEKY', 'x'.repeat(200)];
+  const p = project();
+  p.scriptColors = { rules: [], chars: Object.fromEntries(keys.map((k) => [k, '#123456'])) };
+  const a = new SyncEngine('inline');
+  a.seed(p);
+  const b = new SyncEngine('inline');
+  Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+  eq('keys with a dot, diacritics and spaces, 200 characters: read back the same', Object.keys(b.read(project()).scriptColors!.chars).sort(), [...keys].sort());
+  eq('keys: one Unicode form (a decomposed Š is the same character), never a lone surrogate or past 200', [charKey('S\u030cTE\u030cPA\u0301N') === charKey('ŠTĚPÁN'), cleanScriptColors({ chars: { ['A\uD800']: '#123456', ['x'.repeat(201)]: '#123456', ['S\u030c']: '#123456' } })!.chars], [true, {}]);
+  eq('a part of a newer app: kept, matches nothing', [cleanHeadingRule({ id: 'r', field: 'scene-number', text: '1', color: '#111111' })?.field, ruleMatches({ field: 'scene-number', text: 'INT' }, 'INT. BYT')], ['scene-number', false]);
 }
 
 // ---- file merges (D-035)

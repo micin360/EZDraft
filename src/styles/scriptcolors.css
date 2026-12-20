@@ -63,3 +63,12 @@
   border-color: var(--accent-text);
   color: var(--accent-text);
 }
+/* Why the colours can't be changed now (read-only, the shared colours not shown yet). */
+.colors-lock {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--r-2);
+  background: var(--accent-weak);
+  color: var(--text-1);
+  font-size: var(--fs-mini);
+}

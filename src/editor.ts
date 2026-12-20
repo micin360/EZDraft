@@ -400,6 +400,12 @@ export class ScriptEditor {
     this.undoStack[this.undoStack.length - 1].side = side;
   }
 
+  /** A side-only step that turned out to change nothing (a colour picked back): out of the history when it is the last one. */
+  dropSide(side: StepSide) {
+    const top = this.undoStack[this.undoStack.length - 1];
+    if (top?.side === side && sameBlocks(top.blocks, this.getBlocks())) this.undoStack.pop();
+  }
+
   /** Viewers of a shared project can read and comment but not type. */
   setReadOnly(ro: boolean) {
     this.root.contentEditable = ro ? 'false' : 'true';

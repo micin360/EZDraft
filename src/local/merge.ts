@@ -63,13 +63,11 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value' },
   plotLines: { name: 'short' },
   noteTags: { name: 'short' },
-  // Heading rules (D-147): cosmetic – rules of both sides are united, a rule changed on both sides keeps the
-  // local version silently (no conflict record for a colour).
-  hrules: { text: 'silent', field: 'silent', color: 'silent' },
 };
 /** Whole collections that are positions / derived data – never reported (local). */
-// bedge: causal links (D-111), a concurrent edit of one link is merged silently; ccol: a character's colour (D-147), cosmetic
-const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge', 'bscn', 'ccol']);
+// bedge: causal links (D-111), a concurrent edit of one link is merged silently; hrule / ccol: a heading rule and a
+// character's colour (D-147) – cosmetic: rules of both sides united, one changed on both sides = the local one, no record
+const SILENT_COLS = new Set(['bpos', 'revmarks', 'bedge', 'bscn', 'hrule', 'ccol']);
 /**
  * Collections merged field by field, every field silently (local wins only where both sides changed it):
  * the chronology (D-119) – one side's first ordering must not drop the other side's label; the tags of a

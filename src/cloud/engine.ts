@@ -50,7 +50,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'ccol', ...CONFLICT_COLLECTIONS] as const;
+const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -156,9 +156,9 @@ export function projectEntries(p: Project): Map<string, string> {
   // Shot list (#271, D-144): one item per shot, its position in `o`; an unknown list writes nothing.
   p.shots?.forEach((x, i) => e.set(`shots/${x.id}`, s({ ...x, o: i })));
   if (p.shotOpts) e.set('f/shotOpts', s(p.shotOpts));
-  // Colours of the script (#278, D-147): the heading rules as one item (none = no item), a character's own
-  // colour one item each; unknown colours write nothing.
-  if (p.scriptColors?.rules.length) e.set('f/hrules', s(p.scriptColors.rules));
+  // Colours of the script (#278, D-147): a heading rule one item each (its place in `o` – two people adding
+  // rules never overwrite each other), a character's own colour one item each; unknown colours write nothing.
+  p.scriptColors?.rules.forEach((r, i) => e.set(`hrule/${r.id}`, s({ ...r, o: i })));
   for (const [k, c] of Object.entries(p.scriptColors?.chars ?? {})) e.set(`ccol/${k}`, s({ c }));
   // Schedule: days and strips are separate items (strip = its day + position), so two people
   // moving different strips at the same time never overwrite each other.
@@ -474,7 +474,7 @@ export class SyncEngine {
         shotOpts: get('f/shotOpts', undefined),
         // Always known here (the document is the shared truth – D-147).
         scriptColors: {
-          rules: get('f/hrules', []),
+          rules: ordered<{ id: string; o?: unknown }>('hrule'),
           chars: Object.fromEntries(items<{ id: string; c?: unknown }>('ccol').map((x) => [x.id, x.c])),
         },
         schedule: readSchedule(
@@ -680,7 +680,10 @@ export class SyncEngine {
     // An unknown shot list (a file of an app before shots, D-144) deletes nothing either.
     if (!p.shots || shotsPartial.has(p)) keep.add('shots');
     // Unknown colours of the script (an app before colours, D-147) delete nothing either.
-    if (!p.scriptColors || colorsPartial.has(p)) keep.add('ccol');
+    if (!p.scriptColors || colorsPartial.has(p)) {
+      keep.add('hrule');
+      keep.add('ccol');
+    }
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected
@@ -755,8 +758,6 @@ export class SyncEngine {
         if (cur.has(k)) continue;
         // The shots' project option goes with the list: an unknown / partial list never resets it (D-144).
         if (k === 'f/shotOpts' && keep.has('shots')) continue;
-        // The heading rules go with the characters' colours: unknown colours never delete the rules (D-147).
-        if (k === 'f/hrules' && keep.has('ccol')) continue;
         const [col, key] = splitKey(k);
         if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
         this.map(col).delete(key);

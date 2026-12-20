@@ -60,11 +60,11 @@ export function fold(s: string): string {
     .trim();
 }
 
-/** The part of a heading a rule looks at. */
-export function headingPart(heading: string, field: HeadingField): string {
+/** The part of a heading a rule looks at ('' for a part of a newer app this one doesn't know). */
+export function headingPart(heading: string, field: HeadingRule['field']): string {
   if (field === 'any') return heading;
   const h = parseHeading(heading);
-  return field === 'prefix' ? h.prefix : field === 'location' ? h.location : h.time;
+  return field === 'prefix' ? h.prefix : field === 'location' ? h.location : field === 'time' ? h.time : '';
 }
 
 /** Whether a rule matches a heading: its part contains the rule's text (an empty text matches nothing). */
@@ -73,9 +73,21 @@ export function ruleMatches(rule: Pick<HeadingRule, 'field' | 'text'>, heading: 
   return !!t && fold(headingPart(heading, rule.field)).includes(t);
 }
 
+/** Rules ready for many headings: their texts folded once (an empty one never matches). */
+function prepare(rules: readonly HeadingRule[]): { field: HeadingRule['field']; t: string; color: string }[] {
+  return rules.map((r) => ({ field: r.field, t: fold(r.text), color: r.color })).filter((r) => r.t);
+}
+
+function firstMatch(heading: string, rules: ReturnType<typeof prepare>): string | undefined {
+  if (!rules.length) return undefined;
+  const h = parseHeading(heading);
+  const parts: Record<string, string> = { any: fold(heading), prefix: fold(h.prefix), location: fold(h.location), time: fold(h.time) };
+  return rules.find((r) => (parts[r.field] ?? '').includes(r.t))?.color;
+}
+
 /** The colour of a heading: the first rule that matches; undefined = none. */
 export function headingColor(heading: string, rules: readonly HeadingRule[]): string | undefined {
-  return rules.find((r) => ruleMatches(r, heading))?.color;
+  return firstMatch(heading, prepare(rules));
 }
 
 /** A stable colour for a key from the palette (FNV-1a; the same on every device and every run). */
@@ -88,6 +100,9 @@ export function autoColor(key: string): string {
   return CHAR_PALETTE[h % CHAR_PALETTE.length];
 }
 
+/** A cue's key: matchKey in one Unicode form (NFC – „Š“ typed or pasted in parts is the same character). */
+export const charKey = (cue: string): string => matchKey(cue).normalize('NFC');
+
 /**
  * Character keys of cues: the cue without extensions (matchKey); a Bible character's alias goes to the
  * character's own key (its name, else its first alias) – one colour for „PETR“ and „PETŘÍK“.
@@ -96,13 +111,13 @@ export function charKeys(bible: ProjectBible | undefined): (cue: string) => stri
   const to = new Map<string, string>();
   for (const e of bible?.entities ?? []) {
     if (e.kind !== 'character') continue;
-    const keys = [e.name, ...e.aliases].map(matchKey).filter(Boolean);
+    const keys = [e.name, ...e.aliases].map(charKey).filter(Boolean);
     const main = keys[0];
     if (!main) continue;
-    for (const k of entityKeys(e)) if (!to.has(k)) to.set(k, main);
+    for (const k of entityKeys(e)) if (!to.has(k.normalize('NFC'))) to.set(k.normalize('NFC'), main.normalize('NFC'));
   }
   return (cue) => {
-    const k = matchKey(cue);
+    const k = charKey(cue);
     return to.get(k) ?? k;
   };
 }
@@ -116,14 +131,14 @@ export const charColor = (key: string, colors: ScriptColors | undefined): string
  */
 export function colorMap(blocks: readonly Block[], colors: ScriptColors | undefined, opts: { characters: boolean; bible?: ProjectBible }): Map<string, string> {
   const out = new Map<string, string>();
-  const rules = colors?.rules ?? [];
+  const rules = prepare(colors?.rules ?? []);
   if (!rules.length && !opts.characters) return out;
   const keyOf = opts.characters ? charKeys(opts.bible) : null;
   let cur: string | undefined;
   for (const b of blocks) {
     if (b.type === 'scene') {
       cur = undefined;
-      const c = rules.length ? headingColor(b.text, rules) : undefined;
+      const c = firstMatch(b.text, rules);
       if (c) out.set(b.id, c);
     } else if (b.type === 'character') {
       const key = keyOf?.(b.text);
@@ -158,7 +173,7 @@ export function scriptCharacters(blocks: readonly Block[], colors: ScriptColors 
   const names = new Map<string, string>();
   for (const e of bible?.entities ?? []) {
     if (e.kind !== 'character') continue;
-    const k = [e.name, ...e.aliases].map(matchKey).find(Boolean);
+    const k = [e.name, ...e.aliases].map(charKey).find(Boolean);
     if (k && !names.has(k)) names.set(k, e.name.trim() || k);
   }
   const by = new Map<string, ScriptCharacter>();
@@ -177,8 +192,17 @@ export function scriptCharacters(blocks: readonly Block[], colors: ScriptColors 
 
 // ------------------------------------------------------------------ edits (the caller records the history)
 
-/** A step of Zpět / Znovu: the rules before and after, or one character's colour before and after ('' = automatic). */
-export type ColorStep = { kind: 'rules'; before: HeadingRule[]; after: HeadingRule[] } | { kind: 'char'; key: string; before: string; after: string };
+/** A rule and its place in the list. */
+export interface PlacedRule {
+  rule: HeadingRule;
+  i: number;
+}
+
+/**
+ * A step of Zpět / Znovu: one rule before and after (null = not there; its place in the list), or one
+ * character's colour before and after ('' = automatic). A step changes only what it names (D-140).
+ */
+export type ColorStep = { kind: 'rule'; id: string; before: PlacedRule | null; after: PlacedRule | null } | { kind: 'char'; key: string; before: string; after: string };
 
 /** The project's colours, made known when they were unknown (an older app's file – D-147). */
 export function ensureColors(p: Project): ScriptColors {
@@ -189,20 +213,43 @@ export function ensureColors(p: Project): ScriptColors {
   return p.scriptColors;
 }
 
-/** Puts a step's side onto the project; false = nothing to change (already so). */
-export function applyColorStep(p: Project, step: ColorStep, dir: 'undo' | 'redo'): boolean {
+const sameRule = (a: HeadingRule | undefined, b: HeadingRule | undefined) => !!a && !!b && a.field === b.field && a.text === b.text && a.color === b.color;
+
+/** Whether a step changes nothing (e.g. a colour picked back while its picker was open). */
+export function emptyStep(s: ColorStep): boolean {
+  if (s.kind === 'char') return s.before === s.after;
+  if (!s.before || !s.after) return !s.before && !s.after;
+  return sameRule(s.before.rule, s.after.rule) && s.before.i === s.after.i;
+}
+
+/**
+ * Puts a step's side onto the project. 'applied' = changed; 'noop' = already so; 'skipped' = what it names
+ * was changed meanwhile (a collaborator – D-140: never overwritten, the step is used up and it is said).
+ * `force`: set it whatever is there (a colour picked again while its picker is open – the same step).
+ */
+export function applyColorStep(p: Project, step: ColorStep, dir: 'undo' | 'redo', force = false): 'applied' | 'noop' | 'skipped' {
   const c = ensureColors(p);
-  if (step.kind === 'rules') {
-    const want = dir === 'undo' ? step.before : step.after;
-    if (JSON.stringify(c.rules) === JSON.stringify(want)) return false;
-    c.rules = want.map((r) => ({ ...r }));
-    return true;
+  if (step.kind === 'char') {
+    const from = dir === 'undo' ? step.after : step.before;
+    const to = dir === 'undo' ? step.before : step.after;
+    const cur = c.chars[step.key] ?? '';
+    if (cur === to) return 'noop';
+    if (!force && cur !== from) return 'skipped';
+    if (to) c.chars[step.key] = to;
+    else delete c.chars[step.key];
+    return 'applied';
   }
-  const want = dir === 'undo' ? step.before : step.after;
-  if ((c.chars[step.key] ?? '') === want) return false;
-  if (want) c.chars[step.key] = want;
-  else delete c.chars[step.key];
-  return true;
+  const from = dir === 'undo' ? step.after : step.before;
+  const to = dir === 'undo' ? step.before : step.after;
+  const at = c.rules.findIndex((r) => r.id === step.id);
+  const cur = at < 0 ? undefined : c.rules[at];
+  // Already so: the rule as wanted (where it is wanted, as far as the list allows), or gone.
+  const rest = c.rules.filter((r) => r.id !== step.id);
+  if (to ? sameRule(cur, to.rule) && at === Math.min(to.i, rest.length) : !cur) return 'noop';
+  if (!force && (from ? !sameRule(cur, from.rule) : !!cur)) return 'skipped';
+  if (to) rest.splice(Math.min(to.i, rest.length), 0, { ...to.rule, id: step.id });
+  c.rules = rest;
+  return 'applied';
 }
 
 /** A new rule (the text cleaned like a stored one). */
@@ -210,29 +257,29 @@ export function newRule(field: HeadingField, text: string, color: string): Headi
   return { id: 'r' + uid(), field, text: cleanShortText(text, HEADING_RULE_TEXT_MAX), color: cleanColor(color) || CHAR_PALETTE[0] };
 }
 
-/** The rules with one changed / added / removed / moved: a step, or null when nothing changes or a limit is hit. */
+/** A rule added / changed / removed / moved: a step, or null when nothing changes or a limit is hit. */
 export function rulesStep(rules: readonly HeadingRule[], change: { add: HeadingRule } | { set: string; patch: Partial<Omit<HeadingRule, 'id'>> } | { remove: string } | { move: string; by: -1 | 1 }): ColorStep | null {
-  const before = rules.map((r) => ({ ...r }));
-  let after = rules.map((r) => ({ ...r }));
   if ('add' in change) {
-    if (after.length >= HEADING_RULES_MAX) return null;
-    after.push({ ...change.add });
-  } else if ('set' in change) {
-    const r = after.find((x) => x.id === change.set);
-    if (!r) return null;
-    const { field, text, color } = change.patch;
-    if (field !== undefined) r.field = field;
-    if (text !== undefined) r.text = cleanShortText(text, HEADING_RULE_TEXT_MAX);
-    if (color !== undefined && cleanColor(color)) r.color = cleanColor(color);
-  } else if ('remove' in change) {
-    after = after.filter((x) => x.id !== change.remove);
-  } else {
-    const i = after.findIndex((x) => x.id === change.move);
-    const j = i + change.by;
-    if (i < 0 || j < 0 || j >= after.length) return null;
-    [after[i], after[j]] = [after[j], after[i]];
+    if (rules.length >= HEADING_RULES_MAX || rules.some((r) => r.id === change.add.id)) return null;
+    return { kind: 'rule', id: change.add.id, before: null, after: { rule: { ...change.add }, i: rules.length } };
   }
-  return JSON.stringify(before) === JSON.stringify(after) ? null : { kind: 'rules', before, after };
+  const id = 'set' in change ? change.set : 'remove' in change ? change.remove : change.move;
+  const i = rules.findIndex((x) => x.id === id);
+  if (i < 0) return null;
+  const r = rules[i];
+  const before = { rule: { ...r }, i };
+  if ('remove' in change) return { kind: 'rule', id, before, after: null };
+  if ('move' in change) {
+    const j = i + change.by;
+    if (j < 0 || j >= rules.length) return null;
+    return { kind: 'rule', id, before, after: { rule: { ...r }, i: j } };
+  }
+  const next = { ...r };
+  const { field, text, color } = change.patch;
+  if (field !== undefined) next.field = field;
+  if (text !== undefined) next.text = cleanShortText(text, HEADING_RULE_TEXT_MAX);
+  if (color !== undefined && cleanColor(color)) next.color = cleanColor(color);
+  return sameRule(r, next) ? null : { kind: 'rule', id, before, after: { rule: next, i } };
 }
 
 /** A character's colour set ('' = back to automatic): a step, or null when nothing changes or a limit is hit. */
