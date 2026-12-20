@@ -60,8 +60,8 @@ const dimmed = (cls: string) => [...host.querySelectorAll<HTMLElement>(`${cls}.d
 const live = () => host.querySelector('.bb-sr[aria-live]')?.textContent ?? '';
 const key = (el: Element, k: string) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
 
-eq('select: the characters of the script', [...sel().options].map((o) => o.textContent), ['Zvýraznit postavu: žádnou', 'Zvýraznit postavu: JANA', 'Zvýraznit postavu: PETR']);
-sel().value = 'JANA';
+eq('select: the characters of the script and the lines with cards', [...sel().options].map((o) => o.textContent), ['Zvýraznit: nic', 'Zvýraznit postavu: JANA', 'Zvýraznit postavu: PETR', 'Zvýraznit linku: A-linka', 'Zvýraznit linku: B-linka']);
+sel().value = 'c:JANA';
 sel().dispatchEvent(new Event('change', { bubbles: true }));
 await settle();
 eq('character: the chip, the count and the live region', [chip(), live()], ['Zvýrazněno: postava JANA (1 z 3 kartiček)', 'Zvýrazněno: postava JANA (1 z 3 kartiček)']);
@@ -105,7 +105,7 @@ board['setMode']('timeline');
 await settle();
 
 // The data change while highlighted (a card gets a scene of the character): the dimming follows.
-sel().value = 'JANA';
+sel().value = 'c:JANA';
 sel().dispatchEvent(new Event('change', { bubbles: true }));
 await settle();
 board['data'].beats.find((x: { id: string }) => x.id === N.id)!.sceneId = scenes[0].id;
@@ -191,6 +191,67 @@ eq('chain card gone: highlight off, nothing dimmed, told', [board['hl'], dimmed(
   const k = Object.keys(board['data'].canvas.links!).find((id) => board['data'].canvas.links![id].f === x.id)!;
   eq('link label: 60 flags stored, no bidi control', board['data'].canvas.links![k].l, '🇨🇿'.repeat(60));
   eq('link label: the field itself keeps 60 flags (the 61st is cut there)', lab.value, '🇨🇿'.repeat(60));
+}
+
+// #257: highlight by the tags of cards – Bible characters and places, story values, lines with their
+// further cards; the select's groups, the chip, the dimmed cards and why (tooltip), Esc off.
+{
+  const { setEntity, setValue, setExtraLine } = await import('../src/beattags');
+  const ents = [
+    { id: 'anna', kind: 'character', name: 'Anna', description: '', category: '', aliases: [], images: [], updatedAt: 0 },
+    { id: 'byt', kind: 'location', name: 'Byt', description: '', category: '', aliases: [], images: [], updatedAt: 0 },
+    { id: 'nikdo', kind: 'character', name: 'Nikdo', description: '', category: '', aliases: [], images: [], updatedAt: 0 },
+  ];
+  const h2 = document.createElement('div');
+  const bar2 = document.createElement('div');
+  document.body.append(bar2, h2);
+  const b2 = new BeatBoard(h2, { change: () => {}, openScene: () => {}, exportTeam: () => {}, toggleSplit: () => {}, createScene: () => null, entities: () => ents as never }, bar2);
+  const d = emptyBoard();
+  const P = newBeat(d, 'lane1', 0, { title: 'P', length: 5 });
+  const Q = newBeat(d, 'lane2', 10, { title: 'Q', length: 5 });
+  const R = newBeat(d, 'lane1', 20, { title: 'R', length: 5 });
+  setEntity(d, P.id, 'anna', true);
+  setEntity(d, Q.id, 'byt', true);
+  setValue(d, P.id, '+-');
+  setValue(d, R.id, '-');
+  setExtraLine(d, R.id, 'lane2', true);
+  b2.load(d);
+  b2.setContext({ scenes: [], blocks: [], pageSize: 'A4' as never });
+  b2.setVisible(true);
+  await settle();
+  const sel2 = () => bar2.querySelector<HTMLSelectElement>('.bb-char-filter')!;
+  const chip2 = () => bar2.querySelector('.bb-hl-chip .bb-hl-long')?.textContent ?? null;
+  const dim2 = () => [...h2.querySelectorAll<HTMLElement>('.tl-beat.dim')].map((e) => e.dataset.beat).sort();
+  const pick = async (v: string) => {
+    sel2().value = v;
+    sel2().dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+  };
+  eq('tags select: groups only for what cards carry (no script characters, a Bible name on no card left out)', [...sel2().querySelectorAll('optgroup')].map((g) => [g.label, [...g.querySelectorAll('option')].map((o) => o.textContent)]), [
+    ['Postavy ze štítků', ['Zvýraznit postavu (štítek): Anna']],
+    ['Místa ze štítků', ['Zvýraznit místo: Byt']],
+    ['Hodnota příběhu', ['Zvýraznit hodnotu: \u2212 záporná', 'Zvýraznit hodnotu: \u00b1 smíšená']],
+    ['Linky (i další)', ['Zvýraznit linku: A-linka', 'Zvýraznit linku: B-linka']],
+  ]);
+  eq('tags select: the first option and the label', [sel2().options[0].textContent, sel2().getAttribute('aria-label'), sel2().disabled], ['Zvýraznit: nic', 'Zvýraznit – ostatní kartičky se ztlumí', false]);
+  await pick('e:anna');
+  eq('character tag: chip, dimmed, reason', [chip2(), dim2(), h2.querySelector<HTMLElement>(`.tl-beat[data-beat="${Q.id}"]`)!.title.includes('Mimo zvýraznění: kartička nemá tento štítek (postava Anna (štítek))')], ['Zvýrazněno: postava Anna (štítek) (1 z 3 kartiček)', [Q.id, R.id].sort(), true]);
+  await pick('e:byt');
+  eq('place tag: chip and dimmed', [chip2(), dim2()], ['Zvýrazněno: místo Byt (štítek) (1 z 3 kartiček)', [P.id, R.id].sort()]);
+  await pick('v:-');
+  eq('value: chip and dimmed (± is not −)', [chip2(), dim2(), sel2().value], ['Zvýrazněno: hodnota \u2212 (záporná) (1 z 3 kartiček)', [P.id, Q.id].sort(), 'v:-']);
+  await pick(`l:${Q.laneId}`);
+  const pNote = h2.querySelector<HTMLElement>(`.tl-beat[data-beat="${P.id}"]`)!.title;
+  eq('line: its own and further cards lit, the reason', [chip2(), dim2(), pNote.includes('nemá tuto linku ani jako další (linka B-linka (i další linky))')], ['Zvýrazněno: linka B-linka (i další linky) (2 z 3 kartiček)', [P.id], true]);
+  // The last card loses the value meanwhile: still selected, 0 cards, nothing crashes.
+  await pick('v:-');
+  setValue(b2['data'], R.id, '');
+  b2['hlCache'] = undefined;
+  b2['renderMain']();
+  await settle();
+  eq('value gone from all cards: kept selected with 0 cards', [sel2().value, chip2()], ['v:-', 'Zvýrazněno: hodnota \u2212 (záporná) (0 z 3 kartiček)']);
+  await pick('');
+  eq('"nic": highlight off', [chip2(), dim2()], [null, []]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

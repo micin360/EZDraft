@@ -12,6 +12,7 @@ import type { SceneInfo } from './scenes';
 import { cardTypeOf, sortBeats } from './story';
 import { chainOf, shownLinks } from './links';
 import { stripInvisible } from './shorttext';
+import { beatsWithTag, type TagHighlight } from './beattags';
 
 /** Every scene of a card: the main one first, then the further ones (no repeats). */
 export function scenesOfBeat(b: BeatBoardData, beat: Beat): string[] {
@@ -120,8 +121,11 @@ export function beatsWithCharacter(b: BeatBoardData, scenes: readonly SceneInfo[
   return new Set(b.beats.filter((x) => scenesOfBeat(b, x).some((id) => has.has(id))).map((x) => x.id));
 }
 
-/** What is highlighted on the Beat Board (#165 / #166): one at a time, kept only in the session. */
-export type Highlight = { kind: 'character'; name: string } | { kind: 'chain'; id: string };
+/**
+ * What is highlighted on the Beat Board (#165 / #166): one at a time, kept only in the session. The tags of
+ * cards (#257, D-143) add a Bible character or place, a story value and a line (main or further).
+ */
+export type Highlight = { kind: 'character'; name: string } | { kind: 'chain'; id: string } | TagHighlight;
 
 /** The cards and links that stay undimmed. */
 export interface HighlightSet {
@@ -143,17 +147,20 @@ export function highlightSet(b: BeatBoardData, scenes: readonly SceneInfo[], hl:
     const c = chainOf(b, hl.id);
     ids = new Set([hl.id, ...c.before.map((x) => x.id), ...c.after.map((x) => x.id)]);
     for (const id of c.links) links.add(id);
-  } else ids = beatsWithCharacter(b, scenes, hl.name);
-  for (const l of shownLinks(b)) if (ids.has(l.from) && (l.to === undefined ? hl.kind === 'character' : ids.has(l.to))) links.add(l.id);
+  } else if (hl.kind === 'character') ids = beatsWithCharacter(b, scenes, hl.name);
+  else ids = beatsWithTag(b, hl);
+  // An open setup stays lit with its card (everything but a chain, which lights the links it walked).
+  for (const l of shownLinks(b)) if (ids.has(l.from) && (l.to === undefined ? hl.kind !== 'chain' : ids.has(l.to))) links.add(l.id);
   return { ids, links };
 }
 
 /** Why a card is dimmed by a highlight ('' = it is not). */
-export type DimReason = '' | 'no-scene' | 'not-speaking' | 'not-in-chain';
+export type DimReason = '' | 'no-scene' | 'not-speaking' | 'not-in-chain' | 'no-tag';
 
 export function dimReason(b: BeatBoardData, scenes: readonly SceneInfo[], hl: Highlight | null, set: HighlightSet | null, beat: Beat): DimReason {
   if (!hl || !set || set.ids.has(beat.id)) return '';
   if (hl.kind === 'chain') return 'not-in-chain';
+  if (hl.kind !== 'character') return 'no-tag';
   const exist = new Set(scenes.map((s) => s.id));
   return scenesOfBeat(b, beat).some((id) => exist.has(id)) ? 'not-speaking' : 'no-scene';
 }
