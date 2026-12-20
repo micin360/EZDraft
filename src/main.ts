@@ -42,7 +42,7 @@ import { Stripboard } from './stripboard';
 import { openScheduleExport } from './schedulereport';
 import { BudgetView } from './budgetview';
 import { ShotView, SHOT_KEYS } from './shotview';
-import { orphanMode, removeSceneShots, shotEntries, applyShotStep, diffShots } from './shots';
+import { orphanMode, applyShotStep, deleteGoneScenesShots } from './shots';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
 import { teamReport } from './report';
@@ -523,31 +523,29 @@ function openShots(sceneId: string) {
  */
 let knownScenes: Set<string> | null = null;
 function scenesEdited() {
-  const now = editor.sceneIds();
+  const now = editor.blockIds();
   const before = knownScenes;
   knownScenes = now;
   // Zpět / Znovu bring their own side (the step's shots); a load or a collaborator's change isn't an edit.
-  if (!before || editor.replaying || orphanMode(state.project) !== 'delete' || !state.project.shots?.length) return;
-  const gone = new Set([...before].filter((id) => !now.has(id)));
-  if (!gone.size) return;
-  const p = state.project;
-  const was = shotEntries(p);
-  if (!removeSceneShots(p, gone)) return;
-  const step = diffShots(was, shotEntries(p));
-  if (!step) return;
+  if (!before || editor.replaying) return;
+  const del = deleteGoneScenesShots(state.project, before, now);
+  if (!del) return;
+  const { step, count } = del;
   const ok = editor.addSide({
     undo: () => {
       if (!applyShotStep(state.project, step, 'undo')) showNotice(UNDO_SKIPPED_MSG, 0);
       shotView.refresh();
     },
     redo: () => {
-      applyShotStep(state.project, step, 'redo');
+      if (!applyShotStep(state.project, step, 'redo')) showNotice(UNDO_SKIPPED_MSG, 0);
       shotView.refresh();
     },
   });
   // No step of the script to join (never expected): the shots are deleted all the same, as the option says.
   if (!ok) shotView.history.clear();
   shotView.refresh();
+  // Said every time: the option deletes data and a cut scene pasted back is a new scene (D-144).
+  showNotice(`${count === 1 ? 'Smazán 1 záběr' : count < 5 ? `Smazány ${count} záběry` : `Smazáno ${count} záběrů`} odstraněné scény (volba „Smazat se scénou“). Vrátíte ${count === 1 ? 'ho' : 'je'} přes Zpět (Ctrl+Z).`, 0);
 }
 
 const breakdown = new SceneBreakdown($('#breakdown-panel'), {
@@ -940,7 +938,13 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     pr.bible = p.bible;
     pr.schedule = p.schedule;
     pr.budget = p.budget;
+    // The shot list too (a conflict of a shot's description / image, f/shotOpts – D-144); typing in
+    // progress ends its step first, a later Zpět of an older step skips a field the panel changed.
+    shotView.history.seal();
+    pr.shots = p.shots;
+    pr.shotOpts = p.shotOpts;
     beatBoard.refreshExternal();
+    shotView.refresh();
     updateRevisionButton();
     updateLockButton();
   }
@@ -1735,7 +1739,7 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
   editor.applyExternal(p.blocks, keepHistory);
   // A scene a collaborator deleted is not this device's edit: its shots are never deleted here (D-144).
-  knownScenes = editor.sceneIds();
+  knownScenes = editor.blockIds();
   pr.meta = p.meta;
   pr.plotLines = p.plotLines;
   pr.pageSize = p.pageSize;
@@ -1753,6 +1757,10 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   pr.schedule = p.schedule;
   pr.budget = p.budget;
   // The shot list (D-144): the shared one – the local list is no longer partial (its pushes may delete).
+  // Typing in progress ends its step (never joined with theirs); a document opened anew (not live
+  // changes) drops the history, as the script's does.
+  if (keepHistory) shotView.history.seal();
+  else shotView.history.clear();
   pr.shots = p.shots;
   pr.shotOpts = p.shotOpts;
   shotsPartial.delete(pr);
@@ -2042,7 +2050,7 @@ function loadProject(p: Project) {
   state.project = p;
   document.body.dataset.pageSize = p.pageSize;
   editor.load(p.blocks);
-  knownScenes = editor.sceneIds();
+  knownScenes = editor.blockIds();
   beatBoard.load(p.beatBoard);
   shotView.load();
   state.localEdit = false;

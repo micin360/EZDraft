@@ -742,6 +742,8 @@ export class SyncEngine {
       }
       for (const k of [...this.shadowKV.keys()]) {
         if (cur.has(k)) continue;
+        // The shots' project option goes with the list: an unknown / partial list never resets it (D-144).
+        if (k === 'f/shotOpts' && keep.has('shots')) continue;
         const [col, key] = splitKey(k);
         if (keep.has(col) && !((col === 'bpos' || col === 'btype' || col === 'bscn' || col === 'bchr' || col === 'btag') && goneBeats.has(key)) && !(col === 'bedge' && goneLinks.has(key)) && !(col === 'bseq' && goneSeq.has(key))) continue;
         this.map(col).delete(key);

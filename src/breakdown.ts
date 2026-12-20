@@ -120,9 +120,10 @@ export class SceneBreakdown {
     const n = sceneShotCount(this.host.project(), sceneId);
     const row = h('p', 'bd-days');
     row.append(`Záběry: ${n === 0 ? 'žádné' : n} `);
-    const b = btn('stats-link', n ? 'ukázat' : 'přidat');
+    const add = !n && !this.host.readOnly();
+    const b = btn('stats-link', add ? 'přidat' : 'ukázat');
     b.title = `Záběry scény ${label} v pracovišti Záběry (Alt+8)`;
-    b.setAttribute('aria-label', `${n ? 'Ukázat' : 'Přidat'} záběry scény ${label} v pracovišti Záběry`);
+    b.setAttribute('aria-label', `${add ? 'Přidat' : 'Ukázat'} záběry scény ${label} v pracovišti Záběry`);
     b.addEventListener('click', () => this.host.openShots?.(sceneId));
     row.append(b);
     return row;

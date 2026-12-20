@@ -315,10 +315,10 @@ export class ScriptEditor {
     return true;
   }
 
-  /** Ids of the scene headings shown now (cheap: no blocks are built). */
-  sceneIds(): Set<string> {
+  /** Ids of all the elements shown now (cheap: no blocks are built). */
+  blockIds(): Set<string> {
     const out = new Set<string>();
-    for (const el of this.els()) if (el.dataset.type === 'scene' && el.dataset.id) out.add(el.dataset.id);
+    for (const el of this.els()) if (el.dataset.id) out.add(el.dataset.id);
     return out;
   }
 

@@ -88,8 +88,9 @@ view.history.seal();
 view.undo();
 eq('undo the delete', p.shots!.map((s) => s.id), [first, second]);
 view.undo();
+eq('undo the move up: the shot below again', p.shots!.map((s) => s.id), [second, first]);
 view.undo();
-eq('undo the moves', p.shots!.map((s) => s.id), [first, second]);
+eq('undo the move down', p.shots!.map((s) => s.id), [first, second]);
 view.undo();
 eq('undo the description', p.shots![0].description, '');
 view.undo();
@@ -103,6 +104,26 @@ view.undo();
 eq('undo both adds', p.shots, []);
 for (let i = 0; i < 12; i++) view.redo();
 eq('redo everything', [p.shots!.map((s) => s.id), p.shots![0].name, p.shots![0].size, p.shots![0].angle, p.shots![0].move, p.shots![0].description], [[first], 'Příjezd', 'cu', 'drone', 'jeřáb', 'Auto přijede k domu.']);
+
+// ---- Ctrl+Z in a text field is the field's own (D-144); in a list (no own undo) and outside a field: the workspace's
+view.history.seal();
+const nameNow = () => rows()[0].querySelector<HTMLInputElement>('.shot-name')!;
+nameNow().focus();
+eq('Ctrl+Z in the name field: left to the field', key(nameNow(), 'z', { ctrlKey: true, code: 'KeyZ' }), true);
+const sizeNow = () => rows()[0].querySelector<HTMLSelectElement>('[data-field="size"]')!;
+sizeNow().value = 'ws';
+sizeNow().dispatchEvent(new Event('change', { bubbles: true }));
+sizeNow().focus();
+eq('Ctrl+Z in the size list undoes the size, the list keeps the focus', [key(sizeNow(), 'z', { ctrlKey: true, code: 'KeyZ' }), p.shots![0].size, document.activeElement === sizeNow()], [false, 'cu', true]);
+key(sizeNow(), 'y', { ctrlKey: true, code: 'KeyY' });
+eq('Ctrl+Y there redoes it', p.shots![0].size, 'ws');
+ro = true;
+view.undo();
+key(sizeNow(), 'z', { ctrlKey: true, code: 'KeyZ' });
+eq('read-only: Zpět changes nothing', p.shots![0].size, 'ws');
+ro = false;
+view.undo();
+eq('back to the size before', p.shots![0].size, 'cu');
 
 // ---- after a restart: the saved file shows the same
 const saved = normalizeProject(JSON.parse(JSON.stringify(p)));

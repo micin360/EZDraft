@@ -7,7 +7,7 @@
  * the shot, Alt+Delete delete it, Alt+PageUp / Alt+PageDown previous / next scene, Ctrl/⌘+Shift+B table /
  * storyboard, Ctrl/⌘+P PDF of what is shown, Ctrl/⌘+Z / Ctrl/⌘+Shift+Z Zpět / Znovu (outside a field).
  */
-import { SHOT_ANGLES, SHOT_SIZES, type Project, type Shot } from './types';
+import { SHOT_ANGLES, SHOT_DESC_MAX, SHOTS_MAX, SHOT_SIZES, type Project, type Shot } from './types';
 import type { SceneInfo } from './scenes';
 import {
   addShot,
@@ -21,6 +21,7 @@ import {
   shotEntries,
   shotGroups,
   shotNumbers,
+  shotsFull,
   shotsOf,
   type ShotEntries,
 } from './shots';
@@ -33,6 +34,7 @@ import { withoutMarkers } from './conflicts';
 import { getSetting, setSetting } from './settings';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { stripInvisible } from './shorttext';
+import { shortcutLetter } from './keys';
 
 export interface ShotViewHost {
   project(): Project;
@@ -69,9 +71,18 @@ export function shotKey(e: { key: string; code?: string; ctrlKey: boolean; metaK
   | 'prevScene'
   | 'nextScene'
   | 'mode'
+  | 'undo'
+  | 'redo'
   | null {
   if (e.isComposing) return null;
   const mod = e.ctrlKey || e.metaKey;
+  // Zpět / Znovu of the workspace (onKey leaves them to a text field: its own text undo, D-144). The key
+  // labelled Z / Y, also on a Czech QWERTZ keyboard (D-134); never with Alt / AltGr.
+  if (mod && !e.altKey) {
+    const l = shortcutLetter({ key: e.key, code: e.code ?? '' });
+    if (l === 'z') return e.shiftKey ? 'redo' : 'undo';
+    if (l === 'y' && !e.shiftKey) return 'redo';
+  }
   if (mod && !e.altKey && !e.shiftKey && e.key === 'Enter') return 'add';
   if (mod && e.shiftKey && !e.altKey && (e.code === 'KeyB' || e.key.toLowerCase() === 'b')) return 'mode';
   if (e.altKey && !mod && !e.shiftKey) {
@@ -191,9 +202,11 @@ export class ShotView {
   }
 
   undo() {
+    if (this.host.readOnly()) return;
     this.step(this.history.undo(this.host.project()));
   }
   redo() {
+    if (this.host.readOnly()) return;
     this.step(this.history.redo(this.host.project()));
   }
   private step(r: 'ok' | 'skipped' | 'none') {
@@ -246,6 +259,7 @@ export class ShotView {
   addAfter(after?: string) {
     const sc = this.current();
     if (!sc || sc === ORPHANS || this.host.readOnly()) return;
+    if (shotsFull(this.host.project())) return this.host.say(`Projekt už má ${SHOTS_MAX} záběrů – víc jich mít nemůže.`);
     let made: Shot | undefined;
     this.edit((p) => (made = addShot(p, sc, after ?? undefined)));
     this.render();
@@ -324,13 +338,25 @@ export class ShotView {
   private onKey(e: KeyboardEvent) {
     const k = shotKey(e);
     if (!k) return;
+    // In a text field Ctrl+Z is the field's own (D-144); a list (size, angle, scene) has none: the workspace's.
+    if ((k === 'undo' || k === 'redo') && (e.target as Element | null)?.closest?.('input, textarea')) return;
     e.preventDefault();
     e.stopPropagation();
-    this.run(k, this.focusedShot());
+    this.run(k, this.focusedShot() ?? this.lastShotHere());
   }
 
   /** A command of the workspace (keys, Soubor ▾ → Záběry); `id` = the shot it acts on (default: the last focused). */
   run(k: NonNullable<ReturnType<typeof shotKey>>, id: string | null = this.lastShotHere()) {
+    if (k === 'undo' || k === 'redo') {
+      const field = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const back = field && this.root.contains(field) ? { shot: field.closest<HTMLElement>('[data-shot]')?.dataset.shot, f: field.dataset.field } : null;
+      this.history.seal();
+      if (k === 'undo') this.undo();
+      else this.redo();
+      // The caret back into the same field of the same shot (when it is still there).
+      if (back?.shot && back.f) this.root.querySelector<HTMLElement>(`[data-shot="${CSS.escape(back.shot)}"] [data-field="${back.f}"]`)?.focus();
+      return;
+    }
     if (k === 'mode') return this.toggleMode();
     if (k === 'prevScene') return this.stepScene(-1);
     if (k === 'nextScene') return this.stepScene(1);
@@ -516,6 +542,7 @@ export class ShotView {
     desc.value = s.description;
     desc.placeholder = 'Popis – co je v záběru, akce, poznámky';
     desc.rows = 2;
+    desc.maxLength = SHOT_DESC_MAX;
     desc.disabled = ro;
     desc.setAttribute('aria-label', `Popis záběru ${num}`);
     desc.addEventListener('input', () => this.set(s.id, (t) => (t.description = stripInvisible(desc.value)), `desc:${s.id}`));

@@ -3,7 +3,8 @@
  * Znovu by items. Pure logic (no DOM), testable in Node.
  *
  * A shot belongs to a scene by the id of the scene's heading. Its number is automatic – the scene's number
- * and a letter by its position in the scene (12A, 12B … Z, AA …) – the free name stands next to it. A shot
+ * and a letter by its position in the scene (12A, 12B … Z, AA …; a scene „12A“ gives 12A-A) – the free
+ * name stands next to it. A shot
  * whose scene is gone is „bez scény“: kept (default) or deleted with the scene (project option, D-144).
  *
  * History (like the Beat Board's, D-057): the shot list is flattened into entries – one per shot, its image
@@ -11,7 +12,7 @@
  * undone only where every entry still has the step's value (all or nothing, as the script – D-140), except
  * the order of a scene, which is rebased onto a collaborator's additions / removals.
  */
-import { cleanShot, SHOT_ANGLES, SHOT_SIZES, shotsPartial, uid, type Project, type Shot, type ShotOpts } from './types';
+import { cleanShot, SHOT_ANGLES, SHOTS_MAX, SHOT_SIZES, shotsPartial, uid, type Project, type Shot, type ShotOpts } from './types';
 import type { SceneInfo } from './scenes';
 import { stableStringify } from './cloud/engine';
 
@@ -78,7 +79,12 @@ export function shotGroups(shots: readonly Shot[], scenes: readonly SceneInfo[],
 /** Automatic numbers of all shots: scene number + letter (12A); shots without a scene „—A“, „—B“ … */
 export function shotNumbers(shots: readonly Shot[], scenes: readonly SceneInfo[]): Map<string, string> {
   const out = new Map<string, string>();
-  for (const g of shotGroups(shots, scenes)) g.shots.forEach((s, i) => out.set(s.id, `${g.scene ? g.scene.label : '—'}${shotLetters(i)}`));
+  // A scene number ending with a letter (a locked „12A“) gets a hyphen: „12A-B“, never „12AB“.
+  for (const g of shotGroups(shots, scenes)) {
+    const label = g.scene ? g.scene.label : '—';
+    const sep = /[A-Za-z]$/.test(label) ? '-' : '';
+    g.shots.forEach((s, i) => out.set(s.id, `${label}${sep}${shotLetters(i)}`));
+  }
   return out;
 }
 
@@ -111,6 +117,11 @@ function insertAt(list: Shot[], sceneId: string, after?: string): number {
 }
 
 /** Adds a shot to the scene, after `after` (or as its last); returns it. */
+/** No room for another shot (SHOTS_MAX: a longer list is cut when read). */
+export function shotsFull(p: Project): boolean {
+  return (p.shots?.length ?? 0) >= SHOTS_MAX;
+}
+
 export function addShot(p: Project, sceneId: string, after?: string, patch: Partial<Shot> = {}): Shot {
   const list = ensureShots(p);
   const s = newShot(sceneId, patch);
@@ -158,6 +169,23 @@ export function removeSceneShots(p: Project, sceneIds: ReadonlySet<string>): num
   const n = list.length - keep.length;
   if (n) p.shots = keep;
   return n;
+}
+
+/**
+ * The option „smazat se scénou“ after a local edit of the script: deletes the shots of scenes whose heading
+ * is gone from the script (`before` / `now` = the ids of all the script's elements, not only headings – a
+ * heading turned into another element keeps its shots, without a scene until it is a heading again).
+ * Returns the step (for the script's Zpět) and how many shots went; null = nothing deleted.
+ */
+export function deleteGoneScenesShots(p: Project, before: ReadonlySet<string>, now: ReadonlySet<string>): { step: ShotStep; count: number } | null {
+  if (orphanMode(p) !== 'delete' || !p.shots?.length) return null;
+  const gone = new Set([...before].filter((id) => !now.has(id)));
+  if (!gone.size) return null;
+  const was = shotEntries(p);
+  const count = removeSceneShots(p, gone);
+  if (!count) return null;
+  const step = diffShots(was, shotEntries(p));
+  return step ? { step, count } : null;
 }
 
 /** Sets the project option of deleted scenes' shots (absent = keep them). */
@@ -259,9 +287,19 @@ function writeShots(p: Project, set: Change) {
     if (v === undefined) cur.delete(k);
     else cur.set(k, v);
   }
+  // Only the shots the step names are rebuilt; the others stay as they are (a rebuild would tidy their
+  // text – spaces – and a later step of theirs would then look changed by a collaborator).
+  const touched = new Set<string>();
+  for (const k of set.keys()) if (k.startsWith('shot:') || k.startsWith('simg:')) touched.add(k.slice(5));
+  const kept = new Map((p.shots ?? []).map((s) => [s.id, s] as const));
   const byId = new Map<string, Shot>();
   for (const [k, v] of cur) {
     if (!k.startsWith('shot:')) continue;
+    const old = kept.get(k.slice(5));
+    if (old && !touched.has(old.id)) {
+      byId.set(old.id, old);
+      continue;
+    }
     try {
       const s = cleanShot({ ...(JSON.parse(v) as object), image: cur.get(`simg:${k.slice(5)}`) });
       if (s) byId.set(s.id, s);
@@ -353,7 +391,10 @@ export class ShotHistory {
     const now = this.clock();
     const top = this.undoStack[this.undoStack.length - 1];
     this.redoStack = [];
-    if (group && top && top.group === group && now - top.at < GROUP_MS) {
+    // Typing joins the last step only when nothing changed in between (a collaborator's edit of the same
+    // shot would otherwise become part of the step and Zpět would take it back too).
+    const joins = !!group && !!top && top.group === group && now - top.at < GROUP_MS && [...d.before].every(([k, v]) => !top.after.has(k) || top.after.get(k) === v);
+    if (joins && top) {
       for (const [k, v] of d.before) if (!top.before.has(k)) top.before.set(k, v);
       for (const [k, v] of d.after) top.after.set(k, v);
       top.at = now;

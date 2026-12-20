@@ -7,6 +7,7 @@ import {
   angleLabel,
   applyShotStep,
   assignShot,
+  deleteGoneScenesShots,
   deleteShot,
   diffShots,
   ensureShots,
@@ -17,6 +18,7 @@ import {
   removeSceneShots,
   setOrphanMode,
   ShotHistory,
+  shotsFull,
   shotEntries,
   shotGroups,
   shotLetters,
@@ -33,7 +35,7 @@ import { olderNoticeText } from '../src/notices';
 import { getScenes } from '../src/scenes';
 import { historyOwner, printTarget, workspaceForKey, WORKSPACES } from '../src/workspaces';
 import { workspaceStatus } from '../src/workspacestatus';
-import { cleanShot, cleanShots, newProject, normalizeProject, SHOT_ANGLES, SHOT_SIZES, SHOTS_LEVEL, shotsPartial, type Block, type Project, type Shot } from '../src/types';
+import { cleanShot, cleanShots, newProject, normalizeProject, SHOT_ANGLES, SHOT_SIZES, SHOTS_LEVEL, SHOTS_MAX, shotsPartial, type Block, type Project, type Shot } from '../src/types';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -81,7 +83,7 @@ const ids = (p: Project) => (p.shots ?? []).map((s) => s.id);
   const q = project();
   q.sceneLock = { locked: true, numbers: { s1: '12', s2: '12A', s3: '13' } };
   q.shots = [shot('x', 's2'), shot('y', 's2')];
-  eq('numbers follow locked scene numbers', [...shotNumbers(q.shots, getScenes(q.blocks, q.sceneLock)).values()], ['12AA', '12AB']);
+  eq('numbers follow locked scene numbers (a letter of the scene: a hyphen)', [...shotNumbers(q.shots, getScenes(q.blocks, q.sceneLock)).values()], ['12A-A', '12A-B']);
 }
 
 // ---- edits
@@ -151,6 +153,46 @@ const ids = (p: Project) => (p.shots ?? []).map((s) => s.id);
   eq('undo the option', [h.undo(p), orphanMode(p)], ['ok', 'keep']);
   h.clear();
   eq('cleared: nothing to undo', h.undo(p), 'none');
+  // Typing does not join across a collaborator's edit of the same shot (Zpět never takes theirs back).
+  rec(() => (p.shots![0].name = 'Au'), `name:${a.id}`);
+  p.shots![0].description = 'kolega';
+  t += 300;
+  rec(() => (p.shots![0].name = 'Auto'), `name:${a.id}`);
+  eq('typing after their edit: a step of its own – Zpět keeps their text', [h.undo(p), p.shots![0].name, p.shots![0].description], ['ok', 'Au', 'kolega']);
+  eq('… the step before it touches the same shot they changed: skipped (all or nothing)', [h.undo(p), p.shots![0].name, p.shots![0].description], ['skipped', 'Au', 'kolega']);
+  t += 300;
+  rec(() => (p.shots![0].name = 'X'), `name:${a.id}`);
+  t += 1600;
+  rec(() => (p.shots![0].name = 'XY'), `name:${a.id}`);
+  eq('a pause over 1.5 s starts a new step', [h.undo(p), p.shots![0].name], ['ok', 'X']);
+  h.clear();
+  // Zpět of one shot leaves the others exactly as they are (no tidying of their text).
+  p.shots![1].name = 'Dva  mezery ';
+  rec(() => deleteShot(p, c.id));
+  eq('undo a delete: other shots untouched', [h.undo(p), p.shots![1].name, ids(p).includes(c.id)], ['ok', 'Dva  mezery ', true]);
+  h.clear();
+}
+
+// ---- a move undone after a collaborator reordered the same scene: skipped, their order stays
+{
+  const h = new ShotHistory(() => 0);
+  const p = project();
+  p.shots = [shot('a', 's1'), shot('b', 's1'), shot('c', 's1')];
+  const before = shotEntries(p);
+  moveShot(p, 'a', 1);
+  h.record(before, p);
+  p.shots = [p.shots[2], p.shots[0], p.shots[1]].reverse();
+  const theirs = ids(p);
+  eq('undo a move they reordered too: skipped, nothing changed', [h.undo(p), ids(p)], ['skipped', theirs]);
+}
+
+// ---- the limit of shots
+{
+  const p = project();
+  p.shots = Array.from({ length: SHOTS_MAX - 1 }, (_, i) => shot(`x${i}`, 's1'));
+  eq('below the limit: room for one more', shotsFull(p), false);
+  addShot(p, 's1');
+  eq('at the limit: full (the view adds no more)', shotsFull(p), true);
 }
 
 // ---- rebaseOrder
@@ -173,6 +215,20 @@ const ids = (p: Project) => (p.shots ?? []).map((s) => s.id);
   eq('deleted with the scene', ids(p), ['a']);
   eq('undo of the scene step brings them back in order', [applyShotStep(p, step, 'undo'), ids(p)], [true, ['a', 'b', 'c']]);
   eq('redo deletes them again', [applyShotStep(p, step, 'redo'), ids(p)], [true, ['a']]);
+}
+
+// ---- the option „Smazat se scénou“ after a local edit of the script (main.ts: scenesEdited)
+{
+  const p = project();
+  p.shots = [shot('a', 's1'), shot('b', 's2'), shot('c', 's2')];
+  const all = new Set(['s1', 'x1', 's2', 'x2']);
+  eq('keep (default): nothing deleted', [deleteGoneScenesShots(p, all, new Set(['s1', 'x1'])), ids(p)], [null, ['a', 'b', 'c']]);
+  setOrphanMode(p, 'delete');
+  eq('a heading turned into another element keeps its id: nothing deleted', deleteGoneScenesShots(p, all, all), null);
+  eq('another element deleted: nothing deleted', deleteGoneScenesShots(p, all, new Set(['s1', 's2', 'x2'])), null);
+  const r = deleteGoneScenesShots(p, all, new Set(['s1', 'x1', 'x2']))!;
+  eq('the heading gone: its shots deleted, counted', [r.count, ids(p)], [2, ['a']]);
+  eq('the script\'s Zpět side brings them back', [applyShotStep(p, r.step, 'undo'), ids(p)], [true, ['a', 'b', 'c']]);
 }
 
 // ---- after a restart: a saved file gives the same shots
@@ -238,6 +294,18 @@ const ids = (p: Project) => (p.shots ?? []).map((s) => s.id);
   del.shots = del.shots!.filter((s) => s.id !== 'new');
   a.pushData(del);
   eq('deleting a shot', ids(a.read(p)).sort(), ['a', 'b']);
+  // The project option goes with the list: an unknown list never resets it.
+  const opt = a.read(p);
+  setOrphanMode(opt, 'delete');
+  a.pushData(opt);
+  const noList = a.read(p);
+  delete noList.shots;
+  delete noList.shotOpts;
+  a.pushData(noList);
+  eq('an unknown list keeps the option', a.doc.getMap('f').get('shotOpts') !== undefined, true);
+  setOrphanMode(opt, 'keep');
+  a.pushData(opt);
+  eq('a known list resets it', a.doc.getMap('f').get('shotOpts'), undefined);
 }
 
 // ---- shared document: split images (D-084) – a shot's image apart, like a beat's
@@ -323,6 +391,7 @@ const ids = (p: Project) => (p.shots ?? []).map((s) => s.id);
   const k = (key: string, m: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean; code: string }> = {}) =>
     shotKey({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...m });
   eq('keys', [k('Enter', { ctrlKey: true }), k('Enter', { metaKey: true }), k('ArrowUp', { altKey: true }), k('ArrowDown', { altKey: true }), k('Delete', { altKey: true }), k('PageUp', { altKey: true }), k('PageDown', { altKey: true }), k('B', { ctrlKey: true, shiftKey: true, code: 'KeyB' })], ['add', 'add', 'up', 'down', 'del', 'prevScene', 'nextScene', 'mode']);
+  eq('Zpět / Znovu: Z / Y, also a Czech QWERTZ key; never with Alt (AltGr)', [k('z', { ctrlKey: true, code: 'KeyY' }), k('Z', { ctrlKey: true, shiftKey: true, code: 'KeyY' }), k('y', { metaKey: true, code: 'KeyZ' }), k('z', { ctrlKey: true, altKey: true, code: 'KeyZ' })], ['undo', 'redo', 'redo', null]);
   eq('not ours: plain keys, Enter, Alt+Shift', [k('a'), k('Enter'), k('ArrowUp'), k('ArrowUp', { altKey: true, shiftKey: true })], [null, null, null, null]);
   eq('every key has its hint', Object.keys(SHOT_KEYS).every((x) => typeof (SHOT_KEYS as Record<string, string>)[x] === 'string'), true);
   const w = WORKSPACES.find((x) => x.id === 'shots')!;
