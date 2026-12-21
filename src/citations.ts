@@ -22,6 +22,7 @@ const CZ = (s: CiteStyle) => s === 'iso690';
 /** Initials of given names: „Jan Petr“ → „J. P.“, „Jean-Luc“ → „J.-L.“. */
 export function initials(given: string): string {
   return given
+    .replace(/\.(?=\p{L})/gu, '. ') // „J.P.“ → „J. P.“
     .split(/\s+/)
     .filter(Boolean)
     .map((w) =>
@@ -58,16 +59,16 @@ export function bibNames(names: readonly RefName[], style: CiteStyle): string {
   const list = names.map((n, i) => bibName(n, style, i === 0));
   switch (style) {
     case 'iso690':
-      if (list.length > 3) return `${list[0]} a kol`;
+      if (list.length > 3) return `${list[0]} a kol.`;
       return list.length === 1 ? list[0] : `${list.slice(0, -1).join(', ')} a ${list[list.length - 1]}`;
     case 'apa':
       if (list.length > 20) return `${list.slice(0, 19).join(', ')}, … ${list[list.length - 1]}`;
       return list.length === 1 ? list[0] : list.length === 2 ? `${list[0]}, & ${list[1]}` : `${list.slice(0, -1).join(', ')}, & ${list[list.length - 1]}`;
     case 'mla':
-      if (list.length > 2) return `${list[0]}, et al`;
+      if (list.length > 2) return `${list[0]}, et al.`;
       return list.length === 1 ? list[0] : `${list[0]}, and ${list[1]}`;
     default:
-      if (list.length > 10) return `${list.slice(0, 7).join(', ')}, et al`;
+      if (list.length > 10) return `${list.slice(0, 7).join(', ')}, et al.`;
       return list.length === 1 ? list[0] : list.length === 2 ? `${list[0]}, and ${list[1]}` : `${list.slice(0, -1).join(', ')}, and ${list[list.length - 1]}`;
   }
 }
@@ -77,11 +78,21 @@ const dot = (s: string) => (/[.!?…]$/.test(s) ? s : `${s}.`);
 
 const doiUrl = (doi: string) => (/^https?:\/\//i.test(doi) ? doi : `https://doi.org/${doi.replace(/^doi:\s*/i, '')}`);
 
+/** An edition as written: a bare number gets the style's words („2“ → „2. vyd.“ / „2nd ed.“), text stays. */
+export function editionText(ed: string | undefined, style: CiteStyle): string {
+  const e = (ed ?? '').trim();
+  if (!/^\d+$/.test(e)) return e;
+  if (CZ(style)) return `${e}. vyd.`;
+  const n = Number(e);
+  const th = n % 100 >= 11 && n % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return `${e}${th} ed.`;
+}
+
 /** Is the source a part of something (an article, a chapter, a web page)? Its title then is not in italics. */
 const isPart = (r: Reference) => r.type === 'article-journal' || r.type === 'article-newspaper' || r.type === 'chapter' || (r.type === 'webpage' && !!r.container);
 
 /** One entry of the bibliography (a list of sources) in the style. */
-export function formatBibliography(r: Reference, style: CiteStyle): Run[] {
+export function formatBibliography(r: Reference, style: CiteStyle, letter = ''): Run[] {
   const out: Run[] = [];
   const add = (t: string, i = false) => {
     if (t) out.push(i ? { t, i } : { t });
@@ -90,7 +101,10 @@ export function formatBibliography(r: Reference, style: CiteStyle): Run[] {
   const byEditors = !r.authors.length && !!r.editors?.length;
   const who = bibNames(names, style);
   const title = r.title || (CZ(style) ? 'Bez názvu' : 'Untitled');
-  const year = r.year ?? '';
+  // „2020a“ / „2020b“ – two works of one author in one year (the same letter as in the text).
+  const year = r.year ? `${r.year}${letter}` : '';
+  const edition = editionText(r.edition, style);
+  const web = r.type === 'webpage';
   const part = isPart(r);
   const pages = r.pages ?? '';
 
@@ -101,16 +115,16 @@ export function formatBibliography(r: Reference, style: CiteStyle): Run[] {
       if (r.type === 'chapter' && r.container) add('In: ');
       if (r.container) add(r.container, true);
     } else add(title, true);
-    if (r.type === 'webpage' || r.url) add(' [online]');
+    if (web || r.url) add(' [online]');
     add('. ');
-    if (r.edition) add(`${dot(r.edition)} `);
+    if (edition) add(`${dot(edition)} `);
     if (part && r.type !== 'chapter') {
       const vol = [year, r.volume ? `${r.volume}${r.issue ? `(${r.issue})` : ''}` : r.issue ? `č. ${r.issue}` : '', pages ? `s. ${pages}` : ''].filter(Boolean);
       if (vol.length) add(`${vol.join(', ')}. `);
     } else {
       const pub = [r.place, r.publisher].filter(Boolean).join(': ');
-      const tail = [pub, year].filter(Boolean).join(', ');
-      if (tail) add(`${tail}. `);
+      const tail = [pub, year || (letter ? `[b. r.]${letter}` : '[b. r.]')].filter(Boolean).join(', ');
+      add(`${tail}. `);
       if (r.type === 'chapter' && pages) add(`s. ${pages}. `);
     }
     if (r.accessed) add(`[cit. ${r.accessed}]. `);
@@ -118,10 +132,19 @@ export function formatBibliography(r: Reference, style: CiteStyle): Run[] {
     if (r.doi) add(`Dostupné z: ${doiUrl(r.doi)}`);
     else if (r.url) add(`Dostupné z: ${r.url}`);
   } else if (style === 'apa') {
-    if (who) add(`${who}${byEditors ? (names.length > 1 ? ' (Eds.)' : ' (Ed.)') : ''}. `);
-    add(`(${year || 'n.d.'}). `);
-    if (part) {
+    const date = `(${year || `n.d.${letter ? `-${letter}` : ''}`}). `;
+    // Without an author the title takes its place (APA 7, 9.12): „Title. (2020).“
+    if (who) {
+      add(`${dot(who + (byEditors ? (names.length > 1 ? ' (Eds.)' : ' (Ed.)') : ''))} `);
+      add(date);
+    }
+    if (web) {
+      add(title, true);
+      add(who ? '. ' : `. ${date}`);
+      if (r.container) add(`${dot(r.container)} `);
+    } else if (part) {
       add(`${dot(title)} `);
+      if (!who) add(date);
       if (r.type === 'chapter') {
         add('In ');
         if (r.container) add(r.container, true);
@@ -140,19 +163,25 @@ export function formatBibliography(r: Reference, style: CiteStyle): Run[] {
       }
     } else {
       add(title, true);
-      if (r.edition) add(` (${r.edition} ed.)`);
-      add('. ');
+      if (edition) add(` (${edition})`);
+      add(who ? '. ' : `. ${date}`);
       if (r.publisher) add(`${dot(r.publisher)} `);
     }
     if (r.doi) add(doiUrl(r.doi));
     else if (r.url) add(r.url);
   } else if (style === 'chicago') {
-    if (who) add(`${dot(who + (byEditors ? (names.length > 1 ? ', eds' : ', ed') : ''))} `);
-    add(`${year || 'n.d.'}. `);
+    const date = `${year || `n.d.${letter ? `-${letter}` : ''}`}. `;
+    if (who) {
+      add(`${dot(who + (byEditors ? (names.length > 1 ? ', eds' : ', ed') : ''))} `);
+      add(date);
+    }
     if (part) {
       add(`“${dot(title)}” `);
+      // Without an author the title leads (Chicago 15.32): „“Title.” 2020.“
+      if (!who) add(date);
       if (r.type === 'chapter') add('In ');
-      if (r.container) add(r.container, true);
+      // A web site's name is not in italics.
+      if (r.container) add(r.container, !web);
       if (r.type === 'chapter') {
         if (pages) add(`, ${pages}`);
         add('. ');
@@ -167,7 +196,8 @@ export function formatBibliography(r: Reference, style: CiteStyle): Run[] {
     } else {
       add(title, true);
       add('. ');
-      if (r.edition) add(`${dot(r.edition)} `);
+      if (!who) add(date);
+      if (edition) add(`${dot(edition)} `);
       const pub = [r.place, r.publisher].filter(Boolean).join(': ');
       if (pub) add(`${pub}. `);
     }
@@ -187,17 +217,24 @@ export function formatBibliography(r: Reference, style: CiteStyle): Run[] {
     } else {
       add(title, true);
       add('. ');
-      if (r.edition) add(`${r.edition} ed., `);
+      if (edition) add(`${edition}, `);
       const bits = [r.publisher ?? '', year].filter(Boolean);
       if (bits.length) add(`${bits.join(', ')}. `);
     }
     if (r.doi) add(`${doiUrl(r.doi)}.`);
     else if (r.url) add(`${r.url.replace(/^https?:\/\//i, '')}.`);
   }
-  // Tidy the end: no space, no doubled full stops.
+  // Tidy: no doubled spaces or full stops (also across runs: „Title?“ + „. “), no space at the end.
+  for (let i = 0; i < out.length; i++) {
+    const x = out[i];
+    x.t = x.t.replace(/\.\.(?!\.)/g, '.').replace(/ {2,}/g, ' ');
+    const prev = out[i - 1]?.t ?? '';
+    if (/\s$/.test(prev)) x.t = x.t.replace(/^\s+/, '');
+    if (/[.!?…]$/.test(prev) && x.t.startsWith('.')) x.t = x.t.slice(1);
+    if (/[.!?…]\s$/.test(prev) && x.t.startsWith('. ')) x.t = x.t.slice(2);
+  }
   const last = out[out.length - 1];
   if (last) last.t = last.t.replace(/\s+$/, '');
-  for (const x of out) x.t = x.t.replace(/\.\.(?!\.)/g, '.');
   return out.filter((x) => x.t);
 }
 
@@ -223,9 +260,9 @@ export function locatorText(loc: string | undefined, style: CiteStyle): string {
 }
 
 /** A citation in the text: „(Novák, 2020, s. 12)“, „(Novák, 2020, p. 12)“, „(Novák 2020, 12)“, „(Novák 12)“. */
-export function formatInText(r: Reference, style: CiteStyle, locator?: string): string {
+export function formatInText(r: Reference, style: CiteStyle, locator?: string, letter = ''): string {
   const who = textNames(r, style);
-  const year = r.year || (CZ(style) ? 'b. r.' : 'n.d.');
+  const year = r.year ? `${r.year}${letter}` : CZ(style) ? `b. r.${letter}` : `n.d.${letter ? `-${letter}` : ''}`;
   const loc = locatorText(locator, style);
   switch (style) {
     case 'iso690':
@@ -245,10 +282,37 @@ function sortKey(r: Reference): string {
   return `${f}\u0000${r.year ?? ''}\u0000${r.title}`;
 }
 
-/** The bibliography of the sources in the style's order (alphabetical by the first author, then year). */
-export function bibliography(refs: readonly Reference[], style: CiteStyle): Run[][] {
+const byKey = (style: CiteStyle) => {
   const locale = CZ(style) ? 'cs' : 'en';
-  return [...refs].sort((a, b) => sortKey(a).localeCompare(sortKey(b), locale, { sensitivity: 'base' })).map((r) => formatBibliography(r, style));
+  return (a: Reference, b: Reference) => sortKey(a).localeCompare(sortKey(b), locale, { sensitivity: 'base' });
+};
+
+/**
+ * The letters telling apart works of the same author(s) and year („Novák 2020a“, „2020b“ – by title), for
+ * the citations in the text and the bibliography alike. Sources without such a twin get none.
+ */
+export function yearLetters(refs: readonly Reference[], style: CiteStyle): Map<string, string> {
+  const groups = new Map<string, Reference[]>();
+  for (const r of refs) {
+    const k = `${textNames(r, style)}\u0000${r.year ?? ''}`;
+    const g = groups.get(k);
+    if (g) g.push(r);
+    else groups.set(k, [r]);
+  }
+  const out = new Map<string, string>();
+  for (const g of groups.values()) {
+    if (g.length < 2) continue;
+    [...g].sort(byKey(style)).forEach((r, i) => out.set(r.id, i < 26 ? String.fromCharCode(97 + i) : `${String.fromCharCode(97 + Math.floor(i / 26) - 1)}${String.fromCharCode(97 + (i % 26))}`));
+  }
+  return out;
+}
+
+/**
+ * The bibliography of the sources in the style's order (alphabetical by the first author, then year);
+ * `letters` – of all the project's sources (yearLetters), so they match the citations in the text.
+ */
+export function bibliography(refs: readonly Reference[], style: CiteStyle, letters = yearLetters(refs, style)): Run[][] {
+  return [...refs].sort(byKey(style)).map((r) => formatBibliography(r, style, letters.get(r.id) ?? ''));
 }
 
 /** The heading of the list of sources in the style's language. */

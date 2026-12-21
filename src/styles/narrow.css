@@ -1,5 +1,6 @@
 /* ------------------------------------------------------------------ narrow screens (iPad portrait / split view) */
-@media (max-width: 1180px) {
+/* Nine workspaces with their names need about 1330 px next to the project name and the tools (#284). */
+@media (max-width: 1360px) {
   /* Workspace switcher (issue #83): icons only; the label stays for screen readers and the active
      workspace keeps its visible name. */
   .ws-switch .btn:not([aria-pressed='true']) {

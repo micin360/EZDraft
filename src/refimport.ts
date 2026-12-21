@@ -8,7 +8,7 @@
  * with „Zahrnout poznámky“ they are RIS `N1` / BibTeX `annote` fields; each highlighted quotation becomes a
  * research note of its own (quote, page, comment).
  */
-import { cleanReference, RESEARCH_NOTES_MAX, RESEARCH_REFS_MAX, type Project, type RefName, type Reference } from './types';
+import { cleanReference, cleanResearchNote, RESEARCH_NOTES_MAX, RESEARCH_REFS_MAX, type Project, type RefName, type Reference } from './types';
 import { cleanShortText } from './shorttext';
 import { ensureResearch, fold, newNote, newRef } from './research';
 
@@ -102,12 +102,47 @@ export function markdownToText(md: string): string {
     .trim();
 }
 
-const QUOTE_RE = /^\s*[“"„«‚‘'](.+?)[”"“»‘’']\s*(?:\(([^()]*(?:\([^()]*\)[^()]*)*)\))?\s*([\s\S]*)$/;
+/** The closing marks of each opening quotation mark (English, Czech, French, typewriter). */
+const CLOSERS: Record<string, string> = { '“': '”“', '"': '"”“', '„': '“”"', '«': '»', '‚': '‘’', '‘': '’', "'": "'’" };
+const CITE_RE = /^\s*(?:\(([^()]*(?:\([^()]*\)[^()]*)*)\))?\s*([\s\S]*)$/;
+
+/**
+ * A paragraph that is a quotation: its opening mark, the text up to the matching closing mark that is not
+ * inside a word (an apostrophe – „author's“ – never ends it) nor closes a nested pair, then an optional citation in brackets and a comment.
+ */
+function quoteOf(para: string): { quote: string; cite?: string; rest: string } | null {
+  const t = para.trimStart();
+  const close = CLOSERS[t[0]];
+  if (!close) return null;
+  // Nested marks of the same kind („Řekl „ne“ a odešel.“) close their own pair first.
+  const nests = !close.includes(t[0]);
+  let depth = 0;
+  for (let i = 1; i < t.length; i++) {
+    if (nests && t[i] === t[0]) {
+      depth++;
+      continue;
+    }
+    if (!close.includes(t[i]) || /[\p{L}\p{N}]/u.test(t[i + 1] ?? '')) continue;
+    if (depth > 0) {
+      depth--;
+      continue;
+    }
+    const m = CITE_RE.exec(t.slice(i + 1));
+    if (!m) continue;
+    return { quote: t.slice(1, i), ...(m[1] !== undefined ? { cite: m[1] } : {}), rest: m[2] };
+  }
+  return null;
+}
 
 /** The page in a citation as Zotero writes it („Novák, 2020, p. 5“, „s. 12–13“). */
 export function pageOf(cite: string): string | undefined {
-  const m = /(?:\bpp?\.|\bs\.|\bstr\.)\s*([\dIVXLCivxlc]+(?:\s*[-–]\s*[\dIVXLCivxlc]+)?)/.exec(cite) ?? /,\s*(\d+(?:\s*[-–]\s*\d+)?)\s*$/.exec(cite);
-  return m ? m[1].replace(/\s*-\s*/, '–').replace(/\s*–\s*/, '–') : undefined;
+  let m = /(?:\bpp?\.|\bs\.|\bstr\.)\s*([\dIVXLCivxlc]+(?:\s*[-–]\s*[\dIVXLCivxlc]+)?)/.exec(cite);
+  if (!m) {
+    // A bare number after the last comma – unless it is the year itself („Novák, 2020“ has no page).
+    m = /,\s*(\d+(?:\s*[-–]\s*\d+)?)\s*$/.exec(cite);
+    if (m && /^\d{4}$/.test(m[1]) && (cite.match(/\b\d{4}\b/g) ?? []).length === 1) m = null;
+  }
+  return m ? m[1].replace(/\s*[-–]\s*/, '–') : undefined;
 }
 
 /**
@@ -121,15 +156,15 @@ export function parseNoteText(text: string): ImportedQuote[] {
   for (const raw of text.split(/\n\s*\n|\n/)) {
     const para = raw.trim();
     if (!para || /^(annotations|anotace|poznámky|notes)\b.*$/i.test(para) || /^\(\d[\d. :/-]*\)$/.test(para)) continue;
-    const m = QUOTE_RE.exec(para);
-    if (m && m[1].trim()) {
-      const q: ImportedQuote = { quote: m[1].trim() };
-      if (m[2]) {
-        q.cite = m[2].trim();
-        const pg = pageOf(m[2]);
+    const m = quoteOf(para);
+    if (m && m.quote.trim()) {
+      const q: ImportedQuote = { quote: m.quote.trim() };
+      if (m.cite) {
+        q.cite = m.cite.trim();
+        const pg = pageOf(m.cite);
         if (pg) q.page = pg;
       }
-      if (m[3].trim()) q.text = m[3].trim();
+      if (m.rest.trim()) q.text = m.rest.trim();
       out.push(q);
     } else rest.push(para);
   }
@@ -214,7 +249,9 @@ export function parseCslJson(text: string): ParsedImport {
     const set = (k: keyof Omit<Reference, 'id' | 'type' | 'title' | 'authors' | 'editors'>, v: string) => {
       if (v) ref[k] = v;
     };
-    set('key', sv(o['citation-key']) || sv(o.id));
+    // Only a real citation key: a bare CSL `id` („1“, „ITEM-1“ from Mendeley / EndNote) would make unrelated
+    // sources of two libraries „the same“ and an update overwrite one with the other.
+    set('key', sv(o['citation-key']));
     set('year', cslDate(o.issued, false));
     set('container', sv(o['container-title']));
     set('publisher', sv(o.publisher));
@@ -263,6 +300,16 @@ export function latexToText(s: string): string {
   return t.replace(/\s+/g, ' ').trim();
 }
 
+/** Where the brace opened at 0 closes (-1 = never). */
+function closingBrace(s: string): number {
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '{') depth++;
+    else if (s[i] === '}' && --depth === 0) return i;
+  }
+  return -1;
+}
+
 /** Names of a BibTeX field („Novák, Jan and Petr Svoboda and {Česká televize}“). */
 export function bibtexNames(raw: string): RefName[] {
   const parts: string[] = [];
@@ -282,8 +329,8 @@ export function bibtexNames(raw: string): RefName[] {
     .map((p): RefName | null => {
       const s = p.trim();
       if (!s) return null;
-      // A name in braces as a whole is an institution.
-      if (/^\{[^{}]*\}$/.test(s) || /^\{.*\}$/.test(s)) return { literal: latexToText(s) };
+      // A name in one pair of braces as a whole is an institution („{Česká televize}“) – not „{\\v C}apek, …“.
+      if (s[0] === '{' && closingBrace(s) === s.length - 1) return { literal: latexToText(s) };
       const t = latexToText(s);
       if (/^others$/i.test(t)) return null;
       const comma = t.split(',').map((x) => x.trim());
@@ -514,7 +561,7 @@ export function parseRis(text: string): ParsedImport {
     set('issue', g('IS'));
     const sp = g('SP');
     const ep = g('EP');
-    set('pages', sp && ep && sp !== ep ? `${sp}–${ep}` : sp);
+    set('pages', (sp && ep && sp !== ep ? `${sp}–${ep}` : sp).replace(/\s*-+\s*/g, '–'));
     set('doi', g('DO'));
     set('url', g('UR', 'L2'));
     set('isbn', g('SN'));
@@ -619,10 +666,12 @@ export function applyImport(p: Project, parsed: ParsedImport, mode: DuplicateMod
         return;
       }
       const quote = q.quote.trim();
-      if (refId && quote && r.notes.some((n) => n.ref === refId && n.quote === quote)) continue;
       if (!quote && !q.text) continue;
+      // Imported again (the same file): a quotation – or a note without one – the source has already is skipped.
+      if (quote ? r.notes.some((n) => n.ref === refId && n.quote === quote) : r.notes.some((n) => n.ref === refId && !n.quote && n.text === (q.text ?? '').trim())) continue;
       const title = cleanShortText(quote || q.text || '', 80);
-      const n = newNote({ title, text: q.text ?? '', ...(refId ? { ref: refId } : {}), ...(quote ? { quote } : {}), ...(q.page ? { page: q.page } : {}) }, now);
+      const n = cleanResearchNote(newNote({ title, text: q.text ?? '', ...(refId ? { ref: refId } : {}), ...(quote ? { quote } : {}), ...(q.page ? { page: q.page } : {}) }, now));
+      if (!n) continue;
       r.notes.push(n);
       sum.quotes++;
     }
@@ -635,7 +684,9 @@ export function applyImport(p: Project, parsed: ParsedImport, mode: DuplicateMod
         sum.skipped++;
         id = dup.id;
       } else {
-        const next = cleanReference({ ...item.ref, id: dup.id, ...(dup.key && !item.ref.key ? { key: dup.key } : {}) });
+        // „Aktualizovat“: what the file has replaces the field, what it lacks stays (a field filled in by hand).
+        const has = Object.fromEntries(Object.entries(item.ref).filter(([, v]) => (Array.isArray(v) ? v.length : v !== undefined && v !== '')));
+        const next = cleanReference({ ...dup, ...has, id: dup.id });
         const i = r.refs.findIndex((x) => x.id === dup.id);
         if (next && i >= 0) r.refs[i] = next;
         sum.updated++;
@@ -677,7 +728,7 @@ export function toCslJson(refs: readonly Reference[]): string {
   const TYPE_BACK: Record<string, string> = { film: 'motion_picture' };
   const names = (list: RefName[] | undefined) => list?.map((n) => (n.literal ? { literal: n.literal } : { family: n.family, given: n.given }));
   const items = refs.map((r) => {
-    const o: Record<string, unknown> = { id: r.key || r.id, type: TYPE_BACK[r.type] ?? (r.type === 'other' ? 'document' : r.type), title: r.title };
+    const o: Record<string, unknown> = { id: r.key || r.id, ...(r.key ? { 'citation-key': r.key } : {}), type: TYPE_BACK[r.type] ?? (r.type === 'other' ? 'document' : r.type), title: r.title };
     if (r.authors.length) o.author = names(r.authors);
     if (r.editors?.length) o.editor = names(r.editors);
     if (r.year && /^\d{1,4}$/.test(r.year)) o.issued = { 'date-parts': [[Number(r.year)]] };

@@ -60,9 +60,9 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // a source's fields are short texts; a citation's anchor is silent (as a ScriptNote's).
   rnote: { text: 'long', quote: 'long', title: 'short', page: 'short', ref: 'value', created: 'silent', updated: 'silent', o: 'silent' },
   links: { k: 'silent', id: 'silent' },
-  rref: { o: 'silent', type: 'value' },
-  authors: { family: 'short', given: 'short', literal: 'short' },
-  editors: { family: 'short', given: 'short', literal: 'short' },
+  // Identifiers and dates as whole values (a merged DOI / URL nobody wrote would be wrong); authors and editors
+  // are lists without ids – compared as a whole value too (both changed = a conflict, nothing lost).
+  rref: { o: 'silent', type: 'value', doi: 'value', url: 'value', isbn: 'value', year: 'value', accessed: 'value', lang: 'value', key: 'value' },
   rcite: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', ref: 'value', locator: 'short', o: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.

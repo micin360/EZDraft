@@ -453,10 +453,11 @@ const bibleView = new BibleView($('#bible-view'), {
   // Through the common reveal (#193): unsaved changes of the entry are asked about first (D-088).
   openScene: (id) => reveal({ kind: 'scene', id }, 'editor'),
   readOnly: isReadOnly,
-  openResearchNote: (id) => {
-    showView('research');
-    researchView.focusNote(id);
-  },
+  // Through the switcher: an unsaved edit of the entry is asked about first (D-088).
+  openResearchNote: (id) =>
+    void switchWorkspace('research').then(() => {
+      if (state.view === 'research') researchView.focusNote(id);
+    }),
 }, $('#ctx-bible'));
 
 const stripboard = new Stripboard($('#schedule-view'), {

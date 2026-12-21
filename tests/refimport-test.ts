@@ -1,7 +1,7 @@
 // Import of sources (#284, D-149): CSL-JSON, BibTeX, RIS and Zotero's Markdown notes as Zotero exports them,
 // quotations from highlights, LaTeX accents, broken entries, duplicates, limits, one step of Zpět, and the
 // CSL-JSON export back.
-import { applyImport, detectFormat, findDuplicate, htmlToText, importSummaryText, latexToText, bibtexNames, pageOf, parseImport, parseNoteText, toCslJson } from '../src/refimport';
+import { applyImport, parseCslJson, detectFormat, findDuplicate, htmlToText, importSummaryText, latexToText, bibtexNames, pageOf, parseImport, parseNoteText, toCslJson } from '../src/refimport';
 import { applyResearchStep, diffResearch, researchEntries, researchOf } from '../src/research';
 import { newProject, normalizeProject, RESEARCH_REFS_MAX, type Project } from '../src/types';
 
@@ -100,7 +100,9 @@ const MD = `# Anotace
 {
   const r = parseImport(CSL, 'csl');
   eq('two sources, one broken entry reported', [r.refs.length, r.errors], [2, ['Záznam 3: chybí název i autor.']]);
-  eq('book fields', r.refs[0].ref, { type: 'book', title: 'Dějiny filmu', authors: [{ family: 'Novák', given: 'Jan' }, { family: 'van Beethoven', given: 'Ludwig' }], key: 'novak2020', year: '2020', publisher: 'Academia', place: 'Praha', isbn: '978-80-200-0000-0' });
+  eq('book fields', r.refs[0].ref, { type: 'book', title: 'Dějiny filmu', authors: [{ family: 'Novák', given: 'Jan' }, { family: 'van Beethoven', given: 'Ludwig' }], year: '2020', publisher: 'Academia', place: 'Praha', isbn: '978-80-200-0000-0' });
+  // A bare CSL `id` is no citation key (Mendeley / EndNote number them „1“, „ITEM-1“ – G4).
+  eq('CSL id is not a key; citation-key is', [parseCslJson('[{"id":"1","title":"A"}]').refs[0].ref.key, parseCslJson('[{"id":"1","citation-key":"nov20","title":"A"}]').refs[0].ref.key], [undefined, 'nov20']);
   eq('its highlighted quotation', r.refs[0].quotes, [{ quote: 'Film je čas.', cite: 'Novák, 2020, p. 5', page: '5', text: 'Důležité.' }]);
   eq('article fields', [r.refs[1].ref.container, r.refs[1].ref.pages, r.refs[1].ref.accessed, r.refs[1].ref.doi], ['Iluminace', '5–20', '2026-01-02', '10.1/x']);
   eq('not JSON', parseImport('{', 'csl').errors.length, 1);
@@ -162,6 +164,23 @@ const MD = `# Anotace
   p.research!.refs = Array.from({ length: RESEARCH_REFS_MAX }, (_, i) => ({ id: `r${i}`, type: 'book', title: `T${i}`, authors: [] }));
   const s = applyImport(p, parseImport(CSL, 'csl'), 'add');
   eq('a full research: nothing added, said', [s.added, researchOf(p).refs.length, s.errors.some((e) => e.includes('plná'))], [0, RESEARCH_REFS_MAX, true]);
+}
+
+// ---- G4 findings: quotation marks, pages, „Aktualizovat“, notes imported again, names in braces
+{
+  eq('an apostrophe never ends a quotation', parseNoteText("“The author's view is clear.” (Smith, 2020, p. 4) Mine."), [{ quote: "The author's view is clear.", cite: 'Smith, 2020, p. 4', page: '4', text: 'Mine.' }]);
+  eq('nested quotation marks stay in the quotation', parseNoteText('„Řekl „ne“ a odešel.“ (Novák, 2020, s. 5)').map((q) => q.quote), ['Řekl „ne“ a odešel.']);
+  eq('a year is no page', [pageOf('Novák, 2020'), pageOf('Novák, 2020, 15'), pageOf('Novák, 2020, p. 12-13')], [undefined, '15', '12–13']);
+  const p = newProject();
+  applyImport(p, parseImport(CSL, 'csl'));
+  const id = researchOf(p).refs[0].id;
+  researchOf(p).refs[0] = { ...researchOf(p).refs[0], accessed: '2026-01-02', lang: 'cs', publisher: 'Staré' };
+  const notes = researchOf(p).notes.length;
+  applyImport(p, parseImport(CSL, 'csl'), 'update');
+  eq('„Aktualizovat“ keeps fields the file lacks, takes what it has', [researchOf(p).refs[0].id, researchOf(p).refs[0].accessed, researchOf(p).refs[0].lang, researchOf(p).refs[0].publisher], [id, '2026-01-02', 'cs', 'Academia']);
+  eq('imported again: no note twice (with or without a quotation)', researchOf(p).notes.length, notes);
+  eq('a braced accent is a name, not an institution', bibtexNames('{\\v{C}}apek, Karel'), [{ family: 'Čapek', given: 'Karel' }]);
+  eq('an institution in braces', bibtexNames('{Česká televize}'), [{ literal: 'Česká televize' }]);
 }
 
 // ---- CSL-JSON export back

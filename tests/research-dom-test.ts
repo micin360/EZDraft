@@ -119,12 +119,12 @@ let answer = false;
 await blur();
 key(root.querySelector('.rs-item[aria-current="true"]')!, 'Delete', { altKey: true });
 await settle();
-eq('deleting a cited source asks first', [asked.includes('1 citaci ve scénáři'), asked.includes('1 citát nebo poznámku')], [true, true]);
+eq('deleting a cited source asks first (the quoting note is said to stay)', [asked.includes('citovaný 1×'), asked.includes('Poznámka, která z něj cituje, zůstane')], [true, true]);
 eq('„Zrušit“ keeps everything', [researchOf(p).refs.length, researchOf(p).cites.length], [1, 1]);
 answer = true;
 key(root.querySelector('.rs-item[aria-current="true"]')!, 'Delete', { altKey: true });
 await settle();
-eq('„Smazat vše“ removes the source, its citations and quotes', [researchOf(p).refs.length, researchOf(p).cites.length, researchOf(p).notes.length], [0, 0, 2]);
+eq('„Smazat zdroj a citace“ removes the source and its citations; the note stays without it', [researchOf(p).refs.length, researchOf(p).cites.length, researchOf(p).notes.length, researchOf(p).notes.some((n) => n.ref)], [0, 0, 3, false]);
 view.undo();
 eq('one Zpět brings them all back', [researchOf(p).refs.length, researchOf(p).cites.length, researchOf(p).notes.length], [1, 1, 3]);
 
@@ -135,6 +135,25 @@ style.dispatchEvent(new Event('change', { bubbles: true }));
 eq('the style is a project setting', researchOf(p).style, 'apa');
 view.undo();
 eq('Zpět restores the default style', researchOf(p).style, undefined);
+
+// ---- a citation whose text left the script: said in the list of sources
+const cited = researchOf(p).refs[0];
+researchOf(p).cites.push({ id: 'lost', blockId: 'gone', start: 0, end: 3, quote: 'Nic', ref: cited.id });
+await blur();
+root.querySelector<HTMLElement>('[data-tab="refs"]')!.click();
+eq('the list says „bez ukotvení“', root.querySelector(`.rs-item[data-id="${cited.id}"] .rs-item-sub`)!.textContent!.includes('1× bez ukotvení'), true);
+researchOf(p).cites.pop();
+
+// ---- shown by Alt+9 with the focus nowhere: its keys work at once
+await blur();
+view.setVisible(false);
+view.setVisible(true);
+eq('shown: the focus goes into the workspace', root.contains(document.activeElement), true);
+const n0 = researchOf(p).notes.length;
+key(bar.querySelector('.rs-add-note')!, 'Enter', { ctrlKey: true });
+eq('its keys work from the bar too', researchOf(p).notes.length, n0 + 1);
+view.undo();
+await blur();
 
 // ---- search
 key(root.querySelector('.rs-item')!, 'f', { ctrlKey: true });

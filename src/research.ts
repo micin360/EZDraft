@@ -35,6 +35,7 @@ import {
   type ResearchNote,
 } from './types';
 import { stableStringify } from './cloud/engine';
+import { formatBibliography, formatInText, yearLetters, type Run } from './citations';
 import { rebaseOrder } from './shots';
 
 const EMPTY: ProjectResearch = Object.freeze({ notes: [], refs: [], cites: [] }) as unknown as ProjectResearch;
@@ -71,12 +72,16 @@ export const notesFull = (p: Project): boolean => researchOf(p).notes.length >= 
 export const refsFull = (p: Project): boolean => researchOf(p).refs.length >= RESEARCH_REFS_MAX;
 export const citesFull = (p: Project): boolean => researchOf(p).cites.length >= RESEARCH_CITES_MAX;
 
-/** Adds a note first in the list (or after `after`); returns it. */
+/**
+ * Adds a note at the end of the list (or after `after`); returns it. The end is the default: the order is `o`
+ * in the shared document, and a note put before others rewrites all of them there – a collaborator's edit of
+ * one of them made at the same time could be lost (live last-write-wins of a record, D-149).
+ */
 export function addNote(p: Project, patch: Partial<ResearchNote> = {}, after?: string): ResearchNote {
   const r = ensureResearch(p);
-  const n = newNote(patch);
+  const n = cleanResearchNote(newNote(patch)) ?? newNote();
   const at = after ? r.notes.findIndex((x) => x.id === after) : -1;
-  r.notes.splice(at + 1, 0, n);
+  r.notes.splice(at < 0 ? r.notes.length : at + 1, 0, n);
   return n;
 }
 
@@ -205,19 +210,26 @@ export function updateRef(p: Project, id: string, patch: Partial<Omit<Reference,
   return true;
 }
 
-/** What deleting a source takes along: its citations in the script and the quotations (notes) from it. */
+/** What deleting a source touches: its citations in the script (deleted) and the notes quoting it (kept, unlinked). */
 export function refUsage(p: Pick<Project, 'research'>, id: string): { cites: Citation[]; notes: ResearchNote[] } {
   const r = researchOf(p);
   return { cites: r.cites.filter((c) => c.ref === id), notes: r.notes.filter((n) => n.ref === id) };
 }
 
-/** Deletes a source with its citations and quotations (D-149 – asked first, one step of Zpět). */
+/**
+ * Deletes a source with its citations in the script (D-149 – asked first, one step of Zpět). Notes quoting it
+ * stay with their text and quotation, only without the source: they may hold the user's own writing.
+ */
 export function deleteRef(p: Project, id: string): boolean {
   const r = p.research;
   if (!r || !r.refs.some((x) => x.id === id)) return false;
   r.refs = r.refs.filter((x) => x.id !== id);
   r.cites = r.cites.filter((c) => c.ref !== id);
-  r.notes = r.notes.filter((n) => n.ref !== id);
+  r.notes = r.notes.map((n) => {
+    if (n.ref !== id) return n;
+    const { ref: _gone, ...rest } = n;
+    return rest;
+  });
   return true;
 }
 
@@ -471,3 +483,15 @@ export class ResearchHistory {
     return 'ok';
   }
 }
+
+// ------------------------------------------------------------------ citations in the project's style
+
+/** „2020a“ / „2020b“ of the project's sources (all of them – the same letters everywhere). */
+export const lettersOf = (p: Pick<Project, 'research'>): Map<string, string> => yearLetters(researchOf(p).refs, citeStyleOf(p));
+
+/** A citation in the text in the project's style („(Novák, 2020b, s. 12)“). */
+export const citeOf = (p: Pick<Project, 'research'>, r: Reference, locator?: string, letters = lettersOf(p)): string =>
+  formatInText(r, citeStyleOf(p), locator, letters.get(r.id) ?? '');
+
+/** A source's entry of the bibliography in the project's style. */
+export const entryOf = (p: Pick<Project, 'research'>, r: Reference): Run[] => formatBibliography(r, citeStyleOf(p), lettersOf(p).get(r.id) ?? '');

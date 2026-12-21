@@ -124,7 +124,7 @@ eq('„Zrušit“ adds nothing', cites().length, 1);
 ro = true;
 select('a1', 0, 4);
 marks.insert();
-eq('read-only: no dialog', dialog(), null);
+eq('read-only: no dialog, said why', [dialog(), said.pop()?.includes('jen pro čtení')], [null, true]);
 
 await settle(5);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

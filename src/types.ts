@@ -1037,10 +1037,13 @@ export function cleanResearch(raw: unknown): ProjectResearch | undefined {
  */
 export const researchPartial = new WeakSet<object>();
 
-/** Whether a project has research (then its write level is RESEARCH_LEVEL, D-149). */
+/**
+ * Whether a project has research (then its write level is RESEARCH_LEVEL, D-149). The citation style alone
+ * does not count: it is a setting (an older version drops it, nothing else) and must not lock the project.
+ */
 export const hasResearch = (p: Partial<Pick<Project, 'research'>>): boolean => {
   const r = p.research;
-  return !!r && (r.notes.length > 0 || r.refs.length > 0 || r.cites.length > 0 || !!r.style);
+  return !!r && (r.notes.length > 0 || r.refs.length > 0 || r.cites.length > 0);
 };
 
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */

@@ -17,7 +17,9 @@ import {
   addRef,
   anchorCite,
   backlinks,
+  citeOf,
   citeStyleOf,
+  entryOf,
   deleteNote,
   deleteRef,
   filterNotes,
@@ -188,6 +190,7 @@ export class ResearchView {
   ) {
     root.classList.add('research');
     root.addEventListener('keydown', (e) => this.onKey(e));
+    bar?.addEventListener('keydown', (e) => this.onKey(e));
     root.addEventListener('focusout', () =>
       setTimeout(() => {
         const a = document.activeElement;
@@ -208,8 +211,15 @@ export class ResearchView {
   }
 
   setVisible(v: boolean) {
+    const was = this.visible;
     this.visible = v;
-    if (v) this.render();
+    if (!v) return;
+    this.render();
+    // Shown by Alt+9 / the switcher: its keys work at once (they listen inside the workspace).
+    const a = document.activeElement;
+    if (!was && (!a || a === document.body || !(a as HTMLElement).isConnected || (a as HTMLElement).offsetParent === null)) {
+      (this.root.querySelector<HTMLElement>('.rs-item[aria-current="true"]') ?? this.root.querySelector<HTMLElement>('.rs-item') ?? this.root.querySelector<HTMLElement>('.rs-search'))?.focus();
+    }
   }
 
   get isVisible() {
@@ -285,8 +295,8 @@ export class ResearchView {
     if (this.host.readOnly()) return;
     if (notesFull(this.host.project())) return this.host.say('Rešerše už má 5000 poznámek – víc jich mít nemůže.');
     let made: ResearchNote | undefined;
-    const after = this.tab === 'notes' ? this.selNote ?? undefined : undefined;
-    this.edit((p) => (made = addNote(p, {}, after)));
+    // At the end: putting it before others would rewrite them all in the shared document (research.ts addNote).
+    this.edit((p) => (made = addNote(p)));
     if (!made) return;
     this.tab = 'notes';
     this.selNote = made.id;
@@ -339,10 +349,12 @@ export class ResearchView {
       const r = refById(p, this.selRef);
       if (!r) return;
       const use = refUsage(p, r.id);
-      // D-149: a source with citations or quotations is deleted only when asked, and they go with it.
-      if (use.cites.length || use.notes.length) {
-        const parts = [use.cites.length ? `${use.cites.length} ${use.cites.length === 1 ? 'citaci' : use.cites.length < 5 ? 'citace' : 'citací'} ve scénáři` : '', use.notes.length ? `${use.notes.length} ${use.notes.length === 1 ? 'citát nebo poznámku' : use.notes.length < 5 ? 'citáty nebo poznámky' : 'citátů nebo poznámek'}` : ''].filter(Boolean);
-        const ok = await ask(`Zdroj „${iso(refName(r))}“ má ${parts.join(' a ')}. Smazat zdroj i ${use.cites.length + use.notes.length === 1 ? 'ji' : 'je'}? (Text scénáře zůstane beze změny; vše vrátíte jedním Zpět.)`, { ok: 'Smazat vše', cancel: 'Zrušit' }).catch(() => false);
+      // D-149: a source cited in the script is deleted only when asked, and its citations go with it; notes
+      // quoting it stay (without the source).
+      if (use.cites.length) {
+        const n = use.cites.length;
+        const notes = use.notes.length ? ` ${use.notes.length === 1 ? 'Poznámka, která z něj cituje, zůstane' : use.notes.length < 5 ? `${use.notes.length} poznámky, které z něj citují, zůstanou` : `${use.notes.length} poznámek, které z něj citují, zůstane`} (bez zdroje).` : '';
+        const ok = await ask(`Zdroj „${iso(refName(r))}“ je ve scénáři citovaný ${n === 1 ? '1×' : `${n}×`}. Smazat zdroj i ${n === 1 ? 'tuto citaci' : 'tyto citace'}? Text scénáře zůstane beze změny.${notes} Vše vrátíte jedním Zpět.`, { ok: 'Smazat zdroj a citace', cancel: 'Zrušit' }).catch(() => false);
         if (!ok) return;
       }
       const list = filterRefs(p, this.query);
@@ -597,13 +609,20 @@ export class ResearchView {
     } else {
       const refs = filterRefs(p, this.query);
       const cites = new Map<string, number>();
-      for (const c of researchOf(p).cites) cites.set(c.ref, (cites.get(c.ref) ?? 0) + 1);
+      const lost = new Map<string, number>();
+      const blocks = new Map(p.blocks.map((b) => [b.id, b]));
+      for (const c of researchOf(p).cites) {
+        const b = blocks.get(c.blockId);
+        // A citation whose text is no longer in the script: said in the list, not only in the source (G4).
+        const m = b && anchorCite(b.text, c) ? cites : lost;
+        m.set(c.ref, (m.get(c.ref) ?? 0) + 1);
+      }
       for (const x of refs) {
         const b = btn('rs-item', '');
         b.dataset.id = x.id;
         b.setAttribute('role', 'listitem');
         if (x.id === this.selRef) b.setAttribute('aria-current', 'true');
-        b.append(h('span', 'rs-item-name', refName(x)), h('span', 'rs-item-sub', `${refTypeLabel(x.type)}${cites.get(x.id) ? ` · ${cites.get(x.id)}× ve scénáři` : ''}`));
+        b.append(h('span', 'rs-item-name', refName(x)), h('span', 'rs-item-sub', `${refTypeLabel(x.type)}${cites.get(x.id) ? ` · ${cites.get(x.id)}× ve scénáři` : ''}${lost.get(x.id) ? ` · ${lost.get(x.id)}× bez ukotvení` : ''}`));
         b.addEventListener('click', () => {
           this.selRef = x.id;
           this.render();
@@ -640,7 +659,10 @@ export class ResearchView {
     const id = n.id;
     const wrap = h('article', 'rs-detail');
     wrap.dataset.note = id;
-    const set = (patch: Partial<ResearchNote>, group?: string) => this.edit((q) => updateNote(q, id, patch), group);
+    const set = (patch: Partial<ResearchNote>, group?: string) => {
+      if (!noteById(this.host.project(), id)) return void this.gone('Poznámku');
+      this.edit((q) => updateNote(q, id, patch), group);
+    };
 
     const title = this.input('title', n.title, 'Název poznámky', ro, 200, (v) => {
       set({ title: v }, `title:${id}`);
@@ -681,7 +703,7 @@ export class ResearchView {
     const ref = n.ref ? refById(p, n.ref) : undefined;
     if (ref) {
       const cite = h('p', 'rs-preview');
-      cite.append(h('span', 'muted small', 'Citace: '), document.createTextNode(formatInText(ref, citeStyleOf(p), n.page)));
+      cite.append(h('span', 'muted small', 'Citace: '), document.createTextNode(citeOf(p, ref, n.page)));
       const open = btn('btn small-btn', 'Otevřít zdroj');
       open.addEventListener('click', () => this.focusRef(ref.id));
       cite.append(' ', open);
@@ -770,6 +792,15 @@ export class ResearchView {
     return wrap;
   }
 
+  /** Typing into an item a collaborator deleted meanwhile: said once, never silently (the field is kept until left). */
+  private goneSaid = '';
+  private gone(what: 'Poznámku' | 'Zdroj') {
+    const key = `${what}:${what === 'Zdroj' ? this.selRef : this.selNote}`;
+    if (this.goneSaid === key) return;
+    this.goneSaid = key;
+    this.host.say(`${what} mezitím smazal kolega – co píšete, se neuloží. Text si zkopírujte (Ctrl+A, Ctrl+C), než pole opustíte.`);
+  }
+
   private follow(l: ResearchLink) {
     if (l.k === 'note') this.focusNote(l.id);
     else if (l.k === 'scene') this.host.openScene(l.id);
@@ -783,6 +814,7 @@ export class ResearchView {
     const wrap = h('article', 'rs-detail');
     wrap.dataset.ref = id;
     const set = (patch: Partial<Omit<Reference, 'id'>>, group?: string) => {
+      if (!refById(this.host.project(), id)) return void this.gone('Zdroj');
       this.edit((q) => updateRef(q, id, patch), group);
       this.paintPreview(wrap, id);
     };
@@ -872,8 +904,8 @@ export class ResearchView {
     if (!box || !x) return;
     const style = citeStyleOf(p);
     const entry = h('p', 'rs-bib');
-    entry.append(...runsToNodes(formatBibliography(x, style)));
-    const intext = h('p', 'muted small', `V textu: ${formatInText(x, style)}`);
+    entry.append(...runsToNodes(entryOf(p, x)));
+    const intext = h('p', 'muted small', `V textu: ${citeOf(p, x)}`);
     box.replaceChildren(entry, intext);
   }
 }

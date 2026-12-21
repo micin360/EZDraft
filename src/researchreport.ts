@@ -8,8 +8,8 @@
  */
 import type { Project } from './types';
 import type { SceneInfo } from './scenes';
-import { anchorCite, citedRefs, citeStyleOf, linkLabel, refById, researchOf } from './research';
-import { bibliography, bibliographyTitle, formatInText, plain, type Run } from './citations';
+import { anchorCite, citedRefs, citeOf, citeStyleOf, lettersOf, linkLabel, refById, researchOf } from './research';
+import { bibliography, bibliographyTitle, plain, type Run } from './citations';
 import { CITE_STYLES } from './types';
 import type { PageDoc } from './printpages';
 
@@ -31,7 +31,7 @@ export interface CitationRow {
  */
 export function citationRows(p: Pick<Project, 'research' | 'blocks'>, scenes: readonly SceneInfo[], pageOf: (blockIndex: number) => number): CitationRow[] {
   const r = researchOf(p);
-  const style = citeStyleOf(p);
+  const letters = lettersOf(p);
   const order = new Map(p.blocks.map((b, i) => [b.id, i]));
   const rows: (CitationRow & { i: number; s: number })[] = [];
   for (const c of r.cites) {
@@ -42,7 +42,7 @@ export function citationRows(p: Pick<Project, 'research' | 'blocks'>, scenes: re
     if (!at) continue;
     let scene = '';
     for (const s of scenes) if (s.start <= i) scene = `Sc. ${s.label}`;
-    rows.push({ scene, page: pageOf(i), text: p.blocks[i].text.slice(at.start, at.end), cite: formatInText(ref, style, c.locator), i, s: at.start });
+    rows.push({ scene, page: pageOf(i), text: p.blocks[i].text.slice(at.start, at.end), cite: citeOf(p, ref, c.locator, letters), i, s: at.start });
   }
   return rows.sort((a, b) => a.i - b.i || a.s - b.s).map(({ i: _i, s: _s, ...x }) => x);
 }
@@ -52,7 +52,7 @@ export function bibliographyText(p: Pick<Project, 'research' | 'blocks'>, onlyCi
   const style = citeStyleOf(p);
   const refs = onlyCited ? citedRefs(p) : researchOf(p).refs;
   const title = bibliographyTitle(style);
-  return `${title}\n${'='.repeat(title.length)}\n\n${bibliography(refs, style).map((x) => plain(x)).join('\n\n')}\n`;
+  return `${title}\n${'='.repeat(title.length)}\n\n${bibliography(refs, style, lettersOf(p)).map((x) => plain(x)).join('\n\n')}\n`;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
@@ -65,6 +65,7 @@ const runs = (r: readonly Run[]): Node[] => r.map((x) => (x.i ? el('i', '', x.t)
 
 /** The PDF of the Rešerše: notes (title, text, quotation with its citation, links), then the sources. */
 export function researchDocs(p: Project, scenes: readonly SceneInfo[]): PageDoc[] {
+  const letters = lettersOf(p);
   const r = researchOf(p);
   const style = citeStyleOf(p);
   const title = p.meta.title || 'Bez názvu';
@@ -97,7 +98,7 @@ export function researchDocs(p: Project, scenes: readonly SceneInfo[]): PageDoc[
     if (n.quote) {
       const q = el('blockquote', 'rr-quote', `„${n.quote}“`);
       const ref = n.ref ? refById(p, n.ref) : undefined;
-      if (ref) q.append(' ', el('span', 'rr-cite', formatInText(ref, style, n.page)));
+      if (ref) q.append(' ', el('span', 'rr-cite', citeOf(p, ref, n.page, letters)));
       box.append(q);
     }
     if (n.text) box.append(el('div', 'rr-text', n.text));
@@ -107,7 +108,7 @@ export function researchDocs(p: Project, scenes: readonly SceneInfo[]): PageDoc[
   }
   if (r.refs.length) {
     blocks.push(el('h3', 'sr-sec-title', bibliographyTitle(style)));
-    for (const entry of bibliography(r.refs, style)) {
+    for (const entry of bibliography(r.refs, style, letters)) {
       const x = el('p', 'rr-bib');
       x.append(...runs(entry));
       blocks.push(x);
@@ -133,7 +134,7 @@ export function sourcesPage(p: Project, scenes: readonly SceneInfo[], pageOf: (b
     wrap.append(item);
   }
   wrap.append(el('div', 'pn-scene', bibliographyTitle(style)));
-  for (const entry of bibliography(citedRefs(p), style)) {
+  for (const entry of bibliography(citedRefs(p), style, lettersOf(p))) {
     const x = el('div', 'pn-text rr-bib');
     x.append(...runs(entry));
     wrap.append(x);

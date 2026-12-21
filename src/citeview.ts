@@ -8,8 +8,8 @@
  */
 import type { Citation, Project, Reference } from './types';
 import type { ScriptEditor } from './editor';
-import { anchorCite, citesFull, citeStyleOf, filterRefs, refById, researchOf, addCite, deleteCite, updateCite } from './research';
-import { formatBibliography, formatInText, plain } from './citations';
+import { anchorCite, citeOf, citesFull, entryOf, filterRefs, lettersOf, refById, researchOf, addCite, deleteCite, updateCite } from './research';
+import { plain } from './citations';
 import { refName } from './researchview';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { LOCATOR_MAX } from './types';
@@ -90,7 +90,7 @@ export class CiteMarks {
     const zoom = parseFloat(getComputedStyle(wrap).getPropertyValue('--zoom')) || 1;
     const wr = wrap.getBoundingClientRect();
     const right = script.offsetLeft + script.offsetWidth - 30;
-    const style = citeStyleOf(p);
+    const letters = lettersOf(p);
     const byBlock = new Map<string, typeof list>();
     for (const a of list) {
       const x = byBlock.get(a.c.blockId);
@@ -104,7 +104,7 @@ export class CiteMarks {
       const top = (rect.top - wr.top) / zoom;
       items.forEach((a, i) => {
         const ref = refById(p, a.c.ref);
-        const label = ref ? `Citace ${formatInText(ref, style, a.c.locator)} – ${refName(ref)}` : 'Citace smazaného zdroje';
+        const label = ref ? `Citace ${citeOf(p, ref, a.c.locator, letters)} – ${refName(ref)}` : 'Citace smazaného zdroje';
         const b = h('button', 'cite-mark', '❝');
         b.type = 'button';
         b.title = label;
@@ -128,11 +128,10 @@ export class CiteMarks {
     const c = researchOf(p).cites.find((x) => x.id === id);
     if (!c) return [];
     const ref = refById(p, c.ref);
-    const style = citeStyleOf(p);
     const ro = this.host.readOnly();
     const items: MenuItem[] = [];
     if (ref) {
-      items.push({ label: formatInText(ref, style, c.locator), disabled: true }, { label: plain(formatBibliography(ref, style)).slice(0, 160), disabled: true }, { label: '', separator: true });
+      items.push({ label: citeOf(p, ref, c.locator), disabled: true }, { label: plain(entryOf(p, ref)).slice(0, 160), disabled: true }, { label: '', separator: true });
       items.push({ label: 'Otevřít zdroj v Rešerši', action: () => this.host.openRef(ref.id) });
     }
     items.push(
@@ -151,7 +150,7 @@ export class CiteMarks {
 
   /** „Vložit citaci“ for the selected text (a bare caret cites the whole line). */
   insert() {
-    if (this.host.readOnly()) return;
+    if (this.host.readOnly()) return void this.host.say('Projekt je jen pro čtení – citaci teď vložit nejde.');
     const p = this.host.project();
     const anchor = this.host.editor.selectionAnchor();
     if (!anchor || !anchor.quote.trim()) {
@@ -216,7 +215,7 @@ export class CiteMarks {
     preview.setAttribute('aria-live', 'polite');
     const paint = () => {
       const r: Reference | undefined = refById(p, list.value);
-      preview.textContent = r ? `V textu: ${formatInText(r, citeStyleOf(p), loc.value)}` : '';
+      preview.textContent = r ? `V textu: ${citeOf(p, r, loc.value)}` : '';
     };
     list.addEventListener('change', paint);
     loc.addEventListener('input', paint);

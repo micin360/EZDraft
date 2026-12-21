@@ -1,6 +1,6 @@
 // Citation styles (#284, D-149): ČSN ISO 690, APA 7, Chicago author–date, MLA 9 – bibliography entries of the
 // main kinds of sources, citations in the text, locators, the language of each style and the order.
-import { bibliography, bibliographyTitle, bibNames, formatBibliography, formatInText, initials, locatorText, plain } from '../src/citations';
+import { bibliography, bibliographyTitle, bibNames, editionText, formatBibliography, formatInText, initials, locatorText, plain, yearLetters } from '../src/citations';
 import { CITE_STYLES, type Reference } from '../src/types';
 
 let fails = 0;
@@ -20,9 +20,9 @@ const chapter: Reference = { id: 'c', type: 'chapter', title: 'Kapitola', author
 // ---- names
 {
   eq('initials', [initials('Jan Petr'), initials('Jean-Luc'), initials('J.')], ['J. P.', 'J.-L.', 'J.']);
-  eq('ČSN ISO 690: first inverted in capitals, „a“, more than three = a kol.', [bibNames(two.authors, 'iso690'), bibNames(many.authors, 'iso690')], ['NOVÁK, Jan a Petr SVOBODA', 'A, X a kol']);
+  eq('ČSN ISO 690: first inverted in capitals, „a“, more than three = a kol.', [bibNames(two.authors, 'iso690'), bibNames(many.authors, 'iso690')], ['NOVÁK, Jan a Petr SVOBODA', 'A, X a kol.']);
   eq('APA: initials, „&“', bibNames(two.authors, 'apa'), 'Novák, J., & Svoboda, P.');
-  eq('MLA: three or more = et al.', [bibNames(two.authors, 'mla'), bibNames(many.authors, 'mla')], ['Novák, Jan, and Petr Svoboda', 'A, X, et al']);
+  eq('MLA: three or more = et al.', [bibNames(two.authors, 'mla'), bibNames(many.authors, 'mla')], ['Novák, Jan, and Petr Svoboda', 'A, X, et al.']);
   eq('Chicago: „and“', bibNames(two.authors, 'chicago'), 'Novák, Jan, and Petr Svoboda');
   eq('an institution as it is (capitals in ČSN)', [bibNames(web.authors, 'iso690'), bibNames(web.authors, 'apa')], ['NÁRODNÍ FILMOVÝ ARCHIV', 'Národní filmový archiv']);
 }
@@ -62,6 +62,26 @@ const chapter: Reference = { id: 'c', type: 'chapter', title: 'Kapitola', author
   const list = bibliography([web, article, book], 'iso690').map((r) => plain(r).slice(0, 6));
   eq('sorted by the first author (Czech order)', list, ['DVOŘÁK', 'NÁRODN', 'NOVÁK,']);
   eq('title by the style', CITE_STYLES.map((s) => bibliographyTitle(s.id)), ['Seznam zdrojů', 'References', 'Bibliography', 'Works Cited']);
+}
+
+// ---- G4 findings: no author, web pages, editions, no year, same author and year, tidy punctuation
+{
+  const anon: Reference = { id: 'x', type: 'book', title: 'Kronika města', authors: [], year: '1890', publisher: 'Obec' };
+  eq('APA without an author: the title leads', plain(formatBibliography(anon, 'apa')), 'Kronika města. (1890). Obec.');
+  eq('Chicago without an author: the title leads', plain(formatBibliography(anon, 'chicago')), 'Kronika města. 1890. Obec.');
+  const page: Reference = { id: 'w', type: 'webpage', title: 'Historie', authors: [{ family: 'Novák', given: 'Jan' }], year: '2024', container: 'Filmový web', url: 'https://example.org/h' };
+  const apa = formatBibliography(page, 'apa');
+  eq('APA web page: its title in italics, the site not', [apa.find((x) => x.t === 'Historie')?.i, apa.some((x) => x.t.includes('Filmový web') && x.i)], [true, false]);
+  eq('Chicago web page: the site not in italics', formatBibliography(page, 'chicago').some((x) => x.t.includes('Filmový web') && x.i), false);
+  eq('an edition given as a number', [editionText('2', 'iso690'), editionText('2', 'apa'), editionText('3', 'mla'), editionText('11', 'apa'), editionText('rev. ed.', 'apa')], ['2. vyd.', '2nd ed.', '3rd ed.', '11th ed.', 'rev. ed.']);
+  eq('ČSN ISO 690 without a year: [b. r.] in the list too', plain(formatBibliography({ ...anon, year: undefined }, 'iso690')).includes('Obec, [b. r.].'), true);
+  eq('a title ending with „?“ gets no full stop after it', plain(formatBibliography({ ...anon, title: 'Proč?' }, 'iso690')).includes('Proč?.'), false);
+  eq('initials of „J.P.“', initials('J.P.'), 'J. P.');
+  const a: Reference = { id: 'ya', type: 'book', title: 'Alfa', authors: [{ family: 'Novák', given: 'Jan' }], year: '2020' };
+  const b: Reference = { id: 'yb', type: 'book', title: 'Beta', authors: [{ family: 'Novák', given: 'Jan' }], year: '2020' };
+  const letters = yearLetters([b, a, book, article], 'apa');
+  eq('same author and year: 2020a / b / c by title, others none', [letters.get('ya'), letters.get('yb'), letters.get(book.id), letters.has(article.id)], ['a', 'b', 'c', false]);
+  eq('the letter in the text and in the list', [formatInText(b, 'apa', undefined, 'b'), plain(bibliography([a, b], 'apa')[1]).includes('(2020b)')], ['(Novák, 2020b)', true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
