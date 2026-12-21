@@ -1,0 +1,257 @@
+// The Rešerše workspace in a DOM (#284, D-149): notes and sources, keys (Ctrl+Enter, Ctrl+Shift+Enter,
+// Alt+↑/↓, Alt+Delete, Ctrl+F), links (a deleted target hidden, the link kept), deleting a cited source
+// only when asked (one Zpět brings all back), the citation style, read-only, tooltips naming the keys.
+import { settle } from './dom-setup';
+const { ResearchView, RESEARCH_KEYS, researchKey, namesToText, textToNames } = await import('../src/researchview');
+const { newProject } = await import('../src/types');
+const { getScenes } = await import('../src/scenes');
+const { addRef, addCite, addNote, researchOf } = await import('../src/research');
+type Project = import('../src/types').Project;
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+const p: Project = newProject([
+  { id: 's1', type: 'scene', text: 'INT. ARCHIV - DEN' },
+  { id: 'a1', type: 'action', text: 'Hana čte starou kroniku.' },
+  { id: 's2', type: 'scene', text: 'EXT. NÁMĚSTÍ - NOC' },
+]);
+p.bible.entities.push({ id: 'e1', kind: 'character', name: 'HANA' } as Project['bible']['entities'][number]);
+let ro = false;
+let changes = 0;
+const said: string[] = [];
+const opened: string[] = [];
+const root = document.createElement('div');
+const bar = document.createElement('div');
+document.body.append(bar, root);
+const view = new ResearchView(
+  root,
+  {
+    project: () => p,
+    scenes: () => getScenes(p.blocks, p.sceneLock),
+    change: () => changes++,
+    readOnly: () => ro,
+    skipped: () => said.push('skipped'),
+    say: (t) => said.push(t),
+    openScene: (id) => opened.push(`scene:${id}`),
+    openEntity: (id) => opened.push(`ent:${id}`),
+    openCite: (c) => opened.push(`cite:${c.id}`),
+  },
+  bar,
+);
+view.setVisible(true);
+
+const items = () => [...root.querySelectorAll<HTMLElement>('.rs-item')].map((b) => b.querySelector('.rs-item-name')!.textContent);
+const key = (el: Element, k: string, m: Partial<KeyboardEventInit> = {}) => el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...m }));
+const type = (el: HTMLInputElement | HTMLTextAreaElement, v: string) => {
+  el.value = v;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+};
+const field = <T extends HTMLElement = HTMLInputElement>(f: string) => root.querySelector<T>(`[data-field="${f}"]`)!;
+const blur = async () => {
+  (document.activeElement as HTMLElement | null)?.blur();
+  await settle();
+};
+
+// ---- keys (pure)
+const ev = (k: string, m: Partial<KeyboardEventInit> = {}) => new KeyboardEvent('keydown', { key: k, ...m });
+eq('keys map to commands', [researchKey(ev('Enter', { ctrlKey: true })), researchKey(ev('Enter', { ctrlKey: true, shiftKey: true })), researchKey(ev('ArrowUp', { altKey: true })), researchKey(ev('Delete', { altKey: true })), researchKey(ev('f', { ctrlKey: true })), researchKey(ev('z', { ctrlKey: true })), researchKey(ev('x'))], ['addNote', 'addRef', 'up', 'del', 'find', 'undo', null]);
+eq('names: text round trip', namesToText(textToNames('Novák, Jan\nNárodní filmový archiv')), 'Novák, Jan\nNárodní filmový archiv');
+
+// ---- tooltips and the empty state
+const titles = [...bar.querySelectorAll<HTMLElement>('button')].map((b) => b.title);
+eq('„+ Poznámka“ and „+ Zdroj“ name their keys', [titles.some((t) => t.includes(RESEARCH_KEYS.addNote)), titles.some((t) => t.includes(RESEARCH_KEYS.addRef))], [true, true]);
+eq('an empty research says how to start', root.querySelector('.sn-empty')!.textContent!.includes(RESEARCH_KEYS.addNote), true);
+
+// ---- notes
+bar.querySelector<HTMLButtonElement>('.rs-add-note')!.click();
+eq('a note added, its title focused', [items().length, (document.activeElement as HTMLElement).dataset.field], [1, 'title']);
+type(field('title'), 'Kronika 1890');
+type(field('title'), 'Kronika 1891');
+eq('typing renames the list item at once', items(), ['Kronika 1891']);
+await blur();
+key(root.querySelector('.rs-item')!, 'Enter', { ctrlKey: true });
+eq('Ctrl+Enter adds the next note', items().length, 2);
+type(field('title'), 'Druhá');
+await blur();
+eq('both notes in the project', researchOf(p).notes.map((n) => n.title), ['Kronika 1891', 'Druhá']);
+key(root.querySelector('.rs-item[aria-current="true"]')!, 'ArrowUp', { altKey: true });
+eq('Alt+↑ moves the chosen note up', researchOf(p).notes.map((n) => n.title), ['Druhá', 'Kronika 1891']);
+key(root.querySelector('.rs-item')!, 'z', { ctrlKey: true });
+eq('Zpět undoes the move', researchOf(p).notes.map((n) => n.title), ['Kronika 1891', 'Druhá']);
+key(root.querySelector('.rs-item')!, 'z', { ctrlKey: true });
+eq('Zpět undoes the typed title in one step', researchOf(p).notes.map((n) => n.title), ['Kronika 1891', '']);
+key(root.querySelector('.rs-item')!, 'y', { ctrlKey: true });
+eq('Znovu redoes it', researchOf(p).notes.map((n) => n.title), ['Kronika 1891', 'Druhá']);
+
+// ---- typing into a note a collaborator deleted meanwhile: said at once, never silently lost
+{
+  root.querySelectorAll<HTMLElement>('.rs-item')[1].click();
+  const gone = researchOf(p).notes[1];
+  researchOf(p).notes.splice(1, 1);
+  const before = said.length;
+  type(field<HTMLTextAreaElement>('text'), 'Píšu dál.');
+  eq('a deleted note: said, nothing written', [said.slice(before).some((t) => t.includes('mezitím smazal kolega')), researchOf(p).notes.length], [true, 1]);
+  researchOf(p).notes.splice(1, 0, gone);
+  await blur();
+  view.refresh();
+}
+
+// ---- links: a scene and a character; a deleted scene hidden, the link kept
+root.querySelector<HTMLElement>('.rs-item')!.click();
+const link = field<HTMLSelectElement>('link');
+const groups = [...link.querySelectorAll('optgroup')].map((g) => g.label);
+eq('„Propojit s…“ offers characters, scenes and other notes', ['Postavy', 'Scény', 'Poznámky'].every((g) => groups.includes(g)), true);
+link.value = 'scene:s2';
+link.dispatchEvent(new Event('change', { bubbles: true }));
+field<HTMLSelectElement>('link').value = 'ent:e1';
+field<HTMLSelectElement>('link').dispatchEvent(new Event('change', { bubbles: true }));
+const chips = () => [...root.querySelectorAll('.rs-chip-go')].map((c) => c.textContent);
+eq('two links shown as chips', chips().length, 2);
+root.querySelector<HTMLButtonElement>('.rs-chip-ent .rs-chip-go')!.click();
+eq('a chip opens its target', opened.pop(), 'ent:e1');
+p.blocks = p.blocks.filter((b) => b.id !== 's2');
+view.refresh();
+eq('a field being edited is not re-rendered under the caret', chips().length, 2);
+await blur();
+eq('a deleted scene: its chip hidden, the link kept', [chips().length, researchOf(p).notes[0].links.length], [1, 2]);
+
+// ---- sources: the cited one is deleted only when asked; one Zpět brings all back
+const src = addRef(p, { title: 'Dějiny města', authors: [{ family: 'Novák', given: 'Jan' }], year: '1990', type: 'book' });
+addCite(p, { blockId: 'a1', start: 0, end: 4, quote: 'Hana' }, src.id, 's. 12');
+addNote(p, { title: 'Citát', quote: 'Kronika praví…', ref: src.id });
+view.focusRef(src.id);
+eq('the source shows where it is cited', root.querySelector('.rs-use')!.textContent!.includes('„Hana“ (s. 12)'), true);
+eq('the preview follows the project style (ISO 690)', root.querySelector('.rs-bib')!.textContent, 'NOVÁK, Jan. Dějiny města. 1990.');
+let asked = '';
+let answer = false;
+(window as unknown as { confirm: (m: string) => boolean }).confirm = (m: string) => ((asked = m), answer);
+await blur();
+key(root.querySelector('.rs-item[aria-current="true"]')!, 'Delete', { altKey: true });
+await settle();
+eq('deleting a cited source asks first (the quoting note is said to stay)', [asked.includes('citovaný 1×'), asked.includes('Poznámka, která z něj cituje, zůstane')], [true, true]);
+eq('„Zrušit“ keeps everything', [researchOf(p).refs.length, researchOf(p).cites.length], [1, 1]);
+answer = true;
+key(root.querySelector('.rs-item[aria-current="true"]')!, 'Delete', { altKey: true });
+await settle();
+eq('„Smazat zdroj a citace“ removes the source and its citations; the note stays without it', [researchOf(p).refs.length, researchOf(p).cites.length, researchOf(p).notes.length, researchOf(p).notes.some((n) => n.ref)], [0, 0, 3, false]);
+view.undo();
+eq('one Zpět brings them all back', [researchOf(p).refs.length, researchOf(p).cites.length, researchOf(p).notes.length], [1, 1, 3]);
+eq('…the note’s source too', researchOf(p).notes.some((n) => n.ref === src.id), true);
+// A source only quoted in a note (not cited in the script): deleted without asking, the note stays.
+const only = addRef(p, { title: 'Jen citát' });
+addNote(p, { title: 'Z něj', quote: 'Q', ref: only.id });
+view.focusRef(only.id);
+await blur();
+asked = '';
+key(root.querySelector('.rs-item[aria-current="true"]')!, 'Delete', { altKey: true });
+await settle();
+eq('a source not cited in the script: no question, the note stays without it', [asked, researchOf(p).refs.some((r) => r.id === only.id), researchOf(p).notes.find((n) => n.title === 'Z něj')?.ref], ['', false, undefined]);
+view.undo();
+
+// ---- citation style: a step of the history
+const style = bar.querySelector<HTMLSelectElement>('.rs-style')!;
+style.value = 'apa';
+style.dispatchEvent(new Event('change', { bubbles: true }));
+eq('the style is a project setting', researchOf(p).style, 'apa');
+view.undo();
+eq('Zpět restores the default style', researchOf(p).style, undefined);
+
+// ---- a citation whose text left the script: said in the list of sources
+const cited = researchOf(p).refs[0];
+researchOf(p).cites.push({ id: 'lost', blockId: 'gone', start: 0, end: 3, quote: 'Nic', ref: cited.id });
+await blur();
+root.querySelector<HTMLElement>('[data-tab="refs"]')!.click();
+eq('the list says „bez ukotvení“', root.querySelector(`.rs-item[data-id="${cited.id}"] .rs-item-sub`)!.textContent!.includes('1× bez ukotvení'), true);
+researchOf(p).cites.pop();
+
+// ---- shown by Alt+9 with the focus nowhere: its keys work at once
+await blur();
+view.setVisible(false);
+view.setVisible(true);
+eq('shown: the focus goes into the workspace', root.contains(document.activeElement), true);
+const n0 = researchOf(p).notes.length;
+key(bar.querySelector('.rs-add-note')!, 'Enter', { ctrlKey: true });
+eq('its keys work from the bar too', researchOf(p).notes.length, n0 + 1);
+view.undo();
+await blur();
+
+// ---- search
+key(root.querySelector('.rs-item')!, 'f', { ctrlKey: true });
+eq('Ctrl+F focuses the search', (document.activeElement as HTMLElement).classList.contains('rs-search'), true);
+root.querySelector<HTMLElement>('[data-tab="notes"]')!.click();
+type(root.querySelector<HTMLInputElement>('.rs-search')!, 'kronika');
+eq('search filters the notes (also by text and quote)', items().sort(), ['Citát', 'Kronika 1891'].sort());
+
+// ---- read-only (an older app's level, D-114)
+ro = true;
+view.refresh();
+await blur();
+view.refresh();
+eq('read-only: nothing to add, fields disabled', [bar.querySelector<HTMLButtonElement>('.rs-add-note')!.disabled, root.querySelector('.rs-acts'), changes > 0], [true, null, true]);
+const before = researchOf(p).notes.length;
+view.run('addNote');
+eq('read-only: keys add nothing', researchOf(p).notes.length, before);
+
+ro = false;
+
+// ---- the print outputs (G4): the „Zdroje“ page of the script's PDF, the list as text, the PDF of the research
+{
+  const { citationRows, bibliographyText, sourcesPage, researchDocs } = await import('../src/researchreport');
+  const q: Project = newProject([
+    { id: 'h1', type: 'scene', text: 'INT. ARCHIV - DEN' },
+    { id: 'x1', type: 'action', text: 'Hana čte kroniku.' },
+    { id: 'h2', type: 'scene', text: 'EXT. NÁMĚSTÍ - NOC' },
+    { id: 'x2', type: 'action', text: 'Dav se rozchází.' },
+  ]);
+  const ra = addRef(q, { title: 'Alfa', authors: [{ family: 'Novák', given: 'Jan' }], year: '2020' });
+  const rb = addRef(q, { title: 'Beta', authors: [{ family: 'Novák', given: 'Jan' }], year: '2020' });
+  const rc = addRef(q, { title: 'Necitovaná', authors: [{ family: 'Zíka' }], year: '1999' });
+  addCite(q, { blockId: 'x2', start: 0, end: 3, quote: 'Dav' }, rb.id, '7');
+  addCite(q, { blockId: 'x1', start: 5, end: 8, quote: 'čte' }, ra.id);
+  addCite(q, { blockId: 'x1', start: 0, end: 4, quote: 'Pryč' }, rc.id); // its text is not in the script
+  const sc = getScenes(q.blocks, q.sceneLock);
+  const rows = citationRows(q, sc, (i) => i + 1);
+  eq('citations in the script’s order, with scene and page; one without its text left out', rows.map((r) => [r.scene, r.page, r.text, r.cite]), [['Sc. 1', 2, 'čte', '(Novák, 2020a)'], ['Sc. 2', 4, 'Dav', '(Novák, 2020b, s. 7)']]);
+  const txt = bibliographyText(q, true);
+  eq('the list of cited sources: only cited and anchored, 2020a / 2020b', [txt.startsWith('Seznam zdrojů'), txt.includes('2020a'), txt.includes('2020b'), txt.includes('Necitovaná')], [true, true, true, false]);
+  eq('the list of all sources has the uncited one', bibliographyText(q).includes('Necitovaná'), true);
+  const page = sourcesPage(q, sc, (i) => i + 1);
+  eq('the „Zdroje“ page: rows with pages, then the cited sources', [page.querySelectorAll('.pn-item').length, page.querySelector('.pn-head')!.textContent, page.querySelectorAll('.rr-bib').length], [2, 'Sc. 1 · s. 2', 2]);
+  addNote(q, { title: 'Citát', quote: 'Věta.', ref: ra.id, page: '3' });
+  const docs = researchDocs(q, sc);
+  const body = docs.flatMap((d) => d.blocks).map((b) => (b instanceof HTMLElement ? b.textContent : '')).join('\n');
+  eq('the PDF of the research: notes with their citation, all sources', [body.includes('„Věta.“ (Novák, 2020a, s. 3)'), body.includes('Necitovaná')], [true, true]);
+  // The script's print: the „Zdroje“ page only when asked, never in Sides.
+  const { printProject, DEFAULT_PRINT } = await import('../src/print');
+  (window as unknown as { print: () => void }).print = () => undefined;
+  const proot = document.createElement('div');
+  proot.id = 'print-root';
+  document.body.append(proot);
+  const ctx = { labels: new Map(sc.map((x) => [x.id, x.label])), scenes: sc, blockOrder: new Map(q.blocks.map((b, i) => [b.id, i])) };
+  printProject(q, { ...DEFAULT_PRINT, titlePage: false }, ctx as never);
+  const off = proot.querySelectorAll('.print-sources').length;
+  printProject(q, { ...DEFAULT_PRINT, titlePage: false, sources: true }, ctx as never);
+  const on = proot.querySelectorAll('.print-sources').length;
+  printProject(q, { ...DEFAULT_PRINT, titlePage: false, sources: true }, { ...ctx, sides: { sceneIds: new Set(['h2']), label: 'SIDES' } } as never);
+  eq('print: „Seznam zdrojů“ off by default, on when asked, never in Sides', [DEFAULT_PRINT.sources, off, on, proot.querySelectorAll('.print-sources').length], [false, 0, 1, 0]);
+  proot.remove();
+}
+
+// ---- the app: the Alt+9 button, the Citace button, Soubor ▾ → Rešerše lists every key
+const { readFileSync } = await import('node:fs');
+const { CITE_KEY } = await import('../src/citeview');
+const html = readFileSync('index.html', 'utf8');
+eq('the switcher button: Alt+9 in its tooltip', /data-workspace="research"[^>]*aria-keyshortcuts="Alt\+9"[^>]*title="[^"]*\(Alt\+9\)"/.test(html), true);
+eq('the Citace button names its key', html.includes(`id="btn-cite"`) && /id="btn-cite"[^>]*title="[^"]*\(Ctrl\+Shift\+K\)"/.test(html), true);
+const main = readFileSync('src/main.ts', 'utf8');
+eq('Soubor ▾ → Rešerše lists every key', (['addNote', 'addRef', 'up', 'down', 'del', 'find'] as const).every((k) => main.includes(`hint: RESEARCH_KEYS.${k}`)) && main.includes('hint: CITE_KEY'), true);
+eq('the citation key is Ctrl+Shift+K', CITE_KEY, 'Ctrl+Shift+K');
+
+await settle(5);
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

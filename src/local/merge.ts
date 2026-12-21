@@ -21,7 +21,7 @@ import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
-import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
+import { CONFLICT_COLLECTIONS, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 
 // ------------------------------------------------------------------ text
 
@@ -56,6 +56,16 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   budget: { note: 'long', description: 'short', o: 'silent' },
   // Shots (D-144): the description merges as a longer text, the image is an image conflict.
   shots: { description: 'long', name: 'short', move: 'short', image: 'image', sceneId: 'value', size: 'value', angle: 'value', o: 'silent' },
+  // Research (D-149): a note's text and quotation merge as a longer text; its links are a set (silent);
+  // a source's fields are short texts; a citation's anchor is silent (as a ScriptNote's).
+  rnote: { text: 'long', quote: 'long', title: 'short', page: 'short', ref: 'value', created: 'silent', updated: 'silent', o: 'silent' },
+  links: { k: 'silent', id: 'silent' },
+  // Identifiers and dates as whole values (a merged DOI / URL nobody wrote would be wrong); authors and editors
+  // are lists without ids – compared as a whole value too (both changed = a conflict, nothing lost).
+  rref: { o: 'silent', type: 'value', doi: 'value', url: 'value', isbn: 'value', year: 'value', accessed: 'value', lang: 'value', key: 'value' },
+  rcite: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', ref: 'value', locator: 'short', o: 'silent' },
+  // Places of research items (D-149): the local side's – never a conflict (order only, nothing lost).
+  rord: { o: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -414,9 +424,11 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const cands: Candidate[] = [];
 
   // Items changed differently on both sides: merged field by field instead of one side winning.
-  const eb = projectEntries(base);
-  const el = projectEntries(local);
-  const er = projectEntries(remote);
+  // Stable places (D-149) as both pushes above wrote them: from the base the merge documents were seeded with.
+  const placesOf = orderOf([...projectEntries(base)].map(([k, v]): [string, unknown] => [k, k.startsWith('rord/') ? JSON.parse(v) : null]));
+  const eb = projectEntries(base, placesOf);
+  const el = projectEntries(local, placesOf);
+  const er = projectEntries(remote, placesOf);
   a.doc.transact(() => {
     for (const [k, lv] of el) {
       const rv = er.get(k);
@@ -469,6 +481,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.shots && !remote.shots) delete merged.shots;
   // Colours of the script neither side knows (both saved by an app before colours) stay unknown (D-147).
   if (!local.scriptColors && !remote.scriptColors) delete merged.scriptColors;
+  // Research neither side knows (both saved by an app before research) stays unknown (D-149).
+  if (!local.research && !remote.research) delete merged.research;
   a.doc.destroy();
   b.doc.destroy();
   merged.blocks = sameSpotOrder(merged.blocks, base, local, remote);

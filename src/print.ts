@@ -8,6 +8,8 @@
  * ScriptNotes summary for the director / script editor (or notes hidden entirely).
  * Sides (#274): only the pages of chosen scenes, the other scenes on them crossed out.
  * Colours of the script (#278, D-147): headings and characters' dialogue tinted as in the editor.
+ * Sources (#284, D-149): a „Zdroje“ page at the end – where each source is cited and the list of the cited
+ * sources in the project's style; nothing is inserted into the script's pages.
  */
 import { pageGeometry, Project, revisionColor, TitleMeta } from './types';
 import { paginate } from './paginate';
@@ -18,6 +20,7 @@ import type { SceneInfo } from './scenes';
 import { sidesLayout } from './sides';
 import { setGeometryVars } from './pagelayout';
 import { tint } from './scriptcolors';
+import { sourcesPage } from './researchreport';
 
 export interface PrintOptions {
   titlePage: boolean;
@@ -27,9 +30,11 @@ export interface PrintOptions {
   notes: 'hide' | 'appendix' | 'only';
   /** Colours of headings and characters as the editor shows them (#278, D-147). */
   colors: boolean;
+  /** A „Zdroje“ page with the script's citations and the cited sources (#284, D-149). */
+  sources: boolean;
 }
 
-export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide', colors: false };
+export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide', colors: false, sources: false };
 
 export interface PrintContext {
   labels: Map<string, string>;
@@ -187,6 +192,10 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     });
   }
 
+  if (!sides && opts.notes !== 'only' && opts.sources) {
+    const pag = paginate(project.blocks, project.pageSize, pageGeometry(project));
+    root.appendChild(sourcesPage(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0));
+  }
   if (!sides && opts.notes !== 'hide') root.appendChild(notesSummary(project, ctx));
 
   const go = () => window.print();
