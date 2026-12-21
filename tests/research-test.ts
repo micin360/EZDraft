@@ -257,8 +257,9 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
   // Unknown research (an older app's file) deletes nothing and keeps the style.
   const old = clone(seen);
   delete old.research;
+  const placesBefore = a.doc.getMap('rord').size;
   a.pushData(old);
-  eq('unknown research deletes nothing', [a.read(p).research!.notes.length, a.read(p).research!.style], [2, 'apa']);
+  eq('unknown research deletes nothing (nor the places)', [a.read(p).research!.notes.length, a.read(p).research!.style, a.doc.getMap('rord').size], [2, 'apa', placesBefore]);
   // A partial section (first note made before the shared one was shown) only adds.
   const part = clone(old);
   ensureResearch(part);
@@ -319,7 +320,9 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
     const pb = b.read(project());
     const id = (p: Project, t: string) => researchOf(p).notes.find((n) => n.title === t)!.id;
     const writes: string[] = [];
+    const places: string[] = [];
     b.doc.getMap('rnote').observe((ev) => ev.transaction.origin === REMOTE_ORIGIN && writes.push(...ev.keysChanged));
+    b.doc.getMap('rord').observe((ev) => ev.transaction.origin === REMOTE_ORIGIN && places.push(...ev.keysChanged));
     // Offline at the same time: A deletes B and moves E up; B edits the text of D and C.
     deleteNote(pa, id(pa, 'B'));
     moveNote(pa, id(pa, 'E'), -1);
@@ -338,7 +341,7 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
     const view = (p: Project) => researchOf(p).notes.map((n) => `${n.title}:${n.text}`);
     eq(`${order}: both edits kept, the deletion and the move too`, view(ra), ['A:A text', 'C:C – kolegyně', 'E:E text', 'D:D – kolegyně']);
     eq(`${order}: both sides the same`, view(rb), view(ra));
-    eq(`${order}: A's push wrote only the deleted and the moved note`, [...new Set(writes)].sort(), [id(start, 'B'), id(start, 'E')].sort());
+    eq(`${order}: A's push: of the records only the deleted one; of the places the deleted and the moved one`, [[...new Set(writes)], [...new Set(places)].sort()], [[id(start, 'B')], [`n:${id(start, 'B')}`, `n:${id(start, 'E')}`].sort()]);
     // After reading the document (the moved note's place is now between two others): B's next edit of one
     // note writes only that note – the places read from the document are kept, nothing renumbered.
     const seenA: string[] = [];
@@ -354,6 +357,105 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
     net();
     eq(`${order}: put after the moved note, on both sides`, [researchOf(a.read(start)).notes.map((n) => n.title), researchOf(b.read(project())).notes.map((n) => n.title)], [['A', 'C', 'E', 'X', 'D'], ['A', 'C', 'E', 'X', 'D']]);
   }
+}
+
+// ---- Alt+↓ while a collaborator edits the neighbour (G4 data-sync): which one moved can't be told from the
+// result – the places live apart from the records, so the neighbour's text is never rewritten either way
+{
+  const link2 = (x: SyncEngine, y: SyncEngine) => () => {
+    Y.applyUpdate(y.doc, Y.encodeStateAsUpdate(x.doc), REMOTE_ORIGIN);
+    Y.applyUpdate(x.doc, Y.encodeStateAsUpdate(y.doc), REMOTE_ORIGIN);
+  };
+  const start = project();
+  for (const t of ['P', 'X', 'Y', 'Q']) addNote(start, { title: t, text: t });
+  for (const first of ['a', 'b']) {
+    const a = new SyncEngine('inline');
+    const b = new SyncEngine('inline');
+    a.doc.clientID = first === 'a' ? 2 : 1;
+    b.doc.clientID = first === 'a' ? 1 : 2;
+    a.seed(start);
+    const net = link2(a, b);
+    net();
+    const pa = a.read(start);
+    const pb = b.read(project());
+    const id = (p: Project, t: string) => researchOf(p).notes.find((n) => n.title === t)!.id;
+    moveNote(pa, id(pa, 'X'), 1); // Alt+↓ on X: P Y X Q
+    updateNote(pb, id(pb, 'Y'), { text: 'Y – kolega' });
+    a.pushData(pa);
+    b.pushData(pb);
+    net();
+    const view = (p: Project) => researchOf(p).notes.map((n) => `${n.title}:${n.text}`);
+    eq(`Alt+↓ (${first} wins a tie): the neighbour's edit kept, the move too, both sides alike`, [view(a.read(start)), view(b.read(project()))], [['P:P', 'Y:Y – kolega', 'X:X', 'Q:Q'], ['P:P', 'Y:Y – kolega', 'X:X', 'Q:Q']]);
+  }
+}
+
+// ---- an edit against a concurrent deletion; an item without its place; sources and citations (G4 data-sync)
+{
+  const start = project();
+  for (const t of ['P', 'X', 'Q']) addNote(start, { title: t, text: t });
+  const r1 = addRef(start, { title: 'R1' });
+  const r2 = addRef(start, { title: 'R2' });
+  addCite(start, { blockId: 'a1', start: 0, end: 4, quote: 'Ráno' }, r1.id);
+  for (const first of ['a', 'b']) {
+    const a = new SyncEngine('inline');
+    const b = new SyncEngine('inline');
+    a.doc.clientID = first === 'a' ? 2 : 1;
+    b.doc.clientID = first === 'a' ? 1 : 2;
+    a.seed(start);
+    Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc), REMOTE_ORIGIN);
+    const pa = a.read(start);
+    const pb = b.read(project());
+    const x = researchOf(pa).notes[1].id;
+    deleteNote(pa, x);
+    updateNote(pb, x, { text: 'X – kolega' });
+    a.pushData(pa);
+    b.pushData(pb);
+    Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc), REMOTE_ORIGIN);
+    Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc), REMOTE_ORIGIN);
+    const titles = (p: Project) => researchOf(p).notes.map((n) => n.title);
+    const ra = a.read(start);
+    const rb = b.read(project());
+    // Yjs: a concurrent set survives a delete of the same key – the edited note stays (its place went with the
+    // deletion): last, the same on both sides – never lost, never jumping to the top.
+    eq(`edit × deletion (${first} first): the edited note stays, last, the same on both sides`, [titles(ra), titles(rb)], [['P', 'Q', 'X'], ['P', 'Q', 'X']]);
+    eq(`… and nothing more to send on either side`, [a.differsFromRead(ra), b.differsFromRead(rb)], [false, false]);
+  }
+  // A document with an item but without its place (deleted meanwhile): read, nothing to send, nothing written.
+  const a = new SyncEngine('inline');
+  a.seed(start);
+  const n0 = researchOf(start).notes[0].id;
+  a.doc.getMap('rord').delete(`n:${n0}`);
+  const got = a.read(start);
+  let wrote = 0;
+  a.doc.on('update', (_u: Uint8Array, o: unknown) => o === LOCAL_ORIGIN && wrote++);
+  a.pushData(got);
+  eq('an item without its place: shown last, nothing to send, nothing written', [researchOf(got).notes[researchOf(got).notes.length - 1].id, a.differsFromRead(got), wrote], [n0, false, 0]);
+  // Sources and citations have their places too (r:, c:).
+  const keys = [...a.doc.getMap('rord').keys()];
+  eq('places of sources and citations', [keys.includes(`r:${r1.id}`), keys.includes(`r:${r2.id}`), keys.some((k) => k.startsWith('c:'))], [true, true, true]);
+  const moved = clone(got);
+  moved.research!.refs.reverse();
+  const writes: string[] = [];
+  a.doc.getMap('rref').observe((ev) => writes.push(...ev.keysChanged));
+  a.pushData(moved);
+  eq('sources reordered: no source record written, the order read back', [writes, researchOf(a.read(start)).refs.map((r) => r.title)], [[], ['R2', 'R1']]);
+}
+
+// ---- file merges with stable places (G4 data-sync): one side deletes the first notes, the other edits the last
+{
+  const base = project();
+  base.rev = { updatedAt: 1, version: 1, lv: 11, rw: 11 };
+  base.research = { notes: ['p1', 'p2', 'p3', 'z', 'c'].map((x) => note(x, { title: x, text: x })), refs: [], cites: [] };
+  const local = clone(base);
+  local.research!.notes = local.research!.notes.slice(3);
+  const remote = clone(base);
+  remote.research!.notes[4].text = 'c – jejich';
+  const m = merge3(base, local, remote).project;
+  eq('merged: the order as on both sides, the edit kept', researchOf(m).notes.map((n) => `${n.id}:${n.text}`), ['z:z', 'c:c – jejich']);
+  const r2 = clone(base);
+  moveNote(r2, 'c', -1);
+  const m2 = merge3(base, local, r2).project;
+  eq('merged: a deletion here, a move there – both kept', researchOf(m2).notes.map((n) => n.id), ['c', 'z']);
 }
 
 // ---- file merges (D-035, D-063): by fields, a text edited on both sides = a conflict in the list

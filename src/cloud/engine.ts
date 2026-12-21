@@ -50,7 +50,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', ...CONFLICT_COLLECTIONS] as const;
+const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -101,8 +101,13 @@ export function stableStringify(v: unknown): string {
   );
 }
 
-/** Collections whose order `o` is kept stable (#284, D-149): moving or deleting one item never rewrites the others. */
-export const STABLE_ORDER = ['rnote', 'rref', 'rcite'] as const;
+/**
+ * Collections of places kept stable (#284, D-149): `rord/<n|r|c>:<id>` = `{ o }` – the place of a research note,
+ * source or citation, apart from its record (a move never rewrites a record's content, nor a neighbour's).
+ */
+export const STABLE_ORDER = ['rord'] as const;
+/** The key prefix of a research collection's places in `rord`. */
+const RORD = { rnote: 'n', rref: 'r', rcite: 'c' } as const;
 
 /** `col/id` -> the item's `o` as the shared document has it (what stable orders keep). */
 export type PrevOrder = ReadonlyMap<string, number>;
@@ -236,14 +241,18 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   // rules never overwrite each other), a character's own colour one item each; unknown colours write nothing.
   p.scriptColors?.rules.forEach((r, i) => e.set(`hrule/${r.id}`, s({ ...r, o: i })));
   for (const [k, c] of Object.entries(p.scriptColors?.chars ?? {})) e.set(`ccol/${k}`, s({ c }));
-  // Research (#284, D-149): a note, a source, a citation one item each, its place in `o` kept stable (a move
-  // or a deletion never rewrites the other items – a collaborator's edit of one of them stays); the style one
-  // setting; unknown research writes nothing.
+  // Research (#284, D-149): a note, a source, a citation one item each; its place one item of `rord`, kept
+  // stable (a move or a deletion never rewrites a record – a collaborator's edit of any note stays; at most
+  // the places of moved items are written); the style one setting; unknown research writes nothing.
   const r = p.research;
   if (r) {
     for (const [col, list] of [['rnote', r.notes], ['rref', r.refs], ['rcite', r.cites]] as const) {
-      const o = stableOrder(col, list.map((x) => x.id), prev);
-      list.forEach((x, i) => e.set(`${col}/${x.id}`, s({ ...x, o: o[i] })));
+      const keys = list.map((x) => `${RORD[col]}:${x.id}`);
+      const o = stableOrder('rord', keys, prev);
+      list.forEach((x, i) => {
+        e.set(`${col}/${x.id}`, s(x));
+        e.set(`rord/${keys[i]}`, s({ o: o[i] }));
+      });
     }
     if (r.style) e.set('f/rstyle', s(r.style));
   }
@@ -488,6 +497,19 @@ export class SyncEngine {
         items<T>(col)
           .sort((a, b) => ord(a) - ord(b) || (a.id < b.id ? -1 : 1))
           .map(({ o: _o, ...x }) => x);
+      /**
+       * Research items in their places (`rord`, D-149). An item without a place (edited while a collaborator
+       * deleted it – the edit keeps it, its place went) comes last, by id: never jumping to the top.
+       */
+      const placeOf = (v: unknown) => {
+        const o = (v as { o?: unknown } | undefined)?.o;
+        return typeof o === 'number' && Number.isFinite(o) ? o : Infinity;
+      };
+      const placed = <T extends { id: string }>(col: keyof typeof RORD) =>
+        items<T>(col)
+          .map((x) => ({ x, o: placeOf(values.get(`rord/${RORD[col]}:${x.id}`)) }))
+          .sort((a, b) => (a.o === b.o ? 0 : a.o < b.o ? -1 : 1) || (a.x.id < b.x.id ? -1 : 1))
+          .map(({ x }) => { const { o: _o, ...rest } = x as T & { o?: unknown }; return rest as T; });
       const acts = ordered<Project['beatBoard']['acts'][number] & { o?: unknown }>('acts');
       const aliases = new Map(items<{ id: string; a?: unknown }>('laka').map((x) => [x.id, x.a]));
       const lanes = ordered<Project['beatBoard']['lanes'][number] & { o?: unknown }>('lanes').map((l) =>
@@ -569,9 +591,9 @@ export class SyncEngine {
         },
         // Always known here (the document is the shared truth – D-149).
         research: {
-          notes: ordered('rnote'),
-          refs: ordered('rref'),
-          cites: ordered('rcite'),
+          notes: placed('rnote'),
+          refs: placed('rref'),
+          cites: placed('rcite'),
           style: get('f/rstyle', undefined),
         },
         schedule: readSchedule(
@@ -604,6 +626,14 @@ export class SyncEngine {
     // in the document are not in the shadow and get written, as before.
     const shadow = new Map<string, string>();
     for (const [k, v] of entries) if (kv.has(k)) shadow.set(k, v);
+    // A research item without its place (a concurrent deletion of the place, D-149): its place as read here
+    // counts as the document's – nothing is written for it and nothing is reported as not sent.
+    for (const [k, v] of entries) {
+      if (!k.startsWith('rord/') || kv.has(k)) continue;
+      const [kind, id] = [k.slice(5, 6), k.slice(7)];
+      const col = kind === 'n' ? 'rnote' : kind === 'r' ? 'rref' : 'rcite';
+      if (kv.has(`${col}/${id}`)) shadow.set(k, v);
+    }
     // Exception: an old document (freeform Beat Board, no acts / lanes yet) is upgraded on purpose,
     // identically on every client: its old beats keep their old value in the shadow, so the converted
     // beats are written, and act banners (now acts, no longer beats) are removed. Only entries that
@@ -812,6 +842,7 @@ export class SyncEngine {
       keep.add('rnote');
       keep.add('rref');
       keep.add('rcite');
+      keep.add('rord');
     }
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);

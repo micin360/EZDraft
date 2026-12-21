@@ -21,7 +21,7 @@ import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
-import { CONFLICT_COLLECTIONS, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
+import { CONFLICT_COLLECTIONS, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 
 // ------------------------------------------------------------------ text
 
@@ -64,6 +64,8 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // are lists without ids – compared as a whole value too (both changed = a conflict, nothing lost).
   rref: { o: 'silent', type: 'value', doi: 'value', url: 'value', isbn: 'value', year: 'value', accessed: 'value', lang: 'value', key: 'value' },
   rcite: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', ref: 'value', locator: 'short', o: 'silent' },
+  // Places of research items (D-149): the local side's – never a conflict (order only, nothing lost).
+  rord: { o: 'silent' },
   acts: { name: 'short', o: 'silent', length: 'silent' },
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
@@ -422,9 +424,11 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const cands: Candidate[] = [];
 
   // Items changed differently on both sides: merged field by field instead of one side winning.
-  const eb = projectEntries(base);
-  const el = projectEntries(local);
-  const er = projectEntries(remote);
+  // Stable places (D-149) as both pushes above wrote them: from the base the merge documents were seeded with.
+  const placesOf = orderOf([...projectEntries(base)].map(([k, v]): [string, unknown] => [k, k.startsWith('rord/') ? JSON.parse(v) : null]));
+  const eb = projectEntries(base, placesOf);
+  const el = projectEntries(local, placesOf);
+  const er = projectEntries(remote, placesOf);
   a.doc.transact(() => {
     for (const [k, lv] of el) {
       const rv = er.get(k);
