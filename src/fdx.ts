@@ -178,16 +178,23 @@ function paraText(p: XNode): string {
 const TYPE: Record<string, ElementType> = {
   'Scene Heading': 'scene',
   Action: 'action',
-  General: 'action',
-  Shot: 'action',
+  General: 'general',
+  Shot: 'shot',
   'Cast List': 'action',
-  'New Act': 'action',
-  'End of Act': 'action',
+  'New Act': 'act',
+  'End of Act': 'act',
   Character: 'character',
   Parenthetical: 'parenthetical',
   Dialogue: 'dialogue',
   Transition: 'transition',
 };
+
+/** A parenthetical's text in brackets, as the editor keeps it (#297): „beat“ → „(beat)“; empty stays empty. */
+export function inParens(text: string): string {
+  const t = text.trim();
+  if (!t || (t.startsWith('(') && t.endsWith(')'))) return text;
+  return `${t.startsWith('(') ? '' : '('}${t}${t.endsWith(')') ? '' : ')'}`;
+}
 
 const SYNOPSIS_MAX = 10_000;
 const CONTACT_MAX = 2_000;
@@ -272,7 +279,7 @@ export function parseFdx(src: string): ParsedFdx {
       unknown++;
     }
     const text = paraText(p);
-    const b: Block = { id: uid(), type, text: type === 'scene' ? text.replace(/\n+/g, ' ') : text };
+    const b: Block = { id: uid(), type, text: type === 'scene' ? text.replace(/\n+/g, ' ') : type === 'parenthetical' ? inParens(text) : text };
     if (type === 'scene') {
       scenes++;
       // Locked numbers are capitals and digits ("12A", "A1" – scenes.ts adds letters after them).
@@ -318,6 +325,9 @@ const FDX_TYPE: Record<ElementType, string> = {
   parenthetical: 'Parenthetical',
   dialogue: 'Dialogue',
   transition: 'Transition',
+  shot: 'Shot',
+  general: 'General',
+  act: 'New Act',
 };
 
 /** Text safe inside XML: no characters XML forbids, markup escaped. */

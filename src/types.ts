@@ -1,9 +1,19 @@
 import { cleanShortText, stripInvisible } from './shorttext';
 
-export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition';
+export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act';
 
-/** Order used for Ctrl/Cmd + 1…6. */
-export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition'];
+/** Order used for Ctrl/Cmd + 1…9. */
+export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act'];
+
+/**
+ * The element types added at ELEMENTS_LEVEL (#297, D-150): an older app drops such an element (with its
+ * text) when it reads the project, so a project with one is written at that level – read-only for them.
+ */
+export const NEW_ELEMENTS: readonly ElementType[] = ['shot', 'general', 'act'];
+/** The write level of a project with a shot, general text or act break element (D-150, as D-144). */
+export const ELEMENTS_LEVEL = 12;
+/** Whether a project's script has an element of a type older apps drop (then its write level is ELEMENTS_LEVEL). */
+export const hasNewElements = (p: Partial<Pick<Project, 'blocks'>>): boolean => !!p.blocks?.some((b) => NEW_ELEMENTS.includes(b.type));
 
 export const ELEMENT_LABELS: Record<ElementType, string> = {
   scene: 'Scéna',
@@ -12,6 +22,9 @@ export const ELEMENT_LABELS: Record<ElementType, string> = {
   parenthetical: 'Poznámka',
   dialogue: 'Dialog',
   transition: 'Přechod',
+  shot: 'Záběr',
+  general: 'Obecný',
+  act: 'Nový akt',
 };
 
 export interface Block {

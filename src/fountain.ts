@@ -38,6 +38,11 @@ export interface ParsedFountain {
   blocks: Block[];
 }
 
+/** Centred Fountain text that names an act (#297): „AKT 2“, „1. AKT“, „KONEC AKTU“, „ACT ONE“, „END OF ACT TWO“. */
+export function isActText(t: string): boolean {
+  return t.length <= 60 && /(?:^|[\s.])(?:AKT|AKTU|ACT)(?=$|[\s.:,])/i.test(t);
+}
+
 export function parseFountain(src: string): ParsedFountain {
   let text = src.replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ');
   text = text.replace(/\/\*[\s\S]*?\*\//g, ''); // boneyard
@@ -127,7 +132,9 @@ export function parseFountain(src: string): ParsedFountain {
       continue;
     }
     if (t.startsWith('>') && t.endsWith('<')) {
-      push('action', t.slice(1, -1).trim());
+      // Centred text: an act break when it names an act (#297, D-150 – „>AKT 2<“, „>END OF ACT ONE<“).
+      const c = t.slice(1, -1).trim();
+      push(isActText(c) ? 'act' : 'action', c);
       prevBlank = false;
       continue;
     }
@@ -202,7 +209,8 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
         }
         break;
       }
-      case 'action': {
+      case 'action':
+      case 'general': {
         const ls = text.split('\n');
         const f = ls[0].trim();
         if (SCENE_RE.test(f) || isAllCaps(f) || /^[!@#~.>=[]/.test(f)) ls[0] = '!' + ls[0];
@@ -229,6 +237,14 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
         out.push(/TO:$/.test(up) ? up : '> ' + up);
         break;
       }
+      // Fountain has no shot (#297, D-150): forced action in capitals, read back as action.
+      case 'shot':
+        out.push(...text.toUpperCase().split('\n').map((l, i) => (i ? l : '!' + l)));
+        break;
+      // An act break: centred text (read back as an act break when it names an act).
+      case 'act':
+        out.push('>' + text.toUpperCase().replace(/\n/g, ' ').trim() + '<');
+        break;
     }
   }
   return out.join('\n') + '\n';

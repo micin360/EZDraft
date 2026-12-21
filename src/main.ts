@@ -9,7 +9,8 @@ import { applyLayoutStep, hasFitted, keepsStandard, keepStandardStep, setGeometr
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
+import { elementBar, type ElementBar } from './elementbar';
+import { Block, ElementType, ELEMENT_LABELS, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -2136,11 +2137,12 @@ function sceneAt(blockIndex: number): number {
   return found;
 }
 
+/** The element type buttons (#297): set up with the toolbar's wiring below. */
+let elButtons: ElementBar | null = null;
+
 function updateTypeIndicator(type: ElementType) {
   $('#st-type').textContent = ELEMENT_LABELS[type];
-  for (const b of Array.from(document.querySelectorAll<HTMLElement>('#el-buttons [data-type]'))) {
-    b.setAttribute('aria-pressed', String(b.dataset.type === type));
-  }
+  elButtons?.setCurrent(type);
 }
 
 /** Something changed: autosave to the project's location (+ live sharing). */
@@ -3686,23 +3688,14 @@ function keepFocus(el: HTMLElement) {
   el.addEventListener('mousedown', (e) => e.preventDefault());
 }
 
-const elButtons = $('#el-buttons');
-elButtons.replaceChildren(
-  ...ELEMENT_ORDER.map((t, i) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'btn el-btn';
-    b.dataset.type = t;
-    b.textContent = ELEMENT_LABELS[t];
-    b.setAttribute('aria-pressed', 'false');
-    b.setAttribute('aria-label', `${ELEMENT_LABELS[t]} (Ctrl/⌘+${i + 1})`);
-    keepFocus(b);
-    b.addEventListener('click', () => {
-      if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor'); // never ends the split
-      editor.setTypeAtCaret(t);
-    });
-    return b;
-  }),
+elButtons = elementBar(
+  $('#el-buttons'),
+  $('#context-bar'),
+  (t) => {
+    if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor'); // never ends the split
+    editor.setTypeAtCaret(t);
+  },
+  keepFocus,
 );
 
 const actions: Record<string, () => void> = {

@@ -3,6 +3,8 @@ import { characterName, parseHeading, SCENE_PREFIXES, SCENE_PREFIX_RE as PREFIX_
 
 export const DEFAULT_TIMES = ['DEN', 'NOC', 'RÁNO', 'VEČER', 'KONTINUÁLNÍ'];
 export const DEFAULT_TRANSITIONS = ['STŘIH NA:', 'ROZETMÍVÁNÍ:', 'ZATMÍVÁNÍ.', 'PROLÍNAČKA NA:', 'CUT TO:', 'FADE OUT.'];
+/** Common shots (#297, D-150) – offered with the script's own shots. */
+export const DEFAULT_SHOTS = ['DETAIL', 'VELKÝ DETAIL', 'POLOCELEK', 'CELEK', 'POHLED', 'ZPĚT NA SCÉNU', 'CLOSE ON', 'ANGLE ON', 'POV', 'INSERT', 'BACK TO SCENE'];
 const MAX_ITEMS = 8;
 
 export interface Suggestions {
@@ -64,9 +66,9 @@ export function suggestions(type: ElementType, text: string, others: Other[]): S
     };
   }
 
-  if (type === 'transition') {
-    const used = others.filter((o) => o.type === 'transition').map((o) => o.text.trim().toUpperCase());
-    const all = uniq([...DEFAULT_TRANSITIONS, ...used]);
+  if (type === 'transition' || type === 'shot') {
+    const used = others.filter((o) => o.type === type).map((o) => o.text.trim().toUpperCase());
+    const all = uniq([...(type === 'shot' ? DEFAULT_SHOTS : DEFAULT_TRANSITIONS), ...used]);
     const cur = up.trim();
     return { items: all.filter((t) => t.startsWith(cur) && t !== cur).slice(0, MAX_ITEMS), exact: all.includes(cur) };
   }

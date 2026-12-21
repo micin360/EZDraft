@@ -64,6 +64,7 @@ const PART_NAMES: Record<CanvasPart, string> = {
   colors: 'barvy záhlaví scén a postav',
   layout: 'cílový počet stran a přizpůsobené rozvržení stránek',
   research: 'poznámky rešerše, zdroje a citace',
+  elements: 'záběry, obecný text a nové akty ve scénáři',
 };
 
 /**

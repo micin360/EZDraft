@@ -1,0 +1,141 @@
+// Element types shot, general text and act break (#297, D-150): data, write level, the D-114 notice,
+// pagination, autocomplete, FDX and Fountain both ways, the script check, statistics and the type bar's folding.
+import { APP_LEVEL, contentLevel, copyRev, droppedParts, nextRev } from '../src/caps';
+import { suggestions } from '../src/autocomplete';
+import { foldFrom, typeShortcut } from '../src/elementbar';
+import { inParens, parseFdx, toFdx } from '../src/fdx';
+import { isActText, parseFountain, toFountain } from '../src/fountain';
+import { breaksPage, GEOMETRY, paginateLines, SPACE_BEFORE } from '../src/paginate';
+import { applyFix, checkScript } from '../src/scriptcheck';
+import { scriptStats } from '../src/scriptstats';
+import { getScenes } from '../src/scenes';
+import { olderNoticeText } from '../src/notices';
+import { ELEMENT_LABELS, ELEMENT_ORDER, ELEMENTS_LEVEL, emptyMeta, hasNewElements, NEW_ELEMENTS, newProject, normalizeProject, type Block, type ElementType } from '../src/types';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+let n = 0;
+const bl = (rows: [ElementType, string][]): Block[] => rows.map(([type, text]) => ({ id: `b${++n}`, type, text }));
+const shape = (bs: Block[]) => bs.map((b) => [b.type, b.text]);
+
+// ---- data
+eq('the new types are known, after the six (Ctrl/⌘+7…9)', NEW_ELEMENTS.map((t) => ELEMENT_ORDER.indexOf(t) + 1), [7, 8, 9]);
+eq('labels', NEW_ELEMENTS.map((t) => ELEMENT_LABELS[t]), ['Záběr', 'Obecný', 'Nový akt']);
+eq('shortcuts named by place', NEW_ELEMENTS.map(typeShortcut), ['Ctrl/⌘+7', 'Ctrl/⌘+8', 'Ctrl/⌘+9']);
+{
+  const raw = { blocks: [{ id: 'a', type: 'act', text: 'AKT 2' }, { id: 's', type: 'shot', text: 'detail' }, { id: 'g', type: 'general', text: 'Titulek' }, { id: 'x', type: 'bogus', text: 'pryč' }] };
+  const p = normalizeProject(JSON.parse(JSON.stringify(raw)));
+  eq('normalizeProject keeps the new types (as data), still drops an unknown one', shape(p.blocks), [['act', 'AKT 2'], ['shot', 'detail'], ['general', 'Titulek']]);
+  eq('round trip through JSON unchanged', shape(normalizeProject(JSON.parse(JSON.stringify(p))).blocks), shape(p.blocks));
+}
+
+// ---- write level (D-099 / D-144 pattern)
+{
+  const plain = { ...newProject(), rev: { updatedAt: 1, version: 1, rw: 5 } };
+  const withShot = { ...plain, blocks: bl([['scene', 'INT. BYT - DEN'], ['shot', 'DETAIL']]) };
+  eq('level 12 of this app', [APP_LEVEL >= ELEMENTS_LEVEL, ELEMENTS_LEVEL], [true, 12]);
+  eq('hasNewElements: only with a new type', NEW_ELEMENTS.map((t) => hasNewElements({ blocks: bl([[t, 'x']]) })).concat(hasNewElements(plain)), [true, true, true, false]);
+  eq('contentLevel: 12 with a new element, else what the rest needs', [contentLevel(withShot), contentLevel(plain)], [12, 0]);
+  eq('nextRev: a project with a new element is written at rw 12 (older apps: read-only)', nextRev(withShot, 5).rw, 12);
+  eq('nextRev: none of them – unchanged level', nextRev(plain, 5).rw, 5);
+  eq('nextRev: rw 12 kept after the last new element goes', nextRev({ ...plain, rev: { updatedAt: 1, version: 1, rw: 12 } }, 5).rw, 12);
+  eq('copyRev: a copy too', copyRev(withShot as never)?.rw, 12);
+  eq('an empty act break counts too (its type is lost by older apps)', contentLevel({ blocks: bl([['act', '']]) }), 12);
+}
+
+// ---- the D-114 notice: an app without levels dropped the elements
+{
+  const base = JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: 'DETAIL' }], rev: { updatedAt: 1, version: 1, lv: 12, rw: 12 } });
+  const older = JSON.stringify({ blocks: [{ id: 'b', type: 'action', text: 'x' }], rev: { updatedAt: 2, version: 2 } });
+  const kept = JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: 'DETAIL' }], rev: { updatedAt: 2, version: 2 } });
+  eq('droppedParts: elements gone', droppedParts(base, older), ['elements']);
+  eq('droppedParts: still there', droppedParts(base, kept), []);
+  eq('droppedParts: base without them – nothing', droppedParts(older, older), []);
+  eq('the notice names them', olderNoticeText('local:x', ['elements']).includes('záběry, obecný text a nové akty'), true);
+}
+
+// ---- geometry and pagination
+eq('geometry: full width, one line before', NEW_ELEMENTS.map((t) => [GEOMETRY[t], SPACE_BEFORE[t]]), NEW_ELEMENTS.map(() => [{ indent: 0, width: 6 }, 1]));
+eq('only an act break starts a page', ELEMENT_ORDER.filter(breaksPage), ['act']);
+{
+  const b = bl([['scene', 'INT. A - DEN'], ['action', 'x'], ['act', 'AKT 2'], ['scene', 'INT. B - DEN']]);
+  const pag = paginateLines(b, 50);
+  eq('act break on a new page with room left', [pag.blockPage, pag.breaks.get(2)?.page], [[1, 1, 2, 2], 2]);
+  const first = bl([['act', 'AKT 1'], ['scene', 'INT. A - DEN']]);
+  eq('first element: no empty page before it', paginateLines(first, 50).blockPage, [1, 1]);
+  const pg = paginateLines(bl([['act', 'AKT 1'], ['act', 'AKT 2']]), 50);
+  eq('each act its own page', [pg.pageCount, pg.blockPage], [2, [1, 2]]);
+}
+
+// ---- autocomplete: shots like transitions
+{
+  const s = suggestions('shot', 'DE', [{ type: 'shot', text: 'DETAIL RUKY' }]);
+  eq('shot suggestions: defaults and the script\'s own', s.items, ['DETAIL', 'DETAIL RUKY']);
+  eq('no suggestions for general / act', [suggestions('general', 'D', []).items, suggestions('act', 'A', []).items], [[], []]);
+}
+
+// ---- FDX
+{
+  const fdx = `<?xml version="1.0"?><FinalDraft DocumentType="Script" Version="5"><Content>
+<Paragraph Type="New Act"><Text>ACT ONE</Text></Paragraph>
+<Paragraph Type="Scene Heading"><Text>INT. BYT - DEN</Text></Paragraph>
+<Paragraph Type="Shot"><Text>CLOSE ON</Text></Paragraph>
+<Paragraph Type="General"><Text>Titulek</Text></Paragraph>
+<Paragraph Type="Character"><Text>PETR</Text></Paragraph>
+<Paragraph Type="Parenthetical"><Text>tiše</Text></Paragraph>
+<Paragraph Type="Dialogue"><Text>Ahoj.</Text></Paragraph>
+<Paragraph Type="End of Act"><Text>END OF ACT ONE</Text></Paragraph>
+<Paragraph Type="Cast List"><Text>PETR</Text></Paragraph>
+</Content></FinalDraft>`;
+  const p = parseFdx(fdx);
+  eq('FDX import: the new types, a parenthetical in brackets', shape(p.blocks), [['act', 'ACT ONE'], ['scene', 'INT. BYT - DEN'], ['shot', 'CLOSE ON'], ['general', 'Titulek'], ['character', 'PETR'], ['parenthetical', '(tiše)'], ['dialogue', 'Ahoj.'], ['act', 'END OF ACT ONE'], ['action', 'PETR']]);
+  const out = toFdx(emptyMeta(), p.blocks);
+  eq('FDX export: Shot, General, New Act', ['Type="Shot"', 'Type="General"', 'Type="New Act"'].map((t) => out.includes(t)), [true, true, true]);
+  eq('FDX round trip keeps the types', shape(parseFdx(out).blocks).map((x) => x[0]), shape(p.blocks).map((x) => x[0]));
+  eq('inParens', [inParens('tiše'), inParens('(tiše)'), inParens('(tiše'), inParens('tiše)'), inParens(''), inParens('  ')], ['(tiše)', '(tiše)', '(tiše)', '(tiše)', '', '  ']);
+}
+
+// ---- Fountain (no shot / general there: forced action; an act break as centred text)
+{
+  const blocks = bl([['act', 'Akt 2'], ['scene', 'INT. BYT - DEN'], ['shot', 'detail ruky'], ['general', 'INT. jako text'], ['action', 'Petr sedí.']]);
+  const f = toFountain(emptyMeta(), blocks);
+  eq('Fountain export', f.includes('>AKT 2<') && f.includes('!DETAIL RUKY') && f.includes('!INT. jako text'), true);
+  eq('Fountain round trip: the act back, shot and general as action (Fountain has neither)', shape(parseFountain(f).blocks), [['act', 'AKT 2'], ['scene', 'INT. BYT - DEN'], ['action', 'DETAIL RUKY'], ['action', 'INT. jako text'], ['action', 'Petr sedí.']]);
+  eq('isActText', ['AKT 2', '1. AKT', 'KONEC AKTU', 'ACT ONE', 'END OF ACT TWO', 'THE END', 'AKTOVKA', 'KONEC'].map(isActText), [true, true, true, true, true, false, false, false]);
+  eq('other centred text stays action', shape(parseFountain('>THE END<\n').blocks), [['action', 'THE END']]);
+}
+
+// ---- script check
+{
+  const p = { ...newProject(), blocks: bl([['shot', 'DETAIL'], ['scene', 'INT. A - DEN'], ['action', 'x'], ['act', 'AKT 2'], ['scene', 'INT. B - DEN'], ['shot', 'POHLED'], ['act', '']]) };
+  const r = checkScript(p);
+  const kinds = (k: string) => r.findings.filter((f) => f.kind === k).map((f) => f.blockId);
+  eq('a shot before the first scene is a tip; later shots fine', kinds('shot-no-scene'), [p.blocks[0].id]);
+  eq('an empty act break: an extra line (with its fix)', kinds('blank-line'), [p.blocks[6].id]);
+  eq('an act break ends the scene before it: no empty-scene, no content of it', kinds('empty-scene'), []);
+  const f = r.findings.find((x) => x.kind === 'shot-no-scene')!;
+  eq('fix: the shot becomes action, text kept', shape(applyFix(p, f)!.blocks).slice(0, 1), [['action', 'DETAIL']]);
+  const e = { ...newProject(), blocks: bl([['scene', 'INT. A - DEN'], ['act', 'AKT 2'], ['scene', 'INT. B - DEN'], ['action', 'y']]) };
+  eq('a scene with only an act break after it is empty', checkScript(e).findings.filter((x) => x.kind === 'empty-scene').map((x) => x.blockId), [e.blocks[0].id]);
+}
+
+// ---- statistics
+{
+  const b = bl([['act', 'AKT 1'], ['scene', 'INT. A - DEN'], ['shot', 'detail ruky'], ['general', 'jedna dvě'], ['action', 'tři'], ['character', 'PETR'], ['dialogue', 'čtyři pět'], ['shot', '']]);
+  const s = scriptStats(b, getScenes(b), 'a4', { pageCount: 1, minutes: 1 });
+  eq('shots and acts counted (with text), description words = action + shots + general', [s.shots, s.acts, s.actionWords, s.dialogueWords], [1, 1, 5, 2]);
+  eq('scene words include shots and general', s.sceneRows[0].words, 7);
+}
+
+// ---- the type bar folds from the end
+eq('foldFrom: fits – nothing folded', foldFrom([50, 50, 50], 60, 0), 3);
+eq('foldFrom: folds until the room minus „Další“ covers the overflow', foldFrom([50, 50, 50, 50], 60, 30), 2);
+eq('foldFrom: small overflow – still at least two folded (one frees less than „Další“)', foldFrom([50, 50, 50, 50], 60, 5), 2);
+eq('foldFrom: keeps two', foldFrom([50, 50, 50, 50], 60, 1000), 2);
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

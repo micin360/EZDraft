@@ -12,6 +12,9 @@ export const GEOMETRY: Record<ElementType, { indent: number; width: number }> = 
   parenthetical: { indent: 1.6, width: 2.4 },
   dialogue: { indent: 1.0, width: 3.5 },
   transition: { indent: 0, width: 6 },
+  shot: { indent: 0, width: 6 },
+  general: { indent: 0, width: 6 },
+  act: { indent: 0, width: 6 },
 };
 
 /** Blank lines before an element (when it is not first on the page). */
@@ -22,7 +25,13 @@ export const SPACE_BEFORE: Record<ElementType, number> = {
   parenthetical: 0,
   dialogue: 0,
   transition: 1,
+  shot: 1,
+  general: 1,
+  act: 1,
 };
+
+/** An act break (#297, D-150) always starts a new page (unless it is the first element on one). */
+export const breaksPage = (t: ElementType): boolean => t === 'act';
 
 const CPI = 10;
 
@@ -116,7 +125,7 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[]):
       need += Math.min(h[i + 1], 2);
     }
 
-    if (used > 0 && used + Math.min(need, LPP) > LPP) {
+    if (used > 0 && (breaksPage(t) || used + Math.min(need, LPP) > LPP)) {
       breaks.set(i, { page: page + 1, pad: Math.max(0, LPP - used) });
       page++;
       used = 0;

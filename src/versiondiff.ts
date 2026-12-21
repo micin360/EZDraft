@@ -172,8 +172,8 @@ type Step = { kind: 'same'; b: Block } | { kind: 'del'; a: Block } | { kind: 'ad
 
 /** Gaps bigger than this (old × new elements) pair changed elements by id only (no word comparison). */
 const PAIR_MAX = 250_000;
-/** Cues are short and repeat (PETR, (pauza), STŘIH NA:) – never taken as moved. */
-const MOVABLE = (b: Block) => b.type !== 'character' && b.type !== 'parenthetical' && b.type !== 'transition' && !!b.text.trim();
+/** Cues are short and repeat (PETR, (pauza), STŘIH NA:, DETAIL, AKT 2) – never taken as moved. */
+const MOVABLE = (b: Block) => b.type !== 'character' && b.type !== 'parenthetical' && b.type !== 'transition' && b.type !== 'shot' && b.type !== 'act' && !!b.text.trim();
 
 /** The words two elements are compared by: a scene heading by its location only (INT., DEN … are common). */
 function compareText(b: Block): string {

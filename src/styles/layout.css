@@ -361,6 +361,10 @@ select:not(.invalid):focus-visible {
 .el-btn {
   padding: 0 8px;
 }
+/* Types folded into „Další ▾“ on a narrow bar (#297, elementbar.ts). */
+.el-btn[hidden] {
+  display: none;
+}
 .zoom-label {
   min-width: 48px;
   text-align: center;

@@ -3,7 +3,7 @@
  * scenes, and the CSV of all of it. Lengths are eighths of a page, as in the shooting schedule
  * (`sceneEighths`, 1 page = 1 minute). Nothing is saved.
  */
-import type { Block, PageGeometry, PageSize } from './types';
+import type { Block, ElementType, PageGeometry, PageSize } from './types';
 import { characterName, countWords, parseHeading, type SceneInfo } from './scenes';
 import { blockLines, linesPerPage, SPACE_BEFORE, type Pagination } from './paginate';
 import { sceneEighths } from './schedule';
@@ -57,7 +57,11 @@ export interface ScriptStats {
   scenes: number;
   words: number;
   dialogueWords: number;
+  /** Words in description: action, shots and general text (#297). */
   actionWords: number;
+  /** Shot and act break elements with text (#297, D-150). */
+  shots: number;
+  acts: number;
   /** Words in dialogue / words in dialogue and action (0–1). */
   dialogueShare: number;
   cues: number;
@@ -83,6 +87,9 @@ export function settingOf(prefix: string): Setting {
   return 'jiné';
 }
 
+/** Description in the script: action, shots and general text (#297) – the counterpart of dialogue. */
+export const isDescription = (t: ElementType): boolean => t === 'action' || t === 'shot' || t === 'general';
+
 const share = (a: number, b: number) => (b > 0 ? a / b : 0);
 
 /** `pag`: the pages (of a fitted layout, `g` – D-148) and the runtime (always of standard pages). */
@@ -99,6 +106,8 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
 
   let dialogueWords = 0;
   let actionWords = 0;
+  let shots = 0;
+  let acts = 0;
   let words = 0;
   let cues = 0;
   let speaker: { row: CharacterRow; lines: number; scenes: Set<number> } | null = null;
@@ -107,7 +116,9 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
     const w = countWords(b.text);
     words += w;
     if (b.type === 'dialogue') dialogueWords += w;
-    else if (b.type === 'action') actionWords += w;
+    else if (isDescription(b.type)) actionWords += w;
+    if (w && b.type === 'shot') shots++;
+    if (w && b.type === 'act') acts++;
     switch (b.type) {
       case 'character': {
         const name = characterName(b.text).normalize('NFC');
@@ -170,7 +181,7 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
     for (let i = s.start + 1; i < s.end; i++) {
       const w = countWords(blocks[i].text);
       if (blocks[i].type === 'dialogue') sd += w;
-      if (blocks[i].type === 'dialogue' || blocks[i].type === 'action') sw += w;
+      if (blocks[i].type === 'dialogue' || isDescription(blocks[i].type)) sw += w;
     }
     sceneRows.push({ id: s.id, label: s.label, heading: s.heading, eighths, words: sw, dialogue: share(sd, sw), characters: s.characters });
   }
@@ -183,6 +194,8 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
     words,
     dialogueWords,
     actionWords,
+    shots,
+    acts,
     dialogueShare: share(dialogueWords, dialogueWords + actionWords),
     cues,
     settings,
@@ -217,6 +230,8 @@ export function statsCsv(s: ScriptStats, title: string): string {
   rows.push(['Podíl dialogu (%)', Math.round(s.dialogueShare * 100)]);
   rows.push(['Postav', s.characters.length]);
   rows.push(['Replik', s.cues]);
+  if (s.shots) rows.push(['Záběrů', s.shots]);
+  if (s.acts) rows.push(['Aktů', s.acts]);
   rows.push(['Míst', placeCount(s)]);
   for (const k of SETTINGS) rows.push([`Scén ${k}`, s.settings[k]]);
   rows.push([]);
