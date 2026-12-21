@@ -263,6 +263,12 @@ dialog.stats-dialog {
   min-width: 9em;
   font-weight: 600;
 }
+.sprint-dialog .sp-field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0;
+}
 .sp-field input {
   width: 8ch;
 }
@@ -270,7 +276,7 @@ dialog.stats-dialog {
   margin: var(--sp-2) 0 0;
   color: var(--danger);
 }
-.sp-pref {
+.sprint-dialog .sp-pref {
   display: flex;
   align-items: center;
   gap: var(--sp-2);

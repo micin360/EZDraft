@@ -480,6 +480,7 @@ export class SprintView {
         return tr;
       }),
     );
+    this.dlg.querySelector<HTMLElement>('.sp-table-wrap')!.hidden = !this.history.length;
     this.q('csv').disabled = !this.history.length;
     this.q('clear').disabled = !this.history.length;
   }
