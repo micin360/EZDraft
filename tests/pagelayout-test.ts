@@ -248,6 +248,47 @@ const within = (g: PageGeometry) =>
   eq('a broken layout from a collaborator is cleaned', a.read(project(3)).pageLayout, { top: 1.25, bottom: 1, lpi: 6 });
 }
 
+// ---- the rules of the pages (#298): lv only, synchronised and merged as the layout's other fields
+{
+  const p = project(3);
+  p.pageLayout = { top: 1, bottom: 1, lpi: 6, width: 61, breakAnywhere: true };
+  eq('the rules never raise the write level', [contentLevel(p), nextRev(p).rw], [contentLevel(project(3)), nextRev(project(3)).rw]);
+  eq('saved and opened again (a restart): the same', normalizeProject(clone(p)).pageLayout, p.pageLayout);
+  const base = JSON.stringify(p);
+  const older = JSON.parse(base);
+  delete older.pageLayout; // an app of level 11 keeps a layout, but drops the rules (and a standard layout then)
+  older.rev = { updatedAt: 2, version: 2, lv: 11 };
+  const lost = droppedParts(base, JSON.stringify(older));
+  eq('an older app’s save without the rules: named as missing (not the layout – it knows that)', [lost.includes('rules'), lost.includes('layout')], [true, false]);
+  const kept = JSON.parse(base);
+  kept.pageLayout = { top: 1, bottom: 0.75, lpi: 6 };
+  kept.rev = { updatedAt: 2, version: 2, lv: 11 };
+  eq('… also when it kept the rest of the layout', droppedParts(base, JSON.stringify(kept)).includes('rules'), true);
+  const newer = JSON.parse(base);
+  delete newer.pageLayout; // this app: Standard and sentences again = no section
+  newer.rev = { updatedAt: 2, version: 2, lv: APP_LEVEL };
+  eq('this app’s own save back to the standard: never named as missing', droppedParts(base, JSON.stringify(newer)).includes('rules'), false);
+  eq('the notice names them', olderNoticeText('local:x', ['rules']).includes('šířku řádku'), true);
+  const a = new SyncEngine('inline');
+  a.seed(p);
+  const b = new SyncEngine('inline');
+  Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+  eq('the shared document carries them', b.read(project(3)).pageLayout, p.pageLayout);
+  const base2 = project(3);
+  base2.pageLayout = { top: 1, bottom: 1, lpi: 6, target: 90 };
+  const l = clone(base2);
+  const r = clone(base2);
+  l.pageLayout!.width = 61;
+  r.pageLayout!.breakAnywhere = true;
+  eq('different rules on both sides: both kept', merge3(base2, l, r).project.pageLayout, { top: 1, bottom: 1, lpi: 6, target: 90, width: 61, breakAnywhere: true });
+  const l2 = clone(base2);
+  const r2 = clone(base2);
+  l2.pageLayout!.width = 61;
+  delete r2.pageLayout!.target;
+  r2.pageLayout!.top = 1.25;
+  eq('the rule on one side, the geometry on the other: both kept', merge3(base2, l2, r2).project.pageLayout, { top: 1.25, bottom: 1, lpi: 6, width: 61 });
+}
+
 // ---- file merges
 {
   const base = project(3);

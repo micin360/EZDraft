@@ -11,7 +11,7 @@ import { shortcutLetter } from './keys';
 import { Block, ElementType, ELEMENT_ORDER, emptyMeta, uid } from './types';
 import { SuggestPopup, suggestions } from './autocomplete';
 import { parseFountain, toFountain } from './fountain';
-import type { Pagination } from './paginate';
+import { MORE_TEXT, type PageSplit, type Pagination } from './paginate';
 import { rebaseStep, sameBlocks } from './undorebase';
 import { tint } from './scriptcolors';
 
@@ -96,6 +96,13 @@ export interface EditorEvents {
 }
 
 const textOf = (el: Element): string => el.textContent ?? '';
+/**
+ * A page break inside an element (#298): a non-editable mark without text (so the element's text and
+ * every offset stay as they are) drawing the end of the page, „(MORE)“, the gap, the page number and the
+ * repeated cue „(CONT'D)“ (paper.css).
+ */
+const SPLIT_CLASS = 'pg-split';
+const isSplitMark = (n: Node | null | undefined): n is HTMLElement => !!n && n.nodeType === Node.ELEMENT_NODE && (n as HTMLElement).classList.contains(SPLIT_CLASS);
 const isEmptyParen = (t: string) => /^\(\s*\)$/.test(t.trim());
 
 export class ScriptEditor {
@@ -105,6 +112,8 @@ export class ScriptEditor {
   private undoStack: Snapshot[] = [];
   private redoStack: Snapshot[] = [];
   private burst = false;
+  /** An input method is composing text (the marks of page breaks wait – #298). */
+  private composing = false;
   private burstTimer = 0;
   private lastCaret: Caret | null = null;
   private popup: SuggestPopup;
@@ -120,6 +129,8 @@ export class ScriptEditor {
     root.addEventListener('dragstart', (e) => e.preventDefault());
     root.addEventListener('drop', (e) => e.preventDefault());
     root.addEventListener('blur', () => this.popup.hide());
+    root.addEventListener('compositionstart', () => (this.composing = true));
+    root.addEventListener('compositionend', () => (this.composing = false));
     document.addEventListener('selectionchange', () => this.onSelectionChange());
   }
 
@@ -581,8 +592,108 @@ export class ScriptEditor {
         delete el.dataset.break;
         el.style.removeProperty('--pad');
       }
+      this.applySplits(el, p.splits?.get(i));
     });
     this.root.style.setProperty('--tail', `calc(var(--line) * ${Math.max(0, p.linesPerPage - p.lastUsed)})`);
+  }
+
+  /** The marks of the page breaks inside an element (#298); redrawn only when they changed. */
+  private applySplits(el: HTMLElement, list: PageSplit[] | undefined) {
+    const have = Array.from(el.children).filter(isSplitMark);
+    if (!have.length && !list?.length) return;
+    // While an input method composes text, the DOM of its element is left alone (the next refresh draws it).
+    if (this.composing && el.contains(window.getSelection()?.anchorNode ?? null)) return;
+    const want = (list ?? []).map((s) => ({ s, key: `${s.offset}|${s.page}|${s.pad}|${s.more ? 1 : 0}|${s.contd ?? ''}` }));
+    const offsetOf = (m: HTMLElement) => {
+      const r = document.createRange();
+      r.setStart(el, 0);
+      r.setEndBefore(m);
+      return r.toString().length;
+    };
+    if (have.length === want.length && have.every((m, k) => m.dataset.key === want[k].key && offsetOf(m) === want[k].s.offset)) return;
+
+    // The selection in this element by text offsets: kept where it was.
+    const sel = window.getSelection();
+    let saved: { a: number; f: number } | null = null;
+    if (sel && sel.rangeCount && el.contains(sel.anchorNode) && el.contains(sel.focusNode)) {
+      const a = this.pointFor(sel.anchorNode, sel.anchorOffset);
+      const f = this.pointFor(sel.focusNode, sel.focusOffset);
+      if (a && f && a.el === el && f.el === el) saved = { a: a.offset, f: f.offset };
+    }
+    for (const m of have) m.remove();
+    el.normalize();
+    const len = textOf(el).length;
+    for (const { s, key } of want) {
+      if (s.offset < 0 || s.offset >= len) continue;
+      this.insertAt(el, s.offset, this.splitMark(s, key));
+    }
+    if (saved && sel) {
+      const at = (off: number): [Node, number] => {
+        // At a mark's offset: after the mark – the caret stays at the start of the text on the next page.
+        let remaining = off;
+        for (const n of Array.from(el.childNodes)) {
+          if (n.nodeType !== Node.TEXT_NODE) continue;
+          const l = (n.nodeValue ?? '').length;
+          if (remaining < l || (remaining === l && !isSplitMark(n.nextSibling))) return [n, remaining];
+          remaining -= l;
+        }
+        return [el, el.childNodes.length - (el.lastChild?.nodeName === 'BR' ? 1 : 0)];
+      };
+      const [an, ao] = at(saved.a);
+      const [fn, fo] = at(saved.f);
+      try {
+        sel.setBaseAndExtent(an, ao, fn, fo);
+      } catch {
+        /* a selection that can't be put back stays as the browser left it */
+      }
+    }
+  }
+
+  private splitMark(s: PageSplit, key: string): HTMLElement {
+    const m = document.createElement('span');
+    m.className = SPLIT_CLASS;
+    m.contentEditable = 'false';
+    m.setAttribute('aria-hidden', 'true');
+    m.dataset.key = key;
+    m.style.setProperty('--pad', `calc(var(--line) * ${s.pad})`);
+    const part = (cls: string, text: string) => {
+      // The words are drawn by CSS from an attribute: the mark has no text of its own.
+      const p = document.createElement('span');
+      p.className = cls;
+      p.dataset.t = text;
+      m.append(p);
+    };
+    if (s.more) {
+      m.classList.add('more');
+      part('pg-more', MORE_TEXT);
+    }
+    part('pg-no', `${s.page}.`);
+    if (s.contd) {
+      m.classList.add('contd');
+      part('pg-cue', s.contd);
+    }
+    return m;
+  }
+
+  /** Puts `node` into an element at a text offset (splitting a text node there). */
+  private insertAt(el: HTMLElement, offset: number, node: Node) {
+    let remaining = offset;
+    for (const n of Array.from(el.childNodes)) {
+      if (n.nodeType !== Node.TEXT_NODE) continue;
+      const l = (n.nodeValue ?? '').length;
+      if (remaining === 0) {
+        n.before(node);
+        return;
+      }
+      if (remaining < l) {
+        (n as Text).splitText(remaining).before(node);
+        return;
+      }
+      remaining -= l;
+    }
+    const last = el.lastChild;
+    if (last && last.nodeName === 'BR') last.before(node);
+    else el.append(node);
   }
 
   // ------------------------------------------------------------------ DOM helpers
@@ -948,7 +1059,7 @@ export class ScriptEditor {
       if (!el.dataset.id || seen.has(el.dataset.id)) el.dataset.id = uid();
       seen.add(el.dataset.id);
       if (!ELEMENT_ORDER.includes(el.dataset.type as ElementType)) el.dataset.type = 'action';
-      const hasForeign = Array.from(el.childNodes).some((n) => n.nodeType === Node.ELEMENT_NODE && n.nodeName !== 'BR');
+      const hasForeign = Array.from(el.childNodes).some((n) => n.nodeType === Node.ELEMENT_NODE && n.nodeName !== 'BR' && !isSplitMark(n));
       if (hasForeign) {
         this.setText(el, flattenText(el));
         changed = true;
@@ -1069,9 +1180,48 @@ export class ScriptEditor {
           this.mergeForward(c.el);
           return;
         }
+        if ((back || fwd) && this.deleteAcrossSplit(sel, back, t)) {
+          e.preventDefault();
+          return;
+        }
       }
     }
     this.typingRecord();
+  }
+
+  /**
+   * Backspace / Delete right beside the mark of a page break (#298): the browser would delete the mark
+   * (which has no text) – the character (or word) beyond it is deleted instead. False = not beside a mark.
+   */
+  private deleteAcrossSplit(sel: Selection, back: boolean, inputType: string): boolean {
+    const n = sel.focusNode;
+    const o = sel.focusOffset;
+    if (!n) return false;
+    const isText = n.nodeType === Node.TEXT_NODE;
+    const len = isText ? (n.nodeValue ?? '').length : 0;
+    const mark = back
+      ? isText ? (o === 0 ? n.previousSibling : null) : n.childNodes[o - 1]
+      : isText ? (o === len ? n.nextSibling : null) : n.childNodes[o];
+    if (!isSplitMark(mark)) return false;
+    const target = back ? mark.previousSibling : mark.nextSibling;
+    if (!target || target.nodeType !== Node.TEXT_NODE || !target.nodeValue) return false;
+    const v = target.nodeValue;
+    const word = inputType.includes('Word');
+    let cut: number;
+    if (back) {
+      const m = word ? /\S*\s*$/.exec(v) : null;
+      cut = m && m[0].length ? m[0].length : /[\uDC00-\uDFFF]/.test(v[v.length - 1]) && v.length > 1 ? 2 : 1;
+    } else {
+      const m = word ? /^\s*\S*/.exec(v) : null;
+      cut = m && m[0].length ? m[0].length : /[\uD800-\uDBFF]/.test(v[0]) && v.length > 1 ? 2 : 1;
+    }
+    this.typingRecord();
+    target.nodeValue = back ? v.slice(0, v.length - cut) : v.slice(cut);
+    // The caret stays beside the mark, on the side it was.
+    if (back) sel.collapse(mark.parentNode!, Array.prototype.indexOf.call(mark.parentNode!.childNodes, mark) + 1);
+    else sel.collapse(mark.parentNode!, Array.prototype.indexOf.call(mark.parentNode!.childNodes, mark));
+    this.onInput();
+    return true;
   }
 
   private onInput() {
@@ -1194,6 +1344,7 @@ function flattenText(el: HTMLElement): string {
   const walk = (n: Node) => {
     for (const ch of Array.from(n.childNodes)) {
       if (ch.nodeType === Node.TEXT_NODE) out += ch.nodeValue ?? '';
+      else if (isSplitMark(ch)) continue;
       else if (ch.nodeName === 'BR') out += '\n';
       else {
         const block = /^(DIV|P|LI)$/.test(ch.nodeName);

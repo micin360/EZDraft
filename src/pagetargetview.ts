@@ -17,6 +17,7 @@ import {
   targetStep,
   type LayoutStep,
 } from './pagelayout';
+import { pageRules } from './paginate';
 import { TARGET_MAX, type Project } from './types';
 
 export interface PageTargetHost {
@@ -170,7 +171,7 @@ export class PageTargetView {
     const target = p.pageLayout?.target;
     if (target === undefined) return this.open();
     if (keepsStandard(p)) return this.host.say('Projekt zachovává standardní rozvržení – přizpůsobení povolíte v Soubor › Nastavení… (Stránky).');
-    const r = fitLayout(p.blocks, p.pageSize, target);
+    const r = fitLayout(p.blocks, p.pageSize, target, pageRules(p));
     const s = geometryStep(p, r.geometry);
     if (s) this.host.step(s);
     // Fitted already (nothing changed): no step, so no „Zpět“ to promise.

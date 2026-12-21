@@ -114,7 +114,7 @@ eq('a scene ending at the bottom of a page: not the next page', sidesLayout(cut,
 // The last block longer than a page: only the pages the PDF has (its own page).
 const tail: Block[] = [B('t1', 'scene', 'INT. A - DEN'), B('tl', 'action', Array.from({ length: 130 }, (_, i) => `Řádek ${i}`).join('\n'))];
 const tp = paginate(tail, 'a4');
-eq('the script’s last block over several pages: ends on its own page, as the PDF does', sidesLayout(tail, tp, new Set(['t1'])).pages, [1, tp.blockPage[1]]);
+eq('the script’s last block over several pages (#298: broken across them): every page it is on', sidesLayout(tail, tp, new Set(['t1'])).pages, Array.from({ length: tp.pageCount }, (_, i) => i + 1));
 eq('(setup) the long block runs past its own page', tp.pageCount > tp.blockPage[1], true);
 // A block longer than a page fills the pages after its own.
 const long: Block[] = [B('a', 'scene', 'INT. A - DEN'), B('al', 'action', Array.from({ length: 130 }, (_, i) => `Řádek ${i}`).join('\n')), B('b', 'scene', 'INT. B - DEN'), B('bt', 'action', 'Konec.')];

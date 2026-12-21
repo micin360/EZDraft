@@ -32,7 +32,8 @@
 /* The six screenplay elements – geometry must match GEOMETRY / SPACE_BEFORE in paginate.ts */
 .el {
   --indent: 0in;
-  --w: 6in;
+  /* --full-w: the width preset of the project (#298): Standard 6in = 60 characters, Modern 6.1in = 61 */
+  --w: var(--full-w, 6in);
   position: relative;
   box-sizing: border-box;
   width: var(--w);
@@ -43,6 +44,10 @@
 }
 .script > .el:first-child,
 .print-body > .el:first-child {
+  margin-top: 0;
+}
+/* „(MORE)“ right under the last line of a speech on a printed page (#298, print.ts) */
+.print-body .el.pmore {
   margin-top: 0;
 }
 .el[data-type='scene'] {
@@ -140,5 +145,60 @@ body.scenes-locked .script .el[data-type='scene']::after {
   );
   user-select: none;
   -webkit-user-select: none;
+}
+
+/* A page break inside an element (#298, editor.ts splitMark): the rest of the page (with „(MORE)“ when a
+   speech goes on), the gap between sheets, the top margin with the page number and the repeated cue
+   „JMÉNO (CONT'D)“. A non-editable box without text – the element's text and offsets stay as they are. */
+.script .pg-split {
+  --m: 0px;
+  --c: 0px;
+  display: block;
+  position: relative;
+  box-sizing: border-box;
+  width: var(--page-w);
+  height: calc(var(--m) + var(--pad, 0px) + var(--mb) + var(--gap) + var(--mt) + var(--c));
+  margin-left: calc(-1.5in - var(--indent));
+  font-weight: 400;
+  font-style: normal;
+  text-transform: none;
+  text-align: left;
+  color: #000;
+  background: linear-gradient(
+    to bottom,
+    var(--paper) 0,
+    var(--paper) calc(var(--m) + var(--pad, 0px) + var(--mb)),
+    var(--desk) calc(var(--m) + var(--pad, 0px) + var(--mb)),
+    var(--desk) calc(var(--m) + var(--pad, 0px) + var(--mb) + var(--gap)),
+    var(--paper) calc(var(--m) + var(--pad, 0px) + var(--mb) + var(--gap))
+  );
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.script .pg-split.more {
+  --m: var(--line);
+}
+.script .pg-split.contd {
+  --c: var(--line);
+}
+.script .pg-split > span::before {
+  content: attr(data-t);
+  position: absolute;
+  white-space: pre;
+}
+/* „(MORE)“ and the cue: at the character's indent (1.5in margin + 2.2in) */
+.script .pg-more::before {
+  top: 0;
+  left: 3.7in;
+}
+.script .pg-cue::before {
+  bottom: 0;
+  left: 3.7in;
+  text-transform: uppercase;
+}
+.script .pg-no::before {
+  top: calc(var(--m) + var(--pad, 0px) + var(--mb) + var(--gap) + 0.5in - var(--line));
+  right: calc(var(--page-w) - 7.5in);
 }
 
