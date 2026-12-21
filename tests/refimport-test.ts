@@ -155,6 +155,7 @@ const MD = `# Anotace
   const back = normalizeProject(JSON.parse(JSON.stringify(p)));
   eq('after a restart the same', back.research, p.research);
   eq('all imports undone as a step', [applyResearchStep(p, step, 'undo'), researchOf(p).refs.length, researchOf(p).notes.length], [true, 0, 0]);
+  eq('duplicates by citation key', findDuplicate([{ id: 'x', type: 'book', title: 'Jiný', authors: [], key: 'nov20' }], { type: 'book', title: 'Úplně jiný', authors: [], key: 'nov20' })?.id, 'x');
   eq('duplicates by title + year + first author', !!findDuplicate([{ id: 'x', type: 'book', title: 'Dějiny  filmu', authors: [{ family: 'novák' }], year: '2020' }], { type: 'book', title: 'dejiny filmu', authors: [{ family: 'Novák' }], year: '2020' }), true);
 }
 
@@ -169,6 +170,7 @@ const MD = `# Anotace
 // ---- G4 findings: quotation marks, pages, „Aktualizovat“, notes imported again, names in braces
 {
   eq('an apostrophe never ends a quotation', parseNoteText("“The author's view is clear.” (Smith, 2020, p. 4) Mine."), [{ quote: "The author's view is clear.", cite: 'Smith, 2020, p. 4', page: '4', text: 'Mine.' }]);
+  eq('typewriter marks: an apostrophe inside a word never ends it', parseNoteText("'It's fine,' she said. (Smith, 2020, p. 9)").map((q) => q.quote), ["It's fine,"]);
   eq('nested quotation marks stay in the quotation', parseNoteText('„Řekl „ne“ a odešel.“ (Novák, 2020, s. 5)').map((q) => q.quote), ['Řekl „ne“ a odešel.']);
   eq('a year is no page', [pageOf('Novák, 2020'), pageOf('Novák, 2020, 15'), pageOf('Novák, 2020, p. 12-13')], [undefined, '15', '12–13']);
   const p = newProject();
@@ -181,6 +183,13 @@ const MD = `# Anotace
   eq('imported again: no note twice (with or without a quotation)', researchOf(p).notes.length, notes);
   eq('a braced accent is a name, not an institution', bibtexNames('{\\v{C}}apek, Karel'), [{ family: 'Čapek', given: 'Karel' }]);
   eq('an institution in braces', bibtexNames('{Česká televize}'), [{ literal: 'Česká televize' }]);
+}
+
+// ---- BibTeX with an unclosed brace: that entry is an error, the next ones still read (G4 R2)
+{
+  const bib = '@book{a, title = {Dobrá}, year = 2020}\n@book{b, title = {Chybí závorka, year = 2021,\n@book{c, title = {Další}, author = {Novák, Jan}}\n';
+  const r = parseImport(bib, 'bibtex');
+  eq('unclosed brace: the entry reported, the others read', [r.refs.map((x) => x.ref.title), r.errors.length === 1 && /závork/.test(r.errors[0])], [['Dobrá', 'Další'], true]);
 }
 
 // ---- CSL-JSON export back

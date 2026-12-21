@@ -378,6 +378,8 @@ function bibValue(s: string, i: number, strings: Map<string, string>): { v: stri
         if (s[i] === '{') depth++;
         else if (s[i] === '}' && --depth === 0) break;
       }
+      // Never closed: the rest of the file would become this value and the next entries silently go (G4).
+      if (i >= s.length) throw new Error('neuzavřená složená závorka');
       v += s.slice(start + 1, i);
       i++;
     } else if (s[i] === '"') {
@@ -392,6 +394,7 @@ function bibValue(s: string, i: number, strings: Map<string, string>): { v: stri
         else if (s[i] === '}') depth--;
         else if (s[i] === '"' && depth <= 0) break;
       }
+      if (i >= s.length) throw new Error('neuzavřené uvozovky');
       v += s.slice(start, i);
       i++;
     } else {

@@ -31,11 +31,11 @@ import {
   updateNote,
   updateRef,
 } from '../src/research';
-import { SyncEngine, projectEntries } from '../src/cloud/engine';
+import { LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine, projectEntries, stableOrder } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { APP_LEVEL, contentLevel, copyRev, droppedParts, nextRev } from '../src/caps';
 import { olderNoticeText } from '../src/notices';
-import { placeLabel } from '../src/conflicts';
+import { placeLabel, resolveConflict, withoutMarkers } from '../src/conflicts';
 import { getScenes } from '../src/scenes';
 import {
   cleanCitation,
@@ -86,6 +86,7 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
   eq('a citation needs an id, a source and an element; offsets sane', [cleanCitation({ id: 'c', ref: 'r' }), cleanCitation({ id: 'c', ref: 'r', blockId: 'a1', start: 5, end: 2, quote: 'x' })], [null, { id: 'c', blockId: 'a1', start: 5, end: 5, quote: 'x', ref: 'r' }]);
   eq('unknown section stays unknown; idempotent', [cleanResearch(undefined), JSON.stringify(cleanResearch(cleanResearch({ notes: [note('a')], refs: [ref('r')], cites: [], style: 'apa' })))], [undefined, JSON.stringify(cleanResearch({ notes: [note('a')], refs: [ref('r')], cites: [], style: 'apa' }))]);
   eq('the default style is not stored', cleanResearch({ notes: [], refs: [], cites: [], style: 'iso690' })!.style, undefined);
+  eq('duplicate ids: the first kept', cleanResearch({ notes: [note('a', { title: '1' }), note('a', { title: '2' })], refs: [ref('r'), ref('r')], cites: [] })!.notes.map((n) => n.title).concat(String(cleanResearch({ notes: [], refs: [ref('r'), ref('r')], cites: [] })!.refs.length)), ['1', '1']);
   eq('a list longer than the limit is cut', cleanResearch({ notes: Array.from({ length: RESEARCH_NOTES_MAX + 3 }, (_, i) => note(`n${i}`)) })!.notes.length, RESEARCH_NOTES_MAX);
   eq('a new project knows research (empty)', newProject().research, { notes: [], refs: [], cites: [] });
 }
@@ -138,6 +139,10 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
   eq('in place', anchorCite('Ráno dopis přijde.', { start: 5, end: 10, quote: 'dopis' }), { start: 5, end: 10 });
   eq('moved: the nearest occurrence', anchorCite('Dopis. Ráno přijde dopis.', c), { start: 19, end: 24 });
   eq('the text gone: no anchor', anchorCite('Ráno přijde.', c), null);
+  // Two occurrences: in place wins over a nearer-looking one; moved, the nearer of the two (G4 T1).
+  eq('two occurrences: the stored place wins', anchorCite('dopis a dopis a dopis', { start: 8, end: 13, quote: 'dopis' }), { start: 8, end: 13 });
+  eq('two occurrences, text moved: the nearest one, not the first', anchorCite('xx dopis yyyyyyyyyyyyyy dopis', { start: 22, end: 27, quote: 'dopis' }), { start: 24, end: 29 });
+  eq('no quotation stored: the place itself (clamped)', [anchorCite('Krátké.', { start: 2, end: 99, quote: '' }), anchorCite('Kr', { start: 5, end: 9, quote: '' })], [{ start: 2, end: 7 }, null]);
   const p = project();
   const r1 = addRef(p, { title: 'B' });
   const r2 = addRef(p, { title: 'A' });
@@ -268,6 +273,89 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
   eq('deleting a note and resetting the style', [a.read(p).research!.notes.length, a.doc.getMap('f').get('rstyle')], [2, undefined]);
 }
 
+// ---- stable order (Q3 of the owner, D-149): a move or a deletion never rewrites the other items
+{
+  const prev = new Map([['rnote/a', 0], ['rnote/b', 1], ['rnote/c', 2], ['rnote/d', 3]]);
+  eq('unchanged: every place kept', stableOrder('rnote', ['a', 'b', 'c', 'd'], prev), [0, 1, 2, 3]);
+  eq('deleted: the others keep theirs', stableOrder('rnote', ['a', 'c', 'd'], prev), [0, 2, 3]);
+  eq('added at the end: only it gets a place', stableOrder('rnote', ['a', 'b', 'c', 'd', 'e'], prev), [0, 1, 2, 3, 4]);
+  eq('moved up: only the moved one changes (between its neighbours)', stableOrder('rnote', ['a', 'c', 'b', 'd'], prev), [0, 0.5, 1, 3]);
+  eq('added first and in between', stableOrder('rnote', ['x', 'a', 'y', 'b'], prev), [-1, 0, 0.5, 1]);
+  eq('no places known: 0, 1, 2', stableOrder('rnote', ['p', 'q'], prev), [0, 1]);
+  eq('ties (two added at the end at once) ordered by id, kept', stableOrder('rnote', ['a', 'e', 'f'], new Map([['rnote/a', 0], ['rnote/e', 1], ['rnote/f', 1]])), [0, 1, 1]);
+  eq('no room between a tie: all numbered again', stableOrder('rnote', ['e', 'z', 'f'], new Map([['rnote/e', 1], ['rnote/f', 1]])), [0, 1, 2]);
+  const big = Array.from({ length: 2000 }, (_, i) => `n${i}`);
+  const bigPrev = new Map(big.map((id, i) => [`rnote/${id}`, i]));
+  const moved = [...big];
+  moved.splice(1500, 0, moved.splice(10, 1)[0]);
+  const o = stableOrder('rnote', moved, bigPrev);
+  eq('2000 notes, one moved: exactly one place changes, the order holds', [o.filter((v, i) => bigPrev.get(`rnote/${moved[i]}`) !== v).length, o.every((v, i) => i === 0 || v > o[i - 1])], [1, true]);
+}
+
+// ---- two collaborators at once (live): a deletion / a move by one never loses the other's edit of another note
+{
+  const link = (x: SyncEngine, y: SyncEngine) => {
+    const qx: Uint8Array[] = [];
+    const qy: Uint8Array[] = [];
+    x.doc.on('update', (u: Uint8Array, o: unknown) => o === LOCAL_ORIGIN && qy.push(u));
+    y.doc.on('update', (u: Uint8Array, o: unknown) => o === LOCAL_ORIGIN && qx.push(u));
+    return () => {
+      while (qx.length || qy.length) {
+        for (const u of qx.splice(0)) Y.applyUpdate(x.doc, u, REMOTE_ORIGIN);
+        for (const u of qy.splice(0)) Y.applyUpdate(y.doc, u, REMOTE_ORIGIN);
+      }
+    };
+  };
+  const start = project();
+  for (const t of ['A', 'B', 'C', 'D', 'E']) addNote(start, { title: t, text: `${t} text` });
+  // Both orders of applying (Yjs picks a winner of one key by client id): run with A first and B first.
+  for (const order of ['ab', 'ba']) {
+    const a = new SyncEngine('inline');
+    const b = new SyncEngine('inline');
+    const net = link(a, b);
+    a.seed(start);
+    net();
+    const pa = a.read(start);
+    const pb = b.read(project());
+    const id = (p: Project, t: string) => researchOf(p).notes.find((n) => n.title === t)!.id;
+    const writes: string[] = [];
+    b.doc.getMap('rnote').observe((ev) => ev.transaction.origin === REMOTE_ORIGIN && writes.push(...ev.keysChanged));
+    // Offline at the same time: A deletes B and moves E up; B edits the text of D and C.
+    deleteNote(pa, id(pa, 'B'));
+    moveNote(pa, id(pa, 'E'), -1);
+    updateNote(pb, id(pb, 'D'), { text: 'D – kolegyně' });
+    updateNote(pb, id(pb, 'C'), { text: 'C – kolegyně' });
+    if (order === 'ab') {
+      a.pushData(pa);
+      b.pushData(pb);
+    } else {
+      b.pushData(pb);
+      a.pushData(pa);
+    }
+    net();
+    const ra = a.read(start);
+    const rb = b.read(project());
+    const view = (p: Project) => researchOf(p).notes.map((n) => `${n.title}:${n.text}`);
+    eq(`${order}: both edits kept, the deletion and the move too`, view(ra), ['A:A text', 'C:C – kolegyně', 'E:E text', 'D:D – kolegyně']);
+    eq(`${order}: both sides the same`, view(rb), view(ra));
+    eq(`${order}: A's push wrote only the deleted and the moved note`, [...new Set(writes)].sort(), [id(start, 'B'), id(start, 'E')].sort());
+    // After reading the document (the moved note's place is now between two others): B's next edit of one
+    // note writes only that note – the places read from the document are kept, nothing renumbered.
+    const seenA: string[] = [];
+    a.doc.getMap('rnote').observe((ev) => ev.transaction.origin === REMOTE_ORIGIN && seenA.push(...ev.keysChanged));
+    updateNote(rb, id(rb, 'A'), { text: 'A – znovu' });
+    b.pushData(rb);
+    net();
+    eq(`${order}: the next edit after reading writes only its note`, seenA, [id(start, 'A')]);
+    // A note put right after the moved one (its place read from the document, between two others) lands
+    // there on both sides – B uses the document's places, never its own count (an id sorting first on a tie).
+    addNote(rb, { id: '0vlozena', title: 'X' }, id(rb, 'E'));
+    b.pushData(rb);
+    net();
+    eq(`${order}: put after the moved note, on both sides`, [researchOf(a.read(start)).notes.map((n) => n.title), researchOf(b.read(project())).notes.map((n) => n.title)], [['A', 'C', 'E', 'X', 'D'], ['A', 'C', 'E', 'X', 'D']]);
+  }
+}
+
 // ---- file merges (D-035, D-063): by fields, a text edited on both sides = a conflict in the list
 {
   const base = project();
@@ -295,6 +383,11 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
   r3.research!.refs[0].doi = '10.2000/xyz';
   const m3 = merge3(base, l3, r3);
   eq('a DOI changed on both sides: one whole value kept, the other in the conflict list (never a mix)', [m3.project.research!.refs[0].doi, m3.report.found.some((c) => c.place?.col === 'rref')], ['10.1000/abc', true]);
+  // Resolving in the conflict list (G4): „the other version“ is written into the research.
+  const dc = m3.project.mergeConflicts!.find((c) => c.place?.col === 'rref')!;
+  eq('…the place in words, „Použít druhou“ writes it', [placeLabel(m3.project, dc), resolveConflict(m3.project, dc.id, 'other').ok, m3.project.research!.refs[0].doi], ['Zdroj „Kniha r“ · DOI', true, '10.2000/xyz']);
+  const tc = m2.project.mergeConflicts!.find((c) => c.place?.col === 'rnote')!;
+  eq('a note’s text conflict: „Ponechat“ resolves it, the marker leaves the text', [resolveConflict(m2.project, tc.id, 'kept').ok, /Jejich/.test(withoutMarkers(m2.project).research!.notes[0].text)], [true, false]);
   const noBase = project();
   delete noBase.research;
   eq('neither side knows research: stays unknown', merge3(noBase, clone(noBase), clone(noBase)).project.research, undefined);

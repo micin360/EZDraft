@@ -72,11 +72,7 @@ export const notesFull = (p: Project): boolean => researchOf(p).notes.length >= 
 export const refsFull = (p: Project): boolean => researchOf(p).refs.length >= RESEARCH_REFS_MAX;
 export const citesFull = (p: Project): boolean => researchOf(p).cites.length >= RESEARCH_CITES_MAX;
 
-/**
- * Adds a note at the end of the list (or after `after`); returns it. The end is the default: the order is `o`
- * in the shared document, and a note put before others rewrites all of them there – a collaborator's edit of
- * one of them made at the same time could be lost (live last-write-wins of a record, D-149).
- */
+/** Adds a note at the end of the list (or after `after`); returns it. */
 export function addNote(p: Project, patch: Partial<ResearchNote> = {}, after?: string): ResearchNote {
   const r = ensureResearch(p);
   const n = cleanResearchNote(newNote(patch)) ?? newNote();
@@ -289,11 +285,14 @@ export function anchorCite(text: string, c: Pick<Citation, 'start' | 'end' | 'qu
   return best >= 0 ? { start: best, end: best + c.quote.length } : null;
 }
 
-/** Sources cited in the script, in the order of their first citation in it (for the „Zdroje“ page). */
+/**
+ * Sources cited in the script, in the order of their first citation in it (for the „Zdroje“ page). Only
+ * citations still anchored count – the same ones the page lists (a citation whose text is gone does not).
+ */
 export function citedRefs(p: Pick<Project, 'research' | 'blocks'>): Reference[] {
   const r = researchOf(p);
   const order = new Map(p.blocks.map((b, i) => [b.id, i]));
-  const cites = r.cites.filter((c) => order.has(c.blockId)).sort((a, b) => order.get(a.blockId)! - order.get(b.blockId)! || a.start - b.start);
+  const cites = r.cites.filter((c) => order.has(c.blockId) && !!anchorCite(p.blocks[order.get(c.blockId)!].text, c)).sort((a, b) => order.get(a.blockId)! - order.get(b.blockId)! || a.start - b.start);
   const seen = new Set<string>();
   const out: Reference[] = [];
   for (const c of cites) {

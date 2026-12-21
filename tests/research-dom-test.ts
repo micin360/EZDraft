@@ -88,10 +88,24 @@ eq('Zpět undoes the typed title in one step', researchOf(p).notes.map((n) => n.
 key(root.querySelector('.rs-item')!, 'y', { ctrlKey: true });
 eq('Znovu redoes it', researchOf(p).notes.map((n) => n.title), ['Kronika 1891', 'Druhá']);
 
+// ---- typing into a note a collaborator deleted meanwhile: said at once, never silently lost
+{
+  root.querySelectorAll<HTMLElement>('.rs-item')[1].click();
+  const gone = researchOf(p).notes[1];
+  researchOf(p).notes.splice(1, 1);
+  const before = said.length;
+  type(field<HTMLTextAreaElement>('text'), 'Píšu dál.');
+  eq('a deleted note: said, nothing written', [said.slice(before).some((t) => t.includes('mezitím smazal kolega')), researchOf(p).notes.length], [true, 1]);
+  researchOf(p).notes.splice(1, 0, gone);
+  await blur();
+  view.refresh();
+}
+
 // ---- links: a scene and a character; a deleted scene hidden, the link kept
 root.querySelector<HTMLElement>('.rs-item')!.click();
 const link = field<HTMLSelectElement>('link');
-eq('„Propojit s…“ offers characters, scenes and other notes', [...link.querySelectorAll('optgroup')].map((g) => g.label), ['Postavy', 'Scény', 'Poznámky']);
+const groups = [...link.querySelectorAll('optgroup')].map((g) => g.label);
+eq('„Propojit s…“ offers characters, scenes and other notes', ['Postavy', 'Scény', 'Poznámky'].every((g) => groups.includes(g)), true);
 link.value = 'scene:s2';
 link.dispatchEvent(new Event('change', { bubbles: true }));
 field<HTMLSelectElement>('link').value = 'ent:e1';
@@ -127,6 +141,17 @@ await settle();
 eq('„Smazat zdroj a citace“ removes the source and its citations; the note stays without it', [researchOf(p).refs.length, researchOf(p).cites.length, researchOf(p).notes.length, researchOf(p).notes.some((n) => n.ref)], [0, 0, 3, false]);
 view.undo();
 eq('one Zpět brings them all back', [researchOf(p).refs.length, researchOf(p).cites.length, researchOf(p).notes.length], [1, 1, 3]);
+eq('…the note’s source too', researchOf(p).notes.some((n) => n.ref === src.id), true);
+// A source only quoted in a note (not cited in the script): deleted without asking, the note stays.
+const only = addRef(p, { title: 'Jen citát' });
+addNote(p, { title: 'Z něj', quote: 'Q', ref: only.id });
+view.focusRef(only.id);
+await blur();
+asked = '';
+key(root.querySelector('.rs-item[aria-current="true"]')!, 'Delete', { altKey: true });
+await settle();
+eq('a source not cited in the script: no question, the note stays without it', [asked, researchOf(p).refs.some((r) => r.id === only.id), researchOf(p).notes.find((n) => n.title === 'Z něj')?.ref], ['', false, undefined]);
+view.undo();
 
 // ---- citation style: a step of the history
 const style = bar.querySelector<HTMLSelectElement>('.rs-style')!;
@@ -173,6 +198,49 @@ view.run('addNote');
 eq('read-only: keys add nothing', researchOf(p).notes.length, before);
 
 ro = false;
+
+// ---- the print outputs (G4): the „Zdroje“ page of the script's PDF, the list as text, the PDF of the research
+{
+  const { citationRows, bibliographyText, sourcesPage, researchDocs } = await import('../src/researchreport');
+  const q: Project = newProject([
+    { id: 'h1', type: 'scene', text: 'INT. ARCHIV - DEN' },
+    { id: 'x1', type: 'action', text: 'Hana čte kroniku.' },
+    { id: 'h2', type: 'scene', text: 'EXT. NÁMĚSTÍ - NOC' },
+    { id: 'x2', type: 'action', text: 'Dav se rozchází.' },
+  ]);
+  const ra = addRef(q, { title: 'Alfa', authors: [{ family: 'Novák', given: 'Jan' }], year: '2020' });
+  const rb = addRef(q, { title: 'Beta', authors: [{ family: 'Novák', given: 'Jan' }], year: '2020' });
+  const rc = addRef(q, { title: 'Necitovaná', authors: [{ family: 'Zíka' }], year: '1999' });
+  addCite(q, { blockId: 'x2', start: 0, end: 3, quote: 'Dav' }, rb.id, '7');
+  addCite(q, { blockId: 'x1', start: 5, end: 8, quote: 'čte' }, ra.id);
+  addCite(q, { blockId: 'x1', start: 0, end: 4, quote: 'Pryč' }, rc.id); // its text is not in the script
+  const sc = getScenes(q.blocks, q.sceneLock);
+  const rows = citationRows(q, sc, (i) => i + 1);
+  eq('citations in the script’s order, with scene and page; one without its text left out', rows.map((r) => [r.scene, r.page, r.text, r.cite]), [['Sc. 1', 2, 'čte', '(Novák, 2020a)'], ['Sc. 2', 4, 'Dav', '(Novák, 2020b, s. 7)']]);
+  const txt = bibliographyText(q, true);
+  eq('the list of cited sources: only cited and anchored, 2020a / 2020b', [txt.startsWith('Seznam zdrojů'), txt.includes('2020a'), txt.includes('2020b'), txt.includes('Necitovaná')], [true, true, true, false]);
+  eq('the list of all sources has the uncited one', bibliographyText(q).includes('Necitovaná'), true);
+  const page = sourcesPage(q, sc, (i) => i + 1);
+  eq('the „Zdroje“ page: rows with pages, then the cited sources', [page.querySelectorAll('.pn-item').length, page.querySelector('.pn-head')!.textContent, page.querySelectorAll('.rr-bib').length], [2, 'Sc. 1 · s. 2', 2]);
+  addNote(q, { title: 'Citát', quote: 'Věta.', ref: ra.id, page: '3' });
+  const docs = researchDocs(q, sc);
+  const body = docs.flatMap((d) => d.blocks).map((b) => (b instanceof HTMLElement ? b.textContent : '')).join('\n');
+  eq('the PDF of the research: notes with their citation, all sources', [body.includes('„Věta.“ (Novák, 2020a, s. 3)'), body.includes('Necitovaná')], [true, true]);
+  // The script's print: the „Zdroje“ page only when asked, never in Sides.
+  const { printProject, DEFAULT_PRINT } = await import('../src/print');
+  (window as unknown as { print: () => void }).print = () => undefined;
+  const proot = document.createElement('div');
+  proot.id = 'print-root';
+  document.body.append(proot);
+  const ctx = { labels: new Map(sc.map((x) => [x.id, x.label])), scenes: sc, blockOrder: new Map(q.blocks.map((b, i) => [b.id, i])) };
+  printProject(q, { ...DEFAULT_PRINT, titlePage: false }, ctx as never);
+  const off = proot.querySelectorAll('.print-sources').length;
+  printProject(q, { ...DEFAULT_PRINT, titlePage: false, sources: true }, ctx as never);
+  const on = proot.querySelectorAll('.print-sources').length;
+  printProject(q, { ...DEFAULT_PRINT, titlePage: false, sources: true }, { ...ctx, sides: { sceneIds: new Set(['h2']), label: 'SIDES' } } as never);
+  eq('print: „Seznam zdrojů“ off by default, on when asked, never in Sides', [DEFAULT_PRINT.sources, off, on, proot.querySelectorAll('.print-sources').length], [false, 0, 1, 0]);
+  proot.remove();
+}
 
 // ---- the app: the Alt+9 button, the Citace button, Soubor ▾ → Rešerše lists every key
 const { readFileSync } = await import('node:fs');

@@ -227,7 +227,8 @@ export function formatBibliography(r: Reference, style: CiteStyle, letter = ''):
   // Tidy: no doubled spaces or full stops (also across runs: „Title?“ + „. “), no space at the end.
   for (let i = 0; i < out.length; i++) {
     const x = out[i];
-    x.t = x.t.replace(/\.\.(?!\.)/g, '.').replace(/ {2,}/g, ' ');
+    // Exactly two full stops → one; an ellipsis („Co dál...“) stays.
+    x.t = x.t.replace(/(?<!\.)\.\.(?!\.)/g, '.').replace(/ {2,}/g, ' ');
     const prev = out[i - 1]?.t ?? '';
     if (/\s$/.test(prev)) x.t = x.t.replace(/^\s+/, '');
     if (/[.!?…]$/.test(prev) && x.t.startsWith('.')) x.t = x.t.slice(1);

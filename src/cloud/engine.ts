@@ -101,8 +101,82 @@ export function stableStringify(v: unknown): string {
   );
 }
 
-/** Flattens the non-script project data into "collection/key" -> JSON entries. */
-export function projectEntries(p: Project): Map<string, string> {
+/** Collections whose order `o` is kept stable (#284, D-149): moving or deleting one item never rewrites the others. */
+export const STABLE_ORDER = ['rnote', 'rref', 'rcite'] as const;
+
+/** `col/id` -> the item's `o` as the shared document has it (what stable orders keep). */
+export type PrevOrder = ReadonlyMap<string, number>;
+
+/**
+ * Places (`o`) for a list in its order that keep every place they can from `prev` (D-149): the longest run of
+ * items whose previous places are still in order keeps them; the others (new, moved, or without a place) get
+ * a place between their kept neighbours – so a move rewrites only the moved item, a deletion none, an item
+ * added at the end only itself. Ties of equal places are ordered by id (as the document is read). When there
+ * is no room between two neighbours (equal or too close), the whole list is numbered again (0, 1, 2 …).
+ */
+export function stableOrder(col: string, ids: readonly string[], prev?: PrevOrder): number[] {
+  const n = ids.length;
+  const plain = ids.map((_, i) => i);
+  if (!prev || !n) return plain;
+  const at = ids.map((id) => prev.get(`${col}/${id}`));
+  const before = (i: number, j: number) => at[i]! < at[j]! || (at[i] === at[j] && ids[i] < ids[j]);
+  // Longest increasing subsequence (by place, then id) of the items that have a place – O(n log n).
+  const tails: number[] = [];
+  const link = new Array<number>(n).fill(-1);
+  for (let i = 0; i < n; i++) {
+    if (at[i] === undefined) continue;
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (before(tails[mid], i)) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) link[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  const keep = new Set<number>();
+  for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = link[i]) keep.add(i);
+  const out = new Array<number>(n);
+  let i = 0;
+  while (i < n) {
+    if (keep.has(i)) {
+      out[i] = at[i]!;
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < n && !keep.has(j)) j++;
+    const m = j - i;
+    const lo = i > 0 ? out[i - 1] : undefined;
+    const hi = j < n ? at[j]! : undefined;
+    for (let k = 0; k < m; k++) {
+      const v = lo !== undefined && hi !== undefined ? lo + ((hi - lo) * (k + 1)) / (m + 1) : lo !== undefined ? lo + k + 1 : hi !== undefined ? hi - (m - k) : k;
+      if (!Number.isFinite(v) || (lo !== undefined && !(v > lo)) || (hi !== undefined && !(v < hi)) || (k > 0 && !(v > out[i + k - 1]))) return plain;
+      out[i + k] = v;
+    }
+    i = j;
+  }
+  return out;
+}
+
+/** The places of the stable-order items in parsed entries (`col/id` -> `o`). */
+export function orderOf(values: Iterable<[string, unknown]>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [k, v] of values) {
+    const col = k.slice(0, k.indexOf('/'));
+    if (!(STABLE_ORDER as readonly string[]).includes(col) || !isObj(v)) continue;
+    const o = (v as { o?: unknown }).o;
+    if (typeof o === 'number' && Number.isFinite(o)) out.set(k, o);
+  }
+  return out;
+}
+
+/**
+ * Flattens the non-script project data into "collection/key" -> JSON entries. `prev`: the places the shared
+ * document has for the stable-order collections (a sync engine; files and merges number them 0, 1, 2 …).
+ */
+export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string> {
   const e = new Map<string, string>();
   const s = stableStringify;
   const { marks, ...revRest } = p.revisions;
@@ -162,13 +236,15 @@ export function projectEntries(p: Project): Map<string, string> {
   // rules never overwrite each other), a character's own colour one item each; unknown colours write nothing.
   p.scriptColors?.rules.forEach((r, i) => e.set(`hrule/${r.id}`, s({ ...r, o: i })));
   for (const [k, c] of Object.entries(p.scriptColors?.chars ?? {})) e.set(`ccol/${k}`, s({ c }));
-  // Research (#284, D-149): a note, a source, a citation one item each (notes' and sources' places in `o`);
-  // the style one setting; unknown research writes nothing.
+  // Research (#284, D-149): a note, a source, a citation one item each, its place in `o` kept stable (a move
+  // or a deletion never rewrites the other items – a collaborator's edit of one of them stays); the style one
+  // setting; unknown research writes nothing.
   const r = p.research;
   if (r) {
-    r.notes.forEach((x, i) => e.set(`rnote/${x.id}`, s({ ...x, o: i })));
-    r.refs.forEach((x, i) => e.set(`rref/${x.id}`, s({ ...x, o: i })));
-    r.cites.forEach((x, i) => e.set(`rcite/${x.id}`, s({ ...x, o: i })));
+    for (const [col, list] of [['rnote', r.notes], ['rref', r.refs], ['rcite', r.cites]] as const) {
+      const o = stableOrder(col, list.map((x) => x.id), prev);
+      list.forEach((x, i) => e.set(`${col}/${x.id}`, s({ ...x, o: o[i] })));
+    }
     if (r.style) e.set('f/rstyle', s(r.style));
   }
   // Schedule: days and strips are separate items (strip = its day + position), so two people
@@ -296,6 +372,8 @@ export class SyncEngine {
   private shadowOrder = '';
   private shadowIds = new Set<string>();
   private shadowKV = new Map<string, string>();
+  /** Places of the stable-order items in the shadow (parsed once per changed entry). */
+  private shadowO = new Map<string, { raw: string; o: number | undefined }>();
   /** Parsed entries by key; an entry is parsed again only when its JSON text changed. */
   private parsed = new Map<string, { raw: string; value: unknown }>();
   /**
@@ -507,7 +585,7 @@ export class SyncEngine {
         rev: withWriteLevel(base.rev, level),
       }, { linesMigrated });
       // Inside the try: a project too large to serialise is a read error, never an uncaught one (G4 Z1).
-      if (commit) entries = projectEntries(result);
+      if (commit) entries = projectEntries(result, orderOf(values));
     } catch (e) {
       throw new SyncReadError(e);
     }
@@ -551,11 +629,37 @@ export class SyncEngine {
     return docWriteLevel(this.doc);
   }
 
+  /** The places (`o`) of the stable-order items as the shadow has them (D-149). */
+  private prevOrder(): Map<string, number> {
+    const out = new Map<string, number>();
+    const seen = new Set<string>();
+    for (const [k, raw] of this.shadowKV) {
+      const col = k.slice(0, k.indexOf('/'));
+      if (!(STABLE_ORDER as readonly string[]).includes(col)) continue;
+      seen.add(k);
+      let hit = this.shadowO.get(k);
+      if (!hit || hit.raw !== raw) {
+        let o: number | undefined;
+        try {
+          const v = (JSON.parse(raw) as { o?: unknown }).o;
+          if (typeof v === 'number' && Number.isFinite(v)) o = v;
+        } catch {
+          /* unreadable: no place */
+        }
+        hit = { raw, o };
+        this.shadowO.set(k, hit);
+      }
+      if (hit.o !== undefined) out.set(k, hit.o);
+    }
+    for (const k of [...this.shadowO.keys()]) if (!seen.has(k)) this.shadowO.delete(k);
+    return out;
+  }
+
   /** Whether `p` has something the last read shared state doesn't (#140: edits not sent yet). */
   differsFromRead(p: Project): boolean {
     if (p.blocks.map((b) => b.id).join('\n') !== this.shadowOrder) return true;
     if (p.blocks.some((b) => this.shadowText.get(b.id) !== b.text || this.shadowMeta.get(b.id) !== metaOf(b))) return true;
-    const cur = projectEntries(p);
+    const cur = projectEntries(p, this.prevOrder());
     for (const [k, v] of cur) if (this.shadowKV.get(k) !== v) return true;
     for (const k of this.shadowKV.keys()) if (!cur.has(k)) return true;
     return false;
@@ -681,7 +785,7 @@ export class SyncEngine {
    * before the shared document was shown (D-060 (1)). Like an unknown section: written, nothing deleted.
    */
   pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {
-    const cur = projectEntries(p);
+    const cur = projectEntries(p, this.prevOrder());
     // D-132: merely having a document of an older app open (remote updates, leaving) never joins its
     // lines – that would make it read-only for the older app. The join goes with the first real edit.
     if (this.writeLevel() < LINES_LEVEL && !this.edited && !this.userChanged(cur)) return;

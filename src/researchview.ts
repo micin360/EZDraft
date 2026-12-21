@@ -295,7 +295,7 @@ export class ResearchView {
     if (this.host.readOnly()) return;
     if (notesFull(this.host.project())) return this.host.say('Rešerše už má 5000 poznámek – víc jich mít nemůže.');
     let made: ResearchNote | undefined;
-    // At the end: putting it before others would rewrite them all in the shared document (research.ts addNote).
+    // At the end of the list – where a new note is easy to find again (the list may be long).
     this.edit((p) => (made = addNote(p)));
     if (!made) return;
     this.tab = 'notes';

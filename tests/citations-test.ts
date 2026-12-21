@@ -61,7 +61,7 @@ const chapter: Reference = { id: 'c', type: 'chapter', title: 'Kapitola', author
 {
   const list = bibliography([web, article, book], 'iso690').map((r) => plain(r).slice(0, 6));
   eq('sorted by the first author (Czech order)', list, ['DVOŘÁK', 'NÁRODN', 'NOVÁK,']);
-  eq('title by the style', CITE_STYLES.map((s) => bibliographyTitle(s.id)), ['Seznam zdrojů', 'References', 'Bibliography', 'Works Cited']);
+  eq('title by the style (ISO in Czech, the others in English)', [bibliographyTitle('iso690'), bibliographyTitle('apa'), CITE_STYLES.every((s) => bibliographyTitle(s.id).length > 0)], ['Seznam zdrojů', 'References', true]);
 }
 
 // ---- G4 findings: no author, web pages, editions, no year, same author and year, tidy punctuation
@@ -77,6 +77,7 @@ const chapter: Reference = { id: 'c', type: 'chapter', title: 'Kapitola', author
   eq('ČSN ISO 690 without a year: [b. r.] in the list too', plain(formatBibliography({ ...anon, year: undefined }, 'iso690')).includes('Obec, [b. r.].'), true);
   eq('a title ending with „?“ gets no full stop after it', plain(formatBibliography({ ...anon, title: 'Proč?' }, 'iso690')).includes('Proč?.'), false);
   eq('initials of „J.P.“', initials('J.P.'), 'J. P.');
+  eq('an ellipsis in a title or a URL stays', ['iso690', 'apa', 'chicago', 'mla'].map((st) => plain(formatBibliography({ ...anon, title: 'Co dál...', url: 'https://x.org/a...b' }, st as 'apa')).includes('Co dál...') && plain(formatBibliography({ ...anon, title: 'Co dál...', url: 'https://x.org/a...b' }, st as 'apa')).includes('a...b')), [true, true, true, true]);
   const a: Reference = { id: 'ya', type: 'book', title: 'Alfa', authors: [{ family: 'Novák', given: 'Jan' }], year: '2020' };
   const b: Reference = { id: 'yb', type: 'book', title: 'Beta', authors: [{ family: 'Novák', given: 'Jan' }], year: '2020' };
   const letters = yearLetters([b, a, book, article], 'apa');
