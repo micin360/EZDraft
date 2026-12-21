@@ -85,6 +85,7 @@ import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts,
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
+import { smartTypingMenu, smartTypingOptions } from './smarttypeprefs';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -154,6 +155,8 @@ const versionClock = {
 const editor = new ScriptEditor($('#script'), {
   // A step a collaborator changed meanwhile is never half undone (#248, D-140): said, like the Beat Board.
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
+  // Capitals and typographic quotes while typing (#299); the quotes in Czech until the script has a language (#7).
+  smartTyping: () => smartTypingOptions('cs'),
   change: () => {
     state.localEdit = true;
     scenesEdited();
@@ -2865,6 +2868,7 @@ function fileMenu(): MenuItem[] {
     },
     // Colours of headings and characters (#278, D-147) with the key of „Zvýraznit postavy“.
     { label: 'Barvy scénáře', submenu: colorsMenu() },
+    { label: 'Psaní scénáře', submenu: smartTypingMenu((msg) => showNotice(msg, 0)) },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
     ...cloud.shareMenuItems(),

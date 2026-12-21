@@ -38,6 +38,9 @@ const SHEETS: [SheetStart, string, string][] = [
   ['mid', 'Vždy středně (55 %)', 'Víc místa na úpravy kartičky.'],
 ];
 
+/** Smart punctuation (#299): what replaces what – by the script's language. */
+const SMART_PUNCT_HINT = 'Rovné uvozovky a dvě pomlčky (--) se nahradí: česky „ “ ‚ ‘ a –, anglicky “ ” ‘ ’ a —.';
+
 const THEMES: [ThemePref, string, string][] = [
   ['system', 'Podle systému', 'Světlý nebo tmavý podle nastavení zařízení.'],
   ['light', 'Světlý', ''],
@@ -79,6 +82,12 @@ function build(): HTMLDialogElement {
                 `<label class="set-radio"><input type="radio" name="theme" value="${v}"><span><b>${title}</b>${hint ? `<small>${hint}</small>` : ''}</span></label>`,
             ).join('')}
           </fieldset>
+        </section>
+        <section class="set-sec" aria-labelledby="set-h-typing">
+          <h3 id="set-h-typing">Psaní scénáře</h3>
+          <label class="set-radio"><input type="checkbox" name="autoCapitalize" aria-describedby="set-typing-hint"><span><b>Automatická velká písmena</b><small>První písmeno věty v akci a dialogu.</small></span></label>
+          <label class="set-radio"><input type="checkbox" name="smartPunctuation" aria-describedby="set-typing-hint"><span><b>Typografické uvozovky a pomlčky</b><small>${SMART_PUNCT_HINT}</small></span></label>
+          <p id="set-typing-hint" class="muted small">Platí jen pro nově psaný text – napsaný ani vložený text se nemění. Náhradu vrátí Zpět (Ctrl+Z), zůstane napsaný znak.</p>
         </section>
         <section class="set-sec" aria-labelledby="set-h-versions">
           <h3 id="set-h-versions">Verze projektu</h3>
@@ -160,6 +169,10 @@ function build(): HTMLDialogElement {
   }
   const autoVersions = d.querySelector<HTMLInputElement>('input[name="autoVersions"]')!;
   autoVersions.addEventListener('change', () => stored(setSetting('autoVersions', autoVersions.checked ? 'on' : 'off')));
+  for (const k of ['autoCapitalize', 'smartPunctuation'] as const) {
+    const box = d.querySelector<HTMLInputElement>(`input[name="${k}"]`)!;
+    box.addEventListener('change', () => stored(setSetting(k, box.checked ? 'on' : 'off')));
+  }
   const driveVersions = d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!;
   driveVersions.addEventListener('change', () => stored(setSetting('driveVersions', driveVersions.checked ? 'on' : 'off')));
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="shotOrphans"]')) {
@@ -191,6 +204,7 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="theme"]')) r.checked = r.value === theme;
   d.querySelector<HTMLInputElement>('input[name="autoVersions"]')!.checked = getSetting('autoVersions') === 'on';
   d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!.checked = getSetting('driveVersions') === 'on';
+  for (const k of ['autoCapitalize', 'smartPunctuation'] as const) d.querySelector<HTMLInputElement>(`input[name="${k}"]`)!.checked = getSetting(k) === 'on';
   const sheet = getSetting('inspectorSheet');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="sheet"]')) r.checked = r.value === sheet;
   const orphans = projectSettings?.orphanMode() ?? 'keep';

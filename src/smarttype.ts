@@ -1,0 +1,98 @@
+/**
+ * Smart typing in the script (#299): the first letter of a sentence capitalised and straight quotes /
+ * `--` replaced with typographic ones while typing. Pure logic – the editor asks for the replacement of
+ * one typed character and records it as a step of its own (Zpět gives back the character as typed).
+ * Only new typing: existing text and pasted text are never changed.
+ */
+import type { ElementType } from './types';
+
+/** The script's language for the typography (quotes, dash). */
+export type ScriptLang = 'cs' | 'en';
+
+export interface SmartOptions {
+  capitalize: boolean;
+  punctuation: boolean;
+  lang: ScriptLang;
+}
+
+/** Replace `before.slice(from)` + the typed character with `text` (the caret goes after it). */
+export interface SmartEdit {
+  from: number;
+  text: string;
+}
+
+interface Marks {
+  open: string;
+  close: string;
+  sopen: string;
+  sclose: string;
+  dash: string;
+}
+
+/** Czech „ “ ‚ ‘ and the spaced en dash (ČSN 01 6910); English “ ” ‘ ’ and the em dash. */
+export const MARKS: Record<ScriptLang, Marks> = {
+  cs: { open: '\u201E', close: '\u201C', sopen: '\u201A', sclose: '\u2018', dash: '\u2013' },
+  en: { open: '\u201C', close: '\u201D', sopen: '\u2018', sclose: '\u2019', dash: '\u2014' },
+};
+const APOSTROPHE = '\u2019';
+
+/** Elements written as sentences (headings, characters and transitions are capitals anyway; parentheticals start small). */
+const SENTENCE_TYPES: ReadonlySet<ElementType> = new Set<ElementType>(['action', 'dialogue']);
+
+/** Words ending with a full stop that don't end a sentence (lower case, without the stop). */
+const ABBREVIATIONS = new Set([
+  // Czech
+  'např', 'tzv', 'atd', 'apod', 'tj', 'resp', 'popř', 'př', 'č', 'str', 'tel', 'ing', 'mgr', 'mudr', 'judr', 'phdr', 'doc', 'prof', 'sv', 'ul', 'nám', 'kap', 'odst', 'mj', 'cca', 'hod', 'pí', 'sl',
+  // English
+  'mr', 'mrs', 'ms', 'dr', 'st', 'jr', 'sr', 'vs', 'etc', 'e.g', 'i.e', 'approx', 'lt', 'sgt', 'capt', 'col', 'gen', 'rev', 'mt',
+]);
+
+const isLower = (ch: string) => ch !== ch.toUpperCase() && ch === ch.toLowerCase();
+
+/** The text before the caret is the start of a sentence (or of the element). */
+export function sentenceStart(before: string): boolean {
+  // Opening quotes / brackets right before the letter: „Ahoj / (Ano.
+  const rest = before.replace(/[„“‚‘"'(\[«‹]+$/u, '');
+  if (rest.trim() === '') return true;
+  if (!/\s$/u.test(rest)) return false;
+  const m = /([.!?…]+)[)\]»›”“’‘"']*\s+$/u.exec(rest);
+  if (!m) return false;
+  const stops = m[1];
+  // An ellipsis continues the sentence (Já… nevím. / I don't... know).
+  if (stops.includes('…') || stops.startsWith('..')) return false;
+  if (stops !== '.') return true;
+  const word = /([\p{L}\p{N}.]+)\.$/u.exec(rest.slice(0, m.index + 1))?.[1] ?? '';
+  if (/^\p{N}+$/u.test(word)) return false; // 1. května
+  if (/^\p{L}$/u.test(word)) return false; // J. Novák
+  return !ABBREVIATIONS.has(word.toLowerCase());
+}
+
+/** A quote typed after this character opens (start, space, bracket, dash or another opening quote). */
+function opens(prev: string | undefined, q: Marks): boolean {
+  return prev === undefined || /[\s(\[{\u2013\u2014\-/]/u.test(prev) || prev === q.open || prev === q.sopen;
+}
+
+/**
+ * What typing `ch` after `before` (the element's text up to the caret) should give instead; null = the
+ * character as typed. Only one rule applies to one character.
+ */
+export function smartType(before: string, ch: string, type: ElementType, o: SmartOptions): SmartEdit | null {
+  if ([...ch].length !== 1) return null;
+  const at = before.length;
+  if (o.capitalize && SENTENCE_TYPES.has(type) && isLower(ch) && sentenceStart(before)) {
+    const up = ch.toUpperCase();
+    return up === ch ? null : { from: at, text: up };
+  }
+  if (!o.punctuation) return null;
+  const q = MARKS[o.lang] ?? MARKS.cs;
+  const prev = at ? before[at - 1] : undefined;
+  if (ch === '"') return { from: at, text: opens(prev, q) ? q.open : q.close };
+  if (ch === "'") {
+    if (opens(prev, q)) return { from: at, text: q.sopen };
+    // Inside a single quote (Czech ‚…‘) it closes it; otherwise an apostrophe (don’t, rock’n’roll).
+    const unclosed = q.sclose !== APOSTROPHE && before.split(q.sopen).length > before.split(q.sclose).length;
+    return { from: at, text: unclosed ? q.sclose : APOSTROPHE };
+  }
+  if (ch === '-' && prev === '-' && before[at - 2] !== '-') return { from: at - 1, text: q.dash };
+  return null;
+}

@@ -62,6 +62,9 @@ const DEFS = {
   shotsMode: { key: 'aidraft.shots.mode', def: 'table', parse: oneOf<'table' | 'board'>('table', 'board'), write: (v: 'table' | 'board') => v } as Def<'table' | 'board'>,
   // „Zvýraznit postavy“ in the script (#278, D-147): a view preference of this device, never synchronised.
   charHighlight: { key: 'aidraft.script.charHighlight', def: 'off', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
+  // Smart typing in the script (#299): device preferences, on by default; only new typing.
+  autoCapitalize: { key: 'aidraft.script.autoCapitalize', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
+  smartPunctuation: { key: 'aidraft.script.smartPunctuation', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,

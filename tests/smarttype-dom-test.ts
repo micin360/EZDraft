@@ -1,0 +1,174 @@
+// Smart typing in the real ScriptEditor (#299): a replacement is a step of its own – Zpět gives back the
+// character as typed, Znovu the replacement; off / pasted / composed text is never changed; the
+// preferences are stored on the device and survive a restart.
+import { settle } from './dom-setup';
+import type { Block } from '../src/types';
+import type { SmartOptions } from '../src/smarttype';
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { ScriptEditor } = await import('../src/editor');
+const { smartTypingOptions, smartTypingMenu } = await import('../src/smarttypeprefs');
+const { getSetting, storageChanged } = await import('../src/settings');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+let opts: SmartOptions | null = { capitalize: true, punctuation: true, lang: 'cs' };
+let changes = 0;
+const root = document.createElement('div');
+root.contentEditable = 'true';
+document.body.append(root);
+const ed = new ScriptEditor(root, { change: () => changes++, caret: () => {}, smartTyping: () => opts });
+const B = (id: string, text: string, type: Block['type'] = 'action'): Block => ({ id, type, text });
+const el = (id: string) => root.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+const text = (id: string) => ed.getBlocks().find((b) => b.id === id)?.text;
+
+/** The caret at `offset` in the element's text. */
+function caret(id: string, offset: number) {
+  const first = el(id).firstChild;
+  const node = first && first.nodeType === 3 ? first : el(id);
+  const r = document.createRange();
+  r.setStart(node, offset);
+  r.collapse(true);
+  const sel = window.getSelection()!;
+  sel.removeAllRanges();
+  sel.addRange(r);
+}
+/** Types one character as a browser would: beforeinput, and the character itself unless the editor took it. */
+function key(ch: string, extra: Partial<InputEventInit> = {}) {
+  const e = new InputEvent('beforeinput', { inputType: 'insertText', data: ch, bubbles: true, cancelable: true, ...extra });
+  root.dispatchEvent(e);
+  if (e.defaultPrevented) return;
+  const sel = window.getSelection()!;
+  const node = sel.focusNode!;
+  const at = sel.focusOffset;
+  let tn: Node;
+  let end: number;
+  if (node.nodeType === 3) {
+    const t = node.nodeValue ?? '';
+    node.nodeValue = t.slice(0, at) + ch + t.slice(at);
+    tn = node;
+    end = at + ch.length;
+  } else {
+    tn = document.createTextNode(ch);
+    node.insertBefore(tn, node.childNodes[at] ?? null);
+    end = ch.length;
+  }
+  const r = document.createRange();
+  r.setStart(tn, end);
+  r.collapse(true);
+  sel.removeAllRanges();
+  sel.addRange(r);
+  root.dispatchEvent(new Event('input', { bubbles: true }));
+}
+const type = (s: string) => {
+  for (const ch of s) key(ch);
+};
+
+{
+  ed.load([B('a1', 'x'), B('d1', 'Ahoj', 'dialogue')]);
+  await settle();
+  // A fresh action: typed from its start.
+  ed.load([B('a1', ''), B('d1', 'Ahoj', 'dialogue')]);
+  await settle();
+  caret('a1', 0);
+  type('petr řekl "ano"');
+  eq('typed: a capital and Czech quotes', text('a1'), 'Petr řekl \u201Eano\u201C');
+  eq('the caret after the last replacement (typing goes on there)', (type(' -'), type('-'), text('a1')), 'Petr řekl \u201Eano\u201C \u2013');
+  ed.undo();
+  eq('Zpět: only the dash undone – the two hyphens as typed stay', text('a1'), 'Petr řekl \u201Eano\u201C --');
+  ed.redo();
+  eq('Znovu: the dash again', text('a1'), 'Petr řekl \u201Eano\u201C \u2013');
+  ed.undo();
+  ed.undo();
+  eq('Zpět again: the typing before it (the space and the first hyphen) – one step', text('a1'), 'Petr řekl \u201Eano\u201C');
+  ed.undo();
+  eq('Zpět: the closing quote back to the straight one', text('a1'), 'Petr řekl \u201Eano"');
+  ed.undo();
+  ed.undo();
+  ed.undo();
+  ed.undo();
+  eq('… and the capital back to the letter as typed', text('a1'), 'p');
+  ed.undo();
+  eq('… and the start', text('a1'), '');
+  eq('the other element untouched', text('d1'), 'Ahoj');
+}
+
+{
+  // Typing in the middle of existing text: only the text before the caret counts; the rest stays.
+  ed.load([B('a1', 'Ano. ne')]);
+  await settle();
+  caret('a1', 5);
+  key('t');
+  eq('in the middle: a capital at a sentence start, the text after it kept', text('a1'), 'Ano. Tne');
+  ed.undo();
+  eq('Zpět: the letter as typed', text('a1'), 'Ano. tne');
+}
+
+{
+  // Off: nothing replaced. The existing text is never changed by turning it on.
+  opts = null;
+  ed.load([B('a1', '"stará" -- věta')]);
+  await settle();
+  caret('a1', 15);
+  type(' a "b"');
+  eq('off: typed as is', text('a1'), '"stará" -- věta a "b"');
+  opts = { capitalize: true, punctuation: true, lang: 'cs' };
+  caret('a1', 21);
+  key('.');
+  eq('on again: the old text stays straight', text('a1'), '"stará" -- věta a "b".');
+  opts = { capitalize: false, punctuation: true, lang: 'en' };
+  key(' ');
+  key('"');
+  eq('English quotes, capitals off', (key('x'), key('"'), text('a1')), '"stará" -- věta a "b". \u201Cx\u201D');
+}
+
+{
+  // Composition (IME, dead keys) and replacements by the system (autocorrect) are left to the browser.
+  opts = { capitalize: true, punctuation: true, lang: 'cs' };
+  ed.load([B('a1', '')]);
+  await settle();
+  caret('a1', 0);
+  key('a', { isComposing: true });
+  key('"', { inputType: 'insertReplacementText' });
+  eq('composition and autocorrect: as typed', text('a1'), 'a"');
+}
+
+{
+  // Read-only (a viewer): beforeinput doesn't come – nothing to do here; the editor's history stays sane.
+  changes = 0;
+  ed.load([B('a1', '')]);
+  await settle();
+  caret('a1', 0);
+  key('a');
+  eq('a replacement is a change of the script (saved and sent like typing)', changes > 0, true);
+}
+
+// ---------------------------------------------------------------- the device preferences (#299)
+{
+  eq('both on by default', [getSetting('autoCapitalize'), getSetting('smartPunctuation')], ['on', 'on']);
+  eq('options: Czech, both on', smartTypingOptions('cs'), { capitalize: true, punctuation: true, lang: 'cs' });
+  const said: string[] = [];
+  const menu = smartTypingMenu((m) => said.push(m));
+  const capItem = menu.find((m) => /velká písmena/.test(m.label))!;
+  eq('the menu offers to turn it off', capItem.label, 'Vypnout automatická velká písmena');
+  capItem.action!();
+  eq('turned off: stored on the device', localStorage.getItem('aidraft.script.autoCapitalize'), 'off');
+  eq('… and said', /vypnuté/.test(said[0]), true);
+  // Restart: the cache forgotten, read from the storage again.
+  storageChanged(null);
+  eq('after a restart still off', getSetting('autoCapitalize'), 'off');
+  eq('options: only the punctuation', smartTypingOptions('en'), { capitalize: false, punctuation: true, lang: 'en' });
+  smartTypingMenu(() => {}).find((m) => /uvozovky/.test(m.label))!.action!();
+  eq('both off: no smart typing at all', smartTypingOptions('cs'), null);
+  eq('the menu offers to turn them on', smartTypingMenu(() => {}).map((m) => m.label.split(' ')[0]), ['Zapnout', 'Zapnout']);
+  localStorage.setItem('aidraft.script.autoCapitalize', 'nonsense');
+  storageChanged('aidraft.script.autoCapitalize');
+  eq('a damaged value = the default (on)', getSetting('autoCapitalize'), 'on');
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
