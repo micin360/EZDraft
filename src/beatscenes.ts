@@ -6,13 +6,14 @@
  * UNKNOWN (a file of an older app version): nothing is deleted on its behalf; it becomes known only
  * when the user gives a card a further scene. The script text is never changed here.
  */
-import type { Beat, BeatBoardData } from './types';
+import type { Beat, BeatBoardData, BibleEntity } from './types';
 import { hasOwn, safeKey, SCENE_LIST_MAX } from './types';
 import type { SceneInfo } from './scenes';
 import { cardTypeOf, sortBeats } from './story';
 import { chainOf, shownLinks } from './links';
 import { stripInvisible } from './shorttext';
 import { beatsWithTag, type TagHighlight } from './beattags';
+import { entityKeys, matchKey } from './bible';
 
 /** Every scene of a card: the main one first, then the further ones (no repeats). */
 export function scenesOfBeat(b: BeatBoardData, beat: Beat): string[] {
@@ -123,9 +124,28 @@ export function beatsWithCharacter(b: BeatBoardData, scenes: readonly SceneInfo[
 
 /**
  * What is highlighted on the Beat Board (#165 / #166): one at a time, kept only in the session. The tags of
- * cards (#257, D-143) add a Bible character or place, a story value and a line (main or further).
+ * cards (#257, D-143) add a Bible place, a story value and a line (main or further). A character is one
+ * choice (#296): `name` = who speaks in the script, `id` = the Bible character it is (by its name or an alias)
+ * – the cards with them in a scene OR in the tags are lit.
  */
-export type Highlight = { kind: 'character'; name: string } | { kind: 'chain'; id: string } | TagHighlight;
+export type Highlight = { kind: 'character'; name: string; id?: string } | { kind: 'chain'; id: string } | TagHighlight;
+
+/** The Bible character a name of the script is (its name or an alias, D-120 key), if any. */
+export function bibleCharacterOf(name: string, entities: readonly BibleEntity[]): BibleEntity | undefined {
+  const k = matchKey(name);
+  return k ? entities.find((e) => e.kind === 'character' && entityKeys(e).has(k)) : undefined;
+}
+
+/** The script's names of a highlighted character: its own and those of its Bible character (aliases). */
+export function namesOfCharacter(hl: { name: string; id?: string }, scenes: readonly SceneInfo[], entities: readonly BibleEntity[]): Set<string> {
+  const names = new Set(hl.name ? [hl.name] : []);
+  const e = hl.id ? entities.find((x) => x.id === hl.id && x.kind === 'character') : undefined;
+  if (e) {
+    const keys = entityKeys(e);
+    for (const s of scenes) for (const c of s.characters) if (keys.has(matchKey(c))) names.add(c);
+  }
+  return names;
+}
 
 /** The cards and links that stay undimmed. */
 export interface HighlightSet {
@@ -138,7 +158,7 @@ export interface HighlightSet {
  * A link stays lit when both its cards are lit (an open setup: its card, for a character), and every
  * link the chain walked.
  */
-export function highlightSet(b: BeatBoardData, scenes: readonly SceneInfo[], hl: Highlight | null): HighlightSet | null {
+export function highlightSet(b: BeatBoardData, scenes: readonly SceneInfo[], hl: Highlight | null, entities: readonly BibleEntity[] = []): HighlightSet | null {
   if (!hl) return null;
   let ids: Set<string>;
   const links = new Set<string>();
@@ -147,7 +167,12 @@ export function highlightSet(b: BeatBoardData, scenes: readonly SceneInfo[], hl:
     const c = chainOf(b, hl.id);
     ids = new Set([hl.id, ...c.before.map((x) => x.id), ...c.after.map((x) => x.id)]);
     for (const id of c.links) links.add(id);
-  } else if (hl.kind === 'character') ids = beatsWithCharacter(b, scenes, hl.name);
+  } else if (hl.kind === 'character') {
+    // In a scene (by any of its names) or in the tags (#296).
+    ids = new Set();
+    for (const n of namesOfCharacter(hl, scenes, entities)) for (const id of beatsWithCharacter(b, scenes, n)) ids.add(id);
+    if (hl.id) for (const id of beatsWithTag(b, { kind: 'entity', id: hl.id })) ids.add(id);
+  }
   else ids = beatsWithTag(b, hl);
   // An open setup stays lit with its card (everything but a chain, which lights the links it walked).
   for (const l of shownLinks(b)) if (ids.has(l.from) && (l.to === undefined ? hl.kind !== 'chain' : ids.has(l.to))) links.add(l.id);

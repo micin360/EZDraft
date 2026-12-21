@@ -83,7 +83,7 @@ el(Q.id).focus();
 await go('ArrowRight');
 eq('… → from a card: the card selected, the line’s head no longer', [focusedId(), sel()?.id, head().classList.contains('selected'), stops()], [R.id, R.id, false, [R.id]]);
 await go('ArrowLeft');
-eq('the tooltip names the keys too (for the mouse; screen readers hear the description)', el(Q.id).title.endsWith('Šipky: další kartička · Alt+šipky: posun · Enter: upravit · H / Shift+H: hodnota příběhu'), true);
+eq('the tooltip names the keys too (for the mouse; screen readers hear the description)', el(Q.id).title.endsWith('Šipky: další kartička · Alt+šipky: posun · Enter: upravit · H / Shift+H: hodnota příběhu · Ctrl+Enter (Shift+F10): menu'), true);
 eq('↓ the nearest card in time of the lane below', [await go('ArrowDown'), focusedId()], [true, S.id]);
 await go('ArrowDown');
 eq('↓ past a lane without cards: nothing (no lane with cards below)', focusedId(), S.id);
@@ -199,7 +199,7 @@ host.focus();
 await go('ArrowRight');
 eq('the board focused, a card selected: → goes from it to the next card', [focusedId(), sel()?.id], [Q.id, Q.id]);
 
-eq('the description says the keys (never the tooltip again)', el(Q.id).getAttribute('aria-description'), 'Šipky: další kartička, Alt+šipky: posun, H: hodnota příběhu');
+eq('the description says the keys (never the tooltip again)', el(Q.id).getAttribute('aria-description'), 'Šipky: další kartička, Alt+šipky: posun, H: hodnota příběhu, Ctrl+Enter: menu');
 // Delete on a lane's head with a card selected: nothing deleted (G4).
 const headEl = host.querySelector<HTMLElement>('.tl-lane-head[data-lane-head="lane1"]')!;
 headEl.focus();
@@ -255,8 +255,8 @@ await settle();
 el(Q.id).focus();
 eq('read-only: → goes to the next card', [await go('ArrowRight'), focusedId()], [true, R.id]);
 eq('read-only: Alt+← moves nothing, the browser’s Back prevented', [await go('ArrowLeft', { altKey: true }), beat(R.id).start], [true, 30]);
-eq('read-only: the description says only the arrows', el(R.id).getAttribute('aria-description'), 'Šipky: další kartička');
-eq('read-only: the tooltip names only the arrows', [el(R.id).title.endsWith('\nŠipky: další kartička'), el(R.id).title.includes('Alt+')], [true, false]);
+eq('read-only: the description says only the arrows and the menu', el(R.id).getAttribute('aria-description'), 'Šipky: další kartička, Ctrl+Enter: menu');
+eq('read-only: the tooltip names only the arrows and the menu', [el(R.id).title.endsWith('\nŠipky: další kartička · Ctrl+Enter: menu'), el(R.id).title.includes('Alt+')], [true, false]);
 board.setReadOnly(false);
 await settle();
 // A lane filter on the timeline: the arrows go only to the shown cards.
@@ -284,7 +284,7 @@ el(Q.id).focus();
   const list = cardQ.parentElement;
   await go('ArrowUp');
   eq('acts: ↑ the card above in the act, selected – without a redraw (the same elements, the marks moved)', [focusedId(), sel()?.id, el(S.id) === cardS, el(Q.id) === cardQ, cardS.parentElement === list, cardS.getAttribute('aria-selected'), cardQ.getAttribute('aria-selected'), stops()], [S.id, S.id, true, true, true, 'true', 'false', [S.id]]);
-  eq('acts: the tooltip names the keys too', cardS.title.endsWith('Šipky: další kartička · Alt+šipky: posun · Enter: upravit · H / Shift+H: hodnota příběhu'), true);
+  eq('acts: the tooltip names the keys too', cardS.title.endsWith('Šipky: další kartička · Alt+šipky: posun · Enter: upravit · H / Shift+H: hodnota příběhu · Ctrl+Enter (Shift+F10): menu'), true);
 }
 await go('ArrowDown');
 eq('acts: ↓ the card below', focusedId(), Q.id);

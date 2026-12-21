@@ -3,6 +3,7 @@ import * as Y from 'yjs';
 import {
   addMoreScene,
   beatsOfScene,
+  bibleCharacterOf,
   beatsWithCharacter,
   cardsForScenes,
   charactersOfBeat,
@@ -10,6 +11,7 @@ import {
   dimReason,
   highlightSet,
   moreScenes,
+  namesOfCharacter,
   removeMoreScene,
   sceneLabelOf,
   scenesOfBeat,
@@ -17,6 +19,8 @@ import {
   setMoreScenes,
 } from '../src/beatscenes';
 import { addLink } from '../src/links';
+import { setEntity } from '../src/beattags';
+import type { BibleEntity } from '../src/types';
 import { deleteBeats, newBeat, scriptTimeline, setCardTypes, totalLength } from '../src/story';
 import { BeatBoardData, cleanSceneList, emptyBoard, newProject, normalizeProject, Project, SCENE_LIST_MAX } from '../src/types';
 import type { SceneInfo } from '../src/scenes';
@@ -523,6 +527,29 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bscn').keys()].sort();
   ], ['', 'not-speaking', 'no-scene', 'not-in-chain', '']);
   beatOf(b, C).sceneId = 'deleted';
   eq('dim reason: a deleted scene = no existing scene', dimReason(b, scenes, { kind: 'character', name: 'JANA' }, jana, beatOf(b, C)), 'no-scene');
+}
+
+// ------------------------------------------------------------------ one character: scenes OR tags (#296)
+{
+  const { b, A, B, C } = board();
+  const who = (id: string, i: number, characters: string[]) => ({ ...scene(id, id, i), characters }) as SceneInfo;
+  // „Petr“ speaks as PETR in s1 and as PEŤA (an alias) in s2; JANA is no Bible character.
+  const scenes = [who('s1', 0, ['PETR']), who('s2', 1, ['PEŤA', 'JANA'])];
+  const ent = (id: string, name: string, kind: 'character' | 'location', aliases: string[] = []): BibleEntity => ({ id, kind, name, description: '', category: '', aliases, images: [], updatedAt: 0 });
+  const ents = [ent('ePetr', 'Petr', 'character', ['Peťa']), ent('eByt', 'Petr', 'location'), ent('eEva', 'Eva', 'character')];
+  beatOf(b, A).sceneId = 's1';
+  beatOf(b, B).sceneId = 's2';
+  setEntity(b, C, 'ePetr', true); // C: no scene, only the tag
+  eq('#296 a script name is its Bible character (name or alias, any case), never a place', [bibleCharacterOf('PETR', ents)?.id, bibleCharacterOf('PEŤA (V.O.)', ents)?.id, bibleCharacterOf('JANA', ents), bibleCharacterOf('', ents)], ['ePetr', 'ePetr', undefined, undefined]);
+  eq('#296 the names of a Bible character in the script', [...namesOfCharacter({ name: 'PETR', id: 'ePetr' }, scenes, ents)].sort(), ['PETR', 'PEŤA'].sort());
+  const petr = highlightSet(b, scenes, { kind: 'character', name: 'PETR', id: 'ePetr' }, ents)!;
+  eq('#296 a Bible character lights its scenes (every name) and its tags', [...petr.ids].sort(), [A, B, C].sort());
+  eq('#296 without the Bible: only the scenes of that name (as before)', [...highlightSet(b, scenes, { kind: 'character', name: 'PETR' })!.ids], [A]);
+  const onlyTag = highlightSet(b, scenes, { kind: 'character', name: '', id: 'eEva' }, ents)!;
+  eq('#296 a character only on tags (no card yet) lights nothing, dims with the scene reasons', [onlyTag.ids.size, dimReason(b, scenes, { kind: 'character', name: '', id: 'eEva' }, onlyTag, beatOf(b, A)), dimReason(b, scenes, { kind: 'character', name: '', id: 'eEva' }, onlyTag, beatOf(b, C))], [0, 'not-speaking', 'no-scene']);
+  setEntity(b, A, 'eEva', true);
+  eq('#296 … and its tagged card once tagged', [...highlightSet(b, scenes, { kind: 'character', name: '', id: 'eEva' }, ents)!.ids], [A]);
+  eq('#296 a Bible character deleted: its script name still lights', [...highlightSet(b, scenes, { kind: 'character', name: 'PETR', id: 'gone' }, ents)!.ids], [A]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

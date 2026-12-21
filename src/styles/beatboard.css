@@ -20,6 +20,10 @@
   gap: 4px;
   align-items: center;
 }
+/* A tool moved into „Další ▾“ (#291) – also a group / button with its own display. */
+.bb-toolbar [hidden] {
+  display: none !important;
+}
 .bb-toolbar .spacer {
   flex: 1;
 }
@@ -1010,6 +1014,19 @@
   flex: none;
   min-width: var(--chip-h);
   border-radius: var(--r-chip);
+}
+/* A medium window (1280 px is the app's default, #291): the selects give way first, so the tools fit in
+   one row with „Další ▾“. */
+@media (max-width: 1400px) {
+  #context-bar .ctx-slot .bb-lane-filter {
+    width: 150px;
+  }
+  #context-bar .ctx-slot .bb-char-filter {
+    width: 170px;
+  }
+  #context-bar .ctx-slot .bb-layer {
+    width: 160px;
+  }
 }
 @media (max-width: 900px) {
   #context-bar .ctx-slot .bb-char-filter {

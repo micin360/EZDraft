@@ -3700,6 +3700,17 @@ document.addEventListener('gesturestart', (e) => e.preventDefault());
     if (!raf) raf = requestAnimationFrame(update);
   };
   bar.addEventListener('scroll', later, { passive: true });
+  // Its scroll bar is hidden: a mouse wheel over the bar scrolls it sideways, so no tool is out of reach
+  // (#291). Never Ctrl + the wheel (zoom), nor a sideways wheel / touchpad (it scrolls on its own).
+  bar.addEventListener(
+    'wheel',
+    (e) => {
+      if (e.ctrlKey || e.metaKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY) || bar.scrollWidth <= bar.clientWidth) return;
+      e.preventDefault();
+      bar.scrollLeft += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? bar.clientWidth : 1);
+    },
+    { passive: false },
+  );
   window.addEventListener('resize', later);
   new MutationObserver(later).observe(bar, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'] });
   later();
