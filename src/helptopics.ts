@@ -1,0 +1,101 @@
+/**
+ * The help the command palette searches (#302) when no command matches: short topics written here, and
+ * „Klávesové zkratky“ built from the command registry (every registered shortcut, always current).
+ * Other modules add a topic in one line: `registerHelpTopic({ id, title, lines })`.
+ */
+import { displayKeys, type Command } from './commands';
+import type { HelpTopic } from './commandsearch';
+
+const TOPICS: HelpTopic[] = [
+  {
+    id: 'palette',
+    title: 'Paleta příkazů',
+    keywords: 'command palette hledat příkaz ctrl k',
+    lines: [
+      'Ctrl+K (na Macu ⌘K) nebo tlačítko s lupou v horní liště otevře paletu příkazů.',
+      'Pište část názvu příkazu – na diakritice ani velikosti písmen nezáleží („ulozit“ najde „Uložit“).',
+      'Šipky vybírají, Enter příkaz spustí, Esc paletu zavře a vrátí vás, kde jste byli.',
+      'Naposledy použité příkazy jsou nahoře; pamatuje si je jen toto zařízení.',
+      'Nabízí se jen příkazy, které jdou v daném pracovišti použít (v projektu jen pro čtení nic, co by ho měnilo).',
+      'Když žádný příkaz neodpovídá, Enter prohledá tuto nápovědu.',
+    ],
+  },
+  {
+    id: 'workspaces',
+    title: 'Pracoviště',
+    keywords: 'editor nástěnka beat board bible natáčení rozpočet export záběry rešerše přepnout',
+    lines: [
+      'Alt+1 až Alt+9 přepíná pracoviště: Editor, Nástěnka, Beat Board, Bible, Natáčení, Rozpočet, Export, Záběry, Rešerše.',
+      'Ctrl+E střídá Editor → Nástěnka → Beat Board.',
+      'Ctrl+\\ otevře nebo zavře panel scén.',
+    ],
+  },
+  {
+    id: 'writing',
+    title: 'Psaní scénáře',
+    keywords: 'typ prvku scéna akce postava dialog poznámka přechod tab enter',
+    lines: [
+      'Ctrl+1 až Ctrl+6 nastaví typ prvku na řádku s kurzorem (pořadí jako tlačítka v liště).',
+      'Tab / Shift+Tab mění typ prvku dokola; Enter začne nový prvek, Shift+Enter nový řádek v témže prvku.',
+      'Ctrl+Z vrátí poslední úpravu, Ctrl+Shift+Z nebo Ctrl+Y ji zopakuje.',
+      'Ctrl+= / Ctrl+− přiblíží nebo oddálí stránku.',
+    ],
+  },
+  {
+    id: 'notes',
+    title: 'Poznámky, citace a kontrola',
+    keywords: 'scriptnotes poznámka komentář citace zdroj kontrola chyby f8',
+    lines: [
+      'Ctrl+Shift+M přidá ScriptNote k označenému textu; tlačítko ScriptNotes otevře panel poznámek.',
+      'Ctrl+Shift+K vloží citaci zdroje z Rešerše k označenému textu.',
+      'F8 / Shift+F8 přejde na další / předchozí problém Kontroly scénáře.',
+      'Ctrl+Shift+H zapne nebo vypne zvýraznění postav.',
+    ],
+  },
+  {
+    id: 'saving',
+    title: 'Ukládání a projekty',
+    keywords: 'uložit otevřít nový projekt verze přejmenovat záloha',
+    lines: [
+      'Ctrl+S uloží projekt, Ctrl+Shift+S ho uloží jako nový soubor na disk.',
+      'Ctrl+O otevře projekt, Ctrl+N založí nový, F2 přejmenuje otevřený projekt.',
+      'Starší stavy projektu najdete v Soubor ▾ → Verze projektu…',
+      'Ctrl+P vytiskne nebo uloží do PDF to, co je na obrazovce (scénář, plán, rozpočet, záběry, rešerši, osnovu).',
+    ],
+  },
+  {
+    id: 'canvas',
+    title: 'Beat Board a plátno',
+    keywords: 'kartička plátno vazba časová osa lasso',
+    lines: [
+      'Ovládání plátna myší, dotykem, perem a klávesami popisuje tlačítko „?“ v liště plátna (na úzkém okně v nabídce Více ▾).',
+      'Ctrl+Z / Ctrl+Shift+Z vrací úpravy Beat Boardu v jeho vlastní historii.',
+    ],
+  },
+];
+
+const extra = new Map<string, HelpTopic>();
+
+/** Adds (or replaces, by id) a help topic. */
+export function registerHelpTopic(t: HelpTopic): void {
+  extra.set(t.id, t);
+}
+
+/** „Klávesové zkratky“: every command with a shortcut, by its group, as shown on this platform. */
+export function shortcutTopic(cmds: readonly Command[], mac: boolean): HelpTopic {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const c of cmds) {
+    if (!c.keys) continue;
+    const line = `${displayKeys(c.keys, mac)} – ${c.label.replace(/…$/u, '')}${c.group ? ` (${c.group})` : ''}`;
+    if (seen.has(line)) continue;
+    seen.add(line);
+    lines.push(line);
+  }
+  return { id: 'shortcuts', title: 'Klávesové zkratky', keywords: 'zkratky klávesy klávesnice shortcuts', lines };
+}
+
+/** All help topics: the shortcuts first, then the written ones, then those other modules added. */
+export function helpTopics(cmds: readonly Command[], mac: boolean): HelpTopic[] {
+  return [shortcutTopic(cmds, mac), ...TOPICS, ...extra.values()];
+}

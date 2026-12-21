@@ -1,0 +1,148 @@
+/* ------------------------------------------------------------------ command palette (#302) */
+dialog.palette {
+  width: min(620px, calc(100vw - 24px));
+  max-height: min(70dvh, 560px);
+  margin-top: 12dvh;
+  padding: 0;
+  display: none;
+  flex-direction: column;
+  overflow: hidden;
+}
+dialog.palette[open] {
+  display: flex;
+}
+.pal-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+.pal-mode {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--accent-weak);
+  color: var(--accent-text);
+  font-size: var(--fs-mini);
+}
+.pal-input {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--touch);
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--border-ctl);
+  border-radius: var(--r-2);
+  background: var(--bg-input);
+  color: var(--text-1);
+  font: inherit;
+  font-size: var(--fs-md);
+}
+.pal-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.pal-status {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-4) 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.pal-status[hidden] {
+  display: none;
+}
+.pal-list {
+  list-style: none;
+  margin: 0;
+  padding: var(--sp-2);
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+}
+.pal-list[hidden] {
+  display: none;
+}
+.pal-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  min-height: var(--ctl-h);
+  padding: 4px 10px;
+  border-radius: var(--r-1);
+  cursor: pointer;
+}
+.pal-row[aria-selected='true'] {
+  background: var(--bg-hover);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.pal-row-help .pal-label {
+  color: var(--accent-text);
+}
+.pal-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pal-meta {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: 50%;
+}
+.pal-group,
+.pal-recent {
+  color: var(--text-2);
+  font-size: var(--fs-mini);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pal-recent {
+  color: var(--accent-text);
+}
+.pal-keys {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-1);
+  background: var(--bg-panel);
+  color: var(--text-1);
+  font: inherit;
+  font-size: var(--fs-mini);
+  white-space: nowrap;
+}
+.pal-topic {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--sp-3) var(--sp-5) var(--sp-4);
+}
+.pal-topic[hidden] {
+  display: none;
+}
+.pal-topic h3 {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-lg);
+}
+.pal-topic ul {
+  margin: 0 0 var(--sp-3);
+  padding-left: 1.2em;
+  line-height: 1.5;
+}
+.pal-foot {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-4);
+  border-top: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: var(--fs-mini);
+}
+/* Touch: no keyboard hints; the rows are big enough to tap (D-089). */
+@media (pointer: coarse) {
+  .pal-row {
+    min-height: var(--touch);
+  }
+  .pal-foot {
+    display: none;
+  }
+}
