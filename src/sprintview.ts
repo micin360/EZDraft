@@ -1,0 +1,503 @@
+/**
+ * The „Psací sprint“ dialog and the sprint in the status bar (#300). The logic is in sprint.ts; this keeps
+ * the running sprint and the history on this device (localStorage – never in a project, never synced),
+ * ticks while a sprint runs, ends it by its time or words, and says the summary.
+ *
+ * Nothing here changes a project: there is no step of Zpět / Znovu to record. A sprint survives a restart
+ * (stored on every change; the time the app was closed is a pause), and another window of the app on this
+ * device follows the same sprint (`storage` events).
+ */
+import {
+  activeMs,
+  addRecord,
+  clock,
+  dateText,
+  dueEnd,
+  endText,
+  finish,
+  goalText,
+  historyCsv,
+  measure,
+  pagesText,
+  parseActive,
+  parseHistory,
+  parseLastGoal,
+  parseMinutes,
+  parseWords,
+  pause,
+  PRESETS,
+  remainingMs,
+  resume,
+  signed,
+  SPRINT_KEY,
+  startSprint,
+  statusText,
+  summaryText,
+  totals,
+  touch,
+  wake,
+  wordsWord,
+  MINUTES_MAX,
+  WORDS_MAX,
+  type ActiveSprint,
+  type Measure,
+  type SprintEnd,
+  type SprintGoal,
+  type SprintRecord,
+} from './sprint';
+import { getSetting, onSetting, setSetting } from './settings';
+
+export const ACTIVE_KEY = 'aidraft.sprint.active';
+export const HISTORY_KEY = 'aidraft.sprint.history';
+export const GOAL_KEY = 'aidraft.sprint.goal';
+/** Rows of the history shown in the dialog (the CSV has all). */
+const SHOWN = 30;
+/** How often the running sprint's „seen“ is stored (the gap after a restart is a pause). */
+const SEEN_EVERY_MS = 5000;
+
+export interface SprintHost {
+  /** Takes typing not yet tracked into the project – `update` is called with the numbers. */
+  flush(): void;
+  /** A short message (the status line of the app). */
+  say(msg: string, ms?: number): void;
+  /** Saves a text file (the CSV of the history). */
+  save(name: string, text: string): Promise<void>;
+  /** Asks before something is deleted; true = go on. */
+  confirm(title: string, message: string, ok: string): Promise<boolean>;
+  now?(): number;
+}
+
+const SESSION = Math.random().toString(36).slice(2, 10);
+const keys = new WeakMap<object, string>();
+let nextKey = 0;
+/** A key of a project object for `Measure.key`: another object (another project opened) = another key. */
+export function sprintKey(project: object): string {
+  let k = keys.get(project);
+  if (!k) keys.set(project, (k = `${SESSION}:${++nextKey}`));
+  return k;
+}
+
+function readKey(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function writeKey(key: string, value: string | null): boolean {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export class SprintView {
+  readonly dlg: HTMLDialogElement;
+  private active: ActiveSprint | null = null;
+  private history: SprintRecord[] = [];
+  /** The last sprint that ended here (shown in the status bar until the dialog is seen). */
+  private result: SprintRecord | null = null;
+  private timer = 0;
+  private seenStored = 0;
+  private ending = false;
+  private storeFailed = false;
+  private now: () => number;
+
+  constructor(
+    private host: SprintHost,
+    private chip: HTMLButtonElement,
+    private statusbar: HTMLElement | null = null,
+  ) {
+    this.now = host.now ?? (() => Date.now());
+    const d = document.createElement('dialog');
+    d.className = 'sprint-dialog';
+    d.setAttribute('aria-labelledby', 'sp-title');
+    // Static markup only – numbers and project names go in through textContent / value.
+    d.innerHTML = `
+      <form method="dialog" class="sp-form">
+        <h2 id="sp-title">Psací sprint</h2>
+        <p class="sp-now" role="status" aria-live="polite"></p>
+        <div class="sp-run">
+          <button type="button" class="btn primary" data-act="pause"></button>
+          <button type="button" class="btn" data-act="stop">Ukončit sprint</button>
+        </div>
+        <div class="sp-new">
+          <div class="sp-row" role="group" aria-label="Sprint na čas">
+            <span class="sp-k">Na čas</span>
+            ${PRESETS.map((m) => `<button type="button" class="btn" data-act="preset" data-min="${m}">${m} min</button>`).join('')}
+            <label class="sp-field">vlastní <input type="number" name="minutes" min="1" max="${MINUTES_MAX}" step="1" inputmode="numeric" aria-label="Vlastní délka sprintu v minutách" aria-describedby="sp-err"> min</label>
+            <button type="button" class="btn" data-act="time">Spustit</button>
+          </div>
+          <div class="sp-row" role="group" aria-label="Sprint na počet slov">
+            <span class="sp-k">Na počet slov</span>
+            <label class="sp-field"><input type="number" name="words" min="1" max="${WORDS_MAX}" step="1" inputmode="numeric" aria-label="Cíl sprintu – počet slov" aria-describedby="sp-err"> slov</label>
+            <button type="button" class="btn" data-act="words">Spustit</button>
+          </div>
+          <p id="sp-err" class="sp-err" role="alert" hidden></p>
+          <p class="muted small">Počítají se slova a strany přibylé ve scénáři od začátku sprintu (smazané se odečtou). Sprint a historie zůstávají jen v tomto zařízení, do projektu se neukládají.</p>
+        </div>
+        <label class="sp-pref"><input type="checkbox" name="liveWords"> Zobrazovat počet slov ve stavové liště</label>
+        <h3 class="sp-h">Historie sprintů</h3>
+        <p class="sp-totals"></p>
+        <div class="sp-table-wrap"><table class="sp-table">
+          <thead><tr><th scope="col">Začátek</th><th scope="col">Cíl</th><th scope="col">Čas psaní</th><th scope="col">Slova</th><th scope="col">Strany</th><th scope="col">Konec</th><th scope="col">Projekt</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+        <div class="dlg-actions">
+          <button type="button" class="btn" data-act="csv">Export historie (.csv)…</button>
+          <button type="button" class="btn" data-act="clear">Vymazat historii…</button>
+          <button class="btn primary" value="close">Zavřít</button>
+        </div>
+      </form>`;
+    this.dlg = d;
+    d.addEventListener('click', (e) => {
+      if (e.target === d) return d.close();
+      const b = (e.target as HTMLElement).closest<HTMLElement>('[data-act]');
+      const act = b?.dataset.act;
+      if (act === 'preset') this.start({ kind: 'time', minutes: Number(b!.dataset.min) });
+      else if (act === 'time') this.startTyped('time');
+      else if (act === 'words') this.startTyped('words');
+      else if (act === 'pause') this.togglePause();
+      else if (act === 'stop') this.stop();
+      else if (act === 'csv') void this.exportCsv();
+      else if (act === 'clear') void this.clearHistory();
+    });
+    for (const name of ['minutes', 'words'] as const) {
+      this.field(name).addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault(); // not the form's submit (it would close the dialog)
+        this.startTyped(name === 'minutes' ? 'time' : 'words');
+      });
+    }
+    this.pref.addEventListener('change', () => {
+      if (!setSetting('statusWords', this.pref.checked ? 'on' : 'off')) this.host.say('Volbu nešlo v zařízení uložit – platí do zavření aplikace.');
+    });
+    d.addEventListener('close', () => {
+      // The result was seen: the status bar shows „Sprint“ again.
+      if (this.result && !this.active) {
+        this.result = null;
+        this.paint();
+      }
+    });
+    document.body.append(d);
+
+    chip.addEventListener('click', () => this.open());
+    onSetting('statusWords', () => this.applyPref());
+    this.applyPref();
+    window.addEventListener('storage', (e) => {
+      if (e.key === null || e.key === ACTIVE_KEY || e.key === HISTORY_KEY) this.reload();
+    });
+    // Stored when the app is closed / hidden: a restart pauses the sprint from here, never later.
+    window.addEventListener('pagehide', () => this.storeSeen(true));
+    document.addEventListener('visibilitychange', () => this.storeSeen(true));
+  }
+
+  /** At the start of the app: the sprint and the history of this device; a sprint left running is paused. */
+  init() {
+    this.history = parseHistory(readKey(HISTORY_KEY));
+    const a = parseActive(readKey(ACTIVE_KEY));
+    if (a) {
+      const w = wake(a, this.now());
+      this.active = w.sprint;
+      this.store();
+      // Its time ran out (or its words were reached) before the app was closed: it ends now.
+      if (dueEnd(w.sprint, this.now())) {
+        this.end(w.sprint.goal.kind === 'time' ? 'time' : 'words');
+        this.schedule();
+        return;
+      }
+      if (w.slept) this.host.say(`Psací sprint je pozastavený od zavření aplikace (${statusText(w.sprint, this.now())}). Pokračovat: ${SPRINT_KEY} nebo klik na sprint ve stavové liště.`, 8000);
+    }
+    this.paint();
+    this.schedule();
+  }
+
+  get running(): ActiveSprint | null {
+    return this.active;
+  }
+  get records(): readonly SprintRecord[] {
+    return this.history;
+  }
+
+  open() {
+    this.err('');
+    const last = parseLastGoal(readKey(GOAL_KEY));
+    const minutes = this.field('minutes');
+    const words = this.field('words');
+    if (!minutes.value) minutes.value = String(last.kind === 'time' ? last.minutes : 25);
+    if (!words.value) words.value = String(last.kind === 'words' ? last.words : 500);
+    if (!this.dlg.open) this.dlg.showModal();
+    this.render();
+    const focus = this.active
+      ? this.q('pause')
+      : (this.dlg.querySelector<HTMLButtonElement>(`[data-act="preset"][data-min="${last.kind === 'time' ? last.minutes : ''}"]`) ?? (last.kind === 'words' ? words : this.dlg.querySelector<HTMLButtonElement>('[data-act="preset"]')!));
+    focus.focus();
+  }
+
+  /** The numbers of the open project (from the app's refresh): counted into the running sprint. */
+  update(m: Measure) {
+    if (!this.active || this.ending) return;
+    const next = measure(this.active, m);
+    if (next === this.active) return;
+    this.active = next;
+    this.store();
+    if (this.active.pausedAt === null && dueEnd(this.active, this.now()) === 'words') this.end('words');
+    else this.paint();
+  }
+
+  start(goal: SprintGoal) {
+    if (this.active) return this.host.say('Sprint už běží – nejdřív ho ukončete.');
+    this.err('');
+    // The base is the script as it is now (typing not yet tracked is counted before the start).
+    let at: Measure | null = null;
+    this.measuring = (m) => (at = m);
+    try {
+      this.host.flush();
+    } finally {
+      this.measuring = null;
+    }
+    const now = this.now();
+    this.active = startSprint(goal, now, at, `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+    this.result = null;
+    writeKey(GOAL_KEY, JSON.stringify(goal));
+    this.store();
+    this.seenStored = now;
+    this.host.say(`Sprint začal: ${goalText(goal)}. Pozastavit nebo ukončit: ${SPRINT_KEY} nebo klik na sprint ve stavové liště.`, 5000);
+    this.schedule();
+    this.render();
+    if (this.dlg.open) this.dlg.close();
+  }
+
+  /** Set by `start` while it flushes: the numbers to start from. */
+  private measuring: ((m: Measure) => void) | null = null;
+  /** The app's refresh: always called with the numbers (also when no sprint runs – `start` needs them). */
+  report(m: Measure) {
+    if (this.measuring) return this.measuring(m);
+    this.update(m);
+  }
+
+  togglePause() {
+    if (!this.active) return;
+    const now = this.now();
+    this.active = this.active.pausedAt === null ? pause(this.active, now) : resume(this.active, now);
+    this.store();
+    if (this.active.pausedAt === null && dueEnd(this.active, now)) return this.end(this.active.goal.kind === 'time' ? 'time' : 'words');
+    this.schedule();
+    this.render();
+    this.host.say(this.active.pausedAt === null ? 'Sprint pokračuje.' : 'Sprint je pozastavený.', 2500);
+  }
+
+  /** „Ukončit sprint“: the summary in the dialog and the history. */
+  stop() {
+    if (!this.active) return;
+    this.end('stopped');
+    if (!this.dlg.open) this.open();
+  }
+
+  private end(reason: SprintEnd) {
+    if (!this.active || this.ending) return;
+    // The last typing counts (it may reach a goal of words and end the sprint itself).
+    this.host.flush();
+    if (!this.active) return;
+    this.ending = true;
+    try {
+      // Another window of the app may have ended (or replaced) this sprint meanwhile: taken from it.
+      const stored = parseActive(readKey(ACTIVE_KEY));
+      if (stored && stored.id !== this.active.id) {
+        this.active = stored;
+        return;
+      }
+      const r = finish(this.active, this.now(), reason === 'stopped' ? reason : dueEnd(this.active, this.now()) ?? reason);
+      this.history = addRecord(parseHistory(readKey(HISTORY_KEY)), r);
+      const ok = writeKey(HISTORY_KEY, JSON.stringify(this.history));
+      this.active = null;
+      writeKey(ACTIVE_KEY, null);
+      this.result = r;
+      this.host.say(
+        `Sprint skončil (${endText(r.end)}): ${signed(r.words)} ${wordsWord(r.words)}, ${pagesText(r.eighths)} za ${clock(r.activeMs)}.${ok ? '' : ' Historii nešlo v zařízení uložit (plné úložiště?).'} Historie: ${SPRINT_KEY}.`,
+        10000,
+      );
+    } finally {
+      this.ending = false;
+      this.schedule();
+      this.render();
+    }
+  }
+
+  /** Called every second while a sprint runs. Exported for tests through `tick()`. */
+  tick() {
+    if (!this.active) return;
+    const now = this.now();
+    if (this.active.pausedAt === null && dueEnd(this.active, now) === 'time') return this.end('time');
+    this.active = touch(this.active, now);
+    this.storeSeen(false);
+    this.paint();
+    if (this.dlg.open) this.renderNow();
+  }
+
+  private storeSeen(force: boolean) {
+    if (!this.active || this.active.pausedAt !== null) return;
+    const now = this.now();
+    if (!force && now - this.seenStored < SEEN_EVERY_MS) return;
+    this.active = touch(this.active, now);
+    this.store();
+  }
+
+  private store() {
+    if (!this.active) return;
+    this.seenStored = this.active.seen;
+    const ok = writeKey(ACTIVE_KEY, JSON.stringify(this.active));
+    if (!ok && !this.storeFailed) this.host.say('Sprint nejde v zařízení uložit (plné nebo vypnuté úložiště) – po zavření aplikace se ztratí.', 8000);
+    this.storeFailed = !ok;
+  }
+
+  /** Another window changed the sprint or the history. */
+  private reload() {
+    if (this.ending) return;
+    this.history = parseHistory(readKey(HISTORY_KEY));
+    const a = parseActive(readKey(ACTIVE_KEY));
+    // The same sprint keeps this window's base (its project); another one is taken as it is.
+    this.active = a && this.active && a.id === this.active.id ? { ...a, base: this.active.base } : a;
+    this.schedule();
+    this.render();
+  }
+
+  private schedule() {
+    const run = !!this.active && this.active.pausedAt === null;
+    if (run && !this.timer) this.timer = window.setInterval(() => this.tick(), 1000);
+    if (!run && this.timer) {
+      window.clearInterval(this.timer);
+      this.timer = 0;
+    }
+  }
+
+  private startTyped(kind: 'time' | 'words') {
+    const input = this.field(kind === 'time' ? 'minutes' : 'words');
+    const n = kind === 'time' ? parseMinutes(input.value) : parseWords(input.value);
+    if (n === null) {
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+      return this.err(kind === 'time' ? `Zadejte celý počet minut od 1 do ${MINUTES_MAX}.` : `Zadejte celý počet slov od 1 do ${WORDS_MAX.toLocaleString('cs-CZ')}.`);
+    }
+    this.start(kind === 'time' ? { kind: 'time', minutes: n } : { kind: 'words', words: n });
+  }
+
+  private async exportCsv() {
+    if (!this.history.length) return this.host.say('Historie sprintů je prázdná.');
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    await this.host.save(`sprinty-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}.csv`, historyCsv(this.history));
+  }
+
+  private async clearHistory() {
+    if (!this.history.length) return this.host.say('Historie sprintů je prázdná.');
+    const n = this.history.length;
+    const ok = await this.host.confirm('Vymazat historii sprintů?', `Smaže se ${n} ${n === 1 ? 'záznam' : n <= 4 ? 'záznamy' : 'záznamů'} sprintů v tomto zařízení. Projekty ani scénář se nemění. Vymazání nejde vrátit – pro jistotu můžete historii nejdřív exportovat do .csv.`, 'Vymazat');
+    if (!ok) return;
+    this.history = [];
+    writeKey(HISTORY_KEY, null);
+    this.render();
+    this.host.say('Historie sprintů je vymazaná.');
+  }
+
+  // ---------------------------------------------------------------- drawing
+
+  private applyPref() {
+    const on = getSetting('statusWords') === 'on';
+    this.statusbar?.classList.toggle('st-words-off', !on);
+    this.pref.checked = on;
+  }
+
+  /** The status bar's sprint. */
+  private paint() {
+    const c = this.chip;
+    const label = c.querySelector<HTMLElement>('.st-sprint-text') ?? c;
+    const a = this.active;
+    const now = this.now();
+    c.classList.toggle('on', !!a && a.pausedAt === null);
+    c.classList.toggle('paused', !!a && a.pausedAt !== null);
+    c.classList.toggle('done', !a && !!this.result);
+    let text: string;
+    let title: string;
+    if (a) {
+      text = statusText(a, now);
+      const rem = remainingMs(a, now);
+      title = `Psací sprint (${goalText(a.goal)}) ${a.pausedAt !== null ? 'pozastavený' : 'běží'}: ${rem !== null ? `zbývá ${clock(rem)}` : `${clock(activeMs(a, now))}`}, ${signed(a.words)} ${wordsWord(a.words)}, ${pagesText(a.eighths)} – pozastavit nebo ukončit (${SPRINT_KEY})`;
+    } else if (this.result) {
+      text = `✓ ${signed(this.result.words)} ${wordsWord(this.result.words)}`;
+      title = `Poslední sprint: ${summaryText(this.result)} – historie sprintů (${SPRINT_KEY})`;
+    } else {
+      text = 'Sprint';
+      title = `Psací sprint – časovač 15 / 25 / 45 min nebo cíl slov (${SPRINT_KEY})`;
+    }
+    if (label.textContent !== text) label.textContent = text;
+    c.title = title;
+    c.setAttribute('aria-label', title);
+  }
+
+  private renderNow() {
+    const a = this.active;
+    const now = this.now();
+    const el = this.dlg.querySelector<HTMLElement>('.sp-now')!;
+    let t: string;
+    if (a) {
+      const rem = remainingMs(a, now);
+      const time = rem !== null ? `zbývá ${clock(rem)} z ${a.goal.kind === 'time' ? a.goal.minutes : 0} min` : `${clock(activeMs(a, now))} psaní`;
+      const goal = a.goal.kind === 'words' ? ` z ${a.goal.words.toLocaleString('cs-CZ')}` : '';
+      t = `${a.pausedAt !== null ? 'Pozastaveno' : 'Běží'}: ${time} · ${signed(a.words)}${goal} ${wordsWord(a.words)} · ${pagesText(a.eighths)}`;
+    } else if (this.result) t = `Sprint skončil – ${summaryText(this.result)}.`;
+    else t = 'Zvolte délku sprintu nebo cíl slov. Během sprintu se počítají napsaná slova a přidané strany.';
+    if (el.textContent !== t) el.textContent = t;
+  }
+
+  /** The dialog as the sprint and the history are now. */
+  render() {
+    this.paint();
+    if (!this.dlg.open) return;
+    const a = this.active;
+    this.renderNow();
+    this.dlg.querySelector<HTMLElement>('.sp-run')!.hidden = !a;
+    this.dlg.querySelector<HTMLElement>('.sp-new')!.hidden = !!a;
+    const p = this.q('pause');
+    p.textContent = a?.pausedAt !== null ? 'Pokračovat' : 'Pozastavit';
+    p.title = `${p.textContent} (${SPRINT_KEY} otevře tento dialog)`;
+    const t = totals(this.history);
+    this.dlg.querySelector<HTMLElement>('.sp-totals')!.textContent = t.sprints
+      ? `${t.sprints} ${t.sprints === 1 ? 'sprint' : t.sprints <= 4 ? 'sprinty' : 'sprintů'} · ${signed(t.words)} ${wordsWord(t.words)} · ${clock(t.activeMs)} psaní${t.perHour ? ` · ${t.perHour.toLocaleString('cs-CZ')} slov za hodinu` : ''}${t.sprints > SHOWN ? ` · zobrazeno posledních ${SHOWN}` : ''}`
+      : 'Zatím žádné sprinty v tomto zařízení.';
+    const body = this.dlg.querySelector('tbody')!;
+    body.replaceChildren(
+      ...this.history.slice(0, SHOWN).map((r) => {
+        const tr = document.createElement('tr');
+        for (const v of [dateText(r.started), goalText(r.goal), clock(r.activeMs), `${signed(r.words)}`, pagesText(r.eighths), endText(r.end), r.title]) {
+          const td = document.createElement('td');
+          td.textContent = v;
+          tr.append(td);
+        }
+        return tr;
+      }),
+    );
+    this.q('csv').disabled = !this.history.length;
+    this.q('clear').disabled = !this.history.length;
+  }
+
+  private err(msg: string) {
+    const e = this.dlg.querySelector<HTMLElement>('.sp-err')!;
+    e.textContent = msg;
+    e.hidden = !msg;
+    if (!msg) for (const n of ['minutes', 'words'] as const) this.field(n).removeAttribute('aria-invalid');
+  }
+
+  private field(name: 'minutes' | 'words') {
+    return this.dlg.querySelector<HTMLInputElement>(`input[name="${name}"]`)!;
+  }
+  private get pref() {
+    return this.dlg.querySelector<HTMLInputElement>('input[name="liveWords"]')!;
+  }
+  private q(act: string) {
+    return this.dlg.querySelector<HTMLButtonElement>(`[data-act="${act}"]`)!;
+  }
+}

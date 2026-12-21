@@ -7,6 +7,8 @@ import { applyColorStep, colorMap, type ColorStep } from './scriptcolors';
 import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
 import { applyLayoutStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, type LayoutStep } from './pagelayout';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
+import { SprintView, sprintKey } from './sprintview';
+import { pagesInEighths, SPRINT_KEY } from './sprint';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, zoomKeyStep, type Layout, type View } from './workspaces';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
@@ -725,6 +727,24 @@ const pageTarget = new PageTargetView({
   flush: () => refresh(),
 });
 $('#st-pages-btn').addEventListener('click', () => pageTarget.open());
+
+// Writing sprints (#300): kept on this device only (sprintview.ts / sprint.ts); refresh() reports the numbers.
+const sprintView = new SprintView(
+  {
+    flush: () => refresh(),
+    say: (t) => showNotice(t, 0),
+    save: async (name, text) => {
+      try {
+        await saveTextFile(name, text, { name: 'CSV (Excel)', extensions: ['csv'] });
+      } catch (e) {
+        void notify(`Export se nezdařil.\n${e instanceof Error ? e.message : String(e)}`);
+      }
+    },
+    confirm: async (title, message, ok) => (await chooseAction(title, message, [{ value: 'ok', label: ok }])) === 'ok',
+  },
+  $<HTMLButtonElement>('#st-sprint'),
+  $('#statusbar'),
+);
 
 /** The commands of the pages (File › Stránky). */
 function pagesMenu(): MenuItem[] {
@@ -2108,6 +2128,7 @@ function refresh() {
   pBtn.setAttribute('aria-label', `Stran: ${statusTargetLabel(pag.pageCount, target)}`);
   pageTarget.refresh();
   $('#st-words').textContent = words.toLocaleString('cs-CZ');
+  sprintView.report({ key: sprintKey(state.project), title: state.project.meta.title || projectName(), words, eighths: pagesInEighths(pag) });
   $('#st-scenes').textContent = String(state.scenes.length);
   $('#st-time').textContent = formatRuntime(state.minutes);
   scriptNotes.refresh();
@@ -2865,6 +2886,7 @@ function fileMenu(): MenuItem[] {
     },
     // Colours of headings and characters (#278, D-147) with the key of „Zvýraznit postavy“.
     { label: 'Barvy scénáře', submenu: colorsMenu() },
+    { label: 'Psací sprint…', hint: SPRINT_KEY, action: () => sprintView.open() },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
     ...cloud.shareMenuItems(),
@@ -3859,6 +3881,14 @@ window.addEventListener('keydown', (e) => {
     if (!c.hubOpen && (!c.modalOpen || own) && scriptOnScreen(layoutOf(state.view, state.split))) toggleCharHighlight();
     return;
   }
+  if (e.shiftKey && letter === 'g') {
+    // Ctrl/⌘+Shift+G – „Psací sprint“ (#300): start, pause, stop and the history; not under another dialog,
+    // a menu or the hub.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen) sprintView.open();
+    return;
+  }
   if (e.shiftKey && letter === 'k') {
     // Ctrl/⌘+Shift+K – a citation for the selected script text (#284, D-149); not under a dialog, menu or the hub.
     e.preventDefault();
@@ -3995,6 +4025,8 @@ void startCopyLog();
 }
 showView('editor');
 updateTypeIndicator('scene');
+// A sprint left running on this device: paused since the app was closed (or ended, its time over).
+sprintView.init();
 void (async () => {
   // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
   const { r: restored, note, kept, stay } = await opener.restoreLast(() => cloud.startAccount());
