@@ -1,5 +1,5 @@
 // Smart typing in the real ScriptEditor (#299): a replacement is a step of its own – Zpět gives back the
-// character as typed, Znovu the replacement; off / pasted / composed text is never changed; the
+// character as typed, Znovu the replacement; off / pasted / composed / read-only text is never changed; the
 // preferences are stored on the device and survive a restart.
 import { settle } from './dom-setup';
 import type { Block } from '../src/types';
@@ -138,13 +138,59 @@ const type = (s: string) => {
 }
 
 {
-  // Read-only (a viewer): beforeinput doesn't come – nothing to do here; the editor's history stays sane.
   changes = 0;
   ed.load([B('a1', '')]);
   await settle();
   caret('a1', 0);
   key('a');
   eq('a replacement is a change of the script (saved and sent like typing)', changes > 0, true);
+  // Read-only (a viewer): never replaced, even if a beforeinput came.
+  ed.setReadOnly(true);
+  const e = new InputEvent('beforeinput', { inputType: 'insertText', data: '"', bubbles: true, cancelable: true });
+  root.dispatchEvent(e);
+  eq('read-only: the editor leaves the character alone', [e.defaultPrevented, text('a1')], [false, 'A']);
+  ed.setReadOnly(false);
+}
+
+{
+  // Typing over a selection inside one element: left to the browser (as typed).
+  ed.load([B('a1', 'Řekl slovo.')]);
+  await settle();
+  const node = el('a1').firstChild!;
+  const r = document.createRange();
+  r.setStart(node, 5);
+  r.setEnd(node, 10);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(r);
+  const e = new InputEvent('beforeinput', { inputType: 'insertText', data: '"', bubbles: true, cancelable: true });
+  root.dispatchEvent(e);
+  eq('over a selection: not replaced by the editor', e.defaultPrevented, false);
+
+  // Pasted text is never changed (multi-element paste goes through Fountain, a line through insertText).
+  ed.load([B('a1', '')]);
+  await settle();
+  caret('a1', 0);
+  const dt = new DataTransfer();
+  dt.setData('text/plain', 'ahoj "světe" -- ne. a');
+  root.dispatchEvent(Object.assign(new Event('paste', { bubbles: true, cancelable: true }), { clipboardData: dt }));
+  eq('pasted: as it was', text('a1'), 'ahoj "světe" -- ne. a');
+}
+
+{
+  // A collaborator's change elsewhere meanwhile: Zpět gives back my character as typed, theirs stays.
+  ed.load([B('a1', 'Ano.'), B('a2', 'Jiný.')]);
+  await settle();
+  caret('a1', 4);
+  key(' ');
+  key('n');
+  eq('capitalised', text('a1'), 'Ano. N');
+  ed.applyExternal(ed.getBlocks().map((b) => (b.id === 'a2' ? { ...b, text: 'Jejich.' } : { ...b })), true);
+  ed.undo();
+  eq('Zpět after their change: my letter as typed, their text kept', [text('a1'), text('a2')], ['Ano. n', 'Jejich.']);
+  const sel = window.getSelection()!;
+  eq('the caret after the typed letter', [sel.focusNode?.parentElement?.dataset.id ?? (sel.focusNode as HTMLElement)?.dataset?.id, sel.focusOffset], ['a1', 6]);
+  ed.redo();
+  eq('Znovu: the capital again, theirs kept', [text('a1'), text('a2')], ['Ano. N', 'Jejich.']);
 }
 
 // ---------------------------------------------------------------- the device preferences (#299)

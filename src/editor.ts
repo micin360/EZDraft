@@ -1083,7 +1083,7 @@ export class ScriptEditor {
    * own – Zpět gives back the character as typed, Znovu the replacement again. False = not replaced.
    */
   private smartInsert(e: InputEvent): boolean {
-    if (e.inputType !== 'insertText' || !e.data || e.isComposing) return false;
+    if (e.inputType !== 'insertText' || !e.data || e.isComposing || this.root.contentEditable === 'false') return false;
     const o = this.ev.smartTyping?.();
     const c = o ? this.getCaret() : null;
     if (!o || !c) return false;

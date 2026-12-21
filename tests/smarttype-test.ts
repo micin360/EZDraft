@@ -34,6 +34,10 @@ eq('not after a full stop without a space (2.5, www.cz)', typed('a 2.5 a www.cz'
 eq('not after an ellipsis', [typed('já... nevím'), typed('já… nevím')], ['Já... nevím', 'Já… nevím']);
 eq('not after an abbreviation', [typed('např. pes'), typed('mr. smith'), typed('dr. no')], ['Např. pes', 'Mr. smith', 'Dr. no']);
 eq('not after an initial or an ordinal', [typed('j. novák'), typed('1. května')], ['J. novák', '1. května']);
+eq('not after a Roman ordinal', [typed('za karla IV. se'), typed('XX. století')], ['Za karla IV. se', 'XX. století']);
+eq('not after more abbreviations', [typed('vč. daně'), typed('tzn. ne'), typed('firma s.r.o. a'), typed('at 5 p.m. she', EN)], ['Vč. daně', 'Tzn. ne', 'Firma s.r.o. a', 'At 5 p.m. she']);
+eq('not after a quoted question / exclamation', [typed('"jdeš?" zeptal se'), typed('"stop!" she said', EN)], ['\u201EJde\u0161?\u201C zeptal se', '\u201CStop!\u201D she said']);
+eq('after a quoted full stop yes, after ?! without a quote yes', [typed('"ano." pak'), typed('proč?! no')], ['\u201EAno.\u201C Pak', 'Proč?! No']);
 eq('not in headings, characters, transitions, parentheticals', (['scene', 'character', 'transition', 'parenthetical'] as ElementType[]).map((t) => typed('a', ALL, t)), ['a', 'a', 'a', 'a']);
 eq('a capital typed stays', smartType('', 'A', 'action', ALL), null);
 eq('a soft line break alone is not a sentence end', typed('a\nb'), 'A\nb');
@@ -51,7 +55,10 @@ eq('-- -> en dash in Czech', typed('Petr -- Jana'), 'Petr \u2013 Jana');
 eq('one replacement only, --- stays a dash and a hyphen', typed('a---b'), 'A\u2013-b');
 eq('a single hyphen stays', typed('černo-bílý'), 'Černo-bílý');
 eq('the dash replaces both hyphens (from = the first)', smartType('a -', '-', 'action', ALL), { from: 2, text: '\u2013' });
-eq('in headings and characters too', [typed('INT. BYT -- DEN', ALL, 'scene'), typed('PETR "PÉŤA"', ALL, 'character')], ['INT. BYT \u2013 DEN', `PETR ${cs.open}PÉŤA${cs.close}`]);
+eq('the dash in headings too', typed('INT. BYT -- DEN', ALL, 'scene'), 'INT. BYT \u2013 DEN');
+eq('names keep straight quotes (a heading, a character): they match the names typed before', [typed('EXT. BAR "U KOCOURA"', ALL, 'scene'), typed("O'BRIEN", ALL, 'character')], ['EXT. BAR "U KOCOURA"', "O'BRIEN"]);
+eq('a transition and a parenthetical get them', [typed('"STŘIH"', ALL, 'transition'), typed("(o'neill)", EN, 'parenthetical')], [`${cs.open}STŘIH${cs.close}`, '(o\u2019neill)']);
+eq('a hyphen after an old -- (typed before) stays', smartType('a --', '-', 'action', ALL), null);
 eq('off: straight quotes stay', typed('"a" -- b', { ...ALL, punctuation: false }), '"A" -- b');
 
 // ---------------------------------------------------------------- English

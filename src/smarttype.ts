@@ -38,13 +38,18 @@ const APOSTROPHE = '\u2019';
 
 /** Elements written as sentences (headings, characters and transitions are capitals anyway; parentheticals start small). */
 const SENTENCE_TYPES: ReadonlySet<ElementType> = new Set<ElementType>(['action', 'dialogue']);
+/**
+ * Elements whose text is a name (a character, a location in a heading): quotes and apostrophes stay as
+ * typed, so a name typed now matches the same name typed before (O'BRIEN, "U KOCOURA"). The dash applies.
+ */
+const NAME_TYPES: ReadonlySet<ElementType> = new Set<ElementType>(['character', 'scene']);
 
 /** Words ending with a full stop that don't end a sentence (lower case, without the stop). */
 const ABBREVIATIONS = new Set([
   // Czech
-  'např', 'tzv', 'atd', 'apod', 'tj', 'resp', 'popř', 'př', 'č', 'str', 'tel', 'ing', 'mgr', 'mudr', 'judr', 'phdr', 'doc', 'prof', 'sv', 'ul', 'nám', 'kap', 'odst', 'mj', 'cca', 'hod', 'pí', 'sl',
+  'např', 'tzv', 'tzn', 'atd', 'apod', 'tj', 'resp', 'popř', 'příp', 'př', 'vč', 'zejm', 'č', 'str', 'obr', 'stol', 'tel', 'mil', 'tis', 'ing', 'mgr', 'bc', 'mudr', 'judr', 'phdr', 'doc', 'prof', 'sv', 'ul', 'nám', 'kap', 'odst', 'mj', 'cca', 'hod', 'pí', 'sl', 'a.s', 's.r.o',
   // English
-  'mr', 'mrs', 'ms', 'dr', 'st', 'jr', 'sr', 'vs', 'etc', 'e.g', 'i.e', 'approx', 'lt', 'sgt', 'capt', 'col', 'gen', 'rev', 'mt',
+  'mr', 'mrs', 'ms', 'dr', 'st', 'jr', 'sr', 'vs', 'etc', 'e.g', 'i.e', 'a.m', 'p.m', 'cf', 'incl', 'approx', 'lt', 'sgt', 'capt', 'col', 'gen', 'rev', 'mt',
 ]);
 
 const isLower = (ch: string) => ch !== ch.toUpperCase() && ch === ch.toLowerCase();
@@ -60,9 +65,11 @@ export function sentenceStart(before: string): boolean {
   const stops = m[1];
   // An ellipsis continues the sentence (Já… nevím. / I don't... know).
   if (stops.includes('…') || stops.startsWith('..')) return false;
-  if (stops !== '.') return true;
+  // A quoted question or exclamation goes on („Jdeš?“ zeptal se. / "Stop!" she said.).
+  if (stops !== '.') return !/[”“’‘"']/u.test(m[0]);
   const word = /([\p{L}\p{N}.]+)\.$/u.exec(rest.slice(0, m.index + 1))?.[1] ?? '';
   if (/^\p{N}+$/u.test(word)) return false; // 1. května
+  if (/^[IVXLCDM]+$/.test(word)) return false; // Karel IV. se / XX. století (an initial I. too)
   if (/^\p{L}$/u.test(word)) return false; // J. Novák
   return !ABBREVIATIONS.has(word.toLowerCase());
 }
@@ -86,6 +93,7 @@ export function smartType(before: string, ch: string, type: ElementType, o: Smar
   if (!o.punctuation) return null;
   const q = MARKS[o.lang] ?? MARKS.cs;
   const prev = at ? before[at - 1] : undefined;
+  if ((ch === '"' || ch === "'") && NAME_TYPES.has(type)) return null;
   if (ch === '"') return { from: at, text: opens(prev, q) ? q.open : q.close };
   if (ch === "'") {
     if (opens(prev, q)) return { from: at, text: q.sopen };
