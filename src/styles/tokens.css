@@ -28,6 +28,10 @@
   --paper-conflict-line: #6d3fc0;
   --paper-conflict-active-bg: #d9c6f7;
   --paper-conflict-active-ink: #2a1660;
+  /* working notes in the script (#341, D-165): a pale yellow note, ink >= 4.5:1 on it */
+  --paper-note-bg: #fff6cc;
+  --paper-note-ink: #4d3d00;
+  --paper-note-line: #c99a00;
 
   /* primitives – light neutrals (slightly blue grey), dark neutrals, blue */
   --n-0: #ffffff;

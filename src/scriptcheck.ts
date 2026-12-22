@@ -280,7 +280,8 @@ const snippet = (t: string) => {
  * an extra line yet: reported once the caret leaves it (#245).
  */
 export function checkScript(p: Project, opts: { caretBlockId?: string | null } = {}): CheckResult {
-  const blocks = p.blocks;
+  // Working notes (#341, D-165) are not part of the script: the check reads it as if they weren't there.
+  const blocks = p.blocks.filter((b) => b.type !== 'note');
   const out: Finding[] = [];
   const mk = (kind: CheckKind, b: Block, where: string, text: string): Finding =>
     ({ id: `${kind}:${b.id}:${h36(b.type + '\n' + b.text)}`, kind, severity: severityOf(kind), blockId: b.id, where, text });

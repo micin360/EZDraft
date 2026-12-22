@@ -15,6 +15,7 @@ export const GEOMETRY: Record<ElementType, { indent: number; width: number }> = 
   shot: { indent: 0, width: 6 },
   general: { indent: 0, width: 6 },
   act: { indent: 0, width: 6 },
+  note: { indent: 0, width: 6 },
 };
 
 /** Blank lines before an element (when it is not first on the page). */
@@ -28,6 +29,7 @@ export const SPACE_BEFORE: Record<ElementType, number> = {
   shot: 1,
   general: 1,
   act: 1,
+  note: 1,
 };
 
 /** An act break's text that ends an act („KONEC AKTU“, „END OF ACT ONE“): it closes the act's last page. */
@@ -139,7 +141,9 @@ function wrap(text: string, width: number, starts?: number[]): number {
   return lines;
 }
 
+/** Lines of an element on the page; a working note (#341, D-165) takes none. */
 export function blockLines(b: Block, rules: PageRules = STANDARD_RULES): number {
+  if (b.type === 'note') return 0;
   return wrap(b.text, lineWidth(b.type, rules));
 }
 
@@ -263,6 +267,12 @@ export interface Pagination {
   splits: Map<number, PageSplit[]>;
   /** Page (1-based) on which each block starts. */
   blockPage: number[];
+  /**
+   * The line of its page each block starts on (0 = the top line, after the blank lines before it) – where the
+   * margin notes of a printed page go (#341, D-165). A working note: the line of the text after it on its page
+   * (the last line used when that text starts the next page).
+   */
+  blockLine?: number[];
   /** Lines used on the last page. */
   lastUsed: number;
   /** Estimated runtime in minutes (1 page = 1 minute). */
@@ -280,12 +290,55 @@ export function paginate(blocks: Block[], size: PageSize, g?: PageGeometry, rule
 /** Blocks broken across pages (#298): a paragraph of action and a speech's dialogue. */
 const SPLITS: ReadonlySet<ElementType> = new Set<ElementType>(['action', 'dialogue']);
 
-/** Pagination with a given number of lines per page (the fitting tries several). */
+/**
+ * Pagination with a given number of lines per page (the fitting tries several). Working notes (#341, D-165)
+ * are never counted: the pages break as if they weren't there; a note is on the page the text after it
+ * starts on (on the page before when that text starts a new one – the note stays at the bottom), after the
+ * last text on the last page. They get no break of their own.
+ */
 export function paginateLines(blocks: Block[], LPP: number, heights?: number[], rules: PageRules = STANDARD_RULES): Pagination {
+  if (!blocks.some((b) => b.type === 'note')) return paginateText(blocks, LPP, heights, rules);
+  const keep: number[] = [];
+  blocks.forEach((b, i) => {
+    if (b.type !== 'note') keep.push(i);
+  });
+  const p = paginateText(
+    keep.map((i) => blocks[i]),
+    LPP,
+    heights && keep.map((i) => heights[i]),
+    rules,
+  );
+  const remap = <V>(m: Map<number, V>) => new Map([...m].map(([k, v]) => [keep[k], v] as [number, V]));
+  const breaks = remap(p.breaks);
+  const splits = remap(p.splits);
+  const blockPage: number[] = new Array(blocks.length);
+  const blockLine: number[] = new Array(blocks.length);
+  keep.forEach((i, k) => {
+    blockPage[i] = p.blockPage[k];
+    blockLine[i] = p.blockLine?.[k] ?? 0;
+  });
+  let next = p.pageCount;
+  let line = p.lastUsed;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    if (blocks[i].type !== 'note') {
+      const br = breaks.get(i) ?? splits.get(i)?.find((s) => s.offset === 0);
+      next = br ? br.page - 1 : blockPage[i];
+      // At the bottom of the page before the text that starts a new one: the lines its page used.
+      line = br ? Math.max(0, p.linesPerPage - br.pad) : blockLine[i];
+    } else {
+      blockPage[i] = Math.max(1, next);
+      blockLine[i] = line;
+    }
+  }
+  return { ...p, breaks, splits, blockPage, blockLine };
+}
+
+function paginateText(blocks: Block[], LPP: number, heights?: number[], rules: PageRules = STANDARD_RULES): Pagination {
   const h = heights ?? blocks.map((b) => blockLines(b, rules));
   const breaks = new Map<number, PageBreak>();
   const splits = new Map<number, PageSplit[]>();
   const blockPage: number[] = [];
+  const blockLine: number[] = [];
   const anywhere = rules.anywhere;
   let page = 1;
   let used = 0;
@@ -307,6 +360,7 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[], 
       breaks.set(i - 1, { page: page + 1, pad: Math.max(0, LPP - sceneUsed) });
       page++;
       blockPage[i - 1] = page;
+      blockLine[i - 1] = 0;
       used = h[i - 1];
       sceneUsed = 0;
       return;
@@ -383,6 +437,7 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[], 
       if (sp) {
         used += sb;
         blockPage[i] = page;
+        blockLine[i] = used;
         flow(i, 0);
         continue;
       }
@@ -394,6 +449,7 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[], 
     }
     used += used === 0 ? 0 : SPACE_BEFORE[t];
     blockPage[i] = page;
+    blockLine[i] = used;
     if (SPLITS.has(t)) flow(i, 0);
     else {
       used += h[i];
@@ -466,14 +522,30 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[], 
         break; // can't break at all: it overflows
       }
       used += sb;
-      if (!cont) blockPage[c] = page;
-      for (let k = j; k < sp.j; k++) if (!(k === j && from > 0)) blockPage[k] = page;
-      if (sp.at > 0 && !(sp.j === j && from > 0)) blockPage[sp.j] = page;
+      if (!cont) {
+        blockPage[c] = page;
+        blockLine[c] = used;
+      }
+      let at = used + cueLines;
+      for (let k = j; k < sp.j; k++) {
+        if (!(k === j && from > 0)) {
+          blockPage[k] = page;
+          blockLine[k] = at;
+        }
+        at += k === j ? linesFrom(k, from) : h[k];
+      }
+      if (sp.at > 0 && !(sp.j === j && from > 0)) {
+        blockPage[sp.j] = page;
+        blockLine[sp.j] = at;
+      }
       used += cueLines + sp.lines;
       addSplit(sp.j, { offset: sp.at, page: page + 1, pad: Math.max(0, LPP - used - 1), more: true, contd });
       page++;
       used = 0;
-      if (sp.at === 0) blockPage[sp.j] = page;
+      if (sp.at === 0) {
+        blockPage[sp.j] = page;
+        blockLine[sp.j] = contdLines;
+      }
       j = sp.j;
       from = sp.at;
       cueLines = contdLines;
@@ -481,10 +553,16 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[], 
     }
     // The (rest of the) speech on this page.
     used += !cont && used > 0 ? SPACE_BEFORE.character : 0;
-    if (!cont) blockPage[c] = page;
+    if (!cont) {
+      blockPage[c] = page;
+      blockLine[c] = used;
+    }
     used += cueLines;
     for (let k = j; k < end; k++) {
-      if (!(k === j && from > 0)) blockPage[k] = page;
+      if (!(k === j && from > 0)) {
+        blockPage[k] = page;
+        blockLine[k] = used;
+      }
       used += k === j ? linesFrom(k, from) : h[k];
     }
     while (used > LPP) {
@@ -501,6 +579,7 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[], 
     breaks,
     splits,
     blockPage,
+    blockLine,
     lastUsed: used,
     minutes: blocks.length ? pageCount - 1 + used / LPP : 0,
   };
