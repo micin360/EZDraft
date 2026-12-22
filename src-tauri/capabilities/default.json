@@ -27,6 +27,13 @@
     "allow-library-list",
     "allow-library-add",
     "allow-library-remove",
+    "allow-update-status",
+    "allow-update-check",
+    "allow-update-install",
+    "allow-update-restart-cancel",
+    "allow-crash-take",
+    "allow-crash-clear",
+    "allow-open-mail",
     {
       "identifier": "fs:scope",
       "allow": [
