@@ -89,6 +89,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
+          # One key for every caller (gate/**, check/**, main through rust-cache.yml), whatever the job id.
+          shared-key: tauri-windows
           # Branches read main's cache; only main writes a new one (a cache per branch would be read once).
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The Tauri context embeds ../dist; the Rust tests do not need the real web build.
