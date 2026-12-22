@@ -282,6 +282,11 @@ export interface ProjectVoices {
   l?: string;
   narrator?: VoicePick;
   chars: Record<string, VoicePick>;
+  /**
+   * The automatic voices once given (D-163): kept, so a character keeps its voice after the project is
+   * opened again even when the characters changed meanwhile. Never chosen by hand („Obnovit automatické“ keeps them).
+   */
+  auto?: Record<string, VoicePick>;
 }
 
 export interface TableReadPrefs extends ReadOptions {
@@ -311,6 +316,29 @@ function parsePick(raw: unknown): VoicePick | undefined {
   const pitch = PITCH_CHOICES.some((p) => p.value === raw.pitch) ? (raw.pitch as number) : 1;
   return { voiceURI: raw.voiceURI, pitch };
 }
+
+const LOC_MAX = 2000;
+
+/** One project's entry, always in the same shape (t, l, narrator, chars, auto). */
+const entry = (t: number, l: string | undefined, narrator: VoicePick | undefined, chars: Record<string, VoicePick>, auto: Record<string, VoicePick> | undefined): ProjectVoices => ({
+  t,
+  ...(l ? { l } : {}),
+  ...(narrator ? { narrator } : {}),
+  chars,
+  ...(auto && Object.keys(auto).length ? { auto } : {}),
+});
+
+/** The project has voices chosen by hand. */
+export const hasHand = (p: ProjectVoices | undefined): boolean => !!p && (!!p.narrator || Object.keys(p.chars).length > 0);
+
+const hex = (n: number) => n.toString(16).padStart(8, '0');
+/**
+ * The key of a project without an id by its place (`locKeyOf`): only its automatic voices are kept there
+ * (the place can be long – a hash, the entry's `l` tells it apart).
+ */
+export const locVoicesKey = (loc: string): string | null =>
+  loc.length > LOC_MAX ? null :
+  `loc:${hex(nameHash(loc))}${hex(nameHash([...loc].reverse().join('')))}`;
 
 /** Keeps the newest PROJECTS_MAX projects. */
 function trimProjects(projects: Record<string, ProjectVoices>): Record<string, ProjectVoices> {
@@ -350,9 +378,17 @@ export function parsePrefs(raw: string): TableReadPrefs | undefined {
           if (ok && n++ < CHARS_MAX) chars[name] = ok;
         }
       }
+      const auto: Record<string, VoicePick> = {};
+      let a = 0;
+      if (isObj(p.auto)) {
+        for (const [name, pick] of Object.entries(p.auto)) {
+          const ok = safeKey(name) ? parsePick(pick) : undefined;
+          if (ok && a++ < CHARS_MAX) auto[name] = ok;
+        }
+      }
       const narrator = parsePick(p.narrator);
-      const l = typeof p.l === 'string' && p.l.length > 0 && p.l.length <= 2000 ? p.l : undefined;
-      out.projects[k] = { t: typeof p.t === 'number' && Number.isFinite(p.t) ? p.t : 0, ...(l ? { l } : {}), ...(narrator ? { narrator } : {}), chars };
+      const l = typeof p.l === 'string' && p.l.length > 0 && p.l.length <= LOC_MAX ? p.l : undefined;
+      out.projects[k] = entry(typeof p.t === 'number' && Number.isFinite(p.t) ? p.t : 0, l, narrator, chars, a ? auto : undefined);
     }
     out.projects = trimProjects(out.projects);
   }
@@ -374,11 +410,10 @@ export function withVoice(prefs: TableReadPrefs, key: string, who: { narrator: t
     chars[who.char] = pick;
   }
   else delete chars[who.char];
-  // The same shape as parsePrefs makes (t, l, narrator, chars).
-  const l = loc ?? cur.l;
-  const next: ProjectVoices = { t: now, ...(l ? { l } : {}), ...(narrator ? { narrator } : {}), chars };
+  // The same shape as parsePrefs makes.
+  const next = entry(now, loc ?? cur.l, narrator, chars, cur.auto);
   const projects = { ...prefs.projects };
-  if (!narrator && !Object.keys(chars).length) delete projects[key];
+  if (!narrator && !Object.keys(chars).length && !cur.auto) delete projects[key];
   else projects[key] = next;
   return { ...prefs, projects: trimProjects(projects) };
 }
@@ -390,8 +425,49 @@ export function withVoice(prefs: TableReadPrefs, key: string, who: { narrator: t
  */
 export function withMovedKey(prefs: TableReadPrefs, from: string, to: string, now: number): TableReadPrefs {
   const old = own(prefs.projects, from);
-  if (from === to || !old || own(prefs.projects, to) || !safeKey(to)) return prefs;
-  return { ...prefs, projects: trimProjects({ ...prefs.projects, [to]: { ...old, t: now } }) };
+  const cur = own(prefs.projects, to);
+  // A target with only its automatic voices takes the hand-chosen ones (its automatic ones stay).
+  if (from === to || !old || hasHand(cur) || !safeKey(to)) return prefs;
+  if (cur && !hasHand(old)) return prefs;
+  const next = entry(now, cur?.l ?? old.l, old.narrator, old.chars, cur?.auto ?? old.auto);
+  return { ...prefs, projects: trimProjects({ ...prefs.projects, [to]: next }) };
+}
+
+/**
+ * The preferences with a project's automatic voices (`auto`, name → voice) stored: the ones it has stay
+ * (never overwritten – a voice missing for a while or another language of the script changes nothing
+ * stored), new names are added up to CHARS_MAX. Nothing new = the same object.
+ */
+export function withAuto(prefs: TableReadPrefs, key: string, auto: ReadonlyMap<string, VoicePick>, now: number, loc?: string | null): TableReadPrefs {
+  if (!safeKey(key)) return prefs;
+  const cur = own(prefs.projects, key);
+  const was = cur?.auto ?? {};
+  const next: Record<string, VoicePick> = { ...was };
+  let n = Object.keys(next).length;
+  let changed = false;
+  for (const [name, p] of auto) {
+    // Only what reading back keeps (else it would be written again and again).
+    const ok = parsePick(p);
+    if (own(was, name) || !ok || ok.pitch !== p.pitch || !safeKey(name) || n >= CHARS_MAX) continue;
+    n++;
+    next[name] = ok;
+    changed = true;
+  }
+  const l = loc && loc.length <= LOC_MAX ? loc : cur?.l;
+  if (!changed && cur && cur.l === l) return prefs;
+  if (!changed && !cur && !n) return prefs;
+  const e = entry(now, l, cur?.narrator, cur?.chars ?? {}, next);
+  return { ...prefs, projects: trimProjects({ ...prefs.projects, [key]: e }) };
+}
+
+/** The preferences without a project's hand-chosen voices („Obnovit automatické“); its automatic ones stay. */
+export function withoutHand(prefs: TableReadPrefs, key: string): TableReadPrefs {
+  const cur = own(prefs.projects, key);
+  if (!cur || !hasHand(cur)) return prefs;
+  const projects = { ...prefs.projects };
+  if (cur.auto) projects[key] = entry(cur.t, cur.l, undefined, {}, cur.auto);
+  else delete projects[key];
+  return { ...prefs, projects };
 }
 
 /** The preferences without the voices of the projects that were at a place (the app deleted it there). */

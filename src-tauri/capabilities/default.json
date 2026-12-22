@@ -7,6 +7,7 @@
     "core:default",
     "core:window:allow-set-title",
     "core:window:allow-destroy",
+    "core:window:allow-set-fullscreen",
     "dialog:default",
     "fs:allow-read-text-file",
     "fs:allow-read-file",
@@ -23,12 +24,22 @@
     "allow-grant-folder",
     "allow-take-launch",
     "allow-new-window",
+    "allow-library-list",
+    "allow-library-add",
+    "allow-library-remove",
     {
       "identifier": "fs:scope",
       "allow": [
         { "path": "$DOCUMENT/**" },
         { "path": "$DESKTOP/**" },
         { "path": "$DOWNLOAD/**" }
+      ],
+      "deny": [
+        { "path": "$APPCONFIG/**" },
+        { "path": "$APPDATA/**" },
+        { "path": "$APPLOCALDATA/**" },
+        { "path": "$APPCACHE/**" },
+        { "path": "$APPLOG/**" }
       ]
     },
     {

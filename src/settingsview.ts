@@ -28,6 +28,16 @@ export function registerProjectSettings(p: ProjectSettings) {
   projectSettings = p;
 }
 
+/** A section another module adds (D-164: Knihovny projektů on the desktop): built once, refreshed at every opening. */
+export interface SettingsSection {
+  build(): HTMLElement;
+  refresh?(): void;
+}
+const extraSections: { s: SettingsSection; el: HTMLElement | null }[] = [];
+export function registerSettingsSection(s: SettingsSection) {
+  extraSections.push({ s, el: null });
+}
+
 const ORPHANS: ['keep' | 'delete', string, string][] = [
   ['keep', 'Zachovat', 'Záběry zůstanou v pracovišti Záběry ve skupině „Záběry bez scény“ – můžete je přiřadit jiné scéně, nebo smazat.'],
   ['delete', 'Smazat se scénou', 'Záběry se smažou spolu se scénou; Zpět (Ctrl+Z) ve scénáři vrátí scénu i její záběry.'],
@@ -93,6 +103,7 @@ function build(): HTMLDialogElement {
           <h3 id="set-h-typing">Psaní scénáře</h3>
           <label class="set-radio"><input type="checkbox" name="autoCapitalize" aria-describedby="set-typing-hint"><span><b>Automatická velká písmena</b><small>První písmeno věty v akci a dialogu.</small></span></label>
           <label class="set-radio"><input type="checkbox" name="smartPunctuation" aria-describedby="set-typing-hint"><span><b>Typografické uvozovky a pomlčky</b><small>${SMART_PUNCT_HINT}</small></span></label>
+          <label class="set-radio"><input type="checkbox" name="focusFullscreen"><span><b>Režim soustředění na celou obrazovku</b><small>Režim soustředění (Ctrl+Shift+F) přepne i okno na celou obrazovku; po ukončení se vrátí.</small></span></label>
           <p id="set-typing-hint" class="muted small">Platí jen pro nově psaný text – napsaný ani vložený text se nemění. Náhradu vrátí Zpět (Ctrl+Z), zůstane napsaný znak.</p>
         </section>
         <section class="set-sec" aria-labelledby="set-h-versions">
@@ -193,6 +204,8 @@ function build(): HTMLDialogElement {
     const box = d.querySelector<HTMLInputElement>(`input[name="${k}"]`)!;
     box.addEventListener('change', () => stored(setSetting(k, box.checked ? 'on' : 'off')));
   }
+  const focusFull = d.querySelector<HTMLInputElement>('input[name="focusFullscreen"]')!;
+  focusFull.addEventListener('change', () => stored(setSetting('focusFullscreen', focusFull.checked ? 'on' : 'off')));
   const driveVersions = d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!;
   driveVersions.addEventListener('change', () => stored(setSetting('driveVersions', driveVersions.checked ? 'on' : 'off')));
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="shotOrphans"]')) {
@@ -215,6 +228,11 @@ function build(): HTMLDialogElement {
       if (r.checked) projectSettings?.setBreakAnywhere(r.value === 'any');
     });
   }
+  // Other modules' sections, before the error line.
+  for (const x of extraSections) {
+    x.el = x.s.build();
+    err.before(x.el);
+  }
   // A click on the backdrop closes it (like the other dialogs).
   d.addEventListener('click', (e) => e.target === d && d.close());
   document.body.append(d);
@@ -235,6 +253,7 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
   d.querySelector<HTMLInputElement>('input[name="autoVersions"]')!.checked = getSetting('autoVersions') === 'on';
   d.querySelector<HTMLInputElement>('input[name="driveVersions"]')!.checked = getSetting('driveVersions') === 'on';
   for (const k of ['autoCapitalize', 'smartPunctuation'] as const) d.querySelector<HTMLInputElement>(`input[name="${k}"]`)!.checked = getSetting(k) === 'on';
+  d.querySelector<HTMLInputElement>('input[name="focusFullscreen"]')!.checked = getSetting('focusFullscreen') === 'on';
   const sheet = getSetting('inspectorSheet');
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="sheet"]')) r.checked = r.value === sheet;
   const orphans = projectSettings?.orphanMode() ?? 'keep';
@@ -256,6 +275,13 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
     r.checked = r.value === (rules.anywhere ? 'any' : 'sentence');
     r.disabled = ro;
+  }
+  for (const x of extraSections) {
+    if (!x.el) {
+      x.el = x.s.build();
+      d.querySelector('.set-error')!.before(x.el);
+    }
+    x.s.refresh?.();
   }
   d.showModal();
   if (focus === 'pages') d.querySelector<HTMLInputElement>('input[name="pageLayout"]:checked')?.focus();
