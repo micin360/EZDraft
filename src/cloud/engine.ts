@@ -489,7 +489,7 @@ export class SyncEngine {
       this.raiseWriteLevel(p); // #140, D-185: the format number of this app
       const marks = groupMarks(p.textMarks);
       this.blocks.push(p.blocks.map((b) => blockToMap(b, marks.get(b.id))));
-      this.writeScriptImages(p.blocks, p.scriptImages, true);
+      this.writeScriptImages([...p.blocks, ...(p.stash?.paras ?? [])], p.scriptImages, true);
       for (const [k, v] of docEntries(projectEntries(p), p.meta)) {
         const [col, key] = splitKey(k);
         if (isImageCollection(col) && this.writeSplit(col, key, v)) continue;

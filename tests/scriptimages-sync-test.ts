@@ -218,7 +218,7 @@ const P = project([blk('s', 'scene', 'INT. DŮM - DEN'), blk('i', 'image', 'Mapa
   const p = withStash(project([blk('a', 'action', 'Text')], { [H7]: P7 }));
   owner.seed(p);
   const r = owner.read(p);
-  eq('stash (D-173): an image paragraph there read back with its picture', [r.stash?.paras[0]?.img?.src, r.scriptImages?.[H7] === P7], [H7, true]);
+  eq('stash (D-173): an image paragraph there read back with its picture, the picture in the document', [r.stash?.paras[0]?.img?.src, r.scriptImages?.[H7] === P7, owner.doc.getMap(IMG_MAP).get(H7) === P7], [H7, true, true]);
   for (const t of ['A', 'B', 'C']) {
     now += IMG_GRACE_MS * 2;
     owner.read(r);
