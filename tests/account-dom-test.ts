@@ -188,22 +188,23 @@ host.close();
   await add('ME@example.com');
   eq('people: own e-mail refused', [say(), server.length], ['Svůj vlastní e-mail přidávat nemusíte – projekt už máte.', 2]);
   await add(' Nova@Example.com ', 'viewer');
-  eq('people: added (normalized) with the chosen role', server.at(-1), { email: 'nova@example.com', role: 'viewer' });
+  eq('people: added (normalized) with the chosen role – invited (D-191)', server.at(-1), { email: 'nova@example.com', role: 'viewer', status: 'pending' });
   eq('people: field emptied', box.querySelector<HTMLInputElement>('.people-input')!.value, '');
   const sel = box.querySelectorAll<HTMLSelectElement>('.people-row select')[1];
   sel.value = 'admin';
   sel.dispatchEvent(new Event('change'));
   await settle(20);
   eq('people: role changed', server[1], { email: 'e@example.com', role: 'admin' });
-  box.querySelectorAll<HTMLButtonElement>('.people-row button')[1].click();
+  const rowOf = (email: string) => [...box.querySelectorAll('.people-row')].find((r) => r.querySelector('.people-email')!.textContent === email)!;
+  [...rowOf('e@example.com').querySelectorAll('button')].find((b) => b.textContent === 'Odvolat')!.click();
   await settle(20);
-  eq('people: removed, „Vrátit“ offered', [emails(), (box.querySelector('.people-undo') as HTMLElement).hidden, box.querySelector('.people-undo')!.textContent], [['a@example.com', 'nova@example.com'], false, 'Odebráno: e@example.com Vrátit']);
+  eq('people: revoked, „Vrátit“ offered', [emails(), (box.querySelector('.people-undo') as HTMLElement).hidden, box.querySelector('.people-undo')!.textContent], [['a@example.com', 'nova@example.com'], false, 'Pozvánka odvolána: e@example.com Vrátit']);
   box.querySelector<HTMLButtonElement>('.people-undo button')!.click();
   await settle(20);
-  eq('people: „Vrátit“ puts them back at their place with their role', server, [
+  eq('people: „Vrátit“ puts them back at their place with their role (invited again)', server, [
     { email: 'a@example.com', role: 'admin' },
-    { email: 'e@example.com', role: 'admin' },
-    { email: 'nova@example.com', role: 'viewer' },
+    { email: 'e@example.com', role: 'admin', status: 'pending' },
+    { email: 'nova@example.com', role: 'viewer', status: 'pending' },
   ]);
   failNext = true;
   await add('x@example.com');
@@ -242,12 +243,52 @@ host.close();
   box.querySelector<HTMLButtonElement>('.people-add button')!.click();
   await settle(20);
   eq('adding someone added meanwhile: said, the field kept', [server.filter((p) => p.email === 'd@example.com').length, say(), box.querySelector<HTMLInputElement>('.people-input')!.value], [1, 'Tento člověk už v seznamu je – roli změníte v seznamu.', 'd@example.com']);
-  row('c@example.com').querySelector('button')!.click();
+  [...row('c@example.com').querySelectorAll('button')].find((b) => b.textContent === 'Odvolat')!.click();
   await settle(20);
   server = [...server, ...Array.from({ length: 50 - server.length }, (_, i) => ({ email: `f${i}@example.com`, role: 'viewer' as const }))]; // filled meanwhile
   box.querySelector<HTMLButtonElement>('.people-undo button')!.click();
   await settle(20);
   eq('„Vrátit“ into a full list: not put back, said', [server.some((p) => p.email === 'c@example.com'), server.length, say()], [false, 50, 'c@example.com se už nevejde – projekt mezitím dosáhl 50 lidí.']);
+  box.remove();
+}
+// D-191: each person's status; „Pozvat znovu“ for one who declined, „Poslat znovu“ and „Napsat e-mail“ for one
+// who waits, „Odebrat“ for one who accepted.
+{
+  let server: Person[] = [
+    { email: 'w@example.com', role: 'viewer', status: 'pending' },
+    { email: 'j@example.com', role: 'editor', status: 'joined' },
+    { email: 'd@example.com', role: 'viewer', status: 'declined' },
+  ];
+  const resent: (string[] | undefined)[] = [];
+  const mailed: string[] = [];
+  const box = peopleSection({
+    people: server,
+    manage: true,
+    ownEmails: ['me@example.com'],
+    calls: {
+      update: async (change, resend) => {
+        resent.push(resend);
+        return (server = change(server));
+      },
+      otherProjects: async () => [],
+      mail: async (email) => void mailed.push(email),
+    },
+  });
+  document.body.append(box);
+  const row = (email: string) => [...box.querySelectorAll('.people-row')].find((r) => r.querySelector('.people-email')!.textContent === email)!;
+  const buttons = (email: string) => [...row(email).querySelectorAll('button')].map((b) => b.textContent);
+  const status = (email: string) => row(email).querySelector('.people-status')?.textContent ?? '';
+  eq('D-191 people: the status of each', ['w', 'j', 'd'].map((x) => status(`${x}@example.com`)), ['Čeká na přijetí', '', 'Odmítl(a) pozvánku']);
+  eq('D-191 people: the buttons by status', ['w', 'j', 'd'].map((x) => buttons(`${x}@example.com`)), [['Poslat znovu', 'Napsat e-mail', 'Odvolat'], ['Odebrat'], ['Pozvat znovu', 'Odebrat']]);
+  [...row('w@example.com').querySelectorAll('button')].find((b) => b.textContent === 'Napsat e-mail')!.click();
+  await settle(20);
+  eq('D-191 people: „Napsat e-mail“ to the person (nothing written)', [mailed, resent.length], [['w@example.com'], 0]);
+  [...row('w@example.com').querySelectorAll('button')].find((b) => b.textContent === 'Poslat znovu')!.click();
+  await settle(20);
+  eq('D-191 people: „Poslat znovu“ asks for the invitation again, the list unchanged', [resent.at(-1), server.length], [['w@example.com'], 3]);
+  [...row('d@example.com').querySelectorAll('button')].find((b) => b.textContent === 'Pozvat znovu')!.click();
+  await settle(20);
+  eq('D-191 people: „Pozvat znovu“ = waiting again', [server[2].status, status('d@example.com')], ['pending', 'Čeká na přijetí']);
   box.remove();
 }
 {
