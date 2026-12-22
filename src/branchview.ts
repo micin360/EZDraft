@@ -1,0 +1,561 @@
+/**
+ * Branches in the app (#358, D-179): the dialog „Větve“ (make a branch, the main version's list of branches –
+ * open, merge, archive, back from the archive; in a branch: merge into the main version, open it) and the merge
+ * preview (changes of the script by paragraph – accept / reject, conflicts: main version / branch / both, the
+ * branch's then an alternate). A merge is one step of the script's Zpět / Znovu; the other parts of the project
+ * are merged as they are and go back only by restoring the version kept before the merge (said in the preview).
+ * The host (main.ts) opens, reads and applies; nothing here writes another project's file.
+ */
+import { NewerVersion } from './caps';
+import { altEntries, applyAltStep, diffAlts } from './alts';
+import {
+  applyBranchStep,
+  BRANCH_STATE_LABELS,
+  branchBase,
+  branchFileName,
+  branchList,
+  branchPlaces,
+  cleanBranchName,
+  findBranch,
+  makeBranch,
+  addBranchRecord,
+  recordMergedBranch,
+  rememberPlaces,
+  setBranchState,
+  type BranchStep,
+} from './branches';
+import { applyMerge, choicesOf, defaultChoice, itemsSummary, planMerge, type Choice, type MergeItem, type MergePlan } from './branchmerge';
+import { sameContent } from './local/merge';
+import { clipGraphemes } from './shorttext';
+import { ELEMENT_LABELS, normalizeProject, type BranchRecord, type BranchState, type Project } from './types';
+import { wordDiff } from './versiondiff';
+
+/** Keys of the merge preview (shown in tooltips; the dialog's own – no global shortcut). */
+export const MERGE_KEYS = { accept: 'P', reject: 'O', both: 'B', merge: 'Ctrl+Enter' } as const;
+/** Items drawn in the preview (the rest follow „Přijmout vše / Odmítnout vše“ – said). */
+export const SHOW_MAX = 500;
+
+export interface StepSideLike {
+  undo(): void;
+  redo(): void;
+}
+
+export interface BranchHost {
+  /** The open project, with what was typed. */
+  project(): Project;
+  /** The open project's name and its location key (`local:…`, `drive:…`; null = unsaved / a colleague's). */
+  name(): string;
+  locKey(): string | null;
+  /** Read-only now (another window, a viewer, a newer app): said by the host; true = refuse. */
+  refused(): boolean;
+  /** A colleague's shared project (a guest): a branch can't be made of it here. */
+  guest(): boolean;
+  /**
+   * Shows `p` as a new unsaved project (the open one saved first); false = the user kept the open project.
+   * Then saves it as a new project next to the location `near` (a folder beside it / the same Drive); the new
+   * location key, or why it stayed unsaved.
+   */
+  openAsNew(p: Project, title: string, near: string): Promise<{ key: string } | { error: string } | null>;
+  /** Opens the project at a location key in this window; false = not opened (said, or the user kept the open one). */
+  openKey(key: string): Promise<boolean>;
+  /** A project file's content at a location key, without opening it. */
+  readKey(key: string): Promise<string>;
+  /** A project file picked by the user (its location key when known); null = cancelled. */
+  pickFile(): Promise<{ content: string; key?: string } | null>;
+  /** Keeps the open project as a named version; false = not kept. */
+  keepVersion(name: string): Promise<boolean>;
+  /** Applies a merged project: everything but the script as is, the script as one step of Zpět / Znovu with `side`. */
+  applyMerged(p: Project, side: StepSideLike): void;
+  /** A change outside the script as a step of the script's Zpět / Znovu (archiving a branch). */
+  recordSide(side: StepSideLike): void;
+  changed(): void;
+  author(): string;
+  say(text: string): void;
+  prompt(title: string, label: string, value: string, ok: string): Promise<string | null>;
+  confirm(message: string, ok: string): Promise<boolean>;
+}
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+const button = (text: string, cls = 'btn') => {
+  const b = h('button', cls, text);
+  b.type = 'button';
+  return b;
+};
+const date = (t: number) => (t ? new Date(t).toLocaleDateString('cs-CZ') : '');
+
+const KIND_LABEL: Record<MergeItem['kind'], string> = { add: 'Přidáno ve větvi', del: 'Smazáno ve větvi', chg: 'Změněno ve větvi', move: 'Přesunuto ve větvi', conflict: 'Konflikt' };
+const CONFLICT_LABEL = {
+  both: 'Změněno v hlavní verzi i ve větvi',
+  branchDeleted: 'Změněno v hlavní verzi, ve větvi smazáno',
+  mainDeleted: 'Smazáno v hlavní verzi, ve větvi změněno',
+} as const;
+const CHOICE_LABEL: Record<Choice, string> = { accept: 'Přijmout', reject: 'Odmítnout', main: 'Hlavní verze', branch: 'Z větve', both: 'Obojí' };
+const CHOICE_KEY: Record<Choice, string> = { accept: MERGE_KEYS.accept, reject: MERGE_KEYS.reject, main: MERGE_KEYS.reject, branch: MERGE_KEYS.accept, both: MERGE_KEYS.both };
+const CHOICE_TITLE: Record<Choice, string> = {
+  accept: 'Přijmout změnu z větve',
+  reject: 'Odmítnout – ponechat hlavní verzi',
+  main: 'Ponechat text hlavní verze',
+  branch: 'Vzít text z větve',
+  both: 'Ponechat obojí – text hlavní verze zůstane, verze z větve se uloží jako alternativa odstavce',
+};
+/** „Obojí“ of a paragraph one version deleted, in words. */
+const BOTH_TITLE = {
+  branchDeleted: 'Ponechat odstavec hlavní verze (větev ho smazala)',
+  mainDeleted: 'Nechat smazané, verzi z větve uložit jako alternativu (vrátíte ji z panelu Alternativy)',
+} as const;
+
+export class BranchView {
+  readonly el: HTMLDialogElement;
+  private body: HTMLElement;
+  private status: HTMLElement;
+  private preview: HTMLDialogElement;
+  private plan: MergePlan | null = null;
+  private choices = new Map<string, Choice>();
+  /** What the preview merges: the branch's record id, its name, its link (for a branch not in the list). */
+  private source: { project: Project; name: string; key?: string } | null = null;
+  private archive!: HTMLInputElement;
+  private busy = false;
+
+  constructor(private host: BranchHost) {
+    const d = h('dialog', 'branches-dialog');
+    d.setAttribute('aria-labelledby', 'brn-title');
+    const head = h('div', 'brn-head');
+    const title = h('h2', '', 'Větve projektu');
+    title.id = 'brn-title';
+    const close = button('Zavřít', 'btn');
+    close.addEventListener('click', () => d.close());
+    head.append(title, close);
+    this.status = h('p', 'brn-status');
+    this.status.setAttribute('role', 'status');
+    this.status.setAttribute('aria-live', 'polite');
+    this.body = h('div', 'brn-body');
+    const note = h(
+      'p',
+      'muted small brn-note',
+      'Větev je samostatný projekt – kopie hlavní verze, ve které můžete zkoušet jiné znění. Sdílí se jako každý projekt (Sdílet). Změny větve do hlavní verze přenesete sloučením: scénář projdete po odstavcích, ostatní části projektu se sloučí samy.',
+    );
+    d.append(head, this.status, this.body, note);
+    this.el = d;
+
+    this.preview = h('dialog', 'merge-dialog');
+    this.preview.setAttribute('aria-labelledby', 'mrg-title');
+    this.preview.addEventListener('keydown', (e) => this.previewKey(e));
+  }
+
+  private say(text: string) {
+    this.status.textContent = text;
+  }
+
+  /** Soubor › Větve › Větve… */
+  async open(): Promise<void> {
+    if (!this.el.isConnected) document.body.append(this.el);
+    this.say('');
+    this.render();
+    if (!this.el.open) this.el.showModal();
+  }
+
+  /** Redraws the dialog when it is open (the project changed). */
+  refresh() {
+    if (this.el.open) this.render();
+  }
+
+  private render() {
+    const p = this.host.project();
+    this.body.replaceChildren();
+    const link = p.branch;
+    if (link) {
+      const sec = h('section', 'brn-this');
+      sec.append(h('h3', '', `Tento projekt je větev „${link.name}“`));
+      sec.append(h('p', 'muted small', `Hlavní verze: „${link.of || 'neznámá'}“ · větev vytvořena ${date(link.at)}`));
+      const acts = h('div', 'brn-acts');
+      const merge = button('Sloučit do hlavní verze…', 'btn primary');
+      merge.addEventListener('click', () => void this.mergeIntoMain());
+      const main = button('Otevřít hlavní verzi');
+      main.addEventListener('click', () => void this.openMain());
+      acts.append(merge, main);
+      sec.append(acts);
+      this.body.append(sec);
+    }
+    const tools = h('div', 'brn-acts');
+    const make = button('Vytvořit větev…', link ? 'btn' : 'btn primary');
+    make.addEventListener('click', () => void this.create());
+    const pick = button('Vybrat soubor větve a sloučit…');
+    pick.addEventListener('click', () => void this.mergeRecord(null));
+    tools.append(make, pick);
+    this.body.append(tools);
+    const list = branchList(p);
+    if (!list.length) {
+      this.body.append(h('p', 'muted', link ? 'Z této větve zatím nevznikla žádná další větev.' : 'Projekt zatím nemá žádnou větev.'));
+      return;
+    }
+    const ul = h('ul', 'brn-list');
+    ul.setAttribute('aria-label', 'Větve projektu');
+    for (const r of list) ul.append(this.row(r));
+    this.body.append(ul);
+  }
+
+  private row(r: BranchRecord): HTMLLIElement {
+    const li = h('li', `brn-item ${r.state}`);
+    const info = h('div', 'brn-info');
+    info.append(h('strong', '', r.name || 'Větev'));
+    const facts = [`${BRANCH_STATE_LABELS[r.state]}`, `vytvořena ${date(r.at)}`, r.m ? `naposledy sloučena ${date(r.m)}` : ''].filter(Boolean).join(' · ');
+    info.append(h('span', 'muted small', facts));
+    const acts = h('div', 'brn-acts');
+    const open = button('Otevřít');
+    open.setAttribute('aria-label', `Otevřít větev ${r.name}`);
+    open.addEventListener('click', () => void this.openRecord(r));
+    const merge = button('Sloučit…');
+    merge.setAttribute('aria-label', `Sloučit větev ${r.name} do tohoto projektu`);
+    merge.addEventListener('click', () => void this.mergeRecord(r));
+    const next: BranchState = r.state === 'active' ? 'archived' : 'active';
+    const arch = button(next === 'archived' ? 'Archivovat' : 'Vrátit z archivu');
+    arch.setAttribute('aria-label', `${next === 'archived' ? 'Archivovat' : 'Vrátit z archivu'} větev ${r.name}`);
+    arch.addEventListener('click', () => this.setState(r.id, next));
+    acts.append(open, merge, arch);
+    li.append(info, acts);
+    return li;
+  }
+
+  // ------------------------------------------------------------------ actions
+
+  /** „Vytvořit větev…“: the record in this project, the branch as a new project beside it; the window shows the branch. */
+  async create(): Promise<void> {
+    if (this.busy || this.host.refused()) return;
+    if (this.host.guest()) return this.tell('Větev sdíleného projektu kolegy tu vytvořit nejde – nejdřív si ho uložte jako vlastní (Soubor › Uložit jako).');
+    const near = this.host.locKey();
+    if (!near) return this.tell('Nejdřív projekt uložte (Soubor › Uložit jako) – větev vznikne vedle něj.');
+    const name = await this.host.prompt('Vytvořit větev', 'Název větve (např. Varianta konce)', '', 'Vytvořit');
+    if (name === null) return;
+    const clean = cleanBranchName(name);
+    if (!clean) return this.tell('Zadejte název větve.');
+    this.busy = true;
+    try {
+      const p = this.host.project();
+      const added = addBranchRecord(p, clean);
+      if ('error' in added) return this.tell(added.error);
+      const rec = added.record;
+      const branch = await makeBranch(p, rec, this.host.name());
+      if ('error' in branch) {
+        p.branches?.splice(p.branches.findIndex((x) => x.id === rec.id), 1);
+        return this.tell(branch.error);
+      }
+      this.host.changed(); // the record goes to the main version's file (and to collaborators) before the window switches
+      await rememberPlaces(rec.id, { main: near });
+      this.el.close();
+      const r = await this.host.openAsNew(branch, branchFileName(this.host.name(), clean), near);
+      if (!r) return; // the user kept the main version open: the record stays (the branch can be made again)
+      if ('error' in r) return this.host.say(`Větev „${clean}“ je otevřená, ale zatím neuložená: ${r.error} Uložte ji přes Soubor › Uložit jako.`);
+      await rememberPlaces(rec.id, { branch: r.key });
+      this.host.say(`Větev „${clean}“ je vytvořená a otevřená. Do hlavní verze ji vrátíte přes Soubor › Větve › Sloučit do hlavní verze…`);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private tell(text: string) {
+    if (this.el.open) this.say(text);
+    else this.host.say(text);
+  }
+
+  private setState(id: string, state: BranchState) {
+    if (this.host.refused()) return;
+    const step = setBranchState(this.host.project(), id, state);
+    if (!step) return;
+    this.host.recordSide(this.side(step));
+    this.host.changed();
+    this.render();
+    const r = findBranch(this.host.project(), id);
+    this.say(`Větev „${r?.name ?? ''}“ je ${state === 'active' ? 'zpět mezi aktivními' : 'archivovaná'}.`);
+  }
+
+  private side(step: BranchStep, alt?: ReturnType<typeof diffAlts>): StepSideLike {
+    const run = (dir: 'undo' | 'redo') => {
+      const p = this.host.project();
+      if (alt) applyAltStep(p, alt, dir);
+      applyBranchStep(p, step, dir);
+      this.host.changed();
+      this.refresh();
+    };
+    return { undo: () => run('undo'), redo: () => run('redo') };
+  }
+
+  private async openRecord(r: BranchRecord) {
+    const { branch } = await branchPlaces(r.id);
+    if (!branch) return this.say(`Kde je soubor větve „${r.name}“, se v tomto zařízení neví. Otevřete ho přes Soubor › Otevřít…`);
+    this.el.close();
+    await this.host.openKey(branch);
+  }
+
+  private async openMain() {
+    const link = this.host.project().branch;
+    if (!link) return;
+    const { main } = await branchPlaces(link.id);
+    if (!main) return this.say(`Kde je hlavní verze „${link.of}“, se v tomto zařízení neví. Otevřete ji přes Soubor › Otevřít…`);
+    this.el.close();
+    await this.host.openKey(main);
+  }
+
+  /** In a branch: the main version opened in this window, then the preview of this branch's merge. */
+  async mergeIntoMain(): Promise<void> {
+    if (this.busy) return;
+    const p = this.host.project();
+    const link = p.branch;
+    if (!link) return this.tell('Tento projekt není větev – větve sloučíte z hlavní verze (Soubor › Větve › Větve…).');
+    const { main } = await branchPlaces(link.id);
+    if (!main) return this.tell(`Kde je hlavní verze „${link.of}“, se v tomto zařízení neví. Otevřete ji (Soubor › Otevřít…) a větev slučte tam: Soubor › Větve › Větve… › Vybrat soubor větve a sloučit…`);
+    const branch = JSON.parse(JSON.stringify(p)) as Project;
+    const key = this.host.locKey() ?? undefined;
+    if (this.el.open) this.el.close();
+    if (!(await this.host.openKey(main))) return;
+    const now = this.host.project();
+    if (!findBranch(now, link.id) && !(await this.host.confirm(`Otevřený projekt „${this.host.name()}“ nezná větev „${link.name}“. Sloučit ji do něj i tak?`, 'Sloučit'))) return;
+    await this.startPreview(branch, key);
+  }
+
+  /** In the main version: a branch of the list (null = a file picked by hand) read and its merge previewed. */
+  async mergeRecord(r: BranchRecord | null): Promise<void> {
+    if (this.busy || this.host.refused()) return;
+    let content: string;
+    let key: string | undefined;
+    try {
+      const place = r ? (await branchPlaces(r.id)).branch : undefined;
+      if (place) {
+        content = await this.host.readKey(place);
+        key = place;
+      } else {
+        if (r) this.say(`Kde je soubor větve „${r.name}“, se v tomto zařízení neví – vyberte ho.`);
+        const f = await this.host.pickFile();
+        if (!f) return;
+        content = f.content;
+        key = f.key;
+      }
+    } catch (e) {
+      return this.say(`Soubor větve se nepodařilo přečíst: ${e instanceof Error ? e.message : String(e)} Vyberte ho ručně (Vybrat soubor větve a sloučit…).`);
+    }
+    let branch: Project;
+    try {
+      branch = normalizeProject(JSON.parse(content));
+    } catch {
+      return this.say('Vybraný soubor není projekt EZDraftu.');
+    }
+    if (!branch.branch) return this.say('Vybraný projekt není větev – chybí mu odkaz na hlavní verzi a stav, ze kterého vznikl, takže ho sloučit nejde. Porovnat ho můžete jako verzi (Soubor › Verze projektu › Importovat verzi ze souboru).');
+    if (r && branch.branch.id !== r.id && !(await this.host.confirm(`Vybraný soubor je větev „${branch.branch.name}“, ne „${r.name}“. Sloučit ji i tak?`, 'Sloučit'))) return;
+    if (!r && !findBranch(this.host.project(), branch.branch.id) && !(await this.host.confirm(`Větev „${branch.branch.name}“ (z projektu „${branch.branch.of}“) tento projekt nezná. Sloučit ji do něj i tak?`, 'Sloučit'))) return;
+    await this.startPreview(branch, key);
+  }
+
+  // ------------------------------------------------------------------ the preview
+
+  private async startPreview(branch: Project, key?: string): Promise<void> {
+    const link = branch.branch!;
+    const main = this.host.project();
+    const base = await branchBase(link.base, [main, branch]);
+    if (!base) return this.tell('Větev nemá uložený stav, ze kterého vznikla (soubor je poškozený nebo z jiné aplikace) – sloučit ji nejde.');
+    let plan: MergePlan;
+    try {
+      plan = planMerge(base, main, branch, link.name, { by: this.host.author() });
+    } catch (e) {
+      if (e instanceof NewerVersion) return this.tell('Větev nebo tento projekt uložila novější verze EZDraftu – sloučíte je po aktualizaci.');
+      return this.tell(`Sloučení se nepodařilo připravit: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (key) void rememberPlaces(link.id, { branch: key, ...(this.host.locKey() ? { main: this.host.locKey()! } : {}) });
+    this.source = { project: branch, name: link.name, key };
+    this.plan = plan;
+    this.choices = new Map();
+    if (this.el.open) this.el.close();
+    this.drawPreview();
+    if (!this.preview.isConnected) document.body.append(this.preview);
+    if (!this.preview.open) this.preview.showModal();
+    (this.preview.querySelector<HTMLElement>('.mrg-item') ?? this.preview.querySelector<HTMLElement>('.mrg-merge'))?.focus();
+  }
+
+  private drawPreview() {
+    const plan = this.plan!;
+    const d = this.preview;
+    d.replaceChildren();
+    const head = h('div', 'brn-head');
+    const title = h('h2', '', `Sloučit větev „${plan.name}“`);
+    title.id = 'mrg-title';
+    head.append(title);
+    d.append(head);
+    const sum = h('p', 'mrg-summary');
+    sum.setAttribute('role', 'status');
+    sum.textContent = `Scénář: ${itemsSummary(plan.items)}.`;
+    d.append(sum);
+    // The other parts: merged as they are – and how they go back (Q1 B of the owner, 2026-12-22).
+    const other = h('p', 'mrg-other');
+    other.textContent = plan.other.length
+      ? `Ostatní části změněné ve větvi se sloučí samy: ${plan.other.join(', ')}.${plan.otherConflicts ? ` Konflikty v nich (${plan.otherConflicts}) najdete v seznamu Konflikty sloučení.` : ''} Zpět vrátí jen scénář a jeho alternativy – ostatní části vrátíte obnovením verze „Před sloučením větve“ (Soubor › Verze projektu).`
+      : 'Ostatní části projektu (Bible, Beat Board, plán, rozpočet …) se ve větvi nezměnily. Sloučení scénáře vrátíte jedním krokem Zpět.';
+    d.append(other);
+    const bulk = h('div', 'brn-acts');
+    const all = button('Přijmout vše');
+    all.title = 'Přijmout všechny změny; konflikty: obojí (verze z větve jako alternativa)';
+    all.addEventListener('click', () => this.setAll(true));
+    const none = button('Odmítnout vše');
+    none.title = 'Odmítnout všechny změny; konflikty: hlavní verze';
+    none.addEventListener('click', () => this.setAll(false));
+    bulk.append(all, none);
+    if (plan.items.length) d.append(bulk);
+    const list = h('ul', 'mrg-list');
+    list.setAttribute('aria-label', 'Změny scénáře z větve');
+    let scene: string | null = null;
+    plan.items.slice(0, SHOW_MAX).forEach((it) => {
+      if (it.scene !== scene) {
+        scene = it.scene;
+        list.append(h('li', 'mrg-scene', scene || 'Před první scénou'));
+      }
+      list.append(this.item(it));
+    });
+    if (!plan.items.length) list.append(h('li', 'muted', 'Scénář větve je stejný jako v hlavní verzi.'));
+    d.append(list);
+    if (plan.items.length > SHOW_MAX) d.append(h('p', 'muted small', `Zobrazeno ${SHOW_MAX} z ${plan.items.length} změn – ostatní se sloučí podle tlačítek Přijmout vše / Odmítnout vše (výchozí: přijmout).`));
+    const foot = h('div', 'mrg-foot');
+    const lab = h('label', 'mrg-archive');
+    this.archive = h('input');
+    this.archive.type = 'checkbox';
+    this.archive.checked = true;
+    lab.append(this.archive, ' Po sloučení větev archivovat');
+    const cancel = button('Zrušit');
+    cancel.addEventListener('click', () => d.close());
+    const merge = button('Sloučit', 'btn primary mrg-merge');
+    merge.title = `Sloučit vybrané změny do hlavní verze (${MERGE_KEYS.merge})`;
+    merge.setAttribute('aria-keyshortcuts', 'Control+Enter');
+    merge.addEventListener('click', () => void this.apply());
+    foot.append(lab, cancel, merge);
+    d.append(foot, h('p', 'muted small', `Klávesy: ↑ ↓ mezi změnami, ${MERGE_KEYS.accept} přijmout / z větve, ${MERGE_KEYS.reject} odmítnout / hlavní verze, ${MERGE_KEYS.both} obojí, ${MERGE_KEYS.merge} sloučit, Esc zavřít.`));
+  }
+
+  private item(it: MergeItem): HTMLLIElement {
+    const li = h('li', `mrg-item ver-change ${it.kind === 'conflict' ? 'conflict' : it.kind}`);
+    li.tabIndex = -1;
+    li.dataset.key = it.key;
+    const b = it.branch ?? it.main;
+    const type = b ? (ELEMENT_LABELS[b.type] ?? b.type) : '';
+    const tag = it.kind === 'conflict' ? `${KIND_LABEL.conflict}: ${CONFLICT_LABEL[it.conflict!]}` : KIND_LABEL[it.kind];
+    li.append(h('span', 'ver-tag', `${tag} · ${type}`));
+    const text = (cls: string, label: string, t: string | undefined) => {
+      const row = h('span', `ver-text ${cls}`);
+      if (label) row.append(h('span', 'mrg-label', label));
+      row.append(t === undefined ? h('em', 'muted', '(smazáno)') : t || '(prázdný řádek)');
+      return row;
+    };
+    if (it.kind === 'chg' && it.main && it.branch) {
+      const row = h('span', 'ver-text');
+      for (const w of wordDiff(it.main.text, it.branch.text)) {
+        if (w.k === 'same') row.append(w.t);
+        else {
+          const m = h(w.k === 'ins' ? 'ins' : 'del');
+          m.append(h('span', 'ver-sr', w.k === 'ins' ? ' [přidáno: ' : ' [smazáno: '), w.t, h('span', 'ver-sr', '] '));
+          row.append(m);
+        }
+      }
+      if (it.main.type !== it.branch.type) row.append(h('span', 'muted', ` · typ: ${ELEMENT_LABELS[it.main.type]} → ${ELEMENT_LABELS[it.branch.type]}`));
+      li.append(row);
+    } else if (it.kind === 'conflict') {
+      li.append(text('', 'Hlavní verze: ', it.main?.text), text('', 'Větev: ', it.branch?.text));
+    } else li.append(text('', '', (it.kind === 'del' ? it.main : it.branch)?.text));
+    const group = h('fieldset', 'mrg-choice');
+    group.append(h('legend', 'ver-sr', `Volba: ${clipGraphemes(b?.text ?? '', 40)}`));
+    const cur = this.choices.get(it.key) ?? defaultChoice(it);
+    for (const c of choicesOf(it)) {
+      const lab = h('label', 'mrg-opt');
+      const r = h('input');
+      r.type = 'radio';
+      r.name = `mrg-${it.key}`;
+      r.value = c;
+      r.checked = c === cur;
+      r.addEventListener('change', () => this.choose(it.key, c));
+      lab.title = `${c === 'both' && it.conflict && it.conflict !== 'both' ? BOTH_TITLE[it.conflict] : CHOICE_TITLE[c]} (${CHOICE_KEY[c]})`;
+      lab.append(r, ` ${CHOICE_LABEL[c]}`);
+      group.append(lab);
+    }
+    li.append(group);
+    return li;
+  }
+
+  private choose(key: string, c: Choice) {
+    this.choices.set(key, c);
+    const li = this.preview.querySelector<HTMLElement>(`.mrg-item[data-key="${CSS.escape(key)}"]`);
+    li?.querySelectorAll<HTMLInputElement>('input[type=radio]').forEach((r) => (r.checked = r.value === c));
+  }
+
+  private setAll(accept: boolean) {
+    for (const it of this.plan?.items ?? []) this.choose(it.key, it.kind === 'conflict' ? (accept ? 'both' : 'main') : accept ? 'accept' : 'reject');
+  }
+
+  private previewKey(e: KeyboardEvent) {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      void this.apply();
+      return;
+    }
+    const li = (e.target as HTMLElement | null)?.closest<HTMLElement>('.mrg-item');
+    if (!li || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const all = [...this.preview.querySelectorAll<HTMLElement>('.mrg-item')];
+      const next = all[all.indexOf(li) + (e.key === 'ArrowDown' ? 1 : -1)];
+      if (next) {
+        e.preventDefault();
+        next.focus();
+      }
+      return;
+    }
+    const it = this.plan?.items.find((x) => x.key === li.dataset.key);
+    if (!it) return;
+    const k = e.key.toUpperCase();
+    const c: Choice | null =
+      k === MERGE_KEYS.accept ? (it.kind === 'conflict' ? 'branch' : 'accept') : k === MERGE_KEYS.reject ? (it.kind === 'conflict' ? 'main' : 'reject') : k === MERGE_KEYS.both && it.kind === 'conflict' ? 'both' : null;
+    if (!c) return;
+    e.preventDefault();
+    this.choose(it.key, c);
+  }
+
+  /** „Sloučit“: a version before, the merge applied (the script one step of Zpět / Znovu), the branch archived. */
+  private async apply(): Promise<void> {
+    const plan = this.plan;
+    const src = this.source;
+    if (!plan || !src || this.busy || this.host.refused()) return;
+    this.busy = true;
+    try {
+      // A collaborator changed the project meanwhile: the preview again (the choices made stay).
+      if (!sameContent(this.host.project(), plan.main)) {
+        const keep = new Map(this.choices);
+        const base = await branchBase(src.project.branch!.base, [this.host.project(), src.project]);
+        if (!base) return;
+        this.plan = planMerge(base, this.host.project(), src.project, src.name, { by: this.host.author() });
+        this.choices = new Map([...keep].filter(([k]) => this.plan!.items.some((x) => x.key === k)));
+        const archive = this.archive.checked;
+        this.drawPreview();
+        this.archive.checked = archive;
+        this.host.say('Projekt se mezitím změnil – náhled sloučení je znovu připravený, zkontrolujte ho.');
+        return;
+      }
+      const name = `Před sloučením větve „${clipGraphemes(src.name, 50)}“`;
+      if (!(await this.host.keepVersion(name)) && !(await this.host.confirm('Verzi projektu před sloučením se nepodařilo uložit (úložiště je plné nebo nedostupné). Ostatní části projektu by pak nešlo vrátit. Sloučit i tak?', 'Sloučit'))) return;
+      const before = this.host.project();
+      const merged = applyMerge(plan, this.choices);
+      const link = src.project.branch!;
+      const step = recordMergedBranch(merged, link, this.archive.checked) ?? { id: link.id };
+      // The record's step is taken against the main version before the merge.
+      const prev = before.branches?.find((x) => x.id === link.id);
+      step.before = prev ? JSON.stringify(prev) : undefined;
+      const alt = diffAlts(altEntries(before), altEntries(merged)) ?? undefined;
+      this.host.applyMerged(merged, this.side(step, alt));
+      this.preview.close();
+      const n = [...plan.items].filter((it) => (this.choices.get(it.key) ?? defaultChoice(it)) !== 'reject').length;
+      this.host.say(
+        `Větev „${src.name}“ je sloučená (${n} z ${plan.items.length} změn scénáře)${this.archive.checked ? ' a archivovaná' : ''}.${plan.otherConflicts ? ` Konflikty v ostatních částech: ${plan.otherConflicts} – Soubor › Konflikty sloučení.` : ''} Zpět vrátí scénář.`,
+      );
+      this.plan = null;
+      this.source = null;
+    } finally {
+      this.busy = false;
+    }
+  }
+}

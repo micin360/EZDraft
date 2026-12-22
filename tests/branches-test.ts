@@ -1,0 +1,179 @@
+// Branches of a project (#358, D-179): validation of the branch link and the branch records (older files without
+// them stay without), records and their states, Zpět / Znovu of a state (a collaborator's change meanwhile kept),
+// making a branch (no sharing, no records, the base with images as references) and its base restored, the shared
+// document (records synchronised, the link never) and file merges, the places on this device.
+import './offline-setup';
+import * as Y from 'yjs';
+import {
+  addBranchRecord,
+  applyBranchStep,
+  branchBase,
+  branchFileName,
+  branchList,
+  branchPlaces,
+  cleanBranchName,
+  cleanPlaces,
+  makeBranch,
+  recordMergedBranch,
+  rememberPlaces,
+  setBranchState,
+} from '../src/branches';
+import { SyncEngine, projectEntries } from '../src/cloud/engine';
+import { merge3 } from '../src/local/merge';
+import { placeLabel } from '../src/conflicts';
+import { BRANCHES_MAX, cleanBranchLink, cleanBranchRecord, cleanBranches, newProject, normalizeProject, type Block, type BranchRecord, type Project } from '../src/types';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
+const B = (id: string, type: Block['type'], text: string): Block => ({ id, type, text });
+const project = (): Project => normalizeProject(JSON.parse(JSON.stringify(newProject([B('s1', 'scene', 'INT. BYT – NOC'), B('a1', 'action', 'Petr vejde.')]))));
+const rec = (id: string, over: Partial<BranchRecord> = {}): BranchRecord => ({ id, name: `Větev ${id}`, at: 100, state: 'active', st: 100, ...over });
+// An image as the app keeps one (data: URL, over 1 kB – versions.ts keeps those by reference).
+const IMG = `data:image/png;base64,${'A'.repeat(2000)}`;
+
+// ---- validation
+{
+  const p = project();
+  eq('a project without branches has no section (unknown, never empty)', ['branch' in p, 'branches' in p], [false, false]);
+  eq('an empty list stays known (a project whose branches were all removed)', normalizeProject({ ...clone(p), branches: [] }).branches, []);
+  eq('a record: unknown state = active, bad times = 0, a long name cut', cleanBranchRecord({ id: 'r1', name: 'x'.repeat(200), state: 'weird', at: 'no', st: -5 }), { id: 'r1', name: 'x'.repeat(80), at: 0, state: 'active', st: 0 });
+  eq('a record without a safe id is dropped', cleanBranches([{ id: '' }, { id: 'a/b' }, { id: 'ok', state: 'merged', m: 7 }]), [{ id: 'ok', name: '', at: 0, state: 'merged', st: 0, m: 7 }]);
+  eq('records: duplicates dropped, at most BRANCHES_MAX', cleanBranches(Array.from({ length: BRANCHES_MAX + 10 }, (_, i) => rec(`r${i % (BRANCHES_MAX + 5)}`)))!.length, BRANCHES_MAX);
+  eq('a link: name, main version, time, base (a non-string base = unknown)', cleanBranchLink({ id: 'b1', name: ' Konec ', of: 'Film', at: 5, base: 7 }), { id: 'b1', name: 'Konec', of: 'Film', at: 5, base: '' });
+  eq('a link without an id is no link', cleanBranchLink({ name: 'x', base: '{}' }), undefined);
+  const both = normalizeProject({ ...clone(p), branch: { id: 'b1', name: 'Konec', of: 'Film', at: 5, base: '{"x":1}' }, branches: [rec('r1')] });
+  eq('a file with a link and records keeps both (validation idempotent)', normalizeProject(clone(both)), both);
+  eq('branch names: one line, cut, empty = none', [cleanBranchName('  a\nb  '), cleanBranchName('   '), cleanBranchName('y'.repeat(100)).length], ['a b', '', 80]);
+  eq('the branch file name', branchFileName('Film', 'Varianta konce'), 'Film – Varianta konce');
+}
+
+// ---- records and states
+{
+  const p = project();
+  const r = addBranchRecord(p, 'Varianta konce', 1000, 'b1');
+  eq('a record added (active)', r, { record: { id: 'b1', name: 'Varianta konce', at: 1000, state: 'active', st: 1000 } });
+  eq('no name, no record', addBranchRecord(p, '  ', 1000, 'b2'), { error: 'Zadejte název větve.' });
+  addBranchRecord(p, 'Starší', 500, 'b0');
+  addBranchRecord(p, 'Novější', 2000, 'b3');
+  const step = setBranchState(p, 'b0', 'archived', 3000);
+  eq('archived: state and its time', p.branches!.find((x) => x.id === 'b0'), { id: 'b0', name: 'Starší', at: 500, state: 'archived', st: 3000 });
+  eq('the same state again changes nothing', setBranchState(p, 'b0', 'archived', 4000), null);
+  eq('an unknown branch changes nothing', setBranchState(p, 'zz', 'archived'), null);
+  eq('the list: active newest first, then the others', branchList(p).map((x) => x.id), ['b3', 'b1', 'b0']);
+  eq('undo puts the record back', [applyBranchStep(p, step!, 'undo'), p.branches!.find((x) => x.id === 'b0')!.state], ['applied', 'active']);
+  eq('redo archives it again', [applyBranchStep(p, step!, 'redo'), p.branches!.find((x) => x.id === 'b0')!.state], ['applied', 'archived']);
+  // A collaborator changed the record meanwhile: undo leaves theirs.
+  p.branches!.find((x) => x.id === 'b0')!.name = 'Přejmenovaná';
+  eq('changed meanwhile: undo keeps it', [applyBranchStep(p, step!, 'undo'), p.branches!.find((x) => x.id === 'b0')!.name], ['kept', 'Přejmenovaná']);
+  const m = setBranchState(p, 'b1', 'merged', 5000, true);
+  eq('merged: the state and the merge time', p.branches!.find((x) => x.id === 'b1'), { id: 'b1', name: 'Varianta konce', at: 1000, state: 'merged', st: 5000, m: 5000 });
+  eq('…undone: active again, no merge time', [applyBranchStep(p, m!, 'undo'), p.branches!.find((x) => x.id === 'b1')], ['applied', { id: 'b1', name: 'Varianta konce', at: 1000, state: 'active', st: 1000 }]);
+  const unknown = recordMergedBranch(p, { id: 'bx', name: 'Odjinud', at: 10 }, true, 6000);
+  eq('a merged branch the project did not know gets a record', p.branches!.find((x) => x.id === 'bx'), { id: 'bx', name: 'Odjinud', at: 10, state: 'merged', st: 6000, m: 6000 });
+  eq('…and undo removes it again', [applyBranchStep(p, unknown!, 'undo'), p.branches!.some((x) => x.id === 'bx')], ['applied', false]);
+  const kept = recordMergedBranch(p, { id: 'b3', name: 'Novější', at: 2000 }, false, 7000);
+  eq('merged without archiving: stays active, the merge time recorded', [p.branches!.find((x) => x.id === 'b3')!.state, p.branches!.find((x) => x.id === 'b3')!.m, !!kept], ['active', 7000, true]);
+  const full = project();
+  full.branches = Array.from({ length: BRANCHES_MAX }, (_, i) => rec(`f${i}`));
+  eq('no room past BRANCHES_MAX (said)', 'error' in addBranchRecord(full, 'Další'), true);
+}
+
+// ---- making a branch and its base
+await (async () => {
+  const main = project();
+  main.share = { pid: 'p1', owner: 'u1' };
+  main.branches = [rec('old')];
+  main.rev = { updatedAt: 5, version: 3 };
+  main.beatBoard.beats.push({ id: 'bt1', title: 'Beat', text: 'Text', color: '', laneId: main.beatBoard.lanes?.[0]?.id ?? 'lane', start: 0, length: 4, comments: [], image: IMG } as never);
+  const p = normalizeProject(clone(main));
+  const made = await makeBranch(p, { id: 'b1', name: 'Konec', at: 1000 }, 'Film');
+  if ('error' in made) throw new Error(made.error);
+  eq('the branch: no sharing, no records of the main version, no save stamp', ['share' in made, 'branches' in made, 'rev' in made], [false, false, false]);
+  eq('the branch keeps the content (script, Beat Board image)', [made.blocks, made.beatBoard.beats[0]?.image === IMG], [p.blocks, true]);
+  eq('the link', [made.branch!.id, made.branch!.name, made.branch!.of, made.branch!.at], ['b1', 'Konec', 'Film', 1000]);
+  eq('the base holds the image only as a reference', [made.branch!.base.includes(IMG), made.branch!.base.includes('ezver-img:')], [false, true]);
+  eq('the main version itself is untouched', [p.share?.pid, p.branches?.length, p.rev?.version], ['p1', 1, 3]);
+  const base = await branchBase(made.branch!.base, [made]);
+  eq('the base back: the main version then (image from the branch), without sharing and link', [base?.blocks, base?.beatBoard.beats[0]?.image === IMG, base?.share, base?.branch], [p.blocks, true, undefined, undefined]);
+  const noImg = await branchBase(made.branch!.base, []);
+  eq('an image none of the projects has any more: left out, never a reference', [!!noImg, JSON.stringify(noImg).includes('ezver-img:')], [true, false]);
+  eq('no base / a damaged one: null', [await branchBase('', [made]), await branchBase('{broken', [made])], [null, null]);
+  eq('the branch file round-trips (the link stays)', normalizeProject(clone(made)).branch, made.branch);
+})();
+
+// ---- the shared document: records synchronised, the link never
+{
+  const p = project();
+  p.branches = [rec('b1'), rec('b2', { state: 'archived', st: 300 })];
+  p.branch = { id: 'me', name: 'Já', of: 'Film', at: 1, base: '{"big":"base"}' };
+  const keys = [...projectEntries(p).keys()];
+  eq('entries: one per record', keys.filter((k) => k.startsWith('brn/')).sort(), ['brn/b1', 'brn/b2']);
+  eq('the link and its base are never in the shared document', keys.some((k) => /branch|base/.test(k) && !k.startsWith('brn/')) || [...projectEntries(p).values()].some((v) => v.includes('"big"')), false);
+  const a = new SyncEngine('inline');
+  a.seed(p);
+  const b = new SyncEngine('inline');
+  Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+  const plain = project();
+  const got = b.read(plain);
+  eq('records read back', got.branches, p.branches);
+  eq('a collaborator gets no link (it is the file’s own)', got.branch, undefined);
+  eq('the window keeps its own link when reading', b.read(p).branch, p.branch);
+  // A collaborator archives one: only that record is written.
+  const q = clone(got);
+  const writes: string[] = [];
+  b.doc.getMap('brn').observe((ev) => writes.push(...ev.keysChanged));
+  setBranchState(q, 'b1', 'archived', 900);
+  b.pushData(q);
+  eq('one record changed: one written', writes, ['b1']);
+  Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
+  eq('…and arrives', a.read(p).branches!.find((x) => x.id === 'b1')!.state, 'archived');
+  // An older file (no records) pushed into a document with records deletes none.
+  const older = project();
+  const c = new SyncEngine('inline');
+  Y.applyUpdate(c.doc, Y.encodeStateAsUpdate(a.doc));
+  c.read(older);
+  c.pushData(older);
+  eq('a file without records deletes none of the document’s', c.read(project()).branches?.length, 2);
+  eq('a project that never had branches reads without the section', new SyncEngine('inline').read(project()).branches, undefined);
+}
+
+// ---- file merges
+{
+  const base = project();
+  base.branches = [rec('b1')];
+  const local = clone(base);
+  const remote = clone(base);
+  addBranchRecord(local, 'Moje', 200, 'l1');
+  addBranchRecord(remote, 'Jejich', 300, 'r1');
+  setBranchState(remote, 'b1', 'archived', 400);
+  const m = merge3(base, local, remote).project;
+  eq('both sides’ new records kept, the other side’s archiving too', m.branches!.map((x) => `${x.id}:${x.state}`).sort(), ['b1:archived', 'l1:active', 'r1:active']);
+  const l2 = clone(base);
+  const r2 = clone(base);
+  l2.branches![0].name = 'Tady';
+  r2.branches![0].name = 'Tam';
+  const m2 = merge3(base, l2, r2);
+  eq('a name changed on both sides: a short-text conflict, labelled as a branch', m2.report.found.filter((c) => c.place?.col === 'brn').map((c) => placeLabel(m2.project, c)), ['Větev „Tady“ · jméno']);
+  const noBase = project();
+  eq('neither side knows branches: stay unknown', merge3(noBase, clone(noBase), clone(noBase)).project.branches, undefined);
+  const withLink = clone(noBase);
+  withLink.branch = { id: 'me', name: 'Já', of: 'Film', at: 1, base: '{}' };
+  eq('a branch file merged with another device’s copy keeps its link', merge3(clone(withLink), clone(withLink), clone(noBase)).project.branch, withLink.branch);
+}
+
+// ---- places on this device
+await (async () => {
+  eq('places: only location keys', cleanPlaces({ branch: 'local:C:/a/b.aidraft.json', main: 'http://x', other: 1 }), { branch: 'local:C:/a/b.aidraft.json' });
+  eq('nothing known yet', await branchPlaces('pl1'), {});
+  await rememberPlaces('pl1', { main: 'drive:abc' });
+  await rememberPlaces('pl1', { branch: 'local:/x/y.aidraft.json' });
+  eq('both remembered, one at a time', await branchPlaces('pl1'), { branch: 'local:/x/y.aidraft.json', main: 'drive:abc' });
+})();
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

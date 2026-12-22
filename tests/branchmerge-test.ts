@@ -1,0 +1,192 @@
+// Merging a branch into its main version (#358, D-179): the script by paragraph (changed, added, deleted, moved –
+// accepted by default, each can be rejected), conflicts (both changed, one deleted what the other changed) kept
+// as the main version's text with the branch's as an alternate – never a marker, never a record of the list –
+// or chosen; the other parts merged by merge3 as they are (named in the preview); the main version's own edits
+// and its branch records never lost; nothing of the branch's link comes along.
+import { applyMerge, choicesOf, defaultChoice, itemsSummary, otherChanges, planMerge, type Choice, type MergePlan } from '../src/branchmerge';
+import { findMarkers } from '../src/conflicts';
+import { newProject, normalizeProject, type Block, type Project } from '../src/types';
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
+const B = (id: string, type: Block['type'], text: string): Block => ({ id, type, text });
+const base = (): Project =>
+  normalizeProject(
+    clone(
+      newProject([
+        B('s1', 'scene', 'INT. BYT – NOC'),
+        B('a1', 'action', 'Petr vejde do pokoje a rozhlédne se.'),
+        B('c1', 'character', 'PETR'),
+        B('d1', 'dialogue', 'Je tu někdo? Haló, ozvěte se.'),
+        B('a2', 'action', 'Nikdo neodpovídá.'),
+        B('s2', 'scene', 'EXT. ULICE – DEN'),
+        B('a3', 'action', 'Prší.'),
+      ]),
+    ),
+  );
+const ids = (p: Project) => p.blocks.map((b) => b.id);
+const text = (p: Project, id: string) => p.blocks.find((b) => b.id === id)?.text;
+const set = (p: Project, id: string, t: string) => {
+  p.blocks.find((b) => b.id === id)!.text = t;
+};
+const plan = (b: Project, m: Project, br: Project) => planMerge(b, m, br, 'Varianta', { now: '2026-12-22T10:00:00.000Z', by: 'Test' });
+const pick = (pl: MergePlan, c: Record<string, Choice>) => applyMerge(pl, new Map(Object.entries(c)), 1000, () => 'alt-new');
+const kinds = (pl: MergePlan) => pl.items.map((x) => `${x.kind}${x.conflict ? `/${x.conflict}` : ''}:${x.id}`);
+const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).length);
+
+// ---- only the branch changed: changes by paragraph, accepted or rejected
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  set(br, 'a1', 'Petr vtrhne do pokoje a rozhlédne se.');
+  br.blocks.splice(3, 0, B('n1', 'parenthetical', '(šeptem)'));
+  br.blocks.splice(br.blocks.findIndex((x) => x.id === 'a3'), 1);
+  const pl = plan(b0, main, br);
+  eq('the changes, in the script’s order', kinds(pl), ['chg:a1', 'add:n1', 'del:a3']);
+  eq('…in their scenes', pl.items.map((x) => x.scene), ['INT. BYT – NOC', 'INT. BYT – NOC', 'EXT. ULICE – DEN']);
+  eq('the summary', itemsSummary(pl.items), 'změněno 1, přidáno 1, smazáno 1');
+  eq('defaults: accept', pl.items.map(defaultChoice), ['accept', 'accept', 'accept']);
+  const all = pick(pl, {});
+  eq('all accepted = the branch’s script', [ids(all), text(all, 'a1')], [ids(br), text(br, 'a1')]);
+  const none = pick(pl, { 'chg:a1': 'reject', 'add:n1': 'reject', 'del:a3': 'reject' });
+  eq('all rejected = the main version’s script', none.blocks, main.blocks);
+  const some = pick(pl, { 'add:n1': 'reject' });
+  eq('one rejected: the others stay accepted', [ids(some), text(some, 'a1')], [['s1', 'a1', 'c1', 'd1', 'a2', 's2'], text(br, 'a1')]);
+  eq('the plan is not changed by applying', kinds(pl), ['chg:a1', 'add:n1', 'del:a3']);
+}
+
+// ---- the main version's own edits stay; the same edit on both sides is no change
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  set(main, 's1', 'INT. BYT – VEČER');
+  set(br, 'a1', 'Petr vtrhne do pokoje a rozhlédne se.');
+  set(main, 'a2', 'Ticho.');
+  set(br, 'a2', 'Ticho.');
+  const pl = plan(b0, main, br);
+  eq('only the branch’s own change is listed', kinds(pl), ['chg:a1']);
+  const out = pick(pl, {});
+  eq('the main version’s heading stays, the branch’s action comes', [text(out, 's1'), text(out, 'a1'), text(out, 'a2')], ['INT. BYT – VEČER', 'Petr vtrhne do pokoje a rozhlédne se.', 'Ticho.']);
+  eq('nothing to merge when the branch is the base', plan(b0, main, clone(b0)).items, []);
+}
+
+// ---- a conflict: both changed the same paragraph differently
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  set(main, 'd1', 'Je tu vůbec někdo? Haló, ozvěte se.');
+  set(br, 'd1', 'Je tu snad někdo? Haló, ozvěte se.');
+  const pl = plan(b0, main, br);
+  eq('a conflict item', kinds(pl), ['conflict/both:d1']);
+  eq('its choices, both by default', [choicesOf(pl.items[0]), defaultChoice(pl.items[0])], [['both', 'main', 'branch'], 'both']);
+  eq('the main version’s and the branch’s text', [pl.items[0].main?.text, pl.items[0].branch?.text], [text(main, 'd1'), text(br, 'd1')]);
+  eq('no marker in the script, no record of the script in the list', [noMarkers(pl.result), (pl.result.mergeConflicts ?? []).filter((c) => c.place?.col === 'blocks').length], [true, 0]);
+  const both = pick(pl, {});
+  eq('both: the main version’s text, the branch’s as an alternate (from the branch)', [text(both, 'd1'), both.alts], [
+    text(main, 'd1'),
+    [{ id: 'alt-new', b: 'd1', type: 'dialogue', text: text(br, 'd1'), at: 1000, o: 0, src: { k: 'merge', l: 'Varianta' } }],
+  ]);
+  const fromBranch = pick(pl, { 'conflict:d1': 'branch' });
+  eq('branch: the branch’s text, no alternate', [text(fromBranch, 'd1'), fromBranch.alts ?? []], [text(br, 'd1'), []]);
+  const fromMain = pick(pl, { 'conflict:d1': 'main' });
+  eq('main: the main version’s text, no alternate', [text(fromMain, 'd1'), fromMain.alts ?? []], [text(main, 'd1'), []]);
+  // An alternate the paragraph had already: the new one goes after it.
+  const withAlt = clone(main);
+  withAlt.alts = [{ id: 'x1', b: 'd1', type: 'dialogue', text: 'Starší.', at: 1, o: 0 }];
+  const out = pick(plan(b0, withAlt, br), {});
+  eq('after the paragraph’s alternates', out.alts!.map((a) => `${a.id}:${a.o}`), ['x1:0', 'alt-new:1']);
+}
+
+// ---- one side deleted what the other changed
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  set(main, 'a1', 'Petr opatrně vejde do pokoje.');
+  br.blocks = br.blocks.filter((x) => x.id !== 'a1');
+  const pl = plan(b0, main, br);
+  eq('deleted in the branch, changed here: a conflict', kinds(pl), ['conflict/branchDeleted:a1']);
+  eq('default keeps the main version’s paragraph at its place', ids(pick(pl, {})), ids(main));
+  eq('branch: deleted here too', ids(pick(pl, { 'conflict:a1': 'branch' })).includes('a1'), false);
+  eq('no record of it left in the list', (pl.result.mergeConflicts ?? []).filter((c) => c.place?.item === 'a1' && c.place.field === 'text').length, 0);
+
+  const m2 = clone(b0);
+  const b2 = clone(b0);
+  m2.blocks = m2.blocks.filter((x) => x.id !== 'a2');
+  set(b2, 'a2', 'Nikdo neodpovídá. Jen hodiny tikají.');
+  const pl2 = plan(b0, m2, b2);
+  eq('deleted here, changed in the branch: a conflict', kinds(pl2), ['conflict/mainDeleted:a2']);
+  const kept = pick(pl2, {});
+  eq('default: stays deleted, the branch’s text kept as an alternate without a paragraph', [ids(kept).includes('a2'), kept.alts?.map((a) => [a.b, a.text])], [false, [['a2', 'Nikdo neodpovídá. Jen hodiny tikají.']]]);
+  const back = pick(pl2, { 'conflict:a2': 'branch' });
+  eq('branch: back at its place', ids(back), ['s1', 'a1', 'c1', 'd1', 'a2', 's2', 'a3']);
+  eq('main: stays deleted, nothing kept', [ids(pick(pl2, { 'conflict:a2': 'main' })).includes('a2'), pick(pl2, { 'conflict:a2': 'main' }).alts ?? []], [false, []]);
+}
+
+// ---- a move
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  const a3 = br.blocks.splice(6, 1)[0];
+  br.blocks.splice(1, 0, a3);
+  const pl = plan(b0, main, br);
+  eq('a moved paragraph', kinds(pl), ['move:a3']);
+  eq('accepted: where the branch has it', ids(pick(pl, {})), ids(br));
+  eq('rejected: back where it was', ids(pick(pl, { 'move:a3': 'reject' })), ids(main));
+}
+
+// ---- the other parts: merged as they are, named in the preview
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  br.bible.entities.push({ id: 'e1', category: 'character', name: 'Petr', description: 'Hlavní postava.', scenes: [] } as never);
+  main.budget.currency = 'EUR';
+  const pl = plan(b0, normalizeProject(clone(main)), normalizeProject(clone(br)));
+  eq('the script did not change', pl.items, []);
+  eq('Bible named as changed in the branch', pl.other, ['Bible']);
+  const out = pick(pl, {});
+  eq('the branch’s Bible entry and the main version’s currency both kept', [out.bible.entities.map((x) => x.id), out.budget.currency], [['e1'], 'EUR']);
+  eq('otherChanges: nothing changed = none', otherChanges(b0, clone(b0)), []);
+}
+
+// ---- the link and the records never come along
+{
+  const b0 = base();
+  const main = clone(b0);
+  main.branches = [{ id: 'v1', name: 'Varianta', at: 1, state: 'active', st: 1 }];
+  const br = clone(b0);
+  br.branch = { id: 'v1', name: 'Varianta', of: 'Film', at: 1, base: '{}' };
+  br.branches = [{ id: 'sub', name: 'Pod-větev', at: 2, state: 'active', st: 2 }];
+  set(br, 'a3', 'Leje.');
+  const pl = plan(b0, main, br);
+  const out = pick(pl, {});
+  eq('no link in the main version, its records unchanged', [out.branch, out.branches], [undefined, main.branches]);
+  eq('the inputs are left as they were', [br.branch?.id, main.branches?.length], ['v1', 1]);
+}
+
+// ---- revision marks follow the paragraph's version
+{
+  const b0 = base();
+  const rev = { id: 'r1', colorIndex: 1, name: 'Modrá', date: '2026-12-22', locked: false };
+  b0.revisions.list = [rev];
+  const main = clone(b0);
+  const br = clone(b0);
+  set(br, 'a1', 'Petr vtrhne do pokoje.');
+  br.revisions.marks.a1 = { m: [[0, 5, 'r1']] };
+  const pl = plan(b0, main, br);
+  eq('accepted: the branch’s marks', !!pick(pl, {}).revisions.marks.a1, true);
+  eq('rejected: none (the main version had none)', pick(pl, { 'chg:a1': 'reject' }).revisions.marks.a1, undefined);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
