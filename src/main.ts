@@ -4912,7 +4912,8 @@ registerCommands([
 // Translation mode (#360, D-181): the Překlad workspace's commands (its bar's buttons come in as a source too).
 registerCommands([
   { id: 'translation.next', label: 'Překlad: další odstavec k překladu', group: 'Překlad', keys: TR_KEYS.next, keywords: 'translation přeložit nepřeložený', when: { views: ['translation'] }, run: () => translationView.run('next') },
-  { id: 'translation.done', label: 'Překlad: odpovídá změněnému originálu (Hotovo)', group: 'Překlad', keys: TR_KEYS.done, keywords: 'translation hotovo změněný originál', when: { views: ['translation'], write: true }, run: () => translationView.run('done', (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.tr-row')?.dataset.id) },
+  { id: 'translation.done', label: 'Překlad: odpovídá změněnému originálu (Hotovo)', group: 'Překlad', keys: TR_KEYS.done, keywords: 'translation hotovo změněný originál', when: { views: ['translation'], write: true }, run: () => translationView.run('done') },
+  { id: 'translation.editor', label: 'Překlad: ukázat odstavec v Editoru', group: 'Překlad', keys: TR_KEYS.editor, keywords: 'translation originál editor', when: { views: ['translation'] }, run: () => translationView.run('editor') },
   { id: 'translation.export', label: 'Exportovat přeložený scénář…', group: 'Překlad', keywords: 'translation export tisk pdf fountain final draft překlad', run: () => translationView.run('export') },
   { id: 'translation.delete', label: 'Smazat překlad jazyka…', group: 'Překlad', keywords: 'translation smazat jazyk', when: { views: ['translation'], write: true }, run: () => void translationView.deleteLanguage() },
 ]);

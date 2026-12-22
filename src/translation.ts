@@ -21,7 +21,7 @@ export const TR_KEYS = {
   open: 'Alt+0',
   next: 'Ctrl+Enter',
   done: 'Ctrl+Shift+Enter',
-  find: 'Ctrl+F',
+  editor: 'Alt+Enter',
 } as const;
 
 /** The languages offered for a translation, by their Czech names (BCP 47 tags; a newer app's tag is kept). */

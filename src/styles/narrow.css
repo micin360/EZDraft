@@ -1,6 +1,6 @@
 /* ------------------------------------------------------------------ narrow screens (iPad portrait / split view) */
-/* Nine workspaces with their names need about 1330 px next to the project name and the tools (#284). */
-@media (max-width: 1360px) {
+/* Ten workspaces with their names need about 1440 px next to the project name and the tools (#284, #360). */
+@media (max-width: 1440px) {
   /* Workspace switcher (issue #83): icons only; the label stays for screen readers and the active
      workspace keeps its visible name. */
   .ws-switch .btn:not([aria-pressed='true']) {
@@ -45,9 +45,10 @@
     display: none;
   }
 }
-@media (max-width: 640px), (pointer: coarse) and (max-width: 900px) {
-  /* Phone width, and a tablet in portrait or split view (touch up to 900 px): the switcher gets its
-     own row under projects / file / account; the project name gives way, the save state stays visible. */
+@media (max-width: 960px) {
+  /* Phone width, a narrow window and a tablet in portrait or split view (up to 960 px – ten workspaces
+     no longer fit beside the tools, #360): the switcher gets its own row under projects / file / account;
+     the project name gives way, the save state stays visible. */
   .bar-global {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas: 'start end' 'switch switch';

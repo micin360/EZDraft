@@ -106,6 +106,8 @@ export class TranslationView {
   private lang = '';
   private filter: TrFilter = 'all';
   private shown = CHUNK;
+  /** The paragraph whose field had the focus last (commands from the palette act on it). */
+  private lastRow: string | null = null;
 
   constructor(
     private root: HTMLElement,
@@ -114,6 +116,10 @@ export class TranslationView {
   ) {
     root.classList.add('translation');
     root.addEventListener('keydown', (e) => this.onKey(e));
+    root.addEventListener('focusin', (e) => {
+      const id = (e.target as Element | null)?.closest?.<HTMLElement>('.tr-row')?.dataset.id;
+      if (id) this.lastRow = id;
+    });
     bar?.addEventListener('keydown', (e) => this.onKey(e));
     // Keys pressed outside the workspace's fields while it is shown (the page after Alt+0).
     document.addEventListener('keydown', (e) => this.onPageKey(e));
@@ -140,6 +146,7 @@ export class TranslationView {
     this.history.clear();
     this.lang = '';
     this.shown = CHUNK;
+    this.lastRow = null;
     this.refresh();
   }
 
@@ -265,7 +272,7 @@ export class TranslationView {
       this.host.say(`Všechny odstavce jsou přeložené (${langLabel(this.language)}).`);
       return false;
     }
-    const cur = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.tr-row')?.dataset.id;
+    const cur = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>('.tr-row')?.dataset.id ?? this.lastRow ?? undefined;
     const at = cur ? p.blocks.findIndex((b) => b.id === cur) : -1;
     const row = todo.find((r) => r.index > at && r.block.id !== cur) ?? todo[0];
     this.history.seal();
@@ -341,7 +348,7 @@ export class TranslationView {
   }
 
   /** A command of the workspace (keys, the palette); `at` = the paragraph of the field with the focus. */
-  run(k: TrCommand, at?: string) {
+  run(k: TrCommand, at: string | undefined = this.lastRow ?? undefined) {
     if (k === 'undo') return this.undo();
     if (k === 'redo') return this.redo();
     if (k === 'next') return void this.next();
@@ -425,7 +432,7 @@ export class TranslationView {
 
     const orig = h('div', 'tr-orig');
     orig.lang = src;
-    const go = btn('tr-goto', scene ? `${scene.label}` : ELEMENT_LABELS[r.block.type], `Ukázat v Editoru (Alt+Enter v poli překladu) – ${ELEMENT_LABELS[r.block.type]}${scene ? ` ${scene.label}` : ''}`);
+    const go = btn('tr-goto', scene ? `${scene.label}` : ELEMENT_LABELS[r.block.type], `Ukázat v Editoru (${TR_KEYS.editor} v poli překladu) – ${ELEMENT_LABELS[r.block.type]}${scene ? ` ${scene.label}` : ''}`);
     go.tabIndex = -1;
     go.addEventListener('click', () => this.host.openBlock(r.block.id));
     const text = h('div', 'tr-src', r.block.text);
