@@ -12,6 +12,11 @@ rules_version = '2';
 //  - people the project is shared with by e-mail (D-183): their list is `teams/{pid}` (`people` + `roles`),
 //    read only by the owner and the people in it: admin (Správce) edits and manages people and the link,
 //    editor edits, viewer reads. Link holders and earlier visitors never see the list.
+//  - an invitation must be accepted first (D-191): a person listed in `people` has no access until their
+//    own e-mail is in `joined` – written only by them, together with deleting their invitation
+//    `invites/{pid}~{e-mail}` (which carries just the project's title and the inviter's verified e-mail).
+//  - a link gives access only to an account that confirmed opening it (D-191): it is in `visitors`; before
+//    that the project document alone (title, the owner's verified e-mail) may be read for the question.
 //  - only an account with a verified e-mail is signed in here (D-183: an e-mail + password account works
 //    only after the link in the e-mail; Google accounts are verified)
 //  - nobody else can read the project, its updates or snapshots
@@ -33,31 +38,80 @@ service cloud.firestore {
     function teamPath(pid) {
       return /databases/$(database)/documents/teams/$(pid);
     }
-    // The account's role among the people of team data `t`: 'admin' | 'editor' | 'viewer' | ''.
+    function invitePath(pid, email) {
+      return /databases/$(database)/documents/invites/$(pid + '~' + email);
+    }
+    // The account's role among the people of team data `t`: 'admin' | 'editor' | 'viewer' | ''. Only once it
+    // accepted the invitation (its e-mail in `joined`, D-191): an invited person has no role yet.
     function roleIn(t) {
-      return myEmail() == '' ? '' : t.get('roles', {}).get(myEmail(), '');
+      return myEmail() == '' || !(myEmail() in t.get('joined', [])) ? '' : t.get('roles', {}).get(myEmail(), '');
     }
     // The account's role in project `pid` by e-mail (one read of its team; asked last, after the owner and the link).
     function teamRole(pid) {
       return myEmail() != '' && exists(teamPath(pid)) ? roleIn(get(teamPath(pid)).data) : '';
     }
+    // The link gives `levels` to an account that confirmed opening it (D-191: it added itself to `visitors`).
+    function viaLink(p, levels) {
+      return p.link in levels && request.auth.uid in p.get('visitors', []);
+    }
     function canRead(pid) {
       let p = project(pid);
-      return signedIn() && (p.owner == request.auth.uid || p.link in ['view', 'edit'] || teamRole(pid) in ['admin', 'editor', 'viewer']);
+      return signedIn() && (p.owner == request.auth.uid || viaLink(p, ['view', 'edit']) || teamRole(pid) in ['admin', 'editor', 'viewer']);
     }
     function canWrite(pid) {
       let p = project(pid);
-      return signedIn() && (p.owner == request.auth.uid || p.link == 'edit' || teamRole(pid) in ['admin', 'editor']);
+      return signedIn() && (p.owner == request.auth.uid || viaLink(p, ['edit']) || teamRole(pid) in ['admin', 'editor']);
+    }
+    // Manages the people (and invitations) of project `pid`: its owner or an accepted Správce.
+    function manages(pid) {
+      return signedIn() && exists(/databases/$(database)/documents/projects/$(pid))
+        && (project(pid).owner == request.auth.uid || teamRole(pid) == 'admin');
     }
     // A team: `people` (e-mails, for the query) and `roles` (e-mail -> role) agree, at most 50, known roles
     // only, nothing else in it.
+    // `joined` / `declined` (D-191): who accepted / declined the invitation – among `people`, never both.
     function validPeople(d) {
-      return d.keys().hasOnly(['people', 'roles', 'updatedAt'])
+      return d.keys().hasOnly(['people', 'roles', 'joined', 'declined', 'updatedAt'])
         && d.get('people', []) is list && d.get('roles', {}) is map
+        && d.get('joined', []) is list && d.get('declined', []) is list
         && d.get('people', []).size() <= 50
         && d.get('people', []).toSet().size() == d.get('people', []).size()
         && d.get('roles', {}).keys().toSet() == d.get('people', []).toSet()
-        && d.get('roles', {}).values().toSet().hasOnly(['admin', 'editor', 'viewer']);
+        && d.get('roles', {}).values().toSet().hasOnly(['admin', 'editor', 'viewer'])
+        && d.get('joined', []).toSet().size() == d.get('joined', []).size()
+        && d.get('declined', []).toSet().size() == d.get('declined', []).size()
+        && d.get('people', []).toSet().hasAll(d.get('joined', []))
+        && d.get('people', []).toSet().hasAll(d.get('declined', []))
+        && !d.get('joined', []).toSet().hasAny(d.get('declined', []));
+    }
+    // The invited account answers (D-191): `field` ('joined' / 'declined') gets its own e-mail and nothing
+    // else changes; it was invited and not yet answered, and its invitation is deleted in the same write.
+    function answers(pid, field) {
+      let before = resource.data;
+      let after = request.resource.data;
+      return myEmail() != ''
+        && myEmail() in before.get('people', [])
+        && !(myEmail() in before.get('joined', []))
+        && !(myEmail() in before.get('declined', []))
+        && after.diff(before).affectedKeys().hasOnly([field])
+        && after.get(field, []).toSet() == before.get(field, []).toSet().union([myEmail()].toSet())
+        && after.get(field, []).size() == before.get(field, []).size() + 1
+        && exists(invitePath(pid, myEmail()))
+        && !existsAfter(invitePath(pid, myEmail()));
+    }
+    // An accepted person leaves the project (D-191): only their own e-mail goes from people, roles, joined.
+    function leaves() {
+      let before = resource.data;
+      let after = request.resource.data;
+      let me = [myEmail()].toSet();
+      return myEmail() != ''
+        && myEmail() in before.get('joined', [])
+        && after.diff(before).affectedKeys().hasOnly(['people', 'roles', 'joined', 'updatedAt'])
+        && after.get('people', []).toSet() == before.get('people', []).toSet().difference(me)
+        && after.get('people', []).size() == before.get('people', []).size() - 1
+        && after.get('joined', []).toSet() == before.get('joined', []).toSet().difference(me)
+        && after.get('joined', []).size() == before.get('joined', []).size() - 1
+        && after.get('roles', {}).diff(before.get('roles', {})).affectedKeys() == me;
     }
     // A part of a large Yjs update (D-083): `state/yp-<group>-<part>`, written once by its author.
     function validPart(c) {
@@ -74,35 +128,46 @@ service cloud.firestore {
     match /projects/{pid} {
       // A project that does not exist may be read (as "not found"): a deleted project (sharing ended) is
       // then told apart from one whose link is switched off (denied) – reveals only that a random id is unused.
+      // A link holder reads the document (title, the owner's verified e-mail) to be asked whether to open
+      // it (D-191); the content only after confirming (canRead).
       allow get: if signedIn() && (resource == null || resource.data.owner == request.auth.uid || resource.data.link in ['view', 'edit'] || teamRole(pid) != '');
       // "My projects": own ones + those opened via a link (visitors); those shared by e-mail come from teams
       allow list: if signedIn() && (resource.data.owner == request.auth.uid || request.auth.uid in resource.data.visitors);
 
       // Never over a team left without its project (an older app, a half-done deletion): whoever created the
       // project would read its people and appear in their „Sdíleno se mnou“ (D-183, G4).
+      // `ownerEmail` = the owner's verified e-mail (D-191): shown when a link to it is opened, never chosen.
       allow create: if signedIn()
         && request.resource.data.owner == request.auth.uid
         && request.resource.data.link == 'off'
+        && request.resource.data.get('ownerEmail', '') == myEmail()
         && !exists(teamPath(pid));
 
       allow update: if signedIn() && (
         // owner: anything (title, link permission, …) – but the owner stays the owner (D-183)
-        (resource.data.owner == request.auth.uid && request.resource.data.owner == resource.data.owner)
+        (resource.data.owner == request.auth.uid && request.resource.data.owner == resource.data.owner
+            && (request.resource.data.get('ownerEmail', '') == resource.data.get('ownerEmail', '')
+                || request.resource.data.get('ownerEmail', '') == myEmail()))
         // a Správce (D-183): the link too – never the owner, never deleting
         || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['link', 'updatedAt'])
             && request.resource.data.link in ['off', 'view', 'edit']
             && teamRole(pid) == 'admin')
         // editors: bookkeeping only – a snapshot version is always 'v' + base36 (never emptied: an empty
         // version with `creating` would mark an unfinished copy the owner's app removes)
-        || ((resource.data.link == 'edit' || teamRole(pid) in ['admin', 'editor'])
+        || ((viaLink(resource.data, ['edit']) || teamRole(pid) in ['admin', 'editor'])
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'updatedAt', 'stateVersion'])
             && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['stateVersion'])
                 || (request.resource.data.stateVersion is string
                     && request.resource.data.stateVersion.matches('^v[0-9a-z]{1,20}$'))))
-        // anyone with the link (or listed by e-mail) may add themselves to visitors (so the project shows in their list)
+        // anyone with the link (or an accepted person) may add themselves to visitors (so the project shows in
+        // their list); with the link this is the confirmed opening (D-191) that gives access to the content
         || ((resource.data.link in ['view', 'edit'] || teamRole(pid) != '')
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visitors'])
             && request.resource.data.visitors.toSet().difference(resource.data.visitors.toSet()) == [request.auth.uid].toSet())
+        // … and remove only themselves again (D-191 „Opustit projekt“)
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['visitors'])
+            && resource.data.visitors.toSet().difference(request.resource.data.visitors.toSet()) == [request.auth.uid].toSet()
+            && resource.data.visitors.toSet().hasAll(request.resource.data.visitors))
       );
 
       allow delete: if signedIn() && resource.data.owner == request.auth.uid;
@@ -136,13 +201,51 @@ service cloud.firestore {
     // The people of a shared project (D-183): read by the owner and the people listed (by verified e-mail),
     // written by the owner and a Správce; the list query finds the projects shared with my e-mail. Removed
     // with the project (the owner deletes it when sharing ends).
+    // D-191: an invited person reads nothing of it before accepting (`roleIn` needs `joined`); the owner and a
+    // Správce never answer for anyone – `joined` / `declined` only shrink in their writes.
     match /teams/{pid} {
       allow get: if signedIn() && (project(pid).owner == request.auth.uid || (resource != null && roleIn(resource.data) != ''));
-      allow list: if signedIn() && myEmail() != '' && myEmail() in resource.data.people;
-      allow create: if signedIn() && project(pid).owner == request.auth.uid && validPeople(request.resource.data);
-      allow update: if signedIn() && validPeople(request.resource.data)
-        && (project(pid).owner == request.auth.uid || roleIn(resource.data) == 'admin');
+      allow list: if signedIn() && myEmail() != '' && myEmail() in resource.data.get('joined', []);
+      allow create: if signedIn() && project(pid).owner == request.auth.uid && validPeople(request.resource.data)
+        && request.resource.data.get('joined', []).size() == 0 && request.resource.data.get('declined', []).size() == 0;
+      allow update: if signedIn() && validPeople(request.resource.data) && (
+        ((project(pid).owner == request.auth.uid || roleIn(resource.data) == 'admin')
+          && resource.data.get('joined', []).toSet().hasAll(request.resource.data.get('joined', []))
+          && resource.data.get('declined', []).toSet().hasAll(request.resource.data.get('declined', [])))
+        || answers(pid, 'joined')
+        || answers(pid, 'declined')
+        || leaves());
       allow delete: if signedIn() && project(pid).owner == request.auth.uid;
+    }
+
+    // An invitation (D-191): `invites/{pid}~{e-mail}`, only while it waits. It carries the project's title (as
+    // text, at most 200 characters) and the inviter's VERIFIED e-mail – nothing of the project. Created by
+    // the owner or a Správce together with listing the person; never changed; deleted by the invited person
+    // when answering (or when it no longer waits for them), and by the owner or a Správce (revoking).
+    match /invites/{id} {
+      allow get: if signedIn() && ((resource != null && resource.data.to == myEmail() && myEmail() != '') || manages(id.split('~')[0]));
+      allow list: if signedIn() && myEmail() != '' && resource.data.to == myEmail();
+      allow create: if signedIn() && myEmail() != ''
+        && request.resource.data.keys().hasOnly(['pid', 'to', 'from', 'title', 'createdAt'])
+        && request.resource.data.keys().hasAll(['pid', 'to', 'from', 'title', 'createdAt'])
+        && request.resource.data.pid is string && request.resource.data.to is string
+        && id == request.resource.data.pid + '~' + request.resource.data.to
+        && request.resource.data.from == myEmail()
+        && request.resource.data.title is string && request.resource.data.title.size() <= 200
+        && request.resource.data.createdAt == request.time
+        && manages(request.resource.data.pid)
+        && existsAfter(teamPath(request.resource.data.pid))
+        && request.resource.data.to in getAfter(teamPath(request.resource.data.pid)).data.get('people', [])
+        && !(request.resource.data.to in getAfter(teamPath(request.resource.data.pid)).data.get('joined', []))
+        && !(request.resource.data.to in getAfter(teamPath(request.resource.data.pid)).data.get('declined', []));
+      allow update: if false;
+      allow delete: if signedIn() && (
+        manages(id.split('~')[0])
+        || (resource != null && myEmail() != '' && resource.data.to == myEmail()
+            && (!existsAfter(teamPath(resource.data.pid))
+                || !(myEmail() in getAfter(teamPath(resource.data.pid)).data.get('people', []))
+                || myEmail() in getAfter(teamPath(resource.data.pid)).data.get('joined', [])
+                || myEmail() in getAfter(teamPath(resource.data.pid)).data.get('declined', []))));
     }
   }
 }

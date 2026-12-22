@@ -242,6 +242,17 @@
   max-height: 40vh;
   overflow: auto;
 }
+/* A row with its status and the invitation's buttons (D-191) wraps instead of overflowing. */
+.people-row {
+  flex-wrap: wrap;
+}
+.people-status {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--notice-weak);
+  color: var(--notice-ink);
+  white-space: nowrap;
+}
 .people-email {
   flex: 1;
   min-width: 0;

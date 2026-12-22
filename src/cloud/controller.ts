@@ -21,7 +21,8 @@ import * as account from './account';
 import { changePasswordDialog, signInDialog, type AccountCalls, type AccountHost } from './accountview';
 import { passwordStrength } from './password';
 import { peopleSection } from './peopleview';
-import { readPeople, type Person, type PersonRole } from './people';
+import { inviteMail, readPeople, verifiedEmail, type Person, type PersonRole } from './people';
+import { openMail } from '../mailopen';
 import { canvasMarkKey, CollabSession } from './session';
 import { CanvasCollection, SyncEngine, SyncReadError } from './engine';
 import { clientId, colorFor, LOCAL_HOST_ANSWER_WAIT_MS, LOCAL_ANSWER_WAIT_MS, LocalTransport, NoAccessError, Peer, RoleChangedError, SharedGoneError } from './transport';
@@ -39,6 +40,12 @@ import {
   shareLink,
   updatePeople,
   readTeam,
+  answerInvite,
+  leaveProject,
+  listInvites,
+  OpenCancelledError,
+  type Invitation,
+  type LinkQuestion,
 } from './firestore';
 import { CursorLayer, renderAvatars } from './cursors';
 import { claimLegacy, copyKey, db, deleteDocs, getDoc, goneKey, itemForAccount, legacyShareKey, ownsLegacy, putDoc, setCurrentAccount, shareKey, type QueueItem } from '../local/db';
@@ -521,6 +528,11 @@ export class CloudController {
     for (const fn of this.listeners) fn();
   }
 
+  /** Connected to the internet now (as the app knows it). */
+  get online(): boolean {
+    return connectivity.online;
+  }
+
   get configured(): boolean {
     return !!cloudConfig;
   }
@@ -599,6 +611,37 @@ export class CloudController {
   /** „Odhlásit“ for the command palette (the account menu adds it with the e-mail). */
   signOutItems(): MenuItem[] {
     return this.user ? [{ label: 'Odhlásit se', action: () => void this.doSignOut() }] : [];
+  }
+
+  /**
+   * Opening a project through its link for the first time (D-191): the title (as text) and the owner's
+   * verified e-mail, „Otevřít“ / „Zrušit“. Nothing in a link decides anything before this.
+   */
+  private confirmLink(q: LinkQuestion): Promise<boolean> {
+    return ask(
+      `Otevřít projekt „${q.title}“ od ${q.ownerEmail}?\n\nProjekt vám někdo poslal odkazem. Otevřete ho, jen když odesílatele znáte – po otevření se objeví mezi sdílenými projekty.`,
+      { ok: 'Otevřít', cancel: 'Zrušit' },
+    ).catch(() => false);
+  }
+
+  /** Invitations waiting for the account (D-191) – from the server only (none offline). */
+  async listInvites(): Promise<Invitation[]> {
+    if (!this.user || !connectivity.online) return [];
+    return listInvites(this.user);
+  }
+
+  /** „Přijmout“ / „Odmítnout“ an invitation (D-191): needs a connection; the lists are read again after. */
+  async answerInvite(pid: string, answer: 'joined' | 'declined'): Promise<void> {
+    if (!this.user) throw new Error('Nejdřív se přihlaste.');
+    if (!connectivity.online) throw new Error('Jste offline – pozvánku přijmete nebo odmítnete po připojení k internetu.');
+    await answerInvite(this.user, pid, answer);
+  }
+
+  /** „Opustit projekt“ (D-191): an accepted person leaves a colleague's project. */
+  async leaveShared(pid: string): Promise<void> {
+    if (!this.user) throw new Error('Nejdřív se přihlaste.');
+    if (!connectivity.online) throw new Error('Jste offline – projekt opustíte po připojení k internetu.');
+    await leaveProject(this.user, pid);
   }
 
   /** Projects colleagues shared with me – from the server, or (offline) the ones kept locally. */
@@ -941,11 +984,12 @@ export class CloudController {
       let role: Role;
       try {
         if (!connectivity.online) throw new Error('offline');
-        ({ info, role } = await joinCloudProject(user, pid));
+        ({ info, role } = await joinCloudProject(user, pid, (q) => this.confirmLink(q)));
         await putDoc({ key: shareKey(user.uid, pid), info: { info, role } });
       } catch (e) {
-        // Gone / no access: decided by the server. Anything else (offline, a lost connection): the cached copy.
-        if (e instanceof SharedGoneError || e instanceof NoAccessError) throw e;
+        // Gone / no access / not confirmed: decided by the server or the user. Anything else (offline, a lost
+        // connection): the cached copy.
+        if (e instanceof SharedGoneError || e instanceof NoAccessError || e instanceof OpenCancelledError) throw e;
         if (!cached) throw new Error('Jste offline a tento sdílený projekt zatím v zařízení uložený není.');
         ({ info, role } = cached);
       }
@@ -1089,7 +1133,8 @@ export class CloudController {
         // `loads` of this opening (live()): a project loaded while it was leaving is never replaced.
         await this.sharedGone(pid, user.uid, own, '', false, () => this.loads === loads && this.requests === req && this.user?.uid === user.uid);
       }
-      else void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
+      // Declined in the question (D-191): nothing to tell.
+      else if (!(e instanceof OpenCancelledError)) void notify(`Sdílený projekt se nepodařilo otevřít.\n${errMsg(e)}`);
       return false;
     }
   }
@@ -1675,7 +1720,8 @@ export class CloudController {
             manage,
             ownEmails: user?.email ? [user.email] : [],
             calls: {
-              update: (change) => updatePeople(pid, change),
+              update: (change, resend) => updatePeople(pid, change, verifiedEmail(user), resend),
+              mail: (email) => openMail(inviteMail(email, info.title)),
               otherProjects: async () => {
                 if (!user) return [];
                 const all = (await listCloudProjects(user)).filter((p) => p.id !== pid && (p.owner === user.uid || p.member === 'admin'));
