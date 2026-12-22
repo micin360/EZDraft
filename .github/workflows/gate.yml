@@ -1,11 +1,16 @@
-# Tests on GitHub Actions (D-186, D-187). Read-only: no secrets, no deploy.
+# Tests on GitHub Actions (D-186, D-187, D-188). Read-only: no secrets, no deploy.
 # - gate/** (merge-gate batch): type check, the full test suite and the web build on Windows.
 # - check/** (a session's check before its PR): type check and the full test suite on Linux (cheapest).
 # - Rust tests (npm run test:rust) on Windows, only when src-tauri/** differs from main (or asked for).
 # - main (through rust-cache.yml, only when the Rust dependencies change): only the Rust job – it
 #   writes the build cache that gate/** and check/** branches read (a branch reads its own caches
 #   and main's, never another branch's).
-# Nothing else (other branches, pull requests) triggers it.
+# - Manual run on a session branch (D-188), only by people with write access, on its exact head:
+#     gh workflow run gate.yml --ref <branch> -f suites="a b c"       only these suites (Linux)
+#     gh workflow run gate.yml --ref <branch> -F mutations=@m.json    G4 mutations (mutate.yml)
+#     gh workflow run gate.yml --ref <branch> -F scenario=@x.cjs      browser check (browser.yml)
+#   Mutations and scenarios are data of the run, never commits of the branch.
+# Nothing else (other pushes, pull requests, forks) triggers it.
 name: Gate
 
 on:
@@ -24,18 +29,30 @@ on:
         description: Run the Rust tests even without a change in src-tauri
         type: boolean
         default: false
+      suites:
+        description: Only these test suites, space separated (no type check, no Rust)
+        type: string
+        default: ''
+      mutations:
+        description: G4 mutations as JSON [{"id","file","old","new","suites"}] (mutate.yml)
+        type: string
+        default: ''
+      scenario:
+        description: Browser scenario, a Playwright script like .claude/skills/browser/template.cjs (browser.yml)
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
-# A newer push to the same branch cancels the older run.
+# A newer run of the same kind on the same branch cancels the older one.
 concurrency:
-  group: gate-${{ github.ref }}-${{ inputs.os || 'auto' }}
+  group: gate-${{ github.ref }}-${{ inputs.os || 'auto' }}-${{ inputs.suites && 's' || '' }}${{ inputs.mutations && 'm' || '' }}${{ inputs.scenario && 'b' || '' }}
   cancel-in-progress: true
 
 jobs:
   test:
-    if: github.ref != 'refs/heads/main'
+    if: ${{ github.ref != 'refs/heads/main' && !inputs.mutations && !inputs.scenario }}
     name: Test${{ startsWith(github.ref, 'refs/heads/gate/') && ' and build' || '' }} (${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-latest' || 'ubuntu-latest') }})
     runs-on: ${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-latest' || 'ubuntu-latest') }}
     timeout-minutes: ${{ startsWith(github.ref, 'refs/heads/gate/') && 30 || 20 }}
@@ -48,15 +65,38 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci --no-audit --no-fund
+      # Manual run with chosen suites: only them (names checked, passed through the environment).
+      - if: inputs.suites
+        shell: bash
+        env:
+          SUITES: ${{ inputs.suites }}
+        run: |
+          [[ "$SUITES" =~ ^[A-Za-z0-9_\ -]+$ ]] || { echo "::error::suites: jen názvy sad oddělené mezerou"; exit 1; }
+          node tests/run.mjs $SUITES
       # Type check of the app first, so a type error fails in seconds, not after the suites.
-      - run: npm run typecheck
+      - if: ${{ !inputs.suites }}
+        run: npm run typecheck
       # The suites (and the type check of the tests) exactly as package.json defines npm test.
-      - run: npm test
-      - if: startsWith(github.ref, 'refs/heads/gate/')
+      - if: ${{ !inputs.suites }}
+        run: npm test
+      - if: ${{ !inputs.suites && startsWith(github.ref, 'refs/heads/gate/') }}
         run: npm run build
+
+  mutations:
+    if: inputs.mutations
+    uses: ./.github/workflows/mutate.yml
+    with:
+      mutations: ${{ inputs.mutations }}
+
+  browser:
+    if: inputs.scenario
+    uses: ./.github/workflows/browser.yml
+    with:
+      scenario: ${{ inputs.scenario }}
 
   # Decides on a cheap Linux runner whether the Windows Rust job is needed at all.
   changes:
+    if: ${{ !inputs.suites && !inputs.mutations && !inputs.scenario }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:

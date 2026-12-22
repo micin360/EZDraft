@@ -1,0 +1,137 @@
+# G4 mutations on GitHub Actions (D-188), called from gate.yml (input "mutations" of a manual run):
+#   gh workflow run gate.yml --ref <branch> -F mutations=@mutations.json
+# The mutations are data of the run – never commits; every job starts from a clean checkout of the branch
+# head. One job per web mutation (its suites), Rust mutations one after another on Windows (build cache
+# of D-187). Result: artifact "mutation-summary" (summary.json, summary.md) and the run's summary.
+name: Mutations
+
+on:
+  workflow_call:
+    inputs:
+      mutations:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      web: ${{ steps.plan.outputs.web }}
+      rust: ${{ steps.plan.outputs.rust }}
+      suites: ${{ steps.plan.outputs.suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        env:
+          MUTATIONS: ${{ inputs.mutations }}
+        run: node scripts/ci-mutation.mjs plan >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-plan
+          path: out/result-plan.json
+
+  # The suites without any mutation must pass, otherwise "killed" means nothing.
+  baseline:
+    needs: plan
+    if: needs.plan.outputs.web != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - env:
+          SUITES: ${{ needs.plan.outputs.suites }}
+        run: node tests/run.mjs $SUITES
+
+  web:
+    needs: plan
+    if: needs.plan.outputs.web != '[]'
+    name: mutant ${{ matrix.id }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        id: ${{ fromJSON(needs.plan.outputs.web) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - env:
+          MUTATIONS: ${{ inputs.mutations }}
+          ID: ${{ matrix.id }}
+        run: node scripts/ci-mutation.mjs run "$ID"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-${{ matrix.id }}
+          path: out/result-*.json
+
+  rust:
+    needs: plan
+    if: needs.plan.outputs.rust == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          shared-key: tauri-windows
+          save-if: false
+      - name: Placeholder for the web build
+        shell: bash
+        run: mkdir -p dist && [ -f dist/index.html ] || echo '<!doctype html><title>test</title>' > dist/index.html
+      - env:
+          MUTATIONS: ${{ inputs.mutations }}
+        run: node scripts/ci-mutation.mjs rust
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: result-rust
+          path: out/result-rust.json
+
+  summary:
+    needs: [plan, baseline, web, rust]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: result-*
+          path: results
+          merge-multiple: true
+      - run: node scripts/ci-mutation.mjs summary results >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-summary
+          path: |
+            out/summary.json
+            out/summary.md
+      # The web suites must pass without a mutation; a missing result means a job did not finish.
+      - env:
+          BASELINE: ${{ needs.baseline.result }}
+        run: |
+          if [ "$BASELINE" = failure ]; then echo "::error::Sady bez mutace neprošly – výsledky mutací neplatí."; exit 1; fi

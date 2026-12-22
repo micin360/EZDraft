@@ -1,0 +1,58 @@
+# Browser check (skill /browser) on GitHub Actions (D-188), called from gate.yml (input "scenario"):
+#   gh workflow run gate.yml --ref <branch> -F scenario=@x.cjs
+# The scenario (a Playwright script like .claude/skills/browser/template.cjs) is data of the run – never a
+# commit. It runs from the repository root against the Vite dev server of the branch head, in Playwright's
+# Chromium on Linux; screenshots saved next to the script (path.join(__dirname, …)) and its output (state,
+# page errors, console errors) come back as the artifact "browser".
+name: Browser
+
+on:
+  workflow_call:
+    inputs:
+      scenario:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      EZDRAFT_DEV_PORT: 5173
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - run: npx playwright install --with-deps chromium
+      - name: Scenario
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+        run: |
+          mkdir -p browser
+          printf '%s\n' "$SCENARIO" > browser/scenario.cjs
+      - name: Dev server
+        run: |
+          nohup npx vite --strictPort > browser/vite.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf "http://localhost:$EZDRAFT_DEV_PORT/" > /dev/null && exit 0; sleep 1; done
+          cat browser/vite.log; exit 1
+      - name: Run the scenario
+        shell: bash
+        run: node browser/scenario.cjs 2>&1 | tee browser/output.log
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser
+          path: browser/
+          retention-days: 7
