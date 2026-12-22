@@ -192,3 +192,34 @@
 .fm-fn[data-n]::after {
   content: attr(data-n);
 }
+
+/* A footnote's bubble (footnoteview.ts): placed next to its mark (window coordinates). */
+.fn-bubble {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  background: var(--bg-elevated);
+  box-shadow: var(--sh-2);
+}
+.fn-bubble[hidden] {
+  display: none;
+}
+.fn-bubble-n {
+  font-weight: 600;
+  font-size: var(--fs-sm, 0.875rem);
+}
+.fn-bubble-text {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+}
+.fn-bubble-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}

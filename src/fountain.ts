@@ -307,6 +307,8 @@ export function hasTitlePage(meta: TitleMeta): boolean {
 
 /** The word an image paragraph is written as in Fountain (#359, D-177): „[[Obrázek: caption]]“. */
 export const FOUNTAIN_IMAGE = 'Obrázek';
+/** The start of a footnote's note in Fountain (#359, D-177): „[[Poznámka pod čarou 1: …]]“. */
+export const FOUNTAIN_FOOTNOTE = 'Poznámka pod čarou';
 
 /**
  * `marks`: the formatting of the elements by id (#353, D-175) – bold, italic and underline as Fountain emphasis
@@ -342,13 +344,31 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
   // The right speeches of dual dialogues (#350, D-170): „^“ after the cue.
   const right = new Set(dualPairs(blocks).map((d) => d.mid));
   let prev: ElementType | undefined;
+  // Footnotes (#359, D-177): Fountain has none – each a note of its own after its paragraph (after a speech:
+  // after the whole speech, a blank line would end it), numbered as printed.
+  let fnNo = 0;
+  let fnPending: string[] = [];
+  const flushNotes = () => {
+    if (!fnPending.length) return;
+    for (const n of fnPending) out.push('', n);
+    fnPending = [];
+  };
+  const footnotesOf = (id: string) => {
+    for (const m of (marks?.get(id) ?? []).filter((x) => x.k === 'footnote').sort((x, y) => x.e - y.e)) {
+      const t = (m.n?.text ?? '').replace(/\s+/g, ' ').trim().replace(/\]\]/g, '] ]');
+      fnNo++;
+      if (t) fnPending.push(`[[${FOUNTAIN_FOOTNOTE} ${fnNo}: ${t}]]`);
+    }
+  };
   for (let k = 0; k < blocks.length; k++) {
     const b = blocks[k];
     // An image paragraph (#359, D-177): Fountain has no pictures – a note saying where one is, with its caption.
     if (b.type === 'image') {
+      flushNotes();
       if (out.length && out[out.length - 1] !== '') out.push('');
       const cap = b.text.replace(/\s+/g, ' ').trim().replace(/\]\]/g, '] ]');
       out.push(`[[${FOUNTAIN_IMAGE}${cap ? `: ${cap}` : ''}]]`);
+      footnotesOf(b.id);
       prev = b.type;
       continue;
     }
@@ -365,7 +385,9 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
     const inSpeech = b.type === 'note' && speech(prev) && (next === 'dialogue' || next === 'parenthetical');
     if (b.type !== 'note') prev = b.type;
     const spaced = b.type !== 'dialogue' && b.type !== 'parenthetical' && !inSpeech;
+    if (spaced) flushNotes();
     if (spaced && out.length && out[out.length - 1] !== '') out.push('');
+    if (b.type !== 'note') footnotesOf(b.id);
 
     switch (b.type) {
       case 'scene': {
@@ -428,5 +450,6 @@ export function toFountain(meta: TitleMeta, blocks: Block[], marks?: ReadonlyMap
         break;
     }
   }
+  flushNotes();
   return out.join('\n') + '\n';
 }

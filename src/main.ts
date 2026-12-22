@@ -17,6 +17,7 @@ import { forgetVoicesAt, TableReadView, TABLE_READ_KEY } from './tablereadview';
 import { attachPinch } from './contentzoom';
 import { FindBar } from './findbar';
 import { FormatBar, notifyFormat } from './formatbar';
+import { FootnoteBubble } from './footnoteview';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
 import { dualView, type DualView } from './dualview';
@@ -269,6 +270,20 @@ const findBar = new FindBar({
   mac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
 });
 
+// Footnotes in the script (#359, D-177): inserted from the palette, the format bar and the script's menu; a
+// click on a mark opens its bubble.
+const footnotes = new FootnoteBubble({
+  editor,
+  readOnly: () => isReadOnly() || !!keyContext(document, null).modalOpen,
+  notify: (msg) => showNotice(msg, 0),
+  showScript: () => {
+    if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
+  },
+});
+$('#script').addEventListener('click', (e) => {
+  if (!e.shiftKey && !e.ctrlKey && !e.metaKey) footnotes.click(e.target);
+});
+
 // Formátování textu (#353, D-175): the bar at the bottom of the script (or a bubble over the selection).
 new FormatBar({
   editor,
@@ -276,6 +291,7 @@ new FormatBar({
   shown: () => scriptOnScreen(layoutOf(state.view, state.split)),
   canEdit: () => !isReadOnly(),
   mac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
+  footnote: () => footnotes.insert(),
 });
 
 const sidebar = new Sidebar($('#sidebar'), {
@@ -3785,12 +3801,12 @@ async function exportScriptFile(opts: ExportOptions, range: PageRange | null) {
         : format === 'fountain'
           ? toFountain(meta, out.blocks, groupMarks(out.textMarks))
           : scriptText(
-              { meta: out.meta, blocks: out.blocks, size: exportPaper(opts, out.pageSize), geometry: pageGeometry(out), rules: pageRules(out), labels: new Map(state.scenes.map((s) => [s.id, s.label])), lock: out.pageLock },
+              { meta: out.meta, blocks: out.blocks, size: exportPaper(opts, out.pageSize), geometry: pageGeometry(out), rules: pageRules(out), labels: new Map(state.scenes.map((s) => [s.id, s.label])), lock: out.pageLock, marks: groupMarks(out.textMarks) },
               { titlePage: opts.titlePage, sceneNumbers: opts.sceneNumbers, paginated: opts.paginated, range },
             );
     const saved = await saveTextFile(`${suggestName('json').replace(/\.json$/, '')}.${format}`, content, FILE_FILTERS[format]);
     // Working notes are left out of Final Draft (#341, D-165): said once the file is written.
-    const left = format === 'fdx' ? fdxLeftOut(out.blocks) : null;
+    const left = format === 'fdx' ? fdxLeftOut(out.blocks, out.textMarks) : null;
     const notice = [left, altsNotCarried(FORMAT_NAMES[format])].filter(Boolean).join(' ');
     if (saved && notice) showNotice(notice, 0);
   } catch (e) {
@@ -4932,6 +4948,17 @@ $('#script').addEventListener('contextmenu', (e) => {
       showContextMenu(e.clientX, e.clientY, scriptImageUi.menuItems(), { label: 'Obrázek', restore: (reason) => reason !== 'item' && editor.restoreCaret() });
       return;
     }
+    // A footnote's mark (#359, D-177): its text, or the footnote removed.
+    const fn = editor.footnoteAt(e.target as Node);
+    if (fn) {
+      e.preventDefault();
+      const { id, text } = fn;
+      showContextMenu(e.clientX, e.clientY, [
+        { label: 'Upravit poznámku pod čarou…', action: () => footnotes.open(id, text, false) },
+        { label: 'Smazat poznámku pod čarou', disabled: isReadOnly(), action: () => void editor.removeFootnote(id) },
+      ], { label: 'Poznámka pod čarou', restore: (reason) => reason !== 'item' && editor.restoreCaret() });
+      return;
+    }
     const head = (e.target as HTMLElement).closest<HTMLElement>('.el[data-type="scene"]');
     const s = state.scenes.find((x) => x.id === head?.dataset.id);
     if (!s) return;
@@ -4961,6 +4988,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     [
       { label: 'Přidat ScriptNote…', action: () => scriptNotes.addFromSelection(anchor) },
       { label: 'Vložit citaci…', hint: CITE_KEY, disabled: isReadOnly(), action: () => citeMarks.insert() },
+      { label: 'Vložit poznámku pod čarou', disabled: isReadOnly(), action: () => (editor.restoreSelection(range), footnotes.insert()) },
       { label: 'Označit jako revidované', hint: MARK_REVISED_KEY, disabled: isReadOnly(), action: () => markRevised(true) },
       { label: 'Zrušit označení revize', disabled: isReadOnly(), action: () => markRevised(false) },
       { label: 'Uložit odstavec jako alternativu', hint: ALT_KEYS.save, disabled: isReadOnly(), action: () => altsView.save() },

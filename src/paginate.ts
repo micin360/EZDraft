@@ -92,7 +92,8 @@ export function pageRules(p: Pick<Project, 'pageLayout'> & { textMarks?: Project
 export const FOOTNOTE_INDENT = 4;
 /** Lines a footnote takes at the bottom of its page: its text after its number, at the full width, and the line above it. */
 export function footnoteLines(text: string, rules: PageRules = STANDARD_RULES): number {
-  return 1 + wrap(' '.repeat(FOOTNOTE_INDENT) + text, rules.width);
+  // A placeholder word as wide as the number and its space (the wrap counts no leading spaces).
+  return 1 + wrap('x'.repeat(FOOTNOTE_INDENT - 1) + ' ' + text.replace(/\s+/g, ' ').trim(), rules.width);
 }
 
 /** The lines the footnotes of each element take at the bottom of its page (#359, D-177). */

@@ -135,11 +135,13 @@ export class FootnoteBubble {
     this.el.hidden = true;
     const text = this.input.value.replace(/\s+/g, ' ').trim();
     if (this.host.readOnly()) return;
-    // A new footnote and its text are one step of Zpět / Znovu; one left empty goes again (with that step).
-    if (!text && c.fresh) {
-      this.host.editor.removeFootnote(c.id, true);
-      this.host.editor.dropStep();
-    } else if (text !== c.text) this.host.editor.setFootnote(c.id, text, c.fresh);
+    // A new footnote and its text are one step of Zpět / Znovu; one left empty goes again (a new one with its
+    // step – as if never inserted; an emptied one as a step of its own).
+    if (!text) {
+      if (this.host.editor.removeFootnote(c.id, c.fresh) && c.fresh) this.host.editor.dropStep();
+      return;
+    }
+    if (text !== c.text) this.host.editor.setFootnote(c.id, text, c.fresh);
     if (save) this.host.editor.focusFootnote(c.id);
   }
 
