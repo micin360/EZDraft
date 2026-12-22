@@ -1,0 +1,717 @@
+/**
+ * Spelling of the script (#303): misspelled words underlined in the editor (CSS Custom Highlight – the text
+ * and its DOM are never touched), the panel „Pravopis“ stepping through them one by one (F7 / Shift+F7:
+ * next / previous; Enter replace, Alt+I ignore, Alt+U learn), suggestions on a right-click, the learned
+ * words of this device. The checker runs in a worker started on the first check (client.ts); without it
+ * (no dictionary for the language, no Highlight API, the worker failed, switched off) the WebView's own
+ * spell check underlines as before.
+ */
+import type { Block, Project } from '../types';
+import type { ScriptEditor } from '../editor';
+import { SCRIPT_LANGS, isScriptLang, scriptLangLabel, type ScriptLang } from '../scriptlang';
+import type { MenuItem } from '../contextmenu';
+import { SpellClient, type WorkerLike } from './client';
+import { DICTS, SPELL_WASM } from './dicts';
+import {
+  checkForm,
+  findMisses,
+  knownWords,
+  loadLearned,
+  matchCase,
+  saveLearned,
+  stepMiss,
+  tokenize,
+  withLearned,
+  withoutLearned,
+  wordsToCheck,
+  LEARNED_KEY,
+  type KnownWords,
+  type Miss,
+  type Place,
+  type Token,
+} from './words';
+
+/** Shortcuts (tooltips, the File menu, the panel). */
+export const SPELL_KEYS = { next: 'F7', prev: 'Shift+F7', replace: 'Enter', ignore: 'Alt+I', learn: 'Alt+U' } as const;
+/** The device preference: underline misspelled words ('0' = off). */
+export const SPELL_ON_KEY = 'aidraft.spell.on';
+/** Delay of the re-check after an edit (typing goes on undisturbed). */
+export const RECHECK_MS = 400;
+/** How long a right-click waits for suggestions before the menu opens without them. */
+const MENU_WAIT_MS = 1000;
+
+export interface SpellHost {
+  editor: ScriptEditor;
+  /** The script element (its `lang` and `spellcheck` attributes). */
+  script: HTMLElement;
+  panel: HTMLElement;
+  project(): Project;
+  lang(): ScriptLang;
+  /** Sets the script's language (a project setting: saved like any change). */
+  setLang(lang: ScriptLang): void;
+  readOnly(): boolean;
+  /** The place of the caret in the script (or where it last was). */
+  caret(): Place | null;
+  /** The scrolling element around the script (only the misses near its visible part are underlined). */
+  viewport(): HTMLElement;
+  /** The script has the focus (the word being typed is not underlined yet). */
+  typing(): boolean;
+  showPanel(open: boolean): void;
+  restoreCaret(): void;
+  say(text: string): void;
+  storage(): Storage | null;
+  /** Ctrl/⌘+Z / Y in the panel's field: the script's Zpět / Znovu (true = it was one of them). */
+  historyKey(e: KeyboardEvent): boolean;
+}
+
+type HighlightCtor = new (...ranges: Range[]) => { priority: number };
+const HL = (globalThis as unknown as { Highlight?: HighlightCtor }).Highlight;
+const registry = (): Map<string, unknown> | null => {
+  const r = (CSS as unknown as { highlights?: Map<string, unknown> }).highlights;
+  return HL && r ? r : null;
+};
+
+function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: string): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+function btn(cls: string, text: string, title: string): HTMLButtonElement {
+  const b = h('button', cls, text);
+  b.type = 'button';
+  b.title = title;
+  return b;
+}
+
+const spawn = (): WorkerLike => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' }) as unknown as WorkerLike;
+const abs = (u: string) => new URL(u, location.href).href;
+
+export class SpellCheck {
+  isOpen = false;
+  private clients = new Map<ScriptLang, SpellClient>();
+  private learned: string[] = [];
+  /** Ignored for the rest of this session (per language). */
+  private ignored = new Map<ScriptLang, Set<string>>();
+  private known: KnownWords | null = null;
+  private blocks: Block[] = [];
+  private tokCache = new Map<string, { text: string; toks: readonly Token[] }>();
+  private scrollTimer = 0;
+  private misses: Miss[] = [];
+  private current: Miss | null = null;
+  private timer = 0;
+  private enabled = true;
+  private suggestFor = '';
+  /** F7 before the misspellings were known: where to go once they are. */
+  private pendingGo: { dir: 1 | -1; from: Place } | null = null;
+  // The panel's parts.
+  private status!: HTMLElement;
+  private context!: HTMLElement;
+  private input!: HTMLInputElement;
+  private list!: HTMLElement;
+  private langSel!: HTMLSelectElement;
+  private replaceBtn!: HTMLButtonElement;
+  private ignoreBtn!: HTMLButtonElement;
+  private learnBtn!: HTMLButtonElement;
+  private learnedBox!: HTMLDetailsElement;
+  private onBox!: HTMLInputElement;
+
+  constructor(private host: SpellHost) {
+    const st = host.storage();
+    this.learned = loadLearned(st);
+    try {
+      this.enabled = st?.getItem(SPELL_ON_KEY) !== '0';
+    } catch {
+      /* storage blocked: on */
+    }
+    // Words learned in another window of the app.
+    window.addEventListener('storage', (e) => {
+      if (e.key !== LEARNED_KEY) return;
+      this.learned = loadLearned(this.host.storage());
+      this.refresh(true);
+    });
+    this.build();
+    const later = () => {
+      clearTimeout(this.scrollTimer);
+      this.scrollTimer = window.setTimeout(() => this.active() && this.underline(), 120);
+    };
+    host.viewport().addEventListener('scroll', later, { passive: true });
+    // Shown again (another workspace before), a narrower window: the visible part changed.
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(later).observe(host.viewport());
+  }
+
+  /** Underlining works here: a dictionary for the language, the Highlight API, switched on, not failed. */
+  private active(lang = this.host.lang()): boolean {
+    return this.enabled && !!registry() && !!DICTS[lang] && this.clients.get(lang)?.state !== 'failed';
+  }
+
+  private client(lang: ScriptLang): SpellClient | null {
+    const files = DICTS[lang];
+    if (!files) return null;
+    let c = this.clients.get(lang);
+    if (!c) {
+      c = new SpellClient({ wasm: abs(SPELL_WASM), aff: abs(files.aff), dic: abs(files.dic) }, spawn, () => this.stateChanged(lang));
+      this.clients.set(lang, c);
+    }
+    return c;
+  }
+
+  private stateChanged(lang: ScriptLang) {
+    const c = this.clients.get(lang);
+    if (c?.state === 'failed') this.host.say(`Kontrolu pravopisu (${scriptLangLabel(lang)}) se nepodařilo spustit – podtrhává systémová kontrola. ${c.error}`);
+    this.applyAttrs();
+    this.refresh(true);
+  }
+
+  /** `lang` of the script; the WebView's own spell check only where ours does not run. */
+  private applyAttrs() {
+    const lang = this.host.lang();
+    if (this.host.script.lang !== lang) this.host.script.lang = lang;
+    const own = this.active(lang) && this.clients.get(lang)?.state === 'ready';
+    this.host.script.spellcheck = !own && this.enabled;
+  }
+
+  /** After an edit, another project or language: checked again a moment later (now = at once). */
+  refresh(now = false) {
+    clearTimeout(this.timer);
+    this.applyAttrs();
+    if (!this.active()) {
+      this.clear();
+      if (this.isOpen) this.render();
+      return;
+    }
+    if (now) void this.run();
+    else this.timer = window.setTimeout(() => void this.run(), RECHECK_MS);
+  }
+
+  private clear() {
+    registry()?.delete('spell');
+    registry()?.delete('spell-current');
+    this.misses = [];
+  }
+
+  /** The words of an element, tokenized again only when its text changed. */
+  private tok = (b: Block): readonly Token[] => {
+    const hit = this.tokCache.get(b.id);
+    if (hit && hit.text === b.text) return hit.toks;
+    const toks = tokenize(b.text);
+    this.tokCache.set(b.id, { text: b.text, toks });
+    return toks;
+  };
+
+  private async run() {
+    const lang = this.host.lang();
+    const c = this.client(lang);
+    if (!c || !this.active(lang)) return this.clear();
+    // Another language's checker is let go (its memory with it).
+    for (const [l, other] of this.clients)
+      if (l !== lang) {
+        other.dispose();
+        this.clients.delete(l);
+      }
+    const blocks = this.readBlocks();
+    this.known = knownWords(blocks, this.host.project().bible, this.learned, lang);
+    this.paint(lang);
+    if (await c.check(wordsToCheck(blocks, this.known, this.tok))) if (this.host.lang() === lang) this.paint(lang);
+  }
+
+  /** The script as it is now (the token cache forgets deleted elements). */
+  private readBlocks(): Block[] {
+    this.blocks = this.host.editor.getBlocks();
+    if (this.tokCache.size > this.blocks.length * 2 + 100) {
+      const ids = new Set(this.blocks.map((b) => b.id));
+      for (const id of [...this.tokCache.keys()]) if (!ids.has(id)) this.tokCache.delete(id);
+    }
+    return this.blocks;
+  }
+
+  /** The misspellings of the script as last read, and their underline (never the word being typed). */
+  private paint(lang: ScriptLang) {
+    const c = this.clients.get(lang);
+    if (!registry() || !c || !this.known) return;
+    this.misses = findMisses(this.blocks, this.known, (w) => c.verdict(w), this.ignored.get(lang), this.tok);
+    this.underline();
+    // F7 came before the words were checked: now to the first misspelling from there.
+    const want = this.pendingGo;
+    if (want && this.isOpen && !this.current && this.misses.length) {
+      this.pendingGo = null;
+      const i = stepMiss(this.misses, want.from, want.dir);
+      this.current = this.misses[i] ?? null;
+      if (this.current) this.host.editor.blockEl(this.current.blockId)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      const inPanel = this.host.panel.contains(document.activeElement);
+      this.markCurrent();
+      this.render();
+      if (inPanel) this.focusPanel();
+      return;
+    }
+    this.markCurrent();
+    if (this.isOpen) this.render();
+  }
+
+  /**
+   * Underlines the misses near the visible part of the script only (a screen above and below): a long
+   * script with many misspellings never slows typing down with thousands of live ranges. Scrolling paints
+   * the newly shown part a moment later.
+   */
+  private underline() {
+    const reg = registry();
+    if (!reg || !HL) return;
+    const els = this.host.script.children;
+    const view = this.host.viewport().getBoundingClientRect();
+    // Not on screen (another workspace): painted when it is shown (the size observer below).
+    if (!view.height) return void reg.set('spell', new HL());
+    const margin = Math.max(400, view.height);
+    // The elements are in reading order top to bottom: the first one reaching the band, by halving.
+    let lo = 0;
+    let hi = els.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (els[mid].getBoundingClientRect().bottom < view.top - margin) lo = mid + 1;
+      else hi = mid;
+    }
+    const first = lo;
+    const sel = this.host.typing() ? this.host.editor.selectionInfo() : null;
+    const ranges: Range[] = [];
+    let lastIndex = -1;
+    let below = false;
+    for (const m of this.misses) {
+      if (m.index < first) continue;
+      if (m.index !== lastIndex) {
+        lastIndex = m.index;
+        const el = els[m.index];
+        below = !el || el.getBoundingClientRect().top > view.bottom + margin;
+      }
+      if (below) break;
+      if (sel && sel.blockId === m.blockId && sel.start === sel.end && sel.start > m.start && sel.start <= m.end) continue;
+      const r = this.host.editor.rangeFor(m.blockId, m.start, m.end);
+      if (r && !r.collapsed) ranges.push(r);
+    }
+    reg.set('spell', new HL(...ranges));
+  }
+
+  // ------------------------------------------------------------------ panel
+
+  private build() {
+    const p = this.host.panel;
+    p.classList.add('spell-panel');
+    p.tabIndex = -1;
+    const head = h('div', 'sn-head');
+    head.append(h('strong', '', 'Pravopis'), h('span', 'spacer'));
+    const close = btn('btn icon panel-close', '×', 'Zavřít panel (Esc)');
+    close.setAttribute('aria-label', 'Zavřít panel Pravopis (Esc)');
+    close.addEventListener('click', () => this.close());
+    head.append(close);
+
+    const langRow = h('label', 'sp-lang', 'Jazyk scénáře ');
+    this.langSel = h('select');
+    for (const l of SCRIPT_LANGS) {
+      const o = h('option', '', l.label);
+      o.value = l.id;
+      this.langSel.append(o);
+    }
+    this.langSel.addEventListener('change', () => {
+      const v = this.langSel.value;
+      if (isScriptLang(v) && v !== this.host.lang()) {
+        if (this.host.readOnly()) {
+          this.langSel.value = this.host.lang();
+          return this.host.say('Projekt je jen pro čtení – jazyk scénáře nejde změnit.');
+        }
+        this.host.setLang(v);
+        this.current = null;
+        this.refresh(true);
+      }
+    });
+    langRow.append(this.langSel);
+
+    this.status = h('p', 'sp-status');
+    this.status.setAttribute('role', 'status');
+    this.context = h('p', 'sp-context');
+
+    const replRow = h('label', 'sp-repl', 'Nahradit za ');
+    this.input = h('input');
+    this.input.autocomplete = 'off';
+    this.input.spellcheck = false;
+    replRow.append(this.input);
+
+    this.list = h('ul', 'sp-sugg');
+    this.list.setAttribute('role', 'listbox');
+    this.list.setAttribute('aria-label', 'Návrhy');
+    this.list.addEventListener('click', (e) => {
+      const li = (e.target as HTMLElement).closest<HTMLElement>('li[data-word]');
+      if (!li) return;
+      this.pick(li.dataset.word!);
+      this.input.focus();
+    });
+    this.list.addEventListener('dblclick', (e) => {
+      if ((e.target as HTMLElement).closest('li[data-word]')) this.replace();
+    });
+
+    const acts = h('div', 'sp-actions');
+    this.replaceBtn = btn('btn primary', 'Nahradit', `Nahradit vybraným návrhem (${SPELL_KEYS.replace})`);
+    this.ignoreBtn = btn('btn', 'Ignorovat', `Ignorovat toto slovo, dokud je projekt otevřený (${SPELL_KEYS.ignore})`);
+    this.learnBtn = btn('btn', 'Naučit', `Přidat slovo mezi naučená slova v tomto zařízení (${SPELL_KEYS.learn})`);
+    const prev = btn('btn', '‹ Předchozí', `Předchozí chyba (${SPELL_KEYS.prev})`);
+    const next = btn('btn', 'Další ›', `Další chyba – tuto přeskočit (${SPELL_KEYS.next})`);
+    this.replaceBtn.addEventListener('click', () => this.replace());
+    this.ignoreBtn.addEventListener('click', () => this.ignore());
+    this.learnBtn.addEventListener('click', () => this.learn());
+    prev.addEventListener('click', () => this.step(-1));
+    next.addEventListener('click', () => this.step(1));
+    acts.append(this.replaceBtn, this.ignoreBtn, this.learnBtn, prev, next);
+
+    this.learnedBox = h('details', 'sp-learned');
+    this.learnedBox.addEventListener('toggle', () => this.renderLearned());
+
+    const onRow = h('label', 'check sp-on');
+    this.onBox = h('input');
+    this.onBox.type = 'checkbox';
+    this.onBox.checked = this.enabled;
+    this.onBox.addEventListener('change', () => this.setEnabled(this.onBox.checked));
+    onRow.append(this.onBox, document.createTextNode(' Podtrhávat chyby ve scénáři'));
+
+    const body = h('div', 'sp-body');
+    body.append(langRow, this.status, this.context, replRow, this.list, acts, this.learnedBox, onRow);
+    p.replaceChildren(head, body);
+
+    p.addEventListener('keydown', (e) => this.onKey(e));
+  }
+
+  private onKey(e: KeyboardEvent) {
+    if (e.defaultPrevented) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      this.close();
+      return;
+    }
+    // Zpět / Znovu of a replacement right from the panel (the field has nothing worth its own undo).
+    if ((e.ctrlKey || e.metaKey) && this.host.historyKey(e)) {
+      e.preventDefault();
+      // The editor puts its caret back with the step: the keys stay with the panel.
+      this.focusPanel();
+      return;
+    }
+    const k = e.key.toLowerCase();
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyI' || k === 'i')) {
+      e.preventDefault();
+      this.ignore();
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === 'KeyU' || k === 'u')) {
+      e.preventDefault();
+      this.learn();
+      return;
+    }
+    const inSugg = e.target === this.input || this.list.contains(e.target as Node);
+    if (!inSugg) return;
+    if (e.key === 'Enter' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      this.replace();
+    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey) {
+      e.preventDefault();
+      const items = [...this.list.querySelectorAll<HTMLElement>('li[data-word]')];
+      if (!items.length) return;
+      const at = items.findIndex((li) => li.getAttribute('aria-selected') === 'true');
+      const to = at < 0 ? (e.key === 'ArrowDown' ? 0 : items.length - 1) : (at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
+      this.pick(items[to].dataset.word!);
+    }
+  }
+
+  private pick(word: string) {
+    this.input.value = word;
+    for (const li of this.list.querySelectorAll<HTMLElement>('li[data-word]')) {
+      const on = li.dataset.word === word;
+      li.setAttribute('aria-selected', String(on));
+      if (on) {
+        this.input.setAttribute('aria-activedescendant', li.id);
+        li.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }
+
+  open(v: boolean) {
+    this.isOpen = v;
+    this.host.showPanel(v);
+    if (!v) {
+      this.current = null;
+      this.pendingGo = null;
+      registry()?.delete('spell-current');
+      return;
+    }
+    this.refresh(true);
+    this.render();
+  }
+
+  toggle() {
+    if (this.isOpen) this.close();
+    else this.start(1);
+  }
+
+  /** Closes the panel: the caret back in the script (at the word gone to last). */
+  close() {
+    const cur = this.current;
+    this.open(false);
+    if (cur && this.host.editor.blockEl(cur.blockId)) this.host.editor.selectRange(cur.blockId, cur.start, cur.end);
+    else this.host.restoreCaret();
+  }
+
+  /** F7 / Shift+F7: opens the panel at the next / previous misspelling from the caret, or steps on. */
+  start(dir: 1 | -1) {
+    if (!this.isOpen) {
+      this.current = null;
+      this.open(true);
+      this.go(dir, this.host.caret() ?? { index: 0, offset: 0 });
+    } else this.step(dir);
+    // The keys of the panel (Enter, Alt+I, Alt+U, Esc) work right away – also when F7 came from the script.
+    this.focusPanel();
+  }
+
+  private focusPanel() {
+    if (!this.input.disabled) this.input.focus();
+    else this.host.panel.focus();
+  }
+
+  step(dir: 1 | -1) {
+    const from = this.current ? { index: this.current.index, offset: dir === 1 ? this.current.start + 1 : this.current.start } : (this.host.caret() ?? { index: 0, offset: 0 });
+    this.go(dir, from);
+  }
+
+  private go(dir: 1 | -1, from: Place) {
+    const inPanel = this.host.panel.contains(document.activeElement);
+    this.repaintNow();
+    const i = stepMiss(this.misses, from, dir);
+    this.current = i < 0 ? null : this.misses[i];
+    // Nothing yet while the dictionary loads or words are being checked: gone to when the answer comes.
+    const c = this.clients.get(this.host.lang());
+    this.pendingGo = !this.current && (!c || c.state !== 'ready' || c.busy) ? { dir, from } : null;
+    this.markCurrent();
+    if (this.current) this.host.editor.blockEl(this.current.blockId)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    this.render();
+    // The field is disabled when nothing is left: the panel keeps the focus (Esc still closes it).
+    if (inPanel && !this.host.panel.contains(document.activeElement)) this.focusPanel();
+  }
+
+  /** The misses recomputed now (after a replacement, an ignored or learned word). */
+  private repaintNow() {
+    if (!this.active()) return;
+    const lang = this.host.lang();
+    this.known = knownWords(this.readBlocks(), this.host.project().bible, this.learned, lang);
+    this.paint(lang);
+  }
+
+  private markCurrent() {
+    const reg = registry();
+    if (!reg || !HL) return;
+    const c = this.current;
+    // Still there with the same word (an edit elsewhere may have moved it: found again by its word).
+    if (c) {
+      const same = this.misses.find((m) => m.blockId === c.blockId && m.word === c.word && Math.abs(m.start - c.start) < 64) ?? null;
+      this.current = same;
+    }
+    const r = this.current ? this.host.editor.rangeFor(this.current.blockId, this.current.start, this.current.end) : null;
+    if (r) reg.set('spell-current', new HL(r));
+    else reg.delete('spell-current');
+  }
+
+  private render() {
+    if (!this.isOpen) return;
+    const lang = this.host.lang();
+    this.langSel.value = lang;
+    this.langSel.disabled = this.host.readOnly();
+    this.onBox.checked = this.enabled;
+    const c = this.clients.get(lang);
+    const cur = this.current;
+    let msg: string;
+    if (!this.enabled) msg = 'Kontrola pravopisu je vypnutá (zapnete ji níže).';
+    else if (!DICTS[lang]) msg = `Pro jazyk ${scriptLangLabel(lang)} není přibalený slovník – podtrhává systémová kontrola.`;
+    else if (!registry()) msg = 'Tento prohlížeč neumí vlastní podtržení – podtrhává systémová kontrola.';
+    else if (!c || c.state === 'idle' || c.state === 'loading') msg = `Načítám slovník (${scriptLangLabel(lang)})…`;
+    else if (c.state === 'failed') msg = `Kontrolu se nepodařilo spustit – podtrhává systémová kontrola. ${c.error}`;
+    else if (!this.misses.length) msg = 'Ve scénáři není žádná chyba v pravopisu.';
+    else if (!cur) msg = `Chyb ve scénáři: ${this.misses.length}. Další najdete klávesou ${SPELL_KEYS.next}.`;
+    else msg = `Chyba ${this.misses.indexOf(cur) + 1} z ${this.misses.length}`;
+    this.status.textContent = msg;
+
+    this.context.replaceChildren();
+    const ro = this.host.readOnly();
+    this.replaceBtn.disabled = !cur || ro;
+    this.replaceBtn.title = ro ? 'Projekt je jen pro čtení' : `Nahradit vybraným návrhem (${SPELL_KEYS.replace})`;
+    this.ignoreBtn.disabled = !cur;
+    this.learnBtn.disabled = !cur;
+    this.input.disabled = !cur || ro;
+    if (!cur) {
+      this.input.value = '';
+      this.list.replaceChildren();
+      this.suggestFor = '';
+      this.renderLearned();
+      return;
+    }
+    const text = this.host.editor.blockEl(cur.blockId)?.textContent ?? '';
+    const a = Math.max(0, cur.start - 40);
+    const b = Math.min(text.length, cur.end + 40);
+    const mark = h('mark', '', text.slice(cur.start, cur.end));
+    this.context.append(`${a > 0 ? '…' : ''}${text.slice(a, cur.start)}`, mark, `${text.slice(cur.end, b)}${b < text.length ? '…' : ''}`);
+    const key = `${lang}\n${cur.word}`;
+    if (this.suggestFor !== key) {
+      this.suggestFor = key;
+      this.input.value = cur.word;
+      this.list.replaceChildren(h('li', 'sp-wait', 'Hledám návrhy…'));
+      void this.client(lang)
+        ?.suggest(checkForm(cur.word))
+        .then((words) => {
+          if (this.suggestFor !== key) return;
+          this.list.replaceChildren();
+          const shown = [...new Set(words.map((w) => matchCase(cur.word, w, lang)))];
+          if (!shown.length) this.list.append(h('li', 'sp-none', 'Žádné návrhy – napište opravu do pole.'));
+          shown.forEach((w, i) => {
+            const li = h('li', '', w);
+            li.dataset.word = w;
+            li.id = `sp-s${i}`;
+            li.setAttribute('role', 'option');
+            li.setAttribute('aria-selected', 'false');
+            this.list.append(li);
+          });
+          if (shown.length && this.input.value === cur.word) this.pick(shown[0]);
+        });
+    }
+    this.renderLearned();
+  }
+
+  private renderLearned() {
+    const box = this.learnedBox;
+    const sum = h('summary', '', `Naučená slova v tomto zařízení (${this.learned.length})`);
+    if (!box.open) return box.replaceChildren(sum);
+    const ul = h('ul', 'sp-learned-list');
+    for (const w of [...this.learned].sort((x, y) => x.localeCompare(y, 'cs'))) {
+      const li = h('li');
+      const rm = btn('btn icon-only', '×', `Zapomenout slovo „${w}“`);
+      rm.setAttribute('aria-label', `Zapomenout slovo ${w}`);
+      rm.addEventListener('click', () => {
+        this.setLearned(withoutLearned(this.learned, w));
+        this.repaintNow();
+        this.render();
+        box.querySelector<HTMLElement>('.sp-learned-list button')?.focus();
+      });
+      li.append(h('span', '', w), rm);
+      ul.append(li);
+    }
+    if (!this.learned.length) ul.append(h('li', 'sp-none', 'Zatím žádná.'));
+    box.replaceChildren(sum, ul);
+  }
+
+  private setLearned(list: string[]) {
+    this.learned = list;
+    if (!saveLearned(this.host.storage(), list)) this.host.say('Naučená slova se nepodařilo uložit v tomto zařízení (úložiště prohlížeče je plné nebo zablokované).');
+  }
+
+  setEnabled(on: boolean) {
+    this.enabled = on;
+    try {
+      this.host.storage()?.setItem(SPELL_ON_KEY, on ? '1' : '0');
+    } catch {
+      /* storage blocked: for this session */
+    }
+    if (!on) this.current = null;
+    this.refresh(true);
+    this.render();
+  }
+
+  get on(): boolean {
+    return this.enabled;
+  }
+
+  // ------------------------------------------------------------------ actions
+
+  /** Replaces the current misspelling by the field's text as one undoable step of the editor. */
+  replace(word?: string, m: Miss | null = this.current) {
+    if (!m) return;
+    if (this.host.readOnly()) return this.host.say('Projekt je jen pro čtení.');
+    const repl = (word ?? this.input.value).trim();
+    if (!repl || repl === m.word) return this.step(1);
+    if (!this.host.editor.replaceText(m.blockId, m.start, m.end, m.word, repl)) {
+      this.host.say('Text se mezitím změnil – chyby jsou znovu načtené.');
+      this.repaintNow();
+      return this.render();
+    }
+    const lang = this.host.lang();
+    void this.client(lang)?.check([checkForm(repl)]);
+    if (m === this.current) this.go(1, { index: m.index, offset: m.start + repl.length });
+  }
+
+  ignore(m: Miss | null = this.current) {
+    if (!m) return;
+    const lang = this.host.lang();
+    let set = this.ignored.get(lang);
+    if (!set) this.ignored.set(lang, (set = new Set()));
+    set.add(checkForm(m.word));
+    if (m === this.current) this.go(1, { index: m.index, offset: m.start });
+    else this.repaintNow();
+  }
+
+  learn(m: Miss | null = this.current) {
+    if (!m) return;
+    this.setLearned(withLearned(this.learned, m.word));
+    if (m === this.current) this.go(1, { index: m.index, offset: m.start });
+    else this.repaintNow();
+  }
+
+  /** The misspelling at a place of the script (a right-click), if any. */
+  missAt(p: Place): Miss | null {
+    if (!this.active()) return null;
+    return this.misses.find((m) => m.index === p.index && p.offset >= m.start && p.offset <= m.end) ?? null;
+  }
+
+  /** The place of the script under a point of the screen (a right-click), null = none. */
+  placeAt(x: number, y: number): Place | null {
+    const d = document as Document & { caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null };
+    let node: Node | null = null;
+    let offset = 0;
+    const pos = d.caretPositionFromPoint?.(x, y);
+    if (pos) ({ offsetNode: node, offset } = pos);
+    else {
+      const r = document.caretRangeFromPoint?.(x, y);
+      if (r) ({ startContainer: node, startOffset: offset } = r);
+    }
+    if (!node) return null;
+    const el = (node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement)?.closest<HTMLElement>('.el[data-id]');
+    if (!el || !this.host.script.contains(el)) return null;
+    const index = this.host.editor.blockOrder().get(el.dataset.id!);
+    if (index === undefined) return null;
+    const before = document.createRange();
+    before.setStart(el, 0);
+    try {
+      before.setEnd(node, offset);
+    } catch {
+      return null;
+    }
+    return { index, offset: before.toString().length };
+  }
+
+  /** The right-click menu of a misspelled word: suggestions, learn, ignore, the panel (null = not one). */
+  async menuFor(p: Place): Promise<MenuItem[] | null> {
+    const m = this.missAt(p);
+    if (!m) return null;
+    const lang = this.host.lang();
+    const c = this.client(lang);
+    const timeout = new Promise<null>((r) => setTimeout(() => r(null), MENU_WAIT_MS));
+    const words = c ? await Promise.race([c.suggest(checkForm(m.word)), timeout]) : [];
+    const ro = this.host.readOnly();
+    const items: MenuItem[] = [...new Set((words ?? []).map((w) => matchCase(m.word, w, lang)))].slice(0, 5).map((w) => ({ label: w, disabled: ro, action: () => this.replace(w, m) }));
+    // Not found in time (a long word): the panel shows them once they are.
+    if (!items.length) items.push({ label: words ? 'Žádné návrhy' : 'Návrhy se ještě hledají – ukáže je Projít pravopis', disabled: true });
+    items.push(
+      { label: '', separator: true },
+      { label: `Naučit „${m.word}“`, action: () => this.learn(m) },
+      { label: `Ignorovat „${m.word}“`, action: () => this.ignore(m) },
+      { label: 'Projít pravopis…', hint: SPELL_KEYS.next, action: () => this.start(1) },
+    );
+    return items;
+  }
+
+  /** Another project: its own ignored words start empty, the panel goes to its start. */
+  projectChanged() {
+    this.ignored.clear();
+    this.current = null;
+    this.refresh(true);
+  }
+}

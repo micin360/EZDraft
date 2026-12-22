@@ -141,6 +141,7 @@ export const TOOLS = [
   { id: 'sceneLock', bar: 'context', show: SCRIPT },
   { id: 'stats', bar: 'context', show: SCRIPT },
   { id: 'check', bar: 'context', show: SCRIPT },
+  { id: 'spell', bar: 'context', show: SCRIPT },
   { id: 'colors', bar: 'context', show: SCRIPT },
   { id: 'cite', bar: 'context', show: SCRIPT },
   // The views' own bars, drawn by their modules into slots of the context bar (D-088).

@@ -22,7 +22,8 @@ const sec = conf.app.security as { csp: Record<string, string>; devCsp: Record<s
 const FIREBASE = ['https://firestore.googleapis.com', 'https://identitytoolkit.googleapis.com', 'https://securetoken.googleapis.com'];
 const PHOTOS = [3, 4, 5, 6].map((n) => `https://lh${n}.googleusercontent.com`);
 
-eq('Tauri: scripts only from the app (its hashes added by Tauri)', words(sec.csp['script-src']), ["'self'"]);
+eq('Tauri: scripts only from the app (its hashes added by Tauri) + compiling its own WebAssembly (#303)', words(sec.csp['script-src']), ["'self'", "'wasm-unsafe-eval'"]);
+eq('Tauri: never unsafe-inline / unsafe-eval in scripts (wasm-unsafe-eval is WebAssembly only)', [sec.csp, sec.devCsp].some((c) => words(c['script-src']).some((v) => v === "'unsafe-eval'" || v === "'unsafe-inline'")), false);
 eq('Tauri: connections only to IPC and Firebase (Drive goes through the http plugin)', words(sec.csp['connect-src']), ["'self'", 'http://ipc.localhost', 'ipc:', ...FIREBASE].sort());
 eq('Tauri: images – the app, inserted (data:), resized (blob:), account photos', words(sec.csp['img-src']), ["'self'", 'blob:', 'data:', ...PHOTOS].sort());
 eq('Tauri: no frames, plugins, forms; default only the app', [sec.csp['frame-src'], sec.csp['object-src'], sec.csp['form-action'], sec.csp['default-src']], ["'none'", "'none'", "'none'", "'self'"]);
@@ -52,8 +53,8 @@ const html = read('index.html');
 const inline = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
 const hash = `'sha256-${createHash('sha256').update(inline[0] ?? '').digest('base64')}'`;
 const web = parse(webCsp(html, null));
-eq('web: one inline script (the theme) – allowed by its hash only', [inline.length, web['script-src']], [1, ["'self'", hash, 'https://apis.google.com'].sort()]);
-eq('web: never unsafe-inline / unsafe-eval in scripts', Object.values(web['script-src']).some((v) => /unsafe/.test(v)), false);
+eq('web: one inline script (the theme) – allowed by its hash only; WebAssembly of the app (#303)', [inline.length, web['script-src']], [1, ["'self'", "'wasm-unsafe-eval'", hash, 'https://apis.google.com'].sort()]);
+eq('web: never unsafe-inline / unsafe-eval in scripts', Object.values(web['script-src']).some((v) => v === "'unsafe-eval'" || v === "'unsafe-inline'"), false);
 eq('web: connections – Firebase and Drive only', web['connect-src'], ["'self'", ...FIREBASE, 'https://www.googleapis.com'].sort());
 eq('web: the sign-in frame only from the configured domain; none without', [web['frame-src'], parse(webCsp(html, 'x.firebaseapp.com'))['frame-src']], [["'none'"], ['https://x.firebaseapp.com']]);
 eq('web: no other hosts for images, fonts, objects', [web['img-src'], web['font-src'], web['object-src']], [["'self'", 'blob:', 'data:', ...PHOTOS].sort(), ["'self'"], ["'none'"]]);

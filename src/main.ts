@@ -85,6 +85,8 @@ import { BackupWriter, detachedMessage, guestSaveAsStep, keptNote, OpenAttempts,
 import { beatRelated, lineRelated, reveal, revealMenu, sceneRelated, setRelated, setRevealer, type RevealTarget } from './navigate';
 import { findByName } from './bible';
 import { chooseAction, promptText } from './promptdialog';
+import { SpellCheck, SPELL_KEYS } from './spell/spellview';
+import { SCRIPT_LANGS, isScriptLang, scriptLang, setScriptLang, type ScriptLang } from './scriptlang';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -793,6 +795,7 @@ const breakdown = new SceneBreakdown($('#breakdown-panel'), {
     $('#btn-breakdown').setAttribute('aria-pressed', String(open));
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
     if (open && scriptCheck?.isOpen) scriptCheck.open(false); // one panel in the column next to the script
+    if (open && spell?.isOpen) spell.open(false);
     if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
   readOnly: isReadOnly,
@@ -814,6 +817,7 @@ const scriptCheck: ScriptCheckPanel = new ScriptCheckPanel($('#check-panel'), {
     $('#check-panel').hidden = !open;
     $('#btn-check').setAttribute('aria-pressed', String(open));
     if (open && breakdown.isOpen) breakdown.open(false);
+    if (open && spell?.isOpen) spell.open(false);
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
     if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
   },
@@ -913,6 +917,56 @@ async function checkFromAnywhere(run: () => void) {
   run();
 }
 
+// Spelling (#303): misspellings underlined, the panel „Pravopis“ in the column of the Kontrola scénáře.
+const spell: SpellCheck = new SpellCheck({
+  editor,
+  script: $('#script'),
+  panel: $('#spell-panel'),
+  project: () => state.project,
+  lang: () => scriptLang(state.project),
+  setLang: (l) => setProjectLang(l),
+  readOnly: isReadOnly,
+  caret: () => {
+    const info = editor.selectionInfo();
+    const index = info ? editor.blockOrder().get(info.blockId) : undefined;
+    return index !== undefined ? { index, offset: info!.start } : { index: state.caretIndex, offset: 0 };
+  },
+  viewport: () => $('#editor-view'),
+  typing: () => $('#script').contains(document.activeElement),
+  showPanel: (open) => {
+    $('#spell-panel').hidden = !open;
+    $('#btn-spell').setAttribute('aria-pressed', String(open));
+    if (open && breakdown.isOpen) breakdown.open(false);
+    if (open && scriptCheck.isOpen) scriptCheck.open(false);
+    if (open && conflictPanel?.isOpen) conflictPanel.open(false);
+    if (open && !scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
+  },
+  restoreCaret: () => {
+    if (scriptOnScreen(layoutOf(state.view, state.split))) editor.restoreCaret();
+  },
+  say: (t) => showNotice(t, 0),
+  storage: () => {
+    try {
+      return localStorage;
+    } catch {
+      return null;
+    }
+  },
+  historyKey: (e) => {
+    const step = undoKey(e, keyContext(document, null), layoutOf(state.view, state.split));
+    if (step) actions[step]();
+    return !!step;
+  },
+});
+
+/** The script's language (#303) – a project setting, saved like any change. */
+function setProjectLang(l: ScriptLang) {
+  if (refused()) return;
+  if (!setScriptLang(state.project, l)) return;
+  setDirty(true);
+  refresh();
+}
+
 /** Hidden findings (of every account on this device, like versions) follow the project to its new place (D-123). */
 function moveCheckIgnored(from: string, to: string) {
   try {
@@ -947,6 +1001,7 @@ const conflictPanel: ConflictPanel = new ConflictPanel({
     if (open && scriptNotes.isOpen) scriptNotes.open(false);
     if (open && breakdown.isOpen) breakdown.open(false);
     if (open && scriptCheck.isOpen) scriptCheck.open(false);
+    if (open && spell?.isOpen) spell.open(false);
     // The panel covers the bar's message – but not how to update (#127): that stays until closed.
     if (open && !notices.shown?.update) hideNotice();
     if (!open) {
@@ -2112,6 +2167,7 @@ function refresh() {
   $('#st-time').textContent = formatRuntime(state.minutes);
   scriptNotes.refresh();
   scriptCheck.refresh();
+  spell.refresh();
   beatBoard.setContext({ scenes: state.scenes, blocks, pageSize: state.project.pageSize });
   cloud.layout();
   bibleView.refresh();
@@ -2329,6 +2385,7 @@ function loadProject(p: Project) {
   state.localEdit = false;
   setDirty(false);
   refresh();
+  spell.projectChanged();
   updateRevisionButton();
   updateLockButton();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
@@ -2832,6 +2889,20 @@ function fileMenu(): MenuItem[] {
     { label: 'Kontrola scénáře', action: () => void checkFromAnywhere(() => scriptCheck.open(true)) },
     { label: 'Další problém ve scénáři', hint: NEXT_KEY, action: () => void checkFromAnywhere(() => scriptCheck.step(1)) },
     { label: 'Předchozí problém ve scénáři', hint: PREV_KEY, action: () => void checkFromAnywhere(() => scriptCheck.step(-1)) },
+    {
+      label: 'Pravopis',
+      submenu: [
+        { label: 'Projít pravopis…', hint: SPELL_KEYS.next, action: () => void checkFromAnywhere(() => spell.start(1)) },
+        { label: 'Předchozí chyba v pravopisu', hint: SPELL_KEYS.prev, action: () => void checkFromAnywhere(() => spell.start(-1)) },
+        { label: spell.on ? 'Nepodtrhávat chyby ve scénáři' : 'Podtrhávat chyby ve scénáři', action: () => spell.setEnabled(!spell.on) },
+        { label: '', separator: true },
+        ...SCRIPT_LANGS.map((l) => ({
+          label: `Jazyk scénáře: ${l.label}${l.id === scriptLang(state.project) ? ' ✓' : ''}`,
+          disabled: isReadOnly(),
+          action: () => setProjectLang(l.id),
+        })),
+      ],
+    },
     {
       // The Záběry workspace's commands with their keys (#271): enabled there.
       label: 'Záběry',
@@ -3517,6 +3588,9 @@ function openTitleDialog() {
     if (input) input.value = m[key];
   }
   (form.elements.namedItem('pageSize') as HTMLSelectElement).value = state.project.pageSize;
+  const langSel = form.elements.namedItem('lang') as HTMLSelectElement;
+  langSel.replaceChildren(...SCRIPT_LANGS.map((l) => new Option(l.label, l.id)));
+  langSel.value = scriptLang(state.project);
   dlg.showModal();
 }
 
@@ -3528,8 +3602,11 @@ $<HTMLFormElement>('#form-title').addEventListener('submit', (e) => {
   const form = e.target as HTMLFormElement;
   const data = new FormData(form);
   const meta = { ...state.project.meta };
-  for (const key of Object.keys(meta) as (keyof TitleMeta)[]) meta[key] = stripInvisible(String(data.get(key) ?? '')); // D-120
+  // Only the dialog's own fields: other keys of the metadata (the script's language #303, a newer app's) stay.
+  for (const key of Object.keys(meta) as (keyof TitleMeta)[]) if (key !== ('lang' as string) && form.elements.namedItem(key)) meta[key] = stripInvisible(String(data.get(key) ?? '')); // D-120
   state.project.meta = meta;
+  const lang = data.get('lang');
+  if (isScriptLang(lang)) setScriptLang(state.project, lang);
   state.project.pageSize = (data.get('pageSize') === 'letter' ? 'letter' : 'a4') as PageSize;
   document.body.dataset.pageSize = state.project.pageSize;
   setDirty(true);
@@ -3733,6 +3810,7 @@ const actions: Record<string, () => void> = {
   viewExport: () => switchWorkspace('export'),
   breakdown: () => breakdown.toggle(),
   check: () => scriptCheck.toggle(),
+  spell: () => void checkFromAnywhere(() => spell.toggle()),
   colorsMenu: () => {
     const b = $('#btn-colors');
     const r = b.getBoundingClientRect();
@@ -3821,6 +3899,16 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
+  // F7 / Shift+F7 – the next / previous misspelling, the panel „Pravopis“ (#303); not under the hub, a dialog or a menu.
+  if (e.key === 'F7' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.defaultPrevented) {
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen) {
+      e.preventDefault();
+      const dir = e.shiftKey ? -1 : 1;
+      void checkFromAnywhere(() => spell.start(dir));
+    }
+    return;
+  }
   if (e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !(e.target as HTMLElement).closest('input, textarea')) {
     e.preventDefault();
     void cmdRename();
@@ -3880,13 +3968,27 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// Right-click on selected script text -> ScriptNote. Without a selection the native menu (spelling) stays –
-// except on a scene heading: the scene's menu, as in the other windows (#193); Shift + right-click keeps
-// the native one there too.
+// Right-click on selected script text -> ScriptNote. Without a selection: on a misspelled word its
+// suggestions (#303), on a scene heading the scene's menu, as in the other windows (#193); elsewhere – and
+// with Shift + right-click anywhere – the native menu stays.
 $('#script').addEventListener('contextmenu', (e) => {
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed) {
     if (e.shiftKey) return;
+    const at = spell.placeAt(e.clientX, e.clientY);
+    if (at && spell.missAt(at)) {
+      e.preventDefault();
+      const caret = sel?.rangeCount ? sel.getRangeAt(0).cloneRange() : null;
+      const { clientX: x, clientY: y } = e;
+      void spell.menuFor(at).then((items) => {
+        if (items)
+          showContextMenu(x, y, items, {
+            label: 'Pravopis',
+            restore: (reason) => reason !== 'item' && (caret ? editor.restoreSelection(caret) : editor.restoreCaret()),
+          });
+      });
+      return;
+    }
     const head = (e.target as HTMLElement).closest<HTMLElement>('.el[data-type="scene"]');
     const s = state.scenes.find((x) => x.id === head?.dataset.id);
     if (!s) return;
@@ -4020,4 +4122,4 @@ void (async () => {
 })();
 
 // Debug handle for development builds only (npm run dev).
-if (import.meta.env.DEV) (window as unknown as { __aidraft: unknown }).__aidraft = { state, editor, cloud, store };
+if (import.meta.env.DEV) (window as unknown as { __aidraft: unknown }).__aidraft = { state, editor, cloud, store, spell };
