@@ -193,7 +193,7 @@ const editor = new ScriptEditor($('#script'), {
   smartTyping: () => smartTypingFor(state.project),
   lockEnded: (why) => focusView.lockEnded(why),
   // Pictures of image paragraphs (#359, D-177).
-  imageUrl: (src) => scriptImageUi.urlOf(src),
+  imageUrl: (src: string): string | null => scriptImageUi.urlOf(src),
   change: () => {
     state.localEdit = true;
     scenesEdited();
@@ -214,11 +214,11 @@ const editor = new ScriptEditor($('#script'), {
 });
 
 // Image paragraphs (#359, D-177): inserting, their width, replacing and removing; the pictures the editor draws.
-const scriptImageUi = new ScriptImages({
+const scriptImageUi: ScriptImages = new ScriptImages({
   editor,
   images: () => state.project.scriptImages,
   addImages: (add) => void (state.project.scriptImages = { ...state.project.scriptImages, ...add }),
-  readOnly: () => isReadOnly() || keyContext(document, null).modalOpen,
+  readOnly: () => isReadOnly() || !!keyContext(document, null).modalOpen,
   notify: (msg) => showNotice(msg, 0),
   showScript: () => {
     if (!scriptOnScreen(layoutOf(state.view, state.split))) showView('editor');
