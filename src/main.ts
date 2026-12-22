@@ -115,6 +115,7 @@ import { registerSmartTypingCommands, smartTypingFor, smartTypingMenu } from './
 import { menuCommands, registeredCommand, registerCommand, registerCommands, registerCommandSource, withKeys, type Command } from './commands';
 import { barCommands, keysFromText } from './barcommands';
 import type { CommandPalette } from './palette';
+import { captureErrors, closeRefused, shellMenu, startDesktopShell } from './desktopshell';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
   const el = document.querySelector<T>(sel);
@@ -123,6 +124,8 @@ const $ = <T extends HTMLElement = HTMLElement>(sel: string): T => {
 };
 
 // Look first (issue #81): the chosen theme and the line icons of the static markup.
+// The error log (D-184): the page's errors from here on, kept on this device only.
+captureErrors();
 initTheme();
 applyIcons();
 
@@ -221,6 +224,17 @@ const findBar = new FindBar({
   // Nahradit vše in passes (one place per element each): the revision marks see each place, not the stretch.
   replaced: () => {
     if (revisions.track(editor.getBlocks(), !state.noRevision)) setDirty(true);
+  },
+  // Zpět / Znovu of a replacement give its elements' revision marks back exactly (not the undone text as new).
+  revisions: {
+    marks: () => state.project.revisions.marks,
+    track: () => {
+      if (revisions.track(editor.getBlocks(), !state.noRevision)) setDirty(true);
+    },
+    changed: () => {
+      setDirty(true);
+      revisions.paint();
+    },
   },
   canEdit: () => !isReadOnly(),
   mac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
@@ -3323,6 +3337,8 @@ function fileMenu(): MenuItem[] {
       ])(scriptOnScreen(layoutOf(state.view, state.split))),
     },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
+    // What's new, updates, the error log (D-184) and the palette's help.
+    { label: 'Nápověda', submenu: [{ label: 'Nápověda a klávesové zkratky', action: () => openPalette('help') }, ...shellMenu()] },
     sep,
     ...cloud.shareMenuItems(),
     sep,
@@ -4625,16 +4641,19 @@ if (isTauri()) {
       // Unsaved edits of a Bible entry: save or discard.
       if (!(await bibleView.confirmLeave())) {
         e.preventDefault();
+        closeRefused();
         return;
       }
       // Finish the autosave before closing: the current content, not only a save already running (#114).
       if (store.pending && !(await store.saveCurrent()) && !(await ask('Poslední změny se nepodařilo uložit. Přesto zavřít?'))) {
         e.preventDefault();
+        closeRefused();
         return;
       }
       // One of more windows (D-161): only this window closes (the app with its last one).
       if (state.dirty && !(await ask('Projekt není uložený. Opravdu chcete okno zavřít?'))) {
         e.preventDefault();
+        closeRefused();
         return;
       }
       // Closed by the user while another window runs: not restored at the next start (#369).
@@ -4671,6 +4690,8 @@ showView('editor');
 updateTypeIndicator('scene');
 // A sprint left running on this device: paused since the app was closed (or ended, its time over).
 sprintView.init();
+// Updates, „Co je nového“ after an update and errors since the last start (D-184).
+startDesktopShell();
 void (async () => {
   // The signed-in account first: a restored Drive project is saved under it, never without one (D-080).
   // What this window was opened for (D-161): a further window restores only its own project after a
