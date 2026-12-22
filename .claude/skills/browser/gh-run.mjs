@@ -7,10 +7,13 @@
  * Exit code: that of the run (1 = an error on the page, a failed step, or the run failed).
  * Output: <folder> (default <scenario folder>/browser-<run id>) with the screenshots, scenario.log, vite.log.
  * Never through a shell: the scenario and the branch name reach gh only as arguments (execFileSync).
+ * Waits through scripts/gh-wait.mjs (first question after 2 min, then every 45 s, budget and limits from the
+ * answers' headers) – never `gh run watch`, which asks every 3 s (D-188).
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { KINDS, repoFromRemote, waitForRun } from '../../../scripts/gh-wait.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name) => {
@@ -48,9 +51,11 @@ const id = /\/actions\/runs\/(\d+)/.exec(started)?.[1];
 if (!id) fail(`Číslo běhu nenalezeno ve výstupu gh: ${started}`);
 console.log(`Běh ${started} (hlava ${remote}), ${size} znaků vstupu`);
 
-const watch = spawnSync('gh', ['run', 'watch', id, '--exit-status', '--interval', '10'], { stdio: ['ignore', 'ignore', 'inherit'] });
-const headSha = gh('run', 'view', id, '--json', 'headSha,conclusion', '--jq', '.headSha + " " + .conclusion');
-console.log(`Výsledek: ${headSha}`);
+const repo = repoFromRemote(git('remote', 'get-url', 'origin'));
+if (!repo) fail('Repozitář na GitHubu nezjištěn z remote origin.');
+const watch = await waitForRun(id, { repo, first: KINDS.browser });
+if (watch.code === 2 || watch.code === 3) process.exit(watch.code);
+console.log(`Výsledek: ${watch.run?.head_sha} ${watch.run?.conclusion}`);
 
 const out = resolve(outArg || join(dirname(resolve(scenario)), `browser-${id}`));
 const dl = spawnSync('gh', ['run', 'download', id, '-n', 'browser', '-D', out], { stdio: 'inherit' });
@@ -65,4 +70,4 @@ if (dl.status === 0) {
 } else {
   console.error(`Artefakt se nepodařilo stáhnout (gh run view ${id} --log-failed).`);
 }
-process.exit(watch.status ?? 1);
+process.exit(watch.code);
