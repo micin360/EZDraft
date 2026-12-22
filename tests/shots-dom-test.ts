@@ -179,6 +179,50 @@ key(rows()[0], 'Enter', { ctrlKey: true });
 eq('read-only: Ctrl+Enter adds nothing', p.shots!.length, 1);
 ro = false;
 
+// ---- keys with the focus outside the workspace's fields (#304): the page (Alt+8, a click on a heading), the bar
+p = normalizeProject(newProject([
+  { id: 's1', type: 'scene', text: 'INT. KUCHYNĚ - DEN' },
+  { id: 's2', type: 'scene', text: 'EXT. LES - NOC' },
+]));
+view.load();
+(document.activeElement as HTMLElement | null)?.blur();
+key(document.body, 'Enter', { ctrlKey: true });
+eq('page focused: Ctrl+Enter adds a shot', p.shots?.length ?? 0, 1);
+(document.activeElement as HTMLElement | null)?.blur();
+const modeNow = view.mode;
+key(document.body, 'B', { ctrlKey: true, shiftKey: true, code: 'KeyB' });
+eq('page focused: Ctrl+Shift+B switches the view', view.mode !== modeNow, true);
+key(bar.querySelector('button')!, 'B', { ctrlKey: true, shiftKey: true, code: 'KeyB' });
+eq('a bar button focused: Ctrl+Shift+B switches back', view.mode, modeNow);
+(document.activeElement as HTMLElement | null)?.blur();
+key(document.body, 'PageDown', { altKey: true });
+eq('page focused: Alt+PageDown the next scene', root.querySelector('.shots-scene[aria-current="true"]')!.getAttribute('data-scene'), 's2');
+key(document.body, 'PageUp', { altKey: true });
+eq('page focused: Alt+PageUp the previous scene', root.querySelector('.shots-scene[aria-current="true"]')!.getAttribute('data-scene'), 's1');
+const other = document.createElement('input');
+document.body.append(other);
+other.focus();
+key(other, 'Enter', { ctrlKey: true });
+eq('another field: Ctrl+Enter is not ours', [p.shots!.length, document.activeElement === other], [1, true]);
+other.remove();
+const dlg = document.createElement('dialog');
+dlg.setAttribute('open', '');
+document.body.append(dlg);
+key(document.body, 'Enter', { ctrlKey: true });
+eq('under a dialog: nothing', p.shots!.length, 1);
+dlg.remove();
+document.body.classList.add('hub-open');
+key(document.body, 'Enter', { ctrlKey: true });
+eq('under the hub: nothing', p.shots!.length, 1);
+document.body.classList.remove('hub-open');
+const undoEv = new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true });
+document.body.dispatchEvent(undoEv);
+eq('Ctrl+Z on the page is left to the page (the toolbar ↶)', [undoEv.defaultPrevented, p.shots!.length], [false, 1]);
+view.setVisible(false);
+key(document.body, 'Enter', { ctrlKey: true });
+eq('hidden: nothing', p.shots!.length, 1);
+view.setVisible(true);
+
 // ---- the app: Alt+8 button, the File menu lists the keys, settings offer the project option
 const html = readFileSync('index.html', 'utf8');
 eq('the switcher button: Alt+8 in its tooltip', /data-workspace="shots"[^>]*aria-keyshortcuts="Alt\+8"[^>]*title="[^"]*\(Alt\+8\)"/.test(html), true);

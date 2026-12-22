@@ -35,6 +35,12 @@ import { getSetting, setSetting } from './settings';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
+import { keyContext, type KeyContext } from './workspaces';
+
+/** A key of the workspace pressed outside it may act (#304): not in a field, under a dialog, a menu or the hub. */
+export function pageKeyFree(c: KeyContext, editable: boolean): boolean {
+  return !c.inField && !editable && !c.hubOpen && !c.modalOpen;
+}
 
 export interface ShotViewHost {
   project(): Project;
@@ -141,6 +147,9 @@ export class ShotView {
   ) {
     root.classList.add('shots');
     root.addEventListener('keydown', (e) => this.onKey(e));
+    // The focus outside the workspace's fields (the page after Alt+8 or a click on a heading, the bar's
+    // buttons): its keys still work while it is shown (#304); never in another field, a dialog, a menu or the hub.
+    document.addEventListener('keydown', (e) => this.onPageKey(e));
     root.addEventListener('focusin', () => {
       const id = this.focusedShot();
       if (id) this.lastShot = id;
@@ -343,6 +352,18 @@ export class ShotView {
     e.preventDefault();
     e.stopPropagation();
     this.run(k, this.focusedShot() ?? this.lastShotHere());
+  }
+
+  private onPageKey(e: KeyboardEvent) {
+    if (!this.visible || e.defaultPrevented) return;
+    const t = e.target instanceof Element ? e.target : null;
+    if (t && this.root.contains(t)) return; // the workspace's own listener
+    const k = shotKey(e);
+    // Zpět / Znovu outside the workspace: the page's (the toolbar's ↶ / ↷ route them here, D-144).
+    if (!k || k === 'undo' || k === 'redo') return;
+    if (!pageKeyFree(keyContext(document, t), !!(t instanceof HTMLElement && t.isContentEditable))) return;
+    e.preventDefault();
+    this.run(k);
   }
 
   /** A command of the workspace (keys, Soubor ▾ → Záběry); `id` = the shot it acts on (default: the last focused). */
