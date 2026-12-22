@@ -61,6 +61,23 @@ function directory(b: Uint8Array): Map<string, Entry> {
 /** Compressed bytes written at once (deflate inflates ~1032× at most: ≤ ~16 MB per piece). */
 const INFLATE_CHUNK = 16 * 1024;
 
+/**
+ * Resolves on the next task (a message to itself, no timer clamp): pending promise reactions – the reader's – run first.
+ * Falls back to a zero timer where MessageChannel is missing.
+ */
+function nextTask(): Promise<void> {
+  if (typeof MessageChannel === 'undefined') return new Promise((r) => setTimeout(r, 0));
+  return new Promise((r) => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => {
+      ch.port1.close();
+      ch.port2.close();
+      r();
+    };
+    ch.port2.postMessage(null);
+  });
+}
+
 /** Inflates raw deflate data, stopping as soon as more than `max` bytes come out. */
 async function inflate(data: Uint8Array, max: number): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') throw new ZipError('Tento systém neumí rozbalit dokument (chybí DecompressionStream) – aktualizujte ho.');
@@ -69,9 +86,15 @@ async function inflate(data: Uint8Array, max: number): Promise<Uint8Array> {
   const reader = ds.readable.getReader();
   // Fed in small pieces while the output is read: a stream inflates a whole written chunk before anything can be
   // read, so one big write would inflate a zip bomb completely (G4). A piece of 16 kB inflates to ~16 MB at most.
+  // The next piece waits until the reader has taken (and checked against the cap) all output of the last one: the
+  // reader runs on microtasks, so one task turn after the write settles is enough. Without this wait the feeding
+  // raced the reader – how much of a bomb was inflated depended on the machine (#384).
   let stopped = false;
   void (async () => {
-    for (let i = 0; i < data.byteLength && !stopped; i += INFLATE_CHUNK) await writer.write(data.subarray(i, i + INFLATE_CHUNK) as unknown as BufferSource);
+    for (let i = 0; i < data.byteLength && !stopped; i += INFLATE_CHUNK) {
+      await writer.write(data.subarray(i, i + INFLATE_CHUNK) as unknown as BufferSource);
+      await nextTask();
+    }
     if (!stopped) await writer.close();
   })().catch(() => undefined);
   const parts: Uint8Array[] = [];

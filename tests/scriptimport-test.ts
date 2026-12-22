@@ -484,6 +484,68 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
   eq('zip bomb: only a small part of the data was fed', [fed < bomb.length / 2, bomb.length > 100_000], [true, true]);
   (globalThis as { DecompressionStream: unknown }).DecompressionStream = Real;
 }
+{
+  // #384: an eager inflater, as Node's zlib: every write is taken at once and its output queued in parts (no
+  // backpressure). The feeding must still wait for the reader: the first piece's output passes the cap, so the
+  // second piece is never written. Before #384 the writer went on while the reader worked through the parts.
+  const Real = globalThis.DecompressionStream;
+  let fed = 0;
+  class Eager {
+    readable: ReadableStream<Uint8Array>;
+    writable: WritableStream<BufferSource>;
+    constructor() {
+      let out!: ReadableStreamDefaultController<Uint8Array>;
+      this.readable = new ReadableStream<Uint8Array>({ start: (c) => void (out = c) }, { highWaterMark: Infinity });
+      this.writable = new WritableStream<BufferSource>({
+        write: (c) => {
+          const n = (c as Uint8Array).byteLength;
+          fed += n;
+          for (let k = 0; k < 20; k++) out.enqueue(new Uint8Array(n * 5)); // 100 bytes per byte, in 20 parts
+        },
+        close: () => out.close(),
+      }, { highWaterMark: Infinity });
+    }
+  }
+  (globalThis as { DecompressionStream: unknown }).DecompressionStream = Eager;
+  const bomb = zip([{ name: 'word/document.xml', data: new Uint8Array(120 * 1024 * 1024), size: 100 }]);
+  await rejects('zip bomb, eager inflater: stopped at the cap', () => openZip(bomb).text('word/document.xml', 1024 * 1024), 'příliš velký', ZipError);
+  eq('zip bomb, eager inflater: only the first 16 kB piece fed', [fed, bomb.length > 4 * 16 * 1024], [16 * 1024, true]);
+  (globalThis as { DecompressionStream: unknown }).DecompressionStream = Real;
+}
+{
+  // #384: with the real inflater, too, the next piece waits for the reader – a bomb's first 16 kB piece inflates
+  // past the cap, so nothing after it is fed (at most a second piece), on any machine. The stand-in in front only
+  // counts: its write settles when the real one does.
+  const Real = globalThis.DecompressionStream;
+  let fed = 0;
+  class Counting {
+    readable: ReadableStream<Uint8Array>;
+    writable: WritableStream<BufferSource>;
+    constructor(f: CompressionFormat) {
+      const real = new Real(f);
+      const w = real.writable.getWriter();
+      this.readable = real.readable as ReadableStream<Uint8Array>;
+      this.writable = new WritableStream<BufferSource>({
+        write: (c) => {
+          fed += (c as Uint8Array).byteLength;
+          return w.write(c);
+        },
+        close: () => w.close(),
+        abort: (r) => w.abort(r),
+      });
+    }
+  }
+  (globalThis as { DecompressionStream: unknown }).DecompressionStream = Counting;
+  const bomb = zip([{ name: 'word/document.xml', data: new Uint8Array(120 * 1024 * 1024), size: 100 }]);
+  await rejects('zip bomb, real inflater: stopped at the cap', () => openZip(bomb).text('word/document.xml', 1024 * 1024), 'příliš velký', ZipError);
+  eq('zip bomb, real inflater: at most two 16 kB pieces fed', [fed > 0, fed <= 2 * 16 * 1024, bomb.length > 4 * 16 * 1024], [true, true, true]);
+  // A real document still comes out whole through the same feeding (many pieces).
+  const text = Array.from({ length: 20_000 }, (_, i) => `<w:p>${i} ${Math.random().toString(36)}</w:p>`).join('');
+  const big = zip([{ name: 'word/document.xml', data: enc(text) }]);
+  fed = 0;
+  eq('a document of many pieces: read whole, every piece fed', [(await openZip(big).text('word/document.xml', 10 * 1024 * 1024)) === text, fed > 2 * 16 * 1024], [true, true]);
+  (globalThis as { DecompressionStream: unknown }).DecompressionStream = Real;
+}
 
 console.log(fails ? `${fails} FAILED` : 'ALL PASSED');
 process.exit(fails ? 1 : 0);
