@@ -1,4 +1,5 @@
 import { merge3, mergeJson, mergeNotice, mergeText, sameContent, bumpRev } from '../src/local/merge';
+import { cpuMs } from './cputime';
 import { stripMarkers, isMarker, markerOther, valueConflictId, valueHash } from '../src/conflicts';
 import { mergeMarked } from '../src/local/mergetext';
 import { mergeMarked as mergeMarkedV1 } from './fixtures/mergetext-v1';
@@ -391,9 +392,9 @@ eq('T10: the same insertion plus another edit elsewhere in the element', m3('Aho
   const b0 = words(800, 'slovo');
   const l = words(800, 'nove'); // everything rewritten (more than 500 changed tokens)
   const r = b0.replace('slovo799', 'slovo799!');
-  const t0 = performance.now();
+  const t0 = cpuMs();
   const x = mergeText(b0, l, r);
-  const dt = performance.now() - t0;
+  const dt = cpuMs() - t0;
   eq('very different long texts: the local rewrite is kept (nothing silently dropped)', x.text.includes('nove0') && x.text.includes('nove799'), true);
   eq('very different long texts: fast (< 500 ms)', dt < 500, true);
 }

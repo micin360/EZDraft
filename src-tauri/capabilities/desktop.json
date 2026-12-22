@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop",
   "description": "Google sign-in loopback server (desktop only).",
-  "windows": ["main"],
+  "windows": ["main", "w-*"],
   "platforms": ["windows", "macOS", "linux"],
   "permissions": ["oauth:allow-start", "oauth:allow-cancel"]
 }
