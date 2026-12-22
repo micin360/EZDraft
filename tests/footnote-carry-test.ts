@@ -159,6 +159,10 @@ const proj = (blocks: Block[], marks?: Record<string, Span[]>): Project => {
   const before = altEntries(q);
   updateAltText(q, 'a2', 'Jana teď čte.');
   eq('A6 an alternate\'s text edited: its formatting moves with it', altsFor(q, 'b1')[0].fm, [bold(0, 4)]);
+  const u = newProject([B('z', 'Jiný.')]);
+  u.alts = [{ id: 'u1', b: 'z', type: 'action', text: 'Jana čte.', at: 0, o: 0, fm: [bold(5, 8)] }];
+  updateAltText(u, 'u1', 'Jana dnes čte.');
+  eq('A7 text added before its formatting: the formatting moves with its word', u.alts[0].fm, [bold(10, 13)]);
   const kept = keepEdit(q, { b: 'b1', type: 'action', text: 'Petr sedí u okna.', fm: [fn(15, 'f1', 'Okno.')] }, 'Petr dlouho sedí u okna.', 5, 'k1');
   eq('A8 typing into a gone alternate: the new one keeps its footnote, moved', notesOf(kept?.fm), ['f1@22:Okno.']);
   const orphan = newProject([B('z', 'Jiný.')]);
