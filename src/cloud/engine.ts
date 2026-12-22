@@ -18,7 +18,8 @@
 import * as Y from 'yjs';
 import { boardWorkPartial, workPartial } from '../workdata';
 import { cleanBlockImage, imageKey, rememberedImage, rememberImage, usedAddresses } from '../scriptimages';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_TYPES, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, StripItem, CONFLICT_LIMITS, uid } from '../types';
+import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
@@ -101,6 +102,12 @@ function blockId(m: unknown): string {
   if (!(m instanceof Y.Map)) return '';
   const id = m.get('id');
   return typeof id === 'string' ? id : '';
+}
+
+/** The plain text of an element of the script array. */
+function mapText(m: Y.Map<unknown>): string {
+  const t = m.get('text');
+  return t instanceof Y.Text ? t.toString() : typeof t === 'string' ? t : '';
 }
 
 function mapToBlock(m: Y.Map<unknown>): Block {
@@ -841,19 +848,41 @@ export class SyncEngine {
   /**
    * Two documents seeded independently with the same content (e.g. two windows hosting the same
    * room) merge into duplicated elements. Keep the first occurrence of every element id.
+   *
+   * A copy whose text differs from the kept one (one stash item returned on two devices at once and then
+   * written into – #355 Z4, or an alternate taken in twice) is never lost: its text goes into the conflict
+   * list as the other version of the kept paragraph (kind 'value', blocks/<id>/text – the same record on every
+   * device, valueConflictId); a copy too long for a record stays in the script under a new id instead.
    */
   private dedupe() {
     const arr = this.blocks;
-    const seen = new Set<string>();
+    const first = new Map<string, Y.Map<unknown>>();
     const dup: number[] = [];
+    const renew: Y.Map<unknown>[] = [];
+    const records = new Map<string, string>();
     arr.toArray().forEach((m, i) => {
       const id = blockId(m);
       if (!id) return; // not a proper element: left alone (read() ignores it)
-      if (seen.has(id)) dup.push(i);
-      else seen.add(id);
+      const kept = first.get(id);
+      if (!kept) {
+        first.set(id, m as Y.Map<unknown>);
+        return;
+      }
+      const a = mapText(kept);
+      const b = mapText(m as Y.Map<unknown>);
+      if (a === b) dup.push(i);
+      else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
+      else {
+        dup.push(i);
+        const place = { col: 'blocks', item: id, field: 'text' };
+        records.set(valueConflictId('value', place, a, b), stableStringify({ kind: 'value', place, kept: a, other: b, at: new Date().toISOString() }));
+      }
     });
-    if (!dup.length) return;
+    if (!dup.length && !renew.length) return;
     this.doc.transact(() => {
+      for (const m of renew) m.set('id', uid());
+      // Before the copies go: a record already there (found on another device) or deleted stays as it is.
+      for (const [id, rec] of records) if (!this.map('conflicts').has(id) && !this.map('cgone').has(id)) this.map('conflicts').set(id, rec);
       for (const i of dup.reverse()) arr.delete(i, 1);
     }, LOCAL_ORIGIN);
   }
