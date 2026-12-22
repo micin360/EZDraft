@@ -332,7 +332,7 @@ export class BibleView {
     group.label = 'Rozpis scény';
     group.append(...bd.map((v) => new Option(catInfo(v.slice(3), this.bible)?.label ?? v, v, false, v === this.category)));
     const own = h('optgroup');
-    own.label = 'Vlastní kategorie';
+    own.label = 'Kategorie v Bibli';
     own.append(...all.map((c) => new Option(c, c, false, c === this.category)));
     this.catSel.replaceChildren(new Option('Všechny kategorie', ''), ...(bd.length > 1 ? [group] : []), own);
   }

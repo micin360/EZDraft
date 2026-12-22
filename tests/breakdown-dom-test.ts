@@ -108,6 +108,11 @@ eq('key 7 (Vozidla) is taken by the mode', key('Digit7', '7'), true);
 eq('the selection is tagged: a new item in the Bible with the category, a mark', [p.bible.entities.map((e) => [e.name, e.bd]), p.bible.marks?.map((m) => m.quote)], [[['Auto', 'vehicles']], ['auto']]);
 eq('the script’s text is unchanged', text(), original);
 eq('the notice says what happened and how to undo', said.pop()?.includes('Vozidla'), true);
+select('a1', a1.indexOf('auto'), a1.indexOf('auto') + 4);
+key('KeyZ', 'z');
+eq('the same text with another key moves its item to that category (no second mark)', [p.bible.entities[0].bd, p.bible.marks?.length, said.pop()?.includes('přesunuta do kategorie Zbraně')], ['weapons', 1, true]);
+ed.undo();
+eq('… one step of Zpět', p.bible.entities[0].bd, 'vehicles');
 // The word at the caret
 const pi = a1.indexOf('pistole') + 2;
 select('a1', pi, pi);

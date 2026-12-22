@@ -10,11 +10,11 @@
  *
  * Every change is one step of the script's Zpět / Znovu (the host records it – the script stays as it is).
  */
-import type { Project } from './types';
+import type { BibleEntity, Project } from './types';
 import type { ScriptEditor } from './editor';
 import type { SceneInfo } from './scenes';
 import type { MenuItem } from './contextmenu';
-import { allCats, anchoredMarks, BD_CATEGORIES, blockScenes, catInfo, catOf, CUSTOM_COLOR, marksFull, removeMark, tagSpan, type Anchor, type BdCategory } from './breakdowntags';
+import { allCats, anchoredMarks, BD_CATEGORIES, blockScenes, catInfo, catOf, CUSTOM_COLOR, marksFull, removeMark, setCategory, tagSpan, trimAnchor, type Anchor, type BdCategory } from './breakdowntags';
 import { BD_MARKS_MAX } from './types';
 
 export interface BdModeHost {
@@ -170,14 +170,26 @@ export class BreakdownMode {
     const p = this.host.project();
     if (!blockScenes(p, this.host.scenes()).has(a.blockId)) return void this.host.say('Text před první scénou nepatří k žádné scéně – rozepsat jde jen text ve scéně.');
     if (marksFull(p.bible)) return void this.host.say(`Scénář už má ${BD_MARKS_MAX} značek rozpisu – víc jich mít nemůže.`);
-    const out: { r: ReturnType<typeof tagSpan> } = { r: null };
-    const ok = this.host.step((q) => !!(out.r = tagSpan(q.bible, a, catId)));
+    // The key says what the text is: an item found (or marked here already) in another category moves to this
+    // one – in the same step (one item, one category; the panel's ⋯ changes it too).
+    const out: { r: ReturnType<typeof tagSpan>; moved: BibleEntity | null } = { r: null, moved: null };
+    const ok = this.host.step((q) => {
+      out.r = tagSpan(q.bible, a, catId);
+      let e = out.r?.entity;
+      if (!e) {
+        const t = trimAnchor(a);
+        const m = t && anchoredMarks(q).find((x) => x.m.blockId === t.blockId && x.start === t.start && x.end === t.end);
+        e = m ? q.bible.entities.find((x) => x.id === m.m.entityId) : undefined;
+      }
+      if (e && catOf(e, q.bible) !== catId && setCategory(q.bible, e.id, catId)) out.moved = e;
+      return !!out.r || !!out.moved;
+    });
     const cat = catInfo(catId, p.bible);
-    const r = out.r;
-    if (!ok || !r) return void this.host.say('Tento text už je takhle označený.');
-    const where = catInfo(catOf(r.entity, p.bible), p.bible);
-    const other = where && cat && where.id !== cat.id ? ` (položka zůstává v kategorii ${where.label}, změníte ji v panelu)` : '';
-    this.host.say(`„${r.mark.quote}“ → ${cat?.label ?? ''}: ${r.entity.name}${r.created ? ' (nová položka v Bibli)' : ''}${other}. Vrátíte přes Zpět (Ctrl+Z).`);
+    const { r, moved } = out;
+    if (!ok || (!r && !moved)) return void this.host.say(`Tento text už je označený jako ${cat?.label ?? ''}.`);
+    const name = (r?.entity ?? moved)!.name;
+    const move = moved ? ` (položka přesunuta do kategorie ${cat?.label ?? ''})` : '';
+    this.host.say(`${r ? `„${r.mark.quote}“ → ` : ''}${cat?.label ?? ''}: ${name}${r?.created ? ' (nová položka v Bibli)' : ''}${move}. Vrátíte přes Zpět (Ctrl+Z).`);
   }
 
   /** Marks under the caret / selection (for removing them). */
