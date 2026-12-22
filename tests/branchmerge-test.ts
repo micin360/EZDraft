@@ -231,6 +231,9 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   const pl = plan(b0, main, br);
   eq('the first paragraph deleted', kinds(pl), ['del:s1']);
   eq('…rejected: back at the start', ids(pick(pl, { 'del:s1': 'reject' })), ids(main));
+  const b1 = clone(br);
+  set(b1, 'a3', 'Leje.');
+  eq('…listed before the changes after it', kinds(plan(b0, clone(b0), b1)), ['del:s1', 'chg:a3']);
   const b2 = clone(b0);
   b2.blocks = b2.blocks.filter((x) => x.id !== 'd1' && x.id !== 'a2');
   const pl2 = plan(b0, clone(b0), b2);
