@@ -73,9 +73,9 @@ export function firebase(): Promise<FirebaseBundle> {
     ]);
     const app = appMod.initializeApp(cloudConfig!.firebase);
     const auth = A.getAuth(app);
-    // Dev server with the emulators only (D-183) – `import.meta.env.DEV` is false in a build, so this goes.
-    const emu = import.meta.env.DEV && emulatorOn(import.meta.env);
-    if (emu) A.connectAuthEmulator(auth, AUTH_EMULATOR, { disableWarnings: true });
+    // Dev server with the emulators only (D-183) – `import.meta.env.DEV` is false in a build, so this goes;
+    // the condition is written out in each `if` (a minifier drops `if (false && …)`, not `if (flag)`).
+    if (import.meta.env.DEV && emulatorOn(import.meta.env)) A.connectAuthEmulator(auth, AUTH_EMULATOR, { disableWarnings: true });
     let db: import('firebase/firestore').Firestore;
     try {
       // Offline cache: edits made without connection are sent when it comes back.
@@ -83,7 +83,7 @@ export function firebase(): Promise<FirebaseBundle> {
     } catch {
       db = F.getFirestore(app);
     }
-    if (emu) F.connectFirestoreEmulator(db, FIRESTORE_EMULATOR.host, FIRESTORE_EMULATOR.port);
+    if (import.meta.env.DEV && emulatorOn(import.meta.env)) F.connectFirestoreEmulator(db, FIRESTORE_EMULATOR.host, FIRESTORE_EMULATOR.port);
     // Signed out last time: the cache is cleared before Firestore is used (only allowed then), and only
     // when no other window uses Firestore – it would be terminated there (tried again next start).
     const only = await onlyFirestoreWindow();

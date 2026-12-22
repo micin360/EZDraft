@@ -2,7 +2,7 @@
  * Firebase emulators for trying the cloud out without a Firebase project (D-183): `npm run dev` with
  * VITE_FIREBASE_EMULATOR=1 and `firebase emulators:start --only auth,firestore --project demo-aidraft`.
  * Only in the dev server – never in a build (`DEV` is false there, so this is all removed from the bundle;
- * tests/emulator-test.ts and a look into dist check it). A demo project: no keys, nothing leaves the computer.
+ * tests/people-test.ts bundles it as a production build and checks). A demo project: no keys, nothing leaves the computer.
  */
 export interface EmulatorEnv {
   DEV?: boolean;
