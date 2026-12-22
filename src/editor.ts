@@ -1114,7 +1114,10 @@ export class ScriptEditor {
     if (!text) return;
     this.record();
     const sel = window.getSelection();
-    if (sel && !sel.isCollapsed) this.deleteSelection();
+    // An element emptied only by the pasted-over selection is not reused for the paste (#305, G4): its
+    // bindings must not move to other content (a whole scene pasted over a selected heading).
+    const selected = !!sel && !sel.isCollapsed;
+    if (selected) this.deleteSelection();
 
     const parsed = text.includes('\n') ? parseFountain(text).blocks : [];
     if (!parsed.length) {
@@ -1128,12 +1131,29 @@ export class ScriptEditor {
     const t = textOf(c.el);
     const before = t.slice(0, c.offset);
     const after = t.slice(c.offset);
-    const nodes = parsed.map((b) => this.makeEl(b.type, b.text));
-    c.el.after(...nodes);
-    if (before.trim() === '') c.el.remove();
-    else this.setText(c.el, before);
-    const last = nodes[nodes.length - 1];
-    if (after.trim()) last.after(this.makeEl(type, after));
+    // The element pasted into stays itself – its id, which shots, beats, notes, citations and the scene
+    // lock point to (#305); only the pasted text gets new elements (and the rest of a split one, like Enter).
+    const reuse = !selected && before.trim() === '' && after.trim() === '' && parsed[0].type === type;
+    const nodes = parsed.slice(reuse ? 1 : 0).map((b) => this.makeEl(b.type, b.text));
+    let last: HTMLElement;
+    if (reuse) {
+      // An empty element of the same type: the first pasted element is it.
+      this.setText(c.el, parsed[0].text);
+      c.el.after(...nodes);
+      last = nodes[nodes.length - 1] ?? c.el;
+    } else if (before.trim() === '') {
+      // In front of the text (or into an empty element of another type): the paste goes above it.
+      c.el.before(...nodes);
+      if (after.trim()) {
+        if (before) this.setText(c.el, after);
+      } else c.el.remove();
+      last = nodes[nodes.length - 1];
+    } else {
+      this.setText(c.el, before);
+      c.el.after(...nodes);
+      last = nodes[nodes.length - 1];
+      if (after.trim()) last.after(this.makeEl(type, after.replace(/^ +/, '')));
+    }
     this.focusEl(last, textOf(last).length);
     this.afterEdit();
   }

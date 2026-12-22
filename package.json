@@ -29,6 +29,7 @@
     "@tauri-apps/plugin-opener": "^2.7.3",
     "dexie": "^4.4.7",
     "firebase": "^10.14.1",
+    "fuse.js": "7.5.0",
     "pdfjs-dist": "6.5.438",
     "yjs": "^13.6.33"
   },

@@ -268,6 +268,18 @@ export function keyContext(page: PageLike, target: TargetLike | null): KeyContex
   };
 }
 
+/**
+ * A key of the workspace shown, pressed with the focus outside it (the page after Alt+N or a click on a
+ * heading, a toolbar button), may act (#304): never in another field or editable text, in a side panel
+ * (Konflikty …), under a dialog, a menu or the hub. A focused element in a hidden pane (the script left
+ * focused by Alt+8) counts as the page.
+ */
+export function pageKeyFree(page: PageLike, target: (TargetLike & { isContentEditable?: boolean }) | null): boolean {
+  const t = target && !target.closest('[hidden]') ? target : null;
+  const c = keyContext(page, t);
+  return !c.inField && !t?.isContentEditable && !t?.closest('[contenteditable="true"], aside') && !c.hubOpen && !c.modalOpen;
+}
+
 /** Something that may hold unsaved input (the Bible's item being edited). */
 export interface LeaveGuard {
   isDirty(): boolean;
