@@ -9,7 +9,7 @@ import { settle } from './dom-setup';
 import { readProjectFile, readStyle } from './css-util';
 const proto = (globalThis as unknown as { HTMLDialogElement: { prototype: HTMLDialogElement } }).HTMLDialogElement.prototype;
 if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
-const { TableReadView, TABLE_READ_KEY } = await import('../src/tablereadview');
+const { TableReadView, TABLE_READ_KEY, forgetVoicesAt } = await import('../src/tablereadview');
 const { getSetting } = await import('../src/settings');
 const { registeredCommand } = await import('../src/commands');
 import type { Block } from '../src/types';
@@ -387,7 +387,10 @@ eq('an option is stored', getSetting('tableRead').trans, true);
 box.checked = false;
 box.dispatchEvent(new Event('change', { bubbles: true }));
 main.dlg.querySelector<HTMLElement>('[data-act="reset"]')!.click();
-eq('„Obnovit automatické“: the project\'s choices gone', getSetting('tableRead').projects['pid-test-1'], undefined);
+{
+  const e = getSetting('tableRead').projects['pid-test-1'];
+  eq('„Obnovit automatické“: the project\'s choices gone, its automatic voices kept', [e?.narrator, e?.chars, Object.keys(e?.auto ?? {}).sort()], [undefined, {}, ['JANA', 'PETR']]);
+}
 main.dlg.close();
 
 // A read-only project without an id: the choice holds until the project is closed.
@@ -400,7 +403,7 @@ const pSel = main.dlg.querySelector<HTMLSelectElement>('tr[data-who="PETR"] sele
 pSel.value = '0.7';
 pSel.dispatchEvent(new Event('change', { bubbles: true }));
 main.dlg.close();
-eq('no id made, nothing stored', [made, Object.keys(getSetting('tableRead').projects)], [0, []]);
+eq('no id made, nothing stored', [made, Object.keys(getSetting('tableRead').projects).filter((k) => k !== 'pid-test-1')], [0, []]);
 caret = 3;
 await main.play();
 eq('the choice holds now', last()?.pitch, 0.7);
@@ -475,6 +478,129 @@ eq('and stops it', main.active, false);
   writable = true;
   pid = null;
   main.projectChanged();
+}
+
+// ---- automatic voices once given stay with the character (on this device), also after reopening
+{
+  const autoOf = (k: string) => getSetting('tableRead').projects[k]?.auto ?? {};
+  const voiceOf = (name: string) => {
+    main.openVoices();
+    const row = main.dlg.querySelector<HTMLElement>(`tr[data-who="${name}"]`);
+    const v = row ? [row.querySelector<HTMLSelectElement>('select[name="voice"]')!.selectedOptions[0]?.textContent, row.querySelector<HTMLSelectElement>('select[name="pitch"]')!.selectedOptions[0]?.textContent] : null;
+    main.dlg.close();
+    return v;
+  };
+  const cast = ['ADAM', 'BETA', 'CYRIL', 'DORA', 'EMIL', 'FILIP', 'GABI', 'HUGO', 'IVA', 'JAN', 'KAREL', 'LEA', 'MIRA', 'NORA', 'OTA', 'PAVLA', 'RITA'];
+  const scr = (names: string[]) => names.flatMap((n, i) => [B(`c${i}${n}`, 'character', n), B(`d${i}${n}`, 'dialogue', 'Ano.')]);
+  // A project with an id: the voices go to its entry; one read only, never written to the project.
+  main.projectChanged();
+  localStorage.removeItem('aidraft.tableread');
+  voices = [jakub, zuzana];
+  pid = 'pid-auto-1';
+  writable = true;
+  made = 0;
+  blocks = scr(cast);
+  draw();
+  const before = Object.fromEntries(cast.map((n) => [n, voiceOf(n)]));
+  eq('the automatic voices stored on the device (no id made)', [made, Object.keys(autoOf('pid-auto-1')).sort()], [0, [...cast].sort()]);
+  // The characters change (a new first one, one gone), then the project is opened again.
+  main.projectChanged();
+  blocks = scr(['AAA', 'ZORA', ...cast.slice(1)]);
+  draw();
+  main.repaint();
+  const after = Object.fromEntries(cast.slice(1).map((n) => [n, voiceOf(n)]));
+  eq('reopened with other characters: each keeps its voice and pitch', after, Object.fromEntries(cast.slice(1).map((n) => [n, before[n]])));
+  // Without the stored voices the same reopening gives some of them another voice (the test means something).
+  const stored = localStorage.getItem('aidraft.tableread')!;
+  localStorage.removeItem('aidraft.tableread');
+  window.dispatchEvent(new StorageEvent('storage', { key: 'aidraft.tableread' }));
+  main.projectChanged();
+  const fresh = Object.fromEntries(cast.slice(1).map((n) => [n, voiceOf(n)]));
+  eq('(control: computed anew, a character would sound otherwise)', JSON.stringify(fresh) !== JSON.stringify(after), true);
+  localStorage.setItem('aidraft.tableread', stored);
+  window.dispatchEvent(new StorageEvent('storage', { key: 'aidraft.tableread' }));
+  // A project without an id: kept by its place; the id made later takes them over.
+  main.projectChanged();
+  pid = null;
+  const place = 'local:C:/scenare/test-auto.aidraft';
+  (host as { location?: () => string | null }).location = () => place;
+  blocks = scr(cast.slice(0, 5));
+  draw();
+  const noId = Object.fromEntries(cast.slice(0, 5).map((n) => [n, voiceOf(n)]));
+  const locKeys = Object.keys(getSetting('tableRead').projects).filter((k) => k.startsWith('loc:'));
+  eq('without an id: kept by the place, the place in the entry', locKeys.map((k) => getSetting('tableRead').projects[k].l), [place]);
+  main.projectChanged();
+  blocks = scr(['ALFA', ...cast.slice(0, 5)]);
+  draw();
+  eq('…and reopened there: the same voices', Object.fromEntries(cast.slice(0, 5).map((n) => [n, voiceOf(n)])), noId);
+  pid = 'pid-auto-2';
+  main.repaint();
+  voiceOf('ADAM');
+  eq('the id made: the voices go over to it, the place entry gone', [Object.keys(autoOf('pid-auto-2')).length >= 5, Object.keys(getSetting('tableRead').projects).some((k) => k.startsWith('loc:'))], [true, false]);
+  eq('…the same voices under the id', Object.fromEntries(cast.slice(0, 5).map((n) => [n, voiceOf(n)])), noId);
+  // The app deletes the project at its place: its voices go too.
+  forgetVoicesAt(place);
+  eq('deleted by the app: its automatic voices gone too', getSetting('tableRead').projects['pid-auto-2'], undefined);
+  // The id was made in another session: the place's entry is still there and gives the voices.
+  main.projectChanged();
+  localStorage.setItem('aidraft.tableread', stored);
+  window.dispatchEvent(new StorageEvent('storage', { key: 'aidraft.tableread' }));
+  pid = null;
+  // More characters than voice pairs: computed anew, some would sound otherwise (as the control above).
+  blocks = scr(cast);
+  draw();
+  const atPlace = Object.fromEntries(cast.map((n) => [n, voiceOf(n)]));
+  main.projectChanged();
+  pid = 'pid-auto-3';
+  blocks = scr(['AAA', 'ALFA', 'BRAVO', ...cast.slice(1)]);
+  draw();
+  const later = cast.slice(1);
+  eq('opened later with an id: the voices kept by its place', Object.fromEntries(later.map((n) => [n, voiceOf(n)])), Object.fromEntries(later.map((n) => [n, atPlace[n]])));
+  // Nothing new: nothing written (the dialog and reading draw it again and again).
+  const setItem = localStorage.setItem.bind(localStorage);
+  let writes = 0;
+  localStorage.setItem = (k: string, v: string) => {
+    if (k === 'aidraft.tableread') writes++;
+    setItem(k, v);
+  };
+  voiceOf('BETA');
+  voiceOf('BETA');
+  eq('a steady state: the dialog writes nothing', writes, 0);
+  caret = 0;
+  await main.play();
+  finish();
+  finish();
+  main.stop();
+  eq('…reading writes only its „used now“ mark (once, not per element)', writes, 1);
+  writes = 0;
+  // Another language of the script for a while: nothing stored changes, back again = the same voices.
+  (host as { lang?: () => string }).lang = () => 'en';
+  voices = [jakub, zuzana, david];
+  main.repaint();
+  voiceOf('BETA');
+  eq('another language: a stand-in voice now, nothing written', [voiceOf('BETA')?.[0]?.includes('David'), writes], [true, 0]);
+  delete (host as { lang?: () => string }).lang;
+  voices = [jakub, zuzana];
+  eq('…the language back: the same voices', Object.fromEntries(later.map((n) => [n, voiceOf(n)])), Object.fromEntries(later.map((n) => [n, atPlace[n]])));
+  localStorage.setItem = setItem;
+  // A read-only session's hand choice goes over to a key that has only automatic voices.
+  main.projectChanged();
+  pid = null;
+  writable = false;
+  main.openVoices();
+  const ro = main.dlg.querySelector<HTMLSelectElement>('tr[data-who="BETA"] select[name="pitch"]')!;
+  ro.value = '1.35';
+  ro.dispatchEvent(new Event('change', { bubbles: true }));
+  main.dlg.close();
+  pid = 'pid-auto-3';
+  main.repaint();
+  const e3 = getSetting('tableRead').projects['pid-auto-3'];
+  eq('a read-only choice goes over to a key with only automatic voices (they stay)', [e3?.chars.BETA?.pitch, Object.keys(e3?.auto ?? {}).length >= 5], [1.35, true]);
+  writable = true;
+  delete (host as { location?: () => string | null }).location;
+  pid = null;
+  main.projectChanged();
+  voices = [jakub, zuzana, google];
 }
 
 // ---- the app's wiring
