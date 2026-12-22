@@ -21,7 +21,7 @@ Scénář a soubory: verze projektu v zařízení – pojmenované a automatick�
 
 ## Prostředí nového klonu
 
-- Na notebooku relace nic nespouští ani neinstaluje (bez `npm ci`, testů, buildu, mutací a prohlížeče, D-188) – ověřuje se ručními běhy na GitHubu (`gate.yml`: `typecheck`, `suites`, `mutations`, `shape`; `browser.yml`) a před PR `check/<větev>`. `npm ci` lokálně jen pro ruční ověření desktopové aplikace (Tauri) nebo jako záloha při výpadku GitHubu se svolením koordinátora.
+- Na notebooku relace nic nespouští ani neinstaluje (bez `npm ci`, testů, buildu, mutací a prohlížeče, D-188) – ověřuje se ručními běhy na GitHubu (`gate.yml`: `typecheck`, `suites`, `mutations`, `shape`; `browser.yml`) a před PR rychlá kontrola dotčených sad (`typecheck` + `suites`); celá sada jen v dávce brány (D-190). `npm ci` lokálně jen pro ruční ověření desktopové aplikace (Tauri) nebo jako záloha při výpadku GitHubu se svolením koordinátora.
 - `.env.local` s konfigurací Firebase a Google OAuth se do repozitáře záměrně nedává – zkopírovat ručně na každé zařízení (šablona `.env.example`, nikdy přes Git ani GitHub); bez něj aplikace běží plně offline.
 - Postup podle D-012 a D-069: práce jen ve větvích `claude/…`, nic nezůstává jen na disku; slučování do `main` dělá uživatel; po sloučení na každém zařízení `git pull origin main`.
 - Kontrola synchronizace při startu relace: `.claude/hooks/sync-check.mjs` (jen čte a hlásí); zapojení v `.claude/settings.json` (`hooks.SessionStart`).
@@ -30,6 +30,6 @@ Scénář a soubory: verze projektu v zařízení – pojmenované a automatick�
 - Rust testy příkazů aplikace: `npm run test:rust` – na GitHubu (Windows, mezipaměť Rustu) při změně `src-tauri/` (D-187).
 - Testy pravidel Firestore: `npm run test:rules` (emulátor, Java 21; není součástí `npm test`) – na GitHubu v bráně při změně pravidel, jejich testů, `firebase.json` nebo závislostí, ručně `-f rules=true` (D-188, #93).
 - DOM testy (`tests/*-dom-test.ts`) načítají happy-dom z `node_modules` – `npm test` se spouští v kořeni projektu; při aktualizaci happy-dom projít shimy v `tests/dom-setup.ts` (hlídá test verze).
-- Před PR celé `npm test` přes `check/<větev>`, build v dávce brány `gate/davka-N` (D-187, D-188) – aplikace se překládá na ES2021, testy na ES2022.
+- Celé `npm test`, build a Rust jen v dávce brány `gate/davka-N` na aktuálním `main` (D-190); před PR jen rychlá kontrola dotčených sad – aplikace se překládá na ES2021, testy na ES2022.
 - Číslo formátu (`FORMAT_LEVEL`) přiděluje koordinátor; PR s „Formát: ano“ ho po jeho zprávě zvedne a otisk zapíše během `-f shape=true` (D-185, D-188).
 - `npm test` (#363): jeden překlad všech sad, sady souběžně ve více procesech (`EZDRAFT_TEST_JOBS`, výchozí polovina vláken, nejméně 2 a nejvýš 4; `1` = jedna po druhé), `tsc -p tests` souběžně; `EZDRAFT_TEST_TIMEOUT` = limit zaseknuté sady v s (výchozí 300). Výpočetní časové limity v testech měří `cpuMs()` (`tests/cputime.ts`), ne hodiny; upravené testy čekají na krok aplikace dotazem na stav, ne pevnými ms (starší testy s pevným čekáním zůstávají).

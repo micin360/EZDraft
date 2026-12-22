@@ -312,5 +312,21 @@ eq('window.fetch refuses the network (our refusal, not a failed lookup)', await 
   host.unsentDamaged = async () => [];
 }
 
+// Shared with me by e-mail (D-183): the role said on the card; a person listed by e-mail opens it even with
+// the link off; without a role or a link it can't be opened.
+{
+  const sh = (id: string, link: string, member: string | null) => ({ id, title: `S ${id}`, owner: 'u2', ownerName: 'Kolega', link, updatedAt: 1, people: [], member });
+  (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => [sh('m1', 'off', 'viewer'), sh('m2', 'off', 'admin'), sh('m3', 'off', null), sh('m4', 'view', 'editor')];
+  await hub.show();
+  const cards = [...document.querySelectorAll<HTMLElement>('.hub-card.shared')].filter((c) => c.querySelector('.hub-title')!.textContent!.startsWith('S m'));
+  eq('D-183 Hub: shared cards say the role and open by it', cards.map((c) => [c.querySelector('.hub-title')!.textContent, c.querySelector('.hub-path')!.textContent, c.querySelector<HTMLButtonElement>('.hub-open')!.disabled]), [
+    ['S m1', 'sdílí Kolega · jen čtení', false],
+    ['S m2', 'sdílí Kolega · správce', false],
+    ['S m3', 'sdílí Kolega · sdílení vypnuto', true],
+    ['S m4', 'sdílí Kolega · úpravy', false],
+  ]);
+  (cloud as unknown as { listShared: () => Promise<unknown[]> }).listShared = async () => [];
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

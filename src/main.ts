@@ -4517,6 +4517,8 @@ registerCommands([
   { id: 'spell.prev', label: 'Předchozí chyba v pravopisu', group: 'Pravopis', keys: SPELL_KEYS.prev, keywords: 'kontrola pravopisu překlepy spellcheck', run: () => void checkFromAnywhere(() => spell.start(-1)) },
 ]);
 registerCommandSource(() => menuCommands(fileMenu(), 'Soubor'));
+// The account (D-183): sign in, verify the e-mail, Google Disk, password, sign out.
+registerCommandSource(() => menuCommands([...cloud.accountMenuItems(), ...cloud.signOutItems()], 'Účet'));
 // Smart typing's toggles (#299) under stable ids – their menu items (Soubor › Psaní scénáře) then show once.
 registerSmartTypingCommands((msg) => showNotice(msg, 0));
 registerCommandSource(() => {

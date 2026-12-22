@@ -53,6 +53,11 @@
     }
   },
   "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["aidraft"]
+      }
+    },
     "fs": {
       "requireLiteralLeadingDot": true,
       "scopeDroppedPaths": false
