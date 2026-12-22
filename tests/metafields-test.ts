@@ -137,12 +137,22 @@ const oldDoc = (): SyncEngine => {
   const pa = clone(a.read(project()));
   const pb = clone(b.read(project()));
   pa.meta.subtitle = 'Od Jany';
+  pa.meta.title = 'Název od Jany';
   pb.meta.author = 'Petr';
   a.pushData(pa);
   sync(a, b); // b sees the conversion before it sends its own edit
   b.pushData(pb);
   sync(b, a);
   eq('converted meanwhile: only the changed field is written over it', [a.read(project()).meta.subtitle, a.read(project()).meta.author, b.read(project()).meta.subtitle], ['Od Jany', 'Petr', 'Od Jany']);
+  eq('…the old state of the other fields never goes over the conversion', [a.read(project()).meta.title, b.read(project()).meta.title], ['Název od Jany', 'Název od Jany']);
+}
+{
+  // An older app writes its own `f/meta` into a converted document (read-only for it in the app, D-185): the field items win.
+  const a = new SyncEngine('inline');
+  a.seed(project());
+  a.doc.getMap('f').set('meta', JSON.stringify({ ...project().meta, title: 'Starý', subtitle: 'Jen ve starém' }));
+  const r = a.read(project()).meta;
+  eq('field items over a stale f/meta; a field only it has is still read', [r.title, r.subtitle], ['Film', 'Jen ve starém']);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
