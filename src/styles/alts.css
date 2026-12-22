@@ -142,6 +142,7 @@
   opacity: 0.85;
   cursor: pointer;
   z-index: 2;
+  transform: translateX(-100%);
 }
 .alt-mark:hover,
 .alt-mark:focus-visible {

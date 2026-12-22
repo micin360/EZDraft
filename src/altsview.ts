@@ -107,6 +107,8 @@ export class AltsView {
   ) {
     this.marks = h('div', 'alt-marks');
     host.paperWrap.append(this.marks);
+    // The page moves when a side panel opens or the window resizes: the marks follow it.
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.renderMarks()).observe(host.paperWrap);
     panel.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || e.defaultPrevented) return;
       e.preventDefault();
@@ -325,7 +327,8 @@ export class AltsView {
     const zoom = parseFloat(getComputedStyle(wrap).getPropertyValue('--zoom')) || 1;
     const wr = wrap.getBoundingClientRect();
     const script = this.host.editor.root;
-    const left = script.offsetLeft + 8;
+    // Right edge just before the text column (the page's left margin, clear of the scene numbers) – never over the text.
+    const left = script.offsetLeft + (parseFloat(getComputedStyle(script).paddingLeft) || 0) - 6;
     for (const [id, n] of altCounts(p)) {
       const el = this.host.editor.blockEl(id);
       if (!el) continue;
