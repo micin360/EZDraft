@@ -167,6 +167,59 @@ eq('Tab: action', ed.getBlocks()[0].type, 'action');
   eq('paste into a note: one note with the lines', ed.getBlocks().map((b) => [b.type, b.text]), [['note', 'A první\n\ndruhá']]);
 }
 
+// A whole note copied alone: „[[…]]“ on the clipboard; pasted at the start of an element it is a note again
+// (as typing „[[“ there), in the middle of a text it is text; a part of a note is plain text.
+{
+  const clipOf = () => {
+    const data = new Map<string, string>();
+    return { data, clip: { setData: (t: string, v: string) => void data.set(t, v), getData: (t: string) => data.get(t) ?? '' } };
+  };
+  const fire = (type: string, clip: unknown) => {
+    const ev = new Event(type, { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+    ev.clipboardData = clip;
+    root.dispatchEvent(ev);
+  };
+  const select = (id: string, s: number, x: number) => {
+    const r = document.createRange();
+    r.setStart(el(id).firstChild!, s);
+    r.setEnd(el(id).firstChild!, x);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(r);
+  };
+  ed.load([{ id: 'n', type: 'note', text: 'ověřit rok' }, { id: 'e', type: 'action', text: '' }, { id: 't', type: 'action', text: 'Text tady.' }]);
+  await settle();
+  const c = clipOf();
+  select('n', 0, 10);
+  fire('copy', c.clip);
+  eq('whole note copied as „[[…]]“', c.data.get('text/plain'), '[[ověřit rok]]');
+  caret('e', 0);
+  fire('paste', c.clip);
+  eq('… pasted into an empty element: a note', ed.getBlocks().map((b) => [b.type, b.text]), [['note', 'ověřit rok'], ['note', 'ověřit rok'], ['action', 'Text tady.']]);
+  ed.undo();
+  eq('… one Zpět step', ed.getBlocks().map((b) => [b.type, b.text]), [['note', 'ověřit rok'], ['action', ''], ['action', 'Text tady.']]);
+  caret('t', 5);
+  fire('paste', c.clip);
+  eq('… pasted in the middle of a text: text (as typed)', ed.getBlocks()[2].text, 'Text [[ověřit rok]]tady.');
+  ed.undo();
+  caret('t', 0);
+  fire('paste', c.clip);
+  eq('… at the start of a text: a note above it', ed.getBlocks().slice(2).map((b) => [b.type, b.text]), [['note', 'ověřit rok'], ['action', 'Text tady.']]);
+  ed.undo();
+  caret('n', 3);
+  fire('paste', c.clip);
+  eq('… into a note: its text, no brackets', ed.getBlocks()[0].text, 'ověověřit rokřit rok');
+  ed.undo();
+  const part = clipOf();
+  select('n', 0, 6);
+  fire('copy', part.clip);
+  eq('a part of a note: plain text', part.data.get('text/plain') ?? null, null);
+  const typed = clipOf();
+  typed.data.set('text/plain', '[[jedna]] a [[dvě]]');
+  caret('e', 0);
+  fire('paste', typed.clip);
+  eq('„[[a]] text [[b]]“ on one line stays text', ed.getBlocks()[1], { id: 'e', type: 'action', text: '[[jedna]] a [[dvě]]' });
+}
+
 // Revisions: an edit of a working note is never a revision (its marks only move).
 {
   const { Revisions } = await import('../src/revisions');
