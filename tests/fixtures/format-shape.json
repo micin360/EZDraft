@@ -1,5 +1,5 @@
 {
- "level": 25,
+ "level": 28,
  "shape": {
   "Project": [
    "alts",
@@ -354,7 +354,8 @@
    "crew",
    "equipment",
    "locations",
-   "post"
+   "post",
+   "wardrobe"
   ],
   "Project.budget.items.unit=": [
    "day",
@@ -528,10 +529,12 @@
    "color",
    "end",
    "kind",
+   "note",
    "start"
   ],
   "Project.textMarks.kind=": [
    "bold",
+   "footnote",
    "highlight",
    "italic",
    "strike",
@@ -544,6 +547,10 @@
    "pink",
    "violet",
    "yellow"
+  ],
+  "Project.textMarks.note": [
+   "id",
+   "text"
   ],
   "Project.work": [
    "marks",
@@ -657,7 +664,9 @@
    "at",
    "base",
    "id",
+   "mt",
    "name",
+   "ob",
    "of"
   ],
   "Project.branches": [

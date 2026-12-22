@@ -624,7 +624,7 @@ export const emptySchedule = (): ShootingSchedule => ({ days: [] });
 
 // ------------------------------------------------------------------ Production Budget
 
-export type BudgetCategoryId = 'atl' | 'cast' | 'crew' | 'locations' | 'equipment' | 'post';
+export type BudgetCategoryId = 'atl' | 'cast' | 'crew' | 'wardrobe' | 'locations' | 'equipment' | 'post';
 
 export interface BudgetCategory {
   id: BudgetCategoryId;
@@ -635,7 +635,8 @@ export interface BudgetCategory {
 export const BUDGET_CATEGORIES: BudgetCategory[] = [
   { id: 'atl', name: 'Above-the-line', hint: 'Práva, scénář, režie, produkce, hlavní tvůrci' },
   { id: 'cast', name: 'Herci (Cast)', hint: 'Honoráře herců, komparz, dabing' },
-  { id: 'crew', name: 'Štáb (Crew)', hint: 'Kamera, zvuk, světla, maska, kostýmy …' },
+  { id: 'crew', name: 'Štáb (Crew)', hint: 'Kamera, zvuk, světla, produkce …' },
+  { id: 'wardrobe', name: 'Kostýmy a masky', hint: 'Kostýmy, masky, účesy, maskéři a kostyméři' },
   { id: 'locations', name: 'Lokace', hint: 'Pronájmy, povolení, doprava, catering' },
   { id: 'equipment', name: 'Technika', hint: 'Kamery, světla, grip, rekvizity, vozidla' },
   { id: 'post', name: 'Postprodukce', hint: 'Střih, barvy, zvuk, VFX, hudba' },
@@ -1431,6 +1432,13 @@ export interface BranchLink {
   of: string;
   at: number;
   base: string;
+  /**
+   * The last merge into the main version (#358): `base` is then the branch as it was merged (the main version's
+   * record has the same `m` while that merge stands); `ob` = the base the branch was made with – used whenever
+   * that merge is not in the main version (undone there, an older version restored, another project).
+   */
+  mt?: number;
+  ob?: string;
 }
 /** active → merged (merged into the main version and archived) / archived; back to active by hand. */
 export const BRANCH_STATES = ['active', 'merged', 'archived'] as const;
@@ -1454,7 +1462,12 @@ export function cleanBranchLink(v: unknown): BranchLink | undefined {
   const id = okId(v.id);
   if (!id) return undefined;
   const base = typeof v.base === 'string' && v.base.length <= BRANCH_BASE_MAX ? v.base : '';
-  return { id, name: shortOpt(v.name, BRANCH_NAME_MAX) ?? '', of: shortOpt(v.of, 200) ?? '', at: Math.max(0, num(v.at, 0)), base };
+  const out: BranchLink = { id, name: shortOpt(v.name, BRANCH_NAME_MAX) ?? '', of: shortOpt(v.of, 200) ?? '', at: Math.max(0, num(v.at, 0)), base };
+  if (typeof v.mt === 'number' && Number.isFinite(v.mt) && v.mt > 0) {
+    out.mt = v.mt;
+    if (typeof v.ob === 'string' && v.ob.length <= BRANCH_BASE_MAX) out.ob = v.ob;
+  }
+  return out;
 }
 
 export function cleanBranchRecord(v: unknown): BranchRecord | null {

@@ -66,8 +66,8 @@ export const BD_CATEGORIES: readonly BdCategory[] = [
   { id: 'stunts', label: 'Kaskadéři', kind: 'character', color: '#fb8c00', code: 'KeyK', key: 'K', budget: 'cast' },
   { id: 'location', label: 'Lokace', kind: 'location', color: '#8d6e63', code: 'Digit0', key: '0', budget: 'locations' },
   { id: 'props', label: 'Rekvizity', kind: 'prop', color: '#8e24aa', code: 'Digit3', key: '3', budget: 'equipment' },
-  { id: 'wardrobe', label: 'Kostýmy', kind: 'prop', color: '#1e88e5', code: 'Digit4', key: '4', budget: 'crew' },
-  { id: 'makeup', label: 'Masky a účesy', kind: 'prop', color: '#d81b60', code: 'Digit5', key: '5', budget: 'crew' },
+  { id: 'wardrobe', label: 'Kostýmy', kind: 'prop', color: '#1e88e5', code: 'Digit4', key: '4', budget: 'wardrobe' },
+  { id: 'makeup', label: 'Masky a účesy', kind: 'prop', color: '#d81b60', code: 'Digit5', key: '5', budget: 'wardrobe' },
   { id: 'setdressing', label: 'Dekorace', kind: 'prop', color: '#6d4c41', code: 'Digit6', key: '6', budget: 'equipment' },
   { id: 'vehicles', label: 'Vozidla', kind: 'prop', color: '#00acc1', code: 'Digit7', key: '7', budget: 'equipment' },
   { id: 'animals', label: 'Zvířata', kind: 'prop', color: '#c0ca33', code: 'Digit8', key: '8', budget: 'equipment' },
@@ -459,6 +459,13 @@ export function suggestMarks(p: Pick<Project, 'blocks' | 'bible'>, scenes: reado
   }
   return out;
 }
+
+/**
+ * Whether a suggestion starts checked: only a match of an item already in the project's Bible. A word of the
+ * built-in dictionary is a guess (general words hit worse, and a confirmed mistake would reach the sheet and
+ * the budget) – the user checks it themselves (owner's decision after G4 of #349).
+ */
+export const suggestionChecked = (s: Pick<Suggestion, 'entityId'>): boolean => !!s.entityId;
 
 /** Marks confirmed suggestions (new items created once per name and category). Returns how many marks. */
 export function acceptSuggestions(bible: ProjectBible, list: readonly Suggestion[], now = Date.now()): number {

@@ -8,6 +8,7 @@
  * Pure logic apart from the device registry; the merge itself is `branchmerge.ts`, the dialog `branchview.ts`.
  */
 import { getDoc, putDoc } from './local/db';
+import { sameContent } from './local/merge';
 import { IMG_REF, prepare, restoreImages } from './local/versions';
 import { cleanShortText } from './shorttext';
 import {
@@ -18,6 +19,7 @@ import {
   cleanBranchRecord,
   normalizeProject,
   uid,
+  type BranchLink,
   type BranchRecord,
   type BranchState,
   type Project,
@@ -141,6 +143,47 @@ export async function makeBranch(main: Project, record: Pick<BranchRecord, 'id' 
   delete p.rev;
   p.branch = { id: record.id, name: record.name, of: cleanShortText(mainName, 200), at: record.at, base: body };
   return p;
+}
+
+// ------------------------------------------------------------------ the base after a merge (#358)
+
+/**
+ * The base of the next merge: the branch as it was last merged while the main version still has that merge
+ * (its record's `m`); else – the merge undone there, an older version restored, another project – the base the
+ * branch was made with (offers more, never hides a change the main version doesn't have).
+ */
+export function mergeBaseOf(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): string {
+  if (link.mt === undefined || rec?.m === link.mt) return link.base;
+  return link.ob ?? link.base;
+}
+
+/** The branch as merged, as the next base (images as references); null = too large to keep. */
+export async function nextBase(branch: Project): Promise<string | null> {
+  const p = baseOf(branch);
+  delete p.rev;
+  const { body } = await prepare(JSON.stringify(p));
+  return body.length > BRANCH_BASE_MAX ? null : body;
+}
+
+/**
+ * The branch file's content with the base moved to `next` (the merge of `mt`; the base the branch was made with
+ * kept) – only when the file is still the branch that was merged (else null: nothing written). Everything else
+ * of the file stays as it is.
+ */
+export function withMovedBase(content: string, merged: Project, next: string, mt: number): string | null {
+  let raw: Record<string, unknown>;
+  let now: Project;
+  try {
+    raw = JSON.parse(content) as Record<string, unknown>;
+    now = normalizeProject(JSON.parse(content));
+  } catch {
+    return null;
+  }
+  if (!now.branch || now.branch.id !== merged.branch?.id || !sameContent(now, merged)) return null;
+  const old = now.branch;
+  const link: Record<string, unknown> = { ...(raw.branch as Record<string, unknown>), base: next, mt, ob: old.mt === undefined ? old.base : (old.ob ?? old.base) };
+  raw.branch = link;
+  return JSON.stringify(raw, null, /^\{\r?\n\s/.test(content) ? 2 : undefined);
 }
 
 /** Every string of a JSON value mapped (objects and arrays rebuilt). */

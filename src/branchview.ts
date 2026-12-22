@@ -18,6 +18,9 @@ import {
   cleanBranchName,
   findBranch,
   makeBranch,
+  mergeBaseOf,
+  nextBase,
+  withMovedBase,
   addBranchRecord,
   recordMergedBranch,
   rememberPlaces,
@@ -62,6 +65,11 @@ export interface BranchHost {
   readKey(key: string): Promise<string>;
   /** A project file picked by the user (its location key when known); null = cancelled. */
   pickFile(): Promise<{ content: string; key?: string } | null>;
+  /**
+   * Rewrites the project file at a location key (the branch's base after its merge) through the store's checked
+   * write; 'changed' / 'left' = the file is no longer what was merged, nothing written. Throws when it fails.
+   */
+  rewriteKey(key: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left' | 'raced'>;
   /** Keeps the open project as a named version; false = not kept. */
   keepVersion(name: string): Promise<boolean>;
   /**
@@ -320,7 +328,8 @@ export class BranchView {
     if (!link) return this.tell('Tento projekt není větev – větve sloučíte z hlavní verze (Soubor › Větve › Větve…).');
     const { main } = await branchPlaces(link.id);
     if (!main) return this.tell(`Kde je hlavní verze „${link.of}“, se v tomto zařízení neví. Otevřete ji (Soubor › Otevřít…) a větev slučte tam: Soubor › Větve › Větve… › Vybrat soubor větve a sloučit…`);
-    const branch = JSON.parse(JSON.stringify(p)) as Project;
+    // As a file of it reads (the base moved after the merge compares the file with it).
+    const branch = normalizeProject(JSON.parse(JSON.stringify(p)));
     const key = this.host.locKey() ?? undefined;
     if (this.el.open) this.el.close();
     if (!(await this.host.openKey(main))) return;
@@ -366,7 +375,8 @@ export class BranchView {
   private async startPreview(branch: Project, key?: string): Promise<void> {
     const link = branch.branch!;
     const main = this.host.project();
-    const base = await branchBase(link.base, [main, branch]);
+    // The base: the branch as last merged while the main version still has that merge (#358).
+    const base = await branchBase(mergeBaseOf(link, findBranch(main, link.id)), [main, branch]);
     if (!base) return this.tell('Větev nemá uložený stav, ze kterého vznikla (soubor je poškozený nebo z jiné aplikace) – sloučit ji nejde.');
     let plan: MergePlan;
     try {
@@ -450,7 +460,8 @@ export class BranchView {
     const b = it.branch ?? it.main;
     const type = b ? (ELEMENT_LABELS[b.type] ?? b.type) : '';
     const tag = it.kind === 'conflict' ? `${KIND_LABEL.conflict}: ${CONFLICT_LABEL[it.conflict!]}` : KIND_LABEL[it.kind];
-    li.append(h('span', 'ver-tag', `${tag} · ${type}`));
+    li.append(h('span', 'ver-tag', `${tag} · ${type}${it.group ? ' · část rozděleného / spojeného odstavce' : ''}`));
+    if (it.group) li.title = 'Část rozděleného nebo spojeného odstavce – volba platí pro všechny jeho části.';
     const text = (cls: string, label: string, t: string | undefined) => {
       const row = h('span', `ver-text ${cls}`);
       if (label) row.append(h('span', 'mrg-label', label));
@@ -492,9 +503,14 @@ export class BranchView {
   }
 
   private choose(key: string, c: Choice) {
-    this.choices.set(key, c);
-    const li = this.preview.querySelector<HTMLElement>(`.mrg-item[data-key="${CSS.escape(key)}"]`);
-    li?.querySelectorAll<HTMLInputElement>('input[type=radio]').forEach((r) => (r.checked = r.value === c));
+    // The changes of one split / joined paragraph go together (else text twice or lost).
+    const g = this.plan?.items.find((x) => x.key === key)?.group;
+    const keys = g ? this.plan!.items.filter((x) => x.group === g).map((x) => x.key) : [key];
+    for (const k of keys) {
+      this.choices.set(k, c);
+      const li = this.preview.querySelector<HTMLElement>(`.mrg-item[data-key="${CSS.escape(k)}"]`);
+      li?.querySelectorAll<HTMLInputElement>('input[type=radio]').forEach((r) => (r.checked = r.value === c));
+    }
   }
 
   private setAll(accept: boolean) {
@@ -528,11 +544,36 @@ export class BranchView {
     this.choose(it.key, c);
   }
 
+  /**
+   * The branch file's base moved to the branch as merged (`at` = the merge, the main version's record has it).
+   * Never over a file changed since it was read; why it stayed (said to the user), or null = moved.
+   */
+  private async moveBase(src: NonNullable<BranchView['source']>, at: number): Promise<string | null> {
+    const stays = (why: string) => `Sloučení proběhlo, ale ${why} – příští sloučení této větve proto nabídne znovu i změny sloučené teď (nic se neztratí).`;
+    if (!src.key) return stays('místo souboru větve se v tomto zařízení neví, takže si větev nemohla zapamatovat, co je sloučené');
+    if (src.key === this.host.locKey()) return stays('soubor větve je otevřený v tomto okně');
+    const next = await nextBase(src.project);
+    if (next === null) return stays('větev je na zapamatování sloučeného stavu příliš velká');
+    let r: 'written' | 'changed' | 'left' | 'raced';
+    try {
+      r = await this.host.rewriteKey(src.key, (c) => withMovedBase(c, src.project, next, at));
+    } catch (e) {
+      return stays(`soubor větve se nepodařilo uložit (${e instanceof Error ? e.message : String(e)})`);
+    }
+    if (r === 'written') return null;
+    if (r === 'raced') return 'Sloučení proběhlo. Do souboru větve na Disku ale ve stejnou chvíli zapisovalo i jiné zařízení – zkontrolujte ve větvi poslední změny (předchozí verze souboru najdete v historii verzí na Google Disku).';
+    return stays(
+      r === 'changed'
+        ? 'soubor větve se mezitím měnil (nebo je otevřený v jiném okně), a tak se nepřepsal'
+        : 'soubor větve není ten sloučený (změny větve ještě nejsou uložené na Disku, nebo ji uložila novější verze aplikace), a tak se nepřepsal',
+    );
+  }
+
   /** A collaborator changed the project since the preview was made: the preview again (the choices made stay). */
   private async replan(): Promise<void> {
     const src = this.source!;
     const keep = new Map(this.choices);
-    const base = await branchBase(src.project.branch!.base, [this.host.project(), src.project]);
+    const base = await branchBase(mergeBaseOf(src.project.branch!, findBranch(this.host.project(), src.project.branch!.id)), [this.host.project(), src.project]);
     if (!base) {
       this.host.say('Větev nemá uložený stav, ze kterého vznikla – sloučit ji nejde.');
       return;
@@ -572,7 +613,8 @@ export class BranchView {
       const before = this.host.project();
       const merged = applyMerge(plan, this.choices);
       const link = src.project.branch!;
-      const step = recordMergedBranch(merged, link, this.archive.checked) ?? { id: link.id };
+      const at = Date.now();
+      const step = recordMergedBranch(merged, link, this.archive.checked, at) ?? { id: link.id };
       // The record's step is taken against the main version before the merge.
       const prev = before.branches?.find((x) => x.id === link.id);
       step.before = prev ? JSON.stringify(prev) : undefined;
@@ -581,11 +623,15 @@ export class BranchView {
       if (why) return this.host.say(why);
       this.preview.close();
       const n = [...plan.items].filter((it) => (this.choices.get(it.key) ?? defaultChoice(it)) !== 'reject').length;
-      this.host.say(
-        `Větev „${src.name}“ je sloučená (${n} z ${plan.items.length} změn scénáře)${this.archive.checked ? ' a archivovaná' : ''}.${plan.otherConflicts ? ` Konflikty v ostatních částech: ${plan.otherConflicts} – Soubor › Konflikty sloučení.` : ''} Zpět vrátí scénář.`,
-      );
+      const archived = this.archive.checked;
       this.plan = null;
       this.source = null;
+      // Only now, the merge done: the branch's base moves to the branch as merged (the next merge offers
+      // only what changed since).
+      const moved = await this.moveBase(src, at);
+      this.host.say(
+        `Větev „${src.name}“ je sloučená (${n} z ${plan.items.length} změn scénáře)${archived ? ' a archivovaná' : ''}.${plan.otherConflicts ? ` Konflikty v ostatních částech: ${plan.otherConflicts} – Soubor › Konflikty sloučení.` : ''} Zpět vrátí scénář.${moved ? ` ${moved}` : ''}`,
+      );
     } finally {
       this.busy = false;
     }
