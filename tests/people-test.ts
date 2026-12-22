@@ -95,7 +95,7 @@ eq('an app error without a code keeps its Czech message', authErrorText(new Erro
 
 // ---- password rules (owner's decision 2026-12-22: at least 8 characters, the meter only advises)
 eq('minimum is 8', MIN_PASSWORD, 8);
-eq('lengthError: 7 / 8 characters (by characters, not UTF-16 units)', [lengthError('1234567'), lengthError('12345678'), lengthError('😀😀😀😀😀😀😀😀')], ['Heslo musí mít aspoň 8 znaků.', null, null]);
+eq('lengthError: 7 / 8 characters (by characters, not UTF-16 units)', [lengthError('1234567'), lengthError('12345678'), lengthError('😀😀😀😀😀😀😀😀'), lengthError('😀😀😀😀😀😀😀')], ['Heslo musí mít aspoň 8 znaků.', null, null, 'Heslo musí mít aspoň 8 znaků.']);
 eq('strengthOf: labels by score', [0, 1, 2, 3, 4].map((s) => strengthOf({ score: s }).label), [...SCORE_LABEL]);
 eq('strengthOf: weak gets advice, strong none', [strengthOf({ score: 1 }).advice !== '', strengthOf({ score: 4, feedback: { warning: 'x' } }).advice], [true, '']);
 eq('strengthOf: the dictionaries’ own advice first', strengthOf({ score: 0, feedback: { warning: 'Toto je časté heslo.', suggestions: ['Přidejte slova.'] } }).advice, 'Toto je časté heslo.');
