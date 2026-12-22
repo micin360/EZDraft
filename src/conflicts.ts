@@ -291,6 +291,8 @@ const FIELD_NAMES: Record<string, string> = {
   synopsis: 'synopse',
   type: 'typ',
   color: 'barva',
+  // A dual dialogue mark of a joined / deleted element (#350): its record names it.
+  dual: 'dvojitý dialog',
   label: 'popisek',
   date: 'datum',
   callTime: 'čas srazu',
