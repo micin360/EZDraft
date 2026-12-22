@@ -32,6 +32,14 @@ fn key(p: &Path) -> String {
     }
 }
 
+/// A drive, a share or a Unix path – never a device or a `\\?\` path (`\\.\pipe\…`), as D-161's arguments.
+fn plain(p: &Path) -> bool {
+    match p.components().next() {
+        Some(std::path::Component::Prefix(prefix)) => matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::UNC(..)),
+        _ => true,
+    }
+}
+
 /// The stored list: `{"v":1,"dirs":[…]}`; anything else (missing, damaged) = none. Only absolute paths,
 /// each once, at most `MAX`.
 pub fn parse(text: &str) -> Vec<PathBuf> {
@@ -39,7 +47,7 @@ pub fn parse(text: &str) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for d in v["dirs"].as_array().into_iter().flatten().filter_map(|d| d.as_str()) {
         let p = PathBuf::from(d);
-        if p.is_absolute() && !out.iter().any(|o| key(o) == key(&p)) && out.len() < MAX {
+        if p.is_absolute() && plain(&p) && !out.iter().any(|o| key(o) == key(&p)) && out.len() < MAX {
             out.push(p);
         }
     }
@@ -55,6 +63,9 @@ pub fn serialize(dirs: &[PathBuf]) -> String {
 pub fn add(dirs: &mut Vec<PathBuf>, p: PathBuf) -> Result<bool, &'static str> {
     if dirs.iter().any(|o| key(o) == key(&p)) {
         return Ok(false);
+    }
+    if !p.is_absolute() || !plain(&p) {
+        return Err("tuto složku nejde přidat jako knihovnu");
     }
     if dirs.len() >= MAX {
         return Err("knihoven je příliš mnoho – nejdřív některou odeberte");
@@ -76,7 +87,13 @@ fn save(file: &Path, dirs: &[PathBuf]) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = file.with_extension("json.tmp");
-    std::fs::write(&tmp, serialize(dirs))?;
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(serialize(dirs).as_bytes())?;
+        // On the disk before it replaces the list (a power cut never leaves an empty list).
+        f.sync_all()?;
+    }
     std::fs::rename(&tmp, file)
 }
 
@@ -146,6 +163,8 @@ mod tests {
         // Relative paths and repeats never come in.
         let text = serde_json::json!({ "v": 1, "dirs": ["relativni", A, A, format!("{A}/")] }).to_string();
         assert_eq!(parse(&text), vec![PathBuf::from(A)]);
+        #[cfg(windows)]
+        assert!(parse(&serde_json::json!({ "dirs": [r"\\.\pipe\x", r"\\?\C:\x"] }).to_string()).is_empty(), "never a device path");
         let many: Vec<String> = (0..MAX + 5).map(|i| format!("{A}{i}")).collect();
         assert_eq!(parse(&serde_json::json!({ "dirs": many }).to_string()).len(), MAX);
     }
@@ -161,6 +180,9 @@ mod tests {
         assert!(remove(&mut dirs, Path::new(A)));
         assert!(!remove(&mut dirs, Path::new(A)));
         assert_eq!(dirs, vec![PathBuf::from(B)]);
+        assert!(add(&mut dirs, PathBuf::from("relativni")).is_err());
+        #[cfg(windows)]
+        assert!(add(&mut dirs, PathBuf::from(r"\\.\pipe\x")).is_err());
         let mut full: Vec<PathBuf> = (0..MAX).map(|i| PathBuf::from(format!("{A}{i}"))).collect();
         assert!(add(&mut full, PathBuf::from(B)).is_err());
     }

@@ -2010,7 +2010,7 @@ const hub = new ProjectsHub({
   confirmFolder: access ? (d) => access.folder(d, { auto: false, why: 'se ukázaly její projekty' }) : undefined,
   // Project libraries (D-164): where files can be confirmed (the desktop), not iPadOS / Android.
   libraries: access ? () => listLibraries().then((l) => l.map((x) => x.path)) : undefined,
-  addLibrary: access ? (d) => addLibrary(tauriFolderIO, { start: d }).then((l) => l !== null) : undefined,
+  addLibrary: access ? (d) => addLibrary(tauriFolderIO, { start: d }).then((r) => (r === null ? null : r.added ? 'added' : 'already')) : undefined,
 });
 // Nastavení → Knihovny projektů (D-164), on the desktop.
 if (access) registerSettingsSection(librarySection({ io: tauriFolderIO, changed: () => void (hub.visible ? hub.show(false) : undefined), errMsg: (e) => errMsg(e) }));

@@ -20,13 +20,11 @@ export function librarySection(host: LibraryViewHost): SettingsSection {
   let list: HTMLUListElement;
   let status: HTMLElement;
   let add: HTMLButtonElement;
-  let shown: Library[] = [];
   const say = (text: string) => {
     status.textContent = '';
     requestAnimationFrame(() => (status.textContent = text));
   };
   const render = (libs: Library[]) => {
-    shown = libs;
     list.replaceChildren(
       ...libs.map((l) => {
         const li = document.createElement('li');
@@ -93,12 +91,11 @@ export function librarySection(host: LibraryViewHost): SettingsSection {
       add.addEventListener('click', async () => {
         add.disabled = true;
         try {
-          const before = shown.length;
-          const libs = await addLibrary(host.io);
-          if (libs) {
-            render(libs);
-            const last = libs[libs.length - 1];
-            say(libs.length > before && last ? `Knihovna „${nameOf(last.path)}“ je přidaná.` : 'Tato složka už mezi knihovnami je.');
+          const r = await addLibrary(host.io);
+          if (r) {
+            render(r.list);
+            const last = r.list[r.list.length - 1];
+            say(r.added && last ? `Knihovna „${nameOf(last.path)}“ je přidaná.` : 'Tato složka už mezi knihovnami je.');
             host.changed();
           }
         } catch (e) {

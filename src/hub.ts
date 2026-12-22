@@ -13,7 +13,8 @@ import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
 import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, type BackupDiscard, type BackupInfo } from './local/backup';
 import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
-import { armDownload, sizeLabel, type Prepared } from './fileio';
+import { armDownload, notify, sizeLabel, type Prepared } from './fileio';
+import { within } from './libraries';
 import { imageBlob, showableImage } from './imagedata';
 import { isForbidden } from './local/access';
 
@@ -82,8 +83,8 @@ export interface HubHost {
   confirmFolder?(dir: string): Promise<boolean>;
   /** Project libraries (D-164, desktop): their folders. */
   libraries?(): Promise<string[]>;
-  /** „Přidat jako knihovnu“ (a network folder): the folder dialog from `dir`; true = added. */
-  addLibrary?(dir: string): Promise<boolean>;
+  /** „Přidat jako knihovnu“ (a network folder): the folder dialog from `dir`; null = cancelled; throws why it failed. */
+  addLibrary?(dir: string): Promise<'added' | 'already' | null>;
   /** Projects this device found saved by a newer EZDraft (#144): `local:<dir>/<file>` / `drive:<id>`. */
   newerKeys?(): Set<string>;
   /** Projects another window of this device edits now (#55, D-071 edit locks): `drive:<id>`. */
@@ -270,9 +271,15 @@ export class ProjectsHub {
 
   /** „Přidat jako knihovnu“ for a network folder (D-164): picked again in the dialog, then the lists are read again. */
   private async addAsLibrary(d: string, say?: HTMLElement) {
-    const ok = await this.host.addLibrary!(d).catch(() => false);
-    if (say) say.textContent = ok ? 'Složka je přidaná mezi knihovny projektů.' : 'Složka se mezi knihovny nepřidala.';
-    if (ok) await this.reload();
+    const r = await this.host.addLibrary!(d).catch((e: unknown) => errMsg(e));
+    const text =
+      r === 'added' ? 'Složka je přidaná mezi knihovny projektů.'
+      : r === 'already' ? 'Složka už mezi knihovnami projektů je.'
+      : r === null ? ''
+      : `Složka se mezi knihovny nepřidala: ${r}`;
+    if (say) say.textContent = text;
+    else if (text) void notify(text);
+    if (r === 'added') await this.reload();
   }
 
   /** A network folder that needs access confirmed (#115): a card that asks, then the lists are read again. */
@@ -306,8 +313,12 @@ export class ProjectsHub {
     );
     // Kept as a project library (D-164): no confirming at every start.
     if (this.host.addLibrary) {
-      const lib = btn('btn', 'Přidat jako knihovnu', `Přidat složku ${d} mezi knihovny projektů (přístup bez potvrzování)`);
-      lib.addEventListener('click', () => void this.addAsLibrary(d, say));
+      const lib = btn('btn', 'Přidat jako knihovnu', `Přidat jako knihovnu – složka ${d}`);
+      lib.addEventListener('click', async () => {
+        lib.disabled = true;
+        await this.addAsLibrary(d, say);
+        lib.disabled = false;
+      });
       card.append(lib);
     }
     card.append(say);
@@ -604,9 +615,9 @@ export class ProjectsHub {
     // Network folders (chosen when a network project was created)
     if (showNetwork && (this.filter === 'network' || this.network.length || this.netLocked.length)) {
       const locked = this.netLocked.filter((d) => this.matches(d)).map((d) => this.lockedCard(d));
-      const cards = this.network
-        .filter((p) => this.matches(p.name))
-        .map((p) => {
+      // A network folder that is also a library: its projects only there (never twice).
+      const netShown = this.network.filter((p) => this.matches(p.name) && !this.libDirs.some((l) => within(p.dir, l)));
+      const cards = netShown.map((p) => {
           const isOpen = store.loc.kind === 'local' && store.loc.dir === p.dir;
           return this.card(
             p.name,
@@ -617,9 +628,9 @@ export class ProjectsHub {
         });
       // „Přidat jako knihovnu“ (D-164) from a project of a network folder that isn't one yet.
       if (this.host.addLibrary) {
-        this.network.filter((p) => this.matches(p.name)).forEach((p, i) => {
-          const dir = this.netDirs.find((d) => p.dir.startsWith(d));
-          if (!dir || this.libDirs.some((l) => dir.startsWith(l))) return;
+        netShown.forEach((p, i) => {
+          const dir = this.netDirs.find((d) => within(p.dir, d));
+          if (!dir || this.libDirs.some((l) => within(dir, l))) return;
           cards[i].addEventListener('contextmenu', (e) => {
             e.preventDefault();
             showContextMenu(e.clientX, e.clientY, [{ label: 'Přidat složku jako knihovnu projektů…', action: () => void this.addAsLibrary(dir) }]);

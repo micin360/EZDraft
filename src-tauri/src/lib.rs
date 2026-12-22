@@ -33,13 +33,11 @@ pub fn run() {
         // Project libraries (D-164): granted again at every start, as the fixed folders are; one that is gone
         // (an unplugged disk) stays listed, not granted.
         let libs = libraries::Libraries::load(app.path().app_config_dir().ok().map(|d| d.join(libraries::FILE)));
-        {
-            use tauri_plugin_fs::FsExt;
-            for dir in libs.dirs().iter().filter(|d| d.is_dir()) {
-                let _ = app.fs_scope().allow_directory(dir, true);
-            }
-        }
+        let dirs = libs.dirs();
         app.manage(libs);
+        // Off the main thread: a network library that doesn't answer never holds the windows up.
+        let handle = app.handle().clone();
+        std::thread::spawn(move || grant_libraries(&handle, &dirs));
         #[cfg(desktop)]
         {
             if let Some(win) = app.get_webview_window(windows::MAIN) {
@@ -293,30 +291,61 @@ fn take_picked(held: &std::sync::Mutex<std::collections::HashMap<String, std::pa
 
 // ------------------------------------------------------------------ project libraries (D-164)
 
-/// The libraries: `[{ path, available }]`.
-#[tauri::command]
-fn library_list(libs: tauri::State<'_, libraries::Libraries>) -> serde_json::Value {
-    libs.to_json()
+/// Grants the libraries that are there (again – granting twice is harmless): at the start, and whenever the
+/// list is read (a disk plugged in later).
+fn grant_libraries<R: tauri::Runtime>(app: &tauri::AppHandle<R>, dirs: &[std::path::PathBuf]) {
+    use tauri_plugin_fs::FsExt;
+    for dir in dirs.iter().filter(|d| d.is_dir()) {
+        let _ = app.fs_scope().allow_directory(dir, true);
+    }
 }
 
-/// Adds the folder just picked in this window's folder dialog (as `grant_folder` – any other path is
-/// refused): kept for the next starts and granted now. Returns the list.
+/// The libraries: `[{ path, available }]` (a library there now is granted). Async: a network folder may
+/// take long to answer.
 #[tauri::command]
-fn library_add<R: tauri::Runtime>(app: tauri::AppHandle<R>, window: tauri::Window<R>, picked: tauri::State<'_, PickedFolder>, libs: tauri::State<'_, libraries::Libraries>, path: String) -> Result<serde_json::Value, String> {
-    use tauri_plugin_fs::FsExt;
-    let Some(p) = take_picked(&picked.0, window.label(), Some(&path))? else {
-        return Err("tuto složku uživatel v dialogu nevybral".into());
-    };
-    libs.add(p.clone())?;
-    app.fs_scope().allow_directory(&p, true).map_err(|e| e.to_string())?;
-    Ok(libs.to_json())
+async fn library_list<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let libs = app.state::<libraries::Libraries>();
+        grant_libraries(&app, &libs.dirs());
+        libs.to_json()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The library to add: only the folder just picked in this window's folder dialog (as `grant_folder`).
+fn picked_library(held: &std::sync::Mutex<std::collections::HashMap<String, std::path::PathBuf>>, window: &str, path: &str) -> Result<std::path::PathBuf, String> {
+    take_picked(held, window, Some(path))?.ok_or_else(|| "tuto složku uživatel v dialogu nevybral".into())
+}
+
+/// Adds the folder just picked in this window's folder dialog (any other path is refused): kept for the next
+/// starts and granted now. `{ added, list }` – `added` false = a library already.
+#[tauri::command]
+async fn library_add<R: tauri::Runtime>(app: tauri::AppHandle<R>, window: tauri::Window<R>, path: String) -> Result<serde_json::Value, String> {
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_fs::FsExt;
+        let p = picked_library(&app.state::<PickedFolder>().0, &label, &path)?;
+        let libs = app.state::<libraries::Libraries>();
+        let added = libs.add(p.clone())?;
+        // Stored already: a grant that fails now is made again when the list is read (or at the next start).
+        let _ = app.fs_scope().allow_directory(&p, true);
+        Ok(serde_json::json!({ "added": added, "list": libs.to_json() }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Takes a library off the list (its access granted in this run ends with the app). Returns the list.
 #[tauri::command]
-fn library_remove(libs: tauri::State<'_, libraries::Libraries>, path: String) -> Result<serde_json::Value, String> {
-    libs.remove(std::path::Path::new(&path))?;
-    Ok(libs.to_json())
+async fn library_remove<R: tauri::Runtime>(app: tauri::AppHandle<R>, path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let libs = app.state::<libraries::Libraries>();
+        libs.remove(std::path::Path::new(&path))?;
+        Ok(libs.to_json())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ------------------------------------------------------------------ windows (D-161)
@@ -410,6 +439,18 @@ mod scope_tests {
         assert!(super::take_picked(&held, "main", Some(r"D:\Film")).is_err(), "forgotten");
         let held = std::sync::Mutex::new(std::collections::HashMap::new());
         assert!(super::take_picked(&held, "main", Some("")).is_err());
+    }
+
+    /// D-164: a library is only the folder this window just picked – never a typed path, another window's
+    /// pick, or the same pick twice.
+    #[test]
+    fn a_library_is_only_the_picked_folder() {
+        use std::path::PathBuf;
+        let held = std::sync::Mutex::new(std::collections::HashMap::from([("main".to_string(), PathBuf::from(r"D:\Film"))]));
+        assert!(super::picked_library(&held, "main", r"D:\Jiná").is_err());
+        assert!(super::picked_library(&held, "w-1", r"D:\Film").is_err(), "another window");
+        assert_eq!(super::picked_library(&held, "main", r"D:\Film").unwrap(), PathBuf::from(r"D:\Film"));
+        assert!(super::picked_library(&held, "main", r"D:\Film").is_err(), "once");
     }
 
     /// D-161: each window grants only its own pick – never another window's, and forgetting one keeps the other.

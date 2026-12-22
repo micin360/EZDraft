@@ -44,22 +44,43 @@ export async function removeLibrary(path: string, invoke: Invoke = tauriInvoke):
  * wide folder, then the folder picked is added (never another one). Null = cancelled (nothing added); throws
  * what failed. The folder dialog's own io, its grant replaced by adding the library.
  */
-export async function addLibrary(io: FolderPickIO, o: { start?: string } = {}, invoke: Invoke = tauriInvoke): Promise<Library[] | null> {
-  let list: Library[] | null = null;
+export async function addLibrary(io: FolderPickIO, o: { start?: string } = {}, invoke: Invoke = tauriInvoke): Promise<Added | null> {
+  let added: Added | null = null;
   const lib: FolderPickIO = {
     ...io,
     grant: async (path) => {
       if (path === null) return io.grant(null);
-      list = parseLibraries(await invoke<unknown>('library_add', { path }));
+      added = parseAdded(await invoke<unknown>('library_add', { path }));
     },
   };
-  const picked = await pickFolderChecked(lib, { defaultPath: o.start, title: 'Vyberte složku knihovny projektů' });
-  return picked ? list : null;
+  const picked = await pickFolderChecked(lib, { defaultPath: o.start, title: 'Vyberte složku knihovny projektů', lasting: true });
+  return picked ? added : null;
+}
+
+/** What adding did: `added` false = the folder was a library already. */
+export interface Added {
+  readonly added: boolean;
+  readonly list: Library[];
+}
+
+export function parseAdded(v: unknown): Added {
+  const o = (v ?? {}) as { added?: unknown; list?: unknown };
+  return { added: o.added === true, list: parseLibraries(o.list) };
+}
+
+/** A folder compared as the system does: `/`-separated, no trailing separator, case-insensitively. */
+const cmpKey = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+
+/** Whether `dir` is `lib` or inside it (on a separator boundary – `Film2` is not in `Film`). */
+export function within(dir: string, lib: string): boolean {
+  const k = cmpKey(dir);
+  const l = cmpKey(lib);
+  return k === l || k.startsWith(`${l}/`);
 }
 
 /** What removing says: the list changes at once, the access of this run ends when the app closes. */
 export function removedNote(path: string): string {
-  return `Knihovna „${nameOf(path)}“ je odebraná. Přístup k jejím souborům aplikace ztratí po zavření (do té doby otevřené projekty se ukládají dál).`;
+  return `Knihovna „${nameOf(path)}“ je odebraná. Přístup k jejím souborům trvá do ukončení aplikace (zavření všech oken); po dalším spuštění se projekty z ní otevřou až po potvrzení přístupu.`;
 }
 
 /** A folder's last name (the whole path when it has none). */
