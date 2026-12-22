@@ -22,7 +22,7 @@ import { alignVersions, mergeMarked, mergeShort } from './mergetext';
 import { APP_LEVEL, contentLevel, LV_NARROW_MARKERS, levelOf, NewerVersion, nextRev, tooNew, writeLevelOf } from '../caps';
 import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
-import { CONFLICT_COLLECTIONS, docEntries, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
+import { CONFLICT_COLLECTIONS, docEntries, hasStablePlaces, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 import { imageKey, keptImages, sameImage, type BlockImage } from '../scriptimages';
 
 // ------------------------------------------------------------------ text
@@ -71,6 +71,7 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   rcite: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', ref: 'value', locator: 'short', o: 'silent' },
   // Places of research items (D-149): the local side's – never a conflict (order only, nothing lost).
   rord: { o: 'silent' },
+  pord: { o: 'silent' },
   // Assignments, statuses and tasks (D-174): a task's text and a status' name are short texts; who, when and
   // what it points at are whole values (both changed = the local one, a person never mixed of two); places as research's.
   wtask: { text: 'short', done: 'value', a: 'silent', due: 'value', ref: 'silent', created: 'silent', by: 'silent' },
@@ -465,8 +466,8 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   const cands: Candidate[] = [];
 
   // Items changed differently on both sides: merged field by field instead of one side winning.
-  // Stable places (D-149) as both pushes above wrote them: from the base the merge documents were seeded with.
-  const placesOf = orderOf([...projectEntries(base)].map(([k, v]): [string, unknown] => [k, k.startsWith('rord/') || k.startsWith('word/') ? JSON.parse(v) : null]));
+  // Stable places (D-149, #287 D-192) as both pushes above wrote them: from the base the merge documents were seeded with.
+  const placesOf = orderOf([...projectEntries(base)].map(([k, v]): [string, unknown] => [k, hasStablePlaces(k.slice(0, k.indexOf('/'))) ? JSON.parse(v) : null]));
   const eb = projectEntries(base, placesOf);
   const el = projectEntries(local, placesOf);
   const er = projectEntries(remote, placesOf);

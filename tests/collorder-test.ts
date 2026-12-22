@@ -1,10 +1,12 @@
 // Stable order of the Bible, shots, budget, acts, lanes, heading rules, shooting days and breakdown categories
-// in the shared document (#287, D-192 – as research's, D-149): a deletion or a move by one collaborator never
-// rewrites the other items, so a concurrent edit of another item is never lost; old documents (o = 0, 1, 2 …)
-// are read as they are and nothing is rewritten; files and file merges keep o = 0, 1, 2 ….
+// in the shared document (#287, D-192 – as research's, D-149): places apart from the records (`pord`), so a
+// deletion or a move by one collaborator never rewrites a record – a concurrent edit of any item (also of the
+// moved one) is never lost; old documents (o = 0, 1, 2 … in the record) are read as they are and nothing is
+// rewritten; files and file merges keep o = 0, 1, 2 …; a write raises the format number (older apps read-only).
 import * as Y from 'yjs';
 import { LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine, projectEntries } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
+import { APP_LEVEL } from '../src/caps';
 import { newProject, type Block, type Project } from '../src/types';
 
 let fails = 0;
@@ -115,77 +117,152 @@ const watch = (e: SyncEngine, col: string) => {
   return keys;
 };
 
+/** Two collaborators on one document seeded from `start` (a document as every app so far wrote it). */
+const pair = (start: Project, first: string) => {
+  const a = new SyncEngine('inline');
+  const b = new SyncEngine('inline');
+  a.doc.clientID = first === 'a' ? 2 : 1;
+  b.doc.clientID = first === 'a' ? 1 : 2;
+  a.seed(start);
+  exchange(a, b);
+  return { a, b, pa: a.read(start), pb: b.read(project()) };
+};
+const both = (c: Col, a: SyncEngine, b: SyncEngine, start: Project) => [view(c, a.read(start)), view(c, b.read(project()))];
+
 for (const c of COLS) {
   const start = project(c);
   const base = (x: Project) => view(c, x).map((s) => s.slice(0, s.indexOf(':') + 1));
-  // ---- two collaborators at once, both orders (Yjs picks the winner of one key by client id)
+  const v0 = Object.fromEntries(view(c, start).map((s) => s.split(':') as [string, string]));
+  const P = (id: string) => `${c.col}:${id}`;
   for (const first of ['a', 'b']) {
-    const a = new SyncEngine('inline');
-    const b = new SyncEngine('inline');
-    a.doc.clientID = first === 'a' ? 2 : 1;
-    b.doc.clientID = first === 'a' ? 1 : 2;
-    a.seed(start);
-    exchange(a, b);
-    const pa = a.read(start);
-    const pb = b.read(project());
-    eq(`${c.col} (${first}): both read the same list`, view(c, pb), view(c, pa));
-    const v0 = Object.fromEntries(view(c, pa).map((s) => s.split(':') as [string, string]));
-    // Offline at the same time: A deletes kb and moves ke before kd; B edits kc and kd.
-    const wroteA = watch(a, c.col);
-    reorder(c, pa, ['ka', 'kc', 'ke', 'kd']);
-    edit(c, pb, 'kc', 'C – kolegyně');
-    edit(c, pb, 'kd', 'D – kolegyně');
-    a.pushData(pa);
-    b.pushData(pb);
-    exchange(a, b);
-    const ra = a.read(start);
-    const rb = b.read(project());
-    eq(`${c.col} (${first}): both edits kept, the deletion and the move too`, view(c, ra), [`ka:${v0.ka}`, 'kc:C – kolegyně', `ke:${v0.ke}`, 'kd:D – kolegyně']);
-    eq(`${c.col} (${first}): both sides the same`, view(c, rb), view(c, ra));
-    eq(`${c.col} (${first}): A's push wrote only the deleted and the moved item`, [...new Set(wroteA)].sort(), ['kb', 'ke']);
-    eq(`${c.col} (${first}): nothing more to send on either side`, [a.differsFromRead(ra), b.differsFromRead(rb)], [false, false]);
-    // After reading (the moved item's place is between two others): the next edit writes only its item.
-    const wroteB = watch(b, c.col);
-    edit(c, rb, 'ka', 'A – znovu');
-    b.pushData(rb);
-    eq(`${c.col} (${first}): the next edit after reading writes only its item`, [...new Set(wroteB)], ['ka']);
-    exchange(a, b);
-    // An item put right after the moved one lands there on both sides (the document's places, not a count).
-    const rb2 = b.read(project());
-    const list = c.list(rb2);
-    const at = list.findIndex((x) => x.id === 'ke');
-    const nl = [...list];
-    nl.splice(at + 1, 0, c.make('k0') as { id: string });
-    c.set(rb2, nl);
-    b.pushData(rb2);
-    exchange(a, b);
-    eq(`${c.col} (${first}): put after the moved item, on both sides`, [base(a.read(start)), base(b.read(project()))], [['ka:', 'kc:', 'ke:', 'k0:', 'kd:'], ['ka:', 'kc:', 'ke:', 'k0:', 'kd:']]);
+    const t = `${c.col} (${first})`;
+    // ---- A deletes kb and moves ke before kd; B edits kc and kd at the same time
+    {
+      const { a, b, pa, pb } = pair(start, first);
+      eq(`${t}: both read the same list`, view(c, pb), view(c, pa));
+      const recA = watch(a, c.col);
+      const placeA = watch(a, 'pord');
+      reorder(c, pa, ['ka', 'kc', 'ke', 'kd']);
+      edit(c, pb, 'kc', 'C – kolegyně');
+      edit(c, pb, 'kd', 'D – kolegyně');
+      a.pushData(pa);
+      b.pushData(pb);
+      exchange(a, b);
+      const ra = a.read(start);
+      const rb = b.read(project());
+      eq(`${t}: both edits kept, the deletion and the move too`, view(c, ra), [`ka:${v0.ka}`, 'kc:C – kolegyně', `ke:${v0.ke}`, 'kd:D – kolegyně']);
+      eq(`${t}: both sides the same`, view(c, rb), view(c, ra));
+      eq(`${t}: A's push – of the records only the deletion, of the places only the moved item's`, [[...new Set(recA)], [...new Set(placeA)]], [['kb'], [P('ke')]]);
+      eq(`${t}: the format number raised by the write (an older app opens it read-only)`, a.doc.getMap('f').get('rw'), JSON.stringify(APP_LEVEL));
+      eq(`${t}: nothing more to send on either side`, [a.differsFromRead(ra), b.differsFromRead(rb)], [false, false]);
+      // After reading (the moved item's place is between two others): the next edit writes only its record.
+      const recB = watch(b, c.col);
+      const placeB = watch(b, 'pord');
+      edit(c, rb, 'ka', 'A – znovu');
+      b.pushData(rb);
+      eq(`${t}: the next edit after reading writes only its record`, [[...new Set(recB)], placeB], [['ka'], []]);
+      exchange(a, b);
+      // An item put right after the moved one lands there on both sides (the document's places, not a count).
+      const rb2 = b.read(project());
+      const list = c.list(rb2);
+      const nl = [...list];
+      nl.splice(list.findIndex((x) => x.id === 'ke') + 1, 0, c.make('k0') as { id: string });
+      c.set(rb2, nl);
+      b.pushData(rb2);
+      exchange(a, b);
+      eq(`${t}: put after the moved item, on both sides`, [base(a.read(start)), base(b.read(project()))], [['ka:', 'kc:', 'ke:', 'k0:', 'kd:'], ['ka:', 'kc:', 'ke:', 'k0:', 'kd:']]);
+    }
+    // ---- a move of an item while a collaborator edits that very item – twice (an old place, then its own)
+    {
+      const { a, b, pa, pb } = pair(start, first);
+      const recA = watch(a, c.col);
+      reorder(c, pa, ['kd', 'ka', 'kb', 'kc', 'ke']);
+      edit(c, pb, 'kd', 'D – kolega');
+      a.pushData(pa);
+      b.pushData(pb);
+      exchange(a, b);
+      const exp1 = ['kd:D – kolega', `ka:${v0.ka}`, `kb:${v0.kb}`, `kc:${v0.kc}`, `ke:${v0.ke}`];
+      eq(`${t}: moved × edited (old place): both kept, both sides alike, no record written by the move`, [...both(c, a, b, start), recA], [exp1, exp1, []]);
+      const qa = a.read(start);
+      const qb = b.read(project());
+      reorder(c, qa, ['ka', 'kb', 'kc', 'ke', 'kd']);
+      edit(c, qb, 'kd', 'D – podruhé');
+      a.pushData(qa);
+      b.pushData(qb);
+      exchange(a, b);
+      const exp2 = [`ka:${v0.ka}`, `kb:${v0.kb}`, `kc:${v0.kc}`, `ke:${v0.ke}`, 'kd:D – podruhé'];
+      eq(`${t}: moved × edited (its own place): both kept, both sides alike`, both(c, a, b, start), [exp2, exp2]);
+    }
+    // ---- one step down (Alt+↓) while a collaborator edits both neighbours: no record rewritten, one place
+    {
+      const { a, b, pa, pb } = pair(start, first);
+      const recA = watch(a, c.col);
+      const placeA = watch(a, 'pord');
+      reorder(c, pa, ['ka', 'kc', 'kb', 'kd', 'ke']);
+      edit(c, pb, 'kb', 'B – kolega');
+      edit(c, pb, 'kc', 'C – kolega');
+      a.pushData(pa);
+      b.pushData(pb);
+      exchange(a, b);
+      const exp = [`ka:${v0.ka}`, 'kc:C – kolega', 'kb:B – kolega', `kd:${v0.kd}`, `ke:${v0.ke}`];
+      eq(`${t}: one step down × both neighbours edited: all kept, both sides alike; one place, no record written`, [...both(c, a, b, start), recA, placeA.length], [exp, exp, [], 1]);
+    }
+    // ---- a deletion of an item while a collaborator moves it: it stays deleted, its place cleaned up
+    {
+      const { a, b, pa, pb } = pair(start, first);
+      reorder(c, pa, ['ka', 'kb', 'kd', 'ke']);
+      reorder(c, pb, ['ka', 'kb', 'kd', 'ke', 'kc']);
+      a.pushData(pa);
+      b.pushData(pb);
+      exchange(a, b);
+      const ra = a.read(start);
+      const rb = b.read(project());
+      eq(`${t}: deleted × moved: deleted on both sides, nothing to send`, [base(ra), base(rb), a.differsFromRead(ra), b.differsFromRead(rb)], [['ka:', 'kb:', 'kd:', 'ke:'], ['ka:', 'kb:', 'kd:', 'ke:'], false, false]);
+      edit(c, ra, 'ka', 'A – úprava');
+      a.pushData(ra);
+      eq(`${t}: …the place left of it removed with the next edit`, a.doc.getMap('pord').has(P('kc')), false);
+    }
+    // ---- an edit of an item while a collaborator deletes it: the edit keeps it, at its old place
+    {
+      const { a, b, pa, pb } = pair(start, first);
+      reorder(c, pa, ['ka', 'kb', 'kd', 'ke']);
+      edit(c, pb, 'kc', 'C – kolega');
+      a.pushData(pa);
+      b.pushData(pb);
+      exchange(a, b);
+      const ra = a.read(start);
+      const rb = b.read(project());
+      const exp = [`ka:${v0.ka}`, `kb:${v0.kb}`, 'kc:C – kolega', `kd:${v0.kd}`, `ke:${v0.ke}`];
+      eq(`${t}: edited × deleted: kept with the edit, both sides alike, nothing to send`, [view(c, ra), view(c, rb), a.differsFromRead(ra), b.differsFromRead(rb)], [exp, exp, false, false]);
+    }
   }
 
   // ---- an old document (o = 0, 1, 2 … as every app so far wrote it): read as it is, nothing rewritten;
-  // a deletion writes only the deleted item
+  // a deletion writes only the deletion
   {
     const a = new SyncEngine('inline');
     a.seed(start);
     const got = a.read(start);
-    const wrote = watch(a, c.col);
+    const rec = watch(a, c.col);
+    const place = watch(a, 'pord');
     a.pushData(got);
-    eq(`${c.col}: an old document – read, nothing written`, [base(got), wrote], [IDS.map((id) => `${id}:`), []]);
+    eq(`${c.col}: an old document – read, nothing written`, [base(got), rec, place], [IDS.map((id) => `${id}:`), [], []]);
     reorder(c, got, ['ka', 'kc', 'kd', 'ke']);
     a.pushData(got);
-    eq(`${c.col}: an old document – a deletion writes only the deleted item`, [...new Set(wrote)], ['kb']);
+    eq(`${c.col}: an old document – a deletion writes only the deletion`, [[...new Set(rec)], place], [['kb'], []]);
   }
 
-  // ---- files: o = 0, 1, 2 … (never a place of the shared document); a file merge keeps both sides
+  // ---- files: o = 0, 1, 2 … in the record, no places apart (the file's shape unchanged); a file merge keeps both sides
   {
     const e = projectEntries(start);
-    eq(`${c.col}: a file's entries number 0, 1, 2 …`, IDS.map((id) => (JSON.parse(e.get(`${c.col}/${id}`)!) as { o: number }).o), [0, 1, 2, 3, 4]);
+    eq(`${c.col}: a file's entries number 0, 1, 2 …, no places apart`, [IDS.map((id) => (JSON.parse(e.get(`${c.col}/${id}`)!) as { o: number }).o), [...e.keys()].some((k) => k.startsWith('pord/'))], [[0, 1, 2, 3, 4], false]);
     const local = clone(start);
     reorder(c, local, ['ka', 'kc', 'kd', 'ke']);
     const remote = clone(start);
     edit(c, remote, 'kd', 'D – druhé zařízení');
+    reorder(c, remote, ['ke', 'ka', 'kb', 'kc', 'kd']);
     const m = merge3(start, local, remote);
-    eq(`${c.col}: file merge – a deletion on one side, an edit on the other: both kept, no conflict`, [base(m.project), view(c, m.project).find((s) => s.startsWith('kd:')), (m.project.mergeConflicts ?? []).length], [['ka:', 'kc:', 'kd:', 'ke:'], 'kd:D – druhé zařízení', 0]);
+    eq(`${c.col}: file merge – a deletion and a move against an edit: all kept, no conflict`, [base(m.project), view(c, m.project).find((s) => s.startsWith('kd:')), (m.project.mergeConflicts ?? []).length], [['ke:', 'ka:', 'kc:', 'kd:'], 'kd:D – druhé zařízení', 0]);
   }
 }
 
