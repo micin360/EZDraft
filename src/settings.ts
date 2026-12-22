@@ -5,6 +5,7 @@
  */
 
 import { parseZoom } from './contentzoom';
+import { parseRecent } from './commands';
 
 /** What happens to „Vybrat“ on the canvas when the canvas is left. */
 export type SelectLeave = 'ask' | 'off' | 'keep';
@@ -65,6 +66,8 @@ const DEFS = {
   // Smart typing in the script (#299): device preferences, on by default; only new typing.
   autoCapitalize: { key: 'aidraft.script.autoCapitalize', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
   smartPunctuation: { key: 'aidraft.script.smartPunctuation', def: 'on', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
+  // The command palette's recently used commands (#302): ids, newest first – this device only.
+  recentCommands: { key: 'aidraft.commands.recent', def: [], parse: parseRecent, write: (v: string[]) => JSON.stringify(v) } as Def<string[]>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,

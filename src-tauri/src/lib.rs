@@ -111,23 +111,53 @@ fn project_access<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> (impl Fn(&std
     (move |p: &std::path::Path| fixed.is_allowed(p) || picked.is_allowed(p), locks)
 }
 
+/// The request headers of `local_write` (the web view's `WRITE_HEADERS`, src/local/localfile.ts – a test
+/// keeps them equal). Never a forbidden name of the Fetch standard (`Expect`, `Host`, `Proxy-…`, `Sec-…`):
+/// WebView2 / Chromium silently leaves those out of the request (#295).
+const HEADER_DIR: &str = "ezd-dir";
+const HEADER_FILE: &str = "ezd-file";
+const HEADER_EXPECT: &str = "ezd-expect";
+
+/// The folder, file name and expected state from the request's headers (URI-encoded) – or the user's
+/// message naming exactly the headers missing or unreadable (#295: a report then says what failed).
+fn write_request(headers: &tauri::http::HeaderMap) -> Result<(String, String, localfile::Expect), String> {
+    let header = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).and_then(percent_decode);
+    let (dir, file) = (header(HEADER_DIR), header(HEADER_FILE));
+    let expect = header(HEADER_EXPECT).as_deref().and_then(localfile::Expect::parse);
+    let bad: Vec<&str> = [(HEADER_DIR, dir.is_some()), (HEADER_FILE, file.is_some()), (HEADER_EXPECT, expect.is_some())]
+        .into_iter()
+        .filter(|(_, ok)| !ok)
+        .map(|(k, _)| k)
+        .collect();
+    match (dir, file, expect) {
+        (Some(dir), Some(file), Some(expect)) => Ok((dir, file, expect)),
+        _ => Err(format!("neplatný požadavek na uložení – chybí nebo je neplatná hlavička {}", bad.join(", "))),
+    }
+}
+
+/// The file's content: the raw body – or, when the web view fell back from the IPC protocol to
+/// postMessage (a blocked custom protocol), the same bytes as a JSON array of numbers.
+fn body_bytes(body: &tauri::ipc::InvokeBody) -> Option<Vec<u8>> {
+    match body {
+        tauri::ipc::InvokeBody::Raw(data) => Some(data.clone()),
+        tauri::ipc::InvokeBody::Json(serde_json::Value::Array(a)) => a.iter().map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok())).collect(),
+        _ => None,
+    }
+}
+
 /// Writes a project file under the OS lock, atomically, if the expected state still holds
-/// (body: the content; headers: `dir`, `file` URI-encoded, `expect` = absent | exists | mtime:<ms> |
-/// damaged:<ms>:<len>:<hash>:<label> – replace a damaged file, kept first as a copy, #27).
+/// (body: the content; headers, URI-encoded: `ezd-dir`, `ezd-file`, `ezd-expect` = absent | exists |
+/// mtime:<ms> | damaged:<ms>:<len>:<hash>:<label> – replace a damaged file, kept first as a copy, #27).
 #[tauri::command]
 async fn local_write<R: tauri::Runtime>(app: tauri::AppHandle<R>, request: tauri::ipc::Request<'_>) -> Result<serde_json::Value, String> {
     if cfg!(mobile) {
         // iPadOS: files picked in Files need the fs plugin's security-scoped access – it writes them.
         return Ok(serde_json::json!({ "kind": "unsupported" }));
     }
-    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
-        return Err("chybí obsah souboru".into());
+    let Some(data) = body_bytes(request.body()) else {
+        return Err("neplatný požadavek na uložení – chybí obsah souboru".into());
     };
-    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).and_then(percent_decode);
-    let (Some(dir), Some(file), Some(expect)) = (header("dir"), header("file"), header("expect").as_deref().and_then(localfile::Expect::parse)) else {
-        return Err("neplatný požadavek".into());
-    };
-    let data = data.clone();
+    let (dir, file, expect) = write_request(request.headers())?;
     let (allowed, lock_dir) = project_access(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let locks = localfile::Locks { dir: lock_dir.as_deref(), wait: LOCK_WAIT };
@@ -299,6 +329,67 @@ mod scope_tests {
         assert!(super::take_picked(&held, Some(r"D:\Film")).is_err(), "forgotten");
         let held = std::sync::Mutex::new(None);
         assert!(super::take_picked(&held, Some("")).is_err());
+    }
+
+    /// #295: no header name the browser drops (the Fetch standard's forbidden request headers) – the
+    /// command would refuse every save – and the same names as the web view's.
+    #[test]
+    fn write_headers_reach_the_command() {
+        const FORBIDDEN: &[&str] = &[
+            "accept-charset", "accept-encoding", "access-control-request-headers", "access-control-request-method",
+            "access-control-request-private-network", "connection", "content-length", "cookie", "cookie2", "date", "dnt",
+            "expect", "host", "keep-alive", "origin", "referer", "set-cookie", "te", "trailer", "transfer-encoding",
+            "upgrade", "via",
+        ];
+        let ts = include_str!("../../src/local/localfile.ts");
+        for (key, name) in [("dir", super::HEADER_DIR), ("file", super::HEADER_FILE), ("expect", super::HEADER_EXPECT)] {
+            assert!(!FORBIDDEN.contains(&name) && !name.starts_with("proxy-") && !name.starts_with("sec-"), "{name}");
+            assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'), "{name}");
+            assert!(ts.contains(&format!("{key}: '{name}'")), "{key}: '{name}' in WRITE_HEADERS");
+        }
+    }
+
+    /// The headers as the web view sends them (URI-encoded, src/local/localfile.ts) decoded and parsed;
+    /// anything missing or unreadable named in the message.
+    #[test]
+    fn write_request_from_headers() {
+        use super::localfile::Expect;
+        use tauri::http::{HeaderMap, HeaderValue};
+        let req = |dir: Option<&str>, file: Option<&str>, expect: Option<&str>| {
+            let mut h = HeaderMap::new();
+            for (k, v) in [("ezd-dir", dir), ("ezd-file", file), ("ezd-expect", expect)] {
+                if let Some(v) = v {
+                    h.insert(k, HeaderValue::from_str(v).unwrap());
+                }
+            }
+            super::write_request(&h)
+        };
+        let dir = "C%3A%5CDokumenty%5CSc%C3%A9n%C3%A1%C5%99";
+        assert_eq!(req(Some(dir), Some("Film%201.json"), Some("absent")), Ok(("C:\\Dokumenty\\Scénář".into(), "Film 1.json".into(), Expect::Absent)));
+        assert_eq!(req(Some(dir), Some("a.json"), Some("mtime%3A1797894668925")).map(|r| r.2), Ok(Expect::Mtime("1797894668925".into())));
+        let damaged = "damaged%3A1797894668925%3A12%3A00ff00ff00ff00ff%3A2026-12-01%2014-03-22";
+        assert_eq!(
+            req(Some(dir), Some("a.json"), Some(damaged)).map(|r| r.2),
+            Ok(Expect::Damaged { mtime: "1797894668925".into(), len: 12, hash: "00ff00ff00ff00ff".into(), label: "2026-12-01 14-03-22".into() })
+        );
+        let err = |r: Result<_, String>| r.unwrap_err().rsplit("hlavička ").next().unwrap().to_string();
+        assert_eq!(err(req(Some(dir), Some("a.json"), None)), "ezd-expect", "dropped by the browser (#295)");
+        assert_eq!(err(req(None, None, Some("absent"))), "ezd-dir, ezd-file");
+        assert_eq!(err(req(Some("%zz"), Some("a.json"), Some("whatever"))), "ezd-dir, ezd-expect");
+    }
+
+    /// The raw body, or the same bytes as numbers (the postMessage fallback); anything else refused.
+    #[test]
+    fn body_bytes_raw_or_numbers() {
+        use tauri::ipc::InvokeBody;
+        use serde_json::json;
+        assert_eq!(super::body_bytes(&InvokeBody::Raw(vec![123, 125])), Some(vec![123, 125]));
+        assert_eq!(super::body_bytes(&InvokeBody::Json(json!([123, 0, 255]))), Some(vec![123, 0, 255]));
+        assert_eq!(super::body_bytes(&InvokeBody::Json(json!([]))), Some(vec![]));
+        assert_eq!(super::body_bytes(&InvokeBody::Json(json!([256]))), None);
+        assert_eq!(super::body_bytes(&InvokeBody::Json(json!([-1]))), None);
+        assert_eq!(super::body_bytes(&InvokeBody::Json(json!(["a"]))), None);
+        assert_eq!(super::body_bytes(&InvokeBody::Json(json!({ "a": 1 }))), None);
     }
 
     #[test]

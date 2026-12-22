@@ -51,6 +51,7 @@ import { withoutMarkers } from './conflicts';
 import { showContextMenu, type MenuItem } from './contextmenu';
 import { iso, stripInvisible } from './shorttext';
 import { shortcutLetter } from './keys';
+import { pageKeyFree } from './workspaces';
 
 export interface ResearchViewHost {
   project(): Project;
@@ -191,6 +192,9 @@ export class ResearchView {
     root.classList.add('research');
     root.addEventListener('keydown', (e) => this.onKey(e));
     bar?.addEventListener('keydown', (e) => this.onKey(e));
+    // The focus outside the workspace (the page after Alt+9 or a click on a heading): its keys still work
+    // while it is shown (#304); never in another field, a dialog, a menu or the hub.
+    document.addEventListener('keydown', (e) => this.onPageKey(e));
     root.addEventListener('focusout', () =>
       setTimeout(() => {
         const a = document.activeElement;
@@ -377,6 +381,18 @@ export class ResearchView {
     if ((k === 'up' || k === 'down' || k === 'del') && (e.target as Element | null)?.closest?.('input, textarea')) return;
     e.preventDefault();
     e.stopPropagation();
+    this.run(k);
+  }
+
+  private onPageKey(e: KeyboardEvent) {
+    if (!this.visible || e.defaultPrevented) return;
+    const t = e.target instanceof Element ? e.target : null;
+    if (t && (this.root.contains(t) || this.bar?.contains(t))) return; // the workspace's own listeners
+    const k = researchKey(e);
+    // Zpět / Znovu outside the workspace: the page's (the toolbar's ↶ / ↷ route them here).
+    if (!k || k === 'undo' || k === 'redo') return;
+    if (!pageKeyFree(document, t as (Element & { isContentEditable?: boolean }) | null)) return;
+    e.preventDefault();
     this.run(k);
   }
 
