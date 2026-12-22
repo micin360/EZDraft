@@ -9,7 +9,7 @@ import { WorkApp } from './workapp';
 import { workPartial } from './workdata';
 import { applyLayoutStep, breakStep, dualSplitStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
 import { BREAKS, DUAL_SPLITS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
-import { applyFormatStep, defaultFormat, FORMAT_LOCKED_MSG, FORMATS, formatOf, formatStep, type FormatId } from './scriptformats';
+import { applyFormatStep, defaultFormat, FORMAT_LOCKED_MSG, FORMATS, formatOf, formatSpec, formatStep, type FormatId } from './scriptformats';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { SprintView, sprintKey } from './sprintview';
 import { FocusView } from './focusview';
@@ -1263,7 +1263,7 @@ function formatMenu(): MenuItem[] {
   return [
     ...(p.pageLock ? [{ label: FORMAT_LOCKED_MSG, disabled: true }] : []),
     ...FORMATS.map((f) => ({ label: f.id === cur ? `${f.name} ✓` : f.name, disabled: off || f.id === cur, action: () => void chooseFormat(f.id) })),
-    { label: 'Obnovit výchozí šablonu', disabled: off || cur === defaultFormat(p), action: () => void chooseFormat(defaultFormat(p)) },
+    { label: `Obnovit výchozí šablonu (${formatSpec(defaultFormat(p)).name})`, disabled: off || cur === defaultFormat(p), action: () => void chooseFormat(defaultFormat(p)) },
   ];
 }
 
@@ -1283,6 +1283,8 @@ function chooseFormat(id: FormatId): boolean {
   };
   editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
   titleChanged();
+  // A film changes the paper too: said, so the page count changing is no surprise.
+  if (s.size) showNotice(`Šablona ${formatSpec(id).name} – papír ${s.size.to === 'letter' ? 'US Letter' : 'A4'}. Zpět (Ctrl+Z) vrátí obojí.`, 0);
   return true;
 }
 

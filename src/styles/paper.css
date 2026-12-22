@@ -162,6 +162,7 @@
 .script .el[data-dual] .pg-split > .pg-cue::before {
   left: calc(1.5in + var(--col) + 0.9in);
   width: 2in;
+  text-align: left;
 }
 .script .pg-split.twin .pg-no {
   display: none;
@@ -240,6 +241,7 @@ body.scenes-locked .script .el[data-type='scene']::after {
   padding: calc(var(--pad, 0px) + var(--mb) + 0.5in + var(--gap) - var(--line)) calc(var(--page-w) - 7.5in) 0 0;
   text-align: right;
   font-weight: 400;
+  font-style: normal; /* an italic element of a format template (#356) starting the page */
   text-transform: none;
   color: #000;
   background: linear-gradient(

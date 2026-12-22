@@ -149,14 +149,18 @@ export function formatCss(): string {
     const root = `[data-format='${id}']`;
     const cue = f.el.character;
     const dlg = f.el.dialogue;
-    out.push(`${root} { --cue-x: ${inch(1.5 + cue.indent)}; --cue-w: ${inch(cue.width)}; --cue-align: ${cue.align}; --cue-tint: ${inch(Math.max(dlg.indent + dlg.width, cue.indent + cue.width) - cue.indent)}; }`);
+    const cueW = full(cue) ? 'var(--full-w, 6in)' : inch(cue.width);
+    out.push(`${root} { --cue-x: ${inch(1.5 + cue.indent)}; --cue-w: ${cueW}; --cue-align: ${cue.align}; --cue-tint: ${inch(Math.max(dlg.indent + dlg.width, cue.indent + cue.width) - cue.indent)}; }`);
     for (const t of STYLED) {
       const e = f.el[t];
-      out.push(`${root} .el[data-type='${t}']:not([data-dual]) { --indent: ${inch(e.indent)}; --w: ${full(e) ? 'var(--full-w, 6in)' : inch(e.width)}; --sb: ${e.space}; }`);
+      // The geometry and the alignment: not in a dual dialogue's columns (they keep theirs, D-170).
+      out.push(`${root} .el[data-type='${t}']:not([data-dual]) { --indent: ${inch(e.indent)}; --w: ${full(e) ? 'var(--full-w, 6in)' : inch(e.width)}; --sb: ${e.space}; text-align: ${e.align}; }`);
       out.push(
-        `${root} .el[data-type='${t}'] { text-align: ${e.align}; text-transform: ${e.caps ? 'uppercase' : 'none'}; font-weight: ${e.bold ? 700 : 400}; font-style: ${e.italic ? 'italic' : 'normal'}; text-decoration: ${e.underline ? 'underline' : 'none'}; }`,
+        `${root} .el[data-type='${t}'] { text-transform: ${e.caps ? 'uppercase' : 'none'}; font-weight: ${e.bold ? 700 : 400}; font-style: ${e.italic ? 'italic' : 'normal'}; text-decoration: ${e.underline ? 'underline' : 'none'}; }`,
       );
     }
+    // The other scenes on the pages of Sides stay crossed out (print.css .sides-cut).
+    out.push(`${root} .sides-cut .el { text-decoration: line-through; }`);
   }
   return out.join('\n');
 }

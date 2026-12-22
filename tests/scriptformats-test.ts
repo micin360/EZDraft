@@ -19,6 +19,7 @@ import { cleanPageLayout, ELEMENT_ORDER, emptyMeta, normalizeProject, STORED_FOR
 import { scriptText } from '../src/scripttext';
 import { toFdx } from '../src/fdx';
 import { sceneEighths } from '../src/schedule';
+import { checkScript } from '../src/scriptcheck';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readStyle, ROOT } from './css-util';
@@ -144,19 +145,23 @@ const proj = (pageSize: PageSize, pageLayout?: unknown): P => ({ pageSize, ...(p
   const css = formatCss();
   eq('a rule set for every stored template', STORED_FORMATS.every((id) => css.includes(`[data-format='${id}'] .el[data-type='dialogue']`)), true);
   eq('films need none (paper.css draws them)', /data-format='(us|eu)'/.test(css), false);
-  eq('play: the speech over the full width (the width preset)', css.includes(`[data-format='play'] .el[data-type='dialogue']:not([data-dual]) { --indent: 0in; --w: var(--full-w, 6in); --sb: 0; }`), true);
-  eq('play: stage directions 2in, 4in, italic', [css.includes(`[data-format='play'] .el[data-type='action']:not([data-dual]) { --indent: 2in; --w: 4in; --sb: 1; }`), /\[data-format='play'\] \.el\[data-type='action'\] \{[^}]*font-style: italic/.test(css)], [true, true]);
-  eq('Czech: the cue at the margin, the repeated cue there too', [css.includes(`[data-format='playcz'] .el[data-type='character']:not([data-dual]) { --indent: 0in;`), css.includes(`[data-format='playcz'] { --cue-x: 1.5in; --cue-w: 6in; --cue-align: left; --cue-tint: 6in; }`)], [true, true]);
-  eq('play: the repeated cue centred', css.includes(`[data-format='play'] { --cue-x: 1.5in; --cue-w: 6in; --cue-align: center;`), true);
+  eq('play: the speech over the full width (the width preset)', css.includes(`[data-format='play'] .el[data-type='dialogue']:not([data-dual]) { --indent: 0in; --w: var(--full-w, 6in); --sb: 0; text-align: left; }`), true);
+  eq('play: stage directions 2in, 4in, italic', [css.includes(`[data-format='play'] .el[data-type='action']:not([data-dual]) { --indent: 2in; --w: 4in; --sb: 1; text-align: left; }`), /\[data-format='play'\] \.el\[data-type='action'\] \{[^}]*font-style: italic/.test(css)], [true, true]);
+  eq('Czech: the cue at the margin, the repeated cue there too', [css.includes(`[data-format='playcz'] .el[data-type='character']:not([data-dual]) { --indent: 0in;`), css.includes(`[data-format='playcz'] { --cue-x: 1.5in; --cue-w: var(--full-w, 6in); --cue-align: left; --cue-tint: 6in; }`)], [true, true]);
+  eq('play: the repeated cue centred', css.includes(`[data-format='play'] { --cue-x: 1.5in; --cue-w: var(--full-w, 6in); --cue-align: center;`), true);
   // Geometry only off a dual dialogue (its columns keep theirs, D-170); the look everywhere.
-  eq('the geometry never on a dual dialogue', css.split('\n').filter((l) => l.includes('--indent') && !l.includes(':not([data-dual])')), []);
+  eq('the geometry and the alignment never on a dual dialogue (D-170)', css.split('\n').filter((l) => (l.includes('--indent') || l.includes('text-align')) && !l.includes(':not([data-dual])')), []);
+  eq('the other scenes of Sides stay crossed out, after the template\'s own decoration', STORED_FORMATS.every((id) => {
+    const at = css.indexOf(`[data-format='${id}'] .sides-cut .el { text-decoration: line-through; }`);
+    return at > css.lastIndexOf(`[data-format='${id}'] .el[data-type=`);
+  }), true);
   // The CSS geometry is the table's, for every element the template lays out.
   for (const id of STORED_FORMATS) {
     for (const t of ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act'] as ElementType[]) {
-      const m = new RegExp(`\\[data-format='${id}'\\] \\.el\\[data-type='${t}'\\]:not\\(\\[data-dual\\]\\) \\{ --indent: ([\\d.]+)in; --w: ([^;]+); --sb: (\\d+); \\}`).exec(css);
+      const m = new RegExp(`\\[data-format='${id}'\\] \\.el\\[data-type='${t}'\\]:not\\(\\[data-dual\\]\\) \\{ --indent: ([\\d.]+)in; --w: ([^;]+); --sb: (\\d+); text-align: (\\w+); \\}`).exec(css);
       const e = formatSpec(id).el[t];
       const w = m?.[2] === 'var(--full-w, 6in)' ? 6 : parseFloat(m?.[2] ?? 'NaN');
-      eq(`${id} ${t}: CSS = table`, m ? [Number(m[1]), w, Number(m[3])] : null, [e.indent, e.width, e.space]);
+      eq(`${id} ${t}: CSS = table`, m ? [Number(m[1]), w, Number(m[3]), m[4]] : null, [e.indent, e.width, e.space, e.align]);
     }
   }
 }
@@ -185,6 +190,15 @@ const proj = (pageSize: PageSize, pageLayout?: unknown): P => ({ pageSize, ...(p
   eq('FDX, play: the cue centred over the whole width', [/Alignment="Center"/.test(settings(playFdx, 'Character')), /LeftIndent="1.50" RightIndent="7.50"/.test(settings(playFdx, 'Character'))], [true, true]);
   eq('FDX, play: stage directions italic, indented', [/Style="Italic"/.test(settings(playFdx, 'Action')), /LeftIndent="3.50"/.test(settings(playFdx, 'Action'))], [true, true]);
   eq('FDX: the text of the script is the same', filmFdx.replace(/<ElementSettings[\s\S]*?<\/ElementSettings>/g, ''), playFdx.replace(/<ElementSettings[\s\S]*?<\/ElementSettings>/g, ''));
+}
+
+// ---- Kontrola scénáře: a stage play's scenes have no INT./EXT. and no time of day
+{
+  const mk = (format?: string) =>
+    normalizeProject({ version: 1, meta: { title: 'T' }, pageSize: 'a4', ...(format ? { pageLayout: { format } } : {}), blocks: [{ id: 's', type: 'scene', text: '1. OBRAZ' }, { id: 'a', type: 'action', text: 'Pokoj.' }] });
+  const kinds = (p: Project) => checkScript(p).findings.map((f) => f.kind).filter((k) => k === 'heading-prefix' || k === 'heading-time');
+  eq('film: „1. OBRAZ“ lacks INT./EXT. and a time of day', kinds(mk()).sort(), ['heading-prefix', 'heading-time']);
+  eq('both stage plays: no such findings', [kinds(mk('play')), kinds(mk('playcz'))], [[], []]);
 }
 
 // ---- the bundled script font (Courier Prime, SIL OFL 1.1)
