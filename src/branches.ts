@@ -147,20 +147,14 @@ export async function makeBranch(main: Project, record: Pick<BranchRecord, 'id' 
 
 // ------------------------------------------------------------------ the base after a merge (#358)
 
-/** The base a merge uses and the merge it came from (none: the branch's first base). */
-export interface UsedBase {
-  base: string;
-  at?: number;
-}
-
 /**
  * The base of the next merge: the branch as it was last merged while the main version still has that merge
- * (its record's `m`); else – the merge undone there, or another project – the base before it (offers more,
- * never less).
+ * (its record's `m`); else – the merge undone there, an older version restored, another project – the base the
+ * branch was made with (offers more, never hides a change the main version doesn't have).
  */
-export function mergeBaseOf(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): UsedBase {
-  if (link.mt === undefined || rec?.m === link.mt) return { base: link.base, ...(link.mt !== undefined ? { at: link.mt } : {}) };
-  return link.pb !== undefined ? { base: link.pb, ...(link.pm !== undefined ? { at: link.pm } : {}) } : { base: link.base };
+export function mergeBaseOf(link: BranchLink, rec?: Pick<BranchRecord, 'm'>): string {
+  if (link.mt === undefined || rec?.m === link.mt) return link.base;
+  return link.ob ?? link.base;
 }
 
 /** The branch as merged, as the next base (images as references); null = too large to keep. */
@@ -172,11 +166,11 @@ export async function nextBase(branch: Project): Promise<string | null> {
 }
 
 /**
- * The branch file's content with the base moved to `next` (the merge of `mt`, the base it used kept as the one
- * before) – only when the file is still the branch that was merged (else null: nothing written). Everything
- * else of the file stays as it is.
+ * The branch file's content with the base moved to `next` (the merge of `mt`; the base the branch was made with
+ * kept) – only when the file is still the branch that was merged (else null: nothing written). Everything else
+ * of the file stays as it is.
  */
-export function withMovedBase(content: string, merged: Project, next: string, used: UsedBase, mt: number): string | null {
+export function withMovedBase(content: string, merged: Project, next: string, mt: number): string | null {
   let raw: Record<string, unknown>;
   let now: Project;
   try {
@@ -186,10 +180,8 @@ export function withMovedBase(content: string, merged: Project, next: string, us
     return null;
   }
   if (!now.branch || now.branch.id !== merged.branch?.id || !sameContent(now, merged)) return null;
-  const link: Record<string, unknown> = { ...(raw.branch as Record<string, unknown>), base: next, mt, pb: used.base };
-  if (used.at !== undefined) link.pm = used.at;
-  else delete link.pm;
-  if (used.base.length + next.length > 2 * BRANCH_BASE_MAX) return null;
+  const old = now.branch;
+  const link: Record<string, unknown> = { ...(raw.branch as Record<string, unknown>), base: next, mt, ob: old.mt === undefined ? old.base : (old.ob ?? old.base) };
   raw.branch = link;
   return JSON.stringify(raw, null, /^\{\r?\n\s/.test(content) ? 2 : undefined);
 }

@@ -3399,12 +3399,21 @@ export class ProjectStore {
   async rewriteAt(loc: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left'> {
     if (loc.startsWith('drive:')) {
       const id = loc.slice('drive:'.length);
-      const v = await this.driveIO.version(id);
-      const next = change(await this.driveIO.read(id));
-      if (next === null) return 'left';
-      if ((await this.driveIO.version(id)) !== v) return 'changed';
-      await this.driveIO.upload(id, next);
-      return 'written';
+      // Under the file's lock, as this device's deliveries of it: never between another window's reading and
+      // uploading; a file another window edits is left to it.
+      const run = async (): Promise<'written' | 'changed' | 'left'> => {
+        if (this.locks && !this.locks.holds(loc) && (await this.locks.heldElsewhere(loc))) return 'changed';
+        const uid = currentAccount();
+        const v = await this.driveIO.version(id);
+        const content = await this.driveIO.read(id);
+        if (tooNewJson(content)) return 'left'; // a newer app's file is never written by this one (D-099)
+        const next = change(content);
+        if (next === null) return 'left';
+        if ((await this.driveIO.version(id)) !== v || currentAccount() !== uid) return 'changed';
+        await this.driveIO.upload(id, next);
+        return 'written';
+      };
+      return this.locks ? this.locks.withIo(loc, run, this.driveIoWaitMs) : run();
     }
     const path = loc.slice('local:'.length);
     const { readTextFile } = await import('@tauri-apps/plugin-fs');
@@ -3413,7 +3422,9 @@ export class ProjectStore {
     const file = await basename(path);
     return this.localIo(dir, file, async () => {
       const mtime = await fsMtime(path);
-      const next = change(await readTextFile(path));
+      const content = await readTextFile(path);
+      if (tooNewJson(content)) return 'left';
+      const next = change(content);
       if (next === null) return 'left';
       return (await this.putFile(dir, file, path, next, { kind: 'mtime', mtime })) === null ? 'changed' : 'written';
     });

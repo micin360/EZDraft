@@ -3396,8 +3396,8 @@ async function rewriteByKey(key: string, change: (content: string) => string | n
   let path = pathOfKey(key);
   if (access) {
     const a = await access.file(path, { auto: false });
-    if (a.kind === 'cancel') throw new Error('přístup k souboru nebyl povolen');
-    if (a.kind === 'other') path = a.path;
+    // Another file chosen in the dialog: never written in place of the branch's.
+    if (a.kind !== 'same') throw new Error('přístup k souboru větve nebyl povolen');
   }
   return store.rewriteAt(`local:${path}`, change);
 }

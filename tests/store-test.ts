@@ -6639,6 +6639,10 @@ eq('no network request was made', network, 0);
   };
   eq('#358 rewrite: changed meanwhile – nothing written', [await rs.rewriteAt('drive:bR', (c) => c + ' '), uploads.length, content], ['changed', 1, '{"v":2}']);
   between = null;
+  const kept = content;
+  content = JSON.stringify({ v: 3, rev: { updatedAt: 1, version: 1, rw: APP_LEVEL + 1 } });
+  eq('#358 rewrite: a newer app’s file – nothing written', [await rs.rewriteAt('drive:bR', (c) => c + ' '), uploads.length], ['left', 1]);
+  content = kept;
   failUpload = true;
   let threw = false;
   try {

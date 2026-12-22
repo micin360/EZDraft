@@ -26,7 +26,6 @@ import {
   rememberPlaces,
   setBranchState,
   type BranchStep,
-  type UsedBase,
 } from './branches';
 import { applyMerge, choicesOf, defaultChoice, itemsSummary, planMerge, type Choice, type MergeItem, type MergePlan } from './branchmerge';
 import { sameContent } from './local/merge';
@@ -131,7 +130,7 @@ export class BranchView {
   private plan: MergePlan | null = null;
   private choices = new Map<string, Choice>();
   /** What the preview merges: the branch's record id, its name, its link (for a branch not in the list). */
-  private source: { project: Project; name: string; key?: string; used: UsedBase } | null = null;
+  private source: { project: Project; name: string; key?: string } | null = null;
   private archive!: HTMLInputElement;
   private busy = false;
 
@@ -329,7 +328,8 @@ export class BranchView {
     if (!link) return this.tell('Tento projekt není větev – větve sloučíte z hlavní verze (Soubor › Větve › Větve…).');
     const { main } = await branchPlaces(link.id);
     if (!main) return this.tell(`Kde je hlavní verze „${link.of}“, se v tomto zařízení neví. Otevřete ji (Soubor › Otevřít…) a větev slučte tam: Soubor › Větve › Větve… › Vybrat soubor větve a sloučit…`);
-    const branch = JSON.parse(JSON.stringify(p)) as Project;
+    // As a file of it reads (the base moved after the merge compares the file with it).
+    const branch = normalizeProject(JSON.parse(JSON.stringify(p)));
     const key = this.host.locKey() ?? undefined;
     if (this.el.open) this.el.close();
     if (!(await this.host.openKey(main))) return;
@@ -376,8 +376,7 @@ export class BranchView {
     const link = branch.branch!;
     const main = this.host.project();
     // The base: the branch as last merged while the main version still has that merge (#358).
-    const used = mergeBaseOf(link, findBranch(main, link.id));
-    const base = await branchBase(used.base, [main, branch]);
+    const base = await branchBase(mergeBaseOf(link, findBranch(main, link.id)), [main, branch]);
     if (!base) return this.tell('Větev nemá uložený stav, ze kterého vznikla (soubor je poškozený nebo z jiné aplikace) – sloučit ji nejde.');
     let plan: MergePlan;
     try {
@@ -387,7 +386,7 @@ export class BranchView {
       return this.tell(`Sloučení se nepodařilo připravit: ${e instanceof Error ? e.message : String(e)}`);
     }
     if (key) void rememberPlaces(link.id, { branch: key, ...(this.host.locKey() ? { main: this.host.locKey()! } : {}) });
-    this.source = { project: branch, name: link.name, key, used };
+    this.source = { project: branch, name: link.name, key };
     this.plan = plan;
     this.choices = new Map();
     if (this.el.open) this.el.close();
@@ -552,23 +551,28 @@ export class BranchView {
   private async moveBase(src: NonNullable<BranchView['source']>, at: number): Promise<string | null> {
     const stays = (why: string) => `Sloučení proběhlo, ale ${why} – příští sloučení této větve proto nabídne znovu i změny sloučené teď (nic se neztratí).`;
     if (!src.key) return stays('místo souboru větve se v tomto zařízení neví, takže si větev nemohla zapamatovat, co je sloučené');
+    if (src.key === this.host.locKey()) return stays('soubor větve je otevřený v tomto okně');
     const next = await nextBase(src.project);
     if (next === null) return stays('větev je na zapamatování sloučeného stavu příliš velká');
     let r: 'written' | 'changed' | 'left';
     try {
-      r = await this.host.rewriteKey(src.key, (c) => withMovedBase(c, src.project, next, src.used, at));
+      r = await this.host.rewriteKey(src.key, (c) => withMovedBase(c, src.project, next, at));
     } catch (e) {
       return stays(`soubor větve se nepodařilo uložit (${e instanceof Error ? e.message : String(e)})`);
     }
-    return r === 'written' ? null : stays('soubor větve se mezitím změnil, a tak se nepřepsal');
+    if (r === 'written') return null;
+    return stays(
+      r === 'changed'
+        ? 'soubor větve se mezitím měnil (nebo je otevřený v jiném okně), a tak se nepřepsal'
+        : 'soubor větve není ten sloučený (změny větve ještě nejsou uložené na Disku, nebo ji uložila novější verze aplikace), a tak se nepřepsal',
+    );
   }
 
   /** A collaborator changed the project since the preview was made: the preview again (the choices made stay). */
   private async replan(): Promise<void> {
     const src = this.source!;
     const keep = new Map(this.choices);
-    src.used = mergeBaseOf(src.project.branch!, findBranch(this.host.project(), src.project.branch!.id));
-    const base = await branchBase(src.used.base, [this.host.project(), src.project]);
+    const base = await branchBase(mergeBaseOf(src.project.branch!, findBranch(this.host.project(), src.project.branch!.id)), [this.host.project(), src.project]);
     if (!base) {
       this.host.say('Větev nemá uložený stav, ze kterého vznikla – sloučit ji nejde.');
       return;
