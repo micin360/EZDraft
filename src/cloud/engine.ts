@@ -16,7 +16,7 @@
  */
 import * as Y from 'yjs';
 import { boardWorkPartial, workPartial } from '../workdata';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, stashPartial, branchesPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
@@ -51,7 +51,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', ...CONFLICT_COLLECTIONS] as const;
+export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', 'wst', 'wmark', 'wtask', 'word', 'stash', 'sblk', 'brn', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -295,6 +295,8 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   // place) – two people editing different paragraphs of one item never overwrite each other; unknown writes nothing.
   for (const x of p.stash?.items ?? []) e.set(`stash/${x.id}`, s(x));
   for (const x of p.stash?.paras ?? []) e.set(`sblk/${x.id}`, s(x));
+  // Branches of the project (#358, D-179): one record each; unknown branches write nothing.
+  for (const x of p.branches ?? []) e.set(`brn/${x.id}`, s(x));
   // Schedule: days and strips are separate items (strip = its day + position), so two people
   // moving different strips at the same time never overwrite each other.
   p.schedule.days.forEach((d, i) => {
@@ -647,6 +649,8 @@ export class SyncEngine {
         alts: ((a) => (a.length || base.alts ? a : undefined))(items('alt')),
         // The stash (D-173): known here as alternates are; a project that never had one stays without it.
         stash: ((it, pa) => (it.length || pa.length || base.stash ? { items: it, paras: pa } : undefined))(items('stash'), items('sblk')),
+        // Branches (D-179): known here as alternates are; a project that never had one stays without them.
+        branches: ((b) => (b.length || base.branches ? b : undefined))(items('brn')),
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
@@ -655,6 +659,8 @@ export class SyncEngine {
         // Local, never synchronised: where the project lives and its revision stamp – raised to the
         // document's write level (#140), so a file saved from it keeps it.
         share: base.share,
+        // This project as a branch of another (D-179): the file's own, never synchronised.
+        branch: base.branch,
         rev: withWriteLevel(base.rev, level),
       }, { linesMigrated });
       // Inside the try: a project too large to serialise is a read error, never an uncaught one (G4 Z1).
@@ -921,6 +927,8 @@ export class SyncEngine {
       keep.add('stash');
       keep.add('sblk');
     }
+    // Unknown branches (an older file, D-179) delete nothing either.
+    if (!p.branches || branchesPartial.has(p)) keep.add('brn');
     // Conflict records are never deleted because one is missing (an older file, an offline device).
     for (const col of CONFLICT_COLLECTIONS) keep.add(col);
     // A beat this push deletes takes its canvas records along – also from an unknown / protected

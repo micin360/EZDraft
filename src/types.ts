@@ -702,6 +702,16 @@ export interface Project {
    * absence never deletes anything (sync, merge). Synchronised as `stash` (items) and `sblk` (paragraphs).
    */
   stash?: ProjectStash;
+  /**
+   * This project is a branch of another one (#358, D-179): which branch, of what, and the main version's content
+   * when it was made (the base of a merge back). Local to the file, never synchronised (as `share`).
+   */
+  branch?: BranchLink;
+  /**
+   * The branches made of this project and their state (#358, D-179). Absent = unknown (an older file): its absence
+   * never deletes anything (sync, merge). Synchronised as `brn`. Where their files are is on the device only.
+   */
+  branches?: BranchRecord[];
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -1355,6 +1365,70 @@ export function cleanStash(raw: unknown): ProjectStash | undefined {
  * was applied (as researchPartial): their pushes write, never delete, the stash.
  */
 export const stashPartial = new WeakSet<object>();
+
+// ------------------------------------------------------------------ branches (#358, D-179; see branches.ts)
+
+/**
+ * The link of a branch to its main version (#358, D-179): the branch's id (its record in the main version), the
+ * main version's name when the branch was made, when, and `base` = the main version's project JSON then, images
+ * replaced by references (versions.ts `prepare`) – the base of a three-way merge back ('' = unknown).
+ */
+export interface BranchLink {
+  id: string;
+  name: string;
+  of: string;
+  at: number;
+  base: string;
+}
+/** active → merged (merged into the main version and archived) / archived; back to active by hand. */
+export const BRANCH_STATES = ['active', 'merged', 'archived'] as const;
+export type BranchState = (typeof BRANCH_STATES)[number];
+/** A branch as the main version knows it (#358, D-179): `st` = when its state changed, `m` = its last merge. */
+export interface BranchRecord {
+  id: string;
+  name: string;
+  at: number;
+  state: BranchState;
+  st: number;
+  m?: number;
+}
+export const BRANCH_NAME_MAX = 80;
+export const BRANCHES_MAX = 500;
+/** The base of a branch (characters): as a version's content (MAX_VERSION_BYTES). */
+export const BRANCH_BASE_MAX = 64 * 1024 * 1024;
+
+export function cleanBranchLink(v: unknown): BranchLink | undefined {
+  if (!isObj(v)) return undefined;
+  const id = okId(v.id);
+  if (!id) return undefined;
+  const base = typeof v.base === 'string' && v.base.length <= BRANCH_BASE_MAX ? v.base : '';
+  return { id, name: shortOpt(v.name, BRANCH_NAME_MAX) ?? '', of: shortOpt(v.of, 200) ?? '', at: Math.max(0, num(v.at, 0)), base };
+}
+
+export function cleanBranchRecord(v: unknown): BranchRecord | null {
+  if (!isObj(v)) return null;
+  const id = okId(v.id);
+  if (!id) return null;
+  const out: BranchRecord = {
+    id,
+    name: shortOpt(v.name, BRANCH_NAME_MAX) ?? '',
+    at: Math.max(0, num(v.at, 0)),
+    state: BRANCH_STATES.includes(v.state as BranchState) ? (v.state as BranchState) : 'active',
+    st: Math.max(0, num(v.st, 0)),
+  };
+  const m = num(v.m, 0);
+  if (m > 0) out.m = m;
+  return out;
+}
+
+/** The branches of a file: unknown (undefined) when the file has none – never „empty“ (as alternates). Idempotent. */
+export function cleanBranches(raw: unknown): BranchRecord[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return cleanList(raw, cleanBranchRecord, BRANCHES_MAX);
+}
+
+/** Projects whose branches were unknown (an older file) and got their first one before the shared document's: write, never delete. */
+export const branchesPartial = new WeakSet<object>();
 
 /** State of a merge conflict – only ever moves forward (open → resolved → gone). */
 export const CONFLICT_STATES = ['open', 'resolved', 'gone'] as const;
@@ -2338,5 +2412,7 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { work: x } : {}))(cleanWork(p.work)),
     ...((x) => (x ? { alts: x } : {}))(cleanAlts(p.alts)),
     ...((x) => (x ? { stash: x } : {}))(cleanStash(p.stash)),
+    ...((x) => (x ? { branch: x } : {}))(cleanBranchLink(p.branch)),
+    ...((x) => (x ? { branches: x } : {}))(cleanBranches(p.branches)),
   };
 }
