@@ -251,9 +251,10 @@ export function sceneFacts(scene: SceneInfo, blocks: Block[], size: PageSize, bi
       if (!location) location = e.name;
       continue;
     }
-    let g = items.find((x) => x.cat === it.cat);
-    if (!g) items.push((g = { cat: it.cat, label: catInfo(it.cat, bible)?.label ?? it.cat, names: [] }));
-    if (!g.names.includes(e.name)) g.names.push(e.name || 'Bez jména');
+    let grp = items.find((x) => x.cat === it.cat);
+    if (!grp) items.push((grp = { cat: it.cat, label: catInfo(it.cat, bible)?.label ?? it.cat, names: [] }));
+    const name = e.name || 'Bez jména';
+    if (!grp.names.includes(name)) grp.names.push(name);
   }
   const eighths = override ?? sceneEighths(blocks, scene, size, g, rules);
   return { eighths, ...(g && override === undefined ? { std: sceneEighths(blocks, scene, size, undefined, rules) } : {}), location, cast, ...(items.length ? { items } : {}) };

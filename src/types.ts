@@ -1405,8 +1405,9 @@ export function cleanBreakdownMark(v: unknown): BreakdownMark | null {
   const blockId = str(v.blockId);
   if (!id || !entityId || !blockId || blockId.length > 64) return null;
   const start = Math.max(0, Math.floor(num(v.start, 0)));
-  const end = Math.max(start, Math.floor(num(v.end, start)));
-  return { id, blockId, start, end, quote: str(v.quote).slice(0, RNOTE_QUOTE_MAX), entityId };
+  const end = Math.floor(num(v.end, start));
+  const quote = str(v.quote).slice(0, RNOTE_QUOTE_MAX);
+  return end > start && quote ? { id, blockId, start, end, quote, entityId } : null; // an empty mark marks nothing
 }
 
 export function cleanBreakdownCat(v: unknown): BreakdownCat | null {

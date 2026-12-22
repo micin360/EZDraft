@@ -93,6 +93,9 @@ import { DriveFile, DriveGone, rootFolderId, trashDriveProject } from './cloud/d
 import { merge3, sameContent } from './local/merge';
 import { BibleView } from './bibleview';
 import { SceneBreakdown } from './breakdown';
+import { BreakdownMode } from './breakdownmarks';
+import { applyBdStep, bdEntries, diffBd } from './breakdowntags';
+import { breakdownCsv, breakdownDocs, breakdownSheets } from './breakdownreport';
 import { NEXT_KEY, PREV_KEY, ScriptCheckPanel } from './scriptcheckview';
 import { applyFix, ignoredKey, moveIgnored } from './scriptcheck';
 import { linkSummary, linkTotal, moreScenesOf, relinkScene, revertRelink, sceneLinkCounts, type RelinkLog, type RelinkMode } from './scenelinks';
@@ -645,6 +648,69 @@ const citeMarks = new CiteMarks({
   openResearch: () => void switchWorkspace('research'),
 });
 
+/**
+ * A change of the scene breakdown (#349, D-171: marks, items, categories, merging) made in the script or its
+ * panel: one step of the script's Zpět / Znovu (the script stays); changed meanwhile by a collaborator =
+ * skipped, said (D-140).
+ */
+function bdStep(f: (p: Project) => boolean): boolean {
+  if (refused()) return false;
+  refresh(); // typing not yet tracked goes into its own step first
+  const before = bdEntries(state.project);
+  if (!f(state.project)) return false;
+  const step = diffBd(before, bdEntries(state.project));
+  if (!step) return false;
+  const run = (dir: 'undo' | 'redo') => {
+    if (!applyBdStep(state.project, step, dir)) showNotice(UNDO_SKIPPED_MSG, 0);
+    else bdChanged();
+  };
+  editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  bdChanged();
+  return true;
+}
+
+function bdChanged() {
+  setDirty(true);
+  scheduleAutosave();
+  bdMode.refresh();
+  breakdown.refresh(true);
+  bibleView.refresh();
+}
+
+// The breakdown mode in the script (#349): category keys, coloured marks; no global shortcut (panel, palette).
+const bdMode = new BreakdownMode({
+  editor,
+  project: () => state.project,
+  scenes: () => state.scenes,
+  readOnly: isReadOnly,
+  step: (f) => bdStep(f),
+  say: (t) => showNotice(t, 0),
+  modeChanged: (on) => {
+    if (on && !breakdown.isOpen) breakdown.open(true);
+    else breakdown.refresh(true);
+  },
+  panelOpen: () => breakdown.isOpen,
+});
+
+/** The breakdown sheet (#349): PDF or CSV of a scene or of the whole script. */
+async function exportBreakdownSheet(kind: 'pdf' | 'csv', sceneId: string | null) {
+  try {
+    refresh();
+    const out = withoutMarkers(currentProject()); // exported without conflict markers (D-063)
+    const sheets = breakdownSheets(out, getScenes(out.blocks, out.sceneLock, out.beatBoard.lanes), sceneId);
+    if (!sheets.length) return void notify('Scénář nemá žádnou scénu k rozpisu.');
+    const title = out.meta.title || 'Bez názvu';
+    if (kind === 'csv') {
+      await saveTextFile(`${title.replace(/[\\/:*?"<>|]/g, '')} – rozpis scén.csv`, breakdownCsv(sheets), { name: 'CSV (Excel)', extensions: ['csv'] });
+      return;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+    await printPages(breakdownDocs(title, sheets), { paper: out.pageSize === 'letter' ? 'letter' : 'a4', orientation: 'portrait', footer: `${title} · Rozpis scén`, created: new Date() });
+  } catch (err) {
+    void notify(`Export se nezdařil.\n${errMsg(err)}`);
+  }
+}
+
 // Paragraph alternates (#346, D-172): margin marks and the Alternativy panel; steps of the script's Zpět / Znovu.
 const altsView: AltsView = new AltsView($('#alts-panel'), {
   editor,
@@ -1004,11 +1070,13 @@ const breakdown = new SceneBreakdown($('#breakdown-panel'), {
   project: () => state.project,
   scenes: () => state.scenes,
   currentScene: () => sceneAt(state.caretIndex),
-  change: () => {
-    setDirty(true);
-    scheduleAutosave();
-    bibleView.refresh();
-  },
+  step: (f) => bdStep(f),
+  say: (t) => showNotice(t, 0),
+  modeActive: () => bdMode.active,
+  toggleMode: () => bdMode.toggle(),
+  tag: (id) => bdMode.tag(id),
+  exportSheet: (kind, id) => void exportBreakdownSheet(kind, id),
+  prompt: (title, label, value, ok) => promptText(title, label, value, ok),
   openInBible: (id) => {
     showView('bible');
     void bibleView.focus(id);
@@ -1016,6 +1084,8 @@ const breakdown = new SceneBreakdown($('#breakdown-panel'), {
   showPanel: (open) => {
     $('#breakdown-panel').hidden = !open;
     $('#btn-breakdown').setAttribute('aria-pressed', String(open));
+    if (!open) bdMode.set(false); // the mode ends with its panel
+    bdMode.refresh(); // the marks' colours show with the panel
     if (open && conflictPanel?.isOpen) conflictPanel.open(false);
     if (open && scriptCheck?.isOpen) scriptCheck.open(false); // one panel in the column next to the script
     if (open && altsView.isOpen) altsView.open(false);
@@ -1501,6 +1571,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     shotView.refresh();
     researchView.refresh();
     citeMarks.refresh();
+    bdMode.refresh();
     altsView.refresh();
     updateRevisionButton();
     updateLockButton();
@@ -2462,6 +2533,7 @@ function refresh() {
   shotView.refresh();
   researchView.refresh();
   citeMarks.refresh();
+  bdMode.refresh();
   altsView.refresh();
   // The Nástěnka shows what changed (Zpět / Znovu, the scene panel) without being switched to (#193).
   if (state.view === 'board') board.update(state.scenes, state.project.plotLines);
@@ -3865,6 +3937,7 @@ function showView(v: View) {
   requestAnimationFrame(() => {
     scriptNotes.layout();
     citeMarks.refresh();
+    bdMode.refresh();
     altsView.refresh();
     cloud.layout();
   });
@@ -4043,6 +4116,7 @@ function setZoom(z: number) {
   requestAnimationFrame(() => {
     scriptNotes.layout();
     citeMarks.refresh();
+    bdMode.refresh();
     altsView.refresh();
     cloud.layout();
   });
@@ -4276,6 +4350,10 @@ registerCommands([
   { id: 'notes', label: 'ScriptNotes – panel poznámek', group: 'Scénář', when: SCRIPT_ONLY, run: () => scriptNotes.toggle() },
   { id: 'noteFromSelection', label: 'Přidat ScriptNote k označenému textu', group: 'Scénář', keys: 'Ctrl+Shift+M', keywords: 'poznámka komentář', when: SCRIPT_EDIT, run: () => scriptNotes.addFromSelection() },
   { id: 'breakdown', label: 'Rozpis scény', group: 'Scénář', keywords: 'breakdown postavy lokace rekvizity', when: SCRIPT_ONLY, run: () => breakdown.toggle() },
+  { id: 'breakdownMode', label: 'Režim rozpisu – označování textu kategoriemi', group: 'Scénář', keywords: 'breakdown tagování značky kategorie rekvizity kostýmy', when: SCRIPT_EDIT, run: () => bdMode.toggle() },
+  { id: 'breakdownSuggest', label: 'Navrhnout značky rozpisu v celém scénáři', group: 'Scénář', keywords: 'breakdown automatické tagování návrhy', when: SCRIPT_EDIT, run: () => breakdown.suggestAll() },
+  { id: 'breakdownPdf', label: 'List rozpisu scén (PDF)', group: 'Soubor', keywords: 'breakdown sheet tisk export', run: () => void exportBreakdownSheet('pdf', null) },
+  { id: 'breakdownCsv', label: 'List rozpisu scén (CSV)', group: 'Soubor', keywords: 'breakdown sheet excel export', run: () => void exportBreakdownSheet('csv', null) },
   { id: 'revisions', label: 'Revizní režim…', group: 'Scénář', keywords: 'revize barvy', when: SCRIPT_ONLY, run: () => actions.revisions() },
   { id: 'lockScenes', label: 'Zamknout / odemknout čísla scén', group: 'Scénář', keywords: 'script lock', when: SCRIPT_EDIT, run: () => void toggleSceneLock() },
   { id: 'introPages', label: 'Úvodní strany…', group: 'Soubor', keywords: 'titulní strana motto intro pages', run: () => openTitleDialog('intro') },
@@ -4581,6 +4659,7 @@ $('#script').addEventListener('contextmenu', (e) => {
       { label: 'Přidat ScriptNote…', action: () => scriptNotes.addFromSelection(anchor) },
       { label: 'Vložit citaci…', hint: CITE_KEY, disabled: isReadOnly(), action: () => citeMarks.insert() },
       { label: 'Uložit odstavec jako alternativu', hint: ALT_KEYS.save, disabled: isReadOnly(), action: () => altsView.save() },
+      ...bdMode.menuItems(anchor),
       ...(dual ? [dual] : []),
       { label: 'Kopírovat', action: () => document.execCommand('copy') },
     ],
@@ -4599,6 +4678,7 @@ window.addEventListener('resize', () => {
   layoutTimer = window.setTimeout(() => {
     scriptNotes.layout();
     citeMarks.refresh();
+    bdMode.refresh();
     altsView.refresh();
     cloud.layout();
   }, 120);

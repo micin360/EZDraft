@@ -1,25 +1,53 @@
 /**
- * Scene Breakdown – side panel for the scene with the caret: characters, locations and props
- * assigned to the scene, suggestions detected in the script (character cues, heading location),
- * and quick add (existing entity, or a new one created in the Bible on the fly).
+ * Scene Breakdown – side panel for the scene with the caret (#349, D-171): the scene's items by category
+ * (assigned by hand, tagged in its text, characters from its cues and the location from its heading),
+ * the breakdown mode with the category keys, suggested marks (confirmed only), possible duplicates and
+ * their merging, the breakdown sheet (PDF, CSV), and quick add (existing item, or a new one in the Bible).
+ *
+ * Every change is one step of the script's Zpět / Znovu (the host's `step`).
  */
-import { BibleEntity, BibleKind, BIBLE_KINDS, Project } from './types';
+import type { Project } from './types';
 import { scenePlotLine, type SceneInfo } from './scenes';
-import { BIBLE_LABELS, detectInScene, findByName, isLinked, link, linkAllDetected, newEntity, titleCase, unlink } from './bible';
+import { detectInScene, findByName, isLinked, link, linkAllDetected, newEntity, titleCase } from './bible';
 import { avatar } from './bibleview';
-import { notify } from './fileio';
 import { stripInvisible } from './shorttext';
 import { reveal } from './navigate';
+import { showContextMenu, type MenuItem } from './contextmenu';
+import {
+  acceptSuggestions,
+  addCustomCat,
+  allCats,
+  catInfo,
+  duplicateGroups,
+  mergeEntities,
+  removeCustomCat,
+  removeFromScene,
+  sceneItems,
+  setCategory,
+  suggestMarks,
+  type SceneItem,
+  type Suggestion,
+} from './breakdowntags';
 
 export interface BreakdownHost {
   project(): Project;
   scenes(): SceneInfo[];
   /** Index of the scene with the caret (-1 = none). */
   currentScene(): number;
-  change(): void;
+  /** Runs a change of the breakdown as one step of the script's Zpět / Znovu; false = nothing changed. */
+  step(f: (p: Project) => boolean): boolean;
   openInBible(entityId: string): void;
   showPanel(open: boolean): void;
   readOnly(): boolean;
+  say(text: string): void;
+  /** The breakdown mode in the script (breakdownmarks.ts). */
+  modeActive(): boolean;
+  toggleMode(): void;
+  /** Tags the script's selection with a category (the mode's key). */
+  tag(catId: string): void;
+  /** The breakdown sheet of a scene or of the whole script (`sceneId` null). */
+  exportSheet(kind: 'pdf' | 'csv', sceneId: string | null): void;
+  prompt(title: string, label: string, value: string, ok: string): Promise<string | null>;
   /** The scene's shots in the Záběry workspace (#271). */
   openShots?(sceneId: string): void;
 }
@@ -38,9 +66,20 @@ function btn(cls: string, text: string, label?: string): HTMLButtonElement {
   return b;
 }
 
+const dot = (color: string) => {
+  const d = h('span', 'bd-dot');
+  d.style.setProperty('--c', color);
+  d.setAttribute('aria-hidden', 'true');
+  return d;
+};
+
+const marksWord = (n: number) => (n === 1 ? '1 značka' : n >= 2 && n <= 4 ? `${n} značky` : `${n} značek`);
+
 export class SceneBreakdown {
   isOpen = false;
   private lastKey = '';
+  /** Suggested marks waiting for a confirmation: of a scene, or of the whole script (`scope` null). */
+  private sugg: { scope: string | null; list: Suggestion[]; on: boolean[] } | null = null;
 
   constructor(
     private panel: HTMLElement,
@@ -62,26 +101,83 @@ export class SceneBreakdown {
   refresh(force = false) {
     if (!this.isOpen) return;
     if (this.panel.contains(document.activeElement) && !force) return; // don't disturb typing in the panel
+    const p = this.host.project();
     const scene = this.host.scenes()[this.host.currentScene()];
-    const b = this.host.project().bible;
-    const key = scene
-      ? JSON.stringify([scene.id, scene.heading, scene.characters, scene.color, this.host.project().plotLines.find((l) => l.id === scene.color) ?? null, b.links.filter((l) => l.sceneId === scene.id).map((l) => l.entityId), b.entities.map((e) => [e.id, e.name, e.aliases, e.images[0]?.length ?? 0]), sceneDays(this.host.project(), scene.id).map((d) => [d.id, d.n, d.date]), sceneShotCount(this.host.project(), scene.id)])
-      : 'none';
+    const b = p.bible;
+    const key = JSON.stringify([
+      this.host.modeActive(),
+      this.host.readOnly(),
+      b.cats ?? [],
+      duplicateGroups(b).map((g) => g.map((e) => e.id)),
+      this.sugg ? [this.sugg.scope, this.sugg.list.length] : null,
+      scene
+        ? [
+            scene.id,
+            scene.label,
+            scene.heading,
+            scene.characters,
+            scene.color,
+            p.plotLines.find((l) => l.id === scene.color) ?? null,
+            sceneItems(p, scene).map((i) => [i.entity.id, i.entity.name, i.entity.images[0]?.length ?? 0, i.cat, i.linked, i.marks, i.detected]),
+            detectInScene(scene, b, 'character').unknown,
+            detectInScene(scene, b, 'location').unknown,
+            sceneDays(p, scene.id).map((d) => [d.id, d.n, d.date]),
+            sceneShotCount(p, scene.id),
+          ]
+        : 'none',
+    ]);
     if (!force && key === this.lastKey) return;
     this.lastKey = key;
     this.render();
   }
 
+  /** Suggested marks of the whole script (the palette's „Navrhnout značky rozpisu“). */
+  suggestAll() {
+    if (!this.isOpen) this.open(true);
+    this.suggest(null);
+  }
+
+  private suggest(scope: string | null) {
+    const list = suggestMarks(this.host.project(), this.host.scenes(), scope);
+    if (!list.length) {
+      this.sugg = null;
+      this.host.say(scope ? 'V této scéně nic dalšího k označení nenacházím.' : 'Ve scénáři nic dalšího k označení nenacházím.');
+    } else this.sugg = { scope, list, on: list.map(() => true) };
+    this.refresh(true);
+  }
+
+  private step(f: (p: Project) => boolean): boolean {
+    const ok = this.host.step(f);
+    this.refresh(true);
+    return ok;
+  }
+
   private render() {
     const p = this.panel;
+    const ro = this.host.readOnly();
     const scene = this.host.scenes()[this.host.currentScene()];
     const head = h('div', 'sn-head');
     head.append(h('strong', '', 'Rozpis scény'), h('span', 'spacer'));
+    if (!ro) {
+      const mode = btn('btn bd-mode-btn', 'Režim rozpisu');
+      mode.setAttribute('aria-pressed', String(this.host.modeActive()));
+      mode.title = 'Režim rozpisu: označený text ve scéně přiřadíte ke kategorii klávesou (1–9, 0, písmena). Psaní je v něm vypnuté, Esc ho ukončí. Také v paletě (Ctrl+K).';
+      mode.addEventListener('pointerdown', (e) => e.preventDefault()); // keep the script's selection
+      mode.addEventListener('click', () => this.host.toggleMode());
+      head.append(mode);
+    }
     const close = btn('btn icon panel-close', '×', 'Zavřít panel (Esc)');
     close.addEventListener('click', () => this.open(false));
     head.append(close);
+    const out: HTMLElement[] = [head];
+    if (this.host.modeActive() && !ro) out.push(this.keys());
     if (!scene) {
-      p.replaceChildren(head, h('p', 'sn-empty', 'Klikněte do scény ve scénáři – tady se zobrazí její postavy, lokace a rekvizity.'));
+      out.push(h('p', 'sn-empty', 'Klikněte do scény ve scénáři – tady se zobrazí její postavy, lokace, rekvizity a další položky rozpisu.'));
+      const body = h('div', 'bd-body');
+      if (this.sugg) body.append(this.suggestions());
+      body.append(...this.dupes(), this.exportRow(null));
+      out.push(body);
+      p.replaceChildren(...out);
       return;
     }
     const title = h('div', 'bd-title');
@@ -95,24 +191,322 @@ export class SceneBreakdown {
       tag.setAttribute('aria-label', tag.title);
       title.append(tag);
     }
+    out.push(title);
     const body = h('div', 'bd-body');
     const days = sceneDays(this.host.project(), scene.id);
     if (days.length) body.append(this.daysRow(scene.label, days));
     if (this.host.openShots) body.append(this.shotsRow(scene.id, scene.label));
-    for (const kind of BIBLE_KINDS) body.append(this.section(scene, kind));
-
-    if (!this.host.readOnly()) {
+    body.append(this.items(scene));
+    if (!ro) {
+      const unknown = this.unknown(scene);
+      if (unknown) body.append(unknown);
+      body.append(this.addForm(scene));
+      if (this.sugg) body.append(this.suggestions());
+      else {
+        const s = btn('btn', 'Navrhnout značky ve scéně');
+        s.title = 'Najde ve scéně položky z Bible a běžné produkční výrazy (auto, pistole, déšť…) – nic neoznačí bez vašeho potvrzení';
+        s.addEventListener('click', () => this.suggest(scene.id));
+        body.append(s);
+      }
+    }
+    body.append(...this.dupes(), this.exportRow(scene));
+    if (!ro) {
       const all = btn('btn', 'Propojit vše detekované v celém scénáři');
       all.title = 'Vytvoří chybějící postavy a lokace v Bibli a přiřadí je ke všem scénám, kde se vyskytují';
       all.addEventListener('click', () => {
-        const r = linkAllDetected(this.host.project().bible, this.host.scenes());
-        this.host.change();
-        this.refresh(true);
-        void notify(`Přidáno do Bible: ${r.created}, nových přiřazení ke scénám: ${r.linked}.`);
+        let r = { created: 0, linked: 0 };
+        this.step((q) => {
+          r = linkAllDetected(q.bible, this.host.scenes());
+          return r.created + r.linked > 0;
+        });
+        this.host.say(`Přidáno do Bible: ${r.created}, nových přiřazení ke scénám: ${r.linked}.`);
       });
       body.append(all);
     }
-    p.replaceChildren(head, title, body);
+    out.push(body);
+    p.replaceChildren(...out);
+  }
+
+  /** The categories with their keys (the mode is on): a click tags the script's selection. */
+  private keys(): HTMLElement {
+    const bible = this.host.project().bible;
+    const box = h('div', 'bd-keys');
+    box.setAttribute('role', 'group');
+    box.setAttribute('aria-label', 'Kategorie rozpisu – označený text přiřadíte klávesou nebo tlačítkem');
+    for (const c of allCats(bible)) {
+      const wrap = h('span', 'bd-key');
+      const b = btn('bd-key-btn', '');
+      b.append(dot(c.color), document.createTextNode(c.label));
+      if (c.key) b.append(h('kbd', '', c.key));
+      b.title = `Přiřadit označený text ke kategorii ${c.label}${c.key ? ` (klávesa ${c.key})` : ''}`;
+      b.addEventListener('pointerdown', (e) => e.preventDefault()); // keep the script's selection
+      b.addEventListener('click', () => this.host.tag(c.id));
+      wrap.append(b);
+      if (c.custom) {
+        const x = btn('bd-chip-x', '×', `Odebrat vlastní kategorii ${c.label}`);
+        x.title = 'Odebrat vlastní kategorii (její položky se vrátí do kategorie podle druhu)';
+        x.addEventListener('click', () => this.step((q) => removeCustomCat(q.bible, c.id)));
+        wrap.append(x);
+      }
+      box.append(wrap);
+    }
+    const add = btn('bd-key-btn add', '+ Vlastní kategorie…');
+    add.addEventListener('click', () => {
+      void this.host.prompt('Vlastní kategorie rozpisu', 'Název kategorie', '', 'Přidat').then((name) => {
+        if (name === null) return;
+        let made = false;
+        this.step((q) => {
+          const before = q.bible.cats?.length ?? 0;
+          const c = addCustomCat(q.bible, name);
+          made = (q.bible.cats?.length ?? 0) > before;
+          if (!c) this.host.say('Kategorii nejde přidat (prázdný název, nebo už je jich 40).');
+          return made;
+        });
+      });
+    });
+    box.append(add);
+    return box;
+  }
+
+  /** The scene's items by category. */
+  private items(scene: SceneInfo): HTMLElement {
+    const p = this.host.project();
+    const items = sceneItems(p, scene);
+    const wrap = h('div', 'bd-cats');
+    if (!items.length) {
+      wrap.append(h('p', 'muted small', 'Nic rozepsáno. Přiřaďte položky níže, nebo zapněte režim rozpisu a označte je v textu scény.'));
+      return wrap;
+    }
+    for (const c of allCats(p.bible)) {
+      const list = items.filter((i) => i.cat === c.id);
+      if (!list.length) continue;
+      const sec = h('section', 'bd-section');
+      const h3 = h('h3');
+      h3.append(dot(c.color), document.createTextNode(`${c.label} (${list.length})`));
+      sec.append(h3);
+      const chips = h('div', 'bd-chips');
+      for (const it of list) chips.append(this.chip(scene, it));
+      sec.append(chips);
+      wrap.append(sec);
+    }
+    return wrap;
+  }
+
+  private chip(scene: SceneInfo, it: SceneItem): HTMLElement {
+    const e = it.entity;
+    const ro = this.host.readOnly();
+    const c = h('span', 'bd-chip');
+    const open = btn('bd-chip-open', '');
+    open.append(avatar(e, 'bible-avatar small'), document.createTextNode(e.name || 'Bez jména'));
+    if (it.marks) open.append(h('span', 'bd-chip-n', `${it.marks}×`));
+    const why = [it.linked ? 'přiřazeno ke scéně' : '', it.marks ? `${marksWord(it.marks)} v textu` : '', it.detected ? (e.kind === 'location' ? 'ze záhlaví scény' : 'z replik scény') : ''].filter(Boolean).join(', ');
+    open.title = `${why} – otevřít v Bibli`;
+    open.addEventListener('click', () => this.host.openInBible(e.id));
+    c.append(open);
+    const more = btn('bd-chip-x', '⋯', `Možnosti položky ${e.name}`);
+    more.addEventListener('click', () => {
+      const r = more.getBoundingClientRect();
+      showContextMenu(r.left, r.bottom + 4, this.chipMenu(scene, it), { opener: more, label: e.name });
+    });
+    c.append(more);
+    if (!ro && (it.linked || it.marks)) {
+      const x = btn('bd-chip-x', '×', `Odebrat ${e.name} ze scény`);
+      x.title = it.marks ? 'Odebrat ze scény (i značky v jejím textu)' : 'Odebrat ze scény';
+      x.addEventListener('click', () => this.step((q) => removeFromScene(q, scene, e.id)));
+      c.append(x);
+    }
+    return c;
+  }
+
+  /** The menu of an item: open, another category, merge with another item, remove from the scene. */
+  private chipMenu(scene: SceneInfo, it: SceneItem): MenuItem[] {
+    const p = this.host.project();
+    const e = it.entity;
+    const ro = this.host.readOnly();
+    const others = p.bible.entities
+      .filter((x) => x.kind === e.kind && x.id !== e.id)
+      .sort((a, b) => a.name.localeCompare(b.name, 'cs'))
+      .slice(0, 40);
+    return [
+      { label: 'Otevřít v Bibli', action: () => this.host.openInBible(e.id) },
+      {
+        label: 'Změnit kategorii',
+        disabled: ro,
+        submenu: allCats(p.bible).map((c) => ({ label: c.id === it.cat ? `✓ ${c.label}` : c.label, disabled: c.id === it.cat, action: () => this.step((q) => setCategory(q.bible, e.id, c.id)) })),
+      },
+      {
+        label: 'Sloučit s…',
+        disabled: ro || !others.length,
+        submenu: others.map((o) => ({
+          label: o.name || 'Bez jména',
+          action: () => {
+            if (this.step((q) => mergeEntities(q, e.id, o.id))) this.host.say(`„${o.name}“ sloučeno do „${e.name}“ (jména jako aliasy, scény, značky a odkazy). Vrátíte přes Zpět (Ctrl+Z).`);
+          },
+        })),
+      },
+      { label: '', separator: true },
+      {
+        label: 'Odebrat ze scény',
+        danger: true,
+        disabled: ro || !(it.linked || it.marks),
+        action: () => this.step((q) => removeFromScene(q, scene, e.id)),
+      },
+    ];
+  }
+
+  /** Characters of the cues and the heading's location not in the Bible yet. */
+  private unknown(scene: SceneInfo): HTMLElement | null {
+    const sugg: HTMLElement[] = [];
+    for (const kind of ['character', 'location'] as const) {
+      for (const n of detectInScene(scene, this.host.project().bible, kind).unknown) {
+        const s = btn('bible-chip add new', `+ ${n} (nová v Bibli)`, `Vytvořit ${n} v Bibli a přiřadit ke scéně`);
+        s.addEventListener('click', () =>
+          this.step((q) => {
+            const e = newEntity(kind, titleCase(n), { aliases: [n] });
+            q.bible.entities.push(e);
+            link(q.bible, scene.id, e.id);
+            return true;
+          }),
+        );
+        sugg.push(s);
+      }
+    }
+    if (!sugg.length) return null;
+    const box = h('div', 'bd-suggest');
+    box.append(h('span', 'muted small', 'Ve scénáři:'), ...sugg);
+    return box;
+  }
+
+  /** Quick add: a category and a name (an existing item of its kind, or a new one in the Bible). */
+  private addForm(scene: SceneInfo): HTMLElement {
+    const bible = this.host.project().bible;
+    const form = h('form', 'bd-add');
+    const cat = h('select', 'bible-input bd-add-cat');
+    cat.setAttribute('aria-label', 'Kategorie nové položky');
+    for (const c of allCats(bible)) cat.append(new Option(c.label, c.id));
+    cat.value = this.lastCat;
+    if (cat.selectedIndex < 0) cat.selectedIndex = 0;
+    const input = h('input', 'bible-input');
+    input.placeholder = 'Přidat položku…';
+    input.setAttribute('aria-label', 'Název položky');
+    const dl = h('datalist');
+    dl.id = 'bd-add-list';
+    const fill = () => {
+      const kind = catInfo(cat.value, bible)?.kind ?? 'prop';
+      dl.replaceChildren(...bible.entities.filter((x) => x.kind === kind && !isLinked(bible, scene.id, x.id)).map((x) => new Option(x.name)));
+    };
+    fill();
+    cat.addEventListener('change', () => {
+      this.lastCat = cat.value;
+      fill();
+    });
+    input.setAttribute('list', dl.id);
+    const add = btn('btn', 'Přidat');
+    add.type = 'submit';
+    form.append(cat, input, dl, add);
+    form.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      const name = stripInvisible(input.value).trim(); // D-120
+      if (!name) return;
+      const catId = cat.value;
+      this.lastCat = catId;
+      this.step((q) => {
+        const c = catInfo(catId, q.bible);
+        if (!c) return false;
+        let e = findByName(q.bible, c.kind, name);
+        if (!e) {
+          e = newEntity(c.kind, name, { bd: catId });
+          q.bible.entities.push(e);
+        }
+        return link(q.bible, scene.id, e.id) || true;
+      });
+      // Keep typing: focus the same field again after the re-render.
+      requestAnimationFrame(() => this.panel.querySelector<HTMLInputElement>('input[list="bd-add-list"]')?.focus());
+    });
+    return form;
+  }
+  private lastCat = 'props';
+
+  /** Suggested marks with check boxes: „Označit vybrané“ marks them in one step. */
+  private suggestions(): HTMLElement {
+    const s = this.sugg!;
+    const bible = this.host.project().bible;
+    const box = h('section', 'bd-section bd-sugg');
+    box.append(h('h3', '', s.scope ? `Návrhy značek ve scéně (${s.list.length})` : `Návrhy značek v celém scénáři (${s.list.length})`));
+    const sceneLabel = new Map(this.host.scenes().map((x) => [x.id, x.label] as const));
+    const list = h('ul', 'bd-sugg-list');
+    s.list.forEach((x, i) => {
+      const li = h('li');
+      const lab = h('label');
+      const cb = h('input');
+      cb.type = 'checkbox';
+      cb.checked = s.on[i];
+      cb.addEventListener('change', () => (s.on[i] = cb.checked));
+      const c = catInfo(x.cat, bible);
+      lab.append(cb, dot(c?.color ?? '#9e9e9e'), document.createTextNode(`„${x.quote}“ → ${c?.label ?? ''}: ${x.name}${x.entityId ? '' : ' (nová)'}${s.scope ? '' : ` · sc. ${sceneLabel.get(x.sceneId) ?? ''}`}`));
+      li.append(lab);
+      list.append(li);
+    });
+    const row = h('div', 'bd-sugg-row');
+    const ok = btn('btn primary', 'Označit vybrané');
+    ok.addEventListener('click', () => {
+      const chosen = s.list.filter((_, i) => s.on[i]);
+      let n = 0;
+      this.sugg = null;
+      this.step((q) => (n = acceptSuggestions(q.bible, chosen)) > 0);
+      this.host.say(n ? `Označeno ${marksWord(n)}. Vrátíte přes Zpět (Ctrl+Z).` : 'Nic neoznačeno.');
+    });
+    const none = btn('btn', 'Zrušit');
+    none.addEventListener('click', () => {
+      this.sugg = null;
+      this.refresh(true);
+    });
+    row.append(ok, none);
+    box.append(list, row);
+    return box;
+  }
+
+  /** Possible duplicates in the Bible (same name / alias up to case, diacritics and word forms). */
+  private dupes(): HTMLElement[] {
+    const groups = duplicateGroups(this.host.project().bible);
+    if (!groups.length || this.host.readOnly()) return [];
+    const sec = h('section', 'bd-section bd-dupes');
+    sec.append(h('h3', '', `Možné duplicity (${groups.length})`));
+    for (const g of groups.slice(0, 10)) {
+      const row = h('div', 'bd-suggest');
+      row.append(h('span', 'small', g.map((e) => e.name || 'Bez jména').join(' · ')));
+      const m = btn('btn', `Sloučit do „${g[0].name}“`);
+      m.title = 'Ostatní položky skupiny se sloučí do první: jejich jména budou aliasy, převezme jejich scény, značky a odkazy';
+      m.addEventListener('click', () => {
+        if (this.step((q) => g.slice(1).map((x) => mergeEntities(q, g[0].id, x.id)).some(Boolean))) this.host.say(`Sloučeno do „${g[0].name}“. Vrátíte přes Zpět (Ctrl+Z).`);
+      });
+      row.append(m);
+      sec.append(row);
+    }
+    return [sec];
+  }
+
+  /** The breakdown sheet: PDF and CSV of this scene or of the whole script. */
+  private exportRow(scene: SceneInfo | null): HTMLElement {
+    const row = h('p', 'bd-export');
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', 'List rozpisu');
+    row.append('List rozpisu: ');
+    const add = (text: string, label: string, f: () => void) => {
+      const b = btn('stats-link', text, label);
+      b.addEventListener('click', f);
+      row.append(b);
+    };
+    if (scene) {
+      add('PDF', `List rozpisu scény ${scene.label} – PDF`, () => this.host.exportSheet('pdf', scene.id));
+      row.append(' · ');
+      add('CSV', `List rozpisu scény ${scene.label} – CSV`, () => this.host.exportSheet('csv', scene.id));
+      row.append(' · celý scénář: ');
+    }
+    add('PDF', 'List rozpisu celého scénáře – PDF', () => this.host.exportSheet('pdf', null));
+    row.append(' · ');
+    add('CSV', 'List rozpisu celého scénáře – CSV', () => this.host.exportSheet('csv', null));
+    return row;
   }
 
   /** How many shots the scene has – leads to them in the Záběry workspace (#271). */
@@ -144,103 +538,6 @@ export class SceneBreakdown {
       row.append(b);
     });
     return row;
-  }
-
-  private section(scene: SceneInfo, kind: BibleKind): HTMLElement {
-    const bible = this.host.project().bible;
-    const ro = this.host.readOnly();
-    const sec = h('section', 'bd-section');
-    sec.append(h('h3', '', BIBLE_LABELS[kind].plural));
-
-    // Assigned
-    const linked = bible.links
-      .filter((l) => l.sceneId === scene.id)
-      .map((l) => bible.entities.find((e) => e.id === l.entityId))
-      .filter((e): e is BibleEntity => !!e && e.kind === kind);
-    const chips = h('div', 'bd-chips');
-    for (const e of linked) {
-      const c = h('span', 'bd-chip');
-      const open = btn('bd-chip-open', '');
-      open.append(avatar(e, 'bible-avatar small'), document.createTextNode(e.name || 'Bez jména'));
-      open.title = 'Otevřít v Bibli';
-      open.addEventListener('click', () => this.host.openInBible(e.id));
-      c.append(open);
-      if (!ro) {
-        const x = btn('bd-chip-x', '×', `Odebrat ${e.name} ze scény`);
-        x.addEventListener('click', () => {
-          unlink(bible, scene.id, e.id);
-          this.host.change();
-          this.refresh(true);
-        });
-        c.append(x);
-      }
-      chips.append(c);
-    }
-    if (!linked.length) chips.append(h('span', 'muted small', 'Nic přiřazeno.'));
-    sec.append(chips);
-
-    // Detected in the script, not assigned yet
-    if (kind !== 'prop' && !ro) {
-      const d = detectInScene(scene, bible, kind);
-      const sugg: HTMLElement[] = [];
-      for (const e of d.matched) {
-        if (isLinked(bible, scene.id, e.id)) continue;
-        const s = btn('bible-chip add', `+ ${e.name}`, `Přiřadit ${e.name} ke scéně`);
-        s.addEventListener('click', () => {
-          link(bible, scene.id, e.id);
-          this.host.change();
-          this.refresh(true);
-        });
-        sugg.push(s);
-      }
-      for (const n of d.unknown) {
-        const s = btn('bible-chip add new', `+ ${n} (nová v Bibli)`, `Vytvořit ${n} v Bibli a přiřadit ke scéně`);
-        s.addEventListener('click', () => {
-          const e = newEntity(kind, titleCase(n), { aliases: [n] });
-          bible.entities.push(e);
-          link(bible, scene.id, e.id);
-          this.host.change();
-          this.refresh(true);
-        });
-        sugg.push(s);
-      }
-      if (sugg.length) {
-        const box = h('div', 'bd-suggest');
-        box.append(h('span', 'muted small', 'Ve scénáři:'), ...sugg);
-        sec.append(box);
-      }
-    }
-
-    // Quick add (existing or new)
-    if (!ro) {
-      const form = h('form', 'bd-add');
-      const input = h('input', 'bible-input');
-      input.placeholder = kind === 'prop' ? 'Přidat rekvizitu…' : kind === 'character' ? 'Přidat postavu…' : 'Přidat lokaci…';
-      const dl = h('datalist');
-      dl.id = `bd-${kind}`;
-      for (const e of bible.entities.filter((x) => x.kind === kind && !isLinked(bible, scene.id, x.id))) dl.append(new Option(e.name));
-      input.setAttribute('list', dl.id);
-      const add = btn('btn', 'Přidat');
-      add.type = 'submit';
-      form.append(input, dl, add);
-      form.addEventListener('submit', (ev) => {
-        ev.preventDefault();
-        const name = stripInvisible(input.value).trim(); // D-120
-        if (!name) return;
-        let e = findByName(bible, kind, name);
-        if (!e) {
-          e = newEntity(kind, name);
-          bible.entities.push(e);
-        }
-        link(bible, scene.id, e.id);
-        this.host.change();
-        this.refresh(true);
-        // Keep typing: focus the same field again after the re-render.
-        requestAnimationFrame(() => this.panel.querySelector<HTMLInputElement>(`input[list="bd-${kind}"]`)?.focus());
-      });
-      sec.append(form);
-    }
-    return sec;
   }
 }
 
