@@ -17,7 +17,7 @@
  * changed. Undo / redo never loses a version: an alternate a collaborator changed meanwhile is kept, the
  * step's version is added next to it (`kept`).
  */
-import { ALTS_MAX, ALTS_PER_BLOCK, ALTS_TEXT_TOTAL, ALT_TEXT_MAX, altsPartial, cleanAlt, uid, type Alt, type Block, type ElementType, type Project } from './types';
+import { ALTS_MAX, ALTS_PER_BLOCK, ALTS_TEXT_TOTAL, ALT_TEXT_MAX, altsPartial, cleanAlt, isNote, uid, type Alt, type Block, type ElementType, type Project } from './types';
 import { stableStringify } from './cloud/engine';
 import type { SceneInfo } from './scenes';
 
@@ -67,6 +67,8 @@ export type SaveResult = { alt: Alt } | { error: string };
 /** The script's version of a paragraph saved as a new alternate (the script stays as it is). */
 export function saveAsAlt(p: Project, block: Block, now = Date.now(), id = uid()): SaveResult {
   if (!block.text.trim()) return { error: 'Prázdný odstavec nejde uložit jako alternativu.' };
+  // A working note (D-165) is no text of the script: it has no versions.
+  if (isNote(block)) return { error: 'Pracovní poznámka alternativy nemá – uložte jako alternativu odstavec scénáře.' };
   if (tooLong(block)) return { error: TOO_LONG_MSG };
   const own = altsFor(p, block.id);
   if (own.some((a) => a.text === block.text && a.type === block.type)) return { error: 'Tahle verze odstavce už mezi alternativami je.' };
@@ -189,7 +191,8 @@ export function altRows(p: Pick<Project, 'alts' | 'blocks'>, scenes: readonly Sc
   const out: AltRow[] = [];
   p.blocks.forEach((b, i) => {
     const alts = altsFor(p, b.id);
-    if (!alts.length) return;
+    // A working note (D-165) is no text of the script – never in the export's list.
+    if (!alts.length || isNote(b)) return;
     let scene = 'Před první scénou';
     for (const s of scenes) if (s.start <= i) scene = `Scéna ${s.label} – ${s.heading}`;
     out.push({ blockId: b.id, scene, page: pageOf(i), main: { type: b.type, text: b.text }, alts });

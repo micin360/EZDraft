@@ -513,7 +513,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     // headings, characters, transitions, parentheticals, shots and act breaks are short labels read by the
     // app – the local text stays, the other is a record.
     m.type = mergeJson(o ? o.type : NONE, l.type, r.type, 'type', blockCtx(m.id, 'type')) as typeof m.type;
-    const long = m.type === 'action' || m.type === 'general' || m.type === 'dialogue';
+    const long = m.type === 'action' || m.type === 'general' || m.type === 'note' || m.type === 'dialogue';
     const t = mergeJson(o?.text ?? '', l.text, r.text, long ? 'text' : 'short', { ...blockCtx(m.id, 'text'), scope: long ? 'beats' : '' });
     m.text = typeof t === 'string' ? t : l.text;
     // Revision marks follow the merged text (inserted text and markers are not attributed to a

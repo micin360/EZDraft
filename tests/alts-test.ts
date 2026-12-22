@@ -174,6 +174,12 @@ function project(): Project {
     ['Scéna 2 – EXT. LES - NOC', 6, 'Tma.', ['Světlo.']],
   ]);
   eq('no alternates: no rows', altRows(project(), [], () => 1), []);
+  // Working notes (D-165): no alternates of their own, never in the export's list.
+  const q = project();
+  q.blocks.push(B('n1', 'note', 'Zkrátit?'));
+  eq('a working note: not saved as an alternate', 'error' in saveAsAlt(q, blk(q, 'n1')), true);
+  q.alts = [{ id: 'z', b: 'n1', type: 'note', text: 'Jiná poznámka', at: 0, o: 0 }];
+  eq('…a note’s alternate (from elsewhere) not in the export', altRows(q, [], () => 1), []);
 }
 
 // ---- Zpět / Znovu: steps of entries, nothing lost when a collaborator changed one meanwhile

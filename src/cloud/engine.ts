@@ -15,9 +15,9 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, ELEMENTS_LEVEL, hasNewElements, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, StripItem } from '../types';
+import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, altsPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
-import { contentLevel, withWriteLevel, writeLevelOf } from '../caps';
+import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
   IMG_MAP,
@@ -50,7 +50,7 @@ export const REMOTE_ORIGIN = { remote: true };
  * a missing record never deletes anything (they are never in a push's deletions).
  */
 export const CONFLICT_COLLECTIONS = ['conflicts', 'cres', 'cgone'] as const;
-const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', ...CONFLICT_COLLECTIONS] as const;
+export const COLLECTIONS = ['beats', 'acts', 'lanes', 'laka', 'bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'notes', 'revmarks', 'scenenums', 'bible', 'blinks', 'sdays', 'strips', 'budget', 'shots', 'hrule', 'ccol', 'rnote', 'rref', 'rcite', 'rord', 'alt', ...CONFLICT_COLLECTIONS] as const;
 
 function blockToMap(b: Block): Y.Map<unknown> {
   const m = new Y.Map<unknown>();
@@ -407,7 +407,7 @@ export class SyncEngine {
   /** Fills an empty document from a local project (creating a cloud project / hosting a session). */
   seed(p: Project) {
     this.doc.transact(() => {
-      this.raiseWriteLevel(p); // #140: the level of the project shared
+      this.raiseWriteLevel(p); // #140, D-185: the format number of this app
       this.blocks.push(p.blocks.map(blockToMap));
       for (const [k, v] of projectEntries(p)) {
         const [col, key] = splitKey(k);
@@ -701,11 +701,12 @@ export class SyncEngine {
   }
 
   /**
-   * Raises `f/rw` to the project's write level (#140), at least that of one list of lines (D-132 – what
-   * this app writes is one list): only from 2 up, never lowered or deleted.
+   * Raises `f/rw` (#140) to this app's format number (D-185 – before it the level the project's content
+   * needed), or the project's own level when higher: in the transaction of this app's own write, so an older
+   * client never sees what it writes before the lock. Never lowered or deleted.
    */
-  private raiseWriteLevel(p: Project) {
-    const rw = Math.max(writeLevelOf(p), LINES_LEVEL, contentLevel(p));
+  private raiseWriteLevel(p?: Project) {
+    const rw = Math.max(APP_LEVEL, writeLevelOf(p));
     if (rw >= 2 && rw < RW_UNREADABLE && rw > this.writeLevel()) this.map('f').set('rw', JSON.stringify(rw));
   }
 
@@ -740,11 +741,6 @@ export class SyncEngine {
   pushBlocks(dom: Block[]) {
     const arr = this.blocks;
     this.doc.transact((tr) => {
-      // A new element type (D-153, G4): the write level goes up in the same update as the type – an older
-      // client never sees the type before the lock (it would read it as action and could write that back).
-      // Only in a document already at one list of lines: below it the level comes with the join (pushData).
-      const lv = this.writeLevel();
-      if (lv >= LINES_LEVEL && lv < ELEMENTS_LEVEL && hasNewElements({ blocks: dom })) this.map('f').set('rw', JSON.stringify(ELEMENTS_LEVEL));
       const order = dom.map((b) => b.id).join('\n');
       if (order !== this.shadowOrder) this.pushStructure(dom);
       const byId = new Map<string, Y.Map<unknown>>();
@@ -776,7 +772,13 @@ export class SyncEngine {
           this.shadowText.set(b.id, b.text);
         }
       }
-      if (tr.changed.size) this.edited = true; // structure, type, synopsis or colour (D-132)
+      if (tr.changed.size) {
+        this.edited = true; // structure, type, synopsis or colour (D-132)
+        // D-185 (as D-153 G4 for the new element types): the format number in the same update as the edit –
+        // an older client never sees it before the lock. Only in a document already at one list of lines:
+        // below it the level comes with the join (pushData).
+        if (this.writeLevel() >= LINES_LEVEL) this.raiseWriteLevel();
+      }
     }, LOCAL_ORIGIN);
   }
 
@@ -897,8 +899,6 @@ export class SyncEngine {
     /** Addresses an item stopped referencing in this push (candidates of phase 2's cleanup). */
     const dropped = new Set<string>();
     this.doc.transact((tr) => {
-      // In the local transaction: sent like any other edit (#140).
-      this.raiseWriteLevel(p);
       for (const [k, v] of cur) {
         if (this.shadowKV.get(k) === v) continue;
         const [col, key] = splitKey(k);
@@ -951,6 +951,10 @@ export class SyncEngine {
         this.map('conflicts').delete(c.id);
         this.shadowKV.delete(`conflicts/${c.id}`);
       }
+      // D-185: a write of this app raises the level to its format number, in the same update (#140); merely
+      // having the document open writes nothing and raises nothing. A project of a higher level (a newer
+      // app's state – in tests, a newer client) carries its level as before.
+      if (tr.changed.size || writeLevelOf(p) > APP_LEVEL) this.raiseWriteLevel(p);
       // The owner's first real write says its version reads the split layout (never a write of its own:
       // opening a project writes nothing). Conversion starts with the next push.
       if (this.owner && !this.converting && tr.changed.size) this.doc.getMap<unknown>(LAYOUT_MAP).set('img', 1);

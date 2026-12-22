@@ -14,9 +14,11 @@
  * sources in the project's style; nothing is inserted into the script's pages.
  * Paragraph alternates (#346, D-172): an „Alternativy“ appendix at the end – each paragraph with alternates
  * (scene, page, the version in the script and its alternates); the script's pages stay as the editor's.
+ * Working notes (#341, D-165): never in the text; on request in the left margin of their page (marginnotes.ts)
+ * – the pages stay the same – and what doesn't fit there in full on a page after the script.
  */
 import { pageGeometry, Project, revisionColor, TitleMeta } from './types';
-import { MORE_TEXT, pageRules, paginate } from './paginate';
+import { MORE_TEXT, pageRules, paginate, type Pagination } from './paginate';
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
@@ -28,6 +30,7 @@ import { tint } from './scriptcolors';
 import { sourcesPage } from './researchreport';
 import { altRows } from './alts';
 import { ELEMENT_LABELS } from './types';
+import { boxWidthPt, fullText, layoutMargin, moreText, shortText, type MarginNote } from './marginnotes';
 
 export interface PrintOptions {
   titlePage: boolean;
@@ -41,6 +44,8 @@ export interface PrintOptions {
   sources: boolean;
   /** An „Alternativy“ appendix with the paragraphs' alternates (#346, D-172). */
   alts: boolean;
+  /** Working notes in the page margin (#341, D-165); absent = left out (never in sides). */
+  inlineNotes?: boolean;
 }
 
 export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide', colors: false, sources: false, alts: false };
@@ -136,6 +141,79 @@ export function altsAppendix(project: Project, scenes: readonly SceneInfo[], pag
   return wrap;
 }
 
+/**
+ * Puts the working notes into the left margin of their printed pages (#341, D-165) – numbered in the order of
+ * the script – and returns the page with the full text of those that didn't fit (null = all fit).
+ */
+function marginNotes(
+  project: Project,
+  pag: Pagination,
+  pages: { el: HTMLElement }[],
+  notes: { i: number; page: number; line: number }[],
+  opts: PrintOptions,
+  ctx: PrintContext,
+  where: (page: number) => 'margin' | 'appendix' | 'skip',
+): HTMLElement | null {
+  const byPage = new Map<number, (MarginNote & { i: number })[]>();
+  const rest: { m: MarginNote & { i: number }; page: number }[] = [];
+  let n = 0;
+  for (const x of notes) {
+    const w = where(x.page);
+    if (w === 'skip') continue;
+    const m = { n: ++n, anchor: x.line, text: project.blocks[x.i].text.trim(), i: x.i };
+    if (w === 'appendix') {
+      rest.push({ m, page: x.page });
+      continue;
+    }
+    const list = byPage.get(x.page) ?? [];
+    list.push(m);
+    byPage.set(x.page, list);
+  }
+  for (const [p, list] of byPage) {
+    // Scene numbers in the left margin: the boxes go around them – with two lines to spare on each side (the
+    // browser may wrap a full line the pagination counts as one, so the printed heading can sit a line lower).
+    const blocked: [number, number][] = [];
+    if (opts.sceneNumbers) {
+      project.blocks.forEach((b, i) => {
+        if (b.type === 'scene' && pag.blockPage[i] === p) blocked.push([(pag.blockLine?.[i] ?? 0) - 2, (pag.blockLine?.[i] ?? 0) + 3]);
+      });
+    }
+    const lay = layoutMargin(list, pag.linesPerPage + 1, blocked);
+    const box = (y: number, text: string, cls: string) => {
+      const d = div(`pmn ${cls}`, text);
+      d.style.setProperty('--y', String(y));
+      d.style.setProperty('--fs', `${lay.font.size}pt`);
+      d.style.setProperty('--lh', String(lay.font.lh));
+      d.style.setProperty('--bw', `${boxWidthPt(lay.font)}pt`);
+      pages[p - 1].el.appendChild(d);
+    };
+    lay.places.forEach((pl, k) => {
+      const m = list[k];
+      if (pl.mode === 'full') box(pl.y, fullText(m), 'pmn-full');
+      else {
+        if (pl.mode === 'short') box(pl.y, shortText(m), 'pmn-short');
+        rest.push({ m, page: p });
+      }
+    });
+    if (lay.more) box(lay.more.y, moreText(lay.more.n), 'pmn-short');
+  }
+  if (!rest.length) return null;
+  rest.sort((a, b) => a.m.n - b.m.n);
+  // The full text of the notes the margin had no room for – nothing is cut off without saying so.
+  const wrap = div('print-notes print-wnotes');
+  wrap.append(div('pn-title', `Pracovní poznámky – celé znění (${rest.length})`));
+  wrap.append(div('pn-sub', 'Poznámky, které se na okraj stránky nevešly celé.'));
+  for (const { m, page } of rest) {
+    let scene = 'Před první scénou';
+    for (const s of ctx.scenes) if (s.start <= m.i) scene = `Scéna ${s.label} – ${s.heading}`;
+    const item = div('pn-item');
+    item.append(div('pn-head', `Poznámka ${m.n} · strana ${page} · ${scene}`));
+    item.append(div('pn-text', m.text));
+    wrap.append(item);
+  }
+  return wrap;
+}
+
 export function printProject(project: Project, opts: PrintOptions, ctx: PrintContext) {
   const root = document.getElementById('print-root')!;
   root.replaceChildren();
@@ -150,6 +228,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
   style.textContent = `@page { size: ${project.pageSize === 'a4' ? 'A4' : 'letter'}; margin: 0; }`;
 
   const sides = ctx.sides;
+  let appendix: HTMLElement | null = null;
   if (sides || opts.notes !== 'only') {
     const rs = project.revisions;
     const order = new Map(rs.list.map((r, i) => [r.id, i]));
@@ -189,7 +268,14 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         page.body.appendChild(el);
       }
     };
+    /** Working notes to print in the margin (#341, D-165): index, page and line. */
+    const margin: { i: number; page: number; line: number }[] = [];
     project.blocks.forEach((b, i) => {
+      // A working note is never part of the text (D-165): in the margin on request, never in sides.
+      if (b.type === 'note') {
+        if (opts.inlineNotes && !sides && b.text.trim()) margin.push({ i, page: pag.blockPage[i], line: pag.blockLine?.[i] ?? 0 });
+        return;
+      }
       const out = !!layout?.out.has(i);
       // Colours (D-147): as in the editor – never on a crossed-out scene of sides.
       const hl = !opts.colors || out ? undefined : ctx.colors?.get(b.id);
@@ -238,9 +324,12 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     });
 
     const printed = layout ? new Set(layout.pages) : null;
+    const shown = (page: (typeof pages)[number], i: number) => !(printed && !printed.has(i + 1)) && !(!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current)));
+    // A page with no text printed (a script of notes only): its notes go to the appendix; a page left out on
+    // purpose (only the revised pages) leaves its notes out too.
+    if (margin.length) appendix = marginNotes(project, pag, pages, margin, opts, ctx, (p) => (!pages[p - 1] ? 'appendix' : shown(pages[p - 1], p - 1) ? 'margin' : 'skip'));
     pages.forEach((page, i) => {
-      if (printed && !printed.has(i + 1)) return;
-      if (!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current))) return;
+      if (!shown(page, i)) return;
       if (page.rev) {
         const r = rs.list.find((x) => x.id === page.rev);
         const c = revisionColor(r);
@@ -253,6 +342,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     });
   }
 
+  if (appendix) root.appendChild(appendix);
   if (!sides && opts.notes !== 'only' && opts.sources) {
     const pag = paginate(project.blocks, project.pageSize, pageGeometry(project), pageRules(project));
     root.appendChild(sourcesPage(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0));
