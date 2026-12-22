@@ -40,13 +40,17 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 }
 
 {
+  // The large contents are slices of one ASCII string (no copies) and two strings of wider characters: the suite
+  // held about 1 GB of strings before, and twice did not end on a runner after all its checks had passed.
+  const big = 'x'.repeat(DRIVE_READ_MAX + 1);
+  big.charCodeAt(0); // flat once, so every slice shares it
   // Small: nothing said.
   eq('near cap: a small project -> not told', [warnNearCap('f1', '{"a":1}'), told.length], [false, 0]);
-  const near = 'x'.repeat(DRIVE_NEAR_MAX);
+  const near = big.slice(0, DRIVE_NEAR_MAX);
   eq('near cap: exactly 160 MB -> told once, with its size and the ways out', warnNearCap('f1', near), true);
   await tick();
   eq('near cap: the message', [told.length, told[0]?.includes('160 MB'), told[0]?.includes('200 MB'), told[0]?.includes('Uložit jako'), told[0]?.includes('obrázky')], [1, true, true, true, true]);
-  eq('near cap: saved again near the cap -> not told again', warnNearCap('f1', near + 'y'), false);
+  eq('near cap: saved again near the cap -> not told again', warnNearCap('f1', big.slice(0, DRIVE_NEAR_MAX + 1)), false);
   eq('near cap: another project -> told for it', warnNearCap('f2', near), true);
   eq('near cap: just under 160 MB -> not told (and forgotten)', warnNearCap('f1', near.slice(1)), false);
   eq('near cap: back above after falling below -> told again', warnNearCap('f1', near), true);
@@ -54,19 +58,19 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
   const czech = 'ž'.repeat(DRIVE_NEAR_MAX / 2);
   eq('near cap: measured in UTF-8 bytes', [czech.length < DRIVE_NEAR_MAX, warnNearCap('f3', czech)], [true, true]);
   // Above the cap: the refusal says it, not this.
-  eq('near cap: above 200 MB -> not told here (the refusal says it)', warnNearCap('f4', 'x'.repeat(DRIVE_READ_MAX + 1)), false);
+  eq('near cap: above 200 MB -> not told here (the refusal says it)', warnNearCap('f4', big), false);
   await tick();
   eq('near cap: messages shown', told.length, 4);
   // Sent again at once only when this device's own save was above the cap and is not now – a small
   // project whose file on Drive is too large is not asked about at every save.
-  const over = 'x'.repeat(DRIVE_READ_MAX + 1);
+  const over = big;
   eq('small again: never above -> no', noteSaveSize('g1', '{"a":1}').smallAgain, false);
   eq('small again: above -> no; then small -> yes, once', [noteSaveSize('g1', over).smallAgain, noteSaveSize('g1', '{"a":1}').smallAgain, noteSaveSize('g1', '{"a":2}').smallAgain], [false, true, false]);
   eq('small again: exactly 200 MB counts as small (sent)', [noteSaveSize('g2', over).smallAgain, noteSaveSize('g2', over.slice(1)).smallAgain], [false, true]);
   // Three bytes a unit: the shortcut "length × 3" is never too eager or too lax.
   const euro = '€'.repeat(Math.ceil(DRIVE_NEAR_MAX / 3));
   eq('near cap: 3-byte characters at a third of the length -> told', [euro.length * 3 >= DRIVE_NEAR_MAX, warnNearCap('g3', euro)], [true, true]);
-  eq('near cap: 3-byte characters just under -> not told', warnNearCap('g4', '€'.repeat(Math.floor(DRIVE_NEAR_MAX / 3) - 1)), false);
+  eq('near cap: 3-byte characters just under -> not told', warnNearCap('g4', euro.slice(0, Math.floor(DRIVE_NEAR_MAX / 3) - 1)), false);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

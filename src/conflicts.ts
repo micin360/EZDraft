@@ -257,6 +257,7 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
     if (x.quote && has(x.quote)) x.quote = strip(x.quote);
   }
   for (const d of out.schedule.days as unknown as { notes?: string }[]) if (has(d.notes)) d.notes = strip(d.notes!);
+  for (const x of out.alts ?? []) if (has(x.text)) x.text = strip(x.text);
   return out;
 }
 
@@ -361,6 +362,7 @@ function locate(p: Project, place: ConflictPlace): { obj: Record<string, unknown
   else if (col === 'rcite') root = byId(p.research?.cites, item);
   else if (col === 'wtask') root = byId(p.work?.tasks, item);
   else if (col === 'wst') root = byId(p.work?.statuses, item);
+  else if (col === 'alt') root = byId(p.alts, item);
   else if (col === 'sdays') root = byId(days, item);
   else if (col === 'strips') {
     for (const d of days) root ??= byId(d.items as unknown as { id: string }[], item);
@@ -459,6 +461,8 @@ export function placeLabel(p: Project, c: MergeConflict): string {
     }
     case 'wst':
       return `Stav „${name(p.work?.statuses)}“ · ${sub}`;
+    case 'alt':
+      return `Alternativa odstavce · ${sub}`;
     case 'sdays':
       return `Natáčecí den „${name(p.schedule.days as never)}“ · ${sub}`;
     case 'strips':

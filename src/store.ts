@@ -1122,8 +1122,9 @@ const BASES_MAX = 4;
  * How far two versions of a project are apart (#117): blocks only in one of them, other parts that differ.
  * The known version nearest to one this window never showed is taken as what that version was made from.
  */
-function distance(a: Project, b: Project): number {
-  const key = (x: { id: string; type: string; text: string }) => `${x.id}\u0000${x.type}\u0000${x.text}`;
+export function distance(a: Project, b: Project): number {
+  // A cue's dual dialogue mark (#350, D-170) makes another block.
+  const key = (x: Project['blocks'][number]) => `${x.id}\u0000${x.type}\u0000${x.text}${x.dual === 1 ? '\u0000^' : ''}`;
   const ka = new Set(a.blocks.map(key));
   const kb = new Set(b.blocks.map(key));
   let d = 0;

@@ -1,0 +1,155 @@
+/* ------------------------------------------------------------------ paragraph alternates (#346, D-172) */
+/* The panel: the same frame as the Kontrola scénáře – the column next to the script, over it in a narrow window. */
+#alts-panel {
+  grid-column: 3;
+  grid-row: 1;
+  width: var(--panel-w);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border);
+}
+#alts-panel[hidden] {
+  display: none;
+}
+#alts-panel > .sn-head {
+  min-height: var(--ctxbar-h);
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3);
+  gap: var(--sp-2);
+}
+#alts-panel > .sn-head > strong {
+  font-size: var(--fs-head);
+  font-weight: 600;
+}
+@media (max-width: 900px) {
+  #alts-panel {
+    position: absolute;
+    z-index: 20;
+    inset: 0 0 0 auto;
+    width: min(360px, 90vw);
+    box-shadow: var(--sh-panel-r);
+  }
+}
+.alt-tabs {
+  display: flex;
+  gap: var(--sp-1);
+  padding: 0 var(--sp-3) var(--sp-2);
+  border-bottom: 1px solid var(--border);
+}
+.alt-tab.on {
+  background: var(--accent-weak);
+  color: var(--accent-text);
+}
+.alt-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-2) var(--sp-3) var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.alt-main {
+  padding: var(--sp-2);
+  border-radius: var(--r-2);
+  background: var(--bg-hover);
+}
+.alt-label {
+  display: block;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.alt-text {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.alt-bar,
+.alt-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.alt-count,
+.alt-empty {
+  margin: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.alt-sub {
+  margin: var(--sp-2) 0 0;
+  font-size: var(--fs-md);
+}
+.alt-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.alt-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--border);
+}
+.alt-edit {
+  width: 100%;
+  resize: vertical;
+  font-family: 'Courier Prime', 'Courier New', monospace;
+}
+.alt-go {
+  display: block;
+  width: 100%;
+  padding: var(--sp-1);
+  border: 0;
+  border-radius: var(--r-2);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.alt-go:hover,
+.alt-go:focus-visible {
+  background: var(--accent-weak);
+}
+/* „⇄ n“ in the left page margin of a paragraph with alternates (as the citations' marks on the right). */
+.alt-marks {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+}
+.alt-mark {
+  position: absolute;
+  height: 18px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--r-2);
+  background: var(--accent-weak);
+  color: var(--accent-text);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+  opacity: 0.85;
+  cursor: pointer;
+  z-index: 2;
+  transform: translateX(-100%);
+}
+.alt-mark:hover,
+.alt-mark:focus-visible {
+  opacity: 1;
+}
+@media print {
+  .alt-marks {
+    display: none;
+  }
+}
