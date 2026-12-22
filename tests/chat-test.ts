@@ -193,7 +193,7 @@ const msg = (id: string, at: number, t: string, who: { n: string; u?: string } =
   b.doc.getMap('chat').observe((ev) => writes.push(...ev.keysChanged));
   deleteMessage(got, 'm1');
   b.pushData(got);
-  eq('one message deleted: one record written', writes, ['m1']);
+  eq('one message deleted: its record and the reply quoting it written (the quote loses the words)', writes.sort(), ['m1', 'm2']);
   Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
   eq('…and arrives without its text', a.read(p).chat![0], { id: 'm1', a: 'Jana Nováková', u: 'uidJana', t: '', at: 10, del: true });
   // An older file (no chat) pushed into a document with messages deletes none.
