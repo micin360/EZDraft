@@ -1,0 +1,259 @@
+//! One running instance, any number of windows (D-161, issue #334).
+//!
+//! A second start of the app (a shortcut, the Start menu, "Open with", a path on the command line) never
+//! starts a second process: `tauri-plugin-single-instance` hands its arguments to this instance, which
+//! opens a new window – with the Hub, or with the file it was given. The windows of one instance share one
+//! web view store, so the locks between windows (Web Locks, BroadcastChannel – D-070 to D-075) work as
+//! between browser tabs, on every platform.
+//!
+//! A window learns what it was opened for with `take_launch` when its page starts (no event that could
+//! come before its listener). Nothing here grants file access: a file outside the permitted folders is
+//! confirmed by the user as from Otevřít… (D-097) – any program can start the app with a path.
+
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+
+/// The label of the window the app starts with (tauri.conf.json); others are `w-<n>` (capabilities).
+pub const MAIN: &str = "main";
+const PREFIX: &str = "w-";
+
+/// Files a window can open or import (Otevřít…'s filter, src/main.ts `cmdOpen`).
+const EXTENSIONS: &[&str] = &["json", "fountain", "fdx", "txt", "cau", "md", "markdown", "docx", "pdf"];
+
+/// What a window was opened for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launch {
+    /// A file given on the command line (absolute); the page opens it like Otevřít….
+    pub file: Option<String>,
+    /// A window opened next to others (a second start, Nové okno): it never restores another window's
+    /// project – only its own after a reload. The first window restores the last project as before.
+    pub fresh: bool,
+}
+
+impl Launch {
+    /// For the page (src/windows.ts `parseLaunch`).
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({ "file": self.file, "fresh": self.fresh })
+    }
+}
+
+#[derive(Default)]
+pub struct Launches(Mutex<State>);
+
+#[derive(Default)]
+struct State {
+    next: u32,
+    pending: HashMap<String, Launch>,
+}
+
+impl Launches {
+    /// A new window's label, with what it was opened for kept until its page asks.
+    pub fn add(&self, file: Option<String>) -> Option<String> {
+        let mut s = self.0.lock().ok()?;
+        s.next += 1;
+        let label = format!("{PREFIX}{}", s.next);
+        s.pending.insert(label.clone(), Launch { file, fresh: true });
+        Some(label)
+    }
+
+    /// The first window's file (the app started with a path).
+    pub fn set_main(&self, file: Option<String>) {
+        if let (Some(file), Ok(mut s)) = (file, self.0.lock()) {
+            s.pending.insert(MAIN.into(), Launch { file: Some(file), fresh: false });
+        }
+    }
+
+    /// A window that could not be made: nothing kept for it.
+    pub fn drop_label(&self, label: &str) {
+        if let Ok(mut s) = self.0.lock() {
+            s.pending.remove(label);
+        }
+    }
+
+    /// Once: a reload of the page gets no file again (it restores its own backup instead).
+    pub fn take(&self, label: &str) -> Launch {
+        let kept = self.0.lock().ok().and_then(|mut s| s.pending.remove(label));
+        kept.unwrap_or(Launch { file: None, fresh: label != MAIN })
+    }
+}
+
+/// The file among a start's arguments: the first that names one of the app's file types (relative to the
+/// folder the start was made in), as a plain absolute path without `.` / `..`. Options (`-…`) and the
+/// program itself are skipped; a missing file is still given (the window says it can't be opened).
+pub fn launch_file(args: &[String], cwd: &Path) -> Option<String> {
+    args.iter().skip(1).filter(|a| !a.starts_with('-') && !a.is_empty()).find_map(|a| {
+        let p = Path::new(a);
+        let ext = p.extension()?.to_str()?.to_ascii_lowercase();
+        if !EXTENSIONS.contains(&ext.as_str()) {
+            return None;
+        }
+        let full = if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) };
+        let plain = lexical(&full)?;
+        plain.is_absolute().then(|| plain.to_str().map(str::to_owned)).flatten()
+    })
+}
+
+/// `.` and `..` resolved without the file system (the path may not exist); never above the root.
+fn lexical(p: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    return None;
+                }
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    Some(out)
+}
+
+/// Opens a new window for `file` (None = the Hub), placed a step below and right of `near`.
+#[cfg(desktop)]
+pub fn open<R: tauri::Runtime>(app: &tauri::AppHandle<R>, file: Option<String>, near: Option<&tauri::WebviewWindow<R>>) -> Result<(), String> {
+    use tauri::Manager;
+    let launches = app.state::<Launches>();
+    let label = launches.add(file).ok_or("okno nejde otevřít")?;
+    // The first window's settings from tauri.conf.json (size, minimum, title, no drag and drop), a new label.
+    let mut config = app.config().app.windows.iter().find(|w| w.label == MAIN).cloned().ok_or("chybí nastavení okna")?;
+    config.label = label.clone();
+    let built = tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|b| b.build());
+    let win = match built {
+        Ok(w) => w,
+        Err(e) => {
+            launches.drop_label(&label);
+            return Err(e.to_string());
+        }
+    };
+    if let Some(near) = near {
+        cascade(&win, near);
+    }
+    crate::fit_to_work_area(&win);
+    let _ = win.set_focus();
+    Ok(())
+}
+
+/// A step below and right of `near` when that still fits the monitor (otherwise centred, as configured).
+#[cfg(desktop)]
+fn cascade<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>, near: &tauri::WebviewWindow<R>) {
+    let (Ok(pos), Ok(size), Ok(Some(monitor)), Ok(scale)) = (near.outer_position(), win.outer_size(), near.current_monitor(), near.scale_factor()) else {
+        return;
+    };
+    let step = (32.0 * scale) as i32;
+    let area = monitor.work_area();
+    let (x, y) = (pos.x + step, pos.y + step);
+    let fits = x + size.width as i32 <= area.position.x + area.size.width as i32 && y + size.height as i32 <= area.position.y + area.size.height as i32;
+    if fits {
+        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
+/// The window to place a new one next to: the focused one, else any.
+#[cfg(desktop)]
+pub fn current<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<tauri::WebviewWindow<R>> {
+    use tauri::Manager;
+    let all = app.webview_windows();
+    all.values().find(|w| w.is_focused().unwrap_or(false)).or_else(|| all.values().next()).cloned()
+}
+
+/// A second start of the app: a new window (with its file) – or, when that fails, the running one shown.
+#[cfg(desktop)]
+pub fn second_start<R: tauri::Runtime>(app: &tauri::AppHandle<R>, args: Vec<String>, cwd: String) {
+    let file = launch_file(&args, Path::new(&cwd));
+    let near = current(app);
+    if open(app, file, near.as_ref()).is_err() {
+        if let Some(w) = near {
+            let _ = w.unminimize();
+            let _ = w.show();
+            let _ = w.set_focus();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        std::iter::once("aidraft").chain(a.iter().copied()).map(String::from).collect()
+    }
+
+    #[cfg(windows)]
+    const CWD: &str = r"C:\Users\a\Documents";
+    #[cfg(not(windows))]
+    const CWD: &str = "/home/a/Documents";
+
+    fn abs(rel: &str) -> String {
+        Path::new(CWD).join(rel).to_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn the_first_supported_file() {
+        let cwd = Path::new(CWD);
+        assert_eq!(launch_file(&args(&[]), cwd), None);
+        assert_eq!(launch_file(&args(&["film.json"]), cwd), Some(abs("film.json")));
+        assert_eq!(launch_file(&args(&["--flag", "notes.exe", "Film.FOUNTAIN", "b.json"]), cwd), Some(abs("Film.FOUNTAIN")));
+        assert_eq!(launch_file(&args(&["-x.json"]), cwd), None, "an option is never a file");
+        assert_eq!(launch_file(&args(&["bez_pripony", "script.docx"]), cwd), Some(abs("script.docx")));
+        for ext in EXTENSIONS {
+            assert!(launch_file(&args(&[&format!("a.{ext}")]), cwd).is_some(), "{ext}");
+        }
+        assert_eq!(launch_file(&args(&["a.exe", "a.json.lnk"]), cwd), None);
+        // The program itself is skipped even when it looks like a file.
+        assert_eq!(launch_file(&["a.json".to_string()], cwd), None);
+    }
+
+    #[test]
+    fn relative_and_dotted_paths_become_plain() {
+        let cwd = Path::new(CWD);
+        assert_eq!(launch_file(&args(&["./sub/../film.json"]), cwd), Some(abs("film.json")));
+        assert_eq!(launch_file(&args(&["../film.json"]), cwd), Some(Path::new(CWD).parent().unwrap().join("film.json").to_str().unwrap().to_owned()));
+        #[cfg(windows)]
+        {
+            assert_eq!(launch_file(&args(&[r"D:\Scénáře\.\Film.json"]), cwd), Some(r"D:\Scénáře\Film.json".into()));
+            assert_eq!(launch_file(&args(&[r"D:\..\..\Film.json"]), cwd), None, "never above the root");
+        }
+        #[cfg(not(windows))]
+        {
+            assert_eq!(launch_file(&args(&["/srv/./film.json"]), cwd), Some("/srv/film.json".into()));
+            assert_eq!(launch_file(&args(&["/../film.json"]), cwd), None, "never above the root");
+        }
+    }
+
+    #[test]
+    fn a_launch_is_taken_once() {
+        let l = Launches::default();
+        // The first window: what it was started with, once; then (a reload) nothing – and never fresh.
+        l.set_main(Some("C:/a.json".into()));
+        assert_eq!(l.take(MAIN), Launch { file: Some("C:/a.json".into()), fresh: false });
+        assert_eq!(l.take(MAIN), Launch { file: None, fresh: false });
+        // Further windows: their own file, fresh also after a reload.
+        let a = l.add(Some("C:/b.json".into())).unwrap();
+        let b = l.add(None).unwrap();
+        assert_ne!(a, b);
+        assert!(a.starts_with(PREFIX) && b.starts_with(PREFIX));
+        assert_eq!(l.take(&b), Launch { file: None, fresh: true });
+        assert_eq!(l.take(&a), Launch { file: Some("C:/b.json".into()), fresh: true });
+        assert_eq!(l.take(&a), Launch { file: None, fresh: true });
+        // A window that could not be made leaves nothing behind.
+        let c = l.add(Some("C:/c.json".into())).unwrap();
+        l.drop_label(&c);
+        assert_eq!(l.take(&c), Launch { file: None, fresh: true });
+    }
+
+    /// Every window label this module makes is one the capabilities grant (main, w-*).
+    #[test]
+    fn labels_match_the_capabilities() {
+        for name in ["default.json", "desktop.json"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities").join(name);
+            let cap: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            let windows: Vec<&str> = cap["windows"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
+            assert_eq!(windows, [MAIN, "w-*"], "{name}");
+        }
+        assert_eq!(Launches::default().add(None).unwrap(), "w-1");
+    }
+}

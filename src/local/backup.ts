@@ -402,10 +402,12 @@ export class WindowBackups {
 
   /**
    * Startup, once: this window's own backup (a reload), otherwise at most one abandoned backup to
-   * restore (its lock held: `adopt` / `abandon` it). Null = nothing to restore.
+   * restore (its lock held: `adopt` / `abandon` it). Null = nothing to restore. `abandoned: false` – a
+   * further window of the desktop app (D-161): only its own backup after a reload, never another one (those
+   * wait in the Hub); the first call decides.
    */
-  start(): Promise<Taken | null> {
-    this.started ??= this.doStart();
+  start(o: { abandoned?: boolean } = {}): Promise<Taken | null> {
+    this.started ??= this.doStart(o.abandoned !== false);
     return this.started;
   }
 
@@ -441,7 +443,7 @@ export class WindowBackups {
     return at > 0 && this.toldMap()[id] === at;
   }
 
-  private async doStart(): Promise<Taken | null> {
+  private async doStart(abandoned: boolean): Promise<Taken | null> {
     if (!this.supported) return this.single(); // as before: the single key
     // A reload: this tab's own backup. The page before may still hold its lock for a moment; a
     // duplicated tab (the original holds it for good) gives up after the wait and gets a new id.
@@ -505,10 +507,12 @@ export class WindowBackups {
     }
     // The old single key changed lately: its window may still run (#103) – the Hub shows it instead. A backup
     // the user was told about (its changes aren't in its file – #66) waits in the Hub too.
-    const taken = await this.takeFirst(
-      (await this.abandoned()).filter((e) => !e.info.elsewhere && !e.info.recent && !this.isTold(e.info.id, e.info.at)),
-      true,
-    );
+    const taken = abandoned
+      ? await this.takeFirst(
+          (await this.abandoned()).filter((e) => !e.info.elsewhere && !e.info.recent && !this.isTold(e.info.id, e.info.at)),
+          true,
+        )
+      : null;
     void this.cleanup();
     return taken;
   }
