@@ -68,7 +68,7 @@ eq('summary', [sum.total, sum.shootingDays, sum.perDay, sum.byCategory], [
   224000,
   3,
   74666.67,
-  { atl: 150000, cast: 33000, crew: 24000, locations: 10000, equipment: 7000, post: 0 },
+  { atl: 150000, cast: 33000, crew: 24000, wardrobe: 0, locations: 10000, equipment: 7000, post: 0 },
 ]);
 
 // Dynamic: schedule changes -> budget changes
