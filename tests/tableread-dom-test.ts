@@ -610,7 +610,8 @@ eq('and stops it', main.active, false);
   eq('menu: „Čtená zkouška“ with the key', /label: 'Čtená zkouška'[\s\S]{0,400}hint: TABLE_READ_KEY/.test(src), true);
   eq('a project opened: reading stops', /tableRead\.projectChanged\(\);\n  editor\.load\(p\.blocks\);/.test(src), true);
   eq('the refresh puts the highlight back', /tableRead\.repaint\(\)/.test(src), true);
-  eq('the title page dialog changes only its own fields (meta.pid stays)', /if \(key !== \('lang' as string\) && form\.elements\.namedItem\(key\)\) meta\[key\] = stripInvisible/.test(src), true);
+  // The dialog is titlepageview.ts since #344 (D-168): a step of only its fields over a copy of the metadata (titlepage-test checks pid stays).
+  eq('the title page dialog changes only its own fields (meta.pid stays)', /applyMetaStep\(state\.project, s, 'redo'\)/.test(src) && /const meta: Meta = \{ \.\.\.p\.meta \};/.test(readProjectFile('src/titlepage.ts')), true);
   eq('the voices of the script\'s language (#303)', /lang: \(\) => scriptLang\(state\.project\),/.test(src), true);
   eq('the player in the status bar; the project\'s place known', /location: \(\) => locKeyOf\(store\.loc\),\n\}, undefined, \$\('#statusbar'\)\);/.test(src), true);
   eq('a project moved to the Drive trash: its voices on the device forgotten', /await trashDriveProject\([^;]*;\n[^\n]*\n    forgetVoicesAt\(locKeyOf\(\{ kind: 'drive', fileId: f\.id/.test(src), true);

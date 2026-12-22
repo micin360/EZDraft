@@ -1,5 +1,5 @@
 {
- "level": 17,
+ "level": 18,
  "shape": {
   "Project": [
    "alts",
@@ -33,9 +33,19 @@
   "Project.meta": [
    "author",
    "contact",
+   "contactR",
    "credit",
    "draftDate",
+   "ftrC",
+   "ftrL",
+   "ftrR",
+   "hdrC",
+   "hdrL",
+   "hdrR",
+   "hfFirst",
+   "intro",
    "source",
+   "subtitle",
    "title"
   ],
   "Project.plotLines": [
