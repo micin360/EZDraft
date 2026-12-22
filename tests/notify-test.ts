@@ -5,7 +5,7 @@
 // device's only without errors, offline = waits.
 import './offline-setup';
 import { newMessage, sendMessage } from '../src/chat';
-import { NotifyStore, PENDING_KEY, PUSH_DELAY_MS, STATE_KEY, type Clock, type NotifyBackend } from '../src/cloud/notifysync';
+import { NotifyStore, OPENED_KEY, PENDING_KEY, PUSH_DELAY_MS, STATE_KEY, type Clock, type NotifyBackend } from '../src/cloud/notifysync';
 import {
   badgeCount,
   baseline,
@@ -113,7 +113,7 @@ eq('without a name of mine: no mentions or replies told apart', notificationsOf(
 
 // ---- the store and the account's document
 void (async () => {
-  localStorage.clear();
+  for (const k of [STATE_KEY, OPENED_KEY, PENDING_KEY]) localStorage.removeItem(k);
   let now = 1_000_000;
   const timers: { at: number; fn: () => void }[] = [];
   const clock: Clock = {
