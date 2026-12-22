@@ -283,8 +283,10 @@ export async function updatePeople(pid: string, change: (now: Person[]) => Perso
   return F.runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new SharedGoneError();
-    const next = change(readPeople(snap.data() ?? {}));
-    tx.update(ref, { ...peopleFields(next), updatedAt: F.serverTimestamp() });
+    const now = readPeople(snap.data() ?? {});
+    const next = change(now);
+    // Nothing changed (e.g. someone else did the same meanwhile): nothing written.
+    if (JSON.stringify(peopleFields(next)) !== JSON.stringify(peopleFields(now))) tx.update(ref, { ...peopleFields(next), updatedAt: F.serverTimestamp() });
     return next;
   });
 }

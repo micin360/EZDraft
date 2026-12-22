@@ -16,64 +16,64 @@ const eq = (name: string, a: unknown, b: unknown) => {
 };
 
 // ---- e-mails
-eq('normEmail: trimmed, lower case, invisible characters out', normEmail('  Jana.Nova\u200B@Example.CZ '), 'jana.nova@example.cz');
-eq('isEmail: plausible ones', ['a@b.cz', 'jan.novak+x@sub.example.com'].map(isEmail), [true, true]);
-eq('isEmail: not addresses', ['', 'a@b', 'a b@c.cz', '@b.cz', 'a@@b.cz', 'a@.cz', 'a@b..cz'].map(isEmail), [false, false, false, false, false, false, false]);
+eq('normEmail: trimmed, lower case, invisible characters out', normEmail('  Jana.Nova\u200B@Example.COM '), 'jana.nova@example.com');
+eq('isEmail: plausible ones', ['a@b.test', 'jan.novak+x@sub.example.com'].map(isEmail), [true, true]);
+eq('isEmail: not addresses', ['', 'a@b', 'a b@c.test', '@b.test', 'a@@b.test', 'a@.test', 'a@b..test'].map(isEmail), [false, false, false, false, false, false, false]);
 
 // ---- the stored form
-const doc = { owner: 'o', people: ['a@x.cz', 'e@x.cz', 'v@x.cz', 'junk@x.cz', 'a@x.cz', 7], roles: { 'a@x.cz': 'admin', 'e@x.cz': 'editor', 'v@x.cz': 'viewer', 'junk@x.cz': 'owner' } };
+const doc = { owner: 'o', people: ['a@example.com', 'e@example.com', 'v@example.com', 'junk@example.com', 'a@example.com', 7], roles: { 'a@example.com': 'admin', 'e@example.com': 'editor', 'v@example.com': 'viewer', 'junk@example.com': 'owner' } };
 const people = readPeople(doc);
 eq('readPeople: known roles only, no duplicates, stored order', people, [
-  { email: 'a@x.cz', role: 'admin' },
-  { email: 'e@x.cz', role: 'editor' },
-  { email: 'v@x.cz', role: 'viewer' },
+  { email: 'a@example.com', role: 'admin' },
+  { email: 'e@example.com', role: 'editor' },
+  { email: 'v@example.com', role: 'viewer' },
 ]);
 eq('readPeople: a document without people', readPeople({}), []);
-eq('readPeople: malformed fields', readPeople({ people: 'a@x.cz', roles: null }), []);
-eq('peopleFields: people and roles agree', peopleFields(people), { people: ['a@x.cz', 'e@x.cz', 'v@x.cz'], roles: { 'a@x.cz': 'admin', 'e@x.cz': 'editor', 'v@x.cz': 'viewer' } });
+eq('readPeople: malformed fields', readPeople({ people: 'a@example.com', roles: null }), []);
+eq('peopleFields: people and roles agree', peopleFields(people), { people: ['a@example.com', 'e@example.com', 'v@example.com'], roles: { 'a@example.com': 'admin', 'e@example.com': 'editor', 'v@example.com': 'viewer' } });
 eq('peopleFields → readPeople round trip', readPeople(peopleFields(people)), people);
 
 // ---- whose role (verified e-mail only)
-eq('verifiedEmail: only a verified one', [verifiedEmail({ email: 'A@x.cz', verified: true }), verifiedEmail({ email: 'a@x.cz', verified: false }), verifiedEmail(null)], ['a@x.cz', '', '']);
-eq('memberRole: listed + verified', memberRole(doc, { email: 'E@X.cz', verified: true }), 'editor');
-eq('memberRole: listed but not verified = none', memberRole(doc, { email: 'e@x.cz', verified: false }), null);
-eq('memberRole: not listed', memberRole(doc, { email: 'z@x.cz', verified: true }), null);
+eq('verifiedEmail: only a verified one', [verifiedEmail({ email: 'A@example.com', verified: true }), verifiedEmail({ email: 'a@example.com', verified: false }), verifiedEmail(null)], ['a@example.com', '', '']);
+eq('memberRole: listed + verified', memberRole(doc, { email: 'E@Example.com', verified: true }), 'editor');
+eq('memberRole: listed but not verified = none', memberRole(doc, { email: 'e@example.com', verified: false }), null);
+eq('memberRole: not listed', memberRole(doc, { email: 'z@example.com', verified: true }), null);
 eq('canManage: owner, Správce; not editor nor unverified Správce', [
   canManage(doc, { uid: 'o' }),
-  canManage(doc, { uid: 'u', email: 'a@x.cz', verified: true }),
-  canManage(doc, { uid: 'u', email: 'e@x.cz', verified: true }),
-  canManage(doc, { uid: 'u', email: 'a@x.cz', verified: false }),
+  canManage(doc, { uid: 'u', email: 'a@example.com', verified: true }),
+  canManage(doc, { uid: 'u', email: 'e@example.com', verified: true }),
+  canManage(doc, { uid: 'u', email: 'a@example.com', verified: false }),
 ], [true, true, false, false]);
 
 // ---- adding, changing, removing
-eq('addError: empty, not an e-mail, own, twice', [addError(people, '', ['me@x.cz']), addError(people, 'nope', []), addError(people, 'me@x.cz', ['ME@x.cz']), addError(people, 'e@x.cz', [])], [
+eq('addError: empty, not an e-mail, own, twice', [addError(people, '', ['me@example.com']), addError(people, 'nope', []), addError(people, 'me@example.com', ['ME@example.com']), addError(people, 'e@example.com', [])], [
   'Napište e-mail.',
   'Tohle nevypadá jako e-mailová adresa.',
   'Svůj vlastní e-mail přidávat nemusíte – projekt už máte.',
   'Tento člověk už v seznamu je – roli změníte v seznamu.',
 ]);
-const full: Person[] = Array.from({ length: MAX_PEOPLE }, (_, i) => ({ email: `p${i}@x.cz`, role: 'viewer' }));
-eq('addError: at most 50', addError(full, 'new@x.cz', []), 'Projekt jde sdílet nejvýš s 50 lidmi.');
-eq('addError: a new one may be added', addError(people, 'new@x.cz', ['me@x.cz']), null);
-eq('withPerson: added at the end (normalized)', withPerson(people, ' New@X.cz', 'viewer').map((p) => p.email), ['a@x.cz', 'e@x.cz', 'v@x.cz', 'new@x.cz']);
-eq('withPerson: an existing one changes role in place', withPerson(people, 'v@x.cz', 'admin')[2], { email: 'v@x.cz', role: 'admin' });
-eq('withoutPerson', withoutPerson(people, 'E@x.cz').map((p) => p.email), ['a@x.cz', 'v@x.cz']);
-const removed = withoutPerson(people, 'e@x.cz');
+const full: Person[] = Array.from({ length: MAX_PEOPLE }, (_, i) => ({ email: `p${i}@example.com`, role: 'viewer' }));
+eq('addError: at most 50', addError(full, 'new@example.com', []), 'Projekt jde sdílet nejvýš s 50 lidmi.');
+eq('addError: a new one may be added', addError(people, 'new@example.com', ['me@example.com']), null);
+eq('withPerson: added at the end (normalized)', withPerson(people, ' New@Example.com', 'viewer').map((p) => p.email), ['a@example.com', 'e@example.com', 'v@example.com', 'new@example.com']);
+eq('withPerson: an existing one changes role in place', withPerson(people, 'v@example.com', 'admin')[2], { email: 'v@example.com', role: 'admin' });
+eq('withoutPerson', withoutPerson(people, 'E@example.com').map((p) => p.email), ['a@example.com', 'v@example.com']);
+const removed = withoutPerson(people, 'e@example.com');
 eq('restorePerson: back at its place with its role', restorePerson(removed, people[1], 1), people);
-eq('restorePerson: added again meanwhile = unchanged', restorePerson(people, { email: 'e@x.cz', role: 'viewer' }, 0), people);
-eq('restorePerson: a place past the end = at the end', restorePerson(removed, people[1], 99).map((p) => p.email), ['a@x.cz', 'v@x.cz', 'e@x.cz']);
+eq('restorePerson: added again meanwhile = unchanged', restorePerson(people, { email: 'e@example.com', role: 'viewer' }, 0), people);
+eq('restorePerson: a place past the end = at the end', restorePerson(removed, people[1], 99).map((p) => p.email), ['a@example.com', 'v@example.com', 'e@example.com']);
 
 // ---- people of another project
 {
   const from: Person[] = [
-    { email: 'e@x.cz', role: 'viewer' }, // already there (keeps its role here)
-    { email: 'me@x.cz', role: 'editor' }, // the account itself
-    { email: 'n1@x.cz', role: 'admin' },
-    { email: 'n2@x.cz', role: 'viewer' },
+    { email: 'e@example.com', role: 'viewer' }, // already there (keeps its role here)
+    { email: 'me@example.com', role: 'editor' }, // the account itself
+    { email: 'n1@example.com', role: 'admin' },
+    { email: 'n2@example.com', role: 'viewer' },
   ];
-  const m = mergePeople(people, from, ['ME@x.cz']);
+  const m = mergePeople(people, from, ['ME@example.com']);
   eq('mergePeople: new ones with their roles, existing kept, never self', [m.list.map((p) => `${p.email}:${p.role}`), m.added, m.over], [
-    ['a@x.cz:admin', 'e@x.cz:editor', 'v@x.cz:viewer', 'n1@x.cz:admin', 'n2@x.cz:viewer'],
+    ['a@example.com:admin', 'e@example.com:editor', 'v@example.com:viewer', 'n1@example.com:admin', 'n2@example.com:viewer'],
     2,
     0,
   ]);

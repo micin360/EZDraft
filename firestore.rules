@@ -73,8 +73,8 @@ service cloud.firestore {
         && validPeople(request.resource.data);
 
       allow update: if signedIn() && validPeople(request.resource.data) && (
-        // owner: anything (title, link permission, people, …)
-        resource.data.owner == request.auth.uid
+        // owner: anything (title, link permission, people, …) – but the owner stays the owner (D-183)
+        (resource.data.owner == request.auth.uid && request.resource.data.owner == resource.data.owner)
         // a Správce (D-183): the people and the link only – never the owner, never deleting
         || (memberRole(resource.data) == 'admin'
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['people', 'roles', 'link', 'updatedAt'])

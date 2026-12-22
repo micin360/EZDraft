@@ -94,7 +94,9 @@ Cloud je volitelný. Bez konfigurace AIDraft běží offline. Nastavení (jednor
    **Email/Password**: zapněte jen první přepínač („Email/Password“), druhý („Email link (passwordless sign-in)“)
    nechte vypnutý. Volitelně v **Authentication → Templates** nastavte jazyk šablon e-mailů na češtinu (ověření
    e-mailu a obnova hesla; aplikace jazyk posílá sama). Tarif Spark pošle denně nejvýš 1 000 ověřovacích a
-   150 e-mailů pro obnovu hesla.
+   150 e-mailů pro obnovu hesla. V **Authentication → Settings** nechte **User account linking** na „Link
+   accounts that use the same email“ (výchozí; „Připojit Google Disk“ na tom stojí) a zapněte **Email
+   enumeration protection** (přihlášení a obnova hesla pak neprozradí, zda e-mail má účet).
 3. **Firestore Database → Create database** (produkční režim), pak v záložce **Rules** vložte obsah
    souboru [`firestore.rules`](firestore.rules) a publikujte. **Po každé změně `firestore.rules` v repozitáři
    je publikujte znovu** (naposledy D-183: sdílení s lidmi podle ověřeného e-mailu a role; bez nových pravidel

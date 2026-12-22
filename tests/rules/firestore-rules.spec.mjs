@@ -78,48 +78,57 @@ await check('viewer link: no update', setDoc(doc(ed, 'projects/p2/updates/u9'), 
 // People by e-mail (D-183): access only with a verified e-mail that is listed; a Správce manages people
 // and the link only; `people` and `roles` always agree.
 await env.withSecurityRulesDisabled(async (c) => {
-  const people = { people: ['adm@x.cz', 'edi@x.cz', 'rea@x.cz'], roles: { 'adm@x.cz': 'admin', 'edi@x.cz': 'editor', 'rea@x.cz': 'viewer' } };
+  const people = { people: ['adm@example.com', 'edi@example.com', 'rea@example.com'], roles: { 'adm@example.com': 'admin', 'edi@example.com': 'editor', 'rea@example.com': 'viewer' } };
   await setDoc(doc(c.firestore(), 'projects/q1'), { owner: 'owner', link: 'off', visitors: [], stateVersion: 'v1', title: 'Q', ...people });
   await setDoc(doc(c.firestore(), 'projects/q1/state/v1_0'), { v: 'v1', i: 0, n: 1, data: b(1) });
 });
 const as = (uid, email, verified = true) => env.authenticatedContext(uid, { email, email_verified: verified }).firestore();
-const adm = as('adm', 'adm@x.cz');
-const edi = as('edi', 'EDI@x.cz'); // the token's case does not matter
-const rea = as('rea', 'rea@x.cz');
-const fake = as('fake', 'edi@x.cz', false); // registered someone else's address, never verified
-const stranger = as('str', 'str@x.cz');
+const adm = as('adm', 'adm@example.com');
+const edi = as('edi', 'EDI@example.com'); // the token's case does not matter
+const rea = as('rea', 'rea@example.com');
+const fake = as('fake', 'edi@example.com', false); // registered someone else's address, never verified
+const stranger = as('str', 'str@example.com');
 
 await check('people: an editor reads the project', getDoc(doc(edi, 'projects/q1')), true);
 await check('people: a viewer reads the snapshot', getDoc(doc(rea, 'projects/q1/state/v1_0')), true);
 await check('people: unverified e-mail reads nothing', getDoc(doc(fake, 'projects/q1')), false);
 await check('people: unverified e-mail no snapshot', getDoc(doc(fake, 'projects/q1/state/v1_0')), false);
 await check('people: a stranger reads nothing', getDoc(doc(stranger, 'projects/q1')), false);
-await check('people: listed by e-mail (Sdíleno se mnou)', getDocs(query(collection(rea, 'projects'), where('people', 'array-contains', 'rea@x.cz'))), true);
-await check('people: unverified may not list by e-mail', getDocs(query(collection(fake, 'projects'), where('people', 'array-contains', 'edi@x.cz'))), false);
+await check('people: listed by e-mail (Sdíleno se mnou)', getDocs(query(collection(rea, 'projects'), where('people', 'array-contains', 'rea@example.com'))), true);
+await check('people: unverified may not list by e-mail', getDocs(query(collection(fake, 'projects'), where('people', 'array-contains', 'edi@example.com'))), false);
+await check('people: unverified may not add itself to visitors (link off)', updateDoc(doc(fake, 'projects/q1'), { visitors: ['fake'] }), false);
 await check('people: an editor writes an update', setDoc(doc(edi, 'projects/q1/updates/e1'), { u: b(2), by: 'edi' }), true);
 await check('people: a viewer writes no update', setDoc(doc(rea, 'projects/q1/updates/r1'), { u: b(2), by: 'rea' }), false);
 await check('people: unverified writes no update', setDoc(doc(fake, 'projects/q1/updates/f1'), { u: b(2), by: 'fake' }), false);
 await check('people: an editor keeps the bookkeeping', updateDoc(doc(edi, 'projects/q1'), { updatedAt: serverTimestamp() }), true);
 await check('people: a viewer adds itself to visitors', updateDoc(doc(rea, 'projects/q1'), { visitors: ['rea'] }), true);
-await check('people: an editor may not change people', updateDoc(doc(edi, 'projects/q1'), { people: ['adm@x.cz', 'edi@x.cz', 'rea@x.cz', 'x@x.cz'], roles: { 'adm@x.cz': 'admin', 'edi@x.cz': 'admin', 'rea@x.cz': 'viewer', 'x@x.cz': 'admin' } }), false);
+await check('people: an editor may not change people', updateDoc(doc(edi, 'projects/q1'), { people: ['adm@example.com', 'edi@example.com', 'rea@example.com', 'x@example.com'], roles: { 'adm@example.com': 'admin', 'edi@example.com': 'admin', 'rea@example.com': 'viewer', 'x@example.com': 'admin' } }), false);
 await check('people: an editor may not switch the link', updateDoc(doc(edi, 'projects/q1'), { link: 'edit' }), false);
 await check(
   'people: a Správce adds a person',
-  updateDoc(doc(adm, 'projects/q1'), { people: ['adm@x.cz', 'edi@x.cz', 'rea@x.cz', 'new@x.cz'], roles: { 'adm@x.cz': 'admin', 'edi@x.cz': 'editor', 'rea@x.cz': 'viewer', 'new@x.cz': 'viewer' }, updatedAt: serverTimestamp() }),
+  updateDoc(doc(adm, 'projects/q1'), { people: ['adm@example.com', 'edi@example.com', 'rea@example.com', 'new@example.com'], roles: { 'adm@example.com': 'admin', 'edi@example.com': 'editor', 'rea@example.com': 'viewer', 'new@example.com': 'viewer' }, updatedAt: serverTimestamp() }),
   true,
 );
 await check('people: a Správce switches the link', updateDoc(doc(adm, 'projects/q1'), { link: 'view' }), true);
 await check('people: a Správce may not change the owner', updateDoc(doc(adm, 'projects/q1'), { owner: 'adm' }), false);
-await check('people: a Správce may not rename', updateDoc(doc(adm, 'projects/q1'), { title: 'X' }), false);
+await check('people: a Správce renames like an editor (D-120, plan #347)', updateDoc(doc(adm, 'projects/q1'), { title: 'X' }), true);
+await check('people: a Správce may not change visitors', updateDoc(doc(adm, 'projects/q1'), { visitors: ['adm', 'x'] }), false);
+await check('people: a Správce may not set an unknown link', updateDoc(doc(adm, 'projects/q1'), { link: 'public' }), false);
+await check('people: a Správce may not empty the version', updateDoc(doc(adm, 'projects/q1'), { stateVersion: '' }), false);
+await check('people: a viewer writes no version', updateDoc(doc(rea, 'projects/q1'), { stateVersion: 'v9' }), false);
+await check('people: a viewer writes no snapshot', setDoc(doc(rea, 'projects/q1/state/v9_0'), { v: 'v9', i: 0, n: 1, data: b(1) }), false);
+await check('people: a verified account may not list by someone else’s e-mail', getDocs(query(collection(rea, 'projects'), where('people', 'array-contains', 'edi@example.com'))), false);
+await check('people: no access by an e-mail in other letter case', getDocs(query(collection(rea, 'projects'), where('people', 'array-contains', 'REA@example.com'))), false);
+await check('people: the owner may not give the project away', updateDoc(doc(own, 'projects/q1'), { owner: 'adm' }), false);
 await check('people: a Správce may not delete', deleteDoc(doc(adm, 'projects/q1')), false);
-await check('people: people and roles must agree', updateDoc(doc(adm, 'projects/q1'), { people: ['adm@x.cz'] }), false);
-await check('people: no unknown role', updateDoc(doc(adm, 'projects/q1'), { people: ['adm@x.cz'], roles: { 'adm@x.cz': 'owner' } }), false);
-await check('people: no duplicates', updateDoc(doc(adm, 'projects/q1'), { people: ['adm@x.cz', 'adm@x.cz'], roles: { 'adm@x.cz': 'admin' } }), false);
-const many = Array.from({ length: 51 }, (_, i) => `p${i}@x.cz`);
+await check('people: people and roles must agree', updateDoc(doc(adm, 'projects/q1'), { people: ['adm@example.com'] }), false);
+await check('people: no unknown role', updateDoc(doc(adm, 'projects/q1'), { people: ['adm@example.com'], roles: { 'adm@example.com': 'owner' } }), false);
+await check('people: no duplicates', updateDoc(doc(adm, 'projects/q1'), { people: ['adm@example.com', 'adm@example.com'], roles: { 'adm@example.com': 'admin' } }), false);
+const many = Array.from({ length: 51 }, (_, i) => `p${i}@example.com`);
 await check('people: at most 50', updateDoc(doc(own, 'projects/q1'), { people: many, roles: Object.fromEntries(many.map((e) => [e, 'viewer'])) }), false);
-await check('people: the owner sets them', updateDoc(doc(own, 'projects/q1'), { people: ['edi@x.cz'], roles: { 'edi@x.cz': 'editor' }, link: 'off' }), true);
+await check('people: the owner sets them', updateDoc(doc(own, 'projects/q1'), { people: ['edi@example.com'], roles: { 'edi@example.com': 'editor' }, link: 'off' }), true);
 await check('people: removed = no access', getDoc(doc(rea, 'projects/q1/state/v1_0')), false);
-await check('people: created with a malformed list is refused', setDoc(doc(own, 'projects/q2'), { owner: 'owner', link: 'off', visitors: [], stateVersion: '', title: 'N', people: ['a@x.cz'] }), false);
+await check('people: created with a malformed list is refused', setDoc(doc(own, 'projects/q2'), { owner: 'owner', link: 'off', visitors: [], stateVersion: '', title: 'N', people: ['a@example.com'] }), false);
 
 await env.cleanup();
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

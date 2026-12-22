@@ -286,13 +286,20 @@ export async function connectGoogle(): Promise<CloudUser> {
   const me = fb.auth.currentUser;
   if (!me) throw new Error('Nejdřív se přihlaste.');
   let cred: import('firebase/auth').UserCredential;
+  // The wait for the browser may be long: signed out or another account meanwhile (another window) = stop,
+  // never tokens saved for an account that is no longer the signed-in one.
+  const stillMe = () => {
+    if (fb.auth.currentUser?.uid !== me.uid) throw new Error('Mezitím se změnil přihlášený účet. Zkuste to znovu.');
+  };
   try {
     if (isTauri()) {
       const t = await desktopGoogleTokens();
+      stillMe();
       const google = fb.A.GoogleAuthProvider.credential(t.idToken);
       // Already linked (Drive access given again): a sign-in with the same Google account keeps the uid.
       cred = me.providerData.some((p) => p.providerId === 'google.com') ? await fb.A.reauthenticateWithCredential(me, google) : await fb.A.linkWithCredential(me, google);
       if (cred.user.uid !== me.uid) throw new Error('Google účet patří jinému účtu.');
+      stillMe();
       const prev = loadTokens();
       saveTokens({ access: t.access, exp: Date.now() + t.expiresIn * 1000, refresh: t.refresh ?? (prev?.uid === me.uid ? prev.refresh : undefined), uid: me.uid });
     } else {
@@ -301,6 +308,7 @@ export async function connectGoogle(): Promise<CloudUser> {
       provider.setCustomParameters({ prompt: 'select_account' });
       cred = me.providerData.some((p) => p.providerId === 'google.com') ? await fb.A.reauthenticateWithPopup(me, provider) : await fb.A.linkWithPopup(me, provider);
       const access = fb.A.GoogleAuthProvider.credentialFromResult(cred)?.accessToken;
+      stillMe();
       if (access) saveTokens({ access, exp: Date.now() + 3500 * 1000, uid: me.uid });
     }
   } catch (e) {

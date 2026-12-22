@@ -14,7 +14,7 @@ const eq = (name: string, a: unknown, b: unknown) => {
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
 
-const user = (over: Partial<CloudUser> = {}): CloudUser => ({ uid: 'u1', name: 'Jana', email: 'jana@x.cz', photo: null, verified: false, password: true, google: false, ...over });
+const user = (over: Partial<CloudUser> = {}): CloudUser => ({ uid: 'u1', name: 'Jana', email: 'jana@example.com', photo: null, verified: false, password: true, google: false, ...over });
 
 // The host: one dialog with a form, as CloudController.open makes it.
 const dlg = document.createElement('dialog');
@@ -83,13 +83,13 @@ type('email', 'nope');
 type('password', 'x');
 await submit();
 eq('sign in: not an e-mail – said, nothing sent', [error(), log.length], ['Napište platnou e-mailovou adresu.', 0]);
-type('email', ' Jana@X.cz ');
+type('email', ' Jana@Example.com ');
 type('password', 'spatne');
 await submit();
-eq('sign in: wrong password – one text for both, dialog stays', [error(), log.at(-1), dlg.open], ['Nesprávný e-mail nebo heslo.', 'signin jana@x.cz spatne', true]);
+eq('sign in: wrong password – one text for both, dialog stays', [error(), log.at(-1), dlg.open], ['Nesprávný e-mail nebo heslo.', 'signin jana@example.com spatne', true]);
 type('password', 'spravne-heslo');
 await submit();
-eq('sign in: the account is taken, dialog closed', [(signed as CloudUser | null)?.email, dlg.open], ['jana@x.cz', false]);
+eq('sign in: the account is taken, dialog closed', [(signed as CloudUser | null)?.email, dlg.open], ['jana@example.com', false]);
 {
   signInDialog(host, calls);
   const show = q<HTMLInputElement>('.acc-show input');
@@ -102,9 +102,9 @@ eq('sign in: the account is taken, dialog closed', [(signed as CloudUser | null)
 
 // ---- create an account
 signInDialog(host, calls);
-type('email', 'novy@x.cz');
+type('email', 'novy@example.com');
 await clickText('Nemáte účet? Vytvořit účet');
-eq('switch to create: the e-mail kept, new-password field, meter', [title(), input('email').value, input('password').autocomplete, !!dlg.querySelector('.pw-meter')], ['Vytvořit účet', 'novy@x.cz', 'new-password', true]);
+eq('switch to create: the e-mail kept, new-password field, meter', [title(), input('email').value, input('password').autocomplete, !!dlg.querySelector('.pw-meter')], ['Vytvořit účet', 'novy@example.com', 'new-password', true]);
 type('password', 'kratke');
 await settle(200);
 eq('meter: very weak with advice', [q('.pw-meter').dataset.score, q('.pw-text').textContent], ['0', 'Síla hesla: velmi slabé. Heslo musí mít aspoň 8 znaků.']);
@@ -115,7 +115,7 @@ type('name', 'Nový Kolega');
 await settle(200);
 eq('meter: a weak password says so before confirming', q('.pw-text').textContent, 'Síla hesla: průměrné. Přidejte slova.');
 await submit();
-eq('create: a weak password may be used (owner 2026-12-22), then verify the e-mail', [log.at(-1), title(), dlg.textContent?.includes('novy@x.cz')], ['signup novy@x.cz slabeheslo Nový Kolega', 'Ověřte svůj e-mail', true]);
+eq('create: a weak password may be used (owner 2026-12-22), then verify the e-mail', [log.at(-1), title(), dlg.textContent?.includes('novy@example.com')], ['signup novy@example.com slabeheslo Nový Kolega', 'Ověřte svůj e-mail', true]);
 
 // ---- verify the e-mail
 await clickText('Už jsem ověřil');
@@ -127,14 +127,16 @@ await clickText('Už jsem ověřil');
 eq('verified: the account read again and taken, dialog closed', [(signed as CloudUser | null)?.verified, dlg.open], [true, false]);
 verifyDialog(host, calls, user(), false);
 eq('verification e-mail not sent: said', dlg.textContent?.includes('se nepodařilo poslat'), true);
+verifyDialog(host, calls, user(), null);
+eq('opened later from the menu: nothing said to have been sent or failed', [dlg.textContent?.includes('se nepodařilo poslat'), dlg.textContent?.includes('jsme poslali'), dlg.textContent?.includes('Poslat znovu')], [false, false, true]);
 host.close();
 
 // ---- forgotten password
-signInDialog(host, calls, 'signin', 'jana@x.cz');
+signInDialog(host, calls, 'signin', 'jana@example.com');
 await clickText('Zapomenuté heslo?');
-eq('reset: e-mail kept, no password field', [title(), input('email').value, !!input('password')], ['Zapomenuté heslo', 'jana@x.cz', false]);
+eq('reset: e-mail kept, no password field', [title(), input('email').value, !!input('password')], ['Zapomenuté heslo', 'jana@example.com', false]);
 await submit();
-eq('reset: sent, and the text never says whether the account exists', [log.at(-1), title(), dlg.textContent?.includes('Pokud k adrese jana@x.cz existuje účet')], ['reset jana@x.cz', 'Odkaz je na cestě', true]);
+eq('reset: sent, and the text never says whether the account exists', [log.at(-1), title(), dlg.textContent?.includes('Pokud k adrese jana@example.com existuje účet')], ['reset jana@example.com', 'Odkaz je na cestě', true]);
 host.close();
 
 // ---- change the password
@@ -154,12 +156,12 @@ host.close();
 
 // ---- „Lidé“ in the sharing dialog
 {
-  let server: Person[] = [{ email: 'a@x.cz', role: 'admin' }, { email: 'e@x.cz', role: 'editor' }];
+  let server: Person[] = [{ email: 'a@example.com', role: 'admin' }, { email: 'e@example.com', role: 'editor' }];
   let failNext = false;
   const box = peopleSection({
     people: server,
     manage: true,
-    ownEmails: ['me@x.cz'],
+    ownEmails: ['me@example.com'],
     calls: {
       update: async (change) => {
         if (failNext) {
@@ -170,7 +172,7 @@ host.close();
         return server;
       },
       otherProjects: async () => [
-        { id: 'p2', title: 'Jiný', people: [{ email: 'e@x.cz', role: 'viewer' }, { email: 'n@x.cz', role: 'viewer' }] },
+        { id: 'p2', title: 'Jiný', people: [{ email: 'e@example.com', role: 'viewer' }, { email: 'n@example.com', role: 'viewer' }] },
         { id: 'p3', title: 'Prázdný', people: [] },
       ],
     },
@@ -184,30 +186,30 @@ host.close();
     box.querySelector<HTMLButtonElement>('.people-add button')!.click();
     await settle(20);
   };
-  eq('people: the list with roles, heading counts', [box.querySelector('h3')!.textContent, emails()], ['Lidé (2)', ['a@x.cz', 'e@x.cz']]);
+  eq('people: the list with roles, heading counts', [box.querySelector('h3')!.textContent, emails()], ['Lidé (2)', ['a@example.com', 'e@example.com']]);
   eq('people: the new person is an Editor by default', box.querySelector<HTMLSelectElement>('.people-add select')!.value, 'editor');
-  await add('ME@x.cz');
+  await add('ME@example.com');
   eq('people: own e-mail refused', [say(), server.length], ['Svůj vlastní e-mail přidávat nemusíte – projekt už máte.', 2]);
-  await add(' Nova@X.cz ', 'viewer');
-  eq('people: added (normalized) with the chosen role', server.at(-1), { email: 'nova@x.cz', role: 'viewer' });
+  await add(' Nova@Example.com ', 'viewer');
+  eq('people: added (normalized) with the chosen role', server.at(-1), { email: 'nova@example.com', role: 'viewer' });
   eq('people: field emptied', box.querySelector<HTMLInputElement>('.people-input')!.value, '');
   const sel = box.querySelectorAll<HTMLSelectElement>('.people-row select')[1];
   sel.value = 'admin';
   sel.dispatchEvent(new Event('change'));
   await settle(20);
-  eq('people: role changed', server[1], { email: 'e@x.cz', role: 'admin' });
+  eq('people: role changed', server[1], { email: 'e@example.com', role: 'admin' });
   box.querySelectorAll<HTMLButtonElement>('.people-row button')[1].click();
   await settle(20);
-  eq('people: removed, „Vrátit“ offered', [emails(), (box.querySelector('.people-undo') as HTMLElement).hidden, box.querySelector('.people-undo')!.textContent], [['a@x.cz', 'nova@x.cz'], false, 'Odebráno: e@x.cz Vrátit']);
+  eq('people: removed, „Vrátit“ offered', [emails(), (box.querySelector('.people-undo') as HTMLElement).hidden, box.querySelector('.people-undo')!.textContent], [['a@example.com', 'nova@example.com'], false, 'Odebráno: e@example.com Vrátit']);
   box.querySelector<HTMLButtonElement>('.people-undo button')!.click();
   await settle(20);
   eq('people: „Vrátit“ puts them back at their place with their role', server, [
-    { email: 'a@x.cz', role: 'admin' },
-    { email: 'e@x.cz', role: 'admin' },
-    { email: 'nova@x.cz', role: 'viewer' },
+    { email: 'a@example.com', role: 'admin' },
+    { email: 'e@example.com', role: 'admin' },
+    { email: 'nova@example.com', role: 'viewer' },
   ]);
   failNext = true;
-  await add('x@x.cz');
+  await add('x@example.com');
   eq('people: a failed write is said, nothing changes', [say().startsWith('Seznam lidí se nepodařilo uložit'), server.length], [true, 3]);
   [...box.querySelectorAll('button')].find((b) => b.textContent === 'Přidat lidi z jiného projektu…')!.click();
   await settle(20);
@@ -215,11 +217,44 @@ host.close();
   eq('people: other projects with people only', opts, ['Jiný (2)']);
   box.querySelector<HTMLButtonElement>('.people-from button')!.click();
   await settle(20);
-  eq('people: from another project only the missing ones come', [server.map((p) => p.email), say()], [['a@x.cz', 'e@x.cz', 'nova@x.cz', 'x@x.cz', 'n@x.cz'].filter((e) => e !== 'x@x.cz'), 'Přidáno 1 člověk.']);
+  eq('people: from another project only the missing ones come', [server.map((p) => p.email), say()], [['a@example.com', 'e@example.com', 'nova@example.com', 'x@example.com', 'n@example.com'].filter((e) => e !== 'x@example.com'), 'Přidáno 1 člověk.']);
+  box.remove();
+}
+// Another Správce changes the list between this one's look and its write (G4 #347): the change is made to
+// the server's list – nobody removed comes back, a full list or a person added meanwhile is said.
+{
+  let server: Person[] = [{ email: 'me@example.com', role: 'admin' }, { email: 'b@example.com', role: 'editor' }, { email: 'c@example.com', role: 'viewer' }];
+  const box = peopleSection({
+    people: server,
+    manage: true,
+    ownEmails: ['me@example.com'],
+    calls: { update: async (change) => (server = change(server)), otherProjects: async () => [] },
+  });
+  document.body.append(box);
+  const say = () => box.querySelector('.acc-error')!.textContent;
+  const row = (email: string) => [...box.querySelectorAll('.people-row')].find((r) => r.querySelector('.people-email')!.textContent === email)!;
+  eq('own row of a Správce: role shown, nothing to change or remove', [!!row('me@example.com').querySelector('select'), !!row('me@example.com').querySelector('button'), row('me@example.com').querySelector('.people-role-text')?.textContent], [false, false, 'Správce (vy)']);
+  server = server.filter((p) => p.email !== 'b@example.com'); // removed by the other Správce
+  const sel = row('b@example.com').querySelector('select')!;
+  sel.value = 'admin';
+  sel.dispatchEvent(new Event('change'));
+  await settle(20);
+  eq('role of someone removed meanwhile: not added back, said', [server.map((p) => p.email), say()], [['me@example.com', 'c@example.com'], 'b@example.com mezitím ze seznamu odebral někdo jiný.']);
+  server = [...server, { email: 'd@example.com', role: 'viewer' }]; // added by the other Správce
+  box.querySelector<HTMLInputElement>('.people-input')!.value = 'd@example.com';
+  box.querySelector<HTMLButtonElement>('.people-add button')!.click();
+  await settle(20);
+  eq('adding someone added meanwhile: said, the field kept', [server.filter((p) => p.email === 'd@example.com').length, say(), box.querySelector<HTMLInputElement>('.people-input')!.value], [1, 'Tento člověk už v seznamu je – roli změníte v seznamu.', 'd@example.com']);
+  row('c@example.com').querySelector('button')!.click();
+  await settle(20);
+  server = [...server, ...Array.from({ length: 50 - server.length }, (_, i) => ({ email: `f${i}@example.com`, role: 'viewer' as const }))]; // filled meanwhile
+  box.querySelector<HTMLButtonElement>('.people-undo button')!.click();
+  await settle(20);
+  eq('„Vrátit“ into a full list: not put back, said', [server.some((p) => p.email === 'c@example.com'), server.length, say()], [false, 50, 'c@example.com se už nevejde – projekt mezitím dosáhl 50 lidí.']);
   box.remove();
 }
 {
-  const box = peopleSection({ people: [{ email: 'a@x.cz', role: 'viewer' }], manage: false, ownEmails: [], calls: { update: async () => [], otherProjects: async () => [] } });
+  const box = peopleSection({ people: [{ email: 'a@example.com', role: 'viewer' }], manage: false, ownEmails: [], calls: { update: async () => [], otherProjects: async () => [] } });
   eq('people: without the right to manage – read only', [!!box.querySelector('input'), !!box.querySelector('select'), box.querySelector('.people-role-text')!.textContent], [false, false, 'Čtenář']);
 }
 

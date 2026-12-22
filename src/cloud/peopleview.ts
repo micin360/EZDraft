@@ -2,9 +2,10 @@
  * „Lidé“ in the sharing dialog (D-183): the people a shared project is shared with by e-mail and their
  * roles. The owner and a Správce add, change and remove them (with „Vrátit“ after a removal) and can bring
  * the people of another project at once; everybody else sees the list. Writes go through `calls.update`
- * (a Firestore transaction, firestore.ts) – tested with fakes in tests/people-dom-test.ts.
+ * (a Firestore transaction, firestore.ts: the change is made to the list as the server has it then, so
+ * another Správce's change in between is kept) – tested with fakes in tests/account-dom-test.ts.
  */
-import { addError, mergePeople, normEmail, PERSON_ROLES, restorePerson, ROLE_HINT, ROLE_LABEL, withoutPerson, withPerson, type Person, type PersonRole } from './people';
+import { addError, MAX_PEOPLE, mergePeople, normEmail, PERSON_ROLES, restorePerson, ROLE_HINT, ROLE_LABEL, withoutPerson, withPerson, withRole, type Person, type PersonRole } from './people';
 
 export interface PeopleCalls {
   /** Changes the list as the server has it now; resolves with the list written. */
@@ -57,6 +58,7 @@ function roleSelect(value: PersonRole, label: string): HTMLSelectElement {
 
 export function peopleSection(opts: PeopleOpts): HTMLElement {
   let list = [...opts.people];
+  const own = new Set(opts.ownEmails.map(normEmail));
   const box = h('section', 'people');
   const head = h('h3');
   const rows = h('div', 'people-list');
@@ -92,10 +94,15 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
     undo.replaceChildren(document.createTextNode(`Odebráno: ${p.email} `));
     const back = btn('btn small', 'Vrátit');
     back.addEventListener('click', async () => {
-      if (await write((now) => restorePerson(now, p, at))) {
-        undo.hidden = true;
-        undo.replaceChildren();
-      }
+      let full = false as boolean;
+      const ok = await write((now) => {
+        full = !now.some((q) => q.email === p.email) && now.length >= MAX_PEOPLE;
+        return restorePerson(now, p, at);
+      });
+      if (!ok) return;
+      undo.hidden = true;
+      undo.replaceChildren();
+      if (full) say.textContent = `${p.email} se už nevejde – projekt mezitím dosáhl ${MAX_PEOPLE} lidí.`;
     });
     undo.append(back);
     undo.hidden = false;
@@ -110,16 +117,25 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
       const row = h('div', 'people-row');
       row.setAttribute('role', 'listitem');
       row.append(h('span', 'people-email', p.email));
-      if (opts.manage) {
+      // A Správce's own row: not changed or removed from here (they would lock themselves out).
+      const self = own.has(p.email);
+      if (opts.manage && !self) {
         const sel = roleSelect(p.role, `Role – ${p.email}`);
-        sel.addEventListener('change', () => void write((now) => withPerson(now, p.email, sel.value as PersonRole)));
+        sel.addEventListener('change', async () => {
+          let gone = false as boolean;
+          const ok = await write((now) => {
+            gone = !now.some((q) => q.email === p.email);
+            return withRole(now, p.email, sel.value as PersonRole);
+          });
+          if (ok && gone) say.textContent = `${p.email} mezitím ze seznamu odebral někdo jiný.`;
+        });
         const rm = btn('btn small', 'Odebrat');
         rm.setAttribute('aria-label', `Odebrat ${p.email}`);
         rm.addEventListener('click', async () => {
           if (await write((now) => withoutPerson(now, p.email))) showUndo(p, i);
         });
         row.append(sel, rm);
-      } else row.append(h('span', 'people-role-text muted', ROLE_LABEL[p.role]));
+      } else row.append(h('span', 'people-role-text muted', self ? `${ROLE_LABEL[p.role]} (vy)` : ROLE_LABEL[p.role]));
       rows.append(row);
     });
   };
@@ -142,10 +158,16 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
         say.textContent = why;
         return input.focus();
       }
-      if (await write((now) => (addError(now, email, opts.ownEmails) ? now : withPerson(now, email, role.value as PersonRole)))) {
-        input.value = '';
-        input.focus();
-      }
+      // Checked again on the list as the server has it (someone may have added them, or filled the list).
+      let late = null as string | null;
+      const ok = await write((now) => {
+        late = addError(now, email, opts.ownEmails);
+        return late ? now : withPerson(now, email, role.value as PersonRole);
+      });
+      if (!ok) return;
+      if (late) return void (say.textContent = late);
+      input.value = '';
+      input.focus();
     };
     go.addEventListener('click', () => void doAdd());
     input.addEventListener('keydown', (e) => {
@@ -192,7 +214,7 @@ export function peopleSection(opts: PeopleOpts): HTMLElement {
             if (!ok) return;
             pick.hidden = true;
             say.textContent = added
-              ? `Přidáno ${added} ${added === 1 ? 'člověk' : added < 5 ? 'lidé' : 'lidí'}${over ? `, ${over} se nevešlo (nejvýš 50)` : ''}.`
+              ? `Přidáno ${added} ${added === 1 ? 'člověk' : added < 5 ? 'lidé' : 'lidí'}${over ? `, ${over} se nevešlo (nejvýš ${MAX_PEOPLE})` : ''}.`
               : 'Všichni z toho projektu už v seznamu jsou.';
           });
           pick.append(sel, go);

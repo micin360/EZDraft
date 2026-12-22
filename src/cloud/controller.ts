@@ -322,6 +322,8 @@ export class CloudController {
     this.cursors = new CursorLayer(host.editor, host.paperWrap);
     this.dlg = h('dialog', 'cloud-dialog');
     this.dlg.addEventListener('click', (e) => e.target === this.dlg && this.dlg.close());
+    // A password never stays in the closed dialog (the account dialogs, D-183).
+    this.dlg.addEventListener('close', () => this.dlg.querySelectorAll<HTMLInputElement>('.acc-form input:not([type="checkbox"])').forEach((i) => i.name !== 'email' && i.name !== 'name' && (i.value = '')));
     document.body.append(this.dlg);
     this.renderAccount();
     this.renderStatus();
@@ -555,7 +557,12 @@ export class CloudController {
     return {
       open: (build) => this.open(build),
       close: () => this.dlg.close(),
-      google: () => void this.doSignIn(),
+      google: async () => {
+        // As after an e-mail sign-in: the lane's shared project connects under the new account.
+        const was = this.user?.uid;
+        await this.doSignIn();
+        if (this.user && this.user.uid !== was) void this.reconnect();
+      },
       signedIn: async (u) => {
         const was = this.user?.uid;
         this.setUser(u);
@@ -583,7 +590,7 @@ export class CloudController {
     if (!cloudConfig) return [];
     if (!u) return [{ label: 'Přihlásit se…', action: () => void this.signInInteractive() }];
     const items: MenuItem[] = [];
-    if (u.password && !u.verified) items.push({ label: '⚠ Ověřit e-mail…', action: () => verifyDialog(this.accountHost(), accountCalls, u, false) });
+    if (u.password && !u.verified) items.push({ label: '⚠ Ověřit e-mail…', action: () => verifyDialog(this.accountHost(), accountCalls, u, null) });
     if (!hasDriveAccess()) items.push({ label: u.password && !u.google ? 'Připojit Google Disk…' : '⚠ Povolit přístup ke Google Disku', action: () => void this.connectDrive() });
     if (u.password) items.push({ label: 'Změnit heslo…', action: () => changePasswordDialog(this.accountHost(), accountCalls, u) });
     return items;

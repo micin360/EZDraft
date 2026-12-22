@@ -4,7 +4,8 @@
 import './offline-setup';
 import * as Y from 'yjs';
 import { afterGetFromServer, bytes, cache, commitHook, commits, firebase, held, limits, oldRules, store } from './fakes/firebase';
-import { createCloudProject, FirestoreTransport, listCloudProjects } from '../src/cloud/firestore';
+import { createCloudProject, FirestoreTransport, listCloudProjects, roleOf, updatePeople } from '../src/cloud/firestore';
+import { SharedGoneError } from '../src/cloud/transport';
 import { yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { SyncQueue } from '../src/local/syncqueue';
 import { connectivity } from '../src/local/connectivity';
@@ -605,6 +606,29 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   oldRules.on = false;
   eq('L17b rules before D-183: the rest listed, nothing thrown', Array.isArray(before) && before.includes('pL17done') && !before.includes('pL17bNamed'), true);
   store.delete('projects/pL17bNamed');
+}
+
+// L17c. The role by e-mail (D-183) and the people's writes: the higher of the link and the listed role; a
+// Správce edits; only a verified e-mail counts; a share with people is never taken for an unfinished one.
+{
+  const d = { owner: 'u2', link: 'off', people: ['a@example.com', 'e@example.com', 'v@example.com'], roles: { 'a@example.com': 'admin', 'e@example.com': 'editor', 'v@example.com': 'viewer' } };
+  const u = (email: string, verified = true) => ({ uid: 'u1', email, verified });
+  eq('L17c roleOf: Správce / Editor / Čtenář / not listed', [roleOf(d, u('A@Example.com')), roleOf(d, u('e@example.com')), roleOf(d, u('v@example.com')), roleOf(d, u('x@example.com'))], ['editor', 'editor', 'viewer', null]);
+  eq('L17c roleOf: unverified e-mail = no role', roleOf(d, u('a@example.com', false)), null);
+  eq('L17c roleOf: the higher of link and role', [roleOf({ ...d, link: 'edit' }, u('v@example.com')), roleOf({ ...d, link: 'view' }, u('e@example.com'))], ['editor', 'editor']);
+  eq('L17c roleOf: the owner stays the owner', roleOf(d, { uid: 'u2', email: 'v@example.com', verified: true }), 'owner');
+  const now = Date.now();
+  store.set('projects/pL17cP', { title: 'P', owner: 'u1', link: 'off', visitors: [], stateVersion: '', creating: true, createdAt: now - 2 * 3_600_000, updatedAt: 1, people: ['a@example.com'], roles: { 'a@example.com': 'viewer' } });
+  const listed = (await listCloudProjects({ uid: 'u1', name: 'Eva', email: '', photo: null, verified: false, password: false, google: true })).some((p) => p.id === 'pL17cP');
+  eq('L17c a share with people is never removed as unfinished', [listed, store.has('projects/pL17cP')], [true, true]);
+  const written = await updatePeople('pL17cP', (l) => [...l, { email: 'n@example.com', role: 'editor' }]);
+  const x = store.get('projects/pL17cP')!;
+  eq('L17c updatePeople: both fields written, the list returned', [x.people, x.roles, written.map((p) => p.email), (x.updatedAt as number) > 1], [['a@example.com', 'n@example.com'], { 'a@example.com': 'viewer', 'n@example.com': 'editor' }, ['a@example.com', 'n@example.com'], true]);
+  store.set('projects/pL17cP', { ...x, updatedAt: 1 });
+  await updatePeople('pL17cP', (l) => l);
+  eq('L17c updatePeople: nothing changed – nothing written', store.get('projects/pL17cP')!.updatedAt, 1);
+  store.delete('projects/pL17cP');
+  eq('L17c updatePeople: the share ended', await updatePeople('pL17cP', (l) => l).then(() => 'written', (e: unknown) => e instanceof SharedGoneError), true);
 }
 
 // L18. Compaction decides on the server's answer, never on the device's cache (which may hold only some

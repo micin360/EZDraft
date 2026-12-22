@@ -217,15 +217,21 @@ function showSent(host: AccountHost, calls: AccountCalls, email: string) {
   });
 }
 
-/** Verifying the e-mail: needed only to open projects shared with the e-mail (owner's decision 2026-12-22). */
-export function verifyDialog(host: AccountHost, calls: AccountCalls, user: CloudUser, sent = true): void {
+/**
+ * Verifying the e-mail: needed only to open projects shared with the e-mail (owner's decision 2026-12-22).
+ * `sent`: the link was just sent (true), sending it failed (false), nothing was sent now (null – opened
+ * from the account menu later).
+ */
+export function verifyDialog(host: AccountHost, calls: AccountCalls, user: CloudUser, sent: boolean | null = true): void {
   host.open((f) => {
     f.append(h('h2', '', 'Ověřte svůj e-mail'));
     f.append(
       h(
         'p',
         '',
-        sent
+        sent === null
+          ? `Otevřete ověřovací odkaz, který přišel na ${user.email}, a pak klikněte na „Už jsem ověřil“. E-mail nepřišel? Klikněte na „Poslat znovu“.`
+          : sent
           ? `Na adresu ${user.email} jsme poslali ověřovací odkaz. Otevřete ho a pak klikněte na „Už jsem ověřil“.`
           : `Ověřovací e-mail se nepodařilo poslat na ${user.email}. Zkuste „Poslat znovu“.`,
       ),

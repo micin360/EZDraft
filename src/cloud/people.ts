@@ -100,15 +100,24 @@ export function withPerson(list: readonly Person[], email: string, role: PersonR
   return [...list, { email: e, role }];
 }
 
+/** The list with the role of a person who is in it changed; someone removed meanwhile stays removed. */
+export function withRole(list: readonly Person[], email: string, role: PersonRole): Person[] {
+  const e = normEmail(email);
+  return list.map((p) => (p.email === e ? { email: e, role } : p));
+}
+
 /** The list without the person. */
 export function withoutPerson(list: readonly Person[], email: string): Person[] {
   const e = normEmail(email);
   return list.filter((p) => p.email !== e);
 }
 
-/** A removed person put back at the place they had (Vrátit) – with their role, unless added again meanwhile. */
+/**
+ * A removed person put back at the place they had (Vrátit) – with their role, unless added again meanwhile
+ * or the list got full meanwhile (then the list as it is).
+ */
 export function restorePerson(list: readonly Person[], removed: Person, at: number): Person[] {
-  if (list.some((p) => p.email === removed.email)) return [...list];
+  if (list.some((p) => p.email === removed.email) || list.length >= MAX_PEOPLE) return [...list];
   const out = [...list];
   out.splice(Math.max(0, Math.min(at, out.length)), 0, removed);
   return out;

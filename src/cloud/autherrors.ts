@@ -19,7 +19,8 @@ export function authErrorText(e: unknown): string {
     case 'auth/missing-email':
       return 'Tohle nevypadá jako e-mailová adresa.';
     case 'auth/email-already-in-use':
-      // Firebase says it only with the e-mail enumeration protection off; worded so it helps either way.
+      // Creating an account tells this even with the enumeration protection on (a limit of signing up itself);
+      // signing in and resetting a password tell nothing (G4 #347).
       return 'S tímto e-mailem už účet existuje – přihlaste se, nebo si nechte poslat odkaz na nové heslo.';
     case 'auth/weak-password':
     case 'auth/missing-password':
