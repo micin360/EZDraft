@@ -220,6 +220,20 @@ draw();
 view.step(1);
 eq('next after a deleted element: the one at its place', last()?.text, 'Ahoj.');
 view.stop();
+// The read element deleted, the next one right after it readable: that one (not the one after it).
+reset();
+caret = 6;
+await view.play();
+blocks = blocks.filter((b) => b.id !== 'd2');
+draw();
+view.step(1);
+eq('next after a deleted element: the one right at its place', last()?.text, 'EXT. ULICE – NOC');
+// An older utterance ending late after a skip (some engines fire onend on cancel): never skips another.
+const old = spoken[spoken.length - 2];
+const sk = spoken.length;
+old?.onend?.(new Event('end'));
+eq('a stale end after a skip: nothing skipped', [spoken.length - sk, lit()], [0, ['s2']]);
+view.stop();
 // Edited during the pause: resume reads the text there now; deleted: goes on after it.
 reset();
 caret = 6;
