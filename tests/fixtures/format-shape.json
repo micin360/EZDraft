@@ -1,11 +1,13 @@
 {
- "level": 24,
+ "level": 25,
  "shape": {
   "Project": [
    "alts",
    "beatBoard",
    "bible",
    "blocks",
+   "branch",
+   "branches",
    "budget",
    "format",
    "mergeConflicts",
@@ -651,6 +653,26 @@
    "src",
    "w"
   ],
+  "Project.branch": [
+   "at",
+   "base",
+   "id",
+   "name",
+   "of"
+  ],
+  "Project.branches": [
+   "at",
+   "id",
+   "m",
+   "name",
+   "st",
+   "state"
+  ],
+  "Project.branches.state=": [
+   "active",
+   "archived",
+   "merged"
+  ],
   "doc.collections": [
    "acts",
    "alt",
@@ -664,6 +686,7 @@
    "blinks",
    "bmark",
    "bpos",
+   "brn",
    "bscn",
    "bseq",
    "btag",

@@ -1,0 +1,138 @@
+/* ------------------------------------------------------------------ branches and their merge (#358, D-179) */
+dialog.branches-dialog,
+dialog.merge-dialog {
+  width: min(860px, calc(100vw - 32px));
+  max-height: calc(100dvh - 48px);
+  display: none;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+dialog.branches-dialog[open],
+dialog.merge-dialog[open] {
+  display: flex;
+}
+.brn-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+.brn-head h2 {
+  flex: 1;
+  margin: 0;
+}
+.brn-status,
+.mrg-summary {
+  margin: 0;
+  min-height: 1.2em;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+}
+.brn-body {
+  display: grid;
+  gap: var(--sp-3);
+  overflow-y: auto;
+  min-height: 0;
+}
+.brn-this {
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-app);
+}
+.brn-this h3 {
+  margin: 0 0 var(--sp-1);
+  font-size: var(--fs-md);
+}
+.brn-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.brn-list,
+.mrg-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--sp-1);
+}
+.brn-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--r-1) var(--r-1) 0;
+  background: var(--bg-app);
+}
+.brn-item.merged,
+.brn-item.archived {
+  border-left-color: var(--border);
+}
+.brn-info {
+  display: grid;
+  gap: 2px;
+}
+.brn-note {
+  margin: 0;
+}
+.mrg-other {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-1);
+  background: var(--bg-app);
+  font-size: var(--fs-sm);
+}
+.mrg-list {
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+}
+.mrg-scene {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.mrg-item {
+  grid-template-columns: 1fr;
+}
+.mrg-item.conflict {
+  border-left-color: var(--danger);
+}
+.mrg-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.mrg-label {
+  font-weight: 600;
+}
+.mrg-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.mrg-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-sm);
+}
+.mrg-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+.mrg-archive {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-right: auto;
+}
