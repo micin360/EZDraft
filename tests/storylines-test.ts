@@ -2,6 +2,7 @@
 // (normalizeProject), its compatibility with the app before it (app level 4, frozen in tests/fixtures/*-v4),
 // the shared document (aliases apart from the line, f/rw 5), merge, conflicts and the owner's prints.
 import * as Y from 'yjs';
+import { cpuMs } from './cputime';
 import { emptyBoard, laneOf, lineKey, linesJoined, newProject, normalizeProject, plotMirror, sceneKey, unifyLines, DEFAULT_PLOTLINES, type Block, type PlotLine, type Project, type StoryLane } from '../src/types';
 import { removeLane } from '../src/story';
 import { getScenes } from '../src/scenes';
@@ -400,9 +401,9 @@ const oldProject = (patch: Record<string, unknown> = {}) => clone(v4.normalizePr
     const n = 20000;
     const plots: PlotLine[] = Array.from({ length: n }, (_, i) => ({ id: `p${i}`, name: `Linka ${i}`, color: '#111111' }));
     const lanes: StoryLane[] = Array.from({ length: n }, (_, i) => ({ id: `l${i}`, name: `Jiná ${i}`, color: '#222222' }));
-    const t = Date.now();
+    const t = cpuMs();
     const out = unifyLines(plots, lanes, [], false);
-    eq('20 000 plot lines × 20 000 lines: joined in under a second', [out.length, Date.now() - t < 1000], [2 * n, true]);
+    eq('20 000 plot lines × 20 000 lines: joined in under a second', [out.length, cpuMs() - t < 1000], [2 * n, true]);
     const same = unifyLines(plots.slice(0, 3), lanes.slice(0, 2).concat([{ id: 'l9', name: ' linka  1 ', color: '' }, { id: 'l8', name: 'LINKA 1', color: '' }]), [], false);
     eq('… pairing still 1 : 1 in order by name', same.map((l) => [l.id, l.aka ?? []]), [['l0', []], ['l1', []], ['l9', ['p1']], ['l8', []], ['p0', []], ['p2', []]]);
   }

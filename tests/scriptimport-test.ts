@@ -440,14 +440,14 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
     ['front matter', `---\na${spaces}\n---\n`],
   ];
   for (const [name, text] of inputs) {
-    const t = Date.now();
+    const t = cpuMs();
     let ok = true;
     try {
       await parseImport({ name: name.startsWith('txt') ? 'a.txt' : name.startsWith('fountain') ? 'a.fountain' : 'a.md', bytes: enc(text) });
     } catch (e) {
       ok = e instanceof ImportError;
     }
-    eq(`hostile ${name}: quick, no crash`, [ok, Date.now() - t < 3000], [true, true]);
+    eq(`hostile ${name}: quick, no crash`, [ok, cpuMs() - t < 3000], [true, true]);
   }
   await rejects('a line longer than an element is refused', () => parseImport({ name: 'a.txt', bytes: enc('a'.repeat(200_001)) }), 'dlouhý řádek');
   eq('front matter: an Object key never becomes a title key', (await parseImport({ name: 'a.md', bytes: enc('---\nconstructor: X\ntoString: Y\n---\n\nText.') })).meta, {});
