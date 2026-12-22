@@ -47,6 +47,8 @@ const eq = (name: string, a: unknown, b: unknown) => {
   console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
 };
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
+/** Object keys in a fixed order (stored marks are sorted; insertion order is not data). */
+const sorted = <T extends object>(x: T | undefined): T | undefined => x && (Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) as T);
 const B = (id: string, type: Block['type'], text: string): Block => ({ id, type, text });
 const restart = (p: Project): Project => normalizeProject(JSON.parse(JSON.stringify(p)));
 
@@ -104,6 +106,7 @@ const PETR = { n: 'Petr' };
 // ---- marks, statuses, tasks
 {
   const p = project();
+  delete p.work;
   const w = ensureWork(p);
   eq('an unknown section made known is partial (its pushes never delete)', workPartial.has(p), true);
   const st = addStatus(w, 'K revizi', '#3e8ef7');
@@ -134,7 +137,7 @@ const PETR = { n: 'Petr' };
   eq('move and delete a task', [moveTask(w, t1, -1), w.tasks[0].id, deleteTask(w, t2), w.tasks.length], [true, t1, true, 1]);
   // Restart: nothing lost (the file as saved and read again).
   const back = restart(p);
-  eq('after a restart: the section and the board marks are the same', [back.work, back.beatBoard.canvas.work], [p.work, p.beatBoard.canvas.work]);
+  eq('after a restart: the section and the board marks are the same', [back.work, sorted(back.beatBoard.canvas.work)], [p.work, sorted(p.beatBoard.canvas.work)]);
 }
 
 // ---- older files open without loss; marks of items that are gone are dropped when read
@@ -226,7 +229,7 @@ const PETR = { n: 'Petr' };
   addTask(w, { text: 'Úkol 1' });
   setBoardMark(p.beatBoard, cardKey('b1'), { a: JANA, s: st });
   const keys = [...projectEntries(p).keys()].filter((k) => /^(wst|wmark|wtask|word|bwork)\//.test(k)).map((k) => k.split('/')[0]);
-  eq('entries: status, marks, task, places, card mark', [...new Set(keys)].sort(), ['bwork', 'word', 'wmark', 'wst', 'wtask']);
+  eq('entries: status, marks, task, places, card mark', [...new Set(keys)].sort(), ['bwork', 'wmark', 'word', 'wst', 'wtask']);
   const a = new SyncEngine('inline');
   a.seed(p);
   const b = new SyncEngine('inline');
@@ -346,5 +349,5 @@ const PETR = { n: 'Petr' };
   eq('at most HUB_STATUS_MAX, the oldest go', [Object.keys(big).length, 'k0' in big, `k${HUB_STATUS_MAX + 2}` in big], [HUB_STATUS_MAX, false, true]);
 }
 
-console.log(fails ? `\n${fails} FAILED` : '\nAll passed.');
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
