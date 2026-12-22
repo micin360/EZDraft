@@ -8,7 +8,8 @@
  * („11–12“). Anchors move with local edits of their element (`shiftAnchors`); an anchor that no longer fits
  * (its element deleted, moved before an earlier page) is skipped – its number joins the page before.
  */
-import { MORE_TEXT, contdCue, linesPerPage, paginate, paginateLines, pageRules, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
+import { MORE_TEXT, contdCue, linesPerPage, paginate, paginateLines, pageRules, type DualPlace, type PageBreak, type PageRules, type PageSplit, type Pagination } from './paginate';
+import { dualPairs, type DualPair } from './dual';
 import { textDiff } from './revisions';
 import { pageGeometry, type Block, type PageAnchor, type PageLock, type PageSize, type PageGeometry, type Project } from './types';
 
@@ -19,13 +20,21 @@ export function pageLetters(n: number): string {
   return s;
 }
 
-/** The anchors of the pages of a pagination: where each page starts (page 1 = the first element). */
+/** Whether element `i` is inside a dual dialogue (#350, D-170) – after its left cue: no page is anchored there. */
+const inPair = (pairs: readonly DualPair[], i: number) => pairs.some((d) => i > d.start && i < d.end);
+
+/**
+ * The anchors of the pages of a pagination: where each page starts (page 1 = the first element). A page that
+ * starts inside a dual dialogue gets no anchor of its own: the pair stays whole, its pages keep their numbers.
+ */
 export function lockPages(blocks: Block[], pag: Pagination): PageLock | undefined {
   if (!blocks.length) return undefined;
+  const pairs = pag.duals ?? [];
   const at = new Map<number, PageAnchor>();
   at.set(1, { b: blocks[0].id, o: 0, p: 1 });
-  for (const [i, br] of pag.breaks) if (blocks[i] && !at.has(br.page)) at.set(br.page, { b: blocks[i].id, o: 0, p: br.page });
-  for (const [i, list] of pag.splits) for (const s of list) if (blocks[i] && !at.has(s.page)) at.set(s.page, { b: blocks[i].id, o: s.offset, p: s.page });
+  for (const [i, br] of pag.breaks) if (blocks[i] && !at.has(br.page) && !inPair(pairs, i)) at.set(br.page, { b: blocks[i].id, o: 0, p: br.page });
+  for (const [i, list] of pag.splits)
+    for (const s of list) if (blocks[i] && !at.has(s.page) && !inPair(pairs, i)) at.set(s.page, { b: blocks[i].id, o: s.offset, p: s.page });
   return { pages: [...at.values()].sort((a, b) => a.p - b.p) };
 }
 
@@ -65,13 +74,17 @@ function snap(text: string, o: number): number {
   return k;
 }
 
-/** The anchors that still fit, in the script's order and the pages' order (later ones that don't are skipped). */
+/**
+ * The anchors that still fit, in the script's order and the pages' order (later ones that don't are skipped;
+ * so is one inside a dual dialogue – the pair is never cut).
+ */
 export function resolveAnchors(blocks: Block[], lock: PageLock): Pos[] {
   const index = new Map(blocks.map((b, i) => [b.id, i]));
+  const pairs = dualPairs(blocks);
   const out: Pos[] = [];
   for (const a of lock.pages) {
     const i = index.get(a.b);
-    if (i === undefined) continue;
+    if (i === undefined || inPair(pairs, i)) continue;
     const o = snap(blocks[i].text, a.o);
     if (o < 0) continue;
     const last = out[out.length - 1];
@@ -133,6 +146,7 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
   const splits = new Map<number, PageSplit[]>();
   const blockPage: number[] = new Array(blocks.length).fill(0);
   const blockLine: number[] = new Array(blocks.length).fill(0);
+  const duals: DualPlace[] = [];
   const labels: string[] = [];
   const addSplit = (i: number, s: PageSplit) => {
     const list = splits.get(i);
@@ -178,6 +192,12 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
         if (br) breaks.set(x.gi, { page: pages + br.page, pad: br.pad });
         for (const sp of pag.splits.get(j) ?? []) addSplit(x.gi, { ...sp, offset: sp.offset + x.off, page: pages + sp.page });
       });
+      // Dual dialogues (#350): a pair is always whole inside one segment; its end may be past the segment.
+      const real = (j: number) => {
+        for (let k = j; k < parts.length; k++) if (parts[k].gi >= 0) return parts[k].gi;
+        return endI;
+      };
+      for (const d of pag.duals ?? []) duals.push({ ...d, start: real(d.start), mid: real(d.mid), end: real(d.end) });
       lastUsed = pag.lastUsed;
     } else lastUsed = 0;
     const own = end ? Math.max(1, end.p - s.p) : 1;
@@ -192,7 +212,7 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
   }
   for (let i = 0; i < blockPage.length; i++) if (!blockPage[i]) blockPage[i] = i ? blockPage[i - 1] : 1;
   const pageCount = Math.max(1, pages);
-  return { pageCount, linesPerPage: LPP, breaks, splits, blockPage, blockLine, lastUsed, minutes: pageCount - 1 + lastUsed / LPP, labels };
+  return { pageCount, linesPerPage: LPP, breaks, splits, blockPage, blockLine, lastUsed, minutes: pageCount - 1 + lastUsed / LPP, labels, ...(duals.length ? { duals } : {}) };
 }
 
 /** A project's pages: locked ones when its pages are locked (#345), else the plain pagination. `size`: an export's paper. */

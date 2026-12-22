@@ -2,14 +2,17 @@
  * The screenplay as plain text (#335, D-162): Courier layout in characters – the same indents, line
  * widths and page breaks as the editor and the PDF (paginate.ts, #298), „(MORE)“ / „JMÉNO (CONT'D)“ on a
  * speech broken across pages, the page number at the top right of every page but the first. Or, without
- * pagination, one continuous text with the same indents.
+ * pagination, one continuous text with the same indents. A dual dialogue (#350, D-170) is two columns side by
+ * side, broken across pages per column as the pages say.
  *
  * 10 characters per inch: an indent of 2.2" = 22 spaces. Lines end with CRLF (Windows Notepad, printers).
  */
-import type { Block, ElementType, PageGeometry, PageSize, TitleMeta } from './types';
-import { GEOMETRY, lineStarts, lineWidth, MORE_TEXT, paginate, SPACE_BEFORE, type PageRules, STANDARD_RULES } from './paginate';
+import type { Block, ElementType, PageGeometry, PageLock, PageSize, TitleMeta } from './types';
+import { pageLabel, pagesOf } from './pagelock';
+import { GEOMETRY, lineStarts, lineWidth, MORE_TEXT, SPACE_BEFORE, type PageRules, STANDARD_RULES } from './paginate';
 import { hasTitlePage } from './fountain';
 import { inPageRange, type PageRange } from './exportopts';
+import { DUAL_GEOMETRY, DUAL_RIGHT, dualPairs, dualWidth } from './dual';
 
 export interface ScriptTextOptions {
   titlePage: boolean;
@@ -29,6 +32,8 @@ export interface ScriptTextInput {
   rules?: PageRules;
   /** Scene id -> its number (scenes.ts labels). */
   labels: ReadonlyMap<string, string>;
+  /** Locked pages (#345, D-169): their breaks and labels („12A“). */
+  lock?: PageLock;
 }
 
 const EOL = '\r\n';
@@ -57,6 +62,16 @@ function blockText(type: ElementType, text: string, rules: PageRules): string[] 
     if (CENTER.has(type)) return ' '.repeat(Math.max(0, Math.floor((full - line.length) / 2))) + line;
     return indent + line;
   });
+}
+
+/** Lines of one piece of a block in a column of a dual dialogue (its own indent and width, #350). */
+function columnText(type: ElementType, text: string): string[] {
+  const t = type === 'character' ? text.toUpperCase() : text;
+  const width = dualWidth(type);
+  const g = (DUAL_GEOMETRY as Record<string, { indent: number } | undefined>)[type];
+  const indent = ' '.repeat(cols(g?.indent ?? 0));
+  const starts = lineStarts(t, width);
+  return starts.map((s, k) => indent + t.slice(s, k + 1 < starts.length ? starts[k + 1] : t.length).replace(/\s+$/, '').slice(0, width));
 }
 
 function titleText(m: TitleMeta, width: number): string[] {
@@ -96,10 +111,52 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     });
   };
 
-  const pag = opts.paginated ? paginate(input.blocks, input.size, input.geometry, rules) : null;
+  const pag = opts.paginated ? pagesOf({ pageSize: input.size, pageLock: input.lock }, input.blocks, input.geometry, rules, input.size) : null;
+  // Dual dialogues (#350, D-170): the columns of a pair gathered per page, then written side by side.
+  const pairs = pag ? pag.duals ?? [] : dualPairs(input.blocks);
+  const pairAt = new Map<number, { end: number; mid: number }>();
+  for (const d of pairs) for (let i = d.start; i < d.end; i++) pairAt.set(i, d);
+  let columns: Map<number, [string[], string[]]> | null = null;
+  const column = (p: number, side: 0 | 1, lines: string[]) => {
+    columns ??= new Map();
+    if (!columns.has(p)) columns.set(p, [[], []]);
+    columns.get(p)![side].push(...lines);
+  };
+  const flushColumns = () => {
+    if (!columns) return;
+    const right = cols(DUAL_RIGHT);
+    [...columns.keys()].sort((a, b) => a - b).forEach((p, k) => {
+      const [l, r] = columns!.get(p)!;
+      const rows = Array.from({ length: Math.max(l.length, r.length) }, (_, j) => (r[j] ? (l[j] ?? '').padEnd(right) + r[j] : l[j] ?? ''));
+      put(p, rows, k === 0 ? SPACE_BEFORE.character ?? 1 : 0);
+    });
+    columns = null;
+  };
   input.blocks.forEach((b, i) => {
+    const d = pairAt.get(i);
     // A working note is no part of the script's text (#341, D-165): left out, the pages skip it too.
-    if (b.type === 'note') return;
+    if (b.type === 'note') {
+      if (d && i === d.end - 1) flushColumns();
+      return;
+    }
+    if (d) {
+      const side = i < d.mid ? 0 : 1;
+      if (!pag) column(1, side, columnText(b.type, b.text));
+      else {
+        let start = 0;
+        let p = pag.blockPage[i];
+        for (const s of pag.splits.get(i) ?? []) {
+          if (s.offset > start) column(p, side, columnText(b.type, b.text.slice(start, s.offset).replace(/\s+$/, '')));
+          if (s.more) column(s.page - 1, side, columnText('character', MORE_TEXT));
+          if (s.contd) column(s.page, side, columnText('character', s.contd));
+          start = s.offset;
+          p = s.page;
+        }
+        column(p, side, columnText(b.type, start ? b.text.slice(start) : b.text));
+      }
+      if (i === d.end - 1) flushColumns();
+      return;
+    }
     const label = opts.sceneNumbers && b.type === 'scene' ? input.labels.get(b.id) ?? '' : undefined;
     const space = SPACE_BEFORE[b.type] ?? 1;
     if (!pag) {
@@ -136,7 +193,7 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     const lines = pages.get(n) ?? [];
     pageBreak();
     // The page number at the top right, from page 2 on (as printed).
-    if (pag && n > 1) out.push(gutter + `${n}.`.padStart(width), '');
+    if (pag && n > 1) out.push(gutter + `${pageLabel(pag, n)}.`.padStart(width), '');
     out.push(...lines);
   }
   return out.map((l) => l.replace(/\s+$/, '')).join(EOL) + EOL;

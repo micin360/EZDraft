@@ -9,6 +9,7 @@
  */
 import { lockScenes, sceneLabels } from './scenes';
 import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
+import { dualPairs } from './dual';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
 import { REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
 import { colorName } from './revpalette';
@@ -361,10 +362,13 @@ export function parseFdx(src: string): ParsedFdx {
   let numbered = 0;
   const visit = (p: XNode) => {
     if (blocks.length >= FDX_LIMITS.paragraphs) throw new FdxError('Soubor má příliš mnoho odstavců.');
-    // Dual dialogue: its paragraphs one after another.
+    // Dual dialogue (#350, D-170): its paragraphs one after another, the second cue marked (the right column).
     const dual = kid(p, 'DualDialogue');
     if (dual) {
+      const first = blocks.length;
       for (const q of kids(dual, 'Paragraph')) visit(q);
+      const cue = blocks.slice(first).filter((b) => b.type === 'character')[1];
+      if (cue) cue.dual = 1;
       return;
     }
     const typeName = p.attrs.Type ?? 'Action';
@@ -510,7 +514,20 @@ const para = (type: string, text: string, extra = '', inner = '') => `    <Parag
 export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): string {
   const labels = lock?.locked ? sceneLabels(blocks, lockScenes(blocks, lock)) : null;
   const out: string[] = ['<?xml version="1.0" encoding="UTF-8" standalone="no" ?>', '<FinalDraft DocumentType="Script" Template="No" Version="5">', '  <Content>'];
-  for (const b of blocks) {
+  // Dual dialogues (#350, D-170): both speeches in one <DualDialogue>, as Final Draft writes them.
+  const pairs = new Map(dualPairs(blocks).map((d) => [d.start, d.end]));
+  let dualEnd = -1;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (i === dualEnd) {
+      out.push('    </DualDialogue></Paragraph>');
+      dualEnd = -1;
+    }
+    const end = pairs.get(i);
+    if (end !== undefined) {
+      out.push('    <Paragraph><DualDialogue>');
+      dualEnd = end;
+    }
     // A working note is no part of the script (#341, D-165): left out (fdxLeftOut says so).
     if (b.type === 'note') continue;
     if (b.type === 'scene') {
@@ -524,6 +541,7 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock): strin
       out.push(para(b.type === 'act' && ACT_END_RE.test(b.text) ? 'End of Act' : FDX_TYPE[b.type] ?? 'Action', text));
     }
   }
+  if (dualEnd >= 0) out.push('    </DualDialogue></Paragraph>');
   out.push('  </Content>');
   const tp: [string, string][] = [
     ['Center', meta.title],
