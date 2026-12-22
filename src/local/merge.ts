@@ -536,6 +536,10 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     const col = mergeJson(o?.color ?? '', l.color ?? '', r.color ?? '', 'color', blockCtx(m.id, 'color')) as string;
     if (col) m.color = col;
     else delete m.color;
+    // Dual dialogue (#350, D-170): the side that changed the mark wins (a yes / no – both changing it agree).
+    const dual = (l.dual ?? 0) !== (o?.dual ?? 0) ? l.dual : r.dual;
+    if (dual === 1 && m.type === 'character') m.dual = 1;
+    else delete m.dual;
   }
   // An element deleted on one side and edited on the other: stays deleted, the edited text is kept as
   // a record (D-063).
@@ -670,7 +674,7 @@ export function sameExceptRev(a: Project, b: Project): boolean {
 
 /** Same shared content (script + board + notes + settings + conflict list) – what the live session synchronises. */
 export function sameShared(a: Project, b: Project): boolean {
-  const blocks = (p: Project) => stableStringify(p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '']));
+  const blocks = (p: Project) => stableStringify(p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', x.dual ?? 0]));
   if (blocks(a) !== blocks(b)) return false;
   const ea = projectEntries(a);
   const eb = projectEntries(b);
