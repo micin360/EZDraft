@@ -331,7 +331,7 @@ const at = (p: Project, id: string, word: string) => {
   r2.bible.entities.push(JSON.parse(JSON.stringify(other)));
   l2.bible.marks![0].entityId = other.id;
   const m2 = merge3(p, l2, r2).project;
-  const fields = (m2.mergeConflicts ?? []).map((c) => `${c.place.col}.${c.place.field}`);
+  const fields = (m2.mergeConflicts ?? []).map((c) => `${c.place?.col}.${c.place?.field}`);
   eq('both devices changed one item’s category: one wins, the other a conflict of „bd“', [fields.some((f) => f.endsWith('.bd')), m2.bible.entities[0].bd !== undefined], [true, true]);
   const r3 = clone(p);
   const l3 = clone(p);
@@ -344,7 +344,7 @@ const at = (p: Project, id: string, word: string) => {
   l3.bible.marks![0].entityId = o3.id;
   r3.bible.marks![0].entityId = o4.id;
   const m3 = merge3(p, l3, r3).project;
-  eq('… and of the item a mark belongs to (reported, not silent)', (m3.mergeConflicts ?? []).some((c) => c.place.col === 'bmark'), true);
+  eq('… and of the item a mark belongs to (reported, not silent)', (m3.mergeConflicts ?? []).some((c) => c.place?.col === 'bmark'), true);
 }
 
 // ---- the schedule and the budget use the breakdown
