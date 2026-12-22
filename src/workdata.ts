@@ -219,6 +219,13 @@ export function cleanWork(raw: unknown): ProjectWork | undefined {
  */
 export const workPartial = new WeakSet<object>();
 
+/**
+ * The Beat Board's marks (`canvas.work`) made by an edit while the file had none (an older file): partial – the
+ * shared document may hold a colleague's marks, so pushes only add (never a deletion). No canvas lock for it:
+ * an older file opens without any limit (D-185); the shared state replaces the object (the flag goes with it).
+ */
+export const boardWorkPartial = new WeakSet<object>();
+
 /** A mark's own value: whether a key holds one in a record (own property only). */
 export const markOf = (marks: Record<string, WorkMark> | undefined, key: string): WorkMark | undefined =>
   marks && own(marks, key) ? marks[key] : undefined;

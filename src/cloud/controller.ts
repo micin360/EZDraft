@@ -99,7 +99,7 @@ export interface CloudHost {
  */
 export type CanvasLockWhy = 'signin' | 'account' | 'connect';
 
-const CANVAS_COLS: readonly CanvasCollection[] = ['bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag', 'bwork'];
+const CANVAS_COLS: readonly CanvasCollection[] = ['bpos', 'btype', 'bedge', 'bscn', 'bchr', 'bseq', 'btag'];
 
 /** A shared project's id: a Firestore document id without ':' or '/' (they would reach other local keys). */
 const SHARED_PID = /^[A-Za-z0-9_-]{1,100}$/;
@@ -1037,7 +1037,7 @@ export class CloudController {
     if (!p.beatBoard.canvas.chrono) unknown.add('bchr');
     if (!p.beatBoard.canvas.seq) unknown.add('bseq');
     if (!p.beatBoard.canvas.tags) unknown.add('btag');
-    if (!p.beatBoard.canvas.work) unknown.add('bwork');
+    // Not the Beat Board's marks (D-174): an older file without them opens unlocked; their edits only add (boardWorkPartial).
     this.markGen.set(pid, (this.markGen.get(pid) ?? 0) + 1);
     this.addMarks(pid, unknown);
     // Locked at once – before any edit can make the section known but incomplete (D-090 (4)).

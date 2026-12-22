@@ -15,7 +15,7 @@
  * a collaborator's edit that has not been shown yet.
  */
 import * as Y from 'yjs';
-import { workPartial } from '../workdata';
+import { boardWorkPartial, workPartial } from '../workdata';
 import { Block, DEFAULT_CARD_TYPE, ElementType, ELEMENT_ORDER, LINES_LEVEL, normalizeProject, plotMirror, Project, RW_UNREADABLE, ShootingSchedule, shotsPartial, colorsPartial, researchPartial, StripItem } from '../types';
 import { textDiff } from '../revisions';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
@@ -871,7 +871,7 @@ export class SyncEngine {
     if (!canvas?.chrono) keep.add('bchr');
     if (!canvas?.seq) keep.add('bseq');
     if (!canvas?.tags) keep.add('btag');
-    if (!canvas?.work) keep.add('bwork');
+    if (!canvas?.work || boardWorkPartial.has(canvas.work)) keep.add('bwork');
     // An unknown shot list (a file of an app before shots, D-144) deletes nothing either.
     if (!p.shots || shotsPartial.has(p)) keep.add('shots');
     // Unknown colours of the script (an app before colours, D-147) delete nothing either.
@@ -1221,7 +1221,7 @@ export class SyncEngine {
 }
 
 /** Shared collections of the Beat Board canvas (positions, card types, causal links, further scenes, chronology, sequences, tags). */
-export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'bseq' | 'btag' | 'bwork';
+export type CanvasCollection = 'bpos' | 'btype' | 'bedge' | 'bscn' | 'bchr' | 'bseq' | 'btag';
 
 /**
  * Applies the local change shadow -> local onto the shared text. If a collaborator edited the

@@ -12,7 +12,7 @@
  */
 import type { Beat, BeatBoardData, BeatTags, CanvasLink, ChronoEntry, Comment, SeqEntry, StoryAct, StoryLane } from './types';
 import { hasOwn, safeKey } from './types';
-import type { WorkMark } from './workdata';
+import { boardWorkPartial, type WorkMark } from './workdata';
 import { stableStringify } from './cloud/engine';
 
 /** key -> value (JSON text; for `img:` the image data itself). Missing key = item doesn't exist. */
@@ -168,7 +168,10 @@ export function applyEntries(b: BeatBoardData, set: Change): void {
     if (v === undefined) {
       // A removal never makes an unknown section known (it would then delete the shared marks).
       if (b.canvas.work && hasOwn(b.canvas.work, key)) delete b.canvas.work[key];
-    } else if (markTargetExists(b, key)) (b.canvas.work ??= {})[key] = JSON.parse(v) as WorkMark;
+    } else if (markTargetExists(b, key)) {
+      if (!b.canvas.work) boardWorkPartial.add((b.canvas.work = {})); // made known by Znovu: only adds (as an edit)
+      b.canvas.work[key] = JSON.parse(v) as WorkMark;
+    }
   }
 }
 

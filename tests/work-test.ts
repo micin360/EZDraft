@@ -314,6 +314,13 @@ const PETR = { n: 'Petr' };
   a.pushData(old);
   const after = a.read(p);
   eq('an unknown section deletes nothing', [after.work!.tasks.length, after.beatBoard.canvas.work], [2, p.beatBoard.canvas.work]);
+  // An older file without the board's marks: the first mark makes them known but partial – its push only adds (G4 of the gate:
+  // no canvas lock for them, D-185).
+  const older = clone(old);
+  eq('an older file: no board marks', older.beatBoard.canvas.work, undefined);
+  setBoardMark(older.beatBoard, cardKey('b2'), { a: PETR });
+  a.pushData(older);
+  eq('a mark made on an older file adds, deletes none of the shared ones', [a.doc.getMap('bwork').has('c:b1'), a.doc.getMap('bwork').has('c:b2')], [true, true]);
   // A partial section (first task made before the shared one was shown) only adds.
   const part = clone(old);
   ensureWork(part);

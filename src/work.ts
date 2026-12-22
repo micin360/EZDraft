@@ -26,6 +26,7 @@ import {
   WORK_STATUSES_MAX,
   WORK_TASKS_MAX,
   workPartial,
+  boardWorkPartial,
   type ProjectWork,
   type WorkMark,
   type WorkPerson,
@@ -183,7 +184,10 @@ export function setBoardMark(b: BeatBoardData, key: string, patch: MarkPatch): b
   const had = !!b.canvas.work;
   const marks = b.canvas.work ?? {};
   if (!writeMark(marks, key, patch)) return false;
-  if (!had) b.canvas.work = marks;
+  if (!had) {
+    b.canvas.work = marks;
+    boardWorkPartial.add(marks);
+  }
   return true;
 }
 
