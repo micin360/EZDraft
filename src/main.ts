@@ -820,16 +820,23 @@ const branchView: BranchView = new BranchView({
     return { content: f.content, ...(f.path ? { key: await localKeyOf(f.path) } : {}) };
   },
   keepVersion: async (name) => (await keepVersion('named', 'merge', name)).kind !== 'failed',
-  applyMerged: (p, side) => {
-    // Everything but the script as merged (as a merge from another device), the script as one step of Zpět.
-    // (The script's text and its formatting stay the editor's until the step below.)
-    const blocks = editor.getBlocks();
-    applyRemoteProject({ ...p, blocks, textMarks: editor.getTextMarks(blocks) }, true);
-    editor.replaceBlocks(p.blocks, undefined, false, side, p.textMarks ?? []);
-    setDirty(true);
-    scheduleAutosave();
-    refresh();
-  },
+  // This window's own change (as a version chosen in the conflict panel): the script one step of Zpět.
+  applyMerged: (merged, side) =>
+    applyFromPanel(
+      (p) => {
+        // Exactly the merge (a part it has none of goes too), this window's own stamp, sharing and link kept.
+        const own = { rev: p.rev, share: p.share, branch: p.branch };
+        const o = p as unknown as Record<string, unknown>;
+        for (const k of Object.keys(o)) delete o[k];
+        Object.assign(o, JSON.parse(JSON.stringify(merged)) as unknown, own);
+        for (const k of Object.keys(own) as (keyof typeof own)[]) if (own[k] === undefined) delete o[k];
+        return null;
+      },
+      false,
+      undefined,
+      side,
+    ),
+  keepImages: (report) => storeDeviceOnly(report, { ...(store.locKey ? { loc: store.locKey } : {}), title: projectName() }),
   recordSide: (side) => editor.recordSide(side),
   changed: () => {
     setDirty(true);
@@ -1641,7 +1648,7 @@ function goToConflict(c: MergeConflict) {
  * undoable step, the other parts (Bible, Beat Board, budget, title page …) directly. `revision`: whether
  * a change of the script text counts as a revision (only „Použít druhou“, D-065).
  */
-function applyFromPanel(change: (p: Project) => string | null, revision: boolean, focus?: string): string | null {
+function applyFromPanel(change: (p: Project) => string | null, revision: boolean, focus?: string, side?: StepSide): string | null {
   if (isReadOnly()) return store.readOnly ? store.readOnlyWhy : 'Projekt je jen pro čtení.';
   // Typing not yet tracked is attributed as typing, before the action.
   refresh();
@@ -1701,10 +1708,12 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     updateLockButton();
   }
   const now = editor.getBlocks();
-  if (JSON.stringify(p.blocks) !== JSON.stringify(now)) {
+  // `side`: a step of its own (a branch's merge, #358) – the formatting exactly as the change left it.
+  const marksDiffer = side !== undefined && JSON.stringify(p.textMarks ?? []) !== JSON.stringify(editor.getTextMarks(now));
+  if (JSON.stringify(p.blocks) !== JSON.stringify(now) || marksDiffer) {
     // Synopsis / colour exactly as the action left them (emptied ones too) – in the same undo step as the
     // text, so Zpět gives them back as well (#193). The formatting moves with each element's text (#353).
-    editor.replaceBlocks(p.blocks, focus, true);
+    editor.replaceBlocks(p.blocks, focus, true, side, side ? (p.textMarks ?? []) : undefined);
     state.noRevision = !revision;
     try {
       refresh();
@@ -1712,6 +1721,7 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
       state.noRevision = false;
     }
   } else {
+    if (side) editor.recordSide(side);
     setDirty(true);
     refresh();
   }
@@ -3236,7 +3246,12 @@ async function openByKey(key: string): Promise<boolean> {
     showNotice('Projekt na lokálním disku jde otevřít jen v desktopové aplikaci.', 0);
     return false;
   }
-  return state.project !== before && store.locKey === key;
+  if (state.project === before) return false;
+  if (store.locKey !== key) {
+    showNotice('Otevřel se jiný soubor, než kde je projekt podle tohoto zařízení – nic dalšího se neprovedlo.', 0);
+    return false;
+  }
+  return true;
 }
 
 /** A project's content at a location key, without opening it; on Drive the device's newer unsent copy wins. */

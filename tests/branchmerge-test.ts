@@ -209,5 +209,106 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   eq('…from the branch: the branch’s', pick(pl2, { 'conflict:a1': 'branch' }).textMarks?.map((m) => m.kind), ['bold']);
 }
 
+// ---- the plan keeps its own copies: a later change of the open project changes nothing of it
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  set(br, 'a1', 'Petr vtrhne do pokoje.');
+  const pl = plan(b0, main, br);
+  set(main, 'a3', 'Sněží.');
+  br.blocks.pop();
+  eq('the plan’s main version and branch are copies', [text(pl.main, 'a3'), ids(pl.branch).includes('a3')], ['Prší.', true]);
+}
+
+// ---- deletions: the first paragraph, several at one place in their order
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  br.blocks = br.blocks.filter((x) => x.id !== 's1');
+  const pl = plan(b0, main, br);
+  eq('the first paragraph deleted', kinds(pl), ['del:s1']);
+  eq('…rejected: back at the start', ids(pick(pl, { 'del:s1': 'reject' })), ids(main));
+  const b2 = clone(b0);
+  b2.blocks = b2.blocks.filter((x) => x.id !== 'd1' && x.id !== 'a2');
+  const pl2 = plan(b0, clone(b0), b2);
+  eq('two deleted at one place: in the main version’s order', kinds(pl2), ['del:d1', 'del:a2']);
+  eq('…both rejected: in their order', ids(pick(pl2, { 'del:d1': 'reject', 'del:a2': 'reject' })), ids(b0));
+}
+
+// ---- a paragraph changed and moved: both rejected = the main version's
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  const a3 = br.blocks.splice(6, 1)[0];
+  a3.text = 'Leje jako z konve.';
+  br.blocks.splice(1, 0, a3);
+  const pl = plan(b0, main, br);
+  eq('changed and moved: two items', kinds(pl).sort(), ['chg:a3', 'move:a3']);
+  const none = pick(pl, { 'chg:a3': 'reject', 'move:a3': 'reject' });
+  eq('…both rejected: the main version’s script', none.blocks, main.blocks);
+}
+
+// ---- a conflict: revision marks of the chosen version; the rest of the paragraph as merged
+{
+  const b0 = base();
+  b0.revisions.list = [{ id: 'r1', colorIndex: 1, name: 'Modrá', date: '2026-12-22', locked: false }];
+  const main = clone(b0);
+  const br = clone(b0);
+  set(main, 's1', 'INT. BYT – VEČER');
+  main.revisions.marks.s1 = { m: [[0, 3, 'r1']] };
+  set(br, 's1', 'INT. BYT – RÁNO');
+  br.blocks.find((x) => x.id === 's1')!.synopsis = 'Petr přichází.';
+  const pl = plan(b0, main, br);
+  eq('a conflict of the heading', kinds(pl), ['conflict/both:s1']);
+  const both = pick(pl, {});
+  eq('both: the main version’s marks, the branch’s synopsis kept', [both.revisions.marks.s1, both.blocks[0].synopsis], [main.revisions.marks.s1, 'Petr přichází.']);
+  const fromBranch = pick(pl, { 'conflict:s1': 'branch' });
+  eq('branch: its text, no marks (it had none), the synopsis kept', [text(fromBranch, 's1'), fromBranch.revisions.marks.s1, fromBranch.blocks[0].synopsis], ['INT. BYT – RÁNO', undefined, 'Petr přichází.']);
+}
+
+// ---- merged again: the same alternate is not added twice
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  set(main, 'd1', 'Je tu vůbec někdo?');
+  set(br, 'd1', 'Je tu snad někdo?');
+  const once = pick(plan(b0, main, br), {});
+  const twice = pick(plan(b0, once, br), {});
+  eq('one alternate after two merges', twice.alts?.filter((a) => a.b === 'd1').map((a) => a.text), ['Je tu snad někdo?']);
+}
+
+// ---- many conflicts: every one decided in the preview (no limit of the list), never a marker
+{
+  const many = Array.from({ length: 260 }, (_, i) => B(`p${i}`, 'action', `Odstavec číslo ${i}.`));
+  const b0 = normalizeProject(clone(newProject([B('s1', 'scene', 'INT. BYT – NOC'), ...many])));
+  const main = clone(b0);
+  const br = clone(b0);
+  for (let i = 0; i < 260; i++) {
+    set(main, `p${i}`, `Odstavec hlavní ${i}.`);
+    set(br, `p${i}`, `Odstavec větve ${i}.`);
+  }
+  const pl = plan(b0, main, br);
+  eq('260 conflicts, all items', pl.items.filter((x) => x.kind === 'conflict').length, 260);
+  eq('…no marker, no record of the script', [noMarkers(pick(pl, {})), (pl.result.mergeConflicts ?? []).filter((c) => c.place?.col === 'blocks' || c.kind === 'summary').length], [true, 0]);
+}
+
+// ---- a split paragraph changed on the other side: never a marker in the script, nothing lost
+{
+  const b0 = base();
+  const main = clone(b0);
+  const br = clone(b0);
+  const i = main.blocks.findIndex((x) => x.id === 'd1');
+  main.blocks.splice(i, 1, B('d1', 'dialogue', 'Je tu někdo?'), B('d9', 'dialogue', 'Haló, ozvěte se.'));
+  set(br, 'd1', 'Je tu někdo? Haló, ozvěte se! Prosím.');
+  const pl = plan(b0, main, br);
+  const out = pick(pl, {});
+  const all = [...out.blocks.map((x) => x.text), ...(out.alts ?? []).map((a) => a.text)].join(' ');
+  eq('no marker; the branch’s words kept (script or alternate)', [noMarkers(out), all.includes('Prosím')], [true, true]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

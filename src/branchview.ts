@@ -64,8 +64,13 @@ export interface BranchHost {
   pickFile(): Promise<{ content: string; key?: string } | null>;
   /** Keeps the open project as a named version; false = not kept. */
   keepVersion(name: string): Promise<boolean>;
-  /** Applies a merged project: everything but the script as is, the script as one step of Zpět / Znovu with `side`. */
-  applyMerged(p: Project, side: StepSideLike): void;
+  /**
+   * Applies a merged project as this window's own change: everything but the script as is, the script as one
+   * step of Zpět / Znovu with `side`. Why not (read-only), or null.
+   */
+  applyMerged(p: Project, side: StepSideLike): string | null;
+  /** Images of the merge's other versions too big for the project kept on this device (#35); throws when not kept. */
+  keepImages(report: MergePlan['report']): Promise<void>;
   /** A change outside the script as a step of the script's Zpět / Znovu (archiving a branch). */
   recordSide(side: StepSideLike): void;
   changed(): void;
@@ -239,11 +244,18 @@ export class BranchView {
       const added = addBranchRecord(p, clean);
       if ('error' in added) return this.tell(added.error);
       const rec = added.record;
+      this.host.changed(); // the record is the project's own change right away
       const branch = await makeBranch(p, rec, this.host.name());
+      const now = this.host.project();
       if ('error' in branch) {
-        p.branches?.splice(p.branches.findIndex((x) => x.id === rec.id), 1);
+        const i = now.branches?.findIndex((x) => x.id === rec.id) ?? -1;
+        if (i >= 0) now.branches!.splice(i, 1);
+        this.host.changed();
         return this.tell(branch.error);
       }
+      if (now !== p) return this.tell('Projekt se mezitím zavřel – větev nevznikla.');
+      // A collaborator's change meanwhile may have replaced the list: the record again.
+      if (!findBranch(now, rec.id)) (now.branches ??= []).push(rec);
       this.host.changed(); // the record goes to the main version's file (and to collaborators) before the window switches
       await rememberPlaces(rec.id, { main: near });
       this.el.close();
@@ -516,6 +528,28 @@ export class BranchView {
     this.choose(it.key, c);
   }
 
+  /** A collaborator changed the project since the preview was made: the preview again (the choices made stay). */
+  private async replan(): Promise<void> {
+    const src = this.source!;
+    const keep = new Map(this.choices);
+    const base = await branchBase(src.project.branch!.base, [this.host.project(), src.project]);
+    if (!base) {
+      this.host.say('Větev nemá uložený stav, ze kterého vznikla – sloučit ji nejde.');
+      return;
+    }
+    try {
+      this.plan = planMerge(base, this.host.project(), src.project, src.name, { by: this.host.author() });
+    } catch (e) {
+      this.host.say(`Sloučení se nepodařilo připravit: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    this.choices = new Map([...keep].filter(([k]) => this.plan!.items.some((x) => x.key === k)));
+    const archive = this.archive.checked;
+    this.drawPreview();
+    this.archive.checked = archive;
+    this.host.say('Projekt se mezitím změnil – náhled sloučení je znovu připravený, zkontrolujte ho.');
+  }
+
   /** „Sloučit“: a version before, the merge applied (the script one step of Zpět / Znovu), the branch archived. */
   private async apply(): Promise<void> {
     const plan = this.plan;
@@ -523,21 +557,18 @@ export class BranchView {
     if (!plan || !src || this.busy || this.host.refused()) return;
     this.busy = true;
     try {
-      // A collaborator changed the project meanwhile: the preview again (the choices made stay).
-      if (!sameContent(this.host.project(), plan.main)) {
-        const keep = new Map(this.choices);
-        const base = await branchBase(src.project.branch!.base, [this.host.project(), src.project]);
-        if (!base) return;
-        this.plan = planMerge(base, this.host.project(), src.project, src.name, { by: this.host.author() });
-        this.choices = new Map([...keep].filter(([k]) => this.plan!.items.some((x) => x.key === k)));
-        const archive = this.archive.checked;
-        this.drawPreview();
-        this.archive.checked = archive;
-        this.host.say('Projekt se mezitím změnil – náhled sloučení je znovu připravený, zkontrolujte ho.');
-        return;
-      }
+      if (!sameContent(this.host.project(), plan.main)) return await this.replan();
       const name = `Před sloučením větve „${clipGraphemes(src.name, 50)}“`;
       if (!(await this.host.keepVersion(name)) && !(await this.host.confirm('Verzi projektu před sloučením se nepodařilo uložit (úložiště je plné nebo nedostupné). Ostatní části projektu by pak nešlo vrátit. Sloučit i tak?', 'Sloučit'))) return;
+      if (plan.report.deviceOnly.length) {
+        try {
+          await this.host.keepImages(plan.report);
+        } catch {
+          return this.host.say('Druhé verze obrázků z větve se nepodařilo uložit v zařízení (úložiště je plné) – sloučení neproběhlo.');
+        }
+      }
+      // Checked again after the waits above; from here on, nothing waits until the merge is applied.
+      if (!sameContent(this.host.project(), plan.main)) return await this.replan();
       const before = this.host.project();
       const merged = applyMerge(plan, this.choices);
       const link = src.project.branch!;
@@ -546,7 +577,8 @@ export class BranchView {
       const prev = before.branches?.find((x) => x.id === link.id);
       step.before = prev ? JSON.stringify(prev) : undefined;
       const alt = diffAlts(altEntries(before), altEntries(merged)) ?? undefined;
-      this.host.applyMerged(merged, this.side(step, alt));
+      const why = this.host.applyMerged(merged, this.side(step, alt));
+      if (why) return this.host.say(why);
       this.preview.close();
       const n = [...plan.items].filter((it) => (this.choices.get(it.key) ?? defaultChoice(it)) !== 'reject').length;
       this.host.say(

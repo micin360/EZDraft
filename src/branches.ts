@@ -56,7 +56,7 @@ function ensureBranches(p: Project): BranchRecord[] {
 export function addBranchRecord(p: Project, name: string, now = Date.now(), id = uid()): { record: BranchRecord } | { error: string } {
   const clean = cleanBranchName(name);
   if (!clean) return { error: 'Zadejte název větve.' };
-  if (branchesOf(p).length >= BRANCHES_MAX) return { error: `Projekt má už ${BRANCHES_MAX} větví – smažte nepotřebné v seznamu větví.` };
+  if (branchesOf(p).length >= BRANCHES_MAX) return { error: `Projekt má už ${BRANCHES_MAX} větví – další už mít nemůže (archivované se počítají také).` };
   const record: BranchRecord = { id, name: clean, at: now, state: 'active', st: now };
   ensureBranches(p).push(record);
   return { record };

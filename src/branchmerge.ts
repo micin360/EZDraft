@@ -9,6 +9,7 @@
  * Paragraphs are matched by id: a branch is a copy of the main version, so a paragraph keeps its id in both.
  * Pure logic, no DOM.
  */
+import { findMarkers } from './conflicts';
 import { merge3, type MergeReport } from './local/merge';
 import type { Alt, Block, BlockRevision, Project } from './types';
 import { uid } from './types';
@@ -54,6 +55,20 @@ export interface PlanOptions {
 }
 
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T;
+
+/** Records of one merge: every conflict of the script must be found to be decided in the preview. */
+export const MERGE_RECORD_LIMIT = 1_000_000;
+
+/** A text with its markers of the other version removed (`other`: replaced by the other version instead). */
+function stripMarkers(text: string, other: boolean): string {
+  let out = '';
+  let at = 0;
+  for (const m of findMarkers(text)) {
+    out += text.slice(at, m.start) + (other ? m.other : '');
+    at = m.end;
+  }
+  return out + text.slice(at);
+}
 
 /**
  * The formatting of the text (#353, D-175) of the paragraphs given taken from `from` (the version their text
@@ -130,6 +145,9 @@ function insertAfterPrev(out: Block[], order: readonly string[], b: Block): void
  * NewerVersion for a project of a newer app.
  */
 export function planMerge(base: Project, main: Project, branch: Project, name: string, opts: PlanOptions = {}): MergePlan {
+  // The plan keeps its own copies: the open project may change while the preview is shown (a collaborator).
+  main = clone(main);
+  branch = clone(branch);
   // Only the content: the main version's branch records stay as they are, the branch's link never comes along.
   const local = clone(main);
   const remote = clone(branch);
@@ -142,7 +160,7 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     if (local.branches) p.branches = clone(local.branches);
     else delete p.branches;
   }
-  const { project: merged, report } = merge3(b0, local, remote, { now: opts.now, by: opts.by });
+  const { project: merged, report } = merge3(b0, local, remote, { now: opts.now, by: opts.by, limit: MERGE_RECORD_LIMIT });
 
   const M = new Map(main.blocks.map((x) => [x.id, x]));
   const Br = new Map(branch.blocks.map((x) => [x.id, x]));
@@ -159,21 +177,39 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     else if (m && !b && !inMerged) conflicts.set(pl.item, 'branchDeleted');
     else if (!m && b && !inMerged) conflicts.set(pl.item, 'mainDeleted');
   }
+  // A safety net: a paragraph merge3 left with a marker of the other version (e.g. a part of a split
+  // paragraph) is a conflict too – the marked text never stays in the script.
+  const synth = new Map<string, { main: Block; branch: Block }>();
+  const synthOther = new Set<string>();
+  for (const r of merged.blocks) {
+    if (conflicts.has(r.id) || !findMarkers(r.text).length) continue;
+    const m = M.get(r.id);
+    const b = Br.get(r.id);
+    if (findMarkers(m?.text ?? '').length || findMarkers(b?.text ?? '').length) continue; // a marker of its own
+    conflicts.set(r.id, 'both');
+    for (const k of findMarkers(r.text)) synthOther.add(k.other);
+    if (m && b) continue;
+    const kept = stripMarkers(r.text, false);
+    synth.set(r.id, { main: { ...r, text: kept }, branch: { ...r, text: stripMarkers(r.text, true) } });
+  }
   const handled = new Set<string>();
   for (const c of report.found) {
     const pl = c.place;
     if (pl?.col === 'blocks' && (pl.field === 'text' || pl.field === 'type') && conflicts.has(pl.item)) handled.add(c.id);
+    // A marker's record of a paragraph the safety net took (its place may name the original paragraph).
+    else if (c.kind === 'text' && pl?.col === 'blocks' && synthOther.has(c.other ?? '')) handled.add(c.id);
   }
   if (merged.mergeConflicts) merged.mergeConflicts = merged.mergeConflicts.filter((c) => !handled.has(c.id));
   const found = report.found.filter((c) => !handled.has(c.id));
   // The default: the main version's paragraph (a conflict's branch version comes with the choice).
   const marks = merged.revisions.marks;
   for (const [id, kind] of conflicts) {
-    const m = M.get(id);
+    const m = synth.get(id)?.main ?? M.get(id);
     if (!m || kind === 'mainDeleted') continue;
-    const block = clone(m);
-    if (kind === 'both') merged.blocks[merged.blocks.findIndex((x) => x.id === id)] = block;
-    else insertAfterPrev(merged.blocks, mainOrder, block);
+    const at = merged.blocks.findIndex((x) => x.id === id);
+    // The text and type of the main version, the rest (synopsis, colour, dual) as merged.
+    if (kind === 'both') merged.blocks[at] = { ...merged.blocks[at], text: m.text, type: m.type };
+    else insertAfterPrev(merged.blocks, mainOrder, clone(m));
     if (main.revisions.marks[id]) marks[id] = clone(main.revisions.marks[id]);
     else delete marks[id];
   }
@@ -183,7 +219,7 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
   // Changes from the main version to the merge, by paragraph.
   const R = merged.blocks;
   const RI = new Map(R.map((x, i) => [x.id, i]));
-  const items: (MergeItem & { pos: number })[] = [];
+  const items: (MergeItem & { pos: number; ord: number })[] = [];
   const sceneAt = (i: number): { scene: string; sceneId?: string } => {
     for (let j = Math.min(i, R.length - 1); j >= 0; j--) if (R[j].type === 'scene') return { scene: R[j].text, sceneId: R[j].id };
     return { scene: '' };
@@ -195,33 +231,35 @@ export function planMerge(base: Project, main: Project, branch: Project, name: s
     }
     return -0.5;
   };
-  const push = (it: Omit<MergeItem, 'key' | 'scene' | 'sceneId'>, pos: number, own?: Block) => {
+  const push = (it: Omit<MergeItem, 'key' | 'scene' | 'sceneId'>, pos: number, own?: Block, ord = 0) => {
     const where = own?.type === 'scene' && !RI.has(own.id) ? { scene: own.text } : sceneAt(Math.floor(pos));
-    items.push({ ...it, key: `${it.kind}:${it.id}`, ...where, pos });
+    items.push({ ...it, key: `${it.kind}:${it.id}`, ...where, pos, ord });
   };
   for (const [i, r] of R.entries()) {
     const m = M.get(r.id);
     if (conflicts.get(r.id) === 'both' || conflicts.get(r.id) === 'branchDeleted') {
-      push({ id: r.id, kind: 'conflict', conflict: conflicts.get(r.id), main: m, branch: Br.get(r.id) }, i);
+      const s = synth.get(r.id);
+      push({ id: r.id, kind: 'conflict', conflict: conflicts.get(r.id), main: s?.main ?? m, branch: s?.branch ?? Br.get(r.id) }, i);
       continue;
     }
     if (!m) push({ id: r.id, kind: 'add', branch: r }, i);
     else if (!sameBlock(m, r)) push({ id: r.id, kind: 'chg', main: m, branch: r }, i);
   }
-  for (const m of main.blocks) if (!RI.has(m.id)) push({ id: m.id, kind: 'del', main: m }, posAfter(mainOrder, m.id), m);
+  // Several at the same place: in the order of their version (the main version's / the branch's).
+  for (const [k, m] of main.blocks.entries()) if (!RI.has(m.id)) push({ id: m.id, kind: 'del', main: m }, posAfter(mainOrder, m.id), m, k);
   const branchOrder = branch.blocks.map((x) => x.id);
-  for (const [id, kind] of conflicts) if (kind === 'mainDeleted') push({ id, kind: 'conflict', conflict: kind, branch: Br.get(id) }, posAfter(branchOrder, id), Br.get(id));
+  for (const [id, kind] of conflicts) if (kind === 'mainDeleted') push({ id, kind: 'conflict', conflict: kind, branch: Br.get(id) }, posAfter(branchOrder, id), Br.get(id), branchOrder.indexOf(id));
   // Moves: paragraphs both have, out of the main version's order (the longest common order stays).
   const common = main.blocks.filter((m) => RI.has(m.id) && !conflicts.has(m.id));
   const keep = lis(common.map((m) => RI.get(m.id)!));
   common.forEach((m, k) => {
     if (!keep.has(k)) push({ id: m.id, kind: 'move', main: m, branch: R[RI.get(m.id)!] }, RI.get(m.id)!);
   });
-  items.sort((a, b) => a.pos - b.pos || a.key.localeCompare(b.key));
+  items.sort((a, b) => a.pos - b.pos || a.ord - b.ord || a.key.localeCompare(b.key));
 
   return {
     result: merged,
-    items: items.map(({ pos: _pos, ...it }) => it),
+    items: items.map(({ pos: _pos, ord: _ord, ...it }) => it),
     other: otherChanges(base, branch),
     otherConflicts: found.length,
     report,
@@ -264,12 +302,19 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
     const i = out.findIndex((x) => x.id === b.id);
     if (i >= 0) out[i] = clone(b);
   };
+  // A conflict's version: its text and type, the rest (synopsis, colour, dual) as merged.
+  const take = (b: Block) => {
+    const i = out.findIndex((x) => x.id === b.id);
+    if (i >= 0) out[i] = { ...out[i], text: b.text, type: b.type };
+  };
   const remove = (id: string) => {
     const i = out.findIndex((x) => x.id === id);
     if (i >= 0) out.splice(i, 1);
     delete marks[id];
   };
   const alt = (b: Block) => {
+    // The same version already among the paragraph's alternates (a branch merged again): not twice.
+    if (alts.some((a) => a.b === b.id && a.text === b.text && a.type === b.type)) return;
     const o = alts.filter((a) => a.b === b.id).reduce((x, a) => Math.max(x, a.o + 1), 0);
     alts.push({ id: newId(), b: b.id, type: b.type, text: b.text, at: now, o, src: { k: 'merge', l: plan.name } });
   };
@@ -295,7 +340,7 @@ export function applyMerge(plan: MergePlan, choices: ReadonlyMap<string, Choice>
         if (c === 'branch') remove(it.id);
       } else if (it.branch && it.conflict === 'both') {
         if (c === 'branch') {
-          replace(it.branch);
+          take(it.branch);
           setMarks(it.id, plan.branch);
         } else if (c === 'both') alt(it.branch);
       } else if (it.branch && it.conflict === 'mainDeleted') {
