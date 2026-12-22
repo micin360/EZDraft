@@ -28,6 +28,7 @@ export const ENTER_NEXT: Record<ElementType, ElementType> = {
   shot: 'action',
   general: 'general',
   act: 'scene',
+  note: 'action',
 };
 
 /** Enter in an *empty* element changes its type instead (Dialogue → Action → Character …). */
@@ -41,6 +42,7 @@ const EMPTY_ENTER: Record<ElementType, ElementType> = {
   shot: 'action',
   general: 'action',
   act: 'scene',
+  note: 'action',
 };
 
 /** Tab cycle: Action → Character → Parenthetical → Transition → Action. */
@@ -54,6 +56,7 @@ const TAB_NEXT: Record<ElementType, ElementType> = {
   shot: 'action',
   general: 'action',
   act: 'action',
+  note: 'action',
 };
 const TAB_PREV: Record<ElementType, ElementType> = {
   action: 'transition',
@@ -65,6 +68,7 @@ const TAB_PREV: Record<ElementType, ElementType> = {
   shot: 'action',
   general: 'action',
   act: 'action',
+  note: 'action',
 };
 
 const AUTO_SCENE = /^(?:int|ext|int\.\/ext|ext\.\/int|i\/e|gameplay|cinematic)\.$/i;
@@ -1189,11 +1193,15 @@ export class ScriptEditor {
     }
     const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
     // e.code is layout independent: Ctrl+1 works on Czech keyboards where the key produces "+"/"ě".
-    const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
+    // 0 is the tenth type – the working note (#341, D-165).
+    const digit = /^(?:Digit|Numpad)([0-9])$/.exec(e.code);
     if (mod && digit) {
-      e.preventDefault();
-      this.setTypeAtCaret(ELEMENT_ORDER[Number(digit[1]) - 1]);
-      return;
+      const t = ELEMENT_ORDER[(Number(digit[1]) + 9) % 10];
+      if (t) {
+        e.preventDefault();
+        this.setTypeAtCaret(t);
+        return;
+      }
     }
     // Z / Y by the letter the layout types (#195: Czech QWERTZ swaps them), D-134.
     const letter = shortcutLetter(e);
@@ -1297,8 +1305,27 @@ export class ScriptEditor {
         }
       }
     }
-    if (sel?.isCollapsed && this.smartInsert(e)) return;
+    if (sel?.isCollapsed && (this.noteInsert(e) || this.smartInsert(e))) return;
     this.typingRecord();
+  }
+
+  /**
+   * „[[“ typed at the start of an empty element (#341, D-165 – Fountain's note): typed as is, then the
+   * element becomes an empty working note as a step of its own – Zpět gives back the „[[“ as typed.
+   */
+  private noteInsert(e: InputEvent): boolean {
+    if (e.inputType !== 'insertText' || e.data !== '[' || e.isComposing || this.root.contentEditable === 'false') return false;
+    const c = this.getCaret();
+    if (!c || this.typeOf(c.el) === 'note' || textOf(c.el) !== '[' || c.offset !== 1) return false;
+    e.preventDefault();
+    this.typingRecord();
+    this.insertText('[');
+    this.record();
+    this.applyType(c.el, 'note');
+    this.setText(c.el, '');
+    this.focusEl(c.el, 0);
+    this.afterEdit();
+    return true;
   }
 
   /**
@@ -1380,6 +1407,13 @@ export class ScriptEditor {
     if (selected) this.deleteSelection();
 
     const parsed = text.includes('\n') ? parseFountain(text).blocks : [];
+    // Plain paragraphs pasted into a working note (D-165) stay in it, with their lines – never script text.
+    const at = this.getCaret();
+    if (at && this.typeOf(at.el) === 'note' && parsed.every((b) => b.type === 'action')) {
+      this.insertText(text.replace(/\n{3,}/g, '\n\n'));
+      this.afterEdit();
+      return;
+    }
     if (!parsed.length) {
       this.insertText(text.replace(/\n+/g, ' '));
       this.afterEdit();

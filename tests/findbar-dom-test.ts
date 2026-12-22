@@ -146,9 +146,9 @@ const btn = (text: string) => buttons().find((b) => b.textContent === text)!;
   // Only the character type (Kde ▾).
   q<HTMLButtonElement>('.find-where').click();
   const labels = [...bar.host.querySelectorAll('.find-check')].map((l) => l.textContent?.trim());
-  eq('B7 the types come from the registry (Záběr, Obecný, Nový akt too)', ['Záběr', 'Obecný', 'Nový akt'].every((t) => labels.includes(t)), true);
+  eq('B7 the types come from the registry (Záběr, Obecný, Nový akt too)', ['Záběr', 'Obecný', 'Nový akt', 'Pracovní poznámka'].every((t) => labels.includes(t)), true);
   const checkOf = (t: string) => [...bar.host.querySelectorAll<HTMLLabelElement>('.find-check')].find((l) => l.textContent?.trim() === t)!.querySelector('input')!;
-  for (const t of ['Scéna', 'Akce', 'Poznámka', 'Dialog', 'Přechod', 'Záběr', 'Obecný', 'Nový akt']) {
+  for (const t of ['Scéna', 'Akce', 'Poznámka', 'Dialog', 'Přechod', 'Záběr', 'Obecný', 'Nový akt', 'Pracovní poznámka']) {
     const c = checkOf(t);
     c.checked = false;
     c.dispatchEvent(new Event('change'));

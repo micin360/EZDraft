@@ -215,14 +215,14 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
 // ---- write level (D-114, D-149)
 {
   const p = project();
-  eq('nothing: no content level from research', [hasResearch(p), contentLevel(p)], [false, 0]);
+  eq('nothing: no research – the format number anyway (D-185)', [hasResearch(p), contentLevel(p)], [false, APP_LEVEL]);
   addNote(p);
-  eq('a note: level 11 = this app', [contentLevel(p), RESEARCH_LEVEL, APP_LEVEL >= RESEARCH_LEVEL], [RESEARCH_LEVEL, 11, true]);
-  eq('saved with rw 11 (older apps open it read-only); a copy too', [nextRev(p).rw, copyRev(p)?.rw], [RESEARCH_LEVEL, RESEARCH_LEVEL]);
+  eq('a note: the format number (research was level 11)', [contentLevel(p), RESEARCH_LEVEL, APP_LEVEL >= RESEARCH_LEVEL], [APP_LEVEL, 11, true]);
+  eq('saved at the format number (older apps open it read-only); a copy too', [nextRev(p).rw, copyRev(p)?.rw], [APP_LEVEL, APP_LEVEL]);
   const st = project();
   setCiteStyle(st, 'mla');
-  // A setting only: an older app may drop it – it must not lock a project without research (G4).
-  eq('the style alone does not raise it', [contentLevel(st), (nextRev(st).rw ?? 0) < RESEARCH_LEVEL], [0, true]);
+  // D-185: every saved project is at the format number, a style alone too.
+  eq('the style alone: the format number as any project', [contentLevel(st), nextRev(st).rw], [APP_LEVEL, APP_LEVEL]);
   const base = JSON.stringify(p);
   const older = JSON.stringify({ ...JSON.parse(base), research: undefined });
   eq('an older app’s save without research: named as missing', droppedParts(base, older).includes('research'), true);
@@ -241,7 +241,7 @@ const citeIds = (p: Project) => researchOf(p).cites.map((c) => c.id);
   a.seed(p);
   const keys = [...projectEntries(p).keys()].filter((k) => /^(rnote|rref|rcite)\//.test(k) || k === 'f/rstyle');
   eq('entries: one per note, source, citation; the style', keys.map((k) => k.split('/')[0]).sort(), ['f', 'rcite', 'rnote', 'rref']);
-  eq('the document gets write level 11', a.doc.getMap('f').get('rw'), '11');
+  eq('the document gets the format number', a.doc.getMap('f').get('rw'), String(APP_LEVEL));
   const b = new SyncEngine('inline');
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   const got = b.read(project());

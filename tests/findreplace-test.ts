@@ -56,6 +56,7 @@ const spans = (bs: Block[], q: string, o: FindOptions) => findMatches(bs, q, o).
   eq('matches never overlap (aa in aaaa = 2)', spans([B('x', 'aaaa')], 'aa', O()), ['x/text:0-2', 'x/text:2-4']);
   eq('the limit', findMatches([B('x', 'a'.repeat(50))], 'a', O(), 7).length, 7);
   eq('every type of the registry can be chosen (a new one too)', ELEMENT_ORDER.every((t) => spans([B('x', 'Q', t)], 'q', O({ types: [t] })).length === 1), true);
+  eq('work notes (D-165) are script text: searched by default and can be chosen alone', [spans([B('n', 'Ověřit Petra', 'note')], 'petr', O()).length, spans([B('n', 'Petr', 'note'), B('a', 'Petr')], 'petr', O({ types: ['note'] }))], [1, ['n/text:0-4']]);
   eq('the new types (Záběr, Obecný, Nový akt) are searched by default', spans([B('a', 'X', 'shot'), B('b', 'X', 'general'), B('c', 'X', 'act')], 'x', O()).length, 3);
   eq('a soft line break inside an element is text like any other', spans([B('x', 'konec\nřádku')], 'řádku', O()), ['x/text:6-11']);
 }

@@ -179,6 +179,8 @@ export function sidesLayout(blocks: Block[], pag: Pagination, sceneIds: Readonly
   const out = new Set<number>();
   let inside = false;
   for (let i = 0; i < blocks.length; i++) {
+    // A working note (#341, D-165) takes no room on the pages: never printed in sides, no page of its own.
+    if (blocks[i].type === 'note') continue;
     if (blocks[i].type === 'scene') inside = sceneIds.has(blocks[i].id);
     // An act break is no part of the scene before it (#297, D-153): crossed out, its page not added.
     else if (blocks[i].type === 'act') inside = false;
