@@ -6597,5 +6597,16 @@ eq('no network request was made', network, 0);
   eq('#350 distance: the same blocks = 0, a dual mark more = the block in neither (2)', [distance(p, { ...p, blocks: p.blocks.map((b) => ({ ...b })) }), distance(p, q)], [0, 2]);
 }
 
+// #350 (the owner's decision 2026-12-22): a colour / dual mark of a joined or deleted element is told after
+// the merge – the counts of both merges (the file's and the one after it) summed into the message.
+{
+  type Rep = import('../src/local/merge').MergeReport;
+  const detail = (ProjectStore as unknown as { detail(a?: Rep, b?: Rep): import('../src/local/merge').NoticeDetail }).detail;
+  const rep = (lostFields?: Rep['lostFields']): Rep => ({ found: [], total: 1, deviceOnly: [], overflow: false, copies: [], lostEdits: 0, lostBlocks: 0, marked: 0, ...(lostFields ? { lostFields } : {}) });
+  eq('#350 merge message: both merges summed', detail(rep({ here: 1, there: 0, records: 1, color: true, dual: false }), rep({ here: 0, there: 2, records: 3, color: false, dual: true })).lostFields, { here: 1, there: 2, records: 4, color: true, dual: true });
+  eq('#350 merge message: one merge only', detail(undefined, rep({ here: 0, there: 1, records: 1, color: false, dual: true })).lostFields, { here: 0, there: 1, records: 1, color: false, dual: true });
+  eq('#350 merge message: none – left out', 'lostFields' in detail(rep(), rep()), false);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
