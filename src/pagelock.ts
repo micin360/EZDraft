@@ -167,7 +167,9 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
       const from = i === s.i ? s.o : 0;
       const to = end && i === end.i ? end.o : blocks[i].text.length;
       if (end && i === end.i && end.o === 0) break;
-      seg.push({ ...blocks[i], text: blocks[i].text.slice(from, to) });
+      // A piece cut at the next page's anchor: without the spaces before it (they'd wrap to a line of their own).
+      const text = blocks[i].text.slice(from, to);
+      seg.push({ ...blocks[i], text: to < blocks[i].text.length ? text.replace(/\s+$/, '') : text });
       parts.push({ gi: i, off: from });
     }
     if (end && continues(blocks, end)) seg.push({ id: '~more', type: 'parenthetical', text: MORE_TEXT }), parts.push({ gi: -1, off: 0 });

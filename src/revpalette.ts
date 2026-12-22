@@ -100,18 +100,19 @@ export function markFor(paper: string): string {
   }
   const l0 = (max + min) / 2;
   const s0 = d ? d / (1 - Math.abs(2 * l0 - 1)) : 0;
-  // A grey stays grey; a colour gets saturated and dark.
+  // A grey stays grey; a colour gets saturated and dark – a light hue (yellow, green) darker still, until it reads
+  // on white (luma under 0.42).
   const s = d ? Math.max(0.55, s0) : 0;
-  const l = d ? 0.42 : 0.55;
-  const c = (1 - Math.abs(2 * l - 1)) * s;
-  const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-  const k = l - c / 2;
-  const [r1, g1, b1] = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
-  const hex = (v: number) =>
-    Math.round((v + k) * 255)
-      .toString(16)
-      .padStart(2, '0');
-  return `#${hex(r1)}${hex(g1)}${hex(b1)}`;
+  const rgb = (l: number) => {
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const k = l - c / 2;
+    const v = h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x] : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
+    return v.map((y) => Math.min(1, Math.max(0, y + k)));
+  };
+  let l = d ? 0.42 : 0.55;
+  for (let v = rgb(l); d && l > 0.12 && 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2] >= 0.42; v = rgb(l)) l -= 0.02;
+  return '#' + rgb(l).map((v) => Math.round(v * 255).toString(16).padStart(2, '0')).join('');
 }
 
 /** A colour of the list from the user's name and paper colour (name cleaned, empty = „Barva“). */

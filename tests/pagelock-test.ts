@@ -23,13 +23,16 @@ const shape = (p: Pagination) => ({
   breaks: [...p.breaks].sort((a, b) => a[0] - b[0]).map(([i, b]) => [i, b.page, b.pad]),
   splits: [...p.splits].sort((a, b) => a[0] - b[0]).map(([i, l]) => [i, l.map((s) => [s.offset, s.page, s.pad, s.more ?? false, s.contd ?? ''])]),
   lastUsed: p.lastUsed,
+  duals: (p.duals ?? []).map((d) => [d.start, d.mid, d.end, d.cols]),
+  blockLine: p.blockLine,
 });
 const lock = (blocks: Block[], LPP: number): PageLock => lockPages(blocks, paginateLines(blocks, LPP, undefined, R))!;
 const labels = (p: Pagination) => Array.from({ length: p.pageCount }, (_, i) => pageLabel(p, i + 1));
 
 eq('letters: A, Z, AA, AB, AZ, BA', [1, 26, 27, 28, 52, 53].map(pageLetters), ['A', 'Z', 'AA', 'AB', 'AZ', 'BA']);
 
-// Locking changes nothing: generated scripts with scenes, long action and long speeches.
+// Locking changes nothing: generated scripts with scenes, long action, long speeches, dual dialogues (#350, also
+// broken across pages) and working notes (#341).
 {
   const sentence = (k: number) => `Věta číslo ${k} se táhne přes celý řádek scénáře a ještě o kus dál.`;
   const script = (seed: number): Block[] => {
@@ -40,8 +43,12 @@ eq('letters: A, Z, AA, AB, AZ, BA', [1, 26, 27, 28, 52, 53].map(pageLetters), ['
       const r = rnd();
       if (r < 0.15) out.push(B('scene', `INT. MÍSTO ${k} - DEN`));
       else if (r < 0.5) out.push(B('action', Array.from({ length: 1 + Math.floor(rnd() * 8) }, (_, j) => sentence(j)).join(' ')));
+      else if (r < 0.55) out.push(B('note', `Poznámka ${k}`));
       else {
-        out.push(B('character', `POSTAVA ${k % 4}`));
+        const prev = out[out.length - 1];
+        const cue = B('character', `POSTAVA ${k % 4}`);
+        if ((prev?.type === 'dialogue' || prev?.type === 'parenthetical') && rnd() < 0.35) cue.dual = 1;
+        out.push(cue);
         if (rnd() < 0.3) out.push(B('parenthetical', '(tiše)'));
         out.push(B('dialogue', Array.from({ length: 1 + Math.floor(rnd() * 10) }, (_, j) => sentence(j)).join(' ')));
         if (rnd() < 0.3) out.push(B('dialogue', sentence(99)));
@@ -52,17 +59,23 @@ eq('letters: A, Z, AA, AB, AZ, BA', [1, 26, 27, 28, 52, 53].map(pageLetters), ['
   let same = 0;
   let total = 0;
   const bad: string[] = [];
+  let pairs = 0;
+  let brokenPairs = 0;
   for (const seed of [1, 7, 42, 99, 2026]) {
-    for (const LPP of [20, 33, 55]) {
+    for (const [LPP, rules] of [[20, R], [33, R], [55, R], [20, { ...R, splitDual: true }], [33, { ...R, splitDual: true }]] as const) {
       const blocks = script(seed);
-      const plain = paginateLines(blocks, LPP, undefined, R);
-      const locked = paginateLocked(blocks, LPP, R, lock(blocks, LPP));
+      const plain = paginateLines(blocks, LPP, undefined, rules);
+      const locked = paginateLocked(blocks, LPP, rules, lockPages(blocks, plain)!);
       total++;
+      pairs += plain.duals?.length ?? 0;
+      // A dual dialogue broken across pages: a page break inside a pair.
+      if (plain.duals?.some((d) => [...plain.splits.keys(), ...plain.breaks.keys()].some((i) => i > d.start && i < d.end))) brokenPairs++;
       if (JSON.stringify(shape(plain)) === JSON.stringify(shape(locked))) same++;
-      else bad.push(`${seed}/${LPP}`);
+      else bad.push(`${seed}/${LPP}${rules.splitDual ? 'd' : ''}`);
     }
   }
   eq(`locked = plain pagination right after locking (${total} scripts × page heights; mismatches: ${bad.join(' ') || 'none'})`, same, total);
+  eq('… the scripts have dual dialogues, some broken across pages', [pairs > 0, brokenPairs > 0], [true, true]);
   const blocks = script(7);
   const p = paginateLocked(blocks, 33, R, lock(blocks, 33));
   eq('… labelled 1, 2, 3 …', labels(p).slice(0, 4), ['1', '2', '3', '4']);
@@ -107,9 +120,9 @@ const acts = (k: number) => Array.from({ length: k }, (_, i) => B('action', `Akc
   // The first element deleted: page 1's anchor is gone – its text still page 1.
   eq('page 1 anchor deleted: 1, 2, 3', labels(paginateLocked(blocks.slice(1), 5, R, l)), ['1', '2', '3']);
 
-  // Page 3 moved before page 2: its anchor no longer fits (skipped) – page 2 runs on with 2A.
+  // Page 3's text moved before page 2's: page 3's anchor no longer fits (skipped) – its number joins page 2's.
   const moved = [...blocks.slice(0, 3), ...blocks.slice(6), ...blocks.slice(3, 6)];
-  eq('anchors out of order skipped', resolveAnchors(moved, l).map((a) => a.p), [1, 3]);
+  eq('anchors out of order skipped', resolveAnchors(moved, l).map((a) => a.p), [1, 2]);
 
   // Everything deleted but one element: still a page.
   eq('one element left', labels(paginateLocked([B('action', 'x')], 5, R, l)), ['1']);
