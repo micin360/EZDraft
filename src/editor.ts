@@ -1009,6 +1009,12 @@ export class ScriptEditor {
 
   private onBeforeInput(e: InputEvent) {
     const t = e.inputType;
+    // The browser's own undo / redo reaches the script even from outside it (#306: a dialog, a text field
+    // whose own steps ran out – the page has one undo list): only with the focus in the script is it ours.
+    if ((t === 'historyUndo' || t === 'historyRedo') && !this.root.contains(document.activeElement)) {
+      e.preventDefault();
+      return;
+    }
     if (t === 'historyUndo') {
       e.preventDefault();
       this.undo();

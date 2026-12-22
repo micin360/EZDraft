@@ -59,6 +59,8 @@ export class ScriptColorsView {
   /** Steps made in the open dialog (its Ctrl+Z / Ctrl+Shift+Z reach only these) and of them undone. */
   private done = 0;
   private undone = 0;
+  /** A rule's text being committed in place: the host's redraw after the step waits (#309). */
+  private inPlace = false;
 
   constructor(private host: ScriptColorsHost) {
     this.rulesDlg = this.dialog('dlg-hrules', 'Barvy záhlaví scén', 'Záhlaví scény dostane barvu prvního pravidla, které mu odpovídá. Velká a malá písmena ani diakritika se nerozlišují.');
@@ -87,16 +89,22 @@ export class ScriptColorsView {
     const lock = h('p', 'colors-lock');
     lock.setAttribute('role', 'status');
     lock.hidden = true;
+    // What happened to a step (#307: Zpět of a change a collaborator changed meanwhile): said here – the
+    // app's message bar is under the modal dialog. Empty = not shown (CSS), the live region always there.
+    const said = h('p', 'colors-said');
+    said.setAttribute('role', 'status');
     const body = h('div', 'colors-body');
     const actions = h('div', 'dlg-actions');
     const done = h('button', 'btn primary', 'Hotovo');
     done.value = 'done';
     actions.append(done);
-    form.append(t, h('p', 'muted', intro), lock, body, actions);
+    form.append(t, h('p', 'muted', intro), lock, said, body, actions);
     d.append(form);
     // Enter in a text field commits it (change), never closes the dialog. Ctrl+Z / Ctrl+Shift+Z (Ctrl+Y)
     // outside a text field: Zpět / Znovu of the changes made in this dialog (a text field keeps its own).
-    form.addEventListener('keydown', (e) => {
+    // On the dialog itself, not only its form (#306): a click on its title focuses the dialog, and a key
+    // let through there would be the browser's own undo – the script's typing from before the dialog.
+    d.addEventListener('keydown', (e) => {
       const t = e.target as HTMLElement;
       if (e.key === 'Enter' && t.tagName === 'INPUT') {
         e.preventDefault();
@@ -107,6 +115,9 @@ export class ScriptColorsView {
       const k = shortcutLetter(e);
       if (k !== 'z' && k !== 'y') return;
       e.preventDefault();
+      this.say('');
+      // In the open colour picker (put into the dialog): nothing – its choice is one step still being made.
+      if (t.closest('.color-pop')) return;
       if (k === 'y' || e.shiftKey) {
         if (!this.undone) return;
         this.undone--;
@@ -123,6 +134,7 @@ export class ScriptColorsView {
     d.addEventListener('close', () => {
       this.done = 0;
       this.undone = 0;
+      this.say('');
     });
     document.body.append(d);
     return d;
@@ -144,7 +156,16 @@ export class ScriptColorsView {
     p.textContent = why ?? '';
   }
 
+  /** A message in the open dialog (its own line; '' = none). */
+  say(text: string) {
+    for (const d of [this.rulesDlg, this.charsDlg]) {
+      const p = d.querySelector<HTMLElement>('.colors-said');
+      if (p && p.textContent !== (d.open ? text : '')) p.textContent = d.open ? text : '';
+    }
+  }
+
   private record(s: ColorStep | null): boolean {
+    this.say('');
     if (!s || !this.host.step(s)) return false;
     this.done++;
     this.undone = 0;
@@ -170,7 +191,7 @@ export class ScriptColorsView {
    */
   refresh(force = false) {
     const d = this.rulesDlg.open ? this.rulesDlg : this.charsDlg.open ? this.charsDlg : null;
-    if (!d) return;
+    if (!d || (this.inPlace && !force)) return;
     if (!force && this.sig(d) === this.shown) return;
     const keep = document.activeElement as HTMLElement | null;
     const sel = keep && d.contains(keep) ? keep.dataset.focus : undefined;
@@ -259,8 +280,18 @@ export class ScriptColorsView {
       const count = h('span', 'hr-count muted', r.text.trim() ? scenesWord(n) : '—');
       // The text is committed in place: the row is not redrawn (a click on another row's button right after
       // typing lands on that button, never on a redrawn one).
+      // The step's redraw by the host (colours changed) waits too (#309): the change comes on the pointer
+      // going down on ✕ / ↑ / ↓ (the field loses focus), and a redrawn row would swallow that click.
       text.addEventListener('change', () => {
-        if (this.ro() || !this.record(rulesStep(this.rules(), { set: r.id, patch: { text: text.value } }))) return;
+        if (this.ro()) return;
+        this.inPlace = true;
+        let ok: boolean;
+        try {
+          ok = this.record(rulesStep(this.rules(), { set: r.id, patch: { text: text.value } }));
+        } finally {
+          this.inPlace = false;
+        }
+        if (!ok) return;
         const now = this.rules().find((x) => x.id === r.id);
         if (!now) return;
         text.value = now.text;
