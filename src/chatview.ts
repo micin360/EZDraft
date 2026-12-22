@@ -277,7 +277,7 @@ export class ChatView {
       const orig = byId.get(m.q.id);
       const q = h('button', 'chat-quote');
       q.type = 'button';
-      q.append(h('strong', '', m.q.a || 'Anonym'), h('span', '', orig?.del ? 'Zpráva smazána' : m.q.t));
+      q.append(h('strong', '', m.q.a || 'Anonym'), h('span', '', orig?.del || !m.q.t ? 'Zpráva smazána' : m.q.t));
       q.title = orig ? 'Přejít na citovanou zprávu' : 'Citovaná zpráva už v historii chatu není';
       q.disabled = !orig;
       q.addEventListener('click', () => this.reveal(m.q!.id));

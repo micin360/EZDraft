@@ -175,6 +175,9 @@ await check('team: …so its people stay hidden', getDoc(doc(stranger, 'teams/or
   await check('notify: the marks are a map', setDoc(doc(me, 'notifyState/nme'), { p: 'x' }), false);
   const many = Object.fromEntries(Array.from({ length: 501 }, (_, i) => [`p:${i}`, { r: 1, m: 'all', t: 1 }]));
   await check('notify: at most 500 projects', setDoc(doc(me, 'notifyState/nme'), { p: many }), false);
+  await check('notify: an unverified account may not read', getDoc(doc(ctx('nme', 'nme@example.com', false), 'notifyState/nme')), false);
+  await check('notify: another account may not delete them', deleteDoc(doc(other, 'notifyState/nme')), false);
+  await check('notify: nobody lists the accounts’ marks', getDocs(collection(me, 'notifyState')), false);
   await check('notify: the account deletes its marks', deleteDoc(doc(me, 'notifyState/nme')), true);
 }
 

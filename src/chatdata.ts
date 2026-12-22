@@ -64,7 +64,11 @@ export function cleanChatText(v: unknown, max = CHAT_TEXT_MAX): string {
   if (typeof v !== 'string') return '';
   let s = v.length > max * 40 ? v.slice(0, max * 40) : v;
   s = stripInvisible(s.replace(/\r\n?/g, '\n').replace(CONTROLS, ''));
-  return clipGraphemes(s, max).replace(/^\n+|\s+$/g, '');
+  s = clipGraphemes(s, max);
+  // Long grapheme clusters (tag flags, ZWJ chains) may be many UTF-16 units each: a hard cap of 2 units per
+  // character keeps the shared document small (a message at most ~16 kB), never splitting a surrogate pair.
+  if (s.length > max * 2) s = s.slice(0, max * 2).replace(/[\uD800-\uDBFF]$/, '');
+  return s.replace(/^\n+|\s+$/g, '');
 }
 
 export const okChatId = (v: unknown): string => (typeof v === 'string' && ID_RE.test(v) ? v : '');
@@ -116,7 +120,28 @@ export function cleanChat(raw: unknown): ChatMessage[] | undefined {
     out.push(m);
   }
   out.sort(chatOrder);
-  return out.length > CHAT_READ_MAX ? out.slice(-CHAT_READ_MAX) : out;
+  return dropQuotesOfDeleted(out.length > CHAT_READ_MAX ? out.slice(-CHAT_READ_MAX) : out);
+}
+
+/** A deleted message's words leave the project: the replies quoting it keep who and which, not the text. */
+function dropQuotesOfDeleted(list: ChatMessage[]): ChatMessage[] {
+  const gone = new Set(list.filter((m) => m.del).map((m) => m.id));
+  if (!gone.size) return list;
+  return list.map((m) => (m.q && m.q.t && gone.has(m.q.id) ? { ...m, q: { ...m.q, t: '' } } : m));
+}
+
+/** The deleted form of a message (who and when stay). */
+export const deletedForm = (m: ChatMessage): ChatMessage => ({ id: m.id, a: m.a, ...(m.u ? { u: m.u } : {}), t: '', at: m.at, ...(m.k ? { k: m.k } : {}), del: true });
+
+/**
+ * Merging two files (D-182): a message deleted on either side is deleted in the result – also without a common
+ * base (a deletion always wins over a copy with the text); the quotes of it lose their text.
+ */
+export function chatDeletionsWin(merged: ChatMessage[], ...sides: (ChatMessage[] | undefined)[]): ChatMessage[] {
+  const gone = new Set<string>();
+  for (const side of sides) for (const m of side ?? []) if (m.del) gone.add(m.id);
+  if (!gone.size) return merged;
+  return dropQuotesOfDeleted(merged.map((m) => (gone.has(m.id) && !m.del ? deletedForm(m) : m)));
 }
 
 /** The chat's options of a file; none set = undefined (off). */

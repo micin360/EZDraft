@@ -4,7 +4,7 @@
  * The data and its validation are in chatdata.ts.
  */
 import { stableStringify } from './cloud/engine';
-import { CHAT_KEEP, CHAT_QUOTE_MAX, chatOrder, chatPartial, cleanChatMessage, cleanChatText, type ChatMessage, type ChatQuote } from './chatdata';
+import { CHAT_KEEP, CHAT_QUOTE_MAX, chatOrder, chatPartial, cleanChatMessage, cleanChatText, deletedForm, type ChatMessage, type ChatQuote } from './chatdata';
 import { clipGraphemes } from './shorttext';
 import type { Project } from './types';
 import type { WorkPerson } from './workdata';
@@ -74,9 +74,15 @@ export function sendMessage(p: Project, m: ChatMessage, keep = CHAT_KEEP): ChatS
   const step: ChatStep = [{ id: m.id, before: list.find((x) => x.id === m.id) ?? null, after: m }];
   put(list, m.id, m);
   list.sort(chatOrder);
+  // The oldest beyond the limit go – never the message being sent (a clock behind the others' would put it first).
   const over = list.length - keep;
-  if (over > 0) for (const old of list.slice(0, over)) step.push({ id: old.id, before: old, after: null });
-  if (over > 0) list.splice(0, over);
+  if (over > 0) {
+    const gone = list.filter((x) => x.id !== m.id).slice(0, over);
+    for (const old of gone) {
+      step.push({ id: old.id, before: old, after: null });
+      put(list, old.id, null);
+    }
+  }
   return step;
 }
 
@@ -85,10 +91,18 @@ export function deleteMessage(p: Project, id: string): ChatStep | null {
   const list = p.chat;
   const m = list?.find((x) => x.id === id);
   if (!list || !m || m.del) return null;
-  const gone = cleanChatMessage({ id: m.id, a: m.a, ...(m.u ? { u: m.u } : {}), at: m.at, del: true, ...(m.k ? { k: m.k } : {}) });
-  if (!gone) return null;
+  const gone = deletedForm(m);
   put(list, id, gone);
-  return [{ id, before: m, after: gone }];
+  const step: ChatStep = [{ id, before: m, after: gone }];
+  // The text leaves the project entirely: the replies quoting it keep who and which, not the words.
+  for (const r of list.slice()) {
+    if (r.q?.id !== id || !r.q.t) continue;
+    const after = cleanChatMessage({ ...r, q: { ...r.q, t: '' } });
+    if (!after) continue;
+    put(list, r.id, after);
+    step.push({ id: r.id, before: r, after });
+  }
+  return step;
 }
 
 /**
@@ -167,16 +181,16 @@ export function insertMention(text: string, start: number, caret: number, name: 
 
 /** The parts of a text with its mentions marked (for drawing: `@Jana` in its own span). */
 export function mentionParts(text: string, names: readonly string[]): { t: string; m?: true }[] {
-  const all = [...names, ...EVERYONE].filter(Boolean).sort((a, b) => b.length - a.length);
+  const all = [...names, ...EVERYONE]
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length)
+    .map((n) => ({ n, k: fold(n) }));
   const out: { t: string; m?: true }[] = [];
   let plain = '';
   for (let i = 0; i < text.length; ) {
     if (text[i] === '@' && (i === 0 || !WORDCHAR.test(text[i - 1]))) {
       const rest = fold(text.slice(i + 1, i + 1 + 101));
-      const hit = all.find((n) => {
-        const k = fold(n);
-        return rest.startsWith(k) && !WORDCHAR.test(rest[k.length] ?? ' ');
-      });
+      const hit = all.find(({ k }) => rest.startsWith(k) && !WORDCHAR.test(rest[k.length] ?? ' '))?.n;
       if (hit) {
         if (plain) out.push({ t: plain });
         plain = '';

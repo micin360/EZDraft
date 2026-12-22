@@ -5,7 +5,7 @@
 // device's only without errors, offline = waits.
 import './offline-setup';
 import { newMessage, sendMessage } from '../src/chat';
-import { NotifyStore, OPENED_KEY, PENDING_KEY, PUSH_DELAY_MS, STATE_KEY, type Clock, type NotifyBackend } from '../src/cloud/notifysync';
+import { ACCOUNT_KEY, NotifyStore, OPENED_KEY, PENDING_KEY, PULL_AGAIN_MS, PUSH_DELAY_MS, RETRY_MS, STATE_KEY, type Clock, type NotifyBackend } from '../src/cloud/notifysync';
 import {
   badgeCount,
   baseline,
@@ -17,6 +17,7 @@ import {
   notificationsOf,
   projectKey,
   readAll,
+  readUpTo,
   sameSync,
   syncPart,
   toPopUp,
@@ -80,9 +81,17 @@ eq('without a name of mine: no mentions or replies told apart', notificationsOf(
   const known = new Set(list.map((n) => n.id).filter((id) => id !== 'c:c3' && id !== 'b:b1:k1'));
   eq('pop-ups: the new personal unread ones', toPopUp(list, s, opened, known).map((n) => n.id), ['b:b1:k1']);
   eq('pop-ups: none when muted', toPopUp(list, { ...s, m: 'none' }, opened, known), []);
-  const all = readAll(s, list, 20000);
+  const all = readAll(s, 20000);
   eq('all read: up to now, a changed state', [all.r, all.t, badgeCount(list, all, new Set())], [20000, 20000, 0]);
-  eq('all read never moves the mark back', readAll({ r: 99999, m: 'mine', t: 5 }, list, 20000), { r: 99999, m: 'mine', t: 20000 });
+  eq('all read never moves the mark back', readAll({ r: 99999, m: 'mine', t: 5 }, 20000), { r: 99999, m: 'mine', t: 20000 });
+  // A colleague's clock ahead: all read now does not read what comes later (the mark never goes past now).
+  const ahead = readAll(s, 5000);
+  eq('all read stops at now', [ahead.r, list.filter((n) => isUnread(n, ahead, new Set())).map((n) => n.id).length > 0], [5000, true]);
+  // Read one by one: the mark moves over them while nothing unread is before (the other devices learn it).
+  eq('read up to: over the opened ones from the oldest', readUpTo(list, { r: 3500, m: 'all', t: 1 }, new Set(['c:c4', 'c:c5']), 20000), 4500);
+  eq('… not past an unread one', readUpTo(list, { r: 3500, m: 'all', t: 1 }, new Set(['c:c5']), 20000), null);
+  eq('… nor past now', readUpTo(list, { r: 3500, m: 'all', t: 1 }, new Set(['c:c4', 'c:c5']), 4200), 4000);
+  eq('… no state, no move', readUpTo(list, undefined, new Set(['c:c4']), 20000), null);
 }
 
 // ---- states
@@ -113,7 +122,7 @@ eq('without a name of mine: no mentions or replies told apart', notificationsOf(
 
 // ---- the store and the account's document
 void (async () => {
-  for (const k of [STATE_KEY, OPENED_KEY, PENDING_KEY]) localStorage.removeItem(k);
+  for (const k of [STATE_KEY, OPENED_KEY, PENDING_KEY, ACCOUNT_KEY]) localStorage.removeItem(k);
   let now = 1_000_000;
   const timers: { at: number; fn: () => void }[] = [];
   const clock: Clock = {
@@ -192,7 +201,18 @@ void (async () => {
   eq('offline: not uploaded, still pending', [!!(remote as NotifyState)['p:c'], localStorage.getItem(PENDING_KEY)], [false, '1']);
   offline = false;
   await run(PUSH_DELAY_MS);
+  eq('… not tried again before RETRY_MS', !!(remote as NotifyState)['p:c'], false);
+  await run(RETRY_MS);
   eq('… uploaded once back', !!(remote as NotifyState)['p:c'], true);
+  // Zpět of „all read“: nothing uploaded while it may still lower the mark (a merge never lowers it).
+  const savedBefore = saves;
+  store.set('p:a', { r: 5000, m: 'all', t: now });
+  store.hold(12_000);
+  await store.flush();
+  eq('held: the window hidden uploads nothing', saves, savedBefore);
+  store.undoTo('p:a', { r: 900, m: 'all', t: now + 1 });
+  await run(PUSH_DELAY_MS);
+  eq('… Zpět lowered the mark, uploaded', [saves, (remote as NotifyState)['p:a'].r], [savedBefore + 1, 900]);
   // The rules not published yet: the device's only, no error, no more tries.
   const store2 = new NotifyStore({ ...backend, user: () => ({ uid: 'u2' }) }, () => undefined, clock);
   deny = true;
@@ -203,6 +223,38 @@ void (async () => {
   await store2.tick(true);
   eq('permission-denied: off for the run, the device keeps the state', [store2.disabled, loads, store2.get('p:z')?.r], [true, before, 1]);
   deny = false;
+  // The session renewing (unauthenticated): tried again later, not off.
+  const store5 = new NotifyStore({ ...backend, user: () => ({ uid: 'u1' }), load: async () => Promise.reject(Object.assign(new Error('x'), { code: 'unauthenticated' })) }, () => undefined, clock);
+  await store5.tick();
+  eq('unauthenticated: not off for the run', store5.disabled, false);
+  // A hidden window reads nothing after the first read (Spark reads are the project's).
+  for (const k of [STATE_KEY, PENDING_KEY, ACCOUNT_KEY]) localStorage.removeItem(k);
+  let shown = false;
+  let loads6 = 0;
+  const store6 = new NotifyStore({ ...backend, user: () => ({ uid: 'u1' }), load: async () => (loads6++, {}) }, () => undefined, clock, () => shown);
+  await store6.tick();
+  await run(PULL_AGAIN_MS * 4);
+  await store6.tick();
+  eq('hidden: the account read once only', loads6, 1);
+  shown = true;
+  await store6.tick();
+  eq('… shown again after 15 min: read', loads6, 2);
+  // Another account on this device: the previous one's marks never go to it.
+  for (const k of [STATE_KEY, PENDING_KEY, ACCOUNT_KEY]) localStorage.removeItem(k);
+  const remotes: Record<string, unknown> = { u1: {}, u9: { 'p:mine9': { r: 1, m: 'all', t: 2 } } };
+  let who = 'u1';
+  const b7: NotifyBackend = { user: () => ({ uid: who }), load: async (u) => remotes[u], save: async (u, st) => void (remotes[u] = JSON.parse(JSON.stringify(st))) };
+  const store7 = new NotifyStore(b7, () => undefined, clock);
+  await store7.tick();
+  store7.set('p:secretA', { r: 10, m: 'none', t: now });
+  store7.set('l:here', { r: 3, m: 'all', t: now });
+  await run(PUSH_DELAY_MS);
+  eq('account A uploads its marks', Object.keys(remotes.u1 as object), ['p:secretA']);
+  who = 'u9';
+  await store7.tick();
+  store7.set('p:mine9', { r: 5, m: 'all', t: now });
+  await run(PUSH_DELAY_MS);
+  eq('account B: A’s marks dropped here and never uploaded to B', [store7.get('p:secretA'), Object.keys(remotes.u9 as object), store7.get('l:here')?.r, localStorage.getItem(ACCOUNT_KEY)], [undefined, ['p:mine9'], 3, 'u9']);
   // Opened one by one: on the device only.
   store.markOpened('c:x');
   eq('opened on this device', new NotifyStore(backend, () => undefined, clock).opened.has('c:x'), true);

@@ -66,6 +66,14 @@ const msg = (id: string, at: number, t: string, who: { n: string; u?: string } =
   eq('an invalid uid and kind dropped', [c[3].u, c[3].k], [undefined, undefined]);
   eq('idempotent', cleanChat(clone(c)), c);
   eq('the text is cut at the limit', cleanChatMessage({ id: 'l', a: 'X', t: 'x'.repeat(CHAT_TEXT_MAX + 50), at: 1 })!.t.length, CHAT_TEXT_MAX);
+  // Long grapheme clusters (a tag flag = 14 UTF-16 units): at most 2 units per allowed character, no half pair.
+  const flags = cleanChatMessage({ id: 'f', a: 'X', t: '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}'.repeat(CHAT_TEXT_MAX), at: 1 })!.t;
+  eq('the text has a hard size cap too', [flags.length <= CHAT_TEXT_MAX * 2, /[\uD800-\uDBFF]$/.test(flags)], [true, false]);
+  const quoted = cleanChat([
+    { id: 'o', a: 'X', at: 1, del: true },
+    { id: 'r', a: 'Y', t: 'odpověď', at: 2, q: { id: 'o', a: 'X', t: 'tajné' } },
+  ])!;
+  eq('a reply quoting a deleted message keeps no words of it', quoted[1].q, { id: 'o', a: 'X', t: '' });
   const many = Array.from({ length: CHAT_READ_MAX + 10 }, (_, i) => ({ id: `m${i}`, a: 'X', t: 'x', at: i }));
   const cut = cleanChat(many)!;
   eq('a crafted file: the newest kept', [cut.length, cut[0].id], [CHAT_READ_MAX, 'm10']);
@@ -89,6 +97,20 @@ const msg = (id: string, at: number, t: string, who: { n: string; u?: string } =
   eq('deleted: who and when kept, text gone', chatOf(p)[0], { id: 'm2', a: 'Jana Nováková', u: 'uidJana', t: '', at: 20, del: true });
   eq('deleted twice: nothing', deleteMessage(p, 'm2'), null);
   eq('undo of a deletion brings the text back', [applyChatStep(p, d, 'undo'), chatOf(p)[0].t], ['applied', 'Druhá']);
+  // Deleting a quoted message: its words leave the replies too (one step, Zpět brings them back).
+  const qp = project();
+  sendMessage(qp, msg('o1', 1, 'Tajný text'));
+  sendMessage(qp, newMessage(jana, 'Odpověď', 2, 'o2', { id: 'o1', a: 'Jana Nováková', t: 'Tajný text' })!);
+  const dq = deleteMessage(qp, 'o1')!;
+  eq('deleted: the reply’s quote loses the words, in the same step', [chatOf(qp)[1].q, dq.length], [{ id: 'o1', a: 'Jana Nováková', t: '' }, 2]);
+  eq('… Zpět brings both back', [applyChatStep(qp, dq, 'undo'), chatOf(qp)[1].q?.t, chatOf(qp)[0].t], ['applied', 'Tajný text', 'Tajný text']);
+  // A clock behind the others': the message being sent is never the one trimmed.
+  const lp = project();
+  sendMessage(lp, msg('k1', 100, 'a'));
+  sendMessage(lp, msg('k2', 200, 'b'));
+  const late = sendMessage(lp, msg('k0', 50, 'pozdě'), 2);
+  eq('the message sent stays, the oldest other goes', [chatOf(lp).map((m) => m.id), late.map((x) => x.id)], [['k0', 'k2'], ['k0', 'k1']]);
+  eq('… its Zpět works', [applyChatStep(lp, late, 'undo'), chatOf(lp).map((m) => m.id)], ['applied', ['k1', 'k2']]);
   // The chat's own history.
   const q = project();
   const h = new ChatHistory();
@@ -186,6 +208,7 @@ const msg = (id: string, at: number, t: string, who: { n: string; u?: string } =
   sendMessage(first, msg('m9', 90, 'Nová'));
   const d = new SyncEngine('inline');
   Y.applyUpdate(d.doc, Y.encodeStateAsUpdate(a.doc));
+  d.read(project()); // the engine knows the document's messages (a push of a known chat would delete the others)
   d.pushData(first);
   eq('a partial chat only adds', d.read(project()).chat!.map((m) => m.id), ['m1', 'm2', 'm9']);
   eq('a project that never had a chat reads without it', new SyncEngine('inline').read(project()).chat, undefined);
@@ -208,6 +231,16 @@ const msg = (id: string, at: number, t: string, who: { n: string; u?: string } =
   const l2 = clone(base);
   l2.chat = l2.chat!.filter((x) => x.id !== 'm1');
   eq('a message removed on one side is gone', merge3(base, l2, clone(base)).project.chat!.map((x) => x.id), ['m2']);
+  // No common base (e.g. both copies newer than it): a deletion still wins over a copy with the text, both ways.
+  const nb = project();
+  const withText = clone(base);
+  const deleted = clone(base);
+  deleteMessage(deleted, 'm1');
+  sendMessage(withText, newMessage(jana, 'Cituji', 50, 'q1', { id: 'm1', a: 'Jana Nováková', t: 'Původní' })!);
+  for (const [l, r, name] of [[withText, deleted, 'local has the text'], [deleted, withText, 'remote has the text']] as const) {
+    const got = merge3(nb, clone(l), clone(r)).project.chat!;
+    eq(`no base, ${name}: deleted, the quote without words`, [got.find((x) => x.id === 'm1')?.del, got.find((x) => x.id === 'm1')?.t, got.find((x) => x.id === 'q1')?.q?.t], [true, '', '']);
+  }
   const noBase = project();
   eq('neither side knows a chat: stays unknown', merge3(noBase, clone(noBase), clone(noBase)).project.chat, undefined);
   eq('one side knows it: kept', merge3(noBase, clone(base), clone(noBase)).project.chat!.length, 2);

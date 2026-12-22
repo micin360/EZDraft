@@ -4,7 +4,8 @@ rules_version = '2';
 // Paste into Firebase console → Firestore Database → Rules (or deploy with `firebase deploy --only firestore:rules`).
 //
 // Projects themselves live on each user's Google Drive. Firestore only holds the temporary live
-// copy of a project while its owner shares it; it is deleted when sharing ends.
+// copy of a project while its owner shares it; it is deleted when sharing ends. Besides, each account
+// keeps its notification read marks (`notifyState/{uid}`: project keys and times only, D-182).
 //
 // Access model:
 //  - the owner can do everything with their project

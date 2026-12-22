@@ -195,10 +195,26 @@ export function toPopUp(list: readonly Notif[], s: ProjState | undefined, opened
   return list.filter((n) => !known.has(n.id) && isPersonal(n) && isUnread(n, s, opened));
 }
 
-/** All read: up to the newest notification (or now). A changed state (`t` = now). */
-export function readAll(s: ProjState | undefined, list: readonly Notif[], now: number): ProjState {
-  const newest = list.reduce((m, n) => Math.max(m, n.at), 0);
-  return { r: Math.max(s?.r ?? 0, newest, now), m: s?.m ?? 'all', t: now };
+/**
+ * All read: up to now – never later (a colleague's clock ahead must not mark the future read on every device;
+ * such notifications are opened one by one instead). A changed state (`t` = now).
+ */
+export function readAll(s: ProjState | undefined, now: number): ProjState {
+  return { r: Math.max(s?.r ?? 0, now), m: s?.m ?? 'all', t: now };
+}
+
+/**
+ * How far everything is read (for the other devices): the read mark moved over the notifications opened one by
+ * one on this device as long as none unread is before them (never past now). Null = no move.
+ */
+export function readUpTo(list: readonly Notif[], s: ProjState | undefined, opened: ReadonlySet<string>, now: number): number | null {
+  if (!s) return null;
+  let r = s.r;
+  for (const n of list.filter((x) => x.at > s.r && x.at <= now).sort((a, b) => a.at - b.at)) {
+    if (!opened.has(n.id)) break;
+    r = n.at;
+  }
+  return r > s.r ? r : null;
 }
 
 /** The first time a device sees a project: everything before now read (no flood), a baseline. */

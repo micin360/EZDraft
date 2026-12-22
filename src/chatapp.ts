@@ -12,9 +12,9 @@ import { projectPid, uid, type Project } from './types';
 import type { WorkPerson } from './workdata';
 import { knownPeople, personOf } from './work';
 import type { ChatQuote } from './chatdata';
-import { canDelete, ChatHistory, chatOf, deleteMessage, isMineMsg, newMessage, reportId, sendMessage, weekStart, weeklyDue, isoWeek } from './chat';
+import { canDelete, ChatHistory, chatOf, deleteMessage, EVERYONE, isMineMsg, newMessage, reportId, sendMessage, weekStart, weeklyDue, isoWeek } from './chat';
 import { ChatView, CHAT_KEYS } from './chatview';
-import { badgeCount, baseline, isUnread, kindText, notificationsOf, projectKey, readAll, toPopUp, type MuteLevel, type Notif, type ProjState } from './notify';
+import { badgeCount, baseline, isUnread, kindText, notificationsOf, projectKey, readAll, readUpTo, toPopUp, type MuteLevel, type Notif, type ProjState } from './notify';
 import { NotifyView } from './notifyview';
 import { firestoreBackend, NotifyStore, STATE_KEY } from './cloud/notifysync';
 import {
@@ -65,6 +65,10 @@ export interface ChatAppHost {
   numbers(): { pages: number; scenes: number; words: number };
 }
 
+/** How long „Označit vše jako přečtené“ waits before uploading (its Zpět is offered 10 s). */
+export const UNDO_READ_MS = 12_000;
+/** A shared project with no colleague's change since opening: the weekly report waits at most this long. */
+export const SHARED_WAIT_MS = 120_000;
 export const UNDO_SKIPPED = 'Zprávu mezitím změnil kolega (nebo ji z historie vytlačily novější) – zůstala beze změny.';
 
 function readJson(k: string): unknown {
@@ -184,9 +188,14 @@ export class ChatApp {
   private names(): string[] {
     const p = this.host.project();
     const me = this.me();
-    const people = knownPeople(p, me, [this.host.peers(), chatOf(p).map((m) => ({ n: m.a, ...(m.u ? { u: m.u } : {}) }))]);
+    // The authors of the newest 200 messages (enough to mention; the whole history would make each redraw slow).
+    const authors = chatOf(p)
+      .slice(-200)
+      .map((m) => ({ n: m.a, ...(m.u ? { u: m.u } : {}) }));
+    const people = knownPeople(p, me, [this.host.peers(), authors]);
     const mine = me?.n.toLocaleLowerCase('cs');
-    return [...new Set(people.map((x) => x.n).filter((n) => n && n.toLocaleLowerCase('cs') !== mine))];
+    // @všichni last: everyone (D-182).
+    return [...new Set([...people.map((x) => x.n).filter((n) => n && n.toLocaleLowerCase('cs') !== mine), EVERYONE[0]])];
   }
 
   /** Why the chat can't be written now (D-182 Q1: the owner and whoever may edit; a reader only reads), else null. */
@@ -211,11 +220,13 @@ export class ChatApp {
       this.host.notice(why);
       return false;
     }
+    const p = this.host.project();
     const me = await this.ensureMe();
-    if (!me) return false;
+    // (the name was asked for: another project opened meanwhile gets nothing of this one)
+    if (!me || this.host.project() !== p) return false;
     const m = newMessage(me, text, Date.now(), id, quote, kind);
     if (!m) return false;
-    const step = sendMessage(this.host.project(), m);
+    const step = sendMessage(p, m);
     if (!kind) this.history.record(step);
     this.changedChat();
     return true;
@@ -301,16 +312,22 @@ export class ChatApp {
     if (!k) return null;
     const before = this.store.get(k);
     if (!this.list.some((n) => isUnread(n, before, this.store.opened))) return null;
-    this.store.set(k, readAll(before, this.list, Date.now()));
+    const now = Date.now();
+    // Notifications from a clock ahead: opened one by one (the read mark never goes past now).
+    for (const n of this.list) if (n.at > now) this.store.markOpened(n.id);
+    this.store.set(k, readAll(before, now));
+    // Not uploaded while Zpět may still lower the mark (a merge never lowers it).
+    this.store.hold(UNDO_READ_MS);
     this.update(false);
     return () => {
-      if (before) this.store.set(k, { ...before, t: Date.now() });
+      if (before) this.store.undoTo(k, { ...before, t: Date.now() });
       this.update(false);
     };
   }
 
   private openNotif(n: Notif) {
     this.store.markOpened(n.id);
+    this.advanceRead();
     this.update(false);
     if (n.target.k === 'chat') this.chat.reveal(n.target.id);
     else if (n.target.k === 'note') this.host.openNote(n.target.id);
@@ -322,8 +339,19 @@ export class ChatApp {
   private seenChat() {
     const s = this.state();
     for (const n of this.list) if (n.target.k === 'chat' && isUnread(n, s, this.store.opened)) this.store.markOpened(n.id);
+    this.advanceRead();
     this.paintBadges();
     this.center.refresh();
+  }
+
+  /** What is read one by one, with nothing unread before it, moves the read mark – so the other devices know too. */
+  private advanceRead() {
+    const k = this.key();
+    const s = this.state();
+    if (!k || !s) return;
+    const now = Date.now();
+    const r = readUpTo(this.list, s, this.store.opened, now);
+    if (r !== null) this.store.set(k, { ...s, r, t: now });
   }
 
   /** The project's data changed (an edit, a collaborator's change, another project): redrawn soon (at most every 300 ms). */
@@ -371,6 +399,7 @@ export class ChatApp {
     this.list = list;
     if (this.chat.isOpen && document.hasFocus()) {
       for (const n of list) if (n.target.k === 'chat' && isUnread(n, s, this.store.opened)) this.store.markOpened(n.id);
+      this.advanceRead();
     }
     this.paintBadges();
     this.center.refresh();
@@ -379,7 +408,7 @@ export class ChatApp {
   private paintBadges() {
     const s = this.state();
     const n = badgeCount(this.list, s, this.store.opened);
-    const chatN = s && s.m !== 'none' ? this.list.filter((x) => x.target.k === 'chat' && isUnread(x, s, this.store.opened)).length : 0;
+    const chatN = badgeCount(this.list.filter((x) => x.target.k === 'chat'), s, this.store.opened);
     const paint = (btnId: string, countId: string, count: number, label: string) => {
       const b = document.getElementById(btnId);
       const c = document.getElementById(countId);
@@ -453,8 +482,9 @@ export class ChatApp {
     const p = this.host.project();
     const id = weeklyDue(p, Date.now());
     if (!id || this.blocked() || !this.me()) return;
-    // A shared project: only once its shared state is shown (someone may have sent – or deleted – it already).
-    if (p.share && !this.sharedShown) return;
+    // A shared project: once its shared state is shown (someone may have sent – or deleted – it already); when no
+    // colleague's change comes, after SHARED_WAIT_MS (the fixed id keeps it one message anyway).
+    if (p.share && !this.sharedShown && Date.now() - this.openedAt < SHARED_WAIT_MS) return;
     if (Date.now() - this.openedAt < 10_000) return;
     const start = weekStart(Date.now());
     const text = `Týdenní přehled (${isoWeek(start - 86400000).replace('-W', ', týden ')})\n${this.reportFor(start - 7 * 86400000, start - 1, false)}`;

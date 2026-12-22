@@ -24,6 +24,7 @@ import { applyPlan, mergeOrder, restructurePlan, type Src } from './mergesplit';
 import { applyEdit } from '../revisions';
 import { CONFLICT_COLLECTIONS, docEntries, orderOf, projectEntries, stableStringify, SyncEngine } from '../cloud/engine';
 import { imageKey, keptImages, sameImage, type BlockImage } from '../scriptimages';
+import { chatDeletionsWin } from '../chatdata';
 
 // ------------------------------------------------------------------ text
 
@@ -559,6 +560,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
   if (!local.branches && !remote.branches) delete merged.branches;
   // A chat neither side knows stays unknown (D-182).
   if (!local.chat && !remote.chat) delete merged.chat;
+  else if (merged.chat) merged.chat = chatDeletionsWin(merged.chat, local.chat, remote.chat);
   a.doc.destroy();
   b.doc.destroy();
   // Formatting as merged in the document (#353), with the text it fits there (the texts are decided again below).

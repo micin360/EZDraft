@@ -4,13 +4,15 @@
  * (only the marks per project, never the notifications themselves – those are derived from the project).
  *
  * Little load (Firestore Spark, D-083, D-105): the document is read once after the account is known and again
- * when the app comes back after 15 minutes; a change is uploaded at the earliest 60 s after it, at most once
- * per 60 s, and when the window is hidden or closed – and only when the synchronised part really changed. An
- * upload reads the document first and merges (another device's marks are never overwritten): 1 read + 1 write.
- * Without an account, offline, or before the owner publishes the rules (permission-denied – then off for the
- * rest of the run, nothing is said to the user) the state is the device's only; it is merged when it can be.
+ * at most every 15 minutes while the window is shown (never in a hidden window); a change is uploaded at the
+ * earliest 60 s after it, at most once per 60 s, and when the window is hidden or closed – and only when the
+ * synchronised part really changed. An upload reads the document from the server first and merges (another
+ * device's marks are never overwritten): 1 read + 1 write. Without an account, offline, or before the owner
+ * publishes the rules (permission-denied – then off for the rest of the run, nothing is said to the user) the
+ * state is the device's only; it is merged when it can be. The device's marks belong to one account
+ * (ACCOUNT_KEY): another account signing in on the same device starts from its own marks, never the previous one's.
  */
-import { cleanState, mergeStates, sameSync, syncPart, type NotifyState, type ProjState } from '../notify';
+import { cleanState, mergeStates, sameSync, syncable, syncPart, type NotifyState, type ProjState } from '../notify';
 
 export const STATE_KEY = 'aidraft.notify.state';
 /** Notifications opened one by one on this device (never synchronised – only the read marks are). */
@@ -18,6 +20,10 @@ export const OPENED_KEY = 'aidraft.notify.opened';
 /** '1' = changes not uploaded yet (the app was closed before): uploaded at the next start. */
 export const PENDING_KEY = 'aidraft.notify.pending';
 export const OPENED_MAX = 1000;
+/** The account whose marks the device's state holds ('' / none = no account yet – merged into the first one). */
+export const ACCOUNT_KEY = 'aidraft.notify.uid';
+/** After a failed read or upload (offline, the session renewing) the next try waits this long. */
+export const RETRY_MS = 5 * 60_000;
 export const PUSH_DELAY_MS = 60_000;
 export const PULL_AGAIN_MS = 15 * 60_000;
 
@@ -36,6 +42,8 @@ export interface Clock {
 }
 
 const browserClock: Clock = { now: () => Date.now(), later: (fn, ms) => setTimeout(fn, ms), cancel: (h) => clearTimeout(h as ReturnType<typeof setTimeout>) };
+/** Whether the window is shown (a hidden one reads nothing – Spark reads are shared by the whole Firebase project). */
+const browserShown = (): boolean => typeof document === 'undefined' || document.visibilityState !== 'hidden';
 
 function readKey(k: string): string | null {
   try {
@@ -76,11 +84,15 @@ export class NotifyStore {
   /** Changes by the user so far – an upload clears `pending` only when none came while it ran. */
   private changes = 0;
   private lastChange = 0;
+  private failedAt = -Infinity;
+  /** No upload before this time (Zpět of „Označit vše jako přečtené“ may still lower the mark). */
+  private holdUntil = 0;
 
   constructor(
     private backend: NotifyBackend,
     private onChange: () => void,
     private clock: Clock = browserClock,
+    private shown: () => boolean = browserShown,
   ) {
     this.state = cleanState(parse(readKey(STATE_KEY)));
     const o = parse(readKey(OPENED_KEY));
@@ -109,6 +121,17 @@ export class NotifyStore {
     this.pending = true;
     writeKey(PENDING_KEY, '1');
     this.schedule();
+  }
+
+  /** Nothing uploaded for `ms` (the window of a Zpět that lowers the read mark – a merge never lowers it). */
+  hold(ms: number) {
+    this.holdUntil = this.clock.now() + ms;
+  }
+
+  /** Replaces a project's state, also lowering the mark (Zpět within the hold) – uploaded later as a change. */
+  undoTo(key: string, s: ProjState) {
+    this.holdUntil = 0;
+    this.set(key, s);
   }
 
   markOpened(id: string) {
@@ -141,8 +164,9 @@ export class NotifyStore {
     const user = this.backend.user();
     if (!user || this.disabled) return Promise.resolve();
     const now = this.clock.now();
-    const pull = user.uid !== this.pulledUid || force || now - this.lastPull >= PULL_AGAIN_MS;
-    const due = this.pending && now - this.lastPush >= PUSH_DELAY_MS && now - this.lastChange >= PUSH_DELAY_MS;
+    if (now - this.failedAt < RETRY_MS) return Promise.resolve();
+    const pull = user.uid !== this.pulledUid || ((force || now - this.lastPull >= PULL_AGAIN_MS) && this.shown());
+    const due = this.pending && now >= this.holdUntil && now - this.lastPush >= PUSH_DELAY_MS && now - this.lastChange >= PUSH_DELAY_MS;
     if (!pull && !due) return Promise.resolve();
     this.busy = (pull ? this.pull(user.uid) : this.push(user.uid)).finally(() => (this.busy = null));
     return this.busy;
@@ -151,24 +175,26 @@ export class NotifyStore {
   /** The window is hidden or closed: waiting changes uploaded now (as far as the network lets them). */
   flush(): Promise<void> {
     const user = this.backend.user();
-    if (!user || this.disabled || !this.pending || this.busy) return this.busy ?? Promise.resolve();
+    if (!user || this.disabled || !this.pending || this.busy || this.clock.now() < this.holdUntil) return this.busy ?? Promise.resolve();
     this.busy = this.push(user.uid).finally(() => (this.busy = null));
     return this.busy;
   }
 
   private schedule() {
     if (this.timer !== null) return;
-    const wait = Math.max(PUSH_DELAY_MS, this.lastPush + PUSH_DELAY_MS - this.clock.now());
+    const now = this.clock.now();
+    const wait = Math.max(PUSH_DELAY_MS, this.lastPush + PUSH_DELAY_MS - now, this.holdUntil - now, this.failedAt + RETRY_MS - now);
     this.timer = this.clock.later(() => {
       this.timer = null;
-      const user = this.backend.user();
-      if (user && !this.disabled && this.pending && !this.busy) this.busy = this.push(user.uid).finally(() => (this.busy = null));
+      void this.tick();
     }, wait);
   }
 
   private failed(e: unknown): boolean {
+    this.failedAt = this.clock.now();
     // The rules are not published yet / not allowed: the device's state only, nothing said (D-182).
-    if (errCode(e) === 'permission-denied' || errCode(e) === 'unauthenticated') {
+    // (unauthenticated = the session renewing: tried again later, like offline.)
+    if (errCode(e) === 'permission-denied') {
       this.disabled = true;
       if (this.timer !== null) this.clock.cancel(this.timer);
       this.timer = null;
@@ -178,10 +204,26 @@ export class NotifyStore {
     return false;
   }
 
+  /** The device's marks of another account (it signed in here before): dropped – only this device's own stay. */
+  private adopt(uid: string) {
+    const was = readKey(ACCOUNT_KEY);
+    if (was === uid) return;
+    if (was) {
+      const own: NotifyState = {};
+      for (const [k, v] of Object.entries(this.state)) if (!syncable(k, v)) own[k] = v;
+      this.state = own;
+      this.pending = false;
+      writeKey(PENDING_KEY, null);
+      this.storeLocal();
+    }
+    writeKey(ACCOUNT_KEY, uid);
+  }
+
   private async pull(uid: string): Promise<void> {
     const at = this.changes;
     try {
       const remote = cleanState(await this.backend.load(uid));
+      this.adopt(uid);
       this.pulledUid = uid;
       this.lastPull = this.clock.now();
       const merged = mergeStates(this.state, remote);
@@ -204,6 +246,8 @@ export class NotifyStore {
   }
 
   private async push(uid: string): Promise<void> {
+    // Another account than the one read: its marks first (never this device's previous account's).
+    if (uid !== this.pulledUid) return this.pull(uid);
     const at = this.changes;
     try {
       const remote = cleanState(await this.backend.load(uid));
@@ -229,12 +273,20 @@ export function firestoreBackend(user: () => { uid: string } | null): NotifyBack
     user,
     async load(uid) {
       const { db, F } = await (await import('./firebase')).firebase();
-      const snap = await F.getDoc(F.doc(db, 'notifyState', uid));
+      // From the server (a cached copy could overwrite another device's newer marks); offline = an error, tried later.
+      const snap = await F.getDocFromServer(F.doc(db, 'notifyState', uid));
       return snap.exists() ? (snap.data() as { p?: unknown }).p ?? null : null;
     },
     async save(uid, p) {
       const { db, F } = await (await import('./firebase')).firebase();
-      await F.setDoc(F.doc(db, 'notifyState', uid), { p });
+      // Offline the write waits in the SDK's queue: not waited for longer than 30 s (it is sent on reconnecting).
+      let t: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<void>((_, no) => (t = setTimeout(() => no(Object.assign(new Error('timeout'), { code: 'unavailable' })), 30_000)));
+      try {
+        await Promise.race([F.setDoc(F.doc(db, 'notifyState', uid), { p }), late]);
+      } finally {
+        clearTimeout(t);
+      }
     },
   };
 }
