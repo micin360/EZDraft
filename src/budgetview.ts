@@ -237,7 +237,7 @@ export class BudgetView {
     if (!ro) {
       const add = btn('btn small-btn', '+ Položka', `Přidat položku do kategorie ${name}`);
       add.addEventListener('click', () => {
-        const it = newItem(cat, cat === 'crew' || cat === 'equipment' ? { unit: 'day', perShootDay: true } : {});
+        const it = newItem(cat, cat === 'crew' || cat === 'wardrobe' || cat === 'equipment' ? { unit: 'day', perShootDay: true } : {});
         this.budget.items.push(it);
         this.host.change();
         this.render();

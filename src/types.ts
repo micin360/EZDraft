@@ -624,7 +624,7 @@ export const emptySchedule = (): ShootingSchedule => ({ days: [] });
 
 // ------------------------------------------------------------------ Production Budget
 
-export type BudgetCategoryId = 'atl' | 'cast' | 'crew' | 'locations' | 'equipment' | 'post';
+export type BudgetCategoryId = 'atl' | 'cast' | 'crew' | 'wardrobe' | 'locations' | 'equipment' | 'post';
 
 export interface BudgetCategory {
   id: BudgetCategoryId;
@@ -635,7 +635,8 @@ export interface BudgetCategory {
 export const BUDGET_CATEGORIES: BudgetCategory[] = [
   { id: 'atl', name: 'Above-the-line', hint: 'Práva, scénář, režie, produkce, hlavní tvůrci' },
   { id: 'cast', name: 'Herci (Cast)', hint: 'Honoráře herců, komparz, dabing' },
-  { id: 'crew', name: 'Štáb (Crew)', hint: 'Kamera, zvuk, světla, maska, kostýmy …' },
+  { id: 'crew', name: 'Štáb (Crew)', hint: 'Kamera, zvuk, světla, produkce …' },
+  { id: 'wardrobe', name: 'Kostýmy a masky', hint: 'Kostýmy, masky, účesy, maskéři a kostyméři' },
   { id: 'locations', name: 'Lokace', hint: 'Pronájmy, povolení, doprava, catering' },
   { id: 'equipment', name: 'Technika', hint: 'Kamery, světla, grip, rekvizity, vozidla' },
   { id: 'post', name: 'Postprodukce', hint: 'Střih, barvy, zvuk, VFX, hudba' },
