@@ -903,7 +903,7 @@ export class CloudController {
    */
   async openCloud(pid: string, own = false): Promise<boolean> {
     if (!this.user) {
-      void notify('Nejdřív se přihlaste účtem Google.');
+      void notify('Nejdřív se přihlaste (tlačítko vpravo nahoře).');
       return false;
     }
     // A shared project's id (Firestore auto id) – never anything else, e.g. from a project file: it is

@@ -150,10 +150,10 @@ export async function listCloudProjects(user: CloudUser): Promise<CloudProjectIn
     F.getDocs(F.query(col, F.where('owner', '==', user.uid))),
     F.getDocs(F.query(col, F.where('visitors', 'array-contains', user.uid))),
     // Shared with the account's verified e-mail (D-183) – also before it was ever opened.
-    email ? F.getDocs(F.query(col, F.where('people', 'array-contains', email))) : Promise.resolve({ docs: [] as typeof own.docs }),
+    email ? F.getDocs(F.query(col, F.where('people', 'array-contains', email))).then((r) => r.docs) : Promise.resolve([]),
   ]);
   const map = new Map<string, CloudProjectInfo>();
-  for (const d of [...own.docs, ...shared.docs, ...named.docs]) {
+  for (const d of [...own.docs, ...shared.docs, ...named]) {
     const x = d.data();
     if (unfinished(x, user.uid)) {
       // Sharing failed halfway (the app closed while the snapshot was written): only an incomplete copy

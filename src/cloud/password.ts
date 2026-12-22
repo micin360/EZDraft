@@ -45,14 +45,16 @@ let checker: Promise<Checker> | null = null;
 
 async function load(): Promise<Checker> {
   const [core, common, cs] = await Promise.all([import('@zxcvbn-ts/core'), import('@zxcvbn-ts/language-common'), import('@zxcvbn-ts/language-cs')]);
-  const csx = cs as unknown as { dictionary: Record<string, unknown>; translations?: unknown };
-  const options = {
-    // Czech advice when the language package has it; otherwise the advice comes from SCORE_ADVICE.
-    translations: csx.translations,
-    graphs: common.adjacencyGraphs,
-    dictionary: { ...common.dictionary, ...csx.dictionary },
+  const translations = {
+    ...cs.translations,
+    // The package's text of this one has an editing leftover in it (4.1.2).
+    suggestions: { ...cs.translations.suggestions, capitalization: 'Velkým písmenem pište víc než jen první písmeno.' },
   };
-  return new core.ZxcvbnFactory(options as ConstructorParameters<typeof core.ZxcvbnFactory>[0]) as unknown as Checker;
+  return new core.ZxcvbnFactory({
+    translations,
+    graphs: common.adjacencyGraphs,
+    dictionary: { ...common.dictionary, ...cs.dictionary },
+  });
 }
 
 /** The strength of `pw`; `inputs` = the account's e-mail and name (a password made of them is weak). */
@@ -63,13 +65,5 @@ export async function passwordStrength(pw: string, inputs: string[] = []): Promi
   });
   const z = await checker;
   const words = inputs.flatMap((s) => s.toLowerCase().split(/[\s@.]+/)).filter((w) => w.length > 2);
-  const r = z.check(pw.slice(0, 256), words);
-  // Without Czech translations the dictionaries' advice would be in English: the Czech one by score instead.
-  return strengthOf((options_cs_ok ? r : { score: r.score }) as Parameters<typeof strengthOf>[0]);
-}
-
-/** Set when the Czech package brings translations (checked at load). */
-let options_cs_ok = false;
-export function _setCzechAdviceForTests(on: boolean) {
-  options_cs_ok = on;
+  return strengthOf(z.check(pw.slice(0, 256), words));
 }
