@@ -43,7 +43,8 @@ export function speakerAt(blocks: readonly Block[], index: number): string | nul
   for (let i = index; i >= 0; i--) {
     const t = blocks[i]?.type;
     if (t === 'character') return characterName(blocks[i].text) || null;
-    if (t !== 'dialogue' && t !== 'parenthetical') return null;
+    // A working note (D-165) between the cue and its dialogue is not there for the reading.
+    if (t !== 'dialogue' && t !== 'parenthetical' && t !== 'note') return null;
   }
   return null;
 }
@@ -58,6 +59,8 @@ export function readItem(blocks: readonly Block[], index: number, o: ReadOptions
   switch (b.type) {
     case 'character':
       return null; // the cue only says who speaks
+    case 'note':
+      return null; // a working note (D-165) is never read
     case 'dialogue':
       return item(speakerAt(blocks, index));
     case 'parenthetical':

@@ -83,6 +83,15 @@ eq('from a cue: its dialogue first', ids(2).slice(0, 1), ['d1:PETR']);
 eq('stop at the scene end: the scene only', ids(1, defaults, true), ['a1:N', 'd1:PETR', 'd2:JANA']);
 eq('stop at the scene end: an act break ends it too', nextItem(script, 11, defaults, 1, true)?.blockId, 'g1');
 eq('stop at the scene end: not into the act break', nextItem(script, 12, defaults, 1, true), null);
+{
+  // Working notes (D-165): never read, not a speaker's break, not among the characters.
+  const withNotes: Block[] = [B('s1', 'scene', 'INT. X – DEN'), B('n1', 'note', 'Zkrátit?'), B('c1', 'character', 'PETR'), B('n2', 'note', 'tišeji'), B('d1', 'dialogue', 'Ahoj.'), B('n3', 'note', 'PAVEL')];
+  const got: string[] = [];
+  for (let it = nextItem(withNotes, 0, defaults); it; it = nextItem(withNotes, it.index + 1, defaults)) got.push(`${it.blockId}:${it.speaker ?? 'N'}`);
+  eq('notes: never read; a note between a cue and its dialogue changes no speaker', got, ['s1:N', 'd1:PETR']);
+  eq('notes: no characters', charactersOf(withNotes), ['PETR']);
+  eq('notes: none read even with every option on', readItem(withNotes, 1, { heads: true, parens: true, trans: true }), null);
+}
 eq('speaker of a dialogue after a parenthetical', speakerAt(script, 4), 'PETR');
 eq('no speaker past an action', speakerAt(script, 1), null);
 eq('a lowercase cue is the same character', readItem(script, 14, defaults)?.speaker, 'PETR');
