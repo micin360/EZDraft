@@ -121,7 +121,7 @@
 }
 /* The heading of an omitted scene in the script (its content is in the stash). */
 .script .el[data-type='scene'][data-omitted] {
-  color: color-mix(in srgb, var(--ink) 62%, var(--paper));
+  opacity: 0.62;
 }
 .script .el[data-type='scene'][data-omitted]::after {
   content: ' · v odkladišti';
