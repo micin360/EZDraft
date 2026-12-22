@@ -6,7 +6,8 @@ import type { Block } from '../src/types';
 import type { SmartOptions } from '../src/smarttype';
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
 const { ScriptEditor } = await import('../src/editor');
-const { smartTypingOptions, smartTypingMenu } = await import('../src/smarttypeprefs');
+const { smartTypingOptions, smartTypingMenu, registerSmartTypingCommands } = await import('../src/smarttypeprefs');
+const { allCommands, registerCommandSource, menuCommands, getCommand } = await import('../src/commands');
 const { getSetting, storageChanged } = await import('../src/settings');
 
 let fails = 0;
@@ -214,6 +215,22 @@ const type = (s: string) => {
   localStorage.setItem('aidraft.script.autoCapitalize', 'nonsense');
   storageChanged('aidraft.script.autoCapitalize');
   eq('a damaged value = the default (on)', getSetting('autoCapitalize'), 'on');
+}
+
+// ---------------------------------------------------------------- the command palette (#302, D-151)
+{
+  const said: string[] = [];
+  registerSmartTypingCommands((m) => said.push(m));
+  // The menu as main.ts gives it to the palette (Soubor ▾ with the submenu).
+  registerCommandSource(() => menuCommands([{ label: 'Psaní scénáře', submenu: smartTypingMenu(() => {}) }], 'Soubor'));
+  const cap = () => allCommands().filter((c) => /velká písmena/.test(c.label));
+  eq('in the palette under a stable id, once (the menu item not doubled)', cap().map((c) => [c.id, c.group]), [['typing.autoCapitalize', 'Soubor › Psaní scénáře']]);
+  const before = getSetting('autoCapitalize');
+  const label0 = cap()[0].label;
+  getCommand('typing.autoCapitalize')!.run();
+  eq('run from the palette: toggled and said', [getSetting('autoCapitalize') !== before, said.length], [true, 1]);
+  eq('… the name follows the state, the id stays', [cap()[0].label !== label0, cap().length, cap()[0].id], [true, 1, 'typing.autoCapitalize']);
+  eq('found by its keywords too', /uvozovky/.test(getCommand('typing.smartPunctuation')!.keywords ?? ''), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
