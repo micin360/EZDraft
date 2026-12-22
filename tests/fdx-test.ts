@@ -305,7 +305,7 @@ const xmlOf = (nums: string[]) =>
     ],
     marks: { a: { m: [[0, 4, 'r1'], [11, 17, 'r2']] as [number, number, string][] }, c: { m: [[0, 4, 'r2']] as [number, number, string][] }, n: { m: [[0, 3, 'r2']] as [number, number, string][] } },
   };
-  const xml = toFdx(emptyMeta(), blocks, undefined, rs);
+  const xml = toFdx(emptyMeta(), blocks, undefined, undefined, rs);
   eq('sets: names in the project’s order (an old automatic „Žlutá“ 2nd = Růžová), the current one active', [/<Revisions ActiveSet="2"/.test(xml), (xml.match(/<Revision [^>]*Name="([^"]*)"/g) ?? []).map((x) => x.replace(/.*Name="([^"]*)".*/, '$1'))], [true, ['Modrá', 'Růžová']]);
   eq('colours as Final Draft writes them', [fdxColor('#3e8ef7'), fdxColor('nope'), xml.includes(`Color="${fdxColor('#3e8ef7')}"`)], ['#3E3E8E8EF7F7', '#FFFFFFFFFFFF', true]);
   eq('the revised text in runs of its set', xml.includes('<Text RevisionID="1">Petr</Text><Text> čeká u</Text><Text RevisionID="2"> okna.</Text>'), true);
@@ -316,8 +316,14 @@ const xmlOf = (nums: string[]) =>
   const ra = back.blocks.find((b) => b.text === 'Petr čeká u okna.')!;
   const marks = back.revisions?.marks[ra.id]?.m.map(([s, e, r]) => [s, e, back.revisions!.list.find((x) => x.id === r)?.name]);
   eq('round trip: the sets, their colours by the Czech names and the marks', [names, back.revisions?.list.map((r) => r.color?.name), marks], [['Modrá', 'Růžová'], ['Modrá', 'Růžová'], [[0, 4, 'Modrá'], [11, 17, 'Růžová']]]);
-  eq('an earlier set current: it is the active one', /<Revisions ActiveSet="1"/.test(toFdx(emptyMeta(), blocks, undefined, { ...rs, current: 'r1' })), true);
-  eq('no revisions: no sets, plain text', [/<Revisions/.test(toFdx(emptyMeta(), blocks)), /<Text RevisionID/.test(toFdx(emptyMeta(), blocks, undefined, { active: false, current: null, list: [], marks: {} }))], [false, false]);
+  eq('an earlier set current: it is the active one', /<Revisions ActiveSet="1"/.test(toFdx(emptyMeta(), blocks, undefined, undefined, { ...rs, current: 'r1' })), true);
+  // Bold „čeká u okna“ (5–16) over the revised „Petr“ (0–4) and „ okna.“ (11–17): both in the runs, and back.
+  const both = toFdx(emptyMeta(), blocks, undefined, new Map([['a', [{ s: 5, e: 16, k: 'bold' as const }]]]), rs);
+  eq('formatting and revisions together: a run per piece of both', both.includes('<Text RevisionID="1">Petr</Text><Text> </Text><Text Style="Bold">čeká u</Text><Text Style="Bold" RevisionID="2"> okna</Text><Text RevisionID="2">.</Text>'), true);
+  const bb = parseFdx(both);
+  const ba = bb.blocks.find((b) => b.text === 'Petr čeká u okna.')!;
+  eq('formatting and revisions together: both back', [bb.textMarks?.filter((m) => m.blockId === ba.id).map((m) => [m.start, m.end, m.kind]), bb.revisions?.marks[ba.id]?.m.map(([s, e]) => [s, e])], [[[5, 16, 'bold']], [[0, 4], [11, 17]]]);
+  eq('no revisions: no sets, plain text', [/<Revisions/.test(toFdx(emptyMeta(), blocks)), /<Text RevisionID/.test(toFdx(emptyMeta(), blocks, undefined, undefined, { active: false, current: null, list: [], marks: {} }))], [false, false]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -10,6 +10,7 @@
  */
 import * as Y from 'yjs';
 import type { Block, Project } from '../types';
+import type { Span } from '../textmarks';
 import { CanvasCollection, docWriteLevel, LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine } from './engine';
 import { APP_LEVEL } from '../caps';
 import { clientId, EarlierWriteArrived, NoAccessError, RoleChangedError, SharedGoneError, type Cursor, type Peer, type PresenceInfo, type Transport } from './transport';
@@ -506,8 +507,9 @@ export class CollabSession {
     return this.engine.isEmpty();
   }
 
-  pushBlocks(blocks: Block[]) {
-    if (this.ready && this.canWrite) this.engine.pushBlocks(blocks);
+  /** `marks`: the formatting by element (#353); without it the shared formatting stays as it is. */
+  pushBlocks(blocks: Block[], marks?: ReadonlyMap<string, readonly Span[]>) {
+    if (this.ready && this.canWrite) this.engine.pushBlocks(blocks, marks);
   }
 
   pushData(p: Project, keepCanvas?: ReadonlySet<CanvasCollection>) {

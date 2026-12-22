@@ -1,0 +1,115 @@
+/**
+ * Text formatting in the shared document (#353, D-175): the marks of a script element live as formatting
+ * attributes of its shared text (`Y.Text`) – `b`, `i`, `u`, `s` (true) and `hl` (a highlight colour id) – so
+ * they move with every collaborator's typing exactly as the text does. The project keeps them beside the text
+ * (`Project.textMarks`); these helpers translate between the two.
+ *
+ * A collaborator's attributes are never trusted: only `true` and the palette's colour ids count, anything else
+ * (other keys, other values, embeds) is no formatting – and validation (`cleanTextMarks`) still follows.
+ */
+import * as Y from 'yjs';
+import { diffText, Format, fromRuns, HlColor, isHlColor, Run, Span, StyleKind, STYLE_KINDS, tidy, toRuns } from '../textmarks';
+
+/** The attribute of each style. */
+export const FMT_ATTR: Readonly<Record<StyleKind, string>> = { bold: 'b', italic: 'i', underline: 'u', strike: 's' };
+export const HL_ATTR = 'hl';
+const KEYS: readonly (StyleKind | 'highlight')[] = [...STYLE_KINDS, 'highlight'];
+const attrOf = (k: StyleKind | 'highlight') => (k === 'highlight' ? HL_ATTR : FMT_ATTR[k]);
+
+/** The attributes of a format (explicit: an insert with them takes nothing over from the text before it). */
+export function fmtAttrs(f: Format): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of STYLE_KINDS) if (f[k]) out[FMT_ATTR[k]] = true;
+  if (f.highlight) out[HL_ATTR] = f.highlight;
+  return out;
+}
+
+/** The format of a piece of shared text from its attributes (only valid values count). */
+export function attrsFormat(a: unknown): Format {
+  const f: Format = {};
+  if (!a || typeof a !== 'object') return f;
+  const o = a as Record<string, unknown>;
+  for (const k of STYLE_KINDS) if (o[FMT_ATTR[k]] === true) f[k] = true;
+  if (isHlColor(o[HL_ATTR])) f.highlight = o[HL_ATTR] as HlColor;
+  return f;
+}
+
+/** A new shared text with its formatting (none: exactly as before formatting existed). */
+export function newText(text: string, spans?: readonly Span[]): Y.Text {
+  if (!spans?.length) return new Y.Text(text);
+  const yt = new Y.Text();
+  insertRuns(yt, 0, text, spans);
+  return yt;
+}
+
+/** Inserts `text` at `at` with its own formatting (`spans` relative to it) – never the neighbour's. */
+export function insertRuns(yt: Y.Text, at: number, text: string, spans: readonly Span[]) {
+  let p = at;
+  for (const r of toRuns(text, spans)) {
+    yt.insert(p, r.t, fmtAttrs(r.f));
+    p += r.t.length;
+  }
+}
+
+/** The marks of a shared text (as its `toString()` positions; anything that isn't text is skipped). */
+export function readSpans(yt: unknown): Span[] {
+  if (!(yt instanceof Y.Text)) return [];
+  const runs: Run[] = [];
+  let len = 0;
+  for (const op of yt.toDelta() as { insert?: unknown; attributes?: unknown }[]) {
+    if (typeof op.insert !== 'string' || !op.insert) continue;
+    runs.push({ t: op.insert, f: attrsFormat(op.attributes) });
+    len += op.insert.length;
+  }
+  return tidy(fromRuns(runs), len);
+}
+
+/** The format of every character of `text`. */
+function perChar(text: string, spans: readonly Span[]): Format[] {
+  const out: Format[] = [];
+  for (const r of toRuns(text, spans)) for (let i = 0; i < r.t.length; i++) out.push(r.f);
+  return out;
+}
+
+const valueOf = (f: Format, k: StyleKind | 'highlight'): true | HlColor | null => (k === 'highlight' ? f.highlight ?? null : f[k] ? true : null);
+
+/**
+ * Writes what the local user changed in the formatting (`base` -> `local`, both over the local `text`) into the
+ * shared text – only those characters, so a collaborator's formatting elsewhere stays. Where a collaborator
+ * changed the text meanwhile (shared != local text) their range is left alone; the rest is mapped past it.
+ * Returns whether something was written.
+ */
+export function pushFormat(yt: Y.Text, base: readonly Span[], local: readonly Span[], text: string): boolean {
+  const shared = yt.toString();
+  const D = shared === text ? null : diffText(text, shared);
+  const at = (i: number) => (!D || i < D.p ? i : i >= D.oldEnd ? i + (D.newEnd - D.oldEnd) : -1);
+  const was = perChar(text, base);
+  const now = perChar(text, local);
+  let wrote = false;
+  for (const k of KEYS) {
+    let start = -1;
+    let last = -1;
+    let val: true | HlColor | null = null;
+    const flush = () => {
+      if (start < 0) return;
+      yt.format(start, last + 1 - start, { [attrOf(k)]: val });
+      wrote = true;
+      start = -1;
+    };
+    for (let i = 0; i < text.length; i++) {
+      const v = valueOf(now[i], k);
+      const j = at(i);
+      const differs = j >= 0 && v !== valueOf(was[i], k);
+      if (!differs || (start >= 0 && (j !== last + 1 || v !== val))) flush();
+      if (differs) {
+        if (start < 0) {
+          start = j;
+          val = v;
+        }
+        last = j;
+      }
+    }
+    flush();
+  }
+  return wrote;
+}

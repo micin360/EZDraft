@@ -88,6 +88,7 @@ export function createExportDialog(deps: ExportDialogDeps) {
     check('alts').checked = o.alts;
     check('inlineNotes').checked = o.inlineNotes;
     check('paginated').checked = o.paginated;
+    check('highlight').checked = o.highlight;
     radios('revisions').value = o.revisions;
     radios('notes').value = o.notes;
     field<HTMLInputElement>('watermark').value = o.watermark;
@@ -113,6 +114,7 @@ export function createExportDialog(deps: ExportDialogDeps) {
       pages: pagesInput.value,
       paper: paperSel.value,
       paginated: check('paginated').checked,
+      highlight: check('highlight').checked,
     });
   }
 

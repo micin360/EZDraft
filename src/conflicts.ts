@@ -5,6 +5,7 @@
  * record: the later state wins, content comes from whichever side has it. This is what keeps a
  * resolved conflict resolved when an older file or a device that was offline brings it back.
  */
+import { flatMarks, groupMarks, shift as shiftMarks } from './textmarks';
 import { ConflictKind, ConflictPlace, laneOf, laterState, MergeConflict, normalizeConflicts, Project } from './types';
 import { checkImageDataUrl } from './imagedata';
 
@@ -222,6 +223,8 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
   const has = (t: string | undefined) => !!t && /⟦|\{\{/.test(t) && findMarkers(t).length > 0;
   const out = JSON.parse(JSON.stringify(p)) as Project;
   const strip = (t: string) => stripMarkers(t);
+  // The formatting of the text (#353) moves with each removed span too.
+  const fm = out.textMarks ? groupMarks(out.textMarks) : null;
   for (const b of out.blocks) {
     if (has(b.text)) {
       // One marker at a time, so the revision marks move with each removed span.
@@ -234,11 +237,18 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
           if (moved) out.revisions.marks[b.id] = moved as never;
           else delete out.revisions.marks[b.id];
         }
+        const spans = fm?.get(b.id);
+        if (spans) fm!.set(b.id, shiftMarks(spans, text, next));
         text = next;
       }
       b.text = text;
     }
     if (has(b.synopsis)) b.synopsis = strip(b.synopsis!);
+  }
+  if (fm) {
+    const marks = flatMarks(fm, out.blocks);
+    if (marks.length) out.textMarks = marks;
+    else delete out.textMarks;
   }
   for (const k of out.beatBoard.beats) {
     if (has(k.text)) k.text = strip(k.text);

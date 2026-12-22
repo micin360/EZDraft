@@ -427,7 +427,11 @@ eq('late joiner', texts(C.read(newProject())), texts(A.read(pa)));
     s();
     const po = o.read(clone(board0) as never);
     eq('old version reads a document with canvas entries without errors', po.beatBoard.beats.length, 60);
-    eq('old version: reading + pushing its project writes nothing', oldUpdates(() => o.pushData(po)), 0);
+    // #419: the project's metadata is one item per field now; an old version (read-only for it in the app, D-185)
+    // doesn't know them and writes its own `f/meta` – nothing else, and the field items stay as they are.
+    const metaBefore = JSON.stringify([...n.doc.getMap('meta').entries()]);
+    eq('old version: reading + pushing its project writes only its f/meta', [oldUpdates(() => o.pushData(po)), o.doc.getMap('f').has('meta')], [1, true]);
+    eq('old version: the field items untouched', JSON.stringify([...o.doc.getMap('meta').entries()]), metaBefore);
     const pn = n.read(clone(board0));
     pn.beatBoard.canvas.pos!.k3 = { x: 33, y: 33 };
     pn.beatBoard.canvas.type!.k3 = 'turn';

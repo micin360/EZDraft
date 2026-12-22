@@ -9,7 +9,8 @@ permissions:
 jobs:
   build-apk:
     name: Build Android APK (ARM64, 16 KB compatible)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
     env:
       # Keep the debug build type (automatically signed with Android's debug key),
       # but remove Rust debug symbols to avoid an unnecessarily huge APK.

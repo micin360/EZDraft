@@ -12,6 +12,7 @@ import type { AddResult, ChangeResult, DriveCopy, DriveWhy, ReadResult, VersionE
 import { cleanShortText, clipGraphemes, iso } from './shorttext';
 import { ELEMENT_LABELS, normalizeProject, type Block } from './types';
 import { diffVersions, wordDiff, type Change, type VersionDiff } from './versiondiff';
+import type { TextMark } from './textmarks';
 
 export interface VersionsHost {
   /** The project's key now (`local:…`, `drive:…`, `shared:…`, `mem:…`). */
@@ -20,6 +21,8 @@ export interface VersionsHost {
   list(proj?: string): Promise<VersionEntry[]>;
   /** The current script (to compare with). */
   blocks(): Block[];
+  /** Its text formatting (#353); absent = formatting is not compared. */
+  textMarks?(): TextMark[];
   /** Keeps the current project as a named version. */
   saveNamed(name: string): Promise<AddResult>;
   /** Picks a project or Fountain file and keeps it as a named version of this project; why not, or null (cancelled: ''). */
@@ -500,12 +503,13 @@ export class VersionsDialog {
       const text = await this.driveText(f);
       if (text === null || !box.isConnected || this.selected !== rowKey({ file: f })) return;
       let blocks: Block[];
+      let marks: TextMark[] | undefined;
       try {
-        blocks = normalizeProject(JSON.parse(text)).blocks;
+        ({ blocks, textMarks: marks } = normalizeProject(JSON.parse(text)));
       } catch {
         return this.say('Verzi z Google Disku se nepodařilo přečíst jako projekt.');
       }
-      const d = diffVersions(blocks, this.host.blocks());
+      const d = this.diff(blocks, marks);
       this.renderDiff(box, d);
       this.say(summaryText(d));
     } finally {
@@ -602,18 +606,25 @@ export class VersionsDialog {
       // Another version was chosen meanwhile: its detail is shown, this result is not.
       if (!box.isConnected || this.selected !== v.key) return;
       let blocks: Block[];
+      let marks: TextMark[] | undefined;
       try {
         if (!r) throw new Error('gone');
-        blocks = normalizeProject(JSON.parse(r.content)).blocks;
+        ({ blocks, textMarks: marks } = normalizeProject(JSON.parse(r.content)));
       } catch {
         return this.say('Verzi se nepodařilo přečíst – možná ji mezitím smazalo jiné okno.');
       }
-      const d = diffVersions(blocks, this.host.blocks());
+      const d = this.diff(blocks, marks);
       this.renderDiff(box, d);
       this.say(summaryText(d));
     } finally {
       btn.disabled = false;
     }
+  }
+
+  /** A version compared with the current script – with its formatting when the host gives it (#353). */
+  private diff(blocks: Block[], marks: TextMark[] | undefined): VersionDiff {
+    const now = this.host.textMarks?.();
+    return diffVersions(blocks, this.host.blocks(), undefined, now ? { older: marks, newer: now } : undefined);
   }
 
   private renderDiff(box: HTMLElement, d: VersionDiff) {
@@ -651,6 +662,7 @@ export class VersionsDialog {
           }
         } else text.textContent = c.text || '(prázdný řádek)';
         if (c.dual !== undefined) text.append(h('span', 'ver-dual', c.dual ? ' · dvojitý dialog' : ' · už ne dvojitý dialog'));
+        if (c.fmt) text.append(h('span', 'ver-dual', ' · změněné formátování'));
         li.append(text);
         if (c.id && c.kind !== 'del') {
           const go = button('Ukázat', 'btn ver-go');

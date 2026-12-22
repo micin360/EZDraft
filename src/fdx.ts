@@ -10,6 +10,8 @@
 import { isOmittedHeading, lockScenes, sceneLabels } from './scenes';
 import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
 import { dualPairs } from './dual';
+import { flatMarks, fromRuns, toRuns, type Run, type Span, type TextMark } from './textmarks';
+import { fdxFormat, fdxRunAttrs } from './markcodec';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
 import { REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
 import { colorName, revisionColorOf, revisionLook } from './revpalette';
@@ -39,6 +41,8 @@ export interface ParsedFdx {
   unknown: number;
   /** Revision sets marked in the text (#301), else null. */
   revisions?: RevisionState | null;
+  /** Bold, italic, underline, strikeout and highlights of the text runs (#353, D-175); none = undefined. */
+  textMarks?: TextMark[];
 }
 
 /** A cheap check before the real parse (the extension alone is not enough for renamed files). */
@@ -180,10 +184,11 @@ const cleanRun = (t: string) =>
  * each run belongs to (`RevisionID`, #301) as ranges of the joined text. Each run is cleaned on its own,
  * so the ranges match the text.
  */
-function paraRuns(p: XNode, oneLine = false): { text: string; revs: [number, number, string][] } {
+function paraRuns(p: XNode, oneLine = false): { text: string; revs: [number, number, string][]; fmt: Span[] } {
   let raw = 0;
   let text = '';
   const revs: [number, number, string][] = [];
+  const fmt: Run[] = [];
   for (const c of p.children) {
     if (typeof c === 'string' || c.name !== 'Text') continue;
     let s = '';
@@ -199,9 +204,11 @@ function paraRuns(p: XNode, oneLine = false): { text: string; revs: [number, num
       if (last && last[1] === text.length && last[2] === rev) last[1] += t.length;
       else revs.push([text.length, text.length + t.length, rev]);
     }
+    // The run's style and highlight (#353), as ranges of the joined text.
+    if (t) fmt.push({ t, f: fdxFormat(c.attrs) });
     text += t;
   }
-  return { text, revs };
+  return { text, revs, fmt: fromRuns(fmt) };
 }
 const paraText = (p: XNode) => paraRuns(p).text;
 
@@ -357,6 +364,7 @@ export function parseFdx(src: string): ParsedFdx {
   const blocks: Block[] = [];
   const numbers: Record<string, string> = {};
   const marks = new Map<string, [number, number, string][]>();
+  const fmts = new Map<string, Span[]>();
   let unknown = 0;
   let scenes = 0;
   let numbered = 0;
@@ -377,11 +385,16 @@ export function parseFdx(src: string): ParsedFdx {
       type = 'action';
       unknown++;
     }
-    const { text: raw, revs } = paraRuns(p, type === 'scene');
+    const { text: raw, revs, fmt } = paraRuns(p, type === 'scene');
     // A parenthetical in brackets, as the editor keeps it (#297); revision marks shift with the opening one.
     const text = type === 'parenthetical' ? inParens(raw) : raw;
     const b: Block = { id: uid(), type, text };
     if (revs.length) marks.set(b.id, text === raw ? revs : parenRevs(revs, raw, text));
+    // The formatting (#353) moves the same way (a span's kind and colour in the place of the revision).
+    if (fmt.length) {
+      const moved = text === raw ? fmt : parenRevs(fmt.map((m) => [m.s, m.e, `${m.k}|${m.c ?? ''}`] as [number, number, string]), raw, text).map(([s, e, r]) => ({ s, e, k: r.split('|')[0], c: r.split('|')[1] || undefined }) as Span);
+      if (moved.length) fmts.set(b.id, moved);
+    }
     if (type === 'scene') {
       scenes++;
       // Locked numbers are capitals and digits ("12A", "A1" – scenes.ts adds letters after them).
@@ -402,7 +415,8 @@ export function parseFdx(src: string): ParsedFdx {
 
   const tp = kid(kid(fd, 'TitlePage'), 'Content');
   const meta = tp ? titleMeta(kids(tp, 'Paragraph').flatMap((q) => paraText(q).split('\n').map((text) => ({ align: q.attrs.Alignment ?? '', text })))) : {};
-  return { meta, blocks, sceneLock, plainNumbers: plain, numbered, scenes, unknown, revisions: readRevisions(fd, marks) };
+  const textMarks = fmts.size ? flatMarks(fmts, blocks) : undefined;
+  return { meta, blocks, sceneLock, plainNumbers: plain, numbered, scenes, unknown, revisions: readRevisions(fd, marks), ...(textMarks ? { textMarks } : {}) };
 }
 
 /**
@@ -509,27 +523,47 @@ const HEADER_FOOTER = [
 ];
 
 /**
- * A paragraph's text as <Text> runs (#345, D-169): a revised part in a run of its revision set (`RevisionID`, the
- * numbers of `revIds`), the rest plain. Marks past the text (a capitalised cue longer or shorter) are cut to it.
+ * A paragraph's revised parts (#345, D-169): [start, end, set number] of the revisions in `revIds`, cut to the
+ * text (a capitalised cue longer or shorter), in order, not overlapping.
  */
-function textRuns(text: string, br?: BlockRevision, revIds?: ReadonlyMap<string, number>): string {
+function revisionCuts(text: string, br?: BlockRevision, revIds?: ReadonlyMap<string, number>): [number, number, number][] {
   const marks = (br?.m ?? []).filter(([, , r]) => revIds?.has(r)).map(([s, e, r]): [number, number, number] => [Math.min(s, text.length), Math.min(e, text.length), revIds!.get(r)!]);
-  if (!marks.some(([s, e]) => e > s)) return `<Text>${xmlText(text)}</Text>`;
   marks.sort((a, b) => a[0] - b[0]);
-  let out = '';
+  const out: [number, number, number][] = [];
   let at = 0;
   for (const [s, e, id] of marks) {
     const from = Math.max(s, at);
     if (e <= from) continue;
-    if (from > at) out += `<Text>${xmlText(text.slice(at, from))}</Text>`;
-    out += `<Text RevisionID="${id}">${xmlText(text.slice(from, e))}</Text>`;
+    out.push([from, e, id]);
     at = e;
   }
-  if (at < text.length) out += `<Text>${xmlText(text.slice(at))}</Text>`;
   return out;
 }
 
-const para = (type: string, text: string, extra = '', inner = '', runs?: string) => `    <Paragraph Type="${type}"${extra}>${inner}${runs ?? `<Text>${xmlText(text)}</Text>`}</Paragraph>`;
+/**
+ * A paragraph; `spans` = its formatting (#353): a `<Text>` run per piece of one format; `rev` = its revised parts
+ * (#345): such a piece split further, a revised part in a run of its revision set (`RevisionID`).
+ */
+const para = (type: string, text: string, extra = '', inner = '', spans?: readonly Span[], rev: readonly [number, number, number][] = []) => {
+  const runs = spans?.length ? toRuns(text, spans) : [{ t: text, f: {} }];
+  const parts: string[] = [];
+  let at = 0;
+  for (const r of runs) {
+    const end = at + r.t.length;
+    let from = at;
+    for (const [s, e, id] of rev) {
+      const a = Math.max(s, from);
+      const b = Math.min(e, end);
+      if (b <= a) continue;
+      if (a > from) parts.push(`<Text${fdxRunAttrs(r.f)}>${xmlText(text.slice(from, a))}</Text>`);
+      parts.push(`<Text${fdxRunAttrs(r.f)} RevisionID="${id}">${xmlText(text.slice(a, b))}</Text>`);
+      from = b;
+    }
+    if (from < end) parts.push(`<Text${fdxRunAttrs(r.f)}>${xmlText(text.slice(from, end))}</Text>`);
+    at = end;
+  }
+  return `    <Paragraph Type="${type}"${extra}>${inner}${parts.join('') || '<Text></Text>'}</Paragraph>`;
+};
 
 /** A colour „#rrggbb“ as Final Draft writes it: 16 bits a channel („#RRRRGGGGBBBB“). */
 export const fdxColor = (hex: string): string => {
@@ -556,12 +590,12 @@ function revisionSets(rs?: RevisionState): { xml: string[]; ids: Map<string, num
 }
 
 /**
- * The screenplay as Final Draft XML. Locked scene numbers go out as `Number`; the revisions (#345) as revision
- * sets with the revised text in their runs.
+ * The screenplay as Final Draft XML. Locked scene numbers go out as `Number`; `marks` = the formatting by element
+ * (#353); the revisions (#345) as revision sets with the revised text in their runs.
  */
-export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, revisions?: RevisionState): string {
+export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, marks?: ReadonlyMap<string, readonly Span[]>, revisions?: RevisionState): string {
   const sets = revisionSets(revisions);
-  const runs = (b: Block, text: string) => (sets.ids.size ? textRuns(text, revisions!.marks[b.id], sets.ids) : undefined);
+  const rev = (b: Block, text: string) => (sets.ids.size ? revisionCuts(text, revisions!.marks[b.id], sets.ids) : []);
   const labels = lock?.locked ? sceneLabels(blocks, lockScenes(blocks, lock)) : null;
   // An omitted scene (#355, D-173 Q2 a) always has its number („12 OMITTED 12“), also unlocked.
   const plain = labels ? null : sceneLabels(blocks);
@@ -582,15 +616,18 @@ export function toFdx(meta: TitleMeta, blocks: Block[], lock?: SceneLock, revisi
     }
     // A working note is no part of the script (#341, D-165): left out (fdxLeftOut says so).
     if (b.type === 'note') continue;
+    // The formatting only where the text keeps its length (capitals of a few letters are longer – „ß“).
+    const fm = (t: string) => (t.length === b.text.length ? marks?.get(b.id) : undefined);
     if (b.type === 'scene') {
       const no = labels?.get(b.id) ?? (isOmittedHeading(b) ? plain?.get(b.id) : undefined);
       const summary = b.synopsis?.trim() ? `<SceneProperties><Summary><Paragraph><Text>${xmlText(b.synopsis.trim())}</Text></Paragraph></Summary></SceneProperties>` : '';
-      out.push(para(FDX_TYPE.scene, b.text.toUpperCase(), no ? ` Number="${xmlText(no)}"` : '', summary, runs(b, b.text.toUpperCase())));
+      const up = b.text.toUpperCase();
+      out.push(para(FDX_TYPE.scene, up, no ? ` Number="${xmlText(no)}"` : '', summary, fm(up), rev(b, up)));
     } else {
       // Cues, transitions, shots and act breaks in capitals, as the editor shows them (other programs may not set AllCaps).
       const text = b.type === 'character' || b.type === 'transition' || b.type === 'shot' || b.type === 'act' ? b.text.toUpperCase() : b.text;
       // The end of an act back as Final Draft's „End of Act“ (no new page there either, #297 G4).
-      out.push(para(b.type === 'act' && ACT_END_RE.test(b.text) ? 'End of Act' : FDX_TYPE[b.type] ?? 'Action', text, '', '', runs(b, text)));
+      out.push(para(b.type === 'act' && ACT_END_RE.test(b.text) ? 'End of Act' : FDX_TYPE[b.type] ?? 'Action', text, '', '', fm(text), rev(b, text)));
     }
   }
   if (dualEnd >= 0) out.push('    </DualDialogue></Paragraph>');
