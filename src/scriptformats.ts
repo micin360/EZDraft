@@ -74,11 +74,12 @@ const FILM: Record<ElementType, ElementStyle> = {
 
 /**
  * A stage play, international layout: the character's name on its own line in the middle, the speech over the
- * whole width, stage directions indented in italics.
+ * whole width, stage directions indented in italics, two blank lines before a scene.
  */
 const PLAY: Record<ElementType, ElementStyle> = {
   ...FILM,
-  scene: s(0, 6, 1, { caps: true, bold: true, underline: true, align: 'center' }),
+  // Two blank lines before a scene: a new scene of a play stands apart.
+  scene: s(0, 6, 2, { caps: true, bold: true, underline: true, align: 'center' }),
   action: s(2.0, 4.0, 1, { italic: true }),
   character: s(0, 6, 1, { caps: true, align: 'center' }),
   parenthetical: s(1.5, 3.0, 0, { italic: true }),

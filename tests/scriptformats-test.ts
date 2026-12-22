@@ -124,6 +124,13 @@ const proj = (pageSize: PageSize, pageLayout?: unknown): P => ({ pageSize, ...(p
   eq('line widths: stage directions', [lineWidth('action'), lineWidth('action', play), lineWidth('action', cz)], [60, 40, 50]);
   eq('the Modern preset widens the full-width speech of a play', lineWidth('dialogue', { ...play, width: 61 }), 61);
   eq('the geometry and blank lines through the rules', [geometryOf('character', play), spaceBefore('dialogue', play), spaceBefore('character', play)], [{ indent: 0, width: 6 }, 0, 1]);
+  // The blank lines before an element come from the template: two before a play's scene.
+  const two: Block[] = [
+    { id: 'a0', type: 'action', text: 'Ticho.' },
+    { id: 's0', type: 'scene', text: '2. OBRAZ' },
+    { id: 'a2', type: 'action', text: 'Ráno.' },
+  ];
+  eq('a scene of a play starts after two blank lines, of a film after one', [paginate(two, 'a4', undefined, play).blockLine[1], paginate(two, 'a4').blockLine[1]], [3, 2]);
   const speech = 'Toto je věta. '.repeat(500).trim();
   const blocks: Block[] = [
     { id: 's', type: 'scene', text: 'INT. POKOJ - DEN' },

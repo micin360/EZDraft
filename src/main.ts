@@ -1228,13 +1228,16 @@ const tableRead = new TableReadView({
 function sprintRemote() {
   sprintView.remote(() => {
     const blocks = editor.getBlocks();
-    return sprintNumbers(blocks, paginate(blocks, state.project.pageSize, pageGeometry(state.project)));
+    // The pages as the status bar counts them (the project's rules and format template, #356).
+    return sprintNumbers(blocks, pagesOf(state.project, blocks));
   });
 }
 /** The open project's numbers for the sprint: words, pages (eighths) and the page layout they are of. */
 function sprintNumbers(blocks: Block[], pag: Pagination, words = scriptWords(blocks)): Measure {
   const p = state.project;
-  return { key: sprintKey(p), title: p.meta.title || projectName(), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}` };
+  // Another format template (#356) is another layout: its pages are not written pages.
+  const format = pageRules(p).format;
+  return { key: sprintKey(p), title: p.meta.title || projectName(), words, eighths: pagesInEighths(pag), layout: `${p.pageSize} ${JSON.stringify(pageGeometry(p) ?? null)}${format ? ` ${format}` : ''}` };
 }
 
 /** The commands of the pages (File › Stránky). */
@@ -1282,6 +1285,8 @@ function chooseFormat(id: FormatId): boolean {
     else titleChanged();
   };
   editor.recordSide({ undo: () => run('undo'), redo: () => run('redo') });
+  // One the open target dialog's Ctrl+Z reaches – also made in Nastavení opened from it (#338).
+  pageTarget.recorded();
   titleChanged();
   // A film changes the paper too: said, so the page count changing is no surprise.
   if (s.size) showNotice(`Šablona ${formatSpec(id).name} – papír ${s.size.to === 'letter' ? 'US Letter' : 'A4'}. Zpět (Ctrl+Z) vrátí obojí.`, 0);
