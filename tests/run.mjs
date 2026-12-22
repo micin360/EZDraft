@@ -32,7 +32,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const started = Date.now();
 const here = dirname(fileURLToPath(import.meta.url));
@@ -130,28 +130,80 @@ async function bundle(list, fake) {
   }
 }
 
-/** Runs one bundled suite in its own Node process; resolves with its output (never rejects). */
+/** A suite that printed its closing line has this long to exit before the runner asks what keeps it running. */
+const EXIT_GRACE_MS = 10_000;
+/** How long the runner waits for that answer (a blocked event loop never gives one). */
+const ASK_MS = 3_000;
+const CLOSING = /^(ALL PASSED|\d+ FAILED)\s*$/m;
+const held = pathToFileURL(join(here, 'held.mjs')).href;
+
+/**
+ * Runs one bundled suite in its own Node process; resolves with its output (never rejects). A suite that does
+ * not end – no exit within EXIT_GRACE_MS of its closing line, or no end at all within the timeout – is asked
+ * (tests/held.mjs) what keeps it running before it is stopped, so the report names it at once.
+ */
 function runSuite(suite) {
   return new Promise((resolve) => {
     const t0 = Date.now();
-    const p = spawn(process.execPath, [bundleOf(suite)], { stdio: ['ignore', 'pipe', 'pipe'] });
-    const stdout = [];
-    const stderr = [];
+    const p = spawn(process.execPath, ['--import', held, bundleOf(suite)], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+    p.stdout.setEncoding('utf8');
+    p.stderr.setEncoding('utf8');
+    let stdout = '';
+    let stderr = '';
+    let lastOutput = t0;
     let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      p.kill();
-    }, SUITE_TIMEOUT_MS);
-    p.stdout.on('data', (d) => stdout.push(d));
-    p.stderr.on('data', (d) => stderr.push(d));
+    let lingered = false;
+    let keptBy = null;
+    let silentMs = 0;
+    let stopping = false;
+    let grace;
+    /** Asks what keeps the process running ('busy' when it does not answer), then stops it. */
+    const stop = (mark) => {
+      if (stopping) return;
+      stopping = true;
+      silentMs = Date.now() - lastOutput;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      new Promise((answer) => {
+        p.on('message', (m) => Array.isArray(m?.held) && answer(m.held));
+        setTimeout(() => answer('busy'), ASK_MS);
+        try {
+          p.send('ezdraft:held', (e) => e && answer('busy'));
+        } catch {
+          answer('busy');
+        }
+      }).then((h) => {
+        keptBy = h;
+        mark();
+        p.kill();
+      });
+    };
+    const timer = setTimeout(() => stop(() => (timedOut = true)), SUITE_TIMEOUT_MS);
+    p.stdout.on('data', (d) => {
+      const from = Math.max(0, stdout.length - 32);
+      stdout += d;
+      lastOutput = Date.now();
+      if (grace === undefined && CLOSING.test(stdout.slice(from))) grace = setTimeout(() => stop(() => (lingered = true)), EXIT_GRACE_MS);
+    });
+    p.stderr.on('data', (d) => (stderr += d));
+    p.on('error', () => undefined); // a failed start comes as 'error' below, a failed question is answered 'busy'
     const done = (status, error) => {
       clearTimeout(timer);
-      resolve({ suite, status, error, timedOut, ms: Date.now() - t0, stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') });
+      clearTimeout(grace);
+      resolve({ suite, status, error, timedOut, lingered, keptBy, silentMs, ms: Date.now() - t0, stdout, stderr });
     };
-    p.on('error', (e) => done(null, e));
+    p.once('error', (e) => done(null, e));
     p.on('close', (code) => done(code));
   });
 }
+
+/** What kept a suite's process running, as the runner was told (tests/held.mjs). */
+const keptText = (r) =>
+  r.keptBy === 'busy'
+    ? 'not responding (its event loop is blocked: still computing, or stuck in exiting)'
+    : r.keptBy?.length
+      ? `kept running by: ${r.keptBy.join(', ')}`
+      : 'nothing keeps it running';
 
 // Earlier durations: only the order in which suites start (the longest first) depends on them.
 const timesFile = join(tmpdir(), 'ezdraft-test-times.json');
@@ -181,7 +233,7 @@ function report(r) {
   // never prints its closing line: that is a crash too, not a pass.
   const finished = lines.some((l) => /^(ALL PASSED|\d+ FAILED)\s*$/.test(l.trim()));
   const crashed = (r.status !== 0 || !finished) && fail === 0;
-  const mark = fail || crashed || r.timedOut ? '✗' : '✓';
+  const mark = fail || crashed || r.timedOut || r.lingered ? '✗' : '✓';
   console.log(`${mark} ${name.padEnd(10)} ${String(ok).padStart(3)} OK${fail ? `, ${fail} FAIL` : ''}`);
 
   if (fail) {
@@ -192,10 +244,11 @@ function report(r) {
       for (let j = i + 1; j < lines.length && /^\s{2,}/.test(lines[j]); j++) console.log(`    ${lines[j]}`);
     });
   }
-  if (r.timedOut) problems.push(`${name}: timed out after ${SUITE_TIMEOUT_MS / 1000} s`);
+  if (r.timedOut) problems.push(`${name}: timed out after ${SUITE_TIMEOUT_MS / 1000} s – ${keptText(r)}; last output ${Math.round(r.silentMs / 1000)} s before`);
+  else if (r.lingered) problems.push(`${name}: printed its closing line but did not exit within ${EXIT_GRACE_MS / 1000} s – ${keptText(r)}`);
   else if (r.error) problems.push(`${name}: could not be started (${r.error instanceof Error ? r.error.message : String(r.error)})`);
   else if (crashed) problems.push(r.status === 0 ? `${name}: stopped before its end (no closing line)` : `${name}: crashed (exit code ${r.status})`);
-  if ((crashed || r.timedOut) && r.stderr) console.log(r.stderr.trim().split(/\r?\n/).slice(0, 15).map((l) => `    ${l}`).join('\n'));
+  if ((crashed || r.timedOut || r.lingered) && r.stderr) console.log(r.stderr.trim().split(/\r?\n/).slice(0, 15).map((l) => `    ${l}`).join('\n'));
 }
 
 try {
