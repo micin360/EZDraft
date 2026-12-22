@@ -12,6 +12,9 @@ export const GEOMETRY: Record<ElementType, { indent: number; width: number }> = 
   parenthetical: { indent: 1.6, width: 2.4 },
   dialogue: { indent: 1.0, width: 3.5 },
   transition: { indent: 0, width: 6 },
+  shot: { indent: 0, width: 6 },
+  general: { indent: 0, width: 6 },
+  act: { indent: 0, width: 6 },
 };
 
 /** Blank lines before an element (when it is not first on the page). */
@@ -22,7 +25,18 @@ export const SPACE_BEFORE: Record<ElementType, number> = {
   parenthetical: 0,
   dialogue: 0,
   transition: 1,
+  shot: 1,
+  general: 1,
+  act: 1,
 };
+
+/** An act break's text that ends an act („KONEC AKTU“, „END OF ACT ONE“): it closes the act's last page. */
+export const ACT_END_RE = /^\s*(?:KONEC|END\s+OF)\b/i;
+/**
+ * An act break (#297, D-153) starts a new page (unless it is the first element on one) – not the end of an
+ * act (G4: it stays on the act's last page, as Final Draft's „End of Act“).
+ */
+export const breaksPage = (b: Pick<Block, 'type' | 'text'>): boolean => b.type === 'act' && !ACT_END_RE.test(b.text);
 
 const CPI = 10;
 
@@ -352,7 +366,12 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[], 
       need += Math.min(h[i + 1], 2);
     }
 
-    if (used > 0 && used + Math.min(need, LPP) > LPP) {
+    // An act break starts a new page (#297, D-153) – never broken, never taking a heading along.
+    if (used > 0 && breaksPage(blocks[i])) {
+      breaks.set(i, { page: page + 1, pad: Math.max(0, LPP - used) });
+      page++;
+      used = 0;
+    } else if (used > 0 && used + Math.min(need, LPP) > LPP) {
       // A paragraph breaks at the end of a sentence rather than move whole to the next page.
       const sb = SPACE_BEFORE[t];
       const room = LPP - used - sb;
