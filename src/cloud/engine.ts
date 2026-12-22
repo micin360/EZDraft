@@ -852,7 +852,9 @@ export class SyncEngine {
    * A copy whose text differs from the kept one (one stash item returned on two devices at once and then
    * written into – #355 Z4, or an alternate taken in twice) is never lost: its text goes into the conflict
    * list as the other version of the kept paragraph (kind 'value', blocks/<id>/text – the same record on every
-   * device, valueConflictId); a copy too long for a record stays in the script under a new id instead.
+   * device, valueConflictId); a copy too long for a record stays in the script under a new id instead – so does
+   * a copy with formatting or footnotes (#359) other than the kept one's: a record keeps only text, and a copy
+   * differing in a footnote is not the same copy.
    */
   private dedupe() {
     const arr = this.blocks;
@@ -870,8 +872,10 @@ export class SyncEngine {
       }
       const a = mapText(kept);
       const b = mapText(m as Y.Map<unknown>);
-      if (a === b) dup.push(i);
-      else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
+      const fb = readSpans((m as Y.Map<unknown>).get('text'));
+      const same = sameSpans(readSpans(kept.get('text')), fb);
+      if (a === b && same) dup.push(i);
+      else if (a === b || fb.length || a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
       else {
         dup.push(i);
         const place = { col: 'blocks', item: id, field: 'text' };

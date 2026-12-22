@@ -18,10 +18,42 @@
  * History (as alternates', D-172): the stash is flattened into entries, a step remembers only the ones it
  * changed; undo / redo never loses anything – an entry a collaborator changed meanwhile stays as it is (`kept`).
  */
-import { cleanStashItem, cleanStashPara, STASH_ITEMS_MAX, STASH_PARAS_MAX, STASH_TITLE_MAX, stashPartial, uid, type Block, type Project, type ProjectStash, type StashItem, type StashPara } from './types';
+import { cleanStashItem, cleanStashPara, STASH_ITEMS_MAX, STASH_PARAS_MAX, STASH_TITLE_MAX, stashPartial, uid, type Block, type MarkedBlock, type Project, type ProjectStash, type StashItem, type StashPara } from './types';
 import { stableOrder, stableStringify } from './cloud/engine';
 import { getScenes, isOmittedHeading, OMITTED } from './scenes';
 import { cleanShortText } from './shorttext';
+import { flatMarks, joinSpans, noteIds, renewNotes, sliceSpans, spansRecord, type Span, type TextMark } from './textmarks';
+
+/**
+ * A paragraph with its formatting (#353) and footnotes (#359) as it moves between the script and the stash: the
+ * spans go with it (`StashPara.fm`) and come back with it.
+ */
+export type MBlock = MarkedBlock;
+
+/** Script paragraphs with their formatting (the editor's, by element). */
+export function withMarks(blocks: readonly Block[], by: ReadonlyMap<string, readonly Span[]>): MBlock[] {
+  return blocks.map((b) => {
+    const fm = spansRecord(by.get(b.id), b.text.length);
+    return fm ? { ...b, fm } : { ...b };
+  });
+}
+
+/** The formatting of paragraphs as the project keeps it (the editor takes exactly this). */
+export const marksOf = (blocks: readonly MBlock[]): TextMark[] => flatMarks(new Map(blocks.filter((b) => b.fm?.length).map((b) => [b.id, b.fm!])), blocks);
+
+/** Paragraphs without their formatting (what the project's script keeps). */
+export const plainBlocks = (blocks: readonly MBlock[]): Block[] =>
+  blocks.map((b) => {
+    const { fm: _fm, ...rest } = b;
+    return rest;
+  });
+
+/** A paragraph's formatting set (none: removed). */
+function setFmOf(b: MBlock, fm: readonly Span[] | undefined) {
+  const r = spansRecord(fm, b.text.length);
+  if (r) b.fm = r;
+  else delete b.fm;
+}
 
 /** Shortcuts (tooltips, menus, the palette). */
 export const STASH_KEYS = { take: 'Ctrl+Shift+E' } as const;
@@ -55,26 +87,30 @@ export const stashItems = (p: Pick<Project, 'stash'>): StashItem[] => [...stashO
 export const itemParas = (p: Pick<Project, 'stash'>, itemId: string): StashPara[] => stashOf(p).paras.filter((x) => x.s === itemId).sort(byOrder);
 
 /** The paragraphs of an item as script paragraphs. */
-export function itemBlocks(p: Pick<Project, 'stash'>, itemId: string): Block[] {
+export function itemBlocks(p: Pick<Project, 'stash'>, itemId: string): MBlock[] {
   return itemParas(p, itemId).map(toBlock);
 }
 
-function toBlock(x: StashPara): Block {
-  const b: Block = { id: x.id, type: x.type, text: x.text };
+function toBlock(x: StashPara): MBlock {
+  const b: MBlock = { id: x.id, type: x.type, text: x.text };
   if (x.synopsis) b.synopsis = x.synopsis;
   if (x.color) b.color = x.color;
   if (x.dual === 1) b.dual = 1;
   if (x.img && x.type === 'image') b.img = { ...x.img };
+  setFmOf(b, x.fm);
   return b;
 }
 
-function toPara(b: Block, item: string, o: number): StashPara {
+function toPara(b: MBlock, item: string, o: number): StashPara {
   const x: StashPara = { id: b.id, s: item, type: b.type, text: b.text, o };
   if (b.synopsis) x.synopsis = b.synopsis;
   if (b.color) x.color = b.color;
   if (b.dual === 1 && b.type === 'character') x.dual = 1;
   // An image paragraph's picture (#359, D-177) goes with it (the project keeps its data while it is here).
   if (b.img && b.type === 'image') x.img = { ...b.img };
+  // Its formatting and footnotes (#359) go with it – a copy differing in them is another copy.
+  const fm = spansRecord(b.fm, b.text.length);
+  if (fm) x.fm = fm;
   return x;
 }
 
@@ -121,7 +157,7 @@ function roomFor(p: Pick<Project, 'stash'>, paras: number): string | null {
  * A new item from paragraphs (already out of the script). Its id, or an error (the limits – nothing changed).
  * `force`: text that would be lost otherwise (Z6) goes in over the limits (validation keeps twice as many).
  */
-export function addItem(p: Project, blocks: readonly Block[], title = '', now = Date.now(), id = uid(), force = false): { item: StashItem } | { error: string } {
+export function addItem(p: Project, blocks: readonly MBlock[], title = '', now = Date.now(), id = uid(), force = false): { item: StashItem } | { error: string } {
   const err = force ? null : roomFor(p, blocks.length);
   if (err) return { error: err };
   const s = ensureStash(p);
@@ -145,13 +181,13 @@ export function addItem(p: Project, blocks: readonly Block[], title = '', now = 
  * here; a paragraph a collaborator changed and nobody here stays theirs, one they added stays (after these).
  * False = no such item or nothing changed.
  */
-export function saveItemDoc(p: Project, itemId: string, base: readonly Block[], mine: readonly Block[]): boolean {
+export function saveItemDoc(p: Project, itemId: string, base: readonly MBlock[], mine: readonly MBlock[]): boolean {
   const s = p.stash;
   if (!s || !s.items.some((x) => x.id === itemId)) return false;
   const was = new Map(base.map((b) => [b.id, stableStringify(toPara(b, itemId, 0))]));
   const now = new Map(itemParas(p, itemId).map((x) => [x.id, x]));
   const mineIds = new Set(mine.map((b) => b.id));
-  const out: Block[] = [];
+  const out: MBlock[] = [];
   for (const b of mine) {
     const theirs = now.get(b.id);
     // Unchanged here but changed there: theirs. Removed there, unchanged here: stays removed.
@@ -191,7 +227,7 @@ export function renameItem(p: Project, itemId: string, title: string): boolean {
  * An item's paragraphs become exactly these (its small document edited): ids kept, places 0, 1, 2 … Paragraphs
  * of other items are never touched. False = no such item or nothing changed.
  */
-export function setItemBlocks(p: Project, itemId: string, blocks: readonly Block[]): boolean {
+export function setItemBlocks(p: Project, itemId: string, blocks: readonly MBlock[]): boolean {
   const s = p.stash;
   if (!s || !s.items.some((x) => x.id === itemId)) return false;
   // An id another item has (never by the editor – by a paste of the same id) or twice here: a new one.
@@ -214,13 +250,19 @@ export function setItemBlocks(p: Project, itemId: string, blocks: readonly Block
 
 // ------------------------------------------------------------------ the script (pure: blocks in, blocks out)
 
-/** Blocks to go into the script: an id already there (or twice among them) gets a new one. */
-function freshIds(blocks: readonly Block[], script: readonly Block[], newId: () => string): Block[] {
+/**
+ * Blocks to go into the script: an id already there (or twice among them) gets a new one; so does a footnote
+ * (#359) – one id = one footnote; its new id comes from where it goes (the same on every device, so two devices
+ * putting back one item make one copy, never two).
+ */
+function freshIds(blocks: readonly MBlock[], script: readonly MBlock[], newId: () => string): MBlock[] {
   const used = new Set(script.map((b) => b.id));
+  const notes = noteIds(script.map((b) => b.fm ?? []));
   return blocks.map((b) => {
     const out = { ...b };
     if (!out.id || used.has(out.id)) out.id = newId();
     used.add(out.id);
+    if (out.fm) setFmOf(out, renewNotes(out.fm, notes, out.id));
     return out;
   });
 }
@@ -231,7 +273,7 @@ function freshIds(blocks: readonly Block[], script: readonly Block[], newId: () 
  * paragraph of its type (the rest stays in the paragraph). A selection ending at the very start of a
  * paragraph does not take it. Null = nothing but blank text selected.
  */
-export function cutRange(script: readonly Block[], a: Point, b: Point, newId: () => string = uid): { script: Block[]; taken: Block[]; focus: Point } | null {
+export function cutRange(script: readonly MBlock[], a: Point, b: Point, newId: () => string = uid): { script: MBlock[]; taken: MBlock[]; focus: Point } | null {
   let ia = script.findIndex((x) => x.id === a.id);
   let ib = script.findIndex((x) => x.id === b.id);
   if (ia < 0 || ib < 0) return null;
@@ -246,8 +288,8 @@ export function cutRange(script: readonly Block[], a: Point, b: Point, newId: ()
     ib--;
     sb = script[ib].text.length;
   }
-  const out: Block[] = script.slice(0, ia).map((x) => ({ ...x }));
-  const taken: Block[] = [];
+  const out: MBlock[] = script.slice(0, ia).map((x) => ({ ...x }));
+  const taken: MBlock[] = [];
   let focus: Point | null = null;
   for (let i = ia; i <= ib; i++) {
     const x = script[i];
@@ -257,8 +299,14 @@ export function cutRange(script: readonly Block[], a: Point, b: Point, newId: ()
       taken.push({ ...x });
       continue;
     }
-    if (e > s) taken.push({ id: newId(), type: x.type, text: x.text.slice(s, e) });
-    const rest = { ...x, text: x.text.slice(0, s) + x.text.slice(e) };
+    // A part: its formatting and footnotes go with it, the rest keeps its own (#359).
+    if (e > s) {
+      const part: MBlock = { id: newId(), type: x.type, text: x.text.slice(s, e) };
+      setFmOf(part, sliceSpans(x.fm ?? [], s, e));
+      taken.push(part);
+    }
+    const rest: MBlock = { ...x, text: x.text.slice(0, s) + x.text.slice(e) };
+    setFmOf(rest, joinSpans(sliceSpans(x.fm ?? [], 0, s), s, sliceSpans(x.fm ?? [], e, x.text.length), x.text.length - e));
     out.push(rest);
     focus ??= { id: rest.id, offset: s };
   }
@@ -277,7 +325,7 @@ export function cutRange(script: readonly Block[], a: Point, b: Point, newId: ()
  * it at its end, else the paragraph is split there (its rest after them, as Enter does). An empty paragraph at
  * the place is replaced. Ids already in the script are renewed. The caret goes to the end of the last one.
  */
-export function insertAt(script: readonly Block[], at: Point, blocks: readonly Block[], newId: () => string = uid): { script: Block[]; focus: Point } {
+export function insertAt(script: readonly MBlock[], at: Point, blocks: readonly MBlock[], newId: () => string = uid): { script: MBlock[]; focus: Point } {
   const out = script.map((x) => ({ ...x }));
   let i = out.findIndex((x) => x.id === at.id);
   if (i < 0) i = out.length - 1;
@@ -291,17 +339,23 @@ export function insertAt(script: readonly Block[], at: Point, blocks: readonly B
   else if (!before.trim()) out.splice(i, 0, ...fresh);
   else if (!after.trim()) out.splice(i + 1, 0, ...fresh);
   else {
+    // Split: each part keeps the formatting of its own text (#359).
+    const lead = after.length - after.replace(/^ +/, '').length;
+    const tail: MBlock = { id: newId(), type: x.type, text: after.slice(lead) };
+    setFmOf(tail, sliceSpans(x.fm ?? [], off + lead, x.text.length));
+    const head = sliceSpans(x.fm ?? [], 0, off);
     x.text = before;
-    out.splice(i + 1, 0, ...fresh, { id: newId(), type: x.type, text: after.replace(/^ +/, '') });
+    setFmOf(x, head);
+    out.splice(i + 1, 0, ...fresh, tail);
   }
   const last = fresh[fresh.length - 1];
   return { script: out, focus: { id: last.id, offset: last.text.length } };
 }
 
-export type ScriptResult = { script: Block[]; focus: Point } | { error: string };
+export type ScriptResult = { script: MBlock[]; focus: Point } | { error: string };
 
 /** The selection moved into a new item of the stash. */
-export function takeSelection(p: Project, script: readonly Block[], a: Point, b: Point, title = '', now = Date.now(), newId: () => string = uid): (ScriptResult & { item?: StashItem }) {
+export function takeSelection(p: Project, script: readonly MBlock[], a: Point, b: Point, title = '', now = Date.now(), newId: () => string = uid): (ScriptResult & { item?: StashItem }) {
   const cut = cutRange(script, a, b, newId);
   if (!cut) return { error: 'Není co odložit – označte text ve scénáři.' };
   const r = addItem(p, cut.taken, title, now, newId());
@@ -313,7 +367,7 @@ export function takeSelection(p: Project, script: readonly Block[], a: Point, b:
  * A scene omitted: its content (up to the next heading or act break) becomes a new item of the stash; its
  * heading stays with its id and reads OMITTED.
  */
-export function omitScene(p: Project, script: readonly Block[], headingId: string, now = Date.now(), newId: () => string = uid): ScriptResult & { item?: StashItem } {
+export function omitScene(p: Project, script: readonly MBlock[], headingId: string, now = Date.now(), newId: () => string = uid): ScriptResult & { item?: StashItem } {
   const s = getScenes([...script]).find((x) => x.id === headingId);
   if (!s) return { error: 'Scéna už ve scénáři není.' };
   const head = script[s.start];
@@ -324,7 +378,12 @@ export function omitScene(p: Project, script: readonly Block[], headingId: strin
   if ('error' in r) return r;
   r.item.omit = headingId;
   r.item.heading = head.text;
-  const out = [...script.slice(0, s.start).map((x) => ({ ...x })), { ...head, text: OMITTED }, ...script.slice(s.end).map((x) => ({ ...x }))];
+  // The heading's formatting and footnotes (#359) wait with it.
+  const hfm = spansRecord(head.fm, head.text.length);
+  if (hfm) r.item.hfm = hfm;
+  const omitted: MBlock = { ...head, text: OMITTED };
+  delete omitted.fm;
+  const out = [...script.slice(0, s.start).map((x) => ({ ...x })), omitted, ...script.slice(s.end).map((x) => ({ ...x }))];
   return { script: out, focus: { id: headingId, offset: OMITTED.length }, item: r.item };
 }
 
@@ -333,7 +392,7 @@ export function omitScene(p: Project, script: readonly Block[], headingId: strin
  * script is restored there (its heading's text and its content after it – „Obnovit scénu“); else the item goes
  * to `at` (an omitted scene with its heading first, the heading's id when it is free).
  */
-export function returnItem(p: Project, script: readonly Block[], itemId: string, at: Point | null, newId: () => string = uid): ScriptResult {
+export function returnItem(p: Project, script: readonly MBlock[], itemId: string, at: Point | null, newId: () => string = uid): ScriptResult {
   const it = p.stash?.items.find((x) => x.id === itemId);
   if (!it) return { error: 'Položka už v odkladišti není.' };
   const blocks = itemBlocks(p, itemId);
@@ -344,13 +403,18 @@ export function returnItem(p: Project, script: readonly Block[], itemId: string,
     if (i >= 0 && isOmittedHeading(script[i])) {
       const out = script.map((x) => ({ ...x }));
       out[i].text = it.heading ?? out[i].text;
+      // Its formatting back (a footnote whose id is in the script meanwhile renewed).
+      const notes = noteIds(out.filter((_, j) => j !== i).map((b) => b.fm ?? []));
+      setFmOf(out[i], it.hfm ? renewNotes(it.hfm, notes, out[i].id) : undefined);
       const fresh = freshIds(blocks, out, newId);
       out.splice(i + 1, 0, ...fresh);
       removeItem(p, itemId);
       const last = fresh[fresh.length - 1] ?? out[i];
       return { script: out, focus: { id: last.id, offset: last.text.length } };
     }
-    blocks.unshift({ id: it.omit, type: 'scene', text: it.heading ?? '' });
+    const head: MBlock = { id: it.omit, type: 'scene', text: it.heading ?? '' };
+    setFmOf(head, it.hfm);
+    blocks.unshift(head);
   }
   if (!at) return { error: 'Klikněte do scénáře na místo, kam se má položka vrátit.' };
   if (!blocks.length) {
@@ -363,7 +427,7 @@ export function returnItem(p: Project, script: readonly Block[], itemId: string,
 }
 
 /** The omitted scene restored: its item returned (its heading must be in the script). */
-export function unomitScene(p: Project, script: readonly Block[], headingId: string, newId: () => string = uid): ScriptResult {
+export function unomitScene(p: Project, script: readonly MBlock[], headingId: string, newId: () => string = uid): ScriptResult {
   const it = p.stash?.items.find((x) => x.omit === headingId);
   if (!it) return { error: 'Obsah vypuštěné scény v odkladišti není – záhlaví OMITTED můžete přepsat ručně.' };
   return returnItem(p, script, it.id, null, newId);
@@ -460,11 +524,11 @@ export const TYPED_MSG = 'Kolega mezitím přesunul do odkladiště odstavec, do
  * gone from the incoming script, newly in the incoming stash (not in `before`'s), and their text here differs
  * from the stashed one. Nothing is merged or overwritten – the caller keeps them as a new item.
  */
-export function typedIntoStashed(mine: readonly Block[], before: Pick<Project, 'stash'>, next: Pick<Project, 'stash' | 'blocks'>): Block[] {
+export function typedIntoStashed(mine: readonly MBlock[], before: Pick<Project, 'stash'>, next: Pick<Project, 'stash' | 'blocks'>): MBlock[] {
   const inScript = new Set(next.blocks.map((b) => b.id));
   const had = new Set(stashOf(before).paras.map((x) => x.id));
   const stashed = new Map(stashOf(next).paras.map((x) => [x.id, x]));
-  const out: Block[] = [];
+  const out: MBlock[] = [];
   for (const b of mine) {
     if (inScript.has(b.id) || had.has(b.id)) continue;
     const x = stashed.get(b.id);

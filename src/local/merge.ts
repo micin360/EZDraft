@@ -15,7 +15,7 @@
  * The result is deterministic (fixed replica ids).
  */
 import * as Y from 'yjs';
-import { clearMarks, flatMarks, groupMarks, mergeSpans, shift as shiftMarks, Span, spansKey, tidy } from '../textmarks';
+import { clearMarks, flatMarks, groupMarks, keepNotes, mergeSpans, noteIds, shiftMany as shiftMarks, Span, spansKey, tidy } from '../textmarks';
 import { CONFLICT_LIMITS, LINES_LEVEL, type BlockRevision, type ConflictPlace, type MergeConflict, type Project } from '../types';
 import { addConflicts, conflictId, copySentence, findMarkers, unionConflicts, valueConflictId, valueHash } from '../conflicts';
 import { alignVersions, mergeMarked, mergeShort } from './mergetext';
@@ -659,6 +659,39 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
       const spans = fitted.get(m.id);
       if (!spans || !/⟦|\{\{/.test(m.text)) continue;
       fitted.set(m.id, findMarkers(m.text).reduce((acc, k) => clearMarks(acc, m.text.length, k.start, k.end), spans));
+    }
+    // Footnotes (#359) the texts merged lost – their stretch went into a conflict marker, or the change of the
+    // text moved them off their character: put back on their character where its words are, else at the end of
+    // the stretch in conflict (keepNotes). Never one a side removed on purpose (its mark gone, the words before
+    // it still there), nor one whose text a side deleted without a conflict; never one the script has elsewhere.
+    {
+      const sideNotes = (p: Project) => noteIds(groupMarks(p.textMarks).values());
+      const localNotes = sideNotes(local);
+      const remoteNotes = sideNotes(remote);
+      const skip = noteIds(fitted.values());
+      for (const m of merged.blocks) {
+        const l = L.get(m.id);
+        const r = R.get(m.id);
+        const o = B.get(m.id);
+        const sources: [Span[] | undefined, string | undefined][] = [
+          [fmtMerged.get(m.id), fmtText.get(m.id)],
+          [sides[1][0].get(m.id), l?.text],
+          [sides[2][0].get(m.id), r?.text],
+        ];
+        if (!sources.some(([s]) => s?.some((x) => x.k === 'footnote' && x.n && !skip.has(x.n.id)))) continue;
+        const gone = new Set(skip);
+        for (const n of fmtBase.get(m.id) ?? []) {
+          if (n.k !== 'footnote' || !n.n || !o) continue;
+          const ctx = o.text.slice(Math.max(0, n.s - 7), n.s + 1);
+          if (!ctx.trim()) continue;
+          if ((l && !localNotes.has(n.n.id) && l.text.includes(ctx)) || (r && !remoteNotes.has(n.n.id) && r.text.includes(ctx))) gone.add(n.n.id);
+        }
+        const markers = /⟦|\{\{/.test(m.text) ? findMarkers(m.text) : [];
+        let spans = fitted.get(m.id) ?? [];
+        for (const [src, srcText] of sources) if (src?.length && srcText !== undefined) spans = keepNotes(spans, src, srcText, m.text, gone, { markers });
+        for (const id of noteIds([spans])) skip.add(id);
+        if (spans.length) fitted.set(m.id, spans);
+      }
     }
     const marks = flatMarks(fitted, merged.blocks);
     if (marks.length) merged.textMarks = marks;

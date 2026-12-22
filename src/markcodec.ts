@@ -8,7 +8,7 @@
  * no scripts run, no images or styles load), only text and these few marks are taken from it, nothing of it is
  * ever put into the page, and it has limits on size and depth.
  */
-import { HL_COLORS, fromRuns, isHlColor, sameSpans, STYLE_KINDS, tidy, toRuns, type Format, type HlColor, type Run, type Span, type StyleKind } from './textmarks';
+import { cleanFootNote, HL_COLORS, fromRuns, isHlColor, sameSpans, STYLE_KINDS, tidy, toRuns, type Format, type HlColor, type Run, type Span, type StyleKind } from './textmarks';
 
 // ------------------------------------------------------------------ Fountain
 
@@ -232,6 +232,8 @@ export function toHtml(paras: readonly { text: string; spans: readonly Span[] }[
           // Only a palette colour ever gets into the attributes (never a value from elsewhere).
           const hl = HL_COLORS.find((c) => c.id === r.f.highlight);
           if (hl) h = `<mark data-hl="${hl.id}" style="background-color:${hl.rgb}">${h}</mark>`;
+          // A footnote (#359): on its character, for this app only (elsewhere the character stays plain).
+          if (r.f.fn) h = `<span data-fn="${escHtml(r.f.fn.id)}" data-fn-text="${escHtml(r.f.fn.text)}">${h}</span>`;
           return h;
         })
         .join('');
@@ -259,6 +261,11 @@ function elementFormat(el: Element, f: Format, own: boolean): Format {
   if (tag === 'MARK' && own) {
     const c = el.getAttribute('data-hl');
     if (isHlColor(c)) out.highlight = c;
+  }
+  // Only this app's own footnote (#359): a valid id and text, on the one character it wraps.
+  if (tag === 'SPAN' && own && el.hasAttribute('data-fn')) {
+    const n = cleanFootNote({ id: el.getAttribute('data-fn'), text: el.getAttribute('data-fn-text') ?? '' });
+    if (n) out.fn = n;
   }
   const style = (el.getAttribute('style') ?? '').slice(0, 2000);
   for (const decl of style.split(';')) {
@@ -307,9 +314,9 @@ export function htmlRuns(html: string): Run[] | null {
   const push = (t: string, f: Format) => {
     if (!t) return;
     const last = runs[runs.length - 1];
-    if (last && STYLE_KINDS.every((k) => !!last.f[k] === !!f[k]) && last.f.highlight === f.highlight) last.t += t;
+    if (last && STYLE_KINDS.every((k) => !!last.f[k] === !!f[k]) && last.f.highlight === f.highlight && last.f.fn?.id === f.fn?.id) last.t += t;
     else runs.push({ t, f });
-    if (STYLE_KINDS.some((k) => f[k]) || f.highlight) any = true;
+    if (STYLE_KINDS.some((k) => f[k]) || f.highlight || f.fn) any = true;
   };
   const walk = (n: Node, f: Format, depth: number): boolean => {
     for (const c of Array.from(n.childNodes)) {
