@@ -121,7 +121,8 @@ export class SprintView {
     d.innerHTML = `
       <form method="dialog" class="sp-form">
         <h2 id="sp-title">Psací sprint</h2>
-        <p class="sp-now" role="status" aria-live="polite"></p>
+        <p class="sp-now"></p>
+        <p class="sp-live" role="status" aria-live="polite"></p>
         <div class="sp-run">
           <button type="button" class="btn primary" data-act="pause"></button>
           <button type="button" class="btn" data-act="stop">Ukončit sprint</button>
@@ -299,6 +300,8 @@ export class SprintView {
   togglePause() {
     if (!this.active) return;
     const now = this.now();
+    // Its time ran out before the timer ticked: it ends (never paused after its end).
+    if (this.active.pausedAt === null && dueEnd(this.active, now)) return this.end(this.active.goal.kind === 'time' ? 'time' : 'words');
     this.active = this.active.pausedAt === null ? pause(this.active, now) : resume(this.active, now);
     this.store();
     if (this.active.pausedAt === null && dueEnd(this.active, now)) return this.end(this.active.goal.kind === 'time' ? 'time' : 'words');
@@ -312,6 +315,8 @@ export class SprintView {
     if (!this.active) return;
     this.end('stopped');
     if (!this.dlg.open) this.open();
+    // The pressed button is hidden now: the focus goes to „Zavřít“.
+    this.dlg.querySelector<HTMLButtonElement>('button[value="close"]')!.focus();
   }
 
   private end(reason: SprintEnd) {
@@ -325,6 +330,13 @@ export class SprintView {
       const stored = parseActive(readKey(ACTIVE_KEY));
       if (stored && stored.id !== this.active.id) {
         this.active = stored;
+        return;
+      }
+      // Another window ended it already (its storage event not here yet): its record is taken, said there.
+      const kept = parseHistory(readKey(HISTORY_KEY));
+      if (!stored && kept.some((x) => x.id === this.active!.id)) {
+        this.history = kept;
+        this.active = null;
         return;
       }
       const r = finish(this.active, this.now(), reason === 'stopped' ? reason : dueEnd(this.active, this.now()) ?? reason);
@@ -348,16 +360,7 @@ export class SprintView {
   tick() {
     if (!this.active) return;
     const now = this.now();
-    // The computer slept (no tick for minutes): that time is a pause, as when the app was closed.
-    const w = wake(this.active, now, SLEEP_GAP_MS);
-    if (w.slept) {
-      this.active = w.sprint;
-      this.store();
-      this.schedule();
-      this.render();
-      this.host.say(`Psací sprint je pozastavený – počítač byl nečinný (${statusText(w.sprint, now)}). Pokračovat můžete v dialogu sprintu (${SPRINT_KEY}).`);
-      return;
-    }
+    if (this.slept(now)) return;
     if (this.active.pausedAt === null && dueEnd(this.active, now) === 'time') return this.end('time');
     this.active = touch(this.active, now);
     this.storeSeen(false);
@@ -365,9 +368,24 @@ export class SprintView {
     if (this.dlg.open) this.renderNow();
   }
 
+  /** The computer slept (no tick for minutes): that time is a pause, as when the app was closed. */
+  private slept(now: number): boolean {
+    if (!this.active) return false;
+    const w = wake(this.active, now, SLEEP_GAP_MS);
+    if (!w.slept) return false;
+    this.active = w.sprint;
+    this.store();
+    this.schedule();
+    this.render();
+    this.host.say(`Psací sprint je pozastavený – počítač byl nečinný (${statusText(w.sprint, now)}). Pokračovat můžete v dialogu sprintu (${SPRINT_KEY}).`);
+    return true;
+  }
+
   private storeSeen(force: boolean) {
     if (!this.active || this.active.pausedAt !== null) return;
     const now = this.now();
+    // Shown again after the computer slept: the gap is a pause, never stored over as time of writing.
+    if (this.slept(now)) return;
     if (!force && now - this.seenStored < SEEN_EVERY_MS) return;
     this.active = touch(this.active, now);
     this.store();
@@ -486,6 +504,10 @@ export class SprintView {
     if (!this.dlg.open) return;
     const a = this.active;
     this.renderNow();
+    // Said to a screen reader on a change of the state only (the clock ticks in .sp-now, not announced).
+    const live = this.dlg.querySelector<HTMLElement>('.sp-live')!;
+    const state = a ? (a.pausedAt !== null ? 'Sprint je pozastavený.' : 'Sprint běží.') : this.result ? `Sprint skončil – ${summaryText(this.result)}.` : '';
+    if (live.textContent !== state) live.textContent = state;
     this.dlg.querySelector<HTMLElement>('.sp-run')!.hidden = !a;
     this.dlg.querySelector<HTMLElement>('.sp-new')!.hidden = !!a;
     const p = this.q('pause');

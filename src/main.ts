@@ -745,6 +745,13 @@ const sprintView = new SprintView(
   $<HTMLButtonElement>('#st-sprint'),
   $('#statusbar'),
 );
+/** Changes not written here are about to be shown (a collaborator's, a merge, a version chosen): not counted. */
+function sprintRemote() {
+  sprintView.remote(() => {
+    const blocks = editor.getBlocks();
+    return sprintNumbers(blocks, paginate(blocks, state.project.pageSize, pageGeometry(state.project)));
+  });
+}
 /** The open project's numbers for the sprint: words, pages (eighths) and the page layout they are of. */
 function sprintNumbers(blocks: Block[], pag: Pagination, words = blocks.reduce((n, b) => n + countWords(b.text), 0)): Measure {
   const p = state.project;
@@ -1180,6 +1187,8 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
   const p = JSON.parse(JSON.stringify(before)) as Project;
   const why = change(p);
   if (why) return why;
+  // A version chosen in the panel is no writing of a sprint (#300).
+  sprintRemote();
   conflictMarks.active = null;
   // The list first (a change of the script below saves it along).
   state.project.mergeConflicts = p.mergeConflicts;
@@ -2008,10 +2017,7 @@ function updateTitle() {
 function applyRemoteProject(p: Project, keepHistory = false) {
   const pr = state.project;
   // A writing sprint counts what was typed here so far, never what this brings (#300, D-150).
-  sprintView.remote(() => {
-    const blocks = editor.getBlocks();
-    return sprintNumbers(blocks, paginate(blocks, pr.pageSize, pageGeometry(pr)));
-  });
+  sprintRemote();
   editor.applyExternal(p.blocks, keepHistory);
   // A scene a collaborator deleted is not this device's edit: its shots are never deleted here (D-144).
   knownScenes = editor.blockIds();

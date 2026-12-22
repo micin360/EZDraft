@@ -9,7 +9,7 @@ const proto = (globalThis as unknown as { HTMLDialogElement: { prototype: HTMLDi
 if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
 const { SprintView, sprintKey, ACTIVE_KEY, HISTORY_KEY, GOAL_KEY } = await import('../src/sprintview');
 const { getSetting, setSetting } = await import('../src/settings');
-const { SPRINT_KEY } = await import('../src/sprint');
+const { SPRINT_KEY, remainingMs } = await import('../src/sprint');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -203,6 +203,61 @@ v.init();
   v.dlg.close();
 }
 {
+  // Two windows: each keeps its own base; one replaced / ended the sprint – the other takes it, one record
+  v.start({ kind: 'time', minutes: 45 });
+  const w2 = makeView();
+  w2.v.init();
+  typed(v, words + 4); // this window: base = its own project
+  const before = v.running!.base;
+  localStorage.setItem(ACTIVE_KEY, JSON.stringify({ ...v.running!, words: 9, base: { key: 'other-window', words: 1, eighths: 0, layout: '' } }));
+  window.dispatchEvent(new StorageEvent('storage', { key: ACTIVE_KEY }));
+  eq('another window\'s change: its words, this window\'s own base kept', [v.running?.words, v.running?.base], [9, before]);
+  typed(v, words + 1);
+  eq('…so typing here counts from here', v.running?.words, 10);
+  // The other window started another sprint meanwhile (its storage event not here yet): taken, nothing recorded.
+  const n = v.records.length;
+  const other = { ...v.running!, id: 'other-sprint' };
+  localStorage.setItem(ACTIVE_KEY, JSON.stringify(other));
+  v.stop();
+  eq('ended here while another window replaced it: its sprint taken, no record', [v.running?.id, v.records.length], ['other-sprint', n]);
+  // The other window ended it (record stored, active removed) before this one heard: no second record, no second summary.
+  w2.v.init();
+  w2.v.stop();
+  const said0 = said.length;
+  localStorage.setItem(ACTIVE_KEY, JSON.stringify(other)); // this window's storage still had it
+  localStorage.removeItem(ACTIVE_KEY);
+  v.stop();
+  eq('ended in another window first: one record, said once', [v.running, v.records.filter((r) => r.id === 'other-sprint').length, said.slice(said0).filter((x) => x.startsWith('Sprint skončil')).length], [null, 1, 0]);
+  w2.v.dlg.close();
+  v.dlg.close();
+}
+{
+  // Restart after its time ran out: ended at once, recorded with the moment its time ran out
+  localStorage.setItem(ACTIVE_KEY, JSON.stringify({ id: 'expired', goal: { kind: 'time', minutes: 15 }, started: now - 60 * MIN, pausedMs: 0, pausedAt: null, seen: now - 40 * MIN, words: 77, eighths: 3, base: null, title: 'Film' }));
+  const r = makeView();
+  r.v.init();
+  eq('a sprint whose time ran out before the app was closed: recorded at its end', [r.v.running, r.v.records[0]?.id, r.v.records[0]?.ended, r.v.records[0]?.words, r.v.records[0]?.end], [null, 'expired', now - 45 * MIN, 77, 'time']);
+  // Paused after its time ran out (the timer had not ticked yet): it ends instead
+  r.v.start({ kind: 'time', minutes: 15 });
+  now += 15 * MIN;
+  r.v.togglePause();
+  eq('„Pozastavit“ after its time ran out: it ends at its end', [r.v.running, r.v.records[0]?.end, r.v.records[0]?.ended - r.v.records[0]?.started], [null, 'time', 15 * MIN]);
+  // The computer slept with the window hidden, shown again before the first tick: paused, not counted
+  r.v.start({ kind: 'time', minutes: 45 });
+  now += 1000;
+  r.v.tick();
+  now += 60 * MIN;
+  document.dispatchEvent(new Event('visibilitychange'));
+  eq('shown again after the computer slept: paused from before the sleep', [r.v.running?.pausedAt, remainingMs(r.v.running!, now)], [now - 60 * MIN, 45 * MIN - 1000]);
+  // Stopped in the dialog: the focus goes to „Zavřít“; the screen reader hears the state, not the clock
+  r.v.open();
+  const live = r.v.dlg.querySelector<HTMLElement>('.sp-live')!;
+  eq('the clock is not a live region; the state is', [r.v.dlg.querySelector('.sp-now')!.hasAttribute('aria-live'), live.getAttribute('role'), text(live)], [false, 'status', 'Sprint je pozastavený.']);
+  r.v.stop();
+  eq('stopped: the focus on „Zavřít“, the summary said', [(document.activeElement as HTMLButtonElement).value, text(live).startsWith('Sprint skončil')], ['close', true]);
+  r.v.dlg.close();
+}
+{
   // Storage failing: the sprint still runs, said once
   const real = globalThis.localStorage;
   const full = { getItem: (k: string) => real.getItem(k), removeItem: (k: string) => real.removeItem(k), setItem: () => { throw new Error('QuotaExceededError'); } };
@@ -227,8 +282,8 @@ v.init();
   eq('File menu: „Psací sprint…“ with its key', /label: 'Psací sprint…', hint: SPRINT_KEY/.test(main), true);
   eq('Ctrl/⌘+Shift+G opens the dialog (not under a dialog, menu or the hub)', /letter === 'g'[\s\S]{0,300}!c\.hubOpen && !c\.modalOpen\) sprintView\.open\(\)/.test(main), true);
   eq('the refresh reports the numbers of the open project', /sprintView\.report\(sprintNumbers\(blocks, pag, words\)\)/.test(main), true);
-  eq('a collaborator\'s changes are announced before they are applied', /function applyRemoteProject\([^)]*\) \{\n  const pr = state\.project;\n[^\n]*\n  sprintView\.remote\(/.test(main), true);
-  eq('no sprint: the button hidden where no script is written', /\[data-view='research'\]\) \.st-sprint:not\(\.on, \.paused, \.done\)/.test(readStyle('layout.css')), true);
+  eq('a collaborator\'s changes are announced before they are applied (and a version chosen in the conflicts panel)', [/function applyRemoteProject\([^)]*\) \{\n  const pr = state\.project;\n[^\n]*\n  sprintRemote\(\);\n  editor\.applyExternal/.test(main), /if \(why\) return why;\n[^\n]*\n  sprintRemote\(\);/.test(main), /function sprintRemote\(\) \{\n  sprintView\.remote\(/.test(main)], [true, true, true]);
+  eq('no sprint: the button hidden where no script is written', /\[data-view='research'\], \[data-view='beats'\]:not\(:has\(\.views\.split\)\)\) \.st-sprint:not\(\.on, \.paused, \.done\)/.test(readStyle('layout.css')), true);
   eq('styles: the hidden word count and the dialog', [/st-words-off \[data-tool='stWords'\]/.test(readStyle('layout.css')), /\.sprint-dialog/.test(readStyle('dialogs.css'))], [true, true]);
 }
 

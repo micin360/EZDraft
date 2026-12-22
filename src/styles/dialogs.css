@@ -272,6 +272,16 @@ dialog.stats-dialog {
 .sp-field input {
   width: 8ch;
 }
+.sp-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  margin: -1px;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .sp-err {
   margin: var(--sp-2) 0 0;
   color: var(--danger);

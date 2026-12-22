@@ -177,7 +177,8 @@ export function finish(s: ActiveSprint, now: number, end: SprintEnd): SprintReco
   const active = activeMs(s, now);
   let ended = s.pausedAt ?? now;
   const d = durationMs(s.goal);
-  if (d !== null && active >= d && s.pausedAt === null) ended = Math.min(now, s.started + s.pausedMs + d);
+  // Its time ran out (also while it was paused after that – the app closed, a late pause): its end.
+  if (d !== null && active >= d) ended = Math.min(ended, s.started + s.pausedMs + d);
   return { id: s.id, goal: s.goal, started: s.started, ended: Math.max(ended, s.started), activeMs: active, words: s.words, eighths: s.eighths, end, title: s.title };
 }
 

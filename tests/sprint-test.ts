@@ -110,7 +110,7 @@ const m = (key: string, words: number, eighths = 0, title = 'Film') => ({ key, t
   eq('a paused one stays as it was', wake(paused, T0 + 99 * MIN).sprint.pausedAt, T0 + MIN);
   // Its time ran out before the app was closed: due right after the restart.
   const late = wake({ ...s, seen: T0 + 30 * MIN }, T0 + 99 * MIN).sprint;
-  eq('ran out before the app was closed: due, ending at its end', [dueEnd(late, T0 + 99 * MIN), finish(late, T0 + 99 * MIN, 'time').ended], ['time', T0 + 30 * MIN]);
+  eq('ran out before the app was closed: due, ending at its end', [dueEnd(late, T0 + 99 * MIN), finish(late, T0 + 99 * MIN, 'time').ended], ['time', T0 + 25 * MIN]);
 }
 {
   // Stored values
