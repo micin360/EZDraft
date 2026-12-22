@@ -9,6 +9,7 @@ const { AltsView, ALT_GONE_MSG } = await import('../src/altsview');
 const { newProject } = await import('../src/types');
 const { altsFor } = await import('../src/alts');
 const { getScenes } = await import('../src/scenes');
+const { findMatches, replaceEdits, DEFAULT_FIND_OPTIONS } = await import('../src/findreplace');
 type Project = import('../src/types').Project;
 
 let fails = 0;
@@ -241,6 +242,35 @@ ro = false;
   setText('c2', 'PETR (V.O.)');
   view.cycle(1);
   eq('…the cue of the pair switched: still a cue of the pair', [textOf('c2'), typeOf('c2'), dualOf()], ['PETR', 'character', 1]);
+}
+
+// ---- Najít a nahradit (#340, D-166): only the chosen version (the script's) is searched and replaced; the
+// other alternates stay as they are, a switch and Zpět / Znovu after it lose nothing
+{
+  p = newProject([
+    { id: 'c1', type: 'character', text: 'HANA' },
+    { id: 'd1', type: 'dialogue', text: 'Kde jsi byl včera?' },
+  ]);
+  ed.load(p.blocks);
+  view.load();
+  caret = 'd1';
+  view.save();
+  setText('d1', 'Kde jsi byl dnes?');
+  const o = { ...DEFAULT_FIND_OPTIONS };
+  const found = findMatches(ed.getBlocks(), 'byl', o);
+  eq('find: only the script’s version is searched, not its alternates', found.map((m) => m.blockId), ['d1']);
+  const n = ed.replaceSpans(replaceEdits(ed.getBlocks(), found, 'byla', o));
+  p.blocks = ed.getBlocks();
+  view.refresh();
+  eq('replace all: the chosen version replaced, the alternate untouched', [n, textOf('d1'), alts('d1')], [1, 'Kde jsi byla dnes?', ['Kde jsi byl včera?']]);
+  view.cycle(1);
+  eq('…a switch after it: the replaced version kept as an alternate', [textOf('d1'), alts('d1')], ['Kde jsi byl včera?', ['Kde jsi byla dnes?']]);
+  undo();
+  undo();
+  eq('…Zpět twice: the switch and the replacement undone, both versions there', [textOf('d1'), alts('d1')], ['Kde jsi byl dnes?', ['Kde jsi byl včera?']]);
+  redo();
+  redo();
+  eq('…Znovu twice: as after the switch, nothing lost', [textOf('d1'), alts('d1')], ['Kde jsi byl včera?', ['Kde jsi byla dnes?']]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -20,15 +20,17 @@ Výchozí cesta je **GitHub** (D-188): workflow „Browser“ (`.github/workflow
 4. **Prohlédni snímky** (Read) a ověř hash hlavy ve výstupu (`Výsledek: <sha> success`) proti `git rev-parse HEAD`.
 5. Výsledek: co ověřeno (konkrétní hodnoty, ne „funguje“), chyby konzole, snímky (SendUserFile, jen podstatné), odkaz na běh.
 
+**Veřejné repo:** artefakty i výpisy běhů (log, snímky) vidí kdokoli. Ve scénáři, v jeho výpisech ani na snímcích nesmí být nic soukromého ani tajného (skutečné projekty, jména, e-maily, tokeny, `.env.local`) – jen zkušební data.
+
 Artefakt (snímky, `scenario.log`, `vite.log`) se drží 3 dny. Novější běh na téže větvi zruší starší, takže víc scénářů pouštěj po sobě, ne souběžně.
 
 **Velikost vstupu:** GitHub bere vstupy ručního běhu serializované do JSON a nejvýš **65 535 znaků** (změřeno 2026-12-22: projde scénář do 65 520 znaků, `{"scenario":""}` je 15). Konec řádku, uvozovky a zpětná lomítka se v JSON počítají dvakrát, česká písmena jako jeden znak. Běžný scénář má kolem 3 000 znaků. Když se nevejde, rozděl ho na víc běhů (každý otevře aplikaci sám) nebo vyhoď opakované kroky do cyklu. Scénář nikdy nedávej do větve.
 
-**Kdy běh selže bez scénáře:** `npm ci`, Playwright nebo dev server – viz `gh run view <id> --log-failed`. Když GitHub nejde (výpadek, Actions vypnuté), nahlas to koordinátorovi; lokální záloha níže jen se svolením vlastníka.
+**Kdy běh selže bez scénáře:** `npm ci`, Playwright nebo dev server – viz `gh run view <id> --log-failed`. Když GitHub nejde (výpadek, Actions vypnuté), nahlas to koordinátorovi; lokální záloha níže jen se svolením koordinátora (D-188).
 
-## Lokálně (jen záloha při výpadku GitHubu a jen se svolením vlastníka)
+## Lokálně (jen záloha při výpadku GitHubu a jen se svolením koordinátora)
 
-Když GitHub nejde, relace to nahlásí koordinátorovi a lokální prohlížeč pustí **jen s výslovným svolením vlastníka**. Playwright je pinnutá devDependency (bez instalačního skriptu). Šablona zkusí Chromium Playwrightu (`npm run browser:install`), pak nainstalovaný Chrome a Edge.
+Když GitHub nejde, relace to nahlásí koordinátorovi a lokální prohlížeč pustí **jen s výslovným svolením koordinátora** (D-188). Playwright je pinnutá devDependency (bez instalačního skriptu). Šablona zkusí Chromium Playwrightu (`npm run browser:install`), pak nainstalovaný Chrome a Edge.
 
 1. **Port:** `PORT=$(node scripts/devport.mjs)` – volný port 5100–5999, stálý pro složku. Výchozí 1420 zůstává pro `tauri dev`.
 2. **Dev server na pozadí:** `EZDRAFT_DEV_PORT=$PORT npx vite --strictPort > <scratchpad>/vite.log 2>&1 &`. Počkej na „Local“ s `$PORT` v logu (jinak běží server jiného worktree).

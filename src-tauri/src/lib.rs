@@ -377,19 +377,26 @@ fn take_launch<R: tauri::Runtime>(window: tauri::Window<R>, launches: tauri::Sta
 }
 
 /// Nové okno (Ctrl+Shift+N): a further window with the Hub – or with `file` (an absolute path of one of the
-/// app's types; opened there as from Otevřít…, nothing granted), a step from this one. Async: building a
+/// app's types; opened there as from Otevřít…, nothing granted) – or a window of the last run with its `backup`
+/// (#369), a step from this one. Async: building a
 /// window in a synchronous command blocks the app on Windows.
 #[tauri::command]
-async fn new_window<R: tauri::Runtime>(app: tauri::AppHandle<R>, window: tauri::WebviewWindow<R>, file: Option<String>) -> Result<(), String> {
+async fn new_window<R: tauri::Runtime>(app: tauri::AppHandle<R>, window: tauri::WebviewWindow<R>, file: Option<String>, backup: Option<String>) -> Result<(), String> {
     let file = match file {
         Some(f) => Some(windows::app_file(&f, None).ok_or("tento soubor v novém okně otevřít nejde")?),
         None => None,
     };
+    // A window of the last run (#369): only a backup's id, never together with a file.
+    let backup = match backup {
+        Some(_) if file.is_some() => return Err("okno otevře soubor, nebo zálohu – ne obojí".into()),
+        Some(b) => Some(windows::backup_id(&b).ok_or("tuto zálohu v novém okně obnovit nejde")?),
+        None => None,
+    };
     #[cfg(desktop)]
-    return windows::open(&app, file, Some(&window));
+    return windows::open(&app, file, backup, Some(&window));
     #[cfg(mobile)]
     {
-        let _ = (app, window, file);
+        let _ = (app, window, file, backup);
         Err("více oken tu není".into())
     }
 }
