@@ -14,8 +14,12 @@ export interface TitleHost {
   project(): Project;
   /** Why the project can't be changed now (read-only), or null. */
   locked(): string | null;
-  /** Applies the values and records one step of Zpět / Znovu (the script's language #303 as before); false = not done (the dialog stays open). */
-  save(next: MetaValues, size: PageSize, lang: ScriptLang): boolean;
+  /**
+   * Applies the values and records one step of Zpět / Znovu (the script's language #303 as before); false = not
+   * done (the dialog stays open). Another paper adding A-pages to locked pages (#345) is asked first: a Promise
+   * of the answer – declined = the paper back to the project's, the dialog open.
+   */
+  save(next: MetaValues, size: PageSize, lang: ScriptLang): boolean | Promise<boolean>;
   /** The current revision's name and the script's page count (for the preview of {{rev}} / {{pages}}). */
   revName(): string;
   pages(): number;
@@ -238,7 +242,16 @@ export class TitlePageView {
       e.preventDefault();
       if (this.host.locked()) return;
       const c = this.changes();
-      if (this.host.save(c.next, c.size, c.lang)) this.dlg.close('save');
+      const r = this.host.save(c.next, c.size, c.lang);
+      if (typeof r === 'boolean') {
+        if (r) this.dlg.close('save');
+        return;
+      }
+      void r.then((ok) => {
+        if (ok) return this.dlg.close('save');
+        this.sizeSel.value = this.host.project().pageSize;
+        this.preview();
+      });
     });
   }
 
