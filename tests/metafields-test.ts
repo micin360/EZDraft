@@ -13,6 +13,8 @@ const eq = (name: string, a: unknown, b: unknown) => {
 };
 
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x));
+/** Fields in a fixed order (the document's items come in their own). */
+const sorted = (m: object) => Object.fromEntries(Object.entries(m).sort(([a], [b]) => (a < b ? -1 : 1)));
 const project = (): Project => {
   const p = newProject([{ id: 'a', type: 'action', text: 'Text.' }]);
   Object.assign(p.meta, { title: 'Film', author: 'Jana', intro: 'Motto', hdrR: '{{pg}}.' });
@@ -39,7 +41,7 @@ const hasOld = (e: SyncEngine) => e.doc.getMap('f').has('meta');
   const a = new SyncEngine('inline');
   a.seed(project());
   eq('a new document: field items, no f/meta', [hasOld(a), metaKeys(a).includes('title'), metaKeys(a).includes('hdrR')], [false, true, true]);
-  eq('read back whole (pid kept)', clone(a.read(project()).meta), clone(normalizeProject(project()).meta));
+  eq('read back whole (pid kept)', sorted(a.read(project()).meta), sorted(normalizeProject(project()).meta));
 }
 
 // ---- concurrent edits of different fields: both kept (online and offline)
@@ -99,7 +101,7 @@ const oldDoc = (): SyncEngine => {
   const host = oldDoc();
   const a = new SyncEngine('inline');
   sync(host, a);
-  eq('an old document read whole', clone(a.read(project()).meta), clone(normalizeProject(project()).meta));
+  eq('an old document read whole', sorted(a.read(project()).meta), sorted(normalizeProject(project()).meta));
   const before = Y.encodeStateVector(a.doc).toString();
   a.pushData(a.read(project())); // a collaborator's update, leaving: nothing of ours changed
   eq('opening (and pushing nothing new) writes nothing', Y.encodeStateVector(a.doc).toString(), before);
@@ -114,7 +116,7 @@ const oldDoc = (): SyncEngine => {
   a.pushData(p);
   eq('the first real edit converts it: field items, f/meta deleted, one update', [hasOld(a), metaKeys(a).includes('intro'), metaKeys(a).includes('pid'), updates], [false, true, true, 1]);
   sync(a, host);
-  eq('…read the same by the other side', clone(host.read(project()).meta), clone(normalizeProject(project()).meta));
+  eq('…read the same by the other side', sorted(host.read(project()).meta), sorted(normalizeProject(project()).meta));
 }
 {
   // A field cleared in an old document is an edit: converted without it.
