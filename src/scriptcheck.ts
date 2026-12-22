@@ -424,7 +424,10 @@ export function checkScript(p: Project, opts: { caretBlockId?: string | null } =
 
 export interface FixResult {
   blocks: Block[];
-  /** Element to put the caret in (a new reply), else none. */
+  /**
+   * Element to put the caret in, at its end (#290): the new reply, or the element fixed in place; none when
+   * the element is deleted (blank line, merged heading).
+   */
   focus?: string;
   /** A repeated heading merged: the scene gone (`from`, its heading's id) and the one it joined (`to`). */
   merged?: { from: string; to: string };
@@ -450,11 +453,11 @@ export function fixFinding(blocks: Block[], f: Finding): FixResult | null {
         return { blocks: blocks.filter((_, k) => k !== i) };
       }
       if (!innerBlankLines(b.text)) return null;
-      return { blocks: put({ ...b, text: b.text.split('\n').filter((l) => !blankLine(l)).join('\n') }) };
+      return { blocks: put({ ...b, text: b.text.split('\n').filter((l) => !blankLine(l)).join('\n') }), focus: b.id };
     }
     case 'leading-space': {
       if (blank(b) || !hasLeadingSpace(b.text)) return null;
-      return { blocks: put({ ...b, text: b.text.replace(/^[^\S\n]+/gm, '') }) };
+      return { blocks: put({ ...b, text: b.text.replace(/^[^\S\n]+/gm, '') }), focus: b.id };
     }
     case 'cue-no-dialogue': {
       if (b.type !== 'character') return null;
@@ -468,7 +471,7 @@ export function fixFinding(blocks: Block[], f: Finding): FixResult | null {
       if (b.type !== 'parenthetical') return null;
       // As the editor changes the type (Ctrl+2): the brackets around the whole text go.
       const m = /^\s*\(([\s\S]*)\)\s*$/.exec(b.text);
-      return { blocks: put({ ...b, type: 'action', text: m ? m[1].trim() : b.text }) };
+      return { blocks: put({ ...b, type: 'action', text: m ? m[1].trim() : b.text }), focus: b.id };
     }
     case 'dup-heading': {
       if (b.type !== 'scene') return null;

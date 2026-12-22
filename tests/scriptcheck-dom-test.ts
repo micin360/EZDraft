@@ -191,12 +191,16 @@ eq('fix buttons only for the format checks', [...panel.querySelectorAll('.ck-gro
   ['Záhlaví bez denní doby', false],
 ]);
 eq('fix button: label and tooltip with undo', [fixBtn('Akce začíná')?.textContent, fixBtn('Akce začíná')?.title], ['Odstranit mezery', 'Odstranit mezery na začátku řádků – vrátit jde Ctrl+Z']);
+fixBtn('Prázdný řádek')!.focus();
+fixBtn('Prázdný řádek')!.click();
+eq('blank line deleted', [p.blocks.map((b) => b.id), log.pop()], [['f1', 'f2', 'f4', 'f5', 'f6'], 'fix blank-line']);
+eq('element deleted: focus stays in the panel (neighbour)', panel.contains(document.activeElement), true);
+// Fixed in place (#290): the caret goes to the fixed element, the panel lets the focus go.
 fixBtn('Akce začíná')!.focus();
 fixBtn('Akce začíná')!.click();
-eq('fixed: text changed, finding gone', [p.blocks[1].text, log.pop(), panel.textContent?.includes('Akce začíná')], ['Odsazeno.', 'fix leading-space', false]);
-eq('fixed: focus stays in the panel (neighbour)', panel.contains(document.activeElement), true);
-fixBtn('Prázdný řádek')!.click();
-eq('blank line deleted', p.blocks.map((b) => b.id), ['f1', 'f2', 'f4', 'f5', 'f6']);
+eq('fixed: text changed, finding gone', [p.blocks[1].text, log.pop(), panel.textContent?.includes('Akce začíná')], ['Odsazeno.', 'fix leading-space focus', false]);
+eq('fixed in place: caret in the fixed element, not in the panel', [host.caretId, panel.contains(document.activeElement)], ['f2', false]);
+host.caretId = null;
 fixBtn('Postava')!.click();
 eq('cue fixed: a reply, caret to the script (panel lets the focus go)', [p.blocks[3].type, log.pop(), panel.contains(document.activeElement)], ['dialogue', 'fix cue-no-dialogue focus', false]);
 host.caretId = null;
