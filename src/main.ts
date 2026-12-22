@@ -9,6 +9,7 @@ import { applyLayoutStep, breakStep, hasFitted, keepsStandard, keepStandardStep,
 import { BREAKS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { SprintView, sprintKey } from './sprintview';
+import { FocusView } from './focusview';
 import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
@@ -172,6 +173,7 @@ const editor = new ScriptEditor($('#script'), {
   skipped: () => showNotice(UNDO_SKIPPED_MSG, 0),
   // Capitals and typographic quotes while typing (#299); the quotes by the script's language.
   smartTyping: () => smartTypingOptions(smartTypingLang()),
+  lockEnded: (why) => focusView.lockEnded(why),
   change: () => {
     state.localEdit = true;
     scenesEdited();
@@ -771,6 +773,8 @@ const sprintView = new SprintView(
   $<HTMLButtonElement>('#st-sprint'),
   $('#statusbar'),
 );
+// Režim soustředění and „Jen piš dál“ (#343, D-167): only on this device, focusview.ts.
+const focusView = new FocusView({ editor, inEditor: () => layoutOf(state.view, state.split) === 'editor', readOnly: isReadOnly, say: (t) => showNotice(t, 0) });
 /** Changes not written here are about to be shown (a collaborator's, a merge, a version chosen): not counted. */
 function sprintRemote() {
   sprintView.remote(() => {
@@ -3840,6 +3844,7 @@ elButtons = elementBar(
 );
 
 const actions: Record<string, () => void> = {
+  focusMode: () => focusView.toggle(),
   fileMenu: () => {
     const b = $('#btn-file');
     const r = b.getBoundingClientRect();
@@ -4020,6 +4025,7 @@ window.addEventListener('keydown', (e) => {
       return;
     }
   }
+  if (focusView.esc(e)) return; // Esc ends the focus mode (#343) – after the panels, dialogs and menus
   // Alt+1–9 – workspaces (issue #83, D-081, D-087); never in fields, under the hub, a dialog or a menu.
   if (e.altKey && !e.defaultPrevented) {
     const ws = workspaceForKey(e, keyContext(document, e.target instanceof Element ? e.target : null));
@@ -4084,6 +4090,13 @@ window.addEventListener('keydown', (e) => {
     const c = keyContext(document, null);
     const own = colorsView.rulesDlg.open || colorsView.charsDlg.open;
     if (!c.hubOpen && (!c.modalOpen || own) && scriptOnScreen(layoutOf(state.view, state.split))) toggleCharHighlight();
+    return;
+  }
+  if (e.shiftKey && letter === 'f') {
+    // Ctrl/⌘+Shift+F – Režim soustředění (#343, D-167); not under a dialog, a menu or the hub.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen) focusView.toggle();
     return;
   }
   if (e.shiftKey && letter === 'g') {

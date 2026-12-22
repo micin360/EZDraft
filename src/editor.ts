@@ -15,6 +15,7 @@ import { lineWidth, MORE_TEXT, textLines, type PageSplit, type Pagination } from
 import { rebaseStep, sameBlocks } from './undorebase';
 import { tint } from './scriptcolors';
 import { smartType, type SmartOptions } from './smarttype';
+import { editAllowed, selectionVerdict, type EditKind } from './focusmode';
 
 /** Element predicted by Enter at the end of a non-empty element. */
 export const ENTER_NEXT: Record<ElementType, ElementType> = {
@@ -108,6 +109,8 @@ export interface EditorEvents {
   skipped?(): void;
   /** Smart typing now (#299): capitals and typographic quotes while typing; null / absent = off. */
   smartTyping?(): SmartOptions | null;
+  /** „Jen piš dál“ ended by itself (#343): the selection was put into the hidden text, or a project was loaded. */
+  lockEnded?(why: 'nav' | 'load'): void;
 }
 
 const textOf = (el: Element): string => el.textContent ?? '';
@@ -165,6 +168,10 @@ export class ScriptEditor {
     this.endBurst();
     this.popup.hide();
     this.lastCaret = null;
+    if (this.lockFrom !== null) {
+      this.setWriteLock(false);
+      this.ev.lockEnded?.('load');
+    }
   }
 
   getBlocks(): Block[] {
@@ -232,7 +239,7 @@ export class ScriptEditor {
         c = this.getCaret();
       }
     }
-    if (!c) return;
+    if (!c || !this.mayEdit('other')) return;
     this.record();
     this.applyType(c.el, type);
     this.afterEdit();
@@ -299,6 +306,7 @@ export class ScriptEditor {
     // The other data first: the change event after the text sees both as they were.
     s.side?.undo();
     this.replay(() => this.restore({ blocks: r.blocks, after: null, caret: s.caret }));
+    this.lockToCaret();
   }
 
   redo() {
@@ -311,6 +319,7 @@ export class ScriptEditor {
     this.undoStack.push({ ...r.now, side: s.side });
     s.side?.redo();
     this.replay(() => this.restore({ blocks: r.blocks, after: null, caret: s.caret }));
+    this.lockToCaret();
   }
 
   /** The change event comes from Zpět / Znovu (true while it runs): its other data are its step's side. */
@@ -444,6 +453,125 @@ export class ScriptEditor {
     if (ro) this.popup.hide();
   }
 
+  // ------------------------------------------------------------------ „Jen piš dál“ (#343, D-167)
+
+  /** The id of the first writable element; the ones before it are hidden and locked (focusmode.ts). null = off. */
+  private lockFrom: string | null = null;
+
+  /** Turns „Jen piš dál“ on – written from the caret's element on – or off. */
+  setWriteLock(on: boolean) {
+    this.lockFrom = null;
+    if (on) {
+      const els = this.els();
+      const c = this.getCaret();
+      const el = c?.el ?? (this.lastCaret ? els[Math.min(this.lastCaret.index, els.length - 1)] : els[els.length - 1]);
+      if (el) {
+        if (!el.dataset.id) el.dataset.id = uid();
+        this.lockFrom = el.dataset.id;
+      }
+    }
+    this.markLock();
+  }
+
+  get writeLocked(): boolean {
+    return this.lockFrom !== null;
+  }
+
+  /** The index of the first writable element (-1 = no lock); one gone (Zpět, a collaborator) gives way to the caret's. */
+  private lockIndex(): number {
+    if (this.lockFrom === null) return -1;
+    const els = this.els();
+    let i = els.findIndex((el) => el.dataset.id === this.lockFrom);
+    if (i < 0) {
+      const c = this.getCaret();
+      i = c ? els.indexOf(c.el) : -1;
+      if (i < 0) i = els.length - 1;
+      if (i < 0) return -1;
+      if (!els[i].dataset.id) els[i].dataset.id = uid();
+      this.lockFrom = els[i].dataset.id!;
+    }
+    return i;
+  }
+
+  /** The marks the CSS hides and dims by (focus.css): the first writable element and the one above it. */
+  private markLock() {
+    const i = this.lockIndex();
+    this.root.classList.toggle('kw', i >= 0);
+    const els = i >= 0 ? this.els() : [];
+    for (const el of Array.from(this.root.querySelectorAll<HTMLElement>('.kw-from, .kw-prev'))) {
+      if (el !== els[i] && el !== els[i - 1]) el.classList.remove('kw-from', 'kw-prev');
+    }
+    if (i < 0) return;
+    els[i].classList.add('kw-from');
+    els[i].classList.remove('kw-prev');
+    if (i > 0) {
+      els[i - 1].classList.add('kw-prev');
+      els[i - 1].classList.remove('kw-from');
+    }
+  }
+
+  /** Whether the lock lets an edit of the selection (or of the given range) through. */
+  private mayEdit(kind: EditKind, range?: AbstractRange | null): boolean {
+    const b = this.lockIndex();
+    if (b < 0) return true;
+    const sel = window.getSelection();
+    const r: AbstractRange | null = range ?? (sel && sel.rangeCount ? sel.getRangeAt(0) : null);
+    if (!r) return true;
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const z = this.pointFor(r.endContainer, r.endOffset);
+    if (!a || !z) return true; // not in the script: nothing of it changes
+    const els = this.els();
+    return editAllowed({ startIndex: els.indexOf(a.el), startOffset: a.offset, endIndex: els.indexOf(z.el), collapsed: r.collapsed, startEmpty: textOf(a.el) === '' }, kind, b);
+  }
+
+  /** After Zpět / Znovu: the caret's element above the boundary becomes writable (the user's own step back). */
+  private lockToCaret() {
+    if (this.lockFrom === null) return;
+    const c = this.getCaret();
+    if (c && this.els().indexOf(c.el) < this.lockIndex()) {
+      if (!c.el.dataset.id) c.el.dataset.id = uid();
+      this.lockFrom = c.el.dataset.id;
+    }
+    this.markLock();
+  }
+
+  /** A selection change under the lock (focusmode.ts `selectionVerdict`); true = the selection was moved. */
+  private checkLock(sel: Selection): boolean {
+    const b = this.lockIndex();
+    if (b < 0 || !sel.rangeCount) return false;
+    const a = this.pointFor(sel.anchorNode, sel.anchorOffset);
+    const f = this.pointFor(sel.focusNode, sel.focusOffset);
+    if (!a || !f) return false;
+    const els = this.els();
+    const last = els[els.length - 1];
+    const v = selectionVerdict(
+      { anchorIndex: els.indexOf(a.el), anchorOffset: a.offset, focusIndex: els.indexOf(f.el), focusOffset: f.offset, collapsed: sel.isCollapsed, count: els.length, lastLength: textOf(last).length },
+      b,
+    );
+    if (v.kind === 'clamp') {
+      this.setCaret(els[b], 0);
+      return true;
+    }
+    if (v.kind === 'selectWritable') {
+      const r = document.createRange();
+      r.setStart(els[b], 0);
+      r.setEnd(last, last.childNodes.length);
+      sel.removeAllRanges();
+      sel.addRange(r);
+      return true;
+    }
+    if (v.kind === 'slide') {
+      const el = els[v.to];
+      if (!el.dataset.id) el.dataset.id = uid();
+      this.lockFrom = el.dataset.id;
+      this.markLock();
+    } else if (v.kind === 'end') {
+      this.setWriteLock(false);
+      this.ev.lockEnded?.('nav');
+    }
+    return false;
+  }
+
   /**
    * Applies a document changed elsewhere (a collaborator) without resetting the local caret:
    * only elements whose type/text differ are touched, and the caret is shifted when text was
@@ -508,6 +636,7 @@ export class ScriptEditor {
     }
     // Typing goes on as a new step: theirs and mine are never one step.
     this.endBurst();
+    if (this.lockFrom !== null) this.markLock();
   }
 
   // ------------------------------------------------------------------ anchors (ScriptNotes)
@@ -897,6 +1026,7 @@ export class ScriptEditor {
   // ------------------------------------------------------------------ editing ops
 
   private changed() {
+    if (this.lockFrom !== null) this.markLock();
     this.ev.change();
   }
 
@@ -1128,11 +1258,12 @@ export class ScriptEditor {
     }
     if (e.key === 'Tab' && !mod) {
       e.preventDefault();
-      this.cycleType(e.shiftKey ? -1 : 1);
+      if (this.mayEdit('other')) this.cycleType(e.shiftKey ? -1 : 1);
       return;
     }
     if (e.key === 'Enter' && !mod) {
       e.preventDefault();
+      if (!this.mayEdit(e.shiftKey ? 'insert' : 'enter')) return;
       if (e.shiftKey) this.softBreak();
       else this.enter();
     }
@@ -1154,6 +1285,11 @@ export class ScriptEditor {
     if (t === 'historyRedo') {
       e.preventDefault();
       this.redo();
+      return;
+    }
+    // „Jen piš dál“ (#343): nothing above the writable part changes (a spelling fix too – its target range).
+    if (this.lockFrom !== null && !this.mayEdit(lockKind(t), e.getTargetRanges?.()[0] ?? null)) {
+      e.preventDefault();
       return;
     }
     // Software keyboards (iPad) often send no usable keydown for Enter.
@@ -1288,6 +1424,7 @@ export class ScriptEditor {
 
   private onPaste(e: ClipboardEvent) {
     e.preventDefault();
+    if (!this.mayEdit('insert')) return;
     const text = (e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n');
     if (!text) return;
     this.record();
@@ -1338,6 +1475,8 @@ export class ScriptEditor {
 
   /** Multi-element copy/cut puts Fountain text on the clipboard, so pasting keeps element types. */
   private onCopy(e: ClipboardEvent, cut: boolean) {
+    // „Jen piš dál“ (#343): a cut of locked text only copies it.
+    if (cut && !this.mayEdit('other')) cut = false;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed && e.clipboardData && !this.selectionSpansBlocks(sel) && this.copyAcrossSplit(sel, e.clipboardData, cut)) {
       e.preventDefault();
@@ -1389,6 +1528,8 @@ export class ScriptEditor {
   }
 
   private onSelectionChange() {
+    const s = this.lockFrom !== null ? window.getSelection() : null;
+    if (s && this.checkLock(s)) return;
     const c = this.getCaret();
     if (!c) return;
     const index = this.els().indexOf(c.el);
@@ -1452,4 +1593,13 @@ function flattenText(el: HTMLElement): string {
   };
   walk(el);
   return out.replace(/\n$/, '');
+}
+
+/** What an input event does, for the lock of „Jen piš dál“ (#343). */
+function lockKind(inputType: string): EditKind {
+  if (inputType === 'insertParagraph') return 'enter';
+  if (inputType.startsWith('insert')) return 'insert';
+  if (inputType.startsWith('delete') && inputType.endsWith('Backward')) return 'deleteBackward';
+  if (inputType.startsWith('delete') && inputType.endsWith('Forward')) return 'deleteForward';
+  return 'other';
 }
