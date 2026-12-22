@@ -254,6 +254,9 @@ await check('D-191 the invited: not both accepted and declined', (() => {
 await check('D-191 the invited: may not delete the invitation alone (it still waits)', deleteDoc(doc(inv, 'invites/i1~inv@example.com')), false);
 await check('D-191 unverified address: accepts nothing', answer(fakeInv, 'i1', 'inv@example.com', 'joined'), false);
 await check('D-191 listed without an invitation: may not accept', answer(noinv, 'i1', 'noinv@example.com', 'joined'), false);
+// … not even with the team alone (no invitation to delete, so only the existence check stops it)
+await check('D-191 listed without an invitation: may not accept (team alone)', updateDoc(doc(noinv, 'teams/i1'), { joined: arrayUnion('noinv@example.com') }), false);
+await check('D-191 listed without an invitation: may not decline (team alone)', updateDoc(doc(noinv, 'teams/i1'), { declined: arrayUnion('noinv@example.com') }), false);
 await check('D-191 a Správce not accepted yet: manages nothing (the people)', updateDoc(doc(padm, 'teams/i1'), 'people', arrayUnion('x@example.com'), new FieldPath('roles', 'x@example.com'), 'viewer'), false);
 await check('D-191 a Správce not accepted yet: manages nothing (the link)', updateDoc(doc(padm, 'projects/i1'), { link: 'view' }), false);
 await check('D-191 a Správce not accepted yet: revokes nothing', deleteDoc(doc(padm, 'invites/i1~inv@example.com')), false);
