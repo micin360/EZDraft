@@ -202,6 +202,9 @@ void (async () => {
   offline = false;
   await run(PUSH_DELAY_MS);
   eq('… not tried again before RETRY_MS', !!(remote as NotifyState)['p:c'], false);
+  const loadsWaiting = loads;
+  await store.tick(true);
+  eq('… not even when asked (a failed try waits RETRY_MS)', loads, loadsWaiting);
   await run(RETRY_MS);
   eq('… uploaded once back', !!(remote as NotifyState)['p:c'], true);
   // Zpět of „all read“: nothing uploaded while it may still lower the mark (a merge never lowers it).
@@ -250,6 +253,12 @@ void (async () => {
   store7.set('l:here', { r: 3, m: 'all', t: now });
   await run(PUSH_DELAY_MS);
   eq('account A uploads its marks', Object.keys(remotes.u1 as object), ['p:secretA']);
+  let saves7 = 0;
+  const save7 = b7.save;
+  b7.save = async (u, st) => (saves7++, save7(u, st));
+  store7.set('p:secretA', { ...store7.get('p:secretA')! });
+  await run(PUSH_DELAY_MS);
+  eq('the same marks again: read, nothing written', saves7, 0);
   who = 'u9';
   await store7.tick();
   store7.set('p:mine9', { r: 5, m: 'all', t: now });
