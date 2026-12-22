@@ -678,7 +678,7 @@ function bdChanged() {
 }
 
 // The breakdown mode in the script (#349): category keys, coloured marks; no global shortcut (panel, palette).
-const bdMode = new BreakdownMode({
+const bdMode: BreakdownMode = new BreakdownMode({
   editor,
   project: () => state.project,
   scenes: () => state.scenes,
@@ -1065,7 +1065,7 @@ function scenesEdited() {
   showNotice(`${count === 1 ? 'Smazán 1 záběr' : count < 5 ? `Smazány ${count} záběry` : `Smazáno ${count} záběrů`} odstraněné scény (volba „Smazat se scénou“). Vrátíte ${count === 1 ? 'ho' : 'je'} přes Zpět (Ctrl+Z).`, 0);
 }
 
-const breakdown = new SceneBreakdown($('#breakdown-panel'), {
+const breakdown: SceneBreakdown = new SceneBreakdown($('#breakdown-panel'), {
   openShots: (id) => openShots(id),
   project: () => state.project,
   scenes: () => state.scenes,

@@ -73,7 +73,7 @@ const at = (p: Project, id: string, word: string) => {
   const p = clone(base);
   const c = addCustomCat(p.bible, ' Drony ');
   eq('own category added', [p.bible.cats?.length, c && 'name' in c ? c.name : null], [1, 'Drony']);
-  eq('the same name again (any case) finds it', addCustomCat(p.bible, 'DRONY'), p.bible.cats![0]);
+  eq('the same name again (any case) finds it', [addCustomCat(p.bible, 'DRONY')?.id, p.bible.cats!.length], [p.bible.cats![0].id, 1]);
   eq('a built-in name finds the built-in one', (addCustomCat(p.bible, 'zbraně') as { id: string }).id, 'weapons');
   eq('own categories come after the built-in ones', allCats(p.bible).slice(-1)[0].label, 'Drony');
   const dron = newEntity('prop', 'Dron');

@@ -615,7 +615,7 @@ export class SyncEngine {
         bible: {
           entities: ordered('bible'),
           links: items('blinks'),
-          marks: items('bmark'),
+          marks: items<{ id: string }>('bmark').sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)), // one order on every replica
           cats: ordered('bcat'),
         },
         budget: { currency: get('f/budgetCur', base.budget.currency), items: ordered('budget') },
