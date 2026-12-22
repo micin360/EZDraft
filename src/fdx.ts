@@ -461,13 +461,17 @@ const FDX_TYPE: Record<ElementType, string> = {
 };
 
 /** What an export to FDX leaves out (#341, D-165, Q2 a): the working notes – a sentence to say so, or null. */
-export function fdxLeftOut(blocks: readonly Block[]): string | null {
+export function fdxLeftOut(blocks: readonly Block[], marks?: readonly TextMark[]): string | null {
   const n = blocks.filter((b) => b.type === 'note' && b.text.trim()).length;
   // Pictures of image paragraphs (#359, D-177): a line „[Obrázek: …]“ marks where each was.
   const k = blocks.filter((b) => b.type === 'image').length;
   const notes = n ? `${n === 1 ? 'Pracovní poznámka se' : `${n} ${n < 5 ? 'pracovní poznámky se' : 'pracovních poznámek se'}`} do FDX nepřenáší (Final Draft je nezná) – zůstávají v projektu a v exportu Fountain.` : '';
   const pics = k ? `${k === 1 ? 'Obrázek ve scénáři se' : `${k} ${k < 5 ? 'obrázky ve scénáři se' : 'obrázků ve scénáři se'}`} do FDX nepřenáší – na jeho místě je řádek „[${FDX_IMAGE}: popisek]“; obrázky zůstávají v projektu a v PDF.` : '';
-  return [notes, pics].filter(Boolean).join(' ') || null;
+  // Footnotes (#359, D-177): Final Draft's files have none – their marks are left out, the text stays.
+  const printed = new Set(blocks.filter((b) => b.type !== 'note').map((b) => b.id));
+  const f = (marks ?? []).filter((m) => m.kind === 'footnote' && printed.has(m.blockId)).length;
+  const fns = f ? `${f === 1 ? 'Poznámka pod čarou se' : `${f} ${f < 5 ? 'poznámky pod čarou se' : 'poznámek pod čarou se'}`} do FDX nepřenáší (soubor Final Draftu je nezná) – zůstávají v projektu, v PDF a v exportu Fountain.` : '';
+  return [notes, pics, fns].filter(Boolean).join(' ') || null;
 }
 
 /** The word of the line an image paragraph leaves in FDX (#359, D-177). */
