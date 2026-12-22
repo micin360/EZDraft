@@ -1124,11 +1124,11 @@ const EXPECT = () => ({
     const e = new SyncEngine();
     const p = project();
     e.pushData(p);
-    // D-132: what this app writes is one list of story lines – f/rw at least 5, also without a level of the project.
-    eq('#140 engine: no write level -> f/rw of one list of lines (D-132)', [e.doc.getMap('f').get('rw'), e.writeLevel()], ['5', 5]);
+    // D-185: what this app writes carries its format number – also without a level of the project.
+    eq('#140 engine: no write level -> f/rw = the format number (D-185)', [e.doc.getMap('f').get('rw'), e.writeLevel()], [String(APP_LEVEL), APP_LEVEL]);
     p.rev = { updatedAt: 1, version: 1, rw: 2 };
     e.pushData(p);
-    eq('#140 engine: rev.rw 2 -> f/rw stays 5', [e.doc.getMap('f').get('rw'), e.writeLevel()], ['5', 5]);
+    eq('#140 engine: rev.rw 2 -> f/rw stays at the format number', [e.doc.getMap('f').get('rw'), e.writeLevel()], [String(APP_LEVEL), APP_LEVEL]);
     {
       // Sent like any other edit (a local transaction – the session sends only those, G4).
       const e2 = new SyncEngine();
@@ -1136,13 +1136,13 @@ const EXPECT = () => ({
       e2.doc.on('update', (_u: Uint8Array, o: unknown) => origins.push(o));
       e2.pushData(p);
       const { LOCAL_ORIGIN } = await import('../src/cloud/engine');
-      eq('#140 engine: f/rw written in a local transaction (sent)', [e2.writeLevel(), origins.length > 0 && origins.every((o) => o === LOCAL_ORIGIN)], [5, true]);
+      eq('#140 engine: f/rw written in a local transaction (sent)', [e2.writeLevel(), origins.length > 0 && origins.every((o) => o === LOCAL_ORIGIN)], [APP_LEVEL, true]);
       const e3 = new SyncEngine();
       e3.seed(p);
-      eq('#140 engine: a shared project seeded with its level', e3.writeLevel(), 5);
+      eq('#140 engine: a shared project seeded at the format number (D-185)', e3.writeLevel(), APP_LEVEL);
       // Read into a project without a level (a guest's, an owner's older file): the stamp gets it (G4 1, A)
       const plain = project();
-      eq('#140 engine: read – the document\'s level into the stamp (raised only, up to this app\'s level)', [e3.read(plain).rev?.rw, e3.read({ ...plain, rev: { updatedAt: 5, version: 3 } }).rev], [5, { updatedAt: 5, version: 3, rw: 5 }]);
+      eq('#140 engine: read – the document\'s level into the stamp (raised only, up to this app\'s level)', [e3.read(plain).rev?.rw, e3.read({ ...plain, rev: { updatedAt: 5, version: 3 } }).rev], [APP_LEVEL, { updatedAt: 5, version: 3, rw: APP_LEVEL }]);
       e3.doc.getMap('f').set('rw', String(APP_LEVEL + 1));
       eq('#140 engine: a level above this app never into the stamp (read-only session)', e3.read(plain).rev?.rw, undefined);
       const e4 = new SyncEngine();
@@ -1153,7 +1153,7 @@ const EXPECT = () => ({
     e.read(p);
     p.rev = { updatedAt: 1, version: 2 };
     e.pushData(p);
-    eq('#140 engine: a project without rw never lowers or deletes it', e.doc.getMap('f').get('rw'), '5');
+    eq('#140 engine: a project without rw never lowers or deletes it', e.doc.getMap('f').get('rw'), String(APP_LEVEL));
     e.doc.getMap('f').set('rw', '7');
     p.rev = { updatedAt: 1, version: 3, rw: 2 };
     e.pushData(p);

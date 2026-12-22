@@ -6315,7 +6315,7 @@ eq('no network request was made', network, 0);
   store.pickFolder = realPick;
   const copy = files.get(pathOf('Nov1 (kopie)')) ?? '';
   const cp = JSON.parse(copy || '{}') as Project & { future?: unknown };
-  eq('#128 Save as: own copy, original untouched, editable', [cp.rev?.rw ?? null, cp.rev?.lv, 'future' in cp, cp.blocks?.map((b) => b.text), files.get(p1) === N1, store.newer, open.rev?.rw ?? null], [5, APP_LEVEL, false, ['Novější text.'], true, null, 5]);
+  eq('#128 Save as: own copy, original untouched, editable', [cp.rev?.rw ?? null, cp.rev?.lv, 'future' in cp, cp.blocks?.map((b) => b.text), files.get(p1) === N1, store.newer, open.rev?.rw ?? null], [APP_LEVEL, APP_LEVEL, false, ['Novější text.'], true, null, APP_LEVEL]);
   reset();
 
   // Drive delivery: a newer app's version on Drive, as the base, or queued -> refused (the snapshot waits),
