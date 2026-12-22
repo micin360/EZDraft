@@ -286,8 +286,17 @@ eq('W6 at most 3 other windows – 2 when the app was started with a file that o
   const t = await M.start();
   eq('W6 (the first window takes the newest: G)', titleOf(t?.data), 'G');
   t?.abandon();
+  await new Promise((r) => setTimeout(r, 10)); // its lock let go
   eq('W6 let go by the first window: not in another window too; told about: the Hub', await M.lastRunOthers(3), ['f']);
-  eq('W6 … neither waits any more', Object.keys(ls.snapshot()).filter((k) => k.startsWith(OPEN_PREFIX)).sort(), [OPEN_PREFIX + 'f', OPEN_PREFIX + 'm']);
+  const markOf = (id: string) => ls.getItem(OPEN_PREFIX + id);
+  eq('W6 … neither waits any more', [markOf('e'), markOf('g'), markOf('f')], [null, null, 'p']);
+  eq('W6 only: a backup the user was told about – the Hub', await win('t').start({ abandoned: false, only: 'e' }), null);
+  // The window of F takes it and lets it go (its project not opened): F waits no more (the Hub), never restored again.
+  const N = win('n');
+  const tf = await N.start({ abandoned: false, only: 'f' });
+  eq('W6 (the window of F takes it)', titleOf(tf?.data), 'F');
+  tf?.abandon();
+  eq('W6 … let go: F waits no more', markOf('f'), null);
 }
 // The last run's windows on one saved file: the older backup is not cleaned up before its window takes it, and
 // that window takes it although the file is open in the first one (the same file in two windows – #369).
