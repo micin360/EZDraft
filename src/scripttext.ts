@@ -7,11 +7,13 @@
  *
  * 10 characters per inch: an indent of 2.2" = 22 spaces. Lines end with CRLF (Windows Notepad, printers).
  */
-import type { Block, ElementType, PageGeometry, PageSize, TitleMeta } from './types';
-import { GEOMETRY, lineStarts, lineWidth, MORE_TEXT, paginate, SPACE_BEFORE, type PageRules, STANDARD_RULES } from './paginate';
+import type { Block, ElementType, PageGeometry, PageLock, PageSize, TitleMeta } from './types';
+import { inLabelRange, pageLabel, pagesOf } from './pagelock';
+import { GEOMETRY, lineStarts, lineWidth, MORE_TEXT, SPACE_BEFORE, type PageRules, STANDARD_RULES } from './paginate';
 import { hasTitlePage } from './fountain';
-import { inPageRange, type PageRange } from './exportopts';
+import { type PageRange } from './exportopts';
 import { DUAL_GEOMETRY, DUAL_RIGHT, dualPairs, dualWidth } from './dual';
+import { isOmittedHeading } from './scenes';
 
 export interface ScriptTextOptions {
   titlePage: boolean;
@@ -31,6 +33,8 @@ export interface ScriptTextInput {
   rules?: PageRules;
   /** Scene id -> its number (scenes.ts labels). */
   labels: ReadonlyMap<string, string>;
+  /** Locked pages (#345, D-169): their breaks and labels („12A“). */
+  lock?: PageLock;
 }
 
 const EOL = '\r\n';
@@ -111,7 +115,7 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
     });
   };
 
-  const pag = opts.paginated ? paginate(input.blocks, input.size, input.geometry, rules) : null;
+  const pag = opts.paginated ? pagesOf({ pageSize: input.size, pageLock: input.lock }, input.blocks, input.geometry, rules, input.size) : null;
   // Dual dialogues (#350, D-170): the columns of a pair gathered per page, then written side by side.
   const pairs = pag ? pag.duals ?? [] : dualPairs(input.blocks);
   const pairAt = new Map<number, { end: number; mid: number }>();
@@ -157,7 +161,8 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
       if (i === d.end - 1) flushColumns();
       return;
     }
-    const label = opts.sceneNumbers && b.type === 'scene' ? input.labels.get(b.id) ?? '' : undefined;
+    // An omitted scene is always numbered – „12 OMITTED 12“ as in PDF and FDX (#355, D-173).
+    const label = b.type === 'scene' && (opts.sceneNumbers || isOmittedHeading(b)) ? input.labels.get(b.id) ?? '' : undefined;
     const space = SPACE_BEFORE[b.type] ?? 1;
     if (!pag) {
       put(1, blockText(b.type, b.text, rules), space, label || undefined);
@@ -189,11 +194,11 @@ export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): str
   }
   const count = pag ? pag.pageCount : 1;
   for (let n = 1; n <= count; n++) {
-    if (pag && !inPageRange(opts.range, n)) continue;
+    if (pag && !inLabelRange(opts.range, pag, n)) continue;
     const lines = pages.get(n) ?? [];
     pageBreak();
     // The page number at the top right, from page 2 on (as printed).
-    if (pag && n > 1) out.push(gutter + `${n}.`.padStart(width), '');
+    if (pag && (n > 1 || pageLabel(pag, n) !== '1')) out.push(gutter + `${pageLabel(pag, n)}.`.padStart(width), '');
     out.push(...lines);
   }
   return out.map((l) => l.replace(/\s+$/, '')).join(EOL) + EOL;

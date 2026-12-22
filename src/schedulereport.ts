@@ -112,7 +112,7 @@ function factsFor(ctx: ReportContext) {
     if (!s) return null;
     let f = cache.get(s.id);
     if (!f) cache.set(s.id, (f = sceneFacts(s, p.blocks, p.pageSize, p.bible, undefined, pageGeometry(p), pageRules(p))));
-    return it.pageCountEighths ? { ...f, eighths: it.pageCountEighths, std: undefined } : f;
+    return it.pageCountEighths && !f.omitted ? { ...f, eighths: it.pageCountEighths, std: undefined } : f;
   };
   return { byId, facts };
 }
@@ -124,7 +124,8 @@ function sceneRow(s: SceneInfo, f: SceneFacts): ReportRow {
     kind: 'scene',
     num: s.label,
     ie,
-    location: f.location || h.location || s.heading,
+    // An omitted scene (#355, D-173 Q2 a).
+    location: f.omitted ? 'Vypuštěno' : f.location || h.location || s.heading,
     time: h.time,
     desc: shortText(s.synopsis || s.preview || '', 140),
     cast: f.cast.join(', '),
