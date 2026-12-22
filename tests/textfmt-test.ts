@@ -6,6 +6,7 @@ import * as Y from 'yjs';
 import { SyncEngine } from '../src/cloud/engine';
 import { attrsFormat, fmtAttrs, newText, pushFormat, readSpans } from '../src/cloud/textfmt';
 import { merge3 } from '../src/local/merge';
+import { workPrint } from '../src/cloud/ownersync';
 import { flatMarks, groupMarks, type Span, type TextMark } from '../src/textmarks';
 import { diffVersions } from '../src/versiondiff';
 import { newProject, type Block, type Project } from '../src/types';
@@ -157,6 +158,14 @@ const shown = (e: SyncEngine, base: Project) => {
   eq('G3 with conflict markers: the bold still on „Petr“', g.map((x) => t.slice(x.s, x.e)), ['Petr']);
   const none = merge3(proj([B('a', 'x')]), proj([B('a', 'xy')]), proj([B('a', 'zx')])).project;
   eq('G4 no formatting anywhere: no section', 'textMarks' in none, false);
+}
+
+// ---- the owner's file and the shared copy (ownersync): a file changed only in formatting is no „same“
+{
+  const p = proj([B('a', 'Petr sedí.')]);
+  const q = proj([B('a', 'Petr sedí.')], { a: [b(0, 4)] });
+  eq('O1 formatting changes the work print', workPrint(p) === workPrint(q), false);
+  eq('O2 a project without formatting: the print as before (no empty part added)', workPrint(p) === workPrint({ ...p, textMarks: [] }), true);
 }
 
 // ---- the comparison of versions
