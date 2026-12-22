@@ -459,25 +459,27 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
 }
 {
   // The zip bomb is fed in small pieces: inflating stops long before the whole data is written.
+  // A stand-in inflater (every compressed byte becomes 100 bytes, more than the cap per 16 kB piece) keeps this
+  // deterministic: how much Node's own zlib takes in ahead of the reader depends on the machine (failed on Linux
+  // runners, D-186). The real inflater and its cap are checked by "zip bomb: stopped at the cap" above.
   const Real = globalThis.DecompressionStream;
   let fed = 0;
-  class Spy {
+  class Inflater {
     readable: ReadableStream<Uint8Array>;
     writable: WritableStream<BufferSource>;
-    constructor(f: CompressionFormat) {
-      const real = new Real(f);
-      const ts = new TransformStream<BufferSource, BufferSource>({
+    constructor() {
+      const ts = new TransformStream<BufferSource, Uint8Array>({
         transform(c, ctl) {
-          fed += (c as Uint8Array).byteLength;
-          ctl.enqueue(c);
+          const n = (c as Uint8Array).byteLength;
+          fed += n;
+          ctl.enqueue(new Uint8Array(n * 100));
         },
       });
-      void ts.readable.pipeTo(real.writable).catch(() => undefined);
       this.writable = ts.writable;
-      this.readable = real.readable as ReadableStream<Uint8Array>;
+      this.readable = ts.readable;
     }
   }
-  (globalThis as { DecompressionStream: unknown }).DecompressionStream = Spy;
+  (globalThis as { DecompressionStream: unknown }).DecompressionStream = Inflater;
   const bomb = zip([{ name: 'word/document.xml', data: new Uint8Array(120 * 1024 * 1024), size: 100 }]);
   await rejects('zip bomb fed in pieces: stopped at the cap', () => openZip(bomb).text('word/document.xml', 1024 * 1024), 'příliš velký', ZipError);
   eq('zip bomb: only a small part of the data was fed', [fed < bomb.length / 2, bomb.length > 100_000], [true, true]);
