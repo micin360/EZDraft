@@ -7,7 +7,9 @@ import { typeShortcut } from '../src/elementbar';
 import { fdxLeftOut, parseFdx, toFdx } from '../src/fdx';
 import { parseFountain, toFountain } from '../src/fountain';
 import { blockLines, paginateLines } from '../src/paginate';
-import { checkScript } from '../src/scriptcheck';
+import { applyFix, checkScript } from '../src/scriptcheck';
+import { colorMap } from '../src/scriptcolors';
+import { buildOutline } from '../src/outline';
 import { scriptStats } from '../src/scriptstats';
 import { getScenes, scriptWords, characterStats } from '../src/scenes';
 import { sceneEighths } from '../src/schedule';
@@ -104,6 +106,22 @@ eq('the other shortcuts unchanged', ['scene', 'act'].map((t) => typeShortcut(t a
   eq('a note belongs to its scene (moves with it)', getScenes(two).map((s) => [s.start, s.end]), [[0, 2], [2, 3]]);
 }
 
+// ---- G4: colours, one-click fixes and the outline see past a note
+{
+  const bs = bl([['scene', 'INT. A - DEN'], ['character', 'PETR'], ['note', 'n'], ['dialogue', 'Ahoj.']]);
+  const m = colorMap(bs, undefined, { characters: true });
+  eq('the speech keeps its colour past a note', [!!m.get(bs[1].id), m.get(bs[3].id) === m.get(bs[1].id), m.has(bs[2].id)], [true, true, false]);
+  const dup = bl([['scene', 'INT. A - DEN'], ['note', 'ponechat'], ['scene', 'INT. A - DEN'], ['action', 'x']]);
+  const p = { ...newProject(), blocks: dup };
+  const f = checkScript(p).findings.find((x) => x.kind === 'dup-heading');
+  const r = f ? applyFix(p, f) : null;
+  eq('a repeated heading with a note between: fixed, the note kept', r ? shape(r.blocks) : null, [['scene', 'INT. A - DEN'], ['note', 'ponechat'], ['action', 'x']]);
+  const cue = bl([['scene', 'INT. A - DEN'], ['character', 'PETR'], ['note', 'n'], ['dialogue', 'Ahoj.']]);
+  eq('a cue, a note, its reply: no „cue without dialogue“', checkScript({ ...newProject(), blocks: cue }).findings.some((x) => x.kind === 'cue-no-dialogue'), false);
+  const only = { ...newProject(), blocks: bl([['note', 'jen poznámka']]) };
+  eq('outline: a script of notes only has no pages', buildOutline(only, getScenes(only.blocks)).pageCount, 0);
+}
+
 // ---- merging files: a note's text is merged like action
 {
   const base = { ...newProject(), blocks: [{ id: 'n', type: 'note' as const, text: 'Ověřit rok.' }] };
@@ -135,6 +153,13 @@ eq('the other shortcuts unchanged', ['scene', 'act'].map((t) => typeShortcut(t a
   eq('export: „]]“ can’t close a note, a blank line inside it keeps it whole', [out.includes('[[x ] ] y\n  \nz]]'), shape(parseFountain(out).blocks)], [true, [['action', 'a'], ['note', 'x ] ] y\n\nz'], ['action', 'b']]]);
   eq('the mark of a note is never taken from a file', shape(parseFountain('A\u0001note:0\n\n[[n]]\n').blocks), [['action', 'Anote:0'], ['note', 'n']]);
   eq('two notes on one line are inside it (ScriptNotes), never working notes', parseFountain('Text\n\n[[a]] [[b]]\n', { notes: true }).blocks.some((b) => b.type === 'note'), false);
+  // G4: a line of only a note reads as the empty line it used to leave (outside a speech) – foreign files.
+  eq('cue, note, empty line: no cue (as before)', shape(parseFountain('PETR\n[[n]]\n\nText\n').blocks).map((x) => x[0]), ['action', 'note', 'action']);
+  eq('action, note, heading: the heading recognised (as before)', shape(parseFountain('Akce.\n[[n]]\nINT. A - DEN\n').blocks).map((x) => x[0]), ['action', 'note', 'scene']);
+  eq('cue, note, speech: still a speech', shape(parseFountain('PETR\n[[n]]\nAhoj.\n').blocks).map((x) => x[0]), ['character', 'note', 'dialogue']);
+  eq('an empty [[ ]] alone makes no note', parseFountain('A\n\n[[   ]]\n\nB\n').blocks.some((b) => b.type === 'note'), false);
+  const cueNote = bl([['character', 'PETR'], ['note', 'n'], ['parenthetical', '(tiše)'], ['dialogue', 'Ahoj.']]);
+  eq('round trip: a note between a cue and its parenthetical', shape(parseFountain(toFountain(emptyMeta(), cueNote)).blocks), shape(cueNote));
   eq('an empty note is skipped in the export', toFountain(emptyMeta(), bl([['action', 'a'], ['note', '  ']])).includes('[['), false);
 }
 

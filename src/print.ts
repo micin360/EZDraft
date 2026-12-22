@@ -124,17 +124,23 @@ function marginNotes(
   notes: { i: number; page: number; line: number }[],
   opts: PrintOptions,
   ctx: PrintContext,
-  shown: (page: number) => boolean,
+  where: (page: number) => 'margin' | 'appendix' | 'skip',
 ): HTMLElement | null {
   const byPage = new Map<number, (MarginNote & { i: number })[]>();
+  const rest: { m: MarginNote & { i: number }; page: number }[] = [];
   let n = 0;
   for (const x of notes) {
-    if (!shown(x.page)) continue;
+    const w = where(x.page);
+    if (w === 'skip') continue;
+    const m = { n: ++n, anchor: x.line, text: project.blocks[x.i].text.trim(), i: x.i };
+    if (w === 'appendix') {
+      rest.push({ m, page: x.page });
+      continue;
+    }
     const list = byPage.get(x.page) ?? [];
-    list.push({ n: ++n, anchor: x.line, text: project.blocks[x.i].text.trim(), i: x.i });
+    list.push(m);
     byPage.set(x.page, list);
   }
-  const rest: { m: MarginNote & { i: number }; page: number }[] = [];
   for (const [p, list] of byPage) {
     // Scene numbers in the left margin: the boxes go around them – with two lines to spare on each side (the
     // browser may wrap a full line the pagination counts as one, so the printed heading can sit a line lower).
@@ -164,6 +170,7 @@ function marginNotes(
     if (lay.more) box(lay.more.y, moreText(lay.more.n), 'pmn-short');
   }
   if (!rest.length) return null;
+  rest.sort((a, b) => a.m.n - b.m.n);
   // The full text of the notes the margin had no room for – nothing is cut off without saying so.
   const wrap = div('print-notes print-wnotes');
   wrap.append(div('pn-title', `Pracovní poznámky – celé znění (${rest.length})`));
@@ -290,7 +297,9 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
 
     const printed = layout ? new Set(layout.pages) : null;
     const shown = (page: (typeof pages)[number], i: number) => !(printed && !printed.has(i + 1)) && !(!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current)));
-    if (margin.length) appendix = marginNotes(project, pag, pages, margin, opts, ctx, (p) => !!pages[p - 1] && shown(pages[p - 1], p - 1));
+    // A page with no text printed (a script of notes only): its notes go to the appendix; a page left out on
+    // purpose (only the revised pages) leaves its notes out too.
+    if (margin.length) appendix = marginNotes(project, pag, pages, margin, opts, ctx, (p) => (!pages[p - 1] ? 'appendix' : shown(pages[p - 1], p - 1) ? 'margin' : 'skip'));
     pages.forEach((page, i) => {
       if (!shown(page, i)) return;
       if (page.rev) {

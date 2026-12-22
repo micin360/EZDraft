@@ -155,6 +155,31 @@ eq('Tab: action', ed.getBlocks()[0].type, 'action');
   eq('pasted back: the note is a note', ed.getBlocks().map((b) => [b.type, b.text]), [['action', 'Jedna.'], ['note', 'poznámka'], ['action', 'Dvě.']]);
 }
 
+// Plain text pasted into a note stays in the note (lines and all) – not split into actions.
+{
+  ed.load([{ id: 'n', type: 'note', text: 'A' }]);
+  await settle();
+  caret('n', 1);
+  const data = new Map([['text/plain', ' první\n\n\n\ndruhá']]);
+  const paste = new Event('paste', { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+  paste.clipboardData = { getData: (t: string) => data.get(t) ?? '', setData: () => {} };
+  root.dispatchEvent(paste);
+  eq('paste into a note: one note with the lines', ed.getBlocks().map((b) => [b.type, b.text]), [['note', 'A první\n\ndruhá']]);
+}
+
+// Revisions: an edit of a working note is never a revision (its marks only move).
+{
+  const { Revisions } = await import('../src/revisions');
+  const { newProject } = await import('../src/types');
+  const p = newProject([{ id: 'a', type: 'action', text: 'Akce.' }, { id: 'n', type: 'note', text: 'Pozn.' }]);
+  p.revisions = { active: true, current: 'r1', list: [{ id: 'r1', colorIndex: 1, name: 'Modrá', date: '2026-12-22', locked: false }], marks: {} };
+  const wrap = document.createElement('div');
+  const revs = new Revisions({ editor: ed, paperWrap: wrap, project: () => p, change: () => {} });
+  revs.accept(p.blocks);
+  revs.track([{ id: 'a', type: 'action', text: 'Akce teď.' }, { id: 'n', type: 'note', text: 'Pozn. delší' }]);
+  eq('the action edit is revised, the note edit is not', [!!p.revisions.marks.a, !!p.revisions.marks.n], [true, false]);
+}
+
 eq('the editor told the app', changes > 0, true);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

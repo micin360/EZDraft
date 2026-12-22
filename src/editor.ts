@@ -1343,6 +1343,13 @@ export class ScriptEditor {
     if (selected) this.deleteSelection();
 
     const parsed = text.includes('\n') ? parseFountain(text).blocks : [];
+    // Plain paragraphs pasted into a working note (D-165) stay in it, with their lines – never script text.
+    const at = this.getCaret();
+    if (at && this.typeOf(at.el) === 'note' && parsed.every((b) => b.type === 'action')) {
+      this.insertText(text.replace(/\n{3,}/g, '\n\n'));
+      this.afterEdit();
+      return;
+    }
     if (!parsed.length) {
       this.insertText(text.replace(/\n+/g, ' '));
       this.afterEdit();

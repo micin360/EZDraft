@@ -122,8 +122,10 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
   const found: { text: string; line: number }[] = [];
   text = cutOut(text, '[[', ']]', (n, line, alone) => {
     if (alone) {
-      if (working.length >= FOUNTAIN_NOTES_MAX) return;
-      working.push(n.replace(/^\s+|\s+$/g, '').replace(/\n[ ]*(?=\n)/g, '\n').slice(0, NOTE_MAX));
+      const w = n.replace(/^\s+|\s+$/g, '').replace(/\n[ ]*(?=\n)/g, '\n').slice(0, NOTE_MAX);
+      // An empty one is cut out as before (G4); over the cap: cut out too (a hostile file).
+      if (!w || working.length >= FOUNTAIN_NOTES_MAX) return;
+      working.push(w);
       return `${NOTE_MARK}${working.length - 1}`;
     }
     if (!opts.notes || found.length >= FOUNTAIN_NOTES_MAX) return;
@@ -185,10 +187,12 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
     const t = raw.trim();
     const last = blocks[blocks.length - 1];
 
-    // A working note (#341): in place – a speech goes on after it, blank lines around it stay as they were.
+    // A working note (#341): in place – a speech goes on after it; elsewhere its line reads as the empty line it
+    // used to leave (D-150: the elements around it are recognised as before).
     if (t.startsWith(NOTE_MARK)) {
       const k = Number(t.slice(NOTE_MARK.length));
       if (Number.isInteger(k) && k >= 0 && k < working.length) push('note', working[k]);
+      if (!inDialogue) prevBlank = true;
       continue;
     }
 
@@ -202,7 +206,10 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
       prevBlank = true;
       continue;
     }
-    const nextBlank = i + 1 >= lines.length || lines[i + 1].trim() === '';
+    // The next line that is no working note's (a cue followed by a note and its speech is still a cue).
+    let nx = i + 1;
+    while (nx < lines.length && lines[nx].trim().startsWith(NOTE_MARK)) nx++;
+    const nextBlank = nx >= lines.length || lines[nx].trim() === '';
 
     if (inDialogue) {
       if (/^\(.*\)$/.test(t)) push('parenthetical', t);
@@ -309,7 +316,10 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
     const text = b.text.replace(/\s+$/, '');
     if (!text.trim()) continue;
     // A working note inside a speech stays in it (no blank line – that would end the speech).
-    const next = blocks.slice(k + 1).find((x) => x.text.trim() && x.type !== 'note')?.type;
+    let next: ElementType | undefined;
+    if (b.type === 'note' && speech(prev)) {
+      for (let j = k + 1; j < blocks.length && !next; j++) if (blocks[j].text.trim() && blocks[j].type !== 'note') next = blocks[j].type;
+    }
     const inSpeech = b.type === 'note' && speech(prev) && (next === 'dialogue' || next === 'parenthetical');
     if (b.type !== 'note') prev = b.type;
     const spaced = b.type !== 'dialogue' && b.type !== 'parenthetical' && !inSpeech;
