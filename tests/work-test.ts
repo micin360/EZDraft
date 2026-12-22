@@ -10,6 +10,7 @@ import {
   boardMark,
   deleteStatus,
   deleteTask,
+  editStatus,
   editTask,
   editWork,
   ensureWork,
@@ -21,6 +22,7 @@ import {
   moveTask,
   overdue,
   passesStatus,
+  pickStatus,
   personKey,
   personOf,
   samePerson,
@@ -31,7 +33,7 @@ import {
   statusUses,
   workOf,
 } from '../src/work';
-import { actKey, cardKey, cleanDue, cleanMark, cleanPerson, cleanTask, cleanWork, sceneKey, seqKey, WORK_NAME_MAX, WORK_TASKS_MAX, workPartial } from '../src/workdata';
+import { actKey, cardKey, cleanDue, cleanMark, cleanPerson, cleanTask, cleanWork, sceneKey, seqKey, WORK_NAME_MAX, WORK_STATUSES_MAX, WORK_TASKS_MAX, workPartial } from '../src/workdata';
 import { BoardHistory, boardEntries } from '../src/boardhistory';
 import { beatsWithWork, highlightSet } from '../src/beatscenes';
 import { LOCAL_ORIGIN, REMOTE_ORIGIN, SyncEngine, projectEntries } from '../src/cloud/engine';
@@ -177,6 +179,25 @@ const PETR = { n: 'Petr' };
   addStatus(p.work!, 'Hotovo', '#2fbf71');
   const del = editWork(p, (w) => deleteStatus(w, id))!;
   eq('undo a deleted status: back in its place', [applyWorkStep(p, del, 'undo'), workOf(p).statuses.map((s) => s.name)], ['applied', ['K revizi', 'Hotovo']]);
+  // Renaming (no order in the step): undo and redo keep the status in its place (G4).
+  addStatus(p.work!, 'Třetí', '#123456');
+  const ren = editWork(p, (w) => editStatus(w, id, { name: 'Ke kontrole' }))!;
+  eq('undo / redo a rename: the status keeps its place', [applyWorkStep(p, ren, 'undo'), workOf(p).statuses.map((s) => s.name), applyWorkStep(p, ren, 'redo'), workOf(p).statuses.map((s) => s.name)], ['applied', ['K revizi', 'Hotovo', 'Třetí'], 'applied', ['Ke kontrole', 'Hotovo', 'Třetí']]);
+}
+
+// ---- a suggested status picked in a menu: added with the mark in one step; full lists refuse
+{
+  const p = project();
+  delete p.work;
+  const one = editWork(p, (w) => setWorkMark(w, 'p', { s: pickStatus(w, { name: 'Hotovo', color: '#2fbf71' }) }))!;
+  const id = workOf(p).statuses[0]?.id;
+  eq('a suggested status and the mark: one step', [workOf(p).statuses.length, scriptMark(p), applyWorkStep(p, one, 'undo'), workOf(p).statuses.length, scriptMark(p)], [1, { s: id }, 'applied', 0, undefined]);
+  eq('an existing status is picked as is', pickStatus(workOf(p), 'stX'), 'stX');
+  const w = workOf(p);
+  while (w.statuses.length < WORK_STATUSES_MAX) addStatus(w, `S${w.statuses.length}`, '#000000');
+  eq('statuses full: none added', [addStatus(w, 'Navíc', '#000000'), pickStatus(w, { name: 'Navíc', color: '#000000' }), w.statuses.length], ['', '', WORK_STATUSES_MAX]);
+  while (w.tasks.length < WORK_TASKS_MAX) addTask(w, { text: 'T' });
+  eq('tasks full: none added', [addTask(w, { text: 'Navíc' }), w.tasks.length], ['', WORK_TASKS_MAX]);
 }
 
 // ---- Zpět / Znovu on the Beat Board (marks of cards, acts, sequences)
@@ -206,6 +227,39 @@ const PETR = { n: 'Petr' };
   setBoardMark(b, cardKey('b2'), { s: 'st' });
   h.commit(boardEntries(b));
   eq('a frozen canvas refuses undoing a mark', h.undo(b, (k) => /^(pos|type|link|scn|chr|seq|tag|wrk):/.test(k))?.refused, true);
+}
+
+// ---- Zpět of adding a sequence (or an act) a collaborator has assigned meanwhile: kept with its mark (G4, D-057)
+{
+  const p = project();
+  const b = p.beatBoard;
+  const act = b.acts[0].id;
+  const h = new BoardHistory();
+  h.reset(boardEntries(b));
+  h.record();
+  b.canvas.seq!.q2 = { a: act, s: 6, l: 3, n: 'Nová' };
+  h.commit(boardEntries(b));
+  setBoardMark(b, seqKey('q2'), { a: PETR, s: 'st' }); // the collaborator
+  h.undo(b);
+  eq('the sequence and the collaborator’s mark stay', ['q2' in b.canvas.seq!, boardMark(b, seqKey('q2'))], [true, { a: PETR, s: 'st' }]);
+  // An act added in one step with its sequence; the collaborator marks the sequence: the act stays too.
+  const h2 = new BoardHistory();
+  h2.reset(boardEntries(b));
+  h2.record();
+  b.acts.push({ ...b.acts[0], id: 'actN', name: 'Nový akt' });
+  b.canvas.seq!.q3 = { a: 'actN', s: 0, l: 2, n: 'V novém aktu' };
+  h2.commit(boardEntries(b));
+  setBoardMark(b, seqKey('q3'), { s: 'st' });
+  h2.undo(b);
+  eq('the act and its marked sequence stay', [b.acts.some((a) => a.id === 'actN'), 'q3' in b.canvas.seq!, boardMark(b, seqKey('q3'))], [true, true, { s: 'st' }]);
+  // Without a collaborator's mark the undo goes through.
+  const h3 = new BoardHistory();
+  h3.reset(boardEntries(b));
+  h3.record();
+  b.canvas.seq!.q4 = { a: act, s: 9, l: 1, n: 'Bez značky' };
+  h3.commit(boardEntries(b));
+  h3.undo(b);
+  eq('an unmarked sequence is undone', 'q4' in b.canvas.seq!, false);
 }
 
 // ---- highlight „mine“ and by status
@@ -263,6 +317,15 @@ const PETR = { n: 'Petr' };
   del.beatBoard.beats = del.beatBoard.beats.filter((x) => x.id !== 'b1');
   a.pushData(del);
   eq('deleting a task and a card (with its mark)', [a.read(p).work!.tasks.length, a.doc.getMap('bwork').has('c:b1')], [2, false]);
+  // A file without the board's marks deletes a card: its mark goes too (the other marks stay).
+  setBoardMark(p.beatBoard, cardKey('b2'), { a: PETR });
+  setBoardMark(p.beatBoard, seqKey('q1'), { s: st });
+  a.pushData(p);
+  const gone = a.read(p);
+  delete gone.beatBoard.canvas.work;
+  gone.beatBoard.beats = gone.beatBoard.beats.filter((x) => x.id !== 'b2');
+  a.pushData(gone);
+  eq('an unknown board section: a deleted card’s mark goes, others stay', [a.doc.getMap('bwork').has('c:b2'), a.doc.getMap('bwork').has('q:q1')], [false, true]);
 }
 
 // ---- two collaborators at once: one deletes a task while the other edits another one; marks of different fields
@@ -332,6 +395,14 @@ const PETR = { n: 'Petr' };
   const m2 = merge3(base, l2, r2).project;
   const c = (m2.mergeConflicts ?? []).find((x) => x.place?.col === 'wtask');
   eq('merge: a task’s text conflict has a label', c ? placeLabel(m2, c).startsWith('Úkol') : 'no conflict', true);
+  // A status renamed differently on both sides: a conflict named after the status.
+  const l3 = clone(base);
+  const r3 = clone(base);
+  editStatus(l3.work!, st, { name: 'Ke kontrole' });
+  editStatus(r3.work!, st, { name: 'Pro režiséra' });
+  const m3 = merge3(base, l3, r3).project;
+  const c3 = (m3.mergeConflicts ?? []).find((x) => x.place?.col === 'wst');
+  eq('merge: a status’ name conflict has a label', c3 ? placeLabel(m3, c3).startsWith('Stav') : 'no conflict', true);
 }
 
 // ---- the Hub's memory of the script's status

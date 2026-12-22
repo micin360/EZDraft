@@ -21,6 +21,7 @@ import {
   moveStatus,
   moveTask,
   overdue,
+  pickStatus,
   scriptMark,
   setWorkMark,
   statusName,
@@ -32,7 +33,7 @@ import {
   workOf,
   type TaskFilter,
 } from './work';
-import { SCRIPT_KEY, WORK_STATUS_NAME_MAX, WORK_TASK_TEXT_MAX, type ProjectWork, type WorkRef } from './workdata';
+import { SCRIPT_KEY, WORK_STATUS_NAME_MAX, WORK_STATUSES_MAX, WORK_TASK_TEXT_MAX, WORK_TASKS_MAX, type ProjectWork, type WorkRef } from './workdata';
 import { assignItems, personLabel, statusItems, type WorkUi } from './workmenus';
 
 export interface WorkViewHost {
@@ -215,7 +216,20 @@ export class WorkView {
     }
     stBtn.disabled = ro;
     stBtn.addEventListener('click', () =>
-      this.menu(stBtn, statusItems(this.host.ui, sm?.s, (id) => this.edit((x) => setWorkMark(x, SCRIPT_KEY, { s: id }), id ? `Stav scénáře: ${statusName(statusOf(workOf(this.host.project()), id)!)}.` : 'Stav scénáře zrušen.'))),
+      this.menu(
+        stBtn,
+        statusItems(this.host.ui, sm?.s, (c) => {
+          // A suggested status is added in the same step as the mark (one Zpět).
+          let id = '';
+          const ok = this.edit((x) => {
+            id = pickStatus(x, c);
+            if (id || typeof c === 'string') setWorkMark(x, SCRIPT_KEY, { s: id });
+          });
+          if (!ok) return;
+          const now = statusOf(workOf(this.host.project()), id);
+          this.host.say(now ? `Stav scénáře: ${statusName(now)}.` : 'Stav scénáře zrušen.');
+        }),
+      ),
     );
     const aBtn = menuButton(btn('btn small-btn wk-pick', `${sm?.a ? personLabel(sm.a, me) : 'Nikomu'} ▾`, 'Komu je scénář přiřazený'));
     aBtn.dataset.key = 'script-assign';
@@ -265,6 +279,8 @@ export class WorkView {
       if (this.edit((x) => addTask(x, { text, by: byName(this.host.ui.me()?.n ?? ''), a: this.filter === 'mine' ? this.host.ui.me() : undefined }), 'Úkol přidán.')) {
         input.value = '';
         this.focus('new-task');
+      } else if (!this.ro() && workOf(this.host.project()).tasks.length >= WORK_TASKS_MAX) {
+        this.host.say(`Úkolů je nejvíc, kolik projekt unese (${WORK_TASKS_MAX}) – nejdřív hotové smažte.`);
       }
     };
     // Enter only (not 'change'): blur followed by a click on „Přidat“ must not add the task twice.
@@ -379,7 +395,7 @@ export class WorkView {
 
   private renderStatuses(panel: HTMLElement, w: ProjectWork, ro: boolean) {
     const p = this.host.project();
-    panel.append(h('p', 'muted small', 'Stavy platí pro scénář, scény, kartičky, akty a sekvence. Smazaný stav zmizí i z nich (Ctrl+Z ho vrátí).'));
+    panel.append(h('p', 'muted small', 'Stavy platí pro scénář, scény, kartičky, akty a sekvence. Co měl smazaný stav, se ukáže bez stavu (Ctrl+Z ho vrátí).'));
     const list = h('ul', 'wk-statuses');
     list.setAttribute('aria-label', 'Stavy projektu');
     w.statuses.forEach((s, i) => {
@@ -423,7 +439,8 @@ export class WorkView {
     const actions = h('div', 'wk-add');
     const add = btn('btn small-btn', '+ Přidat stav');
     add.dataset.key = 'add-status';
-    add.disabled = ro;
+    add.disabled = ro || w.statuses.length >= WORK_STATUSES_MAX;
+    if (w.statuses.length >= WORK_STATUSES_MAX) add.title = `Stavů je nejvíc, kolik projekt unese (${WORK_STATUSES_MAX}).`;
     add.addEventListener('click', () => {
       let id = '';
       if (this.edit((x) => (id = addStatus(x, 'Nový stav', STATUS_COLORS[x.statuses.length % STATUS_COLORS.length])), 'Stav přidán.')) this.focus(`name-${id}`);

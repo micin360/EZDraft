@@ -198,6 +198,14 @@ export function addStatus(w: ProjectWork, name: string, color: string): string {
   return s.id;
 }
 
+/** A status picked in a menu: an existing id ('' = none), or a suggested one to add first. */
+export type StatusChoice = string | { name: string; color: string };
+
+/** The id of a picked status – a suggested one is added (in the same edit as the mark: one Zpět step); '' = none or full. */
+export function pickStatus(w: ProjectWork, c: StatusChoice): string {
+  return typeof c === 'string' ? c : addStatus(w, c.name, c.color);
+}
+
 export function editStatus(w: ProjectWork, id: string, patch: { name?: string; color?: string }): boolean {
   const i = w.statuses.findIndex((s) => s.id === id);
   if (i < 0) return false;
@@ -412,8 +420,12 @@ export function applyWorkStep(p: Project, step: WorkStep, dir: 'undo' | 'redo'):
       if (v === undefined) delete w.marks[id];
       else if (!hasOwn(Object.prototype, id)) w.marks[id] = JSON.parse(v) as WorkMark;
     } else if (kind === 'st') {
-      w.statuses = w.statuses.filter((s) => s.id !== id);
-      if (v !== undefined) w.statuses.push(JSON.parse(v) as WorkStatus);
+      // In place (a renamed or recoloured status keeps its position – the step has no order then).
+      const at = w.statuses.findIndex((s) => s.id === id);
+      if (v === undefined) {
+        if (at >= 0) w.statuses.splice(at, 1);
+      } else if (at >= 0) w.statuses[at] = JSON.parse(v) as WorkStatus;
+      else w.statuses.push(JSON.parse(v) as WorkStatus);
     } else if (kind === 'tk') {
       const at = w.tasks.findIndex((t) => t.id === id);
       if (v === undefined) {

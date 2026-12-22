@@ -348,9 +348,18 @@ export class BoardHistory {
       if (!k.startsWith('act:') || v !== undefined || !cur.has(k)) continue;
       const id = k.slice(4);
       const keys = new Set([...cur.keys(), ...from.keys()].filter((x) => x.startsWith('seq:')));
-      for (const sk of keys) if ((seqAct(cur.get(sk)) === id || seqAct(from.get(sk)) === id) && cur.get(sk) !== from.get(sk)) blocked.add(`act:${id}`);
-      // … nor its assignment or status (D-174).
+      for (const sk of keys) {
+        if (seqAct(cur.get(sk)) !== id && seqAct(from.get(sk)) !== id) continue;
+        // … nor the assignment or status of one of them (D-174).
+        if (cur.get(sk) !== from.get(sk) || cur.get(`wrk:q:${sk.slice(4)}`) !== from.get(`wrk:q:${sk.slice(4)}`)) blocked.add(`act:${id}`);
+      }
+      // … nor its own assignment or status (D-174).
       if (cur.get(`wrk:a:${id}`) !== from.get(`wrk:a:${id}`)) blocked.add(`act:${id}`);
+    }
+    // A sequence is removed only when its assignment and status did not change since the step (D-174).
+    for (const [k, v] of to) {
+      if (!k.startsWith('seq:') || v !== undefined || !cur.has(k)) continue;
+      if (cur.get(`wrk:q:${k.slice(4)}`) !== from.get(`wrk:q:${k.slice(4)}`)) blocked.add(k);
     }
     const owner = (k: string) => (k.startsWith('wrk:c:') ? k.slice(6) : /^(beat|img|pos|type|scn|chr|tag):/.test(k) ? k.slice(k.indexOf(':') + 1) : '');
     for (const [k, v] of to) {

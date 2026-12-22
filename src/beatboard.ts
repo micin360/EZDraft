@@ -15,7 +15,7 @@
 import { shortcutLetter } from './keys';
 import { boardMark, isMine, passesStatus, personKey, setBoardMark, statusName, type MarkPatch } from './work';
 import { actKey, cardKey, seqKey, type WorkPerson } from './workdata';
-import { assignItems, markChips, markWords, personLabel, statusItems, type WorkUi } from './workmenus';
+import { assignItems, choiceId, markChips, markWords, personLabel, statusItems, type WorkUi } from './workmenus';
 import { ACT_COLORS, Beat, BeatBoardData, BeatBoardMode, BibleEntity, Block, CARD_TYPE_LABELS, CARD_TYPES, CardType, emptyBoard, LANE_COLORS, laneOf, lineMap, PageSize, SCENE_LIST_MAX, sceneKey, SEQ_MAX, SEQ_MIN_LENGTH, SEQ_NAME_MAX, SeqEntry, StoryAct, StoryLane, STORY_ROLES, STORY_VALUES, type StoryValue } from './types';
 import { plural } from './workspacestatus';
 import { CanvasView, typeIcon, type CanvasLockInfo } from './canvasview';
@@ -3833,7 +3833,10 @@ export class BeatBoard {
         disabled: off,
         submenu: off
           ? undefined
-          : statusItems(ui, allS, (id) => {
+          : statusItems(ui, allS, (c) => {
+              // A suggested status is added first (a step of the editor's history; the mark is the board's).
+              const id = choiceId(ui, c);
+              if (!id && typeof c !== 'string') return;
               const st = ui.work().statuses.find((x) => x.id === id);
               this.setMarks(keys, { s: id }, st ? `Stav: ${statusName(st)}.` : 'Stav zrušen.');
             }),
@@ -3879,7 +3882,9 @@ export class BeatBoard {
     };
     const who = mk('wk-assign', `${m?.a ? personLabel(m.a, me) : 'Nikomu'} ▾`, 'Přiřadit spolupracovníkovi', () => assignItems(ui, m?.a, (p) => this.setMarks([key], { a: p }, p ? `Přiřazeno: ${p.n}.` : 'Přiřazení zrušeno.')));
     const stat = mk('wk-status', `${st ? statusName(st) : 'Bez stavu'} ▾`, 'Stav (vlastní stavy projektu upravíte v Soubor › Úkoly a stavy…)', () =>
-      statusItems(ui, m?.s, (id) => {
+      statusItems(ui, m?.s, (c) => {
+        const id = choiceId(ui, c);
+        if (!id && typeof c !== 'string') return;
         const s2 = ui.work().statuses.find((x) => x.id === id);
         this.setMarks([key], { s: id }, s2 ? `Stav: ${statusName(s2)}.` : 'Stav zrušen.');
       }),
@@ -3917,7 +3922,7 @@ export class BeatBoard {
   toggleMine(): boolean {
     const me = this.ev.workUi?.()?.me();
     if (!me) {
-      this.phLive.textContent = 'Nejdřív nastavte své jméno (Soubor › Nastavení › Jméno autora) – podle něj se poznají vaše kartičky.';
+      this.phLive.textContent = 'Nejdřív nastavte své jméno (Soubor › Úkoly a stavy › Zvýraznit moje kartičky se na něj zeptá) – podle něj se poznají vaše kartičky.';
       notify(this.phLive.textContent);
       return false;
     }

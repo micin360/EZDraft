@@ -10,8 +10,8 @@ import { getSetting, setSetting } from './settings';
 import { withHubStatus } from './hubstatus';
 import type { Project } from './types';
 import type { SceneInfo } from './scenes';
-import { addStatus, applyWorkStep, editWork, isMine, knownPeople, passesStatus, personOf, sceneMark, scriptMark, setWorkMark, statusName, statusOf, workOf } from './work';
-import { sceneKey, type ProjectWork, type WorkPerson, type WorkRef } from './workdata';
+import { addStatus, applyWorkStep, editWork, isMine, knownPeople, passesStatus, personOf, pickStatus, sceneMark, scriptMark, setWorkMark, statusName, statusOf, workOf, type StatusChoice } from './work';
+import { sceneKey, WORK_STATUSES_MAX, type ProjectWork, type WorkPerson, type WorkRef } from './workdata';
 import { assignItems, markChips, markWords, statusItems, type WorkUi } from './workmenus';
 import { WorkView } from './workview';
 
@@ -38,6 +38,7 @@ export interface WorkAppHost {
   openCard(id: string): void;
 }
 
+export const STATUSES_FULL = `Stavů je nejvíc, kolik projekt unese (${WORK_STATUSES_MAX}) – nejdřív nějaký smažte.`;
 export const UNDO_SKIPPED = 'Tuto změnu mezitím upravil kolega – zůstala beze změny.';
 
 export class WorkApp {
@@ -55,7 +56,12 @@ export class WorkApp {
       },
       addStatus: (name, color) => {
         let id = '';
-        this.edit((w) => (id = addStatus(w, name, color)), `Přidán stav ${name}.`);
+        let tried = false;
+        this.edit((w) => {
+          tried = true;
+          id = addStatus(w, name, color);
+        }, `Přidán stav ${name}.`);
+        if (tried && !id && workOf(host.project()).statuses.length >= WORK_STATUSES_MAX) host.notice(STATUSES_FULL);
         return id;
       },
       manageStatuses: () => this.view.open('statuses'),
@@ -118,6 +124,32 @@ export class WorkApp {
     return true;
   }
 
+  /** The author's name is known – asked for first when it is not (false = not given). */
+  async ensureMe(): Promise<boolean> {
+    if (this.me()) return true;
+    const n = await this.ui.askName('Vaše jméno (podle něj se poznají vaše kartičky)');
+    if (!n) return false;
+    this.ui.setMyName(n);
+    return !!this.me();
+  }
+
+  /** Sets a mark's status – a suggested status is added in the same step (one Zpět). */
+  editStatusMark(key: string, c: StatusChoice, what: string): boolean {
+    let id = '';
+    let full = false;
+    const ok = this.edit((w) => {
+      id = pickStatus(w, c);
+      full = typeof c !== 'string' && !id;
+      if (!full) setWorkMark(w, key, { s: id });
+    });
+    if (full) this.host.notice(STATUSES_FULL);
+    if (ok) {
+      const st = statusOf(workOf(this.host.project()), id);
+      this.host.notice(st ? `${what}: ${statusName(st)}.` : `${what} zrušen.`);
+    }
+    return ok;
+  }
+
   /** The section changed (an edit, Zpět, a collaborator): the dialog and the Hub's memory follow. */
   changed() {
     this.host.changed();
@@ -133,11 +165,13 @@ export class WorkApp {
   /** The script's status of the open project, remembered on this device for the Hub (D-174 Q3). */
   remember() {
     const p = this.host.project();
-    const key = p.share?.pid ? `share:${p.share.pid}` : this.host.locKey();
-    if (!key) return;
+    // A shared project whose section is not known yet (before the shared state, offline) says nothing.
+    if (p.share && !p.work) return;
+    // Under every key the Hub shows it by: shared (guests' list) and its file (the owner's card).
+    const keys = [p.share?.pid ? `share:${p.share.pid}` : null, this.host.locKey()].filter((k): k is string => !!k);
     const s = statusOf(workOf(p), scriptMark(p)?.s);
     const map = getSetting('hubStatus');
-    const next = withHubStatus(map, key, s ? { n: statusName(s), c: s.color } : null);
+    const next = keys.reduce((m, k) => withHubStatus(m, k, s ? { n: statusName(s), c: s.color } : null), map);
     if (next !== map) setSetting('hubStatus', next);
   }
 
@@ -165,10 +199,7 @@ export class WorkApp {
         disabled: off,
         submenu: off
           ? undefined
-          : statusItems(this.ui, m?.s, (id) => {
-              const st = statusOf(workOf(this.host.project()), id);
-              this.edit((w) => setWorkMark(w, key, { s: id }), st ? `Stav scény: ${statusName(st)}.` : 'Stav scény zrušen.');
-            }),
+          : statusItems(this.ui, m?.s, (c) => this.editStatusMark(key, c, 'Stav scény')),
       },
     ];
   }
@@ -220,10 +251,7 @@ export class WorkApp {
       r.top - 4,
       off
         ? [{ label: this.locked() ?? '', disabled: true }]
-        : statusItems(this.ui, m?.s, (id) => {
-            const st = statusOf(workOf(this.host.project()), id);
-            this.edit((w) => setWorkMark(w, 'p', { s: id }), st ? `Stav scénáře: ${statusName(st)}.` : 'Stav scénáře zrušen.');
-          }),
+        : statusItems(this.ui, m?.s, (c) => this.editStatusMark('p', c, 'Stav scénáře')),
       { opener: anchor },
     );
   }

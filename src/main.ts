@@ -3130,7 +3130,7 @@ function fileMenu(): MenuItem[] {
       submenu: [
         { label: 'Úkoly a stavy…', action: () => workApp?.open('tasks') },
         { label: 'Upravit stavy…', action: () => workApp?.open('statuses') },
-        { label: 'Zvýraznit moje kartičky (Beat Board)', action: () => void switchWorkspace('beats').then(() => beatBoard.toggleMine()) },
+        { label: 'Zvýraznit moje kartičky (Beat Board)', action: () => void workApp?.ensureMe().then((ok) => ok && switchWorkspace('beats').then(() => beatBoard.toggleMine())) },
       ],
     },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },

@@ -4,7 +4,7 @@
  * always words (the colour only beside the name – never the colour alone).
  */
 import type { MenuItem } from './contextmenu';
-import { initials, isMine, samePerson, statusName, statusOf, SUGGESTED_STATUSES } from './work';
+import { initials, isMine, samePerson, statusName, statusOf, SUGGESTED_STATUSES, type StatusChoice } from './work';
 import type { ProjectWork, WorkMark, WorkPerson } from './workdata';
 
 /** What the menus need from the app. */
@@ -65,7 +65,7 @@ export function assignItems(ui: WorkUi, current: WorkPerson | undefined, apply: 
  * „Stav“: the project's statuses (or the suggested ones while it has none – written when chosen), „Bez
  * stavu“, „Upravit stavy…“. `current` = the status all the items have now.
  */
-export function statusItems(ui: WorkUi, current: string | undefined, apply: (id: string) => void): MenuItem[] {
+export function statusItems(ui: WorkUi, current: string | undefined, apply: (c: StatusChoice) => void): MenuItem[] {
   const w = ui.work();
   const items: MenuItem[] = [];
   if (w.statuses.length) for (const s of w.statuses) items.push({ label: check(s.id === current, statusName(s)), action: () => apply(s.id) });
@@ -73,14 +73,16 @@ export function statusItems(ui: WorkUi, current: string | undefined, apply: (id:
     for (const s of SUGGESTED_STATUSES)
       items.push({
         label: `${s.name} (navržený)`,
-        action: () => {
-          const id = ui.addStatus(s.name, s.color);
-          if (id) apply(id);
-        },
+        action: () => apply({ name: s.name, color: s.color }),
       });
   items.push({ separator: true, label: '' }, { label: check(!statusOf(w, current), 'Bez stavu'), disabled: !current, action: () => apply('') });
   items.push({ label: 'Upravit stavy…', action: () => ui.manageStatuses() });
   return items;
+}
+
+/** The id of a picked status outside the section's edits (Beat Board): a suggested one is added first ('' = failed or none). */
+export function choiceId(ui: WorkUi, c: StatusChoice): string {
+  return typeof c === 'string' ? c : ui.addStatus(c.name, c.color);
 }
 
 /** A mark in words: „Jana · K revizi“ ('' = nothing to say). */
