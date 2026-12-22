@@ -108,6 +108,19 @@ localStorage.removeItem(EXPORT_LAST_KEY);
     return root.querySelectorAll('.print-alts').length;
   };
   eq('PDF: no appendix by default, one when asked, also on other paper, never in Sides', [count({}), count({ alts: true }), count({ alts: true, paper: 'letter' }), count({ alts: true }, { sceneIds: new Set(['h1']), label: 'SIDES' })], [0, 1, 1, 0]);
+  const q: Project = newProject();
+  q.blocks = [
+    { id: 'h1', type: 'scene', text: 'INT. BYT - DEN' },
+    { id: 'c1', type: 'character', text: 'HANA' },
+    { id: 'd1', type: 'dialogue', text: 'Kde jsi byl?' },
+    { id: 'c2', type: 'character', text: 'PETR', dual: 1 },
+    { id: 'd2', type: 'dialogue', text: 'Nikde.' },
+  ];
+  q.alts = [{ id: 'x2', b: 'd2', type: 'dialogue', text: 'Všude.', at: 0, o: 0 }];
+  const qs = getScenes(q.blocks);
+  printProject(q, { ...DEFAULT_PRINT, titlePage: false, alts: true }, { labels: new Map(qs.map((x) => [x.id, x.label])), scenes: qs, blockOrder: new Map(q.blocks.map((b, i) => [b.id, i])) } as never);
+  const qa = root.querySelector('.print-alts')?.textContent ?? '';
+  eq('dual dialogue: the appendix has the pair’s speech and its alternate', [qa.includes('Nikde.'), qa.includes('Všude.')], [true, true]);
   printProject(p, { ...DEFAULT_PRINT, titlePage: false, alts: true }, ctx as never);
   eq('…with the alternate and its page', /Hluk\./.test(root.querySelector('.print-alts')?.textContent ?? '') && /s\. 1/.test(root.querySelector('.print-alts')?.textContent ?? ''), true);
 }

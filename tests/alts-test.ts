@@ -328,6 +328,16 @@ function project(): Project {
   eq('an alternate’s text edited on both sides: both kept, in the conflict list', [t.includes('Moje') && t.includes('Jejich'), !!found], [true, true]);
   eq('…its place in words', found ? placeLabel(m2.project, found) : '', 'Alternativa odstavce · text');
   eq('…the export strips the markers', /Jejich/.test(withoutMarkers(m2.project).alts![0].text), false);
+  // Dual dialogue (#350, D-170): alternates of a pair's paragraphs merge, the pair stays.
+  const dualBase = clone(base);
+  blk(dualBase, 'c1').dual = 1;
+  dualBase.blocks.splice(2, 0, B('c0', 'character', 'JANA'), B('d0', 'dialogue', 'Ahoj.'));
+  const dl = clone(dualBase);
+  const dr = clone(dualBase);
+  dl.alts![0].text = 'Jedna věta, moje.';
+  dr.alts!.push({ id: 'rc', b: 'c1', type: 'character', text: 'PETR (O.S.)', at: 4, o: 0 });
+  const dm = merge3(dualBase, dl, dr).project;
+  eq('dual pair: alternates merged on both sides, the pair kept', [dm.alts!.map((a) => a.text).sort(), blk(dm, 'c1').dual, normalizeProject(clone(dm)).blocks.find((b) => b.id === 'c1')?.dual], [['Jedna věta, moje.', 'PETR (O.S.)'], 1, 1]);
   const tc = m2.project.mergeConflicts!.find((c) => c.place?.col === 'alt')!;
   eq('…„Ponechat“ resolves it', resolveConflict(m2.project, tc.id, 'kept').ok, true);
   const l3 = clone(base);

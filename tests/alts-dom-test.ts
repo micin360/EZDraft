@@ -216,6 +216,32 @@ if (f2) {
 }
 eq('read-only: nothing saved, switched or typed; the buttons disabled', [JSON.stringify(p.alts) === before, panel.querySelector<HTMLButtonElement>('[data-focus="save"]')?.disabled], [true, true]);
 eq('every change told the host (saved and sent)', changes > 0, true);
+ro = false;
+
+// ---- dual dialogue (#350, D-170): an alternate of a paragraph of the pair keeps the pair
+{
+  p = newProject([
+    { id: 'c1', type: 'character', text: 'HANA' },
+    { id: 'd1', type: 'dialogue', text: 'Kde jsi byl?' },
+    { id: 'c2', type: 'character', text: 'PETR', dual: 1 },
+    { id: 'd2', type: 'dialogue', text: 'Nikde.' },
+  ]);
+  ed.load(p.blocks);
+  view.load();
+  const dualOf = () => ed.getBlocks().find((b) => b.id === 'c2')?.dual;
+  caret = 'd2';
+  view.save();
+  setText('d2', 'Všude.');
+  view.cycle(1);
+  eq('dual: the right column’s speech switched, the pair kept', [textOf('d2'), alts('d2'), dualOf()], ['Nikde.', ['Všude.'], 1]);
+  undo();
+  eq('…Zpět: the speech back, the pair kept', [textOf('d2'), dualOf()], ['Všude.', 1]);
+  caret = 'c2';
+  view.save();
+  setText('c2', 'PETR (V.O.)');
+  view.cycle(1);
+  eq('…the cue of the pair switched: still a cue of the pair', [textOf('c2'), typeOf('c2'), dualOf()], ['PETR', 'character', 1]);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
