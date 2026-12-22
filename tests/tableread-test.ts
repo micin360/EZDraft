@@ -1,13 +1,18 @@
 // The table read's logic (#336, D-163): what is read from a place and by whom (narrator / character,
 // the options), going on past an element that was edited or deleted, a scene's end, sentences of a long
 // paragraph, only the device's voices, the automatic voices (round the voices, then the pitches – never by
-// a name), a voice chosen by hand that the device lacks, the device preferences (validated, trimmed), the
+// a name), a voice chosen by hand that the device lacks, the device preferences (validated, trimmed; the
+// automatic voices once given kept per project), the
 // messages without a Czech voice / without voices, and the project's id `meta.pid` (kept by validation,
 // never a title page field, not in a new project or an import).
 import {
   autoVoices,
   nameHash,
   withMovedKey,
+  withAuto,
+  withoutHand,
+  hasHand,
+  locVoicesKey,
   withoutLocation,
   charactersOf,
   chunks,
@@ -226,6 +231,34 @@ eq('at most PROJECTS_MAX projects, the newest kept', [Object.keys(lots.projects)
   const other = withVoice(pr, 'p-other-1', { char: 'A' }, { voiceURI: 'u', pitch: 1 }, 50, 'local:C:/x.aidraft');
   eq('deleted at a place: only the projects there forgotten', Object.keys(withoutLocation(other, 'drive:F1').projects), ['p-other-1']);
   eq('nothing there: the same object', withoutLocation(other, 'drive:none'), other);
+}
+
+{
+  // The automatic voices once given are kept per project on the device (D-163).
+  const m = (o: Record<string, [string, number]>) => new Map(Object.entries(o).map(([k, [u, pitch]]) => [k, { voiceURI: u, pitch }]));
+  const a1 = withAuto(defaultPrefs(), 'pid-a1', m({ PETR: ['u1', 0.8], JANA: ['u2', 1] }), 10, 'drive:F9');
+  eq('stored: only automatic voices, with the place', a1.projects['pid-a1'], { t: 10, l: 'drive:F9', chars: {}, auto: { PETR: { voiceURI: 'u1', pitch: 0.8 }, JANA: { voiceURI: 'u2', pitch: 1 } } });
+  eq('not a hand choice', hasHand(a1.projects['pid-a1']), false);
+  eq('nothing new: the same object (no write)', withAuto(a1, 'pid-a1', m({ PETR: ['u1', 0.8] }), 20, 'drive:F9'), a1);
+  const a2 = withAuto(a1, 'pid-a1', m({ PETR: ['u1', 0.8], KAREL: ['u3', 1.25] }), 30, 'drive:F9');
+  eq('a new character added, the others unchanged', [a2.projects['pid-a1'].auto, a2.projects['pid-a1'].t], [{ PETR: { voiceURI: 'u1', pitch: 0.8 }, JANA: { voiceURI: 'u2', pitch: 1 }, KAREL: { voiceURI: 'u3', pitch: 1.25 } }, 30]);
+  eq('read back the same', parsePrefs(writePrefs(a2)), a2);
+  const big = new Map(Array.from({ length: CHARS_MAX + 3 }, (_, i) => [`C${i}`, { voiceURI: 'u', pitch: 1 }]));
+  eq('at most CHARS_MAX automatic voices', Object.keys(withAuto(defaultPrefs(), 'k1', big, 1).projects.k1.auto!).length, CHARS_MAX);
+  eq('an unsafe name never stored', Object.keys(withAuto(defaultPrefs(), 'k1', m({ __proto__x: ['u', 1], constructor: ['u', 1] as [string, number] }), 1).projects.k1?.auto ?? {}), ['__proto__x']);
+  const hand = withVoice(a2, 'pid-a1', { char: 'PETR' }, { voiceURI: 'u9', pitch: 0.7 }, 40);
+  eq('a hand choice keeps the automatic voices', [hand.projects['pid-a1'].chars.PETR?.voiceURI, Object.keys(hand.projects['pid-a1'].auto!).length], ['u9', 3]);
+  eq('„Obnovit automatické“: the hand choices gone, the automatic ones kept', withoutHand(hand, 'pid-a1').projects['pid-a1'], { ...a2.projects['pid-a1'], t: 40 });
+  eq('the last hand choice removed: the entry stays for its automatic voices', Object.keys(withVoice(hand, 'pid-a1', { char: 'PETR' }, undefined, 50).projects['pid-a1'].auto!).length, 3);
+  // A changed id: the hand-chosen voices go over also to a key that has only automatic ones.
+  const both = withAuto(withVoice(defaultPrefs(), 'old-k1', { char: 'PETR' }, { voiceURI: 'u1', pitch: 0.8 }, 1), 'new-k1', m({ JANA: ['u2', 1] }), 2);
+  const mv = withMovedKey(both, 'old-k1', 'new-k1', 3).projects['new-k1'];
+  eq('a key with only automatic voices takes the hand ones, keeps its automatic', [mv.chars.PETR?.pitch, mv.auto?.JANA?.voiceURI], [0.8, 'u2']);
+  const onlyAuto = withAuto(defaultPrefs(), 'old-k2', m({ A: ['u', 1] }), 1);
+  eq('to a new key: the automatic voices go over too', withMovedKey(onlyAuto, 'old-k2', 'new-k2', 2).projects['new-k2']?.auto, { A: { voiceURI: 'u', pitch: 1 } });
+  eq('deleted at a place: the automatic voices too', withoutLocation(a2, 'drive:F9').projects, {});
+  eq('a place key: short, stable, different places differ', [locVoicesKey('local:C:/a.aidraft') === locVoicesKey('local:C:/a.aidraft'), locVoicesKey('local:C:/a.aidraft') !== locVoicesKey('local:C:/b.aidraft'), /^loc:[0-9a-f]{16}$/.test(locVoicesKey('x'.repeat(3000)))], [true, true, true]);
+  eq('a damaged automatic voice dropped on reading', parsePrefs(JSON.stringify({ projects: { k: { t: 1, chars: {}, auto: { A: { voiceURI: 7 }, B: { voiceURI: 'u', pitch: 9 } } } } }))?.projects.k.auto, { B: { voiceURI: 'u', pitch: 1 } });
 }
 
 // ---- the project's id (meta.pid)

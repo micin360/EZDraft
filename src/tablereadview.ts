@@ -29,7 +29,10 @@ import {
   voicePool,
   withMovedKey,
   withoutLocation,
-  withoutProject,
+  withoutHand,
+  withAuto,
+  hasHand,
+  locVoicesKey,
   withVoice,
   type ProjectVoices,
   type ReadItem,
@@ -147,6 +150,8 @@ export class TableReadView {
   private startGen = 0;
   /** The automatic voices given while this project is open: kept (D-163 – an added character changes no other one). */
   private autoMem = new Map<string, VoicePick>();
+  /** The automatic voices stored on the device were read into autoMem (once per opened project with a key). */
+  private autoLoaded = false;
   /** The project key last seen while this project is open (its voices follow a changed id). */
   private prevKey: string | null = null;
   private statusEl: HTMLElement;
@@ -408,6 +413,7 @@ export class TableReadView {
     this.stop();
     this.session = { t: 0, chars: {} };
     this.autoMem.clear();
+    this.autoLoaded = false;
     this.prevKey = null;
     if (this.dlg.open) this.dlg.close();
   }
@@ -478,8 +484,9 @@ export class TableReadView {
     let prefs = this.prefs();
     if (this.prevKey && this.prevKey !== key) prefs = withMovedKey(prefs, this.prevKey, key, Date.now());
     const sess = this.session;
-    if ((sess.narrator || Object.keys(sess.chars).length) && !ownEntry(prefs.projects, key)) {
-      prefs = { ...prefs, projects: { ...prefs.projects, [key]: { t: Date.now(), ...this.locOf(), ...(sess.narrator ? { narrator: sess.narrator } : {}), chars: { ...sess.chars } } } };
+    const had = ownEntry(prefs.projects, key);
+    if ((sess.narrator || Object.keys(sess.chars).length) && !hasHand(had)) {
+      prefs = { ...prefs, projects: { ...prefs.projects, [key]: { t: Date.now(), ...this.locOf(), ...(sess.narrator ? { narrator: sess.narrator } : {}), chars: { ...sess.chars }, ...(had?.auto ? { auto: had.auto } : {}) } } };
     }
     this.session = { t: 0, chars: {} };
     if (prefs !== this.prefs()) setSetting('tableRead', prefs);
@@ -496,9 +503,49 @@ export class TableReadView {
   private cast(blocks: readonly Block[] = this.host.blocks()) {
     const pool = voicePool(this.voices(), this.lang());
     const chars = charactersOf(blocks);
+    this.loadAuto();
     const auto = autoVoices(pool.pool, chars, this.autoMem);
     for (const [c, p] of auto.chars) this.autoMem.set(c, p);
+    if (pool.pool.length) this.saveAuto();
     return { pool, chars, auto, own: this.own() };
+  }
+
+  /**
+   * Where the automatic voices are kept on the device: under the project's key, or – a project without an
+   * id – under its place (nothing is written to the project for them). Unsaved and without an id = nowhere.
+   */
+  private autoKeys(): { key: string | null; loc: string | null; locKey: string | null } {
+    const loc = this.host.location?.() ?? null;
+    const locKey = loc ? locVoicesKey(loc) : null;
+    return { key: this.keyNow() ?? locKey, loc, locKey };
+  }
+
+  /** The automatic voices given earlier in this project on this device (once per opened project). */
+  private loadAuto() {
+    if (this.autoLoaded) return;
+    const { key, loc, locKey } = this.autoKeys();
+    if (!key) return;
+    this.autoLoaded = true;
+    const projects = this.prefs().projects;
+    const byLoc = locKey ? ownEntry(projects, locKey) : undefined;
+    // Kept by its place before the project got an id: the same voices.
+    const stored = ownEntry(projects, key)?.auto ?? (byLoc && byLoc.l === loc ? byLoc.auto : undefined);
+    for (const [name, p] of Object.entries(stored ?? {})) if (!this.autoMem.has(name)) this.autoMem.set(name, p);
+  }
+
+  /** The automatic voices given now go to the device (only when something new was given). */
+  private saveAuto() {
+    const { key, loc, locKey } = this.autoKeys();
+    if (!key) return;
+    let prefs = withAuto(this.prefs(), key, this.autoMem, Date.now(), loc);
+    // The project got an id: its voices kept by its place are not needed any more.
+    const byLoc = locKey && locKey !== key ? ownEntry(prefs.projects, locKey) : undefined;
+    if (byLoc && byLoc.l === loc && !hasHand(byLoc)) {
+      const projects = { ...prefs.projects };
+      delete projects[locKey!];
+      prefs = { ...prefs, projects };
+    }
+    if (prefs !== this.prefs()) setSetting('tableRead', prefs);
   }
 
   private pickFor(speaker: string | null, blocks: readonly Block[]): VoicePick | null {
@@ -741,7 +788,7 @@ export class TableReadView {
   private resetVoices() {
     const key = this.keyNow();
     this.session = { t: 0, chars: {} };
-    if (key) this.setPrefs(withoutProject(this.prefs(), key));
+    if (key) this.setPrefs(withoutHand(this.prefs(), key));
     this.fillVoices();
     this.paintBar();
   }
