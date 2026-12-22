@@ -18,6 +18,30 @@ const { BeatBoard } = await import('../src/beatboard');
 const { emptyBoard } = await import('../src/types');
 const { newBeat } = await import('../src/story');
 const { closeContextMenu } = await import('../src/contextmenu');
+const { LONG_PRESS_MS } = await import('../src/gesture');
+
+// The long press's timer (LONG_PRESS_MS) runs on the test's own clock (#363): it fires once the test's
+// waits add up to its time – never because a busy machine ran the test slowly (a short tap lifted
+// after 100 ms of the test, but later in real time). Other timers stay Node's, as in holdLongTimers.
+let clock = 0;
+let nextLong = -1;
+const longTimers = new Map<number, { f: () => void; due: number }>();
+const nodeSet = globalThis.setTimeout;
+const nodeClear = globalThis.clearTimeout;
+const setT = (f: (...x: unknown[]) => void, ms = 0, ...a: unknown[]): unknown => {
+  if (ms !== LONG_PRESS_MS) return nodeSet(f, ms, ...a);
+  const id = nextLong--;
+  longTimers.set(id, { f: () => f(...a), due: clock + ms });
+  return id;
+};
+const clearT = (id: unknown) => {
+  if (typeof id === 'number' && id < 0) longTimers.delete(id);
+  else nodeClear(id as Parameters<typeof clearTimeout>[0]);
+};
+for (const t of [window as unknown as Record<string, unknown>, globalThis as unknown as Record<string, unknown>]) {
+  t.setTimeout = setT;
+  t.clearTimeout = clearT;
+}
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -38,7 +62,16 @@ board.setContext({ scenes: [], blocks: [], pageSize: 'A4' as never });
 board.setVisible(true);
 await settle();
 
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Waits ms of real time, then moves the test's clock on by ms: the long presses due by then fire. */
+const wait = async (ms: number) => {
+  await new Promise((r) => nodeSet(r, ms));
+  clock += ms;
+  for (const [id, t] of [...longTimers]) {
+    if (t.due > clock || !longTimers.has(id)) continue;
+    longTimers.delete(id);
+    t.f();
+  }
+};
 const el = (id: string) => host.querySelector<HTMLElement>(`.tl:not([hidden]) .tl-beat[data-beat="${id}"], .ab:not([hidden]) .ab-card[data-id="${id}"]`)!;
 const menu = () => document.querySelector<HTMLElement>('.ctx-menu');
 const menuLabels = () => [...(menu()?.querySelectorAll('[role="menuitem"]') ?? [])].map((m) => m.textContent?.trim()).slice(0, 1);

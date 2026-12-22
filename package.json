@@ -10,7 +10,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "tsc -p tests && node tests/run.mjs",
+    "test": "node tests/run.mjs --typecheck",
     "test:run": "node tests/run.mjs",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml --lib --test app_data",
     "build:spell": "node scripts/build-spell.mjs",

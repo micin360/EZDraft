@@ -1,6 +1,7 @@
 // Story chronology (#167, D-119): order keys, the order, moves, labels, flashbacks, the links' warning,
 // validation, sync (bchr), history, 3-way merge and the notice of an older version.
 import * as Y from 'yjs';
+import { cpuMs } from './cputime';
 import {
   chronoJumps,
   chronoLabel,
@@ -488,18 +489,20 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bchr').keys()].sort();
   big.beats.forEach((x, i) => {
     if (i % 2 === 0) big.canvas.chrono![x.id] = { o: keys[N / 2 - 1 - i / 2] };
   });
-  const t0 = Date.now();
+  const t0 = cpuMs();
   const order = chronoOrder(big);
-  const ms = Date.now() - t0;
+  const ms = cpuMs() - t0;
   eq('#172 50 000 cards: every card once, keyed ones by key, each followed by the card after it', [order.length, new Set(order.map((x) => x.id)).size, order[0].title, order[1].title, order[2].title], [N, N, String(N - 2), String(N - 1), String(N - 4)]);
-  eq(`#172 50 000 cards ordered fast (${ms} ms, limit 1500 ms)`, ms < 1500, true);
-  const t1 = Date.now();
+  eq(`#172 50 000 cards ordered fast (${ms.toFixed(0)} ms, limit 1500 ms)`, ms < 1500, true);
+  const t1 = cpuMs();
   chronoJumps(big);
-  eq(`#172 flashbacks of 50 000 cards fast (${Date.now() - t1} ms, limit 1500 ms)`, Date.now() - t1 < 1500, true);
-  const t2 = Date.now();
+  const ms1 = cpuMs() - t1;
+  eq(`#172 flashbacks of 50 000 cards fast (${ms1.toFixed(0)} ms, limit 1500 ms)`, ms1 < 1500, true);
+  const t2 = cpuMs();
   const shown = order.map((x) => x.id);
   dropInChrono(big, shown[10], shown, N - 1000);
-  eq(`#172 a drop among 50 000 shown cards fast (${Date.now() - t2} ms, limit 1500 ms)`, Date.now() - t2 < 1500, true);
+  const ms2 = cpuMs() - t2;
+  eq(`#172 a drop among 50 000 shown cards fast (${ms2.toFixed(0)} ms, limit 1500 ms)`, ms2 < 1500, true);
 }
 
 {
