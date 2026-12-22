@@ -33,10 +33,13 @@ import {
   type Reference,
   type ResearchLink,
   type ResearchNote,
+  NOTE_KINDS,
+  type NoteKind,
 } from './types';
 import { stableStringify } from './cloud/engine';
 import { formatBibliography, formatInText, yearLetters, type Run } from './citations';
 import { rebaseOrder } from './shots';
+import { fold, isLive, textBacklinks } from './notelinks';
 
 const EMPTY: ProjectResearch = Object.freeze({ notes: [], refs: [], cites: [] }) as unknown as ProjectResearch;
 
@@ -55,8 +58,7 @@ export function ensureResearch(p: Project): ProjectResearch {
 /** The project's citation style (absent = ČSN ISO 690). */
 export const citeStyleOf = (p: Pick<Project, 'research'>): CiteStyle => p.research?.style ?? 'iso690';
 
-/** Lower case without diacritics – for searching. */
-export const fold = (s: string): string => s.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('cs');
+export { fold };
 
 export function refTypeLabel(type: string): string {
   return REF_TYPES.find((t) => t.id === type)?.label ?? 'Jiný';
@@ -92,7 +94,7 @@ export function updateNote(p: Project, id: string, patch: Partial<Omit<ResearchN
   const cur = list![i];
   const next = cleanResearchNote({ ...cur, ...patch, updated: cur.updated });
   if (!next) return false;
-  for (const k of ['ref', 'quote', 'page'] as const) if (k in patch && patch[k] === undefined) delete next[k];
+  for (const k of ['ref', 'quote', 'page', 'kind', 'tpl', 'readme'] as const) if (k in patch && patch[k] === undefined) delete next[k];
   if (stableStringify(next) === stableStringify(cur)) return false;
   next.updated = now;
   list![i] = next;
@@ -134,9 +136,13 @@ export function removeLink(p: Project, noteId: string, link: ResearchLink): bool
   return links.length !== n.links.length && updateNote(p, noteId, { links });
 }
 
-/** Notes that link to the item (the Bible's „Poznámky rešerše“, a note's „Odkazují sem“). */
-export function backlinks(p: Pick<Project, 'research'>, k: ResearchLink['k'], id: string): ResearchNote[] {
-  return researchOf(p).notes.filter((n) => n.links.some((l) => l.k === k && l.id === id));
+/**
+ * Notes that link to the item (the Bible's „Poznámky rešerše“, a note's „Odkazují sem“): by a link of the
+ * note or by `[[…]]` in its text (D-176), in the list's order; templates never.
+ */
+export function backlinks(p: Pick<Project, 'research'> & Partial<Pick<Project, 'bible'>>, k: ResearchLink['k'], id: string): ResearchNote[] {
+  const byText = p.bible ? new Set(textBacklinks({ research: p.research, bible: p.bible }, k, id)) : new Set<ResearchNote>();
+  return researchOf(p).notes.filter((n) => isLive(n) && (byText.has(n) || n.links.some((l) => l.k === k && l.id === id)));
 }
 
 /**
@@ -160,15 +166,58 @@ export function linkLabel(
   return n ? n.title || 'Bez názvu' : null;
 }
 
-/** Notes matching a search (title, text, quotation, the source's title and authors); empty = all. */
-export function filterNotes(p: Pick<Project, 'research'>, query: string): ResearchNote[] {
+/** Which notes the list shows (D-176): all notes, one kind, or the templates (which „all“ never shows). */
+export type NoteFilter = 'all' | 'tpl' | NoteKind | 'research';
+
+/** A note's kind ('research' when it has none). */
+export const noteKindOf = (n: Pick<ResearchNote, 'kind'>): NoteKind | 'research' => n.kind ?? 'research';
+
+export const noteKindLabel = (n: Pick<ResearchNote, 'kind' | 'tpl'>): string =>
+  `${n.tpl ? 'Šablona · ' : ''}${NOTE_KINDS.find((k) => k.id === noteKindOf(n))?.label ?? 'Rešerše'}`;
+
+/** Notes matching a search (title, text, quotation, the source's title and authors) and the filter; empty = all. */
+export function filterNotes(p: Pick<Project, 'research'>, query: string, filter: NoteFilter = 'all'): ResearchNote[] {
   const q = fold(query.trim());
-  const notes = researchOf(p).notes;
+  const notes = researchOf(p).notes.filter((n) => (filter === 'tpl' ? !!n.tpl : !n.tpl && (filter === 'all' || noteKindOf(n) === filter)));
   if (!q) return notes;
   return notes.filter((n) => {
     const r = n.ref ? refById(p, n.ref) : undefined;
     return fold([n.title, n.text, n.quote ?? '', r ? refSearchText(r) : ''].join('\n')).includes(q);
   });
+}
+
+// ------------------------------------------------------------------ README and templates (D-176)
+
+/** The project's README (the first note marked so; never a template). */
+export const readmeNote = (p: Pick<Project, 'research'>): ResearchNote | undefined => researchOf(p).notes.find((n) => n.readme && !n.tpl);
+
+/** Makes a note the project's README (or not): one README in the project, the mark taken from any other. */
+export function setReadme(p: Project, id: string, on: boolean): boolean {
+  const n = noteById(p, id);
+  if (!n || n.tpl) return false;
+  let changed = false;
+  if (on) for (const x of researchOf(p).notes) if (x.id !== id && x.readme) changed = updateNote(p, x.id, { readme: undefined }, x.updated) || changed;
+  return updateNote(p, id, { readme: on ? true : undefined }) || changed;
+}
+
+/** What a new note starts with: a built-in template or a project's own (D-176). */
+export interface NoteSeed {
+  title: string;
+  text: string;
+  kind?: NoteKind;
+}
+
+/** A new note from a template, after `after` (or at the end); null when the research is full. */
+export function addFromTemplate(p: Project, seed: NoteSeed, after?: string): ResearchNote | null {
+  if (notesFull(p)) return null;
+  return addNote(p, { title: seed.title, text: seed.text, ...(seed.kind ? { kind: seed.kind } : {}) }, after);
+}
+
+/** A note saved as a template of the project (a copy: title, text and kind – no links, source or quotation). */
+export function saveAsTemplate(p: Project, id: string): ResearchNote | null {
+  const n = noteById(p, id);
+  if (!n || n.tpl || notesFull(p)) return null;
+  return addNote(p, { title: n.title, text: n.text, ...(n.kind ? { kind: n.kind } : {}), tpl: true });
 }
 
 // ------------------------------------------------------------------ sources
@@ -440,15 +489,18 @@ export class ResearchHistory {
     return this.redoStack.length > 0;
   }
 
-  /** After an edit: `before` = the entries before it. `group`: typing that may join the last step. */
-  record(before: ResearchEntries, p: Project, group?: string): ResearchStep | null {
+  /**
+   * After an edit: `before` = the entries before it. `group`: typing that may join the last step; `join`:
+   * joins the last step of the same group however long ago (a rename's rewritten links – D-176).
+   */
+  record(before: ResearchEntries, p: Project, group?: string, join = false): ResearchStep | null {
     const d = diffResearch(before, researchEntries(p));
     if (!d) return null;
     const now = this.clock();
     const top = this.undoStack[this.undoStack.length - 1];
     this.redoStack = [];
     // `updated` stamps change with every keystroke: typing joins only when nothing else changed between.
-    const joins = !!group && !!top && top.group === group && now - top.at < GROUP_MS && [...d.before].every(([k, v]) => !top.after.has(k) || top.after.get(k) === v);
+    const joins = !!group && !!top && top.group === group && (join || now - top.at < GROUP_MS) && [...d.before].every(([k, v]) => !top.after.has(k) || top.after.get(k) === v);
     if (joins && top) {
       for (const [k, v] of d.before) if (!top.before.has(k)) top.before.set(k, v);
       for (const [k, v] of d.after) top.after.set(k, v);

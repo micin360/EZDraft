@@ -845,9 +845,24 @@ export interface ResearchNote {
   ref?: string;
   quote?: string;
   page?: string;
+  /** Kind of the note (#352, D-176); absent = a research note. */
+  kind?: NoteKind;
+  /** A template of notes, kept in the project (D-176): listed only under the „Šablony“ filter. */
+  tpl?: true;
+  /** The project's README (D-176): shown to whoever opens the project when it is new or changed there. */
+  readme?: true;
   created: string;
   updated: string;
 }
+/** Kinds of research notes (D-176); 'research' is never stored (absent = research). */
+export type NoteKind = 'character' | 'location' | 'general';
+export const NOTE_KINDS: readonly { id: NoteKind | 'research'; label: string; plural: string }[] = [
+  { id: 'character', label: 'Postava', plural: 'Postavy' },
+  { id: 'location', label: 'Místo', plural: 'Místa' },
+  { id: 'research', label: 'Rešerše', plural: 'Rešerše' },
+  { id: 'general', label: 'Obecná', plural: 'Obecné' },
+];
+export const isNoteKind = (v: unknown): v is NoteKind => v === 'character' || v === 'location' || v === 'general';
 /** A person's name as CSL-JSON has it: family + given, or one literal name (an institution). */
 export interface RefName {
   family?: string;
@@ -986,6 +1001,9 @@ export function cleanResearchNote(v: unknown): ResearchNote | null {
   if (quote) out.quote = quote;
   const page = shortOpt(v.page, LOCATOR_MAX);
   if (page) out.page = page;
+  if (isNoteKind(v.kind)) out.kind = v.kind;
+  if (v.tpl === true) out.tpl = true;
+  else if (v.readme === true) out.readme = true;
   return out;
 }
 
