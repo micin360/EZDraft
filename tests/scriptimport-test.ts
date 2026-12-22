@@ -2,6 +2,7 @@
 // Word documents through our ZIP reader (zip bomb, encrypted, damaged), Markdown, limits, the preview's
 // counts and the project an import becomes.
 import { deflateRawSync } from 'node:zlib';
+import { cpuMs } from './cputime';
 import { flatToFountain, readDocx } from '../src/docx';
 import { layoutToScript, looksLaidOut, splitSceneNumber, textLines, type LayoutLine } from '../src/layoutimport';
 import { pdfLines, type PdfItem, type PdfPage } from '../src/pdfimport';
@@ -335,9 +336,9 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
   // Many lines: nothing quadratic (a 3000-line script in well under a second).
   const big: LayoutLine[] = [];
   for (let i = 0; i < 3000; i++) big.push({ text: ['Akce.', 'PETR', 'Ahoj.'][i % 3], indent: [15, 37, 25][i % 3], blank: i % 3 !== 2 });
-  const t = Date.now();
+  const t = cpuMs();
   const r = layoutToScript(big);
-  eq('layout: 3000 lines fast (nothing quadratic)', [r.blocks.length, Date.now() - t < 3000], [3000, true]);
+  eq('layout: 3000 lines fast (nothing quadratic)', [r.blocks.length, cpuMs() - t < 3000], [3000, true]);
 }
 
 

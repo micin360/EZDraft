@@ -1,5 +1,6 @@
 // Cards and the script (Beat Board stage 3, D-110 / D-112): logic, validation, sync, history, merge.
 import * as Y from 'yjs';
+import { cpuMs } from './cputime';
 import {
   addMoreScene,
   beatsOfScene,
@@ -167,9 +168,9 @@ const project = (): Project => {
   eq('validation: at most 50 scenes, the first ones', cleanSceneList(Array.from({ length: 80 }, (_, i) => `s${i}`)), Array.from({ length: 50 }, (_, i) => `s${i}`));
   eq('validation: repeats do not count towards the limit', cleanSceneList(['a', 'a', ...Array.from({ length: 60 }, (_, i) => `s${i}`)]).length, 50);
   const huge = Array.from({ length: 200_000 }, (_, i) => `s${i}`);
-  const t0 = Date.now();
+  const t0 = cpuMs();
   cleanSceneList(huge);
-  eq('validation: a huge list from a collaborator is cut quickly', Date.now() - t0 < 50, true);
+  eq('validation: a huge list from a collaborator is cut quickly', cpuMs() - t0 < 50, true);
   const none = clone(p) as unknown as { beatBoard: { canvas: Record<string, unknown> } };
   delete none.beatBoard.canvas.scenes;
   eq('validation: a file without the section -> it stays unknown', normalizeProject(JSON.parse(JSON.stringify(none))).beatBoard.canvas.scenes, undefined);
