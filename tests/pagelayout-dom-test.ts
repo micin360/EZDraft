@@ -17,7 +17,7 @@ const { newProject, pageGeometry } = await import('../src/types');
 const { applyLayoutStep, geometryStep, hasFitted, targetStep, keepStandardStep, setGeometryVars } = await import('../src/pagelayout');
 const { PageTargetView } = await import('../src/pagetargetview');
 const { NoticeHost } = await import('../src/noticehost');
-const { paginate } = await import('../src/paginate');
+const { paginate, STANDARD_RULES } = await import('../src/paginate');
 type Block = import('../src/types').Block;
 type LayoutStep = import('../src/pagelayout').LayoutStep;
 
@@ -222,6 +222,38 @@ function script(n: number): Block[] {
   btn('reset').click();
   await settle();
   eq('reset declined: still fitted, nothing said', [hasFitted(q), said.at(-1)!.startsWith('Rozvržení přizpůsobeno')], [true, true]);
+  d.close();
+}
+
+// ---- #345: Nastavení › Stránky – a change asked first and declined puts the radio back; accepted keeps it
+{
+  const { registerProjectSettings, openSettings } = await import('../src/settingsview');
+  let width: 60 | 61 = 60;
+  let answer = false;
+  registerProjectSettings({
+    orphanMode: () => 'keep',
+    setOrphanMode: () => {},
+    keepStandard: () => false,
+    setKeepStandard: () => undefined,
+    pageRules: () => ({ ...STANDARD_RULES, width }),
+    setPageWidth: async (w) => {
+      if (answer) width = w;
+      return answer;
+    },
+    setBreakAnywhere: () => undefined,
+    setSplitDual: () => undefined,
+    readOnly: () => false,
+  });
+  openSettings('pages');
+  const d = document.querySelector<HTMLDialogElement>('.settings-dialog')!;
+  const radio = (v: string) => d.querySelector<HTMLInputElement>(`input[name="pageWidth"][value="${v}"]`)!;
+  radio('61').click();
+  await settle();
+  eq('Nastavení declined: the width radio back to the project’s', [width, radio('60').checked, radio('61').checked], [60, true, false]);
+  answer = true;
+  radio('61').click();
+  await settle();
+  eq('Nastavení accepted: the width changed, its radio checked', [width, radio('61').checked], [61, true]);
   d.close();
 }
 
