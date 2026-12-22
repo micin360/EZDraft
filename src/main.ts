@@ -13,6 +13,7 @@ import { FocusView } from './focusview';
 import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
 import { forgetVoicesAt, TableReadView, TABLE_READ_KEY } from './tablereadview';
 import { attachPinch } from './contentzoom';
+import { FindBar } from './findbar';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
 import { dualView, type DualView } from './dualview';
@@ -201,6 +202,23 @@ const editor = new ScriptEditor($('#script'), {
     breakdown.refresh();
     altsView.caret();
   },
+});
+
+// Najít a nahradit ve scénáři (#340, D-166): Ctrl/⌘+F, Ctrl+H (⌘+⌥+F), F3 where the script is on screen.
+const findBar = new FindBar({
+  editor,
+  mount: $('#editor-view'),
+  available: () => {
+    const c = keyContext(document, null);
+    return scriptOnScreen(layoutOf(state.view, state.split)) && !c.hubOpen && !c.modalOpen;
+  },
+  shown: () => scriptOnScreen(layoutOf(state.view, state.split)),
+  // Nahradit vše in passes (one place per element each): the revision marks see each place, not the stretch.
+  replaced: () => {
+    if (revisions.track(editor.getBlocks(), !state.noRevision)) setDirty(true);
+  },
+  canEdit: () => !isReadOnly(),
+  mac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
 });
 
 const sidebar = new Sidebar($('#sidebar'), {
@@ -1746,6 +1764,7 @@ function applyReadOnly() {
     researchView.refresh();
     breakdown.refresh(true);
     stripboard.refresh();
+    findBar.refresh(); // the replace row follows (#340)
   }
   renderLockBanner();
   updateTitle();
@@ -2419,6 +2438,7 @@ function refresh() {
   $('#st-scenes').textContent = String(state.scenes.length);
   $('#st-time').textContent = formatRuntime(state.minutes);
   scriptNotes.refresh();
+  findBar.refresh();
   scriptCheck.refresh();
   spell.refresh();
   beatBoard.setContext({ scenes: state.scenes, blocks, pageSize: state.project.pageSize });
@@ -3818,6 +3838,8 @@ function showView(v: View) {
   if (v !== 'editor' && !split && stashView.isOpen) stashView.open(false);
   editor.hidePopup();
   if (v !== 'editor' && !split && scriptNotes.isOpen) scriptNotes.open(false);
+  // The find bar's matches follow the script shown again (#340); hidden with it otherwise.
+  findBar.refresh();
   if (v === 'board') {
     refresh();
     board.render(state.scenes, state.project.plotLines);

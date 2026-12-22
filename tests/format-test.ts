@@ -173,7 +173,8 @@ function docShape(): Shape {
   const shape: Shape = { ...projectShape(), ...docShape() };
   const fixture = join(process.cwd(), 'tests', 'fixtures', 'format-shape.json');
   const saved = existsSync(fixture) ? (JSON.parse(readFileSync(fixture, 'utf8')) as { level: number; shape: Shape }) : null;
-  // The merge gate, with a new number: FORMAT_SHAPE_WRITE=1 node tests/run.mjs format – never at the same number.
+  // A new number (assigned by the coordinator, D-188): the session's PR raises FORMAT_LEVEL and writes the shape
+  // on GitHub (gh workflow run gate.yml --ref <branch> -f shape=true = FORMAT_SHAPE_WRITE=1) – never at the same number.
   if (process.env.FORMAT_SHAPE_WRITE === '1') {
     if (saved && saved.level >= FORMAT_LEVEL) {
       console.log(`FAIL the shape is written only with a new format number (recorded ${saved.level}, FORMAT_LEVEL ${FORMAT_LEVEL}): raise FORMAT_LEVEL in src/format.ts first`);
@@ -193,9 +194,9 @@ function docShape(): Shape {
       const del = [...was].filter((x) => !now.has(x));
       return `${k}${add.length ? ` +${add.join(',')}` : ''}${del.length ? ` -${del.join(',')}` : ''}${!shape[k] ? ' (gone)' : !saved?.shape[k] ? ' (new)' : ''}`;
     });
-    // A failure here = the format changed: the PR says „Formát: ano“; the merge gate raises FORMAT_LEVEL in
-    // src/format.ts by one and records the shape (FORMAT_SHAPE_WRITE=1 node tests/run.mjs format) – D-185.
-    eq('the saved project and the shared document have the shape recorded for this number (else: „Formát: ano“ – the gate raises FORMAT_LEVEL and records the shape, D-185)', detail, []);
+    // A failure here = the format changed: the PR says „Formát: ano“; once the coordinator assigns the number, the
+    // PR raises FORMAT_LEVEL in src/format.ts to it and records the shape (-f shape=true) – D-185, D-188.
+    eq('the saved project and the shared document have the shape recorded for this number (else: „Formát: ano“ – with the number from the coordinator the PR raises FORMAT_LEVEL and records the shape via -f shape=true, D-188)', detail, []);
   }
 }
 

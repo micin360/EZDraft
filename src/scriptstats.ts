@@ -5,7 +5,8 @@
  */
 import type { Block, ElementType, PageGeometry, PageSize } from './types';
 import { characterName, countWords, parseHeading, type SceneInfo } from './scenes';
-import { blockLines, linesPerPage, SPACE_BEFORE, type PageRules, type Pagination } from './paginate';
+import { blockLines, linesPerPage, SPACE_BEFORE, textLines, type PageRules, type Pagination } from './paginate';
+import { dualSides, dualWidth } from './dual';
 import { sceneEighths } from './schedule';
 import { stripInvisible } from './shorttext';
 import { toCsv } from './csv';
@@ -111,6 +112,9 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
   let words = 0;
   let cues = 0;
   let speaker: { row: CharacterRow; lines: number; scenes: Set<number> } | null = null;
+  // A speech in a dual dialogue (#350, D-170) takes the lines of its column.
+  const sides = dualSides(blocks);
+  const linesOf = (b: Block, i: number) => (sides[i] ? textLines(b.text, dualWidth(b.type)) : blockLines(b));
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     // A working note (#341, D-165) is not part of the script: no words, and a speech goes on past it.
@@ -137,7 +141,7 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
         cues++;
         e.scenes.add(sceneOf[i]);
         e.row.last = label(sceneOf[i]);
-        e.lines += (i ? SPACE_BEFORE.character : 0) + blockLines(b);
+        e.lines += (i ? SPACE_BEFORE.character : 0) + linesOf(b, i);
         speaker = e;
         break;
       }
@@ -145,7 +149,7 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
       case 'parenthetical':
         if (speaker) {
           if (b.type === 'dialogue') speaker.row.words += w;
-          speaker.lines += blockLines(b);
+          speaker.lines += linesOf(b, i);
         }
         break;
       default:
