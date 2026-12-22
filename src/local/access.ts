@@ -120,8 +120,10 @@ export const CANCEL_WIDE_LABEL = 'Zrušit';
 export const NO_FOLDER_PICKER_MSG = 'Na tomto zařízení zatím nejde vybrat složku. Projekt můžete uložit na Google Disk (Uložit jako → Google Disk).';
 
 /** The warning before a wide folder is granted (#123, D-126). */
-export function wideWarning(path: string, kind: WideKind): string {
-  return `Vybraná složka „${nameOf(path)}“ je ${WIDE_WHAT[kind]}. Přístup k ní by aplikaci do zavření zpřístupnil všechny soubory v ní, včetně nastavení a dat jiných programů. Vyberte raději jen složku, ve které je projekt.\n\n${shownPath(path)}`;
+export function wideWarning(path: string, kind: WideKind, lasting = false): string {
+  // A project library (D-164) is granted at every start until removed – said so, never "until closed".
+  const how = lasting ? 'natrvalo (při každém spuštění, dokud ji v Nastavení neodeberete)' : 'do zavření';
+  return `Vybraná složka „${nameOf(path)}“ je ${WIDE_WHAT[kind]}. Přístup k ní by aplikaci ${how} zpřístupnil všechny soubory v ní, včetně nastavení a dat jiných programů. Vyberte raději jen složku, ve které je projekt.\n\n${shownPath(path)}`;
 }
 
 /** The warning's answer: only the "allow anyway" button allows; anything else (closed, Esc, unknown) never does. */
@@ -165,7 +167,7 @@ function wideOf(picked: PickedFolder, refs: WideRefs): WideKind | null {
  * A folder picked and granted (#123, D-126): a wide one only after the warning and the user's explicit
  * "allow anyway"; "pick a narrower one" opens the dialog again inside it. null = cancelled (nothing granted).
  */
-export async function pickFolderChecked(io: FolderPickIO, o: { defaultPath?: string; title: string }): Promise<string | null> {
+export async function pickFolderChecked(io: FolderPickIO, o: { defaultPath?: string; title: string; lasting?: boolean }): Promise<string | null> {
   let defaultPath = o.defaultPath;
   let refs: WideRefs | null = null;
   for (;;) {
@@ -178,7 +180,7 @@ export async function pickFolderChecked(io: FolderPickIO, o: { defaultPath?: str
     refs ??= await io.refs();
     const kind = wideOf(picked, refs);
     if (kind) {
-      const answer = await io.warn(wideWarning(picked.path, kind));
+      const answer = await io.warn(wideWarning(picked.path, kind, o.lasting));
       if (answer === 'narrower') {
         defaultPath = picked.path;
         continue;
