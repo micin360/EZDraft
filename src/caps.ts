@@ -28,11 +28,18 @@
  * 13 = shot, general text and act break elements of the script (D-153) – a project with one is written at
  * level 13 (an older app drops such an element with its text when it reads the project, so it opens it
  * read-only – as shots).
+ *
+ * From D-185 (before the release) there are no more levels by feature: `APP_LEVEL` is the format number
+ * `FORMAT_LEVEL` (src/format.ts), raised only by the merge gate, and every project this app saves – a file,
+ * Drive, a copy, a backup, a merge of files, the shared document – is written at it (`contentLevel`), so an
+ * app with a lower number opens it read-only. The levels and the notice D-114 above keep working for the parts
+ * they name; new parts get neither a level nor a place in CANVAS_PARTS.
  */
-import { ELEMENTS_LEVEL, hasNewElements, NEW_ELEMENTS, normalizeProject, type ElementType, hasResearch, hasSequences, hasShots, hasTags, LINES_LEVEL, normalizeRev, RESEARCH_LEVEL, SEQ_LEVEL, SHOTS_LEVEL, TAGS_LEVEL, type Project } from './types';
+import { FORMAT_LEVEL } from './format';
+import { ELEMENTS_LEVEL, NEW_ELEMENTS, normalizeProject, type ElementType, LINES_LEVEL, normalizeRev, type Project } from './types';
 
-/** The level of this app. */
-export const APP_LEVEL = 13;
+/** The level of this app: the format number (D-185). */
+export const APP_LEVEL = FORMAT_LEVEL;
 /** The level that knows the target page count and fitted layout (D-148). */
 export const LAYOUT_LEVEL = 10;
 /** The level that knows the width preset and the sentence rule of the pages (#298). */
@@ -78,7 +85,8 @@ export function copyRev(p: Project): Project['rev'] {
 export function withContentLevelJson(json: string): string {
   try {
     const raw = JSON.parse(json) as Record<string, unknown> | null;
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return json;
+    // Only a project (it has a script): anything else is never given a stamp.
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.blocks)) return json;
     const p = normalizeProject(JSON.parse(json));
     const rev = copyRev(p);
     if (!rev || rev === p.rev) return json;
@@ -103,28 +111,21 @@ export class NewerVersion extends Error {
 }
 
 /**
- * The save stamp: the next version, now, written by this app's level. The write level is at least that of
- * one list of lines (D-132) – a saved project is one list, older apps open it read-only; a higher one up to
- * this app's level is kept (D-099).
+ * The save stamp: the next version, now, written by this app's level. The write level is the format number
+ * (D-185; before it at least one list of lines, D-132, and the level of the content): older apps open it
+ * read-only.
  */
 export function nextRev(p: Stamped, now = Date.now()): NonNullable<Project['rev']> {
-  const rw = writeLevelOf(p);
-  const kept = rw > LINES_LEVEL && rw <= APP_LEVEL ? rw : LINES_LEVEL;
-  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL, rw: Math.max(kept, contentLevel(p)) };
+  // D-185: always the format number (a higher one is never saved here – tooNew).
+  return { updatedAt: now, version: (p?.rev?.version ?? 0) + 1, lv: APP_LEVEL, rw: APP_LEVEL };
 }
 
 /**
- * The write level the project's content needs: ELEMENTS_LEVEL with a new element type (D-153), RESEARCH_LEVEL with research (D-149), SHOTS_LEVEL with a shot (D-144), TAGS_LEVEL with a tagged card (D-143), SEQ_LEVEL with a
- * sequence (D-142), else 0 (nothing beyond the stamp). Only ever raises a level – removing the last
- * sequence or tag keeps what was written.
+ * The write level a project this app writes needs: the format number for any project (D-185 – before it
+ * ELEMENTS_LEVEL, RESEARCH_LEVEL, SHOTS_LEVEL, TAGS_LEVEL or SEQ_LEVEL by content). None = 0.
  */
 export function contentLevel(p: Stamped | Partial<Project>): number {
-  if (p && hasNewElements(p as Partial<Project>)) return ELEMENTS_LEVEL;
-  if (p && hasResearch(p as Partial<Project>)) return RESEARCH_LEVEL;
-  if (p && hasShots(p as Partial<Project>)) return SHOTS_LEVEL;
-  const b = (p as Partial<Project> | null | undefined)?.beatBoard;
-  if (!b?.canvas) return 0;
-  return hasTags(b) ? TAGS_LEVEL : hasSequences(b) ? SEQ_LEVEL : 0;
+  return p ? APP_LEVEL : 0;
 }
 
 /** The save stamp of a project's JSON (as `normalizeProject` reads it), without reading the rest; none = null. */
@@ -154,7 +155,10 @@ export function savedSince(base: Stamped, other: Stamped): boolean {
   return other.rev.version > base.rev.version || other.rev.updatedAt > base.rev.updatedAt;
 }
 
-/** The canvas parts an older app drops when it saves (it doesn't know them) – in the order they are named. */
+/**
+ * The canvas parts an older app drops when it saves (it doesn't know them) – in the order they are named.
+ * Closed (D-185): new parts are not added – a project of a newer format is read-only for older apps instead.
+ */
 export const CANVAS_PARTS = ['pos', 'type', 'links', 'scenes', 'chrono', 'seq', 'tags', 'shots', 'colors', 'layout', 'research', 'rules', 'elements'] as const;
 export type CanvasPart = (typeof CANVAS_PARTS)[number];
 
