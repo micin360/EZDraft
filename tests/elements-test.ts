@@ -45,24 +45,22 @@ eq('shortcuts named by place', NEW_ELEMENTS.map(typeShortcut), ['Ctrl/⌘+7', 'C
 {
   const plain = { ...newProject(), rev: { updatedAt: 1, version: 1, rw: 5 } };
   const withShot = { ...plain, blocks: bl([['scene', 'INT. BYT - DEN'], ['shot', 'DETAIL']]) };
-  eq('level 13 of this app', [APP_LEVEL >= ELEMENTS_LEVEL, ELEMENTS_LEVEL], [true, 13]);
+  eq('level 13 of this app (the format number from then on, D-185)', [APP_LEVEL >= ELEMENTS_LEVEL, ELEMENTS_LEVEL], [true, 13]);
   eq('hasNewElements: only with a new type', NEW_ELEMENTS.map((t) => hasNewElements({ blocks: bl([[t, 'x']]) })).concat(hasNewElements(plain)), [true, true, true, false]);
-  eq('contentLevel: 13 with a new element, else what the rest needs', [contentLevel(withShot), contentLevel(plain)], [13, 0]);
-  eq('nextRev: a project with a new element is written at rw 13 (older apps: read-only)', nextRev(withShot, 5).rw, 13);
-  eq('nextRev: none of them – unchanged level', nextRev(plain, 5).rw, 5);
-  eq('nextRev: rw 13 kept after the last new element goes', nextRev({ ...plain, rev: { updatedAt: 1, version: 1, rw: 13 } }, 5).rw, 13);
-  eq('copyRev: a copy too', copyRev(withShot as never)?.rw, 13);
-  eq('an empty act break counts too (its type is lost by older apps)', contentLevel({ blocks: bl([['act', '']]) }), 13);
+  // D-185: the format number for every project – with a new element or without.
+  eq('contentLevel: the format number with a new element and without', [contentLevel(withShot), contentLevel(plain), contentLevel({ blocks: bl([['act', '']]) })], [APP_LEVEL, APP_LEVEL, APP_LEVEL]);
+  eq('nextRev: a project with a new element is written at the format number (older apps: read-only)', [nextRev(withShot, 5).rw, nextRev(plain, 5).rw], [APP_LEVEL, APP_LEVEL]);
+  eq('copyRev: a copy too', copyRev(withShot as never)?.rw, APP_LEVEL);
 }
 
 // ---- a JSON downloaded as it is (backup, unsent, discarded, device copy): the stamp raised (G4)
 {
   const j = JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: 'DETAIL' }], rev: { updatedAt: 3, version: 4, lv: 13, rw: 5 }, extra: 1 });
   const out = JSON.parse(withContentLevelJson(j)) as { rev: unknown; blocks: unknown; extra: unknown };
-  eq('withContentLevelJson: rw raised, the rest kept', [out.rev, out.blocks, out.extra], [{ updatedAt: 3, version: 4, lv: 13, rw: 13 }, [{ id: 'a', type: 'shot', text: 'DETAIL' }], 1]);
-  const plain = JSON.stringify({ blocks: [{ id: 'a', type: 'action', text: 'x' }], rev: { updatedAt: 3, version: 4, rw: 5 } });
-  eq('withContentLevelJson: nothing to raise – the same text', withContentLevelJson(plain), plain);
-  eq('withContentLevelJson: no stamp – one added', (JSON.parse(withContentLevelJson(JSON.stringify({ blocks: [{ id: 'a', type: 'act', text: '' }] }))) as { rev: { rw: number } }).rev.rw, 13);
+  eq('withContentLevelJson: rw raised, the rest kept', [out.rev, out.blocks, out.extra], [{ updatedAt: 3, version: 4, lv: 13, rw: APP_LEVEL }, [{ id: 'a', type: 'shot', text: 'DETAIL' }], 1]);
+  const atFormat = JSON.stringify({ blocks: [{ id: 'a', type: 'action', text: 'x' }], rev: { updatedAt: 3, version: 4, rw: APP_LEVEL } });
+  eq('withContentLevelJson: nothing to raise – the same text', withContentLevelJson(atFormat), atFormat);
+  eq('withContentLevelJson: no stamp – one added', (JSON.parse(withContentLevelJson(JSON.stringify({ blocks: [{ id: 'a', type: 'act', text: '' }] }))) as { rev: { rw: number } }).rev.rw, APP_LEVEL);
   eq('withContentLevelJson: not a project / an image – unchanged', ['{', 'data:image/png;base64,AAAA', '[]', JSON.stringify({ a: 1 })].map((x) => withContentLevelJson(x) === x), [true, true, true, true]);
   eq('withContentLevelJson: a newer app\'s level never lowered', (JSON.parse(withContentLevelJson(JSON.stringify({ blocks: [{ id: 'a', type: 'shot', text: '' }], rev: { updatedAt: 1, version: 1, rw: 40 } }))) as { rev: { rw: number } }).rev.rw, 40);
 }
@@ -72,7 +70,8 @@ eq('shortcuts named by place', NEW_ELEMENTS.map(typeShortcut), ['Ctrl/⌘+7', 'C
   const p = { ...newProject(), blocks: bl([['scene', 'INT. BYT - DEN'], ['action', 'detail']]) };
   const a = new SyncEngine('inline');
   a.seed(p);
-  eq('a shared plain project: level 5 (one list of lines)', docWriteLevel(a.doc), 5);
+  eq('a shared project seeded here: the format number (D-185)', docWriteLevel(a.doc), APP_LEVEL);
+  a.doc.getMap('f').set('rw', JSON.stringify(5)); // as an older app's document
   const b = new Y.Doc();
   Y.applyUpdate(b, Y.encodeStateAsUpdate(a.doc));
   const updates: Uint8Array[] = [];
@@ -83,15 +82,16 @@ eq('shortcuts named by place', NEW_ELEMENTS.map(typeShortcut), ['Ctrl/⌘+7', 'C
   eq('Ctrl+7 in the session: one update', updates.length, 1);
   Y.applyUpdate(b, updates[0]);
   const types = b.getArray<Y.Map<unknown>>('blocks').toArray().map((m) => m.get('type'));
-  eq('… with the type and level 13 together (an older client is read-only before it sees the type)', [types[1], docWriteLevel(b)], ['shot', 13]);
+  eq('… with the type and the format number together (an older client is read-only before it sees the type)', [types[1], docWriteLevel(b)], ['shot', APP_LEVEL]);
   updates.length = 0;
   blocks[1].type = 'action';
   a.pushBlocks(blocks);
-  eq('back to action: the level stays (never lowered)', docWriteLevel(a.doc), 13);
+  eq('back to action: the level stays (never lowered)', docWriteLevel(a.doc), APP_LEVEL);
   const c = new SyncEngine('inline');
   c.seed(p);
+  c.doc.getMap('f').set('rw', JSON.stringify(5));
   c.pushBlocks(c.read(p).blocks.map((x) => ({ ...x, text: x.text + '!' })));
-  eq('an edit without a new type: the level unchanged', docWriteLevel(c.doc), 5);
+  eq('an edit without a new type: the format number too (D-185)', docWriteLevel(c.doc), APP_LEVEL);
 }
 
 // ---- the D-114 notice: an app without levels dropped the elements
