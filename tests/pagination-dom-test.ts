@@ -71,6 +71,18 @@ eq('the same pages: the same mark (not redrawn)', marks('d')[0] === m, true);
 root.dispatchEvent(new Event('input'));
 eq('input keeps the marks', [marks('a').length, marks('d').length], [1, 1]);
 
+// ---- a mark at the start of an empty element; a long cue takes more lines
+{
+  const e2 = new ScriptEditor(document.body.appendChild(Object.assign(document.createElement('div'), { contentEditable: 'true' })), { change: () => {}, caret: () => {} });
+  e2.load([B('c1', 'character', 'PETR'), B('d1', 'dialogue', 'Ahoj.'), B('p1', 'parenthetical', '')]);
+  const cue = 'PETR A JEHO VELMI DLOUHÉ JMÉNO S PŘÍDOMKEM (CONT\'D)';
+  e2.applyPagination({ pageCount: 2, linesPerPage: 54, breaks: new Map(), splits: new Map([[2, [{ offset: 0, page: 2, pad: 0, more: true, contd: cue }]]]), blockPage: [1, 1, 2], lastUsed: 2, minutes: 2 });
+  const mk = e2.root.querySelector<HTMLElement>('.el[data-id="p1"] > .pg-split');
+  eq('an empty element gets its mark too', !!mk, true);
+  eq('a long cue: two lines', mk?.style.getPropertyValue('--c'), 'calc(var(--line) * 2)');
+  e2.root.remove();
+}
+
 // ---- the caret stays where it was when the marks move
 {
   const e = el('a');
@@ -106,9 +118,28 @@ eq('input keeps the marks', [marks('a').length, marks('d').length], [1, 1]);
   sel.collapse(mk.previousSibling!, (mk.previousSibling!.nodeValue ?? '').length);
   root.dispatchEvent(ev2);
   const now2 = ed.getBlocks().find((b) => b.id === 'a')!.text;
-  eq('Delete right before a mark deletes the character after it', [ev2.defaultPrevented, now2.length, marks('a').length], [true, before.length - 2, 1]);
+  // Backspace took the space before the mark (offset − 1); Delete takes the first character after it.
+  const exp2 = before.slice(0, sa.offset - 1) + before.slice(sa.offset + 1);
+  eq('Delete right before a mark deletes the character after it', [ev2.defaultPrevented, now2, marks('a').length], [true, exp2, 1]);
   ed.undo();
   eq('Zpět brings the text back', ed.getBlocks().find((b) => b.id === 'a')!.text, before);
+
+  // Copy / cut of a selection across the mark: the element's own text, no line break for the mark.
+  ed.applyPagination(pag);
+  const r = ed.rangeFor('a', sa.offset - 10, sa.offset + 10)!;
+  sel.removeAllRanges();
+  sel.addRange(r);
+  const dt = new DataTransfer();
+  const cp = new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true });
+  root.dispatchEvent(cp);
+  eq('copy across a mark: the text itself', [cp.defaultPrevented, dt.getData('text/plain')], [true, before.slice(sa.offset - 10, sa.offset + 10)]);
+  sel.removeAllRanges();
+  sel.addRange(ed.rangeFor('a', sa.offset - 10, sa.offset + 10)!);
+  const dt2 = new DataTransfer();
+  root.dispatchEvent(new ClipboardEvent('cut', { clipboardData: dt2, bubbles: true, cancelable: true }));
+  eq('cut across a mark: the text, and it is gone from the script', [dt2.getData('text/plain'), ed.getBlocks().find((b) => b.id === 'a')!.text], [before.slice(sa.offset - 10, sa.offset + 10), before.slice(0, sa.offset - 10) + before.slice(sa.offset + 10)]);
+  ed.undo();
+  eq('… Zpět brings it back', ed.getBlocks().find((b) => b.id === 'a')!.text, before);
   void e;
 }
 

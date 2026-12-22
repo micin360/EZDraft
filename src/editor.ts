@@ -11,7 +11,7 @@ import { shortcutLetter } from './keys';
 import { Block, ElementType, ELEMENT_ORDER, emptyMeta, uid } from './types';
 import { SuggestPopup, suggestions } from './autocomplete';
 import { parseFountain, toFountain } from './fountain';
-import { MORE_TEXT, type PageSplit, type Pagination } from './paginate';
+import { lineWidth, MORE_TEXT, textLines, type PageSplit, type Pagination } from './paginate';
 import { rebaseStep, sameBlocks } from './undorebase';
 import { tint } from './scriptcolors';
 
@@ -130,7 +130,12 @@ export class ScriptEditor {
     root.addEventListener('drop', (e) => e.preventDefault());
     root.addEventListener('blur', () => this.popup.hide());
     root.addEventListener('compositionstart', () => (this.composing = true));
-    root.addEventListener('compositionend', () => (this.composing = false));
+    root.addEventListener('compositionend', () => {
+      this.composing = false;
+      // The marks of page breaks waited for the input method: the next refresh draws them.
+      this.changed();
+    });
+    root.addEventListener('blur', () => (this.composing = false));
     document.addEventListener('selectionchange', () => this.onSelectionChange());
   }
 
@@ -624,7 +629,8 @@ export class ScriptEditor {
     el.normalize();
     const len = textOf(el).length;
     for (const { s, key } of want) {
-      if (s.offset < 0 || s.offset >= len) continue;
+      // Offset 0 also in an empty element (a speech going on in a new, still empty parenthetical / dialogue).
+      if (s.offset < 0 || (s.offset > 0 && s.offset >= len)) continue;
       this.insertAt(el, s.offset, this.splitMark(s, key));
     }
     if (saved && sel) {
@@ -670,6 +676,8 @@ export class ScriptEditor {
     part('pg-no', `${s.page}.`);
     if (s.contd) {
       m.classList.add('contd');
+      // A long cue takes more lines – as the pagination counts them.
+      m.style.setProperty('--c', `calc(var(--line) * ${textLines(s.contd, lineWidth('character'))})`);
       part('pg-cue', s.contd);
     }
     return m;
@@ -1267,6 +1275,10 @@ export class ScriptEditor {
   /** Multi-element copy/cut puts Fountain text on the clipboard, so pasting keeps element types. */
   private onCopy(e: ClipboardEvent, cut: boolean) {
     const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && e.clipboardData && !this.selectionSpansBlocks(sel) && this.copyAcrossSplit(sel, e.clipboardData, cut)) {
+      e.preventDefault();
+      return;
+    }
     if (!sel || sel.isCollapsed || !this.selectionSpansBlocks(sel) || !e.clipboardData) return;
     const r = sel.getRangeAt(0);
     const a = this.pointFor(r.startContainer, r.startOffset);
@@ -1289,6 +1301,27 @@ export class ScriptEditor {
       this.deleteSelection();
       this.afterEdit();
     }
+  }
+
+  /**
+   * A selection inside one element across the mark of a page break (#298): the browser would put a line
+   * break for the mark into the copied text – the element's own text is copied (and cut) instead.
+   */
+  private copyAcrossSplit(sel: Selection, data: DataTransfer, cut: boolean): boolean {
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    if (!a || !b || a.el !== b.el || !Array.from(a.el.children).some((m) => isSplitMark(m) && r.intersectsNode(m))) return false;
+    const t = textOf(a.el);
+    const [s, x] = a.offset <= b.offset ? [a.offset, b.offset] : [b.offset, a.offset];
+    data.setData('text/plain', t.slice(s, x));
+    if (cut) {
+      this.record();
+      this.setText(a.el, t.slice(0, s) + t.slice(x));
+      this.setCaret(a.el, s);
+      this.afterEdit();
+    }
+    return true;
   }
 
   private onSelectionChange() {

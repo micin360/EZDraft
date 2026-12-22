@@ -199,7 +199,8 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
       let start = 0;
       let p = pag.blockPage[i];
       for (const s of pag.splits.get(i) ?? []) {
-        if (s.offset > start) piece(p, b.text.slice(start, s.offset).trimEnd());
+        // As the editor shows it: trailing spaces hang, a blank line before the break stays on this page.
+        if (s.offset > start) piece(p, b.text.slice(start, s.offset));
         if (s.more) mark(s.page - 1, MORE_TEXT, 'pmore');
         if (s.contd) mark(s.page, s.contd, 'pcontd');
         start = s.offset;

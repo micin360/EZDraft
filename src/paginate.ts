@@ -35,7 +35,7 @@ const CPI = 10;
 export const MORE_TEXT = '(MORE)';
 export const CONTD_TEXT = "(CONT'D)";
 /** A cue that already says it continues (any common spelling) gets no second „(CONT'D)“. */
-const CONTD_RE = /\(\s*cont['’]?d\.?\s*\)/i;
+const CONTD_RE = /\(\s*(?:cont['’]?d\.?|cont\.|continued|pokrač\.?|pokračuje)\s*\)/i;
 
 /**
  * How a project's pages break (#298): the width of a full-width line (action, scene heading, transition)
@@ -141,6 +141,13 @@ export function lineStarts(text: string, width: number): number[] {
 
 /** Ends of a sentence: a terminator, optionally closing quotes / brackets, then a space or a line break. */
 const SENTENCE_END = /[.!?…]["'“”‘’«»)\]]*(?=[ \n])/g;
+/** A sentence begins with a capital, a digit, an opening quote / bracket or a dash. */
+const SENTENCE_START = /[\p{Lu}\d"'„“‘‚«»(\[–—-]/u;
+/**
+ * A full stop after one of these is no end of a sentence: a number („5. května“), a single letter (an
+ * initial) and common abbreviations (Czech and English, lower case).
+ */
+const NOT_AN_END = /(?:^|[\s(„“"'])(?:\d+|\p{L}|např|tzv|atd|apod|resp|tj|tzn|mj|cca|str|č|sv|ul|nám|tel|odst|ing|mgr|doc|prof|dr|mr|mrs|ms|st|jr|sr|vs|etc|viz)\.$/iu;
 
 /**
  * Offsets in `text` where a sentence (or a paragraph after a soft line break) begins, after the first
@@ -154,9 +161,17 @@ export function sentenceStarts(text: string): number[] {
     if (at > 0 && at < text.length && out[out.length - 1] !== at) out.push(at);
   };
   SENTENCE_END.lastIndex = 0;
-  for (let m: RegExpExecArray | null; (m = SENTENCE_END.exec(text)); ) add(m.index + m[0].length);
+  for (let m: RegExpExecArray | null; (m = SENTENCE_END.exec(text)); ) {
+    const end = m.index + m[0].length;
+    let next = end;
+    while (next < text.length && text[next] === ' ') next++;
+    // „Já… nevím“, „"Hello." he said“: the text goes on in lower case – the same sentence.
+    if (next < text.length && text[next] !== '\n' && !SENTENCE_START.test(text[next])) continue;
+    if (text[m.index] === '.' && NOT_AN_END.test(text.slice(Math.max(0, m.index - 12), m.index + 1))) continue;
+    add(end);
+  }
   for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) add(i + 1);
-  return out.sort((a, b) => a - b);
+  return [...new Set(out)].sort((a, b) => a - b);
 }
 
 /** The least lines of a broken paragraph on either page. */
@@ -180,11 +195,15 @@ export function findSplit(text: string, from: number, width: number, room: numbe
   const cands = sentenceStarts(rest);
   for (let c = cands.length - 1; c >= 0; c--) {
     const s = cands[c];
-    // Lines before the break: the wrap of a prefix is that of the whole up to its end (trailing spaces hang).
+    // Lines before the break: the wrap of a prefix is that of the whole up to its end. Trailing spaces hang
+    // and the last line break ends the line – an empty line before it (a blank line between paragraphs)
+    // stays on this page, as the editor and the PDF show it.
     let e = s;
-    while (e > 0 && (rest[e - 1] === ' ' || rest[e - 1] === '\n')) e--;
+    while (e > 0 && rest[e - 1] === ' ') e--;
+    if (e > 0 && rest[e - 1] === '\n') e--;
     let lines = 0;
     while (lines < total && starts[lines] < e) lines++;
+    if (e > 0 && rest[e - 1] === '\n') lines++;
     if (lines > room) continue;
     if (lines < MIN_SPLIT_LINES) return null;
     if (wrap(rest.slice(s), width) >= MIN_SPLIT_LINES) return { at: from + s, lines };
@@ -282,6 +301,8 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[], 
     page++;
     used = 0;
   };
+  /** Block `i` follows a scene heading that tops this page: moving it would leave the heading alone. */
+  const underTopHeading = (i: number) => i > 0 && sceneAt === i - 1 && blockPage[i - 1] === page && sceneUsed === 0;
   /** Lines of block `i` from `from` on. */
   const linesFrom = (i: number, from: number) => (from ? wrap(blocks[i].text.slice(from), lineWidth(blocks[i].type, rules)) : h[i]);
 
@@ -297,7 +318,8 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[], 
       const room = LPP - used;
       let sp = findSplit(blocks[i].text, from, w, room, anywhere);
       // A paragraph that doesn't fit even on a page of its own breaks between lines when no sentence ends fit.
-      if (!sp && !anywhere && (used === 0 || rest > LPP)) sp = findSplit(blocks[i].text, from, w, room, true);
+      // So does one under a heading on top of the page (it can't move on without leaving the heading alone).
+      if (!sp && !anywhere && (used === 0 || rest > LPP || (from === 0 && underTopHeading(i)))) sp = findSplit(blocks[i].text, from, w, room, true);
       if (!sp) break;
       used += sp.lines;
       addSplit(i, { offset: sp.at, page: page + 1, pad: Math.max(0, LPP - used) });
@@ -336,7 +358,9 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[], 
       const room = LPP - used - sb;
       const w = lineWidth(t, rules);
       // One taller than a page breaks between lines here rather than leave the rest of the page empty.
-      const sp = SPLITS.has(t) ? (findSplit(blocks[i].text, 0, w, room, anywhere) ?? (h[i] > LPP ? findSplit(blocks[i].text, 0, w, room, true) : null)) : null;
+      // So does one under a heading on top of the page (moving it would leave the heading alone).
+      const force = h[i] > LPP || underTopHeading(i);
+      const sp = SPLITS.has(t) ? (findSplit(blocks[i].text, 0, w, room, anywhere) ?? (force ? findSplit(blocks[i].text, 0, w, room, true) : null)) : null;
       if (sp) {
         used += sb;
         blockPage[i] = page;
@@ -409,7 +433,8 @@ export function paginateLines(blocks: Block[], LPP: number, heights?: number[], 
     for (;;) {
       const sb = !cont && used > 0 ? SPACE_BEFORE.character : 0;
       if (used + sb + cueLines + restLines() <= LPP) break;
-      const top = used === 0;
+      // On top of the page – or under a heading that is: moving on would leave the heading alone.
+      const top = used === 0 || (!cont && underTopHeading(c));
       const room = LPP - used - sb - cueLines - 1;
       let sp = breakAt(room, j, from, anywhere);
       // On top of a page the speech can't move on: it breaks between lines when no sentence ends fit.

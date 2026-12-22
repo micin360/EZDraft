@@ -2346,7 +2346,7 @@ function loadProject(p: Project) {
     // told, never fixed – the user gives them a line. Counted from the version loaded (before any save).
     if (stray && state.project === p && !writer.showingSample && !store.newer) showNotice(strayLineText(stray), 0, 0, undefined, undefined, true);
     // The pages now break as the industry standard (#298): told once on this device, with a project it shows in.
-    if (state.project === p && !writer.showingSample && paginationNoticeDue(state.pagination)) showNotice(PAGINATION_NOTICE, 0);
+    if (state.project === p && !writer.showingSample && paginationNoticeDue(state.pagination)) showNotice(PAGINATION_NOTICE, 0, 0, undefined, undefined, true);
   }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
@@ -3574,7 +3574,7 @@ const statsDialog = new StatsDialog($<HTMLDialogElement>('#dlg-stats'), {
   data: () => {
     refresh();
     const p = state.project;
-    return { stats: scriptStats(p.blocks, state.scenes, p.pageSize, { pageCount: state.pagination!.pageCount, minutes: state.minutes }, pageGeometry(p)), title: p.meta.title || projectName() };
+    return { stats: scriptStats(p.blocks, state.scenes, p.pageSize, { pageCount: state.pagination!.pageCount, minutes: state.minutes }, pageGeometry(p), pageRules(p)), title: p.meta.title || projectName() };
   },
   save: async (name, text) => {
     try {

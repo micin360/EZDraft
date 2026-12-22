@@ -16,6 +16,7 @@ import {
   textLines,
 } from '../src/paginate';
 import { cleanPageLayout, type Block, type ElementType } from '../src/types';
+import { sceneEighths } from '../src/schedule';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -63,7 +64,10 @@ const fill = (k: number) => Array.from({ length: k }, () => B('action', 'x'));
 
 // ---- sentences
 {
-  eq('sentence starts', sentenceStarts('One. Two! Three? „Four.“ Five… six'), [5, 10, 17, 25, 31]);
+  eq('sentence starts', sentenceStarts('One. Two! Three? „Four.“ Five… six'), [5, 10, 17, 25]);
+  eq('lower case after the terminator: the same sentence', sentenceStarts('Já… nevím. "Hello." he said. Ok'), [11, 29]);
+  eq('no end after a number, an initial or an abbreviation', sentenceStarts('Přišel 5. května. Viděl J. Nováka, např. Petra, Dr. Smith. Konec'), [18, 59]);
+  eq('a sentence may start with a digit, a quote or a dash', sentenceStarts('Jedna. 2 lidé. „Tři.“ – Čtyři.'), [7, 15, 22]);
   eq('a soft line break is a place to break', sentenceStarts('Line one\nline two'), [9]);
   eq('no break before the first character or at the end', sentenceStarts('End.'), []);
   const text = 'Aaaa aaaa aaaa. Bbbb bbbb bbbb. Cccc cccc cccc. Dddd dddd dddd.';
@@ -71,6 +75,9 @@ const fill = (k: number) => Array.from({ length: k }, () => B('action', 'x'));
   eq('split at a sentence: never fewer than 2 lines on the next page', findSplit(text, 0, 15, 3, false), { at: 32, lines: 2 });
   eq('… with more room too', findSplit(text, 0, 15, 10, false), { at: 32, lines: 2 });
   eq('one line of room: no split', findSplit(text, 0, 15, 1, false), null);
+  eq('the only sentence end leaves 1 line on this page: no split', findSplit('Jedna. Word ' + 'word '.repeat(40) + 'end.', 0, 60, 3, false), null);
+  // A blank line between paragraphs before the break stays on this page (the editor and the PDF show it).
+  eq('a blank line before the break counts', findSplit('Jedna.\n\nDvě.\nTři.\nČtyři.', 0, 60, 2, false), { at: 8, lines: 2 });
   const long = 'word '.repeat(60).trim(); // one sentence, 5 lines of 60
   eq('no sentence end: no split at sentences', findSplit(long, 0, 60, 4, false), null);
   eq('anywhere: split between lines', findSplit(long, 0, 60, 4, true)?.lines, 3);
@@ -125,7 +132,8 @@ const fill = (k: number) => Array.from({ length: k }, () => B('action', 'x'));
   eq('nothing left unused but (MORE)', sp?.pad, 0);
   eq('cue and dialogue start on page 1', [q.blockPage[23], q.blockPage[24]], [1, 1]);
   eq('the words', [MORE_TEXT, CONTD_TEXT], ['(MORE)', "(CONT'D)"]);
-  eq('a cue that says it continues gets no second (CONT\'D)', [contdCue("JANA (CONT'D)"), contdCue('jana  (cont’d)'), contdCue(' Jana ')], ["JANA (CONT'D)", 'jana (cont’d)', "Jana (CONT'D)"]);
+  eq('a cue that says it continues gets no second (CONT\'D)', [contdCue("JANA (CONT'D)"), contdCue('jana  (cont’d)'), contdCue(' Jana '), contdCue('PETR (CONT.)'), contdCue('PETR (continued)'), contdCue('PETR (POKRAČ.)')], ["JANA (CONT'D)", 'jana (cont’d)', "Jana (CONT'D)", 'PETR (CONT.)', 'PETR (continued)', 'PETR (POKRAČ.)']);
+  eq('… and one with an extension gets it after it', contdCue('PETR (V.O.)'), "PETR (V.O.) (CONT'D)");
 }
 
 // ---- a speech breaks between its blocks, never after a parenthetical or the cue
@@ -159,6 +167,14 @@ const fill = (k: number) => Array.from({ length: k }, () => B('action', 'x'));
   const a = [...fill(25), B('scene', 'INT. BYT - NOC'), B('action', 'word '.repeat(30).trim())]; // a 3-line action that can't break
   const q = paginate(a, 'letter');
   eq('heading moves with an action that can\'t break', [q.breaks.has(25), q.blockPage.slice(25)], [true, [2, 2]]);
+  // A heading on top of a page and a speech taller than the rest of the page without a sentence end: it
+  // breaks between lines rather than leave the heading alone on its page.
+  const tall = [B('scene', 'INT. BYT - NOC'), B('character', 'PETR'), B('dialogue', 'word '.repeat(400) + 'end.')];
+  const tp = paginate(tall, 'letter');
+  eq('a heading on top of a page is never left alone (speech)', [tp.breaks.size, tp.blockPage.slice(0, 3), !!tp.splits.get(2)?.[0].more], [0, [1, 1, 1], true]);
+  const tallA = [...fill(20), B('scene', 'INT. BYT - NOC'), B('action', 'word '.repeat(640) + 'end.')]; // 54 lines: with the heading taller than a page
+  const ta = paginate(tallA, 'letter', undefined, STANDARD_RULES);
+  eq('… nor with an action under it', [ta.breaks.has(20), ta.blockPage[20] === ta.blockPage[21], !!ta.splits.get(21)], [true, true, true]);
 }
 
 // ---- a very long speech over three pages
@@ -185,6 +201,14 @@ const fill = (k: number) => Array.from({ length: k }, () => B('action', 'x'));
   eq('validation keeps the rules', cleanPageLayout({ top: 1, bottom: 1, lpi: 6, width: 61, breakAnywhere: true }), { top: 1, bottom: 1, lpi: 6, width: 61, breakAnywhere: true });
   eq('validation drops a wrong width', cleanPageLayout({ top: 1, bottom: 1, lpi: 6, width: 60 }), undefined);
   eq('standard rules and geometry = no section', cleanPageLayout({ top: 1, bottom: 1, lpi: 6, breakAnywhere: false }), undefined);
+}
+
+// ---- the schedule's eighths count Modern lines at 61 characters
+{
+  n = 0;
+  const acts = [B('scene', 'INT. X - DEN'), ...Array.from({ length: 40 }, () => B('action', 'x'.repeat(61)))];
+  const all = { start: 0, end: acts.length };
+  eq('eighths follow the width preset', sceneEighths(acts, all, 'letter', undefined, { width: 61, anywhere: false }) < sceneEighths(acts, all, 'letter'), true);
 }
 
 // ---- consistency over random scripts: every block placed, pages ascending, (CONT'D) only after (MORE)
@@ -243,13 +267,23 @@ const fill = (k: number) => Array.from({ length: k }, () => B('action', 'x'));
     }
   }
   const p = paginate(blocks, 'letter');
-  const t0 = performance.now();
-  for (let i = 0; i < 20; i++) paginate(blocks, 'letter');
-  const ms = (performance.now() - t0) / 20;
-  console.log(`OK   (speed) ${p.pageCount} pages, ${blocks.length} blocks: ${ms.toFixed(1)} ms per pagination`);
+  const time = (bs: Block[]) => {
+    paginate(bs, 'letter');
+    let best = Infinity;
+    for (let r = 0; r < 5; r++) {
+      const t0 = performance.now();
+      for (let i = 0; i < 4; i++) paginate(bs, 'letter');
+      best = Math.min(best, (performance.now() - t0) / 4);
+    }
+    return best;
+  };
+  const ms = time(blocks);
+  const four = [...blocks, ...blocks, ...blocks, ...blocks];
+  const ms4 = time(four);
+  console.log(`OK   (speed) ${p.pageCount} pages, ${blocks.length} blocks: ${ms.toFixed(1)} ms per pagination; 4× the script ${ms4.toFixed(1)} ms`);
   eq('a 120+ page script paginates', p.pageCount >= 120, true);
-  // Generous bound (a busy test machine): typing refreshes after 200 ms.
-  eq('… well within the refresh', ms < 150, true);
+  // Linear in the script's length (whatever the machine): breaking blocks never makes it grow faster.
+  eq('… in linear time (4× the script: under 8× the time)', ms4 < ms * 8, true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

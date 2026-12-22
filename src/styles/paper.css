@@ -180,7 +180,7 @@ body.scenes-locked .script .el[data-type='scene']::after {
   --m: var(--line);
 }
 .script .pg-split.contd {
-  --c: var(--line);
+  --c: var(--line); /* a longer cue: set on the mark (editor.ts) */
 }
 .script .pg-split > span::before {
   content: attr(data-t);
@@ -192,9 +192,11 @@ body.scenes-locked .script .el[data-type='scene']::after {
   top: 0;
   left: 3.7in;
 }
-.script .pg-cue::before {
+.script .pg-split > .pg-cue::before {
   bottom: 0;
   left: 3.7in;
+  width: 3.8in;
+  white-space: pre-wrap;
   text-transform: uppercase;
 }
 .script .pg-no::before {
