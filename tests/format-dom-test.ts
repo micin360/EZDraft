@@ -174,7 +174,8 @@ const load = async (blocks: Block[], marks?: TextMark[]) => {
   ed.undo();
   // One step back: the last typing (with or without the typing before it in the same element) – the formats with it.
   const back = JSON.stringify([ed.getBlocks()[0].text, fm()]);
-  eq('T5 Zpět takes the typing back, the formats with it', [JSON.stringify(['Petrovič sedí. Ano', { a: [b(0, 8), it(14, 18)] }]), JSON.stringify(['Petrovič sedí.', { a: [b(0, 8)] }])].includes(back), true);
+  const allowed = [JSON.stringify(['Petrovič sedí. Ano', { a: [b(0, 8), it(14, 18)] }]), JSON.stringify(['Petrovič sedí.', { a: [b(0, 8)] }])];
+  eq('T5 Zpět takes the typing back, the formats with it', allowed.includes(back) ? 'ok' : back, 'ok');
 }
 
 // ---- Enter, Backspace, page splits
