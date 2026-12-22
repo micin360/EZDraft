@@ -5,6 +5,7 @@
  */
 import type { PageSize, Project, TitleMeta } from './types';
 import { stripInvisible } from './shorttext';
+import { SCRIPT_LANGS, isScriptLang, scriptLang, type ScriptLang } from './scriptlang';
 import { EDIT_FIELDS, HF_FIELDS, PLACEHOLDERS, headerFooter, headerFooterEls, introPageEls, introPages, joinIntro, metaField, titlePageEl, type EditField, type MetaValues } from './titlepage';
 
 export type TitleTab = 'title' | 'intro' | 'hf';
@@ -13,8 +14,8 @@ export interface TitleHost {
   project(): Project;
   /** Why the project can't be changed now (read-only), or null. */
   locked(): string | null;
-  /** Applies the values and records one step of Zpět / Znovu; false = not done (the dialog stays open). */
-  save(next: MetaValues, size: PageSize): boolean;
+  /** Applies the values and records one step of Zpět / Znovu (the script's language #303 as before); false = not done (the dialog stays open). */
+  save(next: MetaValues, size: PageSize, lang: ScriptLang): boolean;
   /** The current revision's name and the script's page count (for the preview of {{rev}} / {{pages}}). */
   revName(): string;
   pages(): number;
@@ -63,6 +64,7 @@ export class TitlePageView {
   private panels = new Map<TitleTab, HTMLElement>();
   private inputs = new Map<EditField, HTMLInputElement | HTMLTextAreaElement>();
   private sizeSel: HTMLSelectElement;
+  private langSel: HTMLSelectElement;
   private hfFirst: HTMLInputElement;
   private introList: HTMLElement;
   private paper: HTMLElement;
@@ -146,6 +148,17 @@ export class TitlePageView {
     const sizeLabel = h('label', '', 'Formát stránky');
     sizeLabel.append(' ', this.sizeSel);
     title.append(sizeLabel);
+    // The script's language (#303, D-156): spelling and typography; stored only when changed.
+    this.langSel = h('select');
+    this.langSel.name = 'lang';
+    for (const l of SCRIPT_LANGS) {
+      const o = h('option', '', l.label);
+      o.value = l.id;
+      this.langSel.append(o);
+    }
+    const langLabel = h('label', '', 'Jazyk scénáře (kontrola pravopisu)');
+    langLabel.append(' ', this.langSel);
+    title.append(langLabel);
 
     // -- intro pages
     const intro = this.panel('intro');
@@ -222,7 +235,7 @@ export class TitlePageView {
       if (submitter && submitter !== this.saveBtn) return;
       e.preventDefault();
       if (this.host.locked()) return;
-      if (this.host.save(this.values(), this.size())) this.dlg.close('save');
+      if (this.host.save(this.values(), this.size(), this.lang())) this.dlg.close('save');
     });
   }
 
@@ -240,6 +253,7 @@ export class TitlePageView {
     for (const [f, input] of this.inputs) input.value = metaField(p.meta, f);
     this.hfFirst.checked = metaField(p.meta, 'hfFirst') === '1';
     this.sizeSel.value = p.pageSize;
+    this.langSel.value = scriptLang(p);
     this.renderIntro(introPages(metaField(p.meta, 'intro')), 0);
     const locked = this.host.locked();
     this.lockNote.textContent = locked ?? '';
@@ -321,6 +335,11 @@ export class TitlePageView {
     input.setRangeText(token, s, e, 'end');
     input.focus();
     this.preview();
+  }
+
+  /** The chosen language (an unknown value = the project's). */
+  lang(): ScriptLang {
+    return isScriptLang(this.langSel.value) ? this.langSel.value : scriptLang(this.host.project());
   }
 
   private size(): PageSize {

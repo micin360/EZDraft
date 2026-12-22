@@ -4,6 +4,8 @@
  * characters (incl. forced "@", dual dialogue "^"), parentheticals, dialogue,
  * transitions (incl. forced ">"), centered text, synopses ("="), sections ("#"),
  * notes ([[ ]]), boneyard (/* *\/) and page breaks (===).
+ * A note alone on its line(s) is a working note of the script (#341, D-165) – read as one, written as one;
+ * a note inside a line of text is a ScriptNote on that element (only on an import, #301).
  */
 import { Block, ElementType, TitleMeta, uid } from './types';
 import { FOUNTAIN_SCENE_RE, SCENE_RE } from './scenes';
@@ -56,6 +58,8 @@ export function isActText(t: string): boolean {
 
 /** Characters of one imported note. */
 const NOTE_MAX = 10_000;
+/** The line standing for a working note while the file is read (a control character no file keeps). */
+const NOTE_MARK = '\u0001note:';
 /** Notes kept from one file (a hostile file must not make millions, G4). */
 export const FOUNTAIN_NOTES_MAX = 5_000;
 
@@ -67,9 +71,10 @@ const countNl = (s: string) => {
 
 /**
  * `open … close` sections cut out of the text (boneyard, notes) in one pass – unclosed ones stay as text (as the
- * patterns did). `found` gets each section's inner text and the line it started on in the text that remains.
+ * patterns did). `found` gets each section's inner text, the line it started on in the text that remains and
+ * whether it is alone on its line(s); what it returns takes the section's place (nothing = cut out).
  */
-function cutOut(text: string, open: string, close: string, found?: (inner: string, line: number) => void): string {
+function cutOut(text: string, open: string, close: string, found?: (inner: string, line: number, alone: boolean) => string | void): string {
   const out: string[] = [];
   let at = 0;
   let line = 0;
@@ -80,11 +85,25 @@ function cutOut(text: string, open: string, close: string, found?: (inner: strin
     // No close after this open: none after any later open either.
     if (e < 0) break;
     let before = text.slice(at, s);
+    // Alone on its line(s): only spaces before it on its first line (never after another section) and after it
+    // on its last – read over the spaces only (a hostile line of many sections stays linear).
+    let alone = false;
+    if (found) {
+      let a = s;
+      while (a > at && text[a - 1] === ' ') a--;
+      let z = e + close.length;
+      while (z < text.length && text[z] === ' ') z++;
+      alone = (a === 0 || (a > at && text[a - 1] === '\n') || (a === at && at === 0)) && (z === text.length || text[z] === '\n');
+    }
     // "jde [[x]] domů" → "jde domů" (one space left).
     if (found && before.endsWith(' ') && text[e + close.length] === ' ') before = before.slice(0, -1);
     out.push(before);
     line += countNl(before);
-    found?.(text.slice(s + open.length, e), line);
+    const put = found?.(text.slice(s + open.length, e), line, alone);
+    if (put) {
+      out.push(put);
+      line += countNl(put);
+    }
     at = e + close.length;
   }
   out.push(text.slice(at));
@@ -92,12 +111,23 @@ function cutOut(text: string, open: string, close: string, found?: (inner: strin
 }
 
 export function parseFountain(src: string, opts: { notes?: boolean } = {}): ParsedFountain {
-  let text = src.replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ');
+  // NOTE_MARK marks a working note's line below: its control character never taken from the file.
+  let text = src.replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/\u0001/g, '');
   text = cutOut(text, '/*', '*/'); // boneyard
-  // Notes: out of the text as before (so every element is recognised the same); on an import (#301) kept with the
-  // line they were on – then given to the element of that line (or the one before it).
+  // A note alone on its line(s) is a working note (#341, D-165): one line that says which, read in place below
+  // (it neither ends a speech nor joins the text around it).
+  const working: string[] = [];
+  // Other notes: out of the text as before (so every element is recognised the same); on an import (#301) kept
+  // with the line they were on – then given to the element of that line (or the one before it).
   const found: { text: string; line: number }[] = [];
-  text = cutOut(text, '[[', ']]', (n, line) => {
+  text = cutOut(text, '[[', ']]', (n, line, alone) => {
+    if (alone) {
+      const w = n.replace(/^\s+|\s+$/g, '').replace(/\n[ ]*(?=\n)/g, '\n').slice(0, NOTE_MAX);
+      // An empty one is cut out as before (G4); over the cap: cut out too (a hostile file).
+      if (!w || working.length >= FOUNTAIN_NOTES_MAX) return;
+      working.push(w);
+      return `${NOTE_MARK}${working.length - 1}`;
+    }
     if (!opts.notes || found.length >= FOUNTAIN_NOTES_MAX) return;
     const t = n.replace(/\s+/g, ' ').trim().slice(0, NOTE_MAX);
     if (t) found.push({ text: t, line });
@@ -107,13 +137,21 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
   let i = 0;
 
   // ---- Title page ----
-  const first = lines.findIndex((l) => l.trim() !== '');
+  // Working notes before it or among its fields: the first elements of the script (the title page is read).
+  const early: string[] = [];
+  const isMark = (l: string) => l.trim().startsWith(NOTE_MARK);
+  const first = lines.findIndex((l) => l.trim() !== '' && !isMark(l));
   const tm = first >= 0 && lines[first].length <= 1000 ? lines[first].match(/^\s*([A-Za-z][A-Za-z ]*?)\s*:(.*)$/) : null;
   if (tm && KNOWN_KEYS.has(tm[1].toLowerCase())) {
     let key: keyof TitleMeta | null = null;
+    for (let k = 0; k < first; k++) if (isMark(lines[k])) early.push(lines[k].trim());
     for (i = first; i < lines.length; i++) {
       const l = lines[i];
       if (l.trim() === '') break;
+      if (isMark(l)) {
+        early.push(l.trim());
+        continue;
+      }
       const m = l.length <= 1000 ? l.match(/^([A-Za-z][A-Za-z ]*?)\s*:(.*)$/) : null;
       let value: string;
       if (m && !/^\s/.test(l)) {
@@ -138,12 +176,25 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
   let inDialogue = false;
   let lastScene: Block | null = null;
 
+  for (const m of early) {
+    const k = Number(m.slice(NOTE_MARK.length));
+    if (Number.isInteger(k) && k >= 0 && k < working.length) push('note', working[k]);
+  }
   // The number of elements once each line is read: a note on that line belongs to the last of them.
   const upTo: number[] = new Array(lines.length).fill(0);
   for (; i < lines.length; upTo[i] = blocks.length, i++) {
     const raw = lines[i];
     const t = raw.trim();
     const last = blocks[blocks.length - 1];
+
+    // A working note (#341): in place – a speech goes on after it; elsewhere its line reads as the empty line it
+    // used to leave (D-150: the elements around it are recognised as before).
+    if (t.startsWith(NOTE_MARK)) {
+      const k = Number(t.slice(NOTE_MARK.length));
+      if (Number.isInteger(k) && k >= 0 && k < working.length) push('note', working[k]);
+      if (!inDialogue) prevBlank = true;
+      continue;
+    }
 
     if (t === '') {
       // A line with two spaces keeps a dialogue block going.
@@ -155,7 +206,10 @@ export function parseFountain(src: string, opts: { notes?: boolean } = {}): Pars
       prevBlank = true;
       continue;
     }
-    const nextBlank = i + 1 >= lines.length || lines[i + 1].trim() === '';
+    // The next line that is no working note's (a cue followed by a note and its speech is still a cue).
+    let nx = i + 1;
+    while (nx < lines.length && lines[nx].trim().startsWith(NOTE_MARK)) nx++;
+    const nextBlank = nx >= lines.length || lines[nx].trim() === '';
 
     if (inDialogue) {
       if (/^\(.*\)$/.test(t)) push('parenthetical', t);
@@ -257,10 +311,20 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
     out.push('');
   }
 
-  for (const b of blocks) {
+  const speech = (t: ElementType | undefined) => t === 'character' || t === 'parenthetical' || t === 'dialogue';
+  let prev: ElementType | undefined;
+  for (let k = 0; k < blocks.length; k++) {
+    const b = blocks[k];
     const text = b.text.replace(/\s+$/, '');
     if (!text.trim()) continue;
-    const spaced = b.type !== 'dialogue' && b.type !== 'parenthetical';
+    // A working note inside a speech stays in it (no blank line – that would end the speech).
+    let next: ElementType | undefined;
+    if (b.type === 'note' && speech(prev)) {
+      for (let j = k + 1; j < blocks.length && !next; j++) if (blocks[j].text.trim() && blocks[j].type !== 'note') next = blocks[j].type;
+    }
+    const inSpeech = b.type === 'note' && speech(prev) && (next === 'dialogue' || next === 'parenthetical');
+    if (b.type !== 'note') prev = b.type;
+    const spaced = b.type !== 'dialogue' && b.type !== 'parenthetical' && !inSpeech;
     if (spaced && out.length && out[out.length - 1] !== '') out.push('');
 
     switch (b.type) {
@@ -310,6 +374,11 @@ export function toFountain(meta: TitleMeta, blocks: Block[]): string {
       // An act break: centred text (read back as an act break when it names an act).
       case 'act':
         out.push('>' + text.toUpperCase().replace(/\n/g, ' ').trim() + '<');
+        break;
+      // A working note (#341, D-165): a Fountain note alone on its lines – other apps don't print it either.
+      // Blank lines inside it keep two spaces (a blank line ends nothing then); „]]“ in it can't close it.
+      case 'note':
+        out.push(`[[${text.replace(/\]\]/g, '] ]').replace(/\n(?=\n)/g, '\n  ')}]]`);
         break;
     }
   }

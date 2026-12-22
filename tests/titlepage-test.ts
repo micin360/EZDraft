@@ -10,6 +10,8 @@ import { SyncEngine } from '../src/cloud/engine';
 import { merge3 } from '../src/local/merge';
 import { toFountain, parseFountain, hasTitlePage } from '../src/fountain';
 import { toFdx } from '../src/fdx';
+import { scriptText } from '../src/scripttext';
+import { cleanExportOptions, DEFAULT_EXPORT } from '../src/exportopts';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -158,7 +160,13 @@ const V: HfValues = { pg: 7, pages: 92, title: 'Jméno', rev: 'Modrá', draft: '
   const x = toFdx(p.meta, p.blocks);
   eq('FDX: the subtitle centred under the title', /Alignment="Center" Type="General"><Text>Jméno<\/Text><\/Paragraph>\n\s*<Paragraph Alignment="Center" Type="General"><Text>Podtitul</.test(x), true);
   eq('FDX: the right contact right-aligned', x.includes('<Paragraph Alignment="Right" Type="General"><Text>Vpravo</Text>'), true);
+  const t = scriptText({ meta: p.meta, blocks: p.blocks, size: 'a4', labels: new Map() }, { titlePage: true, sceneNumbers: false, paginated: false, range: null }).split('\r\n');
+  eq('plain text: the subtitle centred, the right contact right-aligned', [t.some((l) => l.trim() === 'Podtitul' && l.startsWith(' ')), t.some((l) => /^ {20,}Vpravo$/.test(l))], [true, true]);
 }
+
+// ---- the export dialog's option (#335, D-162): intro pages on by default, a stored value kept
+eq('export options: intro pages on by default', DEFAULT_EXPORT.intro, true);
+eq('export options: a stored „off“ kept, a wrong value = the default', [cleanExportOptions({ intro: false }).intro, cleanExportOptions({ intro: 'x' }).intro], [false, true]);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

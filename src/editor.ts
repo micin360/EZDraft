@@ -27,6 +27,7 @@ export const ENTER_NEXT: Record<ElementType, ElementType> = {
   shot: 'action',
   general: 'general',
   act: 'scene',
+  note: 'action',
 };
 
 /** Enter in an *empty* element changes its type instead (Dialogue → Action → Character …). */
@@ -40,6 +41,7 @@ const EMPTY_ENTER: Record<ElementType, ElementType> = {
   shot: 'action',
   general: 'action',
   act: 'scene',
+  note: 'action',
 };
 
 /** Tab cycle: Action → Character → Parenthetical → Transition → Action. */
@@ -53,6 +55,7 @@ const TAB_NEXT: Record<ElementType, ElementType> = {
   shot: 'action',
   general: 'action',
   act: 'action',
+  note: 'action',
 };
 const TAB_PREV: Record<ElementType, ElementType> = {
   action: 'transition',
@@ -64,6 +67,7 @@ const TAB_PREV: Record<ElementType, ElementType> = {
   shot: 'action',
   general: 'action',
   act: 'action',
+  note: 'action',
 };
 
 const AUTO_SCENE = /^(?:int|ext|int\.\/ext|ext\.\/int|i\/e|gameplay|cinematic)\.$/i;
@@ -203,6 +207,24 @@ export class ScriptEditor {
     this.render(blocks);
     if (focusId) this.focusBlock(focusId);
     this.changed();
+  }
+
+  /**
+   * Replaces a span of one element's text as one undoable step (the spelling panel, #303) – only when the
+   * span still holds `expect` (false = the text changed meanwhile, nothing done).
+   */
+  replaceText(blockId: string, start: number, end: number, expect: string, text: string): boolean {
+    const el = this.blockEl(blockId);
+    if (!el) return false;
+    const t = textOf(el);
+    if (start < 0 || end > t.length || t.slice(start, end) !== expect) return false;
+    this.record();
+    this.setText(el, t.slice(0, start) + text + t.slice(end));
+    // Replaced from the script itself (its right-click menu): the caret after the new word.
+    if (document.activeElement === this.root) this.setCaret(el, start + text.length);
+    this.popup.hide();
+    this.changed();
+    return true;
   }
 
   /**
@@ -1107,11 +1129,15 @@ export class ScriptEditor {
     }
     const mod = (e.ctrlKey || e.metaKey) && !e.altKey;
     // e.code is layout independent: Ctrl+1 works on Czech keyboards where the key produces "+"/"ě".
-    const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
+    // 0 is the tenth type – the working note (#341, D-165).
+    const digit = /^(?:Digit|Numpad)([0-9])$/.exec(e.code);
     if (mod && digit) {
-      e.preventDefault();
-      this.setTypeAtCaret(ELEMENT_ORDER[Number(digit[1]) - 1]);
-      return;
+      const t = ELEMENT_ORDER[(Number(digit[1]) + 9) % 10];
+      if (t) {
+        e.preventDefault();
+        this.setTypeAtCaret(t);
+        return;
+      }
     }
     // Z / Y by the letter the layout types (#195: Czech QWERTZ swaps them), D-134.
     const letter = shortcutLetter(e);
@@ -1215,8 +1241,27 @@ export class ScriptEditor {
         }
       }
     }
-    if (sel?.isCollapsed && this.smartInsert(e)) return;
+    if (sel?.isCollapsed && (this.noteInsert(e) || this.smartInsert(e))) return;
     this.typingRecord();
+  }
+
+  /**
+   * „[[“ typed at the start of an empty element (#341, D-165 – Fountain's note): typed as is, then the
+   * element becomes an empty working note as a step of its own – Zpět gives back the „[[“ as typed.
+   */
+  private noteInsert(e: InputEvent): boolean {
+    if (e.inputType !== 'insertText' || e.data !== '[' || e.isComposing || this.root.contentEditable === 'false') return false;
+    const c = this.getCaret();
+    if (!c || this.typeOf(c.el) === 'note' || textOf(c.el) !== '[' || c.offset !== 1) return false;
+    e.preventDefault();
+    this.typingRecord();
+    this.insertText('[');
+    this.record();
+    this.applyType(c.el, 'note');
+    this.setText(c.el, '');
+    this.focusEl(c.el, 0);
+    this.afterEdit();
+    return true;
   }
 
   /**
@@ -1297,7 +1342,21 @@ export class ScriptEditor {
     const selected = !!sel && !sel.isCollapsed;
     if (selected) this.deleteSelection();
 
-    const parsed = text.includes('\n') ? parseFountain(text).blocks : [];
+    let parsed = text.includes('\n') ? parseFountain(text).blocks : [];
+    const at = this.getCaret();
+    // One line „[[…]]“ (a copied working note, D-165) at the start of an element is a note, as typing „[[“
+    // there makes one (into a note: its text); anywhere else, or with more on the line (ScriptNotes in
+    // Fountain), it is text.
+    if (!parsed.length && at && /^\s*\[\[/.test(text) && (this.typeOf(at.el) === 'note' || !textOf(at.el).slice(0, at.offset).trim())) {
+      const one = parseFountain(text).blocks;
+      if (one.length === 1 && one[0].type === 'note') parsed = one;
+    }
+    // Plain paragraphs (or notes) pasted into a working note stay in it, with their lines – never script text.
+    if (at && this.typeOf(at.el) === 'note' && parsed.every((b) => b.type === 'action' || b.type === 'note')) {
+      this.insertText(parsed.some((b) => b.type === 'note') ? parsed.map((b) => b.text).join('\n\n') : text.replace(/\n{3,}/g, '\n\n'));
+      this.afterEdit();
+      return;
+    }
     if (!parsed.length) {
       this.insertText(text.replace(/\n+/g, ' '));
       this.afterEdit();
@@ -1343,6 +1402,10 @@ export class ScriptEditor {
       e.preventDefault();
       return;
     }
+    if (sel && !sel.isCollapsed && e.clipboardData && !this.selectionSpansBlocks(sel) && this.copyWholeNote(sel, e.clipboardData, cut)) {
+      e.preventDefault();
+      return;
+    }
     if (!sel || sel.isCollapsed || !this.selectionSpansBlocks(sel) || !e.clipboardData) return;
     const r = sel.getRangeAt(0);
     const a = this.pointFor(r.startContainer, r.startOffset);
@@ -1365,6 +1428,28 @@ export class ScriptEditor {
       this.deleteSelection();
       this.afterEdit();
     }
+  }
+
+  /**
+   * The whole text of one working note (D-165) copied: as Fountain „[[…]]“, so pasting it at the start of an
+   * element makes a note again. A part of a note is plain text.
+   */
+  private copyWholeNote(sel: Selection, data: DataTransfer, cut: boolean): boolean {
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    if (!a || !b || a.el !== b.el || this.typeOf(a.el) !== 'note') return false;
+    const t = textOf(a.el);
+    const [s, x] = a.offset <= b.offset ? [a.offset, b.offset] : [b.offset, a.offset];
+    if (t.slice(0, s).trim() || t.slice(x).trim() || !t.trim()) return false;
+    data.setData('text/plain', toFountain(emptyMeta(), [{ id: '', type: 'note', text: t }]).trim());
+    if (cut) {
+      this.record();
+      this.setText(a.el, '');
+      this.setCaret(a.el, 0);
+      this.afterEdit();
+    }
+    return true;
   }
 
   /**

@@ -11,7 +11,7 @@ import * as v5 from './fixtures/types-v5';
 import * as caps5 from './fixtures/caps-v5';
 import { merge3 } from '../src/local/merge';
 import { placeLabel } from '../src/conflicts';
-import { contentLevel, copyRev, nextRev } from '../src/caps';
+import { APP_LEVEL, contentLevel, copyRev, nextRev } from '../src/caps';
 import { readProjectFile } from './css-util';
 import { buildOutline, outlineText } from '../src/outline';
 import { getScenes } from '../src/scenes';
@@ -214,7 +214,7 @@ const ids = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('bseq').en
   a.seed(pa);
   const q = addSequence(pa.beatBoard, 'act2', 1, 4, 'Útěk')!;
   a.pushData(pa);
-  eq('a sequence is its own item; the document\'s write level 6', [ids(a.doc), a.doc.getMap('f').get('rw')], [{ [q]: '{"a":"act2","l":4,"n":"Útěk","s":1}' }, '6']);
+  eq('a sequence is its own item; the document\'s write level the format number (D-185)', [ids(a.doc), a.doc.getMap('f').get('rw')], [{ [q]: '{"a":"act2","l":4,"n":"Útěk","s":1}' }, String(APP_LEVEL)]);
   const b = new SyncEngine();
   Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
   const pb = b.read(project());
@@ -258,7 +258,7 @@ const ids = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('bseq').en
   a.pushData(pa);
   const old = new EngineV5();
   Y.applyUpdate(old.doc, Y.encodeStateAsUpdate(a.doc));
-  eq('the app before sees a write level above its own (read-only, #140)', [old.writeLevel(), old.writeLevel() > caps5.APP_LEVEL], [6, true]);
+  eq('the app before sees a write level above its own (read-only, #140)', [old.writeLevel(), old.writeLevel() > caps5.APP_LEVEL], [APP_LEVEL, true]);
   // Even if it wrote (it may not): renaming an act never touches the sequence items.
   const po = old.read(v5.newProject([{ id: 's1', type: 'scene', text: 'INT. A - DEN' }]));
   po.beatBoard.acts[0].name = 'Přejmenovaný';
@@ -276,7 +276,7 @@ const ids = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('bseq').en
   const qr = addSequence(remote.beatBoard, 'act2', 0, 5, 'Vzdálená')!;
   remote.rev = { updatedAt: 2, version: 2, lv: 6, rw: 5 }; // the merge itself must raise the level
   const m = merge3(base, local, remote).project;
-  eq('merge: sequences added on both sides both kept; written at level 6', [Object.keys(m.beatBoard.canvas.seq!).sort(), m.rev?.rw], [[ql, qr].sort(), 6]);
+  eq('merge: sequences added on both sides both kept; written at the format number', [Object.keys(m.beatBoard.canvas.seq!).sort(), m.rev?.rw], [[ql, qr].sort(), APP_LEVEL]);
   // The same sequence renamed on both sides: reported like an act's name, the local name kept.
   const b2 = clone(m);
   const l2 = clone(m);
@@ -299,9 +299,9 @@ const ids = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('bseq').en
   eq('merge: merging the result again changes nothing', stableStringify(projectEntries(merge3(m, m, m).project)) === stableStringify(projectEntries(m)), true);
   // Saving: a project with a sequence gets rw 6 – the app before opens it read-only.
   const saved = JSON.stringify({ ...m, rev: nextRev(m) });
-  eq('a saved project with a sequence: rw 6, read-only for the app before', [JSON.parse(saved).rev.rw, caps5.tooNewJson(saved), contentLevel(m)], [6, true, 6]);
+  eq('a saved project with a sequence: the format number, read-only for the app before', [JSON.parse(saved).rev.rw, caps5.tooNewJson(saved), contentLevel(m)], [APP_LEVEL, true, APP_LEVEL]);
   const plain = JSON.stringify({ ...base, rev: nextRev(base) });
-  eq('without sequences: rw 5, the app before may write it', [JSON.parse(plain).rev.rw, caps5.tooNewJson(plain)], [5, false]);
+  eq('without sequences: the format number too – read-only for the app before (D-185)', [JSON.parse(plain).rev.rw, caps5.tooNewJson(plain)], [APP_LEVEL, true]);
 }
 
 // ---- nothing lost after a restart: the saved file (JSON) and read again = the same sequences
@@ -311,7 +311,7 @@ const ids = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('bseq').en
   const file = JSON.stringify({ ...p, rev: nextRev(p) });
   const back = normalizeProject(JSON.parse(file));
   eq('saved and opened again: the sequence is there, the same', back.beatBoard.canvas.seq, { [q]: { a: 'act2', s: 2.5, l: 7, n: 'Útěk' } });
-  eq('… and the project stays at write level 6', back.rev?.rw, 6);
+  eq('… and the project stays at the format number', back.rev?.rw, APP_LEVEL);
 }
 
 // ---- G4: a project the app before saved (no section) gets sequences; copies written without a new stamp
@@ -320,9 +320,9 @@ const ids = (doc: Y.Doc) => Object.fromEntries([...doc.getMap<string>('bseq').en
   eq('a file of the app before: no section (unknown)', 'seq' in old.beatBoard.canvas, false);
   const q = addSequence(old.beatBoard, 'act1', 0, 4, 'Nová')!;
   const saved = JSON.stringify({ ...old, rev: nextRev(old) });
-  eq('… a sequence added, saved: in the file, rw 6, read-only for the app before', [JSON.parse(saved).beatBoard.canvas.seq[q].n, JSON.parse(saved).rev.rw, caps5.tooNewJson(saved)], ['Nová', 6, true]);
+  eq('… a sequence added, saved: in the file, rw 6, read-only for the app before', [JSON.parse(saved).beatBoard.canvas.seq[q].n, JSON.parse(saved).rev.rw, caps5.tooNewJson(saved)], ['Nová', APP_LEVEL, true]);
   const copy = JSON.stringify({ ...old, rev: copyRev(old) });
-  eq('a copy (download, conflict copy, version): rw 6 with a sequence, unchanged without', [caps5.tooNewJson(copy), copyRev(project()) === project().rev], [true, true]);
+  eq('a copy (download, conflict copy, version): the format number with a sequence and without', [caps5.tooNewJson(copy), copyRev(project())?.rw], [true, APP_LEVEL]);
   const src = (f: string) => readProjectFile(`src/${f}`);
   eq('the copies use it: web „Uložit jako“, conflict copy, versions', [/p\.rev = copyRev\(p\)/.test(src('store.ts')), /copy\.rev = copyRev\(copy\)/.test(src('main.ts')), /const rev = copyRev\(p\)/.test(src('main.ts'))], [true, true, true]);
 }

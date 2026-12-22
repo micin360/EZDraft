@@ -2,6 +2,7 @@
 // Word documents through our ZIP reader (zip bomb, encrypted, damaged), Markdown, limits, the preview's
 // counts and the project an import becomes.
 import { deflateRawSync } from 'node:zlib';
+import { cpuMs } from './cputime';
 import { flatToFountain, readDocx } from '../src/docx';
 import { layoutToScript, looksLaidOut, splitSceneNumber, textLines, type LayoutLine } from '../src/layoutimport';
 import { pdfLines, type PdfItem, type PdfPage } from '../src/pdfimport';
@@ -335,9 +336,9 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
   // Many lines: nothing quadratic (a 3000-line script in well under a second).
   const big: LayoutLine[] = [];
   for (let i = 0; i < 3000; i++) big.push({ text: ['Akce.', 'PETR', 'Ahoj.'][i % 3], indent: [15, 37, 25][i % 3], blank: i % 3 !== 2 });
-  const t = Date.now();
+  const t = cpuMs();
   const r = layoutToScript(big);
-  eq('layout: 3000 lines fast (nothing quadratic)', [r.blocks.length, Date.now() - t < 3000], [3000, true]);
+  eq('layout: 3000 lines fast (nothing quadratic)', [r.blocks.length, cpuMs() - t < 3000], [3000, true]);
 }
 
 
@@ -374,15 +375,16 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
 {
   const src = 'INT. DŮM - DEN\n\nPetr jde [[pomaleji?]] domů.\n\n[[Samostatná\npoznámka]]\n\nPETR\nAhoj. [[tišeji]]\n';
   const r = await parseImport({ name: 'a.fountain', bytes: enc(src) });
-  eq('fountain notes: text without them, elements as before', shape(r.blocks), [['scene', 'INT. DŮM - DEN'], ['action', 'Petr jde domů.'], ['character', 'PETR'], ['dialogue', 'Ahoj.']]);
-  eq('fountain notes: each with its element (a note alone → the element before)', r.scriptNotes.map((n) => [r.blocks.find((b) => b.id === n.blockId)?.text, n.text]), [['Petr jde domů.', 'pomaleji?'], ['Petr jde domů.', 'Samostatná poznámka'], ['Ahoj.', 'tišeji']]);
+  // A note alone on its lines is a working note in the script (#341, D-165 – changes D-150).
+  eq('fountain notes: text without the ones in a line, a note alone a working note', shape(r.blocks), [['scene', 'INT. DŮM - DEN'], ['action', 'Petr jde domů.'], ['note', 'Samostatná\npoznámka'], ['character', 'PETR'], ['dialogue', 'Ahoj.']]);
+  eq('fountain notes: each in a line with its element', r.scriptNotes.map((n) => [r.blocks.find((b) => b.id === n.blockId)?.text, n.text]), [['Petr jde domů.', 'pomaleji?'], ['Ahoj.', 'tišeji']]);
   const p = importedProject(r, undefined, 'Eva');
   eq('fountain notes → ScriptNotes on the whole element, signed, marked as imported', p.notes.map((n) => [n.text, n.author, n.draft, n.quote === p.blocks.find((b) => b.id === n.blockId)?.text.slice(n.start, n.end), n.tag]), [
     ['pomaleji?', 'Eva', 'Import ze souboru', true, ''],
-    ['Samostatná poznámka', 'Eva', 'Import ze souboru', true, ''],
     ['tišeji', 'Eva', 'Import ze souboru', true, ''],
   ]);
-  eq('fountain notes left out on request', importedProject(r, { revisions: true, notes: false }).notes.length, 0);
+  const left = importedProject(r, { revisions: true, notes: false });
+  eq('fountain notes left out on request (the working notes too)', [left.notes.length, left.blocks.some((b) => b.type === 'note')], [0, false]);
 }
 
 // ------------------------------------------------------------------ G4 findings
@@ -400,7 +402,9 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
   ];
   for (const c of cases) eq(`fountain notes keep the elements: ${JSON.stringify(c.slice(0, 24))}`, [shape(parseFountain(c, { notes: true }).blocks), parseFountain(c, { notes: true }).meta], [shape(parseFountain(c).blocks), parseFountain(c).meta]);
   const r = parseFountain('[[úvod]]\nINT. A - DEN\n\nPETR\nAhoj. [[x]]\n\n[[po replice]]\n\nAkce.', { notes: true });
-  eq('fountain notes: before the first element → the first; alone after an element → that element', r.notes.map((n) => [r.blocks.find((b) => b.id === n.blockId)?.text, n.text]), [['INT. A - DEN', 'úvod'], ['Ahoj.', 'x'], ['Ahoj.', 'po replice']]);
+  eq('fountain notes: in a line → that element; alone → working notes in place (#341)', [r.notes.map((n) => [r.blocks.find((b) => b.id === n.blockId)?.text, n.text]), shape(r.blocks).filter((x) => x[0] === 'note')], [[['Ahoj.', 'x']], [['note', 'úvod'], ['note', 'po replice']]]);
+  const tp = parseFountain('[[na začátku]]\nTitle: Film\n[[v titulní straně]]\nAuthor: Eva\n\nINT. A - DEN\n');
+  eq('notes before and inside the title page: the title page read, the notes first in the script', [tp.meta, shape(tp.blocks)], [{ title: 'Film', author: 'Eva' }, [['note', 'na začátku'], ['note', 'v titulní straně'], ['scene', 'INT. A - DEN']]]);
   eq('pasting (no notes option) keeps no notes', parseFountain('A [[x]]').notes, []);
 }
 {
@@ -439,14 +443,14 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
     ['front matter', `---\na${spaces}\n---\n`],
   ];
   for (const [name, text] of inputs) {
-    const t = Date.now();
+    const t = cpuMs();
     let ok = true;
     try {
       await parseImport({ name: name.startsWith('txt') ? 'a.txt' : name.startsWith('fountain') ? 'a.fountain' : 'a.md', bytes: enc(text) });
     } catch (e) {
       ok = e instanceof ImportError;
     }
-    eq(`hostile ${name}: quick, no crash`, [ok, Date.now() - t < 3000], [true, true]);
+    eq(`hostile ${name}: quick, no crash`, [ok, cpuMs() - t < 3000], [true, true]);
   }
   await rejects('a line longer than an element is refused', () => parseImport({ name: 'a.txt', bytes: enc('a'.repeat(200_001)) }), 'dlouhý řádek');
   eq('front matter: an Object key never becomes a title key', (await parseImport({ name: 'a.md', bytes: enc('---\nconstructor: X\ntoString: Y\n---\n\nText.') })).meta, {});
@@ -455,25 +459,27 @@ await rejects('import: damaged FDX → message', () => parseImport({ name: 'a.fd
 }
 {
   // The zip bomb is fed in small pieces: inflating stops long before the whole data is written.
+  // A stand-in inflater (every compressed byte becomes 100 bytes, more than the cap per 16 kB piece) keeps this
+  // deterministic: how much Node's own zlib takes in ahead of the reader depends on the machine (failed on Linux
+  // runners, D-186). The real inflater and its cap are checked by "zip bomb: stopped at the cap" above.
   const Real = globalThis.DecompressionStream;
   let fed = 0;
-  class Spy {
+  class Inflater {
     readable: ReadableStream<Uint8Array>;
     writable: WritableStream<BufferSource>;
-    constructor(f: CompressionFormat) {
-      const real = new Real(f);
-      const ts = new TransformStream<BufferSource, BufferSource>({
+    constructor() {
+      const ts = new TransformStream<BufferSource, Uint8Array>({
         transform(c, ctl) {
-          fed += (c as Uint8Array).byteLength;
-          ctl.enqueue(c);
+          const n = (c as Uint8Array).byteLength;
+          fed += n;
+          ctl.enqueue(new Uint8Array(n * 100));
         },
       });
-      void ts.readable.pipeTo(real.writable).catch(() => undefined);
       this.writable = ts.writable;
-      this.readable = real.readable as ReadableStream<Uint8Array>;
+      this.readable = ts.readable;
     }
   }
-  (globalThis as { DecompressionStream: unknown }).DecompressionStream = Spy;
+  (globalThis as { DecompressionStream: unknown }).DecompressionStream = Inflater;
   const bomb = zip([{ name: 'word/document.xml', data: new Uint8Array(120 * 1024 * 1024), size: 100 }]);
   await rejects('zip bomb fed in pieces: stopped at the cap', () => openZip(bomb).text('word/document.xml', 1024 * 1024), 'příliš velký', ZipError);
   eq('zip bomb: only a small part of the data was fed', [fed < bomb.length / 2, bomb.length > 100_000], [true, true]);

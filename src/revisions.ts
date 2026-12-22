@@ -149,7 +149,8 @@ export class Revisions {
     for (const b of blocks) {
       const old = this.last.get(b.id) ?? '';
       if (old === b.text) continue;
-      const next = applyEdit(rs.marks[b.id], old, b.text, rev);
+      // A working note is no part of the script (#341, D-165): never a revision – its marks only move.
+      const next = applyEdit(rs.marks[b.id], old, b.text, b.type === 'note' ? null : rev);
       if (JSON.stringify(next) !== JSON.stringify(rs.marks[b.id])) {
         if (next) rs.marks[b.id] = next;
         else delete rs.marks[b.id];
@@ -181,6 +182,7 @@ export class Revisions {
     if (reg && HL) {
       const per = new Map<string, Range[]>();
       for (const [blockId, br] of Object.entries(rs.marks)) {
+        if (this.host.editor.blockEl(blockId)?.dataset.type === 'note') continue; // a working note (D-165)
         for (const [a, b, r] of br.m) {
           const range = this.host.editor.rangeFor(blockId, a, b);
           if (!range || range.collapsed) continue;
@@ -215,7 +217,7 @@ export class Revisions {
     const order = this.order();
     for (const [blockId, br] of Object.entries(rs.marks)) {
       const el = this.host.editor.blockEl(blockId);
-      if (!el) continue;
+      if (!el || el.dataset.type === 'note') continue; // a working note: no asterisk (D-165)
       const revId = blockRevision(br, order);
       const r = rs.list.find((x) => x.id === revId);
       if (!r) continue;
@@ -297,7 +299,8 @@ export class Revisions {
     (white.firstChild as HTMLElement).style.background = REVISION_COLORS[0].paper;
     list.append(white);
     const counts = new Map<string, number>();
-    for (const br of Object.values(rs.marks)) for (const [, , r] of br.m) counts.set(r, (counts.get(r) ?? 0) + 1);
+    const notes = new Set(this.host.project().blocks.filter((b) => b.type === 'note').map((b) => b.id));
+    for (const [id, br] of Object.entries(rs.marks)) if (!notes.has(id)) for (const [, , r] of br.m) counts.set(r, (counts.get(r) ?? 0) + 1);
     for (const r of rs.list) {
       const row = h('div', 'rev-item' + (r.id === rs.current ? ' current' : ''));
       const chip = h('span', 'rev-chip');

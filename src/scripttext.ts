@@ -1,0 +1,146 @@
+/**
+ * The screenplay as plain text (#335, D-162): Courier layout in characters – the same indents, line
+ * widths and page breaks as the editor and the PDF (paginate.ts, #298), „(MORE)“ / „JMÉNO (CONT'D)“ on a
+ * speech broken across pages, the page number at the top right of every page but the first. Or, without
+ * pagination, one continuous text with the same indents.
+ *
+ * 10 characters per inch: an indent of 2.2" = 22 spaces. Lines end with CRLF (Windows Notepad, printers).
+ */
+import type { Block, ElementType, PageGeometry, PageSize, TitleMeta } from './types';
+import { GEOMETRY, lineStarts, lineWidth, MORE_TEXT, paginate, SPACE_BEFORE, type PageRules, STANDARD_RULES } from './paginate';
+import { hasTitlePage } from './fountain';
+import { inPageRange, type PageRange } from './exportopts';
+
+export interface ScriptTextOptions {
+  titlePage: boolean;
+  /** Scene numbers in a left gutter and after the heading, as in the PDF's margins. */
+  sceneNumbers: boolean;
+  /** Pages with numbers like the PDF; false = continuous text. */
+  paginated: boolean;
+  /** Only these pages (paginated only; null = all). The title page follows `titlePage` alone (D-162 Q2). */
+  range: PageRange | null;
+}
+
+export interface ScriptTextInput {
+  meta: TitleMeta;
+  blocks: Block[];
+  size: PageSize;
+  geometry?: PageGeometry;
+  rules?: PageRules;
+  /** Scene id -> its number (scenes.ts labels). */
+  labels: ReadonlyMap<string, string>;
+}
+
+const EOL = '\r\n';
+/** The left gutter for scene numbers (0.75" in the PDF margin, here 6 characters). */
+const GUTTER = 6;
+/** Elements written in capitals, as the editor shows them. Types added later keep their own case. */
+const CAPS: ReadonlySet<string> = new Set(['scene', 'character', 'transition', 'shot', 'act']);
+/** Right-aligned and centred elements (a new act / the end of an act is centred, #297). */
+const RIGHT: ReadonlySet<string> = new Set(['transition']);
+const CENTER: ReadonlySet<string> = new Set(['act']);
+
+const cols = (inches: number) => Math.round(inches * 10);
+
+/** Lines of one piece of a block, laid out in the column (indent, width, right alignment, capitals). */
+function blockText(type: ElementType, text: string, rules: PageRules): string[] {
+  const t = CAPS.has(type) ? text.toUpperCase() : text;
+  const width = lineWidth(type, rules);
+  const g = GEOMETRY[type] ?? GEOMETRY.action;
+  const indent = ' '.repeat(cols(g.indent));
+  const starts = lineStarts(t, width);
+  const full = g.indent === 0 ? rules.width : width;
+  return starts.map((s, k) => {
+    let line = t.slice(s, k + 1 < starts.length ? starts[k + 1] : t.length).replace(/\s+$/, '');
+    if (line.length > width) line = line.slice(0, width);
+    if (RIGHT.has(type)) return line.padStart(full);
+    if (CENTER.has(type)) return ' '.repeat(Math.max(0, Math.floor((full - line.length) / 2))) + line;
+    return indent + line;
+  });
+}
+
+function titleText(m: TitleMeta, width: number): string[] {
+  const center = (s: string) => ' '.repeat(Math.max(0, Math.floor((width - s.length) / 2))) + s;
+  const lines = (v: string) => v.split('\n').map((l) => l.trim()).filter(Boolean);
+  const out: string[] = ['', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''];
+  out.push(...lines((m.title || 'Bez názvu').toUpperCase()).map(center));
+  // The subtitle and the right-hand contact (#344, D-168): optional fields.
+  if (m.subtitle?.trim()) out.push('', ...lines(m.subtitle).map(center));
+  if (m.credit.trim()) out.push('', '', '', ...lines(m.credit).map(center));
+  if (m.author.trim()) out.push('', ...lines(m.author).map(center));
+  if (m.source.trim()) out.push('', ...lines(m.source).map(center));
+  out.push('', '', '', '', '', '', '', '', '', '', '', '', '', '');
+  out.push(...lines(m.contact));
+  if (m.contactR?.trim()) out.push('', ...lines(m.contactR).map((l) => l.padStart(width)));
+  if (m.draftDate.trim()) out.push('', ...lines(m.draftDate).map((l) => l.padStart(width)));
+  return out;
+}
+
+/** The screenplay as plain text. */
+export function scriptText(input: ScriptTextInput, opts: ScriptTextOptions): string {
+  const rules = input.rules ?? STANDARD_RULES;
+  const width = rules.width;
+  const gutter = opts.sceneNumbers ? ' '.repeat(GUTTER) : '';
+  /** Pages (1-based in the map); continuous text uses page 1 only. */
+  const pages = new Map<number, string[]>();
+  const page = (p: number) => {
+    let l = pages.get(p);
+    if (!l) pages.set(p, (l = []));
+    return l;
+  };
+  /** Appends lines of an element to a page, with the blank lines before it (not at the top of a page). */
+  const put = (p: number, lines: string[], space: number, sceneLabel?: string) => {
+    const l = page(p);
+    if (l.length) for (let k = 0; k < space; k++) l.push('');
+    lines.forEach((line, k) => {
+      let s = gutter + line;
+      if (sceneLabel && k === 0) s = (sceneLabel.length < GUTTER ? sceneLabel.padEnd(GUTTER) : `${sceneLabel} `) + line.padEnd(width) + '  ' + sceneLabel;
+      l.push(s);
+    });
+  };
+
+  const pag = opts.paginated ? paginate(input.blocks, input.size, input.geometry, rules) : null;
+  input.blocks.forEach((b, i) => {
+    // A working note is no part of the script's text (#341, D-165): left out, the pages skip it too.
+    if (b.type === 'note') return;
+    const label = opts.sceneNumbers && b.type === 'scene' ? input.labels.get(b.id) ?? '' : undefined;
+    const space = SPACE_BEFORE[b.type] ?? 1;
+    if (!pag) {
+      put(1, blockText(b.type, b.text, rules), space, label || undefined);
+      return;
+    }
+    let start = 0;
+    let p = pag.blockPage[i];
+    let first = true;
+    for (const s of pag.splits.get(i) ?? []) {
+      if (s.offset > start) {
+        // A piece ending at a soft line break: the break itself is no line at the bottom of the page.
+        put(p, blockText(b.type, b.text.slice(start, s.offset).replace(/\s+$/, ''), rules), first ? space : 0, first ? label || undefined : undefined);
+        first = false;
+      }
+      if (s.more) put(s.page - 1, blockText('character', MORE_TEXT, rules), 0);
+      if (s.contd) put(s.page, blockText('character', s.contd, rules), 0);
+      start = s.offset;
+      p = s.page;
+    }
+    put(p, blockText(b.type, start ? b.text.slice(start) : b.text, rules), first ? space : 0, first ? label || undefined : undefined);
+  });
+
+  const out: string[] = [];
+  const pageBreak = () => {
+    if (out.length) out.push('', '', '');
+  };
+  if (opts.titlePage && hasTitlePage(input.meta)) {
+    out.push(...titleText(input.meta, width).map((l) => (l ? gutter + l : l)));
+  }
+  const count = pag ? pag.pageCount : 1;
+  for (let n = 1; n <= count; n++) {
+    if (pag && !inPageRange(opts.range, n)) continue;
+    const lines = pages.get(n) ?? [];
+    pageBreak();
+    // The page number at the top right, from page 2 on (as printed).
+    if (pag && n > 1) out.push(gutter + `${n}.`.padStart(width), '');
+    out.push(...lines);
+  }
+  return out.map((l) => l.replace(/\s+$/, '')).join(EOL) + EOL;
+}

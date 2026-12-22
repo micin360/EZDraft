@@ -70,8 +70,9 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
   lanes: { name: 'short', o: 'silent' },
+  // pid: the project's id (D-163) keys only device preferences – two sides' ids never make a conflict record.
   // Intro pages are text merged as text; „i na první straně“ is a switch (#344).
-  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value', intro: 'long', hfFirst: 'value' },
+  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value', pid: 'silent', intro: 'long', hfFirst: 'value' },
   plotLines: { name: 'short' },
   noteTags: { name: 'short' },
 };
@@ -509,7 +510,7 @@ export function merge3(base: Project, local: Project, remote: Project, opts: Mer
     // headings, characters, transitions, parentheticals, shots and act breaks are short labels read by the
     // app – the local text stays, the other is a record.
     m.type = mergeJson(o ? o.type : NONE, l.type, r.type, 'type', blockCtx(m.id, 'type')) as typeof m.type;
-    const long = m.type === 'action' || m.type === 'general' || m.type === 'dialogue';
+    const long = m.type === 'action' || m.type === 'general' || m.type === 'note' || m.type === 'dialogue';
     const t = mergeJson(o?.text ?? '', l.text, r.text, long ? 'text' : 'short', { ...blockCtx(m.id, 'text'), scope: long ? 'beats' : '' });
     m.text = typeof t === 'string' ? t : l.text;
     // Revision marks follow the merged text (inserted text and markers are not attributed to a

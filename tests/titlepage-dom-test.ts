@@ -67,6 +67,13 @@ eq('only revised pages: no title or intro pages', [root.querySelectorAll('.title
 printProject(p, DEFAULT_PRINT, { ...ctx, sides: { sceneIds: new Set(['s1']), label: 'SIDES' } });
 eq('sides: their own header, no templates', [root.querySelectorAll('.phf').length, root.querySelector('.pnum')?.textContent], [0, '1.']);
 
+// ---- the export dialog (#335, D-162): the title and intro pages don't depend on the page range; the watermark covers them
+printProject(p, { ...DEFAULT_PRINT, range: [{ from: 2, to: 2 }], watermark: 'KONCEPT' }, ctx);
+eq('a page range: the title and intro pages still printed', [root.querySelectorAll('.title-page').length, root.querySelectorAll('.intro-page').length], [1, 2]);
+eq('…and one watermark for every printed page', root.querySelectorAll('.print-watermark').length, 1);
+printProject(p, { ...DEFAULT_PRINT, paper: p.pageSize === 'a4' ? 'letter' : 'a4' }, ctx);
+eq('another paper: the intro pages still there', root.querySelectorAll('.intro-page').length, 2);
+
 // ---- markup in a template stays text
 p.meta.hdrL = '<img src=x onerror=alert(1)>{{title}}';
 printProject(p, DEFAULT_PRINT, ctx);
@@ -85,13 +92,14 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   (q.meta as unknown as Record<string, string>).pid = 'keep-me'; // another feature's field (D-163)
   const dlg = document.createElement('dialog');
   document.body.append(dlg);
-  let saved: { next: MetaValues; size: string } | null = null;
+  (q.meta as unknown as Record<string, string>).lang = 'en'; // the script's language (#303)
+  let saved: { next: MetaValues; size: string; lang: string } | null = null;
   let locked: string | null = null;
   const view = new TitlePageView(dlg, {
     project: () => q,
     locked: () => locked,
-    save: (next, size) => {
-      saved = { next, size };
+    save: (next, size, lang) => {
+      saved = { next, size, lang };
       return true;
     },
     revName: () => 'Modrá',
@@ -101,6 +109,8 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   await settle();
   const field = (name: string) => dlg.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
   eq('the fields are filled in', [field('title').value, field('hdrR').value, field('subtitle').value], ['Film', '{{pg}}.', '']);
+  eq('the script’s language is shown', dlg.querySelector<HTMLSelectElement>('select[name="lang"]')?.value, 'en');
+  dlg.querySelector<HTMLSelectElement>('select[name="lang"]')!.value = 'cs';
   eq('three tabs, the first selected', [...dlg.querySelectorAll('[role=tab]')].map((t) => t.getAttribute('aria-selected')), ['true', 'false', 'false']);
   eq('the title page in the preview', dlg.querySelector('.tpv-paper .tp-title')?.textContent, 'Film');
   field('subtitle').value = 'Nový podtitul';
@@ -124,7 +134,8 @@ eq('the print dialog has the intro option', readProjectFile('index.html').includ
   eq('…and the preview shows it filled in', dlg.querySelector('.tpv-paper .phf-bottom .phf-c')?.textContent, 'Film');
   dlg.querySelector<HTMLButtonElement>('.btn.primary')!.click();
   await settle();
-  const s = saved as unknown as { next: MetaValues; size: string };
+  const s = saved as unknown as { next: MetaValues; size: string; lang: string };
+  eq('the language is saved apart from the step', [s.lang, 'lang' in s.next], ['cs', false]);
   eq('saved values', [s.next.subtitle, s.next.intro, s.next.ftrC, s.next.hfFirst, s.size], ['Nový podtitul', 'Jedna\n===\nTři', '{{title}}', '', 'a4']);
   eq('another feature’s field is never among the values (it stays as it is)', 'pid' in s.next, false);
   eq('closed after saving', dlg.open, false);
