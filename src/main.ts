@@ -2013,7 +2013,7 @@ const hub = new ProjectsHub({
   addLibrary: access ? (d) => addLibrary(tauriFolderIO, { start: d }).then((l) => l !== null) : undefined,
 });
 // Nastavení → Knihovny projektů (D-164), on the desktop.
-if (access) registerSettingsSection(librarySection({ io: tauriFolderIO, changed: () => void (hub.visible ? hub.show(false) : undefined), errMsg }));
+if (access) registerSettingsSection(librarySection({ io: tauriFolderIO, changed: () => void (hub.visible ? hub.show(false) : undefined), errMsg: (e) => errMsg(e) }));
 
 /** The project bound here is the damaged Drive file (#78): kept open, unsaved (asked before it is closed). */
 async function detachDamaged(fileId: string): Promise<boolean> {
