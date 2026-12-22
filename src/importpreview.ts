@@ -120,7 +120,11 @@ export function showImportPreview(fileName: string, first: ImportResult, reparse
 
     const actions = el('div', 'dlg-actions');
     const cancel = el('button', 'btn', 'Zrušit');
+    // Not a submit button: Enter on a choice (a radio, a box) submits with the first submit button –
+    // „Importovat“, never „Zrušit“. Esc closes the dialog as before.
+    cancel.type = 'button';
     cancel.value = 'cancel';
+    cancel.addEventListener('click', () => d.close());
     const okBtn = el('button', 'btn primary', 'Importovat');
     okBtn.value = 'ok';
     actions.append(cancel, okBtn);
