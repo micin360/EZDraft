@@ -10,7 +10,6 @@
  * Without an account, offline, or before the owner publishes the rules (permission-denied – then off for the
  * rest of the run, nothing is said to the user) the state is the device's only; it is merged when it can be.
  */
-import { firebase } from './firebase';
 import { cleanState, mergeStates, sameSync, syncPart, type NotifyState, type ProjState } from '../notify';
 
 export const STATE_KEY = 'aidraft.notify.state';
@@ -229,12 +228,12 @@ export function firestoreBackend(user: () => { uid: string } | null): NotifyBack
   return {
     user,
     async load(uid) {
-      const { db, F } = await firebase();
+      const { db, F } = await (await import('./firebase')).firebase();
       const snap = await F.getDoc(F.doc(db, 'notifyState', uid));
       return snap.exists() ? (snap.data() as { p?: unknown }).p ?? null : null;
     },
     async save(uid, p) {
-      const { db, F } = await firebase();
+      const { db, F } = await (await import('./firebase')).firebase();
       await F.setDoc(F.doc(db, 'notifyState', uid), { p });
     },
   };

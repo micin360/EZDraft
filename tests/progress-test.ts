@@ -89,11 +89,11 @@ const at = (d: number, h = 12, m = 0) => new Date(2026, 11, d, h, m).getTime();
     `Přehled postupu – Film · ${new Date(at(21)).toLocaleDateString('cs-CZ')} – ${new Date(at(24)).toLocaleDateString('cs-CZ')}`,
     `Scénář: 12 stran · 5 scén · 2\u00a0400 slov (od přehledu ${new Date(at(14)).toLocaleDateString('cs-CZ')}: +2 str., ±0 scén, +400 slov)`,
     'Moje psaní v tomto zařízení: +500 slov · 1 sprint (25 min, +3/8 str.)',
-    'Tým: zprávy v chatu 3 (Jana 2, Petr 1) · nové poznámky 1 · komentáře a odpovědi 1',
+    'Tým: zprávy v chatu 3 (Jana 2, Petr 1) · nové poznámky 1 · komentáře a odpovědi 1 · nové úkoly 0',
     'Otevřené poznámky: 3',
   ]);
   const team = reportText({ title: '', from: at(21, 0), to: at(21, 23), now: { at: 1, pages: 1, scenes: 1, words: 1, open: 0 }, project: p });
-  eq('the team’s report (the weekly one): no writing of mine, one day', team.split('\n').slice(0, 3), [`Přehled postupu – Bez názvu · ${new Date(at(21)).toLocaleDateString('cs-CZ')}`, 'Scénář: 1 strana · 1 scéna · 1 slovo', 'Tým: zprávy v chatu 1 (Jana 1) · nové poznámky 0 · komentáře a odpovědi 0']);
+  eq('the team’s report (the weekly one): no writing of mine, one day', team.split('\n').slice(0, 3), [`Přehled postupu – Bez názvu · ${new Date(at(21)).toLocaleDateString('cs-CZ')}`, 'Scénář: 1 strana · 1 scéna · 1 slovo', 'Tým: zprávy v chatu 1 (Jana 1) · nové poznámky 0 · komentáře a odpovědi 0 · nové úkoly 0']);
   eq('snapshots cleaned', parseSnaps({ a: { at: 1, pages: 2, scenes: 3, words: 4, open: 5 }, b: { at: -1 }, __proto__: {} }), { a: { at: 1, pages: 2, scenes: 3, words: 4, open: 5 } });
 }
 
