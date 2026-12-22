@@ -218,6 +218,8 @@ const at = (p: Project, id: string, word: string) => {
   const after = stableStringify(p.bible);
   eq('undo of the merge', [applyBdStep(p, step, 'undo'), p.bible.entities.map((e) => e.name), p.research!.notes[0].links.length, p.beatBoard.canvas!.tags!.bt1.e], [true, ['Pistole', 'pistolí', 'Pistole'], 2, [b.id]]);
   eq('redo of the merge', [applyBdStep(p, step, 'redo'), stableStringify(p.bible)], [true, after]);
+  applyBdStep(p, step, 'undo');
+  eq('undo of the merge brings the other item’s images back', p.bible.entities.find((e) => e.id === b.id)?.images, ['data:image/png;base64,AA']);
 }
 
 // ---- history: all or nothing (D-140)
@@ -305,6 +307,12 @@ const at = (p: Project, id: string, word: string) => {
   const xb = b.read(clone(base)).bible;
   eq('concurrent marks converge', JSON.stringify(xa), JSON.stringify(xb));
   eq('both marks and both categories kept', [xa.marks?.length, xa.cats?.map((c) => c.name)], [3, ['Drony', 'Pyro']]);
+  // The order of own categories travels (moved on one replica, read on the other)
+  const pc = a.read(clone(base));
+  pc.bible.cats = [...pc.bible.cats!].reverse();
+  a.pushData(pc);
+  Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+  eq('the order of own categories on the other replica', b.read(clone(base)).bible.cats?.map((c) => c.name), pc.bible.cats.map((c) => c.name));
   // Offline on two devices, merged from files
   const l = clone(p);
   const r = clone(p);
@@ -313,6 +321,30 @@ const at = (p: Project, id: string, word: string) => {
   addCustomCat(r.bible, 'Pyro');
   const m = merge3(p, l, r).project;
   eq('merge3 keeps a mark from one side and the category and own category from the other', [m.bible.marks?.length, m.bible.entities[0].bd, m.bible.cats?.map((c) => c.name)], [2, 'props', ['Drony', 'Pyro']]);
+  // Both devices changed the same item's category / a mark's item differently: one wins, the other is a conflict
+  const l2 = clone(p);
+  const r2 = clone(p);
+  setCategory(l2.bible, l2.bible.entities[0].id, 'props');
+  setCategory(r2.bible, r2.bible.entities[0].id, 'sfx');
+  const other = newEntity('prop', 'Jiná');
+  l2.bible.entities.push(other);
+  r2.bible.entities.push(JSON.parse(JSON.stringify(other)));
+  l2.bible.marks![0].entityId = other.id;
+  const m2 = merge3(p, l2, r2).project;
+  const fields = (m2.mergeConflicts ?? []).map((c) => `${c.place.col}.${c.place.field}`);
+  eq('both devices changed one item’s category: one wins, the other a conflict of „bd“', [fields.some((f) => f.endsWith('.bd')), m2.bible.entities[0].bd !== undefined], [true, true]);
+  const r3 = clone(p);
+  const l3 = clone(p);
+  const o3 = newEntity('prop', 'Třetí');
+  l3.bible.entities.push(o3);
+  r3.bible.entities.push(JSON.parse(JSON.stringify(o3)));
+  const o4 = newEntity('prop', 'Čtvrtá');
+  l3.bible.entities.push(o4);
+  r3.bible.entities.push(JSON.parse(JSON.stringify(o4)));
+  l3.bible.marks![0].entityId = o3.id;
+  r3.bible.marks![0].entityId = o4.id;
+  const m3 = merge3(p, l3, r3).project;
+  eq('… and of the item a mark belongs to (reported, not silent)', (m3.mergeConflicts ?? []).some((c) => c.place.col === 'bmark'), true);
 }
 
 // ---- the schedule and the budget use the breakdown
@@ -326,6 +358,15 @@ const at = (p: Project, id: string, word: string) => {
   const lines = budgetLines(p, scenes);
   const line = lines.find((x) => x.id === 'auto:' + r.entity.id);
   eq('the budget has a line for a marked item with a day rate (equipment)', [!!line, line?.category], [true, 'equipment']);
+  const coat = tagSpan(p.bible, at(p, 'a2', 'Výbuch'), 'wardrobe')!;
+  coat.entity.dayRate = 200;
+  eq('… its budget category by the breakdown’s (Kostýmy → štáb), not by its kind', budgetLines(p, scenes).find((x) => x.id === 'auto:' + coat.entity.id)?.category, 'crew');
+  // A character marked in a scene without its cue joins the cast; an extra is listed with the items
+  const q = clone(base);
+  tagSpan(q.bible, at(q, 'a2', 'auto'), 'cast');
+  tagSpan(q.bible, at(q, 'a2', 'Výbuch'), 'extras');
+  const f2 = sceneFacts(scenes[1], q.blocks, q.pageSize, q.bible);
+  eq('a marked cast member in the cast, an extra among the items', [f2.cast, f2.items?.map((x) => [x.cat, x.names])], [['Auto'], [['extras', ['Výbuch']]]]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
