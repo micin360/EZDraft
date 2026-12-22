@@ -1,33 +1,44 @@
-# Shared test of a merge-gate batch (D-186): type check, the full test suite and the web build
-# for every push to a gate/** branch, plus manual runs. Nothing else (other branches, pull
-# requests, main) triggers it – sessions keep testing locally. Read-only: no secrets, no deploy.
-# Rust tests (cargo test) stay local in the gate and run only when src-tauri changes.
+# Tests on GitHub Actions (D-186, D-187). Read-only: no secrets, no deploy.
+# - gate/** (merge-gate batch): type check, the full test suite and the web build on Windows.
+# - check/** (a session's check before its PR): type check and the full test suite on Linux (cheapest).
+# - Rust tests (npm run test:rust) on Windows, only when src-tauri/** differs from main (or asked for).
+# - main (through rust-cache.yml, only when the Rust dependencies change): only the Rust job – it
+#   writes the build cache that gate/** and check/** branches read (a branch reads its own caches
+#   and main's, never another branch's).
+# Nothing else (other branches, pull requests) triggers it.
 name: Gate
 
 on:
   push:
-    branches: ['gate/**']
+    branches: ['gate/**', 'check/**']
+  # Called by rust-cache.yml on main: only the Rust job runs there and writes the build cache.
+  workflow_call:
   workflow_dispatch:
     inputs:
       os:
-        description: Runner operating system
+        description: Runner of the web tests (auto = Windows for gate/**, Linux otherwise)
         type: choice
-        options: [windows-latest, ubuntu-latest]
-        default: windows-latest
+        options: [auto, windows-latest, ubuntu-latest]
+        default: auto
+      rust:
+        description: Run the Rust tests even without a change in src-tauri
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# A newer push to the same gate branch cancels the older run on the same operating system.
+# A newer push to the same branch cancels the older run.
 concurrency:
-  group: gate-${{ github.ref }}-${{ inputs.os || 'windows-latest' }}
+  group: gate-${{ github.ref }}-${{ inputs.os || 'auto' }}
   cancel-in-progress: true
 
 jobs:
-  test-build:
-    name: Test and build (${{ inputs.os || 'windows-latest' }})
-    runs-on: ${{ inputs.os || 'windows-latest' }}
-    timeout-minutes: 30
+  test:
+    if: github.ref != 'refs/heads/main'
+    name: Test${{ startsWith(github.ref, 'refs/heads/gate/') && ' and build' || '' }} (${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-latest' || 'ubuntu-latest') }})
+    runs-on: ${{ (inputs.os && inputs.os != 'auto') && inputs.os || (startsWith(github.ref, 'refs/heads/gate/') && 'windows-latest' || 'ubuntu-latest') }}
+    timeout-minutes: ${{ startsWith(github.ref, 'refs/heads/gate/') && 30 || 20 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,6 +50,51 @@ jobs:
       - run: npm ci --no-audit --no-fund
       # Type check of the app first, so a type error fails in seconds, not after the suites.
       - run: npm run typecheck
-      # npm test = type check of the tests + every suite, exactly as package.json defines it.
+      # The suites (and the type check of the tests) exactly as package.json defines npm test.
       - run: npm test
-      - run: npm run build
+      - if: startsWith(github.ref, 'refs/heads/gate/')
+        run: npm run build
+
+  # Decides on a cheap Linux runner whether the Windows Rust job is needed at all.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        run: |
+          if [ "$GITHUB_REF" = refs/heads/main ] || [ "$FORCE" = true ] || ! git diff --quiet origin/main...HEAD -- src-tauri; then
+            echo rust=true >> "$GITHUB_OUTPUT"
+          else
+            echo rust=false >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          FORCE: ${{ inputs.rust }}
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    name: Rust tests (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          # One key for every caller (gate/**, check/**, main through rust-cache.yml), whatever the job id.
+          shared-key: tauri-windows
+          # Branches read main's cache; only main writes a new one (a cache per branch would be read once).
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The Tauri context embeds ../dist; the Rust tests do not need the real web build.
+      - name: Placeholder for the web build
+        shell: bash
+        run: mkdir -p dist && [ -f dist/index.html ] || echo '<!doctype html><title>test</title>' > dist/index.html
+      - run: npm run test:rust
