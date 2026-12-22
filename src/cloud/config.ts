@@ -17,7 +17,7 @@ export interface CloudConfig {
 export const cloudConfig: CloudConfig | null =
   // Dev server with the Firebase emulators (D-183): a demo project, never in a build.
   import.meta.env.DEV && emulatorOn(env)
-    ? { firebase: emulatorFirebase, desktopClientId: '', desktopClientSecret: '' }
+    ? { firebase: emulatorFirebase(), desktopClientId: '', desktopClientSecret: '' }
     : env.VITE_FIREBASE_API_KEY && env.VITE_FIREBASE_PROJECT_ID
     ? {
         firebase: {

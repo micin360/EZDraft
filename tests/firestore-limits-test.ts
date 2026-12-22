@@ -3,7 +3,7 @@
 // limits (tests/fakes/firebase.ts `limits`): a document ≤ 1 MiB, a commit ≤ 10 MiB.
 import './offline-setup';
 import * as Y from 'yjs';
-import { afterGetFromServer, bytes, cache, commitHook, commits, firebase, held, limits, store } from './fakes/firebase';
+import { afterGetFromServer, bytes, cache, commitHook, commits, firebase, held, limits, oldRules, store } from './fakes/firebase';
 import { createCloudProject, FirestoreTransport, listCloudProjects } from '../src/cloud/firestore';
 import { yjsDelivery, type LiveSession } from '../src/cloud/session';
 import { SyncQueue } from '../src/local/syncqueue';
@@ -588,6 +588,23 @@ for (const [how, word] of [['invalid', 'příliš velký'], ['quota', 'limit']] 
   eq('L17 the unfinished share is not listed', list, ['pL17done', 'pL17emptied', 'pL17fresh', 'pL17linked', 'pL17other', 'pL17visited']);
   eq('L17 one the server says is finished stays', await until(() => !store.has('projects/pL17old')).then(() => store.has('projects/pL17elsewhere')), true);
   eq('L17 ...and removed with its chunks', await until(() => !store.has('projects/pL17old') && !store.has('projects/pL17old/state/v1_0'), 1_000), true);
+}
+
+// L17b. Shared by e-mail (D-183): a verified account finds the project before it ever opened it; with the
+// rules older than D-183 (query refused) the rest of the list stays as it was.
+{
+  store.set('projects/pL17bNamed', { title: 'n', owner: 'u2', link: 'off', visitors: [], stateVersion: 'v1', createdAt: Date.now(), updatedAt: Date.now(), people: ['eva@example.com'], roles: { 'eva@example.com': 'viewer' } });
+  const eva = { uid: 'u1', name: 'Eva', email: 'Eva@Example.com', photo: null, verified: true, password: true, google: false } as never;
+  const unverified = { ...(eva as object), verified: false } as never;
+  const ids = async (u: never) => (await listCloudProjects(u)).map((p) => p.id).filter((id) => id.startsWith('pL17'));
+  const named = (await listCloudProjects(eva)).find((p) => p.id === 'pL17bNamed');
+  eq('L17b verified: listed with the role', [named?.member, named?.people], ['viewer', [{ email: 'eva@example.com', role: 'viewer' }]]);
+  eq('L17b not verified: not listed', (await ids(unverified)).includes('pL17bNamed'), false);
+  oldRules.on = true;
+  const before = await ids(eva).catch((e: Error) => e.message);
+  oldRules.on = false;
+  eq('L17b rules before D-183: the rest listed, nothing thrown', Array.isArray(before) && before.includes('pL17done') && !before.includes('pL17bNamed'), true);
+  store.delete('projects/pL17bNamed');
 }
 
 // L18. Compaction decides on the server's answer, never on the device's cache (which may hold only some

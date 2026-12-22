@@ -149,8 +149,17 @@ export async function listCloudProjects(user: CloudUser): Promise<CloudProjectIn
   const [own, shared, named] = await Promise.all([
     F.getDocs(F.query(col, F.where('owner', '==', user.uid))),
     F.getDocs(F.query(col, F.where('visitors', 'array-contains', user.uid))),
-    // Shared with the account's verified e-mail (D-183) – also before it was ever opened.
-    email ? F.getDocs(F.query(col, F.where('people', 'array-contains', email))).then((r) => r.docs) : Promise.resolve([]),
+    // Shared with the account's verified e-mail (D-183) – also before it was ever opened. Rules older than
+    // D-183 refuse this query: then only it is missing (the rest of the list as before).
+    email
+      ? F.getDocs(F.query(col, F.where('people', 'array-contains', email))).then(
+          (r) => r.docs,
+          (e: unknown) => {
+            if ((e as { code?: unknown } | null)?.code === 'permission-denied') return [];
+            throw e;
+          },
+        )
+      : Promise.resolve([]),
   ]);
   const map = new Map<string, CloudProjectInfo>();
   for (const d of [...own.docs, ...shared.docs, ...named]) {

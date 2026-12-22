@@ -18,5 +18,8 @@ export function emulatorOn(env: EmulatorEnv | undefined): boolean {
   return env?.DEV === true && env.VITE_FIREBASE_EMULATOR === '1';
 }
 
-/** The configuration of the demo project (no real keys – the emulators accept any). */
-export const emulatorFirebase = { apiKey: 'demo-key', authDomain: `${EMULATOR_PROJECT}.firebaseapp.com`, projectId: EMULATOR_PROJECT, appId: '' };
+/** The configuration of the demo project (no real keys – the emulators accept any). A function: a
+ * minifier keeps a top-level template string even when unused, a function it drops. */
+export function emulatorFirebase() {
+  return { apiKey: 'demo-key', authDomain: `${EMULATOR_PROJECT}.firebaseapp.com`, projectId: EMULATOR_PROJECT, appId: '' };
+}

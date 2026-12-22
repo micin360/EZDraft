@@ -36,6 +36,8 @@ export const afterGetFromServer: { fn: (() => void) | null } = { fn: null };
 export const gates: { deleteDoc: Promise<void> | null } = { deleteDoc: null };
 /** Queries (getDocs) fail like a lost connection while on. */
 export const failList = { on: false };
+/** Rules older than D-183: a query by `people` is refused (permission-denied). */
+export const oldRules = { on: false };
 /** Number of reads per kind (tests check the extra reads). */
 export const reads = { get: 0, list: 0 };
 
@@ -164,6 +166,7 @@ const F = {
   getDocs: async (q: Col) => {
     reads.list++;
     if (failList.on) throw fail('unavailable', 'Failed to get documents because the client is offline.');
+    if (oldRules.on && q.where?.f === 'people') throw fail('permission-denied', 'Missing or insufficient permissions.');
     const docs = children(q.col).filter((d) => (q.where?.f === '__name__' ? d.id === q.where.v : matches(d.data(), q.where)));
     return { docs, size: docs.length, empty: !docs.length };
   },
