@@ -256,6 +256,10 @@ const load = async (blocks: Block[], marks?: TextMark[]) => {
   const opened = normalizeProject(saved);
   await load(opened.blocks, opened.textMarks);
   eq('R5 saved and opened again: the same formatting', fm(), { a: [{ s: 0, e: 4, k: 'underline' }], b: [it(0, 4)] });
+  // A panel's change at two places of one paragraph (a rename): the formatting between them stays (G4).
+  await load([B('a', 'PETR vidí Janu a PETR odchází.')], [{ blockId: 'a', start: 5, end: 9, kind: 'bold' }]);
+  ed.replaceBlocks([B('a', 'PAVEL vidí Janu a PAVEL odchází.')]);
+  eq('R8 two places changed by a panel: the bold still on „vidí“', fm(), { a: [b(6, 10)] });
   // Taking an alternate version of the paragraph (#346): its plain text, not the old one's bold.
   await load([B('a', 'Petr sedí.')], [{ blockId: 'a', start: 0, end: 4, kind: 'bold' }]);
   ed.setBlock('a', 'action', 'Jana odchází.');

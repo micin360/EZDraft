@@ -17,6 +17,7 @@ import {
   removeMark,
   sameSpans,
   shift,
+  shiftMany,
   sliceSpans,
   tidy,
   toRuns,
@@ -66,6 +67,15 @@ const hl = (s: number, e: number, c: 'yellow' | 'green' = 'yellow'): Span => ({ 
   eq('S9d typing „t“ right after bold „bold“ in „boldtext“: bold', shift([b(0, 4)], 'boldtext', 'boldttext', null, 5), [b(0, 5)]);
   eq('S9e Ctrl+B at the start of „aa“: the first one typed is bold', shift([], 'aa', 'aaa', { bold: true }, 1), [b(0, 1)]);
   eq('S9f a caret that doesn’t fit the edit is ignored (as without it, never a larger region)', shift([b(0, 3)], 'abc', 'abcd', null, 0), [b(0, 4)]);
+  // Several places changed at once (a panel's rename): the formatting between them stays on its words (G4).
+  const t2 = 'PETR vidí Janu a PETR odchází.';
+  const r2 = 'PAVEL vidí Janu a PAVEL odchází.';
+  const sp2 = [b(5, 9), it(10, 14)]; // „vidí“, „Janu“
+  const got2 = shiftMany(sp2, t2, r2);
+  eq('S10 two renamed words: the bold and italic between them stay on „vidí“ and „Janu“', got2.map((m) => [m.k, r2.slice(m.s, m.e)]), [['bold', 'vidí'], ['italic', 'Janu']]);
+  eq('S10b … while a plain shift loses them (one region over both)', shift(sp2, t2, r2).map((m) => r2.slice(m.s, m.e)).join('|') === 'vidí|Janu', false);
+  eq('S10c one place: the same as shift', shiftMany([b(0, 4)], 'Petr sedí.', 'Petrus sedí.'), shift([b(0, 4)], 'Petr sedí.', 'Petrus sedí.'));
+  eq('S10d nothing in common: the same as shift', shiftMany([b(0, 2)], 'ab cd', 'xy'), shift([b(0, 2)], 'ab cd', 'xy'));
   eq('S10 pending off: typing after bold stays plain', shift([b(0, 2)], 'ab', 'abcd', { bold: false }), [b(0, 2)]);
   eq('S11 pending highlight', shift([], 'ab', 'abc', { highlight: 'green' }), [hl(2, 3, 'green')]);
   eq('S12 the same text: only tidied', shift([b(0, 2), b(2, 3)], 'abc', 'abc'), [b(0, 3)]);

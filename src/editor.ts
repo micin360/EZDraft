@@ -18,7 +18,7 @@ import { tint } from './scriptcolors';
 import { smartType, type SmartOptions } from './smarttype';
 import { applyEdits, type SpanEdit } from './findreplace';
 import { editAllowed, selectionVerdict, type EditKind } from './focusmode';
-import { addMark, clearMarks, covers, flatMarks, formatAt, groupMarks, insertSpans, joinSpans, removeMark, sameSpans, shift, sliceSpans, spansKey, STYLE_KINDS, tidy, toRuns, typingFormat, type HlColor, type Pending, type Run, type Span, type StyleKind, type TextMark } from './textmarks';
+import { addMark, clearMarks, covers, diffText, flatMarks, formatAt, groupMarks, insertSpans, joinSpans, removeMark, sameSpans, shift, shiftMany, sliceSpans, spansKey, STYLE_KINDS, tidy, toRuns, typingFormat, type HlColor, type Pending, type Run, type Span, type StyleKind, type TextMark } from './textmarks';
 import { domRuns, edgeText, isFmSpan, nextAfter, prevBefore, runNodes, sameRuns, textNodes, topBefore } from './formatdom';
 import { alignRuns, htmlRuns, toHtml } from './markcodec';
 
@@ -761,7 +761,11 @@ export class ScriptEditor {
     const pend = this.pending?.id === id ? this.pending : null;
     const was = this.fmText.get(id) ?? pend?.text;
     if (was === undefined || was === text) return spans ?? [];
-    const next = shift(spans ?? [], was, text, pend?.p, this.caretIn(id));
+    // Typing (the edit ends at the caret, or a format switched at the caret): one place, put by the caret among
+    // repeated characters; else (a panel's change, a replacement) every changed place on its own.
+    const caret = this.caretIn(id);
+    const typed = !!pend || (caret !== undefined && diffText(was, text, caret).newEnd === caret);
+    const next = typed ? shift(spans ?? [], was, text, pend?.p, caret) : shiftMany(spans ?? [], was, text);
     if (pend) this.pending = null;
     this.setFm(id, next, text);
     return next;

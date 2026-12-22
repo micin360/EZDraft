@@ -167,6 +167,59 @@ export function shift(spans: readonly Span[], oldText: string, newText: string, 
   return tidy(out, newText.length);
 }
 
+/**
+ * The spans after a change that may touch several places of the text (a panel's rename, a replacement): the
+ * changed middle aligned word by word, each changed place shifted on its own – formatting between two changed
+ * places stays on its words. One place (or a very long middle): as `shift`.
+ */
+export function shiftMany(spans: readonly Span[], oldText: string, newText: string): Span[] {
+  if (oldText === newText) return tidy(spans, newText.length);
+  const { p, oldEnd, newEnd } = diffText(oldText, newText);
+  const tok = (t: string) => t.split(/(\s+)/).filter((x) => x);
+  const A = tok(oldText.slice(p, oldEnd));
+  const B = tok(newText.slice(p, newEnd));
+  if (!A.length || !B.length || A.length * B.length > 250_000) return shift(spans, oldText, newText);
+  // Longest common run of words (dynamic programming from the end).
+  const w = B.length + 1;
+  const L = new Uint32Array((A.length + 1) * w);
+  for (let i = A.length - 1; i >= 0; i--) for (let j = B.length - 1; j >= 0; j--) L[i * w + j] = A[i] === B[j] ? L[(i + 1) * w + j + 1] + 1 : Math.max(L[(i + 1) * w + j], L[i * w + j + 1]);
+  if (!L[0]) return shift(spans, oldText, newText);
+  // The changed places between the common words, in offsets of the two texts.
+  const hunks: { a: number; ae: number; b: number; be: number }[] = [];
+  let i = 0;
+  let j = 0;
+  let ao = p;
+  let bo = p;
+  let open: { a: number; b: number } | null = null;
+  const close = () => {
+    if (open && (ao > open.a || bo > open.b)) hunks.push({ a: open.a, ae: ao, b: open.b, be: bo });
+    open = null;
+  };
+  while (i < A.length || j < B.length) {
+    if (i < A.length && j < B.length && A[i] === B[j]) {
+      close();
+      ao += A[i++].length;
+      bo += B[j++].length;
+    } else {
+      if (!open) open = { a: ao, b: bo };
+      if (j >= B.length || (i < A.length && L[(i + 1) * w + j] >= L[i * w + j + 1])) ao += A[i++].length;
+      else bo += B[j++].length;
+    }
+  }
+  close();
+  if (hunks.length < 2) return shift(spans, oldText, newText);
+  // From the last place to the first: the offsets before each one are still the old text's.
+  let cur = oldText;
+  let out: Span[] = [...spans];
+  for (let k = hunks.length - 1; k >= 0; k--) {
+    const h = hunks[k];
+    const next = cur.slice(0, h.a) + newText.slice(h.b, h.be) + cur.slice(h.ae);
+    out = shift(out, cur, next, null, h.a + (h.be - h.b));
+    cur = next;
+  }
+  return cur === newText ? out : shift(spans, oldText, newText);
+}
+
 function applyPending(spans: Span[], s: number, e: number, pending: Pending): Span[] {
   let out = spans;
   for (const k of STYLE_KINDS) {

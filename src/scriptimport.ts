@@ -16,7 +16,7 @@ import { pdfLines, PDF_LIMITS, type PdfPage } from './pdfimport';
 import { getAuthor } from './identity';
 import { ELEMENT_ORDER, newProject, normalizeProject, uid, type Block, type ElementType, type Project, type RevisionState, type SceneLock, type ScriptNote, type TitleMeta } from './types';
 import { ZipError } from './unzip';
-import { flatMarks, groupMarks, shift, tidy, type Run, type TextMark } from './textmarks';
+import { flatMarks, groupMarks, shiftMany, tidy, type Run, type TextMark } from './textmarks';
 import { alignRuns } from './markcodec';
 
 export type ImportFormat = 'fdx' | 'fountain' | 'txt' | 'md' | 'docx' | 'pdf';
@@ -226,7 +226,7 @@ function finishMarked(blocks: Block[], marks: readonly TextMark[] | undefined, r
   for (const b of blocks) {
     const was = before.get(b.id);
     const spans = by.get(b.id);
-    if (spans && was !== undefined && was !== b.text && !runs) by.set(b.id, shift(spans, was, b.text));
+    if (spans && was !== undefined && was !== b.text && !runs) by.set(b.id, shiftMany(spans, was, b.text));
   }
   const textMarks = by.size ? flatMarks(by, blocks) : [];
   return textMarks.length ? { blocks, textMarks } : { blocks };
