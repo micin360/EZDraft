@@ -277,6 +277,19 @@ eq('Alt+← / Alt+→ / Alt+Enter are back / forward / beside; not with Ctrl or 
   view.undo();
   view.undo();
   eq('…Zpět: the new note, then the title with the links', [researchOf(p).notes.find((n) => n.id === dopis.id)!.title, noteText(kronika.id).includes('[[Dopis]]')], ['Dopis', true]);
+  // A redraw without an edit (going back with the title still being typed): the links follow too.
+  open(kronika.id);
+  open(dopis.id);
+  const tb = left()!.querySelector<HTMLInputElement>('[data-field="title"]')!;
+  tb.focus();
+  tb.dispatchEvent(new Event('focus'));
+  tb.value = 'Dopis z Plzně';
+  tb.dispatchEvent(new Event('input', { bubbles: true }));
+  view.goBack();
+  eq('a rename finished when the workspace is redrawn without an edit', [left()!.dataset.note, noteText(kronika.id).includes('[[Dopis z Plzně]]')], [kronika.id, true]);
+  view.history.seal();
+  view.undo();
+  eq('…one Zpět: title and links', [researchOf(p).notes.find((n) => n.id === dopis.id)!.title, noteText(kronika.id).includes('[[Dopis]]')], ['Dopis', true]);
   // ◫ with nothing chosen (no visited note remembered).
   const { setNoteMemo: forget } = await import('../src/notememo');
   forget(MEMO, { visits: undefined });
