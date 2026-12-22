@@ -247,14 +247,16 @@ export function sceneFacts(scene: SceneInfo, blocks: Block[], size: PageSize, bi
   };
   for (const c of scene.characters) add(bibleName(bible, 'character', c));
   let location = scene.location ? bibleName(bible, 'location', scene.location) : '';
-  // Assigned in the Rozpis scény or marked in the text (D-171): characters join the cast, the rest is listed by category.
+  // Assigned in the Rozpis scény or marked in the text (D-171): the cast joins the cast, the rest is listed by category.
   const items: NonNullable<SceneFacts['items']> = [];
   for (const it of sceneItems({ blocks, bible }, scene)) {
     const e = it.entity;
-    if (e.kind === 'character') {
+    // Cast only: extras and stunts are listed with the scene's other items (their own lines of a breakdown).
+    if (e.kind === 'character' && it.cat === 'cast') {
       if (it.linked || it.marks) add(e.name);
       continue;
     }
+    if (e.kind === 'character' && it.detected && !it.linked && !it.marks) continue; // a cue's speaker – in the cast above
     if (e.kind === 'location') {
       if (!location) location = e.name;
       continue;

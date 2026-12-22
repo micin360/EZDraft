@@ -16,6 +16,7 @@ import type { SceneInfo } from './scenes';
 import type { MenuItem } from './contextmenu';
 import { allCats, anchoredMarks, BD_CATEGORIES, blockScenes, catInfo, catOf, CUSTOM_COLOR, marksFull, removeMark, setCategory, tagSpan, trimAnchor, type Anchor, type BdCategory } from './breakdowntags';
 import { BD_MARKS_MAX } from './types';
+import { shortcutLetter } from './keys';
 
 export interface BdModeHost {
   editor: ScriptEditor;
@@ -40,6 +41,20 @@ const registry = (): Map<string, unknown> | null => {
 
 /** Name of a category's highlight (`::highlight(bd-props)`); every own category shares one colour. */
 export const hlName = (c: Pick<BdCategory, 'id' | 'custom'>): string => (c.custom ? 'bd-custom' : `bd-${c.id}`);
+
+/** The longest text a mark takes (a name of an item, not a paragraph). */
+export const QUOTE_MAX = 80;
+
+/**
+ * The category of a key in the mode: a digit by its physical key (the number row or the numpad, with or
+ * without Shift – a Czech layout types „ě š č …“ there), a letter by the letter the layout types (the key
+ * labelled Z on a Czech QWERTZ keyboard is Z, D-134). Null = no category key.
+ */
+export function catForKey(cats: readonly BdCategory[], e: Pick<KeyboardEvent, 'key' | 'code'>): BdCategory | null {
+  const digit = /^(?:Digit|Numpad)(\d)$/.exec(e.code)?.[1];
+  const letter = shortcutLetter(e).toUpperCase();
+  return cats.find((c) => c.key && (/^\d$/.test(c.key) ? c.key === digit : !!letter && c.key === letter)) ?? null;
+}
 
 /** Keys that never change the script: moving and selecting. */
 const NAV = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'ContextMenu']);
@@ -126,6 +141,12 @@ export class BreakdownMode {
     }
     if (NAV.has(e.key) || /^F\d+$/.test(e.key)) return;
     if (mod) {
+      // Ctrl/⌘+Shift chords edit the script (odkladiště, alternatives, citations …): only Znovu (Ctrl+Shift+Z) passes.
+      if (e.shiftKey && !e.altKey && shortcutLetter(e) !== 'z') {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       if (!e.altKey && MOD_OK.has(e.code)) return;
       if (e.code === 'KeyX' || e.code === 'KeyV' || /^(Digit|Numpad)\d$/.test(e.code) || e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Enter') {
         e.preventDefault();
@@ -134,18 +155,22 @@ export class BreakdownMode {
       return; // the app's other shortcuts (they do not type)
     }
     if (e.altKey) return; // Alt+digit: the workspaces
-    const cat = allCats(this.host.project().bible).find((c) => c.code === e.code);
+    const cat = catForKey(allCats(this.host.project().bible), e);
     e.preventDefault();
     e.stopPropagation();
-    if (cat && !e.shiftKey) this.tag(cat.id);
+    if (cat) this.tag(cat.id);
   }
 
   /** The selection to tag: the selected text, or the word at the caret. Null = nothing usable. */
-  private anchor(): Anchor | null {
+  private anchor(): Anchor | 'many' | null {
     const ed = this.host.editor;
     const info = ed.selectionInfo();
     if (!info) return null;
-    const text = ed.blockEl(info.blockId)?.textContent ?? '';
+    const el = ed.blockEl(info.blockId);
+    const text = el?.textContent ?? '';
+    // A selection over more elements is clamped by the editor to the first one – refused, never half-tagged.
+    const sel = window.getSelection();
+    if (el && sel?.rangeCount && !el.contains(sel.getRangeAt(0).endContainer)) return 'many';
     let { start, end } = info;
     if (start > end) [start, end] = [end, start];
     if (start === end) {
@@ -166,6 +191,8 @@ export class BreakdownMode {
   tag(catId: string, given?: Anchor | null) {
     if (this.host.readOnly()) return void this.host.say('Projekt je jen pro čtení – značky rozpisu teď přidávat nejde.');
     const a = given === undefined ? this.anchor() : given;
+    if (a === 'many') return void this.host.say('Označte text jen v jednom odstavci – jedna značka patří jednomu prvku scénáře.');
+    if (a && a.quote.trim().length > QUOTE_MAX) return void this.host.say(`Označte kratší text (nejvýš ${QUOTE_MAX} znaků) – značka pojmenovává jednu položku rozpisu.`);
     if (!a || !a.quote.trim()) return void this.host.say('Nejdřív ve scénáři označte text (nebo dejte kurzor do slova), který chcete rozepsat.');
     const p = this.host.project();
     if (!blockScenes(p, this.host.scenes()).has(a.blockId)) return void this.host.say('Text před první scénou nepatří k žádné scéně – rozepsat jde jen text ve scéně.');

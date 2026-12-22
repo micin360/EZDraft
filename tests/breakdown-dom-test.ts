@@ -10,7 +10,7 @@ const { BreakdownMode } = await import('../src/breakdownmarks');
 const { SceneBreakdown } = await import('../src/breakdown');
 const { newProject } = await import('../src/types');
 const { getScenes } = await import('../src/scenes');
-const { applyBdStep, bdEntries, diffBd } = await import('../src/breakdowntags');
+const { allCats, applyBdStep, bdEntries, diffBd } = await import('../src/breakdowntags');
 const { newEntity } = await import('../src/bible');
 type Project = import('../src/types').Project;
 
@@ -118,11 +118,37 @@ const pi = a1.indexOf('pistole') + 2;
 select('a1', pi, pi);
 key('KeyZ', 'z');
 eq('a bare caret tags its word (Z = Zbraně)', p.bible.marks?.map((m) => [m.quote, p.bible.entities.find((e) => e.id === m.entityId)?.bd]), [['auto', 'vehicles'], ['pistole', 'weapons']]);
+ed.undo();
+// A Czech QWERTZ keyboard: the key labelled Z is the QWERTY Y (e.key „z“, e.code KeyY); digits with Shift, the numpad
+select('a1', pi, pi);
+key('KeyY', 'z');
+eq('Czech layout: the typed letter Z is Zbraně (not the place of the key)', p.bible.marks?.map((m) => m.quote), ['auto', 'pistole']);
+ed.undo();
+select('a1', pi, pi);
+key('Numpad9', '9');
+eq('the numpad digit 9 is Speciální efekty', p.bible.entities.find((e) => e.id === p.bible.marks?.[1]?.entityId)?.bd, 'sfx');
+ed.undo();
+select('a1', pi, pi);
+key('KeyZ', 'y');
+eq('… and the key typing Y (QWERTY Z) is no category', p.bible.marks?.length, 1);
+key('KeyZ', 'z');
+// More elements selected: refused, nothing tagged
+{
+  const r = document.createRange();
+  r.setStart(ed.blockEl('a1')!.firstChild!, 0);
+  r.setEnd(ed.blockEl('d1')!.firstChild!, 3);
+  const sel = window.getSelection()!;
+  sel.removeAllRanges();
+  sel.addRange(r);
+  key('Digit3', '3');
+  eq('a selection over more elements is refused with a notice', [p.bible.marks?.length, said.pop()?.includes('jen v jednom odstavci')], [2, true]);
+}
 // Typing is blocked
 select('a1', 0, 0);
 eq('a letter that is no category key is not typed', [key('KeyQ', 'q'), text()], [true, original]);
 eq('Enter, Tab and Backspace do nothing', [key('Enter', 'Enter'), key('Tab', 'Tab'), key('Backspace', 'Backspace'), text()], [true, true, true, original]);
 eq('Ctrl+digit (element type) and Ctrl+V / Ctrl+X are blocked', [key('Digit3', '3', { ctrlKey: true }), key('KeyV', 'v', { ctrlKey: true }), key('KeyX', 'x', { ctrlKey: true }), ed.getBlocks()[1].type], [true, true, true, 'action']);
+eq('Ctrl+Shift chords that edit the script (odkladiště Ctrl+Shift+E, alternatives Ctrl+Shift+.) are blocked', [key('KeyE', 'E', { ctrlKey: true, shiftKey: true }), key('Period', '>', { ctrlKey: true, shiftKey: true }), text()], [true, true, original]);
 eq('arrows, Ctrl+C and Ctrl+K pass', [key('ArrowRight', 'ArrowRight'), key('KeyC', 'c', { ctrlKey: true }), key('KeyK', 'k', { ctrlKey: true })], [false, false, false]);
 const bi = new InputEvent('beforeinput', { inputType: 'insertText', data: 'x', bubbles: true, cancelable: true });
 root.querySelector('[data-id="a1"]')!.dispatchEvent(bi);
@@ -139,7 +165,7 @@ eq('outside the mode a letter is typed as before (not blocked by the mode)', key
 // ---- the context menu's items
 select('a1', a1.indexOf('auto') + 1, a1.indexOf('auto') + 1);
 const items = mode.menuItems(ed.selectionAnchor());
-eq('context menu: „Označit pro rozpis“ with every category, removing the mark under the caret', [items[0].label, items[0].submenu!.length >= 17, items[1]?.label.startsWith('Odebrat značku rozpisu „auto“')], ['Označit pro rozpis', true, true]);
+eq('context menu: „Označit pro rozpis“ with every category, removing the mark under the caret', [items[0].label, items[0].submenu!.length === allCats(p.bible).length, items[1]?.label.startsWith('Odebrat značku rozpisu „auto“')], ['Označit pro rozpis', true, true]);
 items[1].action!();
 eq('the mark removed, the item stays in the Bible', [p.bible.marks?.map((m) => m.quote), p.bible.entities.length], [['pistole'], 2]);
 ed.undo();
@@ -160,10 +186,10 @@ ed.undo(); // the car's mark gone
 bd.refresh(true);
 [...panel.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Navrhnout značky ve scéně')!.click();
 const rows = [...panel.querySelectorAll('.bd-sugg-list li')].map((li) => li.textContent);
-eq('suggestions listed, nothing marked yet', [rows.length, p.bible.marks], [2, undefined]);
+eq('suggestions listed (the car first, by the text), nothing marked yet', [rows[0]?.includes('„auto“'), rows.some((r) => r?.includes('„pistole“')), p.bible.marks], [true, true, undefined]);
 panel.querySelector<HTMLInputElement>('.bd-sugg-list input')!.click(); // uncheck the first
 [...panel.querySelectorAll<HTMLButtonElement>('.bd-sugg-row button')][0].click();
-eq('only the checked one is marked, one step', [p.bible.marks?.map((m) => m.quote)], [['pistole']]);
+eq('only the checked ones are marked, one step', [p.bible.marks?.some((m) => m.quote === 'pistole'), p.bible.marks?.some((m) => m.quote === 'auto')], [true, false]);
 ed.undo();
 eq('… undone at once', p.bible.marks, undefined);
 // Duplicates

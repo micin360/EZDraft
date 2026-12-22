@@ -6,7 +6,8 @@
  *  - DOM: `breakdownDocs` – documents for `printPages` (fixed pages, „Strana X z Y“).
  */
 import type { Project } from './types';
-import type { SceneInfo } from './scenes';
+import { isOmittedScene, type SceneInfo } from './scenes';
+import { findByName, titleCase } from './bible';
 import { allCats, sceneItems } from './breakdowntags';
 import { toCsv } from './csv';
 import type { PageDoc, PageTable } from './printpages';
@@ -27,6 +28,8 @@ export interface BreakdownSheet {
   /** Shooting days (1-based numbers) the scene is planned on. */
   days: number[];
   cats: SheetCat[];
+  /** An omitted scene (#355, D-173): listed, nothing to prepare. */
+  omitted?: true;
 }
 
 /** Sheets of all scenes in the script's order, or of one (`sceneId`). */
@@ -35,17 +38,25 @@ export function breakdownSheets(p: Pick<Project, 'blocks' | 'bible' | 'schedule'
   return scenes
     .filter((s) => sceneId === null || s.id === sceneId)
     .map((s) => {
-      const items = sceneItems(p, s);
+      const omitted = isOmittedScene(p.blocks, s);
+      const items = omitted ? [] : sceneItems(p, s);
+      // The cues' characters and the heading's place even when they are not in the Bible yet (as the schedule).
+      const extra = new Map<string, string[]>();
+      if (!omitted) {
+        for (const c of s.characters) if (!findByName(p.bible, 'character', c)) (extra.get('cast') ?? extra.set('cast', []).get('cast')!).push(titleCase(c));
+        if (s.location && !findByName(p.bible, 'location', s.location)) extra.set('location', [titleCase(s.location)]);
+      }
       const cats: SheetCat[] = [];
       for (const c of order) {
-        const names = items.filter((i) => i.cat === c.id).map((i) => i.entity.name || 'Bez jména');
+        const names = [...items.filter((i) => i.cat === c.id).map((i) => i.entity.name || 'Bez jména')];
+        for (const n of extra.get(c.id) ?? []) if (!names.includes(n)) names.push(n);
         if (names.length) cats.push({ id: c.id, label: c.label, names });
       }
       const days: number[] = [];
       p.schedule.days.forEach((d, i) => {
         if (d.items.some((it) => it.sceneId === s.id)) days.push(i + 1);
       });
-      return { sceneId: s.id, label: s.label, heading: s.heading, synopsis: s.synopsis ?? '', days, cats };
+      return { sceneId: s.id, label: s.label, heading: s.heading, synopsis: s.synopsis ?? '', days, cats, ...(omitted ? { omitted: true as const } : {}) };
     });
 }
 
@@ -54,7 +65,7 @@ export function breakdownCsv(sheets: readonly BreakdownSheet[]): string {
   const rows: (string | number)[][] = [['Scéna', 'Záhlaví', 'Natáčecí dny', 'Kategorie', 'Položka']];
   for (const s of sheets) {
     const days = s.days.join(', ');
-    if (!s.cats.length) rows.push([s.label, s.heading, days, '', '']);
+    if (!s.cats.length) rows.push([s.label, s.heading, days, '', s.omitted ? 'vypuštěná scéna' : '']);
     for (const c of s.cats) for (const n of c.names) rows.push([s.label, s.heading, days, c.label, n]);
   }
   return toCsv(rows);
@@ -100,7 +111,7 @@ export function breakdownDocs(projectTitle: string, sheets: readonly BreakdownSh
     });
     if (!rows.length) {
       const tr = el('tr', 'sr-row');
-      tr.append(el('td', 'c-bdcat', '—'), el('td', 'c-bditems', 'Nic rozepsáno.'));
+      tr.append(el('td', 'c-bdcat', '—'), el('td', 'c-bditems', s.omitted ? 'Vypuštěná scéna – nic k přípravě.' : 'Nic rozepsáno.'));
       rows.push(tr);
     }
     if (s.synopsis) {

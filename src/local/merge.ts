@@ -49,7 +49,7 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   comments: { text: 'long', author: 'silent', at: 'silent' },
   notes: { text: 'long', quote: 'silent', blockId: 'silent', start: 'silent', end: 'silent', author: 'silent' },
   replies: { text: 'long', author: 'silent', at: 'silent' },
-  bible: { description: 'long', name: 'short', category: 'short', bd: 'value', o: 'silent' },
+  bible: { description: 'long', name: 'short', category: 'short', kind: 'value', bd: 'value', o: 'silent' },
   blinks: { note: 'long' },
   // Scene breakdown (D-171): a mark's anchor is silent (as a citation's), its item a value; an own category's name a short text.
   bmark: { blockId: 'silent', start: 'silent', end: 'silent', quote: 'silent', entityId: 'value' },

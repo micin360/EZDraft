@@ -95,7 +95,7 @@ const at = (p: Project, id: string, word: string) => {
   eq('trimAnchor of punctuation only', trimAnchor({ blockId: 'a1', start: 0, end: 2, quote: '. ' }), null);
   eq('nameFromQuote: a word starts with a capital, a cue in capitals is title-cased', [nameFromQuote('pistoli'), nameFromQuote('PETR NOVÁK')], ['Pistoli', 'Petr Novák']);
   const r = tagSpan(p.bible, at(p, 'a1', 'pistoli'), 'weapons')!;
-  eq('tagging creates the item in the Bible with its category and the text as an alias', [r.created, r.entity.kind, r.entity.bd, r.entity.aliases, p.bible.marks?.length], [true, 'prop', 'weapons', [], 1]);
+  eq('tagging creates the item in the Bible with its category (named by the text – no alias of the same name)', [r.created, r.entity.kind, r.entity.bd, r.entity.aliases, p.bible.marks?.length], [true, 'prop', 'weapons', [], 1]);
   const r2 = tagSpan(p.bible, at(p, 'a2', 'Pistolí'), 'weapons')!;
   eq('another word form finds the same item (stem)', [r2.created, r2.entity.id], [false, r.entity.id]);
   eq('the same span twice is not marked again', tagSpan(p.bible, at(p, 'a1', 'pistoli'), 'weapons'), null);
@@ -143,11 +143,10 @@ const at = (p: Project, id: string, word: string) => {
   eq('phraseStem of more words', phraseStem('Starého golfu'), 'stareh golf');
   const p = clone(base);
   const s1 = suggestMarks(p, scenes, 's1');
-  eq('scene 1: words of the dictionary in the action (not the dialogue)', s1.map((s) => [s.quote, s.cat]), [
-    ['pistoli', 'weapons'],
-    ['auto', 'vehicles'],
-    ['pes', 'animals'],
-  ]);
+  // Contains (the dictionary may grow – D-138): these words, each in its category, none from the dialogue.
+  const has = (l: typeof s1, q: string, cat: string) => l.some((s) => s.quote === q && s.cat === cat);
+  eq('scene 1: words of the dictionary in the action', [has(s1, 'pistoli', 'weapons'), has(s1, 'auto', 'vehicles'), has(s1, 'pes', 'animals')], [true, true, true]);
+  eq('… never from the dialogue', s1.some((s) => s.blockId === 'd1'), false);
   eq('nothing is marked by suggesting', p.bible.marks, undefined);
   const golf = newEntity('prop', 'Golf', { bd: 'vehicles', aliases: ['auto'] });
   p.bible.entities.push(golf);
@@ -155,10 +154,29 @@ const at = (p: Project, id: string, word: string) => {
   eq('a Bible item takes the word before the dictionary', s2.find((s) => s.quote === 'auto')?.entityId, golf.id);
   eq('the whole script', suggestMarks(p, scenes, null).length, s1.length + s2.length);
   eq('without the dictionary only the Bible', suggestMarks(p, scenes, null, false).map((s) => s.quote), ['auto', 'auto']);
-  const n = acceptSuggestions(p.bible, suggestMarks(p, scenes, null));
-  eq('accepted: the marks, a new item per word once (both forms of „pistole“ – one item)', [n, p.bible.entities.filter((e) => e.bd === 'weapons').length], [s1.length + s2.length, 1]);
+  const all = suggestMarks(p, scenes, null);
+  const n = acceptSuggestions(p.bible, all);
+  eq('accepted: the marks, a new item per word once (both forms of „pistole“ – one item)', [n, p.bible.entities.filter((e) => e.bd === 'weapons').length], [all.length, 1]);
   eq('marked text is not suggested again', suggestMarks(p, scenes, null), []);
   eq('a limit', suggestMarks(clone(base), scenes, null, true, 2).length, 2);
+  // A full list: no item is created without its mark
+  const f = clone(base);
+  f.bible.marks = Array.from({ length: BD_MARKS_MAX }, (_, i) => ({ id: `m${i}`, blockId: 'a1', start: 0, end: 4, quote: 'Petr', entityId: 'x' }));
+  eq('a full list: nothing accepted, no item left without a mark', [acceptSuggestions(f.bible, suggestMarks(clone(base), scenes, null)), f.bible.entities.length], [0, 0]);
+}
+
+// ---- names of people and places match exactly (Jan ≠ Jana), things by word forms
+{
+  const p = clone(base);
+  const jan = newEntity('character', 'Jan');
+  p.bible.entities.push(jan, newEntity('character', 'Jana'), newEntity('location', 'Brno'), newEntity('location', 'Brna'));
+  eq('no duplicates among people / places of other names', duplicateGroups(p.bible), []);
+  p.bible.entities.push(newEntity('character', 'JAN'));
+  eq('… the same name in other case and diacritics is a duplicate', duplicateGroups(p.bible).map((g) => g.map((e) => e.name)), [['Jan', 'JAN']]);
+  const t = newProject([B('s1', 'scene', 'INT. BYT - DEN'), B('a1', 'action', 'Přijde Jana.')]);
+  t.bible.entities.push(newEntity('character', 'Jan'));
+  const r = tagSpan(t.bible, { blockId: 'a1', start: 7, end: 11, quote: 'Jana' }, 'cast')!;
+  eq('tagging „Jana“ never joins „Jan“', [r.created, r.entity.name], [true, 'Jana']);
 }
 
 // ---- duplicates and merging
@@ -184,6 +202,17 @@ const at = (p: Project, id: string, word: string) => {
   eq('merged: the research note’s links once, the card’s tag', [p.research!.notes[0].links, p.beatBoard.canvas!.tags!.bt1.e], [[{ k: 'ent', id: a.id }], [a.id]]);
   eq('merged: the other item gone', p.bible.entities.some((e) => e.id === b.id), false);
   eq('merging an item with itself does nothing', mergeEntities(p, a.id, a.id), false);
+  // Nothing lost: every image, a link's note, one mark per span
+  const q = clone(base);
+  const img = (i: number) => `data:image/png;base64,A${i}`;
+  const x = newEntity('prop', 'Kufr', { images: Array.from({ length: 8 }, (_, i) => img(i)) });
+  const y = newEntity('prop', 'kufru', { images: Array.from({ length: 8 }, (_, i) => img(i + 8)) });
+  q.bible.entities.push(x, y);
+  q.bible.links.push({ id: 'lx', sceneId: 's1', entityId: x.id, note: 'Hnědý' }, { id: 'ly', sceneId: 's1', entityId: y.id, note: 'Otlučený' });
+  addMark(q.bible, at(q, 'a1', 'auto'), x.id);
+  addMark(q.bible, at(q, 'a1', 'auto'), y.id);
+  mergeEntities(q, x.id, y.id);
+  eq('merged: all 16 images, the notes joined, one mark of the span', [x.images.length, q.bible.links.map((l) => l.note), q.bible.marks?.length], [16, ['Hnědý\nOtlučený'], 1]);
   // History: one step, undone and redone exactly
   const step = diffBd(before, bdEntries(p))!;
   const after = stableStringify(p.bible);
@@ -210,6 +239,21 @@ const at = (p: Project, id: string, word: string) => {
   const s1 = diffBd(e1, bdEntries(q))!;
   eq('undo of an own category', [applyBdStep(q, s1, 'undo'), q.bible.cats], [true, undefined]);
   eq('no change – no step', diffBd(bdEntries(q), bdEntries(q)), null);
+  // A collaborator's mark of the item the undo would remove: skipped, the mark stays (never taken along)
+  const c = clone(base);
+  const c0 = bdEntries(c);
+  const made = tagSpan(c.bible, at(c, 'a1', 'pistoli'), 'weapons')!;
+  const cs = diffBd(c0, bdEntries(c))!;
+  addMark(c.bible, at(c, 'a2', 'Pistolí'), made.entity.id); // theirs, not in the step
+  const csnap = JSON.stringify(c.bible);
+  eq('undo that would delete a collaborator’s mark: skipped, nothing changes', [applyBdStep(c, cs, 'undo'), JSON.stringify(c.bible)], [false, csnap]);
+  // A collaborator put an item into the own category the undo would remove
+  const k = clone(base);
+  const k0 = bdEntries(k);
+  const own = addCustomCat(k.bible, 'Drony')!;
+  const ks = diffBd(k0, bdEntries(k))!;
+  k.bible.entities.push(newEntity('prop', 'Dron', { bd: own.id }));
+  eq('undo of an own category in use: skipped', [applyBdStep(k, ks, 'undo'), k.bible.cats?.length], [false, 1]);
 }
 
 // ---- the file: kept on load, nothing lost, dangling marks dropped (D-020: no migration)
@@ -225,6 +269,13 @@ const at = (p: Project, id: string, word: string) => {
   const m = normalizeProject(bad);
   eq('a mark of a missing item, a broken mark and junk are dropped', m.bible.marks?.map((x) => x.id), [p.bible.marks![0].id]);
   eq('an unnamed category is dropped, a long name cut', [m.bible.cats?.length, (m.bible.cats?.[1]?.name.length ?? 0) <= 40], [2, true]);
+  // Marks of missing items are dropped before the cap; two devices' marks above the cap of adding are kept.
+  const many = JSON.parse(JSON.stringify(p));
+  many.bible.marks = [
+    ...Array.from({ length: 50 }, (_, i) => ({ id: `a${i}`, blockId: 'a1', start: 0, end: 4, quote: 'Petr', entityId: 'gone' })),
+    ...Array.from({ length: BD_MARKS_MAX + 10 }, (_, i) => ({ id: `z${i}`, blockId: 'a1', start: 0, end: 4, quote: 'Petr', entityId: r.entity.id })),
+  ];
+  eq('read: orphans dropped first, nothing valid cut at the cap of adding', normalizeProject(many).bible.marks?.length, BD_MARKS_MAX + 10);
   const old = normalizeProject(JSON.parse(JSON.stringify(base)));
   eq('a project without a breakdown reads as before (no new keys)', [Object.keys(old.bible).sort(), 'marks' in old.bible, 'cats' in old.bible], [['entities', 'links'], false, false]);
 }

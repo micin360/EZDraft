@@ -288,6 +288,7 @@ export function tagSpan(bible: ProjectBible, anchor: Anchor, catId: string, now 
 
 /** An entity whose name / alias is a form of the text („pistolí“ – Pistole). */
 function findByStem(bible: ProjectBible, kind: BibleKind, text: string): BibleEntity | undefined {
+  if (kind !== 'prop') return undefined; // Jan / Jana, Petr / Petra are two people – names match exactly
   const k = phraseStem(text);
   if (!k) return undefined;
   return bible.entities.find((e) => e.kind === kind && [e.name, ...e.aliases].some((n) => phraseStem(n) === k));
@@ -470,12 +471,21 @@ export function acceptSuggestions(bible: ProjectBible, list: readonly Suggestion
       if (!cat) continue;
       const key = `${s.cat}\n${fold(s.name)}`;
       id = made.get(key) ?? findByName(bible, cat.kind, s.name)?.id ?? findByStem(bible, cat.kind, s.name)?.id;
+      let fresh = false;
       if (!id) {
         const e = newEntity(cat.kind, s.name, { bd: s.cat, updatedAt: now });
         bible.entities.push(e);
         id = e.id;
+        fresh = true;
+      }
+      if (!addMark(bible, s, id)) {
+        if (fresh) bible.entities.pop(); // never an item without its mark
+        if (marksFull(bible)) break;
+        continue;
       }
       made.set(key, id);
+      n++;
+      continue;
     }
     if (addMark(bible, s, id)) n++;
     else if (marksFull(bible)) break;
@@ -487,21 +497,29 @@ export function acceptSuggestions(bible: ProjectBible, list: readonly Suggestion
 
 /** Groups of items of one kind that look like the same thing (same name / alias up to case, diacritics and word forms). */
 export function duplicateGroups(bible: ProjectBible): BibleEntity[][] {
+  // Things by word forms („pistole“ / „pistolí“); characters and locations by the name only (Jan ≠ Jana).
+  const keysOf = (e: BibleEntity) => new Set([e.name, ...e.aliases].map((n) => (e.kind === 'prop' ? phraseStem(n) : fold(n).replace(/\s+/g, ' ').trim())).filter(Boolean));
+  const keys = new Map(bible.entities.map((e) => [e.id, keysOf(e)] as const)); // once – not per pair
+  const byKey = new Map<string, BibleEntity[]>();
+  for (const e of bible.entities)
+    for (const k of keys.get(e.id)!) {
+      const l = byKey.get(`${e.kind}\n${k}`) ?? [];
+      l.push(e);
+      byKey.set(`${e.kind}\n${k}`, l);
+    }
   const groups: BibleEntity[][] = [];
   const seen = new Set<string>();
   for (const e of bible.entities) {
     if (seen.has(e.id)) continue;
-    const keys = new Set([e.name, ...e.aliases].map(phraseStem).filter(Boolean));
-    const g = bible.entities.filter((x) => x.id !== e.id && !seen.has(x.id) && x.kind === e.kind && [x.name, ...x.aliases].some((n) => keys.has(phraseStem(n))));
-    if (!g.length) continue;
+    const g = new Set<BibleEntity>();
+    for (const k of keys.get(e.id)!) for (const x of byKey.get(`${e.kind}\n${k}`)!) if (x !== e && !seen.has(x.id)) g.add(x);
+    if (!g.size) continue;
     seen.add(e.id);
     for (const x of g) seen.add(x.id);
-    groups.push([e, ...g]);
+    groups.push([e, ...[...g].sort((a, b) => bible.entities.indexOf(a) - bible.entities.indexOf(b))]);
   }
   return groups;
 }
-
-const IMAGES_MAX = 12;
 
 /**
  * Merges `dropId` into `keepId`: names as aliases, the description, images, day rate and category where the
@@ -523,20 +541,37 @@ export function mergeEntities(p: Project, keepId: string, dropId: string, now = 
   }
   const d = drop.description.trim();
   if (d && !keep.description.includes(d)) keep.description = keep.description.trim() ? `${keep.description.trim()}\n\n${d}` : d;
-  for (const img of drop.images) if (keep.images.length < IMAGES_MAX && !keep.images.includes(img)) keep.images.push(img);
+  for (const img of drop.images) if (!keep.images.includes(img)) keep.images.push(img); // all of them – nothing lost
   if (!keep.dayRate && drop.dayRate) keep.dayRate = drop.dayRate;
   if (!keep.category && drop.category) keep.category = drop.category;
   if (!keep.bd && drop.bd && drop.kind === keep.kind) keep.bd = drop.bd;
   keep.updatedAt = now;
-  const linked = new Set(bible.links.filter((l) => l.entityId === keepId).map((l) => l.sceneId));
+  const linked = new Map(bible.links.filter((l) => l.entityId === keepId).map((l) => [l.sceneId, l] as const));
   bible.links = bible.links.filter((l) => {
     if (l.entityId !== dropId) return true;
-    if (linked.has(l.sceneId)) return false;
-    linked.add(l.sceneId);
+    const k = linked.get(l.sceneId);
+    if (k) {
+      // Both in the scene: the dropped link's note joins the kept one's.
+      const n = l.note.trim();
+      if (n && !k.note.includes(n)) k.note = k.note.trim() ? `${k.note.trim()}\n${n}` : n;
+      return false;
+    }
+    linked.set(l.sceneId, l);
     l.entityId = keepId;
     return true;
   });
-  for (const m of bible.marks ?? []) if (m.entityId === dropId) m.entityId = keepId;
+  if (bible.marks) {
+    // A span marked for both becomes one mark.
+    const spans = new Set(bible.marks.filter((m) => m.entityId === keepId).map((m) => `${m.blockId}:${m.start}:${m.end}`));
+    bible.marks = bible.marks.filter((m) => {
+      if (m.entityId !== dropId) return true;
+      const k = `${m.blockId}:${m.start}:${m.end}`;
+      if (spans.has(k)) return false;
+      spans.add(k);
+      m.entityId = keepId;
+      return true;
+    });
+  }
   const tags = p.beatBoard.canvas?.tags;
   if (tags)
     for (const t of Object.values(tags))
@@ -706,6 +741,14 @@ export function applyBdStep(p: Project, step: BdStep, dir: 'undo' | 'redo'): boo
     if (cur.get(k) !== from.get(k)) return false;
     set.set(k, want);
   }
+  // Tried on a copy first: an entry the step does not own (a collaborator's mark or link of an item the step
+  // removes, an item put in a category the step removes) must stay as it is – else nothing changes (D-140).
+  const trial = JSON.parse(JSON.stringify({ bible: p.bible, beatBoard: { beats: p.beatBoard.beats, canvas: p.beatBoard.canvas }, research: p.research })) as Project;
+  writeBd(trial, set);
+  const after = bdEntries(trial);
+  for (const [k, v] of cur) if (!set.has(k) && after.get(k) !== v) return false;
+  const cats = new Set(trial.bible.cats?.map((c) => c.id));
+  if (trial.bible.entities.some((e) => e.bd && !BUILT_IN.has(e.bd) && !cats.has(e.bd) && p.bible.cats?.some((c) => c.id === e.bd))) return false;
   writeBd(p, set);
   return true;
 }

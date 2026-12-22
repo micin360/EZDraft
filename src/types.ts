@@ -540,6 +540,9 @@ export interface BreakdownCat {
   name: string;
 }
 export const BD_MARKS_MAX = 3000;
+/** Read back (a file, the shared document, a merge of two devices adds both sides' marks): never cut at the cap of adding. */
+export const BD_MARKS_READ_MAX = 20000;
+export const BD_CATS_READ_MAX = 200;
 export const BD_CATS_MAX = 40;
 export const BD_CAT_NAME_MAX = 40;
 
@@ -1572,8 +1575,9 @@ function normalizeBible(raw: unknown): ProjectBible {
         .map((l, i) => ({ id: str(l.id) || autoId('link', i), sceneId: str(l.sceneId), entityId: str(l.entityId), note: txt(l.note) }))
     : [];
   // Scene breakdown (D-171): marks of entities that exist, own categories; empty lists are not kept.
-  const marks = cleanList(b.marks, cleanBreakdownMark, BD_MARKS_MAX).filter((m) => ids.has(m.entityId));
-  const cats = cleanList(b.cats, cleanBreakdownCat, BD_CATS_MAX);
+  // Marks of missing items dropped before the cap, the caps of reading above those of adding (two devices merged).
+  const marks = cleanList(Array.isArray(b.marks) ? b.marks.filter((m) => isObj(m) && ids.has(str(m.entityId))) : [], cleanBreakdownMark, BD_MARKS_READ_MAX);
+  const cats = cleanList(b.cats, cleanBreakdownCat, BD_CATS_READ_MAX);
   return { entities, links, ...(marks.length ? { marks } : {}), ...(cats.length ? { cats } : {}) };
 }
 

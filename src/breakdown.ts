@@ -86,7 +86,7 @@ export class SceneBreakdown {
   isOpen = false;
   private lastKey = '';
   /** Suggested marks waiting for a confirmation: of a scene, or of the whole script (`scope` null). */
-  private sugg: { scope: string | null; list: Suggestion[]; on: boolean[] } | null = null;
+  private sugg: { project: Project; scope: string | null; list: Suggestion[]; on: boolean[] } | null = null;
 
   constructor(
     private panel: HTMLElement,
@@ -111,6 +111,8 @@ export class SceneBreakdown {
     const p = this.host.project();
     const scene = this.host.scenes()[this.host.currentScene()];
     const b = p.bible;
+    // Suggestions are for their project and scene: another one drops them (never marked elsewhere).
+    if (this.sugg && (this.sugg.project !== p || (this.sugg.scope && this.sugg.scope !== scene?.id))) this.sugg = null;
     const key = JSON.stringify([
       this.host.modeActive(),
       this.host.readOnly(),
@@ -145,11 +147,12 @@ export class SceneBreakdown {
   }
 
   private suggest(scope: string | null) {
-    const list = suggestMarks(this.host.project(), this.host.scenes(), scope);
+    const project = this.host.project();
+    const list = suggestMarks(project, this.host.scenes(), scope);
     if (!list.length) {
       this.sugg = null;
       this.host.say(scope ? 'V této scéně nic dalšího k označení nenacházím.' : 'Ve scénáři nic dalšího k označení nenacházím.');
-    } else this.sugg = { scope, list, on: list.map(() => true) };
+    } else this.sugg = { project, scope, list, on: list.map(() => true) };
     this.refresh(true);
   }
 
@@ -460,7 +463,8 @@ export class SceneBreakdown {
       const chosen = s.list.filter((_, i) => s.on[i]);
       let n = 0;
       this.sugg = null;
-      this.step((q) => (n = acceptSuggestions(q.bible, chosen)) > 0);
+      // Only where the text is still the suggested one (it may have been edited meanwhile).
+      this.step((q) => (n = acceptSuggestions(q.bible, chosen.filter((x) => q.blocks.find((b) => b.id === x.blockId)?.text.slice(x.start, x.end) === x.quote))) > 0);
       this.host.say(n ? `Označeno ${marksWord(n)}. Vrátíte přes Zpět (Ctrl+Z).` : 'Nic neoznačeno.');
     });
     const none = btn('btn', 'Zrušit');

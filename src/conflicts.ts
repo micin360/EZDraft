@@ -281,6 +281,7 @@ const FIELD_NAMES: Record<string, string> = {
   text: 'text',
   // The scene breakdown (D-171)
   bd: 'kategorie rozpisu',
+  kind: 'druh položky',
   entityId: 'položka rozpisu',
   // The page layout (D-148)
   target: 'cílový počet stran',
