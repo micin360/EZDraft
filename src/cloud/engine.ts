@@ -599,8 +599,8 @@ export class SyncEngine {
           cites: placed('rcite'),
           style: get('f/rstyle', undefined),
         },
-        // Always known here (the document is the shared truth – D-172).
-        alts: items('alt'),
+        // Known here (the document is the shared truth – D-172); a project that never had any stays without the section.
+        alts: ((a) => (a.length || base.alts ? a : undefined))(items('alt')),
         schedule: readSchedule(
           days.map((d) => ({ ...d, o: typeof d.o === 'number' ? d.o : 0 })),
           strips.map((s) => ({ ...s, o: typeof s.o === 'number' && Number.isFinite(s.o) ? s.o : undefined })),
