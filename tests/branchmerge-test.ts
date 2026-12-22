@@ -198,7 +198,8 @@ const noMarkers = (p: Project) => p.blocks.every((b) => !findMarkers(b.text).len
   br.textMarks = [{ blockId: 'a1', start: 5, end: 12, kind: 'bold' }];
   const pl = plan(b0, main, br);
   const acc = pick(pl, {});
-  eq('accepted: the branch’s formatting of the paragraph', acc.textMarks?.filter((m) => m.blockId === 'a1').map((m) => m.kind), ['bold']);
+  // Both added formatting to the paragraph: merged as merge3 merges it (the main version's italics stay).
+  eq('accepted: the formatting of both, merged', acc.textMarks?.filter((m) => m.blockId === 'a1').map((m) => m.kind).sort(), ['bold', 'italic']);
   eq('rejected: the main version’s', pick(pl, { 'chg:a1': 'reject' }).textMarks?.map((m) => `${m.blockId}:${m.kind}`), ['a1:italic']);
   const m2 = clone(main);
   set(m2, 'a1', 'Petr opatrně vejde do pokoje a rozhlédne se.');
