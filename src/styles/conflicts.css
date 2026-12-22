@@ -286,6 +286,20 @@
 .notice[hidden] {
   display: none;
 }
+/* In an open modal dialog (#320, the page under it is inert): at the bottom of the dialog, across its width,
+   kept in view while the dialog scrolls; its actions for the app under the dialog wait until it is closed,
+   and a message that stays can't be closed there. */
+.notice.in-dialog {
+  position: sticky;
+  bottom: calc(-1 * var(--sp-5));
+  z-index: 1;
+  margin: var(--sp-4) calc(-1 * var(--sp-5)) calc(-1 * var(--sp-5));
+  border-radius: 0 0 var(--r-4) var(--r-4);
+}
+.notice.in-dialog .btn:not(#notice-close),
+.notice.in-dialog.keep #notice-close {
+  display: none;
+}
 .notice-text {
   flex: 1;
   min-width: 200px;

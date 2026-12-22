@@ -34,6 +34,7 @@ import { VersionsDialog } from './versionsview';
 import { parseFountain } from './fountain';
 import { FdxError, looksLikeFdx, parseFdx, toFdx } from './fdx';
 import { ask, downloadNow, downloadText, FileKind, isTauri, LargeFileDeclined, notify, openScript, pickSavePath, safeFileName, saveFile, setWindowTitle, writeText, type Prepared } from './fileio';
+import { NoticeHost } from './noticehost';
 import { LINES_JOINED_MSG, NEWER_SHARE_MSG, newerBannerText, newerCopyAsk, NoticeQueue, OlderPending, olderNoticeText, sticky, strayLineScenes, strayLineText, UPDATE_URL, type Notice } from './notices';
 import { APP_LEVEL, copyRev, tooNewJson, withWriteLevel, writeLevelOf } from './caps';
 import { newerKeys, noteOpened, rememberNewer } from './newerseen';
@@ -640,10 +641,8 @@ function colorStep(s: ColorStep): boolean {
   // Zpět / Znovu change only what the step names; changed meanwhile by a collaborator = skipped, said (D-140).
   const run = (dir: 'undo' | 'redo') => {
     const r = applyColorStep(state.project, s, dir);
-    if (r === 'skipped') {
-      showNotice(UNDO_SKIPPED_MSG, 0);
-      colorsView.say(UNDO_SKIPPED_MSG); // the message bar is under the colours' dialog (#307)
-    }
+    // Said in the bar – over the colours' dialog while it is open (#307, #320).
+    if (r === 'skipped') showNotice(UNDO_SKIPPED_MSG, 0);
     if (r === 'applied') colorsChanged();
   };
   const side: StepSide = { undo: () => run('undo'), redo: () => run('redo') };
@@ -1036,6 +1035,23 @@ let noticeTimer = 0;
 let noticeFilter: 'open' | 'all' = 'open';
 /** Messages waiting while one that stays is shown (#29): each shown after the one before is closed. */
 const notices = new NoticeQueue();
+/** 8 s, counted only while no modal dialog is open (#320: never gone unread under one). */
+function noticeCountdown() {
+  clearTimeout(noticeTimer);
+  const n = notices.shown;
+  if (n && !$('#notice').hidden && !sticky(n) && !noticeHost.modalOpen) noticeTimer = window.setTimeout(hideNotice, 8000);
+}
+// The bar over a modal dialog (#320): moved into it while it is open – seen, read out and closable there.
+const noticeHost = new NoticeHost($('#notice'), {
+  modal: (open) => (open ? clearTimeout(noticeTimer) : noticeCountdown()),
+  moved: () => {
+    // Said again where it is now (a live region moved is not read out by itself).
+    const n = notices.shown;
+    if (!n || $('#notice').hidden) return;
+    $('#notice-text').textContent = '';
+    requestAnimationFrame(() => ($('#notice-text').textContent = notices.shown?.text ?? n.text));
+  },
+});
 function showNotice(text: string, conflicts: number, copies = 0, download?: Notice['download'], backup?: Notice['backup'], stay = false, update = false) {
   // A message that stays still showing: the next one waits until it is closed – never replaces it unread.
   if (notices.offer({ text, conflicts, copies, ...(download ? { download } : {}), ...(backup ? { backup } : {}), ...(stay ? { stay } : {}), ...(update ? { update } : {}) }) === 'show') renderNotice(notices.shown!);
@@ -1075,7 +1091,9 @@ function renderNotice(n: Notice) {
   // Set after showing it, so screen readers announce it.
   // (Its text possibly replaced meanwhile – a later save told more, #149.)
   requestAnimationFrame(() => ($('#notice-text').textContent = notices.shown?.text ?? n.text));
-  if (!sticky(n)) noticeTimer = window.setTimeout(hideNotice, 8000);
+  // In a dialog its actions (for the app under it) wait until it is closed; one that stays can't be closed there.
+  $('#notice').classList.toggle('keep', sticky(n));
+  noticeCountdown();
 }
 function hideNotice() {
   clearTimeout(noticeTimer);
