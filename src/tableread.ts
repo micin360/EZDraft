@@ -1,0 +1,377 @@
+/**
+ * „Čtená zkouška“ – a table read with the device's synthetic voices (#336, D-163). The logic only, without
+ * DOM or speech: what is read next from a place in the script and by whom, how a long paragraph is cut
+ * into sentences, which voices may be used (only the device's own – an online voice would send the
+ * script's text out), the automatic voices of the characters and the device preferences.
+ *
+ * Nothing here changes a project. The voices chosen by hand are kept on this device only (D-067, the
+ * voices differ between devices), per project.
+ */
+import type { Block, ElementType } from './types';
+import { characterName } from './scenes';
+import { stripInvisible } from './shorttext';
+
+// ------------------------------------------------------------------ what is read
+
+/** What is read besides the narrator's action and the characters' dialogue. */
+export interface ReadOptions {
+  /** Scene headings and act breaks (default on). */
+  heads: boolean;
+  /** Parentheticals – read by the narrator (default off, as at a real table read). */
+  parens: boolean;
+  /** Transitions (default off). */
+  trans: boolean;
+}
+
+/** One element to read: its text and who reads it (null = the narrator). */
+export interface ReadItem {
+  index: number;
+  blockId: string;
+  type: ElementType;
+  /** The character's name (as `characterName`) or null for the narrator. */
+  speaker: string | null;
+  text: string;
+}
+
+/** The text as it is spoken: without invisible characters, one line, single spaces. */
+export function spokenText(text: string): string {
+  return stripInvisible(text).replace(/\s+/g, ' ').trim();
+}
+
+/** The character speaking at an element: the cue right before its dialogue block (null = none). */
+export function speakerAt(blocks: readonly Block[], index: number): string | null {
+  for (let i = index; i >= 0; i--) {
+    const t = blocks[i]?.type;
+    if (t === 'character') return characterName(blocks[i].text) || null;
+    if (t !== 'dialogue' && t !== 'parenthetical') return null;
+  }
+  return null;
+}
+
+/** Whether an element is read, and by whom; null = skipped (a cue, an empty line, an option off). */
+export function readItem(blocks: readonly Block[], index: number, o: ReadOptions): ReadItem | null {
+  const b = blocks[index];
+  if (!b) return null;
+  const text = spokenText(b.text);
+  if (!text) return null;
+  const item = (speaker: string | null): ReadItem => ({ index, blockId: b.id, type: b.type, speaker, text });
+  switch (b.type) {
+    case 'character':
+      return null; // the cue only says who speaks
+    case 'dialogue':
+      return item(speakerAt(blocks, index));
+    case 'parenthetical':
+      return o.parens ? item(null) : null;
+    case 'transition':
+      return o.trans ? item(null) : null;
+    case 'scene':
+    case 'act':
+      return o.heads ? item(null) : null;
+    default:
+      // action, shot, general text: the narrator
+      return item(null);
+  }
+}
+
+/**
+ * The next element to read at or after `from` (backwards with `dir` -1); `stopAtScene` = not into another
+ * scene (the playing one ends at the next scene heading, `from` included). null = nothing more.
+ */
+export function nextItem(blocks: readonly Block[], from: number, o: ReadOptions, dir: 1 | -1 = 1, stopAtScene = false): ReadItem | null {
+  const start = dir === 1 ? Math.max(0, from) : Math.min(from, blocks.length - 1);
+  for (let i = start; i >= 0 && i < blocks.length; i += dir) {
+    if (stopAtScene && dir === 1 && blocks[i].type === 'scene') return null;
+    const it = readItem(blocks, i, o);
+    if (it) return it;
+  }
+  return null;
+}
+
+/**
+ * Where to go on after an element: its index now (it may have moved – the script is edited while it is
+ * read), or, when it was deleted, the place it was at (`lastIndex`).
+ */
+export function indexAfter(blocks: readonly Block[], blockId: string, lastIndex: number): number {
+  const i = blocks.findIndex((b) => b.id === blockId);
+  return i >= 0 ? i + 1 : Math.min(lastIndex, blocks.length);
+}
+
+/** Characters in the order they first speak (their cues), each once. */
+export function charactersOf(blocks: readonly Block[]): string[] {
+  const seen = new Set<string>();
+  for (const b of blocks) {
+    if (b.type !== 'character') continue;
+    const n = characterName(b.text);
+    if (n) seen.add(n);
+  }
+  return [...seen];
+}
+
+/** Longest piece spoken at once (a long utterance is cut off by some engines; a pause resumes a piece). */
+export const CHUNK_MAX = 220;
+
+/** The text cut into sentences (longer ones at commas, then at spaces) of at most `max` characters. */
+export function chunks(text: string, max = CHUNK_MAX): string[] {
+  const t = spokenText(text);
+  if (!t) return [];
+  const out: string[] = [];
+  const sentences = t.match(/[^.!?…]*(?:[.!?…]+["“”»«')\]]*|$)\s*/g) ?? [t];
+  for (const s of sentences) {
+    const piece = s.trim();
+    if (!piece) continue;
+    if (piece.length <= max) {
+      out.push(piece);
+      continue;
+    }
+    // No look-behind (Safari 15 can't parse it): words, cut at a comma past half the limit, else at the limit.
+    let cur = '';
+    for (const part of piece.split(' ')) {
+      if (cur && ((cur + ' ' + part).length > max || (cur.length > max / 2 && /[,;:–—]$/.test(cur)))) {
+        out.push(cur);
+        cur = '';
+      }
+      // A single word longer than the limit is cut as it is.
+      let p = part;
+      while (p.length > max) {
+        out.push(p.slice(0, max));
+        p = p.slice(max);
+      }
+      cur = cur ? `${cur} ${p}` : p;
+    }
+    if (cur) out.push(cur);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ voices
+
+/** What the app needs of a SpeechSynthesisVoice. */
+export interface VoiceInfo {
+  readonly voiceURI: string;
+  readonly name: string;
+  readonly lang: string;
+  readonly localService: boolean;
+  readonly default: boolean;
+}
+
+/** A voice and its pitch. */
+export interface VoicePick {
+  voiceURI: string;
+  pitch: number;
+}
+
+/** The pitches a voice is told apart by when there are fewer voices than characters (1 = its own). */
+export const PITCHES = [1, 0.8, 1.25, 0.9, 1.15, 0.7, 1.35] as const;
+/** The pitches offered by hand, low to high. */
+export const PITCH_CHOICES: readonly { value: number; label: string }[] = [
+  { value: 0.7, label: 'Velmi nízká' },
+  { value: 0.8, label: 'Nízká' },
+  { value: 0.9, label: 'Nižší' },
+  { value: 1, label: 'Normální' },
+  { value: 1.15, label: 'Vyšší' },
+  { value: 1.25, label: 'Vysoká' },
+  { value: 1.35, label: 'Velmi vysoká' },
+];
+
+const langOf = (lang: string) => lang.toLowerCase().replace('_', '-').split('-')[0];
+
+/** The voices of the device itself: an online voice (localService false) would send the text out. */
+export const deviceVoices = <V extends VoiceInfo>(all: readonly V[]): V[] => all.filter((v) => v.localService !== false);
+
+export interface VoicePool<V extends VoiceInfo = VoiceInfo> {
+  /** The voices of the script's language (or, without them, every device voice). */
+  pool: V[];
+  /** Every device voice (offered by hand). */
+  all: V[];
+  /** There are voices, but none in the script's language. */
+  missingLang: boolean;
+  /** There are only online voices (not used). */
+  onlineOnly: boolean;
+}
+
+/**
+ * The voices to read with: the device's voices in the script's language (`lang`, e.g. „cs“), the system's
+ * default first; none in that language = every device voice (the default first) and `missingLang`.
+ */
+export function voicePool<V extends VoiceInfo>(voices: readonly V[], lang: string): VoicePool<V> {
+  const all = deviceVoices(voices);
+  const want = langOf(lang);
+  const byDefault = (a: V, b: V) => Number(b.default) - Number(a.default);
+  const inLang = all.filter((v) => langOf(v.lang) === want).sort(byDefault);
+  const pool = inLang.length ? inLang : [...all].sort(byDefault);
+  return { pool, all, missingLang: all.length > 0 && !inLang.length, onlineOnly: !all.length && voices.length > 0 };
+}
+
+/**
+ * The automatic voices: the narrator gets the first voice of the pool at its own pitch; the characters
+ * (in order of their first cue) go round the remaining voice/pitch pairs – every voice at its own pitch
+ * first, then every voice at the next pitch… So two characters sound alike only when the pairs run out.
+ * Never by a guess of the gender from a name.
+ */
+export function autoVoices(pool: readonly VoiceInfo[], characters: readonly string[]): { narrator: VoicePick | null; chars: Map<string, VoicePick> } {
+  const chars = new Map<string, VoicePick>();
+  if (!pool.length) return { narrator: null, chars };
+  const narrator = { voiceURI: pool[0].voiceURI, pitch: 1 };
+  const pairs: VoicePick[] = [];
+  for (const pitch of PITCHES) for (const v of pool) if (!(v.voiceURI === narrator.voiceURI && pitch === 1)) pairs.push({ voiceURI: v.voiceURI, pitch });
+  characters.forEach((c, i) => chars.set(c, { ...pairs[i % pairs.length] }));
+  return { narrator, chars };
+}
+
+/** A voice chosen by hand, when the device has it; else the automatic one. */
+export function resolvePick(own: VoicePick | undefined, auto: VoicePick | null, voices: readonly VoiceInfo[]): VoicePick | null {
+  if (own && voices.some((v) => v.voiceURI === own.voiceURI)) return own;
+  if (own && auto) return { voiceURI: auto.voiceURI, pitch: own.pitch };
+  return auto;
+}
+
+// ------------------------------------------------------------------ device preferences
+
+/** The voices chosen by hand in one project (on this device). */
+export interface ProjectVoices {
+  /** When last used (ms) – the oldest are forgotten past PROJECTS_MAX. */
+  t: number;
+  narrator?: VoicePick;
+  chars: Record<string, VoicePick>;
+}
+
+export interface TableReadPrefs extends ReadOptions {
+  /** Speech rate, RATES. */
+  rate: number;
+  /** Go on with the next scene (off = stop at the end of the scene). */
+  next: boolean;
+  /** Voices by hand per project key (`meta.pid`). */
+  projects: Record<string, ProjectVoices>;
+}
+
+export const RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as const;
+export const PROJECTS_MAX = 50;
+export const CHARS_MAX = 500;
+const TEXT_MAX = 300;
+
+export const defaultPrefs = (): TableReadPrefs => ({ rate: 1, next: true, heads: true, parens: false, trans: false, projects: {} });
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const safeKey = (k: string) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype' && k.length > 0 && k.length <= TEXT_MAX;
+
+function parsePick(raw: unknown): VoicePick | undefined {
+  if (!isObj(raw) || typeof raw.voiceURI !== 'string' || !raw.voiceURI || raw.voiceURI.length > TEXT_MAX) return undefined;
+  const pitch = PITCH_CHOICES.some((p) => p.value === raw.pitch) ? (raw.pitch as number) : 1;
+  return { voiceURI: raw.voiceURI, pitch };
+}
+
+/** Keeps the newest PROJECTS_MAX projects. */
+function trimProjects(projects: Record<string, ProjectVoices>): Record<string, ProjectVoices> {
+  const keys = Object.keys(projects).sort((a, b) => projects[b].t - projects[a].t);
+  const out: Record<string, ProjectVoices> = {};
+  for (const k of keys.slice(0, PROJECTS_MAX)) out[k] = projects[k];
+  return out;
+}
+
+/** The stored preferences, validated; anything damaged takes its default (never throws). */
+export function parsePrefs(raw: string): TableReadPrefs | undefined {
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!isObj(v)) return undefined;
+  const d = defaultPrefs();
+  const bool = (x: unknown, def: boolean) => (typeof x === 'boolean' ? x : def);
+  const out: TableReadPrefs = {
+    rate: (RATES as readonly number[]).includes(v.rate as number) ? (v.rate as number) : d.rate,
+    next: bool(v.next, d.next),
+    heads: bool(v.heads, d.heads),
+    parens: bool(v.parens, d.parens),
+    trans: bool(v.trans, d.trans),
+    projects: {},
+  };
+  if (isObj(v.projects)) {
+    for (const [k, p] of Object.entries(v.projects)) {
+      if (!safeKey(k) || !isObj(p)) continue;
+      const chars: Record<string, VoicePick> = {};
+      let n = 0;
+      if (isObj(p.chars)) {
+        for (const [name, pick] of Object.entries(p.chars)) {
+          const ok = safeKey(name) ? parsePick(pick) : undefined;
+          if (ok && n++ < CHARS_MAX) chars[name] = ok;
+        }
+      }
+      const narrator = parsePick(p.narrator);
+      out.projects[k] = { t: typeof p.t === 'number' && Number.isFinite(p.t) ? p.t : 0, ...(narrator ? { narrator } : {}), chars };
+    }
+    out.projects = trimProjects(out.projects);
+  }
+  return out;
+}
+
+export const writePrefs = (p: TableReadPrefs): string => JSON.stringify({ ...p, projects: trimProjects(p.projects) });
+
+/** The preferences with one project's voices changed (a copy; `pick` undefined = automatic again). */
+export function withVoice(prefs: TableReadPrefs, key: string, who: { narrator: true } | { char: string }, pick: VoicePick | undefined, now: number): TableReadPrefs {
+  const cur = prefs.projects[key] ?? { t: now, chars: {} };
+  const chars = { ...cur.chars };
+  let narrator = cur.narrator;
+  if ('narrator' in who) narrator = pick;
+  else if (pick) chars[who.char] = pick;
+  else delete chars[who.char];
+  // The same shape as parsePrefs makes (t, narrator, chars).
+  const next: ProjectVoices = { t: now, ...(narrator ? { narrator } : {}), chars };
+  const projects = { ...prefs.projects };
+  if (!narrator && !Object.keys(chars).length) delete projects[key];
+  else projects[key] = next;
+  return { ...prefs, projects: trimProjects(projects) };
+}
+
+/** The preferences without one project's voices (all automatic again). */
+export function withoutProject(prefs: TableReadPrefs, key: string): TableReadPrefs {
+  const projects = { ...prefs.projects };
+  delete projects[key];
+  return { ...prefs, projects };
+}
+
+// ------------------------------------------------------------------ messages
+
+export type Platform = 'windows' | 'mac' | 'ios' | 'android' | 'other';
+
+/** The platform from the user agent (for the hint where voices are added). */
+export function platformOf(ua: string, touchPoints = 0): Platform {
+  if (/Android/i.test(ua)) return 'android';
+  if (/iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && touchPoints > 1)) return 'ios';
+  if (/Windows/i.test(ua)) return 'windows';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'mac';
+  return 'other';
+}
+
+/** Where a voice (a Czech one) is added on the platform. */
+export function voiceHint(p: Platform): string {
+  switch (p) {
+    case 'windows':
+      return 'Ve Windows: Nastavení → Čas a jazyk → Řeč → Přidat hlasy → Čeština, potom aplikaci restartujte.';
+    case 'mac':
+      return 'V macOS: Nastavení systému → Zpřístupnění → Mluvený obsah → Systémový hlas → Spravovat hlasy → Čeština.';
+    case 'ios':
+      return 'V iPadu: Nastavení → Zpřístupnění → Mluvený obsah → Hlasy → Čeština.';
+    case 'android':
+      return 'V Androidu: Nastavení → Usnadnění → Převod textu na řeč → nainstalujte český hlas.';
+    default:
+      return 'Přidejte český hlas v nastavení řeči svého systému.';
+  }
+}
+
+/** The message before reading: why it can't read, or what voice it reads with instead; null = all well. */
+export function voiceMessage(pool: VoicePool, p: Platform, supported = true): { text: string; blocking: boolean } | null {
+  if (!supported) return { text: 'Tady čtená zkouška nefunguje – prostředí nemá předčítání textu (Web Speech API).', blocking: true };
+  if (pool.onlineOnly)
+    return { text: `Na tomto zařízení jsou jen online hlasy, které by text scénáře posílaly na internet – EZDraft je nepoužívá. ${voiceHint(p)}`, blocking: true };
+  if (!pool.pool.length) return { text: `Na tomto zařízení nejsou žádné hlasy pro předčítání. ${voiceHint(p)}`, blocking: true };
+  if (pool.missingLang) {
+    const v = pool.pool[0];
+    return { text: `Na tomto zařízení není český hlas – čte se hlasem „${v.name}“ (${v.lang}). ${voiceHint(p)}`, blocking: false };
+  }
+  return null;
+}
+
+/** How a voice is named in the app: „Microsoft Jakub (cs-CZ)“. */
+export const voiceLabel = (v: Pick<VoiceInfo, 'name' | 'lang'>): string => `${v.name} (${v.lang})`;

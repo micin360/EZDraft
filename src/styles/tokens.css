@@ -28,6 +28,9 @@
   --paper-conflict-line: #6d3fc0;
   --paper-conflict-active-bg: #d9c6f7;
   --paper-conflict-active-ink: #2a1660;
+  /* the element read aloud by the table read (#336, D-163): a soft tint and a dark gold edge */
+  --paper-reading-bg: #fff4c7;
+  --paper-reading-line: #8f6200;
 
   /* primitives – light neutrals (slightly blue grey), dark neutrals, blue */
   --n-0: #ffffff;

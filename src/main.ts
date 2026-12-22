@@ -10,6 +10,7 @@ import { BREAKS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } 
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { SprintView, sprintKey } from './sprintview';
 import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
+import { TableReadView, TABLE_READ_KEY } from './tablereadview';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
@@ -68,6 +69,7 @@ import { workspaceStatus } from './workspacestatus';
 import { DEFAULT_PRINT, PrintOptions } from './print';
 import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
 import { revisionColor } from './types';
+import { META_KEYS, metaWithPid, newPid, projectPid } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
 import { addRecent, recentFiles, removeRecent, TemplateId, templateProject } from './templates';
@@ -772,6 +774,28 @@ const sprintView = new SprintView(
   $('#statusbar'),
 );
 /** Changes not written here are about to be shown (a collaborator's, a merge, a version chosen): not counted. */
+// Čtená zkouška (#336, D-163): reads the script aloud with the device's voices; never changes the script.
+// The voices chosen by hand are kept on this device per project, keyed by `meta.pid` (made on the first choice).
+const tableRead = new TableReadView({
+  blocks: () => editor.getBlocks(),
+  caretIndex: () => state.caretIndex,
+  blockEl: (id) => editor.blockEl(id),
+  projectKey: () => projectPid(state.project),
+  ensureProjectKey: () => {
+    const have = projectPid(state.project);
+    if (have || isReadOnly()) return have;
+    const pid = newPid();
+    // An invisible change of the metadata: saved and shared as usual, no step of Zpět / Znovu.
+    state.project.meta = metaWithPid(state.project.meta, pid);
+    setDirty(true);
+    refresh();
+    return pid;
+  },
+  writable: () => !isReadOnly(),
+  say: (msg) => showNotice(msg, 0),
+  scriptOnScreen: () => scriptOnScreen(layoutOf(state.view, state.split)),
+});
+
 function sprintRemote() {
   sprintView.remote(() => {
     const blocks = editor.getBlocks();
@@ -2214,6 +2238,7 @@ function refresh() {
   pageTarget.refresh();
   $('#st-words').textContent = words.toLocaleString('cs-CZ');
   sprintView.report(sprintNumbers(blocks, pag, words));
+  tableRead.repaint();
   $('#st-scenes').textContent = String(state.scenes.length);
   $('#st-time').textContent = formatRuntime(state.minutes);
   scriptNotes.refresh();
@@ -2437,6 +2462,7 @@ function loadProject(p: Project) {
   conflictPanel.discardPending();
   state.project = p;
   document.body.dataset.pageSize = p.pageSize;
+  tableRead.projectChanged();
   editor.load(p.blocks);
   knownScenes = editor.blockIds();
   beatBoard.load(p.beatBoard);
@@ -2997,6 +3023,15 @@ function fileMenu(): MenuItem[] {
     { label: 'Barvy scénáře', submenu: colorsMenu() },
     { label: 'Psaní scénáře', submenu: smartTypingMenu((msg) => showNotice(msg, 0)) },
     { label: 'Psací sprint…', hint: SPRINT_KEY, action: () => sprintView.open() },
+    // Čtená zkouška (#336, D-163): play from the caret / pause / resume, stop, the voices.
+    {
+      label: 'Čtená zkouška',
+      submenu: ((script) => [
+        { label: tableRead.playing ? 'Pozastavit čtení' : tableRead.active ? 'Pokračovat ve čtení' : 'Přehrát od kurzoru', hint: TABLE_READ_KEY, disabled: !script, action: () => tableRead.toggle() },
+        { label: 'Zastavit čtení', hint: 'Esc', disabled: !tableRead.active, action: () => tableRead.stop() },
+        { label: 'Hlasy čtené zkoušky…', disabled: !script, action: () => tableRead.openVoices() },
+      ])(scriptOnScreen(layoutOf(state.view, state.split))),
+    },
     { label: 'Nastavení…', hint: 'Ctrl+,', action: () => openSettings() },
     sep,
     ...cloud.shareMenuItems(),
@@ -3660,7 +3695,8 @@ $<HTMLFormElement>('#form-title').addEventListener('submit', (e) => {
   const form = e.target as HTMLFormElement;
   const data = new FormData(form);
   const meta = { ...state.project.meta };
-  for (const key of Object.keys(meta) as (keyof TitleMeta)[]) meta[key] = stripInvisible(String(data.get(key) ?? '')); // D-120
+  // Only the title page's own fields: any other text field of meta (the project's id – D-163) stays as it is.
+  for (const key of META_KEYS) meta[key] = stripInvisible(String(data.get(key) ?? '')); // D-120
   state.project.meta = meta;
   state.project.pageSize = (data.get('pageSize') === 'letter' ? 'letter' : 'a4') as PageSize;
   document.body.dataset.pageSize = state.project.pageSize;
@@ -4075,6 +4111,14 @@ window.addEventListener('keydown', (e) => {
     // Ctrl/⌘+K – the command palette (#302); Ctrl/⌘+Shift+K is the citation (above).
     KeyK: () => openPalette(),
   };
+  if (e.shiftKey && e.code === 'Space') {
+    // Ctrl/⌘+Shift+Space – „Čtená zkouška“ (#336, D-163): play from the caret / pause / resume; where the
+    // script is on screen, not under a dialog, a menu or the hub.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen && scriptOnScreen(layoutOf(state.view, state.split))) tableRead.toggle();
+    return;
+  }
   // Letters by the letter the layout types (D-134), the rest (\ ,) by the physical key.
   const letter = shortcutLetter(e);
   if (e.shiftKey && letter === 'h') {

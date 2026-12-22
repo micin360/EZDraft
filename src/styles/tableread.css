@@ -1,0 +1,126 @@
+/* ------------------------------------------------------------------ table read (#336, D-163) */
+/* The element read aloud: a tint and an edge drawn by shadows – the page's geometry never changes, and a
+   colour of the script (data-hl) stays under it. Paper tokens only: the page is white in every theme. */
+.el.tr-now {
+  background-color: var(--paper-reading-bg);
+  box-shadow:
+    -8px 0 0 0 var(--paper-reading-bg),
+    -11px 0 0 0 var(--paper-reading-line),
+    8px 0 0 0 var(--paper-reading-bg);
+}
+
+/* The player: over the status bar, never covering the whole width of a narrow window. */
+.tr-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(40px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 40;
+  max-width: calc(100vw - 16px);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-ctl);
+  border-radius: var(--r-4);
+  box-shadow: var(--bb-shadow);
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+}
+.tr-bar[hidden] {
+  display: none;
+}
+.tr-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.tr-btn {
+  min-width: 36px;
+}
+.tr-rate {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.tr-k {
+  color: var(--text-2);
+}
+.tr-now-text {
+  min-width: 10em;
+  max-width: 28em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.tr-warn {
+  max-width: 60em;
+  margin: var(--sp-2) 0 0;
+  color: var(--warning);
+}
+.tr-warn[hidden] {
+  display: none;
+}
+
+/* The voices dialog */
+.tr-dialog {
+  width: min(760px, calc(100vw - 32px));
+}
+.tr-dialog .tr-warn {
+  margin: 0 0 var(--sp-3);
+}
+.tr-table-wrap {
+  max-height: min(50dvh, 420px);
+  overflow: auto;
+}
+.tr-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.tr-table th,
+.tr-table td {
+  padding: var(--sp-1) var(--sp-2);
+  text-align: left;
+  vertical-align: middle;
+}
+.tr-table thead th {
+  color: var(--text-2);
+  font-size: var(--fs-mini);
+  font-weight: 600;
+}
+.tr-table select {
+  max-width: 100%;
+}
+.tr-gone {
+  display: block;
+  color: var(--warning);
+}
+.tr-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-4);
+  margin: var(--sp-3) 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  padding: var(--sp-2) var(--sp-3);
+}
+.tr-opts label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.tr-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  margin: -1px;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media print {
+  .tr-bar {
+    display: none;
+  }
+}
