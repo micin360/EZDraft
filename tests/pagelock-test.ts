@@ -185,7 +185,7 @@ const acts = (k: number) => Array.from({ length: k }, (_, i) => B('action', `Akc
   eq('range 2: page 2 and its A-page', pick(2, 2), ['2', '2A']);
   eq('range 4: the joined 3–4', pick(4, 4), ['3–4']);
   eq('range 5-: from page 5', pick(5, Infinity), ['5']);
-  eq('no labels: the physical pages', [1, 2, 3].filter((n) => inLabelRange([{ from: 2, to: 2 }], { pageCount: 3 }, n)), [2]);
+  eq('no labels: the physical pages', [1, 2, 3].filter((n) => inLabelRange([{ from: 2, to: 2 }], {}, n)), [2]);
   eq('no range: every page', inLabelRange(null, pag, 3), true);
   eq('the last page number: by the last label', [lastPageNumber(pag), lastPageNumber({ pageCount: 7 }), lastPageNumber({ labels: ['1', '1A'], pageCount: 2 })], [5, 7, 1]);
 }

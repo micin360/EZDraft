@@ -49,10 +49,10 @@ const project = (): Project =>
   eq('nothing changed: no step', revStep(p, ['b'], () => undefined), null);
 }
 {
-  // Another element's marks or the script don't block an undo.
+  // Another element's marks or the script don't block an undo (the revision was open before the step).
   const p = project();
+  startRevision(p);
   const s = revStep(p, ['a'], () => {
-    startRevision(p);
     p.revisions.marks.a = markRange(undefined, 0, 4, p.revisions.current!)!;
   })!;
   p.revisions.marks.b = { m: [[0, 3, p.revisions.current!]] };
