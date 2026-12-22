@@ -198,7 +198,15 @@ export class ScriptEditor {
       const m = this.meta.get(id);
       if (m?.synopsis) b.synopsis = m.synopsis;
       if (m?.color) b.color = m.color;
-      if (m?.dual === 1 && b.type === 'character') b.dual = 1;
+      if (m?.dual === 1) {
+        if (b.type === 'character') b.dual = 1;
+        // No cue any more (Enter in an empty cue, Backspace, a collaborator – D-170): the mark goes, never
+        // to come back when it is a cue again.
+        else {
+          delete m.dual;
+          if (!m.synopsis && !m.color) this.meta.delete(id);
+        }
+      }
       return b;
     });
   }

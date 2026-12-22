@@ -88,6 +88,8 @@ function mergeBlock(b: Block, m: Block, t: Block): Block | null {
       if (v === '1') out.dual = 1;
     } else if (v) out[f] = v;
   }
+  // A dual dialogue's mark only on a cue (D-170): a collaborator made it another type meanwhile – none.
+  if (out.type !== 'character') delete out.dual;
   return out;
 }
 

@@ -62,7 +62,8 @@ export function decideOwnerOf(
 }
 
 function printOf(p: Project, own: Map<string, string>, fill?: { keep: ReadonlySet<CanvasCollection>; entries: Map<string, string> }): string {
-  const blocks = p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '']);
+  // A dual dialogue's mark (#350) only when there is one: the prints of projects without it stay as stored.
+  const blocks = p.blocks.map((x) => [x.id, x.type, x.text, x.synopsis ?? '', x.color ?? '', ...(x.dual === 1 ? [1] : [])]);
   const entries = new Map<string, string>();
   const skip = (k: string) => (CONFLICT_COLLECTIONS as readonly string[]).includes(k.slice(0, k.indexOf('/')));
   if (fill?.keep.size) for (const [k, v] of fill.entries) if (fill.keep.has(k.slice(0, k.indexOf('/')) as CanvasCollection)) entries.set(k, v);

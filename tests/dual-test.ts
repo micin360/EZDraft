@@ -4,6 +4,7 @@
 // <DualDialogue> both ways, the schedule's eighths, the step of the page rules and the CSS geometry.
 import * as Y from 'yjs';
 import { SyncEngine } from '../src/cloud/engine';
+import { workPrint } from '../src/cloud/ownersync';
 import { DUAL_COL, DUAL_GEOMETRY, DUAL_RIGHT, dualPairs, dualSides, dualToggle, dualWidth } from '../src/dual';
 import { parseFdx, toFdx } from '../src/fdx';
 import { parseFountain, toFountain } from '../src/fountain';
@@ -104,6 +105,24 @@ const lines = (k: number, p: string) => Array.from({ length: k }, (_, i) => `${p
   eq('a mark makes another script (sameBlocks)', sameBlocks(base.blocks, local.blocks), false);
   const r = rebaseStep(base.blocks, local.blocks, remote.blocks);
   eq('Zpět / Znovu of a mark next to their text edit', r?.map((b) => [b.text, b.dual ?? 0]), [['A', 0], ['a!', 0], ['B', 1], ['b', 0]]);
+}
+
+// ---- G4: the owner's file print, a cue made another type at once with the mark
+{
+  const p = { ...newProject(), blocks: bl([['character', 'A'], ['dialogue', 'a'], ['character', 'B'], ['dialogue', 'b']]) };
+  const q = { ...p, blocks: p.blocks.map((b, i) => (i === 2 ? { ...b, dual: 1 as const } : b)) };
+  eq("the owner's file print sees the mark (a file changed only in it is no „same“)", workPrint(p) === workPrint(q), false);
+  const base = [{ id: 'c', type: 'character' as const, text: 'BOB' }];
+  const r = rebaseStep(base, [{ ...base[0], dual: 1 }], [{ ...base[0], type: 'action' }]);
+  eq('Zpět / Znovu of a mark on a cue a collaborator made action: no hidden mark', r, [{ id: 'c', type: 'action', text: 'BOB' }]);
+  const a = new SyncEngine();
+  a.seed(q);
+  const m = a.doc.getArray<Y.Map<unknown>>('blocks').get(2);
+  a.doc.transact(() => m.set('type', 'action'));
+  const shown = a.read(q).blocks.map((x) => ({ ...x }));
+  eq('a mark left on an element made action is not read', shown[2].dual, undefined);
+  a.pushBlocks(shown);
+  eq('… and removed from the shared document (never comes back with the type)', m.get('dual'), undefined);
 }
 
 // ---- pagination

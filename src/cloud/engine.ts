@@ -758,6 +758,8 @@ export class SyncEngine {
         if (mine(2, b.color ?? '', m.get('color'))) b.color ? m.set('color', b.color) : m.delete('color');
         // Dual dialogue (#350): the mark as '1' / '' (stored as the number 1).
         if (mine(3, b.dual === 1 ? '1' : '', m.get('dual') === 1 ? '1' : '')) b.dual === 1 ? m.set('dual', 1) : m.delete('dual');
+        // A mark left on an element that is no cue now (a type and a mark changed at once, D-170): removed.
+        else if (b.type !== 'character' && m.get('type') === b.type && m.has('dual')) m.delete('dual');
         this.shadowMeta.set(b.id, metaOf(b));
         const shadow = this.shadowText.get(b.id);
         if (shadow === undefined || shadow === b.text) continue;

@@ -136,6 +136,22 @@ eq('the button says why (tooltip with the shortcut)', [dualLabel('make').title.i
   eq('… Zpět twice: the pair again', ed.getBlocks()[2].dual ?? 0, 1);
 }
 
+// ---- G4: an empty cue changed by Enter loses its mark too
+{
+  ed.load([
+    { id: 'c1', type: 'character', text: 'ANNA' },
+    { id: 'd1', type: 'dialogue', text: 'Ahoj.' },
+    { id: 'c2', type: 'character', text: '', dual: 1 },
+  ]);
+  await settle();
+  caret('c2', 0);
+  root.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+  eq('Enter in an empty cue: another type, no mark', [ed.getBlocks()[2].type !== 'character', ed.getBlocks()[2].dual ?? 0], [true, 0]);
+  ed.focusBlock('c2');
+  ed.setTypeAtCaret('character');
+  eq('… a cue again: no pair comes back by itself', ed.getBlocks()[2].dual ?? 0, 0);
+}
+
 // ---- print
 {
   (window as unknown as { print: () => void }).print = () => {};
