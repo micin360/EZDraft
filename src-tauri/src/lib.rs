@@ -1,3 +1,4 @@
+mod libraries;
 mod localfile;
 mod windows;
 
@@ -18,7 +19,7 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .manage(PickedFolder::default())
         .manage(windows::Launches::default())
-        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window]);
+        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window, library_list, library_add, library_remove]);
 
     // Loopback server for the Google OAuth redirect (desktop only; iPadOS needs a custom URL scheme).
     #[cfg(desktop)]
@@ -29,6 +30,16 @@ pub fn run() {
         let fixed = tauri::scope::fs::Scope::new(app, &fixed_scope(PROJECT_SCOPE))
             .or_else(|_| tauri::scope::fs::Scope::new(app, &fixed_scope(&[])))?;
         app.manage(ProjectScope(fixed));
+        // Project libraries (D-164): granted again at every start, as the fixed folders are; one that is gone
+        // (an unplugged disk) stays listed, not granted.
+        let libs = libraries::Libraries::load(app.path().app_config_dir().ok().map(|d| d.join(libraries::FILE)));
+        {
+            use tauri_plugin_fs::FsExt;
+            for dir in libs.dirs().iter().filter(|d| d.is_dir()) {
+                let _ = app.fs_scope().allow_directory(dir, true);
+            }
+        }
+        app.manage(libs);
         #[cfg(desktop)]
         {
             if let Some(win) = app.get_webview_window(windows::MAIN) {
@@ -278,6 +289,34 @@ fn take_picked(held: &std::sync::Mutex<std::collections::HashMap<String, std::pa
         return Err("tuto složku uživatel v dialogu nevybral".into());
     }
     Ok(held.remove(window))
+}
+
+// ------------------------------------------------------------------ project libraries (D-164)
+
+/// The libraries: `[{ path, available }]`.
+#[tauri::command]
+fn library_list(libs: tauri::State<'_, libraries::Libraries>) -> serde_json::Value {
+    libs.to_json()
+}
+
+/// Adds the folder just picked in this window's folder dialog (as `grant_folder` – any other path is
+/// refused): kept for the next starts and granted now. Returns the list.
+#[tauri::command]
+fn library_add<R: tauri::Runtime>(app: tauri::AppHandle<R>, window: tauri::Window<R>, picked: tauri::State<'_, PickedFolder>, libs: tauri::State<'_, libraries::Libraries>, path: String) -> Result<serde_json::Value, String> {
+    use tauri_plugin_fs::FsExt;
+    let Some(p) = take_picked(&picked.0, window.label(), Some(&path))? else {
+        return Err("tuto složku uživatel v dialogu nevybral".into());
+    };
+    libs.add(p.clone())?;
+    app.fs_scope().allow_directory(&p, true).map_err(|e| e.to_string())?;
+    Ok(libs.to_json())
+}
+
+/// Takes a library off the list (its access granted in this run ends with the app). Returns the list.
+#[tauri::command]
+fn library_remove(libs: tauri::State<'_, libraries::Libraries>, path: String) -> Result<serde_json::Value, String> {
+    libs.remove(std::path::Path::new(&path))?;
+    Ok(libs.to_json())
 }
 
 // ------------------------------------------------------------------ windows (D-161)

@@ -23,6 +23,9 @@
     "allow-grant-folder",
     "allow-take-launch",
     "allow-new-window",
+    "allow-library-list",
+    "allow-library-add",
+    "allow-library-remove",
     {
       "identifier": "fs:scope",
       "allow": [

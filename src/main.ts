@@ -28,7 +28,9 @@ import { Sidebar } from './sidebar';
 import { Board } from './board';
 import { toFountain } from './fountain';
 import { authorTag } from './identity';
-import { openSettings, registerProjectSettings } from './settingsview';
+import { openSettings, registerProjectSettings, registerSettingsSection } from './settingsview';
+import { addLibrary, listLibraries } from './libraries';
+import { librarySection } from './libraryview';
 import { currentAccount, onAccountChange } from './local/db';
 import { AccessGate, FileForbidden, FORBIDDEN_MSG, FORBIDDEN_NO_GATE_MSG, isForbidden, pickFolderChecked, tauriFolderIO } from './local/access';
 import { addProjectCopy, copiesForRecords, deleteDeviceCopy, listDeviceCopies, putImageCopies, readDeviceCopy } from './local/devicecopies';
@@ -1952,7 +1954,12 @@ const hub = new ProjectsHub({
   openDeviceCopy: (key) => openDeviceCopy(key),
   deleteDeviceCopy: (key, at) => deleteDeviceCopy(key, at, currentAccount()),
   confirmFolder: access ? (d) => access.folder(d, { auto: false, why: 'se ukázaly její projekty' }) : undefined,
+  // Project libraries (D-164): where files can be confirmed (the desktop), not iPadOS / Android.
+  libraries: access ? () => listLibraries().then((l) => l.map((x) => x.path)) : undefined,
+  addLibrary: access ? (d) => addLibrary(tauriFolderIO, { start: d }).then((l) => l !== null) : undefined,
 });
+// Nastavení → Knihovny projektů (D-164), on the desktop.
+if (access) registerSettingsSection(librarySection({ io: tauriFolderIO, changed: () => void (hub.visible ? hub.show(false) : undefined), errMsg }));
 
 /** The project bound here is the damaged Drive file (#78): kept open, unsaved (asked before it is closed). */
 async function detachDamaged(fileId: string): Promise<boolean> {
