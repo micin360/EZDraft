@@ -13,7 +13,7 @@ import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
-import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
+import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, altsPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
 import { ConflictMarks } from './conflictmarks';
@@ -1319,6 +1319,9 @@ function applyFromPanel(change: (p: Project) => string | null, revision: boolean
     // Research (a conflict of a note's text, a source – D-149): typing in progress ends its step first.
     researchView.history.seal();
     pr.research = p.research;
+    // Paragraph alternates (a conflict of an alternate's text – D-172).
+    altsView.endTyping();
+    pr.alts = p.alts;
     pr.pageLayout = cleanPageLayout(p.pageLayout); // a conflict's „Použít druhou“ writes past the validation
     if (!pr.pageLayout) delete pr.pageLayout;
     beatBoard.refreshExternal();
@@ -2159,6 +2162,10 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   else researchView.history.clear();
   pr.research = p.research;
   researchPartial.delete(pr);
+  // Paragraph alternates (D-172): the shared ones – the local ones are no longer partial; typing into one ends its step.
+  altsView.endTyping();
+  pr.alts = p.alts;
+  altsPartial.delete(pr);
   // The target page count and layout (D-148): the shared ones (an older app's document has none = standard).
   pr.pageLayout = p.pageLayout;
   colorsView.refresh();
