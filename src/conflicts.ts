@@ -260,6 +260,9 @@ export function withoutMarkers(p: Project, shift?: (marks: unknown, from: string
   for (const x of out.alts ?? []) if (has(x.text)) x.text = strip(x.text);
   for (const x of out.stash?.paras ?? []) if (has(x.text)) x.text = strip(x.text);
   for (const x of out.stash?.items ?? []) if (has(x.heading)) x.heading = strip(x.heading!);
+  // The intro pages (#344, D-168) merge as a longer text: printed without markers.
+  const intro = (out.meta as { intro?: string }).intro;
+  if (has(intro)) (out.meta as { intro?: string }).intro = strip(intro!);
   return out;
 }
 
@@ -302,6 +305,17 @@ const FIELD_NAMES: Record<string, string> = {
   source: 'předloha',
   contact: 'kontakt',
   draftDate: 'datum verze',
+  // Title page, intro pages, header and footer (#344).
+  subtitle: 'podtitul',
+  contactR: 'kontakt vpravo',
+  intro: 'úvodní strany',
+  hdrL: 'záhlaví vlevo',
+  hdrC: 'záhlaví uprostřed',
+  hdrR: 'záhlaví vpravo',
+  ftrL: 'zápatí vlevo',
+  ftrC: 'zápatí uprostřed',
+  ftrR: 'zápatí vpravo',
+  hfFirst: 'záhlaví na první straně',
   // Tasks (D-174)
   due: 'termín',
   done: 'hotovo',

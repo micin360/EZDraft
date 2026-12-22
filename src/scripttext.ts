@@ -77,11 +77,14 @@ function titleText(m: TitleMeta, width: number): string[] {
   const lines = (v: string) => v.split('\n').map((l) => l.trim()).filter(Boolean);
   const out: string[] = ['', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', '', ''];
   out.push(...lines((m.title || 'Bez názvu').toUpperCase()).map(center));
+  // The subtitle and the right-hand contact (#344, D-168): optional fields.
+  if (m.subtitle?.trim()) out.push('', ...lines(m.subtitle).map(center));
   if (m.credit.trim()) out.push('', '', '', ...lines(m.credit).map(center));
   if (m.author.trim()) out.push('', ...lines(m.author).map(center));
   if (m.source.trim()) out.push('', ...lines(m.source).map(center));
   out.push('', '', '', '', '', '', '', '', '', '', '', '', '', '');
   out.push(...lines(m.contact));
+  if (m.contactR?.trim()) out.push('', ...lines(m.contactR).map((l) => l.padStart(width)));
   if (m.draftDate.trim()) out.push('', ...lines(m.draftDate).map((l) => l.padStart(width)));
   return out;
 }

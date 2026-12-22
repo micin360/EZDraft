@@ -9,6 +9,7 @@ import { shortcutLetter } from './keys';
 import type { Project } from './types';
 import {
   addStatus,
+  addSuggestedStatuses,
   addTask,
   byName,
   deleteStatus,
@@ -450,7 +451,7 @@ export class WorkView {
       const sug = btn('btn small-btn', 'Přidat navržené stavy', SUGGESTED_STATUSES.map((x) => x.name).join(', '));
       sug.dataset.key = 'add-suggested';
       sug.disabled = ro;
-      sug.addEventListener('click', () => this.edit((x) => SUGGESTED_STATUSES.forEach((s) => addStatus(x, s.name, s.color)), 'Přidány navržené stavy.') && this.focus('add-status'));
+      sug.addEventListener('click', () => this.edit((x) => addSuggestedStatuses(x), 'Přidány navržené stavy.') && this.focus('add-status'));
       actions.append(sug);
     }
     panel.append(list, actions);

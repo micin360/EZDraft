@@ -37,6 +37,7 @@ export const FORMATS: { id: ExportFormat; label: string; ext: string }[] = [
 export const DEFAULT_EXPORT: Readonly<ExportOptions> = {
   format: 'pdf',
   titlePage: true,
+  intro: true,
   sceneNumbers: false,
   revisions: 'stripe',
   onlyRevised: false,
@@ -79,6 +80,7 @@ export function cleanExportOptions(raw: unknown): ExportOptions {
   return {
     format: pick(r.format, ['pdf', 'fdx', 'fountain', 'txt'] as const, d.format),
     titlePage: bool(r.titlePage, d.titlePage),
+    intro: bool(r.intro, d.intro),
     sceneNumbers: bool(r.sceneNumbers, d.sceneNumbers),
     revisions: pick(r.revisions, ['stripe', 'page', 'off'] as const, d.revisions),
     onlyRevised: bool(r.onlyRevised, d.onlyRevised),
