@@ -75,7 +75,8 @@ const FIELDS: Record<string, Record<string, FieldKind>> = {
   // Sequences (D-142): a name edited on both sides is reported like an act's, the span merges silently.
   bseq: { n: 'short', a: 'silent', s: 'silent', l: 'silent' },
   lanes: { name: 'short', o: 'silent' },
-  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value' },
+  // pid: the project's id (D-163) keys only device preferences – two sides' ids never make a conflict record.
+  meta: { title: 'short', credit: 'short', author: 'short', source: 'short', contact: 'short', draftDate: 'value', pid: 'silent' },
   plotLines: { name: 'short' },
   noteTags: { name: 'short' },
 };

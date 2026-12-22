@@ -919,10 +919,16 @@ async function main() {
     let active = 0;
     let most = 0;
     const order: string[] = [];
+    // A version may start before the save is even queued (each enqueue wakes the queue): it waits for the
+    // save's delivery – at most 10 s, so a save held behind the versions still ends with "v" first – and
+    // the order is checked on deliveries, not on how fast a busy machine queues the items (#363).
+    let saved = () => undefined as void;
+    const save = new Promise<void>((r) => (saved = r));
     q2.register(
       'drive-version',
       async () => {
         most = Math.max(most, ++active);
+        await Promise.race([save, new Promise((r) => setTimeout(r, 10_000))]);
         await new Promise((r) => setTimeout(r, 20));
         order.push('v');
         active--;
@@ -931,6 +937,7 @@ async function main() {
     );
     q2.register('drive-save', async () => {
       order.push('s');
+      saved();
     });
     for (let i = 0; i < 5; i++) await q2.enqueue('drive-version', `ver:u1:lane${i}`, 'drive:P1', false, 'u1');
     await q2.enqueue('drive-save', 'P1', project('save'), true, 'u1');

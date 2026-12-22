@@ -210,7 +210,11 @@ closeContextMenu();
 
 // ---- A double click / tap on an empty row adds a card there (the first press redraws the row).
 const track = () => host.querySelector<HTMLElement>('.tl-lane[data-lane="lane2"] .tl-track')!;
-const press = (el: HTMLElement, t: number) => el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 400, clientY: 10, timeStamp: t } as PointerEventInit));
+// The test DOM stamps an event with the real time (its init's timeStamp is ignored): each event gets
+// the given time instead, so the double-press window is checked on these times, not on how fast a
+// busy machine runs the test (#363).
+const at = <E extends Event>(e: E, t: number): E => Object.defineProperty(e, 'timeStamp', { value: t });
+const press = (el: HTMLElement, t: number) => el.dispatchEvent(at(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 400, clientY: 10 }), t));
 const n0 = d().beats.length;
 press(track(), 1000);
 await settle();
@@ -220,7 +224,7 @@ eq('double press on an empty row: a card in that lane', [d().beats.length, d().b
 board['undo']();
 await settle();
 press(track(), 5000);
-await new Promise((r) => setTimeout(r, 600)); // the event's time is the real one in the test DOM
+await settle();
 press(track(), 9000);
 await settle();
 eq('two presses far apart in time: no card', d().beats.length, n0);
@@ -228,9 +232,9 @@ eq('two presses far apart in time: no card', d().beats.length, n0);
 board['setMode']('acts');
 await settle();
 const card = () => host.querySelector<HTMLElement>(`.ab-card[data-id="${O.id}"]`)!;
-card().dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 50, clientY: 50 }));
+card().dispatchEvent(at(new MouseEvent('click', { bubbles: true, clientX: 50, clientY: 50 }), 20_000));
 await settle();
-card().dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 50, clientY: 50 }));
+card().dispatchEvent(at(new MouseEvent('click', { bubbles: true, clientX: 50, clientY: 50 }), 20_200));
 await new Promise((r) => setTimeout(r, 5));
 eq('acts: a double click on a card focuses the inspector', document.activeElement?.classList.contains('bb-title-input'), true);
 board['setMode']('timeline');

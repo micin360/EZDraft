@@ -7,6 +7,7 @@
 import { parseZoom } from './contentzoom';
 import { parseRecent } from './commands';
 import { parseHubStatus, type HubStatus } from './hubstatus';
+import { defaultPrefs, parsePrefs, writePrefs, type TableReadPrefs } from './tableread';
 
 /** What happens to „Vybrat“ on the canvas when the canvas is left. */
 export type SelectLeave = 'ask' | 'off' | 'keep';
@@ -75,6 +76,8 @@ const DEFS = {
   recentCommands: { key: 'aidraft.commands.recent', def: [], parse: parseRecent, write: (v: string[]) => JSON.stringify(v) } as Def<string[]>,
   // The script's status of projects as this device last saw them (#348, D-174): shown and filtered in the Hub.
   hubStatus: { key: 'aidraft.hub.status', def: {}, parse: parseHubStatus, write: (v: Record<string, HubStatus>) => JSON.stringify(v) } as Def<Record<string, HubStatus>>,
+  // „Čtená zkouška“ (#336, D-163): rate, what is read and the voices chosen by hand per project – this device only.
+  tableRead: { key: 'aidraft.tableread', def: defaultPrefs(), parse: parsePrefs, write: writePrefs } as Def<TableReadPrefs>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,
   // The same key and format as before (a raw trimmed string): identity.ts reads and writes through here.
   author: { key: 'aidraft.author', def: '', parse: (r: string) => r, write: (v: string) => v.trim() } as Def<string>,

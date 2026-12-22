@@ -2,6 +2,7 @@
 // the row cap, empty tables, names only as text, the CSV export (one at a time).
 // The app's modules are imported after the DOM is installed (never reordered before it).
 import { settle } from './dom-setup';
+import { cpuMs } from './cputime';
 const proto = (globalThis as unknown as { HTMLDialogElement: { prototype: HTMLDialogElement } }).HTMLDialogElement.prototype;
 if (typeof proto.showModal !== 'function') proto.showModal = function (this: HTMLDialogElement) { this.setAttribute('open', ''); };
 const { StatsDialog, ROW_MAX } = await import('../src/statsview');
@@ -104,9 +105,10 @@ blocks = [];
 for (let i = 0; i < 20000; i++) blocks.push({ id: `q${i}`, type: 'scene', text: `INT. M${i % 50} - DEN` });
 sd.open();
 sd.select('scenes');
-let t0 = Date.now();
+let t0 = cpuMs();
 sortBtn(0).click();
-eq(`20 000 scenes sorted by number quickly (${Date.now() - t0} ms)`, [col(0).slice(0, 2), Date.now() - t0 < 3000], [['20000', '19999'], true]);
+const msSort = cpuMs() - t0;
+eq(`20 000 scenes sorted by number quickly (${msSort.toFixed(0)} ms)`, [col(0).slice(0, 2), msSort < 3000], [['20000', '19999'], true]);
 
 // The row cap and empty tables.
 blocks = [];
