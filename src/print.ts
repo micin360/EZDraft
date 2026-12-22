@@ -362,7 +362,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         // An image paragraph (#359, D-177): the picture in its box (the lines the pagination counted), the caption under it.
         if (b.type === 'image') {
           // An empty caption keeps its line, as the pagination counts it.
-          if (!text) el.textContent = '\u00a0';
+          if (from >= to) el.textContent = '\u00a0';
           el.prepend(imageEl(b.img, project.scriptImages));
         }
         if (hl) {

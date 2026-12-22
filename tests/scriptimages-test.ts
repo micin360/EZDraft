@@ -5,13 +5,14 @@
 import { cleanBlockImage, cleanScriptImages, imageBox, imageFromKey, imageKey, keptImages, limitRefusal, MAX_IMAGE_IN, MAX_SCRIPT_IMAGES, MISSING_IMAGE_LINES, rememberedImage, rememberImage, usedAddresses, type BlockImage } from '../src/scriptimages';
 import { imageAddress } from '../src/cloud/doclayout';
 import { blockLines, paginateLines } from '../src/paginate';
-import { newProject, normalizeProject, type Block, type Project } from '../src/types';
+import { emptyMeta, newProject, normalizeProject, type Block, type Project } from '../src/types';
 import { rebaseStep } from '../src/undorebase';
 import { merge3, sameShared } from '../src/local/merge';
 import { toFountain } from '../src/fountain';
 import { fdxLeftOut, toFdx } from '../src/fdx';
 import { scriptWords } from '../src/scenes';
 import { checkScript } from '../src/scriptcheck';
+import { scriptText } from '../src/scripttext';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -146,10 +147,33 @@ function project(blocks: Block[], images?: Record<string, string>): Project {
   eq('merge: the width changed here, the caption there – both', [m.blocks[0].text, m.blocks[0].img?.size], ['Mapa – nová', 50]);
   const r2 = project([blk('i', 'image', 'Mapa', ref(H2))], both);
   const m2 = merge3(base, local, r2).project;
-  eq('… both changed the picture: the local one wins (one value), its data kept', [m2.blocks[0].img?.src, m2.blocks[0].img?.size, Object.keys(m2.scriptImages ?? {})], [H1, 50, [H1]]);
+  eq('… the width changed here, the picture replaced there: both (G4 C1)', [m2.blocks[0].img?.src, m2.blocks[0].img?.size, Object.keys(m2.scriptImages ?? {})], [H2, 50, [H2]]);
+  const P3 = pic();
+  const H3 = imageAddress(P3);
+  const l3 = project([blk('i', 'image', 'Mapa', ref(H3))], { [H3]: P3 });
+  const m4 = merge3(base, l3, r2).project;
+  eq('… both replaced it with different pictures: the local one, the other in a paragraph right under it – none lost', [m4.blocks.map((b) => [b.type, b.img?.src]), Object.keys(m4.scriptImages ?? {}).sort()], [[['image', H3], ['image', H2]], [H2, H3].sort()]);
+  eq('… the same merged again gives the same', merge3(base, l3, r2).project.blocks.map((b) => b.id), m4.blocks.map((b) => b.id));
   const m3 = merge3(base, base, r2).project;
   eq('… only the other side replaced it: theirs, with its data', [m3.blocks[0].img?.src, Object.keys(m3.scriptImages ?? {})], [H2, [H2]]);
   eq('same shared content tells another picture apart', [sameShared(local, local), sameShared(local, remote), sameShared(base, local)], [true, false, false]);
+}
+
+{
+  // Deleted on one side, its picture replaced on the other (G4 C2): no record can hold a picture – it stays.
+  const base = project([blk('s', 'scene', 'INT. DŮM - DEN'), blk('i', 'image', 'Mapa', ref(H1)), blk('a', 'action', 'Text')], { [H1]: P1 });
+  const local = project([blk('s', 'scene', 'INT. DŮM - DEN'), blk('a', 'action', 'Text')]);
+  const remote = project([blk('s', 'scene', 'INT. DŮM - DEN'), blk('i', 'image', 'Mapa', ref(H2)), blk('a', 'action', 'Text')], { [H2]: P2 });
+  const m = merge3(base, local, remote).project;
+  eq('merge: deleted here, replaced there – the paragraph stays in its place with the new picture', [m.blocks.map((b) => b.id), m.blocks[1].img?.src, Object.keys(m.scriptImages ?? {})], [['s', 'i', 'a'], H2, [H2]]);
+  const only = project([blk('s', 'scene', 'INT. DŮM - DEN'), blk('i', 'image', 'Mapa – nová', ref(H1)), blk('a', 'action', 'Text')], { [H1]: P1 });
+  eq('… deleted here, only its caption edited there: stays deleted (D-063)', merge3(base, local, only).project.blocks.map((b) => b.id), ['s', 'a']);
+}
+{
+  // The stash (D-173): an image paragraph moved there keeps its picture (in the file and in the kept data).
+  const p = normalizeProject(JSON.parse(JSON.stringify({ ...newProject([blk('a', 'action', 'Text')]), scriptImages: { [H1]: P1 }, stash: { items: [{ id: 's1', title: '', at: 1, o: 0 }], paras: [{ id: 'i', s: 's1', type: 'image', text: 'Mapa', o: 0, img: ref(H1) }] } })));
+  eq('stash: the image paragraph and its reference read back', [p.stash?.paras[0].type, p.stash?.paras[0].img?.src], ['image', H1]);
+  eq('… its picture kept with the project', Object.keys(keptImages([...p.blocks, ...(p.stash?.paras ?? [])], p.scriptImages) ?? {}), [H1]);
 }
 
 // ---- exports, words, the format check
@@ -166,6 +190,15 @@ function project(blocks: Block[], images?: Record<string, string>): Project {
   eq('the format check: an image paragraph with no caption is no empty element, a scene with a picture no empty scene', kinds.filter((k) => k === 'blank-line' || k === 'empty-scene'), []);
   const only = project([blk('s', 'scene', 'INT. DŮM - DEN'), blk('i', 'image', '', ref(H1))]);
   eq('… a scene of only a picture has content', checkScript(only).findings.map((x) => x.kind).filter((k) => k === 'empty-scene'), []);
+}
+
+{
+  // Plain text (G4 E2): „[Obrázek]“ where the picture is, as many lines as it is tall, the caption centred under it.
+  const blocks = [blk('a', 'action', 'Před.'), blk('i', 'image', 'Mapa', ref(H1, 1600, 900, 50)), blk('b', 'action', 'Po.')];
+  const lines = scriptText({ meta: emptyMeta(), blocks, size: 'letter', labels: new Map() }, { titlePage: false, sceneNumbers: false, paginated: false, range: null }).split('\r\n');
+  const at = lines.findIndex((l) => l.trim() === '[Obrázek]');
+  const cap = lines.findIndex((l) => l.trim() === 'Mapa');
+  eq('plain text: the picture said, centred, its height kept, the caption centred under it', [at > 0, lines[at].startsWith('  '), cap - at, lines[cap].startsWith('  ')], [true, true, imageBox(ref(H1, 1600, 900, 50)).lines, true]);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

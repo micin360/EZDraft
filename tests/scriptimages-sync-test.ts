@@ -123,10 +123,11 @@ const P = project([blk('s', 'scene', 'INT. DŮM - DEN'), blk('i', 'image', 'Mapa
   owner.seed(P);
   const base = owner.read(P);
   // Something else changes (a title): the cleanup runs, the shown picture stays.
-  owner.pushData({ ...base, meta: { ...base.meta, title: 'A' } });
+  // The project pushed holds no copy of it (G4 Z1): only the paragraph in the document protects it.
+  owner.pushData({ ...base, scriptImages: undefined, meta: { ...base.meta, title: 'A' } });
   now += IMG_GRACE_MS * 2;
-  owner.read(base);
-  owner.pushData({ ...base, meta: { ...base.meta, title: 'B' } });
+  owner.read({ ...base, scriptImages: undefined });
+  owner.pushData({ ...base, scriptImages: undefined, meta: { ...base.meta, title: 'B' } });
   eq('a picture a paragraph shows is never cleaned up', [owner.doc.getMap(IMG_MAP).has(H1), owner.doc.getMap(GONE_MAP).has(H1)], [true, false]);
   // The paragraph removed (the project no longer holds the picture – currentProject keeps only shown ones).
   const without = { ...base, blocks: base.blocks.filter((b) => b.id !== 'i'), scriptImages: undefined, meta: { ...base.meta, title: 'C' } };
@@ -161,6 +162,69 @@ const P = project([blk('s', 'scene', 'INT. DŮM - DEN'), blk('i', 'image', 'Mapa
   const other = project([blk('x', 'action', '')]);
   const got = b.read(other).scriptImages?.[H1];
   eq('a picture whose content does not give its address is never used (this window\'s own copy is)', [got === P2, got === P1], [false, true]);
+}
+
+// ---- G4: repairs sent on their own, a marked picture shown again, a damaged copy, the stash
+{
+  const P4 = pic(3000);
+  const H4 = imageAddress(P4);
+  const proj = project([blk('i', 'image', '', ref(H4))], { [H4]: P4 });
+  const a = new SyncEngine('split');
+  a.seed(proj);
+  a.doc.getMap(IMG_MAP).delete(H4);
+  a.read(proj);
+  eq('a picture the document lacks: a repair the controller sends on its own (D-084)', a.hasRepairs(), true);
+  a.pushData(proj);
+  eq('… written back', [a.doc.getMap(IMG_MAP).get(H4) === P4, a.hasRepairs()], [true, false]);
+}
+{
+  const P5 = pic(3000);
+  const H5 = imageAddress(P5);
+  const a = splitEngine();
+  a.seed(project([blk('a', 'action', 'Text')]));
+  const base = a.read(project([blk('x', 'action', '')]));
+  a.doc.getMap(IMG_MAP).set(H5, P5);
+  a.doc.getMap(GONE_MAP).set(H5, 1);
+  a.read(base);
+  const peer = splitEngine();
+  sync(a, peer);
+  a.pushBlocks([base.blocks[0], blk('i', 'image', '', ref(H5))]);
+  eq('a picture marked for the cleanup shown again: unmarked, written with the reference', a.doc.getMap(GONE_MAP).has(H5), false);
+  // Meanwhile a collaborator's cleanup removed it: after both syncs the picture is still there.
+  peer.doc.getMap(IMG_MAP).delete(H5);
+  peer.doc.getMap(GONE_MAP).delete(H5);
+  sync(a, peer);
+  eq('… a cleanup running meanwhile elsewhere never leaves it without the picture', [a.doc.getMap(IMG_MAP).get(H5) === P5, peer.doc.getMap(IMG_MAP).get(H5) === P5], [true, true]);
+}
+{
+  const P6 = pic(3000);
+  const H6 = imageAddress(P6);
+  const a = new SyncEngine('split');
+  const damaged = project([blk('i', 'image', '', ref(H6))]);
+  damaged.scriptImages = { [H6]: P2 }; // another picture under the address (a damaged file)
+  a.seed(project([blk('x', 'action', '')]));
+  a.pushBlocks(damaged.blocks);
+  a.pushData(damaged);
+  const r = a.read(damaged);
+  eq('a damaged copy in the file is never written into the document nor shown', [a.doc.getMap(IMG_MAP).has(H6), r.scriptImages?.[H6] === P2], [false, false]);
+}
+{
+  const owner = splitEngine();
+  let now = 1_000_000;
+  owner.clock = () => now;
+  const P7 = pic(3000);
+  const H7 = imageAddress(P7);
+  const withStash = (p: Project): Project => ({ ...p, stash: { items: [{ id: 's1', title: '', at: 1, o: 0 }], paras: [{ id: 'i7', s: 's1', type: 'image', text: '', o: 0, img: ref(H7) }] } });
+  const p = withStash(project([blk('a', 'action', 'Text')], { [H7]: P7 }));
+  owner.seed(p);
+  const r = owner.read(p);
+  eq('stash (D-173): an image paragraph there read back with its picture', [r.stash?.paras[0]?.img?.src, r.scriptImages?.[H7] === P7], [H7, true]);
+  for (const t of ['A', 'B', 'C']) {
+    now += IMG_GRACE_MS * 2;
+    owner.read(r);
+    owner.pushData({ ...r, scriptImages: undefined, meta: { ...r.meta, title: t } });
+  }
+  eq('… never cleaned up while it is there', owner.doc.getMap(IMG_MAP).has(H7), true);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -128,6 +128,48 @@ ed.focusBlockEnd('i');
 paste('okolí\n\nINT. KUCHYŇ - NOC');
 eq('a paste into a caption stays one line of it', [ed.getBlocks().length, ed.getBlocks()[1].text.includes('\n'), ed.getBlocks()[1].text.startsWith('Mapa')], [5, false, true]);
 
+// ---- G4: a selection over image paragraphs never joins them, „[[“ in a caption, a drop target gone
+const selectRange = (fromId: string, from: number, toId: string, to: number) => {
+  const pt = (id: string, off: number): [Node, number] => {
+    const el = elOf(id);
+    const t = el.firstChild;
+    return t && t.nodeType === Node.TEXT_NODE ? [t, off] : [el, 0];
+  };
+  const r = document.createRange();
+  r.setStart(...pt(fromId, from));
+  r.setEnd(...pt(toId, to));
+  const sel = window.getSelection()!;
+  sel.removeAllRanges();
+  sel.addRange(r);
+};
+await load();
+selectRange('i', 2, 'a', 2);
+input('deleteContentBackward');
+eq('from the middle of a caption into the next paragraph: no join, the picture stays', rows(ed.getBlocks()).slice(1, 3), ['image|Ma|a100', 'action|xt']);
+ed.undo();
+eq('… Zpět: as before', rows(ed.getBlocks()).slice(1, 3), ['image|Mapa|a100', 'action|Text']);
+selectRange('s', 3, 'i', 2);
+input('deleteContentBackward');
+eq('from a heading into a caption: the heading keeps its start, the picture its caption\'s rest', rows(ed.getBlocks()).slice(0, 2), ['scene|INT', 'image|pa|a100']);
+await load();
+selectRange('s', 0, 'j', 0);
+input('deleteContentBackward');
+eq('everything up to an empty last caption: the pictures go, one empty heading line stays', rows(ed.getBlocks()), ['scene|']);
+ed.load([B('i', 'Mapa', 'image', IMG()), B('a', 'Text')]);
+await settle();
+root.focus();
+selectRange('i', 0, 'a', 4);
+input('deleteContentBackward');
+eq('a first image paragraph wholly selected with the rest: gone, one empty line left', rows(ed.getBlocks()), ['action|']);
+ed.load([B('a', 'Text'), B('j', '[', 'image', IMG(H2))]);
+await settle();
+root.focus();
+ed.focusBlockEnd('j');
+root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: '[', bubbles: true, cancelable: true }));
+eq('„[[“ in a caption never turns the image paragraph into a working note', [ed.getBlocks()[1].type, ed.getBlocks()[1].img?.src], ['image', H2]);
+await load();
+eq('a drop target gone meanwhile: nothing inserted elsewhere', [ed.insertImages([IMG()], 'gone'), ed.getBlocks().length], [false, 5]);
+
 // ---- read-only
 root.contentEditable = 'false';
 eq('read-only: nothing inserted, changed or removed', [ed.insertImages([IMG()]), ed.setImage('i', IMG(H2)), ed.removeImage('i')], [false, false, false]);
