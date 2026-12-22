@@ -22,6 +22,9 @@ const TYPE_PLURALS: Record<string, [string, string, string]> = {
   parenthetical: ['poznámka', 'poznámky', 'poznámek'],
   dialogue: ['replika', 'repliky', 'replik'],
   transition: ['přechod', 'přechody', 'přechodů'],
+  shot: ['záběr', 'záběry', 'záběrů'],
+  general: ['obecný text', 'obecné texty', 'obecných textů'],
+  act: ['nový akt', 'nové akty', 'nových aktů'],
 };
 
 /** The counts line: "12 scén · 140 akcí · …" (types with none left out). */

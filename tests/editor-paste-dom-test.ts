@@ -62,6 +62,9 @@ const SAMPLE: Record<ElementType, string> = {
   parenthetical: '(tiše)',
   dialogue: 'Ahoj, Jano.',
   transition: 'STŘIH NA:',
+  shot: 'DETAIL RUKY',
+  general: 'Titulek na začátku.',
+  act: 'AKT 2',
 };
 
 // ---- every element type: at the start, in the middle, at the end – the element keeps its id
