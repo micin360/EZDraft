@@ -145,5 +145,21 @@ inputs()[1].value = 'Jan';
   eq('C2 … the replaced words no longer marked new', (marks().a1 as BlockRevision).m.filter(([, , r]) => r === 'r0'), [[5, 9, 'r0']]);
 }
 
+// ---- a colleague's change of the element since: its text differs from the step's, so its marks are left to
+// tracking (the step never puts back marks of a text that is no longer there)
+{
+  btn('Nahradit vše').click();
+  refresh();
+  const replaced = 'Jan sedí. Pak Jan vstane a Jan odejde.';
+  ed.applyExternal(ed.getBlocks().map((b) => (b.id === 'a1' ? { ...b, text: b.text + ' Konec.' } : b)), true);
+  refresh();
+  await undo(); // the replacement, put onto the colleague's text
+  const a1 = texts()[1];
+  eq('D1 Zpět after a colleague added to the element: the replacement undone, the addition kept', a1, startTexts[1] + ' Konec.');
+  const end = a1.length;
+  const covered = ((marks().a1 as BlockRevision | undefined)?.m ?? []).some(([s, e, r]) => r === 'r1' && s <= end - 7 && e >= end);
+  eq('D2 … the addition stays marked (not the marks of the text before the replacement)', covered, true);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
