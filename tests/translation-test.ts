@@ -90,7 +90,7 @@ function project(): Project {
   setTranslation(p, 'en', blk(p, 'a1'), 'Petr cooks goulash.');
   blk(p, 'a1').text = 'Petr vaří bramboračku.';
   eq('the same text after the original changed: current again', [setTranslation(p, 'en', blk(p, 'a1'), 'Petr cooks goulash.'), stateOf(blk(p, 'a1'), trMap(p, 'en').get('a1'))], [true, 'done']);
-  eq('a paragraph id reading would drop: refused, nothing kept', [setTranslation(p, 'en', { id: 'a b', text: 'x' }, 'y'), setTranslation(p, 'en', { id: '', text: 'x' }, 'y'), trMap(p, 'en').size], [false, false, 1]);
+  eq('a paragraph id reading would drop: refused, nothing kept', [setTranslation(p, 'en', { id: 'x'.repeat(65), text: 'x' }, 'y'), setTranslation(p, 'en', { id: '', text: 'x' }, 'y'), trMap(p, 'en').size], [false, false, 1]);
 }
 
 // ---- the limits: a project that would not save is refused, never cut on reopening
