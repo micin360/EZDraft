@@ -545,6 +545,7 @@ const canvasProject = () => {
   const pr = project();
   pr.bible.entities = [{ id: 'e1', kind: 'character', name: 'E1', description: '', category: '', aliases: [], images: [img], updatedAt: 1 } as Project['bible']['entities'][number]];
   const P = normalizeProject(clone(pr));
+  let editorMs = 0;
   for (const role of ['editor', 'viewer'] as const) {
     const o = await open(role, P);
     // A phase-2 colleague split e1; the image document itself never arrived (lost / damaged).
@@ -559,7 +560,16 @@ const canvasProject = () => {
       remote.getMap('img').delete(h); // phase 2 seeded it – lost here
     });
     Y.applyUpdate(o.s.engine.doc, Y.encodeStateAsUpdate(remote, sv), REMOTE_ORIGIN);
+    const t0 = Date.now();
     await wait(400);
+    // The editor writes it back on the session's own timer: on a busy machine that may come later than
+    // 400 ms, so its write is awaited (up to 10 s) instead of assumed (#363). The viewer (checked second) is
+    // given at least twice the time the editor's write took, so a viewer's wrong write, as late as the
+    // editor's right one, is still seen.
+    if (role === 'editor') {
+      for (let k = 0; k < 100 && o.s.engine.doc.getMap('img').get(h) !== img; k++) await wait(100);
+      editorMs = Date.now() - t0;
+    } else await wait(Math.max(0, 2 * editorMs - (Date.now() - t0)));
     eq(`controller ${role}: the image still shown`, local.bible.entities.find((e) => e.id === 'e1')?.images.map(imageAddress), [h]);
     eq(`controller ${role}: ${role === 'editor' ? 'written back without a local edit' : 'never written'}`, o.s.engine.doc.getMap('img').get(h) === img, role === 'editor');
     await ctrl.leave();
@@ -1294,7 +1304,8 @@ const EXPECT = () => ({
   ctrl.noteLoaded(local);
   const before = ctrl.canvasLock();
   const calls = lockCalls;
-  await wait(30);
+  // The mark is read from IndexedDB in the background: awaited (up to 10 s), not assumed done in 30 ms (#363).
+  for (let k = 0; k < 200 && ctrl.canvasLock() === null; k++) await wait(50);
   eq('CL5: complete file -> not locked at once; the stored mark read -> locked, host told', [before, ctrl.canvasLock(), lockCalls - calls], [null, 'connect', 1]);
   // CL2b: signing out / in changes the reason and tells the host (setUser)
   const setUser = (u: unknown) => (ctrl as unknown as { setUser(u: unknown): void }).setUser(u);
@@ -1919,7 +1930,9 @@ for (const where of ['share info', 'local copy'] as const) {
   pushCalls = 0;
   conflictCopies.length = 0;
   const opening = ctrl.openCloud(pid, true);
-  await wait(50);
+  // B is opened once A is connecting (its transport started, held at the gate) – awaited (up to 10 s),
+  // not assumed reached in 50 ms: on a busy machine B came before A connected at all (#363).
+  for (let k = 0; k < 200 && !ftStarts.get(pid); k++) await wait(50);
   await switchTo(projectB());
   g.open();
   await opening;

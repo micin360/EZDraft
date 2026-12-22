@@ -1,0 +1,130 @@
+/* ------------------------------------------------------------------ table read (#336, D-163) */
+/* The element read aloud: a tint and an edge drawn by shadows – the page's geometry never changes. Over a
+   colour of the script (data-hl, paper.css) while it is read (the id outweighs those rules). Paper tokens
+   only: the page is white in every theme. */
+#script .el.tr-now {
+  background-color: var(--paper-reading-bg);
+  box-shadow:
+    -8px 0 0 0 var(--paper-reading-bg),
+    -11px 0 0 0 var(--paper-reading-line),
+    8px 0 0 0 var(--paper-reading-bg);
+}
+
+/* The player: a group of the status bar right after the sprint (its own row of the layout – it never
+   covers the script, the panels, the sprint or the messages); a narrow window wraps the status bar, as
+   it does for the other items. Compact buttons like the sprint's. */
+.tr-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--sp-1);
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border-ctl);
+  border-radius: var(--r-2);
+  color: var(--text-1);
+}
+.tr-bar[hidden] {
+  display: none;
+}
+/* While reading, the key hint makes room for the player (one row on a wide window). */
+body.table-reading #statusbar [data-tool='hint'] {
+  display: none;
+}
+.tr-bar .tr-btn {
+  min-width: 26px;
+  min-height: 22px;
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-mini);
+}
+.tr-rate {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.tr-rate select {
+  min-height: 22px;
+  font-size: var(--fs-mini);
+}
+.tr-k {
+  color: var(--text-2);
+}
+.tr-now-text {
+  min-width: 0;
+  max-width: 22em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.tr-bar .tr-warn {
+  color: var(--warning);
+}
+.tr-warn[hidden] {
+  display: none;
+}
+
+/* The voices dialog */
+.tr-dialog {
+  width: min(760px, calc(100vw - 32px));
+}
+.tr-dialog .tr-warn {
+  margin: 0 0 var(--sp-3);
+  color: var(--warning);
+}
+.tr-table-wrap {
+  max-height: min(50dvh, 420px);
+  overflow: auto;
+}
+.tr-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.tr-table th,
+.tr-table td {
+  padding: var(--sp-1) var(--sp-2);
+  text-align: left;
+  vertical-align: middle;
+}
+.tr-table thead th {
+  color: var(--text-2);
+  font-size: var(--fs-mini);
+  font-weight: 600;
+}
+.tr-table select {
+  max-width: 100%;
+}
+.tr-gone {
+  display: block;
+  color: var(--warning);
+}
+.tr-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-4);
+  margin: var(--sp-3) 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  padding: var(--sp-2) var(--sp-3);
+}
+.tr-opts label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.tr-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  margin: -1px;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media print {
+  .tr-bar {
+    display: none;
+  }
+}

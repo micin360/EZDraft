@@ -34,6 +34,9 @@
   --paper-note-line: #c99a00;
   --paper-spell-line: #c62f34; /* misspellings underlined on the page (#303) */
   --paper-spell-current-bg: #ffdf80; /* the misspelling the panel Pravopis is at */
+  /* the element read aloud by the table read (#336, D-163): a soft tint and a dark gold edge */
+  --paper-reading-bg: #fff4c7;
+  --paper-reading-line: #8f6200;
 
   /* primitives – light neutrals (slightly blue grey), dark neutrals, blue */
   --n-0: #ffffff;
