@@ -85,7 +85,7 @@ export interface BeatBoardEvents {
   /** The Project Bible's entries (characters and places tag cards, #256); none = no Bible. */
   entities?(): readonly BibleEntity[];
   /** Assignments and statuses (#348, D-174): the project's statuses, me, the people; none = not offered. */
-  workUi?(): WorkUi;
+  workUi?(): WorkUi | undefined;
 }
 
 export interface BeatBoardContext {
@@ -3488,7 +3488,7 @@ export class BeatBoard {
       case 'person':
         return x.mine ? { what: `moje kartičky (${x.p.n})`, short: 'moje' } : { what: `kartičky přiřazené: ${x.p.n}`, short: x.p.n };
       case 'status': {
-        const st = this.ev.workUi?.().work().statuses.find((y) => y.id === x.id);
+        const st = this.ev.workUi?.()?.work().statuses.find((y) => y.id === x.id);
         const n = st ? statusName(st) : 'smazaný stav';
         return { what: `stav ${n}`, short: n };
       }
@@ -3701,7 +3701,7 @@ export class BeatBoard {
 
   /** The tags' signature of a card (the canvas redraws a card when it changes). */
   tagSig(b: Beat): string {
-    return tagsText(this.data, b, this.entities()) + JSON.stringify(extraLines(this.data, b).map((l) => l.color)) + this.workText(b) + (this.ev.workUi?.().work().statuses.find((x) => x.id === boardMark(this.data, cardKey(b.id))?.s)?.color ?? '');
+    return tagsText(this.data, b, this.entities()) + JSON.stringify(extraLines(this.data, b).map((l) => l.color)) + this.workText(b) + (this.ev.workUi?.()?.work().statuses.find((x) => x.id === boardMark(this.data, cardKey(b.id))?.s)?.color ?? '');
   }
 
   /**
@@ -3915,7 +3915,7 @@ export class BeatBoard {
 
   /** „Zvýraznit moje kartičky“ on / off (the palette, D-174); false = no name to know me by. */
   toggleMine(): boolean {
-    const me = this.ev.workUi?.().me();
+    const me = this.ev.workUi?.()?.me();
     if (!me) {
       this.phLive.textContent = 'Nejdřív nastavte své jméno (Soubor › Nastavení › Jméno autora) – podle něj se poznají vaše kartičky.';
       notify(this.phLive.textContent);
