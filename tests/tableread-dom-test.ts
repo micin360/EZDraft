@@ -541,6 +541,60 @@ eq('and stops it', main.active, false);
   // The app deletes the project at its place: its voices go too.
   forgetVoicesAt(place);
   eq('deleted by the app: its automatic voices gone too', getSetting('tableRead').projects['pid-auto-2'], undefined);
+  // The id was made in another session: the place's entry is still there and gives the voices.
+  main.projectChanged();
+  localStorage.setItem('aidraft.tableread', stored);
+  window.dispatchEvent(new StorageEvent('storage', { key: 'aidraft.tableread' }));
+  pid = null;
+  blocks = scr(cast.slice(0, 5));
+  draw();
+  const atPlace = Object.fromEntries(cast.slice(0, 5).map((n) => [n, voiceOf(n)]));
+  main.projectChanged();
+  pid = 'pid-auto-3';
+  blocks = scr(['ALFA', 'BRAVO', ...cast.slice(0, 5)]);
+  draw();
+  eq('opened later with an id: the voices kept by its place', Object.fromEntries(cast.slice(0, 5).map((n) => [n, voiceOf(n)])), atPlace);
+  // Nothing new: nothing written (the dialog and reading draw it again and again).
+  const setItem = localStorage.setItem.bind(localStorage);
+  let writes = 0;
+  localStorage.setItem = (k: string, v: string) => {
+    if (k === 'aidraft.tableread') writes++;
+    setItem(k, v);
+  };
+  voiceOf('ADAM');
+  voiceOf('BETA');
+  eq('a steady state: the dialog writes nothing', writes, 0);
+  caret = 0;
+  await main.play();
+  finish();
+  finish();
+  main.stop();
+  eq('…reading writes only its „used now“ mark (once, not per element)', writes, 1);
+  writes = 0;
+  // Another language of the script for a while: nothing stored changes, back again = the same voices.
+  (host as { lang?: () => string }).lang = () => 'en';
+  voices = [jakub, zuzana, david];
+  main.repaint();
+  voiceOf('ADAM');
+  eq('another language: a stand-in voice now, nothing written', [voiceOf('ADAM')?.[0]?.includes('David'), writes], [true, 0]);
+  delete (host as { lang?: () => string }).lang;
+  voices = [jakub, zuzana];
+  eq('…the language back: the same voices', Object.fromEntries(cast.slice(0, 5).map((n) => [n, voiceOf(n)])), atPlace);
+  localStorage.setItem = setItem;
+  // A read-only session's hand choice goes over to a key that has only automatic voices.
+  main.projectChanged();
+  pid = null;
+  writable = false;
+  main.openVoices();
+  const ro = main.dlg.querySelector<HTMLSelectElement>('tr[data-who="ADAM"] select[name="pitch"]')!;
+  ro.value = '1.35';
+  ro.dispatchEvent(new Event('change', { bubbles: true }));
+  main.dlg.close();
+  pid = 'pid-auto-3';
+  main.repaint();
+  const e3 = getSetting('tableRead').projects['pid-auto-3'];
+  eq('a read-only choice goes over to a key with only automatic voices (they stay)', [e3?.chars.ADAM?.pitch, Object.keys(e3?.auto ?? {}).length >= 5], [1.35, true]);
+  writable = true;
   delete (host as { location?: () => string | null }).location;
   pid = null;
   main.projectChanged();

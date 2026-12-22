@@ -240,12 +240,16 @@ eq('at most PROJECTS_MAX projects, the newest kept', [Object.keys(lots.projects)
   eq('stored: only automatic voices, with the place', a1.projects['pid-a1'], { t: 10, l: 'drive:F9', chars: {}, auto: { PETR: { voiceURI: 'u1', pitch: 0.8 }, JANA: { voiceURI: 'u2', pitch: 1 } } });
   eq('not a hand choice', hasHand(a1.projects['pid-a1']), false);
   eq('nothing new: the same object (no write)', withAuto(a1, 'pid-a1', m({ PETR: ['u1', 0.8] }), 20, 'drive:F9'), a1);
+  eq('a stored voice never overwritten (another language, a voice missing for a while)', withAuto(a1, 'pid-a1', m({ PETR: ['u7', 1.35], JANA: ['u8', 1] }), 20, 'drive:F9'), a1);
+  eq('only what reading back keeps: no empty / too long voice, no other pitch', withAuto(defaultPrefs(), 'k2', m({ A: ['', 1], B: ['x'.repeat(301), 1], C: ['u', 0.75] }), 1), defaultPrefs());
   const a2 = withAuto(a1, 'pid-a1', m({ PETR: ['u1', 0.8], KAREL: ['u3', 1.25] }), 30, 'drive:F9');
   eq('a new character added, the others unchanged', [a2.projects['pid-a1'].auto, a2.projects['pid-a1'].t], [{ PETR: { voiceURI: 'u1', pitch: 0.8 }, JANA: { voiceURI: 'u2', pitch: 1 }, KAREL: { voiceURI: 'u3', pitch: 1.25 } }, 30]);
   eq('read back the same', parsePrefs(writePrefs(a2)), a2);
   const big = new Map(Array.from({ length: CHARS_MAX + 3 }, (_, i) => [`C${i}`, { voiceURI: 'u', pitch: 1 }]));
   eq('at most CHARS_MAX automatic voices', Object.keys(withAuto(defaultPrefs(), 'k1', big, 1).projects.k1.auto!).length, CHARS_MAX);
-  eq('an unsafe name never stored', Object.keys(withAuto(defaultPrefs(), 'k1', m({ __proto__x: ['u', 1], constructor: ['u', 1] as [string, number] }), 1).projects.k1?.auto ?? {}), ['__proto__x']);
+  const unsafe = new Map([['__proto__', { voiceURI: 'u', pitch: 1 }], ['constructor', { voiceURI: 'u', pitch: 1 }], ['OK', { voiceURI: 'u', pitch: 1 }]]);
+  const st = withAuto(defaultPrefs(), 'k1', unsafe, 1).projects.k1?.auto ?? {};
+  eq('an unsafe name never stored', [Object.keys(st), Object.getPrototypeOf(st) === Object.prototype], [['OK'], true]);
   const hand = withVoice(a2, 'pid-a1', { char: 'PETR' }, { voiceURI: 'u9', pitch: 0.7 }, 40);
   eq('a hand choice keeps the automatic voices', [hand.projects['pid-a1'].chars.PETR?.voiceURI, Object.keys(hand.projects['pid-a1'].auto!).length], ['u9', 3]);
   eq('„Obnovit automatické“: the hand choices gone, the automatic ones kept', withoutHand(hand, 'pid-a1').projects['pid-a1'], { ...a2.projects['pid-a1'], t: 40 });
@@ -257,7 +261,9 @@ eq('at most PROJECTS_MAX projects, the newest kept', [Object.keys(lots.projects)
   const onlyAuto = withAuto(defaultPrefs(), 'old-k2', m({ A: ['u', 1] }), 1);
   eq('to a new key: the automatic voices go over too', withMovedKey(onlyAuto, 'old-k2', 'new-k2', 2).projects['new-k2']?.auto, { A: { voiceURI: 'u', pitch: 1 } });
   eq('deleted at a place: the automatic voices too', withoutLocation(a2, 'drive:F9').projects, {});
-  eq('a place key: short, stable, different places differ', [locVoicesKey('local:C:/a.aidraft') === locVoicesKey('local:C:/a.aidraft'), locVoicesKey('local:C:/a.aidraft') !== locVoicesKey('local:C:/b.aidraft'), /^loc:[0-9a-f]{16}$/.test(locVoicesKey('x'.repeat(3000)))], [true, true, true]);
+  eq('a place key: short, stable, different places differ', [locVoicesKey('local:C:/a.aidraft') === locVoicesKey('local:C:/a.aidraft'), locVoicesKey('local:C:/a.aidraft') !== locVoicesKey('local:C:/b.aidraft'), /^loc:[0-9a-f]{16}$/.test(locVoicesKey('x'.repeat(1500))!), locVoicesKey('x'.repeat(3000))], [true, true, true, null]);
+  const many = { projects: { k: { t: 1, chars: {}, auto: Object.fromEntries(Array.from({ length: CHARS_MAX + 2 }, (_, i) => [`N${i}`, { voiceURI: 'u', pitch: 1 }])) } } };
+  eq('at most CHARS_MAX automatic voices read', Object.keys(parsePrefs(JSON.stringify(many))!.projects.k.auto!).length, CHARS_MAX);
   eq('a damaged automatic voice dropped on reading', parsePrefs(JSON.stringify({ projects: { k: { t: 1, chars: {}, auto: { A: { voiceURI: 7 }, B: { voiceURI: 'u', pitch: 9 } } } } }))?.projects.k.auto, { B: { voiceURI: 'u', pitch: 1 } });
 }
 

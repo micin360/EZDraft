@@ -336,7 +336,9 @@ const hex = (n: number) => n.toString(16).padStart(8, '0');
  * The key of a project without an id by its place (`locKeyOf`): only its automatic voices are kept there
  * (the place can be long – a hash, the entry's `l` tells it apart).
  */
-export const locVoicesKey = (loc: string): string => `loc:${hex(nameHash(loc))}${hex(nameHash([...loc].reverse().join('')))}`;
+export const locVoicesKey = (loc: string): string | null =>
+  loc.length > LOC_MAX ? null :
+  `loc:${hex(nameHash(loc))}${hex(nameHash([...loc].reverse().join('')))}`;
 
 /** Keeps the newest PROJECTS_MAX projects. */
 function trimProjects(projects: Record<string, ProjectVoices>): Record<string, ProjectVoices> {
@@ -432,8 +434,9 @@ export function withMovedKey(prefs: TableReadPrefs, from: string, to: string, no
 }
 
 /**
- * The preferences with a project's automatic voices (`auto`, name → voice) stored: the ones it has stay,
- * new names are added up to CHARS_MAX. Nothing new = the same object.
+ * The preferences with a project's automatic voices (`auto`, name → voice) stored: the ones it has stay
+ * (never overwritten – a voice missing for a while or another language of the script changes nothing
+ * stored), new names are added up to CHARS_MAX. Nothing new = the same object.
  */
 export function withAuto(prefs: TableReadPrefs, key: string, auto: ReadonlyMap<string, VoicePick>, now: number, loc?: string | null): TableReadPrefs {
   if (!safeKey(key)) return prefs;
@@ -443,11 +446,11 @@ export function withAuto(prefs: TableReadPrefs, key: string, auto: ReadonlyMap<s
   let n = Object.keys(next).length;
   let changed = false;
   for (const [name, p] of auto) {
-    const o = own(was, name);
-    if (o && o.voiceURI === p.voiceURI && o.pitch === p.pitch) continue;
-    if (!safeKey(name) || (!o && n >= CHARS_MAX)) continue;
-    if (!o) n++;
-    next[name] = { voiceURI: p.voiceURI, pitch: p.pitch };
+    // Only what reading back keeps (else it would be written again and again).
+    const ok = parsePick(p);
+    if (own(was, name) || !ok || ok.pitch !== p.pitch || !safeKey(name) || n >= CHARS_MAX) continue;
+    n++;
+    next[name] = ok;
     changed = true;
   }
   const l = loc && loc.length <= LOC_MAX ? loc : cur?.l;
