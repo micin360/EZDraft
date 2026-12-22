@@ -252,6 +252,8 @@ export function projectEntries(p: Project, prev?: PrevOrder): Map<string, string
   if (p.shotOpts) e.set('f/shotOpts', s(p.shotOpts));
   // Target page count and fitted layout (#281, D-148): one setting; none = no target, the standard.
   if (p.pageLayout) e.set('f/pageLayout', s(p.pageLayout));
+  // Locked pages (#345, D-169): one setting; none = unlocked.
+  if (p.pageLock) e.set('f/pageLock', s(p.pageLock));
   // Colours of the script (#278, D-147): a heading rule one item each (its place in `o` – two people adding
   // rules never overwrite each other), a character's own colour one item each; unknown colours write nothing.
   p.scriptColors?.rules.forEach((r, i) => e.set(`hrule/${r.id}`, s({ ...r, o: i })));
@@ -618,6 +620,7 @@ export class SyncEngine {
         shots: ordered('shots'),
         shotOpts: get('f/shotOpts', undefined),
         pageLayout: get('f/pageLayout', undefined),
+        pageLock: get('f/pageLock', undefined),
         // Always known here (the document is the shared truth – D-147).
         scriptColors: {
           rules: ordered<{ id: string; o?: unknown }>('hrule'),

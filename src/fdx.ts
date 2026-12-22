@@ -11,7 +11,8 @@ import { lockScenes, sceneLabels } from './scenes';
 import { ACT_END_RE, GEOMETRY, SPACE_BEFORE } from './paginate';
 import { dualPairs } from './dual';
 import { clipGraphemes, cleanShortText, stripInvisible } from './shorttext';
-import { revisionColor, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
+import { REVISION_COLORS, uid, type Block, type BlockRevision, type ElementType, type Revision, type RevisionState, type SceneLock, type TitleMeta } from './types';
+import { colorName } from './revpalette';
 
 /** Limits of an imported file. */
 export const FDX_LIMITS = { chars: 20 * 1024 * 1024, depth: 64, paragraphs: 200_000, paragraphChars: 200_000, nodes: 1_000_000 };
@@ -204,15 +205,17 @@ function paraRuns(p: XNode, oneLine = false): { text: string; revs: [number, num
 }
 const paraText = (p: XNode) => paraRuns(p).text;
 
-/** Final Draft's revision set names → index into REVISION_COLORS (White, Blue, Yellow, Green, Pink, Gold, Salmon). */
+/** Final Draft's revision set names → index into REVISION_COLORS (the industry order, D-169). */
 const REV_COLOR: [RegExp, number][] = [
   [/white|bíl/i, 0],
   [/blue|modr/i, 1],
-  [/yellow|žlut/i, 2],
-  [/green|zelen/i, 3],
-  [/pink|růžov/i, 4],
+  [/pink|růžov/i, 2],
+  [/yellow|žlut/i, 3],
+  [/green|zelen/i, 4],
   [/gold|zlat/i, 5],
-  [/salmon|lososov/i, 6],
+  [/buff|béžov/i, 6],
+  [/salmon|lososov/i, 7],
+  [/cherry|třešňov/i, 8],
 ];
 
 /**
@@ -234,7 +237,9 @@ function readRevisions(fd: XNode, marks: Map<string, [number, number, string][]>
     const name = cleanShortText(byId.get(id)?.attrs.Name ?? '', 60);
     const hit = REV_COLOR.find(([re]) => re.test(name));
     const colorIndex = hit ? hit[1] : i + 1;
-    map.set(id, { id: 'r' + uid(), colorIndex, name: name || revisionColor({ colorIndex } as Revision).name, date, locked: true });
+    // Its own colour (D-169): by the set's name, else by its order.
+    const color = { ...REVISION_COLORS[colorIndex % REVISION_COLORS.length] };
+    map.set(id, { id: 'r' + uid(), colorIndex, name: name || colorName(REVISION_COLORS, colorIndex), date, locked: true, color });
   });
   const active = (kid(fd, 'Revisions')?.attrs.ActiveSet ?? '').trim();
   const current = map.get(active) ?? map.get(ids[ids.length - 1])!;
