@@ -13,7 +13,8 @@ import { showContextMenu } from './contextmenu';
 import { formatDate } from './identity';
 import { discardBlock, LEGACY_ID, LEGACY_RECENT_MS, sameBackups, type BackupDiscard, type BackupInfo } from './local/backup';
 import { DELETE_MSG, type DeleteResult, type DeviceCopy } from './local/devicecopies';
-import { armDownload, sizeLabel, type Prepared } from './fileio';
+import { armDownload, notify, sizeLabel, type Prepared } from './fileio';
+import { within } from './libraries';
 import { imageBlob, showableImage } from './imagedata';
 import { isForbidden } from './local/access';
 
@@ -27,6 +28,8 @@ const DISCARD_MSG: Record<Exclude<BackupDiscard, 'done'>, string> = {
 import { networkDirs } from './network';
 import { localKeyOfPath } from './newerseen';
 import { stripInvisible } from './shorttext';
+import { getSetting } from './settings';
+import { hubStatusNames } from './hubstatus';
 
 export interface HubHost {
   cloud: CloudController;
@@ -80,6 +83,10 @@ export interface HubHost {
   deleteDeviceCopy(key: string, at: number): Promise<DeleteResult>;
   /** A network folder whose access is not confirmed in this run (#115): true = reachable now. */
   confirmFolder?(dir: string): Promise<boolean>;
+  /** Project libraries (D-164, desktop): their folders. */
+  libraries?(): Promise<string[]>;
+  /** „Přidat jako knihovnu“ (a network folder): the folder dialog from `dir`; null = cancelled; throws why it failed. */
+  addLibrary?(dir: string): Promise<'added' | 'already' | null>;
   /** Projects this device found saved by a newer EZDraft (#144): `local:<dir>/<file>` / `drive:<id>`. */
   newerKeys?(): Set<string>;
   /** Projects another window of this device edits now (#55, D-071 edit locks): `drive:<id>`. */
@@ -121,9 +128,14 @@ export class ProjectsHub {
   private root: HTMLElement;
   private body: HTMLElement;
   private query = '';
+  /** The script's status filter (#348, D-174): '' = all, else a status' name as this device remembers it. */
+  private statusQ = '';
   private filter: HubFilter = 'all';
   private local: LocalProject[] = [];
   private network: LocalProject[] = [];
+  /** Projects in the project libraries (D-164) and their folders. */
+  private libProjects: LocalProject[] = [];
+  private libDirs: string[] = [];
   /** Network folders that need access confirmed in this run (#115). */
   private netLocked: string[] = [];
   private netDirs = networkDirs();
@@ -205,7 +217,7 @@ export class ProjectsHub {
     this.render();
     [this.unsent, this.dropped, this.devCopies] = await this.recoveryLists();
     const listedAt = Date.now();
-    const [local, drive, shared, backups, rescued, network] = await Promise.all([
+    const [local, drive, shared, backups, rescued, network, libs] = await Promise.all([
       this.host.store.listLocal().catch(() => [] as LocalProject[]),
       c.hasDrive
         ? listDriveProjects().catch((e) => {
@@ -217,7 +229,9 @@ export class ProjectsHub {
       this.host.backups().catch(() => [] as BackupInfo[]),
       c.listRescued().catch(() => [] as Rescued[]),
       this.listNetwork(),
+      this.listLibraries(),
     ]);
+    this.libProjects = libs;
     if (drive) this.driveError = null;
     // Their names as on Drive now: a conflict copy is named after them (#34 6c).
     if (drive) noteDriveNames(drive, listedAt);
@@ -251,6 +265,27 @@ export class ProjectsHub {
     return lists.flat().sort((a, b) => b.modified - a.modified);
   }
 
+  /** The project libraries' projects (D-164); a library that is gone or unreadable lists none. */
+  private async listLibraries(): Promise<LocalProject[]> {
+    const dirs = this.host.libraries ? await this.host.libraries().catch(() => [] as string[]) : [];
+    this.libDirs = dirs;
+    const lists = await Promise.all(dirs.map((d) => this.host.store.listLocal(d).catch(() => [] as LocalProject[])));
+    return lists.flat().sort((a, b) => b.modified - a.modified);
+  }
+
+  /** „Přidat jako knihovnu“ for a network folder (D-164): picked again in the dialog, then the lists are read again. */
+  private async addAsLibrary(d: string, say?: HTMLElement) {
+    const r = await this.host.addLibrary!(d).catch((e: unknown) => errMsg(e));
+    const text =
+      r === 'added' ? 'Složka je přidaná mezi knihovny projektů.'
+      : r === 'already' ? 'Složka už mezi knihovnami projektů je.'
+      : r === null ? ''
+      : `Složka se mezi knihovny nepřidala: ${r}`;
+    if (say) say.textContent = text;
+    else if (text) void notify(text);
+    if (r === 'added') await this.reload();
+  }
+
   /** A network folder that needs access confirmed (#115): a card that asks, then the lists are read again. */
   private lockedCard(d: string): HTMLElement {
     const card = h('article', 'hub-card hub-locked');
@@ -279,8 +314,18 @@ export class ProjectsHub {
       h('span', 'muted small hub-path', d),
       h('span', 'small', 'Složka je mimo Dokumenty, Plochu a Stažené soubory. Potvrďte k ní přístup, aby se ukázaly její projekty.'),
       b,
-      say,
     );
+    // Kept as a project library (D-164): no confirming at every start.
+    if (this.host.addLibrary) {
+      const lib = btn('btn', 'Přidat jako knihovnu', `Přidat jako knihovnu – složka ${d}`);
+      lib.addEventListener('click', async () => {
+        lib.disabled = true;
+        await this.addAsLibrary(d, say);
+        lib.disabled = false;
+      });
+      card.append(lib);
+    }
+    card.append(say);
     return card;
   }
 
@@ -453,6 +498,21 @@ export class ProjectsHub {
     const open = btn('btn', 'Otevřít soubor…');
     open.addEventListener('click', () => void this.host.openFile());
     tools.append(search, open);
+    // The script's status as this device last saw it (#348, D-174): only when some project has one.
+    const names = hubStatusNames(getSetting('hubStatus'));
+    if (this.statusQ && !names.includes(this.statusQ)) this.statusQ = '';
+    if (names.length) {
+      const st = h('select', 'hub-input hub-status-filter');
+      st.setAttribute('aria-label', 'Filtrovat podle stavu scénáře');
+      st.title = 'Stav scénáře, jak ho toto zařízení vidělo naposledy (projekt z jiného zařízení ukáže stav až po otevření tady)';
+      st.append(new Option('Všechny stavy', ''), ...names.map((n) => new Option(`Stav: ${n}`, n)));
+      st.value = this.statusQ;
+      st.addEventListener('change', () => {
+        this.statusQ = st.value;
+        this.renderLists();
+      });
+      tools.append(st);
+    }
     if (this.host.importFile) {
       const imp = btn('btn', 'Importovat scénář…');
       imp.title = 'Final Draft, Fountain, text, Markdown, Word nebo PDF jako nový projekt (Ctrl+Shift+O) – nebo soubor přetáhněte do okna';
@@ -467,9 +527,22 @@ export class ProjectsHub {
     this.renderLists();
   }
 
-  private matches(s: string): boolean {
+  private matches(s: string, key?: string | null): boolean {
     const q = this.query.trim().toLocaleLowerCase('cs');
+    if (this.statusQ && (!key || getSetting('hubStatus')[key]?.n !== this.statusQ)) return false;
     return !q || s.toLocaleLowerCase('cs').includes(q);
+  }
+
+  /** The script's status at a project (#348, D-174), as this device remembers it; null = none. */
+  private statusBadge(key: string | null | undefined): HTMLElement | null {
+    const map = getSetting('hubStatus');
+    const st = key && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
+    if (!st) return null;
+    const b = h('span', 'hub-badge hub-status');
+    b.style.setProperty('--c', st.c);
+    b.append(h('span', 'wk-dot'), h('span', '', st.n));
+    b.title = `Stav scénáře: ${st.n} (jak ho toto zařízení vidělo naposledy)`;
+    return b;
   }
 
   private section(title: string, cards: HTMLElement[], empty?: string): HTMLElement {
@@ -534,7 +607,7 @@ export class ProjectsHub {
     if (showLocal && (this.host.isDesktop() || this.filter === 'local')) {
       const cards: HTMLElement[] = this.host.isDesktop()
         ? this.local
-            .filter((p) => this.matches(p.name))
+            .filter((p) => this.matches(p.name, locKeyOf({ kind: 'local', dir: p.dir, file: p.file })))
             .map((p) => {
               const isOpen = store.loc.kind === 'local' && store.loc.dir === p.dir;
               return this.card(
@@ -555,11 +628,10 @@ export class ProjectsHub {
       out.push(this.panel('Lokální (Dokumenty › AIDraft)', cards, empty));
     }
 
-    // Network folders (chosen when a network project was created)
-    if (showNetwork && (this.filter === 'network' || this.network.length || this.netLocked.length)) {
-      const locked = this.netLocked.filter((d) => this.matches(d)).map((d) => this.lockedCard(d));
-      const cards = this.network
-        .filter((p) => this.matches(p.name))
+    // Project libraries (D-164): folders the user added in Nastavení.
+    if (showLocal && this.host.isDesktop() && this.libDirs.length) {
+      const cards = this.libProjects
+        .filter((p) => this.matches(p.name, locKeyOf({ kind: 'local', dir: p.dir, file: p.file })))
         .map((p) => {
           const isOpen = store.loc.kind === 'local' && store.loc.dir === p.dir;
           return this.card(
@@ -569,6 +641,34 @@ export class ProjectsHub {
             locKeyOf({ kind: 'local', dir: p.dir, file: p.file }),
           );
         });
+      out.push(this.panel('Knihovny projektů', cards, this.loading ? 'Načítám…' : this.query ? 'Nic nenalezeno.' : 'V knihovnách nejsou žádné projekty.'));
+    }
+
+    // Network folders (chosen when a network project was created)
+    if (showNetwork && (this.filter === 'network' || this.network.length || this.netLocked.length)) {
+      const locked = this.netLocked.filter((d) => this.matches(d)).map((d) => this.lockedCard(d));
+      // A network folder that is also a library: its projects only there (never twice).
+      const netShown = this.network.filter((p) => this.matches(p.name, locKeyOf({ kind: 'local', dir: p.dir, file: p.file })) && !this.libDirs.some((l) => within(p.dir, l)));
+      const cards = netShown.map((p) => {
+          const isOpen = store.loc.kind === 'local' && store.loc.dir === p.dir;
+          return this.card(
+            p.name,
+            `${formatDate(new Date(p.modified).toISOString())} · ${p.dir}${isOpen ? ' · otevřený' : ''}`,
+            () => (isOpen ? this.host.continueCurrent() : void this.host.openLocal(p)),
+            locKeyOf({ kind: 'local', dir: p.dir, file: p.file }),
+          );
+        });
+      // „Přidat jako knihovnu“ (D-164) from a project of a network folder that isn't one yet.
+      if (this.host.addLibrary) {
+        netShown.forEach((p, i) => {
+          const dir = this.netDirs.find((d) => within(p.dir, d));
+          if (!dir || this.libDirs.some((l) => within(dir, l))) return;
+          cards[i].addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            showContextMenu(e.clientX, e.clientY, [{ label: 'Přidat složku jako knihovnu projektů…', action: () => void this.addAsLibrary(dir) }]);
+          });
+        });
+      }
       cards.unshift(...locked);
       const empty = !this.host.isDesktop()
         ? 'Síťové složky jsou dostupné v desktopové aplikaci.'
@@ -591,7 +691,7 @@ export class ProjectsHub {
       else if (this.driveError) empty = `Seznam se nepodařilo načíst: ${this.driveError}`;
       else if (!this.drive) empty = 'Načítám…';
       else {
-        cards = this.drive.filter((f) => this.matches(fileTitle(f.name))).map((f) => this.driveCard(f));
+        cards = this.drive.filter((f) => this.matches(fileTitle(f.name), locKeyOf({ kind: 'drive', fileId: f.id, folderId: null }))).map((f) => this.driveCard(f));
         if (!cards.length) empty = this.query ? 'Nic nenalezeno.' : 'Zatím žádné projekty na Disku.';
       }
       out.push(this.panel('Cloud (Google Disk)', cards, empty));
@@ -606,7 +706,7 @@ export class ProjectsHub {
     }
 
     // Shared with me
-    const shared = this.shared.filter((p) => this.matches(p.title));
+    const shared = this.shared.filter((p) => this.matches(p.title, `share:${p.id}`));
     if (showCloud && shared.length) {
       out.push(
         this.section(
@@ -618,6 +718,8 @@ export class ProjectsHub {
               p.link === 'off' ? null : () => void this.host.openShared(p.id),
             );
             card.classList.add('shared');
+            const sb = this.statusBadge(`share:${p.id}`);
+            if (sb) card.querySelector('.hub-open')?.append(sb);
             return card;
           }),
         ),
@@ -626,8 +728,8 @@ export class ProjectsHub {
 
     // Other recent files (outside Documents/AIDraft and the network folders)
     if (this.host.isDesktop() && (this.filter === 'all' || this.filter === 'local')) {
-      const known = new Set([...this.local, ...this.network].map((p) => p.dir));
-      const recent = this.host.recent().filter((r) => this.matches(r.name) && ![...known].some((d) => r.path.startsWith(d)));
+      const known = new Set([...this.local, ...this.network, ...this.libProjects].map((p) => p.dir));
+      const recent = this.host.recent().filter((r) => this.matches(r.name, localKeyOfPath(r.path)) && ![...known].some((d) => r.path.startsWith(d)));
       if (recent.length) {
         out.push(
           this.section(
@@ -1362,6 +1464,8 @@ export class ProjectsHub {
     const card = h('article', 'hub-card hub-project');
     const main = btn('hub-open', '');
     main.append(h('strong', 'hub-title', title || 'Bez názvu'), h('span', 'muted small hub-path', meta));
+    const status = this.statusBadge(key);
+    if (status) main.append(status);
     // Saved by a newer EZDraft, as found here before (#144): it opens read-only until this one is updated.
     if (key && this.newer.has(key)) {
       const b = h('span', 'hub-badge', 'Novější verze');

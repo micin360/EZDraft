@@ -1,9 +1,10 @@
 import { cleanShortText, stripInvisible } from './shorttext';
+import { cleanMarks, cleanWork, type ProjectWork, type WorkMark } from './workdata';
 
-export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act';
+export type ElementType = 'scene' | 'action' | 'character' | 'parenthetical' | 'dialogue' | 'transition' | 'shot' | 'general' | 'act' | 'note';
 
-/** Order used for Ctrl/Cmd + 1…9. */
-export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act'];
+/** Order used for Ctrl/Cmd + 1…9 and 0 (the tenth, the working note – #341, D-165). */
+export const ELEMENT_ORDER: ElementType[] = ['scene', 'action', 'character', 'parenthetical', 'dialogue', 'transition', 'shot', 'general', 'act', 'note'];
 
 /**
  * The element types added at ELEMENTS_LEVEL (#297, D-153): an older app drops such an element (with its
@@ -14,6 +15,13 @@ export const NEW_ELEMENTS: readonly ElementType[] = ['shot', 'general', 'act'];
 export const ELEMENTS_LEVEL = 13;
 /** Whether a project's script has an element of a type older apps drop (then its write level is ELEMENTS_LEVEL). */
 export const hasNewElements = (p: Partial<Pick<Project, 'blocks'>>): boolean => !!p.blocks?.some((b) => NEW_ELEMENTS.includes(b.type));
+/** Whether a project's script has a working note (#341, D-165). */
+export const hasNotes = (p: Partial<Pick<Project, 'blocks'>>): boolean => !!p.blocks?.some((b) => b.type === 'note');
+/**
+ * A working note (#341, D-165): the writer's own paragraph in the script – never counted in the pages, the
+ * words or the format check, printed only in the margin when chosen, left out of FDX and plain text.
+ */
+export const isNote = (b: Pick<Block, 'type'> | null | undefined): boolean => b?.type === 'note';
 
 export const ELEMENT_LABELS: Record<ElementType, string> = {
   scene: 'Scéna',
@@ -25,6 +33,7 @@ export const ELEMENT_LABELS: Record<ElementType, string> = {
   shot: 'Záběr',
   general: 'Obecný',
   act: 'Nový akt',
+  note: 'Pracovní poznámka',
 };
 
 export interface Block {
@@ -203,6 +212,11 @@ export interface BeatCanvas {
    * of the Bible, story value and structural role. Apart from the beat for the same reason as `scenes`.
    */
   tags?: Record<string, BeatTags>;
+  /**
+   * `c:<beat id>` / `a:<act id>` / `q:<sequence id>` -> who the card, act or sequence is assigned to and its
+   * status (#348, D-174; see workdata.ts). Only for items that exist, as the tags.
+   */
+  work?: Record<string, WorkMark>;
 }
 
 /**
@@ -291,7 +305,7 @@ export function emptyBoard(kind: 'film' | 'game' = 'film'): BeatBoardData {
     ],
     lanes,
     beats: [],
-    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {} },
+    canvas: { pos: {}, type: {}, links: {}, scenes: {}, chrono: {}, seq: {}, tags: {}, work: {} },
     view: { mode: 'timeline', zoom: 0 },
   };
 }
@@ -655,6 +669,12 @@ export interface Project {
   research?: ProjectResearch;
   /** Locked pages (#345, D-169). Absent = unlocked. Synchronised as `f/pageLock`. */
   pageLock?: PageLock;
+  /**
+   * Statuses, marks of the script and its scenes and the task list (#348, D-174; see workdata.ts). Absent =
+   * unknown (a file from before it): its absence never deletes anything (sync, merge). Synchronised as
+   * `wst`, `wmark`, `wtask` and their places `word`.
+   */
+  work?: ProjectWork;
 }
 
 // ------------------------------------------------------------------ page layout (#281, D-148; see pagelayout.ts)
@@ -1204,6 +1224,31 @@ export const DEFAULT_PLOTLINES: PlotLine[] = [
   { id: 'f', name: 'Flashback', color: '#12a594' },
 ];
 
+/**
+ * The project's own id (#336, D-163): `meta.pid`, a text field of the metadata – validation keeps unknown
+ * text fields of `meta` (normalizeMeta) and it travels with `f/meta` when shared. It
+ * keys what this device keeps for the project (the voices of the table read). Made only when first
+ * needed; a copy of the project (Uložit jako, a copied file, a restored version) keeps it, a new project,
+ * an import and a template never get one from elsewhere (they start from emptyMeta). Not unique by
+ * design: two copies sharing it share only device preferences.
+ */
+export function projectPid(p: Pick<Project, 'meta'>): string | null {
+  const v = (p.meta as unknown as Record<string, unknown>).pid;
+  // Never a name objects inherit (`__proto__`, `constructor`, `toString` …): it keys plain objects.
+  return typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v) && !(v in Object.prototype) ? v : null;
+}
+
+/** A new project id (random, as `uid` but longer). */
+export function newPid(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  return c?.randomUUID ? c.randomUUID() : `${uid()}${uid()}${uid()}`;
+}
+
+/** The metadata with the project's id (a copy; the id kept when there is one). */
+export function metaWithPid(meta: TitleMeta, pid: string): TitleMeta {
+  return { ...meta, pid } as TitleMeta;
+}
+
 export function emptyMeta(): TitleMeta {
   return { title: '', credit: 'Scénář', author: '', source: '', draftDate: '', contact: '' };
 }
@@ -1230,6 +1275,7 @@ export function newProject(blocks?: Block[]): Project {
     shots: [],
     scriptColors: { rules: [], chars: {} },
     research: { notes: [], refs: [], cites: [] },
+    work: { statuses: [], marks: {}, tasks: [] },
   };
 }
 
@@ -1386,7 +1432,7 @@ function normalizeComments(raw: unknown, parent: string): Comment[] {
     .map((c, i) => ({ id: str(c.id) || autoId(`${parent}-c`, i), author: txt(c.author), text: txt(c.text), created: str(c.created) }));
 }
 
-const META_KEYS: (keyof TitleMeta)[] = ['title', 'credit', 'author', 'source', 'draftDate', 'contact'];
+export const META_KEYS: readonly (keyof TitleMeta)[] = ['title', 'credit', 'author', 'source', 'draftDate', 'contact'];
 
 /**
  * Title page metadata: known fields must be text (numbers are turned into text, anything else
@@ -1397,7 +1443,7 @@ function normalizeMeta(raw: unknown): TitleMeta {
   if (!isObj(raw)) return out;
   for (const [k, v] of Object.entries(raw)) {
     if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
-    if ((META_KEYS as string[]).includes(k)) {
+    if ((META_KEYS as readonly string[]).includes(k)) {
       if (typeof v === 'string' || typeof v === 'number') out[k] = txt(v);
     } else if (typeof v === 'string') out[k] = txt(v);
   }
@@ -1735,6 +1781,12 @@ function normalizeCanvas(raw: unknown, beats: Beat[], acts: StoryAct[]): BeatCan
       if (safeKey(k) && ids.has(k) && v) tags[k] = v;
     }
     out.tags = tags;
+  }
+  if (isObj(c.work)) {
+    // Marks of cards, acts and sequences that exist (#348, D-174), as the tags.
+    const actIds = new Set(acts.map((a) => a.id));
+    const has = (k: string) => (k[0] === 'c' ? ids.has(k.slice(2)) : k[0] === 'a' ? actIds.has(k.slice(2)) : !!out.seq && hasOwn(out.seq, k.slice(2)));
+    out.work = cleanMarks(c.work, true, has);
   }
   return out;
 }
@@ -2099,5 +2151,6 @@ export function normalizeProject(raw: unknown, opts: { linesMigrated?: boolean }
     ...((x) => (x ? { pageLayout: x } : {}))(cleanPageLayout(p.pageLayout)),
     ...((x) => (x ? { research: x } : {}))(cleanResearch(p.research)),
     ...((x) => (x ? { pageLock: x } : {}))(cleanPageLock(p.pageLock)),
+    ...((x) => (x ? { work: x } : {}))(cleanWork(p.work)),
   };
 }

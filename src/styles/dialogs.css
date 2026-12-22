@@ -320,3 +320,43 @@ dialog.stats-dialog {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Script export (#335, D-162): presets on top, the format, then only the options of that format */
+.export-dialog {
+  width: min(640px, calc(100vw - 32px));
+}
+.export-dialog [hidden] {
+  display: none !important;
+}
+.export-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--sp-2);
+  margin-bottom: 10px;
+}
+.export-presets label {
+  flex: 1 1 220px;
+  margin-bottom: 0;
+}
+.export-formats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+.export-row2 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--sp-2);
+}
+.export-row2 label {
+  flex: 1 1 200px;
+}
+.export-pages-error {
+  margin: -6px 0 10px;
+  font-size: var(--fs-mini);
+  color: var(--danger);
+}
+.export-paper-note {
+  margin: -6px 0 10px;
+  font-size: var(--fs-mini);
+}

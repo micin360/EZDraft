@@ -221,7 +221,8 @@ export class Revisions {
       if (old === b.text) continue;
       // Locked pages (#345): an anchor inside the element moves with the text.
       shiftAnchors(this.host.project().pageLock, b.id, old, b.text);
-      const next = applyEdit(rs.marks[b.id], old, b.text, rev);
+      // A working note is no part of the script (#341, D-165): never a revision – its marks only move.
+      const next = applyEdit(rs.marks[b.id], old, b.text, b.type === 'note' ? null : rev);
       if (JSON.stringify(next) !== JSON.stringify(rs.marks[b.id])) {
         if (next) rs.marks[b.id] = next;
         else delete rs.marks[b.id];
@@ -256,6 +257,7 @@ export class Revisions {
     if (reg && HL) {
       const per = new Map<string, Range[]>();
       for (const [blockId, br] of Object.entries(rs.marks)) {
+        if (this.host.editor.blockEl(blockId)?.dataset.type === 'note') continue; // a working note (D-165)
         for (const [a, b, r] of br.m) {
           const range = this.host.editor.rangeFor(blockId, a, b);
           if (!range || range.collapsed) continue;
@@ -290,7 +292,7 @@ export class Revisions {
     const order = this.order();
     for (const [blockId, br] of Object.entries(rs.marks)) {
       const el = this.host.editor.blockEl(blockId);
-      if (!el) continue;
+      if (!el || el.dataset.type === 'note') continue; // a working note: no asterisk (D-165)
       const revId = blockRevision(br, order);
       const r = rs.list.find((x) => x.id === revId);
       if (!r) continue;
@@ -331,6 +333,10 @@ export class Revisions {
   markSpans(spans: { blockId: string; start: number; end: number }[], on: boolean): boolean {
     const p = this.host.project();
     const rs = p.revisions;
+    // A working note is no part of the script (#341, D-165): never marked as revised.
+    const notes = new Set(p.blocks.filter((b) => b.type === 'note').map((b) => b.id));
+    if (on) spans = spans.filter((s) => !notes.has(s.blockId));
+    if (on && !spans.length) return false;
     if (on && !rs.current) startRevision(p);
     let changed = false;
     for (const s of spans) {

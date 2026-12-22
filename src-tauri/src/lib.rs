@@ -1,17 +1,25 @@
+mod libraries;
 mod localfile;
+mod windows;
 
 use tauri::Manager;
 
 // Shared entry point for desktop (main.rs) and mobile (iOS / iPadOS) builds.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // One running instance (D-161): a second start opens a window here instead – registered first, so
+    // the second process ends before anything else starts in it.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(windows::second_start));
+    let builder = builder
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
         .manage(PickedFolder::default())
-        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder]);
+        .manage(windows::Launches::default())
+        .invoke_handler(tauri::generate_handler![local_write, local_rename, pick_folder, grant_folder, take_launch, new_window, library_list, library_add, library_remove]);
 
     // Loopback server for the Google OAuth redirect (desktop only; iPadOS needs a custom URL scheme).
     #[cfg(desktop)]
@@ -22,9 +30,24 @@ pub fn run() {
         let fixed = tauri::scope::fs::Scope::new(app, &fixed_scope(PROJECT_SCOPE))
             .or_else(|_| tauri::scope::fs::Scope::new(app, &fixed_scope(&[])))?;
         app.manage(ProjectScope(fixed));
+        app.manage(AppDataScope(tauri::scope::fs::Scope::new(app, &fixed_scope(APP_DATA))?));
+        // Project libraries (D-164): granted again at every start, as the fixed folders are; one that is gone
+        // (an unplugged disk) stays listed, not granted.
+        let libs = libraries::Libraries::load(app.path().app_config_dir().ok().map(|d| d.join(libraries::FILE)));
+        let dirs = libs.dirs();
+        app.manage(libs);
+        // Off the main thread: a network library that doesn't answer never holds the windows up.
+        let handle = app.handle().clone();
+        std::thread::spawn(move || grant_libraries(&handle, &dirs));
         #[cfg(desktop)]
-        if let Some(win) = app.get_webview_window("main") {
-            fit_to_work_area(&win);
+        {
+            if let Some(win) = app.get_webview_window(windows::MAIN) {
+                fit_to_work_area(&win);
+            }
+            // Started with a file (a path on the command line, "Open with"): the first window opens it.
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let args: Vec<String> = std::env::args_os().filter_map(|a| a.into_string().ok()).collect();
+            app.state::<windows::Launches>().set_main(windows::launch_file(&args, &cwd));
         }
         Ok(())
     });
@@ -37,7 +60,7 @@ pub fn run() {
 /// Keeps the window inside the monitor's work area (screen minus taskbar / dock),
 /// so it never ends up under the Windows taskbar on smaller or scaled displays.
 #[cfg(desktop)]
-fn fit_to_work_area(win: &tauri::WebviewWindow) {
+fn fit_to_work_area<R: tauri::Runtime>(win: &tauri::WebviewWindow<R>) {
     let (Ok(Some(monitor)), Ok(outer), Ok(inner)) = (win.current_monitor(), win.outer_size(), win.inner_size()) else {
         return;
     };
@@ -71,7 +94,8 @@ const PROJECT_SCOPE: &[&str] = &["$DOCUMENT/**", "$DESKTOP/**", "$DOWNLOAD/**"];
 
 /// The fixed scope: hidden folders and files (a leading dot) never matched by `**`, on Windows too
 /// (its default is to match them) – the same rule as `plugins.fs.requireLiteralLeadingDot`.
-fn fixed_scope(paths: &[&str]) -> tauri::utils::config::FsScope {
+#[doc(hidden)]
+pub fn fixed_scope(paths: &[&str]) -> tauri::utils::config::FsScope {
     tauri::utils::config::FsScope::Scope {
         allow: paths.iter().map(Into::into).collect(),
         deny: Vec::new(),
@@ -103,12 +127,29 @@ fn percent_decode(s: &str) -> Option<String> {
 }
 
 /// Whether the real path may be touched, and where the lock files are – taken before leaving the IPC thread.
+/// Never the app's own data (D-164), whatever was granted.
 fn project_access<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> (impl Fn(&std::path::Path) -> bool + Send + 'static, Option<std::path::PathBuf>) {
     use tauri_plugin_fs::FsExt;
     let fixed = app.state::<ProjectScope>().0.clone();
+    let own = app.state::<AppDataScope>().0.clone();
     let picked = app.fs_scope();
     let locks = app.path().app_local_data_dir().ok().map(|d| d.join("locks"));
-    (move |p: &std::path::Path| fixed.is_allowed(p) || picked.is_allowed(p), locks)
+    (move |p: &std::path::Path| project_allowed(&own, p, |p| fixed.is_allowed(p) || picked.is_allowed(p)), locks)
+}
+
+/// The app's own folders (settings, the library list, lock files, caches, logs – D-164): the page never
+/// reads or writes them through the fs plugin (`fs:scope` deny in capabilities/default.json – a test keeps
+/// them equal), not even after a wider folder was granted; only the app's commands do.
+#[doc(hidden)]
+pub const APP_DATA: &[&str] = &["$APPCONFIG/**", "$APPDATA/**", "$APPLOCALDATA/**", "$APPCACHE/**", "$APPLOG/**"];
+
+/// The app's own folders as a scope (its `is_allowed` = inside them).
+struct AppDataScope(tauri::scope::fs::Scope);
+
+/// A project path: granted, and never in the app's own folders.
+#[doc(hidden)]
+pub fn project_allowed(own: &tauri::scope::fs::Scope, p: &std::path::Path, granted: impl Fn(&std::path::Path) -> bool) -> bool {
+    !own.is_allowed(p) && granted(p)
 }
 
 /// The request headers of `local_write` (the web view's `WRITE_HEADERS`, src/local/localfile.ts – a test
@@ -187,10 +228,11 @@ async fn local_rename<R: tauri::Runtime>(app: tauri::AppHandle<R>, dir: String, 
 
 // ------------------------------------------------------------------ picking a folder (#123)
 
-/// The folder the user last picked in `pick_folder`, not granted yet. Only this one path can be granted:
-/// no command that opens any folder the page asks for.
+/// The folder the user last picked in `pick_folder` in each window, not granted yet. Only this one path can
+/// be granted, and only by the window it was picked in (D-161: windows never take each other's pick): no
+/// command that opens any folder the page asks for.
 #[derive(Default)]
-struct PickedFolder(std::sync::Mutex<Option<std::path::PathBuf>>);
+struct PickedFolder(std::sync::Mutex<std::collections::HashMap<String, std::path::PathBuf>>);
 
 /// The folder dialog without the plugin's grant (its `open` adds the picked folder to the scope at once,
 /// before the app could warn about a disk's root or the home folder). `null` = cancelled; `unsupported`
@@ -202,7 +244,7 @@ async fn pick_folder<R: tauri::Runtime>(window: tauri::Window<R>, picked: tauri:
     #[cfg(desktop)]
     {
         use tauri_plugin_dialog::DialogExt;
-        *picked.0.lock().map_err(|e| e.to_string())? = None;
+        picked.0.lock().map_err(|e| e.to_string())?.remove(window.label());
         let mut dialog = window.dialog().file().set_parent(&window).set_title(title);
         if let Some(dir) = default_path.as_deref().and_then(start_dir) {
             dialog = dialog.set_directory(dir);
@@ -220,7 +262,7 @@ async fn pick_folder<R: tauri::Runtime>(window: tauri::Window<R>, picked: tauri:
         let home = paths.home_dir().ok().and_then(|d| real(&d));
         let app_data: Vec<String> = [paths.app_data_dir(), paths.app_local_data_dir()].into_iter().filter_map(|d| d.ok().and_then(|d| real(&d))).collect();
         let real_path = real(&path);
-        *picked.0.lock().map_err(|e| e.to_string())? = Some(path);
+        picked.0.lock().map_err(|e| e.to_string())?.insert(window.label().to_owned(), path);
         Ok(Some(serde_json::json!({ "path": shown, "real": real_path, "realRefs": { "home": home, "appData": app_data } })))
     }
     #[cfg(mobile)]
@@ -245,25 +287,111 @@ fn start_dir(p: &str) -> Option<std::path::PathBuf> {
 /// Grants the folder just picked in `pick_folder` (recursively, for this run – as the plugin's dialog
 /// does). Any other path is refused; `null` only forgets the picked folder (the warning cancelled).
 #[tauri::command]
-fn grant_folder<R: tauri::Runtime>(app: tauri::AppHandle<R>, picked: tauri::State<'_, PickedFolder>, path: Option<String>) -> Result<(), String> {
+fn grant_folder<R: tauri::Runtime>(app: tauri::AppHandle<R>, window: tauri::Window<R>, picked: tauri::State<'_, PickedFolder>, path: Option<String>) -> Result<(), String> {
     use tauri_plugin_fs::FsExt;
-    let Some(p) = take_picked(&picked.0, path.as_deref())? else {
+    let Some(p) = take_picked(&picked.0, window.label(), path.as_deref())? else {
         return Ok(());
     };
     app.fs_scope().allow_directory(&p, true).map_err(|e| e.to_string())
 }
 
 /// The picked folder taken out if it is `path` (once); `None` asked = forgotten, nothing to grant.
-fn take_picked(held: &std::sync::Mutex<Option<std::path::PathBuf>>, path: Option<&str>) -> Result<Option<std::path::PathBuf>, String> {
+fn take_picked(held: &std::sync::Mutex<std::collections::HashMap<String, std::path::PathBuf>>, window: &str, path: Option<&str>) -> Result<Option<std::path::PathBuf>, String> {
     let mut held = held.lock().map_err(|e| e.to_string())?;
     let Some(path) = path else {
-        *held = None;
+        held.remove(window);
         return Ok(None);
     };
-    if held.as_deref() != Some(std::path::Path::new(path)) {
+    if held.get(window).map(std::path::PathBuf::as_path) != Some(std::path::Path::new(path)) {
         return Err("tuto složku uživatel v dialogu nevybral".into());
     }
-    Ok(held.take())
+    Ok(held.remove(window))
+}
+
+// ------------------------------------------------------------------ project libraries (D-164)
+
+/// Grants the libraries that are there (again – granting twice is harmless): at the start, and whenever the
+/// list is read (a disk plugged in later).
+fn grant_libraries<R: tauri::Runtime>(app: &tauri::AppHandle<R>, dirs: &[std::path::PathBuf]) {
+    use tauri_plugin_fs::FsExt;
+    for dir in dirs.iter().filter(|d| d.is_dir()) {
+        let _ = app.fs_scope().allow_directory(dir, true);
+    }
+}
+
+/// The libraries: `[{ path, available }]` (a library there now is granted). Async: a network folder may
+/// take long to answer.
+#[tauri::command]
+async fn library_list<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let libs = app.state::<libraries::Libraries>();
+        grant_libraries(&app, &libs.dirs());
+        libs.to_json()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// The library to add: only the folder just picked in this window's folder dialog (as `grant_folder`).
+fn picked_library(held: &std::sync::Mutex<std::collections::HashMap<String, std::path::PathBuf>>, window: &str, path: &str) -> Result<std::path::PathBuf, String> {
+    take_picked(held, window, Some(path))?.ok_or_else(|| "tuto složku uživatel v dialogu nevybral".into())
+}
+
+/// Adds the folder just picked in this window's folder dialog (any other path is refused): kept for the next
+/// starts and granted now. `{ added, list }` – `added` false = a library already.
+#[tauri::command]
+async fn library_add<R: tauri::Runtime>(app: tauri::AppHandle<R>, window: tauri::Window<R>, path: String) -> Result<serde_json::Value, String> {
+    let label = window.label().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri_plugin_fs::FsExt;
+        let p = picked_library(&app.state::<PickedFolder>().0, &label, &path)?;
+        let libs = app.state::<libraries::Libraries>();
+        let added = libs.add(p.clone())?;
+        // Stored already: a grant that fails now is made again when the list is read (or at the next start).
+        let _ = app.fs_scope().allow_directory(&p, true);
+        Ok(serde_json::json!({ "added": added, "list": libs.to_json() }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Takes a library off the list (its access granted in this run ends with the app). Returns the list.
+#[tauri::command]
+async fn library_remove<R: tauri::Runtime>(app: tauri::AppHandle<R>, path: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let libs = app.state::<libraries::Libraries>();
+        libs.remove(std::path::Path::new(&path))?;
+        Ok(libs.to_json())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+// ------------------------------------------------------------------ windows (D-161)
+
+/// What this window was opened for (once; a reload gets no file again): the file to open, and whether it is
+/// a further window (it never restores another window's project).
+#[tauri::command]
+fn take_launch<R: tauri::Runtime>(window: tauri::Window<R>, launches: tauri::State<'_, windows::Launches>) -> serde_json::Value {
+    launches.take(window.label()).to_json()
+}
+
+/// Nové okno (Ctrl+Shift+N): a further window with the Hub – or with `file` (an absolute path of one of the
+/// app's types; opened there as from Otevřít…, nothing granted), a step from this one. Async: building a
+/// window in a synchronous command blocks the app on Windows.
+#[tauri::command]
+async fn new_window<R: tauri::Runtime>(app: tauri::AppHandle<R>, window: tauri::WebviewWindow<R>, file: Option<String>) -> Result<(), String> {
+    let file = match file {
+        Some(f) => Some(windows::app_file(&f, None).ok_or("tento soubor v novém okně otevřít nejde")?),
+        None => None,
+    };
+    #[cfg(desktop)]
+    return windows::open(&app, file, Some(&window));
+    #[cfg(mobile)]
+    {
+        let _ = (app, window, file);
+        Err("více oken tu není".into())
+    }
 }
 
 /// A canonical Windows path without the `\\?\` prefix (`\\?\UNC\server\share` → `\\server\share`).
@@ -319,16 +447,41 @@ mod scope_tests {
     #[test]
     fn only_the_picked_folder() {
         use std::path::PathBuf;
-        let held = std::sync::Mutex::new(Some(PathBuf::from(r"D:\Film")));
-        assert!(super::take_picked(&held, Some(r"D:\Jiná")).is_err());
-        assert!(super::take_picked(&held, Some(r"C:\")).is_err());
-        assert_eq!(super::take_picked(&held, Some(r"D:\Film")).unwrap(), Some(PathBuf::from(r"D:\Film")));
-        assert!(super::take_picked(&held, Some(r"D:\Film")).is_err(), "granted once");
-        let held = std::sync::Mutex::new(Some(PathBuf::from(r"D:\Film")));
-        assert_eq!(super::take_picked(&held, None).unwrap(), None);
-        assert!(super::take_picked(&held, Some(r"D:\Film")).is_err(), "forgotten");
-        let held = std::sync::Mutex::new(None);
-        assert!(super::take_picked(&held, Some("")).is_err());
+        let one = |w: &str, p: &str| std::sync::Mutex::new(std::collections::HashMap::from([(w.to_string(), PathBuf::from(p))]));
+        let held = one("main", r"D:\Film");
+        assert!(super::take_picked(&held, "main", Some(r"D:\Jiná")).is_err());
+        assert!(super::take_picked(&held, "main", Some(r"C:\")).is_err());
+        assert_eq!(super::take_picked(&held, "main", Some(r"D:\Film")).unwrap(), Some(PathBuf::from(r"D:\Film")));
+        assert!(super::take_picked(&held, "main", Some(r"D:\Film")).is_err(), "granted once");
+        let held = one("main", r"D:\Film");
+        assert_eq!(super::take_picked(&held, "main", None).unwrap(), None);
+        assert!(super::take_picked(&held, "main", Some(r"D:\Film")).is_err(), "forgotten");
+        let held = std::sync::Mutex::new(std::collections::HashMap::new());
+        assert!(super::take_picked(&held, "main", Some("")).is_err());
+    }
+
+    /// D-164: a library is only the folder this window just picked – never a typed path, another window's
+    /// pick, or the same pick twice.
+    #[test]
+    fn a_library_is_only_the_picked_folder() {
+        use std::path::PathBuf;
+        let held = std::sync::Mutex::new(std::collections::HashMap::from([("main".to_string(), PathBuf::from(r"D:\Film"))]));
+        assert!(super::picked_library(&held, "main", r"D:\Jiná").is_err());
+        assert!(super::picked_library(&held, "w-1", r"D:\Film").is_err(), "another window");
+        assert_eq!(super::picked_library(&held, "main", r"D:\Film").unwrap(), PathBuf::from(r"D:\Film"));
+        assert!(super::picked_library(&held, "main", r"D:\Film").is_err(), "once");
+    }
+
+    /// D-161: each window grants only its own pick – never another window's, and forgetting one keeps the other.
+    #[test]
+    fn the_pick_belongs_to_its_window() {
+        use std::path::PathBuf;
+        let held = std::sync::Mutex::new(std::collections::HashMap::from([("main".to_string(), PathBuf::from(r"D:\Film")), ("w-1".to_string(), PathBuf::from(r"E:\Seriál"))]));
+        assert!(super::take_picked(&held, "w-1", Some(r"D:\Film")).is_err(), "another window's pick");
+        assert!(super::take_picked(&held, "w-2", Some(r"E:\Seriál")).is_err());
+        assert_eq!(super::take_picked(&held, "w-1", None).unwrap(), None);
+        assert_eq!(super::take_picked(&held, "main", Some(r"D:\Film")).unwrap(), Some(PathBuf::from(r"D:\Film")));
+        assert!(super::take_picked(&held, "w-1", Some(r"E:\Seriál")).is_err(), "forgotten");
     }
 
     /// #295: no header name the browser drops (the Fetch standard's forbidden request headers) – the

@@ -445,6 +445,25 @@ async function main() {
     fb.remove();
   }
 
+  // Opened from a modal dialog (#348): the menu goes into the dialog – the page under a modal is inert.
+  {
+    const dlg = doc.createElement('dialog');
+    doc.body.append(dlg);
+    const b = doc.createElement('button');
+    b.id = 'in-dialog';
+    dlg.append(b);
+    (b as unknown as { closest: (s: string) => FakeEl | null }).closest = (sel: string) => (sel === 'dialog[open]' ? dlg : null);
+    b.focus();
+    showContextMenu(10, 10, fileMenu());
+    await tick();
+    eq('a menu opened from a dialog is inside the dialog', menus().map((m) => m.parentNode === dlg), [true]);
+    item('Uložit jako').focus();
+    key('ArrowRight');
+    eq('its submenu too', menus().map((m) => m.parentNode === dlg), [true, true]);
+    closeContextMenu();
+    dlg.remove();
+  }
+
   console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
   process.exit(fails ? 1 : 0);
 }

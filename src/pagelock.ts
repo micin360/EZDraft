@@ -132,6 +132,7 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
   const breaks = new Map<number, PageBreak>();
   const splits = new Map<number, PageSplit[]>();
   const blockPage: number[] = new Array(blocks.length).fill(0);
+  const blockLine: number[] = new Array(blocks.length).fill(0);
   const labels: string[] = [];
   const addSplit = (i: number, s: PageSplit) => {
     const list = splits.get(i);
@@ -169,7 +170,10 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
       parts.forEach((x, j) => {
         if (x.gi < 0) return;
         // The page an element starts on: where its first piece is (a piece after an anchor inside it isn't).
-        if (x.off === 0) blockPage[x.gi] = pages + (pag.blockPage[j] ?? 1);
+        if (x.off === 0) {
+          blockPage[x.gi] = pages + (pag.blockPage[j] ?? 1);
+          blockLine[x.gi] = pag.blockLine?.[j] ?? 0;
+        }
         const br = pag.breaks.get(j);
         if (br) breaks.set(x.gi, { page: pages + br.page, pad: br.pad });
         for (const sp of pag.splits.get(j) ?? []) addSplit(x.gi, { ...sp, offset: sp.offset + x.off, page: pages + sp.page });
@@ -188,13 +192,19 @@ export function paginateLocked(blocks: Block[], LPP: number, rules: PageRules, l
   }
   for (let i = 0; i < blockPage.length; i++) if (!blockPage[i]) blockPage[i] = i ? blockPage[i - 1] : 1;
   const pageCount = Math.max(1, pages);
-  return { pageCount, linesPerPage: LPP, breaks, splits, blockPage, lastUsed, minutes: pageCount - 1 + lastUsed / LPP, labels };
+  return { pageCount, linesPerPage: LPP, breaks, splits, blockPage, blockLine, lastUsed, minutes: pageCount - 1 + lastUsed / LPP, labels };
 }
 
-/** A project's pages: locked ones when its pages are locked (#345), else the plain pagination. */
-export function pagesOf(p: Pick<Project, 'pageSize' | 'pageLayout' | 'pageLock'>, blocks: Block[], g: PageGeometry | undefined = pageGeometry(p as Project), rules: PageRules = pageRules(p)): Pagination {
-  if (!p.pageLock) return paginate(blocks, p.pageSize as PageSize, g, rules);
-  return paginateLocked(blocks, linesPerPage(p.pageSize, g), rules, p.pageLock);
+/** A project's pages: locked ones when its pages are locked (#345), else the plain pagination. `size`: an export's paper. */
+export function pagesOf(
+  p: Pick<Project, 'pageSize' | 'pageLayout' | 'pageLock'>,
+  blocks: Block[],
+  g: PageGeometry | undefined = pageGeometry(p as Project),
+  rules: PageRules = pageRules(p),
+  size: PageSize = p.pageSize as PageSize,
+): Pagination {
+  if (!p.pageLock) return paginate(blocks, size, g, rules);
+  return paginateLocked(blocks, linesPerPage(size, g), rules, p.pageLock);
 }
 
 /** The label of a page (1-based) of a pagination: „12A“ with locked pages, else its number. */

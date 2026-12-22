@@ -112,7 +112,9 @@ export class RevisionsView {
     white.append(wchip, h('strong', '', pal[0].name), h('span', 'muted small', 'původní verze'));
     list.append(white);
     const counts = new Map<string, number>();
-    for (const br of Object.values(rs.marks)) for (const [, , r] of br.m) counts.set(r, (counts.get(r) ?? 0) + 1);
+    // A working note is no part of the script (#341, D-165): its marks aren't counted.
+    const notes = new Set(this.host.project().blocks.filter((b) => b.type === 'note').map((b) => b.id));
+    for (const [id, br] of Object.entries(rs.marks)) if (!notes.has(id)) for (const [, , r] of br.m) counts.set(r, (counts.get(r) ?? 0) + 1);
     rs.list.forEach((r, i) => {
       const look = revisionLook(rs, r);
       const row = h('div', 'rev-item' + (r.id === rs.current ? ' current' : ''));

@@ -12,11 +12,16 @@
  * „(MORE)“ / „JMÉNO (CONT'D)“ – the same pages as the editor.
  * Sources (#284, D-149): a „Zdroje“ page at the end – where each source is cited and the list of the cited
  * sources in the project's style; nothing is inserted into the script's pages.
+ * Export dialog (#335, D-162): a watermark on every printed page, only a range of pages, the paper of this
+ * export (the project's own size is not changed).
+ * Working notes (#341, D-165): never in the text; on request in the left margin of their page (marginnotes.ts)
+ * – the pages stay the same – and what doesn't fit there in full on a page after the script.
  */
-import { pageGeometry, Project, TitleMeta } from './types';
+import { pageGeometry, PageSize, Project, TitleMeta } from './types';
 import { revisionColorOf, revisionHeader } from './revpalette';
 import { pageLabel, pagesOf } from './pagelock';
-import { MORE_TEXT, pageRules, paginate } from './paginate';
+import { inPageRange, type PageRange } from './exportopts';
+import { MORE_TEXT, pageRules, paginate, type Pagination } from './paginate';
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
@@ -26,6 +31,7 @@ import { sidesLayout } from './sides';
 import { setGeometryVars } from './pagelayout';
 import { tint } from './scriptcolors';
 import { sourcesPage } from './researchreport';
+import { boxWidthPt, fullText, layoutMargin, moreText, shortText, type MarginNote } from './marginnotes';
 
 export interface PrintOptions {
   titlePage: boolean;
@@ -37,6 +43,14 @@ export interface PrintOptions {
   colors: boolean;
   /** A „Zdroje“ page with the script's citations and the cited sources (#284, D-149). */
   sources: boolean;
+  /** Watermark text on every printed page – the title page and the notes too (#335, D-162); absent / '' = none. */
+  watermark?: string;
+  /** Only these pages of the script (#335); absent / null = all. The title page follows `titlePage` alone. */
+  range?: PageRange | null;
+  /** The paper of this export (#335); absent = the project's. */
+  paper?: PageSize;
+  /** Working notes in the page margin (#341, D-165); absent = left out (never in sides). */
+  inlineNotes?: boolean;
 }
 
 export const DEFAULT_PRINT: PrintOptions = { titlePage: true, sceneNumbers: false, revisions: 'stripe', onlyRevised: false, notes: 'hide', colors: false, sources: false };
@@ -110,10 +124,94 @@ function notesSummary(project: Project, ctx: PrintContext): HTMLElement {
   return wrap;
 }
 
+/** Font size of a watermark: a short word large, a long text smaller, so it fits across the page diagonally. */
+export function watermarkSize(text: string): number {
+  const n = [...text].length;
+  return Math.max(24, Math.min(110, Math.round(1100 / Math.max(1, n))));
+}
+
+/**
+ * Puts the working notes into the left margin of their printed pages (#341, D-165) – numbered in the order of
+ * the script – and returns the page with the full text of those that didn't fit (null = all fit).
+ */
+function marginNotes(
+  project: Project,
+  pag: Pagination,
+  pages: { el: HTMLElement }[],
+  notes: { i: number; page: number; line: number }[],
+  opts: PrintOptions,
+  ctx: PrintContext,
+  where: (page: number) => 'margin' | 'appendix' | 'skip',
+): HTMLElement | null {
+  const byPage = new Map<number, (MarginNote & { i: number })[]>();
+  const rest: { m: MarginNote & { i: number }; page: number }[] = [];
+  let n = 0;
+  for (const x of notes) {
+    const w = where(x.page);
+    if (w === 'skip') continue;
+    const m = { n: ++n, anchor: x.line, text: project.blocks[x.i].text.trim(), i: x.i };
+    if (w === 'appendix') {
+      rest.push({ m, page: x.page });
+      continue;
+    }
+    const list = byPage.get(x.page) ?? [];
+    list.push(m);
+    byPage.set(x.page, list);
+  }
+  for (const [p, list] of byPage) {
+    // Scene numbers in the left margin (on the heading's first line – the lines printed are the lines counted,
+    // #374): the boxes go around them.
+    const blocked: [number, number][] = [];
+    if (opts.sceneNumbers) {
+      project.blocks.forEach((b, i) => {
+        const at = pag.blockLine?.[i] ?? 0;
+        if (b.type === 'scene' && pag.blockPage[i] === p) blocked.push([at, at + 1]);
+      });
+    }
+    const lay = layoutMargin(list, pag.linesPerPage + 1, blocked);
+    const box = (y: number, text: string, cls: string) => {
+      const d = div(`pmn ${cls}`, text);
+      d.style.setProperty('--y', String(y));
+      d.style.setProperty('--fs', `${lay.font.size}pt`);
+      d.style.setProperty('--lh', String(lay.font.lh));
+      d.style.setProperty('--bw', `${boxWidthPt(lay.font)}pt`);
+      pages[p - 1].el.appendChild(d);
+    };
+    lay.places.forEach((pl, k) => {
+      const m = list[k];
+      if (pl.mode === 'full') box(pl.y, fullText(m), 'pmn-full');
+      else {
+        if (pl.mode === 'short') box(pl.y, shortText(m), 'pmn-short');
+        rest.push({ m, page: p });
+      }
+    });
+    if (lay.more) box(lay.more.y, moreText(lay.more.n), 'pmn-short');
+  }
+  if (!rest.length) return null;
+  rest.sort((a, b) => a.m.n - b.m.n);
+  // The full text of the notes the margin had no room for – nothing is cut off without saying so.
+  const wrap = div('print-notes print-wnotes');
+  wrap.append(div('pn-title', `Pracovní poznámky – celé znění (${rest.length})`));
+  wrap.append(div('pn-sub', 'Poznámky, které se na okraj stránky nevešly celé.'));
+  for (const { m, page } of rest) {
+    let scene = 'Před první scénou';
+    for (const s of ctx.scenes) if (s.start <= m.i) scene = `Scéna ${s.label} – ${s.heading}`;
+    const item = div('pn-item');
+    item.append(div('pn-head', `Poznámka ${m.n} · strana ${page} · ${scene}`));
+    item.append(div('pn-text', m.text));
+    wrap.append(item);
+  }
+  return wrap;
+}
+
 export function printProject(project: Project, opts: PrintOptions, ctx: PrintContext) {
   const root = document.getElementById('print-root')!;
   root.replaceChildren();
   root.dataset.revisions = opts.revisions;
+  const size: PageSize = opts.paper ?? project.pageSize;
+  // The page box of this export: tokens.css sets it on the body from the project's size (D-162 Q1).
+  root.style.setProperty('--page-w', size === 'a4' ? '8.27in' : '8.5in');
+  root.style.setProperty('--page-h', size === 'a4' ? '11.69in' : '11in');
 
   let style = document.getElementById('page-style') as HTMLStyleElement | null;
   if (!style) {
@@ -121,9 +219,10 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     style.id = 'page-style';
     document.head.appendChild(style);
   }
-  style.textContent = `@page { size: ${project.pageSize === 'a4' ? 'A4' : 'letter'}; margin: 0; }`;
+  style.textContent = `@page { size: ${size === 'a4' ? 'A4' : 'letter'}; margin: 0; }`;
 
   const sides = ctx.sides;
+  let appendix: HTMLElement | null = null;
   if (sides || opts.notes !== 'only') {
     const rs = project.revisions;
     const order = new Map(rs.list.map((r, i) => [r.id, i]));
@@ -133,7 +232,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     const geo = pageGeometry(project);
     const rules = pageRules(project);
     // Locked pages (#345): their labels („12A“) as in the editor.
-    const pag = pagesOf(project, project.blocks, geo, rules);
+    const pag = pagesOf(project, project.blocks, geo, rules, size);
     const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null }[] = [];
     const layout = sides ? sidesLayout(project.blocks, pag, sides.sceneIds) : null;
     const pageAt = (p: number) => {
@@ -164,7 +263,14 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         page.body.appendChild(el);
       }
     };
+    /** Working notes to print in the margin (#341, D-165): index, page and line. */
+    const margin: { i: number; page: number; line: number }[] = [];
     project.blocks.forEach((b, i) => {
+      // A working note is never part of the text (D-165): in the margin on request, never in sides.
+      if (b.type === 'note') {
+        if (opts.inlineNotes && !sides && b.text.trim()) margin.push({ i, page: pag.blockPage[i], line: pag.blockLine?.[i] ?? 0 });
+        return;
+      }
       const out = !!layout?.out.has(i);
       // Colours (D-147): as in the editor – never on a crossed-out scene of sides.
       const hl = !opts.colors || out ? undefined : ctx.colors?.get(b.id);
@@ -212,9 +318,13 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     });
 
     const printed = layout ? new Set(layout.pages) : null;
+    const shown = (page: (typeof pages)[number], i: number) =>
+      !(printed && !printed.has(i + 1)) && !(!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current))) && (!!sides || inPageRange(opts.range ?? null, i + 1));
+    // A page with no text printed (a script of notes only): its notes go to the appendix; a page left out on
+    // purpose (only the revised pages) leaves its notes out too.
+    if (margin.length) appendix = marginNotes(project, pag, pages, margin, opts, ctx, (p) => (!pages[p - 1] ? 'appendix' : shown(pages[p - 1], p - 1) ? 'margin' : 'skip'));
     pages.forEach((page, i) => {
-      if (printed && !printed.has(i + 1)) return;
-      if (!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current))) return;
+      if (!shown(page, i)) return;
       if (page.rev) {
         // The page's latest revision in its header, in its colour (#345, D-169).
         const head = revisionHeader(rs, page.rev, formatDay);
@@ -227,11 +337,21 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     });
   }
 
+  if (appendix) root.appendChild(appendix);
   if (!sides && opts.notes !== 'only' && opts.sources) {
-    const pag = paginate(project.blocks, project.pageSize, pageGeometry(project), pageRules(project));
+    const pag = paginate(project.blocks, size, pageGeometry(project), pageRules(project));
     root.appendChild(sourcesPage(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0));
   }
   if (!sides && opts.notes !== 'hide') root.appendChild(notesSummary(project, ctx));
+  // One fixed element: the print engine repeats it on every printed page, the flowing notes and sources too.
+  const wm = opts.watermark?.trim();
+  if (wm) {
+    const el = div('print-watermark', wm);
+    el.setAttribute('aria-hidden', 'true');
+    el.style.setProperty('--wm-size', `${watermarkSize(wm)}pt`);
+    // First: the pages keep their :last-child rules (no blank page after the last one).
+    root.prepend(el);
+  }
 
   const go = () => window.print();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(go, go);

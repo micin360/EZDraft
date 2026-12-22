@@ -1535,6 +1535,21 @@ async function crashedWith(name: string, fileId: string, typed: string) {
   eq('G4 #234 another session / none / another project opened meanwhile: nothing left or dropped (quiet)', [eb, ec, ed, b.log, c.log, d.log], ['StaleOpen', 'StaleOpen', 'StaleOpen', [], [], []]);
 }
 
+// D-161: a further window of the desktop app (Nové okno, a second start) never restores another window's
+// abandoned backup – it waits in the Hub, its bytes and its lock untouched; the first window of a start does.
+{
+  onDrive('d161', proj('W161', 'původní'));
+  const id = await crashedWith('W161', 'd161', 'jen v záloze');
+  const before = ls.getItem(slotKey(id));
+  const F = win('W161f');
+  const res = await F.opener.restoreLast(undefined, { abandoned: false });
+  eq('D-161: a further window restores nothing (the Hub)', [res.r, F.store.loc.kind, ls.getItem(slotKey(id)) === before], [false, 'memory', true]);
+  const M = win('W161m');
+  const res2 = await M.opener.restoreLast(undefined, Promise.resolve({ abandoned: true }));
+  eq('D-161: the first window restores it (the option may come later, as a promise)', [res2.r, M.store.loc.kind], [true, 'drive']);
+  await db.sync_queue.clear();
+}
+
 eq('no network request was made', network, 0);
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);

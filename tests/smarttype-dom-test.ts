@@ -217,7 +217,31 @@ const type = (s: string) => {
   eq('a damaged value = the default (on)', getSetting('autoCapitalize'), 'on');
 }
 
-// ---------------------------------------------------------------- the command palette (#302, D-151)
+// ---------------------------------------------------------------- the script's language (#303, D-154, D-156)
+{
+  // As main.ts wires it: the quotes follow the project's meta.lang (absent = Czech), switched live.
+  const { smartTypingFor } = await import('../src/smarttypeprefs');
+  const { setScriptLang } = await import('../src/scriptlang');
+  localStorage.setItem('aidraft.script.autoCapitalize', 'on');
+  localStorage.setItem('aidraft.script.smartPunctuation', 'on');
+  storageChanged(null);
+  const project = { meta: { title: '', credit: '', author: '', source: '', draftDate: '', contact: '' } } as Parameters<typeof smartTypingFor>[0];
+  // The editor asks for the options at every typed character, as main.ts does (smartTyping: () => smartTypingFor(state.project)).
+  const live = (str: string) => {
+    for (const ch of str) {
+      opts = smartTypingFor(project);
+      key(ch);
+    }
+  };
+  ed.load([B('l1', ''), B('l2', '')]);
+  await settle();
+  caret('l1', 0);
+  eq('language: a project without one = Czech quotes', (live('"a"'), text('l1')), '\u201EA\u201C');
+  setScriptLang(project as never, 'en');
+  caret('l2', 0);
+  eq('language: the script set to English = English quotes at once', (live('"a"'), text('l2')), '\u201CA\u201D');
+}
+
 {
   const said: string[] = [];
   registerSmartTypingCommands((m) => said.push(m));
