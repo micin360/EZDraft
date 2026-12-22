@@ -18,8 +18,12 @@ export interface WorkUi {
   askName(title: string): Promise<string | null>;
   /** Sets my name (the author) – then it is offered as „Já“. */
   setMyName(name: string): void;
-  /** A suggested status put into the project (one step of the editor's history); its id or '' (read-only, full). */
-  addStatus(name: string, color: string): string;
+  /**
+   * The suggested statuses put into the project – one step of the editor's history, said aloud (the Beat Board's
+   * „Přidat navržené stavy“: its marks have their own history, so adding and picking are two actions – D-174).
+   * false = nothing added (read-only, full).
+   */
+  addSuggested(): boolean;
   /** Opens the statuses' editor (Úkoly › Stavy). */
   manageStatuses(): void;
 }
@@ -62,13 +66,16 @@ export function assignItems(ui: WorkUi, current: WorkPerson | undefined, apply: 
 }
 
 /**
- * „Stav“: the project's statuses (or the suggested ones while it has none – written when chosen), „Bez
- * stavu“, „Upravit stavy…“. `current` = the status all the items have now.
+ * „Stav“: the project's statuses, „Bez stavu“, „Upravit stavy…“; `current` = the status all the items have now.
+ * A project without statuses offers the suggested ones: picked directly (`apply` gets the suggestion – the
+ * section's own marks add it in the same step), or with `addFirst` (Beat Board: its marks are in the canvas'
+ * history) one item „Přidat navržené stavy“ – the menu then offers them to pick (two actions, D-174).
  */
-export function statusItems(ui: WorkUi, current: string | undefined, apply: (c: StatusChoice) => void): MenuItem[] {
+export function statusItems(ui: WorkUi, current: string | undefined, apply: (c: StatusChoice) => void, addFirst = false): MenuItem[] {
   const w = ui.work();
   const items: MenuItem[] = [];
   if (w.statuses.length) for (const s of w.statuses) items.push({ label: check(s.id === current, statusName(s)), action: () => apply(s.id) });
+  else if (addFirst) items.push({ label: `Přidat navržené stavy (${SUGGESTED_STATUSES.map((s) => s.name).join(', ')})`, action: () => void ui.addSuggested() });
   else
     for (const s of SUGGESTED_STATUSES)
       items.push({
@@ -78,11 +85,6 @@ export function statusItems(ui: WorkUi, current: string | undefined, apply: (c: 
   items.push({ separator: true, label: '' }, { label: check(!statusOf(w, current), 'Bez stavu'), disabled: !current, action: () => apply('') });
   items.push({ label: 'Upravit stavy…', action: () => ui.manageStatuses() });
   return items;
-}
-
-/** The id of a picked status outside the section's edits (Beat Board): a suggested one is added first ('' = failed or none). */
-export function choiceId(ui: WorkUi, c: StatusChoice): string {
-  return typeof c === 'string' ? c : ui.addStatus(c.name, c.color);
 }
 
 /** A mark in words: „Jana · K revizi“ ('' = nothing to say). */
