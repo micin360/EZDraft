@@ -6,6 +6,7 @@
  * value only in the conflict list (the caller makes the record).
  */
 import { isMarker, markerOther, markerTokenRe, formatMarker, sameVersion, stripMarkers } from '../conflicts';
+import { citeTokenRe } from '../citemark';
 
 // ------------------------------------------------------------------ text
 
@@ -126,10 +127,11 @@ function slideRight(a: string[], hs: Hunk[]): Hunk[] {
  * sides – characters can be matched in many equally short ways.
  */
 export function tokens(t: string): string[] {
-  // A conflict marker is one token: never split, never merged into.
+  // A conflict marker is one token: never split, never merged into. So is a citation mark of a text field
+  // (#286, D-194) – a merge keeps or drops it whole, never half of it.
   const out: string[] = [];
   let last = 0;
-  for (const m of t.matchAll(markerTokenRe())) {
+  for (const m of t.matchAll(pieceRe())) {
     if (m.index! > last) out.push(...(t.slice(last, m.index!).match(WORDS) ?? []));
     out.push(m[0]);
     last = m.index! + m[0].length;
@@ -138,6 +140,8 @@ export function tokens(t: string): string[] {
   return out;
 }
 const WORDS = /\s+|[\p{L}\p{M}\p{N}_]+|[\s\S]/gu;
+/** A conflict marker or a citation mark (markers first – a marker may hold a mark in its text). */
+const pieceRe = (): RegExp => new RegExp(`${markerTokenRe().source}|${citeTokenRe().source}`, 'giu');
 
 /** `a` is `b` with only tokens left out (every token of `a`, in order, is in `b`). */
 function isSubsequence(a: string[], b: string[]): boolean {
