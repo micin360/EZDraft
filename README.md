@@ -118,8 +118,8 @@ Cloud je volitelný. Bez konfigurace AIDraft běží offline. Nastavení (jednor
    „Email address verification“ a „Password reset“ klikněte na tužku → **Customize action URL** a vložte
    `https://<id-projektu>.web.app/auth.html` (jedna adresa platí pro obě šablony). Domény `<id-projektu>.web.app` a
    `<id-projektu>.firebaseapp.com` jsou v **Authentication → Settings → Authorized domains** samy. Ověření: vytvořte
-   účet na testovací adresu, odkaz z e-mailu otevře stránku „E-mail je ověřený“ a tlačítko „Otevřít EZDraft“; druhé
-   kliknutí na stejný odkaz ukáže „Odkaz nefunguje“. Dokud stránka není nasazená a adresa akce změněná, vedou
+   účet na testovací adresu; odkaz z e-mailu otevře stránku „Ověřit e-mail“, po zadání hesla účtu ukáže „E-mail je
+   ověřený“ a tlačítko „Otevřít EZDraft“; druhé kliknutí na stejný odkaz ukáže „E-mail se nepodařilo ověřit“. Dokud stránka není nasazená a adresa akce změněná, vedou
    odkazy na výchozí stránku Firebase – ověření i obnova hesla fungují, jen bez vzhledu EZDraftu.
 
 Jak to funguje:

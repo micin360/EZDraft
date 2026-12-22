@@ -6,7 +6,13 @@
  * (`oobCode`) are taken from it, both checked by their form; everything else (apiKey, continueUrl, lang, …)
  * is ignored – the page uses its own build's Firebase project, so a code of another project is simply
  * invalid there. The code is checked and used by Firebase; an invalid, expired or used one ends with a
- * clear message and changes nothing. Afterwards the page offers to open the desktop app (`aidraft://open`,
+ * clear message and changes nothing.
+ *
+ * Verifying needs the account's password (G4, 2026-12-22): anyone may create an account on someone else's
+ * address with their own password; were the e-mail verified by merely opening the link (by its owner, or
+ * a mail scanner following links), that stranger would hold a verified account with the address – and
+ * every project shared with it. So the page does nothing on opening: it shows the address and verifies
+ * only after the password of the account is given (signed in for it, in memory only, and out again). Afterwards the page offers to open the desktop app (`aidraft://open`,
  * a link carrying nothing) and says what to do on another computer – never a dead end.
  *
  * The calls are injected (src/authpage.ts gives Firebase's), so tests run without Firebase
@@ -24,8 +30,10 @@ export interface Action {
 }
 
 export interface ActionCalls {
-  /** Verifies the e-mail with the code (Firebase applyActionCode). */
-  verifyEmail(code: string): Promise<void>;
+  /** The e-mail a verification code is for (Firebase checkActionCode; a code of another kind is invalid). */
+  checkVerify(code: string): Promise<string>;
+  /** Verifies the e-mail with the code – only for whoever signs in with the account's password. */
+  verifyEmail(code: string, email: string, password: string): Promise<void>;
   /** The account's e-mail for a valid password-reset code (Firebase verifyPasswordResetCode). */
   checkReset(code: string): Promise<string>;
   /** Sets the new password (Firebase confirmPasswordReset). */
@@ -66,6 +74,10 @@ export function actionErrorText(e: unknown): string {
     case 'auth/user-not-found':
     case 'auth/user-disabled':
       return 'Tento odkaz už neplatí – vypršel, už byl použitý, nebo není celý. Požádejte o nový v EZDraftu: „Přihlásit se“ → „Poslat odkaz znovu“, nebo „Zapomenuté heslo?“.';
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/invalid-login-credentials':
+      return 'Heslo nesouhlasí. Zadejte heslo, které jste při vytváření účtu zvolili. Účet jste nezakládali? Odkaz ignorujte – bez hesla se nic neověří.';
     case 'auth/weak-password':
       return 'Heslo je příliš slabé. Zvolte delší.';
     case 'auth/network-request-failed':
@@ -97,6 +109,77 @@ function nextSteps(done: string): HTMLElement[] {
   ];
 }
 
+/** One password field (the account's or a new one). */
+function passwordField(label: string, autocomplete: string): { label: HTMLLabelElement; input: HTMLInputElement } {
+  const wrap = h('label', 'acc-field', label);
+  const input = h('input');
+  input.type = 'password';
+  input.name = 'password';
+  input.autocomplete = autocomplete;
+  input.required = true;
+  wrap.append(input);
+  return { label: wrap, input };
+}
+
+const STALE = ['auth/invalid-action-code', 'auth/expired-action-code', 'auth/user-not-found', 'auth/user-disabled'];
+
+/** Verifying the e-mail: the address shown, nothing done until the account's password is given. */
+async function verifyPage(code: string, show: (title: string, ...parts: HTMLElement[]) => void, calls: ActionCalls): Promise<void> {
+  show('Kontroluji odkaz…');
+  let email: string;
+  try {
+    email = await calls.checkVerify(code);
+  } catch (e) {
+    show('E-mail se nepodařilo ověřit', h('p', 'acc-error', actionErrorText(e)));
+    return;
+  }
+  const form = h('form', 'acc-form');
+  form.noValidate = true;
+  const { label, input } = passwordField('Heslo k účtu', 'current-password');
+  const err = h('p', 'acc-error');
+  err.setAttribute('role', 'alert');
+  const go = h('button', 'btn primary', 'Ověřit e-mail');
+  go.type = 'submit';
+  const actions = h('div', 'dlg-actions');
+  actions.append(go);
+  form.append(
+    h('p', '', `Ověření e-mailu ${email} pro účet EZDraftu. Zadejte heslo, které jste při vytváření účtu zvolili.`),
+    label,
+    err,
+    actions,
+    h('p', 'muted small', 'Účet jste nezakládali? Odkaz ignorujte – bez hesla se nic neověří a nic se nezmění.'),
+  );
+  show('Ověřit e-mail', form);
+  setTimeout(() => input.focus());
+  await new Promise<void>((resolve) => {
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (go.disabled) return;
+      if (!input.value) {
+        err.textContent = 'Napište heslo.';
+        return input.focus();
+      }
+      go.disabled = true;
+      err.textContent = '';
+      try {
+        await calls.verifyEmail(code, email, input.value);
+      } catch (x) {
+        go.disabled = false;
+        if (STALE.includes(codeOf(x))) {
+          show('E-mail se nepodařilo ověřit', h('p', 'acc-error', actionErrorText(x)));
+          return resolve();
+        }
+        err.textContent = actionErrorText(x);
+        input.value = '';
+        return input.focus();
+      }
+      input.value = '';
+      show('E-mail je ověřený', ...nextSteps('Účet je připravený. Přihlaste se v EZDraftu e-mailem a heslem.'));
+      resolve();
+    });
+  });
+}
+
 /** Renders the page for `search` into `root`. Resolves when the page shows its result (tests wait for it). */
 export async function renderAction(root: HTMLElement, search: string, calls: ActionCalls): Promise<void> {
   const box = h('main', 'auth-page');
@@ -110,17 +193,7 @@ export async function renderAction(root: HTMLElement, search: string, calls: Act
     show('Odkaz nefunguje', h('p', '', 'Tento odkaz není celý nebo nepatří EZDraftu. Otevřete odkaz z e-mailu znovu – celý, nebo požádejte o nový v EZDraftu.'));
     return;
   }
-  if (action.mode === 'verifyEmail') {
-    show('Ověřuji e-mail…');
-    try {
-      await calls.verifyEmail(action.code);
-    } catch (e) {
-      show('E-mail se nepodařilo ověřit', h('p', 'acc-error', actionErrorText(e)));
-      return;
-    }
-    show('E-mail je ověřený', ...nextSteps('Účet je připravený. Přihlaste se v EZDraftu e-mailem a heslem.'));
-    return;
-  }
+  if (action.mode === 'verifyEmail') return verifyPage(action.code, show, calls);
   // A new password: the code checked first, then the form.
   show('Kontroluji odkaz…');
   let email: string;
@@ -132,13 +205,7 @@ export async function renderAction(root: HTMLElement, search: string, calls: Act
   }
   const form = h('form', 'acc-form');
   form.noValidate = true;
-  const label = h('label', 'acc-field', 'Nové heslo');
-  const input = h('input');
-  input.type = 'password';
-  input.name = 'password';
-  input.autocomplete = 'new-password';
-  input.required = true;
-  label.append(input);
+  const { label, input } = passwordField('Nové heslo', 'new-password');
   const err = h('p', 'acc-error');
   err.setAttribute('role', 'alert');
   const go = h('button', 'btn primary', 'Nastavit heslo');
@@ -165,7 +232,7 @@ export async function renderAction(root: HTMLElement, search: string, calls: Act
         err.textContent = actionErrorText(x);
         go.disabled = false;
         // A code that stopped working: nothing more to try here.
-        if (['auth/invalid-action-code', 'auth/expired-action-code', 'auth/user-not-found', 'auth/user-disabled'].includes(codeOf(x))) {
+        if (STALE.includes(codeOf(x))) {
           show('Heslo se nepodařilo změnit', h('p', 'acc-error', actionErrorText(x)));
           resolve();
         }

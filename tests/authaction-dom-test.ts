@@ -39,9 +39,16 @@ document.body.append(root);
 const log: string[] = [];
 /** Firebase as the tests need it: CODE valid once; USED already used; anything else foreign / invalid. */
 let used = new Set<string>();
+const PASSWORD = 'heslo-autorky-17';
 const calls = {
-  verifyEmail: async (c: string) => {
-    log.push(`verify ${c}`);
+  checkVerify: async (c: string) => {
+    log.push(`checkVerify ${c}`);
+    if (c !== CODE || used.has(c)) throw { code: 'auth/invalid-action-code' };
+    return 'jana@example.com';
+  },
+  verifyEmail: async (c: string, e: string, p: string) => {
+    log.push(`verify ${c} ${e} ${p}`);
+    if (p !== PASSWORD) throw { code: 'auth/invalid-credential' };
     if (c !== CODE || used.has(c)) throw { code: 'auth/invalid-action-code' };
     used.add(c);
   },
@@ -62,14 +69,40 @@ const text = () => root.textContent ?? '';
 const title = () => root.querySelector('h1')?.textContent;
 const INVALID = actionErrorText({ code: 'auth/invalid-action-code' });
 
-await renderAction(root, `?mode=verifyEmail&oobCode=${CODE}&apiKey=ATTACKER&continueUrl=https://evil.example`, calls);
-eq('verify: done, the code alone given to Firebase', [title(), log], ['E-mail je ověřený', [`verify ${CODE}`]]);
+const submit = async () => {
+  root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await settle(20);
+};
+const typePassword = (v: string) => (root.querySelector<HTMLInputElement>('input[name="password"]')!.value = v);
+let verified = renderAction(root, `?mode=verifyEmail&oobCode=${CODE}&apiKey=ATTACKER&continueUrl=https://evil.example`, calls);
+await settle(20);
+// G4: opening the link (its owner, or a mail scanner following it) verifies nothing.
+eq('verify: opening the link only checks it – nothing verified, the address and a password field shown', [log, title(), text().includes('jana@example.com'), root.querySelector<HTMLInputElement>('input[name="password"]')?.autocomplete], [[`checkVerify ${CODE}`], 'Ověřit e-mail', true, 'current-password']);
+eq('verify: says what to do when the account is not yours', text().includes('Účet jste nezakládali? Odkaz ignorujte'), true);
+await submit();
+eq('verify: no password – asked for, nothing sent', [root.querySelector('.acc-error')?.textContent, log.length], ['Napište heslo.', 1]);
+typePassword('cizi-heslo-99');
+await submit();
+eq('verify: a wrong password (a stranger made the account) – refused, nothing verified, the form stays', [title(), log.at(-1), used.has(CODE), root.querySelector('.acc-error')?.textContent?.startsWith('Heslo nesouhlasí.'), root.querySelector<HTMLInputElement>('input[name="password"]')?.value], ['Ověřit e-mail', `verify ${CODE} jana@example.com cizi-heslo-99`, false, true, '']);
+typePassword(PASSWORD);
+await submit();
+await verified;
+eq('verify: with the password – done, the code alone given to Firebase', [title(), log.at(-1)], ['E-mail je ověřený', `verify ${CODE} jana@example.com ${PASSWORD}`]);
 const open = root.querySelector<HTMLAnchorElement>('a.btn');
 eq('verify: „Otevřít EZDraft“ opens the app by a link that carries nothing – never the continueUrl', [open?.textContent, open?.getAttribute('href'), APP_LINK, text().includes('evil')], ['Otevřít EZDraft', 'aidraft://open', 'aidraft://open', false]);
 eq('verify: never a dead end – what to do without the app or on another computer', text().includes('na jiném počítači'), true);
 log.length = 0;
 await renderAction(root, `?mode=verifyEmail&oobCode=${CODE}`, calls);
-eq('verify: the link used again – said, nothing else done, no way to the app offered as if it worked', [title(), root.querySelector('.acc-error')?.textContent, !!root.querySelector('a.btn'), log], ['E-mail se nepodařilo ověřit', INVALID, false, [`verify ${CODE}`]]);
+eq('verify: the link used again – said before any form, no way to the app offered as if it worked', [title(), root.querySelector('.acc-error')?.textContent, !!root.querySelector('a.btn'), !!root.querySelector('form'), log], ['E-mail se nepodařilo ověřit', INVALID, false, false, [`checkVerify ${CODE}`]]);
+// Used in another tab between opening and the password.
+used = new Set();
+verified = renderAction(root, `?mode=verifyEmail&oobCode=${CODE}`, calls);
+await settle(20);
+used.add(CODE);
+typePassword(PASSWORD);
+await submit();
+await verified;
+eq('verify: used meanwhile – said, no way to the app', [title(), root.querySelector('.acc-error')?.textContent, !!root.querySelector('a.btn')], ['E-mail se nepodařilo ověřit', INVALID, false]);
 log.length = 0;
 await renderAction(root, '?mode=verifyEmail&oobCode=Foreign_project_code_123', calls);
 eq('verify: a code of another project (foreign) – the same message', [title(), root.querySelector('.acc-error')?.textContent], ['E-mail se nepodařilo ověřit', INVALID]);
@@ -85,10 +118,6 @@ let done = renderAction(root, `?mode=resetPassword&oobCode=${CODE}`, calls);
 await settle(20);
 const pw = root.querySelector<HTMLInputElement>('input[name="password"]')!;
 eq('reset: the code checked first, then the form for the account', [log, title(), text().includes('jana@example.com'), pw.autocomplete, !!root.querySelector('.pw-meter')], [[`check ${CODE}`], 'Nové heslo', true, 'new-password', true]);
-const submit = async () => {
-  root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  await settle(20);
-};
 pw.value = '1234567';
 await submit();
 eq('reset: under 8 characters refused, nothing sent', [root.querySelector('.acc-error')?.textContent, log.length], ['Heslo musí mít aspoň 8 znaků.', 1]);
@@ -116,7 +145,7 @@ eq('reset: used meanwhile – said, nothing changed', [title(), root.querySelect
 const read = (f: string) => readFileSync(join(process.cwd(), f), 'utf8');
 eq('build: only VITE_FIREBASE_* variables', /envPrefix:\s*\[\s*'VITE_FIREBASE_'\s*\]/.test(read('vite.auth.config.ts')), true);
 const page = read('src/authpage.ts');
-eq('page: Auth in memory, no getAuth (popup/redirect helper)', [/initializeAuth\([^)]*inMemoryPersistence/.test(page), /\bgetAuth\(/.test(page)], [true, false]);
+eq('page: Auth in memory, no getAuth (popup/redirect helper)', [/initializeAuth\(.*inMemoryPersistence/.test(page), /\bgetAuth\(/.test(page)], [true, false]);
 eq('page: the code leaves the address before anything else', page.indexOf('history.replaceState') < page.indexOf('renderAction(root'), true);
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

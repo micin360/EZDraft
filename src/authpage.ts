@@ -35,9 +35,23 @@ if (!cloudConfig) {
       return { a, A };
     })());
   const calls: ActionCalls = {
-    verifyEmail: async (code) => {
+    checkVerify: async (code) => {
       const { a, A } = await auth();
-      await A.applyActionCode(a, code);
+      const info = await A.checkActionCode(a, code);
+      // A code of another kind (a new password, a changed e-mail) given as „verify“: not this page's link.
+      if (info.operation !== A.ActionCodeOperation.VERIFY_EMAIL || !info.data.email) throw Object.assign(new Error('not a verification code'), { code: 'auth/invalid-action-code' });
+      return info.data.email;
+    },
+    // Only for whoever knows the account's password (G4: an account made by a stranger on this address is
+    // never verified by opening the link); signed in for it in memory only, and out again.
+    verifyEmail: async (code, email, password) => {
+      const { a, A } = await auth();
+      await A.signInWithEmailAndPassword(a, email, password);
+      try {
+        await A.applyActionCode(a, code);
+      } finally {
+        await A.signOut(a).catch(() => undefined);
+      }
     },
     checkReset: async (code) => {
       const { a, A } = await auth();
