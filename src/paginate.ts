@@ -20,7 +20,9 @@ export const SPACE_BEFORE: Readonly<Record<ElementType, number>> = Object.fromEn
 
 /** The geometry of an element in the project's format template (#356). */
 export function geometryOf(t: ElementType, rules: PageRules = STANDARD_RULES): { indent: number; width: number } {
-  return rules.format ? elementStyle(t, rules.format) : (GEOMETRY[t] ?? GEOMETRY.action);
+  if (!rules.format) return GEOMETRY[t] ?? GEOMETRY.action;
+  const e = elementStyle(t, rules.format);
+  return { indent: e.indent, width: e.width };
 }
 
 /** Blank lines before an element in the project's format template (#356). */
