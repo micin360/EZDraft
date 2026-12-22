@@ -4,10 +4,12 @@
 // a forgotten password never tells whether the address has an account.
 import './offline-setup';
 import { authApi, authInstance } from './fakes/firebase';
-import { resendVerification, resetPassword, signInEmail, signUpEmail } from '../src/cloud/account';
-import { watchUser, wasSignedIn, type CloudUser } from '../src/cloud/auth';
+import type { CloudUser } from '../src/cloud/auth';
 
+// The cloud modules read import.meta.env when they load: set first, then loaded.
 (import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { resendVerification, resetPassword, signInEmail, signUpEmail } = await import('../src/cloud/account');
+const { watchUser, wasSignedIn } = await import('../src/cloud/auth');
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {

@@ -22,13 +22,16 @@ if (!cloudConfig) {
   root.textContent = 'Stránka není nastavená (chybí konfigurace Firebase v buildu).';
 } else {
   const config = cloudConfig;
-  const auth = async () => {
-    const [{ initializeApp }, A] = await Promise.all([import('firebase/app'), import('firebase/auth')]);
-    const a = A.getAuth(initializeApp(config.firebase));
-    a.languageCode = 'cs';
-    if (import.meta.env.DEV && emulatorOn(import.meta.env)) A.connectAuthEmulator(a, AUTH_EMULATOR, { disableWarnings: true });
-    return { a, A };
-  };
+  // Set up once: the password page calls Firebase twice (check the code, then set the password).
+  let ready: Promise<{ a: import('firebase/auth').Auth; A: typeof import('firebase/auth') }> | null = null;
+  const auth = () =>
+    (ready ??= (async () => {
+      const [{ initializeApp }, A] = await Promise.all([import('firebase/app'), import('firebase/auth')]);
+      const a = A.getAuth(initializeApp(config.firebase));
+      a.languageCode = 'cs';
+      if (import.meta.env.DEV && emulatorOn(import.meta.env)) A.connectAuthEmulator(a, AUTH_EMULATOR, { disableWarnings: true });
+      return { a, A };
+    })());
   const calls: ActionCalls = {
     verifyEmail: async (code) => {
       const { a, A } = await auth();
