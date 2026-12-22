@@ -8,11 +8,14 @@
  * ScriptNotes summary for the director / script editor (or notes hidden entirely).
  * Sides (#274): only the pages of chosen scenes, the other scenes on them crossed out.
  * Colours of the script (#278, D-147): headings and characters' dialogue tinted as in the editor.
+ * Industry-standard pagination (#298): a block broken across pages is printed in pieces, a speech with
+ * „(MORE)“ / „JMÉNO (CONT'D)“ – the same pages as the editor.
  * Sources (#284, D-149): a „Zdroje“ page at the end – where each source is cited and the list of the cited
  * sources in the project's style; nothing is inserted into the script's pages.
  */
 import { pageGeometry, Project, revisionColor, TitleMeta } from './types';
-import { paginate } from './paginate';
+import { MORE_TEXT, pageRules, paginate } from './paginate';
+import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
 import { blockRevision } from './revisions';
 import { formatDate, formatDay } from './identity';
@@ -126,16 +129,18 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     if (!sides && opts.titlePage && !opts.onlyRevised && hasTitlePage(project.meta)) root.appendChild(titlePage(project.meta));
 
     const geo = pageGeometry(project);
-    const pag = paginate(project.blocks, project.pageSize, geo);
+    const rules = pageRules(project);
+    const pag = paginate(project.blocks, project.pageSize, geo, rules);
     const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null }[] = [];
     const layout = sides ? sidesLayout(project.blocks, pag, sides.sceneIds) : null;
-    project.blocks.forEach((b, i) => {
-      const p = pag.blockPage[i];
+    const pageAt = (p: number) => {
       while (pages.length < p) {
         const n = pages.length + 1;
         const page = div('print-page screenplay');
         // A fitted layout (D-148): its margins and line spacing on the script's pages (not the title page).
         if (geo) setGeometryVars(page, geo);
+        // The width preset (#298): Modern = full-width lines of 61 characters.
+        setRulesVars(page, rules);
         // Sides: every page says its number (an actor gets pages out of order) and whose sides they are.
         if (n > 1 || sides) page.appendChild(div('pnum', `${n}.`));
         if (sides) page.appendChild(div('sides-head', sides.label));
@@ -143,30 +148,11 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         page.appendChild(body);
         pages.push({ el: page, body, rev: null, cut: null });
       }
-      const page = pages[p - 1];
-      const el = div('el', b.text);
-      el.dataset.type = b.type;
-      // Colours (D-147): as in the editor – never on a crossed-out scene of sides.
-      const hl = !opts.colors || layout?.out.has(i) ? undefined : ctx.colors?.get(b.id);
-      if (hl) {
-        el.dataset.hl = hl;
-        el.style.setProperty('--hl', tint(hl, b.type === 'scene' ? 0.22 : 0.14));
-        el.style.setProperty('--hl-mark', hl);
-      }
-      if (opts.sceneNumbers && b.type === 'scene') {
-        const label = ctx.labels.get(b.id) ?? '';
-        el.append(div('psn psn-l', label), div('psn psn-r', label));
-      }
-      // Sides: a crossed-out scene's revision neither marks its lines nor colours the page.
-      const revId = opts.revisions === 'off' || layout?.out.has(i) ? null : blockRevision(rs.marks[b.id], order);
-      if (revId) {
-        const r = rs.list.find((x) => x.id === revId);
-        const star = div('prev-star', '*');
-        star.style.color = revisionColor(r).mark;
-        el.append(star);
-        if ((order.get(revId) ?? -1) > (page.rev ? (order.get(page.rev) ?? -1) : -1)) page.rev = revId;
-      }
-      if (layout?.out.has(i)) {
+      return pages[p - 1];
+    };
+    /** Puts an element on a page – into the crossed-out box of other scenes' blocks on sides. */
+    const put = (page: (typeof pages)[number], el: HTMLElement, out: boolean) => {
+      if (out) {
         // A run of blocks of other scenes: one box, crossed out by a diagonal line (print.css).
         if (!page.cut) page.body.appendChild((page.cut = div('sides-cut')));
         page.cut.appendChild(el);
@@ -174,6 +160,53 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         page.cut = null;
         page.body.appendChild(el);
       }
+    };
+    project.blocks.forEach((b, i) => {
+      const out = !!layout?.out.has(i);
+      // Colours (D-147): as in the editor – never on a crossed-out scene of sides.
+      const hl = !opts.colors || out ? undefined : ctx.colors?.get(b.id);
+      // Sides: a crossed-out scene's revision neither marks its lines nor colours the page.
+      const revId = opts.revisions === 'off' || out ? null : blockRevision(rs.marks[b.id], order);
+      const r = revId ? rs.list.find((x) => x.id === revId) : undefined;
+      /** One piece of the block on one page (a block broken across pages has several – #298). */
+      const piece = (p: number, text: string) => {
+        const page = pageAt(p);
+        const el = div('el', text);
+        el.dataset.type = b.type;
+        if (hl) {
+          el.dataset.hl = hl;
+          el.style.setProperty('--hl', tint(hl, b.type === 'scene' ? 0.22 : 0.14));
+          el.style.setProperty('--hl-mark', hl);
+        }
+        if (opts.sceneNumbers && b.type === 'scene') {
+          const label = ctx.labels.get(b.id) ?? '';
+          el.append(div('psn psn-l', label), div('psn psn-r', label));
+        }
+        if (revId) {
+          const star = div('prev-star', '*');
+          star.style.color = revisionColor(r).mark;
+          el.append(star);
+          if ((order.get(revId) ?? -1) > (page.rev ? (order.get(page.rev) ?? -1) : -1)) page.rev = revId;
+        }
+        put(page, el, out);
+      };
+      /** „(MORE)“ at the bottom of a page / the cue „JMÉNO (CONT'D)“ on top of the next (#298). */
+      const mark = (p: number, text: string, cls: string) => {
+        const el = div(`el ${cls}`, text);
+        el.dataset.type = 'character';
+        put(pageAt(p), el, out);
+      };
+      let start = 0;
+      let p = pag.blockPage[i];
+      for (const s of pag.splits.get(i) ?? []) {
+        // As the editor shows it: trailing spaces hang, a blank line before the break stays on this page.
+        if (s.offset > start) piece(p, b.text.slice(start, s.offset));
+        if (s.more) mark(s.page - 1, MORE_TEXT, 'pmore');
+        if (s.contd) mark(s.page, s.contd, 'pcontd');
+        start = s.offset;
+        p = s.page;
+      }
+      piece(p, start ? b.text.slice(start) : b.text);
     });
 
     const printed = layout ? new Set(layout.pages) : null;
@@ -193,7 +226,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
   }
 
   if (!sides && opts.notes !== 'only' && opts.sources) {
-    const pag = paginate(project.blocks, project.pageSize, pageGeometry(project));
+    const pag = paginate(project.blocks, project.pageSize, pageGeometry(project), pageRules(project));
     root.appendChild(sourcesPage(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0));
   }
   if (!sides && opts.notes !== 'hide') root.appendChild(notesSummary(project, ctx));

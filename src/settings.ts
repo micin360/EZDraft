@@ -63,6 +63,8 @@ const DEFS = {
   shotsMode: { key: 'aidraft.shots.mode', def: 'table', parse: oneOf<'table' | 'board'>('table', 'board'), write: (v: 'table' | 'board') => v } as Def<'table' | 'board'>,
   // „Zvýraznit postavy“ in the script (#278, D-147): a view preference of this device, never synchronised.
   charHighlight: { key: 'aidraft.script.charHighlight', def: 'off', parse: oneOf<'on' | 'off'>('on', 'off'), write: (v: 'on' | 'off') => v } as Def<'on' | 'off'>,
+  // The one-time message that the pages now break as the industry standard (#298): told once on this device.
+  paginationNotice: { key: 'aidraft.notice.pagination', def: 'new', parse: oneOf<'new' | 'seen'>('new', 'seen'), write: (v: 'new' | 'seen') => v } as Def<'new' | 'seen'>,
   // The command palette's recently used commands (#302): ids, newest first – this device only.
   recentCommands: { key: 'aidraft.commands.recent', def: [], parse: parseRecent, write: (v: string[]) => JSON.stringify(v) } as Def<string[]>,
   theme: { key: 'aidraft.theme', def: 'system', parse: oneOf<ThemePref>('system', 'light', 'dark'), write: (v: ThemePref) => v } as Def<ThemePref>,

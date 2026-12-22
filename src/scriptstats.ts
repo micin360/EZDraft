@@ -5,7 +5,7 @@
  */
 import type { Block, PageGeometry, PageSize } from './types';
 import { characterName, countWords, parseHeading, type SceneInfo } from './scenes';
-import { blockLines, linesPerPage, SPACE_BEFORE, type Pagination } from './paginate';
+import { blockLines, linesPerPage, SPACE_BEFORE, type PageRules, type Pagination } from './paginate';
 import { sceneEighths } from './schedule';
 import { stripInvisible } from './shorttext';
 import { toCsv } from './csv';
@@ -86,7 +86,7 @@ export function settingOf(prefix: string): Setting {
 const share = (a: number, b: number) => (b > 0 ? a / b : 0);
 
 /** `pag`: the pages (of a fitted layout, `g` – D-148) and the runtime (always of standard pages). */
-export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize, pag: Pick<Pagination, 'pageCount' | 'minutes'>, g?: PageGeometry): ScriptStats {
+export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize, pag: Pick<Pagination, 'pageCount' | 'minutes'>, g?: PageGeometry, rules?: PageRules): ScriptStats {
   const LPP = linesPerPage(size, g);
   const chars = new Map<string, { row: CharacterRow; lines: number; scenes: Set<number> }>();
   const sceneOf: number[] = [];
@@ -148,7 +148,7 @@ export function scriptStats(blocks: Block[], scenes: SceneInfo[], size: PageSize
   const times = new Map<string, TimeRow>();
   const sceneRows: SceneRow[] = [];
   for (const s of scenes) {
-    const eighths = sceneEighths(blocks, s, size, g);
+    const eighths = sceneEighths(blocks, s, size, g, rules);
     const h = parseHeading(stripInvisible(blocks[s.start].text));
     const setting = settingOf(h.prefix);
     settings[setting]++;

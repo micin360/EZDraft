@@ -57,7 +57,7 @@ const block = (rs: typeof paperRules, sel: string) => {
   eq('the standard margins and line spacing in the tokens', [root.get('--mt'), root.get('--mb'), root.get('--line')], ['1in', '1in', 'calc(1in / 6)']);
   eq('page size and background', [sc.get('width'), sc.get('min-height'), sc.get('background')], ['var(--page-w)', 'var(--page-h)', 'var(--paper)']);
   const el = block(paperRules, '.el');
-  eq('element default: no indent, 6in, one blank line before', [el.get('--indent'), el.get('--w'), el.get('margin')], ['0in', '6in', 'var(--line) 0 0 var(--indent)']);
+  eq('element default: no indent, 6in (the Modern preset 6.1in via --full-w, #298), one blank line before', [el.get('--indent'), el.get('--w'), el.get('margin')], ['0in', 'var(--full-w, 6in)', 'var(--line) 0 0 var(--indent)']);
 
   const inch = (v: string | undefined) => (v === undefined ? undefined : parseFloat(v));
   for (const t of Object.keys(GEOMETRY) as ElementType[]) {

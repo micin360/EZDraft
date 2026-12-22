@@ -188,7 +188,7 @@ function script(n: number): Block[] {
   eq('File › Stránky with the three commands', [/label: 'Stránky', submenu: pagesMenu\(\)/.test(main), /'Cílový počet stran…'/.test(main), /'Přizpůsobit rozvržení cíli'/.test(main), /'Obnovit standardní rozvržení'/.test(main)], [true, true, true, true]);
   eq('the status bar: the pages are a button with the target', /<button type="button" id="st-pages-btn"[^>]*>[\s\S]*?id="st-pages"[\s\S]*?id="st-target"[\s\S]*?<\/button>/.test(html), true);
   eq('a layout step is a step of the editor’s history; skipped steps said (D-140)', /function pageLayoutStep[\s\S]*?editor\.recordSide\([\s\S]*?\n}/.test(main) && /if \(r === 'skipped'\) showNotice\(UNDO_SKIPPED_MSG, 0\);/.test(main), true);
-  eq('paged with the project’s layout; the runtime standard', [/paginate\(blocks, state\.project\.pageSize, geo\)/.test(main), /state\.minutes = runtimeMinutes\(/.test(main), /formatRuntime\(state\.minutes\)/.test(main)], [true, true, true]);
+  eq('paged with the project’s layout; the runtime standard', [/paginate\(blocks, state\.project\.pageSize, geo(, rules)?\)/.test(main), /state\.minutes = runtimeMinutes\(/.test(main), /formatRuntime\(state\.minutes\)/.test(main)], [true, true, true]);
   eq('collaborators’ layout applied; a conflict opens the dialog', [/pr\.pageLayout = p\.pageLayout;/.test(main), /pl\.item === 'pageLayout'\) pageTarget\.open\(\)/.test(main)], [true, true]);
   eq('Nastavení: the project option „Zachovat standard“', [/name="pageLayout"/.test(settings), /'Zachovat standard'/.test(settings)], [true, true]);
 }

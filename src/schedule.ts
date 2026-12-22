@@ -3,7 +3,7 @@
  * scene length in 1/8 pages, strip colours, the scene bank, moving strips, day summaries.
  */
 import { BannerKind, Block, PageGeometry, PageSize, ProjectBible, ShootingDay, ShootingSchedule, StripItem, uid } from './types';
-import { blockLines, linesPerPage, SPACE_BEFORE } from './paginate';
+import { blockLines, linesPerPage, SPACE_BEFORE, type PageRules } from './paginate';
 import { parseHeading, SceneInfo } from './scenes';
 import { findByName, titleCase } from './bible';
 
@@ -23,9 +23,10 @@ export const BANNER_LABELS: Record<BannerKind, string> = {
  * Scene length in 1/8 pages (industry standard, minimum 1/8). `g`: the pages of a fitted layout (#281,
  * D-148) – the schedule's eighths; none = standard pages (runtime, the Beat Board's minutes).
  */
-export function sceneEighths(blocks: Block[], scene: Pick<SceneInfo, 'start' | 'end'>, size: PageSize, g?: PageGeometry): number {
+export function sceneEighths(blocks: Block[], scene: Pick<SceneInfo, 'start' | 'end'>, size: PageSize, g?: PageGeometry, rules?: PageRules): number {
   let lines = 0;
-  for (let i = scene.start; i < scene.end; i++) lines += (i === scene.start ? 0 : SPACE_BEFORE[blocks[i].type]) + blockLines(blocks[i]);
+  // `rules`: the project's width preset (#298) – Modern lines of action are counted at 61 characters.
+  for (let i = scene.start; i < scene.end; i++) lines += (i === scene.start ? 0 : SPACE_BEFORE[blocks[i].type]) + blockLines(blocks[i], rules);
   return Math.max(1, Math.round((lines * 8) / linesPerPage(size, g)));
 }
 
@@ -212,7 +213,7 @@ function bibleName(bible: ProjectBible, kind: 'character' | 'location', name: st
 }
 
 /** Length, location and cast of a scene (script cues + characters assigned in the Scene Breakdown). */
-export function sceneFacts(scene: SceneInfo, blocks: Block[], size: PageSize, bible: ProjectBible, override?: number, g?: PageGeometry): SceneFacts {
+export function sceneFacts(scene: SceneInfo, blocks: Block[], size: PageSize, bible: ProjectBible, override?: number, g?: PageGeometry, rules?: PageRules): SceneFacts {
   const cast: string[] = [];
   const add = (n: string) => {
     if (n && !cast.includes(n)) cast.push(n);
@@ -225,8 +226,8 @@ export function sceneFacts(scene: SceneInfo, blocks: Block[], size: PageSize, bi
     if (e?.kind === 'character') add(e.name);
     if (e?.kind === 'location' && !location) location = e.name;
   }
-  const eighths = override ?? sceneEighths(blocks, scene, size, g);
-  return { eighths, ...(g && override === undefined ? { std: sceneEighths(blocks, scene, size) } : {}), location, cast };
+  const eighths = override ?? sceneEighths(blocks, scene, size, g, rules);
+  return { eighths, ...(g && override === undefined ? { std: sceneEighths(blocks, scene, size, undefined, rules) } : {}), location, cast };
 }
 
 export interface DaySummary {

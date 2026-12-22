@@ -584,6 +584,10 @@ export const TARGET_MAX = 999;
 export interface PageLayout extends PageGeometry {
   target?: number;
   std?: true;
+  /** Full-width lines of 61 characters – the „Modern“ preset (#298); absent = Standard, 60. */
+  width?: 61;
+  /** Paragraphs may break between any two lines (#298); absent = only at the end of a sentence. */
+  breakAnywhere?: true;
 }
 
 const snap = (v: unknown, [lo, hi]: readonly [number, number], step: number, dflt: number): number => {
@@ -603,7 +607,9 @@ export function cleanPageLayout(raw: unknown): PageLayout | undefined {
   const t = raw.target;
   if (typeof t === 'number' && Number.isInteger(t) && t >= 1 && t <= TARGET_MAX) out.target = t;
   if (raw.std === true) out.std = true;
-  return out.target === undefined && !out.std && isStandardGeometry(out) ? undefined : out;
+  if (raw.width === 61) out.width = 61;
+  if (raw.breakAnywhere === true) out.breakAnywhere = true;
+  return out.target === undefined && !out.std && !out.width && !out.breakAnywhere && isStandardGeometry(out) ? undefined : out;
 }
 
 export const isStandardGeometry = (g: PageGeometry): boolean =>

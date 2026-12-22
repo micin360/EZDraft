@@ -5,7 +5,8 @@ import { initTheme } from './theme';
 import { getSetting, onSetting, setSetting, type SettingKey } from './settings';
 import { applyColorStep, colorMap, type ColorStep } from './scriptcolors';
 import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
-import { applyLayoutStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, type LayoutStep } from './pagelayout';
+import { applyLayoutStep, breakStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
+import { BREAKS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { attachPinch } from './contentzoom';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
@@ -17,7 +18,7 @@ import { ConflictPanel } from './conflictview';
 import type { MergeConflict } from './types';
 import { ScriptEditor, type StepSide } from './editor';
 import { UNDO_SKIPPED_MSG } from './undorebase';
-import { formatRuntime, paginate, Pagination, runtimeMinutes } from './paginate';
+import { formatRuntime, pageRules, paginate, Pagination, runtimeMinutes } from './paginate';
 import { countWords, deleteScene, getScenes, moveScene, SceneInfo } from './scenes';
 import { cleanShortText, iso, stripInvisible } from './shorttext';
 import { Sidebar } from './sidebar';
@@ -691,6 +692,15 @@ registerProjectSettings({
     const s = keepStandardStep(state.project, keep);
     if (s) pageLayoutStep(s);
   },
+  pageRules: () => pageRules(state.project),
+  setPageWidth: (w) => {
+    const s = widthStep(state.project, w);
+    if (s) pageLayoutStep(s);
+  },
+  setBreakAnywhere: (any) => {
+    const s = breakStep(state.project, any);
+    if (s) pageLayoutStep(s);
+  },
   readOnly: isReadOnly,
 });
 
@@ -741,7 +751,25 @@ function pagesMenu(): MenuItem[] {
     { label: 'Cílový počet stran…', action: () => pageTarget.open() },
     { label: 'Přizpůsobit rozvržení cíli', disabled: target === undefined || keepsStandard(p) || isReadOnly(), action: () => pageTarget.fit() },
     { label: 'Obnovit standardní rozvržení', disabled: !hasFitted(p) || isReadOnly(), action: () => pageTarget.reset() },
+    { label: 'Šířka řádku', submenu: pageRulesMenu().width },
+    { label: 'Dělení přes stranu', submenu: pageRulesMenu().breaks },
   ];
+}
+
+/**
+ * The rules of the pages (#298): the width preset and the sentence rule – the one in use ticked, each change
+ * one step of Zpět / Znovu (also in Nastavení › Stránky).
+ */
+function pageRulesMenu(): { width: MenuItem[]; breaks: MenuItem[] } {
+  const p = state.project;
+  const r = pageRules(p);
+  const ro = isReadOnly();
+  const run = (s: LayoutStep | null) => s && pageLayoutStep(s);
+  return {
+    // The one in use: ticked and disabled (the palette then offers only the switch to the other – a hint would read as a shortcut).
+    width: WIDTHS.map(([w, label]) => ({ label: r.width === w ? `${label} ✓` : label, disabled: ro || r.width === w, action: () => run(widthStep(p, w)) })),
+    breaks: BREAKS.map(([any, label]) => ({ label: r.anywhere === any ? `${label} ✓` : label, disabled: ro || r.anywhere === any, action: () => run(breakStep(p, any)) })),
+  };
 }
 
 /** Shows the shots of a scene in the Záběry workspace (from the Rozpis scény). */
@@ -2106,10 +2134,13 @@ function refresh() {
   state.localEdit = false;
   // The pages of the project's layout (a fitted one – D-148 – or the standard); the runtime always of standard pages.
   const geo = pageGeometry(state.project);
-  const pag = paginate(blocks, state.project.pageSize, geo);
+  // The width preset and the sentence rule (#298) too.
+  const rules = pageRules(state.project);
+  const pag = paginate(blocks, state.project.pageSize, geo, rules);
   state.pagination = pag;
-  state.minutes = runtimeMinutes(blocks, state.project.pageSize, pag, geo);
+  state.minutes = runtimeMinutes(blocks, state.project.pageSize, pag, geo, rules);
   setGeometryVars($('#paper-wrap'), geo);
+  setRulesVars($('#paper-wrap'), rules);
   editor.applyPagination(pag);
   // One list of lines (D-132): the old list of plot lines is derived (the views read it), and the scenes'
   // line keys follow the lines' aliases.
@@ -2349,6 +2380,8 @@ function loadProject(p: Project) {
     // Scenes whose line an older app dropped when it saved (its „Uložit kopii“ of a one-list project, #195):
     // told, never fixed – the user gives them a line. Counted from the version loaded (before any save).
     if (stray && state.project === p && !writer.showingSample && !store.newer) showNotice(strayLineText(stray), 0, 0, undefined, undefined, true);
+    // The pages now break as the industry standard (#298): told once on this device, with a project it shows in.
+    if (state.project === p && !writer.showingSample && paginationNoticeDue(state.pagination)) showNotice(PAGINATION_NOTICE, 0, 0, undefined, undefined, true);
   }, 0);
   conflictMarks.active = null;
   // A deletion still within its 6 s belongs to the previous project: dropped (stays resolved there).
@@ -2483,7 +2516,7 @@ type Snapshot = { content: string; stats: { pages: number; scenes: number; words
 
 /** The project as it is now (taken at once – the open project changes right after a merge). */
 function snapshotOf(p: Project): Snapshot {
-  const pages = paginate(p.blocks, p.pageSize, pageGeometry(p)).pageCount;
+  const pages = paginate(p.blocks, p.pageSize, pageGeometry(p), pageRules(p)).pageCount;
   // A sequence: the version too is read-only for older apps (D-142).
   const rev = copyRev(p);
   return { content: JSON.stringify(rev === p.rev ? p : { ...p, rev }), stats: { pages, scenes: getScenes(p.blocks).length, words: p.blocks.reduce((n, b) => n + countWords(b.text), 0) } };
@@ -3132,7 +3165,7 @@ function renderSides() {
   }
   // Paged like the PDF: without conflict markers (D-063).
   const p = withoutMarkers(currentProject());
-  const pages = sidesLayout(p.blocks, paginate(p.blocks, p.pageSize, pageGeometry(p)), new Set(chosen)).pages;
+  const pages = sidesLayout(p.blocks, paginate(p.blocks, p.pageSize, pageGeometry(p), pageRules(p)), new Set(chosen)).pages;
   summary.textContent = `Scén: ${chosen.length} · stran: ${pages.length} (str. ${pageRanges(pages)})`;
   go.disabled = false;
 }
@@ -3590,7 +3623,7 @@ const statsDialog = new StatsDialog($<HTMLDialogElement>('#dlg-stats'), {
   data: () => {
     refresh();
     const p = state.project;
-    return { stats: scriptStats(p.blocks, state.scenes, p.pageSize, { pageCount: state.pagination!.pageCount, minutes: state.minutes }, pageGeometry(p)), title: p.meta.title || projectName() };
+    return { stats: scriptStats(p.blocks, state.scenes, p.pageSize, { pageCount: state.pagination!.pageCount, minutes: state.minutes }, pageGeometry(p), pageRules(p)), title: p.meta.title || projectName() };
   },
   save: async (name, text) => {
     try {

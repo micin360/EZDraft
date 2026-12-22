@@ -187,7 +187,11 @@ export function sidesLayout(blocks: Block[], pag: Pagination, sceneIds: Readonly
     const first = pag.blockPage[i];
     // Last page of this block: the next block's page, one less when the next one opens a fresh page;
     // the script's last block: its own page (the PDF has no page after it).
-    const last = i + 1 < blocks.length ? pag.blockPage[i + 1] - (pag.breaks.has(i + 1) ? 1 : 0) : first;
+    // A block broken across pages (#298) ends on the page of its last piece; a speech going on in the next
+    // block on a new page („(MORE)“, offset 0) ends this block on the page before.
+    const next = i + 1 < blocks.length ? pag.blockPage[i + 1] - (pag.breaks.has(i + 1) || pag.splits.get(i + 1)?.[0]?.offset === 0 ? 1 : 0) : first;
+    const pieces = pag.splits.get(i);
+    const last = Math.max(next, pieces?.length ? pieces[pieces.length - 1].page : first);
     for (let p = first; p <= Math.max(first, last); p++) pages.add(p);
   }
   return { pages: [...pages].sort((a, b) => a - b), out };
