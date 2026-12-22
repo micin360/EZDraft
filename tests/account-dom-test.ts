@@ -89,7 +89,7 @@ await submit();
 eq('sign in: wrong password – one text for both, dialog stays', [error(), log.at(-1), dlg.open], ['Nesprávný e-mail nebo heslo.', 'signin jana@x.cz spatne', true]);
 type('password', 'spravne-heslo');
 await submit();
-eq('sign in: the account is taken, dialog closed', [signed?.email, dlg.open], ['jana@x.cz', false]);
+eq('sign in: the account is taken, dialog closed', [(signed as CloudUser | null)?.email, dlg.open], ['jana@x.cz', false]);
 {
   signInDialog(host, calls);
   const show = q<HTMLInputElement>('.acc-show input');
@@ -124,7 +124,7 @@ await clickText('Poslat znovu');
 eq('send again', [log.at(-1), error()], ['resend', 'Odesláno. Zkontrolujte i složku se spamem.']);
 log.push('verified-now');
 await clickText('Už jsem ověřil');
-eq('verified: the account read again and taken, dialog closed', [signed?.verified, dlg.open], [true, false]);
+eq('verified: the account read again and taken, dialog closed', [(signed as CloudUser | null)?.verified, dlg.open], [true, false]);
 verifyDialog(host, calls, user(), false);
 eq('verification e-mail not sent: said', dlg.textContent?.includes('se nepodařilo poslat'), true);
 host.close();

@@ -141,3 +141,111 @@
   display: none !important;
 }
 
+
+/* Account dialogs (D-183): sign in / create an account / reset, the password meter. */
+.acc-form {
+  display: grid;
+  gap: 10px;
+}
+.acc-field {
+  display: grid;
+  gap: 4px;
+  font-size: var(--fs-md);
+}
+.acc-field input {
+  width: 100%;
+}
+.acc-google {
+  width: 100%;
+}
+.acc-or {
+  text-align: center;
+}
+.acc-error {
+  margin: 0;
+  color: var(--danger);
+}
+.acc-error:empty {
+  display: none;
+}
+.acc-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.btn-link {
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.btn-link:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.pw-meter {
+  display: grid;
+  gap: 4px;
+}
+.pw-bar {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+.pw-bar span {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+}
+.pw-meter.s0 .pw-bar span:nth-child(-n + 1),
+.pw-meter.s1 .pw-bar span:nth-child(-n + 1) {
+  background: var(--danger);
+}
+.pw-meter.s2 .pw-bar span:nth-child(-n + 2) {
+  background: var(--warning);
+}
+.pw-meter.s3 .pw-bar span:nth-child(-n + 3),
+.pw-meter.s4 .pw-bar span {
+  background: var(--success);
+}
+
+/* People of a shared project (D-183). */
+.people {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.people h3 {
+  margin: 0;
+  font-size: var(--fs-md);
+}
+.people-add,
+.people-from,
+.people-row,
+.people-undo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.people-input {
+  flex: 1;
+  min-width: 0;
+}
+.people-list {
+  display: grid;
+  gap: 4px;
+  max-height: 40vh;
+  overflow: auto;
+}
+.people-email {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

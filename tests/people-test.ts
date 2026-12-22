@@ -5,6 +5,8 @@ import { addError, canManage, isEmail, MAX_PEOPLE, memberRole, mergePeople, norm
 import { authErrorText } from '../src/cloud/autherrors';
 import { lengthError, MIN_PASSWORD, SCORE_LABEL, strengthOf } from '../src/cloud/password';
 import { emulatorOn } from '../src/cloud/emulator';
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -107,6 +109,27 @@ eq('emulatorOn', [
   emulatorOn({ DEV: true, VITE_FIREBASE_EMULATOR: 'true' }),
   emulatorOn(undefined),
 ], [true, false, false, false, false]);
+
+{
+  // The production build as Vite makes it (DEV false), even with the switch left on by mistake: the
+  // emulator addresses and the demo project are gone from the code (esbuild from the repo, not bundled).
+  const req = createRequire(join(process.cwd(), 'package.json'));
+  const esbuild = req('esbuild') as typeof import('esbuild');
+  const env = { DEV: false, PROD: true, MODE: 'production', VITE_FIREBASE_EMULATOR: '1', VITE_FIREBASE_API_KEY: 'k', VITE_FIREBASE_PROJECT_ID: 'p' };
+  const r = await esbuild.build({
+    stdin: { contents: "export { cloudConfig } from './config'; export { firebase } from './firebase';", resolveDir: join(process.cwd(), 'src', 'cloud'), loader: 'ts' },
+    bundle: true,
+    write: false,
+    minify: true,
+    format: 'esm',
+    packages: 'external',
+    define: { 'import.meta.env.DEV': 'false', 'import.meta.env': JSON.stringify(env) },
+    logLevel: 'silent',
+  });
+  const code = r.outputFiles[0].text;
+  eq('production build: no emulator in the code', ['9099', '8080', '127.0.0.1', 'demo-aidraft', 'connectAuthEmulator', 'connectFirestoreEmulator'].filter((x) => code.includes(x)), []);
+  eq('production build: the rest of the start-up is there (the check looked at real code)', ['initializeApp', 'getAuth', 'initializeFirestore'].every((x) => code.includes(x)), true);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
