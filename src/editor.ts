@@ -965,6 +965,35 @@ export class ScriptEditor {
     return { blockId: a.el.dataset.id, start, end, quote: text.slice(start, end) };
   }
 
+  /**
+   * The selected text by elements (#345: „Označit jako revidované“): every element the selection touches with
+   * its selected part; a bare caret = its whole element. None = no caret in the script.
+   */
+  selectionSpans(): { blockId: string; start: number; end: number }[] {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !this.root.contains(sel.anchorNode)) return [];
+    const r = sel.getRangeAt(0);
+    const a = this.pointFor(r.startContainer, r.startOffset);
+    const b = this.pointFor(r.endContainer, r.endOffset);
+    if (!a || !b) return [];
+    const els = this.els();
+    const i = els.indexOf(a.el);
+    const j = els.indexOf(b.el);
+    if (i < 0 || j < i) return [];
+    const out: { blockId: string; start: number; end: number }[] = [];
+    for (let k = i; k <= j; k++) {
+      const el = els[k];
+      if (!el.dataset.id) el.dataset.id = uid();
+      const len = textOf(el).length;
+      out.push({ blockId: el.dataset.id, start: k === i ? a.offset : 0, end: k === j ? b.offset : len });
+    }
+    if (out.length === 1 && out[0].start === out[0].end) {
+      out[0].start = 0;
+      out[0].end = textOf(els[i]).length;
+    }
+    return out.filter((s) => s.end > s.start || out.length === 1);
+  }
+
   /** Raw caret / selection (for collaborators' cursors); a multi-element selection is clamped to its first element. */
   selectionInfo(): { blockId: string; start: number; end: number } | null {
     const sel = window.getSelection();
@@ -1026,7 +1055,9 @@ export class ScriptEditor {
     els.forEach((el, i) => {
       const br = p.breaks.get(i);
       if (br) {
-        if (el.dataset.break !== String(br.page)) el.dataset.break = String(br.page);
+        // A locked page's label (#345): „12A“.
+        const no = br.label ?? String(br.page);
+        if (el.dataset.break !== no) el.dataset.break = no;
         el.style.setProperty('--pad', `calc(var(--line) * ${br.pad})`);
       } else if (el.dataset.break) {
         delete el.dataset.break;
@@ -1098,7 +1129,7 @@ export class ScriptEditor {
     if (!have.length && !list?.length) return;
     // While an input method composes text, the DOM of its element is left alone (the next refresh draws it).
     if (this.composing && el.contains(window.getSelection()?.anchorNode ?? null)) return;
-    const want = (list ?? []).map((s) => ({ s, key: `${s.offset}|${s.page}|${s.pad}|${s.more ? 1 : 0}|${s.contd ?? ''}|${s.twin ? 1 : 0}|${el.dataset.dual ?? ''}` }));
+    const want = (list ?? []).map((s) => ({ s, key: `${s.offset}|${s.label ?? s.page}|${s.pad}|${s.more ? 1 : 0}|${s.contd ?? ''}|${s.twin ? 1 : 0}|${el.dataset.dual ?? ''}` }));
     const offsetOf = (m: HTMLElement) => {
       const r = document.createRange();
       r.setStart(el, 0);
@@ -1165,7 +1196,7 @@ export class ScriptEditor {
       m.classList.add('more');
       part('pg-more', MORE_TEXT);
     }
-    part('pg-no', `${s.page}.`);
+    part('pg-no', `${s.label ?? s.page}.`);
     if (s.contd) {
       m.classList.add('contd');
       // A long cue takes more lines – as the pagination counts them.

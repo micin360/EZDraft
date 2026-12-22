@@ -20,8 +20,10 @@
  * – the pages stay the same – and what doesn't fit there in full on a page after the script.
  * Title page, intro pages, header and footer templates (#344, D-168): titlepage.ts.
  */
-import { pageGeometry, PageSize, Project, revisionColor } from './types';
-import { inPageRange, type PageRange } from './exportopts';
+import { pageGeometry, PageSize, Project, TitleMeta } from './types';
+import { revisionColorOf, revisionHeader, revisionLook } from './revpalette';
+import { inLabelRange, lastPageNumber, pageLabel, pagesOf } from './pagelock';
+import { type PageRange } from './exportopts';
 import { MORE_TEXT, pageRules, paginate, type DualPlace, type Pagination } from './paginate';
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
@@ -249,10 +251,13 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
 
     const geo = pageGeometry(project);
     const rules = pageRules(project);
-    const pag = paginate(project.blocks, size, geo, rules);
+    // Locked pages (#345): their labels („12A“) as in the editor.
+    const pag = pagesOf(project, project.blocks, geo, rules, size);
     // Header and footer templates (#344): the placeholders' values; no template = the page number as before.
+    // With locked pages {{pg}} is the page's label and {{pages}} the last page number; {{rev}} the revision's name
+    // in the project's colour order (#345, D-169).
     const curRev = rs.list.find((x) => x.id === current);
-    const hfValues = (pg: number) => ({ pg, pages: pag.pageCount, title: project.meta.title, rev: curRev?.name ?? '', draft: project.meta.draftDate, date: formatDay(new Date().toISOString()) });
+    const hfValues = (pg: number) => ({ pg, label: pageLabel(pag, pg), pages: lastPageNumber(pag), title: project.meta.title, rev: curRev ? revisionLook(rs, curRev).name : '', draft: project.meta.draftDate, date: formatDay(new Date().toISOString()) });
     const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null; duals?: Map<number, HTMLElement[]> }[] = [];
     // Dual dialogues (#350, D-170): the pair each element is in.
     const pairOf: (DualPlace | undefined)[] = [];
@@ -272,7 +277,8 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
           // Only a header with text moves the revision line under it.
           if (hf.header.left || hf.header.center || hf.header.right) page.classList.add('has-hf');
           page.append(...headerFooterEls(hf));
-        } else if (n > 1 || sides) page.appendChild(div('pnum', `${n}.`));
+          // A first page labelled otherwise than 1 (A1 – new text before the locked first page, #345) says it too.
+        } else if (n > 1 || sides || pageLabel(pag, n) !== '1') page.appendChild(div('pnum', `${pageLabel(pag, n)}.`));
         if (sides) page.appendChild(div('sides-head', sides.label));
         const body = div('print-body');
         page.appendChild(body);
@@ -322,7 +328,6 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
       const hl = !opts.colors || out ? undefined : ctx.colors?.get(b.id);
       // Sides: a crossed-out scene's revision neither marks its lines nor colours the page.
       const revId = opts.revisions === 'off' || out ? null : blockRevision(rs.marks[b.id], order);
-      const r = revId ? rs.list.find((x) => x.id === revId) : undefined;
       /** One piece of the block on one page (a block broken across pages has several – #298). */
       const piece = (p: number, text: string) => {
         const page = pageAt(p);
@@ -340,7 +345,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
         }
         if (revId) {
           const star = div('prev-star', '*');
-          star.style.color = revisionColor(r).mark;
+          star.style.color = revisionColorOf(rs, revId).mark;
           el.append(star);
           if ((order.get(revId) ?? -1) > (page.rev ? (order.get(page.rev) ?? -1) : -1)) page.rev = revId;
         }
@@ -367,19 +372,19 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
 
     const printed = layout ? new Set(layout.pages) : null;
     const shown = (page: (typeof pages)[number], i: number) =>
-      !(printed && !printed.has(i + 1)) && !(!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current))) && (!!sides || inPageRange(opts.range ?? null, i + 1));
+      !(printed && !printed.has(i + 1)) && !(!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current))) && (!!sides || inLabelRange(opts.range ?? null, pag, i + 1));
     // A page with no text printed (a script of notes only): its notes go to the appendix; a page left out on
     // purpose (only the revised pages) leaves its notes out too.
     if (margin.length) appendix = marginNotes(project, pag, pages, margin, opts, ctx, (p) => (!pages[p - 1] ? 'appendix' : shown(pages[p - 1], p - 1) ? 'margin' : 'skip'));
     pages.forEach((page, i) => {
       if (!shown(page, i)) return;
       if (page.rev) {
-        const r = rs.list.find((x) => x.id === page.rev);
-        const c = revisionColor(r);
+        // The page's latest revision in its header, in its colour (#345, D-169).
+        const head = revisionHeader(rs, page.rev, formatDay);
         page.el.classList.add('revised');
-        page.el.style.setProperty('--rev-paper', c.paper);
-        page.el.style.setProperty('--rev-mark', c.mark);
-        page.el.append(div('prev-head', `${r?.name ?? ''} revize · ${formatDay(r?.date ?? '')}`));
+        page.el.style.setProperty('--rev-paper', head.paper);
+        page.el.style.setProperty('--rev-mark', head.mark);
+        page.el.append(div('prev-head', head.text));
       }
       root.appendChild(page.el);
     });

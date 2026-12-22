@@ -202,12 +202,13 @@ export function sidesLayout(blocks: Block[], pag: Pagination, sceneIds: Readonly
 }
 
 /** „3–4, 7, 9–11“. */
-export function pageRanges(pages: number[]): string {
+export function pageRanges(pages: number[], label: (page: number) => string = String): string {
   const parts: string[] = [];
   for (let i = 0; i < pages.length; i++) {
     let j = i;
     while (j + 1 < pages.length && pages[j + 1] === pages[j] + 1) j++;
-    parts.push(j > i ? `${pages[i]}–${pages[j]}` : String(pages[i]));
+    // `label`: a locked page's label („12A“, #345).
+    parts.push(j > i ? `${label(pages[i])}–${label(pages[j])}` : label(pages[i]));
     i = j;
   }
   return parts.join(', ');
