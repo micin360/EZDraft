@@ -164,6 +164,35 @@ const titles = (ns: readonly ResearchNote[]) => ns.map((n) => n.title);
   eq('validation keeps former titles (unique, at most 10), drops junk', [cleanResearchNote(note('z', { aka: ['A', 'a', ' ', 'B'] }))?.aka, cleanResearchNote({ ...note('y'), aka: 'A' } as never)?.aka, cleanResearchNote(note('x', { aka: Array.from({ length: 15 }, (_, i) => `n${i}`) }))?.aka?.length], [['A', 'B'], undefined, RNOTE_AKA_MAX]);
 }
 
+// ---- two clients of a shared project: one former title on two notes, the list reordered meanwhile –
+// once the document is settled both resolve `[[Stará]]` to the same note (the shared order decides)
+{
+  const p = project();
+  const d = addNote(p, { title: 'D' });
+  const e = addNote(p, { title: 'E' });
+  const a = new SyncEngine('inline');
+  a.seed(p);
+  const b = new SyncEngine('inline');
+  Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+  const pa = a.read(project());
+  const pb = b.read(project());
+  // A: D renamed (keeps „Stará“); B at the same time: E renamed (keeps „Stará“) and moved before D.
+  updateNote(pa, d.id, { title: 'D2' });
+  rememberName(pa, d.id, 'Stará');
+  updateNote(pb, e.id, { title: 'E2' });
+  rememberName(pb, e.id, 'Stará');
+  const nb = researchOf(pb).notes;
+  nb.unshift(nb.splice(1, 1)[0]);
+  a.pushData(pa);
+  b.pushData(pb);
+  Y.applyUpdate(a.doc, Y.encodeStateAsUpdate(b.doc));
+  Y.applyUpdate(b.doc, Y.encodeStateAsUpdate(a.doc));
+  const ra = a.read(pa);
+  const rb = b.read(pb);
+  eq('two clients: the same order and the same target of [[Stará]]', [researchOf(ra).notes.map((n) => n.id), linkResolver(ra)('Stará')], [researchOf(rb).notes.map((n) => n.id), linkResolver(rb)('Stará')]);
+  eq('…both former titles kept', [researchOf(ra).notes.find((n) => n.id === d.id)!.aka, researchOf(ra).notes.find((n) => n.id === e.id)!.aka], [['Stará'], ['Stará']]);
+}
+
 // ---- README in a shared project: the newest mark counts, another note is never rewritten
 {
   const p = project();
