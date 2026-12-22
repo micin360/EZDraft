@@ -23,7 +23,7 @@ import { valueConflictId } from '../conflicts';
 import { textDiff } from '../revisions';
 import { lockToSend } from '../pagelock';
 import { flatMarks, groupMarks, sameSpans, shift as shiftMarks, sliceSpans, Span } from '../textmarks';
-import { insertRuns, newText, pushFormat, readSpans } from './textfmt';
+import { insertRuns, newText, pushFormat, readSpans, unionFormat } from './textfmt';
 import { APP_LEVEL, withWriteLevel, writeLevelOf } from '../caps';
 import {
   DEFAULT_IMAGE_MODE,
@@ -869,13 +869,15 @@ export class SyncEngine {
    * written into – #355 Z4, or an alternate taken in twice) is never lost: its text goes into the conflict
    * list as the other version of the kept paragraph (kind 'value', blocks/<id>/text – the same record on every
    * device, valueConflictId); a copy too long for a record, or with another picture (an image paragraph),
-   * stays in the script under a new id instead.
+   * stays in the script under a new id instead. A copy with the same text but other formatting or footnotes
+   * (#457) goes, its formatting and footnotes onto the kept one (unionFormat) – nothing lost, never twice.
    */
   private dedupe() {
     const arr = this.blocks;
     const first = new Map<string, Y.Map<unknown>>();
     const dup: number[] = [];
     const renew: Y.Map<unknown>[] = [];
+    const unite: { yt: Y.Text; copy: Span[] }[] = [];
     const records = new Map<string, string>();
     arr.toArray().forEach((m, i) => {
       const id = blockId(m);
@@ -890,8 +892,12 @@ export class SyncEngine {
       // A different picture of an image paragraph (its address, size or width) is a difference too: a
       // conflict record holds only text, so that copy stays in the script under a new id (#441).
       if (mapImage(kept) !== mapImage(m as Y.Map<unknown>)) renew.push(m as Y.Map<unknown>);
-      else if (a === b) dup.push(i);
-      else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
+      else if (a === b) {
+        dup.push(i);
+        const kt = kept.get('text');
+        const cs = readSpans((m as Y.Map<unknown>).get('text'));
+        if (kt instanceof Y.Text && !sameSpans(readSpans(kt), cs)) unite.push({ yt: kt, copy: cs });
+      } else if (a.length > CONFLICT_LIMITS.value || b.length > CONFLICT_LIMITS.value) renew.push(m as Y.Map<unknown>);
       else {
         dup.push(i);
         const place = { col: 'blocks', item: id, field: 'text' };
@@ -901,6 +907,8 @@ export class SyncEngine {
     if (!dup.length && !renew.length) return;
     this.doc.transact(() => {
       for (const m of renew) m.set('id', uid());
+      // Read again for each copy: a third copy sees what the second one brought.
+      for (const u of unite) unionFormat(u.yt, readSpans(u.yt), u.copy);
       // Before the copies go: a record already there (found on another device) or deleted stays as it is.
       for (const [id, rec] of records) if (!this.map('conflicts').has(id) && !this.map('cgone').has(id)) this.map('conflicts').set(id, rec);
       for (const i of dup.reverse()) arr.delete(i, 1);

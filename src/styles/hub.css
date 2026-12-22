@@ -465,3 +465,19 @@ body.hub-open #app {
   }
 }
 
+
+/* Invitations (D-191): like a shared card, with the answer buttons under the text. */
+.hub-invite {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  padding: 14px;
+  border-left: 4px solid var(--accent);
+  overflow-wrap: anywhere;
+}
+.hub-invite .hub-backup-actions .btn {
+  min-height: 44px;
+}
+.hub-invite-msg {
+  margin: 0 0 8px;
+}

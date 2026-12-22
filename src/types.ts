@@ -1,5 +1,5 @@
 import { cleanShortText, stripInvisible } from './shorttext';
-import { cleanTextMarks, type TextMark } from './textmarks';
+import { cleanSpans, cleanTextMarks, type Span, type TextMark } from './textmarks';
 import { cleanMarks, cleanWork, type ProjectWork, type WorkMark } from './workdata';
 import { cleanBlockImage, cleanScriptImages, type BlockImage } from './scriptimages';
 
@@ -1291,7 +1291,12 @@ export interface Alt {
   at: number;
   o: number;
   src?: AltSource;
+  /** Its formatting and footnotes (#353, #359): spans over its text. */
+  fm?: Span[];
 }
+/** A paragraph with its formatting and footnotes (#353, #359) while it moves to an alternate or the stash and back. */
+export type MarkedBlock = Block & { fm?: Span[] };
+
 /** Limits (D-172): a longer list is cut when read, texts are cut; a paragraph gets no new alternate past ALTS_PER_BLOCK. */
 export const ALTS_MAX = 10_000;
 export const ALTS_PER_BLOCK = 50;
@@ -1319,6 +1324,8 @@ export function cleanAlt(v: unknown): Alt | null {
     const l = shortOpt(v.src.l, 200);
     if (l) out.src.l = l;
   }
+  const fm = cleanSpans(v.fm, out.text.length);
+  if (fm.length) out.fm = fm;
   return out;
 }
 
@@ -1401,6 +1408,8 @@ export interface StashItem {
   o: number;
   omit?: string;
   heading?: string;
+  /** The omitted heading's formatting and footnotes (#359): spans over `heading`. */
+  hfm?: Span[];
 }
 /** A paragraph of a stash item: as a script paragraph (its id kept from the script), `s` = its item, `o` = its place. */
 export interface StashPara {
@@ -1414,6 +1423,8 @@ export interface StashPara {
   dual?: 1;
   /** An image paragraph's picture (#359, D-177): kept while the paragraph is in the stash. */
   img?: BlockImage;
+  /** Its formatting and footnotes (#353, #359): spans over its text. */
+  fm?: Span[];
 }
 export interface ProjectStash {
   items: StashItem[];
@@ -1433,6 +1444,8 @@ export function cleanStashItem(v: unknown): StashItem | null {
   if (omit) {
     out.omit = omit;
     out.heading = str(v.heading);
+    const hfm = cleanSpans(v.hfm, out.heading.length);
+    if (hfm.length) out.hfm = hfm;
   }
   return out;
 }
@@ -1448,6 +1461,8 @@ export function cleanStashPara(v: unknown): StashPara | null {
   if (v.dual === 1 && out.type === 'character') out.dual = 1;
   const img = out.type === 'image' ? cleanBlockImage(v.img) : undefined;
   if (img) out.img = img;
+  const fm = cleanSpans(v.fm, out.text.length);
+  if (fm.length) out.fm = fm;
   return out;
 }
 

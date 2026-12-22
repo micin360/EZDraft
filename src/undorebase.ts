@@ -13,7 +13,7 @@
 import type { Block } from './types';
 import { textDiff } from './revisions';
 import { imageFromKey, imageKey } from './scriptimages';
-import { shift, sameSpans, tidy, type Span } from './textmarks';
+import { keepNotes, noteIds, shiftMany, sameSpans, tidy, type Span } from './textmarks';
 
 /** Said when Zpět / Znovu skips a step (the Beat Board's words, D-057). */
 export const UNDO_SKIPPED_MSG = 'Tuto změnu mezitím upravil kolega – zůstala beze změny.';
@@ -212,24 +212,47 @@ export function rebaseMarks(base: MarkedScript, mine: MarkedScript, theirs: Mark
   const T = texts(theirs);
   const of = (s: MarkedScript, id: string, text: string) => tidy((s.marks.get(id) ?? []) as Span[], text.length);
   const out = new Map<string, Span[]>();
+  // Footnotes the step added or changed (#359), by element: never lost to a collaborator's edit around them.
+  const stepNotes = new Map<string, { spans: Span[]; text: string }>();
   for (const r of result) {
     const id = r.id;
     const bt = B.get(id);
     const mt = M.get(id);
     const tt = T.get(id);
     let spans: Span[];
-    if (mt === undefined) spans = tt === undefined ? [] : shift(of(theirs, id, tt), tt, r.text);
-    else if (bt === undefined || tt === undefined) spans = shift(of(mine, id, mt), mt, r.text);
+    // Moved with the text – every changed place on its own (formatting between them stays on its words).
+    if (mt === undefined) spans = tt === undefined ? [] : shiftMany(of(theirs, id, tt), tt, r.text);
+    else if (bt === undefined || tt === undefined) spans = shiftMany(of(mine, id, mt), mt, r.text);
     else {
       const bm = of(base, id, bt);
       const mm = of(mine, id, mt);
       const tm = of(theirs, id, tt);
-      const mineChanged = !sameSpans(shift(bm, bt, mt), mm);
-      const theirsChanged = !sameSpans(shift(bm, bt, tt), tm);
+      const mineChanged = !sameSpans(shiftMany(bm, bt, mt), mm);
+      const theirsChanged = !sameSpans(shiftMany(bm, bt, tt), tm);
       if (mineChanged && theirsChanged && !(mt === tt && sameSpans(mm, tm))) return null;
-      spans = mineChanged ? shift(mm, mt, r.text) : shift(tm, tt, r.text);
+      spans = mineChanged ? shiftMany(mm, mt, r.text) : shiftMany(tm, tt, r.text);
+      if (mineChanged) {
+        const was = new Map(bm.filter((x) => x.k === 'footnote' && x.n).map((x) => [x.n!.id, x.n!.text]));
+        const added = mm.filter((x) => x.k === 'footnote' && x.n && was.get(x.n.id) !== x.n.text);
+        if (added.length) stepNotes.set(id, { spans: added, text: mt });
+      }
+    }
+    if (bt === undefined && mt !== undefined) {
+      const added = of(mine, id, mt).filter((x) => x.k === 'footnote');
+      if (added.length) stepNotes.set(id, { spans: added, text: mt });
     }
     if (spans.length) out.set(id, spans);
+  }
+  // Lost (the collaborator's edit took the words before it): on its character where they are, else on the last
+  // character of the element – the step's footnote stays.
+  if (stepNotes.size) {
+    const skip = noteIds(out.values());
+    for (const r of result) {
+      const s = stepNotes.get(r.id);
+      if (!s || !r.text.trim()) continue;
+      const spans = keepNotes(out.get(r.id) ?? [], s.spans, s.text, r.text, skip, { last: true });
+      if (spans.length) out.set(r.id, spans);
+    }
   }
   return out;
 }
