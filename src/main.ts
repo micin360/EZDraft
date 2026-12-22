@@ -5,16 +5,18 @@ import { initTheme } from './theme';
 import { getSetting, onSetting, setSetting, type SettingKey } from './settings';
 import { applyColorStep, colorMap, type ColorStep } from './scriptcolors';
 import { HIGHLIGHT_KEY, ScriptColorsView } from './scriptcolorsview';
-import { applyLayoutStep, breakStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
-import { BREAKS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
+import { applyLayoutStep, breakStep, dualSplitStep, hasFitted, keepsStandard, keepStandardStep, setGeometryVars, widthStep, type LayoutStep } from './pagelayout';
+import { BREAKS, DUAL_SPLITS, PAGINATION_NOTICE, paginationNoticeDue, setRulesVars, WIDTHS } from './pagerules';
 import { PageTargetView, statusTargetLabel, statusTargetText } from './pagetargetview';
 import { SprintView, sprintKey } from './sprintview';
 import { FocusView } from './focusview';
 import { pagesInEighths, SPRINT_KEY, type Measure } from './sprint';
 import { forgetVoicesAt, TableReadView, TABLE_READ_KEY } from './tablereadview';
 import { attachPinch } from './contentzoom';
+import { FindBar } from './findbar';
 import { applyTools, barVisible, historyOwner, keyContext, layoutOf, mayLeave, escPanel, panesFor, scrollEdges, printTarget, scenePanelSetting, scriptOnScreen, sidebarOnScreen, undoKey, workspaceForKey, workspaceSwitcher, WORKSPACES, zoomKeyStep, type Layout, type View } from './workspaces';
 import { elementBar, type ElementBar } from './elementbar';
+import { dualView, type DualView } from './dualview';
 import { Block, ElementType, ELEMENT_LABELS, ELEMENT_ORDER, laneOf, linesJoined, newProject, normalizeProject, cleanPageLayout, pageGeometry, PageSize, plotMirror, Project, sceneKey, shotsPartial, colorsPartial, researchPartial, CITE_STYLES, type CiteStyle, TitleMeta, uid } from './types';
 import { addLane, applySharedBoard, sceneInsertIndex, sceneLineMismatch } from './story';
 import { addConflicts, applySharedConflicts, bulkResolve, deleteConflicts, deviceOtherFits, markerRange, removeLeftoverMarker, resolveConflict, sharedCopyConflict, valueHash, withoutMarkers, type DeviceOther } from './conflicts';
@@ -92,7 +94,7 @@ import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
-import { afterRestore, openNewWindow, startPlan, takeLaunch, type StartPlan } from './windows';
+import { afterRestore, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, type StartPlan } from './windows';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
@@ -195,6 +197,23 @@ const editor = new ScriptEditor($('#script'), {
     cloud.caret();
     breakdown.refresh();
   },
+});
+
+// Najít a nahradit ve scénáři (#340, D-166): Ctrl/⌘+F, Ctrl+H (⌘+⌥+F), F3 where the script is on screen.
+const findBar = new FindBar({
+  editor,
+  mount: $('#editor-view'),
+  available: () => {
+    const c = keyContext(document, null);
+    return scriptOnScreen(layoutOf(state.view, state.split)) && !c.hubOpen && !c.modalOpen;
+  },
+  shown: () => scriptOnScreen(layoutOf(state.view, state.split)),
+  // Nahradit vše in passes (one place per element each): the revision marks see each place, not the stretch.
+  replaced: () => {
+    if (revisions.track(editor.getBlocks(), !state.noRevision)) setDirty(true);
+  },
+  canEdit: () => !isReadOnly(),
+  mac: /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent),
 });
 
 const sidebar = new Sidebar($('#sidebar'), {
@@ -719,6 +738,10 @@ registerProjectSettings({
     const s = breakStep(state.project, any);
     if (s) pageLayoutStep(s);
   },
+  setSplitDual: (split) => {
+    const s = dualSplitStep(state.project, split);
+    if (s) pageLayoutStep(s);
+  },
   readOnly: isReadOnly,
 });
 
@@ -834,6 +857,7 @@ function pagesMenu(): MenuItem[] {
     { label: 'Obnovit standardní rozvržení', disabled: !hasFitted(p) || isReadOnly(), action: () => pageTarget.reset() },
     { label: 'Šířka řádku', submenu: pageRulesMenu().width },
     { label: 'Dělení přes stranu', submenu: pageRulesMenu().breaks },
+    { label: 'Dvojitý dialog přes stranu', submenu: pageRulesMenu().duals },
   ];
 }
 
@@ -841,7 +865,7 @@ function pagesMenu(): MenuItem[] {
  * The rules of the pages (#298): the width preset and the sentence rule – the one in use ticked, each change
  * one step of Zpět / Znovu (also in Nastavení › Stránky).
  */
-function pageRulesMenu(): { width: MenuItem[]; breaks: MenuItem[] } {
+function pageRulesMenu(): { width: MenuItem[]; breaks: MenuItem[]; duals: MenuItem[] } {
   const p = state.project;
   const r = pageRules(p);
   const ro = isReadOnly();
@@ -850,6 +874,7 @@ function pageRulesMenu(): { width: MenuItem[]; breaks: MenuItem[] } {
     // The one in use: ticked and disabled (the palette then offers only the switch to the other – a hint would read as a shortcut).
     width: WIDTHS.map(([w, label]) => ({ label: r.width === w ? `${label} ✓` : label, disabled: ro || r.width === w, action: () => run(widthStep(p, w)) })),
     breaks: BREAKS.map(([any, label]) => ({ label: r.anywhere === any ? `${label} ✓` : label, disabled: ro || r.anywhere === any, action: () => run(breakStep(p, any)) })),
+    duals: DUAL_SPLITS.map(([split, label]) => ({ label: !!r.splitDual === split ? `${label} ✓` : label, disabled: ro || !!r.splitDual === split, action: () => run(dualSplitStep(p, split)) })),
   };
 }
 
@@ -1652,6 +1677,7 @@ function applyReadOnly() {
     researchView.refresh();
     breakdown.refresh(true);
     stripboard.refresh();
+    findBar.refresh(); // the replace row follows (#340)
   }
   renderLockBanner();
   updateTitle();
@@ -2287,6 +2313,7 @@ function refresh() {
   setGeometryVars($('#paper-wrap'), geo);
   setRulesVars($('#paper-wrap'), rules);
   editor.applyPagination(pag);
+  dualUi?.update();
   // One list of lines (D-132): the old list of plot lines is derived (the views read it), and the scenes'
   // line keys follow the lines' aliases.
   state.project.plotLines = plotMirror(state.project.beatBoard.lanes);
@@ -2316,6 +2343,7 @@ function refresh() {
   $('#st-scenes').textContent = String(state.scenes.length);
   $('#st-time').textContent = formatRuntime(state.minutes);
   scriptNotes.refresh();
+  findBar.refresh();
   scriptCheck.refresh();
   spell.refresh();
   beatBoard.setContext({ scenes: state.scenes, blocks, pageSize: state.project.pageSize });
@@ -2344,10 +2372,13 @@ function sceneAt(blockIndex: number): number {
 
 /** The element type buttons (#297): set up with the toolbar's wiring below. */
 let elButtons: ElementBar | null = null;
+/** „Dvojitý dialog“ (#350, D-170): its button after the element types. */
+let dualUi: DualView | null = null;
 
 function updateTypeIndicator(type: ElementType) {
   $('#st-type').textContent = ELEMENT_LABELS[type];
   elButtons?.setCurrent(type);
+  dualUi?.update();
 }
 
 /** Something changed: autosave to the project's location (+ live sharing). */
@@ -2391,6 +2422,8 @@ const backups = new WindowBackups({
   storage: storageOf('localStorage'),
   session: storageOf('sessionStorage') as SessionKV | null,
   locks: lockApiFrom(window),
+  // The desktop app marks the windows open now: the next start restores them (#369).
+  track: isTauri() && !mobileApp,
 });
 /** Every opening has a number: only the latest one may load or bind anything (F8). */
 const attempts: OpenAttempts = new OpenAttempts({ project: () => state.project, store });
@@ -3675,6 +3708,8 @@ function showView(v: View) {
   if (v !== 'editor' && !split && scriptCheck.isOpen) scriptCheck.open(false);
   editor.hidePopup();
   if (v !== 'editor' && !split && scriptNotes.isOpen) scriptNotes.open(false);
+  // The find bar's matches follow the script shown again (#340); hidden with it otherwise.
+  findBar.refresh();
   if (v === 'board') {
     refresh();
     board.render(state.scenes, state.project.plotLines);
@@ -4007,6 +4042,7 @@ elButtons = elementBar(
   },
   keepFocus,
 );
+dualUi = dualView($('#el-buttons'), editor, { keepFocus, readOnly: isReadOnly });
 
 const actions: Record<string, () => void> = {
   focusMode: () => focusView.toggle(),
@@ -4318,6 +4354,13 @@ window.addEventListener('keydown', (e) => {
     if (!keyContext(document, null).modalOpen) void scriptImport.pick();
     return;
   }
+  if (e.shiftKey && letter === 'd') {
+    // Ctrl/⌘+Shift+D – „Dvojitý dialog“ (#350, D-170) where the script is on screen; not under a dialog or a menu.
+    e.preventDefault();
+    const c = keyContext(document, null);
+    if (!c.hubOpen && !c.modalOpen && scriptOnScreen(layoutOf(state.view, state.split))) dualUi?.run();
+    return;
+  }
   if (e.shiftKey && letter === 'm') {
     // Ctrl/⌘+Shift+M – flag the selected text with a ScriptNote.
     e.preventDefault();
@@ -4372,6 +4415,7 @@ $('#script').addEventListener('contextmenu', (e) => {
   // „Kopírovat“ copies it and the note dialog returns the focus there. Not after an item on a touch
   // screen: a focused script would pop up the keyboard (the note dialog takes the focus itself).
   const range = sel.getRangeAt(0).cloneRange();
+  const dual = dualUi?.menuItem();
   // Opened by a finger / pen (long press) – the event's own pointer; older WebViews: the device.
   const pt = (e as Partial<PointerEvent>).pointerType;
   const touch = pt ? pt !== 'mouse' : (window.matchMedia?.('(pointer: coarse)').matches ?? false);
@@ -4381,6 +4425,7 @@ $('#script').addEventListener('contextmenu', (e) => {
     [
       { label: 'Přidat ScriptNote…', action: () => scriptNotes.addFromSelection(anchor) },
       { label: 'Vložit citaci…', hint: CITE_KEY, disabled: isReadOnly(), action: () => citeMarks.insert() },
+      ...(dual ? [dual] : []),
       { label: 'Kopírovat', action: () => document.execCommand('copy') },
     ],
     { restore: (reason) => (reason === 'escape' || !touch) && editor.restoreSelection(range) },
@@ -4431,7 +4476,12 @@ if (isTauri()) {
         return;
       }
       // One of more windows (D-161): only this window closes (the app with its last one).
-      if (state.dirty && !(await ask('Projekt není uložený. Opravdu chcete okno zavřít?'))) e.preventDefault();
+      if (state.dirty && !(await ask('Projekt není uložený. Opravdu chcete okno zavřít?'))) {
+        e.preventDefault();
+        return;
+      }
+      // Closed by the user while another window runs: not restored at the next start (#369).
+      await backups.closing().catch(() => undefined);
     }),
   );
 }
@@ -4493,6 +4543,12 @@ void (async () => {
       editor.focusStart();
       showRestoredNote();
     }
+  }
+  // The other windows the last run ended with (#369, the first window of a start): each in a new window.
+  // At most RESTORE_WINDOWS with this one and a window for the file it was started with (the rest wait in the Hub).
+  if (desktopWindows) {
+    const room = reopenRoom(!!next.open && next.newWindow);
+    void backups.lastRunOthers(room).then((ids) => reopenWindows(ids, undefined, room));
   }
   // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
   if (next.open) await openLaunched(next.open, next.newWindow);
