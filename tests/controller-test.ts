@@ -560,6 +560,10 @@ const canvasProject = () => {
     });
     Y.applyUpdate(o.s.engine.doc, Y.encodeStateAsUpdate(remote, sv), REMOTE_ORIGIN);
     await wait(400);
+    // The editor writes it back on the session's own timer: on a busy machine that may come later than
+    // 400 ms, so its write is awaited (up to 10 s) instead of assumed (#363). The viewer's check stays
+    // after the same 400 ms: a viewer that wrote would have written by then.
+    for (let k = 0; role === 'editor' && k < 100 && o.s.engine.doc.getMap('img').get(h) !== img; k++) await wait(100);
     eq(`controller ${role}: the image still shown`, local.bible.entities.find((e) => e.id === 'e1')?.images.map(imageAddress), [h]);
     eq(`controller ${role}: ${role === 'editor' ? 'written back without a local edit' : 'never written'}`, o.s.engine.doc.getMap('img').get(h) === img, role === 'editor');
     await ctrl.leave();
