@@ -39,6 +39,9 @@ function h<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', text?: strin
   return e;
 }
 
+/** The kind in the accusative: „Smazat postavu / lokaci / rekvizitu“ (#310). */
+const DELETE_OBJECT: Record<BibleKind, string> = { character: 'postavu', location: 'lokaci', prop: 'rekvizitu' };
+
 function btn(cls: string, text: string, label?: string): HTMLButtonElement {
   const b = h('button', cls, text);
   b.type = 'button';
@@ -622,7 +625,7 @@ export class BibleView {
     field(`Poznámky rešerše (${notes.length})`, rl);
 
     if (!ro) {
-      const del = btn('btn danger', `Smazat ${BIBLE_LABELS[e.kind].one.toLowerCase()}`);
+      const del = btn('btn danger', `Smazat ${DELETE_OBJECT[e.kind]}`);
       del.addEventListener('click', async () => {
         if (!(await ask(`Smazat „${iso(e.name)}“ z Bible? Odeberou se i její přiřazení ke scénám (text scénáře zůstane).`))) return;
         removeEntity(this.bible, e.id);

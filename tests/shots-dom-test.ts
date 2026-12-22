@@ -179,6 +179,89 @@ key(rows()[0], 'Enter', { ctrlKey: true });
 eq('read-only: Ctrl+Enter adds nothing', p.shots!.length, 1);
 ro = false;
 
+// ---- keys with the focus outside the workspace's fields (#304): the page (Alt+8, a click on a heading), the bar
+p = normalizeProject(newProject([
+  { id: 's1', type: 'scene', text: 'INT. KUCHYNĚ - DEN' },
+  { id: 's2', type: 'scene', text: 'EXT. LES - NOC' },
+]));
+view.load();
+(document.activeElement as HTMLElement | null)?.blur();
+key(document.body, 'Enter', { ctrlKey: true });
+eq('page focused: Ctrl+Enter adds a shot', p.shots?.length ?? 0, 1);
+(document.activeElement as HTMLElement | null)?.blur();
+const modeNow = view.mode;
+key(document.body, 'B', { ctrlKey: true, shiftKey: true, code: 'KeyB' });
+eq('page focused: Ctrl+Shift+B switches the view', view.mode !== modeNow, true);
+key(bar.querySelector('button')!, 'B', { ctrlKey: true, shiftKey: true, code: 'KeyB' });
+eq('a bar button focused: Ctrl+Shift+B switches back', view.mode, modeNow);
+(document.activeElement as HTMLElement | null)?.blur();
+key(document.body, 'PageDown', { altKey: true });
+eq('page focused: Alt+PageDown the next scene', root.querySelector('.shots-scene[aria-current="true"]')!.getAttribute('data-scene'), 's2');
+key(document.body, 'PageUp', { altKey: true });
+eq('page focused: Alt+PageUp the previous scene', root.querySelector('.shots-scene[aria-current="true"]')!.getAttribute('data-scene'), 's1');
+const other = document.createElement('input');
+document.body.append(other);
+other.focus();
+key(other, 'Enter', { ctrlKey: true });
+eq('another field: Ctrl+Enter is not ours', [p.shots!.length, document.activeElement === other], [1, true]);
+other.remove();
+const dlg = document.createElement('dialog');
+dlg.setAttribute('open', '');
+document.body.append(dlg);
+key(document.body, 'Enter', { ctrlKey: true });
+eq('under a dialog: nothing', p.shots!.length, 1);
+dlg.remove();
+document.body.classList.add('hub-open');
+key(document.body, 'Enter', { ctrlKey: true });
+eq('under the hub: nothing', p.shots!.length, 1);
+document.body.classList.remove('hub-open');
+const undoEv = new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true });
+document.body.dispatchEvent(undoEv);
+eq('Ctrl+Z on the page is left to the page (the toolbar ↶)', [undoEv.defaultPrevented, p.shots!.length], [false, 1]);
+view.setVisible(false);
+key(document.body, 'Enter', { ctrlKey: true });
+eq('hidden: nothing', p.shots!.length, 1);
+view.setVisible(true);
+// The script left focused in its hidden pane (Alt+8 from the Editor): counts as the page (G4).
+const pane = document.createElement('div');
+pane.hidden = true;
+const script = document.createElement('div');
+script.contentEditable = 'true';
+pane.append(script);
+document.body.append(pane);
+key(script, 'Enter', { ctrlKey: true });
+eq('the hidden script focused: Ctrl+Enter adds a shot', p.shots!.length, 2);
+pane.hidden = false;
+key(script, 'Enter', { ctrlKey: true });
+eq('a shown editable text: not ours', p.shots!.length, 2);
+pane.remove();
+const side = document.createElement('aside');
+const sideBtn = document.createElement('button');
+side.append(sideBtn);
+document.body.append(side);
+key(sideBtn, 'Delete', { altKey: true });
+eq('a side panel (Konflikty) focused: Alt+Delete deletes nothing', p.shots!.length, 2);
+side.remove();
+const menu = document.createElement('div');
+menu.className = 'ctx-menu';
+document.body.append(menu);
+key(document.body, 'Enter', { ctrlKey: true });
+eq('under a context menu: nothing', p.shots!.length, 2);
+menu.remove();
+// Alt+↑ / ↓ and Alt+Delete act on the last focused shot.
+rows()[0].querySelector<HTMLInputElement>('.shot-name')!.focus();
+const firstShot = rows()[0].dataset.shot!;
+(document.activeElement as HTMLElement).blur();
+key(document.body, 'ArrowDown', { altKey: true });
+eq('page focused: Alt+↓ moves the last focused shot', p.shots!.map((s) => s.id).indexOf(firstShot), 1);
+(document.activeElement as HTMLElement | null)?.blur();
+key(document.body, 'ArrowUp', { altKey: true });
+eq('page focused: Alt+↑ moves it back', p.shots!.map((s) => s.id).indexOf(firstShot), 0);
+(document.activeElement as HTMLElement | null)?.blur();
+key(document.body, 'Delete', { altKey: true });
+await settle();
+eq('page focused: Alt+Delete deletes it', p.shots!.some((s) => s.id === firstShot), false);
+
 // ---- the app: Alt+8 button, the File menu lists the keys, settings offer the project option
 const html = readFileSync('index.html', 'utf8');
 eq('the switcher button: Alt+8 in its tooltip', /data-workspace="shots"[^>]*aria-keyshortcuts="Alt\+8"[^>]*title="[^"]*\(Alt\+8\)"/.test(html), true);
