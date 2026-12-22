@@ -6,11 +6,11 @@ import './offline-setup';
 import { readFileSync } from 'node:fs';
 import { FakeLockHub } from './fakes/locks';
 import { FakeStorage } from './fakes/storage';
-import { BackupData, OPEN_PREFIX, slotKey, WindowBackups } from '../src/local/backup';
+import { BackupData, END_BURST_MS, endedWith, OPEN_PREFIX, slotKey, WindowBackups } from '../src/local/backup';
 import { lockName } from '../src/local/projectlock';
 // The import-only types (src/importcmd.ts IMPORT_ONLY – not loaded here: it pulls the PDF worker in).
 const IMPORT_ONLY = /\.(pdf|docx|dotx|md|markdown)$/i;
-import { afterRestore, openNewWindow, parseLaunch, PLAIN_LAUNCH, reopenWindows, RESTORE_WINDOWS, startPlan, takeLaunch, type Invoke } from '../src/windows';
+import { afterRestore, openNewWindow, parseLaunch, PLAIN_LAUNCH, reopenRoom, reopenWindows, RESTORE_WINDOWS, startPlan, takeLaunch, type Invoke } from '../src/windows';
 
 let fails = 0;
 const eq = (name: string, a: unknown, b: unknown) => {
@@ -162,84 +162,135 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
 }
 
 // ------------------------------------------------------------------ W6 – the windows of the last run (#369)
+eq('W6 endedWith: windows still open (a crash) – only those', endedWith({ a: '1', b: 'c100', c: 'p' }).sort(), ['a', 'c']);
+eq('W6 endedWith: all closed – the last one and those closed just before it', endedWith({ a: 'c1000', b: 'c9000', c: 'c7000' }).sort(), ['b', 'c']);
+eq('W6 endedWith: the burst is END_BURST_MS', [END_BURST_MS, endedWith({ a: `c${9000 - END_BURST_MS}`, b: 'c9000' }).sort(), endedWith({ a: `c${8999 - END_BURST_MS}`, b: 'c9000' })], [3000, ['a', 'b'], ['b']]);
+eq('W6 endedWith: nothing marked / unreadable marks – none', [endedWith({}), endedWith({ a: 'x', b: 'c' })], [[], []]);
+eq('W6 at most 3 other windows – 2 when the app was started with a file that opens in a new window', [reopenRoom(false), reopenRoom(true)], [3, 2]);
 {
   const ls = new FakeStorage({});
   const locks = new FakeLockHub();
   let at = Date.parse('2026-12-22T10:00:00.000Z');
-  const win = (name: string, track = true, session = new FakeStorage()) => ({
-    session,
-    b: new WindowBackups({ storage: ls, session, locks: locks.client(name), newId: () => name, reloadWaitMs: 60, now: () => at, track }),
-  });
-  const marks = () => Object.keys(ls.snapshot()).filter((k) => k.startsWith(OPEN_PREFIX)).map((k) => k.slice(OPEN_PREFIX.length)).sort();
+  const win = (name: string, track = true, lockApi = locks.client(name)) =>
+    new WindowBackups({ storage: ls, session: new FakeStorage(), locks: lockApi, newId: () => name, reloadWaitMs: 60, now: () => at, track });
+  const marks = () => Object.fromEntries(Object.keys(ls.snapshot()).filter((k) => k.startsWith(OPEN_PREFIX)).sort().map((k) => [k.slice(OPEN_PREFIX.length), ls.getItem(k)]));
   const work = (title: string): BackupData => ({ ...bk(title), at: (at += 1000) });
   // The last run: four windows, each with unsaved work.
-  const run = [win('a'), win('b'), win('c'), win('d')];
+  const run = ['a', 'b', 'c', 'd'].map((n) => win(n));
   for (const [i, w] of run.entries()) {
-    await w.b.start(i ? { abandoned: false } : {});
-    await w.b.write(work(w.b.id!.toUpperCase()));
+    await w.start(i ? { abandoned: false } : {});
+    await w.write(work(w.id!.toUpperCase()));
   }
-  eq('W6 every window open now is marked', marks(), ['a', 'b', 'c', 'd']);
-  // The user closes D while others run: not restored next time; its backup waits in the Hub.
-  await run[3].b.closing();
+  eq('W6 every window open now is marked', marks(), { a: '1', b: '1', c: '1', d: '1' });
+  // The user closes D; a minute later the app crashes with A, B, C.
+  await run[3].closing();
   locks.crash('d');
-  eq('W6 a window closed by the user: unmarked', marks(), ['a', 'b', 'c']);
-  const dBytes = ls.getItem(slotKey('d'));
-  // The app ends (a crash – or its windows closed by the system): the rest stay marked.
+  eq('W6 a window closed: its time noted', marks().d, `c${at}`);
+  at += 60_000;
   for (const n of ['a', 'b', 'c']) locks.crash(n);
-  eq('W6 the app ended: its windows stay marked', marks(), ['a', 'b', 'c']);
+  const dBytes = ls.getItem(slotKey('d'));
   // A window that is not the desktop app's marks nothing.
   const web = win('web', false);
-  await web.b.start({ abandoned: false });
-  eq('W6 without track: nothing marked', marks(), ['a', 'b', 'c']);
-  await web.b.closing();
+  await web.start({ abandoned: false });
+  await web.closing();
   locks.crash('web');
-  // The next start: the first window restores the best of the windows marked (the newest work: C) – never D.
+  eq('W6 without track: nothing marked', Object.keys(marks()), ['a', 'b', 'c', 'd']);
+  // The locks can't be asked: the first window reads nothing (it can't tell whether other windows run).
+  const q = locks.client('q');
+  const blind = win('q', true, { ...q, query: () => Promise.reject(new Error('no query')) });
+  const tq = await blind.start();
+  tq?.abandon();
+  eq('W6 locks not asked: no last run read, the marks untouched', [await blind.lastRunOthers(), marks().a, marks().d], [[], '1', `c${at - 60_000}`]);
+  locks.crash('q');
+  ls.removeItem(OPEN_PREFIX + 'q');
+  // The next start: the first window restores the best of the windows the app ended with (the newest work: C) – never D.
   const M = win('m');
-  const t = await M.b.start();
+  const t = await M.start();
   eq('W6 the first window: the best of the last run\'s windows', titleOf(t?.data), 'C');
   t?.adopt();
-  eq('W6 … the marks of the last run read once: only this window\'s now', marks(), ['c']);
-  eq('W6 the other windows to restore, best first – not the closed one', await M.b.lastRunOthers(), ['b', 'a']);
-  eq('W6 … asked once', await M.b.lastRunOthers(), []);
+  eq('W6 … the others wait for their windows, the closed one\'s mark gone', marks(), { a: 'p', b: 'p', c: '1' });
+  eq('W6 the other windows to restore, best first – not the closed one', await M.lastRunOthers(3), ['b', 'a']);
+  eq('W6 … asked once', await M.lastRunOthers(3), []);
+  // A Nové okno meanwhile cleans nothing up the windows of the last run wait for.
+  const X = win('x');
+  await X.start({ abandoned: false });
   // Each in a window of its own (new_window with the backup): exactly that backup.
   const N1 = win('n1');
-  const t1 = await N1.b.start({ abandoned: false, only: 'b' });
+  const t1 = await N1.start({ abandoned: false, only: 'b' });
   eq('W6 a window of the last run: its backup', titleOf(t1?.data), 'B');
   t1?.adopt();
   const N2 = win('n2');
-  const t2 = await N2.b.start({ abandoned: false, only: 'b' });
-  eq('W6 a backup another window took meanwhile: nothing (the Hub)', [t2, !!N2.b.id], [null, true]);
-  eq('W6 … the restored windows marked (each in its backup)', marks(), ['b', 'c', 'n2']);
+  eq('W6 a backup another window took meanwhile: nothing (the Hub)', [await N2.start({ abandoned: false, only: 'b' }), !!N2.id], [null, true]);
+  eq('W6 … A still waits (a crash now restores it next time)', marks().a, 'p');
+  const N3 = win('n3');
+  const t3 = await N3.start({ abandoned: false, only: 'a' });
+  t3?.adopt();
+  eq('W6 every restored window marked in its backup', marks(), { a: '1', b: '1', c: '1', n2: '1', x: '1' });
   eq('W6 the closed window\'s backup untouched (bytes), its lock free', [ls.getItem(slotKey('d')) === dBytes, locks.holder(lockName.backup('d'))], [true, undefined]);
-  // A reload of the first window next to others: the marks are not the last run's – nothing read or reset.
+  // A reload of the first window next to others: the marks are not the last run's – nothing read or changed.
+  const before = JSON.stringify(marks());
   const R = win('r');
-  await R.b.start();
-  eq('W6 a first window next to running ones reads no last run', [await R.b.lastRunOthers(), marks().includes('b')], [[], true]);
-  // Closing: unmarked while others run; the last window stays marked (closing it ends the app).
-  for (const w of [R, N2, N1]) {
-    await w.b.closing();
-    locks.crash(w === R ? 'r' : w === N2 ? 'n2' : 'n1');
+  (await R.start())?.abandon();
+  eq('W6 a first window next to running ones reads no last run', [await R.lastRunOthers(3), JSON.stringify({ ...marks(), r: undefined }) === JSON.stringify({ ...JSON.parse(before), r: undefined })], [[], true]);
+  // The user closes the windows without a project; a minute later the rest.
+  for (const w of [R, X, N2]) await w.closing();
+  for (const n of ['r', 'x', 'n2']) locks.crash(n);
+  at += 60_000;
+  // „Zavřít všechna okna“: every window closes at once – all ended with the app.
+  for (const w of [M, N1, N3]) {
+    at += 100;
+    await w.closing();
   }
-  eq('W6 closed one by one while the first window runs: all unmarked', marks(), ['c']);
-  await M.b.closing();
-  locks.crash('m');
-  eq('W6 the last window closed (the app ends) stays marked', marks(), ['c']);
+  for (const n of ['m', 'n1', 'n3']) locks.crash(n);
+  const M2 = win('m2');
+  const t4 = await M2.start();
+  t4?.adopt();
+  eq('W6 all windows closed together: all restored', [t4!.info.id, ...(await M2.lastRunOthers(3))].sort(), ['a', 'b', 'c']);
+  // Closed one after another: only the last one.
+  const others = (await M2.lastRunOthers(3)).length ? [] : ['a', 'b', 'c'].filter((id) => id !== t4!.info.id);
+  for (const [i, id] of others.entries()) {
+    const P = win(`p${i}`);
+    await P.start({ abandoned: false, only: id }).then((x) => x?.adopt());
+    at += 1000;
+    await P.closing();
+    locks.crash(`p${i}`);
+  }
+  at += 60_000;
+  await M2.closing();
+  locks.crash('m2');
+  const M3 = win('m3');
+  const t5 = await M3.start();
+  t5?.adopt();
+  eq('W6 closed one by one: only the last window', [t5?.info.id === t4?.info.id, await M3.lastRunOthers(3)], [true, []]);
+  locks.crash('m3');
   // Only a backup of a window: never the old single key or a name it never has.
-  const O = win('o');
-  eq('W6 only: an id that is no backup\'s – nothing', [await O.b.start({ abandoned: false, only: 'v1' }), await win('o2').b.start({ abandoned: false, only: '../x' })], [null, null]);
+  eq('W6 only: an id that is no backup\'s – nothing', [await win('o').start({ abandoned: false, only: 'v1' }), await win('o2').start({ abandoned: false, only: '../x' })], [null, null]);
   locks.crash('o');
   locks.crash('o2');
-  // Told about (#66): it waits in the Hub, also as a window of the last run.
-  const told = win('t');
-  const a = await told.b.take('a');
-  eq('W6 (the backup A is still there)', titleOf(a?.data), 'A');
-  a?.abandon();
-  told.b.tell('a', JSON.parse(ls.getItem(slotKey('a'))!).at);
-  eq('W6 only: a backup the user was told about – the Hub', await win('t2').b.start({ abandoned: false, only: 'a' }), null);
-  locks.crash('t');
-  locks.crash('t2');
 }
-// The last run's windows on one saved file: the older backup is not cleaned up before its window takes it (#369).
+// The first window takes a backup and lets it go (kept #66, access declined, the user opened another project):
+// never restored in another window too; one told about waits in the Hub (#369).
+{
+  const ls = new FakeStorage({});
+  const locks = new FakeLockHub();
+  let at = Date.parse('2026-12-22T10:00:00.000Z');
+  const win = (name: string) => new WindowBackups({ storage: ls, session: new FakeStorage(), locks: locks.client(name), newId: () => name, now: () => at, track: true });
+  const ws = ['e', 'f', 'g'].map((n) => win(n));
+  for (const [i, w] of ws.entries()) {
+    await w.start(i ? { abandoned: false } : {});
+    await w.write({ ...bk(w.id!.toUpperCase()), at: (at += 1000) });
+  }
+  ws[0].tell('e', JSON.parse(ls.getItem(slotKey('e'))!).at);
+  for (const n of ['e', 'f', 'g']) locks.crash(n);
+  const M = win('m');
+  const t = await M.start();
+  eq('W6 (the first window takes the newest: G)', titleOf(t?.data), 'G');
+  t?.abandon();
+  eq('W6 let go by the first window: not in another window too; told about: the Hub', await M.lastRunOthers(3), ['f']);
+  eq('W6 … neither waits any more', Object.keys(ls.snapshot()).filter((k) => k.startsWith(OPEN_PREFIX)).sort(), [OPEN_PREFIX + 'f', OPEN_PREFIX + 'm']);
+}
+// The last run's windows on one saved file: the older backup is not cleaned up before its window takes it, and
+// that window takes it although the file is open in the first one (the same file in two windows – #369).
 {
   const ls = new FakeStorage({});
   const locks = new FakeLockHub();
@@ -258,9 +309,16 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   const t = await M.start();
   t?.adopt();
   await M.settled();
+  // Nové okno meanwhile: its clean-up must not remove P either.
+  const X = win('x');
+  await X.start({ abandoned: false });
   await new Promise((r) => setTimeout(r, 30));
   eq('W6 same file: the first window takes the newer backup', t?.info.id, 'q');
-  eq('W6 … the older one kept for its window (not cleaned up as superseded)', [ls.getItem(slotKey('p')) !== null, await M.lastRunOthers()], [true, ['p']]);
+  eq('W6 … the older one kept for its window (not cleaned up as superseded)', [ls.getItem(slotKey('p')) !== null, await M.lastRunOthers(3)], [true, ['p']]);
+  const N = win('n');
+  const tn = await N.start({ abandoned: false, only: 'p' });
+  eq('W6 … and taken by its window although the file is open in the first one', tn?.info.id, 'p');
+  tn?.adopt();
   // No record of the last run (an older version of the app): as before – the best abandoned backup.
   const ls2 = new FakeStorage({});
   const l2 = new FakeLockHub();
@@ -270,7 +328,7 @@ const titleOf = (d: BackupData | null | undefined) => (d?.project as { meta?: { 
   l2.crash('x');
   const first = new WindowBackups({ storage: ls2, session: new FakeStorage(), locks: l2.client('y'), newId: () => 'y', now: () => at, track: true });
   eq('W6 no marks (an older version): the best abandoned backup as before', (await first.start())?.info.id, 'x');
-  eq('W6 … and no other windows', await first.lastRunOthers(), []);
+  eq('W6 … and no other windows', await first.lastRunOthers(3), []);
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

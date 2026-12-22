@@ -88,7 +88,7 @@ import { StatsDialog } from './statsview';
 import { scriptStats } from './scriptstats';
 import { syncQueue } from './local/syncqueue';
 import { createScriptImport, IMPORT_KEY, IMPORT_ONLY } from './importcmd';
-import { afterRestore, openNewWindow, reopenWindows, startPlan, takeLaunch, type StartPlan } from './windows';
+import { afterRestore, openNewWindow, reopenRoom, reopenWindows, startPlan, takeLaunch, type StartPlan } from './windows';
 import { installFileDrop } from './filedrop';
 import { driveListing, readDriveVersion, trashDriveVersion, untrashDriveVersion, versionDelivery } from './cloud/driveversions';
 import { lockApiFrom, lockBusFrom, NO_ANSWER, ProjectLocks } from './local/projectlock';
@@ -4493,7 +4493,11 @@ void (async () => {
     }
   }
   // The other windows the last run ended with (#369, the first window of a start): each in a new window.
-  if (desktopWindows) void backups.lastRunOthers().then((ids) => reopenWindows(ids));
+  // At most RESTORE_WINDOWS with this one and a window for the file it was started with (the rest wait in the Hub).
+  if (desktopWindows) {
+    const room = reopenRoom(!!next.open && next.newWindow);
+    void backups.lastRunOthers(room).then((ids) => reopenWindows(ids, undefined, room));
+  }
   // The file the window was started with: opening it here leaves the Hub; failed or cancelled – the Hub stays.
   if (next.open) await openLaunched(next.open, next.newWindow);
 })();

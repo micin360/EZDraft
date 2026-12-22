@@ -10,6 +10,7 @@
  *
  * No DOM here – testable in Node; main.ts wires it.
  */
+import { ID_RE, LEGACY_ID } from './local/backup';
 
 /** What this window was opened for (`take_launch`). */
 export interface Launch {
@@ -24,8 +25,6 @@ export interface Launch {
 /** The first window of a start without a file (the browser, iPadOS, an older app): as before. */
 export const PLAIN_LAUNCH: Launch = { file: null, backup: null, fresh: false };
 
-/** A window backup's id (src/local/backup.ts `ID_RE`; never the old single key `v1`). */
-const BACKUP_ID = /^[a-z0-9]{1,40}$/;
 
 /** The command's answer as a launch; anything unexpected = as before (never a failed start). */
 export function parseLaunch(v: unknown): Launch {
@@ -33,7 +32,7 @@ export function parseLaunch(v: unknown): Launch {
   const o = v as { file?: unknown; backup?: unknown; fresh?: unknown };
   const file = typeof o.file === 'string' && o.file.length > 0 ? o.file : null;
   // Never both: a file wins (the app never sends both).
-  const backup = !file && typeof o.backup === 'string' && BACKUP_ID.test(o.backup) && o.backup !== 'v1' ? o.backup : null;
+  const backup = !file && typeof o.backup === 'string' && ID_RE.test(o.backup) && o.backup !== LEGACY_ID ? o.backup : null;
   return { file, backup, fresh: o.fresh === true };
 }
 
@@ -63,13 +62,20 @@ export async function openNewWindow(invoke: Invoke = tauriInvoke, file: string |
 export const RESTORE_WINDOWS = 4;
 
 /**
- * The other windows of the last run (#369): a new window for each backup, best first, so that the windows
- * restored are at most RESTORE_WINDOWS. One that fails to open stays in the Hub; the next ones are still tried.
- * How many were opened.
+ * How many other windows of the last run may open (#369): RESTORE_WINDOWS with the first one – and with the window
+ * for the file the app was started with, when that opens in a new one.
  */
-export async function reopenWindows(backups: readonly string[], invoke: Invoke = tauriInvoke): Promise<number> {
+export function reopenRoom(fileWindow: boolean): number {
+  return RESTORE_WINDOWS - 1 - (fileWindow ? 1 : 0);
+}
+
+/**
+ * The other windows of the last run (#369): a new window for each backup, best first, at most `room` (the rest
+ * wait in the Hub). One that fails to open stays in the Hub; the next ones are still tried. How many were opened.
+ */
+export async function reopenWindows(backups: readonly string[], invoke: Invoke = tauriInvoke, room = reopenRoom(false)): Promise<number> {
   let opened = 0;
-  for (const backup of backups.slice(0, RESTORE_WINDOWS - 1)) {
+  for (const backup of backups.slice(0, Math.max(0, room))) {
     try {
       await invoke<void>('new_window', { file: null, backup });
       opened++;

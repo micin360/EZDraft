@@ -73,6 +73,12 @@ impl Launches {
         }
     }
 
+    /// The label of the window made last (the next window of the last run is placed a step from it – #369).
+    pub fn last_label(&self) -> Option<String> {
+        let s = self.0.lock().ok()?;
+        (s.next > 0).then(|| format!("{PREFIX}{}", s.next))
+    }
+
     /// Once: a reload of the page gets no file again (it restores its own backup instead).
     pub fn take(&self, label: &str) -> Launch {
         let kept = self.0.lock().ok().and_then(|mut s| s.pending.remove(label));
@@ -136,6 +142,9 @@ fn lexical(p: &Path) -> Option<PathBuf> {
 pub fn open<R: tauri::Runtime>(app: &tauri::AppHandle<R>, file: Option<String>, backup: Option<String>, near: Option<&tauri::WebviewWindow<R>>) -> Result<(), String> {
     use tauri::Manager;
     let launches = app.state::<Launches>();
+    // The windows of the last run (#369) one after another: each a step from the one made before (still open).
+    let before = if backup.is_some() { launches.last_label().and_then(|l| app.get_webview_window(&l)) } else { None };
+    let near = before.as_ref().or(near);
     let label = launches.add(file, backup).ok_or("okno nejde otevřít")?;
     // The first window's settings from tauri.conf.json (size, minimum, title, no drag and drop), a new label.
     let mut config = app.config().app.windows.iter().find(|w| w.label == MAIN).cloned().ok_or("chybí nastavení okna")?;
@@ -277,6 +286,7 @@ mod tests {
         let b = l.add(None, None).unwrap();
         let r = l.add(None, Some("k3x9".into())).unwrap();
         assert!(a != b && b != r && a != r);
+        assert_eq!(l.last_label(), Some(r.clone()), "the window made last");
         assert!(a.starts_with(PREFIX) && b.starts_with(PREFIX) && r.starts_with(PREFIX));
         assert_eq!(l.take(&b), launch(None, None, true));
         assert_eq!(l.take(&a), launch(Some("C:/b.json"), None, true));
@@ -310,6 +320,7 @@ mod tests {
             let windows: Vec<&str> = cap["windows"].as_array().unwrap().iter().map(|w| w.as_str().unwrap()).collect();
             assert_eq!(windows, [MAIN, "w-*"], "{name}");
         }
+        assert_eq!(Launches::default().last_label(), None);
         assert_eq!(Launches::default().add(None, None).unwrap(), "w-1");
     }
 }
