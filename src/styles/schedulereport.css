@@ -516,6 +516,11 @@
 .rr-title {
   font-weight: 700;
 }
+.rr-kind {
+  font-weight: 400;
+  color: #555;
+  font-size: 0.85em;
+}
 .rr-quote {
   margin: 4px 0 4px 12px;
   padding-left: 8px;

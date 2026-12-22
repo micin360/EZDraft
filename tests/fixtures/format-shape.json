@@ -1,5 +1,5 @@
 {
- "level": 29,
+ "level": 30,
  "shape": {
   "Project": [
    "alts",
@@ -451,14 +451,19 @@
    "style"
   ],
   "Project.research.notes": [
+   "aka",
    "created",
    "id",
+   "kind",
    "links",
    "page",
    "quote",
+   "readme",
+   "readmeAt",
    "ref",
    "text",
    "title",
+   "tpl",
    "updated"
   ],
   "Project.research.notes.links": [
@@ -469,6 +474,11 @@
    "ent",
    "note",
    "scene"
+  ],
+  "Project.research.notes.kind=": [
+   "character",
+   "general",
+   "location"
   ],
   "Project.research.refs": [
    "accessed",
