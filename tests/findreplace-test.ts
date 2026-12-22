@@ -18,8 +18,8 @@ const spans = (bs: Block[], q: string, o: FindOptions) => findMatches(bs, q, o).
 // ---- folding keeps the way back to the original offsets
 {
   const f = fold('ČÁP', O());
-  eq('lower case by Czech rules', f.text, 'čáp');
-  eq('… offsets one to one', f.map, [0, 1, 2, 3]);
+  eq('lower case by Czech rules, letters decomposed (NFD)', f.text, 'čáp'.normalize('NFD'));
+  eq('… both parts of č lead back to it', f.map, [0, 0, 1, 1, 2, 3]);
   const d = fold('kočka', O({ ignoreDiacritics: true }));
   eq('without diacritics: č → c', d.text, 'kocka');
   const dec = 'koc\u030Cka'; // a decomposed č
@@ -27,6 +27,13 @@ const spans = (bs: Block[], q: string, o: FindOptions) => findMatches(bs, q, o).
   eq('a decomposed letter: the mark dropped', dd.text, 'kocka');
   eq('… the offsets skip the mark', dd.map, [0, 1, 2, 4, 5, 6]);
   eq('match case and diacritics: the text as it is', fold('Ab', O({ matchCase: true })).text, 'Ab');
+  const comp = 'kočka';
+  eq('decomposed č in the text is found by a typed (composed) query', spans([B('x', dec)], comp, O()), ['x/text:0-6']);
+  eq('… and a composed one by a decomposed query', spans([B('x', comp)], dec, O()), ['x/text:0-5']);
+  eq('… with match case too', spans([B('x', dec)], comp, O({ matchCase: true })), ['x/text:0-6']);
+  eq('a match never ends inside a letter (koc is not in koč…)', spans([B('x', dec), B('y', comp)], 'koc', O()), []);
+  eq('… nor starts on its háček', spans([B('x', dec)], '\u030Cka', O()), []);
+  eq('… without diacritics koc is in both', spans([B('x', dec), B('y', comp)], 'koc', O({ ignoreDiacritics: true })), ['x/text:0-4', 'y/text:0-3']);
   eq('an emoji (two code units) keeps both offsets', fold('a😀b', O()).map, [0, 1, 1, 3, 4]);
 }
 

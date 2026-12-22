@@ -209,7 +209,10 @@ export class FindBar {
   open(replace = false) {
     if (!this.h.available()) return;
     const sel = this.h.editor.selectionInfo();
-    if (sel && sel.end > sel.start) {
+    // Only a selection inside one element (one across elements is clamped to the first – never the query).
+    const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null;
+    const oneElement = !!sel && !!range && !!this.h.editor.blockEl(sel.blockId)?.contains(range.endContainer);
+    if (sel && oneElement && sel.end > sel.start) {
       const t = this.h.editor.getBlocks().find((b) => b.id === sel.blockId)?.text.slice(sel.start, sel.end) ?? '';
       if (t && !t.includes('\n') && t.length <= 200) this.input.value = t;
     }
@@ -397,7 +400,7 @@ export class FindBar {
     if (!m) return;
     const blocks = this.blocks();
     const [edit] = replaceEdits(blocks, [m], this.replaceInput.value, this.opts);
-    const n = this.h.editor.replaceSpans([edit], { blockId: m.blockId, offset: m.start }, () => this.h.replaced?.());
+    const n = this.h.editor.replaceSpans([edit], { blockId: m.blockId, offset: m.field === 'text' ? m.start : 0 }, () => this.h.replaced?.());
     if (!n) return;
     // The next match after the replaced text (a replacement that contains the query is not found again).
     this.recompute(false, { blockId: m.blockId, field: m.field, offset: m.start + edit.text.length });
@@ -410,7 +413,7 @@ export class FindBar {
     const all = findMatches(blocks, this.input.value, this.opts, Number.MAX_SAFE_INTEGER);
     if (!all.length) return;
     const first = all[0];
-    const n = this.h.editor.replaceSpans(replaceEdits(blocks, all, this.replaceInput.value, this.opts), { blockId: first.blockId, offset: first.start }, () => this.h.replaced?.());
+    const n = this.h.editor.replaceSpans(replaceEdits(blocks, all, this.replaceInput.value, this.opts), { blockId: first.blockId, offset: first.field === 'text' ? first.start : 0 }, () => this.h.replaced?.());
     if (n) this.said = `Nahrazeno: ${occurrences(n)}. Zpět (${displayKeys('Ctrl+Z', this.h.mac)} ve scénáři nebo ↶) je vrátí najednou.`;
     this.recompute(false);
     // The button is disabled now (nothing left to find): the focus stays in the bar.

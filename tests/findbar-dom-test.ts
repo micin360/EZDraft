@@ -187,8 +187,18 @@ const btn = (text: string) => buttons().find((b) => b.textContent === text)!;
   eq('R5 … said, with how to undo it', /Nahrazeno: 4 výskyty/.test(q('.find-status').textContent ?? ''), true);
   ed.undo();
   eq('R6 one Zpět = all of them back', texts(), startTexts);
+  const caretAt = () => {
+    const r = window.getSelection()!.getRangeAt(0);
+    const el = (r.startContainer.nodeType === 1 ? r.startContainer : r.startContainer.parentElement) as HTMLElement;
+    return el.closest('[data-id]')?.getAttribute('data-id');
+  };
+  eq('R6 … the caret back at the first replaced place (the heading of the synopsis)', caretAt(), 's1');
   ed.redo();
   eq('R6 … one Znovu = all again', texts()[2], 'c1:JAN');
+  ed.undo();
+  // Ctrl+Alt+Enter in the replacement = Nahradit vše.
+  key('Enter', { ctrlKey: true, altKey: true }, replaceInput());
+  eq('R6b Ctrl+Alt+Enter = Nahradit vše', texts()[2], 'c1:JAN');
   ed.undo();
   // A replacement that contains the query is not found again (Nahradit moves past it).
   await type(input(), 'Ahoj');
@@ -198,19 +208,47 @@ const btn = (text: string) => buttons().find((b) => b.textContent === text)!;
   ed.undo();
 }
 
-// ---- a refresh (typing, a colleague) never scrolls; a hidden script clears the paint
+// ---- a refresh (typing, a colleague) never scrolls; a hidden script waits
 {
+  // Every match far below the view (happy-dom draws nothing): reveal() would scroll.
+  const rect = (top: number) => ({ top, bottom: top + 10, left: 0, right: 0, width: 0, height: 10, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+  const origRange = Range.prototype.getBoundingClientRect;
+  const origEl = HTMLElement.prototype.getBoundingClientRect;
+  Range.prototype.getBoundingClientRect = () => rect(5000);
+  HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+    return this === mount ? ({ ...rect(0), bottom: 500, height: 500 } as DOMRect) : this.classList.contains('el') ? rect(5000) : rect(0);
+  };
   await type(input(), 'petr');
+  const typed = scrolls;
   key('F3');
+  eq('V0 the bar\'s own step scrolls to the match', scrolls > typed, true);
   const before = scrolls;
   bar.refresh();
   await wait(250);
-  eq('V1 refresh: no scrolling to the match', scrolls, before);
+  eq('V1 refresh (typing, a colleague): no scrolling', scrolls, before);
+  Range.prototype.getBoundingClientRect = origRange;
+  HTMLElement.prototype.getBoundingClientRect = origEl;
   shown = false;
+  ed.applyExternal(ed.getBlocks().map((b) => (b.id === 'd1' ? { ...b, text: 'Petr.' } : b)), true);
   bar.refresh();
   await wait(250);
-  eq('V2 script hidden: the counter stays, nothing recomputed', counter()?.endsWith('z 4'), true);
+  eq('V2 script hidden: not recomputed', total(), 'z 4');
   shown = true;
+  bar.refresh();
+  await wait(250);
+  eq('V2 … shown again: the colleague\'s Petr counted', total(), 'z 5');
+  ed.applyExternal(start.map((b) => ({ ...b })), true);
+  bar.refresh();
+  await wait(250);
+}
+
+// ---- the counter beyond the limit
+{
+  ed.replaceBlocks([...ed.getBlocks(), B('big', 'x '.repeat(5001))]);
+  await type(input(), 'x');
+  eq('L1 more than 5000 matches: „5000+“', total(), 'z 5000+');
+  ed.undo();
+  await type(input(), 'petr');
 }
 
 // ---- read-only
@@ -226,8 +264,24 @@ const btn = (text: string) => buttons().find((b) => b.textContent === text)!;
 
 // ---- close, commands
 {
+  toFirst();
+  key('F3'); // a1 „Petr“
   key('Escape', {}, input());
   eq('C1 Esc closes the bar', bar.isOpen, false);
+  eq('C1 … and selects the current match in the script', window.getSelection()?.toString(), 'Petr');
+  // A selection inside one element becomes the query; one across elements does not.
+  ed.selectRange('d1', 0, 4);
+  key('f', { ctrlKey: true });
+  eq('C1b the selected text is the query', input().value, 'Ahoj');
+  bar.close();
+  const r = document.createRange();
+  r.setStart(ed.blockEl('a1')!.firstChild!, 0);
+  r.setEnd(ed.blockEl('d1')!.firstChild!, 2);
+  window.getSelection()!.removeAllRanges();
+  window.getSelection()!.addRange(r);
+  key('f', { ctrlKey: true });
+  eq('C1c a selection across elements is not the query', input().value, 'Ahoj');
+  bar.close();
   eq('C2 the commands with their shortcuts', ['find.open', 'find.replace', 'find.next', 'find.prev'].map((id) => getCommand(id)?.keys), ['Ctrl+F', 'Ctrl+H', 'F3', 'Shift+F3']);
   eq('C3 replace needs a writable project', getCommand('find.replace')?.when, { script: true, write: true });
   getCommand('find.open')!.run();

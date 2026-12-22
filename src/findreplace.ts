@@ -59,18 +59,18 @@ interface Folded {
 }
 
 /**
- * The text as it is compared: lower case (Czech rules) without `matchCase`, without diacritics (marks of a
- * decomposed letter dropped) with `ignoreDiacritics`; `map` leads every folded offset back to the original.
+ * The text as it is compared: every letter decomposed (NFD – „č“ typed and „c“ + háček pasted from macOS
+ * or an import are the same), lower case (Czech rules) without `matchCase`, the marks dropped with
+ * `ignoreDiacritics`; `map` leads every folded offset back to the original.
  */
 export function fold(s: string, o: Pick<FindOptions, 'matchCase' | 'ignoreDiacritics'>): Folded {
-  if (o.matchCase && !o.ignoreDiacritics) return { text: s, map: Array.from({ length: s.length + 1 }, (_, i) => i) };
   let text = '';
   const map: number[] = [];
   for (let i = 0; i < s.length; ) {
     const cp = s.codePointAt(i) ?? 0;
     const ch = String.fromCodePoint(cp);
-    let f = o.matchCase ? ch : ch.toLocaleLowerCase('cs');
-    if (o.ignoreDiacritics) f = f.normalize('NFD').replace(/\p{M}/gu, '');
+    let f = (o.matchCase ? ch : ch.toLocaleLowerCase('cs')).normalize('NFD');
+    if (o.ignoreDiacritics) f = f.replace(/\p{M}/gu, '');
     for (let k = 0; k < f.length; k++) map.push(i);
     text += f;
     i += ch.length;
@@ -80,6 +80,7 @@ export function fold(s: string, o: Pick<FindOptions, 'matchCase' | 'ignoreDiacri
 }
 
 const WORD = /[\p{L}\p{N}\p{M}_]/u;
+const MARK = /\p{M}/u;
 /** The code point that ends just before `at` / starts at `at` ('' outside the text). */
 const cpBefore = (s: string, at: number) => (at <= 0 ? '' : String.fromCodePoint(s.codePointAt(at >= 2 && /[\uDC00-\uDFFF]/.test(s[at - 1]) ? at - 2 : at - 1) ?? 0));
 const cpAt = (s: string, at: number) => (at >= s.length ? '' : String.fromCodePoint(s.codePointAt(at) ?? 0));
@@ -103,7 +104,9 @@ export function matchesIn(s: string, q: string, o: FindOptions, limit = MATCH_LI
   for (let k = f.text.indexOf(q); k >= 0 && out.length < limit; ) {
     const start = f.map[k];
     const end = f.map[k + q.length];
-    if (end > start && (!o.wholeWord || wholeWordAt(s, start, end))) {
+    // A match ending inside a letter (its háček follows) or starting on a mark is no match: „koc“ is not in „koč…“.
+    const split = MARK.test(f.text[k + q.length] ?? '') || MARK.test(f.text[k] ?? '') || (k > 0 && f.map[k - 1] === start);
+    if (end > start && !split && (!o.wholeWord || wholeWordAt(s, start, end))) {
       out.push([start, end]);
       k = f.text.indexOf(q, k + q.length);
     } else k = f.text.indexOf(q, k + 1);
