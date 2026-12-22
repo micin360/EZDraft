@@ -107,7 +107,7 @@ await settle();
 items().find((b) => b.textContent === 'K revizi')!.click();
 await settle();
 const kRevizi = workOf(p).statuses[1].id;
-eq('picked in the inspector: the card has it, no further editor step', [mark(), side.length, statBtn().textContent], [{ s: kRevizi }, 1, 'K revizi ▾']);
+eq('picked in the inspector: the card has it, no further editor step, the focus on „Stav ▾“', [mark(), side.length, statBtn().textContent, document.activeElement === statBtn()], [{ s: kRevizi }, 1, 'K revizi ▾', true]);
 
 // Zpět after action 2 (the board's): the status of the card goes, the statuses stay.
 board.undo();

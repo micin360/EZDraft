@@ -3813,7 +3813,9 @@ export class BeatBoard {
    * Beat Board's history, never while the canvas is locked (as the tags, D-143 / D-090).
    */
   private setMarks(keys: string[], patch: MarkPatch, say: string): boolean {
-    return this.tagEdit((d) => keys.map((k) => setBoardMark(d, k, patch)).some(Boolean), say, ['wk-assign', 'wk-status']);
+    // The focus stays on the control that changed (a status picked in „Stav ▾“ – not „Přiřazeno ▾“).
+    const focus = 's' in patch ? ['wk-status', 'wk-assign'] : ['wk-assign', 'wk-status'];
+    return this.tagEdit((d) => keys.map((k) => setBoardMark(d, k, patch)).some(Boolean), say, focus);
   }
 
   /** „Přiřadit“ and „Stav“ for cards / acts / sequences (their mark keys) – the card menu, the inspector. */
