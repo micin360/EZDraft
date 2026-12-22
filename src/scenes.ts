@@ -160,6 +160,8 @@ export interface SceneInfo {
   synopsis: string;
   color?: string;
   preview: string;
+  /** An omitted scene (#355, D-173): the heading reads OMITTED and nothing but notes follows it. */
+  omitted?: true;
 }
 
 /**
@@ -225,6 +227,7 @@ export function getScenes(blocks: Block[], lock?: SceneLock, lanes?: readonly St
       }
     }
   }
+  for (const s of scenes) if (isOmittedScene(blocks, s)) s.omitted = true;
   return scenes;
 }
 

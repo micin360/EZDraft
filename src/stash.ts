@@ -117,9 +117,12 @@ function roomFor(p: Pick<Project, 'stash'>, paras: number): string | null {
   return null;
 }
 
-/** A new item from paragraphs (already out of the script). Its id, or an error (the limits – nothing changed). */
-export function addItem(p: Project, blocks: readonly Block[], title = '', now = Date.now(), id = uid()): { item: StashItem } | { error: string } {
-  const err = roomFor(p, blocks.length);
+/**
+ * A new item from paragraphs (already out of the script). Its id, or an error (the limits – nothing changed).
+ * `force`: text that would be lost otherwise (Z6) goes in over the limits (validation keeps twice as many).
+ */
+export function addItem(p: Project, blocks: readonly Block[], title = '', now = Date.now(), id = uid(), force = false): { item: StashItem } | { error: string } {
+  const err = force ? null : roomFor(p, blocks.length);
   if (err) return { error: err };
   const s = ensureStash(p);
   const item: StashItem = { id, title: cleanShortText(title, STASH_TITLE_MAX), at: now, o: newOrder(p) };
@@ -444,4 +447,47 @@ export function applyStashStep(p: Project, step: StashStep, dir: 'undo' | 'redo'
     kept = true;
   }
   return kept ? 'kept' : 'applied';
+}
+
+// ------------------------------------------------------------------ around the stash (#355 follow-ups)
+
+/** Title of the item that keeps text typed into paragraphs a collaborator moved into the stash meanwhile. */
+export const TYPED_TITLE = 'Psáno během odložení';
+export const TYPED_MSG = 'Kolega mezitím přesunul do odkladiště odstavec, do kterého jste psali – vaše znění je v odkladišti jako položka „Psáno během odložení“.';
+
+/**
+ * Paragraphs this device was typing into while a collaborator moved them into the stash (shared work, Z6):
+ * gone from the incoming script, newly in the incoming stash (not in `before`'s), and their text here differs
+ * from the stashed one. Nothing is merged or overwritten – the caller keeps them as a new item.
+ */
+export function typedIntoStashed(mine: readonly Block[], before: Pick<Project, 'stash'>, next: Pick<Project, 'stash' | 'blocks'>): Block[] {
+  const inScript = new Set(next.blocks.map((b) => b.id));
+  const had = new Set(stashOf(before).paras.map((x) => x.id));
+  const stashed = new Map(stashOf(next).paras.map((x) => [x.id, x]));
+  const out: Block[] = [];
+  for (const b of mine) {
+    if (inScript.has(b.id) || had.has(b.id)) continue;
+    const x = stashed.get(b.id);
+    if (x && x.text !== b.text && b.text.trim()) out.push({ ...b });
+  }
+  return out;
+}
+
+/** The export dialog's line about the stash (it is never exported); '' = nothing to say. */
+export function stashExportNote(p: Pick<Project, 'stash' | 'blocks'>): string {
+  const n = stashOf(p).items.length;
+  const omitted = p.blocks.some((b) => isOmittedHeading(b));
+  if (!n && !omitted) return '';
+  const parts: string[] = [];
+  if (n) parts.push(`Odkladiště (${n} ${n === 1 ? 'položka' : n < 5 ? 'položky' : 'položek'}) se neexportuje – zůstává jen v projektu.`);
+  if (omitted) parts.push('Vypuštěné scény mají ve výstupu jen řádek s číslem a „OMITTED“.');
+  return parts.join(' ');
+}
+
+/** The delete-scene question's explanation: what happens to the content (an omitted scene's is in the stash). */
+export function deleteSceneNote(p: Pick<Project, 'stash' | 'blocks'>, headingId: string): string {
+  const omitted = omittedScenes(p).has(headingId) && p.blocks.some((b) => b.id === headingId && isOmittedHeading(b));
+  return omitted
+    ? 'Smaže se jen záhlaví OMITTED. Obsah scény zůstane v odkladišti jako položka a půjde vrátit do scénáře na místo kurzoru.'
+    : 'Smaže se záhlaví i celý obsah scény (do odkladiště se nepřesune – k tomu slouží „Vypustit scénu“).';
 }

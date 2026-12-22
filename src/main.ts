@@ -67,7 +67,7 @@ import { CiteMarks, CITE_KEY } from './citeview';
 import { AltsView } from './altsview';
 import { ALT_KEYS } from './alts';
 import { StashView } from './stashview';
-import { STASH_KEYS } from './stash';
+import { addItem, deleteSceneNote, STASH_KEYS, stashExportNote, TYPED_MSG, TYPED_TITLE, typedIntoStashed } from './stash';
 import { anchorCite, applyResearchStep, citeStyleOf, diffResearch, researchEntries, setCiteStyle } from './research';
 import { ScriptNotes } from './scriptnotes';
 import { showContextMenu } from './contextmenu';
@@ -88,7 +88,7 @@ import { exportPaper, type ExportFormat, type ExportOptions, type PageRange } fr
 import { scriptText } from './scripttext';
 import { TitlePageView, type TitleTab } from './titlepageview';
 import { applyMetaStep, metaStep, type MetaValues } from './titlepage';
-import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
+import { pageRanges, pickedScenes, readSidesPrefs, sidesCharacters, sidesScenes, sidesLabel, sidesLayout, toggleCharacter, toggleScene, writeSidesPrefs, type SidesCharacter, type SidesPick } from './sides';
 import { cleanPageLock, metaWithPid, newPid, projectPid } from './types';
 import { CloudController, type CanvasLockWhy } from './cloud/controller';
 import { ProjectsHub } from './hub';
@@ -2094,7 +2094,10 @@ const cloud = new CloudController({
   loadShared: (p, title) => opener.loadShared(p, title),
   applyRemote: (p, live) => {
     keepMergeVersion(currentProject);
+    // Text typed here into paragraphs a collaborator moved into the stash meanwhile (#355, Z6).
+    const typed = isReadOnly() ? [] : typedIntoStashed(editor.getBlocks(), state.project, p);
     applyRemoteProject(p, live);
+    keepTyped(typed);
   },
   setReadOnly: (ro) => {
     cloudReadOnly = ro;
@@ -2541,6 +2544,17 @@ function applyRemoteProject(p: Project, keepHistory = false) {
   updateRevisionButton();
   updateLockButton();
   if (state.view === 'board') board.render(state.scenes, state.project.plotLines);
+}
+
+/** Never lost (Z6): text typed here into a paragraph stashed meanwhile goes into the stash as a new item (fresh ids). */
+function keepTyped(typed: Block[]) {
+  if (!typed.length) return;
+  // Over the stash's limits too: this text exists nowhere else.
+  addItem(state.project, typed, TYPED_TITLE, Date.now(), uid(), true);
+  setDirty(true);
+  scheduleAutosave();
+  stashView.refresh();
+  showNotice(TYPED_MSG, 0);
 }
 
 function updateRevisionButton() {
@@ -3609,6 +3623,7 @@ function cmdPrintHere() {
 
 const exportDialog = createExportDialog({
   projectSize: () => state.project.pageSize,
+  stashNote: () => stashExportNote(state.project),
   pageCount: (size) => {
     refresh();
     const p = withoutMarkers(currentProject()); // as the export lays it out
@@ -3710,8 +3725,9 @@ function cmdSides() {
   if (dlg.open) return;
   refresh();
   const o = readSidesPrefs(readSidesRaw(), sidesProject());
-  sidesState.scenes = state.scenes;
-  sidesState.chars = sidesCharacters(state.scenes, state.project.bible);
+  // An omitted scene (#355) is never in sides: nothing to act.
+  sidesState.scenes = sidesScenes(state.scenes);
+  sidesState.chars = sidesCharacters(sidesState.scenes, state.project.bible);
   // Choices of characters no longer in the script are dropped (scene ids are ignored when missing).
   sidesState.pick = { characters: o.characters.filter((k) => sidesState.chars.some((c) => c.key === k)), added: o.added, removed: o.removed };
   const form = $<HTMLFormElement>('#form-sides');
@@ -3806,8 +3822,9 @@ $<HTMLFormElement>('#form-sides').addEventListener('submit', (e) => {
   setTimeout(() => {
     const p = withoutMarkers(currentProject(), (m, a, b) => applyEdit(m as never, a, b, null));
     printProject(p, opts, {
-      labels: new Map(scenes.map((s) => [s.id, s.label])),
-      scenes,
+      // All scenes (an omitted one on a page is crossed out with its number).
+      labels: new Map(state.scenes.map((s) => [s.id, s.label])),
+      scenes: state.scenes,
       blockOrder: editor.blockOrder(),
       colors: colors ? scriptColorMap(p.blocks) : undefined,
       sides: { sceneIds: new Set(chosen), label: sidesLabel(pick, chars, scenes) },
@@ -4019,7 +4036,7 @@ async function removeScene(index: number) {
   const blocks = editor.getBlocks();
   const s = getScenes(blocks)[index];
   if (!s) return;
-  const ok = await ask(`Smazat scénu ${iso(s.label)}: ${iso(s.heading)}?\n\nSmaže se záhlaví i celý obsah scény. Vrátit to jde přes Zpět (Ctrl+Z).`);
+  const ok = await ask(`Smazat scénu ${iso(s.label)}: ${iso(s.heading)}?\n\n${deleteSceneNote({ stash: state.project.stash, blocks }, s.id)} Vrátit to jde přes Zpět (Ctrl+Z).`);
   if (!ok) return;
   editor.replaceBlocks(deleteScene(blocks, index));
   refresh();

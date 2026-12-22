@@ -93,5 +93,19 @@ other.focus();
 draw();
 eq('focus outside the board: kept there', [document.activeElement === other, (document.activeElement as HTMLElement).closest('.board-legend') !== null], [true, false]);
 
+// An omitted scene (#355, D-173): its card is marked; marking it re-renders the board.
+{
+  blocks = [...blocks, { id: 's9', type: 'scene', text: 'OMITTED' }];
+  draw();
+  await settle();
+  eq('omitted scene: card class and tag', [card('s9').classList.contains('omitted'), card('s9').querySelector('.omit-tag')?.textContent], [true, 'vypuštěno · v odkladišti']);
+  eq('…an ordinary card has neither', [card('s1').classList.contains('omitted'), !!card('s1').querySelector('.omit-tag')], [false, false]);
+  // A transition under it: no preview, cast nor heading change – only the omitted mark (update must re-render).
+  blocks = [...blocks, { id: 'x9', type: 'transition', text: 'STŘIH NA:' }];
+  board.update(getScenes(blocks), lines);
+  await settle();
+  eq('…text written under it: an ordinary scene again', [card('s9').classList.contains('omitted'), !!card('s9').querySelector('.omit-tag')], [false, false]);
+}
+
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
 process.exit(fails ? 1 : 0);
