@@ -1341,8 +1341,16 @@ export class BeatBoard {
         if (!over()) break;
       }
     }
-    // A focused tool that went into the menu: the focus to „Další ▾“ (never lost on the page).
+    // A focused tool that went into the menu: the focus to „Další ▾“ (never lost on the page); a focused
+    // „Další ▾“ no longer needed: the focus to the last tool it held, now back in the bar.
     if (this.overflow.some((o) => o.el.hasAttribute('data-overflow') && o.el.contains(active))) more.focus({ preventScroll: true });
+    // „Další ▾“ hidden only while measured: it keeps the focus (a browser may drop it from a hidden element).
+    else if (active === more && !more.hidden) {
+      if (document.activeElement !== more) more.focus({ preventScroll: true });
+    } else if (active === more && more.hidden) {
+      const back = this.overflow.find((o) => !o.el.hidden && !o.el.hasAttribute('data-overflow'));
+      (back?.el.matches('button') ? back.el : back?.el.querySelector<HTMLElement>('button'))?.focus({ preventScroll: true });
+    }
   }
 
   /** „Další ▾“: the tools moved there, in the bar's order (one hidden on its own is not offered). */
@@ -2488,9 +2496,9 @@ export class BeatBoard {
       this.focusInspector();
       return;
     }
-    // H / Shift+H on a button of the inspector (its tags, after adding a character …, #293): the story value of
-    // the cards it shows, in every view – the focus stays on that button (text fields and selects keep H).
-    if (!mod && !e.altKey && shortcutLetter(e) === 'h' && this.inspector.contains(t) && t.closest('button') && this.sel?.kind === 'beat') {
+    // H / Shift+H on a button of the inspector's tags (after adding a character …, #293): the story value of the
+    // cards it shows, in every view – the focus stays on that button (the role select keeps H for its letters).
+    if (!mod && !e.altKey && shortcutLetter(e) === 'h' && this.inspector.contains(t) && t.closest('.bb-tags-sec button') && this.sel?.kind === 'beat') {
       e.preventDefault();
       const ids = [...this.selectedBeats()];
       if (ids.length && !this.readOnly) this.cycleValue(ids, e.shiftKey ? -1 : 1, t.closest<HTMLElement>('[data-tag-key]')?.dataset.tagKey);
@@ -2509,6 +2517,8 @@ export class BeatBoard {
     }
     if (e.key === 'Escape' && this.sel) {
       this.select(null);
+      // On a sequence's block (#292): the focus stays on its redrawn block.
+      if (t.matches('.tl-seq') && t.dataset.seq) this.focusSeq(t.dataset.seq);
       return;
     }
     // Esc: the selection first, then the highlight (#165).
@@ -4087,6 +4097,8 @@ export class BeatBoard {
     } else if ((e.key === 'Delete' || e.key === 'Backspace') && !e.altKey && !e.ctrlKey && !e.metaKey) {
       handled();
       this.deleteSeq(id);
+      // The block is gone: the focus to the board (never lost on the page, #292).
+      if (!this.timelineHost.contains(document.activeElement)) this.host.focus({ preventScroll: true });
     } else if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       handled();
       const d = e.key === 'ArrowLeft' ? -0.5 : 0.5;
@@ -4454,7 +4466,7 @@ export class BeatBoard {
     const t = e.target as HTMLElement;
     // The menu key / Shift+F10 on a button of the inspector (#294): the menu of the card it shows – a right
     // click (button 2) and a long press there keep the system's menu; text fields keep theirs.
-    if (e.button !== 2 && !e.ctrlKey && performance.now() - this.keyAt < 1000 && this.inspector.contains(t) && !t.closest('input, textarea, select, [contenteditable="true"]')) {
+    if (e.button !== 2 && !e.ctrlKey && performance.now() - this.keyAt < 1000 && this.inspector.contains(t) && t.closest('button')) {
       if (this.openCardMenuByKey()) e.preventDefault();
       return;
     }

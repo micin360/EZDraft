@@ -79,9 +79,12 @@ const focused = () => document.activeElement as HTMLElement | null;
   await settle();
   eq('#291 the menu: the moved tools in the bar’s order, the PDF shortcut kept', menuText().includes('Export pro tým…Osnova…Ctrl+PTreatment a bible…'), true);
   await closeMenus();
+  eq('#291 Esc: the focus back on „Další ▾“', focused() === more, true);
+  board['fitToolbar']();
+  eq('#291 measured again (still too narrow): „Další ▾“ keeps the focus', [focused() === more, more.hidden], [true, false]);
   Object.defineProperty(bar, 'clientWidth', { configurable: true, get: () => 5000 });
   board['fitToolbar']();
-  eq('#291 wide again: everything back in the bar, „Další ▾“ hidden', [ov().some((o) => moved(o.el)), more.hidden], [false, true]);
+  eq('#291 wide again: everything back in the bar, „Další ▾“ hidden, its focus to a tool back in the bar', [ov().some((o) => moved(o.el)), more.hidden, focused()?.tagName, bar.contains(focused())], [false, true, 'BUTTON', true]);
   // „podle děje“ without a chronology: „Zrušit pořadí děje“ hides itself – never shown or offered by „Další ▾“ (G4).
   board['setOrder']('story');
   await settle();
@@ -103,8 +106,10 @@ const focused = () => document.activeElement as HTMLElement | null;
   const left = block().style.left;
   await key(block(), { key: 'ArrowRight', altKey: true });
   eq('#292 Alt+→ right after the click moves it, the focus stays', [block().style.left !== left, focused() === block()], [true, true]);
+  await key(block(), { key: 'Escape' });
+  eq('#292 Esc: nothing selected, the focus stays on the block', [board['sel'], focused() === block()], [null, true]);
   await key(block(), { key: 'Delete' });
-  eq('#292 Delete right after the click deletes it', host.querySelector('.tl-seq'), null);
+  eq('#292 Delete deletes it, the focus to the board', [host.querySelector('.tl-seq'), focused() === host], [null, true]);
 }
 
 // ------------------------------------------------------------------ #293 H on the inspector's buttons
@@ -169,6 +174,14 @@ const card = () => host.querySelector<HTMLElement>(`.tl-beat[data-beat="${P.id}"
   z.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
   await settle();
   eq('#294 a right click in the inspector keeps the system’s menu (none of ours)', menuText(), '');
+  board['keyAt'] = -Infinity; // no key lately: a long press (touch, pen)
+  z.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0 }));
+  await settle();
+  eq('#294 a long press in the inspector keeps the system’s menu', menuText(), '');
+  z.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', ctrlKey: true, bubbles: true, cancelable: true }));
+  z.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0, ctrlKey: true }));
+  await settle();
+  eq('#294 Ctrl+click (macOS) in the inspector keeps the system’s menu', menuText(), '');
   eq('#294 the card’s tooltip names the shortcut', card().title.includes('Ctrl+Enter (Shift+F10): menu'), true);
 }
 

@@ -536,7 +536,8 @@ const keys = (e: SyncEngine) => [...e.doc.getMap<string>('bscn').keys()].sort();
   // „Petr“ speaks as PETR in s1 and as PEŤA (an alias) in s2; JANA is no Bible character.
   const scenes = [who('s1', 0, ['PETR']), who('s2', 1, ['PEŤA', 'JANA'])];
   const ent = (id: string, name: string, kind: 'character' | 'location', aliases: string[] = []): BibleEntity => ({ id, kind, name, description: '', category: '', aliases, images: [], updatedAt: 0 });
-  const ents = [ent('ePetr', 'Petr', 'character', ['Peťa']), ent('eByt', 'Petr', 'location'), ent('eEva', 'Eva', 'character')];
+  // A place of the same name first: never taken for the character.
+  const ents = [ent('eByt', 'Petr', 'location'), ent('ePetr', 'Petr', 'character', ['Peťa']), ent('eEva', 'Eva', 'character')];
   beatOf(b, A).sceneId = 's1';
   beatOf(b, B).sceneId = 's2';
   setEntity(b, C, 'ePetr', true); // C: no scene, only the tag
