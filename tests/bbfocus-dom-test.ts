@@ -31,6 +31,7 @@ const ents = [
 ];
 const host = document.createElement('div');
 const bar = document.createElement('div');
+bar.className = 'bar-ctx'; // the context bar that scrolls (D-088): its tools may go into „Další ▾“
 document.body.append(bar, host);
 const board = new BeatBoard(
   host,
@@ -42,7 +43,9 @@ const P = newBeat(d, 'lane1', 1, { title: 'P', length: 3 });
 newBeat(d, 'lane1', 30, { title: 'Q', length: 3 });
 const seqId = addSequence(d, d.acts[0].id, 0, 10, 'Útěk z města')!;
 board.load(d);
-board.setContext({ scenes: [], blocks: [], pageSize: 'A4' as never });
+const speak = (id: string, characters: string[]) => ({ index: 0, number: 1, label: '1', id, heading: 'INT. BYT - DEN', start: 0, end: 0, location: '', time: '', characters, synopsis: '', preview: '' });
+d.beats.find((b) => b.id === P.id)!.sceneId = 's1';
+board.setContext({ scenes: [speak('s1', ['PETR'])] as never, blocks: [], pageSize: 'A4' as never });
 board.setVisible(true);
 await settle();
 
@@ -59,20 +62,36 @@ const focused = () => document.activeElement as HTMLElement | null;
 
 // ------------------------------------------------------------------ #291 „Další ▾“
 {
-  const more = bar.querySelector<HTMLElement>('.bb-more');
-  eq('#291 „Další ▾“ is a menu button, hidden while everything fits (no scrolling bar here)', [!!more, more?.getAttribute('aria-haspopup'), more?.hidden], [true, 'menu', true]);
-  // As fitToolbar does when the bar is too narrow: the least used go first.
-  const ov = board['overflow'] as { el: HTMLElement }[];
-  const label = (el: HTMLElement) => (el.textContent ?? '').trim();
-  eq('#291 the order they go: the exports first, the „+“ tools last', [label(ov[0].el), label(ov[1].el), label(ov[2].el), label(ov[ov.length - 1].el)], ['Treatment a bible', 'Osnova', 'Export pro tým', '+ Linka']);
-  ov[0].el.hidden = ov[1].el.hidden = ov[2].el.hidden = true;
-  more!.hidden = false;
-  more!.click();
-  await settle();
-  eq('#291 the menu: the hidden tools in the bar’s order, with the PDF shortcut', menuText().includes('Export pro tým…Osnova…Ctrl+PTreatment a bible…'), true);
-  await closeMenus();
+  const more = bar.querySelector<HTMLElement>('.bb-more')!;
+  eq('#291 „Další ▾“ is a menu button, hidden while everything fits (no layout here)', [more.getAttribute('aria-haspopup'), more.hidden], ['menu', true]);
+  // A bar 500 px wide; every tool that may move is 100 px, the rest of the bar 300 px.
+  const ov = () => board['overflow'] as { el: HTMLElement }[];
+  const moved = (el: HTMLElement) => el.hasAttribute('data-overflow');
+  Object.defineProperty(bar, 'clientWidth', { configurable: true, get: () => 500 });
+  Object.defineProperty(bar, 'scrollWidth', { configurable: true, get: () => 300 + 100 * ov().filter((o) => !moved(o.el) && !o.el.hidden).length });
+  const tb = bar.firstElementChild as HTMLElement;
+  tb.getClientRects = (() => [{}]) as never;
   board['fitToolbar']();
-  eq('#291 nothing hidden again where the bar does not scroll', [ov.some((o) => o.el.hidden), more!.hidden], [false, true]);
+  const label = (el: HTMLElement) => (el.textContent ?? '').trim();
+  const shown = () => ov().filter((o) => !moved(o.el) && !o.el.hidden).map((o) => label(o.el));
+  eq('#291 too narrow: the least used go first, until the bar fits; „Další ▾“ shown', [label(ov()[0].el), moved(ov()[0].el), shown().length <= 2, shown().includes('+ Linka'), more.hidden], ['Treatment a bible', true, true, true, false]);
+  more.click();
+  await settle();
+  eq('#291 the menu: the moved tools in the bar’s order, the PDF shortcut kept', menuText().includes('Export pro tým…Osnova…Ctrl+PTreatment a bible…'), true);
+  await closeMenus();
+  Object.defineProperty(bar, 'clientWidth', { configurable: true, get: () => 5000 });
+  board['fitToolbar']();
+  eq('#291 wide again: everything back in the bar, „Další ▾“ hidden', [ov().some((o) => moved(o.el)), more.hidden], [false, true]);
+  // „podle děje“ without a chronology: „Zrušit pořadí děje“ hides itself – never shown or offered by „Další ▾“ (G4).
+  board['setOrder']('story');
+  await settle();
+  const clear = () => bar.querySelector<HTMLElement>('.bb-chrono-clear');
+  Object.defineProperty(bar, 'clientWidth', { configurable: true, get: () => 500 });
+  board['fitToolbar']();
+  eq('#291 a tool hidden on its own stays hidden and is not in the menu', [!!clear(), clear()?.hidden, board['moreItems']().some((i: { label: string }) => i.label.startsWith('Zrušit pořadí'))], [true, true, false]);
+  board['setOrder']('script');
+  Object.defineProperty(bar, 'clientWidth', { configurable: true, get: () => 5000 });
+  await settle();
 }
 
 // ------------------------------------------------------------------ #292 a clicked sequence keeps the focus
@@ -151,6 +170,24 @@ const card = () => host.querySelector<HTMLElement>(`.tl-beat[data-beat="${P.id}"
   await settle();
   eq('#294 a right click in the inspector keeps the system’s menu (none of ours)', menuText(), '');
   eq('#294 the card’s tooltip names the shortcut', card().title.includes('Ctrl+Enter (Shift+F10): menu'), true);
+}
+
+// ------------------------------------------------------------------ #296 the Bible changes while a character is lit (G4)
+{
+  await closeMenus();
+  const sel = () => bar.querySelector<HTMLSelectElement>('.bb-char-filter')!;
+  board['setHighlight']({ kind: 'character', name: 'PETR' });
+  await settle();
+  eq('#296 a speaker without the Bible: its own choice', sel().value, 'c:PETR');
+  ents.push({ id: 'petr', kind: 'character', name: 'Petr', description: '', category: '', aliases: [], images: [], updatedAt: 0 });
+  board['render']();
+  await settle();
+  const petrs = [...sel().options].filter((o) => /PETR|Petr/.test(o.textContent ?? ''));
+  eq('#296 … becomes a Bible character: one choice, selected, no stale duplicate', [sel().value, petrs.length], ['p:petr', 1]);
+  ents.pop();
+  board['render']();
+  await settle();
+  eq('#296 … and back when the Bible character is deleted', sel().value, 'c:PETR');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');

@@ -1324,7 +1324,11 @@ export class BeatBoard {
     const more = this.moreBtn;
     if (!more) return;
     const bar = this.toolbar.closest<HTMLElement>('.bar-ctx');
-    for (const o of this.overflow) o.el.hidden = false;
+    // Read before anything is hidden (a hidden element may lose the focus at once).
+    const active = document.activeElement;
+    // Its own mark (never `hidden`: „Zrušit pořadí děje“ and „Volné konce“ hide themselves when there is
+    // nothing to do – such a tool is neither shown nor offered in the menu).
+    for (const o of this.overflow) o.el.removeAttribute('data-overflow');
     more.hidden = true;
     // Not shown (another workspace): measured when it is shown again (the observer).
     if (!bar || !bar.clientWidth || !this.toolbar.getClientRects().length) return;
@@ -1332,17 +1336,18 @@ export class BeatBoard {
     if (over()) {
       more.hidden = false;
       for (const o of this.overflow) {
-        o.el.hidden = true;
+        if (o.el.hidden) continue;
+        o.el.setAttribute('data-overflow', '');
         if (!over()) break;
       }
     }
     // A focused tool that went into the menu: the focus to „Další ▾“ (never lost on the page).
-    if (this.overflow.some((o) => o.el.hidden && o.el.contains(document.activeElement))) more.focus({ preventScroll: true });
+    if (this.overflow.some((o) => o.el.hasAttribute('data-overflow') && o.el.contains(active))) more.focus({ preventScroll: true });
   }
 
-  /** „Další ▾“: the hidden tools in the bar's order. */
+  /** „Další ▾“: the tools moved there, in the bar's order (one hidden on its own is not offered). */
   private moreItems(): MenuItem[] {
-    const hidden = this.overflow.filter((o) => o.el.hidden);
+    const hidden = this.overflow.filter((o) => o.el.hasAttribute('data-overflow') && !o.el.hidden);
     hidden.sort((a, b) => (a.el.compareDocumentPosition(b.el) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
     return hidden.flatMap((o) => o.items());
   }
@@ -2467,9 +2472,11 @@ export class BeatBoard {
     if (e.key === 'Enter' && mod && !e.altKey && !e.shiftKey && this.mode !== 'treatment') {
       const card = t.closest<HTMLElement>('.tl-beat, .ab-card, .cv-card');
       const where = card || t === this.host || t === this.canvas.el || (this.inspector.contains(t) && !!t.closest('button'));
-      if (where && this.openCardMenuByKey(card)) {
+      if (where) {
+        // Never Enter's own action instead (the canvas would open the inspector) – no card shown: nothing.
         e.preventDefault();
         e.stopPropagation();
+        this.openCardMenuByKey(card);
         return;
       }
     }
@@ -3366,6 +3373,7 @@ export class BeatBoard {
   }
 
   private computeHighlight(): HighlightSet | null {
+    this.liveCharHl();
     const x = this.hl;
     if (!x) return null;
     const set = highlightSet(this.data, this.ctx.scenes, x, this.entities());
@@ -3456,6 +3464,7 @@ export class BeatBoard {
 
   /** The character select and the chip „Zvýrazněno: … ×“ in the toolbar (all three views). */
   private renderHighlight() {
+    this.liveCharHl();
     const box = this.hlBox;
     const focused = box.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.hl : undefined;
     const x = this.hl;
@@ -3525,6 +3534,20 @@ export class BeatBoard {
     if (focused) (box.querySelector<HTMLElement>(`[data-hl="${focused}"]`) ?? sel).focus();
   }
 
+  /**
+   * The highlighted character as the Bible has it now (#296): a name of the script that has become – or is no
+   * longer – a Bible character's (added, renamed, an alias, deleted; also by a colleague) is that one character,
+   * so the select, the chips and the lit cards agree. A Bible character known only from tags keeps its id.
+   */
+  private liveCharHl() {
+    const x = this.hl;
+    if (x?.kind !== 'character' || !x.name) return;
+    const id = bibleCharacterOf(x.name, this.entities())?.id;
+    if (id === x.id) return;
+    this.hl = id ? { kind: 'character', name: x.name, id } : { kind: 'character', name: x.name };
+    this.hlCache = undefined;
+  }
+
   /** The highlight of a character of the script: its Bible character when it is one (#296). */
   private charHl(name: string): Highlight & { kind: 'character' } {
     const e = bibleCharacterOf(name, this.entities());
@@ -3553,6 +3576,7 @@ export class BeatBoard {
       return row;
     }
     const list = h('div', 'bb-chips');
+    this.liveCharHl();
     for (const n of names) {
       const hl = this.charHl(n);
       const on = this.hl?.kind === 'character' && this.charKey(this.hl) === this.charKey(hl);
@@ -4430,7 +4454,7 @@ export class BeatBoard {
     const t = e.target as HTMLElement;
     // The menu key / Shift+F10 on a button of the inspector (#294): the menu of the card it shows – a right
     // click (button 2) and a long press there keep the system's menu; text fields keep theirs.
-    if (e.button !== 2 && performance.now() - this.keyAt < 1000 && this.inspector.contains(t) && !t.closest('input, textarea, select, [contenteditable="true"]')) {
+    if (e.button !== 2 && !e.ctrlKey && performance.now() - this.keyAt < 1000 && this.inspector.contains(t) && !t.closest('input, textarea, select, [contenteditable="true"]')) {
       if (this.openCardMenuByKey()) e.preventDefault();
       return;
     }

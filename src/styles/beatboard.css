@@ -20,7 +20,8 @@
   gap: 4px;
   align-items: center;
 }
-/* A tool moved into „Další ▾“ (#291) – also a group / button with its own display. */
+/* A tool moved into „Další ▾“ (#291), or hidden on its own – also a group / button with its own display. */
+.bb-toolbar [data-overflow],
 .bb-toolbar [hidden] {
   display: none !important;
 }
