@@ -200,6 +200,25 @@
   .pn-reply {
     padding-left: 12pt;
   }
+  /* Watermark (#335, D-162): one fixed element – the print engine repeats it on every page, across the
+     page diagonally, light grey above the text (the text stays readable through it) */
+  .print-watermark {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    z-index: 5;
+    width: 140%;
+    transform: translate(-50%, -50%) rotate(-45deg);
+    font-family: 'Courier Prime', 'Courier New', monospace;
+    font-size: var(--wm-size, 72pt);
+    font-weight: 700;
+    line-height: 1.1;
+    text-align: center;
+    text-transform: uppercase;
+    white-space: nowrap;
+    color: rgba(0, 0, 0, 0.13);
+    pointer-events: none;
+  }
   /* Working notes in the left margin (#341, D-165, marginnotes.ts): the script's monospaced face, so the
      lines are the ones the layout counts; positions in script lines (--y), never over the text column. */
   .pmn {
@@ -229,4 +248,3 @@
     white-space: pre-wrap;
   }
 }
-
