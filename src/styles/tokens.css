@@ -32,6 +32,8 @@
   --paper-note-bg: #fff6cc;
   --paper-note-ink: #4d3d00;
   --paper-note-line: #c99a00;
+  --paper-spell-line: #c62f34; /* misspellings underlined on the page (#303) */
+  --paper-spell-current-bg: #ffdf80; /* the misspelling the panel Pravopis is at */
 
   /* primitives – light neutrals (slightly blue grey), dark neutrals, blue */
   --n-0: #ffffff;

@@ -1,0 +1,6 @@
+# The compiler of src/spell/spellbook.wasm (#303): the same toolchain gives the same bytes (its SHA-256 is
+# recorded in src/spell/spellbook.wasm.sha256; `npm run build:spell -- --verify` compares).
+[toolchain]
+channel = "1.100.1"
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

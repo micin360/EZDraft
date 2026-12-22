@@ -287,8 +287,8 @@ export function paginate(blocks: Block[], size: PageSize, g?: PageGeometry, rule
   return paginateLines(blocks, linesPerPage(size, g), undefined, rules);
 }
 
-/** Blocks broken across pages (#298): a paragraph of action and a speech's dialogue. */
-const SPLITS: ReadonlySet<ElementType> = new Set<ElementType>(['action', 'dialogue']);
+/** Blocks broken across pages (#298): a paragraph of action or general text (#339) and a speech's dialogue. */
+const SPLITS: ReadonlySet<ElementType> = new Set<ElementType>(['action', 'general', 'dialogue']);
 
 /**
  * Pagination with a given number of lines per page (the fitting tries several). Working notes (#341, D-165)
