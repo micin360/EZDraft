@@ -14,10 +14,13 @@
  * sources in the project's style; nothing is inserted into the script's pages.
  * Paragraph alternates (#346, D-172): an „Alternativy“ appendix at the end – each paragraph with alternates
  * (scene, page, the version in the script and its alternates); the script's pages stay as the editor's.
+ * Export dialog (#335, D-162): a watermark on every printed page, only a range of pages, the paper of this
+ * export (the project's own size is not changed).
  * Working notes (#341, D-165): never in the text; on request in the left margin of their page (marginnotes.ts)
  * – the pages stay the same – and what doesn't fit there in full on a page after the script.
  */
-import { pageGeometry, Project, revisionColor, TitleMeta } from './types';
+import { pageGeometry, PageSize, Project, revisionColor, TitleMeta } from './types';
+import { inPageRange, type PageRange } from './exportopts';
 import { MORE_TEXT, pageRules, paginate, type Pagination } from './paginate';
 import { setRulesVars } from './pagerules';
 import { hasTitlePage } from './fountain';
@@ -44,6 +47,12 @@ export interface PrintOptions {
   sources: boolean;
   /** An „Alternativy“ appendix with the paragraphs' alternates (#346, D-172). */
   alts: boolean;
+  /** Watermark text on every printed page – the title page and the notes too (#335, D-162); absent / '' = none. */
+  watermark?: string;
+  /** Only these pages of the script (#335); absent / null = all. The title page follows `titlePage` alone. */
+  range?: PageRange | null;
+  /** The paper of this export (#335); absent = the project's. */
+  paper?: PageSize;
   /** Working notes in the page margin (#341, D-165); absent = left out (never in sides). */
   inlineNotes?: boolean;
 }
@@ -141,6 +150,12 @@ export function altsAppendix(project: Project, scenes: readonly SceneInfo[], pag
   return wrap;
 }
 
+/** Font size of a watermark: a short word large, a long text smaller, so it fits across the page diagonally. */
+export function watermarkSize(text: string): number {
+  const n = [...text].length;
+  return Math.max(24, Math.min(110, Math.round(1100 / Math.max(1, n))));
+}
+
 /**
  * Puts the working notes into the left margin of their printed pages (#341, D-165) – numbered in the order of
  * the script – and returns the page with the full text of those that didn't fit (null = all fit).
@@ -219,6 +234,10 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
   const root = document.getElementById('print-root')!;
   root.replaceChildren();
   root.dataset.revisions = opts.revisions;
+  const size: PageSize = opts.paper ?? project.pageSize;
+  // The page box of this export: tokens.css sets it on the body from the project's size (D-162 Q1).
+  root.style.setProperty('--page-w', size === 'a4' ? '8.27in' : '8.5in');
+  root.style.setProperty('--page-h', size === 'a4' ? '11.69in' : '11in');
 
   let style = document.getElementById('page-style') as HTMLStyleElement | null;
   if (!style) {
@@ -226,7 +245,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     style.id = 'page-style';
     document.head.appendChild(style);
   }
-  style.textContent = `@page { size: ${project.pageSize === 'a4' ? 'A4' : 'letter'}; margin: 0; }`;
+  style.textContent = `@page { size: ${size === 'a4' ? 'A4' : 'letter'}; margin: 0; }`;
 
   const sides = ctx.sides;
   let appendix: HTMLElement | null = null;
@@ -238,7 +257,7 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
 
     const geo = pageGeometry(project);
     const rules = pageRules(project);
-    const pag = paginate(project.blocks, project.pageSize, geo, rules);
+    const pag = paginate(project.blocks, size, geo, rules);
     const pages: { el: HTMLElement; body: HTMLElement; rev: string | null; cut: HTMLElement | null }[] = [];
     const layout = sides ? sidesLayout(project.blocks, pag, sides.sceneIds) : null;
     const pageAt = (p: number) => {
@@ -325,7 +344,8 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
     });
 
     const printed = layout ? new Set(layout.pages) : null;
-    const shown = (page: (typeof pages)[number], i: number) => !(printed && !printed.has(i + 1)) && !(!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current)));
+    const shown = (page: (typeof pages)[number], i: number) =>
+      !(printed && !printed.has(i + 1)) && !(!sides && opts.onlyRevised && (!page.rev || (current && page.rev !== current))) && (!!sides || inPageRange(opts.range ?? null, i + 1));
     // A page with no text printed (a script of notes only): its notes go to the appendix; a page left out on
     // purpose (only the revised pages) leaves its notes out too.
     if (margin.length) appendix = marginNotes(project, pag, pages, margin, opts, ctx, (p) => (!pages[p - 1] ? 'appendix' : shown(pages[p - 1], p - 1) ? 'margin' : 'skip'));
@@ -345,14 +365,24 @@ export function printProject(project: Project, opts: PrintOptions, ctx: PrintCon
 
   if (appendix) root.appendChild(appendix);
   if (!sides && opts.notes !== 'only' && opts.sources) {
-    const pag = paginate(project.blocks, project.pageSize, pageGeometry(project), pageRules(project));
+    const pag = paginate(project.blocks, size, pageGeometry(project), pageRules(project));
     root.appendChild(sourcesPage(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0));
   }
   if (!sides && opts.notes !== 'only' && opts.alts) {
-    const pag = paginate(project.blocks, project.pageSize, pageGeometry(project), pageRules(project));
+    // The pages of this export's paper (#335) – as the printed script.
+    const pag = paginate(project.blocks, size, pageGeometry(project), pageRules(project));
     root.appendChild(altsAppendix(project, ctx.scenes, (i) => pag.blockPage[i] ?? 0));
   }
   if (!sides && opts.notes !== 'hide') root.appendChild(notesSummary(project, ctx));
+  // One fixed element: the print engine repeats it on every printed page, the flowing notes and sources too.
+  const wm = opts.watermark?.trim();
+  if (wm) {
+    const el = div('print-watermark', wm);
+    el.setAttribute('aria-hidden', 'true');
+    el.style.setProperty('--wm-size', `${watermarkSize(wm)}pt`);
+    // First: the pages keep their :last-child rules (no blank page after the last one).
+    root.prepend(el);
+  }
 
   const go = () => window.print();
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(go, go);

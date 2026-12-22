@@ -31,6 +31,10 @@ tauri-plugin-oauth = "2"
 # One running instance, more windows (src/windows.rs, D-161); the version pinned
 tauri-plugin-single-instance = "=2.5.5"
 
+[dev-dependencies]
+# tauri::test::mock_app for the scope tests (lib.rs, D-164) – tests only
+tauri = { version = "2", features = ["test"] }
+
 [profile.release]
 codegen-units = 1
 lto = true

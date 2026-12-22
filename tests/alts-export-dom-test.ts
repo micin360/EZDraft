@@ -1,0 +1,116 @@
+// Paragraph alternates in the script export dialog (#346, D-172 with #335, D-162): the option „Zahrnout
+// alternativy odstavců“ only with PDF, off by default, remembered on this device (also from the older print
+// dialog's stored options); the PDF gets the „Alternativy“ appendix only when asked, never in Sides.
+// The app's modules are imported after the DOM is installed (never reordered before it).
+import './dom-setup';
+import { readProjectFile } from './css-util';
+(import.meta as unknown as { env?: Record<string, string> }).env ??= {};
+const { createExportDialog, EXPORT_LAST_KEY } = await import('../src/exportdialog');
+const { cleanExportOptions, DEFAULT_EXPORT } = await import('../src/exportopts');
+const { printProject, DEFAULT_PRINT } = await import('../src/print');
+const { newProject } = await import('../src/types');
+const { getScenes } = await import('../src/scenes');
+type ExportOptions = import('../src/exportopts').ExportOptions;
+type Project = import('../src/types').Project;
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+// ---- stored options
+{
+  eq('off by default (as before in Tisk / PDF)', [DEFAULT_EXPORT.alts, DEFAULT_PRINT.alts, cleanExportOptions(null).alts], [false, false, false]);
+  eq('an older print dialog’s stored „alts“ is kept', cleanExportOptions({ alts: true, sources: true }).alts, true);
+  eq('a wrong value = off', [cleanExportOptions({ alts: 'yes' }).alts, cleanExportOptions({ alts: 1 }).alts], [false, false]);
+}
+
+// ---- the dialog with the real markup of index.html
+const html = readProjectFile('index.html');
+const dlgHtml = /<dialog id="dlg-print"[\s\S]*?<\/dialog>/.exec(html)![0];
+document.body.insertAdjacentHTML('beforeend', dlgHtml);
+const dlg = document.getElementById('dlg-print') as HTMLDialogElement;
+const form = document.getElementById('form-print') as HTMLFormElement;
+const box = form.elements.namedItem('alts') as HTMLInputElement;
+// happy-dom: RadioNodeList.value is read-only there – a browser sets it by checking the radio of that value.
+{
+  const proto = Object.getPrototypeOf(form.elements.namedItem('format')) as object;
+  Object.defineProperty(proto, 'value', {
+    configurable: true,
+    get(this: ArrayLike<HTMLInputElement>) {
+      return Array.from(this).find((r) => r.checked)?.value ?? '';
+    },
+    set(this: ArrayLike<HTMLInputElement>, v: string) {
+      for (const r of Array.from(this)) r.checked = r.value === v;
+    },
+  });
+}
+const row = box.closest('[data-formats]') as HTMLElement | null;
+eq('the option is in the export dialog, only for PDF', [!!box, row?.dataset.formats], [true, 'pdf']);
+eq('its label says the pages stay the same', /alternativy odstavců/i.test(box.closest('label')!.textContent ?? '') && /strany scénáře se nemění/.test(box.closest('label')!.textContent ?? ''), true);
+
+const runs: ExportOptions[] = [];
+localStorage.removeItem(EXPORT_LAST_KEY);
+const dialog = createExportDialog({ projectSize: () => 'a4', pageCount: () => 10, run: (o) => runs.push(o) });
+const submit = () => {
+  const btn = form.querySelector<HTMLButtonElement>('button[value="print"]')!;
+  const ev = new Event('submit', { cancelable: true }) as Event & { submitter?: HTMLElement };
+  Object.defineProperty(ev, 'submitter', { value: btn });
+  form.dispatchEvent(ev);
+  dlg.close();
+};
+const pick = (f: string) => {
+  (form.elements.namedItem('format') as RadioNodeList).value = f;
+  form.querySelector<HTMLInputElement>(`input[name="format"][value="${f}"]`)!.dispatchEvent(new Event('change', { bubbles: true }));
+};
+
+dialog.open('pdf');
+eq('PDF: shown, unchecked at first', [row!.hidden, box.checked], [false, false]);
+pick('fountain');
+eq('Fountain: hidden', row!.hidden, true);
+pick('fdx');
+eq('Final Draft: hidden', row!.hidden, true);
+pick('txt');
+eq('plain text: hidden', row!.hidden, true);
+pick('pdf');
+box.checked = true;
+submit();
+eq('checked = the export asks for the appendix', runs.at(-1)?.alts, true);
+eq('…remembered on this device', JSON.parse(localStorage.getItem(EXPORT_LAST_KEY) ?? '{}').alts, true);
+dialog.open();
+eq('…and checked when the dialog opens again', box.checked, true);
+box.checked = false;
+submit();
+eq('unchecked = no appendix', runs.at(-1)?.alts, false);
+localStorage.setItem(EXPORT_LAST_KEY, JSON.stringify({ alts: true }));
+dialog.open('pdf');
+eq('an older stored „alts“ checks it', box.checked, true);
+localStorage.removeItem(EXPORT_LAST_KEY);
+
+// ---- the PDF: the appendix only when asked, never in Sides, pages of this export's paper
+{
+  (window as unknown as { print: () => void }).print = () => undefined;
+  const root = document.createElement('div');
+  root.id = 'print-root';
+  document.body.append(root);
+  const p: Project = newProject();
+  p.blocks = [
+    { id: 'h1', type: 'scene', text: 'INT. BYT - DEN' },
+    { id: 'a1', type: 'action', text: 'Ticho.' },
+  ];
+  p.alts = [{ id: 'x1', b: 'a1', type: 'action', text: 'Hluk.', at: 0, o: 0 }];
+  const sc = getScenes(p.blocks);
+  const ctx = { labels: new Map(sc.map((x) => [x.id, x.label])), scenes: sc, blockOrder: new Map(p.blocks.map((b, i) => [b.id, i])) };
+  const count = (o: Partial<typeof DEFAULT_PRINT>, sides?: { sceneIds: Set<string>; label: string }) => {
+    printProject(p, { ...DEFAULT_PRINT, titlePage: false, ...o }, { ...ctx, sides } as never);
+    return root.querySelectorAll('.print-alts').length;
+  };
+  eq('PDF: no appendix by default, one when asked, also on other paper, never in Sides', [count({}), count({ alts: true }), count({ alts: true, paper: 'letter' }), count({ alts: true }, { sceneIds: new Set(['h1']), label: 'SIDES' })], [0, 1, 1, 0]);
+  printProject(p, { ...DEFAULT_PRINT, titlePage: false, alts: true }, ctx as never);
+  eq('…with the alternate and its page', /Hluk\./.test(root.querySelector('.print-alts')?.textContent ?? '') && /s\. 1/.test(root.querySelector('.print-alts')?.textContent ?? ''), true);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);
