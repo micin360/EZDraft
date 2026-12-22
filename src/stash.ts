@@ -114,9 +114,12 @@ function roomFor(p: Pick<Project, 'stash'>, paras: number): string | null {
   return null;
 }
 
-/** A new item from paragraphs (already out of the script). Its id, or an error (the limits – nothing changed). */
-export function addItem(p: Project, blocks: readonly Block[], title = '', now = Date.now(), id = uid()): { item: StashItem } | { error: string } {
-  const err = roomFor(p, blocks.length);
+/**
+ * A new item from paragraphs (already out of the script). Its id, or an error (the limits – nothing changed).
+ * `force`: text that would be lost otherwise (Z6) goes in over the limits (validation keeps twice as many).
+ */
+export function addItem(p: Project, blocks: readonly Block[], title = '', now = Date.now(), id = uid(), force = false): { item: StashItem } | { error: string } {
+  const err = force ? null : roomFor(p, blocks.length);
   if (err) return { error: err };
   const s = ensureStash(p);
   const item: StashItem = { id, title: cleanShortText(title, STASH_TITLE_MAX), at: now, o: newOrder(p) };

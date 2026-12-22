@@ -2515,13 +2515,12 @@ function applyRemoteProject(p: Project, keepHistory = false) {
 /** Never lost (Z6): text typed here into a paragraph stashed meanwhile goes into the stash as a new item (fresh ids). */
 function keepTyped(typed: Block[]) {
   if (!typed.length) return;
-  const r = addItem(state.project, typed, TYPED_TITLE);
-  if ('item' in r) {
-    setDirty(true);
-    scheduleAutosave();
-    stashView.refresh();
-  }
-  showNotice('item' in r ? TYPED_MSG : `${TYPED_MSG.split(' – ')[0]} – vaše znění se do odkladiště nevešlo: ${r.error}`, 0);
+  // Over the stash's limits too: this text exists nowhere else.
+  addItem(state.project, typed, TYPED_TITLE, Date.now(), uid(), true);
+  setDirty(true);
+  scheduleAutosave();
+  stashView.refresh();
+  showNotice(TYPED_MSG, 0);
 }
 
 function updateRevisionButton() {

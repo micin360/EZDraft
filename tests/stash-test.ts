@@ -408,6 +408,9 @@ function project(): Project {
   eq('…not for a paragraph still in the script', typedIntoStashed(mine, before, { blocks: mine, stash: theirs.stash }), []);
   // Kept as a new item with fresh ids: their stashed paragraph untouched, both texts survive.
   const r = addItem(theirs, typed, 'Psáno během odložení', 2, 'i2');
+  const full = project();
+  ensureStash(full).items.push(...Array.from({ length: STASH_ITEMS_MAX }, (_, i) => ({ id: `f${i}`, title: '', at: 0, o: i })));
+  eq('…a full stash refuses a move, but takes the typed text (force – it exists nowhere else)', ['error' in addItem(full, typed, '', 3, 'x1'), 'item' in addItem(full, typed, '', 3, 'x2', true), normalizeProject(clone(full)).stash!.paras.some((x) => x.s === 'x2')], [true, true, true]);
   eq('…kept as a new item, theirs untouched (nothing overwritten)', ['item' in r, texts(itemBlocks(theirs, 'i1')), texts(itemBlocks(theirs, 'i2')), new Set(theirs.stash!.paras.map((x) => x.id)).size], [true, ['Petr vaří kávu.'], ['Petr vaří kávu a píská.'], 2]);
 }
 
