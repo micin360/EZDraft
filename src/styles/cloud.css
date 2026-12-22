@@ -248,7 +248,7 @@
 }
 .people-status {
   padding: 1px 6px;
-  border-radius: 999px;
+  border-radius: var(--r-pill);
   background: var(--notice-weak);
   color: var(--notice-ink);
   white-space: nowrap;
