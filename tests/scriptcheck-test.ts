@@ -113,6 +113,7 @@ const only = (k: CheckKind, p: ReturnType<typeof proj>) => checkScript(p).findin
   eq('fix: the empty element goes', fixFinding(blanks.blocks, bf[0])!.blocks.map((b) => b.id), blanks.blocks.filter((_, i) => i !== 2).map((b) => b.id));
   eq('fix: empty lines inside go', fixFinding(blanks.blocks, bf[2])!.blocks[6], { ...blanks.blocks[6], text: 'Řádek\nDruhý' });
   eq('fix: nothing else changes (same objects)', fixFinding(blanks.blocks, bf[2])!.blocks.filter((b, i) => b !== blanks.blocks[i]).length, 1);
+  eq('fix caret (#290): into the element fixed in place, none for a deleted one', [fixFinding(blanks.blocks, bf[2])!.focus, fixFinding(blanks.blocks, bf[0])!.focus], [blanks.blocks[6].id, undefined]);
   eq('empty script: no extra lines', kinds([['action', '']]), []);
   // #245: the empty element with the caret is being written – reported once the caret leaves it.
   const typing = proj([['scene', 'INT. A - DEN'], ['action', 'x'], ['action', ''], ['action', ''], ['action', 'a\n\nb']]);
@@ -151,6 +152,10 @@ const only = (k: CheckKind, p: ReturnType<typeof proj>) => checkScript(p).findin
   eq('parenthetical outside: own group, not the one in the dialogue', find(par, 'paren-no-dialogue').map((f) => [f.blockId, f.text]), [[par.blocks[2].id, 'Poznámka v závorce \u2068(smutně)\u2069 je mimo dialog.']]);
   eq('parenthetical outside: no longer a reply without a cue', find(par, 'dialogue-no-cue').length, 0);
   eq('fix parenthetical: action, brackets gone', fixed(par, 'paren-no-dialogue')![2], ['action', 'smutně']);
+  // Fixed in place (#290): the caret goes to the fixed element (the toolbar then shows its new type).
+  const ppf = find(par, 'paren-no-dialogue')[0];
+  eq('fix parenthetical: caret into the fixed element', fixFinding(par.blocks, ppf)!.focus, par.blocks[2].id);
+  eq('fix leading spaces: caret into the fixed element', fixFinding(lead.blocks, lf[1])!.focus, lead.blocks[1].id);
   eq('parenthetical then a reply, both without a cue: both reported', kinds([['scene', 'INT. A - DEN'], ['parenthetical', '(x)'], ['dialogue', 'y']]), ['paren-no-dialogue', 'dialogue-no-cue']);
 
   // A heading repeated at once (nothing, or only empty elements, between): merged into the first scene.
