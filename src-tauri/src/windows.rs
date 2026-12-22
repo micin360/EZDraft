@@ -87,10 +87,30 @@ impl Launches {
 }
 
 /// The file among a start's arguments: the first that names one of the app's file types (relative to the
-/// folder the start was made in), as a plain absolute path without `.` / `..`. Options (`-…`) and the
-/// program itself are skipped; a missing file is still given (the window says it can't be opened).
+/// folder the start was made in), as a plain absolute path without `.` / `..`. Options (`-…`), links and
+/// the program itself are skipped; a missing file is still given (the window says it can't be opened).
+/// A start by a link gives no file at all: whatever comes beside the link came with it (a program that
+/// hands Windows the link unquoted could slip a path – even a share – in as a second argument).
 pub fn launch_file(args: &[String], cwd: &Path) -> Option<String> {
+    if by_link(args) {
+        return None;
+    }
     args.iter().skip(1).filter(|a| !a.starts_with('-') && !a.is_empty()).find_map(|a| app_file(a, Some(cwd)))
+}
+
+/// A start by a link (D-183): the app only comes up – no file, no new window.
+pub fn by_link(args: &[String]) -> bool {
+    args.iter().skip(1).any(|a| is_link(a))
+}
+
+/// A link (`aidraft://…` from the page of the e-mail links – D-183 –, or any `scheme:`): the app was only
+/// asked to come up. Nothing in it is read – it never names a file, a window or a command. A drive letter
+/// (`C:…`, one letter) is not a scheme.
+pub fn is_link(arg: &str) -> bool {
+    let Some((scheme, _)) = arg.split_once(':') else {
+        return false;
+    };
+    scheme.len() > 1 && scheme.starts_with(|c: char| c.is_ascii_alphabetic()) && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 /// A path to one of the app's file types as a plain absolute path; relative only with `cwd`. Never a device
@@ -189,15 +209,19 @@ pub fn current<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Option<tauri::We
 }
 
 /// A second start of the app: a new window (with its file) – or, when that fails, the running one shown.
+/// A start by a link (D-183) only shows the running window (a new one only when none is left): a page
+/// opening the link again and again never piles up windows.
 /// Made off the plugin's callback (on Windows a window message handled on the main thread): building a
 /// window there would wait for the very thread it blocks.
 #[cfg(desktop)]
 pub fn second_start<R: tauri::Runtime>(app: &tauri::AppHandle<R>, args: Vec<String>, cwd: String) {
+    let link = by_link(&args);
     let file = launch_file(&args, Path::new(&cwd));
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let near = current(&app);
-        if open(&app, file, None, near.as_ref()).is_err() {
+        let shown_only = link && near.is_some();
+        if shown_only || open(&app, file, None, near.as_ref()).is_err() {
             if let Some(w) = near {
                 let _ = w.unminimize();
                 let _ = w.show();
@@ -260,6 +284,27 @@ mod tests {
             assert_eq!(launch_file(&args(&["/srv/./film.json"]), cwd), Some("/srv/film.json".into()));
             assert_eq!(launch_file(&args(&["/../film.json"]), cwd), None, "never above the root");
         }
+    }
+
+    /// A start by a link (the page of the e-mail links opens `aidraft://open`, D-183): nothing in it is read –
+    /// never a file, whatever it looks like, and nothing beside it either (G4: an unquoted link could carry a
+    /// path as a second argument).
+    #[test]
+    fn a_link_is_never_a_file() {
+        let cwd = Path::new(CWD);
+        for link in ["aidraft://open", "aidraft://open/x.json", "AIDRAFT:../../secret.json", "aidraft:C:/a.json", "http://x/a.json", "file:///C:/a.json", "aidraft://project/abc.fountain?x=1"] {
+            assert!(is_link(link), "{link}");
+            assert_eq!(launch_file(&args(&[link]), cwd), None, "{link}");
+        }
+        assert_eq!(launch_file(&args(&["aidraft://open", "film.json"]), cwd), None, "a file beside it");
+        assert_eq!(launch_file(&args(&["film.json", "aidraft://x"]), cwd), None, "a file before it");
+        #[cfg(windows)]
+        assert_eq!(launch_file(&args(&["aidraft://x\"", r"\\server\share\a.json"]), cwd), None, "a share slipped in");
+        assert!(by_link(&args(&["aidraft://open"])) && !by_link(&args(&["film.json"])) && !by_link(&args(&[])));
+        assert_eq!(launch_file(&args(&["film.json"]), cwd), Some(abs("film.json")), "a file alone still opens");
+        #[cfg(windows)]
+        assert!(!is_link(r"C:\Scénáře\Film.json"), "a drive letter is no scheme");
+        assert!(!is_link("film.json") && !is_link("C:film.json"));
     }
 
     /// A file the page passes (Nové okno for a file): absolute only, one of the app's types.

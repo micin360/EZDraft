@@ -1,0 +1,259 @@
+// D-183: the account dialogs (sign in with e-mail and password, create an account with the strength
+// meter – always the same answer, the account works after the link in the e-mail; an unverified account is
+// refused with „Poslat odkaz znovu“), forgotten password, changing the password and „Lidé“ in the sharing
+// dialog (add, change role, remove with „Vrátit“, people of another project) – with fake calls, no Firebase.
+import { settle } from './dom-setup';
+import type { CloudUser } from '../src/cloud/auth';
+import type { Person } from '../src/cloud/people';
+const { signInDialog, changePasswordDialog } = await import('../src/cloud/accountview');
+const { peopleSection } = await import('../src/cloud/peopleview');
+
+let fails = 0;
+const eq = (name: string, a: unknown, b: unknown) => {
+  const ok = JSON.stringify(a) === JSON.stringify(b);
+  if (!ok) fails++;
+  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}${ok ? '' : `\n     got ${JSON.stringify(a)}\n     exp ${JSON.stringify(b)}`}`);
+};
+
+const user = (over: Partial<CloudUser> = {}): CloudUser => ({ uid: 'u1', name: 'Jana', email: 'jana@example.com', photo: null, verified: true, password: true, google: false, ...over });
+
+// The host: one dialog with a form, as CloudController.open makes it.
+const dlg = document.createElement('dialog');
+document.body.append(dlg);
+const log: string[] = [];
+let signed: CloudUser | null = null;
+const host = {
+  open(build: (f: HTMLFormElement) => void) {
+    const f = document.createElement('form');
+    f.method = 'dialog';
+    build(f);
+    dlg.replaceChildren(f);
+    if (!dlg.open) dlg.showModal();
+  },
+  close: () => dlg.close(),
+  google: () => void log.push('google'),
+  signedIn: (u: CloudUser) => {
+    signed = u;
+  },
+};
+const calls = {
+  signInEmail: async (e: string, p: string) => {
+    log.push(`signin ${e} ${p}`);
+    if (p !== 'spravne-heslo') throw { code: 'auth/invalid-credential' };
+    if (e === 'neovereny@example.com') throw { code: 'app/unverified' };
+    return user({ email: e });
+  },
+  signUpEmail: async (e: string, p: string, n: string) => void log.push(`signup ${e} ${p} ${n}`),
+  resetPassword: async (e: string) => void log.push(`reset ${e}`),
+  resendVerification: async (e: string, p: string) => void log.push(`resend ${e} ${p}`),
+  changePassword: async (c: string, n: string) => {
+    log.push(`change ${c} ${n}`);
+    if (c !== 'stare-heslo') throw { code: 'auth/wrong-password' };
+  },
+  strength: async (pw: string) => ({ score: (pw.length > 15 ? 4 : pw.length > 9 ? 2 : 0) as 0 | 2 | 4, label: pw.length > 15 ? 'silné' : pw.length > 9 ? 'průměrné' : 'velmi slabé', advice: pw.length > 15 ? '' : 'Přidejte slova.' }),
+};
+
+const q = <T extends Element = HTMLElement>(s: string) => dlg.querySelector<T & Element>(s) as unknown as T;
+const title = () => q('h2').textContent;
+const input = (name: string) => q<HTMLInputElement>(`input[name="${name}"]`);
+const type = (name: string, v: string) => {
+  const i = input(name);
+  i.value = v;
+  i.dispatchEvent(new Event('input', { bubbles: true }));
+};
+const submit = async () => {
+  const f = q<HTMLFormElement>('form');
+  f.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await settle(20);
+};
+const error = () => q('.acc-error').textContent;
+const clickText = async (text: string) => {
+  const b = [...dlg.querySelectorAll('button')].find((x) => x.textContent === text);
+  if (!b) throw new Error(`no button „${text}“`);
+  b.click();
+  await settle(20);
+};
+
+// ---- sign in
+signInDialog(host, calls);
+eq('sign in: Google first, then e-mail and password', [title(), !!dlg.querySelector('.acc-google'), !!input('email'), input('password')?.type, input('password')?.autocomplete], ['Přihlásit se', true, true, 'password', 'current-password']);
+type('email', 'nope');
+type('password', 'x');
+await submit();
+eq('sign in: not an e-mail – said, nothing sent', [error(), log.length], ['Napište platnou e-mailovou adresu.', 0]);
+type('email', ' Jana@Example.com ');
+type('password', 'spatne');
+await submit();
+eq('sign in: wrong password – one text for both, dialog stays', [error(), log.at(-1), dlg.open], ['Nesprávný e-mail nebo heslo.', 'signin jana@example.com spatne', true]);
+type('password', 'spravne-heslo');
+await submit();
+eq('sign in: the account is taken, dialog closed', [(signed as CloudUser | null)?.email, dlg.open], ['jana@example.com', false]);
+{
+  signInDialog(host, calls);
+  const show = q<HTMLInputElement>('.acc-show input');
+  show.checked = true;
+  show.dispatchEvent(new Event('change'));
+  eq('„Zobrazit heslo“ shows it', input('password').type, 'text');
+  await clickText('Pokračovat přes Google');
+  eq('„Pokračovat přes Google“ = the Google sign-in', [log.at(-1), dlg.open], ['google', false]);
+}
+
+// ---- create an account
+signInDialog(host, calls);
+type('email', 'novy@example.com');
+await clickText('Nemáte účet? Vytvořit účet');
+eq('switch to create: the e-mail kept, new-password field, meter', [title(), input('email').value, input('password').autocomplete, !!dlg.querySelector('.pw-meter')], ['Vytvořit účet', 'novy@example.com', 'new-password', true]);
+type('password', 'kratke');
+await settle(200);
+eq('meter: very weak with advice', [q('.pw-meter').dataset.score, q('.pw-text').textContent], ['0', 'Síla hesla: velmi slabé. Heslo musí mít aspoň 8 znaků.']);
+await submit();
+eq('create: under 8 characters refused', [error(), log.some((l) => l.startsWith('signup'))], ['Heslo musí mít aspoň 8 znaků.', false]);
+type('password', 'slabeheslo');
+type('name', 'Nový Kolega');
+await settle(200);
+eq('meter: a weak password says so before confirming', q('.pw-text').textContent, 'Síla hesla: průměrné. Přidejte slova.');
+await submit();
+eq('create: a weak password may be used (owner 2026-12-22), then „check the e-mail“', [log.at(-1), title(), dlg.textContent?.includes('novy@example.com'), signed === null || (signed as CloudUser).email !== 'novy@example.com'], ['signup novy@example.com slabeheslo Nový Kolega', 'Zkontrolujte e-mail', true, true]);
+eq('create: the same page whatever happened – nothing about an existing account, works after the link', [dlg.textContent?.includes('existuje'), dlg.textContent?.includes('Účet začne fungovat po ověření e-mailu')], [false, true]);
+await clickText('Přihlásit se');
+eq('create → „Přihlásit se“: the sign-in with the e-mail filled in', [title(), input('email').value], ['Přihlásit se', 'novy@example.com']);
+
+// ---- an account whose e-mail is not verified yet
+signInDialog(host, calls, 'signin', 'neovereny@example.com');
+const before = signed;
+type('password', 'spravne-heslo');
+await submit();
+eq('unverified: refused, said, nothing taken, the link offered again', [error().startsWith('E-mail ještě není ověřený.'), signed === before, dlg.open, !!dlg.querySelector('.acc-error button')], [true, true, true, true]);
+await clickText('Poslat odkaz znovu');
+eq('unverified: the link sent again (with the typed password), said', [log.at(-1), error().startsWith('Odkaz jsme poslali znovu na neovereny@example.com.')], ['resend neovereny@example.com spravne-heslo', true]);
+host.close();
+
+// ---- forgotten password
+signInDialog(host, calls, 'signin', 'jana@example.com');
+await clickText('Zapomenuté heslo?');
+eq('reset: e-mail kept, no password field', [title(), input('email').value, !!input('password')], ['Zapomenuté heslo', 'jana@example.com', false]);
+await submit();
+eq('reset: sent, and the text never says whether the account exists', [log.at(-1), title(), dlg.textContent?.includes('Pokud k adrese jana@example.com existuje účet')], ['reset jana@example.com', 'Odkaz je na cestě', true]);
+host.close();
+
+// ---- change the password
+changePasswordDialog(host, calls, user());
+type('current', 'spatne-stare');
+type('next', 'nove-dlouhe-heslo-123');
+await submit();
+eq('change: a wrong current password said precisely', error(), 'Současné heslo není správné.');
+type('current', 'stare-heslo');
+type('next', '1234');
+await submit();
+eq('change: the new one too short', error(), 'Heslo musí mít aspoň 8 znaků.');
+type('next', 'nove-dlouhe-heslo-123');
+await submit();
+eq('change: done', [log.at(-1), title()], ['change stare-heslo nove-dlouhe-heslo-123', 'Heslo je změněné']);
+host.close();
+
+// ---- „Lidé“ in the sharing dialog
+{
+  let server: Person[] = [{ email: 'a@example.com', role: 'admin' }, { email: 'e@example.com', role: 'editor' }];
+  let failNext = false;
+  const box = peopleSection({
+    people: server,
+    manage: true,
+    ownEmails: ['me@example.com'],
+    calls: {
+      update: async (change) => {
+        if (failNext) {
+          failNext = false;
+          throw { code: 'unavailable' };
+        }
+        server = change(server);
+        return server;
+      },
+      otherProjects: async () => [
+        { id: 'p2', title: 'Jiný', people: [{ email: 'e@example.com', role: 'viewer' }, { email: 'n@example.com', role: 'viewer' }] },
+        { id: 'p3', title: 'Prázdný', people: [] },
+      ],
+    },
+  });
+  document.body.append(box);
+  const emails = () => [...box.querySelectorAll('.people-email')].map((e) => e.textContent);
+  const say = () => box.querySelector('.acc-error')!.textContent;
+  const add = async (email: string, role?: string) => {
+    box.querySelector<HTMLInputElement>('.people-input')!.value = email;
+    if (role) box.querySelector<HTMLSelectElement>('.people-add select')!.value = role;
+    box.querySelector<HTMLButtonElement>('.people-add button')!.click();
+    await settle(20);
+  };
+  eq('people: the list with roles, heading counts', [box.querySelector('h3')!.textContent, emails()], ['Lidé (2)', ['a@example.com', 'e@example.com']]);
+  eq('people: the new person is an Editor by default', box.querySelector<HTMLSelectElement>('.people-add select')!.value, 'editor');
+  await add('ME@example.com');
+  eq('people: own e-mail refused', [say(), server.length], ['Svůj vlastní e-mail přidávat nemusíte – projekt už máte.', 2]);
+  await add(' Nova@Example.com ', 'viewer');
+  eq('people: added (normalized) with the chosen role', server.at(-1), { email: 'nova@example.com', role: 'viewer' });
+  eq('people: field emptied', box.querySelector<HTMLInputElement>('.people-input')!.value, '');
+  const sel = box.querySelectorAll<HTMLSelectElement>('.people-row select')[1];
+  sel.value = 'admin';
+  sel.dispatchEvent(new Event('change'));
+  await settle(20);
+  eq('people: role changed', server[1], { email: 'e@example.com', role: 'admin' });
+  box.querySelectorAll<HTMLButtonElement>('.people-row button')[1].click();
+  await settle(20);
+  eq('people: removed, „Vrátit“ offered', [emails(), (box.querySelector('.people-undo') as HTMLElement).hidden, box.querySelector('.people-undo')!.textContent], [['a@example.com', 'nova@example.com'], false, 'Odebráno: e@example.com Vrátit']);
+  box.querySelector<HTMLButtonElement>('.people-undo button')!.click();
+  await settle(20);
+  eq('people: „Vrátit“ puts them back at their place with their role', server, [
+    { email: 'a@example.com', role: 'admin' },
+    { email: 'e@example.com', role: 'admin' },
+    { email: 'nova@example.com', role: 'viewer' },
+  ]);
+  failNext = true;
+  await add('x@example.com');
+  eq('people: a failed write is said, nothing changes', [say().startsWith('Seznam lidí se nepodařilo uložit'), server.length], [true, 3]);
+  [...box.querySelectorAll('button')].find((b) => b.textContent === 'Přidat lidi z jiného projektu…')!.click();
+  await settle(20);
+  const opts = [...box.querySelectorAll('.people-from option')].map((o) => o.textContent);
+  eq('people: other projects with people only', opts, ['Jiný (2)']);
+  box.querySelector<HTMLButtonElement>('.people-from button')!.click();
+  await settle(20);
+  eq('people: from another project only the missing ones come', [server.map((p) => p.email), say()], [['a@example.com', 'e@example.com', 'nova@example.com', 'x@example.com', 'n@example.com'].filter((e) => e !== 'x@example.com'), 'Přidáno 1 člověk.']);
+  box.remove();
+}
+// Another Správce changes the list between this one's look and its write (G4 #347): the change is made to
+// the server's list – nobody removed comes back, a full list or a person added meanwhile is said.
+{
+  let server: Person[] = [{ email: 'me@example.com', role: 'admin' }, { email: 'b@example.com', role: 'editor' }, { email: 'c@example.com', role: 'viewer' }];
+  const box = peopleSection({
+    people: server,
+    manage: true,
+    ownEmails: ['me@example.com'],
+    calls: { update: async (change) => (server = change(server)), otherProjects: async () => [] },
+  });
+  document.body.append(box);
+  const say = () => box.querySelector('.acc-error')!.textContent;
+  const row = (email: string) => [...box.querySelectorAll('.people-row')].find((r) => r.querySelector('.people-email')!.textContent === email)!;
+  eq('own row of a Správce: role shown, nothing to change or remove', [!!row('me@example.com').querySelector('select'), !!row('me@example.com').querySelector('button'), row('me@example.com').querySelector('.people-role-text')?.textContent], [false, false, 'Správce (vy)']);
+  server = server.filter((p) => p.email !== 'b@example.com'); // removed by the other Správce
+  const sel = row('b@example.com').querySelector('select')!;
+  sel.value = 'admin';
+  sel.dispatchEvent(new Event('change'));
+  await settle(20);
+  eq('role of someone removed meanwhile: not added back, said', [server.map((p) => p.email), say()], [['me@example.com', 'c@example.com'], 'b@example.com mezitím ze seznamu odebral někdo jiný.']);
+  server = [...server, { email: 'd@example.com', role: 'viewer' }]; // added by the other Správce
+  box.querySelector<HTMLInputElement>('.people-input')!.value = 'd@example.com';
+  box.querySelector<HTMLButtonElement>('.people-add button')!.click();
+  await settle(20);
+  eq('adding someone added meanwhile: said, the field kept', [server.filter((p) => p.email === 'd@example.com').length, say(), box.querySelector<HTMLInputElement>('.people-input')!.value], [1, 'Tento člověk už v seznamu je – roli změníte v seznamu.', 'd@example.com']);
+  row('c@example.com').querySelector('button')!.click();
+  await settle(20);
+  server = [...server, ...Array.from({ length: 50 - server.length }, (_, i) => ({ email: `f${i}@example.com`, role: 'viewer' as const }))]; // filled meanwhile
+  box.querySelector<HTMLButtonElement>('.people-undo button')!.click();
+  await settle(20);
+  eq('„Vrátit“ into a full list: not put back, said', [server.some((p) => p.email === 'c@example.com'), server.length, say()], [false, 50, 'c@example.com se už nevejde – projekt mezitím dosáhl 50 lidí.']);
+  box.remove();
+}
+{
+  const box = peopleSection({ people: [{ email: 'a@example.com', role: 'viewer' }], manage: false, ownEmails: [], calls: { update: async () => [], otherProjects: async () => [] } });
+  eq('people: without the right to manage – read only', [!!box.querySelector('input'), !!box.querySelector('select'), box.querySelector('.people-role-text')!.textContent], [false, false, 'Čtenář']);
+}
+
+console.log(fails ? `\n${fails} FAILED` : '\nALL PASSED');
+process.exit(fails ? 1 : 0);

@@ -14,8 +14,8 @@ type Op = { op: 'set' | 'update' | 'delete'; ref: Ref; d?: Data };
 export const store = new Map<string, Data>();
 /** Paths whose `get` is denied besides the rule below. */
 export const denyRead = new Set<string>();
-/** The signed-in account (request.auth.uid). */
-export const auth = { uid: 'u1' };
+/** The signed-in account (request.auth.uid; `email` = its verified e-mail, '' = none – D-183). */
+export const auth = { uid: 'u1', email: '' };
 /**
  * firestore.rules `allow get` of projects/{pid}: owner, or a link 'view' / 'edit'. It reads
  * `resource.data`, so a project that does not exist is denied too (not "not found").
@@ -25,7 +25,11 @@ export const rules = { getMissing: false };
 const denied = (path: string) => {
   if (denyRead.has(path)) return true;
   const d = store.get(path);
-  if (/^projects\/[^/]+$/.test(path)) return !d ? !rules.getMissing : !(d.owner === auth.uid || d.link === 'view' || d.link === 'edit');
+  // The role by e-mail (D-183): the project's team lists the account's e-mail.
+  const member = (pid: string) => !!auth.email && !!(store.get(`teams/${pid}`)?.roles as Record<string, unknown> | undefined)?.[auth.email];
+  if (/^projects\/[^/]+$/.test(path)) return !d ? !rules.getMissing : !(d.owner === auth.uid || d.link === 'view' || d.link === 'edit' || member(path.slice(9)));
+  // A team: the owner of its project and the people in it.
+  if (/^teams\/[^/]+$/.test(path)) return !(store.get(`projects/${path.slice(6)}`)?.owner === auth.uid || member(path.slice(6)));
   return false;
 };
 /** Paths whose `get` fails like a lost connection (code `unavailable`). */
@@ -36,6 +40,8 @@ export const afterGetFromServer: { fn: (() => void) | null } = { fn: null };
 export const gates: { deleteDoc: Promise<void> | null } = { deleteDoc: null };
 /** Queries (getDocs) fail like a lost connection while on. */
 export const failList = { on: false };
+/** Rules older than D-183: a query by `people` is refused (permission-denied). */
+export const oldRules = { on: false };
 /** Number of reads per kind (tests check the extra reads). */
 export const reads = { get: 0, list: 0 };
 
@@ -164,6 +170,7 @@ const F = {
   getDocs: async (q: Col) => {
     reads.list++;
     if (failList.on) throw fail('unavailable', 'Failed to get documents because the client is offline.');
+    if (oldRules.on && q.where?.f === 'people') throw fail('permission-denied', 'Missing or insufficient permissions.');
     const docs = children(q.col).filter((d) => (q.where?.f === '__name__' ? d.id === q.where.v : matches(d.data(), q.where)));
     return { docs, size: docs.length, empty: !docs.length };
   },
@@ -215,4 +222,11 @@ const F = {
 };
 
 export const bytes = (u: Uint8Array) => F.Bytes.fromUint8Array(u);
-export const firebase = async () => ({ db: {}, auth: {}, A: {}, F });
+/** Firebase Auth's calls (`firebase/auth`), set by the suite that needs them (tests/firestore-account-test.ts). */
+export const authApi: Record<string, unknown> = {};
+/** The Auth instance the calls get (its languageCode and currentUser). */
+export const authInstance: Record<string, unknown> = {};
+export const firebase = async () => ({ db: {}, auth: authInstance, A: authApi, F });
+/** auth.ts asks for the cache to be cleared on sign-out: nothing to clear here. */
+export const cacheClears = { n: 0 };
+export const requestCacheClear = () => void cacheClears.n++;
