@@ -1,6 +1,7 @@
-# Refreshes the Rust build cache on main (D-187): runs the Rust job of gate.yml on main when the
-# Rust dependencies, the toolchain setup or the workflow change. gate/** and check/** branches read
-# this cache (a branch cannot read another branch's cache). Read-only: no secrets, no deploy.
+# Refreshes the caches on main (D-187): runs the Rust job and the job "caches" (npm's download cache,
+# Playwright's Chromium) of gate.yml on main when the dependencies, the toolchain setup or the workflows
+# change. Every other branch only reads these caches (a branch cannot read another branch's cache).
+# Read-only: no secrets, no deploy.
 name: Rust cache
 
 on:
@@ -9,6 +10,8 @@ on:
     paths:
       - 'src-tauri/Cargo.lock'
       - 'src-tauri/Cargo.toml'
+      - 'package-lock.json'
+      - '.github/actions/npm-ci/**'
       - '.github/workflows/gate.yml'
       - '.github/workflows/rust-cache.yml'
   workflow_dispatch:
