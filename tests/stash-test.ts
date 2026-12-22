@@ -355,8 +355,8 @@ function project(): Project {
   const p = project();
   p.blocks = ok(omitScene(p, p.blocks, 's2', 1, nid)).script;
   const sc = getScenes(p.blocks).find((s) => s.id === 's2')!;
-  p.bible.entities.push({ id: 'e1', kind: 'character', name: 'Jana' } as never);
-  p.bible.links.push({ id: 'l1', entityId: 'e1', sceneId: 's2' } as never);
+  p.bible.entities.push({ id: 'e1', kind: 'character', name: 'Jana', description: '', category: '', aliases: [], images: [], updatedAt: 0 });
+  p.bible.links.push({ id: 'l1', entityId: 'e1', sceneId: 's2', note: '' });
   const f = sceneFacts(sc, p.blocks, 'a4', p.bible, 12);
   eq('an omitted scene’s facts: 0 pages whatever was set, no cast nor place (its links stay in the data)', [f.eighths, f.cast, f.location, f.omitted, p.bible.links.length], [0, [], '', true, 1]);
   eq('…a strip with a manual length: 0', stripEighths({ pageCountEighths: 9 }, f), 0);
