@@ -262,7 +262,7 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
     r.checked = r.value === std;
     r.disabled = ro;
   }
-  const rules = projectSettings?.pageRules() ?? { width: 60, anywhere: false };
+  const rules = projectSettings?.pageRules() ?? { width: 60, anywhere: false, splitDual: false };
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageWidth"]')) {
     r.checked = r.value === String(rules.width);
     r.disabled = ro;

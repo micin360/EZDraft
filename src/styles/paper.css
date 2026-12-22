@@ -132,13 +132,13 @@
   --w: 2.9in;
 }
 .script .el[data-dual-up] {
-  margin-top: var(--dual-up);
+  margin-top: var(--dual-up, 0px);
 }
 .script .el[data-dual-after] {
-  margin-top: calc(var(--line) + var(--dual-after));
+  margin-top: calc(var(--line) + var(--dual-after, 0px));
 }
 .script .el[data-dual-after][data-break] {
-  margin-top: var(--dual-after);
+  margin-top: var(--dual-after, 0px);
 }
 /* A page break inside a column: only the gap between sheets is drawn (the paper is the script's) – the other
    column's text beside it stays visible; „(MORE)“ and the cue at the column's cue. */

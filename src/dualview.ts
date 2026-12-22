@@ -63,7 +63,6 @@ export function dualView(after: HTMLElement, editor: DualEditor, opts: { keepFoc
     b.setAttribute('aria-label', l.title);
     b.setAttribute('aria-pressed', String(a === 'break'));
     b.setAttribute('aria-disabled', String(a === null));
-    b.classList.toggle('is-disabled', a === null);
   };
   // aria-disabled (not disabled): the tooltip says why it can't be used here.
   b.addEventListener('click', () => {
