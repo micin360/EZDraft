@@ -28,6 +28,16 @@ export function registerProjectSettings(p: ProjectSettings) {
   projectSettings = p;
 }
 
+/** A section another module adds (D-164: Knihovny projektů on the desktop): built once, refreshed at every opening. */
+export interface SettingsSection {
+  build(): HTMLElement;
+  refresh?(): void;
+}
+const extraSections: { s: SettingsSection; el: HTMLElement | null }[] = [];
+export function registerSettingsSection(s: SettingsSection) {
+  extraSections.push({ s, el: null });
+}
+
 const ORPHANS: ['keep' | 'delete', string, string][] = [
   ['keep', 'Zachovat', 'Záběry zůstanou v pracovišti Záběry ve skupině „Záběry bez scény“ – můžete je přiřadit jiné scéně, nebo smazat.'],
   ['delete', 'Smazat se scénou', 'Záběry se smažou spolu se scénou; Zpět (Ctrl+Z) ve scénáři vrátí scénu i její záběry.'],
@@ -215,6 +225,11 @@ function build(): HTMLDialogElement {
       if (r.checked) projectSettings?.setBreakAnywhere(r.value === 'any');
     });
   }
+  // Other modules' sections, before the error line.
+  for (const x of extraSections) {
+    x.el = x.s.build();
+    err.before(x.el);
+  }
   // A click on the backdrop closes it (like the other dialogs).
   d.addEventListener('click', (e) => e.target === d && d.close());
   document.body.append(d);
@@ -256,6 +271,13 @@ export function openSettings(focus?: 'selectLeave' | 'pages') {
   for (const r of d.querySelectorAll<HTMLInputElement>('input[name="pageBreak"]')) {
     r.checked = r.value === (rules.anywhere ? 'any' : 'sentence');
     r.disabled = ro;
+  }
+  for (const x of extraSections) {
+    if (!x.el) {
+      x.el = x.s.build();
+      d.querySelector('.set-error')!.before(x.el);
+    }
+    x.s.refresh?.();
   }
   d.showModal();
   if (focus === 'pages') d.querySelector<HTMLInputElement>('input[name="pageLayout"]:checked')?.focus();
