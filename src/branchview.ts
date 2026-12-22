@@ -69,7 +69,7 @@ export interface BranchHost {
    * Rewrites the project file at a location key (the branch's base after its merge) through the store's checked
    * write; 'changed' / 'left' = the file is no longer what was merged, nothing written. Throws when it fails.
    */
-  rewriteKey(key: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left'>;
+  rewriteKey(key: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left' | 'raced'>;
   /** Keeps the open project as a named version; false = not kept. */
   keepVersion(name: string): Promise<boolean>;
   /**
@@ -554,13 +554,14 @@ export class BranchView {
     if (src.key === this.host.locKey()) return stays('soubor větve je otevřený v tomto okně');
     const next = await nextBase(src.project);
     if (next === null) return stays('větev je na zapamatování sloučeného stavu příliš velká');
-    let r: 'written' | 'changed' | 'left';
+    let r: 'written' | 'changed' | 'left' | 'raced';
     try {
       r = await this.host.rewriteKey(src.key, (c) => withMovedBase(c, src.project, next, at));
     } catch (e) {
       return stays(`soubor větve se nepodařilo uložit (${e instanceof Error ? e.message : String(e)})`);
     }
     if (r === 'written') return null;
+    if (r === 'raced') return 'Sloučení proběhlo. Do souboru větve na Disku ale ve stejnou chvíli zapisovalo i jiné zařízení – zkontrolujte ve větvi poslední změny (předchozí verze souboru najdete v historii verzí na Google Disku).';
     return stays(
       r === 'changed'
         ? 'soubor větve se mezitím měnil (nebo je otevřený v jiném okně), a tak se nepřepsal'

@@ -6633,6 +6633,16 @@ eq('no network request was made', network, 0);
   };
   const rs = new ProjectStore({ project: () => newProject(), changed() {}, setRev() {}, applyMerged() {} }, io);
   eq('#358 rewrite: written', [await rs.rewriteAt('drive:bR', (c) => c.replace('1', '2')), uploads], ['written', ['{"v":2}']]);
+  // Another device wrote at the same moment (Drive counts two versions): said, its write in Drive's history.
+  const upload = io.upload;
+  io.upload = async (i: string, c: string) => {
+    version = String(Number(version) + 1);
+    return upload(i, c);
+  };
+  eq('#358 rewrite: another write at the same moment – said', await rs.rewriteAt('drive:bR', (c) => c), 'raced');
+  io.upload = upload;
+  content = '{"v":2}';
+  uploads.length = 1;
   eq('#358 rewrite: declined – nothing written', [await rs.rewriteAt('drive:bR', () => null), uploads.length], ['left', 1]);
   between = () => {
     version = '99';

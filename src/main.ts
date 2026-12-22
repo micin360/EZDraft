@@ -3390,7 +3390,7 @@ async function openByKey(key: string): Promise<boolean> {
 }
 
 /** A project file at a location key rewritten through the store's checked write (a branch's base, #358). */
-async function rewriteByKey(key: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left'> {
+async function rewriteByKey(key: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left' | 'raced'> {
   if (key.startsWith('drive:')) return store.rewriteAt(key, change);
   if (!isTauri()) throw new Error('soubor na lokálním disku jde zapsat jen v desktopové aplikaci');
   let path = pathOfKey(key);

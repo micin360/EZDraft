@@ -3394,14 +3394,16 @@ export class ProjectStore {
    * Rewrites another project's file in place (a branch's base after its merge, #358): `change` gets the content
    * and returns the new one (null = leave it). Written only while the file is what was read – a local file
    * under its short lock with its time checked, as every save; on Drive its version the same before reading and
-   * before writing. 'changed' = changed meanwhile, 'left' = `change` declined; nothing written then.
+   * before writing. 'changed' = changed meanwhile, 'left' = `change` declined; nothing written then. 'raced' =
+   * written, but Drive counted another write at the same moment (Drive has no conditional update, D-082) – the
+   * other one is in the file's history on Drive.
    */
-  async rewriteAt(loc: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left'> {
+  async rewriteAt(loc: string, change: (content: string) => string | null): Promise<'written' | 'changed' | 'left' | 'raced'> {
     if (loc.startsWith('drive:')) {
       const id = loc.slice('drive:'.length);
       // Under the file's lock, as this device's deliveries of it: never between another window's reading and
       // uploading; a file another window edits is left to it.
-      const run = async (): Promise<'written' | 'changed' | 'left'> => {
+      const run = async (): Promise<'written' | 'changed' | 'left' | 'raced'> => {
         if (this.locks && !this.locks.holds(loc) && (await this.locks.heldElsewhere(loc))) return 'changed';
         const uid = currentAccount();
         const v = await this.driveIO.version(id);
@@ -3410,8 +3412,8 @@ export class ProjectStore {
         const next = change(content);
         if (next === null) return 'left';
         if ((await this.driveIO.version(id)) !== v || currentAccount() !== uid) return 'changed';
-        await this.driveIO.upload(id, next);
-        return 'written';
+        const up = await this.driveIO.upload(id, next);
+        return up.version && v && Number(up.version) > Number(v) + 1 ? 'raced' : 'written';
       };
       return this.locks ? this.locks.withIo(loc, run, this.driveIoWaitMs) : run();
     }
